@@ -1,7 +1,7 @@
 //! Tables made and changed (258-APP-0339): their rows, columns and cells, taken apart and put together again as a whole.
 use crate::containers::{span, whole};
 use crate::doc::*;
-use crate::editing::{Done, Editor, Place};
+use crate::editing::{fixed, Done, Editor, Place};
 use alloc::collections::BTreeSet;
 use alloc::vec::Vec;
 use core::ops::Range;
@@ -137,11 +137,19 @@ impl Editor {
                 within.push(Frame::Cell(Cell { table, row, column, down: 1, across: 1, head: head && row == 0, align: Align::Own, face: 0 }));
                 by.push(Paragraph { within, ..Paragraph::default() });
             } }
-            let empty = here.text().is_empty() && here.kind == Kind::Body && !here.page;
+            // Where changes are recorded, what was here stays.
+            let empty = here.text().is_empty() && here.kind == Kind::Body && !here.page && !editor.document.recording;
             // Somewhere to go on after it.
             if editor.document.paragraphs.get(nth + 1).is_none_or(|next| shared(&next.within, &here.within) < here.within.len() || matches!(next.within.get(here.within.len()), Some(Frame::Cell(_)))) { by.push(Paragraph { within: here.within.clone(), ..Paragraph::default() }); }
+            let mine = editor.mine();
+            for paragraph in &mut by { paragraph.end = mine; }
             let first = if empty { nth } else { nth + 1 };
-            editor.put(first..nth + 1, by);
+            // The end that was here is that of the last one now.
+            if let Some(last) = by.last_mut().filter(|last| mine != 0 && last.within.len() == here.within.len() && here.kind != Kind::Rule && !here.raw() && !fixed(&here)) {
+                last.end = here.end;
+                by.insert(0, Paragraph { end: mine, ..here });
+                editor.lay(nth..nth + 1, by);
+            } else { editor.lay(first..nth + 1, by); }
             editor.put_cursor(first, 0);
             Ok(())
         })
@@ -152,6 +160,13 @@ impl Editor {
         let (rows, columns) = self.chosen(&table, here);
         let ((height, width), mut heads, range) = (table.size(), table.heads(), table.range.clone());
         let mut to = (here.row, here.column);
+        // Rows are recorded; columns and joined cells have no change that would say it.
+        let mine = if matches!(what, Cells::Above | Cells::Below) { self.mine() } else { 0 };
+        if self.document.recording && matches!(what, Cells::RowsOut | Cells::Out) {
+            let of = |p: &Paragraph| what == Cells::Out || matches!(p.within.get(table.depth), Some(Frame::Cell(cell)) if rows.contains(&cell.row));
+            let own: Vec<usize> = range.clone().filter(|&nth| of(&self.document.paragraphs[nth])).collect();
+            if let (Some(&first), Some(&last)) = (own.first(), own.last()) { if self.step_of_rows(first..last + 1) { return Ok(()); } }
+        }
         match what {
             Cells::Above | Cells::Below => {
                 let row = if what == Cells::Above { rows.start } else { rows.end };
@@ -159,8 +174,10 @@ impl Editor {
                 for (cell, _) in &mut table.cells {
                     if cell.row >= row { cell.row += 1; } else if cell.row + u32::from(cell.down) > row { cell.down = cell.down.saturating_add(1); covered.extend(cell.column..cell.column + cell.across); }
                 }
-                for column in (0..width).filter(|column| !covered.contains(column)) { let new = table.new(row, column, table.align(column)); table.cells.push(new); }
+                for column in (0..width).filter(|column| !covered.contains(column)) { let mut new = table.new(row, column, table.align(column)); for paragraph in &mut new.1 { paragraph.end = mine; } table.cells.push(new); }
                 to = (row, here.column);
+                // A row before the head is one of the head as well, or the head would have changed.
+                if mine != 0 && row < heads { heads += 1; }
             }
             Cells::Before | Cells::After => {
                 if usize::from(width) >= 256 { return Err("A table has 256 columns at most"); }
@@ -226,16 +243,16 @@ impl Editor {
             }
             Cells::Head => heads = if heads > 0 { 0 } else { 1 },
         }
-        self.built(table, heads, to)
+        self.built(table, heads, to, mine != 0)
     }
 
-    // The table with its cells as they are now; the cursor goes into the one at a row and a column.
-    fn built(&mut self, table: Table, heads: u32, to: (u32, u16)) -> Done {
+    // The table with its cells as they are now; the cursor goes into the one at a row and a column. `told`: its changes say it.
+    fn built(&mut self, table: Table, heads: u32, to: (u32, u16), told: bool) -> Done {
         let (range, depth) = (table.range.clone(), table.depth);
         let by = table.whole(heads);
         let into = |cell: &Cell| (cell.row..cell.row + u32::from(cell.down)).contains(&to.0) && (cell.column..cell.column + cell.across).contains(&to.1);
         let at = by.iter().position(|p| matches!(p.within.get(depth), Some(Frame::Cell(cell)) if into(cell))).unwrap_or(0);
-        self.step(|editor| { editor.put(range.clone(), by); editor.put_cursor(range.start + at, 0); Ok(()) })
+        self.step(|editor| { if told { editor.lay(range.clone(), by) } else { editor.put(range.clone(), by) } editor.put_cursor(range.start + at, 0); Ok(()) })
     }
 
     /// How the words of the selected columns stand.

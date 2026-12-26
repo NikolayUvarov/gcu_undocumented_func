@@ -132,15 +132,16 @@ fn found(of: &Document, range: Range<usize>) -> Vec<Stretch> {
 enum Say { Stays, Clear, Out, Less(Id) }
 
 /// How changes are settled: `accept`, or taken back; `all`: nothing is left of any, else words put in and taken out again are
-/// only put in once more.
-struct Judge { accept: bool, all: bool, known: BTreeMap<Id, Say> }
+/// only put in once more; `own`: what one of this name put in and took out again goes, and nothing else is settled.
+struct Judge { accept: bool, all: bool, own: Option<String>, known: BTreeMap<Id, Say> }
 
 impl Judge {
-    fn new(accept: bool, all: bool) -> Judge { Judge { accept, all, known: BTreeMap::from([(0, Say::Stays)]) } }
+    fn new(accept: bool, all: bool) -> Judge { Judge { accept, all, own: None, known: BTreeMap::from([(0, Say::Stays)]) } }
     fn say(&mut self, of: &mut Document, id: Id) -> Say {
         if let Some(&say) = self.known.get(&id) { return say; }
         let say = match of.change(id).cloned() {
             None => Say::Stays,
+            Some(change) if self.own.is_some() => if [&change.came, &change.gone].into_iter().all(|hand| hand.as_ref().map(|hand| &hand.who) == self.own.as_ref()) { Say::Out } else { Say::Stays },
             Some(change) if self.accept => if change.gone.is_some() { Say::Out } else { Say::Clear },
             Some(Change { came: None, .. }) => Say::Clear,
             Some(Change { came, gone: Some(_) }) if !self.all => Say::Less(Changes::of(of).id(of, Change { came, gone: None })),
@@ -203,7 +204,7 @@ impl Rows {
 
 /// The rows between two places that are not there any more once the changes are settled.
 fn rows_out(of: &mut Document, judge: &mut Judge, from: Place, to: Place) -> Rows {
-    let mut out = Rows::default();
+    let (mut out, mut tall) = (Rows::default(), Vec::new());
     let mut nth = from.paragraph + usize::from(from.at > 0);
     while nth < to.paragraph.min(of.paragraphs.len()) {
         let cells = of.paragraphs[nth].within.iter().enumerate().filter_map(|(depth, frame)| if let Frame::Cell(cell) = frame { Some((depth, *cell)) } else { None }).collect::<Vec<_>>();
@@ -213,20 +214,27 @@ fn rows_out(of: &mut Document, judge: &mut Judge, from: Place, to: Place) -> Row
             if nth > 0 && same(&of.paragraphs[nth - 1]) { continue; }
             let end = nth + of.paragraphs[nth..].iter().take_while(|p| same(p)).count();
             if end > to.paragraph { continue; }
-            let told = row(of, cell.face).map(|came| came != judge.accept);
+            let told = row(of, cell.face).filter(|_| judge.own.is_none()).map(|came| came != judge.accept);
             let goes = told.unwrap_or_else(|| (nth..end).all(|at| {
-                let ids: Vec<Id> = of.paragraphs[at].rich.runs.iter().filter(|run| !unseen(of, run.look)).map(|run| run.look.change).chain([of.paragraphs[at].end]).collect();
+                let ids: Vec<Id> = of.paragraphs[at].rich.runs.iter().filter(|run| !unseen(of, run.look) && !matches!(of.get(run.look.object), Some(Thing::Spot(_)))).map(|run| run.look.change).chain([of.paragraphs[at].end]).collect();
                 ids.into_iter().all(|id| judge.say(of, id) == Say::Out)
             }));
             if goes {
-                // A cell that goes on below stays there.
-                out.paragraphs.extend((nth..end).filter(|&at| matches!(of.paragraphs[at].within.get(depth), Some(Frame::Cell(cell)) if cell.down < 2)));
+                for at in nth..end { match of.paragraphs[at].within.get(depth) { Some(Frame::Cell(cell)) if cell.down > 1 => tall.push((at, *cell)), _ => { out.paragraphs.insert(at); } } }
                 out.tables.entry(cell.table).or_default().insert(cell.row);
                 next = end;
                 break;
             }
         }
         nth = next;
+    }
+    if tall.is_empty() { return out; }
+    // A cell that goes on below stays there, unless those rows go too or have no cells of their own.
+    let begun: BTreeSet<(Id, u32)> = of.paragraphs.iter().flat_map(|p| &p.within).filter_map(|frame| if let Frame::Cell(cell) = frame { Some((cell.table, cell.row)) } else { None }).collect();
+    for (at, cell) in tall {
+        let gone = out.tables.entry(cell.table).or_default();
+        let mut rows = cell.row..cell.row + u32::from(cell.down);
+        if rows.clone().all(|row| gone.contains(&row) || !begun.contains(&(cell.table, row))) { gone.extend(&mut rows); out.paragraphs.insert(at); }
     }
     out
 }
@@ -248,9 +256,19 @@ fn settled(of: &mut Document, judge: &mut Judge, from: Place, to: Place, mut pla
     let mut out: Vec<Paragraph> = Vec::new();
     // One whose end is gone: what comes next goes on in it.
     let mut open: Option<Paragraph> = None;
+    // What stood on in the item of one that went into another paragraph stands on in the item of that: those containers and these.
+    let mut moved: Vec<(Vec<Frame>, Vec<Frame>)> = Vec::new();
     let mut nth = from.paragraph;
-    while nth < count && (nth < to.paragraph || nth == to.paragraph && to.at > 0 || open.is_some()) {
-        let here = of.paragraphs[nth].clone();
+    loop {
+        let mut within = of.paragraphs.get(nth).map_or(Vec::new(), |p| p.within.clone());
+        moved.retain(|(old, new)| {
+            let depth = shared(&within, old);
+            let along = depth > shared(new, old);
+            if along { within = new.iter().take(depth).chain(&within[depth..]).copied().collect(); }
+            along
+        });
+        if nth >= count || !(nth < to.paragraph || nth == to.paragraph && to.at > 0 || open.is_some() || !moved.is_empty()) { break; }
+        let here = Paragraph { within, ..of.paragraphs[nth].clone() };
         if rows.paragraphs.contains(&nth) { if place.paragraph == nth { place = Place { paragraph: from.paragraph + out.len(), at: 0 }; } nth += 1; continue; }
         let len = here.rich.text.len();
         let (start, end) = (if nth == from.paragraph { from.at } else { 0 }, if nth < to.paragraph { len } else if nth == to.paragraph { to.at } else { 0 });
@@ -273,36 +291,44 @@ fn settled(of: &mut Document, judge: &mut Judge, from: Place, to: Place, mut pla
         match ends { Say::Less(id) => new.end = id, Say::Stays => {} _ => new.end = 0 }
         if nth < to.paragraph {
             if judge.all && judge.accept { new.face = face(of, new.face, &LOOKS); }
-            for frame in &mut new.within { if let Frame::Cell(cell) = frame { if row(of, cell.face).is_some() || judge.all { cell.face = face(of, cell.face, &ROWS); } } }
+            for frame in &mut new.within { if let Frame::Cell(cell) = frame { if judge.own.is_none() && (row(of, cell.face).is_some() || judge.all) { cell.face = face(of, cell.face, &ROWS); } } }
         }
         if place.paragraph == nth { place = Place { paragraph: from.paragraph + out.len(), at: before + at }; }
         if let Some(mut before) = open.take() {
-            let seen = before.rich.runs.iter().any(|run| !unseen(of, run.look));
+            // Words of one's own do not keep the paragraph that was made for them either.
+            let own = |look: Look| judge.own.is_some() && of.change(look.change).and_then(|change| change.came.as_ref()).is_some_and(|hand| Some(&hand.who) == judge.own.as_ref());
+            let seen = before.rich.runs.iter().any(|run| !unseen(of, run.look) && !matches!(of.get(run.look.object), Some(Thing::Spot(_))) && !own(run.look));
             if seen || new.kind == Kind::Kept {
+                let stood = core::mem::take(&mut new.within);
+                if matches!(stood.get(shared(&before.within, &stood)), Some(Frame::Item(_))) { moved.push((stood, before.within.clone())); }
                 if before.kind == Kind::Code || new.raw() { before.rich.push(&plain(of, &new.rich), Look::default()); } else { before.rich.append(&new.rich); }
                 before.end = new.end;
                 new = before;
             } else {
                 // Nothing is left of the one before: this one stands in its place.
-                before.rich.append(&new.rich);
-                (new.rich, new.page) = (before.rich, new.page || before.page);
+                if !new.raw() { before.rich.append(&new.rich); new.rich = before.rich; }
+                new.page |= before.page;
             }
         }
         if ends == Say::Out {
-            let next = of.paragraphs.get(nth + 1).filter(|_| !rows.paragraphs.contains(&(nth + 1)));
-            if next.is_some_and(|next| together(&new, next) && !matches!(next.kind, Kind::Kept | Kind::Rule)) { open = Some(new); nth += 1; continue; }
+            // Rows and lines across the page that go too stand between no more.
+            let next = (nth + 1..count).find(|next| !rows.paragraphs.contains(next) && !(of.paragraphs[*next].kind == Kind::Rule && *next < to.paragraph && judge.say(of, of.paragraphs[*next].end) == Say::Out)).map(|next| &of.paragraphs[next]);
+            if next.is_some_and(|next| together(&of.paragraphs[nth], next) && !matches!(next.kind, Kind::Kept | Kind::Rule)) { open = Some(new); nth += 1; continue; }
             // Before a table, or at the end of what holds it, an empty one goes too, if another one stands there.
-            let another = out.last().is_some_and(|last| together(last, &new)) || next.is_some_and(|next| caged(&new) == 0 || together(&new, next));
-            if new.rich.text.is_empty() && another { nth += 1; continue; }
+            let another = out.last().is_some_and(|last| together(last, &new)) || next.is_some_and(|next| caged(&new) == 0 || together(&of.paragraphs[nth], next));
+            if new.rich.runs.iter().all(|run| matches!(of.get(run.look.object), Some(Thing::Spot(_)))) && another { nth += 1; continue; }
+            // An end of one's own that parts it from what it cannot be joined to stays as put in.
+            if judge.own.is_some() { let came = of.change(here.end).map_or(Change::default(), |change| Change { gone: None, ..change.clone() }); new.end = of.change_of(came); }
         }
         out.push(new);
         nth += 1;
     }
     let mut range = from.paragraph..nth;
     if !rows.tables.is_empty() {
-        // What else those tables have gets other numbers.
-        let before = of.paragraphs[..range.start].iter().rev().take_while(|p| rows.of(p)).count();
-        let after = of.paragraphs[range.end..].iter().take_while(|p| rows.of(p)).count();
+        // What else those tables have gets other numbers; one that is cut at an end is needed whole.
+        let beside = |one: Option<&Paragraph>, p: &Paragraph| rows.of(p) || one.is_some_and(|one| one.within.iter().zip(&p.within).any(|(a, b)| matches!(a, Frame::Cell(_)) && a.akin(b)));
+        let before = of.paragraphs[..range.start].iter().rev().take_while(|p| beside(of.paragraphs.get(range.start), p)).count();
+        let after = of.paragraphs[range.end..].iter().take_while(|p| beside(of.paragraphs[..range.end].last(), p)).count();
         out.splice(0..0, of.paragraphs[range.start - before..range.start].iter().cloned());
         out.extend_from_slice(&of.paragraphs[range.end..range.end + after]);
         range = range.start - before..range.end + after;
@@ -364,21 +390,23 @@ impl Editor {
     /// A place there is: the end of the last paragraph for the beginning of one after it.
     pub fn placed(&self, place: Place) -> Place { if place.paragraph < self.document.paragraphs.len() { place } else { self.end() } }
 
-    fn settle_between(&mut self, from: Place, to: Place, accept: bool, all: bool) {
-        let cursor = self.cursor();
-        let (range, by, place) = settled(&mut self.document, &mut Judge::new(accept, all), from, to, cursor);
+    fn settle_between(&mut self, from: Place, to: Place, accept: bool, all: bool) { let cursor = self.cursor(); self.judged(Judge::new(accept, all), from, to, cursor); }
+    /// What one of this name put in and took out again between two places goes; `place`: where the cursor stood then.
+    pub(crate) fn settle_own(&mut self, who: &str, from: Place, to: Place, place: Place) { self.judged(Judge { own: Some(who.into()), ..Judge::new(true, false) }, from, to, place); }
+    fn judged(&mut self, mut judge: Judge, from: Place, to: Place, cursor: Place) {
+        let (range, by, place) = settled(&mut self.document, &mut judge, from, to, cursor);
         let (first, whole) = (range.start, range == (0..self.document.paragraphs.len()));
         // A note without its sign goes with it.
         let mut lost = &signs(&self.document, &self.document.paragraphs[range.clone()])[0] - &signs(&self.document, &by)[0];
         let mut by = by;
         if whole { by = without_notes(&self.document, by); lost.clear(); }
-        self.put(range, by);
+        self.lay(range, by);
         for id in lost {
             if self.document.paragraphs.iter().any(|p| p.rich.runs.iter().any(|run| run.look.object == id)) { continue; }
             let of = |p: &Paragraph| p.within.first() == Some(&Frame::Note(id));
-            if let Some(begins) = self.document.paragraphs.iter().position(of) { let count = self.document.paragraphs[begins..].iter().take_while(|p| of(p)).count(); self.put(begins..begins + count, Vec::new()); }
+            if let Some(begins) = self.document.paragraphs.iter().position(of) { let count = self.document.paragraphs[begins..].iter().take_while(|p| of(p)).count(); self.lay(begins..begins + count, Vec::new()); }
         }
-        if self.document.paragraphs.is_empty() { self.put(0..0, alloc::vec![Paragraph::default()]); }
+        if self.document.paragraphs.is_empty() { self.lay(0..0, alloc::vec![Paragraph::default()]); }
         let last = self.document.paragraphs.len() - 1;
         let place = Place { paragraph: place.paragraph.max(first.min(place.paragraph)).min(last), ..place };
         let text = self.document.paragraphs[place.paragraph].text();

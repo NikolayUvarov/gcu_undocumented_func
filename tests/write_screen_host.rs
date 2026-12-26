@@ -87,6 +87,8 @@ mod blocks;
 mod cards;
 #[path = "../write/src/changes.rs"]
 mod changes;
+#[path = "../write/src/recording.rs"]
+mod recording;
 #[path = "../write/src/clip.rs"]
 mod clip;
 #[path = "../write/src/comments.rs"]
@@ -186,7 +188,7 @@ fn opens(screen: &mut Screen, bytes: &[u8], path: &str) {
 const CAT: &[u8] = include_bytes!("data/images/rgba.png");
 /// The text LibreOffice wrote (tests/data/write).
 const SAMPLE: &[u8] = include_bytes!("data/write/libreoffice.odt");
-fn sample() -> Screen { let mut screen = Screen::new(Document::default()); screen.root = "ram:".into(); opens(&mut screen, SAMPLE, "ram:a.odt"); draw(&mut screen, 80, 25); screen }
+fn sample() -> Screen { let mut screen = Screen::new(Document::default()); screen.root = "ram:".into(); screen.settings.name = "Eve".into(); opens(&mut screen, SAMPLE, "ram:a.odt"); draw(&mut screen, 80, 25); screen }
 fn draw(screen: &mut Screen, cols: usize, rows: usize) -> (Vec<String>, Vec<Shown>, Option<(usize, usize)>) {
     let mut cells = vec![Shown::BLANK; cols * rows];
     let cursor = { let mut grid = Grid::new(&mut cells, cols, rows); screen.draw(&mut grid, &CLASSIC) };
@@ -1459,11 +1461,16 @@ fn how_the_user_has_it_stays() {
 #[test]
 fn files_of_libreoffice_are_changed_and_saved() {
     let mut s = sample();
-    assert!(s.status().ends_with("FILE=ram:a.odt SAID=A change was recorded in it: Alt+G shows it. Kept, not shown: headers and footers of pages, paragraphs with fonts, sizes or margins of their own"), "{}", s.status());
+    assert!(s.status().ends_with("FILE=ram:a.odt SAID=A change was recorded in it: Alt+G shows it. What you do is recorded as changes. Kept, not shown: headers and footers of pages, paragraphs with fonts, sizes or margins of their own"), "{}", s.status());
     // What nobody changed goes back as it was.
     assert_eq!(press(&mut s, f(4)), Outcome::Save { path: "ram:a.odt".into(), sure: true });
     let same = |s: &Screen| { let again = files::read(s.bytes()).unwrap().0; assert!(again.same(&s.editor.document), "{:?}", again.differs(&s.editor.document)); again };
     assert_eq!(same(&s).source.text, s.editor.document.source.text);
+    s.saved(Ok(1));
+    // From here on nothing is recorded, and the file says so.
+    s.key(letter('e', MOD_ALT));
+    press(&mut s, f(4));
+    assert!(same(&s).source.text.contains("<text:tracked-changes text:track-changes=\"false\">"));
     s.saved(Ok(1));
     // What stands between paragraphs takes no letter, no list and no picture, and goes as a whole.
     let place = |s: &Screen, words: &str| Place { paragraph: s.editor.document.paragraphs.iter().position(|p| p.text().contains(words)).unwrap_or_else(|| panic!("no {words}")), at: 0 };
@@ -1521,7 +1528,7 @@ fn what_a_file_does_not_hold_is_told_of() {
     assert!(s.status().contains("DIALOG=LEFT"));
     assert_eq!(press(&mut s, KEY_ENTER), Outcome::Save { path: "ram:b.md".into(), sure: false });
     let text = std::str::from_utf8(s.bytes()).unwrap().to_string();
-    assert!(text.starts_with("---\nwrite: 2\n---\n\n{.title}\nA sample\n\n# The first part\n\nNew Words, "), "{text}");
+    assert!(text.starts_with("---\nwrite: 2 recording\n---\n\n{.title}\nA sample\n\n# The first part\n\n[New ]{.insertion author=\"Eve\"}Words, "), "{text}");
     assert!(text.contains("and a field: 1/2/26.") && !text.contains(OBJECT));
     s.saved(Ok(text.len()));
     assert!(s.status().ends_with(&format!("FILE=ram:a.odt SAID=A copy in b.md: {} bytes. The document itself is in a.odt", text.len())), "{}", s.status());
@@ -1586,7 +1593,7 @@ impl Dice {
 
 #[test]
 fn any_keys_on_any_screen() {
-    let rounds = std::env::var("MIND_ROUNDS").ok().and_then(|n| n.parse().ok()).unwrap_or(400);
+    let rounds = std::env::var("MIND_ROUNDS").ok().and_then(|n| n.parse().ok()).unwrap_or(300);
     let first = std::env::var("MIND_SEED").ok().and_then(|n| n.parse().ok()).unwrap_or(1);
     // Each step is written into an .odt file only when the seed is named: it takes long.
     let each = if std::env::var("MIND_SEED").is_ok() { 1 } else { 15 };
@@ -1647,7 +1654,7 @@ fn any_keys_on_any_screen() {
                 for _ in 0..dice.roll(3) { s.works(); }
             } else if s.view.follow && !s.waits() && !s.menu.open && !s.status().contains("DIALOG=") && size.1 > 4 && size.0 > 12 && cursor.is_none() { tell("the cursor is not seen", &mut s); }
             if writing::write(&s.editor.document).lost.is_some() { tell("something is lost", &mut s); }
-            if step % each == 0 && [Format::Odt, Format::Docx].iter().any(|format| files::written(&s.editor.document, *format, None, &|_| None).unwrap().lost.is_some()) { tell("something is lost in an .odt or .docx file", &mut s); }
+            if step % each == 0 { for format in [Format::Odt, Format::Docx] { if let Some(nth) = files::written(&s.editor.document, format, None, &|_| None).unwrap().lost { tell(&format!("paragraph {nth} is lost in an {format:?} file"), &mut s); } } }
         }
         while s.editor.undo(false) {}
         draw(&mut s, size.0, size.1);

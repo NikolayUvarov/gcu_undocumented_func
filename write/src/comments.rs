@@ -582,7 +582,7 @@ impl Editor {
                 let (mut other, mut sign) = (editor.document.paragraphs[place.paragraph].clone(), Rich::default());
                 sign.push(OBJECT.encode_utf8(&mut [0; 4]), Look { object, said, ..Look::default() });
                 other.rich.replace(place.at..place.at, &sign);
-                editor.put(place.paragraph..place.paragraph + 1, alloc::vec![other]);
+                editor.lay(place.paragraph..place.paragraph + 1, alloc::vec![other]);
                 editor.put_cursor(place.paragraph, place.at + SPOT);
                 return Ok(());
             };
@@ -592,7 +592,7 @@ impl Editor {
                 let range = if nth == 0 { from.at } else { 0 }..if from.paragraph + nth == to.paragraph { to.at } else { other.text().len() };
                 dressed(&mut editor.document, &mut sets, &mut other.rich, range, |ids| ids.push(id));
             }
-            editor.put(from.paragraph..to.paragraph + 1, by);
+            editor.lay(from.paragraph..to.paragraph + 1, by);
             editor.selected = selected;
             Ok(())
         })?;
@@ -615,7 +615,7 @@ impl Editor {
                 let len = rich.text.len();
                 dressed(&mut editor.document, &mut sets, &mut rich, 0..len, |ids| ids.retain(|id| one.is_some_and(|one| one != *id)));
                 other.rich = rich;
-                editor.put(nth..nth + 1, alloc::vec![other]);
+                editor.lay(nth..nth + 1, alloc::vec![other]);
             }
             editor.selected = selected;
             Ok(())

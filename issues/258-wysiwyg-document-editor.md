@@ -70,8 +70,8 @@
 | [258-APP-0345](../issues-done/258-APP-0345-spelling-in-write.done) | spelling, with `edit`'s dictionaries, marked in the text and on the pages | done (2026-12-26) |
 | [258-APP-0346](../issues-done/258-APP-0346-comments-in-write.done) | comments with answers, beside the text and the pages, in all three kinds of files | done (2026-12-26) |
 | [258-APP-0347](../issues-done/258-APP-0347-tracked-changes-in-write.done) | tracked changes in all three kinds of files: seen, accepted, taken back | done (2026-12-26) |
-| [258-APP-0348](258-APP-0348-changes-recorded-while-editing.md) | what is done here recorded as a change | next |
-| [258-APP-0349](258-APP-0349-inner-lists-of-odt-files-that-go-on.md) | the numbers of inner lists that go on in `.odt` files | open |
+| [258-APP-0348](../issues-done/258-APP-0348-changes-recorded-while-editing.done) | what is done here recorded as a change, with a switch that all three kinds of files keep | done (2026-12-26) |
+| [258-APP-0349](258-APP-0349-inner-lists-of-odt-files-that-go-on.md) | the numbers of inner lists that go on in `.odt` files | next |
 
 ## Acceptance criteria
 

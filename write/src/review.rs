@@ -15,7 +15,7 @@ use mind::tui::widgets::{buttons_key, dialog, Buttons, ListState};
 use mind::tui::{Grid, Rect, Style, Theme};
 
 /// The items of the menu.
-pub const REVIEW: [&str; 16] = ["Comment  Alt+K", "Answer  Alt+A", "Change its words", "Settled / open again  Alt+D", "Take it out", "Next comment  Alt+J", "Comment before  Alt+Shift+J", "All comments  Shift+F5", "Take all out", "Beside the text: shown / not", "Next change  Alt+G", "Change before  Alt+Shift+G", "Accept the change  Alt+Y", "Take the change back  Alt+Z", "Accept all changes", "Take all changes back"];
+pub const REVIEW: [&str; 18] = ["Comment  Alt+K", "Answer  Alt+A", "Change its words", "Settled / open again  Alt+D", "Take it out", "Next comment  Alt+J", "Comment before  Alt+Shift+J", "All comments  Shift+F5", "Take all out", "Beside the text: shown / not", "Next change  Alt+G", "Change before  Alt+Shift+G", "Accept the change  Alt+Y", "Take the change back  Alt+Z", "Accept all changes", "Take all changes back", "Changes: recorded / not  Alt+E", "Your name"];
 
 /// What a dialog's words are for: a new comment, an answer to one, or other words for a remark.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,6 +35,10 @@ pub(crate) struct Talks {
     gone: Option<(Id, Place)>,
     // Where the cards were drawn.
     cards: Vec<(Rect, Id)>,
+    // How many comments there were before what is done now, and how many steps.
+    pub(crate) before: (usize, usize),
+    /// The document that was opened records changes: whose they are is still to be asked, if nobody said it yet.
+    pub(crate) unasked: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,6 +80,12 @@ impl Talk {
     fn scrolls(&mut self, by: i64) { let most = self.rows.len().saturating_sub(self.area.h.max(1)); self.top = (self.top as i64 + by).clamp(0, most as i64) as usize; }
 }
 
+// What is said of comments that went with their words.
+fn gone_too(count: usize) -> Option<String> { match count { 0 => None, 1 => Some(String::from("Its comment is taken out too. Ctrl+U brings it back")), _ => Some(format!("{count} comments are taken out too. Ctrl+U brings them back")) } }
+
+// A name as it was typed.
+fn named(typed: &str) -> String { typed.trim().chars().filter(|c| !c.is_control()).collect() }
+
 /// The least width of a screen with cards beside the text, and that of the wider ones.
 const NARROW: usize = 92;
 const WIDE: usize = 132;
@@ -112,7 +122,51 @@ impl Screen {
         if let Some((here, change)) = self.changed_here() {
             out += &format!(" CHANGE={} {}", self.talks.changes.iter().position(|one| one.from == here.from).map_or(0, |at| at + 1), match (&change.came, &change.gone) { (Some(_), Some(_)) => "IN+OUT", (Some(_), None) => "IN", _ => "OUT" });
         }
+        if self.editor.document.recording { out += " RECORDING"; }
         out
+    }
+
+    // --- Changes that are recorded ---
+
+    /// What is done next is done by the user, now.
+    pub(crate) fn by_hand(&mut self) {
+        if !self.editor.document.recording { return; }
+        self.editor.hand = Hand { who: self.settings.name.clone(), when: cards::stamp(self.now), moved: false };
+        self.talks.before = (self.talks().len(), self.editor.steps().0);
+    }
+    /// What was done and is not recorded though it should be is said.
+    pub(crate) fn unrecorded(&mut self) {
+        const TOLD: &str = "Not recorded as a change";
+        if self.editor.document.recording && self.notice.is_none() && self.editor.steps().0 > self.talks.before.1 {
+            let count = self.talks.before.0.saturating_sub(self.talks().len());
+            self.notice = gone_too(count).map(|said| (true, said));
+        }
+        if !self.editor.missed() { return; }
+        match &mut self.notice { None => self.say(true, TOLD), Some((true, said)) if !said.contains(TOLD) => *said = format!("{TOLD}. {said}"), _ => {} }
+    }
+    fn records(&mut self) {
+        let on = !self.editor.document.recording;
+        let done = self.editor.record(on);
+        self.told(done);
+        if !on { return self.say(true, "Changes are no longer recorded. Those that were stay"); }
+        self.say(true, "What you do from now on is recorded as changes");
+        if self.settings.name.is_empty() { self.name_form(); }
+    }
+    /// Asks who makes the changes that the document just opened records, once the settings were read and nothing else is asked.
+    /// True: it is to be drawn.
+    pub fn asks_name(&mut self) -> bool {
+        if !self.talks.unasked || self.busy() { return false; }
+        self.talks.unasked = false;
+        let asks = self.editor.document.recording && self.settings.name.is_empty();
+        if asks { self.name_form(); }
+        asks
+    }
+    fn name_form(&mut self) { self.dialog = Some(Dialog::Form(Asked::Name, Form::new("Your name").note("It stands beside the changes and comments you make".into()).text("Your name:", &self.settings.name))); }
+    pub(crate) fn takes_name(&mut self, form: &Form) -> Outcome {
+        let name = named(form.typed(0));
+        self.say(true, if name.is_empty() { String::from("Your changes and comments have no name") } else { format!("Your changes and comments are {name}'s from now on") });
+        if name != self.settings.name { self.setting(|settings| settings.name = name); }
+        Outcome::Redraw
     }
     // What was done to the words at the cursor.
     fn changed_here(&self) -> Option<(Stretch, &Change)> { let here = self.editor.change_here()?; Some((here, self.editor.document.change(here.id)?)) }
@@ -153,6 +207,8 @@ impl Screen {
                 match done { Ok(count) => self.say(true, format!("{} Ctrl+U brings {} back", match (count, item) { (1, 14) => String::from("The change is accepted."), (1, _) => String::from("The change is taken back."), (_, 14) => format!("{count} changes are accepted."), _ => format!("{count} changes are taken back.") }, if count == 1 { "it" } else { "them" })), Err(why) => self.say(false, why) }
                 return Outcome::Redraw;
             }
+            16 => { self.records(); return Outcome::Redraw; }
+            17 => { self.name_form(); return Outcome::Redraw; }
             _ => {}
         }
         let Some((id, count)) = self.talking().and_then(|id| Some((id, self.remarks(id)?.said.len()))) else { self.say(false, "There is no comment here"); return Outcome::Redraw };
@@ -262,7 +318,7 @@ impl Screen {
             let done = self.editor.reword(id, nth, &words, &when);
             return self.told(done);
         }
-        let name: String = form.typed(1).trim().chars().filter(|c| !c.is_control()).collect();
+        let name = named(form.typed(1));
         let remark = Remark::new(&name, &when, &words);
         let said = match saying {
             Saying::Answer(id) => match self.editor.answer(id, remark) { Ok(()) => "Answered", Err(why) => return self.asks_again(saying, form, why) },
@@ -401,13 +457,10 @@ impl Screen {
     /// What is said when a step takes out words with all of what a comment is on.
     pub(crate) fn takes_talks(&self, back: Option<bool>, word: bool) -> Option<String> {
         let (editor, cursor) = (&self.editor, self.editor.cursor());
-        if editor.document.comments.is_empty() { return None; }
+        // Where changes are recorded they stay on the words that were taken out.
+        if editor.document.comments.is_empty() || editor.document.recording { return None; }
         let (from, to) = editor.selection().or_else(|| back.map(|back| editor.beside(cursor, back, word)).filter(|to| to.paragraph == cursor.paragraph).map(|to| (cursor.min(to), cursor.max(to))))?;
-        match self.talks.all.iter().filter(|(_, extent)| from <= extent.from && extent.to <= to).count() {
-            0 => None,
-            1 => Some(String::from("Its comment is taken out too. Ctrl+U brings it back")),
-            count => Some(format!("{count} comments are taken out too. Ctrl+U brings them back")),
-        }
+        gone_too(self.talks.all.iter().filter(|(_, extent)| from <= extent.from && extent.to <= to).count())
     }
 }
 

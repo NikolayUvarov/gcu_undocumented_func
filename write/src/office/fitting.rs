@@ -77,7 +77,7 @@ pub fn fitted(document: &Document, to: Format) -> Fitted { fitted_beside(documen
 pub fn fitted_beside(document: &Document, to: Format, taken: &BTreeSet<String>) -> Fitted {
     let mut told = Tells { to, ..Tells::default() };
     let ours = document.source.format == to;
-    let mut other = Document { paragraphs: document.paragraphs.clone(), things: document.things.clone(), last: document.last, containers: document.containers.clone(), originals: document.originals.clone(), comments: document.comments.clone(), ..Document::default() };
+    let mut other = Document { paragraphs: document.paragraphs.clone(), things: document.things.clone(), last: document.last, containers: document.containers.clone(), originals: document.originals.clone(), comments: document.comments.clone(), recording: document.recording, ..Document::default() };
     if !ours {
         other = other.loosened(false);
         for paragraph in &mut other.paragraphs { paragraph.origin = None; }

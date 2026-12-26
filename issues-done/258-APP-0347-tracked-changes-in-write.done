@@ -2,7 +2,7 @@
 
 **Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2026-12-26) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-4.1, MC-11.3, MC-11.5, MC-11.11, MC-12.1, MC-12.3
 
-The tenth part of [258](../issues/258-wysiwyg-document-editor.md), after [258-APP-0346](258-APP-0346-comments-in-write.done): "Tracked changes, accepted or rejected" in its section 4. Recording what is typed here is a task of its own, [258-APP-0348](../issues/258-APP-0348-changes-recorded-while-editing.md).
+The tenth part of [258](../issues/258-wysiwyg-document-editor.md), after [258-APP-0346](258-APP-0346-comments-in-write.done): "Tracked changes, accepted or rejected" in its section 4. Recording what is typed here is a task of its own, [258-APP-0348](258-APP-0348-changes-recorded-while-editing.done).
 
 ## Problem
 
@@ -50,12 +50,12 @@ The tenth part of [258](../issues/258-wysiwyg-document-editor.md), after [258-AP
 - **LibreOffice 24.2.7 and Pandoc 3.1.3** read from the files written anew what they read from the originals, but for the cases named in knowledge [58](../knowledge/58-opendocument-texts-changed-in-place.md) and [59](../knowledge/59-docx-files-changed-in-place.md). The `.docx` parts are valid by ECMA-376's schema.
 - **Built** for x86-64 and AArch64.
 
-**Written, not run yet:** `write_changes_check` in the `edit` suite: a Word text with six changes, seen in the text and on the pages, one accepted and one taken back by keys, an end from the menu and an undo, copies in all kinds of files, all accepted, and the same changes read again from Markdown, `.odt` and `.docx`.
+**In QEMU** (TCG, 4 CPUs), with 258-APP-0348: `write_changes_check` in the `edit` suite: a Word text with five changes, seen in the text and on the pages, one accepted and one taken back by keys, an end from the menu and an undo, copies in all kinds of files, all accepted, and the same changes read again from Markdown, `.odt` and `.docx`.
 
-**Not run:** the other QEMU checks, the whole suites and "host tests" with this commit; AArch64 in QEMU; our files in Word; a real machine.
+**Not run:** the whole suites and "host tests" with this commit; AArch64 in QEMU; our files in Word; a real machine.
 
 **Known limits:**
-- What is typed here is not recorded, even if the file asks for that (258-APP-0348).
+- What is typed here is not recorded, even if the file asks for that; it is since 258-APP-0348.
 - Changes of looks, of margins, of joined cells, and those within contents, controls and text boxes stay in the file and are named, not shown. Those of looks go when all changes are accepted; they cannot be taken back.
 - An `.odt` file has no place for changes of the ends of cells and of whole rows, nor for an end taken out before a table; it does not say that words were moved. The list before the save names them.
 - Where part of a field that leads somewhere was taken out (`1162.docx`), what is left of it is read as another link once that is accepted: `write` goes there and asks before it saves.
@@ -64,4 +64,4 @@ The tenth part of [258](../issues/258-wysiwyg-document-editor.md), after [258-AP
 
 ## Related
 
-- [258](../issues/258-wysiwyg-document-editor.md), [258-APP-0341](258-APP-0341-opendocument-texts-both-ways.done), [258-APP-0342](258-APP-0342-word-texts-both-ways.done), [258-APP-0346](258-APP-0346-comments-in-write.done), [258-APP-0348](../issues/258-APP-0348-changes-recorded-while-editing.md), [258-APP-0349](../issues/258-APP-0349-inner-lists-of-odt-files-that-go-on.md)
+- [258](../issues/258-wysiwyg-document-editor.md), [258-APP-0341](258-APP-0341-opendocument-texts-both-ways.done), [258-APP-0342](258-APP-0342-word-texts-both-ways.done), [258-APP-0346](258-APP-0346-comments-in-write.done), [258-APP-0348](258-APP-0348-changes-recorded-while-editing.done), [258-APP-0349](../issues/258-APP-0349-inner-lists-of-odt-files-that-go-on.md)

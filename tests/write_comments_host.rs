@@ -23,6 +23,8 @@ mod attributes;
 mod blocks;
 #[path = "../write/src/changes.rs"]
 mod changes;
+#[path = "../write/src/recording.rs"]
+mod recording;
 #[path = "../write/src/clip.rs"]
 mod clip;
 #[path = "../write/src/comments.rs"]

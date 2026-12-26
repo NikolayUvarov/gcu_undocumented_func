@@ -86,7 +86,7 @@ pub fn simple(document: &Document, paragraphs: &[Paragraph], range: Range<usize>
 /// Whether a document has what only a file of our own can say.
 pub fn own(document: &Document) -> bool {
     let paragraphs = &document.paragraphs;
-    if !standing(document).is_empty() || any(document) { return true; }
+    if document.recording || !standing(document).is_empty() || any(document) { return true; }
     let looks = |rich: &Rich| rich.runs.iter().any(|run| run.look.marks & (UNDERLINE | RAISED | LOWERED) != 0 || run.look.colour.is_some() || run.look.behind.is_some() || matches!(document.get(run.look.object), Some(Thing::Image { width: 1.., .. })));
     paragraphs.iter().any(|p| p.kind == Kind::Title || p.align != Align::Own || p.page || (!p.raw() && looks(&p.rich))) || !tables(document, paragraphs, 0..paragraphs.len(), 0)
 }
@@ -155,6 +155,7 @@ pub fn settled(document: &Document) -> Document {
     let mut other = Document { paragraphs: document.paragraphs.clone(), things: document.things.clone(), last: document.last, comments: document.comments.clone(), ..Document::default() };
     // Markdown has no place for another file's things.
     if document.things.iter().any(|thing| matches!(thing, Thing::Style(_) | Thing::Kept(_))) { other = other.loosened(false); }
+    other.recording = document.recording;
     other.own = document.own || own(&other);
     // Nor to say that words were moved: they were put in, or taken out.
     for thing in &mut other.things { if let Thing::Change(change) = thing { for hand in [&mut change.came, &mut change.gone].into_iter().flatten() { hand.moved = false; } } }

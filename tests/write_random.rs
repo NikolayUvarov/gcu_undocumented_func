@@ -153,7 +153,7 @@ pub fn commented(dice: &mut Dice, document: &mut Document) {
 pub fn any(seed: u64) -> Document {
     let mut dice = Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
     let own = seed % 4 != 0;
-    let mut document = Document { own, ..Document::default() };
+    let mut document = Document { own, recording: seed % 5 == 0, ..Document::default() };
     let notes: Vec<Id> = (0..dice.roll(3)).map(|nth| document.thing(Thing::Note(format!("n{nth}")))).collect();
     grown(&mut dice, &mut document, &[], own, &notes, 0);
     for &note in &notes { grown(&mut dice, &mut document, &[Frame::Note(note)], own, &notes, 1); }

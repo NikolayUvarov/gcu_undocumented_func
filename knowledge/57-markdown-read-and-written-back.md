@@ -49,6 +49,7 @@ Pandoc 3.1.3 with `--track-changes=all` (2026-12-26, [258-APP-0347](../issues-do
 - **The signs** are `[words]{.insertion author="…" date="…"}`, `[words]{.deletion …}`, and at a paragraph's end `[]{.paragraph-insertion …}` or `[]{.paragraph-deletion …}`.
 - **Both ways:** the marks of words go into a `.docx` file and come back. Those of paragraphs' ends are read from one, and left out when one is made from Markdown.
 - **Words put in and taken out again** come from a `.docx` file as put in only: Pandoc does not look at a `w:del` within a `w:ins`.
+- **There is no sign for "changes are recorded from now on".** `write` says it with a word of its own beside its format's version ([258-APP-0348](../issues-done/258-APP-0348-changes-recorded-while-editing.done)); Pandoc keeps that line as metadata.
 - **Two signs on one stretch** are written one within the other, `[[words]{.deletion …}]{.insertion …}`.
 
 ## Time

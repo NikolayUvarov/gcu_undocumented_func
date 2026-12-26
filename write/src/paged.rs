@@ -100,7 +100,8 @@ impl Screen {
     /// What a step that takes out what is selected, or what is beside the cursor, would take that no page shows. The text
     /// shows it.
     pub(crate) fn unseen_beside(&self, back: Option<bool>, word: bool) -> Option<String> {
-        if !self.pages() { return None; }
+        // Where changes are recorded it stays.
+        if !self.pages() || self.editor.document.recording { return None; }
         let (editor, cursor) = (&self.editor, self.editor.cursor());
         let (from, to) = editor.selection().or_else(|| back.map(|back| editor.beside(cursor, back, word)).filter(|to| to.paragraph == cursor.paragraph).map(|to| (cursor.min(to), cursor.max(to))))?;
         let mut all: Vec<&str> = Vec::new();

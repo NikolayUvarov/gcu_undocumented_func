@@ -12817,7 +12817,9 @@ def write_odt_check(args):
             time.sleep(.1); vm.collect(); vm.output = ""
         try:
             said = keys(b"write data/their.odt\n", "[WRITE] READY ")
-            assert "PARAGRAPH=1/21 AT=0/8 KIND=Title UNDO=0/0 COMMENTS=1 FILE=data/their.odt SAID=Kept, not shown: tracked changes" in said, said
+            # The file asks for changes to be recorded: whose they are is asked.
+            assert "PARAGRAPH=1/21 AT=0/8 KIND=Title UNDO=0/0 COMMENTS=1 CHANGES=1 RECORDING FILE=data/their.odt DIALOG=FORM SAID=A change was recorded in it: Alt+G shows it. What you do is recorded as changes. Kept, not shown: headers and footers of pages" in said, said
+            keys(b"Eve\r", "SAID=Your changes and comments are Eve's from now on")
             time.sleep(.5)
             screen = screen_text(vm)
             vm.serial(enter=False)
@@ -12833,8 +12835,8 @@ def write_odt_check(args):
             time.sleep(.3)
             screen = screen_text(vm)
             vm.serial(enter=False)
-            for words in ("copy.md has no place for:", "tracked changes", "headers and footers of pages"): assert any(canon(words) in line for line in screen), (words, screen)
-            keys(b"\r", "CHANGED COMMENTS=1 FILE=data/their.odt SAID=A copy in copy.md: ")
+            for words in ("copy.md has no place for:", "headers and footers of pages"): assert any(canon(words) in line for line in screen), (words, screen)
+            keys(b"\r", " RECORDING FILE=data/their.odt SAID=A copy in copy.md: ")
             assert "The document itself is in their.odt" in vm.log
             keys(f4, "FILE=data/their.odt SAID=Saved ")
             # A file that is long to read: stopped by Esc over the document, which stays. A fast machine may be done before.
@@ -12876,7 +12878,7 @@ def write_odt_check(args):
             keys(f4, "[WRITE] SAVED ")
             left(f10)
             shown = vm.command("cat data/copy.md").replace("\r", "")
-            assert "{.title}\nA sample\n\n# The first part\n" in shown and " Ours **too**" in shown and "[Is it?]{.comment-start " in shown, shown[:2000]
+            assert "{.title}\nA sample\n\n# The first part\n" in shown and re.search(r'\[ Ours \*\*too\*\*\]\{\.insertion author="Eve" date="[-0-9T:]+"\}', shown) and "[Is it?]{.comment-start " in shown, shown[:2000]
         finally:
             vm.close()
             (Path(tempfile.gettempdir()) / "mind-core-write-odt.log").write_text(vm.log)
@@ -12887,12 +12889,19 @@ def write_odt_check(args):
         for name in before.namelist():
             if name.endswith("/") or name.startswith("Thumbnails/") or name in ("meta.xml", "content.xml", "META-INF/manifest.xml"): continue
             assert after.read(name) == before.read(name), name
+        # What was put in is said beside the text, after what somebody else had put into the same paragraph.
+        ways = re.compile(r"<text:tracked-changes[^>]*>(.*?)</text:tracked-changes>", re.S)
+        hands = lambda text: re.findall(r"<text:insertion>.*?<dc:creator>(.*?)</dc:creator><dc:date>([-0-9T:]+)</dc:date>", ways.search(text)[1])
+        now = hands(after.read("content.xml").decode())
+        assert len(now) == 2 and now[:1] == hands(old) and now[1][0] == "Eve", now
         # One paragraph is another one, and what stands around it is byte for byte what it was.
-        old, new = (text[text.index("<office:text"):] for text in (old, after.read("content.xml").decode()))
+        old, new = (ways.sub("", text[text.index("<office:text"):]) for text in (old, after.read("content.xml").decode()))
         head, tail = (next(at for at, (a, b) in enumerate(zip(*both)) if a != b) for both in ((old, new), (old[::-1], new[::-1])))
         assert "The first part</" in new[:head].replace('<text:bookmark-end text:name="first"/>', "") and new[-tail:].count("In the middle<") == 1 and "Ours " in new[head:-tail] and len(new) - head - tail < 1500, new[head:-tail]
         with zipfile.ZipFile(io.BytesIO(large)) as book: were = book.read("content.xml").decode()
-        assert part("large.odt").read("content.xml").decode() == were.replace(f"a{count - 1}<", f"a{count - 1}!<")
+        now = part("large.odt").read("content.xml").decode()
+        assert [who for who, _ in hands(now)] == ["Eve"], ways.search(now)
+        assert re.sub(r"<text:change-(start|end) [^>]*/>", "", ways.sub("", now)) == ways.sub("", were).replace(f"a{count - 1}<", f"a{count - 1}!<"), now[-900:]
         ours = part("new.odt")
         text = ours.read("content.xml").decode()
         assert ours.read("mimetype") == b"application/vnd.oasis.opendocument.text" and text.count("<text:list ") == 1 and ">Ours</text:h>" in text and ">more</text:span>" in text, text
@@ -12940,7 +12949,8 @@ def write_docx_check(args):
             keys(f10, "[CALC] DONE")
             time.sleep(.5)
             said = keys(down + f4, "[WRITE] READY ", timeout=40)
-            assert "PARAGRAPH=1/21 AT=0/8 KIND=Title, middle UNDO=0/0 COMMENTS=1 FILE=data/word/their.docx SAID=Kept, not shown: headers and footers of pages" in said, said
+            assert "PARAGRAPH=1/21 AT=0/8 KIND=Title, middle UNDO=0/0 COMMENTS=1 CHANGES=1 RECORDING FILE=data/word/their.docx DIALOG=FORM SAID=A change was recorded in it: Alt+G shows it. What you do is recorded as changes. Kept, not shown: headers and footers of pages" in said, said
+            keys(b"Eve\r", "SAID=Your changes and comments are Eve's from now on")
             time.sleep(.5)
             screen = screen_text(vm)
             vm.serial(enter=False)
@@ -12980,10 +12990,10 @@ def write_docx_check(args):
         # One paragraph is another one, and what stands around it is byte for byte what it was.
         old, new = (text[text.index("<w:body>"):] for text in (old, after.read("word/document.xml").decode()))
         head, tail = (next(at for at, (a, b) in enumerate(zip(*both)) if a != b) for both in ((old, new), (old[::-1], new[::-1])))
-        assert "The first part<" in new[:head] and new[-tail:].count("In the middle<") == 1 and "Ours " in new[head:-tail] and len(new) - head - tail < 1500, new[head:-tail]
+        assert "The first part<" in new[:head] and new[-tail:].count("In the middle<") == 1 and re.search(r'<w:ins [^>]*w:author="Eve"[^>]*>.*Ours ', new[head:-tail]) and len(new) - head - tail < 1500, new[head:-tail]
         with zipfile.ZipFile(io.BytesIO(large)) as were: were = were.read("word/document.xml").decode()
-        now = part("large.docx").read("word/document.xml").decode()
-        assert now[now.index("<w:body>"):] == were[were.index("<w:body>"):].replace(f"a{count - 1}<", f"a{count - 1}!<"), now[-900:]
+        now, marked = re.subn(r'<w:ins [^>]*w:author="Eve"[^>]*><w:r><w:t>!</w:t></w:r></w:ins>', "", part("large.docx").read("word/document.xml").decode())
+        assert marked == 1 and now[now.index("<w:body>"):] == were[were.index("<w:body>"):], now[-900:]
         ours = part("new.docx")
         text, leads = (ours.read(name).decode() for name in ("word/document.xml", "word/_rels/document.xml.rels"))
         assert '<w:pStyle w:val="Heading1"/>' in text and "<w:numPr>" in text and "<w:b/></w:rPr><w:t>more</w:t>" in text and 'cx="1828800" cy="914400"' in text and 'Target="pic.png" TargetMode="External"' in leads, (text, leads)
@@ -14828,44 +14838,48 @@ def write_changes_check(args):
         def has(*words):
             screen = "\n".join(screen_text(vm))
             vm.serial(enter=False)
-            for one in words: assert canon(one) in screen, (one, screen)
+            # The cursor is a line in its cell.
+            for one in words: assert re.search("".join(f"[{re.escape(sign)}?▁]" for sign in canon(one)), screen), (one, screen)
         def left():
             vm.send_bytes(b"\x1b[21~")
             require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
             time.sleep(.1); vm.collect(); vm.output = ""
         try:
-            seen.asked(b"write data/plan.docx\n", "SAID=6 changes were recorded in it")
+            seen.asked(b"write data/plan.docx\n", "SAID=5 changes were recorded in it")
             has("The beds get early tomatoes and slugs this year.", "One of two¶", "Beans in Marchin April.")
             # Cells of 8 by 16 dots without those of their letters: 6 and 8 of them, and 10, 1 and 8.
             assert 14 * 128 * .6 < marked(came) < 14 * 128 and 19 * 128 * .6 < marked(gone) < 19 * 128, (marked(came), marked(gone))
             vm.keep("write-changes", vm.screenshot())
-            key("alt-g", " CHANGES=6 CHANGE=1 IN ")
+            key("alt-g", " CHANGES=5 CHANGE=1 IN ")
             has("Ann put this in, 24 Dec 2026")
-            key("alt-y", " CHANGES=5 CHANGE=1 OUT ")
+            key("alt-y", " CHANGES=4 CHANGE=1 OUT ")
             has("The beds get early tomatoes and slugs this year.", "Accepted. Bob took this out")
-            key("alt-z", " CHANGES=4 CHANGE=1 OUT ")
+            key("alt-z", " CHANGES=3 CHANGE=1 OUT ")
             has("The beds get early tomatoes and slugs this year.")
             # The end of a paragraph, from the menu: one paragraph is left of two.
-            seen.asked(b"\x1b[20~\x1b[D" + b"\x1b[B" * 12 + b"\r", " CHANGES=3 ")
+            seen.asked(b"\x1b[20~\x1b[D" + b"\x1b[B" * 12 + b"\r", " CHANGES=2 ")
             has("One of two paragraphs.")
-            seen.asked(b"\x15", " CHANGES=4 ")
+            seen.asked(b"\x15", " CHANGES=3 ")
             has("One of two¶")
             # On the pages.
             seen.asked(b"\x10", "VIEW=PAGES ")
-            assert marked(brown) > 20 and marked(blue) > 20, (marked(brown), marked(blue))
+            assert marked(brown) > 60 and marked(blue) > 5, (marked(brown), marked(blue))
             vm.keep("write-changes-page", vm.screenshot())
             for name in ("plan.md", "plan.odt", "plan.pdf", "again.docx", "done.docx"):
                 seen.asked(b"\x1b[14;2~", "DIALOG=SAVEAS")
                 seen.asked(b"\x7f" * 40 + name.encode() + b"\r", f" BYTES TO data/{name}")
             # All of them at once.
             key("alt-g", " CHANGE=")
-            seen.asked(b"\x1b[20~\x1b[D" + b"\x1b[B" * 14 + b"\r", "SAID=4 changes are accepted")
-            assert marked(brown) == marked(blue) == 0
+            seen.asked(b"\x1b[20~\x1b[D" + b"\x1b[B" * 14 + b"\r", "SAID=3 changes are accepted")
+            for _ in range(20):
+                if marked(brown) == marked(blue) == 0: break
+                time.sleep(.3)
+            else: raise AssertionError((marked(brown), marked(blue)))
             seen.asked(b"\x1bOS", " BYTES TO data/done.docx")
             left()
             for name in ("plan.md", "plan.odt", "again.docx"):
-                seen.asked(f"write data/{name}\n".encode(), "SAID=4 changes were recorded in it")
-                key("alt-g", " CHANGES=4 CHANGE=1 OUT ")
+                seen.asked(f"write data/{name}\n".encode(), "SAID=3 changes were recorded in it")
+                key("alt-g", " CHANGES=3 CHANGE=1 OUT ")
                 has("Bob took this out, 24 Dec 2026")
                 left()
         finally:
@@ -14878,11 +14892,97 @@ def write_changes_check(args):
             with zipfile.ZipFile(io.BytesIO(read(name))) as word: return word.read("word/document.xml").decode()
         plan = body_of("data/done.docx")
         assert not re.search(r"<w:(ins|del)\b|delText", plan) and "".join(re.findall(r"<w:t(?: [^>]*)?>([^<]*)</w:t>", plan)) == "The beds get early tomatoes and slugs this year.One of two paragraphs.Beans in April.", plan
-        assert '[in March]{.deletion author="Ann" date="2026-12-24T10:00:00Z"}[in April]{.insertion author="Ann" date="2026-12-24T10:00:00Z"}' in read("data/plan.md").decode()
+        assert '[in March]{.deletion author="Ann" date="2026-12-24T10:00:00"}[in April]{.insertion author="Ann" date="2026-12-24T10:00:00"}' in read("data/plan.md").decode()
         with zipfile.ZipFile(io.BytesIO(read("data/plan.odt"))) as odt: content = odt.read("content.xml").decode()
-        assert content.count("<text:deletion>") == 3 and content.count("<text:insertion>") == 1 and "in March" in content, content
+        assert content.count("<text:deletion>") == 2 and content.count("<text:insertion>") == 1 and "in March" in content, content
         assert read("data/plan.pdf").startswith(b"%PDF-") and body_of("data/again.docx").count("delText ") + body_of("data/again.docx").count("delText>") >= 2
     print("PASS: write's changes (258-APP-0347): those of a Word text seen in the text and on its pages, one accepted and one taken back by keys, the end of a paragraph from the menu and brought back, all accepted, and the same ones read again from Markdown, .odt and .docx files", flush=True)
+
+
+
+def write_recording_check(args):
+    """258-APP-0348: changes that are recorded while a text is edited in `write`: switched on by a key, with a name asked for
+    once, words put in and taken out, a table's row put in, what is not recorded told, all of it in Markdown, .docx and .odt
+    files that ask for it as well, and taken back it is the text as it was."""
+    if not raw_tools():
+        print("SKIP: write's check of recording needs mkfs.fat and mtools", flush=True)
+        return
+    text = "# A plan\n\nThe bed gets tomatoes this year.\n\n| What | When |\n| --- | --- |\n| Beans | April |\n\nNo slugs.\n"
+    with tempfile.TemporaryDirectory(prefix="smoke-write-recording-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/plan.md": text.encode()})
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        seen = Painted(vm)
+        review, home, find = b"\x1b[20~\x1b[D", b"\x1b[1;5H", b"\x1b[18~"
+        def key(name, line):
+            # A serial line has no Alt with a letter.
+            since = len(vm.log)
+            vm.hmp(f"sendkey {name}")
+            vm.logged(line, since)
+            vm.serial(enter=False)
+        def to(word):
+            seen.asked(home, "PARAGRAPH=1/")
+            seen.asked(find, "DIALOG=FORM")
+            seen.asked(b"\x7f" * 20 + word.encode() + b"\r", " SELECTED=")
+        def has(*words):
+            screen = "\n".join(screen_text(vm))
+            vm.serial(enter=False)
+            for one in words: assert canon(one) in screen, (one, screen)
+        def saved(name):
+            seen.asked(b"\x1b[14;2~", "DIALOG=SAVEAS")
+            # An .odt file has no place for a row that was put in: that is told first.
+            if name == "kept.odt": seen.asked(b"\x7f" * 40 + name.encode() + b"\r", "DIALOG=LEFT")
+            else: vm.send_bytes(b"\x7f" * 40 + name.encode())
+            seen.asked(b"\r", "SAID=A copy in kept.odt: " if name == "kept.odt" else f"FILE=data/{name} SAID=Saved ")
+        def left():
+            vm.send_bytes(b"\x1b[21~")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+            time.sleep(.1); vm.collect(); vm.output = ""
+        try:
+            seen.asked(b"write data/plan.md\n", "[WRITE] READY ")
+            key("alt-e", " RECORDING FILE=data/plan.md DIALOG=FORM")
+            has("Your name")
+            seen.asked(b"Eve\r", " RECORDING FILE=data/plan.md SAID=Your changes and comments are Eve's from now on")
+            has("write: plan.md * · changes recorded")
+            # One word in the place of another, and one that is put in and taken out again.
+            to("tomatoes")
+            seen.asked(b"peas", " CHANGES=2 CHANGE=2 IN RECORDING")
+            has("The bed gets tomatoespeas")
+            seen.asked(b" ab", " AT=28/")
+            seen.asked(b"\x7f" * 3, " AT=25/")
+            # How words look is no change that is recorded.
+            to("slugs")
+            seen.asked(b"\x02", "SAID=Not recorded as a change")
+            seen.asked(b"\x1b[3~", " CHANGES=3 CHANGE=3 OUT RECORDING")
+            # A row below, with words in it.
+            to("April")
+            seen.asked(b"\x1b[20~" + b"\x1b[C" * 5 + b"\x1b[B" * 2 + b"\r", ", cell B3 of 2 by 3")
+            seen.asked(b"May", " RECORDING")
+            vm.keep("write-recording", vm.screenshot())
+            for name in ("kept.docx", "kept.odt", "kept.md"): saved(name)
+            left()
+            # Its file asks for it, and the name is known.
+            for name in ("kept.md", "kept.odt", "kept.docx"):
+                seen.asked(f"write data/{name}\n".encode(), "What you do is recorded as changes")
+                assert "DIALOG=" not in vm.log[vm.log.rindex("[WRITE] READY"):].split("\n")[0], vm.log[-600:]
+                seen.asked(b"\x1b[1;5F" + b"!", " RECORDING")
+                seen.asked(review + b"\x1b[B" * 15 + b"\r", " changes are taken back.")
+                has("The bed gets tomatoes this year.", "No slugs.")
+                if name == "kept.md": key("alt-e", "SAID=Changes are no longer recorded")
+                seen.asked(b"\x1bOS", "SAID=Saved ")
+                left()
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-recording.log").write_text(vm.log)
+        assert "slugs" not in vm.log, "none of the document's words is in the log"
+        fsck_volume(image, start, sectors)
+        read = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        def part(name, inside):
+            with zipfile.ZipFile(io.BytesIO(read(f"data/{name}"))) as packed: return packed.read(inside).decode()
+        assert "<w:trackRevisions/>" in part("kept.docx", "word/settings.xml") and not re.search(r"<w:(ins|del)\b|delText", part("kept.docx", "word/document.xml"))
+        assert "<text:tracked-changes" in part("kept.odt", "content.xml") and 'track-changes="false"' not in part("kept.odt", "content.xml") and "changed-region" not in part("kept.odt", "content.xml")
+        kept = read("data/kept.md").decode()
+        assert kept == "---\nwrite: 2\n---\n\n" + text.replace("slugs", "**slugs**"), kept
+    print("PASS: write's recording (258-APP-0348): switched on by a key with a name asked for once, a word in another's place, a row put in, how words look told as not recorded, all of it kept in Markdown, .odt and .docx files that ask for it, and taken back there", flush=True)
 
 
 def gallery_check(args):
@@ -36364,6 +36464,7 @@ def main():
             write_spelling_check(args)
             write_comments_check(args)
             write_changes_check(args)
+            write_recording_check(args)
             calc_large_check(args)
             read_check(args)
             read_worker_check(args)

@@ -10,6 +10,7 @@ pub mod attributes;
 pub mod blocks;
 pub mod cards;
 pub mod changes;
+pub mod recording;
 pub mod checking;
 pub mod clip;
 pub mod comments;

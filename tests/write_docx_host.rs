@@ -32,6 +32,8 @@ mod attributes;
 mod blocks;
 #[path = "../write/src/changes.rs"]
 mod changes;
+#[path = "../write/src/recording.rs"]
+mod recording;
 #[path = "../write/src/clip.rs"]
 mod clip;
 #[path = "../write/src/comments.rs"]
@@ -324,6 +326,59 @@ fn changes_are_read_and_written() {
 }
 
 #[test]
+fn the_file_says_whether_changes_are_recorded() {
+    let document = Document { paragraphs: vec![Paragraph::default()], recording: true, ..Document::default() };
+    let new = made(&document).bytes;
+    let settings = |bytes: &[u8]| { let text = part(bytes, "word/settings.xml"); text[text.find("<w:settings").unwrap()..].split_once('>').unwrap().1.trim_end_matches("</w:settings>").to_string() };
+    assert!(settings(&new).starts_with("<w:trackRevisions/><w:defaultTabStop"));
+    assert!(opened(&new).unwrap().recording);
+    let turned = |bytes: &[u8], on: bool| { let mut document = opened(bytes).unwrap(); document.recording = on; let written = made(&document); assert!(written.left.is_empty() && written.lost.is_none()); assert_eq!(opened(&written.bytes).unwrap().recording, on); written.bytes };
+    assert!(settings(&turned(&new, false)).starts_with("<w:defaultTabStop"));
+    // At its place among those of the file, which stay; what is said already is left as it is.
+    let said = |inside: &str| with(&new, &[("word/settings.xml", &format!("<w:settings xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">{inside}</w:settings>"))]);
+    let around = |inside: &str| said(&format!("<w:zoom w:percent=\"90\"/><w:mailMerge><w:query/><w:view/></w:mailMerge>{inside}<w:doNotTrackMoves/><w:compat/>"));
+    for (off, on) in [("", "<w:trackRevisions/>"), ("<w:trackRevisions w:val=\"0\"/>", "<w:trackRevisions/>"), ("<w:trackRevisions w:val=\"false\"/>", "<w:trackRevisions/>")] {
+        assert!(!opened(&around(off)).unwrap().recording);
+        assert_eq!(settings(&turned(&around(off), true)), settings(&around(on)));
+        assert_eq!(settings(&turned(&around(off), false)), settings(&around(off)));
+    }
+    assert_eq!(settings(&turned(&around("<w:trackRevisions w:val=\"true\"></w:trackRevisions>"), false)), settings(&around("")));
+    assert_eq!(settings(&turned(&said("<w:compat/>"), true)), "<w:trackRevisions/><w:compat/>");
+    // A file without settings gets them, and one whose settings cannot be read says that it cannot.
+    let bare = |bytes: &[u8]| { let relations = part(bytes, "word/_rels/document.xml.rels"); let at = relations.find("<Relationship Id=\"rId2\"").unwrap(); let end = at + relations[at..].find("/>").unwrap() + 2; with(bytes, &[("word/_rels/document.xml.rels", &[&relations[..at], &relations[end..]].concat())]) };
+    assert!(!opened(&bare(&new)).unwrap().recording);
+    let given = turned(&bare(&new), true);
+    assert!(part(&given, "word/_rels/document.xml.rels").contains("/relationships/settings\" Target=\"/word/settings2.xml\"") && part(&given, "[Content_Types].xml").contains("PartName=\"/word/settings2.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml\""));
+    let mut odd = opened(&with(&new, &[("word/settings.xml", "")])).unwrap();
+    odd.recording = true;
+    assert_eq!(made(&odd).left, [("whether changes are recorded".to_string(), 1)]);
+}
+
+#[test]
+fn rows_say_what_was_done_to_them() {
+    let cell = |row: u32, column: u16| Frame::Cell(Cell { table: 1, row, column, down: 1, across: 1, head: false, align: Align::Own, face: 0 });
+    let mut document = Document { last: 1, ..Document::default() };
+    let hand = |who: &str| Some(Hand { who: who.into(), when: "2026-12-26T10:00:00".into(), moved: false });
+    let ids = [Change { came: hand("Ann"), gone: None }, Change { came: None, gone: hand("Bob") }, Change { came: hand("Ann"), gone: hand("Bob") }].map(|change| document.thing(Thing::Change(change)));
+    // Put in, taken out, put in and taken out, and one with a cell nobody touched.
+    for (row, (one, end)) in [(ids[0], ids[0]), (ids[1], ids[1]), (ids[2], ids[1]), (ids[0], 0)].into_iter().enumerate() {
+        for column in 0..2 { let mut p = Paragraph { within: vec![cell(row as u32, column)], end, ..Paragraph::default() }; p.rich.push("a", Look { change: one, ..Look::default() }); document.paragraphs.push(p); }
+    }
+    document.paragraphs.push(Paragraph::default());
+    let written = made(&document);
+    assert!(written.lost.is_none() && written.left.is_empty());
+    let text = part(&written.bytes, "word/document.xml");
+    let rows: Vec<String> = text.split("<w:tr>").skip(1).map(|row| row.split("<w:tc>").next().unwrap().split(" w:id=\"").map(|part| part.split_once("\" ").map_or(part, |(_, more)| more)).collect::<Vec<_>>().join(" ")).collect();
+    let told = |what: &str, who: &str| format!("<w:trPr><w:{what} w:author=\"{who}\" w:date=\"2026-12-26T10:00:00Z\"/></w:trPr>");
+    assert_eq!(rows, [told("ins", "Ann"), told("del", "Bob"), told("del", "Bob"), String::new()]);
+    // Read again and written anew, they say it once.
+    let mut again = opened(&written.bytes).unwrap();
+    for p in &mut again.paragraphs { p.origin = None; }
+    let anew = part(&made(&again).bytes, "word/document.xml");
+    assert_eq!((anew.matches("<w:trPr><w:ins ").count(), anew.matches("<w:trPr><w:del ").count()), (1, 2), "{anew}");
+}
+
+#[test]
 fn files_of_other_programs() {
     let run = |words: &str| format!("<w:r><w:t xml:space=\"preserve\">{words}</w:t></w:r>");
     // Word's: a word in several runs, a link and a control in it, a field in five runs, a field in one, and words that were deleted.
@@ -501,6 +556,7 @@ fn any_document_is_written_and_read_again() {
         let again = opened(&written.bytes).unwrap();
         let more = made(&again);
         assert!(more.lost.is_none() && more.left.is_empty(), "seed {seed} {:?}", more.left);
+        assert_eq!(again.recording, document.recording, "seed {seed}");
         for name in ["word/document.xml", "word/styles.xml"] { assert_eq!(part(&more.bytes, name), part(&written.bytes, name), "seed {seed}"); }
         // The same without what the file has of it.
         let mut anew = again.clone();
@@ -673,6 +729,25 @@ fn files_are_settled() {
             std::fs::write(format!("{to}/{nth:04}.{name}.docx"), &written.bytes).unwrap();
         }
     }
+}
+
+/// MIND_FILES, MIND_TO: each file once changes are recorded in it, or no longer: nothing else of it is another one.
+#[test]
+#[ignore]
+fn files_are_switched() {
+    let (mut all, mut on) = (0, 0);
+    for (nth, path) in std::fs::read_to_string(std::env::var("MIND_FILES").unwrap()).unwrap().lines().enumerate() {
+        let Ok(mut document) = opened(&std::fs::read(path).unwrap()) else { continue };
+        document.recording = !document.recording;
+        let written = match docx::write(&document, None, NONE) { Ok(written) => written, Err(why) => { println!("{path}: {why}"); continue } };
+        all += 1;
+        on += usize::from(!document.recording);
+        let again = opened(&written.bytes);
+        let told = again.as_ref().is_ok_and(|again| again.recording == document.recording && again.same(&document));
+        if !told || written.lost.is_some() || !written.left.is_empty() { println!("{path}: lost {:?} left {:?} {}", written.lost, written.left, again.err().unwrap_or("")); }
+        if let Ok(to) = std::env::var("MIND_TO") { std::fs::write(format!("{to}/{nth:04}.docx"), &written.bytes).unwrap(); }
+    }
+    println!("{all} files, {on} of them recorded changes");
 }
 
 /// MIND_FILES, MIND_TO: the words of each file as a text of its own.

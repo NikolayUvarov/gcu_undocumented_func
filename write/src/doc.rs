@@ -142,7 +142,7 @@ pub struct Marked { pub origin: Origin, pub at: usize, pub comment: Id, pub name
 
 /// The file a document was read from, for what of it stays as it was. In an archive `text` is the document in it, or several, one after another.
 #[derive(Clone, Debug, Default)]
-pub struct Source { pub format: Format, /** The archive. */ pub package: Vec<u8>, /** What the file has beside its text. */ pub beside: Left, /** Parts of `text` that are no blocks: those before all of them in an `.odt` file; in a `.docx` file what stands before and after the text, and the footnotes and the endnotes, which are parts of their own there. */ pub ahead: Vec<Range<usize>>, /** What a block has that would be lost if it was written anew. */ pub fragile: Vec<(usize, String)>, pub text: String, /** It said it was of our own format. */ pub own: bool, pub blocks: Vec<Block>, pub definitions: Vec<Definition>, /** The marks of its comments, in its order. */ pub marks: Vec<Marked>, /** Where the words of each comment began and ended when it was read. */ pub stood: BTreeMap<Id, [(Origin, usize); 2]> }
+pub struct Source { pub format: Format, /** The file asks for changes to be recorded. */ pub recording: bool, /** The archive. */ pub package: Vec<u8>, /** What the file has beside its text. */ pub beside: Left, /** Parts of `text` that are no blocks: those before all of them in an `.odt` file; in a `.docx` file what stands before and after the text, and the footnotes and the endnotes, which are parts of their own there. */ pub ahead: Vec<Range<usize>>, /** What a block has that would be lost if it was written anew. */ pub fragile: Vec<(usize, String)>, pub text: String, /** It said it was of our own format. */ pub own: bool, pub blocks: Vec<Block>, pub definitions: Vec<Definition>, /** The marks of its comments, in its order. */ pub marks: Vec<Marked>, /** Where the words of each comment began and ended when it was read. */ pub stood: BTreeMap<Id, [(Origin, usize); 2]> }
 
 #[derive(Clone, Debug, Default)]
 pub struct Document {
@@ -150,6 +150,8 @@ pub struct Document {
     pub things: Vec<Thing>,
     /// The file is of `write`'s own format, with what Markdown has no words for.
     pub own: bool,
+    /// What is done to it is recorded as changes.
+    pub recording: bool,
     pub source: Source,
     /// The last number given to a container.
     pub last: Id,

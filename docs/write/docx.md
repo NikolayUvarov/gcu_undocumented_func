@@ -74,7 +74,11 @@ The rules are those of `.odt` files:
   when all changes are accepted. `write` cannot take them back: what stood there before is not looked at.
 - Changes within contents, pictures, controls and text boxes, which are kept as things, stay with them. Those in a program's text are
   shown as if they were accepted. The line below the page names such changes when the file is opened.
-- The setting that Word is to record changes (`w:trackRevisions`) stays in the file. What is typed in `write` is not recorded.
+- **Whether changes are recorded** (258-APP-0348) is `w:trackRevisions` in the settings (`word/settings.xml`): with it `write` records
+  what is done, and a switch puts it at its place among the settings or takes it out. The other settings keep their bytes. A file
+  without settings gets a part of its own for it. Word's switches for single kinds of changes (`w:revisionView`) are not looked at.
+- **A row in which all words and all ends were put in or taken out by one hand** gets `w:ins` or `w:del` of its own in `w:trPr`, so that
+  Word and LibreOffice take it away as a whole.
 
 A new file has A4 pages, Calibri at 11 points, and styles under the names Word gives its own.
 

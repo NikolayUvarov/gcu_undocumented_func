@@ -86,8 +86,7 @@ fn list(dir: &str) -> Result<Vec<Entry>, String> {
 enum Came { Key(Key), Pointer(Pointer), /** The window was closed (000-APP-0323). */ Close }
 // A little of what is to be kept for a crash.
 fn keep(screen: &mut Screen, own: &mut Option<Directory>) -> Kept {
-    let Some(own) = own else { return Kept::default() };
-    let kept = screen.keep(mind::time::uptime_ms(), own);
+    let kept = match own { Some(own) => screen.keep(mind::time::uptime_ms(), own), None => Kept { shown: screen.asks_name(), ..Kept::default() } };
     for told in &kept.told { mind::println!("[WRITE] {}", told); }
     if kept.shown { mind::println!("[WRITE] {}", screen.status()); }
     kept

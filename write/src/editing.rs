@@ -18,7 +18,9 @@ pub struct Place { pub paragraph: usize, pub at: usize }
 pub struct Selected { pub cursor: Place, pub anchor: Option<Place> }
 
 /// A stretch of paragraphs that was replaced; `step`: what is taken back at once.
-struct Change { first: usize, was: Vec<Paragraph>, now: usize, step: u64, before: Selected, after: Selected, /** The document's states before and after it. */ states: (u64, u64), /** A comment that was another one, or none, instead of paragraphs. */ said: Option<(Id, Option<Comment>)> }
+struct Change { first: usize, was: Vec<Paragraph>, now: usize, step: u64, before: Selected, after: Selected, /** The document's states before and after it. */ states: (u64, u64), /** What was another one instead of paragraphs. */ other: Option<Other> }
+/// A comment, or that there was none, and whether changes are recorded.
+enum Other { Said(Id, Option<Comment>), Recording(bool) }
 
 /// What goes on as one step while nothing else comes between.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,6 +51,10 @@ pub struct Editor {
     how: How,
     // Where the last step left the cursor: from elsewhere typing begins another one.
     left: Selected,
+    /// Who does what is recorded, and when.
+    pub hand: Hand,
+    // Something was done that is not recorded, though what is done should be.
+    pub(crate) missed: bool,
     // Notes that the step took paragraphs of.
     gone: Vec<Id>,
     // The last changes of the document: its version after each, the first paragraph changed, how many there were and how many there are now.
@@ -106,7 +112,7 @@ impl Editor {
         // What the file says of itself is not where one begins.
         let first = document.paragraphs.iter().position(|p| !matches!(p.kind, Kind::Matter | Kind::Kept)).unwrap_or(0);
         let selected = Selected { cursor: Place { paragraph: first, at: 0 }, anchor: None };
-        Self { document, selected, typing: None, done: Vec::new(), undone: Vec::new(), version: 0, state: 0, saved: 0, step: 0, how: How::Other, left: selected, gone: Vec::new(), changes: VecDeque::new() }
+        Self { document, selected, typing: None, done: Vec::new(), undone: Vec::new(), version: 0, state: 0, saved: 0, step: 0, how: How::Other, left: selected, hand: Hand::default(), missed: false, gone: Vec::new(), changes: VecDeque::new() }
     }
 
     // --- Where one is ---
@@ -201,7 +207,7 @@ impl Editor {
                     for place in core::iter::once(&mut selected.cursor).chain(selected.anchor.as_mut()) { if place.paragraph == nth && place.at > rich.text.len() { place.at -= (place.at - rich.text.len()).min(range.len()); } }
                 }
                 other.rich = rich;
-                self.put(nth..nth + 1, alloc::vec![other]);
+                self.lay(nth..nth + 1, alloc::vec![other]);
                 self.selected = selected;
             }
         }
@@ -218,8 +224,11 @@ impl Editor {
         done
     }
 
-    /// A stretch of paragraphs replaced. Those that come out other than they were are no longer the file's.
-    pub(crate) fn put(&mut self, range: Range<usize>, mut by: Vec<Paragraph>) {
+    /// A stretch of paragraphs replaced, in a way that no change says.
+    pub(crate) fn put(&mut self, range: Range<usize>, by: Vec<Paragraph>) { let version = self.version; self.lay(range, by); self.missed |= self.document.recording && self.version != version; }
+    /// A stretch of paragraphs replaced; what is to be recorded of it is said in them. Those that come out other than they were
+    /// are no longer the file's.
+    pub(crate) fn lay(&mut self, range: Range<usize>, mut by: Vec<Paragraph>) {
         let old = &self.document.paragraphs[range.clone()];
         let was: BTreeMap<(usize, usize), &Paragraph> = old.iter().filter_map(|p| p.origin.map(|origin| ((origin.block, origin.nth), p))).collect();
         for paragraph in &mut by { if let Some(origin) = paragraph.origin { if was.get(&(origin.block, origin.nth)).is_none_or(|was| !unspoken(was, paragraph)) { paragraph.origin = None; } } }
@@ -238,12 +247,12 @@ impl Editor {
         let states = (self.state, state);
         self.state = state;
         // Within what the step has changed already, only its size is another one.
-        if let Some(change) = self.done.last_mut().filter(|change| change.step == self.step && change.said.is_none() && change.first <= first && range.end <= change.first + change.now) {
+        if let Some(change) = self.done.last_mut().filter(|change| change.step == self.step && change.other.is_none() && change.first <= first && range.end <= change.first + change.now) {
             change.now = change.now - range.len() + now;
             change.states.1 = state;
             return;
         }
-        self.kept_back(Change { first, was, now, step: self.step, before: self.selected, after: self.selected, states, said: None });
+        self.kept_back(Change { first, was, now, step: self.step, before: self.selected, after: self.selected, states, other: None });
     }
     // A change remembered; the oldest ones go when they are too many.
     fn kept_back(&mut self, change: Change) {
@@ -264,7 +273,16 @@ impl Editor {
         let states = (self.state, self.version + 1);
         (self.version, self.undone, self.state) = (states.1, Vec::new(), states.1);
         self.notes_change(states.1, 0, 0, 0);
-        self.kept_back(Change { first: 0, was: Vec::new(), now: 0, step: self.step, before: self.selected, after: self.selected, states, said: Some((id, was)) });
+        self.kept_back(Change { first: 0, was: Vec::new(), now: 0, step: self.step, before: self.selected, after: self.selected, states, other: Some(Other::Said(id, was)) });
+    }
+    /// Whether changes are recorded from now on becomes another thing.
+    pub(crate) fn told_to_record(&mut self, on: bool) {
+        if self.document.recording == on { return; }
+        self.document.recording = on;
+        let states = (self.state, self.version + 1);
+        (self.version, self.undone, self.state) = (states.1, Vec::new(), states.1);
+        self.notes_change(states.1, 0, 0, 0);
+        self.kept_back(Change { first: 0, was: Vec::new(), now: 0, step: self.step, before: self.selected, after: self.selected, states, other: Some(Other::Recording(!on)) });
     }
 
     /// The same document as it was when it was left, not saved, in the place of what the file has: one step. A paragraph that
@@ -274,7 +292,7 @@ impl Editor {
             let document = &mut editor.document;
             // From another state of the file its styles may be others.
             let same = other.things.starts_with(&document.things) && other.last >= document.last;
-            let Document { mut paragraphs, mut things, last, own, mut containers, mut originals, mut comments, .. } = if same { other } else { other.loosened(true) };
+            let Document { mut paragraphs, mut things, last, own, recording, mut containers, mut originals, mut comments, .. } = if same { other } else { other.loosened(true) };
             if same { (document.things, document.last) = (things, last); document.containers.append(&mut containers); document.originals.append(&mut originals); } else {
                 // The numbers are given anew.
                 let (more, from) = (document.last, document.things.len() as Id);
@@ -298,8 +316,9 @@ impl Editor {
             }
             document.own |= own;
             let all = 0..document.paragraphs.len();
-            editor.put(all, paragraphs);
+            editor.lay(all, paragraphs);
             for (id, comment) in comments { editor.tell(id, Some(comment)); }
+            editor.told_to_record(recording);
             editor.gone.clear();
             (editor.selected, editor.typing) = (Selected { cursor, anchor: None }, None);
             Ok(())
@@ -328,12 +347,15 @@ impl Editor {
         let Some(step) = (if again { &self.undone } else { &self.done }).last().map(|change| change.step) else { return false };
         while let Some(change) = (if again { &mut self.undone } else { &mut self.done }).pop_if(|change| change.step == step) {
             let now = change.was.len();
-            let said = change.said.map(|(id, comment)| (id, match comment { Some(comment) => self.document.comments.insert(id, comment), None => self.document.comments.remove(&id) }));
+            let other = change.other.map(|other| match other {
+                Other::Said(id, comment) => Other::Said(id, match comment { Some(comment) => self.document.comments.insert(id, comment), None => self.document.comments.remove(&id) }),
+                Other::Recording(on) => Other::Recording(core::mem::replace(&mut self.document.recording, on)),
+            });
             let was: Vec<Paragraph> = self.document.paragraphs.splice(change.first..change.first + change.now, change.was).collect();
             self.notes_change(self.version + 1, change.first, change.now, now);
             self.selected = if again { change.after } else { change.before };
             self.state = if again { change.states.1 } else { change.states.0 };
-            (if again { &mut self.done } else { &mut self.undone }).push(Change { first: change.first, was, now, said, step: change.step, before: change.before, after: change.after, states: change.states });
+            (if again { &mut self.done } else { &mut self.undone }).push(Change { first: change.first, was, now, other, step: change.step, before: change.before, after: change.after, states: change.states });
         }
         self.version += 1;
         (self.typing, self.how) = (None, How::Other);
@@ -359,19 +381,20 @@ impl Editor {
         let Place { paragraph: at, .. } = self.selected.cursor;
         if fixed(self.here()) { return Err("This is kept as the file has it"); }
         if self.here().kind == Kind::Rule {
-            let other = Paragraph { within: self.here().within.clone(), ..Paragraph::default() };
-            self.put(at + 1..at + 1, alloc::vec![other]);
+            let other = Paragraph { within: self.here().within.clone(), end: self.mine(), ..Paragraph::default() };
+            self.lay(at + 1..at + 1, alloc::vec![other]);
             self.put_cursor(at + 1, 0);
         }
         let Place { paragraph, at } = self.selected.cursor;
         let look = self.look();
         let around = if self.here().raw() { Vec::new() } else { self.document.around(self.selected.cursor) };
-        let look = Look { said: self.document.say(around), ..look };
+        let raw = self.here().raw();
+        let look = Look { said: self.document.say(around), change: if raw { 0 } else { self.mine() }, ..look };
         let mut other = self.here().clone();
         let mut words = Rich::default();
         words.push(text, look);
         other.rich.replace(at..at, &words);
-        self.put(paragraph..paragraph + 1, alloc::vec![other]);
+        if raw { self.put(paragraph..paragraph + 1, alloc::vec![other]); } else { self.lay(paragraph..paragraph + 1, alloc::vec![other]); }
         self.put_cursor(paragraph, at + text.len());
         self.typing = None;
         Ok(())
@@ -422,7 +445,7 @@ impl Editor {
         let here = self.here().clone();
         let (text, depth) = (here.text(), here.within.len());
         match here.kind {
-            Kind::Html | Kind::Matter | Kind::Kept | Kind::Rule => { self.put(nth + 1..nth + 1, alloc::vec![Paragraph { within: here.within.clone(), ..Paragraph::default() }]); self.put_cursor(nth + 1, 0); return Ok(()); }
+            Kind::Html | Kind::Matter | Kind::Kept | Kind::Rule => { let end = self.mine(); self.lay(nth + 1..nth + 1, alloc::vec![Paragraph { within: here.within.clone(), end, ..Paragraph::default() }]); self.put_cursor(nth + 1, 0); return Ok(()); }
             Kind::Code if items => {
                 // An empty line at its end, and one more: it is left.
                 if at == text.len() && (text.ends_with('\n') || text.is_empty()) {
@@ -454,7 +477,7 @@ impl Editor {
         // Before a text an empty paragraph comes; the text stays what it was, with what stands under it.
         let first = at == 0 && !text.is_empty();
         let (mut head, mut tail) = (here.clone(), here.clone());
-        (head.rich, head.end) = (here.rich.part(0..at), 0);
+        (head.rich, head.end) = (here.rich.part(0..at), if here.raw() { 0 } else { self.mine() });
         tail.rich = here.rich.part(at..text.len());
         tail.page = false;
         if first { if head.kind != Kind::Body { (head.kind, head.face) = (Kind::Body, 0); } } else if at == text.len() && matches!(here.kind, Kind::Title | Kind::Heading(_)) { (tail.kind, tail.align, tail.face) = (Kind::Body, Align::Own, 0); }
@@ -462,13 +485,16 @@ impl Editor {
         let mut to = nth + 1;
         if let Some(item) = item {
             let new = Item { item: self.document.number(), ticked: item.ticked.map(|_| false), ..item };
-            if first { by[0].within[depth - 1] = Frame::Item(new); } else {
+            // So does an item before whose words the user put others in, where that is recorded.
+            let more = at < text.len() || self.document.paragraphs.get(to).is_some_and(|next| shared(&next.within, &here.within) == depth);
+            let before = self.document.recording && more && self.all_mine(Place { paragraph: nth, at: 0 }, self.selected.cursor);
+            if first || before { by[0].within[depth - 1] = Frame::Item(new); } else {
                 // What stands under it in its item goes with its second half.
                 while let Some(next) = self.document.paragraphs.get(to).filter(|next| shared(&next.within, &here.within) == depth) { by.push(next.clone()); to += 1; }
                 for paragraph in &mut by[1..] { paragraph.within[depth - 1] = Frame::Item(new); }
             }
         }
-        self.put(nth..to, by);
+        if here.raw() { self.put(nth..to, by); } else { self.lay(nth..to, by); }
         self.put_cursor(nth + 1, 0);
         if at == text.len() && !text.is_empty() && look != Look::default() { self.typing = Some(Look { link: 0, ..look }); }
         Ok(())
@@ -484,6 +510,7 @@ impl Editor {
     }
 
     fn erase_between(&mut self, mut from: Place, mut to: Place) {
+        if self.document.recording && self.strike(from, to, false) { return; }
         let (first, last) = (from.paragraph, to.paragraph);
         let paragraphs = &self.document.paragraphs;
         // What is kept as the file has it goes whole or stays.
@@ -552,17 +579,20 @@ impl Editor {
     }
 
     fn erased(&mut self, back: bool, word: bool) -> Done {
+        if let Some((from, to)) = self.selection().filter(|_| back && self.document.recording) { if self.strike(from, to, true) { return Ok(()); } }
         if self.erase_selected()? { return Ok(()); }
+        // What was taken out already is passed by.
+        if self.document.recording { let Place { paragraph, at } = self.past_gone(self.selected.cursor, back); self.put_cursor(paragraph, at); }
         let from = self.selected.cursor;
         let to = self.beside(from, back, word);
         if to.paragraph == from.paragraph {
             if to != from && fixed(self.here()) { return Err("This is kept as the file has it: select it whole to take it out"); }
-            if to != from { self.erase_between(from.min(to), from.max(to)); }
+            if to != from { if !(back && self.document.recording && self.strike(to, from, true)) { self.erase_between(from.min(to), from.max(to)); } }
             else if back && self.here().page { let mut other = self.here().clone(); other.page = false; self.put(from.paragraph..from.paragraph + 1, alloc::vec![other]); }
             else if back { return self.unmade(); }
             return Ok(());
         }
-        if back { self.unmade() } else { self.next_joined(from.paragraph) }
+        if back { self.unmade() } else { self.next_joined(from.paragraph, false) }
     }
 
     // Backspace at a paragraph's beginning: what sets it apart goes first, then its end of the one before.
@@ -584,11 +614,11 @@ impl Editor {
         let end = self.document.paragraphs[before].text().len();
         if !self.together(before, nth) {
             // After a table: an empty paragraph goes, others stay.
-            if here.text().is_empty() && self.alone(nth) { self.put(nth..nth + 1, Vec::new()); }
+            if here.text().is_empty() && self.alone(nth) { if self.document.recording { self.strike_end(nth, true); } else { self.put(nth..nth + 1, Vec::new()); } }
             self.put_cursor(before, end);
             return Ok(());
         }
-        self.next_joined(before)
+        self.next_joined(before, true)
     }
 
     // Whether two paragraphs stand in the same cell or note, or both in none.
@@ -600,9 +630,10 @@ impl Editor {
     // Whether a paragraph can go without a cell or a note being left with none.
     fn alone(&self, nth: usize) -> bool { !self.here().within.iter().any(|frame| matches!(frame, Frame::Cell(_) | Frame::Note(_))) && self.document.paragraphs.len() > 1 && nth < self.document.paragraphs.len() }
 
-    // The paragraph after this one is joined to it.
-    fn next_joined(&mut self, nth: usize) -> Done {
+    // The paragraph after this one is joined to it; `back`: from there.
+    fn next_joined(&mut self, nth: usize, back: bool) -> Done {
         if nth + 1 >= self.document.paragraphs.len() { return Ok(()); }
+        if self.document.recording && self.strike_between(nth, back) { return Ok(()); }
         let (one, next) = (self.document.paragraphs[nth].clone(), self.document.paragraphs[nth + 1].clone());
         let empty = |p: &Paragraph| p.text().is_empty() && !p.raw() && p.kind != Kind::Rule;
         if !self.together(nth, nth + 1) {
@@ -637,7 +668,8 @@ impl Editor {
             if !other.raw() && !fixed(&other) { other.rich.dress(if nth == from.paragraph { from.at } else { 0 }..end, &change); }
             other
         }).collect();
-        self.put(from.paragraph..to.paragraph + 1, by);
+        // Those of words the user put in belong to that.
+        if self.document.recording && self.all_mine(from, to) { self.lay(from.paragraph..to.paragraph + 1, by); } else { self.put(from.paragraph..to.paragraph + 1, by); }
         self.selected = selected;
     }
     /// Whether all that is selected has a mark, or what is typed next.
@@ -746,6 +778,7 @@ impl Editor {
         let before: usize = all.iter().filter(|(nth, other, _)| *nth == last && other.start < range.start).map(|(_, other, words)| words.len() as isize - other.len() as isize).sum::<isize>().wrapping_add(range.start as isize) as usize;
         let end = before + words.len();
         self.step(|editor| {
+            if editor.document.recording && !editor.document.paragraphs[first..=last].iter().any(|p| p.raw() || fixed(p)) { editor.exchanged(all); return Ok(()); }
             let mut by = editor.document.paragraphs[first..=last].to_vec();
             for (nth, range, words) in all.iter().rev() {
                 let rich = &mut by[nth - first].rich;
@@ -773,14 +806,17 @@ impl Editor {
             editor.erase_selected()?;
             let Place { paragraph: nth, at } = editor.selected.cursor;
             let here = editor.here().clone();
+            // Before words that are only marked as gone, if nothing else stands before it.
+            let at = if here.rich.part(0..at).spans().all(|(_, look)| editor.document.gone(look.change)) { 0 } else { at };
             if here.raw() || here.kind == Kind::Rule || fixed(&here) { return Err("There is no place for a line inside of this"); }
-            let rule = Paragraph { kind: Kind::Rule, within: here.within.clone(), ..Paragraph::default() };
+            let end = editor.mine();
+            let rule = Paragraph { kind: Kind::Rule, within: here.within.clone(), end, ..Paragraph::default() };
             let (mut head, mut tail) = (here.clone(), here.clone());
-            (head.rich, head.end) = (here.rich.part(0..at), 0);
+            (head.rich, head.end) = (here.rich.part(0..at), end);
             (tail.rich, tail.page) = (here.rich.part(at..here.text().len()), false);
             let by = if at == 0 { alloc::vec![rule, here] } else { alloc::vec![head, rule, tail] };
             let to = nth + by.len() - 1;
-            editor.put(nth..nth + 1, by);
+            editor.lay(nth..nth + 1, by);
             editor.put_cursor(to, 0);
             Ok(())
         })
