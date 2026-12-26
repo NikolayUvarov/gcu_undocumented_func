@@ -110,9 +110,7 @@ fn main(_info: &'static BootInfo) {
     let observe = option_env!("MIND_POCO_SCAN_BENCH") == Some("sd-power8")
         && a.lv && a.cs == 65 && a.irq == 9 && gpio_regs.len() >= ssi::gpio_span(69);
     let mut step = 0;
-    let mut observer = option_env!("MIND_POCO_USB_ID").and_then(|selected| {
-        usb_id::Observer::start(Some(selected), a.lv, a.cs, a.irq, gpio_regs.len(), mind::time::uptime_ms())
-    });
+    let gpio_bytes = gpio_regs.len();
     let gpio_span = ssi::gpio_span(a.cs).max(ssi::gpio_span(a.irq));
     if ssi_regs.len() < ssi::SPAN || gpio_regs.len() < gpio_span { mind::println!("{} ITS PAGES ARE {} AND {} BYTES, FEWER THAN {} AND {}", TAG, ssi_regs.len(), gpio_regs.len(), ssi::SPAN, gpio_span); return; }
     let (clock_hz, whence) = match a.clock_hz { Some(hz) => (hz, "FROM ITS ARGUMENT"), None => (args::DEFAULT_CLOCK_HZ, "ASSUMED: NO ARGUMENT") };
@@ -156,6 +154,10 @@ fn main(_info: &'static BootInfo) {
     let mut turn = 0;
     let mut buffer = [0u8; report::BYTES];
     let (mut failed, mut bad, mut watchdog, mut touched, mut handshake) = (0u32, 0u32, 0u32, false, false);
+    // Start the sampling clock after the touch firmware upload.
+    let mut observer = option_env!("MIND_POCO_USB_ID").and_then(|selected| {
+        usb_id::Observer::start(Some(selected), a.lv, a.cs, a.irq, gpio_bytes, mind::time::uptime_ms())
+    });
     loop {
         mind::time::sleep(POLL_MS);
         if observe && step < ssi::PANEL_TIMES.len() {

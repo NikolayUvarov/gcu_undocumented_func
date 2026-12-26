@@ -151,3 +151,17 @@ the count bounds of [the sampler](../../nvt_ts/src/usb_id.rs). A missing
 marker or summary calls for another capture. END means the observer
 stopped. It does not certify that the ring retained all earlier records.
 The log cannot establish a USB role or authorize power.
+
+### Sampling boundaries
+
+The clock starts when the touch polling loop is ready. Counting the
+firmware upload as part of the first interval could add a false gap.
+At the 20-minute limit the driver stops reading even if a sample is
+overdue. The final summary now counts a missed period after the last
+reading. The host reader requires at least three readings, a plausible
+cadence and a count for each level reported during that interval.
+
+Reproduce with the GPIO61 cases of `tests/nvt_ts_host.rs` and
+`tools/jr510_uboot/test_poco_otg.py`. A simulated three-sample trace
+followed by a stalled loop until expiry is inconclusive. This test
+contains no physical adapter measurements.

@@ -145,6 +145,7 @@ def observer(data, boot):
     require(re.fullmatch(r"mind-boot-[1-9][0-9]*", boot), "expected a persistent boot ID")
     seen = ended = False
     pid = level = None
+    reported = set()
     previous, changes, elapsed, samples = -1, 0, 0, 0
     windows = 0
     rows = []
@@ -169,6 +170,7 @@ def observer(data, boot):
         if value:
             require(value[1] != level and changes < 32, "repeated level or too many reports")
             level = value[1]
+            reported.add(level)
             changes += 1
             rows.append(f"{ms} ms  {level.decode('ascii')}")
             continue
@@ -179,12 +181,18 @@ def observer(data, boot):
         elapsed += duration
         total = low + high + output + unstable
         samples += total
-        require(samples <= 12000 and gaps <= total <= duration // 100 + 1, "impossible sample counts")
+        require(samples <= 12000 and total <= duration // 100 + 1, "impossible sample counts")
+        # An END after a stall can have an extra gap following the last sample.
+        require(gaps <= total + int(ended and total > 0 and duration >= total * 200),
+                "impossible gap count")
+        counts = {b"Low": low, b"High": high, b"Output": output, b"Unstable": unstable}
+        require(all(counts[k] for k in reported), "reported level absent from samples")
+        reported.clear()
         require(ended or (duration >= 30000 and total and elapsed < 1200000 and changes < 32),
                 "invalid observation interval")
         windows += 1
         require(windows <= 40 and elapsed <= ms, "inconsistent observation time")
-        if not total or gaps or output or unstable:
+        if total < 3 or gaps or output or unstable or duration >= (total + 1) * 200:
             quality = "inconclusive"
         elif low and high:
             quality = "mixed inputs"

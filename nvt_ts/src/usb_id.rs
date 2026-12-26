@@ -80,6 +80,11 @@ impl Observer {
         self.ended = self.finished(now);
         self.since = now;
         let mut out = core::mem::take(&mut self.summary);
+        // The time limit skips the final poll, so account for a missed deadline here.
+        if self.ended && now.saturating_sub(self.next) >= PERIOD_MS
+            && (out.low | out.high | out.output | out.unstable) != 0 {
+            out.gaps += 1;
+        }
         out.elapsed_ms = elapsed_ms;
         out.finished = self.ended;
         Some(out)
