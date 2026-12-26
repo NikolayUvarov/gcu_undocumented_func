@@ -4,6 +4,20 @@
 extern crate alloc;
 extern crate self as mind;
 
+#[path = "../libmind/src/bmp.rs"]
+mod bmp;
+#[path = "../libmind/src/exif.rs"]
+mod exif;
+#[path = "../libmind/src/jpeg.rs"]
+mod jpeg;
+#[path = "../libmind/src/jpegdec.rs"]
+mod jpegdec;
+#[path = "../libmind/src/mime.rs"]
+mod mime;
+#[path = "../libmind/src/picture.rs"]
+mod picture;
+#[path = "../libmind/src/png.rs"]
+mod png;
 #[path = "../libmind/src/charset.rs"]
 mod charset;
 #[path = "../libmind/src/deflate.rs"]
@@ -42,6 +56,8 @@ mod comments;
 mod containers;
 #[path = "../write/src/doc.rs"]
 mod doc;
+#[path = "../write/src/pictures.rs"]
+mod pictures;
 #[path = "../write/src/docx/mod.rs"]
 mod docx;
 #[path = "../write/src/editing.rs"]
@@ -82,7 +98,7 @@ fn opened(bytes: &[u8]) -> Result<Document, &'static str> { let mut document = d
 fn part(bytes: &[u8], name: &str) -> String { String::from_utf8(package::Files::open(bytes, 1 << 26, "broken").unwrap().read(name).unwrap().unwrap()).unwrap() }
 
 /// No picture is there to be measured.
-const NONE: docx::Size = &|_| None;
+const NONE: &dyn Fn(&str, usize) -> Option<Vec<u8>> = &|_, _| None;
 fn made(document: &Document) -> office::Written { docx::write(document, None, NONE).unwrap() }
 
 /// A file with some of its parts said otherwise.
@@ -282,7 +298,11 @@ fn a_document_of_ours_says_what_it_leaves_out() {
 #[test]
 fn a_picture_is_as_large_as_it_is() {
     let document = blocks::read("---\nwrite: 2\n---\n\n![a](p.png) and ![b](wide.png){width=50%} and ![c](none.png)\n").unwrap();
-    let written = docx::write(&document, None, &|path| match path { "p.png" => Some((96, 48)), "wide.png" => Some((5000, 2500)), _ => None }).unwrap();
+    let written = docx::write(&document, None, &|path, _| {
+        // The beginning of a PNG, which says so much.
+        let (w, h): (u32, u32) = match path { "p.png" => (96, 48), "wide.png" => (5000, 2500), _ => return None };
+        Some([&b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR"[..], &w.to_be_bytes(), &h.to_be_bytes(), &[8, 2, 0, 0, 0]].concat())
+    }).unwrap();
     let xml = part(&written.bytes, "word/document.xml");
     // An inch, half of the text's 6.496 inches, and 400 dots.
     let sizes: Vec<&str> = xml.match_indices("<wp:extent ").map(|(at, _)| { let tag = &xml[at + 11..]; &tag[..tag.find("/>").unwrap()] }).collect();

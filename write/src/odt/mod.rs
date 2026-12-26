@@ -26,5 +26,5 @@ fn placed(to: &str, has: Has) -> alloc::string::String {
     if whole(to) || has(to.trim_start_matches("./")) || to.strip_prefix("../").is_some_and(has) { to.into() } else { alloc::format!("../{to}") }
 }
 
-/// A document as such a file can hold it.
+/// A document as such a file can hold it, with no picture in it.
 pub fn fitted(document: &Document) -> Fitted { crate::office::fitted(document, Format::Odt) }

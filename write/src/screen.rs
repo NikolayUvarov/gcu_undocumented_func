@@ -15,6 +15,7 @@ use crate::tables::Cells;
 use crate::view::View;
 use crate::kept::Keeping;
 use crate::paged::{Held, Size, CELL};
+use crate::pictures::Album;
 use crate::review::{Saying, Talk, Talks, REVIEW};
 use crate::settings::Settings;
 use crate::spelling::Spelling;
@@ -135,6 +136,8 @@ pub struct Screen {
     then: Then,
     saving: Option<Saving>,
     written: Vec<u8>,
+    // The pictures that are in what is written, and how many stay beside it.
+    putting: (Album, usize),
     // How many pages the last PDF file has.
     sheets: usize,
     // What the file has no place for, to be asked about, and what it was agreed to.
@@ -189,7 +192,7 @@ impl Screen {
     pub fn new(document: Document) -> Self {
         let editor = Editor::new(document);
         let view = View::new(&editor.document, &INKS[0]);
-        Self { view, editor, desk: None, canvas: false, window: false, zoom: Zoom::Text, talks: Talks::default(), sheet_talks: Default::default(), held: None, area: Rect::new(0, 0, 0, 0), dot: (0, 0), file: File::default(), root: String::new(), dialog: None, menu: MenuBar::new(&TITLES, &ITEMS), notice: None, asking: None, clip: None, clip_text: None, paste: How::Looks, system: false, query: Query::default(), with: String::new(), then: Then::Stay, saving: None, written: Vec::new(), sheets: 0, leaves: Left::new(), agreed: Vec::new(), now: None, load: |_, _| None, stop: || false, spelling: Spelling::default(), settings: Settings::default(), keeping: Keeping::default(), modifiers: 0, buttons: 0, drag: Drag::No, presses: (0, Place::default()), size: (0, 0), text: Rect::default(), list: Rect::default(), foot: Buttons::default() }
+        Self { view, editor, desk: None, canvas: false, window: false, zoom: Zoom::Text, talks: Talks::default(), sheet_talks: Default::default(), held: None, area: Rect::new(0, 0, 0, 0), dot: (0, 0), file: File::default(), root: String::new(), dialog: None, menu: MenuBar::new(&TITLES, &ITEMS), notice: None, asking: None, clip: None, clip_text: None, paste: How::Looks, system: false, query: Query::default(), with: String::new(), then: Then::Stay, saving: None, written: Vec::new(), sheets: 0, putting: Default::default(), leaves: Left::new(), agreed: Vec::new(), now: None, load: |_, _| None, stop: || false, spelling: Spelling::default(), settings: Settings::default(), keeping: Keeping::default(), modifiers: 0, buttons: 0, drag: Drag::No, presses: (0, Place::default()), size: (0, 0), text: Rect::default(), list: Rect::default(), foot: Buttons::default() }
     }
 
     pub(crate) fn say(&mut self, good: bool, what: impl Into<String>) { self.notice = Some((good, what.into())); }
@@ -640,10 +643,10 @@ impl Screen {
         self.leaves = Left::new();
         self.saving = Some(Saving { path: path.clone(), shape, copy: true });
         let written = match shape {
-            As::Page => { self.written = hypertext::page(&self.editor.document, name_of(&path)).into_bytes(); return Outcome::Save { path, sure }; }
+            As::Page => { let hypertext::Page { text, left } = hypertext::page(&self.editor.document, name_of(&path)); (self.written, self.leaves) = (text.into_bytes(), left); return self.offered(path, sure); }
             // The file itself is made while it is written.
             As::Paper => files::room(&self.editor.document).map(|()| None),
-            As::Document(format) => files::written(&self.editor.document, format, self.now, &|from| Some(mind::picture::size(&self.picture(from, pdf::HEAD)?)?.1).map(|(w, h)| (w as u32, h as u32))).map(Some),
+            As::Document(format) => files::written(&self.editor.document, format, self.now, &|from, most| self.picture(from, most)).map(Some),
         };
         let written = match written {
             Ok(Some(written)) => written,
@@ -651,7 +654,7 @@ impl Screen {
             Err(why) => { self.saving = None; self.gives_up(); self.say(false, format!("Not saved: {why}")); return Outcome::Redraw; }
         };
         self.saving = Some(Saving { path: path.clone(), shape, copy: !sure && !self.without_file() && !written.left.is_empty() });
-        (self.written, self.leaves) = (written.bytes, written.left);
+        (self.written, self.leaves, self.putting) = (written.bytes, written.left, (written.album, written.outside));
         if sure { let agreed = &self.agreed; self.leaves.retain(|(what, _)| !agreed.contains(what)); }
         if let Some(lost) = written.lost { self.dialog = Some(Dialog::Lost(path, sure, lost, 1)); return Outcome::Redraw; }
         self.offered(path, sure)
@@ -698,7 +701,8 @@ impl Screen {
             self.sheets = pages;
             return Ok(bytes as usize);
         }
-        let limit = files::limit(&self.written);
+        // A web page has its pictures in it, and is not read here.
+        let limit = if matches!(&self.saving, Some(Saving { shape: As::Page, .. })) { hypertext::LIMIT } else { files::limit(&self.written) };
         if self.written.len() > limit { return Err(format!("it would be larger than the {} MiB write reads", limit >> 20)); }
         sink(&self.written)?;
         Ok(self.written.len())
@@ -721,6 +725,7 @@ impl Screen {
     pub fn saved(&mut self, result: Result<usize, String>) -> Outcome {
         let then = core::mem::replace(&mut self.then, Then::Stay);
         self.written = Vec::new();
+        let put = core::mem::take(&mut self.putting);
         let Some(Saving { path, shape, copy }) = self.saving.take() else { return Outcome::Redraw };
         let bytes = match result { Ok(bytes) => bytes, Err(why) => { self.takes_nothing(); self.say(false, format!("Not saved: {why}")); return Outcome::Redraw; } };
         let As::Document(format) = shape else {
@@ -731,12 +736,24 @@ impl Screen {
         if copy { return self.copied(then, format!("A copy in {}: {bytes} bytes. The document itself is in {}", name_of(&path), self.title())); }
         self.editor.is_saved();
         self.file = File { path, format, read_only: false, stamp: None };
+        let said = self.puts(put);
         let document = &self.editor.document;
         // The first time its file gets signs that only this program knows.
         let own = format == Format::Markdown && !document.source.own && settled::own(document);
-        self.say(true, format!("Saved {bytes} bytes{}", if own { ", with write's own signs for what Markdown has none for" } else { "" }));
+        self.say(true, format!("Saved {bytes} bytes{said}{}", if own { ", with write's own signs for what Markdown has none for" } else { "" }));
         self.editor.document.source.own |= own;
         self.go_on(then)
+    }
+
+    // The document has the pictures that went into its file; what is said of them.
+    fn puts(&mut self, (album, outside): (Album, usize)) -> String {
+        let source = &mut self.editor.document.source;
+        let new = album.keys().filter(|from| source.album.get(*from).is_none_or(|taken| taken.name.is_empty())).count();
+        let many = |count: usize| if count == 1 { String::from("1 picture") } else { format!("{count} pictures") };
+        let said = match (new, outside) { (0, 0) => String::new(), (new, 0) => format!(", {} put in it", many(new)), (0, outside) => format!(", {} left beside it", many(outside)), (new, outside) => format!(", {} put in it, {outside} left beside it", many(new)) };
+        source.keeps(album);
+        if new > 0 { if let Some(desk) = &mut self.desk { desk.shelf.renew(); } }
+        said
     }
 
     // What was to follow waits for the document itself.

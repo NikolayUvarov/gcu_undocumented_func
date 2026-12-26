@@ -66,6 +66,15 @@ In LibreOffice 24.2.7 (2026-12-26, [258-APP-0347](../issues-done/258-APP-0347-tr
 - **Moved words** get `loext:move-id`, which nothing here reads.
 - **Checked:** the 80 files, written anew by `write` and read by LibreOffice, have the words of its own files, with all accepted and with all taken back, in 160 of 160 comparisons. In 6 the numbers of lists differ, for the reason above or because a list is broken off by a paragraph that was taken out.
 
+## Pictures
+
+Made and looked at with LibreOffice 24.2.7, turned into PDF (2026-12-26, [258-APP-0350](../issues-done/258-APP-0350-pictures-go-into-the-files.done)):
+
+- **A frame without a size is a square of 0.2228 inches,** whatever the picture in it: LibreOffice does not look at the picture for it. With `style:rel-width="50%"` and `style:rel-height="scale"` alone it is a square of half the text's width. With `svg:width` alone its height is 0.016 inches. Only `svg:width` and `svg:height` together give the picture as it is; `style:rel-width` beside them is then followed in the right proportion.
+- **The note of a JPEG about how its camera was held is not looked at** (EXIF orientation 6): the photo lies on its side in the document. A photo has to be turned before it goes into a file.
+- **TIFF, WebP, SVG and BMP** in `Pictures/`, named in the manifest with their kinds, are shown like PNG, JPEG and GIF.
+- **A file's name with a link and one with a picture inside look alike:** `xlink:href="Pictures/a.png"` is a part of the archive, `../a.png` a file beside it.
+
 ## Pandoc
 
 - It reads `☐ ` and `☒ ` at an item's beginning as boxes, and writes them so, but not `☑ `.

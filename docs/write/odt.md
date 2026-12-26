@@ -40,6 +40,7 @@ character, or as one paragraph where it stands between paragraphs, like the two 
 | a list that goes on at an inner level | the outer lists around it have an item with nothing but the inner list, as LibreOffice writes them |
 | a table's head | `table:table-header-rows` |
 | a link's title | `office:name`: LibreOffice keeps no other |
+| a picture | `draw:frame` in the line, with its width and height, around a `draw:image` that leads to `Pictures/` (section 3) |
 | a comment | `office:annotation` with a name, and `office:annotation-end` with the same one after the words; without an end it is on the place |
 | an answer | an annotation with `loext:parent-name`, on the same words |
 | a settled comment | `loext:resolved="true"` |
@@ -76,7 +77,28 @@ counted, so `write` does not show it either: what is in it belongs to the item b
 A paragraph whose style has a font, a size or margins of its own is shown without them, and `write` says so once when the file is
 opened. The style stays with the paragraph.
 
-## 3. Saving
+## 3. Pictures
+
+What a document shows goes into its file (258-APP-0350, `write/src/pictures.rs`), for `.odt` files and for `.docx` files alike:
+
+- **Which:** those that are found beside the document, and those inside the file it came from when it is saved as the other kind. A
+  picture goes in once, however often it is shown.
+- **What it is, its first bytes say,** not its name: PNG, JPEG, GIF, BMP, TIFF, WMF, EMF; SVG and WebP in `.odt` only, as `.docx`
+  files have no place for them alone.
+- **Its name there** is that of its file in letters of ASCII, `picture` if none are left, with a number after it if there is one of
+  that name.
+- **How large it is shown:** the part of the text's width that the document says, or as many dots as it has at 96 an inch, and no
+  wider than the text.
+- **A photo whose camera was held otherwise** is decoded, turned and packed again (JPEG, quality 95): LibreOffice does not look at
+  that note of a camera in a document.
+- **What stays an address:** a picture on the net, one that is not found, one of more than 32 MiB, or one that would make the file
+  larger than 48 MiB. So does a link that the file had already: what nobody changed stays as it was.
+- **The document has them from then on:** saved again, it takes the same bytes, also if the file beside it is gone. It holds 64 MiB
+  of them at most. What was not saved is kept with their names in the file, so they are found after a crash.
+- **A web page** gets the pictures that are inside the document's file as `data:` addresses, up to 64 MiB. Those that browsers do not
+  show (TIFF, WMF, EMF) are told of, and their words stay. Pictures beside a document are addresses in its web page.
+
+## 4. Saving
 
 1. The document is made to fit the file: what an `.odt` file cannot say is changed into the nearest thing it can, and counted.
    This is what "X has no place for" lists before a save (MC-11.5).
@@ -84,7 +106,7 @@ opened. The style stays with the paragraph.
 3. **What was written is read again and compared** with what was meant. If a block differs, it is written once more with less of the
    file's own: first anew with its styles, then with styles that say everything themselves. If a paragraph still differs, the
    program goes to it and asks.
-4. The parts are packed. `mimetype` comes first and is not packed, as the format asks.
+4. The parts are packed, the pictures among them, which `META-INF/manifest.xml` names. `mimetype` comes first and is not packed, as the format asks.
 
 Before that, `write` asks for the memory all this takes at once. If there is none, it says so and does not begin: a program that runs
 out of memory ends, and the document with it.
@@ -95,7 +117,7 @@ lines, a second mark of one note, a note that nothing points to.
 **What Markdown has no place for,** when such a document is saved there: everything of section 1 that is kept as a thing, pictures
 that are inside of the file, headers and footers, styles.
 
-## 4. Reading apart
+## 5. Reading apart
 
 The file is somebody else's, so a worker reads it (MC-11.11): a copy of `write` with the file's bytes, read only, and nothing else.
 It opens the archive, reads the XML and answers with a document in bytes (`write/src/wire.rs`).

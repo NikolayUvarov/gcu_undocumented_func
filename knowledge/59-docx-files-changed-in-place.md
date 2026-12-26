@@ -61,6 +61,12 @@ In the 1986 files and in LibreOffice 24.2.7 and Pandoc 3.1.3 (2026-12-26, [258-A
   - other readings of controls, fields and frames that depend on the runs around them (7). One of them doubles the first letter of a control that is bound to data.
 - **Its text export has the words of covered cells** (`w:vMerge` without `restart`), which are not on the page.
 
+## Pictures
+
+- **A picture inside the file is `r:embed`, one beside it `r:link`** in `a:blip`, both with an identifier of the part's relations; the second one has `TargetMode="External"`. The kind of a part is said in `[Content_Types].xml`, by the end of its name (`Default`, letters of either size) or by its whole name (`Override`).
+- **SVG stands beside another picture:** a real file has a PNG in `a:blip` and the SVG in an extension of it, `asvg:svgBlip` (file 1854 of the sample). An SVG alone has no place there, so `write` leaves it beside the file.
+- **What is in 1986 real files:** 305 have pictures: WMF 474, PNG 232, JPEG 126, EMF 46, GIF 38, TIFF 7, `wdp` 7, SVG 2. `write` shows pictures of 153 of them in the text; the others have theirs in older shapes (VML, 42 files), headers and footers (35), objects (35), frames beside the text (27) and lists' signs (20). All 385 of them but 3 went into `.odt` files, and LibreOffice 24.2.7 shows each PNG, JPEG, GIF and TIFF there, in its proportions (2026-12-26, [258-APP-0350](../issues-done/258-APP-0350-pictures-go-into-the-files.done)).
+
 ## Pandoc
 
 - It takes an indented paragraph of the style `List Paragraph` without a number for a block quote. So an item of two paragraphs is, for pandoc, an item and a quote. The words of 150 Markdown files of this repository, turned into `.docx` by `write`, are all there in its reading; kinds of paragraphs differ in 37, all by this.

@@ -23,7 +23,8 @@ pub fn pack(document: &Document, cursor: Place) -> Vec<u8> {
     for thing in &document.things {
         match thing {
             Thing::Link { to, title } => { out.push(0); text(&mut out, to); text(&mut out, title); }
-            Thing::Image { from, words, title, width } => { out.extend([1, *width]); for one in [from, words, title] { text(&mut out, one); } }
+            // One that went into the file is known by its name there.
+            Thing::Image { from, words, title, width } => { out.extend([1, *width]); let from = document.source.album.get(from).map(|taken| &taken.name).filter(|name| !name.is_empty()).unwrap_or(from); for one in [from, words, title] { text(&mut out, one); } }
             Thing::Note(name) => { out.push(2); text(&mut out, name); }
             Thing::Tag(tag) => { out.push(3); text(&mut out, tag); }
             Thing::Style(names) => { out.push(4); text(&mut out, names); }

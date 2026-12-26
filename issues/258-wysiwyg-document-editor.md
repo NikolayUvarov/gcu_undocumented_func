@@ -72,6 +72,7 @@
 | [258-APP-0347](../issues-done/258-APP-0347-tracked-changes-in-write.done) | tracked changes in all three kinds of files: seen, accepted, taken back | done (2026-12-26) |
 | [258-APP-0348](../issues-done/258-APP-0348-changes-recorded-while-editing.done) | what is done here recorded as a change, with a switch that all three kinds of files keep | done (2026-12-26) |
 | [258-APP-0349](../issues-done/258-APP-0349-inner-lists-of-odt-files-that-go-on.done) | the numbers of inner lists that go on in `.odt` files | done (2026-12-26) |
+| [258-APP-0350](258-APP-0350-pictures-go-into-the-files.md) | pictures inside the `.odt` and `.docx` files that are saved, and along from one kind into the other | done but for its check in QEMU |
 
 ## Acceptance criteria
 

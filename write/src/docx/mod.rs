@@ -31,9 +31,6 @@ pub type Relations = BTreeMap<String, Relation>;
 #[derive(Default)]
 pub struct Around { pub styles: Styles, pub numbers: Numbers, pub relations: [Relations; 3], pub comments: BTreeSet<String> }
 
-/// How large a picture outside of the file is, by the address the document has.
-pub type Size<'a> = &'a dyn Fn(&str) -> Option<(u32, u32)>;
-
 /// The document in a file's bytes, without the file itself.
 pub fn read(bytes: &[u8]) -> Result<Document, &'static str> {
     let files = Files::open(bytes, LARGEST, "this is no whole .docx file")?;

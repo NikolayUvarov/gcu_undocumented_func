@@ -7,6 +7,26 @@
 extern crate alloc;
 extern crate self as mind;
 
+#[path = "../libmind/src/bmp.rs"]
+mod bmp;
+#[path = "../libmind/src/exif.rs"]
+mod exif;
+#[path = "../libmind/src/jpeg.rs"]
+mod jpeg;
+#[path = "../libmind/src/jpegdec.rs"]
+mod jpegdec;
+#[path = "../libmind/src/mime.rs"]
+mod mime;
+#[path = "../libmind/src/package.rs"]
+mod package;
+#[path = "../libmind/src/picture.rs"]
+mod picture;
+#[path = "../libmind/src/png.rs"]
+mod png;
+#[path = "../libmind/src/xml.rs"]
+mod xml;
+#[path = "../libmind/src/zip.rs"]
+mod zip;
 #[path = "../libmind/src/html.rs"]
 mod html;
 #[path = "../libmind/src/inflate.rs"]
@@ -35,6 +55,8 @@ mod comments;
 mod containers;
 #[path = "../write/src/doc.rs"]
 mod doc;
+#[path = "../write/src/pictures.rs"]
+mod pictures;
 #[path = "../write/src/editing.rs"]
 mod editing;
 #[path = "../write/src/hypertext.rs"]
@@ -234,7 +256,7 @@ fn what_was_not_changed_stays_byte_for_byte() {
 #[test]
 fn a_page_brings_no_programs() {
     let document = read("# A <script>alert(1)</script> & co\n\n<script>bad()</script>\n\n[go](javascript:bad()) [well](JaVa\u{200B}Script:x) ![p](\"onerror=x) `<i>`\n");
-    let page = hypertext::page(&document, "file.md");
+    let page = hypertext::page(&document, "file.md").text;
     assert!(page.contains("<title>A alert(1) &amp; co</title>"), "{page}");
     assert!(!page.contains("<script") && !page.contains("javascript:") && page.contains("<a href=\"\">go</a>") && page.contains("src=\"%22onerror=x\"") && page.contains("&lt;i&gt;"), "{page}");
 }
@@ -675,7 +697,7 @@ fn hostile_texts_are_read_in_a_time_that_grows_with_them() {
         for paragraph in &mut document.paragraphs { paragraph.origin = None; }
         document.source = Source::default();
         let written = writing::write(&document);
-        let page = hypertext::page(&document, "a");
+        let page = hypertext::page(&document, "a").text;
         // One paragraph changed in the middle of the file.
         let mut document = blocks::read(text).unwrap();
         let middle = document.paragraphs.len() / 2;

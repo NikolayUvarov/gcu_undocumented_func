@@ -5,11 +5,12 @@ use super::blank;
 use super::package::{packed, program, spaces, Leads, Texts};
 use super::reading::{deleted, image, noted, parsed};
 use super::styles::{inside, marker, Dress, Family, Styles};
-use super::{numbering, remarks, Around, Size};
+use super::{numbering, remarks, Around};
 use crate::comments::{gathered, COMMENT};
 use crate::doc::*;
 use crate::office::xml::{added, children, closing, escape, escaped, find, first, ordered, spaced};
 use crate::office::{among, fitted_beside, heads, spoken, Fitted, Written, BOXES, LARGEST, LONG};
+use crate::pictures::{Load, Pictures, Size, ROOMLESS};
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -72,12 +73,17 @@ struct Want {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Place { Body, Cell, Note }
 
-pub fn write(document: &Document, when: Option<((u32, u32, u32), u32)>, size: Size) -> Result<Written, &'static str> {
+/// `load`: gives the pictures beside the document, which go into the file.
+pub fn write(document: &Document, when: Option<((u32, u32, u32), u32)>, load: Load) -> Result<Written, &'static str> {
     let ours = document.source.format == Format::Docx && !document.source.package.is_empty() && document.source.ahead.len() == 4;
     let old = if ours { Some(Files::open(&document.source.package, LARGEST, "the file it was read from is damaged")?) } else { None };
     let texts = match &old { Some(old) => Texts::beside(old, &document.source.text, [document.source.ahead[2].clone(), document.source.ahead[3].clone()])?, None => Texts::blank() };
     let around = texts.around();
-    let mut fitted = fitted_beside(document, Format::Docx, &around.comments);
+    let folder = format!("{}media/", texts.names.main.rfind('/').map_or("", |at| &texts.names.main[..at + 1]));
+    let pictures = Pictures::of(document, Format::Docx, &folder, &texts.all, &|id, from| document.originals.get(&id).is_some_and(|raw| around.relations.iter().any(|part| matches!(image(raw, part), Some(Thing::Image { from: old, .. }) if old == from))), load);
+    if !pictures.fits() { return Err(ROOMLESS); }
+    let size = |from: &str| pictures.size(from, load);
+    let mut fitted = fitted_beside(document, Format::Docx, &around.comments, &pictures.names);
     let mut leads = Leads::new(&around.relations, texts.strict);
     carried(&mut fitted, &around, &mut leads);
     let styles = Styles::with(&texts.styles, blank::STYLES);
@@ -93,7 +99,7 @@ pub fn write(document: &Document, when: Option<((u32, u32, u32), u32)>, size: Si
     let mut fresh: BTreeSet<Id> = BTreeSet::new();
     let (mut tries, mut before) = (0, None);
     let (content, parts, leads, styled, numbered, lost) = loop {
-        let mut writer = Writer { document, texts: &texts, of: &fitted, styles: &styles, numbers: around.numbers.clone(), leads: leads.clone(), size, fresh: &fresh, marks: &marks, part: 0, way: Way::Kept, out: String::new(), needed: sheets.clone(), schemes: BTreeMap::new(), bullets: BTreeMap::new(), nums: BTreeMap::new(), scheme: String::new(), num: String::new(), lefts: BTreeMap::new(), noted: BTreeMap::new(), taken: BTreeSet::new(), frames: BTreeMap::new(), looks: BTreeMap::new(), pictures: 0, turns: 0 };
+        let mut writer = Writer { document, texts: &texts, of: &fitted, styles: &styles, numbers: around.numbers.clone(), leads: leads.clone(), size: &size, put: &pictures, fresh: &fresh, marks: &marks, part: 0, way: Way::Kept, out: String::new(), needed: sheets.clone(), schemes: BTreeMap::new(), bullets: BTreeMap::new(), nums: BTreeMap::new(), scheme: String::new(), num: String::new(), lefts: BTreeMap::new(), noted: BTreeMap::new(), taken: BTreeSet::new(), frames: BTreeMap::new(), looks: BTreeMap::new(), pictures: 0, turns: 0 };
         // A text nobody changed is the file's own as a whole.
         let same = ours && groups.iter().all(|group| group.way == Way::Raw) && {
             // Notes stand in the document in the order of their signs.
@@ -139,7 +145,8 @@ pub fn write(document: &Document, when: Option<((u32, u32, u32), u32)>, size: Si
     let settings = texts.told(document.recording);
     if settings.is_none() && document.recording != texts.recording() { leave(&mut left, "whether changes are recorded"); }
     let settings = settings.unwrap_or_else(|| if ours { String::new() } else { texts.settings.clone() });
-    Ok(Written { bytes: packed(old.as_ref(), &texts, &content, &parts, &styled, &numbered, &settings, &remarks, &leads, when)?, left, lost })
+    let bytes = packed(old.as_ref(), &texts, &content, &parts, &styled, &numbered, &settings, &remarks, &leads, &pictures.parts, when)?;
+    Ok(Written { bytes, left, lost, album: pictures.album, outside: pictures.outside, gone: pictures.lost })
 }
 
 /// The group a paragraph is in is written in another way, or the numbers of its lists are said anew; false: neither can be.
@@ -214,6 +221,8 @@ struct Writer<'a> {
     numbers: Numbers,
     leads: Leads,
     size: Size<'a>,
+    /// The pictures that go into the file.
+    put: &'a Pictures,
     fresh: &'a BTreeSet<Id>,
     /// The names of the comments the file has signs of.
     marks: &'a BTreeSet<&'a str>,
@@ -858,7 +867,7 @@ impl<'a> Writer<'a> {
             }
         }
         self.pictures += 1;
-        let inside = self.texts.all.contains(from);
+        let inside = self.texts.all.contains(from) || self.put.has(from);
         let link = self.leads.to(self.part, "image", from, !inside);
         // As large as it is at 96 dots an inch, but no wider than the text.
         let whole = u64::from(self.texts.width) * 635;

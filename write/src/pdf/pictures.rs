@@ -48,6 +48,8 @@ impl Picture {
         if stored.0 == 0 || stored.1 == 0 || stored.0 > LIMIT || stored.1 > LIMIT { return Err("too large, or empty"); }
         Ok(Self { kind, stored, turn })
     }
+    /// As it lies in a file of an office program, where nobody looks at how its camera was held.
+    pub fn lying(self) -> Self { Self { turn: Turn::default(), ..self } }
     /// How large it is shown.
     pub fn size(&self) -> (u32, u32) { let (w, h) = self.turn.size(self.stored); (w as u32, h as u32) }
 

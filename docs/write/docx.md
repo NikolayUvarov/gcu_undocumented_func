@@ -46,7 +46,7 @@ The rules are those of `.odt` files:
 | a table's head | `w:tblHeader`; joined cells are `w:gridSpan` and `w:vMerge` |
 | a link | `w:hyperlink` with an address or a place; a field `HYPERLINK` is read too. A heading that a link leads to gets a bookmark |
 | a link's title | `w:tooltip` |
-| a picture | `w:drawing` that points at the file beside the document, as large as its first bytes say |
+| a picture | `w:drawing` that leads to a part of the file, in `word/media/`: which ones and how large, as in `.odt` files ([odt.md](odt.md), section 3). One that is not there is a link to its address |
 | a note | a footnote; an endnote stays one |
 | a comment | `w:comment` in `comments.xml`, with `w:commentRangeStart`, `w:commentRangeEnd` and `w:commentReference` in the text |
 | an answer, a settled comment | `w15:paraIdParent` and `w15:done` in `commentsExtended.xml`, which names a comment by the `w14:paraId` of its last paragraph |
@@ -91,7 +91,8 @@ opened.
 2. The untouched blocks are written as bytes, the others anew, first with all they have in the file.
 3. **What was written is read again and compared** with what was meant. A block that differs is written once more with less of the
    file's own, and a list from its beginning, twelve times at most. If a paragraph still differs, the program goes to it and asks.
-4. The parts are packed, each with its relations and its entry in `[Content_Types].xml`.
+4. The parts are packed, each with its relations and its entry in `[Content_Types].xml`: a picture by the end of its name, or by its whole
+   name if the file says something else of such an end.
 
 **What a `.docx` file has no place for:** the language of a program's text, blocks and tags of HTML, a Markdown file's own first
 lines, a second mark of one note (it becomes the note's number), a note that nothing points to. A note within a note comes to stand
@@ -102,7 +103,7 @@ says so.
 
 ## 4. Reading apart
 
-A worker reads the file, as it does `.odt` files ([odt.md](odt.md), section 4), with the same bounds. Besides them: 8192 styles, 32 of
+A worker reads the file, as it does `.odt` files ([odt.md](odt.md), section 5), with the same bounds. Besides them: 8192 styles, 32 of
 them based on one another, and fields 64 deep.
 
 **What is refused by its name:** a file with a password; the old Word files, `.doc`, which `read` shows; `.rtf`; workbooks, which

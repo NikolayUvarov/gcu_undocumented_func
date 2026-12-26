@@ -4,6 +4,20 @@
 extern crate alloc;
 extern crate self as mind;
 
+#[path = "../libmind/src/bmp.rs"]
+mod bmp;
+#[path = "../libmind/src/exif.rs"]
+mod exif;
+#[path = "../libmind/src/jpeg.rs"]
+mod jpeg;
+#[path = "../libmind/src/jpegdec.rs"]
+mod jpegdec;
+#[path = "../libmind/src/mime.rs"]
+mod mime;
+#[path = "../libmind/src/picture.rs"]
+mod picture;
+#[path = "../libmind/src/png.rs"]
+mod png;
 #[path = "../libmind/src/charset.rs"]
 mod charset;
 #[path = "../libmind/src/deflate.rs"]
@@ -42,6 +56,8 @@ mod comments;
 mod containers;
 #[path = "../write/src/doc.rs"]
 mod doc;
+#[path = "../write/src/pictures.rs"]
+mod pictures;
 #[path = "../write/src/docx/mod.rs"]
 mod docx;
 #[path = "../write/src/editing.rs"]
@@ -76,6 +92,8 @@ use editing::{Editor, Place};
 use random::*;
 
 /// A file read as `write` opens it: with the file itself.
+/// No picture is beside the documents.
+const NONE: &dyn Fn(&str, usize) -> Option<Vec<u8>> = &|_, _| None;
 fn opened(bytes: &[u8]) -> Result<Document, &'static str> { let mut document = odt::read(bytes)?; document.source.package = bytes.to_vec(); Ok(document) }
 
 /// The parts of a file, by their names.
@@ -91,7 +109,7 @@ fn with(bytes: &[u8], parts: &[(&str, &str)]) -> Vec<u8> {
 }
 /// A file with this in its text.
 fn holding(body: &str) -> Vec<u8> {
-    let empty = odt::write(&Document { paragraphs: vec![Paragraph::default()], ..Document::default() }, None).unwrap().bytes;
+    let empty = odt::write(&Document { paragraphs: vec![Paragraph::default()], ..Document::default() }, None, NONE).unwrap().bytes;
     let content = part(&empty, "content.xml");
     let at = content.find("<office:text>").unwrap() + 13;
     with(&empty, &[("content.xml", &[&content[..at], body, &content[content.find("</office:text>").unwrap()..]].concat())])
@@ -138,7 +156,7 @@ fn a_file_of_libreoffice_is_read() {
 fn what_nobody_changed_stays_as_it_is() {
     let bytes = std::fs::read(SAMPLE).unwrap();
     let mut document = opened(&bytes).unwrap();
-    let same = odt::write(&document, Some(((2026, 12, 25), 3661))).unwrap();
+    let same = odt::write(&document, Some(((2026, 12, 25), 3661)), NONE).unwrap();
     assert!(same.lost.is_none() && same.left.is_empty());
     for name in ["content.xml", "styles.xml", "settings.xml", "manifest.rdf"] { assert_eq!(part(&same.bytes, name), part(&bytes, name), "{name}"); }
     // The picture of the first page is of the old text.
@@ -166,7 +184,7 @@ fn what_changes_is_written_with_what_the_file_has() {
     for seed in 1..=rounds(400) {
         let mut other = document.clone();
         changed(&mut other, &mut Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1));
-        if let Err(why) = kept(&other) { for (nth, line) in all(&other.clone().loosened(false)).iter().enumerate() { println!("{nth:3} {line}"); } panic!("seed {seed}: {why}\n{}", part(&odt::write(&other, None).unwrap().bytes, "content.xml").split("<office:text").nth(1).unwrap()); }
+        if let Err(why) = kept(&other) { for (nth, line) in all(&other.clone().loosened(false)).iter().enumerate() { println!("{nth:3} {line}"); } panic!("seed {seed}: {why}\n{}", part(&odt::write(&other, None, NONE).unwrap().bytes, "content.xml").split("<office:text").nth(1).unwrap()); }
     }
 }
 
@@ -174,7 +192,7 @@ fn what_changes_is_written_with_what_the_file_has() {
 fn a_document_of_ours_says_what_it_leaves_out() {
     let text = "---\ntitle: A\n---\n\n# Head\n\nA [link](#head) and [^1] twice[^1].\n\n```rust\nx\n```\n\n<div>\n\n> - a\n\n[^1]: Note\n\n    | a |\n    |---|\n    | b |\n";
     let document = blocks::read(text).unwrap();
-    let written = odt::write(&document, None).unwrap();
+    let written = odt::write(&document, None, NONE).unwrap();
     assert!(written.lost.is_none());
     let mut left: Vec<String> = written.left.into_iter().map(|(what, count)| format!("{count} {what}")).collect();
     left.sort();
@@ -182,7 +200,7 @@ fn a_document_of_ours_says_what_it_leaves_out() {
     let content = part(&written.bytes, "content.xml");
     assert!(content.contains("<text:bookmark text:name=\"head\"/>Head</text:h>") && content.contains("xlink:href=\"#head\""), "{content}");
     // A document with nothing in it.
-    let empty = odt::write(&Document { paragraphs: vec![Paragraph::default()], ..Document::default() }, None).unwrap();
+    let empty = odt::write(&Document { paragraphs: vec![Paragraph::default()], ..Document::default() }, None, NONE).unwrap();
     assert!(empty.lost.is_none() && empty.left.is_empty());
     assert_eq!(all(&odt::read(&empty.bytes).unwrap().loosened(false)), ["Body Own page false [] "]);
 }
@@ -202,7 +220,7 @@ fn files_of_other_programs() {
     assert_eq!(deep.paragraphs.iter().map(|p| match p.within[..] { [Frame::Cell(cell)] => (cell.row, cell.down), _ => panic!() }).collect::<Vec<_>>(), [(0, 1), (0, 1)]);
     // A numbered list in one with signs says that it begins at 1.
     let lists = files::read(b"- a\n  1. b\n- c\n  1. d\n").unwrap().0;
-    assert_eq!(part(&odt::write(&lists, None).unwrap().bytes, "content.xml").matches("text:start-value=\"1\"").count(), 2);
+    assert_eq!(part(&odt::write(&lists, None, NONE).unwrap().bytes, "content.xml").matches("text:start-value=\"1\"").count(), 2);
     // Other names for the spaces of names, as Python's ElementTree writes them.
     let sample = std::fs::read(SAMPLE).unwrap();
     let others = |text: String| { let mut text = text; for (nth, name) in ["office", "text", "style", "table", "fo", "xlink", "svg", "draw"].iter().enumerate() { text = text.replace(&format!("<{name}:"), &format!("<ns{nth}:")).replace(&format!("</{name}:"), &format!("</ns{nth}:")).replace(&format!(" {name}:"), &format!(" ns{nth}:")).replace(&format!("xmlns:{name}="), &format!("xmlns:ns{nth}=")); } text };
@@ -237,7 +255,7 @@ fn a_reader_is_not_trusted() {
     let mut good = 0;
     for seed in 1..=rounds(300) {
         let mut dice = Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
-        let bytes = match seed % 3 { 0 => sample.clone(), 1 => odt::write(&any(seed), None).unwrap().bytes, _ => writing::write(&any(seed)).text.into_bytes() };
+        let bytes = match seed % 3 { 0 => sample.clone(), 1 => odt::write(&any(seed), None, NONE).unwrap().bytes, _ => writing::write(&any(seed)).text.into_bytes() };
         let mut answer = there(files::read(&bytes));
         for _ in 0..1 + dice.roll(4) {
             let at = dice.roll(answer.len());
@@ -247,7 +265,7 @@ fn a_reader_is_not_trusted() {
         let Ok((mut document, _)) = wire::take(&answer) else { continue };
         good += 1;
         if document.source.format == Format::Odt { document.source.package = bytes; }
-        for format in [Format::Odt, Format::Docx, Format::Markdown] { let _ = files::written(&document, format, None, &|_| None); }
+        for format in [Format::Odt, Format::Docx, Format::Markdown] { let _ = files::written(&document, format, None, NONE); }
         let mut editor = Editor::new(document);
         for _ in 0..20 {
             let paragraph = dice.roll(editor.document.paragraphs.len());
@@ -255,7 +273,7 @@ fn a_reader_is_not_trusted() {
             let _ = match dice.roll(8) { 0 => editor.typed('a'), 1 => editor.enter(), 2 => editor.erase(false, false), 3 => editor.change_table(tables::Cells::Below), 4 => editor.quote(), 5 => editor.list(containers::List::Boxes), 6 => editor.indent(true), _ => editor.erase(true, false) };
         }
         while editor.undo(false) {}
-        let _ = files::written(&editor.document, Format::Odt, None, &|_| None);
+        let _ = files::written(&editor.document, Format::Odt, None, NONE);
     }
     assert!(good > 20, "{good}");
 }
@@ -273,7 +291,7 @@ fn broken_files_end_nothing() {
         good += 1;
         let mut anew = document.clone();
         for paragraph in &mut anew.paragraphs { paragraph.origin = None; }
-        for document in [document, anew] { let _ = odt::write(&document, None); }
+        for document in [document, anew] { let _ = odt::write(&document, None, NONE); }
     }
     assert!(good > 20, "{good}");
 }
@@ -287,7 +305,7 @@ fn a_large_one() {
     let document = blocks::read(&text).unwrap();
     let timed = |what: &str, begun: std::time::Instant| println!("{what}: {} ms", begun.elapsed().as_millis());
     let begun = std::time::Instant::now();
-    let written = odt::write(&document, None).unwrap();
+    let written = odt::write(&document, None, NONE).unwrap();
     timed("written", begun);
     assert_eq!(written.left.iter().any(|(what, _)| what == office::LONG), odt::read(&written.bytes).is_err());
     if !written.left.is_empty() { return; }
@@ -296,13 +314,13 @@ fn a_large_one() {
     let mut again = opened(&written.bytes).unwrap();
     timed("read", begun);
     let begun = std::time::Instant::now();
-    assert!(odt::write(&again, None).unwrap().lost.is_none());
+    assert!(odt::write(&again, None, NONE).unwrap().lost.is_none());
     timed("left as it is", begun);
     let nth = again.paragraphs.len() / 2;
     again.paragraphs[nth].rich.push("x", Look::default());
     again.paragraphs[nth].origin = None;
     let begun = std::time::Instant::now();
-    assert!(odt::write(&again, None).unwrap().lost.is_none());
+    assert!(odt::write(&again, None, NONE).unwrap().lost.is_none());
     timed("one word more", begun);
 }
 
@@ -383,7 +401,7 @@ fn changes_are_read_and_written() {
     for (nth, line) in lines.iter().enumerate().filter(|(nth, _)| *nth != 2) { assert_eq!(read[nth], *line); }
     assert_eq!(read[2], lines[2].replace("Heading(1)", "Body"));
     assert!(read[7].starts_with("Body Own page false [] \"g\" | \"\u{fffc}\" Kept("), "{}", read[7]);
-    let content = |document: &Document| { let written = odt::write(document, None).unwrap(); assert!(written.lost.is_none() && written.left.is_empty(), "{:?} {:?}", written.lost, written.left); part(&written.bytes, "content.xml") };
+    let content = |document: &Document| { let written = odt::write(document, None, NONE).unwrap(); assert!(written.lost.is_none() && written.left.is_empty(), "{:?} {:?}", written.lost, written.left); part(&written.bytes, "content.xml") };
     assert_eq!(content(&document), document.source.text);
     // One block more is another one: those that what was done goes over stay, and so do all changes whose marks are there.
     let with = |nth: usize| { let mut other = document.clone(); other.paragraphs[nth].origin = None; other.paragraphs[nth].rich.push("!", Look::default()); content(&other) };
@@ -411,10 +429,10 @@ fn changes_are_read_and_written() {
 #[test]
 fn files_with_changes_are_changed() {
     for seed in 1..=rounds(400) {
-        let bytes = odt::write(&any(seed), None).unwrap().bytes;
+        let bytes = odt::write(&any(seed), None, NONE).unwrap().bytes;
         let mut other = opened(&bytes).unwrap();
         changed(&mut other, &mut Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1));
-        if let Err(why) = kept(&other) { panic!("seed {seed}: {why}\n{}", part(&odt::write(&other, None).unwrap().bytes, "content.xml").split("<office:text").nth(1).unwrap()); }
+        if let Err(why) = kept(&other) { panic!("seed {seed}: {why}\n{}", part(&odt::write(&other, None, NONE).unwrap().bytes, "content.xml").split("<office:text").nth(1).unwrap()); }
     }
 }
 
@@ -429,7 +447,7 @@ fn files_are_settled() {
             let mut editor = Editor::new(document.clone());
             let _ = editor.settle_all(accept);
             if accept { assert!(editor.document.same(&changes::accepted(document.clone()))); }
-            let written = odt::write(&editor.document, None).unwrap();
+            let written = odt::write(&editor.document, None, NONE).unwrap();
             if let Some(at) = written.lost { println!("{path} {name}: paragraph {at}\n  WANT {}\n  GOT  {}", said(&odt::fitted(&editor.document).wanted(), at), said(&odt::read(&written.bytes).unwrap(), at)); }
             std::fs::write(format!("{to}/{nth:04}.{name}.odt"), &written.bytes).unwrap();
         }
@@ -452,7 +470,7 @@ fn what_is_recorded_is_written() {
             let half = editor.document.paragraphs[to].text().char_indices().nth(3).map_or(0, |one| one.0);
             editor.select(Place { at: 0, ..end }, if to == nth { end } else { Place { paragraph: to, at: if way == 1 { 0 } else { half } } });
             let _ = if way % 2 == 0 { editor.typed('x') } else { editor.erase(true, false) };
-            if let Err(why) = kept(&editor.document) { panic!("paragraph {nth} way {way}: {why}\n{}", part(&odt::write(&editor.document, None).unwrap().bytes, "content.xml").split("<text:tracked-changes").nth(1).unwrap().split("<text:sequence-decls").next().unwrap()); }
+            if let Err(why) = kept(&editor.document) { panic!("paragraph {nth} way {way}: {why}\n{}", part(&odt::write(&editor.document, None, NONE).unwrap().bytes, "content.xml").split("<text:tracked-changes").nth(1).unwrap().split("<text:sequence-decls").next().unwrap()); }
         }
     }
 }
@@ -465,7 +483,7 @@ fn files_are_switched() {
     for (nth, path) in std::fs::read_to_string(std::env::var("MIND_FILES").unwrap()).unwrap().lines().enumerate() {
         let Ok(mut document) = opened(&std::fs::read(path).unwrap()) else { continue };
         document.recording = !document.recording;
-        let written = odt::write(&document, None).unwrap();
+        let written = odt::write(&document, None, NONE).unwrap();
         all += 1;
         on += usize::from(!document.recording);
         let again = opened(&written.bytes);
@@ -479,7 +497,7 @@ fn files_are_switched() {
 /// Over blocks and cells, in a note, and names that two of them have.
 #[test]
 fn comments_stand_where_they_stood() {
-    let one = |body: &str| { let document = opened(&discussed(body)).unwrap(); let same = odt::write(&document, None).unwrap(); assert!(same.lost.is_none()); assert_eq!(part(&same.bytes, "content.xml"), document.source.text); let mut anew = document.clone(); for p in &mut anew.paragraphs { p.origin = None; } let anew = odt::write(&anew, None).unwrap(); assert!(anew.lost.is_none()); assert_eq!(talks(&odt::read(&anew.bytes).unwrap()), talks(&document)); talks(&document) };
+    let one = |body: &str| { let document = opened(&discussed(body)).unwrap(); let same = odt::write(&document, None, NONE).unwrap(); assert!(same.lost.is_none()); assert_eq!(part(&same.bytes, "content.xml"), document.source.text); let mut anew = document.clone(); for p in &mut anew.paragraphs { p.origin = None; } let anew = odt::write(&anew, None, NONE).unwrap(); assert!(anew.lost.is_none()); assert_eq!(talks(&odt::read(&anew.bytes).unwrap()), talks(&document)); talks(&document) };
     let said = "[Ann 2026-01-02T03:04:05 \"Is it?\\nReally   & so\"]";
     let end = "<office:annotation-end office:name=\"a\"/>";
     assert_eq!(one(&["<text:p>a", ANN, "b</text:p><text:p>c</text:p><text:p>d", end, "e</text:p>"].concat()), [format!("\"b/c/d\" {said}")]);
@@ -554,12 +572,12 @@ fn inner_lists_go_on() {
         let file = listed(short);
         let document = opened(&file).unwrap();
         assert_eq!(counted(&document, " "), wanted, "{short}");
-        assert_eq!(part(&odt::write(&document, None).unwrap().bytes, "content.xml"), part(&file, "content.xml"), "{short}");
+        assert_eq!(part(&odt::write(&document, None, NONE).unwrap().bytes, "content.xml"), part(&file, "content.xml"), "{short}");
         // Each of them written anew, among those that are not, and all of them.
         for nth in 0..=document.paragraphs.len() {
             let mut other = document.clone();
             for (at, p) in other.paragraphs.iter_mut().enumerate() { if at == nth || nth == document.paragraphs.len() { p.rich.push("!", Look::default()); } }
-            let written = odt::write(&other, None).unwrap();
+            let written = odt::write(&other, None, NONE).unwrap();
             assert!(written.lost.is_none(), "{short} {nth}");
             if let Ok(to) = std::env::var("MIND_TO") { std::fs::write(format!("{to}/{}-{nth}.odt", wanted.replace(' ', "_")), &written.bytes).unwrap(); }
             assert_eq!(counted(&odt::read(&written.bytes).unwrap(), " ").replace('!', ""), wanted, "{short} {nth}\n{}", part(&written.bytes, "content.xml"));
@@ -593,12 +611,12 @@ fn any_document_is_written_and_read_again() {
     // Two more: a page that begins in what is left of a table's first words, within another table.
     for seed in (1..=rounds(1200)).chain([51357, 54225]) {
         let document = any(seed);
-        let written = odt::write(&document, None).unwrap();
+        let written = odt::write(&document, None, NONE).unwrap();
         if written.lost.is_some() {
             bad += 1;
             if bad > 3 { continue; }
-            let document = least(document, |document| odt::write(document, None).unwrap().lost.is_some());
-            let written = odt::write(&document, None).unwrap();
+            let document = least(document, |document| odt::write(document, None, NONE).unwrap().lost.is_some());
+            let written = odt::write(&document, None, NONE).unwrap();
             let (wanted, nth) = (odt::fitted(&document).wanted(), written.lost.unwrap());
             let content = part(&written.bytes, "content.xml");
             println!("SEED {seed} paragraph {nth}\n{}\nWANT {}\nGOT  {}\n", &content[content.find("<office:text").unwrap()..content.find("</office:text").unwrap()], all(&wanted).join("\n     "), all(&odt::read(&written.bytes).unwrap()).join("\n     "));
@@ -606,7 +624,7 @@ fn any_document_is_written_and_read_again() {
         }
         // What was read is left as it is.
         let again = opened(&written.bytes).unwrap();
-        let more = odt::write(&again, None).unwrap();
+        let more = odt::write(&again, None, NONE).unwrap();
         assert!(more.lost.is_none() && more.left.is_empty(), "seed {seed} {:?}", more.left);
         assert_eq!(again.recording, document.recording, "seed {seed}");
         the_same(&part(&more.bytes, "content.xml"), &part(&written.bytes, "content.xml"), seed);
@@ -614,11 +632,11 @@ fn any_document_is_written_and_read_again() {
         // The same without what the file has of it.
         let mut anew = again.clone();
         for paragraph in &mut anew.paragraphs { paragraph.origin = None; }
-        let written = odt::write(&anew, None).unwrap();
+        let written = odt::write(&anew, None, NONE).unwrap();
         assert!(written.lost.is_none(), "seed {seed}");
         // Some of its lists within others that are there for the level alone.
         for (nth, raw) in anew.containers.values_mut().filter(|raw| raw.contains("text:style-name=\"WL")).enumerate() { if (seed as usize + nth) % 3 > 0 { *raw = [raw.as_str(), "\0"].repeat((seed as usize + nth) % 3).concat() + raw; } }
-        let written = odt::write(&anew, None).unwrap();
+        let written = odt::write(&anew, None, NONE).unwrap();
         if let Some(nth) = written.lost {
             let content = part(&written.bytes, "content.xml");
             panic!("SEED {seed} paragraph {nth}\n{}\nWANT {}\nGOT  {}", &content[content.find("<office:text").unwrap()..content.find("</office:text").unwrap()], all(&odt::fitted(&anew).wanted()).join("\n     "), all(&odt::read(&written.bytes).unwrap()).join("\n     "));
@@ -635,7 +653,7 @@ fn comments_of_dice_come_back() {
         let mut document = any(seed);
         // A comment stays in the text or in the note it begins in.
         comments::storied(&mut document, |_| false);
-        let written = odt::write(&document, None).unwrap();
+        let written = odt::write(&document, None, NONE).unwrap();
         let again = odt::read(&written.bytes).unwrap();
         // Notes without a sign are left out, a second sign becomes a number, and that is told.
         if written.left.iter().any(|(what, _)| what.contains("note")) { continue; }
@@ -652,7 +670,7 @@ fn comments_of_dice_come_back() {
 /// What was changed is there, and the blocks nobody touched are the file's own; a section without its other end goes, of two signs of one note one, a program's text beside another says where it ends, and the second part of a list where it goes on.
 fn kept(document: &Document) -> Result<Vec<u8>, String> {
     let fitted = odt::fitted(document);
-    let written = odt::write(document, None).map_err(String::from)?;
+    let written = odt::write(document, None, NONE).map_err(String::from)?;
     let content = part(&written.bytes, "content.xml");
     if let Some(nth) = written.lost { let wanted = fitted.wanted(); let other = odt::read(&written.bytes)?; return Err(format!("paragraph {nth} of {}/{}\n  WANT {}\n  GOT  {}", wanted.paragraphs.len(), other.paragraphs.len(), said(&wanted, nth), said(&other, nth))); }
     let twice = fitted.left.iter().any(|(what, _)| what.starts_with("second signs"));
@@ -680,7 +698,7 @@ fn files_are_changed() {
 /// MIND_TO: a directory that documents of dice are written to, for other programs to read.
 #[test]
 #[ignore]
-fn made() { for seed in 1..=rounds(200) { std::fs::write(format!("{}/{seed:05}.odt", std::env::var("MIND_TO").unwrap()), odt::write(&any(seed), None).unwrap().bytes).unwrap(); } }
+fn made() { for seed in 1..=rounds(200) { std::fs::write(format!("{}/{seed:05}.odt", std::env::var("MIND_TO").unwrap()), odt::write(&any(seed), None, NONE).unwrap().bytes).unwrap(); } }
 
 /// MIND_FILES: a list of files by other programs. Each is written as it was, and anew.
 #[test]
@@ -695,11 +713,11 @@ fn files_are_left_as_they_were_and_written_anew() {
         if let Err(why) = wire::take(&wire::put(&files::read(&bytes))) { println!("{path}: does not come from its reader: {why}"); }
         for thing in &document.things { if let Thing::Kept(kept) = thing { let name = kept.file.split([' ', '>', '/']).next().unwrap_or(""); *kinds.entry(format!("{:?} {} {name}", kept.stands, kept.what)).or_default() += 1; } }
         for (_, what) in &document.source.fragile { *kinds.entry(format!("fragile: {what}")).or_default() += 1; }
-        let same = odt::write(&document, None).unwrap();
+        let same = odt::write(&document, None, NONE).unwrap();
         if part(&same.bytes, "content.xml") != document.source.text || same.lost.is_some() || !same.left.is_empty() { println!("{path}: not left as it was, lost {:?} left {:?}", same.lost, same.left); }
         let mut anew = document.clone();
         for paragraph in &mut anew.paragraphs { paragraph.origin = None; }
-        let written = odt::write(&anew, None).unwrap();
+        let written = odt::write(&anew, None, NONE).unwrap();
         let (was, now) = (talks(&document), talks(&odt::read(&written.bytes).unwrap()));
         if was != now { println!("{path}: its comments\n  WANT {was:?}\n  GOT  {now:?}"); }
         let took = begun.elapsed().as_millis();
@@ -758,7 +776,7 @@ fn numbers_are_shown() {
         let name = path.rsplit('/').next().unwrap();
         if std::env::var("MIND_ANEW").is_ok() {
             for p in &mut document.paragraphs { p.origin = None; }
-            let written = odt::write(&document, None).unwrap();
+            let written = odt::write(&document, None, NONE).unwrap();
             println!("{name}: lost {:?}, left {:?}", written.lost, written.left);
             std::fs::write(format!("{to}/{name}"), &written.bytes).unwrap();
             document = opened(&written.bytes).unwrap();
@@ -777,7 +795,7 @@ fn shown() {
     for paragraph in &document.paragraphs { println!("{:?} {:?} align={:?} page={} face={:?} origin={:?}\n    {:?}", paragraph.kind, paragraph.within, paragraph.align, paragraph.page, document.get(paragraph.face), paragraph.origin.map(|o| (o.block, o.nth)), paragraph.text()); for (range, look) in paragraph.rich.spans() { println!("        {range:?} {:x} {:?} {:?} {:?} {:?} {:?}", look.marks, look.colour, look.behind, document.get(look.link), document.get(look.object), document.get(look.face)); } }
     println!("beside {:?}\nfragile {:?}", document.source.beside, document.source.fragile);
     if let Ok(to) = std::env::var("MIND_TO") {
-        let written = odt::write(&document, None).unwrap();
+        let written = odt::write(&document, None, NONE).unwrap();
         println!("left {:?}\nlost {:?}", written.left, written.lost);
         std::fs::write(&to, &written.bytes).unwrap();
     }

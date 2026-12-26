@@ -5,6 +5,26 @@
 extern crate alloc;
 extern crate self as mind;
 
+#[path = "../libmind/src/bmp.rs"]
+mod bmp;
+#[path = "../libmind/src/exif.rs"]
+mod exif;
+#[path = "../libmind/src/jpeg.rs"]
+mod jpeg;
+#[path = "../libmind/src/jpegdec.rs"]
+mod jpegdec;
+#[path = "../libmind/src/mime.rs"]
+mod mime;
+#[path = "../libmind/src/package.rs"]
+mod package;
+#[path = "../libmind/src/picture.rs"]
+mod picture;
+#[path = "../libmind/src/png.rs"]
+mod png;
+#[path = "../libmind/src/xml.rs"]
+mod xml;
+#[path = "../libmind/src/zip.rs"]
+mod zip;
 #[path = "../libmind/src/html.rs"]
 mod html;
 #[path = "../libmind/src/inflate.rs"]
@@ -33,6 +53,8 @@ mod comments;
 mod containers;
 #[path = "../write/src/doc.rs"]
 mod doc;
+#[path = "../write/src/pictures.rs"]
+mod pictures;
 #[path = "../write/src/editing.rs"]
 mod editing;
 #[path = "../write/src/hypertext.rs"]

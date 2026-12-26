@@ -114,7 +114,7 @@ fn other_things_are_told_as_if_all_was_accepted() {
     let mut s = open("---\nwrite: 2\n---\n\n# The [old]{.deletion author=\"Bob\"}[new]{.insertion author=\"Ann\"} head\n\nText\n");
     press(&mut s, f(5));
     has(&mut s, "The new head");
-    let page = hypertext::page(&s.editor.document, "a");
+    let page = hypertext::page(&s.editor.document, "a").text;
     assert!(page.contains("<title>The new head</title>") && page.contains(">The new head</h1>") && !page.contains("old"), "{page}");
     // A copy has none of them.
     s.key(key(KEY_ESC, 0));

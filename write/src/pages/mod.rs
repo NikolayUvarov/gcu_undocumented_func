@@ -70,8 +70,7 @@ impl Style {
 /// How far a line of letters of a size goes up and down from where they stand: PT Serif's own measures, and a little more.
 pub fn lead(size: u16) -> (i32, i32) { let em = size as i32 * PIXEL; (em * 1064 / 1000, em * 311 / 1000) }
 
-/// How large a picture is, by its address in the document.
-pub type Size<'a> = &'a dyn Fn(&str) -> Option<(u32, u32)>;
+pub use crate::pictures::Size;
 
 /// The number of each note that is named, and its paragraphs.
 pub type Notes = BTreeMap<Id, (u32, Range<usize>)>;

@@ -2,6 +2,7 @@
 //! kind does not hold. No system calls: tested on the host by tests/write_screen_host.rs.
 use crate::doc::*;
 use crate::editing::{weight, ROOM};
+use crate::pictures::{Album, Load, ROOMLESS};
 use crate::{blocks, docx, odt, office, writing};
 use alloc::format;
 use alloc::string::String;
@@ -79,30 +80,26 @@ pub fn told(document: &Document, charset: Option<Charset>) -> String {
 pub fn in_words(left: &Left) -> Vec<String> { left.iter().map(|(what, count)| if *count > 1 { format!("{what} ({count})") } else { what.clone() }).collect() }
 
 /// A document as a file of one kind.
-pub struct Written { pub bytes: Vec<u8>, /** What the file has not of it. */ pub left: Left, /** The first paragraph that would be read otherwise. */ pub lost: Option<usize> }
+#[derive(Default)]
+pub struct Written { pub bytes: Vec<u8>, /** What the file has not of it. */ pub left: Left, /** The first paragraph that would be read otherwise. */ pub lost: Option<usize>, /** The pictures it has in it that its document came without. */ pub album: Album, /** How many stay beside it. */ pub outside: usize }
 
-/// `size`: how large a picture is, by its address in the document.
-pub fn written(document: &Document, format: Format, when: When, size: docx::Size) -> Result<Written, &'static str> {
+/// `load`: gives the pictures beside the document.
+pub fn written(document: &Document, format: Format, when: When, load: Load) -> Result<Written, &'static str> {
     room(document)?;
     match format {
-        Format::Odt => {
-            let office::Written { bytes, mut left, lost } = odt::write(document, when)?;
+        Format::Odt | Format::Docx => {
+            let office::Written { bytes, mut left, lost, album, outside, gone } = if format == Format::Odt { odt::write(document, when, load)? } else { docx::write(document, when, load)? };
             // What came out of another file that is not at hand.
-            if document.source.format != Format::Odt { left.extend(unsaid(document)); }
-            Ok(Written { bytes, left, lost })
-        }
-        Format::Docx => {
-            let office::Written { bytes, mut left, lost } = docx::write(document, when, size)?;
-            if document.source.format != Format::Docx { left.extend(unsaid(document)); }
-            Ok(Written { bytes, left, lost })
+            if document.source.format != format { left.extend(unsaid(document, gone)); }
+            Ok(Written { bytes, left, lost, album, outside })
         }
         Format::Markdown => {
             let writing::Written { text, lost } = writing::write(document);
             // What has no words there is gone, and the numbers after it are others.
             let lost = lost.map(|nth| document.paragraphs.iter().enumerate().filter(|(_, p)| !document.unsaid(p)).nth(nth).map_or(0, |(nth, _)| nth));
-            let mut left = unsaid(document);
+            let mut left = unsaid(document, inside(document));
             if text.len() > LIMIT { leave(&mut left, office::LONG); }
-            Ok(Written { bytes: text.into_bytes(), left, lost })
+            Ok(Written { bytes: text.into_bytes(), left, lost, ..Written::default() })
         }
     }
 }
@@ -111,17 +108,23 @@ pub fn written(document: &Document, format: Format, when: When, size: docx::Size
 // ends, and the document with it.
 pub fn room(document: &Document) -> Result<(), &'static str> {
     let need = 3 * weight(&document.paragraphs) + 2 * document.source.text.len();
-    Vec::<u8>::new().try_reserve_exact(need).map_err(|_| "there is no memory to write it; end other programs, and try again")
+    Vec::<u8>::new().try_reserve_exact(need).map_err(|_| ROOMLESS)
 }
 
-/// What Markdown has not of a document out of another file.
-fn unsaid(document: &Document) -> Left {
-    let (format, packed) = (document.source.format, !document.source.package.is_empty());
+// How many pictures shown are in the file the document came from.
+fn inside(document: &Document) -> usize {
+    if document.source.package.is_empty() { return 0; }
+    let Ok(files) = package::Files::open(&document.source.package, office::LARGEST, "") else { return 0 };
+    document.paragraphs.iter().flat_map(|p| &p.rich.runs).filter(|run| matches!(document.get(run.look.object), Some(Thing::Image { from, .. }) if files.has(from))).count()
+}
+
+/// What another kind of file has not of a document; `pictures`: how many it cannot have.
+fn unsaid(document: &Document, pictures: usize) -> Left {
+    let format = document.source.format;
     let mut left = if format != Format::Markdown { document.source.beside.clone() } else { Left::new() };
-    let archive = if packed { package::Files::open(&document.source.package, office::LARGEST, "").ok() } else { None };
+    if pictures > 0 { left.push((String::from("pictures that are inside of the file"), pictures)); }
     for run in document.paragraphs.iter().flat_map(|p| &p.rich.runs) {
         let what = match document.get(run.look.object) {
-            Some(Thing::Image { from, .. }) if archive.as_ref().is_some_and(|files| files.has(from)) => "pictures that are inside of the file",
             Some(Thing::Kept(kept)) => match named(kept, format) { Some(what) => what, None => continue },
             _ => continue,
         };

@@ -6,11 +6,10 @@ pub mod xml;
 pub use fitting::{beginning, ending, fitted, fitted_beside, heads, without, Fitted};
 
 use crate::doc::*;
+use crate::pictures::Album;
+pub use crate::pictures::{LARGEST, LIMIT};
 use alloc::vec::Vec;
 
-/// The longest document inside a file that is read, and the longest file.
-pub const LARGEST: usize = 32 << 20;
-pub const LIMIT: usize = 48 << 20;
 /// What is said of a file that is longer than what `write` opens.
 pub const LONG: &str = "so long a text: other programs will open it, `write` will not";
 
@@ -59,7 +58,7 @@ pub fn among(file: &str) -> bool {
 pub fn unlooked(kept: &Kept) -> bool { kept.stands != Stands::Block && (kept.what == "section" || among(&kept.file)) }
 
 /// `left`: what the file has not of the document; `lost`: the first paragraph of the document that would be read otherwise.
-pub struct Written { pub bytes: Vec<u8>, pub left: Left, pub lost: Option<usize> }
+pub struct Written { pub bytes: Vec<u8>, pub left: Left, pub lost: Option<usize>, /** The pictures it has in it that its document came without; how many stay beside it, and how many of another file are gone. */ pub album: Album, pub outside: usize, pub gone: usize }
 
 /// Whether a paragraph's words stand as its cell says if it does not say it itself.
 pub fn stands(paragraph: &Paragraph, depth: usize) -> bool { paragraph.within.len() == depth + 1 && !matches!(paragraph.kind, Kind::Code | Kind::Rule) }
