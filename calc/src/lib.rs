@@ -39,7 +39,6 @@ pub mod script;
 pub mod sieve;
 pub mod text_form;
 pub mod value;
-pub mod waiting;
 pub mod wire;
 pub mod work;
 pub mod xlsx;

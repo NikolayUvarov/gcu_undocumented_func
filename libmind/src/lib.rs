@@ -189,6 +189,12 @@ pub mod alac; // Apple Lossless decoded from an MP4 file in memory for the audio
 #[cfg(feature = "alloc")]
 pub mod xml; // a bounded reader of XML for the books `read` shows (266-APP-0275)
 #[cfg(feature = "alloc")]
+pub mod package; // ZIP archives of XML documents, for the `.odt` files of `write` (258-APP-0341)
+#[cfg(feature = "alloc")]
+pub mod waiting; // the dialog over a program that waits for its worker (259-APP-0335)
+#[cfg(feature = "alloc")]
+pub mod waited; // a worker's answer waited for with that dialog, in `calc` and `write` (258-APP-0341)
+#[cfg(feature = "alloc")]
 pub mod picture; // a JPEG or PNG shrunk and drawn in cells, for play's covers and read's books (268-APP-0264, 266-APP-0276)
 #[cfg(feature = "alloc")]
 pub mod spell; // Russian and English words, and what may have been meant by one that is not known (257-APP-0321)

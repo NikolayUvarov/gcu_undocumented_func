@@ -2,12 +2,14 @@
 #![no_main]
 // write: an editor of documents (write::screen), in the console or in a wm window. It asks its launcher for its file
 // (`REQUEST_FILE`), as `edit` does: a client confined to the file's directory (`ram:` without a file), and for the clipboard;
-// and for a directory of its own, where what was not saved is kept.
+// for a directory of its own, where what was not saved is kept; and for a worker, which reads the files.
 extern crate alloc;
+mod reading;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use mind::abi::*;
+use mind::apart::Bytes;
 use mind::chooser::{parent, Entry};
 use mind::fs::{self, Error, File};
 use mind::input::{Input, Key, Pointer};
@@ -16,40 +18,49 @@ use mind::own::{self, Directory};
 use mind::staged::{self, describe};
 use mind::tui::{Terminal, CLASSIC};
 use mind::unsaved::Kept;
+use mind::waited::Seen;
 use write::doc::Document;
 use write::files;
 use write::screen::{self, Outcome, Screen};
 
-// A document takes 48 MiB at most (editing::ROOM), four times that while it is written with a copy of all of it kept, and
-// what can be undone 32 MiB.
-mind::request!(REQUEST_FILE | REQUEST_CLIPBOARD | REQUEST_OWN, memory: 320);
+// A document takes 32 MiB at most (editing::ROOM), five times that while it is written with a copy of all of it kept and all
+// of it changed; what else can be undone as much, and an .odt file up to 48 MiB with the 32 MiB of its text beside it.
+mind::request!(REQUEST_FILE | REQUEST_CLIPBOARD | REQUEST_OWN, memory: 384, more: more::WORKER);
 mind::entry!(main);
 
 /// A document, what is said of it, and the file it is in.
 struct Opened { document: Document, file: screen::File, said: String }
 
 // The document in a file; one that is not there yet is a new one.
-fn load(path: &str) -> Result<Opened, String> {
+fn load(path: &str, seen: Seen) -> Result<Opened, String> {
     let wrong = |why: &str| format!("{}: {}", path, why);
     let stamp = own::stamp(path);
     let file = match File::open(path) {
-        Err(Error::NotFound) => return Ok(Opened { document: Document::default(), file: screen::File { path: String::from(path), read_only: false, stamp }, said: String::from("A new file") }),
+        Err(Error::NotFound) => return Ok(Opened { document: Document::default(), file: screen::File { path: String::from(path), format: files::kind_of(path).map_err(wrong)?, read_only: false, stamp }, said: String::from("A new file") }),
         file => file.map_err(|error| wrong(&describe(error)))?,
     };
-    if file.size() > files::LIMIT { return Err(wrong(&format!("larger than {} MiB", files::LIMIT >> 20))); }
-    let mut bytes = alloc::vec![0; file.size()];
-    let got = file.read_at(0, &mut bytes).map_err(|error| wrong(&describe(error)))?;
-    if got != bytes.len() { return Err(wrong("read in part only")); }
-    let (document, charset) = files::read(&bytes).map_err(|why| wrong(&why))?;
+    let mut head = [0; 4];
+    let got = file.read_at(0, &mut head).map_err(|error| wrong(&describe(error)))?;
+    let limit = files::limit(&head[..got]);
+    if file.size() > limit { return Err(wrong(&format!("larger than {} MiB", limit >> 20))); }
+    let mut bytes = Bytes::new(file.size()).ok_or_else(|| wrong("there is not enough memory for it"))?;
+    let got = file.read_at(0, bytes.as_mut_slice()).map_err(|error| wrong(&describe(error)))?;
+    if got != bytes.as_slice().len() { return Err(wrong("read in part only")); }
+    let (document, charset) = reading::document(bytes, path, seen).map_err(|why| wrong(&why))?;
     let read_only = File::open_mode(path, fs::MODE_WRITE).is_err();
-    Ok(Opened { document, file: screen::File { path: String::from(path), read_only, stamp }, said: charset.map_or(String::new(), Screen::from_other) })
+    let said = files::told(&document, charset);
+    Ok(Opened { file: screen::File { path: String::from(path), format: document.source.format, read_only, stamp }, document, said })
 }
 
 fn save(path: &str, bytes: &[u8]) -> Result<usize, String> {
-    if bytes.len() > files::LIMIT { return Err(format!("it would be larger than the {} MiB write reads", files::LIMIT >> 20)); }
+    let limit = files::limit(bytes);
+    if bytes.len() > limit { return Err(format!("it would be larger than the {} MiB write reads", limit >> 20)); }
     staged::write(path, |file| file.write_at(0, bytes).map(drop))?;
     Ok(bytes.len())
 }
+
+// The local date and the second of the day, for what a file says of itself.
+fn now() -> files::When { mind::rtc::local_date_time() }
 
 fn list(dir: &str) -> Result<Vec<Entry>, String> {
     let mut names = Vec::new();
@@ -83,14 +94,15 @@ fn next(screen: &mut Screen, own: &mut Option<Directory>) -> Option<Came> {
 }
 
 fn main(info: &'static mind::BootInfo) {
-    mind::about!("write — an editor of documents: headings, lists, tables, notes, links and words in their looks, seen as they are and kept as Markdown.\nUsage: write [file.md | directory/]   (without either: a new document on ram:)\nKeys: F1 help, F2 looks, F3 open, F4 save (Shift+F4: under another name), F5 headings, F6 kind of paragraph, F7 find, Ctrl+F7 replace, F8 link, F9 menu, F10 quit; Ctrl+B bold, Ctrl+I italic, Ctrl+L list, Ctrl+U undo.\nIn the shell `write FILE TEXT` is a command of its own: it puts a line of text in a file.");
+    reading::serve();
+    mind::about!("write — an editor of documents: headings, lists, tables, notes, links and words in their looks, seen as they are and kept as OpenDocument texts, .odt, or Markdown, .md.\nUsage: write [file.odt | file.md | directory/]   (without either: a new document on ram:)\nKeys: F1 help, F2 looks, F3 open, F4 save (Shift+F4: under another name), F5 headings, F6 kind of paragraph, F7 find, Ctrl+F7 replace, F8 link, F9 menu, F10 quit; Ctrl+B bold, Ctrl+I italic, Ctrl+L list, Ctrl+U undo.\nIn the shell `write FILE TEXT` is a command of its own: it puts a line of text in a file.");
     let named = mind::process::args_str().trim();
     // The client's root is the file's directory, or the directory named.
     let root = if named.is_empty() { "ram:" } else { parent(named) };
     if mind::dev::cap_info(SLOT_FILE).0 == CAP_KIND_ENDPOINT { fs::use_scope(Endpoint(SLOT_FILE), root); }
-    let mut refused = None;
+    let (mut term, mut refused) = (None, None);
     let first = if named.is_empty() || named.ends_with('/') { None } else {
-        match load(named) { Ok(opened) => Some(opened), Err(error) => {
+        match load(named, Seen::Late(&mut term, info)) { Ok(opened) => Some(opened), Err(error) => {
                 mind::println!("[WRITE] CANNOT OPEN {}", error);
                 // In a console that is said; a window says why there is nothing in it.
                 if !mind::windowed::requested() && !mind::windowed::active() { return; }
@@ -99,7 +111,7 @@ fn main(info: &'static mind::BootInfo) {
             }
         }
     };
-    let Some(mut term) = Terminal::open(info, "write") else { return };
+    let Some(mut term) = term.or_else(|| Terminal::open(info, "write")) else { return };
     let mut screen = Screen::new(Document::default());
     screen.root = String::from(root);
     if let Some(opened) = first { screen.opened(opened.document, opened.file, opened.said); }
@@ -119,6 +131,7 @@ fn main(info: &'static mind::BootInfo) {
     loop {
         if closed && !screen.waits() { closed = false; mind::windowed::stays(); mind::println!("[WRITE] STAYS"); }
         screen.modifiers = mind::input::modifiers();
+        screen.now = now();
         let cursor = { let mut grid = term.grid(); screen.draw(&mut grid, &CLASSIC) };
         term.set_cursor(cursor);
         term.present();
@@ -145,7 +158,7 @@ fn main(info: &'static mind::BootInfo) {
         // What was to follow a saved document: another one, or the end.
         match after {
             Outcome::Quit => break,
-            Outcome::Open(path) => match load(&path) {
+            Outcome::Open(path) => match load(&path, Seen::Over(&mut term, &mut |grid| { screen.draw(grid, &CLASSIC); }, &mut closed)) {
                 Ok(opened) => { mind::println!("[WRITE] OPENED {} PARAGRAPHS OF {} RO={}", opened.document.paragraphs.len(), path, opened.file.read_only as u8); screen.opened(opened.document, opened.file, opened.said); }
                 Err(error) => { mind::println!("[WRITE] CANNOT OPEN {}", error); screen.refused(error); }
             },

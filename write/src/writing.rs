@@ -22,9 +22,12 @@ enum Keep { /** Blocks that were not changed, with what stands between them. */ 
 pub fn write(document: &Document) -> Written {
     let wanted = settled(document);
     let mut last = Written { text: String::new(), lost: None };
+    // Another file's blocks are no Markdown.
+    let none = Source::default();
+    let source = if document.source.format == Format::Markdown { &document.source } else { &none };
     for keep in [Keep::Blocks, Keep::Apart, Keep::Nothing] {
-        if keep != Keep::Nothing && document.source.blocks.is_empty() { continue; }
-        let text = Writer::new(document, &wanted, keep).all();
+        if keep != Keep::Nothing && source.blocks.is_empty() { continue; }
+        let text = Writer::new(source, &wanted, keep).all();
         let lost = match blocks::read(&text) { Ok(again) => wanted.differs(&settled(&again)), Err(_) => Some(0) };
         if lost.is_none() { return Written { text, lost }; }
         last = Written { text, lost };
@@ -33,7 +36,7 @@ pub fn write(document: &Document) -> Written {
 }
 
 /// A stretch of blocks as Markdown of its own, for the clipboard.
-pub fn piece(document: &Document) -> String { let wanted = settled(document); Writer::new(document, &wanted, Keep::Nothing).all() }
+pub fn piece(document: &Document) -> String { let wanted = settled(document); Writer::new(&Source::default(), &wanted, Keep::Nothing).all() }
 
 struct Writer<'a> {
     source: &'a Source,
@@ -51,7 +54,7 @@ struct Writer<'a> {
 fn space(c: char) -> bool { matches!(c, ' ' | '\t') }
 
 impl<'a> Writer<'a> {
-    fn new(document: &'a Document, of: &'a Document, keep: Keep) -> Self { Self { source: &document.source, of, keep, out: String::new(), prefix: String::new(), lead: None, said: alloc::vec![false; document.source.definitions.len()] } }
+    fn new(source: &'a Source, of: &'a Document, keep: Keep) -> Self { Self { source, of, keep, out: String::new(), prefix: String::new(), lead: None, said: alloc::vec![false; source.definitions.len()] } }
 
     fn line(&mut self, line: &str) {
         let from = self.out.len();
@@ -222,6 +225,8 @@ impl<'a> Writer<'a> {
                 self.line(sign);
             }
             Kind::Html | Kind::Matter => for line in paragraph.text().split('\n') { self.line(line); },
+            // Taken out before (Document::loosened).
+            Kind::Kept => {}
             Kind::Code => {
                 let sign = if paragraph.info.contains('`') { '~' } else { '`' };
                 let longest = paragraph.text().split(|c| c != sign).map(str::len).max().unwrap_or(0);
@@ -235,7 +240,7 @@ impl<'a> Writer<'a> {
 
     fn table(&mut self, range: Range<usize>, depth: usize) {
         let of = self.of;
-        let cell = |at: usize| match of.paragraphs[at].within.get(depth) { Some(Frame::Cell(cell)) => *cell, _ => Cell { table: 0, row: 0, column: 0, down: 1, across: 1, head: false, align: Align::Own } };
+        let cell = |at: usize| match of.paragraphs[at].within.get(depth) { Some(Frame::Cell(cell)) => *cell, _ => Cell { table: 0, row: 0, column: 0, down: 1, across: 1, head: false, align: Align::Own, face: 0 } };
         if simple(of, &of.paragraphs, range.clone(), depth) {
             if of.paragraphs[range.start].page { self.line("{page-break}"); }
             let columns = range.clone().take_while(|&at| cell(at).row == 0).count();

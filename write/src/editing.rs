@@ -51,11 +51,11 @@ pub struct Editor {
 }
 
 /// A paragraph's text that nobody types into: it is kept as it is.
-pub fn fixed(paragraph: &Paragraph) -> bool { matches!(paragraph.kind, Kind::Html | Kind::Matter) }
+pub fn fixed(paragraph: &Paragraph) -> bool { matches!(paragraph.kind, Kind::Html | Kind::Matter | Kind::Kept) }
 /// A text as lines of a program's.
 fn bare(text: &str) -> String { text.chars().filter(|&c| c != OBJECT).map(|c| if c == HARD { '\n' } else { c }).collect() }
 /// What the paragraphs of a document may take of the memory: written, it is there three times, and once more in a copy.
-pub const ROOM: usize = 48 << 20;
+pub const ROOM: usize = 32 << 20;
 /// About how much memory paragraphs take.
 pub fn weight(paragraphs: &[Paragraph]) -> usize { paragraphs.iter().map(|p| p.rich.text.len() + p.rich.runs.len() * size_of::<Run>() + p.within.len() * size_of::<Frame>() + size_of::<Paragraph>() + 64).sum() }
 
@@ -93,7 +93,7 @@ impl Editor {
     pub fn new(mut document: Document) -> Self {
         if document.paragraphs.is_empty() { document.paragraphs.push(Paragraph::default()); }
         // What the file says of itself is not where one begins.
-        let first = usize::from(document.paragraphs[0].kind == Kind::Matter && document.paragraphs.len() > 1);
+        let first = document.paragraphs.iter().position(|p| !matches!(p.kind, Kind::Matter | Kind::Kept)).unwrap_or(0);
         let selected = Selected { cursor: Place { paragraph: first, at: 0 }, anchor: None };
         Self { document, selected, typing: None, done: Vec::new(), undone: Vec::new(), version: 0, state: 0, saved: 0, step: 0, how: How::Other, left: selected, gone: Vec::new() }
     }
@@ -162,7 +162,7 @@ impl Editor {
         let look = if at > 0 { paragraph.rich.look(before(paragraph.text(), at)) } else { next };
         // A link goes on only inside of itself.
         let link = if at > 0 && at < paragraph.text().len() && look.link == next.link { look.link } else { 0 };
-        let look = if look.object != 0 { Look { marks: look.marks, ..Look::default() } } else { look };
+        let look = if look.object != 0 { Look { marks: look.marks, face: look.face, ..Look::default() } } else { look };
         Look { link, object: 0, ..look }
     }
 
@@ -241,9 +241,11 @@ impl Editor {
     pub fn restore(&mut self, other: Document, cursor: Place) {
         let _ = self.step(|editor| {
             let document = &mut editor.document;
-            let Document { mut paragraphs, mut things, last, own, .. } = other;
-            if things.starts_with(&document.things) && last >= document.last { (document.things, document.last) = (things, last); } else {
-                // Read from another state of the file: the numbers are given anew.
+            // From another state of the file its styles may be others.
+            let same = other.things.starts_with(&document.things) && other.last >= document.last;
+            let Document { mut paragraphs, mut things, last, own, mut containers, mut originals, .. } = if same { other } else { other.loosened(true) };
+            if same { (document.things, document.last) = (things, last); document.containers.append(&mut containers); document.originals.append(&mut originals); } else {
+                // The numbers are given anew.
                 let (more, from) = (document.last, document.things.len() as Id);
                 let ids: Vec<Id> = things.iter().enumerate().map(|(nth, thing)| match thing {
                     // A note is known by its name.
@@ -330,7 +332,7 @@ impl Editor {
     fn signs(&mut self) -> Done {
         let Place { paragraph, at } = self.selected.cursor;
         let here = self.here();
-        if here.kind != Kind::Body || here.rich.look(0) != Look::default() { return Ok(()); }
+        if here.kind != Kind::Body || !here.rich.look(0).plain() { return Ok(()); }
         let sign = here.text()[..at].trim_end();
         let number = sign.strip_suffix(['.', ')']).and_then(|digits| digits.parse::<u32>().ok()).filter(|_| sign.len() < 11);
         let item = matches!(here.within.last(), Some(Frame::Item(_)));
@@ -343,7 +345,7 @@ impl Editor {
         self.step(|editor| {
             let mut other = editor.here().clone();
             other.rich = other.rich.part(at..other.rich.text.len());
-            if level > 0 { other.kind = Kind::Heading(level); }
+            if level > 0 { (other.kind, other.face) = (Kind::Heading(level), 0); }
             editor.put(paragraph..paragraph + 1, alloc::vec![other]);
             editor.put_cursor(paragraph, 0);
             if quote { return editor.quoted(); }
@@ -371,7 +373,7 @@ impl Editor {
         let here = self.here().clone();
         let (text, depth) = (here.text(), here.within.len());
         match here.kind {
-            Kind::Html | Kind::Matter | Kind::Rule => { self.put(nth + 1..nth + 1, alloc::vec![Paragraph { within: here.within.clone(), ..Paragraph::default() }]); self.put_cursor(nth + 1, 0); return Ok(()); }
+            Kind::Html | Kind::Matter | Kind::Kept | Kind::Rule => { self.put(nth + 1..nth + 1, alloc::vec![Paragraph { within: here.within.clone(), ..Paragraph::default() }]); self.put_cursor(nth + 1, 0); return Ok(()); }
             Kind::Code if items => {
                 // An empty line at its end, and one more: it is left.
                 if at == text.len() && (text.ends_with('\n') || text.is_empty()) {
@@ -388,7 +390,7 @@ impl Editor {
             _ => {}
         }
         // Signs of a line or of a program's text alone in their paragraph.
-        if items && here.kind == Kind::Body && at == text.len() && here.rich.look(0) == Look::default() {
+        if items && here.kind == Kind::Body && at == text.len() && here.rich.look(0).plain() {
             if matches!(text, "---" | "***" | "___") { self.put(nth..nth + 1, alloc::vec![Paragraph { kind: Kind::Rule, within: here.within.clone(), ..Paragraph::default() }, Paragraph { within: here.within.clone(), ..Paragraph::default() }]); self.put_cursor(nth + 1, 0); return Ok(()); }
             if let Some(info) = text.strip_prefix("```").filter(|info| !info.contains('`')) { self.put(nth..nth + 1, alloc::vec![Paragraph { kind: Kind::Code, info: String::from(info.trim()), within: here.within.clone(), ..Paragraph::default() }]); self.put_cursor(nth, 0); return Ok(()); }
         }
@@ -406,7 +408,7 @@ impl Editor {
         head.rich = here.rich.part(0..at);
         tail.rich = here.rich.part(at..text.len());
         tail.page = false;
-        if first { head.kind = Kind::Body; } else if at == text.len() && matches!(here.kind, Kind::Title | Kind::Heading(_)) { tail.kind = Kind::Body; tail.align = Align::Own; }
+        if first { if head.kind != Kind::Body { (head.kind, head.face) = (Kind::Body, 0); } } else if at == text.len() && matches!(here.kind, Kind::Title | Kind::Heading(_)) { (tail.kind, tail.align, tail.face) = (Kind::Body, Align::Own, 0); }
         let mut by = alloc::vec![head, tail];
         let mut to = nth + 1;
         if let Some(item) = item {
@@ -454,7 +456,7 @@ impl Editor {
             // The rest of the last one goes to the end of the first; a first one that is gone whole gives its place to it.
             let mut one = head.clone();
             if from.at == 0 && !(tail.text.is_empty() && !paragraphs[last].raw()) { one = paragraphs[last].clone(); one.within = head.within.clone(); one.page = head.page; }
-            if matches!(one.kind, Kind::Rule | Kind::Html | Kind::Matter) { one = Paragraph { within: head.within.clone(), page: head.page, ..Paragraph::default() }; }
+            if one.kind == Kind::Rule || fixed(&one) { one = Paragraph { within: head.within.clone(), page: head.page, ..Paragraph::default() }; }
             one.rich = head.rich.part(0..from.at);
             if one.kind == Kind::Code { one.rich.push(&bare(&tail.text), Look::default()); } else { one.rich.append(&tail); }
             let mut by = alloc::vec![one];
@@ -583,7 +585,7 @@ impl Editor {
         let by = (from.paragraph..=to.paragraph).map(|nth| {
             let mut other = self.document.paragraphs[nth].clone();
             let end = if nth == to.paragraph { to.at } else { other.text().len() };
-            if !other.raw() { other.rich.dress(if nth == from.paragraph { from.at } else { 0 }..end, &change); }
+            if !other.raw() && !fixed(&other) { other.rich.dress(if nth == from.paragraph { from.at } else { 0 }..end, &change); }
             other
         }).collect();
         self.put(from.paragraph..to.paragraph + 1, by);
@@ -609,7 +611,7 @@ impl Editor {
     /// What is selected, or typed next, looks otherwise.
     pub fn looks(&mut self, change: impl Fn(&mut Look)) -> Done {
         if self.selection().is_none() {
-            if self.here().raw() { return Err("A program's text has no looks"); }
+            if self.here().raw() || fixed(self.here()) { return Err("A program's text has no looks"); }
             let mut look = self.look();
             change(&mut look);
             self.typing = Some(look);
@@ -666,12 +668,12 @@ impl Editor {
             Ok(())
         })
     }
-    pub fn align(&mut self, align: Align) -> Done { self.each(|p| if !matches!(p.kind, Kind::Code | Kind::Rule | Kind::Html | Kind::Matter) { p.align = align; }) }
+    pub fn align(&mut self, align: Align) -> Done { self.each(|p| if !matches!(p.kind, Kind::Code | Kind::Rule) && !fixed(p) { p.align = align; }) }
     /// What the program's text here is written in.
     pub fn info(&mut self, info: &str) -> Done { self.each(|p| if p.kind == Kind::Code { p.info = String::from(info.trim()); }) }
     pub fn page(&mut self) -> Done {
         let nth = self.selected.cursor.paragraph;
-        if self.here().kind == Kind::Matter { return Err("This is kept as the file has it"); }
+        if matches!(self.here().kind, Kind::Matter | Kind::Kept) { return Err("This is kept as the file has it"); }
         self.step(|editor| { let mut other = editor.document.paragraphs[nth].clone(); other.page = !other.page; let selected = editor.selected; editor.put(nth..nth + 1, alloc::vec![other]); editor.selected = selected; Ok(()) })
     }
     /// A page begins at the cursor.
@@ -679,7 +681,7 @@ impl Editor {
         if self.selection().is_none() && self.selected.cursor.at == 0 { return self.page(); }
         self.step(|editor| {
             editor.erase_selected()?;
-            if editor.here().raw() { return Err("A page does not begin inside of this"); }
+            if editor.here().raw() || fixed(editor.here()) { return Err("A page does not begin inside of this"); }
             if editor.selected.cursor.at > 0 { editor.parted(true)?; }
             let Place { paragraph, at } = editor.selected.cursor;
             let other = Paragraph { page: true, ..editor.here().clone() };
@@ -722,7 +724,7 @@ impl Editor {
             editor.erase_selected()?;
             let Place { paragraph: nth, at } = editor.selected.cursor;
             let here = editor.here().clone();
-            if here.raw() || here.kind == Kind::Rule { return Err("There is no place for a line inside of this"); }
+            if here.raw() || here.kind == Kind::Rule || fixed(&here) { return Err("There is no place for a line inside of this"); }
             let rule = Paragraph { kind: Kind::Rule, within: here.within.clone(), ..Paragraph::default() };
             let (mut head, mut tail) = (here.clone(), here.clone());
             head.rich = here.rich.part(0..at);

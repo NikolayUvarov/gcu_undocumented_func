@@ -4,6 +4,7 @@ Design page of the document editor ([258](../../issues/258-wysiwyg-document-edit
 ([258-APP-0338](../../issues-done/258-APP-0338-a-document-and-its-file.done)). It says how a document is held, what its file
 looks like, and why. What is said here is what `write/src` does and `tests/write_host.rs` checks on the host. How the program is
 used is in [docs/tools](../tools/README.md), section 4.23.
+The other kind of file, OpenDocument texts, has a page of its own: [odt.md](odt.md).
 
 ## 1. The file is Markdown
 
