@@ -49,4 +49,4 @@ After [259-APP-0335](259-APP-0335-files-read-in-a-worker.done) (`calc`) and [267
 
 ## Related
 
-- [266](266-a-reader-for-texts-and-books.done), [259-APP-0335](259-APP-0335-files-read-in-a-worker.done), [267-APP-0336](267-APP-0336-gallery-reads-files-in-a-worker.done), [000-KRN-0448](../issues/000-KRN-0448-one-worker-for-a-program-that-asks.md)
+- [266](266-a-reader-for-texts-and-books.done), [259-APP-0335](259-APP-0335-files-read-in-a-worker.done), [267-APP-0336](267-APP-0336-gallery-reads-files-in-a-worker.done), [000-KRN-0448](000-KRN-0448-one-worker-for-a-program-that-asks.done)

@@ -23,22 +23,51 @@ pub fn id() -> usize {
 /// The CPU's hardware ID (MPIDR affinity; the APIC ID on x86).
 pub fn apic_id(index: usize) -> u32 { IDS[index].load(Ordering::Relaxed) as u32 }
 
-/// The boot CPU is CPU 0; the other enabled CPUs of the MADT follow in its order.
+/// The boot CPU first, then enabled CPUs in MADT or tree order up to the loader's limit (100005-KRN-0420).
 pub unsafe fn prepare(info: &BootInfo) -> Result<(), &'static str> {
+    let limit = info.cpu_count.min(MAX);
+    if limit == 0 { return Err("BootInfo leaves no boot CPU"); }
     let boot = info.apic_ids[0] as u64;
     IDS[0].store(boot, Ordering::Relaxed);
     let mut count = 1;
-    for i in 0..super::acpi::CPU_COUNT.load(Ordering::Acquire) {
+    let listed = super::acpi::CPU_COUNT.load(Ordering::Acquire);
+    for i in 0..listed {
         let affinity = super::acpi::CPUS[i].load(Ordering::Relaxed) & 0xFF_FFFF;
         let interface = super::acpi::INTERFACES[i].load(Ordering::Relaxed) as usize; // GICv2: the SGI target
         if affinity == boot { super::board::set(&super::board::INTERFACE[0], interface); }
-        else if count < MAX { IDS[count].store(affinity, Ordering::Relaxed); super::board::set(&super::board::INTERFACE[count], interface); count += 1; }
+        else if count < limit { IDS[count].store(affinity, Ordering::Relaxed); super::board::set(&super::board::INTERFACE[count], interface); count += 1; }
+    }
+    if listed > limit {
+        let _ = core::fmt::Write::write_fmt(&mut crate::PanicSerial, format_args!("MIND CORE KERNEL: {} CPUS LISTED, BOOTINFO LIMITS THE KERNEL TO {}\n", listed, limit));
     }
     COUNT.store(count, Ordering::Release);
     load()?;
     crate::serial_print(if pan() { "MIND CORE KERNEL: PROTECTION: PXN PAN\n" } else { "MIND CORE KERNEL: PROTECTION: PXN\n" });
     ONLINE[0].store(true, Ordering::Release);
-    Ok(())
+    #[cfg(feature = "milestone-vector")]
+    { super::interrupts::init(); super::interrupts::milestone_vector(); }
+    #[cfg(all(feature = "milestone-gic", not(feature = "milestone-vector")))] super::interrupts::milestone_gic();
+    #[cfg(all(feature = "milestone-reset", not(feature = "milestone-gic")))] milestone_reset(12);
+    #[cfg(not(feature = "milestone-reset"))] { Ok(()) }
+}
+
+// Test kernel only: CNTVCT runs with IRQs masked, independent of the GIC and tick (100005-KRN-0420).
+#[cfg(feature = "milestone-reset")]
+pub unsafe fn milestone_reset(seconds: u64) -> ! {
+    let _ = core::fmt::Write::write_fmt(&mut crate::PanicSerial, format_args!("MIND CORE KERNEL: MILESTONE: MAP, FRAMES AND VECTORS READY, RESET IN {} S\n", seconds));
+    super::clock::spin_us(seconds * 1_000_000);
+    super::acpi::reset();
+    halt_here()
+}
+
+// Include the observation window in the return delay so a missing interrupt cannot shift the timing code.
+#[cfg(feature = "milestone-vector")]
+#[inline(never)]
+pub unsafe fn milestone_reset_from(start: u64, seconds: u64) -> ! {
+    let duration = super::clock::tsc_hz() * seconds;
+    while super::clock::count().wrapping_sub(start) < duration { core::hint::spin_loop(); }
+    super::acpi::reset();
+    halt_here()
 }
 
 // This CPU's exception stack (TPIDR_EL1 holds its top), FP/SIMD for programs (250-KRN-0056; enabled before the vectors,
@@ -135,23 +164,35 @@ el2_for_el1:
 1:  isb
     ret
 
-// The boot CPU entered at EL2 (U-Boot's and EDK2's EFI applications where the core has EL2): EL1 gets EL1_BOOT's map,
-// the kernel's MAIR and TCR (mmu.rs) and its MMU and caches on, EL2 the above, and the CPU goes on at EL1 at the
-// return address on the same stack. x0: the EL it was entered at. Clobbers x9 and x10.
+// Reuse EL1's live translation, otherwise install the identity map before any lock or heap access.
+// x0 returns the incoming level, x9 and x10 are scratch.
     .global to_el1
 to_el1:
     mrs x0, CurrentEL
     lsr x0, x0, #2
     cmp x0, #2
-    b.ne 2f
-    mov x10, x30
+    b.eq 1f
+    // Keep the caller's stack even when the loader used SP_EL0. IRQ entry uses SP_EL1.
+    mov x9, sp
+    msr spsel, #1
+    mov sp, x9
+    mrs x9, sctlr_el1
+    tbnz x9, #0, 4f
+    b 2f
+1:  mov x10, x30
     bl el2_for_el1
     mov x30, x10
-    adrp x9, EL1_BOOT_L1
+2:  adrp x9, EL1_BOOT_L1
     orr x10, x9, #3
     adrp x9, EL1_BOOT_L0
     str x10, [x9]
-    dsb ish
+    cmp x0, #2
+    b.eq 3f
+    // Only EL1's MMU-off store bypassed the cache. EL2 can have dirty data here.
+    dsb sy
+    dc ivac, x9
+    ic iallu
+3:  dsb sy
     msr ttbr0_el1, x9
     mov x9, #0xff00
     movk x9, #0x44, lsl #16
@@ -172,18 +213,21 @@ to_el1:
     mov x9, #0xd91d
     movk x9, #0x34d5, lsl #16
     msr sctlr_el1, x9
+    isb
+    cmp x0, #2
+    b.ne 4f
     mov x9, sp
     msr sp_el1, x9
     mov x9, #0x3c5
     msr spsr_el2, x9
     msr elr_el2, x30
     eret
-2:  ret
+4:  ret
 ap_boot_end:
     .previous
 "#);
 
-// EL1's map from leaving EL2 until mmu::init takes over (100004-PRT-0014), as the kernel's own map treats memory: the
+// EL1's early map until mmu::init takes over (100004-PRT-0014), as the kernel's own map treats memory: the
 // first GiB device memory, the next 511 normal, in 1 GiB blocks, EL1 only; the root's entry 0 is written on the way.
 #[repr(C, align(4096))]
 struct BootTable([u64; 512]);

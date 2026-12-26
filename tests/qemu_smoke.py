@@ -6,6 +6,7 @@ from WSL. Run after 02_build.sh; pass --qemu and --firmware as needed. Temporary
 FAT roots are created below usb_root and removed, leaving the built OS intact.
 """
 import argparse
+import array
 import base64
 import calendar
 import cmath
@@ -946,6 +947,165 @@ def pool_covers_free_ram(vm):
     return ranges
 
 
+def rattle_programs():
+    """000-LNK-0064: where scripts/rattle_programs.sh put the Rattle programs, if it did."""
+    out = Path(os.environ.get("MIND_TEST_OUT", tempfile.gettempdir())) / "rattle"
+    return out if all((out / name).exists() for name in RATTLE_PROGRAMS) else None
+
+
+RATTLE_PROGRAMS = ("cat", "cobscrc", "heaponly", "threads", "callcost")
+LINUX_TEXT = "".join(f"line {n:03} of a text that Rattle's cat copies {'.' * (n % 40)}\n" for n in range(120))
+LINUX_FRAME = bytes([0x11, 0x22, 0x00, 0x33]) + bytes(range(1, 255)) + bytes(300) + b"123456789"
+LXPROBE_FLAGS = ["-O2", "-ffreestanding", "-fno-builtin", "-fno-stack-protector", "-fPIE", "-nostdlib", "-static-pie",
+                 "-Wl,-z,max-page-size=4096", "-Wl,-z,noexecstack", "-Wl,--build-id=none"]
+
+
+def lxprobe(name="lxprobe", flags=()):
+    """000-LNK-0064: tests/linux/lxprobe.c built by the host's gcc as a static-pie Linux x86-64 program with no libc
+    (build-essential, which scripts/setup_build_env.sh installs); a failure is a failure, never a skip."""
+    out = Path(os.environ.get("MIND_TEST_OUT", tempfile.gettempdir())) / "linux" / name
+    out.parent.mkdir(parents=True, exist_ok=True)
+    done = subprocess.run(["gcc", *LXPROBE_FLAGS, *flags, "-o", str(out), str(ROOT / "tests/linux/lxprobe.c")], capture_output=True, text=True)
+    assert done.returncode == 0, f"gcc -static-pie -nostdlib could not build lxprobe (build-essential): {done.stderr[-1500:]}"
+    return out
+
+
+def linux_programs(disk):
+    """000-LNK-0064: lxprobe, Rattle's programs where they were built, and their inputs under data/linux/."""
+    (disk / "data/linux").mkdir(parents=True)
+    shutil.copyfile(lxprobe(), disk / "data/linux/lxprobe")
+    shutil.copyfile(lxprobe("asker", ["-DWORKER_NOTE"]), disk / "data/linux/asker")
+    if (out := rattle_programs()) is not None:
+        for name in RATTLE_PROGRAMS:
+            shutil.copyfile(out / name, disk / "data/linux" / name)
+    (disk / "data/linux/text.txt").write_text(LINUX_TEXT)
+    (disk / "data/linux/frame.bin").write_bytes(LINUX_FRAME)
+    (disk / "data/linux/nine.txt").write_bytes(b"123456789")
+    # Lines longer than the console takes: 1,020 bytes of arguments, the longest line that fits, one word too many.
+    for name, pad in (("long", 1020 - 5), ("fits", 1024 - len("data/linux/lxprobe ") - 5)):
+        (disk / f"data/linux/{name}.msh").write_text(f"#!msh\nlinux data/linux/lxprobe code {'x' * pad}\n")
+    (disk / "data/linux/words.msh").write_text("#!msh\nlinux data/linux/lxprobe code" + " w" * 63 + "\n")
+
+
+def linux_missing_check(args, disk):
+    """000-LNK-0064: a machine whose disk has no linuxrt refuses every `linux` start with one line that names linuxrt, a
+    mistyped program still being an unknown one, and twenty such starts leave the loader's capabilities, its shared memory and the frame pool as the first one left them."""
+    runtime, aside = disk / "linuxrt.elf", disk.parent / f"{disk.name}-linuxrt.elf"
+    runtime.rename(aside)
+    try:
+        vm = VM(args, disk.relative_to(ROOT).as_posix())
+        try:
+            def refused():
+                output = vm.command("linux data/linux/lxprobe code", timeout=60)
+                assert output.count("ERROR: ") == 1 and "ERROR: LINUXRT IS NOT ON THIS DISK. LINUX PROGRAMS NEED IT." in output and "CODE 42" not in output, output[-1500:]
+            def held():
+                row = re.search(rf"^{loader} PARENT=\d+ loader .* SHARED=(\d+) CAPS=(\d+)", vm.command("stat tasks", raw=True), re.M)
+                return int(row[2]), int(row[1]), frames_free(vm)
+            loader = vm.services()["loader"]
+            settle(vm)
+            refused()
+            output = vm.command("linux data/linux/nosuch", timeout=60)
+            assert output.count("ERROR: ") == 1 and "ERROR: UNKNOWN PROGRAM" in output, output[-1500:]
+            before = held()
+            for _ in range(20):
+                refused()
+            for _ in range(20):
+                if (after := held()) == before:
+                    break
+                time.sleep(.25)
+            assert after == before, f"the loader's (capabilities, shared bytes) and the free frames: {before} before 20 refused starts, {after} after"
+        finally:
+            vm.close()
+    finally:
+        aside.rename(runtime)
+    print(f"PASS: without linuxrt on the disk 21 `linux` starts were refused; the loader held {after[0]} capabilities and {after[1]} shared "
+          f"bytes, with {after[2]} bytes of frames free, before and after the last 20 (000-LNK-0064)", flush=True)
+
+
+def linux_suite(vm):
+    """000-KRN-0430, 000-LNK-0064: static-pie Linux x86-64 programs run under linuxrt in their own task (`linux` in the
+    shell), their output and exit status the same as on Linux. Always: lxprobe (gcc, no libc) checks the initial stack,
+    read/write/exit_group, mmap/mremap/madvise/munmap, a 64 MiB lazy .bss, clone+futex threads and clock_gettime; its
+    exit code; an invalid opcode that is no call, named and ended as a fault of vector 6; the capabilities the task holds
+    (the loader's five standard clients); and 100 000 translated calls timed beside kbench's native ones. Then, where
+    Rattle's programs were built, Rattle's proved `cat`, `cobscrc`, `heaponly` and `threads`; without AVX2 (QEMU's
+    qemu64) Rattle's code ends at its first AVX2 instruction, named. Tests, not proofs."""
+    def host(path, args, data):
+        done = subprocess.run([str(path), *args], input=data, capture_output=True, timeout=60)
+        return done.stdout.decode(), done.returncode
+    def lines(text):
+        return [l.strip() for l in text.replace("\r", "").split("\n") if l.strip() and not l.startswith(("MIND>", "STARTED PID=", "linux ", "LINUXRT: CAPABILITIES"))
+                and "EXITED. SHELL RESUMED" not in l and "EXITED." not in l]
+    def status(command):
+        output = vm.command(f'msh -c "{command} or {{ print(error) }}"', timeout=120)
+        return output, re.search(r"linux (exited with \d+|ended with a fault \(vector \d+\))", output)
+    probe = lxprobe()
+    expected, code = host(probe, ["all", "a", "b"], LINUX_TEXT.encode())
+    output = vm.command("linux data/linux/lxprobe all a b < data/linux/text.txt", timeout=120)
+    assert code == 0 and "DONE" in expected and "=NO" not in expected, expected
+    assert lines(output) == lines(expected) and "NOT TRANSLATED" not in output, (output[-2500:], expected)
+    output, ended = status("linux data/linux/lxprobe code")
+    assert host(probe, ["code"], b"")[1] == 42 and "CODE 42" in output and ended and ended[1] == "exited with 42", output[-1500:]
+    output = vm.command("linux data/linux/nosuch", timeout=60)
+    assert output.count("ERROR: ") == 1 and "ERROR: UNKNOWN PROGRAM" in output, output[-1500:]
+    # A line that does not fit is refused whole, by the loader for its bytes and by linuxrt for its words; one that just fits runs.
+    output = vm.command("msh data/linux/long.msh", timeout=60)
+    assert "ARGUMENTS TOO LONG" in output and "CODE 42" not in output, output[-1500:]
+    output = vm.command("msh data/linux/words.msh", timeout=60)
+    assert "LINUXRT: MORE THAN 64 WORDS IN THE COMMAND LINE: NOT STARTED" in output and "CODE 42" not in output, output[-1500:]
+    output = vm.command("msh data/linux/fits.msh", timeout=60)
+    assert "CODE 42" in output and "TOO LONG" not in output, output[-1500:]
+    output, ended = status("linux data/linux/lxprobe ud")
+    assert host(probe, ["ud"], b"")[1] == -4 and ended and ended[1] == "ended with a fault (vector 6)", output[-1500:]  # SIGILL on Linux
+    require_all(output, "UD next", "LINUXRT: INVALID OPCODE AT", ": 0f 0b ", "NO LINUX CALL: THE PROGRAM ENDS")
+    # The task holds what its launcher granted and nothing else: the loader's five standard clients (and the log in debug mode).
+    output = vm.command("linux --caps data/linux/lxprobe code", timeout=60)
+    held = re.search(r"LINUXRT: CAPABILITIES([^\n\r]*)", output)
+    assert held and set(held[1].split()) - {"12=1"} == {f"{slot}=1" for slot in (2, 3, 4, 5, 6)}, output[-1500:]
+    # asker: lxprobe with a request note for 96 MiB and one worker. Its memory quota shows that the loader read the note;
+    # it has no task to give a worker (000-KRN-0448).
+    started = re.search(r"STARTED PID=(\d+)", vm.command("linux data/linux/asker hold &", timeout=60))
+    assert started, "asker did not start"
+    quota = re.search(r"QUOTA TASKS=(\d+/\d+) ENDPOINTS=\d+/\d+ MEMORY=\d+/(\d+)", vm.command(f"stat {started[1]}"))
+    assert quota and quota[1] == "0/0" and int(quota[2]) == 96 << 20, quota and quota[0]
+    require(vm.command(f"kill {started[1]}"), f"KILLED PID={started[1]}")
+    # What a translated call costs (#UD, the runtime's entry, a native call, the resume) beside kbench's native calls.
+    cost = re.search(r"COST calls=100000 ns=(\d+) per_call=(\d+)", vm.command("linux data/linux/lxprobe cost", timeout=600))
+    assert cost, "no COST line"
+    vm.send("kbench syscall --quick\n")
+    native = [l.strip() for l in vm.expect("MIND> ", timeout=600, after="kbench syscall --quick\n").replace("\r", "").split("\n") if re.search(r"uptime|monotonic|alive", l)]
+    print(f"LINUX CALL COST (QEMU {vm.cpus} CPUs, TCG, -cpu {vm.args.cpu_model or 'qemu64'}): {cost[2]} ns a call; kbench syscall --quick: {native}", flush=True)
+    print(f"PASS: lxprobe under linuxrt gave Linux's output (stack, read/write, mappings, a 64 MiB lazy .bss, four threads, the clock, seven answers to bad or empty calls) "
+          f"and exit code 42; its ud2 was named and ended as a fault of vector 6; the task held its five grants alone ({held[1].strip()}); "
+          f"one whose request note asks for 96 MiB and a worker got the memory and no worker (000-LNK-0064)", flush=True)
+    rattle = rattle_programs()
+    if rattle is None:
+        print("SKIP: Rattle's programs (no Rattle toolchain at RATTLE_HOME; tools/rattle/setup.sh, then scripts/rattle_programs.sh); lxprobe ran", flush=True)
+        return
+    if vm.args.cpu_model is None:
+        output, ended = status("linux data/linux/cat < data/linux/text.txt")
+        require_all(output, "LINUXRT: INVALID OPCODE AT", "NO LINUX CALL: THE PROGRAM ENDS", "LINUXRT: THIS CPU HAS NO AVX2, WHICH THE PROGRAM USES")
+        assert ended and ended[1] == "ended with a fault (vector 6)", output[-1500:]
+        print("PASS: without AVX2 Rattle's cat under linuxrt ended at its first AVX2 instruction, named, as a fault of vector 6 (000-LNK-0064)", flush=True)
+        return
+    for name, data, source in (("cat", LINUX_TEXT.encode(), " < data/linux/text.txt"), ("cobscrc", LINUX_FRAME, " < data/linux/frame.bin"),
+                               ("cobscrc", b"123456789", " < data/linux/nine.txt"), ("heaponly", b"", ""), ("threads", b"", "")):
+        expected, code = host(rattle / name, [], data)
+        output = vm.command(f"linux data/linux/{name}{source}", timeout=120)
+        assert code == 0 and lines(output) == lines(expected), (name, output[-1500:], expected)
+    output, ended = status("linux data/linux/threads")
+    assert ended is None, output[-1500:]
+    rcost = re.search(r"calls (\d+) ns (\d+) per call (\d+)", vm.command("linux data/linux/callcost", timeout=600))
+    assert rcost and rcost[1] == "100000", "no callcost line"
+    # Without its runtime the same file runs as a MIND program and faults before any call: the launcher's choice alone.
+    started = int(re.search(r"STARTED PID=(\d+)", vm.command("run data/linux/cat"))[1])
+    time.sleep(1)
+    task = re.findall(r"^FAULT PID=(\d+) CPU=\d+ VECTOR=(\d+) .*$", vm.command("faults"), re.M)
+    assert any(int(p) == started for p, _ in task), (started, task)
+    print(f"PASS: Rattle's cat, cobscrc, heaponly and threads under linuxrt gave Linux's output and status 0; Rattle's callcost "
+          f"{rcost[3]} ns a call; `run` alone faulted (000-LNK-0064)", flush=True)
+
+
 def runtime_refusals_check(vm):
     """000-KRN-0430: UD_ENTRY is refused to a task without a runtime (on aarch64 to every task), and a native program's own
     invalid opcode still ends it as EXIT_FAULT; on aarch64 SPAWN_RUNTIME is refused as invalid before any right."""
@@ -954,6 +1114,9 @@ def runtime_refusals_check(vm):
     vector = "6" if vm.arch == "x86_64" else None
     faults = re.findall(r"^FAULT PID=\d+ CPU=\d+ VECTOR=(\d+) .*$", vm.command("faults"), re.M)
     assert faults and (vector is None or faults[-1] == vector), faults
+    if vm.arch == "aarch64":  # the shell's `linux` (000-LNK-0064) says why it is refused
+        output = vm.command("linux udprobe")
+        assert output.count("ERROR: ") == 1 and "ERROR: LINUX PROGRAMS RUN ON X86-64 ONLY, UNDER LINUXRT" in output, output
     print(f"PASS: UD_ENTRY refused without a runtime{', SPAWN_RUNTIME refused as invalid' if vm.arch == 'aarch64' else ''}; a native invalid opcode faulted (vector {faults[-1]}) (000-KRN-0430)", flush=True)
 
 
@@ -3818,6 +3981,8 @@ def busy_suite(vm):
     out = vm.expect("MIND> ", timeout=120, after="memtest recreate 1000\n")
     require(out, "[MEMTEST] RECREATED 1000 TIMES, QUOTA=4 REFUSED=0 ")
     print(re.search(r"\[MEMTEST\] RECREATED.*", out)[0].strip())
+    # Memory a killed owner lent goes from its borrower too, though app2 keeps CPU 0 from idling (000-KRN-0440).
+    lend_check(vm)
     for spinner in spinners:
         require(vm.command(f"kill {spinner}"), f"KILLED PID={spinner}")
     # Scheduling budget (C7): 20 ms per 100 ms keeps the busy loop near 20 % of its CPU (enforced at the 10 ms tick).
@@ -9608,7 +9773,9 @@ def reboot_disk_gone_check(args):
     """801-KRN-0251 (EFF's request): the boot disk's driver stopped under the gateway, whose files then cannot be written;
     its reboot is still decided by the owner's `reboot on`, from the policy init read whole before, and the machine
     restarts (QEMU exits: -no-reboot). Before 0251 init refused it, finding no policy on the disk. The log of that boot is
-    in logd's ring alone, gone with the restart: the serial line carries the kernel's word that init asked."""
+    in logd's ring alone, gone with the restart: the serial line carries the kernel's word that init asked. The stub asks
+    only once a write has failed, so that word also says the disk was gone. `svc`'s own `stopped` is not waited for: init
+    may restart the machine before svc runs again to print it (000-KRN-0453)."""
     if not raw_tools():
         print("SKIP: reboot with the disk gone needs mkfs.fat and mtools", flush=True)
         return
@@ -9638,7 +9805,6 @@ def reboot_disk_gone_check(args):
             time.sleep(1)
             vm.collect()
             assert asked in vm.log[mark:], vm.log[-3000:]
-            assert f"{driver} stopped" in vm.log[mark:], vm.log[-3000:]
             assert "PANIC" not in vm.log, vm.log[-2000:]
         finally:
             vm.close()
@@ -16553,6 +16719,26 @@ def update_store_suite(args):
     finally:
         vm.close()
         (Path(tempfile.gettempdir()) / f"mind-core-updatestore-back-{args.cpus}cpu.log").write_text(vm.log)
+    # 801-UPD-0065: a store whose disk is read so slowly that it mounts for half a minute answers nothing meanwhile. The
+    # updater serves its clients at once, and keeps its releases as soon as the store answers.
+    used = store.stat().st_blocks * 512
+    slow = ["-drive", f"format=raw,file={store},if=none,id=store,throttling.bps-read={max(used // 30, 1 << 20)}", *disks[2:]]
+    vm = VM(args, str(image.path), raw=True, snapshot=False, reboot=True, rtc="utc", ahci=arch == "x86_64", extra=[*cpu, "-nic", "none", *slow])
+    try:
+        asked = time.monotonic()
+        require(vm.command("update", raw=True, timeout=120), "UPDATE: RUNNING SLOT A, VERSION 5")
+        asked = time.monotonic() - asked
+        assert "[BLOCKSTORE] READY" not in vm.command("dmesg -s blockstore", raw=True), "the store was up before the updater was asked"
+        deadline = time.monotonic() + 300
+        while "[UPDATER] STORE KEEPS VERSIONS 6, 5" not in (log := vm.command("dmesg -s updater", raw=True)):
+            assert time.monotonic() < deadline and "NO RELEASE IS KEPT THERE" not in log, log[-3000:]
+            time.sleep(1)
+        assert log.count("STORE: NOT ANSWERING YET; RELEASES ARE KEPT ONCE IT DOES") == 1, log[-3000:]
+        print(f"PASS: updatestore: while the block store mounted from a slow disk, the updater answered in {asked:.1f} s, and kept its "
+              "releases once the store was up (801-UPD-0065)", flush=True)
+    finally:
+        vm.close()
+        (Path(tempfile.gettempdir()) / f"mind-core-updatestore-slow-{args.cpus}cpu.log").write_text(vm.log)
     # Slot A is release 5 as published: the damaged files written back from the store.
     for name, size, digest in release_tool.manifest_files(manifest5):
         if name == "kernel.elf" or name == BOOT_EFI:
@@ -22594,9 +22780,9 @@ class _Http(http.server.BaseHTTPRequestHandler):
         pass
 
 
-def _dns_server():
+def _dns_server(quiet=lambda query: False):
     # A DNS responder on the host's loopback (QEMU user networking reaches it as 10.0.2.2): names under `mind.test`
-    # resolve to 10.0.2.2, everything else does not exist.
+    # resolve to 10.0.2.2, everything else does not exist. A query `quiet` holds of gets no answer.
     server = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     server.bind(("127.0.0.1", 0))
 
@@ -22606,6 +22792,8 @@ def _dns_server():
                 data, peer = server.recvfrom(512)
             except OSError:
                 return
+            if quiet(data):
+                continue
             end = 12
             while end < len(data) and data[end] != 0:
                 end += data[end] + 1
@@ -25408,6 +25596,7 @@ def net_suite(args, disk):
     listen_check(args, disk)
     proxy_check(args, disk)
     timed_check(args, disk)
+    silent_resolver_check(args, disk)
     # QEMU's default e1000 (on x86; named on virt, whose default card is VirtIO) has the same PCI class: it is not taken
     # for a VirtIO card; the stack reports no network.
     # x86: RDRAND for the Wi-Fi join below, as wlan refuses WPA2 without it (issue 103); aarch64's -cpu max has RNDR.
@@ -25553,6 +25742,49 @@ def timed_check(args, disk):
     print(f"PASS: network time (111-NET-0057): timed set the clock from 2024 to the host's time ({gap:.1f} s apart) by the "
           f"two servers that agreed, the one an hour ahead left out; a sleep across the step lasted {guest} ms ({slept:.1f} s "
           "on the host); two servers agreeing on 2020 refused below the floor; not started without a time line", flush=True)
+
+
+def silent_resolver_check(args, disk):
+    """000-NET-0139: a name server that answers for one of timed's two servers and says nothing for the other, 4 s long,
+    as the grant is made. The grant starts with one rule; the policy asks again and adds the other, and timed, which needs
+    two answers, sets the clock with no restart. Then a query whose first copy is lost: the stack's next one is answered."""
+    policy = disk / "netpolicy.txt"
+    before = policy.read_text() if policy.exists() else None
+    first, copies = [], {}
+
+    def quiet(query):
+        if b"\x03two" in query:
+            first.append(time.monotonic())
+            return first[-1] - first[0] < 4
+        copies[query] = copies.get(query, 0) + 1
+        return b"\x04lost" in query and copies[query] == 1
+    servers, dns = [_Sntp(), _Sntp(0.2)], _dns_server(quiet)
+    dns_port = dns.getsockname()[1]
+    try:
+        for server in servers:
+            server.answering.set()
+        policy.write_text(f"resolver 10.0.2.2:{dns_port}\n" + "".join(f"timed {name}.mind.test udp {s.port} {2**32 - 1}\n" for name, s in zip(("one", "two"), servers)))
+        vm = VM(args, disk.relative_to(ROOT).as_posix(), rtc="2024-01-01T00:00:00", extra=["-nic", "none", "-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0"])
+        try:
+            log = _timed_lines(vm, "[TIMED] SET ", timeout=90)
+            require_all(log, "(WAS 2024-01-01 ", "2 OF 2 SERVERS AGREED")
+            said = vm.command("dmesg -s netpolicy", raw=True)
+            require_all(said, "[NETPOLICY] timed: two.mind.test NOT RESOLVED (Timeout)", "[NETPOLICY] timed: two.mind.test IS 10.0.2.2", " RULES ADDED, ")
+            require(vm.command(f"nslookup lost.mind.test 10.0.2.2:{dns_port}"), "NAME lost.mind.test ADDRESS 10.0.2.2")
+            assert max(n for query, n in copies.items() if b"\x04lost" in query) == 2, copies
+            assert "FAULT PID=" not in vm.command("faults")
+        finally:
+            vm.close()
+    finally:
+        for server in servers:
+            server.close()
+        dns.close()
+        if before is None:
+            policy.unlink()
+        else:
+            policy.write_text(before)
+    print("PASS: a name server silent for one of timed's servers as its grant was made (000-NET-0139): the name asked for again and "
+          "its rule added, the clock set by both servers with no restart; a query's lost first copy sent again and answered", flush=True)
 
 
 def loopback_frames(capture):
@@ -28293,6 +28525,75 @@ def _png_chunks(png, kind):
         at += 12 + length
 
 
+class _TlsUpload:
+    """A TLS server that takes one request and its body to the client's close_notify (000-NET-0142)."""
+
+    def __init__(self, certificates):
+        self.context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        self.context.load_cert_chain(certificates / "server.pem", certificates / "server.key")
+        self.listener = socket.socket()
+        self.listener.bind(("127.0.0.1", 0)); self.listener.listen(1)
+        self.port, self.began, self.body, self.end = self.listener.getsockname()[1], threading.Event(), b"", None
+        self.thread = threading.Thread(target=self._serve, daemon=True)
+        self.thread.start()
+
+    def _serve(self):
+        try:
+            taken, _ = self.listener.accept()
+            taken.settimeout(60)
+            with self.context.wrap_socket(taken, server_side=True, suppress_ragged_eofs=False) as link:
+                got = b""
+                while b"\r\n\r\n" not in got:
+                    got += link.recv(4096)
+                self.body = got.partition(b"\r\n\r\n")[2]
+                self.began.set()
+                while piece := link.recv(4096):
+                    self.body += piece
+                self.end = "close_notify"
+        except OSError as error:
+            self.end = repr(error)
+
+
+def tls_lost_frames_check(args, disk, cpu, certificates):
+    """000-NET-0142 (tls.wit 2.1): every frame of an upload is lost for about 5 s, so TCP's third repeat, 7 s after the
+    first loss, is the one that gets through. The upload is what TCP's buffer holds and one record more, and its program
+    closes and ends behind it: all of it and the close_notify arrive, and another session, over the second card, is served
+    meanwhile. Under 2.0 `send` waited in the service, every session with it, and failed after 5 s."""
+    good, _ = _https_server(certificates, "server")
+    upload, size = _TlsUpload(certificates), 12288
+    (disk / "netpolicy.txt").write_text(f"webcheck 10.0.2.2 tcp {upload.port} 600 100000\n")
+    vm = VM(args, disk.relative_to(ROOT).as_posix(), rtc="utc", extra=["-cpu", cpu, "-nic", "none", "-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0",
+                                                                      "-netdev", "user,id=n1,net=10.0.3.0/24", "-device", "virtio-net-pci,netdev=n1"])
+    try:
+        for address in ("10.0.2.15/24", "10.0.3.15/24"):
+            vm.service_logs("netstack", f"[NETSTACK] DHCP {address}")
+        # The other session's way there, before the frames are lost.
+        require(vm.command(f"https 10.0.3.2:{good.server_address[1]} /before mind.test"), "hello from the host: /before to nobody")
+        require(vm.command(f"run webcheck https://10.0.2.2:{upload.port}/upload --name mind.test --push {size} &"), "BACKGROUND")
+        assert upload.began.wait(60), upload.end
+        began = time.monotonic()  # webcheck waits 2 s between the request's head and its body
+        vm.hmp("chardev-add null,id=lost")
+        vm.hmp("object_add filter-redirector,id=loses,netdev=n0,queue=rx,outdev=lost")  # what the guest sends goes nowhere
+        time.sleep(max(0, began + 2.5 - time.monotonic()))
+        beside = time.monotonic()
+        require(vm.command(f"https 10.0.3.2:{good.server_address[1]} /beside mind.test"), "hello from the host: /beside to nobody")
+        beside = time.monotonic() - beside
+        time.sleep(max(0, began + 7 - time.monotonic()))
+        lost = time.monotonic() - began
+        vm.hmp("object_del loses")
+        vm.hmp("chardev-remove lost")
+        upload.thread.join(60)
+        log = vm.command("dmesg -s tls", raw=True)
+        assert upload.end == "close_notify" and upload.body == array.array("I", range(size // 4)).tobytes(), (upload.end, len(upload.body), lost, log[-1500:])
+        assert "BYTES NOT TAKEN BY TCP" not in log, log[-1500:]
+        print(f"PASS: TLS (000-NET-0142): an upload whose frames were lost for {lost - 2:.1f} s arrived whole, close_notify included, though its program "
+              f"ended behind the last byte; another session was served in {beside:.1f} s meanwhile", flush=True)
+    finally:
+        vm.close()
+        good.shutdown(); upload.listener.close()
+        (Path(tempfile.gettempdir()) / f"mind-core-tls-lost-{args.cpus}cpu.log").write_text(vm.log)
+
+
 def tls_suite(args, disk):
     # TLS service and key service (issue 103): HTTPS with the server certificate verified against tlsroots.pem, wrong
     # name and untrusted CA refused, the device certificate (key in the key service only) for a server that asks for
@@ -28472,6 +28773,7 @@ def tls_suite(args, disk):
     recovery_key_check(args, with_entropy)
     # Before httpd_check, which removes the certificates' directory when it ends.
     nts_check(args, disk, with_entropy, certificates)
+    tls_lost_frames_check(args, disk, with_entropy, certificates)
     socket_and_tls_reserve_check(args, disk, with_entropy, certificates)
     httpd_check(args, disk, with_entropy, certificates)
     sshd_check(args, disk, with_entropy)
@@ -28744,7 +29046,7 @@ def nts_check(args, disk, cpu, certificates):
             # The lines' term holds whether a name resolved at the grant or waited for the network (100004-NET-0105).
             assert re.search(r"\[NETPOLICY\] GRANT \d+ TO timed: [^\n]*, 4294967295 S, \d+ BYTES", policy_log), policy_log[-3000:]
             if "WAITS FOR THE NETWORK" in policy_log:
-                require(policy_log, "RULES ADDED, ITS HOST NAMES RESOLVED ONCE THE NETWORK CAME UP")
+                require(policy_log, "RULES ADDED, ITS HOST NAMES HAVE THEIR ADDRESSES")
             shown = re.search(r"DATE: (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)", vm.command("date"))[1]
             gap = abs(datetime.datetime.strptime(shown, "%Y-%m-%d %H:%M:%S").replace(tzinfo=datetime.timezone.utc).timestamp() - (time.time() + 0.1))
             assert gap < 3, (shown, gap)
@@ -30037,6 +30339,22 @@ class _HeldBench(_Bench):
         self.wfile.write(f"OK {count}\n".encode())
 
 
+class _PacedBench(_Bench):
+    # An upload read at about 1.3 MiB/s, so that it still runs when the check of lost frames begins (000-NET-0140).
+    def handle(self):
+        command, count = self.rfile.readline().split()
+        count = int(count)
+        if command == b"DOWN":
+            self.wfile.write(bytes(65536)); return  # the upload is what is looked at
+        while count > 0:
+            data = self.rfile.read(min(count, 65536))
+            if not data:
+                return
+            count -= len(data)
+            time.sleep(.05)
+        self.wfile.write(f"OK {count}\n".encode())
+
+
 def _bench_server(host, handler=_Bench):
     # netbench's host side: TCP on a free port and a UDP echo on the same port number.
     tcp = socketserver.ThreadingTCPServer((host, 0), handler, bind_and_activate=False)
@@ -30064,8 +30382,8 @@ def held_upload_check(vm, port):
     with the bytes queued, the segments handed to the card since the last acknowledged byte and the peer's window
     field (0: the peer holds it), and again when bytes are acknowledged; the upload completes."""
     stopped = re.compile(r"\[NETSTACK\] TCP SOCKET (\d+) TO 10\.0\.2\.2:" + str(port) + r": NOTHING ACKNOWLEDGED FOR (\d+) MS WITH "
-                         r"([1-9]\d*) BYTES QUEUED \(ESTABLISHED\): SINCE THE LAST, (\d+) SEGMENTS HANDED TO THE CARD, (\d+) WITH DATA, "
-                         r"(\d+) OF THEM REFUSED; THE PEER'S LAST WINDOW FIELD (\d+) \((\d+) MS AGO\)")
+                         r"([1-9]\d*) BYTES QUEUED \(ESTABLISHED\)\s+\[NETSTACK\] TCP SOCKET \1: SINCE THE LAST BYTE ACKNOWLEDGED, (\d+) SEGMENTS HANDED TO THE CARD, "
+                         r"(\d+) WITH DATA, (\d+) REFUSED; THE PEER'S LAST WINDOW FIELD (\d+) \((\d+) MS AGO\)")
     log = ""  # `logs` drains: the lines since its last call are kept here
     log += vm.command(f"logs {vm.services()['netstack']}", raw=True)
     require(vm.command(f"run netbench 10.0.2.2:{port} 8 &"), "NAME=netbench BACKGROUND")
@@ -30091,6 +30409,39 @@ def held_upload_check(vm, port):
           "and again when bytes are acknowledged; it completes", flush=True)
 
 
+def lost_frames_check(vm, port):
+    """000-NET-0140: every frame of an upload is lost for 5 s between the card and the network. The stack's timeout is 1 s and
+    doubles, so what it sends again goes out about 1, 3 and 7 s after the first loss, the last one through. The line that
+    says bytes are acknowledged again names those times, 2 and 4 s apart."""
+    again = re.compile(r"\[NETSTACK\] TCP SOCKET \d+: BYTES ACKNOWLEDGED AGAIN AFTER (\d+) MS; SEGMENTS (\d+) SENT AGAIN, AT UPTIME ([\d., ]+) S")
+    log = vm.command(f"logs {vm.services()['netstack']}", raw=True)
+    assert not again.search(log), again.search(log)[0]
+    log = ""
+    pid = int(re.search(r"PID=(\d+) NAME=netbench BACKGROUND", vm.command(f"run netbench 10.0.2.2:{port} 24 &"))[1])
+    require(vm.program_logs(pid, "NETBENCH DOWN ", 60), "NETBENCH DOWN 65536 BYTES")
+    time.sleep(2)
+    vm.hmp("chardev-add null,id=lost")
+    vm.hmp("object_add filter-redirector,id=loses,netdev=n0,queue=rx,outdev=lost")  # what the guest sends goes nowhere
+    time.sleep(5)
+    vm.hmp("object_del loses")
+    vm.hmp("chardev-remove lost")
+    for _ in range(120):
+        log += vm.command(f"logs {vm.services()['netstack']}", raw=True)
+        if again.search(log):
+            break
+        time.sleep(.25)
+    else:
+        raise AssertionError(("no repeats named", log[-2500:], vm.command("dmesg -s netstack", raw=True)[-2500:]))
+    line = again.search(log)
+    times = [float(at) for at in line[3].split(", ")]
+    apart = [b - a for a, b in zip(times, times[1:])]
+    assert int(line[2]) >= 3 and len(times) >= 3 and 1.8 <= apart[0] <= 3 and 3.8 <= apart[1] <= 5, (line[0], apart)
+    print(f"  {line[0]}", flush=True)
+    require(vm.program_logs(pid, "NETBENCH UP ", 240), "NETBENCH UP 25165824 BYTES")
+    print("PASS: frames lost for 5 s in an upload (000-NET-0140): the stack names the segments it sent again and when, "
+          f"{apart[0]:.1f} and {apart[1]:.1f} s apart as its timeout doubles, and the upload completes", flush=True)
+
+
 def netbench_suite(args, disk):
     # Network stack benchmark (issue 106): TCP down/upload and UDP round trips through virtio_net and netstack, with
     # the CPU time of the stack and the drivers. The numbers are printed (and recorded in docs/profile/network.md); the
@@ -30099,9 +30450,11 @@ def netbench_suite(args, disk):
     # checksum offload and both settings are measured (the host's TCP drops segments with a wrong checksum).
     tcp, udp = _bench_server("10.0.2.2" if args.tap else "127.0.0.1")
     held, held_udp = _bench_server("10.0.2.2" if args.tap else "127.0.0.1", _HeldBench)
-    port, held_port = tcp.server_address[1], held.server_address[1]
+    paced, paced_udp = _bench_server("10.0.2.2" if args.tap else "127.0.0.1", _PacedBench)
+    port, held_port, paced_port = tcp.server_address[1], held.server_address[1], paced.server_address[1]
     (disk / "netpolicy.txt").write_text(f"netbench 10.0.2.2 tcp {port} 3600 1000000000\nnetbench 10.0.2.2 udp {port}\n"
-                                        f"netbench 10.0.2.2 tcp {held_port} 3600 1000000000\nnetbench 10.0.2.2 udp {held_port}\n")
+                                        f"netbench 10.0.2.2 tcp {held_port} 3600 1000000000\nnetbench 10.0.2.2 udp {held_port}\n"
+                                        f"netbench 10.0.2.2 tcp {paced_port} 3600 1000000000\nnetbench 10.0.2.2 udp {paced_port}\n")
     backend = f"tap,id=n0,ifname={args.tap},script=no,downscript=no,vnet_hdr=on" if args.tap else "user,id=n0"
     vm = VM(args, disk.relative_to(ROOT).as_posix(), extra=["-nic", "none", "-netdev", backend, "-device", "virtio-net-pci,netdev=n0"])
     try:
@@ -30120,10 +30473,14 @@ def netbench_suite(args, disk):
                 assert re.search(r"NETBENCH UDP 500 OF 500 ROUND TRIPS", output), output
                 for line in re.findall(r"NETBENCH .*", output):
                     print(f"  offload {offload} run {run + 1}: " + line.strip(), flush=True)
+        lost_frames_check(vm, paced_port)
         held_upload_check(vm, held_port)
+        # By now the minute of the lost frames has ended: its line says what was sent again and how long nothing was sent.
+        minutes = re.findall(r"CARD 0 IN THE LAST MINUTE: (\d+) TCP SEGMENTS SENT AGAIN, AFTER (\d+) MS WITH NOTHING SENT", vm.command("dmesg -s netstack", raw=True))
+        assert any(int(again) >= 3 and int(waited) >= 6000 for again, waited in minutes), minutes
     finally:
         vm.close()
-        tcp.shutdown(); udp.close(); held.shutdown(); held_udp.close()
+        tcp.shutdown(); udp.close(); held.shutdown(); held_udp.close(); paced.shutdown(); paced_udp.close()
     print(f"PASS: netbench ({'tap, checksum offload offered' if args.tap else 'user networking, no offloads offered'}): TCP download and "
           "upload, UDP round trips, CPU time of netstack and the drivers, offload off and on", flush=True)
 
@@ -35933,6 +36290,9 @@ def main():
         if suite == "disk":
             disk_suite(args)
             continue
+        if suite == "linux" and args.arch != "x86_64":
+            print("SKIP: the linux suite is x86-64's alone (aarch64 refuses `linux` by name: runtime_refusals_check)", flush=True)
+            continue
         with tempfile.TemporaryDirectory(prefix="smoke-", dir=ROOT / IMAGE) as temp:
             disk = Path(temp)
             (disk / "EFI/BOOT").mkdir(parents=True)
@@ -36068,6 +36428,8 @@ def main():
                 shutil.copyfile(args.isolation_elf, disk / "app2.elf")
             elif suite == "heap":
                 shutil.copyfile(args.heap_elf, disk / "app2.elf")
+            elif suite == "linux":
+                linux_programs(disk)
             elif suite == "memory":
                 large_bss(disk / "app2.elf")
                 large_image(disk / "clock.elf", disk / "bigclock.elf", 72 << 20, 6 << 20)  # 262-KRN-0292
@@ -36237,6 +36599,8 @@ def main():
                 svc_boot_check(args)
                 telnet_check(args, disk)
                 sshc_check(args, disk)  # 265-APP-0169: skipped without OpenSSH's server on the host
+            if suite == "linux" and args.cpu_model is None:  # one more boot, in one of the group's three runs
+                linux_missing_check(args, disk)
             if suite == "store":  # its own machine with two store disks, booted twice (309-KRN-0209)
                 store_copy_disk_check(args, disk)
                 store_rebuild_check(args, disk)  # another, the store's disk replaced by a blank one (309-STO-0041)
@@ -36287,7 +36651,7 @@ def main():
                 else:
                     {"normal": normal_suite, "busy": busy_suite, "memory": memory_suite,
                      "smp": smp_suite, "isolation": isolation_suite, "heap": heap_suite, "ladybird_kernel": ladybird_kernel_suite,
-                     "dzen": dzen_suite, "services": services_suite, "store": store_suite, "storefaults": store_faults_suite, "ahci": ahci_suite, "keys": keys_suite, "shell": shell_suite, "tools": tools_suite, "bench": bench_suite, "windows": windows_suite, "wm": wm_suite, "usb": usb_suite, "stack": stack_check, "workers": workers_check, "nnd": nnd_suite, "bigmem": big_memory_check}[suite](vm)
+                     "dzen": dzen_suite, "services": services_suite, "store": store_suite, "storefaults": store_faults_suite, "ahci": ahci_suite, "keys": keys_suite, "shell": shell_suite, "tools": tools_suite, "bench": bench_suite, "windows": windows_suite, "wm": wm_suite, "usb": usb_suite, "stack": stack_check, "linux": linux_suite, "workers": workers_check, "nnd": nnd_suite, "bigmem": big_memory_check}[suite](vm)
             finally:
                 vm.close()
                 log = Path(tempfile.gettempdir()) / f"mind-core-{suite}-{args.cpus}cpu.log"
