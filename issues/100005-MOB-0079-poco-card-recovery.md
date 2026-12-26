@@ -98,6 +98,10 @@ MIND. Both FATs were reconstructed. The USB heartbeat, persisted
 confirmation, ring and health check passed after the local B145 trial.
 Do not count this as a successful remote update or a cold power cycle.
 
+[The 92 differing sector pairs](../docs/boards/poco-c40-journal.md#localising-the-divergent-sectors)
+have identical ranges on both reads. Check these ranges against the
+baseline at each step. A spare test card was unavailable on 2026-12-26.
+
 ## Related
 
 [JR510 SD host](100005-DRV-0146-the-poco-c40s-microsd-host.md),

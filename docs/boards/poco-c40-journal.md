@@ -122,3 +122,24 @@ reported journal compaction at 14.341 s and the updater confirmed B on
 disk at 15.566 s. A ring collection and health check both completed.
 This used local staging, not an Effector update. It establishes neither
 a transient fault during B145 nor a durable repair of this card.
+
+## Localising the divergent sectors
+
+For each of the two A142 reads above, compare 512 bytes at LBA
+`64 + i` with 512 bytes at `316 + i` for each `i` from 0 to 251.
+Both runs returned exactly the same 92 differing sector pairs.
+
+| Index in either FAT | First copy, absolute LBA | Second copy, absolute LBA |
+| --- | --- | --- |
+| 0–31 | 64–95 | 316–347 |
+| 36–67 | 100–131 | 352–383 |
+| 224–251 | 288–315 | 540–567 |
+
+Three aligned ranges are worth sampling on a disposable card. At
+64–95 and 288–319 each 16 KiB range contained all 256 byte values.
+The second range crosses the boundary between the tables. At 352–383
+all sectors except 355 consisted solely of `0xff`. These are observed
+contents. The comparison cannot tell which side of each pair changed,
+how large a write was or who made it. Compare the three ranges against
+the same card's own baseline after each stage in MOB-0079. Include
+3484–3485 separately to check short-read stability.
