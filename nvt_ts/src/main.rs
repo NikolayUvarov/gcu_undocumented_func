@@ -150,14 +150,16 @@ fn main(_info: &'static BootInfo) {
     let (mut failed, mut bad, mut watchdog, mut touched, mut handshake) = (0u32, 0u32, 0u32, false, false);
     loop {
         mind::time::sleep(POLL_MS);
-        if let Some(observer) = observer.as_mut() {
-            let now = mind::time::uptime_ms();
-            if let Some(level) = observer.sample(now, &mut nvt.spi.0.bus) {
-                mind::println!("{} PASSIVE GPIO61 {:?} (USB ROLE UNCHANGED)", TAG, level);
-            }
-            if let Some(s) = observer.summary(now) {
-                mind::println!("{} PASSIVE GPIO61 {} {} MS LOW {} HIGH {} OUTPUT {} UNSTABLE {} GAPS {}",
-                    TAG, if s.finished { "END" } else { "WINDOW" }, s.elapsed_ms, s.low, s.high, s.output, s.unstable, s.gaps);
+        if matches!(option_env!("MIND_POCO_USB_ID"), Some("gpio61")) {
+            if let Some(observer) = observer.as_mut() {
+                let now = mind::time::uptime_ms();
+                if let Some(level) = observer.sample(now, &mut nvt.spi.0.bus) {
+                    mind::println!("{} PASSIVE GPIO61 {:?} (USB ROLE UNCHANGED)", TAG, level);
+                }
+                if let Some(s) = observer.summary(now) {
+                    mind::println!("{} PASSIVE GPIO61 {} {} MS LOW {} HIGH {} OUTPUT {} UNSTABLE {} GAPS {}",
+                        TAG, if s.finished { "END" } else { "WINDOW" }, s.elapsed_ms, s.low, s.high, s.output, s.unstable, s.gaps);
+                }
             }
         }
         if let Err(e) = nvt.read_here(map.event_buf, &mut buffer) {
