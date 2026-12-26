@@ -165,6 +165,24 @@ class PhoneNotReady(ValueError):
     """An idle phone has no fresh heartbeat or is not ready for operations."""
 
 
+class RingFailure(ValueError):
+    """The agent refused or could not save the requested ring."""
+
+
+def journal_step(result):
+    if not isinstance(result, dict) or result.get("error") != "journal" or result.get("exit_code") != 1:
+        return None
+    line = result.get("stdout")
+    if not isinstance(line, str) or not line.startswith("unhealthy:"):
+        return None
+    # Never echo arbitrary text from the remote health response.
+    failure = re.search(r"the agent's journal cannot be written \((OPEN|HEADER|WRITE|FLUSH|STARTUP MAINTENANCE|REWRITE): ", line)
+    if not failure:
+        return "unknown step"
+    step = re.match(r"Replace\((OpenNew|WriteNew|ShortWrite|FlushNew|RemoveOld|Promote), ", line[failure.end():])
+    return failure[1] + ("/" + step[1] if step else "")
+
+
 class Client:
     def __init__(self, key_file, agent):
         with key_file.open("rb") as f:
@@ -210,10 +228,27 @@ class Client:
             item = self.call(path)
             require((item["id"], item["agent_id"], item["kind"]) == (op["id"], self.agent, kind), "poll mismatch")
             if item["status"] in FINAL:
+                if kind == "health_check" and item["status"] == "failed":
+                    return item
+                if kind == "collect_logs" and item["status"] == "failed":
+                    result = item.get("result")
+                    if isinstance(result, dict) and result.get("error") in ("io", "journal"):
+                        raise RingFailure("ring collection failed: " + result["error"])
                 require(item["status"] == "completed", f"{kind} ended with {item['status']}")
                 return item
             time.sleep(4)
         raise TimeoutError(f"{kind} still pending")
+
+    def diagnose_ring(self, boot):
+        if not boot or self.ready() != boot:
+            return None
+        op = self.call("operations", dict(agent_id=self.agent, kind="health_check", program_name="MIND Core",
+                       timeout_seconds=45, queue_ttl_seconds=40, reason="801-EFF-0048 POCO ring failure",
+                       idempotency_key=uuid.uuid4().hex))
+        item = self.wait(op, "health_check", 100)
+        if self.ready() == boot and item["status"] == "failed":
+            return journal_step(item.get("result"))
+        return None
 
     def ring(self):
         self.last_ring_id = None
@@ -299,14 +334,27 @@ def check_usb_continuity(early, live, boot, slot, version):
     require(linked and routed, "no renewed live USB link and route, restore the USB relay and collect a fresh ring")
 
 
+def source_ring(client, boot):
+    try:
+        return client.ring()
+    except RingFailure as failure:
+        try:
+            step = client.diagnose_ring(boot)
+        except (ValueError, OSError, KeyError, TypeError):
+            raise RingFailure(f"{failure}, health check unavailable") from None
+        if step:
+            raise RingFailure(f"{failure}, agent journal not writable at {step}") from None
+        raise
+
+
 def check_source(client, boot, version, slot, via, boot_ring):
     if boot_ring is not None:
         require(via == "usb" and boot_ring, "a saved boot ring requires USB")
         item = client.call("operations?" + urllib.parse.urlencode({"id": boot_ring}))
         early = client.ring_bytes(item, boot_ring)
-        check_usb_continuity(early, client.ring(), boot, slot, version)
+        check_usb_continuity(early, source_ring(client, boot), boot, slot, version)
     else:
-        before = client.ring()
+        before = source_ring(client, boot)
         if via == "usb" and b"[INIT] LAUNCH: MANIFEST" not in before and b"[INIT] JR510" not in before:
             raise ValueError("initial slot messages missing, supply --boot-ring from this confirmed boot")
         check_route(before, via)
