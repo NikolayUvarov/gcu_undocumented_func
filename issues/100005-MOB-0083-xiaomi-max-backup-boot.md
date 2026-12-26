@@ -1,6 +1,6 @@
 # 100005-MOB-0083 — Preserve the Xiaomi Mi Max 3 installation and assess removable boot
 
-**Type:** hardware research · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-25) · **Blocked by:** [100005-PRT-0024](../issues-done/100005-PRT-0024-an-android-boot-image-front-end-for-the-loader.done), [100005-KRN-0420](../issues-done/100005-KRN-0420-a-kernel-entered-with-its-mmu-off-and-one-cpu.done), [100005-KRN-0421](../issues-done/100005-KRN-0421-gicv3-enabled-as-the-architecture-asks.done), direct observation and removable boot · **Roadmap:** H / 100005 · **Constitution:** MC-12.1, MC-12.3
+**Type:** hardware research · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-26) · **Blocked by:** [100005-PRT-0025](100005-PRT-0025-a-log-that-outlives-the-restart-on-nitrogen.md) and removable boot · **Roadmap:** H / 100005 · **Constitution:** MC-12.1, MC-12.3
 
 ## Problem
 
@@ -466,3 +466,13 @@ Android readings. The [protocol](../tools/nitrogen_probe/README.md#read-the-andr
 rejects a different host boot, mixed device boots or a different log
 prefix. Previous physical results and approved windows stand. No
 new device trial authorized by this change.
+
+### Round 261, 2026-12-26
+
+The RAM init and observer commits dc16009e4 and 6b8c4780b reached
+main in 57ff620b6. The integration record 80defc060 closed
+[100005-PRT-0024](../issues-done/100005-PRT-0024-an-android-boot-image-front-end-for-the-loader.done),
+[100005-KRN-0420](../issues-done/100005-KRN-0420-a-kernel-entered-with-its-mmu-off-and-one-cpu.done),
+[100005-KRN-0421](../issues-done/100005-KRN-0421-gicv3-enabled-as-the-architecture-asks.done).
+The handset evidence remains the single timed run of 25 December.
+A direct console observation and boot from removable media remain open.
