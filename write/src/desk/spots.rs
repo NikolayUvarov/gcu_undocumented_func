@@ -9,6 +9,7 @@ use crate::pages::text::{Line, Text};
 use crate::pages::{lead, Setting, POINT};
 use alloc::rc::Rc;
 use alloc::vec::Vec;
+use core::ops::Range;
 use mind::faces::{Fonts, Set};
 use mind::shape::mark;
 
@@ -68,6 +69,10 @@ impl Leaf {
     /// The box at a point.
     pub fn box_at(&self, x: i32, y: i32) -> Option<usize> { self.boxes.iter().find(|one| (one.x - POINT..one.x + BOX).contains(&x) && (one.y..one.y + one.high).contains(&y)).map(|one| one.paragraph) }
 }
+
+/// A line under a word of a page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Under { pub from: i32, pub to: i32, pub y: i32, pub size: u16 }
 
 /// Where a cursor stands: how far from the sheet's left edge, and from where to where it goes down.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -167,6 +172,19 @@ impl Spot {
         // The end of a paragraph is seen to be selected too.
         let right = if end >= next { self.far(text, line, &sets, line.to, fonts) + if last { 4 * POINT } else { 0 } } else { self.far(text, line, &sets, nth(end), fonts) };
         (right > left).then_some((self.x + line.x + left, (self.x + line.x + right).min(self.to)))
+    }
+
+    /// The bytes of the paragraph that are on the line.
+    pub fn held_bytes(&self) -> Range<usize> { let (from, to) = self.bytes(); from..to }
+    /// Where a line under a word goes, if some of the word is on this line: from where to where, how far down the letters
+    /// stand, and their size.
+    pub fn under(&self, word: &Range<usize>, fonts: &mut Fonts) -> Option<Under> {
+        let (text, line, _) = self.own()?;
+        let place = |at: usize| Place { paragraph: self.paragraph, at };
+        let (from, to) = self.selected(place(word.start), place(word.end), fonts)?;
+        let nth = text.at.partition_point(|&byte| (byte as usize) < word.start).clamp(line.from, line.to.max(line.from + 1) - 1);
+        let dress = text.dress(nth);
+        Some(Under { from, to, y: self.y + line.up - dress.up, size: dress.way.size })
     }
 
     /// The pictures on the line: each with its thing, its byte and its box (x, y, how wide, how high).

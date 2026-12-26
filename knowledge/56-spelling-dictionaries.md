@@ -1,6 +1,6 @@
 # Checking the spelling of Russian and English: Hunspell's dictionaries as automata, compared with Hunspell
 
-What [257-APP-0321](../issues-done/257-APP-0321-spelling-of-russian-and-english.done) learned while writing `mind::spell` (`libmind/src/spell.rs`) and `edit/src/spelling.rs`. Measured on 2026-12-25 in a container on x86-64, one core, `rustc -O`, unless said otherwise. The dictionaries, their licences and the format of our files: [third_party/spell/SOURCE.md](../third_party/spell/SOURCE.md).
+What [257-APP-0321](../issues-done/257-APP-0321-spelling-of-russian-and-english.done) learned while writing `mind::spell` (`libmind/src/spell.rs`) and `edit/src/spelling.rs`, and [258-APP-0345](../issues-done/258-APP-0345-spelling-in-write.done) while writing `write/src/spelling.rs`. Measured on 2026-12-25 in a container on x86-64, one core, `rustc -O`, unless said otherwise. The dictionaries, their licences and the format of our files: [third_party/spell/SOURCE.md](../third_party/spell/SOURCE.md).
 
 ## The dictionaries
 
@@ -63,7 +63,7 @@ The automaton is walked with a row of Damerau's and Levenshtein's distance for e
 
 ## What to look at in a text
 
-Most of what a dictionary does not know in a technical text is no mistake. The rules of `edit/src/spelling.rs` were made by looking at what stood out in this repository, with the numbers after them:
+Most of what a dictionary does not know in a technical text is no mistake. The rules of `mind::spell::words` were made by looking at what stood out in this repository, with the numbers after them:
 
 | Text | Words | Marked | Different | Time |
 |---|---|---|---|---|
@@ -73,4 +73,26 @@ Most of what a dictionary does not know in a technical text is no mistake. The r
 
 - **What is left out:** code and addresses in Markdown, words with digits, `_` or a capital inside, options, paths, and Latin words with a sign of a program beside them (`=`, `<`, `\`, `` ` ``, `~`, `$`, `%`, `&`, `#`).
 - **What is still marked** is nearly all names (`Effector`, `Marain`) and terms of the trade, which one takes for one's own with a key.
+- **`pre-`, `de-`, `neo-` and the like** before a hyphen are no words by themselves: of all that was still marked in 2107 Markdown files here, `pre` stood third by the number of files (258-APP-0345).
+- **`й` and `ё` of two characters,** `и` with U+0306 and `е` with U+0308, are the same letters: macOS writes the names of files so, and what is copied from there.
 - **The word being typed** is not marked, else every word would be red until its last letter.
+
+## A text of another language
+
+`write` marks the words of a document from the beginning, so one in German would be red all over. The language is not read from the file (`.docx` and `.odt` name one, Markdown does not) but told by the words. Measured on 2026-12-26 with the Universal Declaration of Human Rights in 532 languages and scripts, from the npm package [udhr](https://github.com/wooorm/udhr) 6.0.0 (MIT; used for measuring only, not kept here), the 2107 Markdown files here and nine books of Project Gutenberg.
+
+How many of a paragraph's words, of ten and more in the script, are in neither dictionary:
+
+| Paragraphs | Below 10 % | 10–20 | 20–30 | 30–40 | 40–50 | 50–60 | 60–70 | 70–80 | 80 % and more |
+|---|---|---|---|---|---|---|---|---|---|
+| English: the Declaration, our documents, eight books (14 021) | 13 547 | 395 | 55 | 12 | 2 | 4 | 2 | 3 | 1 |
+| Latin letters, other languages (19 283) | 4 | 8 | 50 | 67 | 73 | 321 | 1107 | 2881 | 14 772 |
+| Russian: the Declaration, our documents (957) | 957 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| Cyrillic letters, other languages (1161) | 0 | 0 | 7 | 20 | 63 | 96 | 127 | 142 | 706 |
+
+- **Why others have known words at all:** the English list has many short ones (`die`, `man`, `an`, `de`), and languages near to each other share whole ones. Of Bulgarian, which has no letter that Russian lacks, 45 % are known, of Macedonian 52 %, of Ukrainian 40 %.
+- **Letters tell most of the Cyrillic ones:** in 31 of 34 texts one word of eight or more has a letter that Russian lacks; not so in Bulgarian, Nanai and Evenki.
+- **Russian as it was written before 1918** is another language to it: of the 80 paragraphs of a book with `ѣ`, `і` and `ъ` at the ends of words (Project Gutenberg's 30774), 74 have 30 % of unknown words and more.
+- **A paragraph alone is not enough:** headings, cells and items have fewer than ten words. Of the 502 thousand words of the 532 texts that no dictionary has, 43 967 would be marked by paragraphs alone, and 1313 are with the whole document looked at, all but 13 of them in two texts: Nigerian Pidgin and Scots, which are near to English. 523 texts have no mark at all.
+- **The rule,** for each script by itself: another language if two of five words are not known, three of five where there are fewer than 30 words, one of five in a document that is of another one; or if one word of eight has a letter that Russian lacks.
+- **The price:** a text in which as many words are wrong is taken for another language, and nothing is marked in it.

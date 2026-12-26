@@ -64,8 +64,9 @@ impl Screen {
     pub fn paint(&mut self, to: &mut Dots, anew: bool) -> bool {
         let (night, caret, paper) = (self.settings.night, !self.asks(), self.paper());
         let Some(desk) = &mut self.desk else { return false };
-        let changed = desk.changed(&self.editor, night, caret);
-        if changed || anew { desk.draw(&self.editor, to, paper, caret); }
+        let mut words = if self.settings.spelling { Some(&mut self.spelling) } else { None };
+        let changed = desk.changed(&self.editor, night, caret, words.as_deref());
+        if changed || anew { desk.draw(&self.editor, to, paper, caret, words.as_deref_mut()); }
         changed || anew
     }
 

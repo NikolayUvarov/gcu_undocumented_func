@@ -1,7 +1,7 @@
 //! Sheets drawn in dots (258-APP-0344): what stands behind and beside the words, the words, what of them is selected, and the
 //! cursor; as the PDF file of the document has them. No system calls: tested on the host by tests/write_desk_host.rs.
 use super::pictures::Shelf;
-use super::spots::Caret;
+use super::spots::{Caret, Under};
 use super::Scale;
 use crate::doc::*;
 use crate::editing::Place;
@@ -15,9 +15,9 @@ use mind::faces::{mixed, stretched, Dots, Fonts, Set, Shape, Way, PIXEL};
 
 /// The colours of the paper and of what is around it; those of the text are changed for a dark one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Paper { pub night: bool, pub sheet: u32, pub ground: u32, pub edge: u32, pub selected: u32, pub cursor: u32 }
-pub const DAY: Paper = Paper { night: false, sheet: 0xFF_FFFF, ground: 0xC9_CCD1, edge: 0x9A_9FA8, selected: 0xB4_D5FE, cursor: 0 };
-pub const NIGHT: Paper = Paper { night: true, sheet: 0x1B_2028, ground: 0x0B_0E12, edge: 0x3A_424E, selected: 0x26_4F78, cursor: 0xFF_FFFF };
+pub struct Paper { pub night: bool, pub sheet: u32, pub ground: u32, pub edge: u32, pub selected: u32, pub cursor: u32, /** Under a word that is not known. */ pub wrong: u32 }
+pub const DAY: Paper = Paper { night: false, sheet: 0xFF_FFFF, ground: 0xC9_CCD1, edge: 0x9A_9FA8, selected: 0xB4_D5FE, cursor: 0, wrong: 0xE0_2020 };
+pub const NIGHT: Paper = Paper { night: true, sheet: 0x1B_2028, ground: 0x0B_0E12, edge: 0x3A_424E, selected: 0x26_4F78, cursor: 0xFF_FFFF, wrong: 0xFF_6B6B };
 
 fn bright(colour: u32) -> u32 { ((colour >> 16 & 255) * 299 + (colour >> 8 & 255) * 587 + (colour & 255) * 114) / 1000 }
 
@@ -49,8 +49,8 @@ impl Easel<'_, '_> {
         self.to.fill(self.left + x0, self.top + self.scale.px(y), x1 - x0, self.scale.px(thick).max(1), colour);
     }
 
-    /// The sheet and all that is on it. `numbered`: with its number at the foot.
-    pub fn page(&mut self, page: &Page, selection: &[(i32, i32, i32, i32)], numbered: bool) {
+    /// The sheet and all that is on it; `wrong`: the words that are not known. `numbered`: with its number at the foot.
+    pub fn page(&mut self, page: &Page, selection: &[(i32, i32, i32, i32)], wrong: &[Under], numbered: bool) {
         let sheet = self.set.sheet;
         let (wide, high) = (self.scale.px(sheet.width), self.scale.px(sheet.height));
         self.to.fill(self.left - 1, self.top - 1, wide + 2, high + 2, self.paper.edge);
@@ -60,6 +60,7 @@ impl Easel<'_, '_> {
             for (y, piece) in &page.pieces { self.piece(sheet.left, sheet.top + y, piece, under); }
             for (y, piece) in &page.notes { self.piece(sheet.left, sheet.top + y, piece, under); }
         }
+        for word in wrong { self.wave(word); }
         if let Some(y) = page.line { self.thin(sheet.left, sheet.top + y, sheet.wide() / 3, POINT / 2, self.paper.colour(BAR, None)); }
         if numbered {
             let way = Way { size: NUMBER, ..Way::default() };
@@ -67,6 +68,14 @@ impl Easel<'_, '_> {
             let wide = self.fonts.set(&chars, &|_| way).1;
             self.words(&chars, way, (sheet.width - wide) / 2, sheet.height - sheet.bottom / 2);
         }
+    }
+
+    // Under a word that is not known: three dots high at 100, and no thinner than a dot.
+    fn wave(&mut self, word: &Under) {
+        let dot = (self.scale.0 as i32 / 100).max(1);
+        let (from, to) = (self.scale.px(word.from) / dot, self.scale.px(word.to) / dot);
+        let top = self.scale.px(word.y + word.size as i32 * PIXEL / 10).max(self.scale.px(word.y) + 1);
+        for at in from..to.max(from + 2) { self.to.fill(self.left + at * dot, self.top + top + [0, 1, 2, 1][at as usize % 4] * dot, dot, dot, self.paper.wrong); }
     }
 
     // What is behind the words, or the words.

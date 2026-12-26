@@ -67,7 +67,8 @@
 | [258-APP-0342](../issues-done/258-APP-0342-word-texts-both-ways.done) | `.docx` both ways, and F4 on a document in `fm` | done (2026-12-26) |
 | [258-APP-0343](../issues-done/258-APP-0343-pdf-with-the-fonts-in-it.done) | a document as pages, and PDF with its fonts in it | done (2026-12-26) |
 | [258-APP-0344](../issues-done/258-APP-0344-the-pages-on-the-screen.done) | the graphical view: the PDF's pages on the screen, edited there, with sizes and pictures drawn larger (no rulers: there are no indents to move) | done (2026-12-26) |
-| — | comments, tracked changes, counts, spelling | next |
+| [258-APP-0345](../issues-done/258-APP-0345-spelling-in-write.done) | spelling, with `edit`'s dictionaries, marked in the text and on the pages | done (2026-12-26) |
+| — | comments, tracked changes | next |
 
 ## Acceptance criteria
 

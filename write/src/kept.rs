@@ -125,6 +125,7 @@ impl Screen {
             if let Some(line) = wrong { kept.told.push(format!("SETTINGS: LINE {line} LEFT OUT")); }
             kept.shown |= settings != self.settings;
             self.settings = settings;
+            self.spelling.own(&self.settings.words);
             self.view.recolour(&INKS[usize::from(self.settings.night)]);
         }
         if !core::mem::take(&mut self.keeping.due) { return; }

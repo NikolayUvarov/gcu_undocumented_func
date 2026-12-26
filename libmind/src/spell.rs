@@ -61,6 +61,72 @@ impl Words {
     }
 }
 
+/// What stands between two blanks and is longer is no text to read, and nothing in it is looked up.
+pub const NEAR: usize = 256;
+
+/// The words of `text` that are looked up, each with the byte it begins at: not names with digits, `_` or capitals within
+/// them, addresses, paths, options and what else is written as programs read it.
+pub fn words(text: &[u8], mut each: impl FnMut(usize, &str)) {
+    let mut from = 0;
+    for piece in text.split(|b| b.is_ascii_whitespace()) {
+        let start = from;
+        from += piece.len() + 1;
+        if piece.len() > NEAR { continue; }
+        let Ok(piece) = core::str::from_utf8(piece) else { continue };
+        // An address ends the text of a piece; what stands in brackets and quotes is looked at by itself.
+        let link = piece.find("://").unwrap_or(piece.len());
+        if piece.contains('@') || piece.starts_with("www.") { continue; }
+        let mut at = 0;
+        while let Some(begin) = piece[at..].find(|c: char| c.is_alphanumeric() || c == '_').map(|i| at + i) {
+            // An apostrophe between letters, and what says how a letter is read, are of the word.
+            let mut letters = piece[begin..].char_indices().peekable();
+            let mut end = piece.len();
+            while let Some((i, c)) = letters.next() {
+                let within = c.is_alphanumeric() || matches!(c, '_' | '\u{301}' | '\u{AD}' | '\u{306}' | '\u{308}') || (matches!(c, '\'' | '’') && letters.peek().is_some_and(|next| next.1.is_alphabetic()));
+                if !within { end = begin + i; break; }
+            }
+            at = end;
+            if begin >= link { break; }
+            let word = piece[begin..end].trim_matches('_');
+            let closed = |c: char| "()[]<>{}\"«»,;".contains(c);
+            let part = [piece[..begin].rsplit(closed).next().unwrap_or(""), &piece[begin..end], piece[end..].split(closed).next().unwrap_or("")];
+            let some = |what: fn(char) -> bool| part.iter().any(|part| part.contains(what));
+            if some(|c| matches!(c, '/' | '\\')) && !some(|c| matches!(c, 'А'..='ё')) { continue; }
+            if !word.is_empty() && of_text(&piece[..begin], word, &piece[end..]) { each(start + begin + piece[begin..end].find(word).unwrap_or(0), word); }
+        }
+    }
+}
+
+// Whether a word is one of a text, by what it is made of and what stands beside it.
+fn of_text(before: &str, word: &str, after: &str) -> bool {
+    if word.chars().any(|c| c == '_' || c.is_numeric()) { return false; }
+    let mut earlier = before.chars().rev();
+    let (last, second) = (earlier.next(), earlier.next());
+    let mut later = after.chars();
+    let (next, then) = (later.next(), later.next());
+    // `10-го`, `-rf`; and short for a longer word: `руб.`, `etc.`
+    if last == Some('-') && second.is_none_or(|c| !c.is_alphabetic()) { return false; }
+    if next == Some('.') && word.chars().count() <= 3 { return false; }
+    // `pre-war`: no word by itself.
+    if next == Some('-') && then.is_some_and(|c| c.is_ascii_alphanumeric()) && HYPHENED.iter().any(|first| word.eq_ignore_ascii_case(first)) { return false; }
+    if !word.is_ascii() { return true; }
+    let capitals = |pair: &[u8]| pair[1].is_ascii_uppercase() && pair[0].is_ascii_lowercase();
+    let bytes = word.as_bytes();
+    if bytes.windows(2).any(capitals) || (bytes.len() > 2 && bytes[..2].iter().all(u8::is_ascii_uppercase) && bytes.iter().any(u8::is_ascii_lowercase)) { return false; }
+    let beside = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '/' | '='));
+    !last.is_some_and(|c| "#$%&\\/=<~.:+`".contains(c)) && !next.is_some_and(|c| "\\/=(`".contains(c)) && !(matches!(next, Some('.' | ':')) && beside(then))
+}
+
+/// Those of the words that are looked up which are partly between two places of a text, whole; `bytes` is that part of it with
+/// `NEAR` more on each side, where there is so much.
+pub fn words_within(bytes: &[u8], from: usize, to: usize, mut each: impl FnMut(usize, &str)) {
+    if from >= to { return; }
+    // From one blank to another; where there is none near enough, what is there is too long to be looked up.
+    let head = bytes[..(from + 1).min(bytes.len())].iter().rposition(u8::is_ascii_whitespace).map_or(0, |i| i + 1);
+    let tail = bytes.iter().skip(to - 1).position(u8::is_ascii_whitespace).map_or(bytes.len(), |i| to - 1 + i);
+    words(&bytes[head..tail.max(head)], |at, word| each(head + at, word));
+}
+
 /// The letters a word is written with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Script { Russian, Latin, /** Some of each. */ Both, /** Some that neither language has. */ Other }
@@ -75,8 +141,23 @@ pub fn script(word: &str) -> Script {
     match (cyrillic, latin) { (true, true) => Script::Both, (true, false) => Script::Russian, _ => Script::Latin }
 }
 
-/// What a word is compared as: without the marks of stress and of where it may be broken, with the plain apostrophe.
-pub fn plain(word: &str) -> String { word.chars().filter(|c| !matches!(c, '\u{301}' | '\u{AD}')).map(|c| if c == '’' { '\'' } else { c }).collect() }
+/// What a word is compared as: without the marks of stress and of where it may be broken, with the plain apostrophe, and `й`
+/// and `ё` as one letter each.
+pub fn plain(word: &str) -> String {
+    let mut plain = String::with_capacity(word.len());
+    for c in word.chars() {
+        let one = match (c, plain.chars().next_back()) {
+            ('\u{301}' | '\u{AD}', _) => continue,
+            ('\u{306}', Some('и')) => 'й', ('\u{306}', Some('И')) => 'Й', ('\u{308}', Some('е')) => 'ё', ('\u{308}', Some('Е')) => 'Ё',
+            (c, _) => { plain.push(if c == '’' { '\'' } else { c }); continue; }
+        };
+        plain.pop();
+        plain.push(one);
+    }
+    plain
+}
+/// A word as those of the user's own are kept.
+pub fn small(word: &str) -> String { plain(word).to_lowercase() }
 
 // The first parts of Russian words that are always written together with what follows.
 const FIRST: [&str; 43] = ["авиа", "авто", "агро", "анти", "аудио", "аэро", "био", "вело", "видео", "гелио", "гео", "гидро", "гипер", "евро", "зоо", "инфра", "кибер", "кино", "контр",
@@ -85,6 +166,8 @@ const FIRST: [&str; 43] = ["авиа", "авто", "агро", "анти", "ау
 // Those that only adjectives and participles have.
 const OF_ADJECTIVES: [&str; 22] = ["не", "много", "мало", "одно", "двух", "трёх", "трех", "четырёх", "четырех", "пяти", "шести", "разно", "равно", "высоко", "низко", "широко", "узко", "полу", "еже", "все", "обще", "без"];
 const ENDINGS: [&str; 24] = ["ыми", "ими", "ого", "его", "ому", "ему", "ый", "ий", "ой", "ая", "яя", "ое", "ее", "ые", "ие", "ую", "юю", "ым", "им", "ом", "ем", "ых", "их", "ей"];
+// Those of them, and others, that a hyphen may stand after.
+const HYPHENED: [&str; 6] = ["pre", "de", "tri", "neo", "tele", "intra"];
 const ENGLISH_FIRST: [&str; 16] = ["un", "non", "re", "pre", "multi", "sub", "micro", "auto", "inter", "over", "under", "super", "semi", "anti", "mis", "de"];
 
 /// The words of both languages with the user's own.
@@ -96,6 +179,8 @@ pub struct Speller {
 }
 
 impl Speller {
+    /// With the dictionaries of both languages (third_party/spell).
+    pub fn both() -> Option<Self> { Self::new(include_bytes!("../../third_party/spell/ru.words"), include_bytes!("../../third_party/spell/en.words")) }
     pub fn new(russian: &'static [u8], english: &'static [u8]) -> Option<Self> { Some(Self { russian: Words::new(russian)?, english: Words::new(english)?, own: Vec::new() }) }
 
     /// Whether a word is spelled right as far as is known here; also what is not judged: single letters, short words in

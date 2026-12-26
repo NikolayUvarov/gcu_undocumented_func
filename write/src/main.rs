@@ -93,6 +93,9 @@ fn keep(screen: &mut Screen, own: &mut Option<Directory>) -> Kept {
     kept
 }
 
+// Whether Esc was pressed: going through a long document is given up. Other keys pressed meanwhile are dropped.
+fn escaped() -> bool { mind::input::read_key().is_some_and(|key| key.is_escape()) }
+
 // So long pages are made while nothing else is done before it is looked what is to be kept.
 const WORKS_MS: usize = 500;
 
@@ -145,7 +148,7 @@ fn main(info: &'static mind::BootInfo) {
     if let Some(opened) = first { screen.opened(opened.document, opened.file, opened.said); }
     if let Some(error) = refused { screen.refused(error); }
     if named.ends_with('/') { match list(root) { Ok(names) => screen.listed(root, names), Err(error) => screen.refused(error) } }
-    screen.load = picture;
+    (screen.load, screen.stop) = (picture, escaped);
     screen.system = mind::clipboard::client().is_some();
     let mut own = Directory::open();
     screen.keeps_as(Directory::writer());

@@ -3,6 +3,7 @@
 use crate::clip;
 use crate::containers::List;
 use crate::desk::{Desk, Zoom};
+use crate::checking::Going;
 use crate::doc::*;
 use crate::editing::{Done, Editor, Place};
 use crate::files::{self, name_of, When};
@@ -14,6 +15,7 @@ use crate::view::View;
 use crate::kept::Keeping;
 use crate::paged::{Held, Size, CELL};
 use crate::settings::Settings;
+use crate::spelling::Spelling;
 use crate::{blocks, hypertext, office, pdf, writing};
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -22,6 +24,7 @@ use mind::abi::{KEY_ENTER, KEY_F1, MOD_CTRL, MOD_SHIFT, POINTER_LEFT};
 use mind::chooser::{join, parent, same, Chooser, Chosen, Entry};
 use mind::form::{Form, Told};
 use mind::keys::{self, Code, Key};
+use mind::misspelt::Asked as Misspelt;
 use mind::path;
 use mind::regex::{Regex, Replacement};
 use mind::tui::widgets::{buttons_key, dialog, fkey_at, fkey_bar, message, Buttons, KeyBars, ListState, MenuAction, MenuBar};
@@ -45,15 +48,15 @@ pub struct File { pub path: String, pub format: Format, pub read_only: bool, /**
 
 const TITLES: [&str; 7] = ["File", "Edit", "Insert", "Words", "Paragraph", "Table", "View"];
 const FILE: [&str; 8] = ["New  Ctrl+N", "Open  F3", "Save  F4", "Save as  Shift+F4", "A copy as a web page", "A copy as PDF", "Not saved last time", "Quit  F10"];
-const EDIT: [&str; 14] = ["Undo  Ctrl+U", "Redo  Ctrl+Y", "Cut  Ctrl+X", "Copy  Ctrl+C", "Paste  Ctrl+V", "Paste the words only", "Copy as Markdown", "Paste as Markdown", "Select all  Ctrl+A", "Find  F7", "Find next  Shift+F7", "Find before  Alt+F7", "Replace  Ctrl+F7", "Count words"];
+const EDIT: [&str; 15] = ["Undo  Ctrl+U", "Redo  Ctrl+Y", "Cut  Ctrl+X", "Copy  Ctrl+C", "Paste  Ctrl+V", "Paste the words only", "Copy as Markdown", "Paste as Markdown", "Select all  Ctrl+A", "Find  F7", "Find next  Shift+F7", "Find before  Alt+F7", "Replace  Ctrl+F7", "Count words", "Check the spelling  Shift+F1"];
 const INSERT: [&str; 7] = ["Link  F8", "Picture  Shift+F8", "Table", "Footnote  Alt+N", "Line across the page", "New page  Ctrl+Enter", "Line end  Shift+Enter"];
 const WORDS: [&str; 10] = ["Bold  Ctrl+B", "Italic  Ctrl+I", "Underlined  Alt+U", "Struck  Alt+S", "Code  Alt+C", "Raised", "Lowered", "Colours", "All looks  F2", "Plain again  Ctrl+Space"];
 const PARAGRAPH: [&str; 15] = ["Kind  F6", "List with bullets  Ctrl+L", "Numbered list  Alt+L", "List with boxes  Alt+B", "Tick the box  Alt+X", "Quote  Alt+Q", "Under the item before  Tab", "Out again  Shift+Tab", "As the page has it", "Left", "Middle", "Right", "From edge to edge", "Begins a page", "What the code is in"];
 const TABLE: [&str; 15] = ["New table", "Row above", "Row below", "Column before", "Column after", "Take rows out", "Take columns out", "Take the table out", "Join the cells selected", "Part the cell again", "A head or none", "Column: left", "Column: middle", "Column: right", "Column: as usual"];
-const VIEW: [&str; 13] = ["Headings  F5", "Follow the link or note  F11", "Pages / text  Ctrl+P", "Pages larger  Ctrl +", "Pages smaller  Ctrl -", "Pages: the text's width", "Pages: the sheet's width", "Pages: a whole sheet", "Paper / night", "Text: narrow / whole width", "Not saved: kept / not kept", "Keys  F1", "About this place"];
+const VIEW: [&str; 14] = ["Headings  F5", "Follow the link or note  F11", "Pages / text  Ctrl+P", "Pages larger  Ctrl +", "Pages smaller  Ctrl -", "Pages: the text's width", "Pages: the sheet's width", "Pages: a whole sheet", "Paper / night", "Text: narrow / whole width", "Unknown words: marked / not", "Not saved: kept / not kept", "Keys  F1", "About this place"];
 const ITEMS: [&[&str]; 7] = [&FILE, &EDIT, &INSERT, &WORDS, &PARAGRAPH, &TABLE, &VIEW];
-const KEYS: KeyBars<'static> = KeyBars { plain: ["Help", "Looks", "Open", "Save", "Heads", "Kind", "Find", "Link", "Menu", "Quit"], shift: ["", "", "", "Save as", "", "", "Next", "Picture", "", ""], ctrl: ["", "", "", "", "Pages", "", "Replace", "", "", ""], alt: ["", "", "", "", "", "", "Before", "", "", ""] };
-const HELP: [&str; 21] = [
+const KEYS: KeyBars<'static> = KeyBars { plain: ["Help", "Looks", "Open", "Save", "Heads", "Kind", "Find", "Link", "Menu", "Quit"], shift: ["Spelling", "", "", "Save as", "", "", "Next", "Picture", "", ""], ctrl: ["", "", "", "", "Pages", "", "Replace", "", "", ""], alt: ["", "", "", "", "", "", "Before", "", "", ""] };
+const HELP: [&str; 22] = [
     "Type as on paper. Enter: a new paragraph. Shift+Enter: a new line in the same one",
     "At the beginning of a line and a space after: # to ###### a heading, - or * a",
     "list, 1. a numbered one, [ ] a box, > a quote. Enter in an empty item ends the list",
@@ -67,6 +70,7 @@ const HELP: [&str; 21] = [
     "Ctrl+C, Ctrl+X, Ctrl+V: copy, cut, paste. Ctrl+U undo, Ctrl+Y redo",
     "F8: a link. Shift+F8: a picture. Alt+N: a footnote. F11: go where a link leads",
     "F7 find, Shift+F7 next, Alt+F7 before, Ctrl+F7 replace. F5: the headings",
+    "Shift+F1: goes through the words that no dictionary has; F9, View: marks them",
     "F3 open, F4 save, Shift+F4 under another name. F9: menu. F10: quit",
     "Ctrl+P: the pages as on paper, or the text. Ctrl and +, -, the wheel: their size",
     "A picture on its page is taken by a press and made larger by its corners",
@@ -83,7 +87,7 @@ const ALIGNS: [Align; 5] = [Align::Own, Align::Left, Align::Centre, Align::Right
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Asked { SaveAs, WebPage, Paper, Link, Image, Table, Looks, Info, Find, Replace }
-pub(crate) enum Dialog { Help, Form(Asked, Form), Kinds(ListState), /** The headings that hold what was typed. */ Heads(Vec<(u8, String, usize)>, ListState), Choose(Chooser),
+pub(crate) enum Dialog { Help, Form(Asked, Form), /** A word that is in no dictionary (258-APP-0345). */ Spelling(Misspelt, Going), Kinds(ListState), /** The headings that hold what was typed. */ Heads(Vec<(u8, String, usize)>, ListState), Choose(Chooser),
     /** What was not saved, and the button chosen; all there is of it (258-APP-0340). */ Kept(Offer, usize), NotSaved(Vec<Offer>, ListState), /** Another program changed this file since. */ Changed(String, usize),
     /** The document has changed: save it, not, or stay. */ Unsaved(usize), /** This path is there already. */ Over(String, usize), /** This paragraph is not in the file as it is here. */ Lost(String, bool, usize, usize), /** What the file has no place for. */ Left(String, bool, Left, usize), /** A few lines to be read. */ Told(&'static str, Vec<String>) }
 
@@ -133,6 +137,9 @@ pub struct Screen {
     pub now: When,
     /// The first bytes of a file, so many at most.
     pub load: fn(&str, usize) -> Option<Vec<u8>>,
+    /// Whether something long is to be given up.
+    pub stop: fn() -> bool,
+    pub spelling: Spelling,
     pub settings: Settings,
     pub(crate) keeping: Keeping,
     pub modifiers: u8,
@@ -175,7 +182,7 @@ impl Screen {
     pub fn new(document: Document) -> Self {
         let editor = Editor::new(document);
         let view = View::new(&editor.document, &INKS[0]);
-        Self { view, editor, desk: None, canvas: false, window: false, zoom: Zoom::Text, held: None, area: Rect::new(0, 0, 0, 0), dot: (0, 0), file: File::default(), root: String::new(), dialog: None, menu: MenuBar::new(&TITLES, &ITEMS), notice: None, asking: None, clip: None, clip_text: None, paste: How::Looks, system: false, query: Query::default(), with: String::new(), then: Then::Stay, saving: None, written: Vec::new(), sheets: 0, leaves: Left::new(), agreed: Vec::new(), now: None, load: |_, _| None, settings: Settings::default(), keeping: Keeping::default(), modifiers: 0, buttons: 0, drag: Drag::No, presses: (0, Place::default()), size: (0, 0), text: Rect::default(), list: Rect::default(), foot: Buttons::default() }
+        Self { view, editor, desk: None, canvas: false, window: false, zoom: Zoom::Text, held: None, area: Rect::new(0, 0, 0, 0), dot: (0, 0), file: File::default(), root: String::new(), dialog: None, menu: MenuBar::new(&TITLES, &ITEMS), notice: None, asking: None, clip: None, clip_text: None, paste: How::Looks, system: false, query: Query::default(), with: String::new(), then: Then::Stay, saving: None, written: Vec::new(), sheets: 0, leaves: Left::new(), agreed: Vec::new(), now: None, load: |_, _| None, stop: || false, spelling: Spelling::default(), settings: Settings::default(), keeping: Keeping::default(), modifiers: 0, buttons: 0, drag: Drag::No, presses: (0, Place::default()), size: (0, 0), text: Rect::default(), list: Rect::default(), foot: Buttons::default() }
     }
 
     pub(crate) fn say(&mut self, good: bool, what: impl Into<String>) { self.notice = Some((good, what.into())); }
@@ -257,7 +264,8 @@ impl Screen {
         out += &page;
         if !self.file.path.is_empty() { out += &format!(" FILE={}", self.file.path); }
         if self.menu.open { out += &format!(" MENU={}", ITEMS[self.menu.menu][self.menu.item]); }
-        if let Some(dialog) = &self.dialog { out += match dialog { Dialog::Help => " DIALOG=HELP", Dialog::Form(Asked::SaveAs, _) => " DIALOG=SAVEAS", Dialog::Form(..) => " DIALOG=FORM", Dialog::Kinds(_) => " DIALOG=KINDS", Dialog::Heads(..) => " DIALOG=HEADINGS", Dialog::Choose(_) => " DIALOG=OPEN", Dialog::Unsaved(_) => " DIALOG=UNSAVED", Dialog::Over(..) => " DIALOG=OVERWRITE", Dialog::Lost(..) => " DIALOG=LOST", Dialog::Left(..) => " DIALOG=LEFT", Dialog::Told(..) => " DIALOG=TOLD", Dialog::Kept(..) => " DIALOG=KEPT", Dialog::NotSaved(..) => " DIALOG=NOTSAVED", Dialog::Changed(..) => " DIALOG=CHANGED" }; }
+        if let Some(dialog) = &self.dialog { out += match dialog { Dialog::Help => " DIALOG=HELP", Dialog::Form(Asked::SaveAs, _) => " DIALOG=SAVEAS", Dialog::Form(..) => " DIALOG=FORM", Dialog::Kinds(_) => " DIALOG=KINDS", Dialog::Heads(..) => " DIALOG=HEADINGS", Dialog::Choose(_) => " DIALOG=OPEN", Dialog::Unsaved(_) => " DIALOG=UNSAVED", Dialog::Over(..) => " DIALOG=OVERWRITE", Dialog::Lost(..) => " DIALOG=LOST", Dialog::Left(..) => " DIALOG=LEFT", Dialog::Told(..) => " DIALOG=TOLD", Dialog::Kept(..) => " DIALOG=KEPT", Dialog::NotSaved(..) => " DIALOG=NOTSAVED", Dialog::Changed(..) => " DIALOG=CHANGED", Dialog::Spelling(..) => " DIALOG=SPELLING" }; }
+        if let Some(Dialog::Spelling(asked, _)) = &self.dialog { out += &format!(" {}", asked.status()); }
         if self.asking.is_some() { out += " DIALOG=REPLACE"; }
         if let Some((good, notice)) = &self.notice { out += &format!(" {}={}", if *good { "SAID" } else { "WRONG" }, notice); }
         out
@@ -407,7 +415,8 @@ impl Screen {
             (1, 10) => return self.search(false),
             (1, 11) => return self.search(true),
             (1, 12) => { self.asks_find(true); return Outcome::Redraw; }
-            (1, _) => { self.count(); return Outcome::Redraw; }
+            (1, 13) => { self.count(); return Outcome::Redraw; }
+            (1, _) => { self.check_spelling(); return Outcome::Redraw; }
             (2, 0) => return self.ask(Asked::Link),
             (2, 1) => return self.ask(Asked::Image),
             (2, 2) | (5, 0) => return self.ask(Asked::Table),
@@ -438,11 +447,16 @@ impl Screen {
             (6, 8) => { self.setting(|settings| settings.night = !settings.night); return Outcome::Redraw; }
             (6, 9) => { self.setting(|settings| (settings.wide, settings.pages) = (!settings.wide, if settings.pages.is_some() { Some(false) } else { None })); return Outcome::Redraw; }
             (6, 10) => {
+                self.setting(|settings| settings.spelling = !settings.spelling);
+                self.say(true, if self.settings.spelling { "Words that are in no dictionary are marked" } else { "Words that are in no dictionary are no longer marked" });
+                return Outcome::Redraw;
+            }
+            (6, 11) => {
                 self.setting(|settings| settings.texts = !settings.texts);
                 self.say(true, if self.settings.texts { "What is not saved is kept for a crash" } else { "What is not saved is no longer kept for a crash" });
                 return Outcome::Redraw;
             }
-            (6, 11) => { self.dialog = Some(Dialog::Help); return Outcome::Redraw; }
+            (6, 12) => { self.dialog = Some(Dialog::Help); return Outcome::Redraw; }
             _ => { let mut lines = alloc::vec![self.place_in_words()]; let look = self.look_in_words(false); if !look.is_empty() { lines.push(look); } self.dialog = Some(Dialog::Told("Here", lines)); return Outcome::Redraw; }
         };
         self.told(done)
@@ -712,6 +726,7 @@ impl Screen {
     /// Another document is shown, with nothing to undo.
     pub fn opened(&mut self, document: Document, file: File, said: String) {
         self.editor = Editor::new(document);
+        self.spelling.forget();
         // What only the file before it can say is nothing here.
         self.clip = self.clip.take().map(|clip| clip.loosened(false));
         self.agreed = Vec::new();
@@ -783,7 +798,7 @@ impl Screen {
             Code::Backspace => self.editor.erase(true, ctrl),
             Code::Delete => self.editor.erase(false, ctrl),
             Code::Esc => { self.editor.go(cursor, false); return Outcome::Redraw; }
-            Code::F(1) => return self.command(6, 11),
+            Code::F(1) => return if shift { self.command(1, 14) } else { self.command(6, 12) },
             Code::F(2) => return self.command(3, 8),
             Code::F(3) => return self.command(0, 1),
             Code::F(4) => return self.command(0, if shift { 3 } else { 2 }),
@@ -841,6 +856,7 @@ impl Screen {
             },
             None => return Outcome::Ignored,
             Some(shown @ (Dialog::Help | Dialog::Told(..))) => if !closes && !matches!(key.code(), Code::Enter | Code::F(1)) { self.dialog = Some(shown); },
+            Some(Dialog::Spelling(mut asked, going)) => { let told = asked.key(key); self.spelled(asked, going, told); }
             Some(Dialog::Form(asked, mut form)) => match form.key(key) { Told::Nothing => self.dialog = Some(Dialog::Form(asked, form)), Told::Cancel => self.gives_up(), Told::Go => return self.answer(asked, form) },
             Some(Dialog::Kinds(mut list)) => match key.code() {
                 Code::Enter => { let done = match KINDS[list.selected].1 { Kind::Code => self.editor.code(), kind if kind == self.editor.here().kind => Ok(()), kind => self.editor.kind(kind) }; return self.told(done); }
@@ -962,7 +978,7 @@ impl Screen {
     fn dialog_pointer(&mut self, x: usize, y: usize, pressed: bool, wheel: i32) -> Outcome {
         let foot = self.foot;
         if pressed {
-            let key = match self.dialog.as_mut() { Some(Dialog::Unsaved(selected) | Dialog::Over(_, selected) | Dialog::Lost(.., selected) | Dialog::Left(.., selected) | Dialog::Kept(_, selected) | Dialog::Changed(_, selected)) => foot.choose(x, y, selected), Some(Dialog::Choose(_)) | None => None, Some(_) => foot.answer(x, y) };
+            let key = match self.dialog.as_mut() { Some(Dialog::Unsaved(selected) | Dialog::Over(_, selected) | Dialog::Lost(.., selected) | Dialog::Left(.., selected) | Dialog::Kept(_, selected) | Dialog::Changed(_, selected)) => foot.choose(x, y, selected), Some(Dialog::Choose(_) | Dialog::Spelling(..)) | None => None, Some(_) => foot.answer(x, y) };
             if let Some(key) = key { return self.dialog_key(key); }
         }
         let rows = self.list;
@@ -973,6 +989,11 @@ impl Screen {
                 let Some(chosen) = chooser.pointer(x, y, pressed, wheel) else { return Outcome::Ignored };
                 if chosen != Chosen::Nothing { self.dialog = None; }
                 return self.chosen(chosen);
+            }
+            Some(Dialog::Spelling(asked, _)) => {
+                let Some(told) = asked.pointer(x, y, pressed, wheel) else { return Outcome::Ignored };
+                if let Some(Dialog::Spelling(asked, going)) = self.dialog.take() { self.spelled(asked, going, told); }
+                return Outcome::Redraw;
             }
             Some(Dialog::Kinds(list)) => (list, KINDS.len()),
             Some(Dialog::Heads(heads, list)) => (list, heads.len()),
@@ -1026,6 +1047,15 @@ impl Screen {
                 let paragraph = &document.paragraphs[part.paragraph];
                 let level = match paragraph.kind { Kind::Title => String::from("T"), Kind::Heading(level) => format!("H{level}"), _ => String::new() };
                 if part.from == 0 && !part.below && margin > 3 { grid.text(text.x - 4, y, &level, Style::new(inks.signs, inks.paper)); }
+            }
+            if self.settings.spelling {
+                for part in row.parts.iter().filter(|part| !part.below) {
+                    let words = self.spelling.marked(&self.editor, part.paragraph, part.from, part.to);
+                    if words.is_empty() { continue; }
+                    for (x, cell) in (part.x..).zip(&row.cells[part.x..part.x + part.count]) {
+                        if x >= shift && x - shift < text.w && cell.at != NOWHERE && words.iter().any(|word| word.contains(&(cell.at as usize))) { grid.restyle(Rect::new(text.x + x - shift, y, 1, 1), Style::new(cell.style.fg, inks.wrong)); }
+                    }
+                }
             }
             let Some((from, to)) = selection else { continue };
             for part in row.parts.iter().filter(|part| (from.paragraph..=to.paragraph).contains(&part.paragraph) && !part.below) {
@@ -1090,6 +1120,7 @@ impl Screen {
                 self.foot = foot;
                 cursor
             }
+            Dialog::Spelling(asked, _) => asked.draw(grid, theme),
             Dialog::Kinds(list) => {
                 let rows = rows(KINDS.len(), 7);
                 let inner = dialog(grid, "The paragraph is", 40, rows + 4, theme);

@@ -1,0 +1,60 @@
+# 258-APP-0345 — `write`: spelling — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2026-12-26) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-3.4, MC-11.3, MC-11.11, MC-12.1, MC-12.3
+
+The eighth part of [258](../issues/258-wysiwyg-document-editor.md), after [258-APP-0344](258-APP-0344-the-pages-on-the-screen.done): words of a document that no dictionary has, as [257-APP-0321](257-APP-0321-spelling-of-russian-and-english.done) marks them in `edit`.
+
+## Problem
+
+- `edit` marks misspelt words of Russian and English, and offers others for them. In `write`, where texts are written to be read by people, nothing said that a word is wrong.
+- What told the words of a text apart, and the dialog over one of them, were `edit`'s own.
+
+## Plan
+
+- **The same words and the same dialog** as in `edit`, in `libmind`.
+- **Marked in both views:** on the pages with the wavy line that other editors use, which no PDF has.
+- **Another word keeps the looks** of the one it is put in place of.
+- **A document of another language** is not red all over.
+- **A long document** is not looked through whole before it is shown.
+
+## Acceptance criteria
+
+- [x] A word that no dictionary has is marked in the text and on the pages, but not in code, an address, a name of a file or the word being typed.
+- [x] The words are gone through from the cursor on, changed, left, or made the user's own; each change is one step that can be undone.
+- [x] In any document, after any changes, the marks are those of the document looked at anew.
+- [x] Texts of other languages are not marked, measured on real ones.
+
+## Resolution
+
+- **`libmind`:** `mind::spell` has the rules of what is a word, which were in `edit/src/spelling.rs`, and gives the words of a part of a text; `mind::misspelt` is the dialog. `edit` and `fm` use them as before.
+- **`write/src/spelling.rs`:** the words of a paragraph that are not known, in parts of 4 KiB that are kept while the paragraph stays as it is. Only what is seen is looked at.
+- **On the pages** a wavy red line as wide as the word, thicker at larger sizes; **in the text** a ground of its own, pale by day and dark at night.
+- **`write/src/checking.rs`:** Shift+F1 or "Check the spelling" in the menu Edit goes through the words from the cursor on, with the dialog of `edit`: Enter puts the word written there, Up and Down choose another one, F7 goes on, F8 leaves this word alone everywhere, F2 makes it the user's own. What is put in place takes the looks of the letters that stay, so `**wr**od` becomes `**wor**d`. A long search is stopped by Esc.
+- **Settings:** the marks are switched off in the menu View. This and the user's own words are in `write`'s settings.
+- **Other languages** are told by the words: where two of five are in neither dictionary, or one of eight has a Cyrillic letter that Russian lacks, a paragraph is of another language, and a short one is judged by the whole document. How this was measured: [knowledge/56](../knowledge/56-spelling-dictionaries.md).
+- **Mended on the way,** in `edit` and `fm` too:
+  - `й` and `ё` written as two characters, as macOS names files, were not known;
+  - `pre-`, `de-`, `neo-` and the like before a hyphen were taken for words.
+
+**Tested here** (2026-12-26, x86-64):
+- **On the host:**
+  - `tests/write_screen_host.rs` 29, seven of them new: which words are marked, those of other languages, the dialog by keys and by the mouse, looks kept, a long document gone through and stopped, and any document after any changes against one looked at anew (6000 random ones in a longer run);
+  - `tests/write_desk_host.rs` 8, one new: the lines under the words at three sizes, in both colours, against where the pages have these words. The random test draws them too (900 documents);
+  - `tests/spell_host.rs` 7, two new: letters of two signs, the words of any part of a text;
+  - `tests/edit_host.rs` 138, `tests/fm_host.rs` 36, `write_host` 18.
+- **Real texts:** 2107 Markdown files of this repository, 15.8 MB, looked through in 1.8 s: 8237 words marked in 1360 of them, mostly names and terms. A novel of 3.2 MB: none, in 0.16 s. Of LibreOffice's test documents 1973 `.docx`: 2706 in 259; 362 `.odt`: 2051 in 103, mostly other languages and letters put at random. The Universal Declaration of Human Rights in 532 languages: 523 without a mark.
+- **In QEMU** (TCG, 4 CPUs): `write_spelling_check`, new: the words marked in a text with a German line, gone through by keys and the mouse, one made the user's own and known at the next start, the line on the page as a word is left, the marks switched off and on, the file as it was saved. `write`'s other checks, `write_check`, `write_desk_check`, `write_kept_check`, `write_pdf_check`, `write_odt_check` and `write_docx_check`, and `edit_spelling_check` pass with the new programs.
+- **Built** for x86-64 and AArch64: `write`, `edit`, `fm`, and `init` and `clock`, which have no heap. `write.elf` is 6.4 MB, 1.3 MB of them the dictionaries.
+
+**Not run:** the whole suites and "host tests" with this commit; AArch64 in QEMU; a real machine.
+
+**Known limits:**
+- A text with two wrong words of five is taken for another language, and nothing is marked in it. Scots and Nigerian Pidgin are not told from English.
+- In a document mostly of another language, short lines in English or Russian are not looked at.
+- A short word before a full stop is taken for an abbreviation, as in `edit`: `teh.` at a sentence's end is not marked.
+- The user's own words of `write` and of `edit` are apart: each has them in its own settings.
+- A document's own language, which `.docx` and `.odt` name, is not used.
+
+## Related
+
+- [258](../issues/258-wysiwyg-document-editor.md), [257-APP-0321](257-APP-0321-spelling-of-russian-and-english.done), [258-APP-0344](258-APP-0344-the-pages-on-the-screen.done), [knowledge/56](../knowledge/56-spelling-dictionaries.md)

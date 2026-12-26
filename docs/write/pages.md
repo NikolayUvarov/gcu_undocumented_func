@@ -15,6 +15,7 @@ How the program is used is in [docs/tools](../tools/README.md), section 4.23. Ho
   them to where the cells are left clear. Nothing is drawn while nothing changed.
 - **At night** the paper is dark and the letters are light. A colour chosen in the document stays, and a dark one is made lighter
   until it can be read.
+- **Words that no dictionary has** are underlined with a red wavy line (258-APP-0345), which paper does not have.
 - **What paper does not have is not seen here either:** comments, shapes, marks, HTML, what the file says of itself. The line below the
   page names what is at the cursor. If a key takes such a thing out, alone or with what is selected, `write` says so: it would go in
   silence otherwise. The text view shows them as grey words, such as `[comment: …]`.
@@ -57,6 +58,7 @@ A long document has thousands of pages, and a key may change where each of them 
 - **On the host,** with documents of dice:
   - the cursor is where a press on it puts it;
   - moves go over all lines, down and up;
+  - the line under an unknown word is as wide as the word;
   - pages made after changes are those of a document set anew;
   - what is drawn after any step is what is drawn at once, dot by dot;
   - and the whole screen with keys, the mouse and the wheel at any size.
