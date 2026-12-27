@@ -1,6 +1,6 @@
 # 100005-MOB-0079 — Find when the POCO C40 boot volume loses its FAT16 chains
 
-**Type:** hardware investigation · **Owner:** MOB · **Priority:** P1 · **Status:** B145 recovered, 16 GB spare passed reader test, handset comparison pending (2026-12-27) · **Blocked by:** second-card comparison and [DRV review](requests-DRV.md#poco-c40-boot-volume-after-staging) · **Roadmap:** H / 100005 · **Constitution:** MC-12.1, MC-12.2, MC-12.3
+**Type:** hardware investigation · **Owner:** MOB · **Priority:** P1 · **Status:** B145 transferred to 16 GB spare, readback passed, handset check pending (2026-12-28) · **Blocked by:** second-card comparison and [DRV review](requests-DRV.md#poco-c40-boot-volume-after-staging) · **Roadmap:** H / 100005 · **Constitution:** MC-12.1, MC-12.2, MC-12.3
 
 ## Problem
 
@@ -108,17 +108,24 @@ baseline at each step. A spare test card was unavailable on 2026-12-26.
 
 [The candidate returned inconsistent bytes at the same addresses](../docs/boards/poco-c40-journal.md#rejected-replacement-card-2026-12-27)
 during read-only testing in the USB reader. Do not use it as a control.
-B145 remains on its original card.
+B145 was still on the original card at that step.
 
 [A separate 16 GB spare passed the reader test](../docs/boards/poco-c40-journal.md#spare-card-reader-test-2026-12-27)
-with 3,728 distinct 4 MiB blocks. No MIND layout was written. The
-comparison on the phone and the cold boot checks remain pending.
+with 3,728 distinct 4 MiB blocks before the transfer.
 
 [Read-only comparison of the original B145 card](../docs/boards/poco-c40-journal.md#reading-the-original-sd56-card-in-the-usb-reader)
 reproduced the short-read fault at 3484–3485 in a second controller.
 The four varying sectors on the long reads were unused. Both mirrors
 and every live file agreed. The same-handset [settings restore](../docs/boards/poco-c40-journal.md#recovering-settings-for-the-same-test-handset)
 passed on a fresh FAT16 volume with the source card excluded.
+
+## Replacement transfer, 2026-12-28 (Tashkent)
+
+[Replacement medium readback](../docs/boards/poco-c40-journal.md#replacement-medium-readback)
+matched across the three partitions. The two full comparisons after
+publication and all 70 short comparisons passed in the reader. The
+replacement keeps confirmed B145, fallback A142 and the acknowledged
+operation history. No new trial or fallback was requested.
 
 ## Related
 
