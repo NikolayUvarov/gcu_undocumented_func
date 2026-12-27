@@ -1,6 +1,6 @@
 # 100005-MOB-0079 — Find when the POCO C40 boot volume loses its FAT16 chains
 
-**Type:** hardware investigation · **Owner:** MOB · **Priority:** P1 · **Status:** B145 transferred to 16 GB spare, readback passed, handset check pending (2026-12-28) · **Blocked by:** second-card comparison and [DRV review](requests-DRV.md#poco-c40-boot-volume-after-staging) · **Roadmap:** H / 100005 · **Constitution:** MC-12.1, MC-12.2, MC-12.3
+**Type:** hardware investigation · **Owner:** MOB · **Priority:** P1 · **Status:** B145 boot and Effector reboot passed on 16 GB spare, trial and fallback pending (2026-12-28) · **Blocked by:** post-boot FAT comparison and [DRV review](requests-DRV.md#poco-c40-boot-volume-after-staging) · **Roadmap:** H / 100005 · **Constitution:** MC-12.1, MC-12.2, MC-12.3
 
 ## Problem
 
@@ -126,6 +126,13 @@ matched across the three partitions. The two full comparisons after
 publication and all 70 short comparisons passed in the reader. The
 replacement keeps confirmed B145, fallback A142 and the acknowledged
 operation history. No new trial or fallback was requested.
+
+[On the handset](../docs/boards/poco-c40-journal.md#b145-on-the-replacement)
+both the first boot and a native Effector reboot returned B145, USB,
+a new ring and a healthy reply. The same STORE counters persisted.
+The expired cable timestamp was refused. Use fresh signed metadata for
+the next trial. An interrupted trial, fallback and retained ACK after a
+cold start remain open.
 
 ## Related
 

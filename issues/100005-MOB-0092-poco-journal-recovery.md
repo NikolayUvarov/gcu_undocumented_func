@@ -51,6 +51,10 @@ failure and recovery on one live handset boot remain unobserved.
 passed 12 recoverable cases and two changed-medium controls. USB health
 passed three times on the same B145 boot through 1,530 s.
 
+[Replacement card, 2026-12-28](../docs/boards/poco-c40-journal.md#b145-on-the-replacement):
+the existing agent completed ring and health operations before and
+after an ordinary reboot on the new medium. No live failure occurred.
+
 ## Related
 
 [0089](100005-MOB-0089-poco-journal.md), [0079](100005-MOB-0079-poco-card-recovery.md),

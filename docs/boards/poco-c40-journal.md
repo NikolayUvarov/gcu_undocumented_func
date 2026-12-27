@@ -307,3 +307,49 @@ Local summary SHA-256 values:
 
 - Write and readback: `7549330cbd0cc1c1bc4d01a61176523f873673389503d75f61be26685988e1ca`.
 - Independent reread: `cb4e48e09ccbfa596205f5dbaa5880503d81d85badb1c565133f60872a1ed329`.
+
+## B145 on the replacement
+
+On 2026-12-28 (Tashkent) the owner moved the verified spare from the
+reader into the POCO and reported MIND starting. The paired Windows
+USB relay saw the handset again. Effector reported the existing agent
+under a new boot ID. At 00:29:39 the bench submitted one native
+`reboot`. Effector reported it complete at 00:30:43. The agent accepted
+operations again on a distinct boot at 00:31:08. There were no active
+operations after the second health check.
+
+| Observation on this handset | First boot | After native reboot |
+| --- | --- | --- |
+| Confirmed slot and USB route | B145, card 0 | B145, card 0 |
+| Block store mount time | 30,270 ms | 28,791 ms |
+| Indexed blocks, reported pins | 3,921, versions 145 and 142 | 3,921, versions 145 and 142 |
+| Effector ring | completed | completed |
+| Health, exit 0 | 30 services at 66 s | 30 services at 53 s |
+
+Both rings have the expected signed manifest tag, a writable MMC FAT16
+mount at LBA 63, the LOG mount at 1032192, a window manager attachment
+and one remembered wireless network. The host verified the USB route
+with `effector_update.check_route` and the boot IDs against the server.
+Remembering a network does not establish wireless connectivity. The
+agent reported no journal failure on these runs. This exercises normal
+service, not the temporary failure recovery path in MOB-0092.
+
+The separately copied STORE volume reported `CORRUPT=5 DAMAGED=9` on
+both boots, as it did on the [original card](poco-c40-usb-relay.md#b135-journal-failure-during-installation-2026-12-25-utc).
+These count invalid records and nonblank sectors outside valid records
+in the store. They are not physical bad-sector counts. No store repair,
+unpin or scrub was requested. The earlier [STO investigation](../../issues/requests-STO.md#poco-store-at-the-128-to-129-boundary-mob-2026-12-25)
+remains open.
+
+The local cable catalogue from B145 also retained an expired signed
+timestamp, version 129, expiring at 2026-12-27 12:16:57 UTC. Both
+boots refused that timestamp. The signed release bundle's
+`timestamps/stable` has the same expiry. The next package needs fresh
+signed metadata. No expiry check was changed. These starts did not try
+a new update, exercise a fallback, or read the FATs outside the phone
+after boot.
+
+SHA-256 of the private rings:
+
+- First boot: `21e728d47ee7f63b3b3af40d8ef1411059851e3bbe9eac2b0e606a5506cc1a6b`.
+- After reboot: `14f24b0e8abc5c97067a5c76d84fc32228934ef3ddb60d2a43df031e97cc0908`.
