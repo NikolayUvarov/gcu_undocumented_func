@@ -4,7 +4,7 @@ use crate::changes::any;
 use crate::comments::{mended, placed, sign, standing};
 use crate::doc::*;
 use crate::paper::Paper;
-use crate::styles::Styles;
+use crate::styles::{Says, Styles};
 use crate::usual;
 use crate::inline::{html_block, html_end, html_ends};
 use alloc::vec::Vec;
@@ -37,7 +37,7 @@ pub fn siblings(paragraphs: &[Paragraph], range: Range<usize>, depth: usize) -> 
             Some(Frame::Item(item)) => if item.from.is_none_or(|from| from == 1) && !(first.within.len() == depth + 1 && first.kind == Kind::Body && first.text().is_empty() && item.ticked.is_none()) { Sort::List } else { Sort::Late },
         };
         // What a paragraph is dressed in stands on a line before it, and that begins no block after a line of text.
-        let dressed = frame.is_none_or(|frame| matches!(frame, Frame::Cell(_))) && (first.page || (frame.is_none() && (first.align != Align::Own || first.kind == Kind::Title)));
+        let dressed = frame.is_none_or(|frame| matches!(frame, Frame::Cell(_))) && (first.page || (frame.is_none() && (first.align != Align::Own || first.kind == Kind::Title || first.own != Says::default())));
         all.push(Sibling { range: at..end, sort, dressed });
         at = end;
     }
@@ -75,7 +75,7 @@ pub fn simple(document: &Document, paragraphs: &[Paragraph], range: Range<usize>
     let (mut row, mut column) = (0, 0);
     for (nth, paragraph) in paragraphs[range.clone()].iter().enumerate() {
         let Some(Frame::Cell(cell)) = paragraph.within.get(depth) else { return false };
-        if paragraph.within.len() != depth + 1 || paragraph.kind != Kind::Body || paragraph.align != Align::Own || (paragraph.page && nth > 0) || cell.across != 1 || cell.down != 1 || cell.head != (cell.row == 0) || cell.align == Align::Both { return false; }
+        if paragraph.within.len() != depth + 1 || paragraph.kind != Kind::Body || paragraph.align != Align::Own || paragraph.own != Says::default() || (paragraph.page && nth > 0) || cell.across != 1 || cell.down != 1 || cell.head != (cell.row == 0) || cell.align == Align::Both { return false; }
         // Neither code nor a tag has a way to write `\` before `|` there.
         if paragraph.rich.spans().any(|(range, look)| (look.marks & CODE != 0 && paragraph.rich.text[range].contains("\\|")) || matches!(document.get(look.object), Some(Thing::Tag(tag)) if tag.contains("\\|"))) { return false; }
         if cell.row == 0 { if usize::from(cell.column) != columns.len() { return false; } columns.push(cell.align); column = columns.len(); continue; }
@@ -91,7 +91,7 @@ pub fn own(document: &Document) -> bool {
     let paragraphs = &document.paragraphs;
     if document.recording || document.paper != Paper::default() || document.styles != Styles::default() || !standing(document).is_empty() || any(document) { return true; }
     let looks = |rich: &Rich| rich.runs.iter().any(|run| run.look.marks & (UNDERLINE | RAISED | LOWERED) != 0 || dressed(&run.look) || matches!(document.get(run.look.object), Some(Thing::Image { width: 1.., .. })));
-    paragraphs.iter().any(|p| p.kind == Kind::Title || p.align != Align::Own || p.page || (!p.raw() && looks(&p.rich))) || !tables(document, paragraphs, 0..paragraphs.len(), 0)
+    paragraphs.iter().any(|p| p.kind == Kind::Title || p.align != Align::Own || p.page || p.own != Says::default() || (!p.raw() && looks(&p.rich))) || !tables(document, paragraphs, 0..paragraphs.len(), 0)
 }
 
 fn tables(document: &Document, paragraphs: &[Paragraph], range: Range<usize>, depth: usize) -> bool {
@@ -162,7 +162,10 @@ pub fn settled(document: &Document) -> Document {
     // Markdown has no place for another file's things.
     if document.things.iter().any(|thing| matches!(thing, Thing::Style(_) | Thing::Kept(_))) { other = other.loosened(false); }
     (other.recording, other.paper, other.styles) = (document.recording, document.paper, document.styles);
-    if document.source.format != Format::Markdown { other.styles = usual::led(&document.styles, &mut other.paragraphs); }
+    if document.source.format != Format::Markdown {
+        usual::plainer(&document.styles, &mut other.paragraphs);
+        other.styles = usual::led(&document.styles, &mut other.paragraphs);
+    }
     for paragraph in &mut other.paragraphs { usual::bare(&other.styles, paragraph); }
     other.own = document.own || own(&other);
     // Nor to say that words were moved: they were put in, or taken out.

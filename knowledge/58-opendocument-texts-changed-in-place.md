@@ -97,6 +97,8 @@ Measured with LibreOffice 24.2.7 on small files of Liberation Serif at 12 points
 - Pages of `write` have the larger of the two, and the files it makes say so. It does not look at what another program's file says of it.
 - **A line of 200 %** is 27.6 points high where one of 100 % has 13.8. The first line of such a paragraph stands as if it were of 100 %.
 - **Exactly 30 points** are 30.0. **At least 30 points** are 30.0 too for letters that need less, and what is more than they need is above them.
+- **Room, lines and indents of a paragraph alone** (2026-12-27, [258-APP-0358](../issues-done/258-APP-0358-looks-of-single-paragraphs.done)) are in its automatic style. Of 1086 changes of them in 362 files none was lost when the files were read again.
+- **Where recorded changes took paragraphs out,** what was taken out stands beside the text with styles of its own, and its last words in one paragraph with what follows. How that paragraph stands is said by the style of only one of the parts. In 6 of 12 000 random documents with such changes a paragraph's look was lost, which `write` tells before a save.
 
 ## Pandoc
 

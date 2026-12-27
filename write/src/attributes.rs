@@ -1,13 +1,13 @@
 //! What `write`'s own files say in braces (docs/write/format.md): `{.title align=center page-break}` on a line before a block,
 //! `[words]{.underline color=#c00000}` in a text, `{width=50%}` after a picture. Whatever is not known makes the braces text.
 use crate::doc::*;
-use crate::styles::{from_points, points, Font, FONTS, SIZES};
+use crate::styles::{from_points, points, Font, Says, FONTS, SIZES};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Attributes { pub title: bool, pub page: bool, pub align: Align, pub marks: u8, pub colour: Option<[u8; 3]>, pub behind: Option<[u8; 3]>, pub font: Option<Font>, pub size: Option<u16>, pub width: u8, pub down: u16, pub across: u16 }
+pub struct Attributes { pub title: bool, pub page: bool, pub align: Align, pub marks: u8, pub colour: Option<[u8; 3]>, pub behind: Option<[u8; 3]>, pub font: Option<Font>, pub size: Option<u16>, pub width: u8, pub down: u16, pub across: u16, /** What a paragraph says of itself. */ pub own: Says }
 
 const MARKS: [(&str, u8); 6] = [(".strong", STRONG), (".emphasis", EMPHASIS), (".struck", STRUCK), (".underline", UNDERLINE), (".super", RAISED), (".sub", LOWERED)];
 const ALIGNS: [(&str, Align); 4] = [("left", Align::Left), ("center", Align::Centre), ("right", Align::Right), ("justify", Align::Both)];
@@ -40,11 +40,13 @@ pub fn read(text: &str) -> Option<(Attributes, usize)> {
             "size" => found.size = Some(from_points(value.strip_suffix("pt")?).filter(|size| SIZES.contains(size))?),
             "width" => found.width = value.strip_suffix('%')?.parse().ok().filter(|width| (1..=100).contains(width))?,
             "down" => found.down = value.parse().ok().filter(|&rows| rows > 0)?,
+            "above" | "below" | "line" | "left" | "right" | "first" if value != "body" => found.own.takes(word)?,
+            "bold" | "italic" | "new-page" if value == "no" => found.own.takes(word)?,
             "across" => found.across = value.parse().ok().filter(|&columns| columns > 0)?,
             _ => return None,
         }
     }
-    any.then_some((found, end + 1))
+    (any && found.own.sound()).then_some((found, end + 1))
 }
 
 /// What a mark of a comment says, as Pandoc has it: `{.comment-start id="1" author="Ann" date="2026-12-26T10:00:00"}` after the
@@ -167,6 +169,7 @@ pub fn written(attributes: &Attributes) -> String {
     if let Some(size) = attributes.size { words.push(format!("size={}pt", points(size))); }
     if attributes.width > 0 { words.push(format!("width={}%", attributes.width)); }
     for (name, count) in [("down", attributes.down), ("across", attributes.across)] { if count > 1 { words.push(format!("{name}={count}")); } }
+    words.extend(attributes.own.words(&Says::default()));
     if attributes.page { words.push("page-break".into()); }
     words.join(" ")
 }

@@ -169,6 +169,10 @@ fn unsaid(document: &Document) -> Left {
         };
         leave(&mut left, what);
     }
+    if format != Format::Markdown {
+        let count = crate::usual::plainer(&document.styles, &mut document.paragraphs.clone());
+        if count > 0 { left.push(("room, lines and indents of paragraphs in lists, tables and notes".into(), count)); }
+    }
     left
 }
 

@@ -3,6 +3,7 @@
 use super::looks::{self, ground, restyled};
 use crate::doc::*;
 use crate::office::looks::{letters, Book, Names, One, Own, Puts};
+use crate::office::own::Stood;
 use crate::office::xml::{attributes, escaped, value, Attributes};
 use crate::office::{colour, mono, Says};
 use crate::styles::{Font, BODY, CODE as CODES, HEADING, QUOTE, TITLE};
@@ -20,6 +21,9 @@ pub enum Family { Paragraph, Text, Table }
 /// its words, and everything else.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Parts { pub own: Attributes, pub block: Attributes, pub inside: String, pub words: Attributes, pub within: String, pub rest: String }
+
+/// What says that a paragraph leaves no room beside others of its style.
+pub const CLOSE: &str = "style:contextual-spacing";
 
 /// What a paragraph is by its style. Of a style with a name only what it is for is said: how it looks is its own.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -206,13 +210,21 @@ impl Styles {
         (name.into(), self.sort(name))
     }
     fn sort(&self, name: &str) -> Option<usize> { let Dress { kind, quote, .. } = self.dress(name); match kind { Kind::Body => Some(if quote { QUOTE } else { BODY }), Kind::Title => Some(TITLE), Kind::Heading(level) => Some(HEADING + usize::from(level) - 1), Kind::Code => Some(CODES), _ => None } }
+    // With the sort of its font.
+    fn known(&self, mut own: Own) -> Own { own.says.font = own.typeface.as_ref().and_then(|typeface| self.font(&super::writing::told(typeface))); own }
+    /// What a paragraph with this style is in the file.
+    pub fn stood(&self, name: &str) -> Stood { self.stands(&self.parts(Family::Paragraph, name)) }
+    /// The same of a style of the document alone, by its parts.
+    pub fn stands(&self, parts: &Parts) -> Stood {
+        let parent = value(&parts.own, "style:parent-style-name").unwrap_or("");
+        let close = value(&parts.block, CLOSE).or_else(|| self.chain(Family::Paragraph, parent).find_map(|(_, style, _)| value(&style.parts.block, CLOSE)));
+        Stood { name: self.of(parent).0, own: self.known(looks::own(parts)), close: close == Some("true") }
+    }
+    /// What is said of words by the styles they stand in, and by the paragraph's.
+    pub fn words(&self, paragraph: &str, names: &str) -> Says { names.split(' ').filter(|name| !name.is_empty()).fold(self.dress(paragraph).says, |says, name| says.with(self.look(name))) }
     /// How they make the kinds of paragraphs look.
     pub fn book(&self) -> Book {
-        let known = |own: Own| {
-            let mut own = own;
-            own.says.font = own.typeface.as_ref().and_then(|typeface| self.font(&super::writing::told(typeface)));
-            own
-        };
+        let known = |own: Own| self.known(own);
         let all = self.spare.iter().map(|(key, (style, _))| (key, style)).chain(&self.named).filter(|((family, _), _)| *family == Family::Paragraph);
         let all = all.map(|((_, name), style)| (name.clone(), One { base: value(&style.parts.own, "style:parent-style-name").unwrap_or("").into(), own: known(looks::own(&style.parts)), sort: self.sort(name) })).collect();
         let base = known(ground());
@@ -222,10 +234,11 @@ impl Styles {
 
     /// What a paragraph with this style is.
     pub fn dress(&self, name: &str) -> Dress {
-        let (mut dress, mut known, mut rooms) = (Dress::default(), false, [None; 2]);
+        let (mut dress, mut known, mut rooms, mut close) = (Dress::default(), false, [None; 2], None);
         for (name, style, named) in self.chain(Family::Paragraph, name) {
             let parts = &style.parts;
-            for (room, side) in rooms.iter_mut().zip(["fo:margin-bottom", "fo:margin-top"]) { if room.is_none() { *room = value(&parts.block, side).or(value(&parts.block, "fo:margin")).map(|room| length(room) > 0.0); } }
+            for (room, side) in rooms.iter_mut().zip(["fo:margin-bottom", "fo:margin-top"]) { if room.is_none() { *room = value(&parts.block, side).or(value(&parts.block, "fo:margin")).filter(|room| !room.contains('%')).map(|room| inches(room) * 1440.0 >= 0.5); } }
+            close = close.or(value(&parts.block, CLOSE));
             if !named {
                 dress.align = match value(&parts.block, "fo:text-align") { Some("start" | "left") => Align::Left, Some("center") => Align::Centre, Some("end" | "right") => Align::Right, Some("justify") => Align::Both, _ => Align::Own };
                 dress.page = value(&parts.block, "fo:break-before") == Some("page") || value(&parts.own, "style:master-page-name").is_some_and(|name| !name.is_empty());
@@ -246,7 +259,8 @@ impl Styles {
                 _ => if let Some(level) = level { dress.kind = Kind::Heading(level.min(6)); } else { known = false; },
             }
         }
-        dress.apart = rooms.contains(&Some(true));
+        if let Some(ground) = &self.ground { for (room, said) in rooms.iter_mut().zip([ground.says.below, ground.says.above]) { *room = room.or(said.map(|room| room > 0)); } }
+        dress.apart = rooms.contains(&Some(true)) && close != Some("true");
         dress.ends &= dress.kind == Kind::Code;
         dress
     }
@@ -269,10 +283,10 @@ impl Styles {
     /// Whether a page begins with a table of this style.
     pub fn page(&self, name: &str) -> bool { self.get(Family::Table, name).is_some_and(|(style, _)| value(&style.parts.block, "fo:break-before") == Some("page") || value(&style.parts.own, "style:master-page-name").is_some_and(|name| !name.is_empty())) }
 
-    /// Whether a style of the document alone gives what a document here has no place for: letters apart, an indent.
+    /// Whether a style of the document alone gives what a document here has no place for: letters apart, lines around it.
     pub fn more(&self, family: Family, name: &str) -> bool {
         self.auto.get(&(family, String::from(name))).is_some_and(|style| style.parts.words.iter().any(|(name, _)| matches!(name.as_str(), "fo:letter-spacing" | "fo:text-transform" | "fo:font-variant"))
-            || style.parts.block.iter().any(|(name, _)| matches!(name.as_str(), "fo:margin-left" | "fo:margin-right" | "fo:text-indent" | "fo:line-height" | "fo:border" | "fo:background-color")))
+            || style.parts.block.iter().any(|(name, value)| matches!(name.as_str(), "fo:border" | "fo:border-top" | "fo:border-bottom" | "fo:border-left" | "fo:border-right" | "fo:background-color") && value != "none" && value != "transparent"))
     }
 }
 

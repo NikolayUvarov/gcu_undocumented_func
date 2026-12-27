@@ -84,6 +84,9 @@ fn said_anew(size: &[(String, String)], margins: &[(String, String)], old: Optio
     format!("<w:pgSz{}/><w:pgMar{}/>", text(&size), text(&margins))
 }
 
+/// Whether words stand in columns anywhere in a text.
+pub fn columns(text: &str) -> bool { text.match_indices("<w:cols").any(|(at, _)| first(&text[at..]).is_some_and(|tag| said(&tag, "num").and_then(|many| many.trim().parse::<u32>().ok()).is_some_and(|many| many > 1))) }
+
 /// Twentieths of a point.
 pub fn twips(tenths: u16) -> u32 { (u32::from(tenths) * 1440 + 127) / 254 }
 

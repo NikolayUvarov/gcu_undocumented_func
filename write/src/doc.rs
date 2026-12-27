@@ -2,7 +2,8 @@
 //! runs of one look. Whatever a change does is a stretch of paragraphs replaced by another, so that undo needs nothing else.
 //! No system calls: tested on the host by tests/write_host.rs.
 use crate::paper::Paper;
-use crate::styles::{Font, Styles, SORTS};
+use crate::styles::{Font, Says, Styles, SORTS};
+use crate::usual;
 use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -78,7 +79,7 @@ pub struct Kept { pub what: String, pub words: String, pub file: String, pub sta
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Rich { pub text: String, pub runs: Vec<Run> }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Align { #[default] Own, Left, Centre, Right, Both }
 
 /// An item of a list, with what is said of the whole list in each.
@@ -93,7 +94,7 @@ pub struct Cell { pub table: Id, pub row: u32, pub column: u16, pub down: u16, p
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Frame { Quote(Id), Item(Item), Cell(Cell), Note(Id) }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Kind { #[default] Body, Title, Heading(u8), /** Lines as they are, `SOFT` between them. */ Code, Rule, /** A block of HTML, kept as it is. */ Html, /** What a file says of itself at its start, kept as it is. */ Matter, /** Something its file has between paragraphs, kept as it is: a `Thing::Kept` alone. */ Kept }
 
 /// Where a paragraph was read: the block of the file, and which of the block's paragraphs it is.
@@ -109,6 +110,8 @@ pub struct Paragraph {
     pub align: Align,
     /// It begins a page.
     pub page: bool,
+    /// What else it says of itself that its kind does not have so: `styles::allowed`.
+    pub own: Says,
     /// What a program's text is said to be written in.
     pub info: String,
     /// None once it was changed: it is then written anew.
@@ -342,9 +345,6 @@ impl Document {
     /// Whether another has the same paragraphs, whatever its numbers are.
     pub fn same(&self, other: &Document) -> bool { self.differs(other).is_none() }
 
-    /// Its lists say no more whether their items stand apart: files say it by the room around their paragraphs, which others may change.
-    pub fn closed(mut self) -> Document { for paragraph in &mut self.paragraphs { for frame in &mut paragraph.within { if let Frame::Item(item) = frame { item.loose = false; } } } self }
-
     /// The first paragraph another document has otherwise.
     pub fn differs(&self, other: &Document) -> Option<usize> {
         let mut pairs = Pairs::of(self, other);
@@ -364,10 +364,13 @@ impl Document {
             (Frame::Quote(a), Frame::Quote(b)) => pairs.met(a, b),
             (Frame::Note(a), Frame::Note(b)) => self.get(a) == other.get(b),
             (Frame::Item(a), Frame::Item(b)) => pairs.met(a.list, b.list) && pairs.met(a.item, b.item) && (a.from, a.loose, a.ticked) == (b.from, b.loose, b.ticked),
-            (Frame::Cell(a), Frame::Cell(b)) => pairs.met(a.table, b.table) && Cell { table: 0, face: 0, ..a } == Cell { table: 0, face: 0, ..b },
+            (Frame::Cell(a), Frame::Cell(b)) => pairs.met(a.table, b.table) && Cell { table: 0, face: 0, align: Align::Own, ..a } == Cell { table: 0, face: 0, align: Align::Own, ..b },
             _ => false,
         });
-        frames && (a.end == 0 && b.end == 0 || self.change(a.end) == other.change(b.end)) && (a.kind, a.align, a.page, &a.info, &a.rich.text) == (b.kind, b.align, b.page, &b.info, &b.rich.text) && self.dressed(&a.rich).eq(other.dressed(&b.rich)) && self.said_alike(&a.rich, other, &b.rich, pairs)
+        // Whether a kind's words are bold counts if one of the two says that its own are not.
+        let whole = (a.own.bold, a.own.italic) != (b.own.bold, b.own.italic);
+        frames && (a.end == 0 && b.end == 0 || self.change(a.end) == other.change(b.end)) && (a.kind, &a.info, &a.rich.text) == (b.kind, &b.info, &b.rich.text) && (a.page == b.page && a.own.page == b.own.page || usual::begins(&self.styles, a) == usual::begins(&other.styles, b)) && usual::side(&self.styles, a) == usual::side(&other.styles, b) && (a.own == b.own || usual::said(&self.styles, a) == usual::said(&other.styles, b))
+            && self.dressed(a, whole).eq(other.dressed(b, whole)) && self.said_alike(&a.rich, other, &b.rich, pairs)
     }
 
     /// Whether two texts have the same comments at the same places.
@@ -390,9 +393,13 @@ impl Document {
     /// The comments that a look's `said` stands for.
     pub fn said(&self, id: Id) -> &[Id] { match self.get(id) { Some(Thing::Said(said)) => said, _ => &[] } }
 
-    /// A text's looks with the things themselves; what is not seen on a space is left out.
-    fn dressed<'a>(&'a self, rich: &'a Rich) -> impl Iterator<Item = (char, Look, [Option<&'a Thing>; 3])> + 'a {
+    /// A paragraph's looks with the things themselves; what is not seen on a space is left out, and what the paragraph's kind has
+    /// anyway. `whole`: with the marks that its kind gives.
+    fn dressed<'a>(&'a self, paragraph: &'a Paragraph, whole: bool) -> impl Iterator<Item = (char, Look, [Option<&'a Thing>; 3])> + 'a {
+        let (rich, usual) = (&paragraph.rich, usual::Usual::of(&self.styles, paragraph));
         rich.spans().flat_map(move |(range, look)| {
+            let mut look = usual.beside(look);
+            if whole && look.object == 0 { look.marks |= usual.marks; }
             let things = [self.get(look.link), self.get(look.object).map(spotless), self.get(look.change)];
             rich.text[range].chars().map(move |c| {
                 let unseen = if c.is_whitespace() && look.marks & CODE == 0 { STRONG | EMPHASIS } else { 0 };

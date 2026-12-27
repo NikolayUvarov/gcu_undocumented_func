@@ -10,7 +10,7 @@ use alloc::string::String;
 pub type Names = [String; SORTS.len()];
 
 /// How far a quote's words stand from the text's in `write`, in tenths of a millimetre (14 points): what a style says beyond it is its own.
-const QUOTED: i16 = 49;
+pub const QUOTED: i16 = 49;
 /// How many styles are based on one another.
 const BASED: usize = 32;
 
@@ -57,10 +57,11 @@ pub fn letters(name: &str, family: &str, fixed: bool) -> Font {
     if fixed || mono(name) || family == "modern" { Font::Mono } else if has(&SANS) { Font::Sans } else if has(&SERIF) { Font::Serif } else if family == "roman" { Font::Serif } else { Font::Sans }
 }
 
-#[derive(Clone, Default)]
-struct Look { says: Says, typeface: Option<String> }
+/// All that a style and those it is based on say.
+#[derive(Clone, Debug, Default)]
+pub struct Look { pub says: Says, pub typeface: Option<String> }
 impl Look {
-    fn with(&self, own: &Own) -> Look {
+    pub fn with(&self, own: &Own) -> Look {
         let mut says = own.says.over(self.says);
         if let (Some(part), Some(size)) = (own.part, self.says.size) { says.size = Some(((u32::from(size) * u32::from(part) + 50) / 100).min(u32::from(*SIZES.end())) as u16); }
         Look { says, typeface: own.typeface.clone().or_else(|| self.typeface.clone()) }
@@ -76,7 +77,20 @@ fn whole(manner: &Manner, sort: usize) -> Says {
     Says { font: Some(font), size: Some(size), bold: Some(bold), italic: Some(italic), colour: Some(colour.unwrap_or([0; 3])), align: Some(align), above: Some(above), below: Some(below), line: Some(line), left: Some(left + if sort == QUOTE { QUOTED } else { 0 }), right: Some(right), first: Some(first), page: Some(page) }
 }
 
+/// What is said, as far as a text here can be set so. `quote`: of a quote, whose words stand in already.
+pub fn bounded(mut says: Says, quote: bool) -> Says {
+    says.size = says.size.map(|size| size.clamp(*SIZES.start(), *SIZES.end()));
+    says.line = says.line.map(|line| match line { Line::Part(part) => Line::Part(part.clamp(*PARTS.start(), *PARTS.end())), Line::Least(high) if high < *LINES.start() => Line::Part(100), Line::Least(high) => Line::Least(high.min(*LINES.end())), Line::Exact(high) => Line::Exact(high.clamp(*LINES.start(), *LINES.end())) });
+    (says.above, says.below) = (says.above.map(|room| room.min(ROOM)), says.below.map(|room| room.min(ROOM)));
+    let aside = |n: i16| n.clamp(*ASIDE.start(), *ASIDE.end());
+    (says.left, says.right) = (says.left.map(|left| aside(left.saturating_sub(if quote { QUOTED } else { 0 }))), says.right.map(aside));
+    says.first = says.first.map(|first| first.clamp(*FIRST.start(), *FIRST.end()));
+    says
+}
+
 impl Book {
+    /// How the paragraphs of a style look here.
+    pub fn shown(&self, name: &str, quote: bool) -> Look { let look = self.look(name); Look { says: bounded(look.says, quote), ..look } }
     /// How the paragraphs of a style look by it and by those it is based on.
     fn look(&self, name: &str) -> Look {
         self.chain(name).iter().rev().fold(Look::default().with(&self.ground), |look, name| look.with(&self.all[*name].own))
@@ -97,13 +111,7 @@ impl Book {
     pub fn table(&self, names: &Names) -> Styles {
         let new = Styles::default();
         let bounded = |sort: usize| {
-            let mut says = self.look(&names[sort]).says;
-            says.size = says.size.map(|size| size.clamp(*SIZES.start(), *SIZES.end()));
-            says.line = says.line.map(|line| match line { Line::Part(part) => Line::Part(part.clamp(*PARTS.start(), *PARTS.end())), Line::Least(high) if high < *LINES.start() => Line::Part(100), Line::Least(high) => Line::Least(high.min(*LINES.end())), Line::Exact(high) => Line::Exact(high.clamp(*LINES.start(), *LINES.end())) });
-            (says.above, says.below) = (says.above.map(|room| room.min(ROOM)), says.below.map(|room| room.min(ROOM)));
-            let aside = |n: i16| n.clamp(*ASIDE.start(), *ASIDE.end());
-            (says.left, says.right) = (says.left.map(|left| aside(left - if sort == QUOTE { QUOTED } else { 0 })), says.right.map(aside));
-            says.first = says.first.map(|first| first.clamp(*FIRST.start(), *FIRST.end()));
+            let mut says = bounded(self.look(&names[sort]).says, sort == QUOTE);
             if says.align == Some(Align::Own) { says.align = Some(Align::Left); }
             if sort == BODY { says.page = Some(false); }
             if sort == CODE && self.lines { (says.above, says.below) = (new.all[CODE].above, new.all[CODE].below); }
@@ -181,14 +189,6 @@ impl Book {
         }
         puts
     }
-}
-
-/// Whether room is left around paragraphs that look so.
-pub fn roomy(manner: &Manner) -> bool { manner.above > 0 || manner.below > 0 }
-/// Whether it still tells loose lists from the others in a file whose styles said `was`, and say `now`.
-pub fn tells(was: &Styles, now: &Styles) -> bool {
-    let room = |styles: &Styles, sort| { let of = styles.of(sort); (of.above, of.below) };
-    roomy(&now.of(BODY)) && (0..SORTS.len()).all(|sort| room(was, sort) == room(now, sort))
 }
 
 /// Whether two kinds look the same.

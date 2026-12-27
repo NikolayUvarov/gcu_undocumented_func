@@ -2,7 +2,7 @@
 //! the block it stands in: that block stays as it is while nobody changes it.
 use super::fields::{stretch, Fields, Place};
 use super::styles::{inside, Dress, Words};
-use super::{fields, Around, Relation, Relations};
+use super::{fields, section, Around, Relation, Relations};
 use crate::changes::{hand, Changes};
 use crate::comments::COMMENT;
 use crate::doc::*;
@@ -35,6 +35,7 @@ pub fn parsed(content: String, parts: &[Range<usize>; 3], around: &Around) -> Re
         xml: Xml::within(content.as_bytes(), parts[0].start, parts[0].end), text: &content, around, part: 0, end: parts[0].end, damaged: 0, document: Document::default(), within: Vec::new(), rich: Rich::default(),
         fields: fields::find(&content, parts[0].clone()), numbers: around.numbers.clone(), lists: Vec::new(), dresses: BTreeMap::new(), looks: BTreeMap::new(), linked: Vec::new(), notes: Vec::new(), changes: Changes::default(),
         page: None, code: false, coded: false, sign: None, fragile: Vec::new(), odd: 0, strange: false, spaces: false, waiting: Vec::new(), there: [noted(&content, parts[1].clone()), noted(&content, parts[2].clone())], met: BTreeSet::new(),
+        columns: section::columns(&content[parts[0].clone()]),
     };
     reader.whole()?;
     reader.foot(parts)?;
@@ -53,7 +54,7 @@ pub fn parsed(content: String, parts: &[Range<usize>; 3], around: &Around) -> Re
     let inside = |file: &str| ["<w:ins ", "<w:del ", "<w:moveFrom ", "<w:moveTo "].iter().any(|one| file.contains(one));
     let kept = if inside(&content) { document.things.iter().filter(|thing| matches!(thing, Thing::Kept(kept) if inside(&kept.file))).count() } else { 0 };
     if kept > 0 { beside.push(("changes in contents, pictures and other things that are kept as they are".into(), kept)); }
-    if odd > 0 { beside.push(("paragraphs with indents, lines or spacing of their own".into(), odd)); }
+    if odd > 0 { beside.push(("paragraphs with lines around them, shading or tabs of their own".into(), odd)); }
     (document.source.format, document.source.beside, document.source.text) = (Format::Docx, beside, content);
     document.source.ahead.extend([parts[1].clone(), parts[2].clone()]);
     Ok(document)
@@ -107,6 +108,8 @@ struct Reader<'a> {
     strange: bool,
     /// Spaces at the ends of all texts are theirs.
     spaces: bool,
+    /// Somewhere in the file words stand in columns.
+    columns: bool,
     /// Marks of comments that stood between paragraphs, for the next one.
     waiting: Vec<Id>,
 }
@@ -797,7 +800,8 @@ impl<'a> Reader<'a> {
                     let kind = owned(&tag, "type");
                     let bytes = self.skip(tag)?;
                     let raw = &self.text[bytes];
-                    match kind.as_str() { "page" => self.kept("page break", String::new(), raw, Stands::Object, look), "column" => self.kept("column break", String::new(), raw, Stands::Object, look), _ => self.push(HARD.encode_utf8(&mut [0; 4]), look) }
+                    // Where there is one column the next one is on the next page.
+                    match kind.as_str() { "column" if !self.columns => self.kept("page break", String::new(), raw, Stands::Object, look), "page" => self.kept("page break", String::new(), raw, Stands::Object, look), "column" => self.kept("column break", String::new(), raw, Stands::Object, look), _ => self.push(HARD.encode_utf8(&mut [0; 4]), look) }
                 }
                 b"w:footnoteReference" | b"w:endnoteReference" => {
                     let (part, name) = (1 + usize::from(tag.name == b"w:endnoteReference"), owned(&tag, "id"));

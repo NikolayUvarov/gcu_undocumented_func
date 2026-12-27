@@ -52,14 +52,13 @@ pub fn own(parts: &Parts) -> Own {
     own
 }
 
-/// A style with more said in it.
-fn styled(mut parts: Parts, more: &Put) -> String {
-    let says = &more.says;
-    let (block, words) = (&mut parts.block, &mut parts.words);
-    let drop = |of: &mut Attributes, names: &[&str]| of.retain(|(name, _)| !names.contains(&name.as_str()));
+fn drop(of: &mut Attributes, names: &[&str]) { of.retain(|(name, _)| !names.contains(&name.as_str())); }
+/// Room, lines, indents and sides said of a paragraph, and whether it begins a page.
+pub fn said_of(block: &mut Attributes, says: &Says) {
+    if let Some(page) = says.page { put(block, "fo:break-before", if page { "page" } else { "auto" }); }
     if [says.above, says.below].iter().any(Option::is_some) || says.left.or(says.right).is_some() {
         // One number for all sides is said of each.
-        if let Some(all) = value(block, "fo:margin").map(String::from) { drop(block, &["fo:margin"]); for side in ["fo:margin-left", "fo:margin-right", "fo:margin-top", "fo:margin-bottom"] { if value(block, side).is_none() { put(block, side, &all); } } }
+        split(block);
     }
     for (name, room) in [("fo:margin-top", says.above), ("fo:margin-bottom", says.below)] { if let Some(room) = room { put(block, name, &(points(room) + "pt")); } }
     for (name, aside) in [("fo:margin-left", says.left), ("fo:margin-right", says.right), ("fo:text-indent", says.first)] { if let Some(aside) = aside { put(block, name, &(millimetres(aside) + "mm")); } }
@@ -73,12 +72,33 @@ fn styled(mut parts: Parts, more: &Put) -> String {
         put(block, "fo:text-align", match align { Align::Own | Align::Left => "start", Align::Centre => "center", Align::Right => "end", Align::Both => "justify" });
         put(block, "style:justify-single-word", "false");
     }
-    if let Some(page) = says.page { if !page { drop(&mut parts.own, &["style:master-page-name"]); } put(block, "fo:break-before", if page { "page" } else { "auto" }); }
-    // The same for other scripts, if it is said of them at all.
-    let mut each = |name: &str, said: &str| { put(words, &format!("fo:{name}"), said); for script in ["asian", "complex"] { let name = format!("style:{name}-{script}"); if value(words, &name).is_some() { put(words, &name, said); } } };
-    if let Some(size) = says.size { each("font-size", &(points(size) + "pt")); }
-    if let Some(bold) = says.bold { each("font-weight", if bold { "bold" } else { "normal" }); }
-    if let Some(italic) = says.italic { each("font-style", if italic { "italic" } else { "normal" }); }
+}
+/// What of it is said there is said no more; `gone`: that.
+pub fn unsaid(block: &mut Attributes, gone: &Says) {
+    // One number for all sides is said of the others.
+    if [gone.above, gone.below].iter().any(Option::is_some) || gone.left.or(gone.right).is_some() { split(block); }
+    let line = ["fo:line-height", "style:line-height-at-least", "style:line-spacing"];
+    let names: [(bool, &[&str]); 8] = [(gone.page.is_some(), &["fo:break-before"]), (gone.above.is_some(), &["fo:margin-top"]), (gone.below.is_some(), &["fo:margin-bottom"]), (gone.line.is_some(), &line), (gone.left.is_some(), &["fo:margin-left"]), (gone.right.is_some(), &["fo:margin-right"]), (gone.first.is_some(), &["fo:text-indent", "style:auto-text-indent"]), (gone.align.is_some(), &["fo:text-align", "fo:text-align-last", "style:justify-single-word"])];
+    for (_, names) in names.into_iter().filter(|(gone, _)| *gone) { drop(block, names); }
+}
+fn split(block: &mut Attributes) {
+    let Some(all) = value(block, "fo:margin").map(String::from) else { return };
+    drop(block, &["fo:margin"]);
+    for side in ["fo:margin-left", "fo:margin-right", "fo:margin-top", "fo:margin-bottom"] { if value(block, side).is_none() { put(block, side, &all); } }
+}
+/// A size said of words, and of those of other scripts if it is said of them at all.
+pub fn large(words: &mut Attributes, size: Option<u16>) { match size { Some(size) => each(words, "font-size", &(points(size) + "pt")), None => drop(words, &["fo:font-size", "style:font-size-asian", "style:font-size-complex"]) } }
+fn each(words: &mut Attributes, name: &str, said: &str) { put(words, &format!("fo:{name}"), said); for script in ["asian", "complex"] { let name = format!("style:{name}-{script}"); if value(words, &name).is_some() { put(words, &name, said); } } }
+
+/// A style with more said in it.
+fn styled(mut parts: Parts, more: &Put) -> String {
+    let says = &more.says;
+    let (block, words) = (&mut parts.block, &mut parts.words);
+    said_of(block, says);
+    if let Some(page) = says.page { if !page { drop(&mut parts.own, &["style:master-page-name"]); } }
+    if says.size.is_some() { large(words, says.size); }
+    if let Some(bold) = says.bold { each(words, "font-weight", if bold { "bold" } else { "normal" }); }
+    if let Some(italic) = says.italic { each(words, "font-style", if italic { "italic" } else { "normal" }); }
     if says.font.is_some() {
         drop(words, &["style:font-name", "fo:font-family", "style:font-family-generic", "style:font-pitch", "style:font-style-name"]);
         words.extend(super::writing::told(&more.typeface));

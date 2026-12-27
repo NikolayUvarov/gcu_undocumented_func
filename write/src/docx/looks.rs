@@ -121,33 +121,7 @@ fn styled(whole: &str, more: &Put) -> String {
     let (mut style, says) = (told(inside(whole)), &more.says);
     let of = |style: &Said, name: &str| told(style.iter().find(|(other, _)| other == name).map_or("", |(_, whole)| inside(whole)));
     let (mut block, mut words) = (of(&style, "w:pPr"), of(&style, "w:rPr"));
-    let set = |own: &mut Attributes, name: &str, value: String| crate::office::xml::put(own, name, &value);
-    let without = |own: &mut Attributes, names: &[&str]| own.retain(|(name, _)| !names.contains(&name.as_str()));
-    if (says.above, says.below, says.line) != (None, None, None) {
-        let whole = otherwise(&block, "w:spacing", |own| {
-            if let Some(above) = says.above { without(own, &["w:beforeLines", "w:beforeAutospacing"]); set(own, "w:before", above.to_string()); }
-            if let Some(below) = says.below { without(own, &["w:afterLines", "w:afterAutospacing"]); set(own, "w:after", below.to_string()); }
-            if let Some(line) = says.line { let (n, rule) = match line { Line::Part(part) => ((u32::from(part) * 240 + 50) / 100, "auto"), Line::Least(high) => (high.into(), "atLeast"), Line::Exact(high) => (high.into(), "exact") }; set(own, "w:line", n.to_string()); set(own, "w:lineRule", rule.into()); }
-        });
-        put(&mut block, "w:spacing", &PARAGRAPH, whole);
-    }
-    if (says.left, says.right, says.first) != (None, None, None) {
-        let twips = |tenths: i16| { let n = i32::from(tenths) * 1440; (n + if n < 0 { -127 } else { 127 }) / 254 };
-        let whole = otherwise(&block, "w:ind", |own| {
-            // What is said in letters would come before it.
-            for (name, other, letters, said) in [("w:left", "w:start", ["w:leftChars", "w:startChars"], says.left), ("w:right", "w:end", ["w:rightChars", "w:endChars"], says.right)] {
-                let Some(said) = said else { continue };
-                without(own, &letters);
-                let name = if value(own, other).is_some() { other } else { name };
-                set(own, name, twips(said).to_string());
-            }
-            if let Some(first) = says.first { without(own, &["w:firstLine", "w:hanging", "w:firstLineChars", "w:hangingChars"]); let n = twips(first); set(own, if n < 0 { "w:hanging" } else { "w:firstLine" }, n.abs().to_string()); }
-        });
-        put(&mut block, "w:ind", &PARAGRAPH, whole);
-    }
-    if let Some(align) = says.align { put(&mut block, "w:jc", &PARAGRAPH, format!("<w:jc w:val=\"{}\"/>", match align { Align::Own | Align::Left => "left", Align::Centre => "center", Align::Right => "right", Align::Both => "both" })); }
-    let switch = |of: &mut Said, order: &[&str], name: &str, on: bool| put(of, name, order, format!("<{name}{}/>", if on { "" } else { " w:val=\"0\"" }));
-    if let Some(page) = says.page { switch(&mut block, &PARAGRAPH, "w:pageBreakBefore", page); }
+    said_of(&mut block, says);
     if let Some(bold) = says.bold { for name in ["w:b", "w:bCs"] { switch(&mut words, &WORDS, name, bold); } }
     if let Some(italic) = says.italic { for name in ["w:i", "w:iCs"] { switch(&mut words, &WORDS, name, italic); } }
     if says.font.is_some() {
@@ -159,6 +133,57 @@ fn styled(whole: &str, more: &Put) -> String {
     const ORDER: [&str; 22] = ["w:name", "w:aliases", "w:basedOn", "w:next", "w:link", "w:autoRedefine", "w:hidden", "w:uiPriority", "w:semiHidden", "w:unhideWhenUsed", "w:qFormat", "w:locked", "w:personal", "w:personalCompose", "w:personalReply", "w:rsid", "w:pPr", "w:rPr", "w:tblPr", "w:trPr", "w:tcPr", "w:tblStylePr"];
     for (name, all) in [("w:pPr", &block), ("w:rPr", &words)] { if all.is_empty() { drop(&mut style, &[name]); } else { put(&mut style, name, &ORDER, format!("<{name}>{}</{name}>", joined(all))); } }
     format!("<w:style{}>{}</w:style>", text(&attributes(&tag)), joined(&style))
+}
+
+fn switch(of: &mut Said, order: &[&str], name: &str, on: bool) { put(of, name, order, format!("<{name}{}/>", if on { "" } else { " w:val=\"0\"" })); }
+
+/// Room, lines, indents and sides said in a `w:pPr`, and whether it begins a page.
+pub fn said_of(block: &mut Said, says: &Says) {
+    if let Some(page) = says.page { switch(block, &PARAGRAPH, "w:pageBreakBefore", page); }
+    let set = |own: &mut Attributes, name: &str, value: String| crate::office::xml::put(own, name, &value);
+    let without = |own: &mut Attributes, names: &[&str]| own.retain(|(name, _)| !names.contains(&name.as_str()));
+    if (says.above, says.below, says.line) != (None, None, None) {
+        let whole = otherwise(block, "w:spacing", |own| {
+            if let Some(above) = says.above { without(own, &["w:beforeLines", "w:beforeAutospacing"]); set(own, "w:before", above.to_string()); }
+            if let Some(below) = says.below { without(own, &["w:afterLines", "w:afterAutospacing"]); set(own, "w:after", below.to_string()); }
+            if let Some(line) = says.line { let (n, rule) = match line { Line::Part(part) => ((u32::from(part) * 240 + 50) / 100, "auto"), Line::Least(high) => (high.into(), "atLeast"), Line::Exact(high) => (high.into(), "exact") }; set(own, "w:line", n.to_string()); set(own, "w:lineRule", rule.into()); }
+        });
+        put(block, "w:spacing", &PARAGRAPH, whole);
+    }
+    if (says.left, says.right, says.first) != (None, None, None) {
+        let twips = |tenths: i16| { let n = i32::from(tenths) * 1440; (n + if n < 0 { -127 } else { 127 }) / 254 };
+        let whole = otherwise(block, "w:ind", |own| {
+            // What is said in letters would come before it.
+            for (name, other, letters, said) in [("w:left", "w:start", ["w:leftChars", "w:startChars"], says.left), ("w:right", "w:end", ["w:rightChars", "w:endChars"], says.right)] {
+                let Some(said) = said else { continue };
+                without(own, &letters);
+                let name = if value(own, other).is_some() { other } else { name };
+                set(own, name, twips(said).to_string());
+            }
+            if let Some(first) = says.first { without(own, &["w:firstLine", "w:hanging", "w:firstLineChars", "w:hangingChars"]); let n = twips(first); set(own, if n < 0 { "w:hanging" } else { "w:firstLine" }, n.abs().to_string()); }
+        });
+        put(block, "w:ind", &PARAGRAPH, whole);
+    }
+    if let Some(align) = says.align { put(block, "w:jc", &PARAGRAPH, format!("<w:jc w:val=\"{}\"/>", match align { Align::Own | Align::Left => "left", Align::Centre => "center", Align::Right => "right", Align::Both => "both" })); }
+}
+/// What of it is said there is said no more; `gone`: that.
+pub fn unsaid(block: &mut Said, gone: &Says) {
+    let mut without = |element: &str, names: &[(bool, &[&str])]| {
+        if !names.iter().any(|(gone, _)| *gone) || !block.iter().any(|(name, _)| name == element) { return; }
+        let whole = otherwise(block, element, |own| own.retain(|(name, _)| !names.iter().any(|(gone, names)| *gone && names.contains(&name.as_str()))));
+        if first(&whole).is_some_and(|tag| attributes(&tag).is_empty()) { drop(block, &[element]); } else { put(block, element, &PARAGRAPH, whole); }
+    };
+    without("w:spacing", &[(gone.above.is_some(), &["w:before", "w:beforeLines", "w:beforeAutospacing"]), (gone.below.is_some(), &["w:after", "w:afterLines", "w:afterAutospacing"]), (gone.line.is_some(), &["w:line", "w:lineRule"])]);
+    without("w:ind", &[(gone.left.is_some(), &["w:left", "w:start", "w:leftChars", "w:startChars"]), (gone.right.is_some(), &["w:right", "w:end", "w:rightChars", "w:endChars"]), (gone.first.is_some(), &["w:firstLine", "w:hanging", "w:firstLineChars", "w:hangingChars"])]);
+    if gone.align.is_some() { drop(block, &["w:jc"]); }
+    if gone.page.is_some() { drop(block, &["w:pageBreakBefore"]); }
+    if gone.size.is_some() { large(block, None); }
+}
+/// The size of the letters at a paragraph's end, which is that of one without words.
+pub fn large(block: &mut Said, size: Option<u16>) {
+    let mut words = told(block.iter().find(|(name, _)| name == "w:rPr").map_or("", |(_, whole)| inside(whole)));
+    points(&mut words, size);
+    if words.is_empty() { drop(block, &["w:rPr"]); } else { put(block, "w:rPr", &PARAGRAPH, format!("<w:rPr>{}</w:rPr>", joined(&words))); }
 }
 
 /// The styles of a file with more said in some of them.

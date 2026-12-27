@@ -84,7 +84,19 @@ From the 1986 files, of which 1949 could be asked (2026-12-27, [258-APP-0356](..
 - **A page break has a run of its own** with a font and a size, though nothing of them is seen but the height of an empty line.
 - **Spaces do not make a line higher:** in a line with other words, spaces of 72 points between words of 11 leave the line as high as the words need (`1086.docx`, a sample about this, in LibreOffice 24.2.7). By its words that was found in Word; it was not tried there.
 - **Checked:** stretches of words in 1969 `.docx` and 362 `.odt` files were given other letters and sizes. Read again, all say what was asked for, and the parts of the `.docx` files are valid by the schema where the originals are.
-- **Pages beside LibreOffice's:** as many for 329 of the same 430 files. Three files came nearer (one from 10 pages to 20 of 23), five went farther: columns of tables have widths of their own there, rows go over the end of a page, and room that paragraphs say themselves is not taken yet.
+- **Pages beside LibreOffice's:** as many for 329 of the same 430 files. Three files came nearer (one from 10 pages to 20 of 23), five went farther: columns of tables have widths of their own there, rows go over the end of a page, and room that paragraphs say themselves was not taken then.
+
+**Room, lines and indents of single paragraphs** (2026-12-27, [258-APP-0358](../issues-done/258-APP-0358-looks-of-single-paragraphs.done)), from 1972 `.docx` files:
+
+- **In the text itself,** outside lists and tables, 1571 of 8239 paragraphs with words say room or lines (`w:spacing`) and 678 an indent (`w:ind`), in 248 and 109 files. In 178 files it is more than half of the paragraphs: programs say it again instead of changing a style, as they do with letters. In lists and tables 5173 and 1262 of 12 259 do.
+- **An indent in letters comes first** (`w:leftChars`, `w:firstLineChars`, 17.3.1.12): 132 paragraphs have one. A program that changes `w:left` and leaves it there changes nothing in Word. So it is with `w:beforeLines` and `w:beforeAutospacing` beside `w:before`; 128 paragraphs in 28 files have room of the second sort.
+- **A list's looseness is only the room around its paragraphs,** so a paragraph's own room and "this list is loose" are one thing in the file. A writer has to settle first how the list will be read again, and then say of each paragraph what is missing.
+- **A paragraph may be a heading without the style of headings** (`w:outlineLvl` of its own, 17.3.1.20), and then that style's `w:pageBreakBefore` is not its. In `0450.docx` three styles are so: read as headings that begin a page each, they made 130 pages of the 46 LibreOffice has. So a paragraph needs a way to say that it begins none though its kind does.
+- **The end of a column is that of a page where there is one column** (`<w:br w:type="column"/>`, 17.18.4): 2 of 22 files with such breaks have no columns; `0450.docx` starts 40 pages so.
+- **`w:contextualSpacing` outside of lists** (no room between two paragraphs of one style) is met in 24 files, 224 pairs of paragraphs. `write` does not look at it there.
+- **What a style of tables says of paragraphs and letters** in its cells counts too (17.7.6): in `0523.docx` the size of all words of a table comes from there. `write` does not look at it.
+- **Checked:** other room, lines and indents were given to paragraphs of 1969 files, 5907 of 5913 changes without a loss; the other six are in two files with a damaged part, which are not saved. The parts are valid by the schema where the originals are.
+- **Pages beside LibreOffice's:** as many for 338 of the same 430 files, from 329. Of 35 files with more than three pages 10 are within a tenth of its number, from 11, and the median is 0.83 of it, from 0.86; the mean distance (of the logarithms) is 0.319, from 0.331. Those looked at (`0212`, `0231`, `0523`, `1168`) differ by the widths of a table's columns, the heights of its cells and the two points above.
 
 ## What LibreOffice does with a file
 

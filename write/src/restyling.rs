@@ -1,8 +1,10 @@
 //! The dialog that says how the paragraphs of a kind look (258-APP-0355): what it asks, and what an answer makes of the
-//! styles. What was not touched stays as it is, as the body has it or not.
-use crate::doc::Align;
+//! styles. What was not touched stays as it is, as the body has it or not. And the one of single paragraphs (258-APP-0358):
+//! the room around them, their lines, and how far they are set in.
+use crate::doc::{Align, Paragraph};
 use crate::screen::{colours, COLOURS};
-use crate::styles::{from_line, from_millimetres, from_points, line, points, Styles, BODY, FONTS, SORTS};
+use crate::styles::{from_line, from_millimetres, from_points, line, millimetres, points, sort, Says, Styles, BODY, FONTS, SORTS};
+use crate::usual::{aside, roomy, stands, Stand};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -68,4 +70,28 @@ pub fn answered(form: &Form, was: &Styles, sort: usize) -> Result<Styles, &'stat
 pub fn list(styles: &Styles, name: impl Fn([u8; 3]) -> String) -> Vec<String> {
     let changed: Vec<usize> = styles.changed().collect();
     SORTS.iter().enumerate().map(|(sort, (kind, _))| format!("{} {kind:<10} {}", if changed.contains(&sort) { '•' } else { ' ' }, styles.of(sort).told(&name))).collect()
+}
+
+/// What is asked of single paragraphs, and how the first of them that can say so stands now (258-APP-0358).
+pub fn stand(styles: &Styles, paragraphs: &[Paragraph]) -> Result<Form, &'static str> {
+    let Some(one) = paragraphs.iter().find(|p| aside(p)).or_else(|| paragraphs.iter().find(|p| roomy(p))) else { return Err("Code and what is kept as it is stand as their kind does") };
+    let (says, mm) = (stands(styles, one), |n: Option<i16>| millimetres(n.unwrap_or(0)));
+    let form = Form::new("Room, lines and indents here").note(format!("What you empty is as all of the kind have it: {}", SORTS[sort(one)].0))
+        .text("Room above, in points:", &points(says.above.unwrap_or(0))).text("Room below, in points:", &points(says.below.unwrap_or(0)))
+        .text("A line: 120 % of what is needed, 14 pt, or 14 pt+", &says.line.map_or(String::new(), line));
+    let form = if aside(one) { form.text("In from the left, in mm:", &mm(says.left)).text("In from the right, in mm:", &mm(says.right)).text("The first line farther in, in mm; -10: less far", &mm(says.first)) } else { form };
+    Ok(form.tick("All of it as the kind has it", false))
+}
+/// What was answered of them, or what is wrong with it. What was not touched stays as each has it.
+pub fn stood(form: &Form, styles: &Styles, paragraphs: &[Paragraph]) -> Result<Stand, &'static str> {
+    let (bare, aside) = (self::stand(styles, paragraphs)?, paragraphs.iter().any(aside));
+    if form.ticked(if aside { 6 } else { 3 }) { return Ok(Stand { all: true, ..Stand::default() }); }
+    let mut stand = Stand::default();
+    // A unit may be typed too.
+    let typed = |at: usize, unit: &str| Some(form.typed(at).trim()).filter(|text| *text != bare.typed(at)).map(|text| String::from(text.strip_suffix(unit).unwrap_or(text).trim_end()));
+    macro_rules! put { ($($field:ident $at:literal $unit:literal $read:expr, $wrong:literal);+) => { $(if let Some(text) = typed($at, $unit) { stand.$field = Some(if text.is_empty() { None } else { Some($read(&text).ok_or($wrong)?) }); })+ } }
+    put!(above 0 "pt" from_points, "room is a number of points, as 6 or 7.5"; below 1 "pt" from_points, "room is a number of points, as 6 or 7.5"; line 2 "" from_line, "a line is as 120 %, 14 pt, or 14 pt+ for no less");
+    if aside { put!(left 3 "mm" from_millimetres, "a number of millimetres, as 10 or 12.5"; right 4 "mm" from_millimetres, "a number of millimetres, as 10 or 12.5"; first 5 "mm" from_millimetres, "a number of millimetres, as 10 or -10"); }
+    let says = Says { above: stand.above.flatten(), below: stand.below.flatten(), line: stand.line.flatten(), left: stand.left.flatten(), right: stand.right.flatten(), first: stand.first.flatten(), ..Says::default() };
+    if says.sound() { Ok(stand) } else { Err("50 to 500 %, 500 pt of room, 300 mm; first line 100") }
 }

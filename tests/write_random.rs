@@ -1,7 +1,7 @@
 //! Documents made of dice, and what the host tests of `write` ask of documents (tests/write_host.rs, write_odt_host.rs, write_docx_host.rs).
 use crate::doc::*;
 use crate::paper::{Paper, NAMED};
-use crate::styles::{Font, Line, Styles};
+use crate::styles::{allowed, Font, Line, Says, Styles};
 
 /// Numbers that come out the same each time.
 pub struct Dice(pub u64);
@@ -37,6 +37,16 @@ pub fn dressed(dice: &mut Dice, document: &mut Document, own: bool, notes: &[Id]
     rich
 }
 
+/// What a paragraph says itself, of dice.
+pub fn placed(dice: &mut Dice, paragraph: &Paragraph) -> Says {
+    let mut some = |one: usize| (dice.roll(3) == 0).then(|| dice.roll(one));
+    let says = Says {
+        above: some(4).map(|n| [0, 60, 125, 480][n]), below: some(4).map(|n| [0, 40, 160, 300][n]), line: some(5).map(|n| [Line::Part(100), Line::Part(120), Line::Part(175), Line::Least(360), Line::Exact(290)][n]),
+        left: some(3).map(|n| [0, 50, 125][n]), right: some(3).map(|n| [0, 100, 45][n]), first: some(4).map(|n| [0, 125, -50, 60][n]), size: some(3).map(|n| [160, 210, 560][n]), bold: some(1).map(|_| false), italic: some(1).map(|_| false), page: some(1).map(|_| false), ..Says::default()
+    };
+    allowed(paragraph, says)
+}
+
 pub fn grown(dice: &mut Dice, document: &mut Document, within: &[Frame], own: bool, notes: &[Id], depth: usize) {
     for _ in 0..1 + dice.roll(3) {
         let mut paragraph = Paragraph { within: within.to_vec(), ..Paragraph::default() };
@@ -68,6 +78,7 @@ pub fn grown(dice: &mut Dice, document: &mut Document, within: &[Frame], own: bo
                 continue;
             }
         }
+        if own && dice.roll(5) == 0 { paragraph.own = placed(dice, &paragraph); }
         document.paragraphs.push(paragraph);
     }
 }

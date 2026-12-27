@@ -5,6 +5,8 @@ use super::table::{Band, Table};
 use super::text::Text;
 use super::*;
 use crate::containers::{begins, List};
+use crate::styles::allowed;
+use crate::usual::{self, Around};
 use alloc::boxed::Box;
 use alloc::collections::VecDeque;
 use alloc::format;
@@ -71,6 +73,8 @@ impl Piece {
 #[derive(Clone, Debug)]
 pub struct Place { pub range: Range<usize>, pub depth: usize, pub x: i32, pub wide: i32, pub small: bool, /** How lines stand that do not say it themselves. */ pub align: Align }
 
+impl Place { /** It is a cell of a table. */ fn cell(&self, set: &Setting) -> bool { self.depth.checked_sub(1).is_some_and(|depth| matches!(set.document.paragraphs[self.range.start].within.get(depth), Some(Frame::Cell(_)))) } }
+
 #[derive(Clone)]
 pub struct Flow { place: Place, /** The next paragraph. */ at: usize, /** The one before it that is seen, the room below it, and whether it holds the next. */ before: Option<(usize, i32, bool)>, table: Option<Table>, ready: VecDeque<Piece>, /** Signs whose line is still to come. */ signs: Vec<Signed> }
 
@@ -122,12 +126,12 @@ fn inner(set: &Setting, nth: usize, place: &Place) -> Inner {
 /// What of a paragraph's kind is not on paper.
 pub fn unseen(paragraph: &Paragraph) -> bool { matches!(paragraph.kind, Kind::Html | Kind::Matter | Kind::Kept) }
 
-/// How far a paragraph is set in: from the left, the right, and its first line. What stands in a list, a note or a table has a
-/// place of its own; and neither a picture nor what is in the middle goes aside.
-fn aside(set: &Setting, paragraph: &Paragraph, style: &Style, align: Align) -> [i32; 3] {
-    if paragraph.within.iter().any(|frame| !matches!(frame, Frame::Quote(_))) { return [0; 3]; }
+/// How far a paragraph is set in: from the left, the right, and its first line; neither a picture nor what is in the middle goes aside.
+fn set_in(set: &Setting, paragraph: &Paragraph, align: Align) -> [i32; 3] {
+    let stands = usual::stands(&set.document.styles, paragraph);
+    let [left, right, first] = [stands.left, stands.right, stands.first].map(|tenths| (i64::from(tenths.unwrap_or(0)) * 72 * i64::from(POINT) / 254) as i32);
     let picture = paragraph.rich.runs.first().is_some_and(|run| matches!(set.document.get(run.look.object), Some(Thing::Image { .. })));
-    [style.left, style.right, if picture || paragraph.kind == Kind::Code || matches!(align, Align::Centre | Align::Right) { 0 } else { style.first.max(-style.left) }]
+    [left, right, if picture || paragraph.kind == Kind::Code || matches!(align, Align::Centre | Align::Right) { 0 } else { first.max(-left) }]
 }
 
 impl Flow {
@@ -139,11 +143,14 @@ impl Flow {
     /// The document has so many paragraphs now.
     pub fn ends(&mut self, count: usize) { self.place.range.end = count; }
 
-    /// All there is, without the room after it: a cell's or a note's.
+    /// All there is: a note's without the room around it, a cell's with that of its paragraphs.
     pub fn whole(set: &Setting, place: Place, fonts: &mut Fonts) -> Vec<Piece> {
         let mut flow = Self::new(place);
         let mut all = Vec::new();
         while let Some(piece) = flow.next(set, fonts) { if !matches!(piece.what, What::Page) { all.push(piece); } }
+        // Behind a table there is none.
+        let table = |nth: usize| set.document.paragraphs[nth].within[flow.place.depth..].iter().any(|frame| matches!(frame, Frame::Cell(_)));
+        if let Some((nth, below, _)) = flow.before { if below > 0 && flow.place.cell(set) && !table(nth) { all.push(Piece::space(below, Vec::new(), false)); } }
         all
     }
 
@@ -164,7 +171,7 @@ impl Flow {
 
     // The room before a paragraph; in a list whose items stand close there is none.
     fn space(&mut self, set: &Setting, nth: usize, above: i32, inner: &Inner) {
-        let Some((before, below, holds)) = self.before else { return };
+        let Some((before, below, holds)) = self.before else { if above > 0 && self.place.cell(set) { self.ready.push_back(Piece::space(above, Vec::new(), true)); } return };
         let (a, b) = (&set.document.paragraphs[before].within, &set.document.paragraphs[nth].within);
         let same = shared(a, b);
         let list = |frames: &[Frame]| match frames.get(same) { Some(Frame::Item(item)) => Some(*item), _ => None };
@@ -173,7 +180,11 @@ impl Flow {
             // Within one item, or a list that begins in one.
             _ => a[..same].iter().rev().find_map(|frame| match frame { Frame::Item(item) => Some(!item.loose), Frame::Cell(_) | Frame::Note(_) => Some(false), _ => None }).unwrap_or(false),
         };
-        let high = if close { above.min(below) / 4 } else { above.max(below) };
+        // What the two say themselves is so there as well.
+        let says = |nth: usize| allowed(&set.document.paragraphs[nth], set.document.paragraphs[nth].own);
+        let near = |nth: usize| usual::around(&set.document.paragraphs[nth]) == Around::Close;
+        let own = [Some(below).filter(|_| !near(before) || says(before).below.is_some()), Some(above).filter(|_| !near(nth) || says(nth).above.is_some())];
+        let high = if !close { above.max(below) } else { own.into_iter().flatten().max().unwrap_or(above.min(below) / 4) };
         // The bars of the quotes both stand in go on.
         let quotes = |frames: &[Frame]| frames.iter().skip(self.place.depth).filter(|frame| matches!(frame, Frame::Quote(_))).count();
         let sides = inner.sides[..quotes(&b[..same]).min(inner.sides.len())].to_vec();
@@ -187,7 +198,7 @@ impl Flow {
         if !self.place.small && set.is_note(nth) { self.at += 1; return; }
         let mut inner = inner(set, nth, &self.place);
         self.signs.append(&mut inner.signs);
-        let style = Style::of(&set.document.styles, crate::styles::sort(paragraph), self.place.small);
+        let style = Style::of(&set.document.styles, paragraph, self.place.small);
         let page = |all: &mut VecDeque<Piece>| if paragraph.page || style.page && inner.cell.is_none() && paragraph.kind != Kind::Rule { all.push_back(Piece { what: What::Page, ..Piece::space(0, Vec::new(), false) }) };
         if let Some(depth) = inner.cell {
             page(&mut self.ready);
@@ -209,7 +220,7 @@ impl Flow {
             return;
         }
         let align = [paragraph.align, self.place.align].into_iter().find(|align| *align != Align::Own).unwrap_or(style.align);
-        let [left, right, first] = aside(set, paragraph, &style, align);
+        let [left, right, first] = set_in(set, paragraph, align);
         let (x, wide) = (x + left, (wide - left - right).max(12 * POINT));
         let first = first.min(wide / 2);
         let mut shaded = sides.clone();
@@ -245,7 +256,9 @@ pub fn widths(set: &Setting, place: &Place, fonts: &mut Fonts) -> (i32, i32) {
             if unseen(paragraph) { continue; }
             let text = Text::new(set, at - 1, place.small, inner.wide);
             let own = text.widths(set, fonts);
-            if paragraph.kind == Kind::Code { (own.0.min(own.1) + 2 * PAD, own.1 + 2 * PAD) } else { own }
+            let [left, right, first] = set_in(set, paragraph, paragraph.align);
+            let more = left + right + first.max(0);
+            if paragraph.kind == Kind::Code { (own.0.min(own.1) + 2 * PAD, own.1 + 2 * PAD) } else { (own.0 + more, own.1 + more) }
         };
         (least, most) = (least.max(own.0 + aside), most.max(own.1 + aside));
     }

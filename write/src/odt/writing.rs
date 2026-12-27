@@ -4,22 +4,27 @@
 use super::blank::{self, SPACES};
 use super::package::packed;
 use super::layouts::papered;
-use super::looks::{restyled, FONTS};
-use super::styles::{inches, standard, Dress, Family, Level, Parts, Styles};
+use super::looks::{self, restyled, FONTS};
+use super::styles::{inches, standard, Dress, Family, Level, Parts, Styles, CLOSE};
+use crate::office::own::Stood;
 use super::remarks::gather;
-use super::changes::{fits, folded, linked, named as names_in, regions, Folded, Taken};
+use super::changes::{fits, folded, linked, named as names_in, regions, settle, stands_there, Folded, Taken};
 use super::{placed, reading};
-use crate::changes::{any, CHANGE};
+use crate::changes::{any, caged, CHANGE};
 use crate::comments::COMMENT;
 use crate::doc::*;
 use crate::office::xml::{added, attributes, escape, escaped, find, first, put, spaced, text as written, usual, value, Attributes};
 use crate::office::{fitted_beside, heads, spoken, Fitted, Has, Says, Written, BOXES, LARGEST, LONG, UNSTYLED};
-use crate::office::looks::{roomy, same, tells, used, Names, Puts, Stands};
+use crate::office::looks::{same, used, Book, Look as Shown, Names, Puts, Stands};
+use crate::office::own::{single, Ground, Grounds, Lacks, Place};
 use crate::paper::Paper;
-use crate::styles::{points, Manner, BODY, CODE as CODES, HEADING, QUOTE, TITLE};
+use crate::styles::{allowed, points, sort, BODY, CODE as CODES, HEADING, QUOTE, TITLE};
+use crate::styles::Says as Stand;
+use crate::usual;
 use crate::pictures::{Heads, Load, Pictures, Sizes, ROOMLESS};
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
+use alloc::rc::Rc;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::fmt::Write;
@@ -68,10 +73,10 @@ pub fn write(document: &Document, when: Option<((u32, u32, u32), u32)>, load: Lo
         named = restyled(&with(&spaced(named, &SPACES), &styles, &needed), &puts);
         styles = known(&named, &puts);
     }
-    let letters = styles.book().typefaces(&names);
-    let body = document.styles.of(BODY);
-    // Other room around the text may close up its lists, or open them: that is no reason to say it of each item.
-    let still = !tells(&was, &document.styles);
+    // As the file has the kinds now: what a paragraph says beside them is said there.
+    let book = styles.book();
+    let (letters, table) = (book.typefaces(&names), book.table(&names));
+    fitted.document.styles = table;
     let mut own = (!fitted.told.is_empty()).then(|| fitted.wanted());
     // What was taken out stands beside the text there.
     let changed = any(&fitted.document);
@@ -79,16 +84,22 @@ pub fn write(document: &Document, when: Option<((u32, u32, u32), u32)>, load: Lo
     let mut tries = 0;
     let (text, styled, lost) = loop {
         let wanted = own.as_ref().unwrap_or(&fitted.document);
-        let closed = still.then(|| wanted.clone().closed());
-        let wanted = closed.as_ref().unwrap_or(wanted);
         let folded = changed.then(|| folded(&fitted, &groups, content));
         let (of, all, taken) = match &folded { Some(Folded { of, groups, regions, .. }) => (of, &groups[..], &regions[..]), None => (&fitted, &groups[..], &[][..]) };
-        let mut writer = Writer::new(document, of, &styles, (&names, &letters, &body), &has, sizes);
-        if let Some(folded) = &folded { (writer.beside, writer.taken) = (folded.lists.clone(), true); }
+        let mut writer = Writer::new(document, of, &styles, (&names, &letters, &table, &book), &has, sizes);
+        if let Some(folded) = &folded { (writer.beside, writer.taken, writer.was) = (folded.lists.clone(), true, Some((&fitted.document, folded))); writer.there = stands_there(&fitted.document, &fitted.document.paragraphs); }
         // A text nobody changed is the file's own as a whole.
         let same = groups.iter().filter(|group| group.way == Way::Raw).map(|group| group.block).eq(document.source.blocks.iter().enumerate().filter(|(_, block)| block.paragraphs > 0).map(|(nth, _)| nth)) && groups.iter().all(|group| group.way == Way::Raw) && !groups.is_empty() && document.recording == document.source.recording;
-        let (text, styled) = if same { (String::from(content), named.clone()) } else { let text = writer.whole(content, all, taken); (text, writer.named(&spaced(named.clone(), &SPACES))) };
-        let again = reading::parsed(text, &styled, &manifest, &has).map(|mut again| { gather(&mut again); if still { again.closed() } else { again } });
+        let (text, styled) = if same { (String::from(content), named.clone()) } else { let text = writer.all(content, all, taken); (text, writer.named(&spaced(named.clone(), &SPACES))) };
+        let again = reading::parsed(text, &styled, &manifest, &has).map(|mut again| {
+            gather(&mut again);
+            again.styles = table;
+            let mut now = known(&styled, &Puts::new());
+            now.read(&again.source.text, true);
+            let there = stands_there(&again, &again.paragraphs);
+            single(&mut again, &there, (&book, &names), |name| now.stood(name), |paragraph, words| now.words(paragraph, words));
+            again
+        });
         // What cannot even be read is written anew whole.
         let differs = match &again { Ok(again) => wanted.differs(again), Err(_) => Some(usize::MAX) };
         let text = again.map(|again| again.source.text);
@@ -110,6 +121,7 @@ pub fn write(document: &Document, when: Option<((u32, u32, u32), u32)>, load: Lo
                     for group in groups.iter_mut().filter(|group| group.way == Way::Raw && !intact.contains(&group.block)) { group.way = Way::Kept; }
                     let kept = |p: &Paragraph| p.origin.is_some_and(|origin| intact.contains(&origin.block));
                     for range in core::iter::once(0..fitted.body).chain(fitted.notes.values().cloned()) { fits(&mut fitted.document, range, &kept, &mut fitted.left); }
+                    settle(&mut fitted.document);
                     fitted.intact = intact;
                     if own.is_some() { own = Some(fitted.wanted()); }
                 }
@@ -157,16 +169,20 @@ fn with(old: &str, styles: &Styles, needed: &BTreeSet<(Family, String)>) -> Stri
 
 /// What is wanted of a paragraph's style.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-struct Want { kind: u8, quote: bool, head: Option<bool>, align: u8, page: bool, apart: Option<bool>, ends: Option<bool>, /** Some of its words are not in letters of one width; some say no letters, or no size. */ words: bool, letters: bool, sizes: bool, place: Place }
+struct Want { kind: u8, quote: bool, head: Option<bool>, align: Align, page: bool, ends: Option<bool>, /** Some of its words are not in letters of one width; some say no letters, or no size. */ words: bool, letters: bool, sizes: bool, within: In, /** Where it stands there, and what it says itself. */ stand: Place, own: Stand }
 /// What it stands in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Place { Body, Cell, Note }
+enum In { Body, Cell, Note }
 
 struct Writer<'a> {
     /// The styles of the kinds, a font of each sort of letters, and how the text looks.
     names: &'a Names,
     letters: &'a [String; 3],
-    body: &'a Manner,
+    table: &'a crate::styles::Styles,
+    book: &'a Book,
+    /// How styles look, and the words of their paragraphs by their kinds.
+    shown: BTreeMap<(String, bool), Rc<Shown>>,
+    grounds: BTreeMap<(String, usize, bool, u8), Rc<Grounds>>,
     source: &'a Source,
     recording: bool,
     /// Whether paragraphs of the file's own are among them.
@@ -183,17 +199,21 @@ struct Writer<'a> {
     made: BTreeMap<(Family, String), String>,
     lists: BTreeMap<bool, String>,
     more: String,
+    /// The styles with names those of paragraphs are made from.
+    bases: BTreeMap<String, String>,
     /// Styles with names of their own that the file gets.
     needed: BTreeSet<(Family, String)>,
     /// What was found out about paragraphs and words already.
     paragraphs: BTreeMap<(Way, String, Want), (String, Says)>,
-    words: BTreeMap<(String, Look, Says, bool), Vec<String>>,
+    words: BTreeMap<(String, Look, Says, usize, bool), Vec<String>>,
     dresses: BTreeMap<String, Dress>,
     tables: usize,
-    /// The last paragraph of a list, after which there is room whatever its items say.
-    tail: Option<usize>,
     /// Something was taken out, and that is being written.
     taken: bool,
+    /// The document without that, and which paragraph of it each one is.
+    was: Option<(&'a Document, &'a Folded)>,
+    /// Which paragraphs of that the file has among its text.
+    there: Vec<bool>,
     away: bool,
     /// Lists that go on beside the text, and those that were named there.
     beside: BTreeMap<Id, (usize, String)>,
@@ -204,7 +224,6 @@ struct Writer<'a> {
     ids: BTreeSet<String>,
 }
 
-const ALIGNS: [Align; 5] = [Align::Own, Align::Left, Align::Centre, Align::Right, Align::Both];
 /// What says how large letters are.
 const LARGE: [&str; 6] = ["fo:font-size", "style:font-size-asian", "style:font-size-complex", "style:font-size-rel", "style:font-size-rel-asian", "style:font-size-rel-complex"];
 /// The room after a paragraph that says that a program's text ends.
@@ -219,14 +238,14 @@ pub fn told(raw: &str) -> Attributes {
 }
 
 impl<'a> Writer<'a> {
-    fn new(document: &'a Document, of: &'a Fitted, styles: &'a Styles, (names, letters, body): (&'a Names, &'a [String; 3], &'a Manner), has: Has<'a>, sizes: Sizes<'a>) -> Self {
-        Self { names, letters, body, source: &document.source, recording: document.recording, ours: document.source.format == Format::Odt, of, styles, has, sizes, way: Way::Kept, out: String::new(), gap: true, made: BTreeMap::new(), lists: BTreeMap::new(), more: String::new(), needed: BTreeSet::new(), paragraphs: BTreeMap::new(), words: BTreeMap::new(), dresses: BTreeMap::new(), tables: 1, tail: None, taken: false, away: false, beside: BTreeMap::new(), told: BTreeSet::new(), head: false, ids: BTreeSet::new() }
+    fn new(document: &'a Document, of: &'a Fitted, styles: &'a Styles, (names, letters, table, book): (&'a Names, &'a [String; 3], &'a crate::styles::Styles, &'a Book), has: Has<'a>, sizes: Sizes<'a>) -> Self {
+        Self { names, letters, table, book, shown: BTreeMap::new(), grounds: BTreeMap::new(), source: &document.source, recording: document.recording, ours: document.source.format == Format::Odt, of, styles, has, sizes, way: Way::Kept, out: String::new(), gap: true, made: BTreeMap::new(), lists: BTreeMap::new(), more: String::new(), bases: BTreeMap::new(), needed: BTreeSet::new(), paragraphs: BTreeMap::new(), words: BTreeMap::new(), dresses: BTreeMap::new(), tables: 1, taken: false, was: None, there: stands_there(&of.document, &of.document.paragraphs), away: false, beside: BTreeMap::new(), told: BTreeSet::new(), head: false, ids: BTreeSet::new() }
     }
     fn paragraph(&self, at: usize) -> &'a Paragraph { &self.of.document.paragraphs[at] }
 
     // --- The document ---
 
-    fn whole(&mut self, content: &str, groups: &[Group], taken: &[Taken]) -> String {
+    fn all(&mut self, content: &str, groups: &[Group], taken: &[Taken]) -> String {
         let Some(body) = find(content, "office:text") else { return content.into() };
         self.out.reserve_exact(self.about(content, groups));
         for group in groups.iter().filter(|group| group.way == Way::Raw) {
@@ -250,7 +269,7 @@ impl<'a> Writer<'a> {
             before = None;
             // A program's text beside another one says where it ends.
             let next = groups.get(nth + 1).map(|next| next.range.start);
-            self.blocks(group.range.clone(), 0, Place::Body, None, next);
+            self.blocks(group.range.clone(), 0, In::Body, None, next);
         }
         let inside = if body.empty { content[body.tag.clone()].trim_end_matches('>').trim_end_matches('/').len() + body.tag.start..body.tag.end } else { body.inside };
         let head = [&content[..inside.start], if body.empty { ">" } else { "" }].concat();
@@ -294,8 +313,11 @@ impl<'a> Writer<'a> {
         let info = |hand: &Hand| format!("<office:change-info xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><dc:creator>{}</dc:creator><dc:date>{}</dc:date></office:change-info>", escaped(&hand.who), if hand.when.is_empty() { super::changes::NEVER } else { &hand.when });
         let _ = write!(out, "<text:changed-region xml:id=\"{0}\" text:id=\"{0}\">", one.name);
         if let Some(hand) = &one.change.gone {
-            (self.way, self.tail, self.away) = (one.way, None, true);
-            self.blocks(one.range.clone(), 0, Place::Body, None, None);
+            (self.way, self.away) = (one.way, true);
+            let within = &self.paragraph(one.range.start).within;
+            let cage = caged(self.paragraph(one.range.start));
+            let place = match cage.checked_sub(1).map(|cage| &within[cage]) { Some(Frame::Cell(_)) => In::Cell, Some(Frame::Note(_)) => In::Note, _ => In::Body };
+            self.blocks(one.range.clone(), cage, place, None, None);
             self.away = false;
             let _ = write!(out, "<text:deletion>{}{}</text:deletion>", info(hand), core::mem::take(&mut self.out));
         }
@@ -319,7 +341,7 @@ impl<'a> Writer<'a> {
 
     // The paragraphs of a stretch that all stand in `depth` containers. `item`: those stand right in an item of a list, which
     // is loose or not, and the last one that says so; `next`: the paragraph after them.
-    fn blocks(&mut self, range: Range<usize>, depth: usize, place: Place, list: Option<(&str, usize)>, next: Option<usize>) {
+    fn blocks(&mut self, range: Range<usize>, depth: usize, place: In, list: Option<(&str, usize)>, next: Option<usize>) {
         let mut at = range.start;
         while at < range.end {
             let here = self.paragraph(at);
@@ -336,33 +358,62 @@ impl<'a> Writer<'a> {
         }
     }
 
-    fn one(&mut self, at: usize, depth: usize, place: Place, next: Option<&Paragraph>) {
-        let of = self.of;
+    // The paragraph that one is or was a part of; `words`: also one that has but words of it.
+    fn whole(&self, at: usize, words: bool) -> (&'a [Paragraph], usize) {
+        let (Some((before, folded)), true) = (self.was, words || !self.was.is_some_and(|(_, folded)| folded.words.contains(&at))) else { return (&self.of.document.paragraphs, at) };
+        folded.was.get(&at).map_or((&self.of.document.paragraphs, at), |&nth| (&before.paragraphs, nth))
+    }
+    // What a paragraph is to be there, and the style the file has for it.
+    fn wanted(&self, at: usize, depth: usize, place: In) -> (Want, String) {
         let here = self.paragraph(at);
-        if let Some(kept) = of.document.alone(here) { self.out.push_str(&kept.file); return; }
         let quote = matches!(here.within.get(depth), Some(Frame::Quote(_)));
         // What its list says of the room after it.
         let around = depth.checked_sub(1).and_then(|depth| here.within.get(depth));
-        let says = |of: &dyn Fn(&Look) -> bool| here.rich.runs.iter().any(|run| of(&run.look));
-        let mut want = Want { kind: match here.kind { Kind::Title => 7, Kind::Heading(level) => level, Kind::Code => 8, Kind::Rule => 9, _ => 0 }, quote, head: None, align: 0, page: here.page, apart: None, ends: None, words: says(&|look| look.marks & CODE == 0), letters: says(&|look| look.marks & CODE == 0 && look.font.is_none()), sizes: says(&|look| look.size.is_none()), place };
-        want.align = ALIGNS.iter().position(|align| *align == here.align).unwrap_or(0) as u8;
+        let mut want = Want { kind: match here.kind { Kind::Title => 7, Kind::Heading(level) => level, Kind::Code => 8, Kind::Rule => 9, _ => 0 }, quote, head: None, align: usual::aligned(here), page: here.page, ends: None, words: false, letters: false, sizes: false, within: place, stand: Place::default(), own: here.own };
+        // Where it stands is seen where nothing is put aside.
+        let (all, nth) = self.whole(at, false);
+        (want.stand, want.own) = (Place::of(self.table, all, &self.there, nth), allowed(&all[nth], here.own));
+        let says = |which: &dyn Fn(&Look) -> bool| all[nth].rich.runs.iter().any(|run| run.look.object == 0 && which(&run.look));
+        (want.words, want.letters, want.sizes) = (says(&|look| look.marks & CODE == 0), says(&|look| look.marks & CODE == 0 && look.font.is_none()), says(&|look| look.size.is_none()));
         let face = self.face(here.face, Family::Paragraph);
-        if let Some(Frame::Item(item)) = around { if spoken(here, depth - 1) && (self.way == Way::Strict || face.is_empty()) { want.apart = Some(item.loose || self.tail == Some(at)).filter(|apart| !apart || roomy(self.body)); } }
         if let Some(Frame::Cell(cell)) = around {
-            if stands(here) && !quote && want.align == 0 { want.align = ALIGNS.iter().position(|align| *align == cell.align).unwrap_or(0) as u8; }
             // The first paragraph of a cell says that it is a head.
             let first = at == 0 || shared(&self.paragraph(at - 1).within, &here.within) < depth;
             if first && here.kind == Kind::Body && !quote && !(self.head && !face.is_empty()) { want.head = Some(cell.head); }
             // A page that begins with a table is said of that.
-            if here.page && self.begins(at, depth - 1) { want.page = false; }
+            if here.page && !self.away && self.begins(at, depth - 1) { want.page = false; }
         }
+        (want, face)
+    }
+    // The words of paragraphs that are one in the file are said as those of their own styles: they have them again when it is parted.
+    fn merged(&mut self, at: usize) -> Vec<(usize, Option<(Says, Rc<Grounds>)>)> {
+        let Some((_, folded)) = self.was else { return Vec::new() };
+        let Some(parts) = folded.parts.get(&at) else { return Vec::new() };
+        parts.iter().map(|&(end, piece)| {
+            let Some(piece) = piece else { return (end, None) };
+            let here = self.paragraph(piece);
+            let (cage, quote) = (caged(here), matches!(here.within.last(), Some(Frame::Quote(_))));
+            let place = match here.within[..cage].last() { Some(Frame::Cell(_)) => In::Cell, Some(Frame::Note(_)) => In::Note, _ => In::Body };
+            let (want, face) = self.wanted(piece, here.within.len() - usize::from(quote), place);
+            let (style, says) = self.style(&face, want);
+            (end, Some((says, self.ground(piece, &style))))
+        }).collect()
+    }
+    fn one(&mut self, at: usize, depth: usize, place: In, next: Option<&Paragraph>) {
+        let of = self.of;
+        let here = self.paragraph(at);
+        if let Some(kept) = of.document.alone(here) { self.out.push_str(&kept.file); return; }
+        let around = depth.checked_sub(1).and_then(|depth| here.within.get(depth));
+        let (want, face) = self.wanted(at, depth, place);
         if here.kind == Kind::Code { self.program(here, want, &face, next, depth); return; }
         let (style, says) = self.style(&face, want);
+        let ground = self.ground(at, &style);
         let heading = if let Kind::Heading(level) = here.kind { Some(level) } else { None };
         self.open(&style, heading);
         self.gap = true;
         if let Some(Frame::Item(Item { ticked: Some(ticked), .. })) = around { if spoken(here, depth - 1) && (at == 0 || !joined(&self.paragraph(at - 1).within, &here.within, depth)) { self.out.push_str(if *ticked { BOXES[1].trim_end() } else { BOXES[0].trim_end() }); self.gap = false; self.say(" ", here.text().is_empty()); } }
-        self.rich(&here.rich, says);
+        let parts = self.merged(at);
+        self.rich(&here.rich, (says, ground), &parts);
         self.out.push_str(if heading.is_some() { "</text:h>" } else { "</text:p>" });
     }
     fn open(&mut self, style: &str, heading: Option<u8>) {
@@ -382,7 +433,7 @@ impl<'a> Writer<'a> {
         let count = here.text().split('\n').count();
         for (nth, line) in here.text().split('\n').enumerate() {
             let last = nth + 1 == count;
-            let (style, _) = self.style(face, Want { page: want.page && nth == 0, ends: if last && !beside && !face.is_empty() { None } else { Some(last) }, words: false, letters: false, sizes: false, ..want });
+            let (style, _) = self.style(face, Want { page: want.page && nth == 0, ends: if last && !beside && !face.is_empty() { None } else { Some(last) }, ..want });
             self.open(&style, None);
             self.gap = true;
             self.say(line, true);
@@ -391,7 +442,7 @@ impl<'a> Writer<'a> {
     }
 
     // `within`: its level, if it stands in another one.
-    fn list(&mut self, range: Range<usize>, depth: usize, place: Place, around: &str, within: Option<usize>) {
+    fn list(&mut self, range: Range<usize>, depth: usize, place: In, around: &str, within: Option<usize>) {
         let of = self.of;
         let Some(Frame::Item(first)) = self.paragraph(range.start).within.get(depth).copied() else { return };
         let mut said: Vec<Attributes> = of.document.containers.get(&first.list).map_or(Vec::new(), |raw| raw.split('\0').map(told).collect());
@@ -422,7 +473,6 @@ impl<'a> Writer<'a> {
         if !fits { style = self.listed(first.from.is_some()); put(&mut own, "text:style-name", &style); }
         let start = known(self, &style).map_or(1, |level| level.start);
         let _ = write!(self.out, "<text:list{}>", written(&own));
-        if within.is_none() && !self.away { let last = range.end - 1; self.tail = Some(last).filter(|_| spoken(self.paragraph(last), depth) && (range.start..last).any(|at| spoken(self.paragraph(at), depth))); }
         let mut at = range.start;
         while at < range.end {
             let frame = self.paragraph(at).within[depth];
@@ -504,7 +554,7 @@ impl<'a> Writer<'a> {
                 if cell.down > 1 { put(&mut own, "table:number-rows-spanned", &cell.down.to_string()); }
                 let _ = write!(self.out, "<table:table-cell{}>", written(&own));
                 let around = core::mem::replace(&mut self.head, row < heads);
-                self.blocks(inside, depth + 1, Place::Cell, None, None);
+                self.blocks(inside, depth + 1, In::Cell, None, None);
                 self.head = around;
                 self.out.push_str("</table:table-cell>");
                 for _ in 1..cell.across { self.out.push_str("<table:covered-table-cell/>"); }
@@ -555,20 +605,23 @@ impl<'a> Writer<'a> {
         let dress = self.dress(face);
         let (heading, code) = ((1..=6).contains(&want.kind), want.kind == 8);
         let kind = match dress.kind { Kind::Title => 7, Kind::Heading(level) => level, Kind::Code => 8, Kind::Rule => 9, _ => 0 };
-        // Words in other letters than its own cannot say so themselves.
-        let fixed = dress.says.on & CODE != 0 && want.words || dress.says.font.is_some() && want.letters;
-        let sized = dress.says.size.is_some() && want.sizes;
         let same = !face.is_empty() && kind == want.kind && (heading || dress.quote == want.quote) && want.head.is_none_or(|head| head == dress.head);
-        let align = ALIGNS[usize::from(want.align)];
-        let aligned = want.kind >= 8 || dress.align == align;
+        let stood = self.styles.stood(face);
+        let lacks = self.lacks(&want, &stood);
         let ends = !code || dress.ends == want.ends.unwrap_or(dress.ends);
-        if same && aligned && dress.page == want.page && ends && !fixed && !sized && want.apart.is_none_or(|apart| apart == dress.apart) { return (face.into(), dress.says); }
+        // Words in other letters than its own cannot say so themselves.
+        let fixed = !code && (dress.says.on & CODE != 0 && want.words || dress.says.font.is_some() && want.letters);
+        let sized = !code && dress.says.size.is_some() && want.sizes;
+        // That a page begins there is said of it alone, or by its style with a name.
+        let turns = want.stand.page.is_some();
+        let paged = if turns { dress.page && !want.page } else { dress.page != want.page };
+        if same && !fixed && !sized && lacks == Lacks::default() && !paged && ends { return (face.into(), dress.says); }
         let base = if same { String::new() } else {
             match want.kind {
                 7 => self.sheet(TITLE), 8 => self.sheet(CODES), 9 => "Horizontal_20_Line".into(), level @ 1..=6 => self.sheet(HEADING + usize::from(level) - 1),
                 _ if want.quote => self.sheet(QUOTE),
                 _ if want.head == Some(true) => "Table_20_Heading".into(),
-                _ => match want.place { Place::Cell => "Table_20_Contents".into(), Place::Note => "Footnote".into(), Place::Body => self.sheet(BODY) },
+                _ => match want.within { In::Cell => "Table_20_Contents".into(), In::Note => "Footnote".into(), In::Body => self.sheet(BODY) },
             }
         };
         let (mut parts, mut dress) = if same { (self.styles.parts(Family::Paragraph, face), dress) } else {
@@ -580,24 +633,64 @@ impl<'a> Writer<'a> {
             let of = self.dress(&base);
             (parts, Dress { says: dress.says, ..of })
         };
-        if dress.align != align {
-            drop(&mut parts.block, &["fo:text-align", "fo:text-align-last", "style:justify-single-word"]);
-            if let Some(said) = [None, Some("start"), Some("center"), Some("end"), Some("justify")][usize::from(want.align)] { put(&mut parts.block, "fo:text-align", said); }
-        }
-        if dress.page != want.page {
+        if if turns { dress.page && !want.page } else { dress.page != want.page } {
             drop(&mut parts.own, &["style:master-page-name"]);
             drop(&mut parts.block, &["fo:break-before", "style:page-number"]);
-            if want.page { put(&mut parts.block, "fo:break-before", "page"); }
+            if want.page && !turns { put(&mut parts.block, "fo:break-before", "page"); }
         }
-        if let Some(apart) = want.apart.filter(|apart| *apart != dress.apart) { let (above, below) = if apart { (self.body.above, self.body.below) } else { (0, 0) }; for (side, room) in [("fo:margin-top", above), ("fo:margin-bottom", below)] { put(&mut parts.block, side, &if room > 0 { points(room) + "pt" } else { "0in".into() }); } }
-        if let Some(ends) = want.ends.filter(|ends| code && *ends != dress.ends) { put(&mut parts.block, "fo:margin-bottom", if ends { END } else { "0in" }); }
+        self.stand(&mut parts, &want);
         if fixed { drop(&mut parts.words, &FONTS); (dress.says.on, dress.says.font) = (dress.says.on & !CODE, None); }
         if sized { drop(&mut parts.words, &LARGE); dress.says.size = None; }
+        if let Some(ends) = want.ends.filter(|ends| code && *ends != dress.ends) { put(&mut parts.block, "fo:margin-bottom", if ends { END } else { "0in" }); }
         // Nothing of its own: the style with a name is enough.
         let own = parts.own.iter().any(|(name, _)| !matches!(name.as_str(), "style:name" | "style:family" | "style:parent-style-name"));
         let parent = value(&parts.own, "style:parent-style-name").unwrap_or("").to_string();
         if !own && parts.block.is_empty() && parts.words.is_empty() && parts.inside.is_empty() && parts.within.is_empty() && parts.rest.is_empty() { return (parent, dress.says); }
         (self.make(Family::Paragraph, parts), dress.says)
+    }
+
+    // What a paragraph of a style that is so has otherwise than it is to be.
+    fn lacks(&mut self, want: &Want, stood: &Stood) -> Lacks { let shown = self.shown(&stood.name, want.quote); want.stand.lacks(want.own, want.align, want.page, &shown, stood) }
+    // What a paragraph says itself is said beside its style with a name, if that has it otherwise.
+    fn stand(&mut self, parts: &mut Parts, want: &Want) {
+        let styles = self.styles;
+        let first = self.lacks(want, &styles.stands(parts));
+        if first == Lacks::default() { return; }
+        // It may be only itself that says something else.
+        let gone = first.gone(want.own, want.align);
+        looks::unsaid(&mut parts.block, &gone);
+        if gone.size.is_some() { looks::large(&mut parts.words, None); }
+        if let Some(close) = self.lacks(want, &styles.stands(parts)).close {
+            drop(&mut parts.block, &[CLOSE]);
+            if close { looks::unsaid(&mut parts.block, &Stand { above: Some(0), below: Some(0), ..Stand::default() }); }
+            if self.lacks(want, &styles.stands(parts)).close.is_some() { put(&mut parts.block, CLOSE, if close { "true" } else { "false" }); }
+        }
+        let says = self.lacks(want, &styles.stands(parts)).says;
+        // A kind of pages that a style asks for begins one too.
+        if says.page == Some(false) { put(&mut parts.own, "style:master-page-name", ""); }
+        if says.size.is_some() { drop(&mut parts.words, &LARGE); looks::large(&mut parts.words, says.size); }
+        looks::said_of(&mut parts.block, &want.stand.told(says));
+    }
+    // How a style of the file looks.
+    fn shown(&mut self, name: &str, quote: bool) -> Rc<Shown> {
+        let key = (String::from(name), quote);
+        if let Some(known) = self.shown.get(&key) { return known.clone(); }
+        let shown = Rc::new(self.book.shown(name, quote));
+        self.shown.insert(key, shown.clone());
+        shown
+    }
+    // How the words of a paragraph look of which nothing is said; `name`: its style, which may be a new one.
+    fn ground(&mut self, at: usize, name: &str) -> Rc<Grounds> {
+        let (all, nth) = self.whole(at, true);
+        let of = &all[nth];
+        let named = self.bases.get(name).cloned().unwrap_or_else(|| self.styles.of(name).0);
+        let (sort, own, quote) = (sort(of), allowed(of, of.own), matches!(of.within.last(), Some(Frame::Quote(_))));
+        let key = (named, sort, usual::noted(of), u8::from(own.bold.is_some()) | u8::from(own.italic.is_some()) << 1);
+        if let Some(known) = self.grounds.get(&key) { return known.clone(); }
+        let (shown, typeface) = (self.shown(&key.0, quote), self.book.typeface(&self.names[sort]));
+        let found = Rc::new(Grounds::new(self.grounds.len(), Ground::of(self.table, of, &shown, typeface.as_ref())));
+        self.grounds.insert(key, found.clone());
+        found
     }
 
     // The style of a kind: the one that most of the text has, or the one that programs know.
@@ -618,24 +711,26 @@ impl<'a> Writer<'a> {
         let count = self.made.keys().filter(|(other, _)| *other == family).count();
         let name = (count + 1..).map(|nth| format!("{prefix}{nth}")).find(|name| !self.styles.has(family, name) && !self.made.values().any(|other| other == name)).unwrap_or_default();
         let _ = write!(self.more, "<style:style style:name=\"{name}\"{}</style:style>", key.1);
+        if family == Family::Paragraph { self.bases.insert(name.clone(), value(&parts.own, "style:parent-style-name").map_or(String::new(), |name| self.styles.of(name).0)); }
         self.made.insert(key, name.clone());
         name
     }
 
     /// The styles that make words look so, each within the one before it.
-    fn looks(&mut self, look: &Look, base: Says) -> Vec<String> {
+    fn looks(&mut self, look: &Look, base: Says, ground: &Grounds) -> Vec<String> {
         let names = self.face(look.face, Family::Text);
-        let key = (names.clone(), Look { link: 0, object: 0, face: 0, said: 0, change: 0, ..*look }, base, self.way == Way::Strict);
+        let key = (names.clone(), Look { link: 0, object: 0, face: 0, said: 0, change: 0, ..*look }, base, ground.nth * 2 + usize::from(look.object != 0), self.way == Way::Strict);
         if let Some(known) = self.words.get(&key) { return known.clone(); }
         let known: Vec<String> = names.split(' ').filter(|name| !name.is_empty() && self.styles.has(Family::Text, name)).map(String::from).collect();
-        let found = self.dressed(look, base, known.clone()).or_else(|| self.dressed(look, base, Vec::new())).unwrap_or_default();
+        let ground = ground.of(look);
+        let found = self.dressed(look, base, known.clone(), ground).or_else(|| self.dressed(look, base, Vec::new(), ground)).unwrap_or_default();
         self.words.insert(key, found.clone());
         found
     }
-    fn dressed(&mut self, look: &Look, base: Says, mut names: Vec<String>) -> Option<Vec<String>> {
+    fn dressed(&mut self, look: &Look, base: Says, mut names: Vec<String>, ground: &Ground) -> Option<Vec<String>> {
         let styles = self.styles;
         let over = |names: &[String]| names.iter().fold(base, |says, name| says.with(styles.look(name)));
-        if over(&names).fits(look) { return Some(names); }
+        if ground.fits(&over(&names), look) { return Some(names); }
         let inner = names.pop();
         let outer = over(&names);
         let mut parts = inner.as_ref().map_or(Parts::default(), |name| styles.parts(Family::Text, name));
@@ -648,24 +743,20 @@ impl<'a> Writer<'a> {
             for (name, value) in own { put(&mut parts.words, name, value); }
         };
         let mark = |mark: u8| look.marks & mark != 0;
-        let is = |of: u8| move |says: Says| says.on & of == look.marks & of;
-        if mark(CODE) != (outer.with(styles.said(&parts)).on & CODE != 0) {
+        let is = |of: u8| move |says: Says| ground.marked(&says, look, of);
+        let lettered = |parts: &Parts| ground.letters(&outer.with(styles.said(parts)), look);
+        if !lettered(&parts) {
             drop(&mut parts.words, &FONTS);
-            if !mark(CODE) && parent(&parts).on & CODE != 0 { drop(&mut parts.own, &["style:parent-style-name"]); }
-            if mark(CODE) && outer.on & CODE == 0 {
-                if value(&parts.own, "style:parent-style-name").is_none() { self.need(Family::Text, "Source_20_Text"); put(&mut parts.own, "style:parent-style-name", "Source_20_Text"); }
-                else { for (name, value) in [("fo:font-family", "'Liberation Mono'"), ("style:font-family-generic", "modern"), ("style:font-pitch", "fixed")] { put(&mut parts.words, name, value); } }
-            }
+            if !mark(CODE) && !lettered(&parts) && parent(&parts).on & CODE != 0 { drop(&mut parts.own, &["style:parent-style-name"]); }
+            if mark(CODE) && !lettered(&parts) && value(&parts.own, "style:parent-style-name").is_none() { self.need(Family::Text, "Source_20_Text"); put(&mut parts.own, "style:parent-style-name", "Source_20_Text"); }
+            if !lettered(&parts) { let (font, typeface) = ground.font(look); for (name, said) in styles.typeface(typeface.unwrap_or(&self.letters[font as usize]), font) { put(&mut parts.words, &name, &said); } }
         }
-        let typeface = look.font.map_or(Attributes::new(), |font| styles.typeface(&self.letters[font as usize], font));
-        let typeface: Vec<(&str, &str)> = typeface.iter().map(|(name, said)| (name.as_str(), said.as_str())).collect();
-        says(&mut parts, &FONTS, &|says| says.font == look.font, &typeface);
-        let size = look.size.map_or(String::new(), |size| points(size) + "pt");
+        let size = points(ground.size(look)) + "pt";
         let sizes = ["fo:font-size", "style:font-size-asian", "style:font-size-complex"].map(|name| (name, size.as_str()));
-        says(&mut parts, &LARGE, &|says| says.size == look.size, if look.size.is_some() { &sizes } else { &[] });
-        let weight = if mark(STRONG) { "bold" } else { "normal" };
+        says(&mut parts, &LARGE, &|says| ground.large(&says, look), &sizes);
+        let weight = if ground.bold(look, STRONG) { "bold" } else { "normal" };
         says(&mut parts, &["fo:font-weight", "style:font-weight-asian", "style:font-weight-complex"], &is(STRONG), &[("fo:font-weight", weight), ("style:font-weight-asian", weight), ("style:font-weight-complex", weight)]);
-        let slant = if mark(EMPHASIS) { "italic" } else { "normal" };
+        let slant = if ground.bold(look, EMPHASIS) { "italic" } else { "normal" };
         says(&mut parts, &["fo:font-style", "style:font-style-asian", "style:font-style-complex"], &is(EMPHASIS), &[("fo:font-style", slant), ("style:font-style-asian", slant), ("style:font-style-complex", slant)]);
         let line = if mark(UNDERLINE) { &[("style:text-underline-style", "solid"), ("style:text-underline-width", "auto"), ("style:text-underline-color", "font-color")][..] } else { &[("style:text-underline-style", "none")][..] };
         says(&mut parts, &["style:text-underline-style", "style:text-underline-type", "style:text-underline-width", "style:text-underline-color", "style:text-underline-mode"], &is(UNDERLINE), line);
@@ -673,12 +764,12 @@ impl<'a> Writer<'a> {
         says(&mut parts, &["style:text-line-through-style", "style:text-line-through-type", "style:text-line-through-width", "style:text-line-through-color", "style:text-line-through-mode", "style:text-line-through-text"], &is(STRUCK), line);
         says(&mut parts, &["style:text-position"], &is(RAISED | LOWERED), &[("style:text-position", if mark(RAISED) { "super 58%" } else if mark(LOWERED) { "sub 58%" } else { "0% 100%" })]);
         let hex = |[r, g, b]: [u8; 3]| format!("#{r:02x}{g:02x}{b:02x}");
-        let ink = look.colour.map_or(("style:use-window-font-color", "true".to_string()), |ink| ("fo:color", hex(ink)));
-        if outer.with(styles.said(&parts)).colour.flatten() != look.colour { parts.within.clear(); }
-        says(&mut parts, &["fo:color", "style:use-window-font-color", "loext:opacity", "loext:theme-color", "loext:color-lum-mod", "loext:color-lum-off"], &|says| says.colour.flatten() == look.colour, &[(ink.0, &ink.1)]);
+        let ink = ground.ink(look).map_or(("style:use-window-font-color", "true".to_string()), |ink| ("fo:color", hex(ink)));
+        if !ground.inked(&outer.with(styles.said(&parts)), look) { parts.within.clear(); }
+        says(&mut parts, &["fo:color", "style:use-window-font-color", "loext:opacity", "loext:theme-color", "loext:color-lum-mod", "loext:color-lum-off"], &|says| ground.inked(&says, look), &[(ink.0, &ink.1)]);
         let paper = look.behind.map_or("transparent".to_string(), hex);
         says(&mut parts, &["fo:background-color", "loext:char-shading-value"], &|says| says.behind.flatten() == look.behind, &[("fo:background-color", &paper)]);
-        if !outer.with(styles.said(&parts)).fits(look) { return None; }
+        if !ground.fits(&outer.with(styles.said(&parts)), look) { return None; }
         drop(&mut parts.own, &["style:name", "style:family"]);
         drop(&mut parts.words, &["officeooo:rsid"]);
         if !parts.words.is_empty() || !parts.within.is_empty() { names.push(self.make(Family::Text, parts)); } else if let Some(parent) = value(&parts.own, "style:parent-style-name") { names.push(parent.into()); }
@@ -687,16 +778,25 @@ impl<'a> Writer<'a> {
 
     // --- Words ---
 
-    fn rich(&mut self, rich: &Rich, base: Says) {
+    fn rich(&mut self, rich: &Rich, own: (Says, Rc<Grounds>), parts: &[(usize, Option<(Says, Rc<Grounds>)>)]) {
         let of = self.of;
         let (mut link, len) = (0, rich.text.len());
-        for (range, look) in rich.spans() {
+        // Words that look the same may be of two paragraphs.
+        let cut = |(range, look): (Range<usize>, Look)| {
+            let mut at = range.start;
+            let mut ends: Vec<usize> = parts.iter().map(|(end, _)| *end).filter(|end| *end > range.start && *end < range.end).collect();
+            ends.dedup();
+            ends.push(range.end);
+            ends.into_iter().map(move |end| (core::mem::replace(&mut at, end)..end, look))
+        };
+        for (range, look) in rich.spans().flat_map(cut) {
             if look.link != link {
                 if link != 0 { self.out.push_str("</text:a>"); }
                 link = look.link;
                 if let Some(Thing::Link { to, title }) = of.document.get(link) { self.link(link, to, title); }
             }
-            let names = self.looks(&look, base);
+            let (base, ground) = parts.iter().find(|(end, _)| range.start < *end).and_then(|(_, part)| part.as_ref()).unwrap_or(&own);
+            let names = self.looks(&look, *base, ground);
             for name in &names { let _ = write!(self.out, "<text:span text:style-name=\"{}\">", escaped(name)); }
             if look.object == 0 { self.say(&rich.text[range.clone()], range.end == len); } else { for _ in rich.text[range].chars() { self.object(look.object); } }
             for _ in &names { self.out.push_str("</text:span>"); }
@@ -756,7 +856,7 @@ impl<'a> Writer<'a> {
                     None => { let _ = write!(self.out, "<text:note text:id=\"wftn{name}\" text:note-class=\"footnote\"><text:note-citation>{name}</text:note-citation>"); }
                 }
                 self.out.push_str("<text:note-body>");
-                if let Some(range) = of.notes.get(&id) { let around = self.gap; self.blocks(range.clone(), 1, Place::Note, None, None); self.gap = around; }
+                if let Some(range) = of.notes.get(&id) { let around = self.gap; self.blocks(range.clone(), 1, In::Note, None, None); self.gap = around; }
                 self.out.push_str("</text:note-body></text:note>");
             }
             _ => {}
@@ -806,4 +906,3 @@ impl<'a> Writer<'a> {
 }
 
 fn joined(a: &[Frame], b: &[Frame], depth: usize) -> bool { shared(a, b) >= depth }
-fn stands(paragraph: &Paragraph) -> bool { !matches!(paragraph.kind, Kind::Code | Kind::Rule) }

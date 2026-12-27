@@ -176,6 +176,8 @@ mod looks;
 mod dressed;
 #[path = "write_styles.rs"]
 mod restyled;
+#[path = "write_places.rs"]
+mod places;
 #[path = "write_random.rs"]
 mod random;
 #[path = "../write/src/tables.rs"]
@@ -1487,7 +1489,7 @@ fn how_the_user_has_it_stays() {
 #[test]
 fn files_of_libreoffice_are_changed_and_saved() {
     let mut s = sample();
-    assert!(s.status().ends_with("FILE=ram:a.odt SAID=A change was recorded in it: Alt+G shows it. What you do is recorded as changes. Kept, not shown: headers and footers of pages, paragraphs with indents, lines or spacing of their own"), "{}", s.status());
+    assert!(s.status().ends_with("FILE=ram:a.odt SAID=A change was recorded in it: Alt+G shows it. What you do is recorded as changes. Kept, not shown: headers and footers of pages"), "{}", s.status());
     // What nobody changed goes back as it was.
     assert_eq!(press(&mut s, f(4)), Outcome::Save { path: "ram:a.odt".into(), sure: true });
     let same = |s: &Screen| { let again = files::read(s.bytes()).unwrap().0; assert!(again.same(&s.editor.document), "{:?}", again.differs(&s.editor.document)); again };

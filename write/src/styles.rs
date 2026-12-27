@@ -29,12 +29,12 @@ pub enum Font { #[default] Serif, Sans, Mono }
 pub const FONTS: [(Font, &str, &str); 3] = [(Font::Serif, "Serif", "serif"), (Font::Sans, "Sans", "sans"), (Font::Mono, "Mono", "mono")];
 
 /// How high a line is: a part of what letters of the usual fonts need, 1.15 of their size, in hundredths; no less than so many 20ths of a point; or that many.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Line { Part(u16), Least(u16), Exact(u16) }
 
 /// What is said of a kind; what is not is as the body has it. Sizes and the room above and below are in 20ths of a point, how
 /// far a paragraph is set in in tenths of a millimetre; `first`: how much farther its first line is.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Says { pub font: Option<Font>, pub size: Option<u16>, pub bold: Option<bool>, pub italic: Option<bool>, pub colour: Option<[u8; 3]>, pub align: Option<Align>, pub above: Option<u16>, pub below: Option<u16>, pub line: Option<Line>, pub left: Option<i16>, pub right: Option<i16>, pub first: Option<i16>, /** Each begins a page. */ pub page: Option<bool> }
 
 /// How a kind looks, all of it.
@@ -70,6 +70,19 @@ impl Default for Styles {
     }
 }
 
+/// What a paragraph can say of itself: the room around it, how high its lines are and how far they are set in; how large it is
+/// if it is empty; that its words are neither bold nor slanted and that it begins no page though its kind is so. All else is said of
+/// its words.
+pub fn allowed(paragraph: &Paragraph, says: Says) -> Says {
+    if says == Says::default() || matches!(paragraph.kind, Kind::Code | Kind::Rule | Kind::Html | Kind::Matter | Kind::Kept) { return Says::default(); }
+    // What stands in a list or a note has a place of its own.
+    let placed = paragraph.within.iter().any(|frame| matches!(frame, Frame::Item(_) | Frame::Note(_)));
+    let (aside, empty) = (|n: Option<i16>| n.filter(|_| !placed), paragraph.text().is_empty());
+    let not = |on: Option<bool>| on.filter(|on| !on && !empty);
+    let page = says.page.filter(|on| !on && !paragraph.page && !paragraph.within.iter().any(|frame| matches!(frame, Frame::Cell(_) | Frame::Note(_))));
+    Says { above: says.above, below: says.below, line: says.line, left: aside(says.left), right: aside(says.right), first: aside(says.first), size: says.size.filter(|_| empty), bold: not(says.bold), italic: not(says.italic), page, ..Says::default() }
+}
+
 impl Says {
     /// The same, and what it does not say as another one does.
     pub fn over(self, base: Says) -> Says {
@@ -83,7 +96,7 @@ impl Says {
     }
 
     /// Its words in a file, those that another one has not.
-    fn words(&self, other: &Says) -> Vec<String> {
+    pub fn words(&self, other: &Says) -> Vec<String> {
         let mut all = Vec::new();
         // What the other one says and this one does not is as the body has it.
         fn put<T: PartialEq>(all: &mut Vec<String>, name: &str, mine: Option<T>, other: Option<T>, said: impl Fn(T) -> String) { if mine != other { all.push(format!("{name}={}", mine.map_or(String::from("body"), said))); } }
@@ -105,7 +118,7 @@ impl Says {
         all
     }
     /// One of its words; none if it is not known.
-    fn takes(&mut self, word: &str) -> Option<()> {
+    pub fn takes(&mut self, word: &str) -> Option<()> {
         let (name, value) = word.split_once('=')?;
         let points = |value: &str| from_points(value.strip_suffix("pt")?);
         let mm = |value: &str| from_millimetres(value.strip_suffix("mm")?);
@@ -135,8 +148,11 @@ const ALIGNS: [(Align, &str); 4] = [(Align::Left, "left"), (Align::Centre, "cent
 
 impl Styles {
     /// How a kind looks.
-    pub fn of(&self, sort: usize) -> Manner {
-        let Says { font, size, bold, italic, colour, align, above, below, line, left, right, first, page } = self.all[sort].over(self.all[BODY]);
+    pub fn of(&self, sort: usize) -> Manner { self.whole(self.all[sort]) }
+    /// How a paragraph looks: as it says itself, or its kind.
+    pub fn manner(&self, paragraph: &Paragraph) -> Manner { let says = self.all[sort(paragraph)]; self.whole(if paragraph.own == Says::default() { says } else { allowed(paragraph, paragraph.own).over(says) }) }
+    fn whole(&self, says: Says) -> Manner {
+        let Says { font, size, bold, italic, colour, align, above, below, line, left, right, first, page } = says.over(self.all[BODY]);
         Manner { font: font.unwrap_or(PLAIN.font), size: size.unwrap_or(PLAIN.size), bold: bold == Some(true), italic: italic == Some(true), colour, align: align.unwrap_or(PLAIN.align), above: above.unwrap_or(PLAIN.above), below: below.unwrap_or(PLAIN.below), line: line.unwrap_or(PLAIN.line), left: left.unwrap_or(0), right: right.unwrap_or(0), first: first.unwrap_or(0), page: page == Some(true) }
     }
     /// How a paragraph stands: as it says itself, or its kind.
