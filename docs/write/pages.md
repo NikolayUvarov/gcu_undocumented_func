@@ -27,6 +27,12 @@ How the program is used is in [docs/tools](../tools/README.md), section 4.23. Ho
 - **A table is as wide as its columns say** (258-APP-0359): "Widths, where it stands" in the menu Table, or Alt+T. It stands at the left, in the middle or
   at the right of the text, or so far in or out. In a `.docx` or `.odt` file that is what the file says. It may stand out of the text into the
   margins, to 5 mm from the paper's edge; one that would be wider has all its columns made less wide. A table that says no widths has columns as wide as their words need.
+- **Tabs** lead to the stops of their paragraph (258-APP-0361), and the words behind one begin, end or have their middle or the point of a number there. "Tab stops" in the menu Paragraph sets them, or the
+  ruler (section 5). What a stop says is drawn in the room before it: dots, dashes or a line. How the words are set:
+  - After the last stop a tab goes to the next multiple of the document's distance, 12.5 mm in a new one. Where the first line stands out of the others, the place where those begin is a stop as well, as ECMA-376 has it (17.3.1.38).
+  - Words that find no room before their stop stand a space away from those before the tab. A tab whose words find no room on the line goes with them to the next one.
+  - A stop at the right may be beyond the paragraph's right indent, as the numbers in a list of contents have it, but nothing goes past the edge of the text.
+  - In a line whose both sides are even only the spaces after its last tab grow, so what stands at a stop stays there.
 - **At night** the paper is dark and the letters are light. A colour chosen in the document stays, and a dark one is made lighter
   until it can be read.
 - **Words that no dictionary has** are underlined with a red wavy line (258-APP-0345), which paper does not have.
@@ -76,6 +82,11 @@ A long document has thousands of pages, and a key may change where each of them 
   of cells there is none.
 - **What has a sign on it:** the two margins (two thin lines beside the text), the first line of the paragraph at the cursor (a triangle at the top), its left and right
   indents (triangles at the bottom), and the edges of the columns of its table (blue bars).
+- **Its tab stops** (258-APP-0361) have signs in the lower half: a stem with a foot to the side on which the words stand, to both sides for the middle, and with a dot for numbers. The small ticks behind the last one are
+  where tabs go that no stop is said for.
+  - A press where nothing is puts one there, where words begin. Drawn along it moves, drawn off the ruler it is gone, and a press that moves nothing asks for all of them in "Tab stops".
+  - Two at one place are one. The upper half of the ruler takes a stop that stands under the sign of an indent.
+  - It is so for all paragraphs selected: each has this stop in the place of the one that was moved.
 - **A sign is moved by the mouse.** So is a line of a table on the page itself, within 3 dots of it. A dashed line over the pages shows where it would be, and the line
   below says the number.
   - It goes to whole millimetres, or to whole per cents where a table has parts of the width; with Shift to tenths.
@@ -89,9 +100,10 @@ A long document has thousands of pages, and a key may change where each of them 
 
 ## 6. What it does not have
 
-- **Tab stops** of its own, and a ruler at the side: the margins above and below, and how high a row is, are numbers in a dialog or come from the words.
+- **A ruler at the side:** the margins above and below, and how high a row is, are numbers in a dialog or come from the words.
 - **An endless sheet** without pages. The text view is one.
 - Pictures beside the text, sheets of two sizes in one document: the pages have none of them.
+- **Lists of contents and of figures** that a `.docx` or `.odt` file has stay in the file, and are not on the pages.
 
 ## 7. How it is checked
 
@@ -102,6 +114,8 @@ A long document has thousands of pages, and a key may change where each of them 
   - pages made after changes are those of a document set anew;
   - what is drawn after any step is what is drawn at once, dot by dot;
   - what is moved on the ruler or on a page is afterwards where it was shown, and undone the document is as before (`tests/write_ruler.rs`);
+  - words behind tabs stand at the stops they are led to, in any paragraph with any stops (`tests/write_stops.rs`);
   - and the whole screen with keys, the mouse and the wheel at any size.
 - **In QEMU,** `write_desk_check` of the suite `edit`: the pages in a window of `wm` and on the console, their colours, a menu over them,
-  a press, a picture made larger, a long document counted. `write_ruler_check`: an indent, a first line, a margin and two lines of a table moved, and the file that comes of it.
+  a press, a picture made larger, a long document counted. `write_ruler_check`: an indent, a first line, a margin and two lines of a table moved, and the file that comes of it. `write_stops_check`: stops from the dialog and from the ruler,
+  the words and the dots at them, one moved and one drawn off, and the file that comes of it.

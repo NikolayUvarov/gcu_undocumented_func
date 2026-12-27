@@ -41,7 +41,7 @@ pub fn put(read: &Result<Read, String>) -> Vec<u8> {
     for one in &source.definitions { for said in [&one.name, &one.to, &one.title] { text(&mut out, said); } range(&mut out, &one.bytes); }
     number(&mut out, source.marks.len() as u64);
     for one in &source.marks {
-        for n in [one.origin.block, one.origin.nth, one.at, one.comment as usize, one.turn as usize, one.look.object as usize] { number(&mut out, n as u64); }
+        for n in [one.origin.block(), one.origin.nth(), one.at, one.comment as usize, one.turn as usize, one.look.object as usize] { number(&mut out, n as u64); }
         text(&mut out, &one.name);
         for id in [one.look.link, one.look.face] { number(&mut out, u64::from(id)); }
         out.push(one.look.marks);
@@ -50,7 +50,7 @@ pub fn put(read: &Result<Read, String>) -> Vec<u8> {
         number(&mut out, one.look.size.unwrap_or(0).into());
     }
     number(&mut out, source.stood.len() as u64);
-    for (id, stood) in &source.stood { number(&mut out, u64::from(*id)); for (origin, at) in stood { for n in [origin.block, origin.nth, *at] { number(&mut out, n as u64); } } }
+    for (id, stood) in &source.stood { number(&mut out, u64::from(*id)); for (origin, at) in stood { for n in [origin.block(), origin.nth(), *at] { number(&mut out, n as u64); } } }
     // Pictures that a web page has within it.
     number(&mut out, source.album.len() as u64);
     for (name, taken) in &source.album { let bytes: &[u8] = taken.bytes.as_ref().map_or(&[], |bytes| bytes); text(&mut out, name); number(&mut out, bytes.len() as u64); out.extend_from_slice(bytes); }
@@ -102,7 +102,7 @@ fn document(from: &mut Reader) -> Option<Read> {
         Some(one)
     }).collect::<Option<Vec<Definition>>>()?;
     let marks = (0..from.count(12)?).map(|_| {
-        let (origin, at, comment) = (Origin { block: from.small()?, nth: from.small()? }, from.small()?, from.small()?);
+        let (origin, at, comment) = (Origin::of(from.small()?, from.small()?), from.small()?, from.small()?);
         let turn = match from.byte()? { 0 => Turn::Begins, 1 => Turn::Ends, 2 => Turn::Stands, _ => return None };
         let (object, name) = (from.small()?, from.text()?);
         let (link, face, marks) = (from.small()?, from.small()?, from.byte()?);
@@ -112,7 +112,7 @@ fn document(from: &mut Reader) -> Option<Read> {
     }).collect::<Option<Vec<Marked>>>()?;
     let stood = (0..from.count(7)?).map(|_| {
         let id = from.small()?;
-        let mut place = || Some((Origin { block: from.small()?, nth: from.small()? }, from.small()?));
+        let mut place = || Some((Origin::of(from.small()?, from.small()?), from.small()?));
         Some((id, [place()?, place()?]))
     }).collect::<Option<BTreeMap<Id, _>>>()?;
     let mut room = pictures::LIMIT;
@@ -129,11 +129,11 @@ fn document(from: &mut Reader) -> Option<Read> {
     }).collect::<Option<BTreeMap<String, Taken>>>()?;
     let (mut document, _) = unpack(from.bytes)?;
     // No paragraph stands where the file has none.
-    if document.paragraphs.iter().any(|p| p.origin.is_some_and(|origin| blocks.get(origin.block).is_none_or(|block| origin.nth >= block.paragraphs))) { return None; }
+    if document.paragraphs.iter().any(|p| p.origin.is_some_and(|origin| blocks.get(origin.block()).is_none_or(|block| origin.nth() >= block.paragraphs))) { return None; }
     // A mark stands in a paragraph the file has, between two characters, and is of a comment that is there.
-    let there: BTreeMap<(usize, usize), &Paragraph> = if marks.is_empty() { BTreeMap::new() } else { document.paragraphs.iter().filter_map(|p| p.origin.map(|origin| ((origin.block, origin.nth), p))).collect() };
+    let there: BTreeMap<(usize, usize), &Paragraph> = if marks.is_empty() { BTreeMap::new() } else { document.paragraphs.iter().filter_map(|p| p.origin.map(|origin| ((origin.block(), origin.nth()), p))).collect() };
     let style = |id: Id| id == 0 || matches!(document.get(id), Some(Thing::Style(_)));
-    if marks.iter().any(|mark| !there.get(&(mark.origin.block, mark.origin.nth)).is_some_and(|p| p.text().is_char_boundary(mark.at)) || !document.comments.contains_key(&mark.comment) || !matches!(document.get(mark.look.object), Some(Thing::Kept(_))) || !style(mark.look.face) || mark.look.link != 0 && document.get(mark.look.link).is_none()) { return None; }
+    if marks.iter().any(|mark| !there.get(&(mark.origin.block(), mark.origin.nth())).is_some_and(|p| p.text().is_char_boundary(mark.at)) || !document.comments.contains_key(&mark.comment) || !matches!(document.get(mark.look.object), Some(Thing::Kept(_))) || !style(mark.look.face) || mark.look.link != 0 && document.get(mark.look.link).is_none()) { return None; }
     if fragile.iter().any(|(block, _)| *block >= blocks.len()) { return None; }
     document.source = Source { format, page, own, recording, paper, styles, named, album, beside, ahead, fragile, text, blocks, definitions, marks, stood, ..Source::default() };
     Some((document, charset))

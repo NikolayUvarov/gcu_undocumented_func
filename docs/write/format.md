@@ -141,6 +141,9 @@ write-heading-1: size=24pt color=#c00000 new-page=yes
 - In `.docx` and `.odt` files the same is said by their styles ([docx.md](docx.md), section 2), and a page of HTML says it in its style sheet.
 - A line with a kind, a word or a value that `write` does not know makes the file one of another program, as above.
 
+**How far a tab goes** that no stop is said for (258-APP-0361) is a line of the same sort for the whole document: `write-tabs: every=20mm`, 1 to 200 mm. In a new
+document it is 12.5 mm, which is not written.
+
 The signs were chosen so that such a file stays readable elsewhere: the words in brackets and the braces are those of Pandoc's
 [bracketed spans](https://pandoc.org/MANUAL.html#divs-and-spans), and a reader without them shows them beside the words.
 
@@ -162,6 +165,22 @@ and `first`, with the values they have for a kind.
 - `size=` before a paragraph without words is how high its line is. `bold=no` and `italic=no` before words that are not so though their
   kind is, as in a heading: Markdown has no sign for that. Both are written by `write` where they are needed.
 - `new-page=no` before a paragraph of a kind each of which begins a page (`new-page=yes`): this one does not.
+
+**Tab stops of a paragraph** (258-APP-0361) say where the words behind its tabs stand. They are in the braces before it too:
+
+```markdown
+{tabs=80mm:center,120mm:decimal,160mm:right:dots}
+Item&#9;in the middle&#9;12.50&#9;7
+```
+
+- **A stop** is how far it is from where the text begins there: from the edge of the page's text, or of an item, a quote or a cell. The paragraph's own indents
+  do not move it. It is 0.1 to 500 mm, to a tenth, and a paragraph has up to 64, each at another place.
+- **How the words stand at it** follows a colon: they begin there if nothing is said, `center` has their middle there, `right` their end, and `decimal` the point or comma of the first number
+  in them, or their end if there is none.
+- **What leads there** may follow after one more colon: `dots`, `dashes`, `line` or `middots` in the room that the tab leaves (`160mm:right:dots`, `50mm:line`).
+- **A tab goes to the first stop behind the words before it.** After the last stop, and where a paragraph has none, it goes to the next multiple of the distance that the document has (`write-tabs`, above).
+- Text, titles, headings and quotes have stops, in lists, notes and cells too. Code has none: a tab there is a letter of the program.
+- **The tab itself** is that letter in the text. At the beginning or the end of a paragraph or a cell, where Markdown would take it for the sign of code or for nothing, it is written `&#9;`. Other programs show one space for it.
 
 **The widths of a table's columns, and where it stands** (258-APP-0359) are in braces before a `|` table, or after the words `::: table`:
 

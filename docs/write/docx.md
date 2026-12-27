@@ -134,6 +134,14 @@ is one of the body here, with the room and the letters of `Address` as its own.
   paragraph has: notes look as the document's kinds have them, smaller, with what the paragraph and its words say themselves.
 - A tenth of a millimetre and a twentieth of a point are the least that is told apart.
 
+**Tab stops** (258-APP-0361) are `w:tabs` of a paragraph and of its style, and `w:defaultTabStop` of the settings:
+
+- **A paragraph has those of its style and its own.** One that says `clear` takes away the style's at that place. Those that lead to nothing here (`bar`) are not shown; `num` of old files is one at the left.
+- **They are counted from the edge of the text** in Word, whatever the indent. Here an item's and a quote's begin where their words do, so they are moved by that much, both ways. One that would then be before the words is not shown.
+- **Written** in the paragraph alone, and only what differs: stops of its own, and `clear` for those of the style that are not to be. A paragraph whose tabs go where they did says nothing new. If there is no tab in it, and none was set here, nothing is written either.
+- **Without `w:defaultTabStop`** tabs go by half an inch (17.15.1.25), 12.7 mm.
+- What a level of numbering says of stops (`w:lvl`) is not looked at, since a list has steps of its own here. A tab to a place on the page (`w:ptab`) is a thing that stays in the file.
+
 **The widths of a table's columns, and where it stands** (258-APP-0359). A file says them in up to four places, and they do not always agree:
 
 - **How wide the table is** is `w:tblW`: a length, a part of the text's width (`pct`, in fiftieths of a per cent), or `auto`. The widths of the columns are those of `w:tblGrid` if

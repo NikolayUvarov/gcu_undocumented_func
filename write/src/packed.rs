@@ -3,13 +3,14 @@
 use crate::doc::*;
 use crate::editing::Place;
 use crate::paper::Paper;
+use crate::stops::{self, Stop, Stops, LEADS, SIDES};
 use crate::styles::{Font, Line, Says, Styles, FONTS, SIZES, SORTS};
 use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 
 /// The edition of this form; a record of another one is not read.
-pub const FORM: u32 = 11;
+pub const FORM: u32 = 12;
 
 pub(crate) fn number(out: &mut Vec<u8>, mut n: u64) { while n > 127 { out.push(n as u8 | 128); n >>= 7; } out.push(n as u8); }
 pub(crate) fn text(out: &mut Vec<u8>, text: &str) { number(out, text.len() as u64); out.extend_from_slice(text.as_bytes()); }
@@ -19,7 +20,7 @@ fn aligned(n: u8) -> Option<Align> { [Align::Own, Align::Left, Align::Centre, Al
 
 pub(crate) fn papered(out: &mut Vec<u8>, paper: &Paper) { for n in [paper.wide, paper.high].into_iter().chain(paper.margins) { number(out, u64::from(n)); } }
 /// What each kind says: the fields there are, and then what they say.
-pub(crate) fn styled(out: &mut Vec<u8>, styles: &Styles) { for says in &styles.all { spoken(out, says); } }
+pub(crate) fn styled(out: &mut Vec<u8>, styles: &Styles) { for says in &styles.all { spoken(out, says); } number(out, styles.step.into()); }
 fn spoken(out: &mut Vec<u8>, says: &Says) {
     let signed = |n: i16| (i32::from(n) + 32_768) as u32;
     let line = says.line.map(|line| match line { Line::Part(n) => u32::from(n) * 3, Line::Least(n) => u32::from(n) * 3 + 1, Line::Exact(n) => u32::from(n) * 3 + 2 });
@@ -64,12 +65,13 @@ pub fn pack(document: &Document, cursor: Place) -> Vec<u8> {
     number(&mut out, document.paragraphs.len() as u64);
     for p in &document.paragraphs {
         let own = p.own != Says::default();
-        out.push(u8::from(own) << 4 | match p.kind { Kind::Body => 0, Kind::Title => 1, Kind::Code => 2, Kind::Rule => 3, Kind::Html => 4, Kind::Matter => 5, Kind::Kept => 6, Kind::Heading(level) => 8 | level });
+        out.push(u8::from(own) << 4 | u8::from(p.stops.is_some()) << 5 | match p.kind { Kind::Body => 0, Kind::Title => 1, Kind::Code => 2, Kind::Rule => 3, Kind::Html => 4, Kind::Matter => 5, Kind::Kept => 6, Kind::Heading(level) => 8 | level });
         out.push(align(p.align) | u8::from(p.page) << 3 | u8::from(!p.info.is_empty()) << 4 | u8::from(p.origin.is_some()) << 5 | u8::from(p.face != 0) << 6 | u8::from(p.end != 0) << 7);
         if !p.info.is_empty() { text(&mut out, &p.info); }
-        if let Some(origin) = p.origin { number(&mut out, origin.block as u64); number(&mut out, origin.nth as u64); }
+        if let Some(origin) = p.origin { number(&mut out, origin.block() as u64); number(&mut out, origin.nth() as u64); }
         for id in [p.face, p.end] { if id != 0 { number(&mut out, u64::from(id)); } }
         if own { spoken(&mut out, &p.own); }
+        if let Some(stops) = &p.stops { number(&mut out, stops.len() as u64); for stop in stops.iter() { number(&mut out, stop.at as u64); out.push(stop.side as u8 | (stop.lead as u8) << 2); } }
         number(&mut out, p.within.len() as u64);
         for frame in &p.within {
             match frame {
@@ -116,7 +118,14 @@ impl<'a> Reader<'a> {
     pub fn styles(&mut self) -> Option<Styles> {
         let mut styles = Styles::default();
         for says in styles.all.iter_mut().take(SORTS.len()) { *says = self.says()?; }
+        styles.step = self.small()?;
         styles.sound()
+    }
+    // In their one form: from left to right.
+    fn stops(&mut self) -> Stops {
+        let count = self.count(2)?;
+        let all = (0..count).map(|_| { let (at, flags) = (self.small()?, self.byte()?); Some(Stop { at, side: *SIDES.get(usize::from(flags & 3))?, lead: *LEADS.get(usize::from(flags >> 2))? }) }).collect::<Option<Vec<Stop>>>()?;
+        stops::sound(all.clone()).filter(|sound| **sound == all)
     }
     fn says(&mut self) -> Option<Says> {
         let there = self.number().filter(|there| there >> 13 == 0)?;
@@ -176,13 +185,14 @@ pub fn unpack(bytes: &[u8]) -> Option<(Document, Place)> {
     let mut paragraphs = Vec::with_capacity(count);
     for _ in 0..count {
         let first = from.byte()?;
-        let kind = match first & !16 { 0 => Kind::Body, 1 => Kind::Title, 2 => Kind::Code, 3 => Kind::Rule, 4 => Kind::Html, 5 => Kind::Matter, 6 => Kind::Kept, level @ 9..=14 => Kind::Heading(level & 7), _ => return None };
+        let kind = match first & !48 { 0 => Kind::Body, 1 => Kind::Title, 2 => Kind::Code, 3 => Kind::Rule, 4 => Kind::Html, 5 => Kind::Matter, 6 => Kind::Kept, level @ 9..=14 => Kind::Heading(level & 7), _ => return None };
         let flags = from.byte()?;
         let (align, page) = (aligned(flags & 7)?, flags & 8 != 0);
         let info = if flags & 16 != 0 { from.text()? } else { String::new() };
-        let origin = if flags & 32 != 0 { Some(Origin { block: from.small()?, nth: from.small()? }) } else { None };
+        let origin = if flags & 32 != 0 { Some(Origin::of(from.small()?, from.small()?)) } else { None };
         let (face, end) = (if flags & 64 != 0 { style(from.small()?)? } else { 0 }, if flags & 128 != 0 { change(from.small()?)? } else { 0 });
         let own = if first & 16 != 0 { from.says().filter(Says::sound)? } else { Says::default() };
+        let stops = if first & 32 != 0 { Some(from.stops()?) } else { None };
         let frames = from.count(2)?;
         let mut within = Vec::with_capacity(frames);
         for _ in 0..frames {
@@ -202,8 +212,8 @@ pub fn unpack(bytes: &[u8]) -> Option<(Document, Place)> {
         let count = from.count(3)?;
         let (mut runs, mut at) = (Vec::with_capacity(count), 0usize);
         for _ in 0..count {
-            let len: usize = from.small().filter(|&len| len > 0)?;
-            at = at.checked_add(len).filter(|&at| text.is_char_boundary(at))?;
+            let len: u32 = from.small().filter(|&len| len > 0)?;
+            at = at.checked_add(len as usize).filter(|&at| text.is_char_boundary(at))?;
             let (marks, flags) = (from.byte()?, from.byte()?);
             let (colour, behind) = (from.colour(flags & 1 != 0)?, from.colour(flags & 2 != 0)?);
             let (font, size) = if flags & 128 != 0 { (match from.byte()? { 0 => None, 1 => Some(Font::Serif), 2 => Some(Font::Sans), _ => return None }, match from.small()? { 0 => None, size if SIZES.contains(&size) => Some(size), _ => return None }) } else { (None, None) };
@@ -214,7 +224,7 @@ pub fn unpack(bytes: &[u8]) -> Option<(Document, Place)> {
             runs.push(Run { len, look: Look { marks, colour, behind, font, size, link, object, face, said, change } });
         }
         if at != text.len() { return None; }
-        paragraphs.push(Paragraph { kind, rich: Rich { text, runs }, within, align, page, own, info, origin, face, end });
+        paragraphs.push(Paragraph { kind, rich: Rich { text, runs }, within, align, page, own, stops, info, origin, face, end });
     }
     if !from.bytes.is_empty() || !paragraphs.get(cursor.paragraph).is_some_and(|p: &Paragraph| p.text().is_char_boundary(cursor.at)) { return None; }
     Some((Document { paragraphs, things, own, recording, paper, styles, last, containers, originals, comments, ..Document::default() }, cursor))

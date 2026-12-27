@@ -60,6 +60,8 @@ mod comments;
 mod containers;
 #[path = "../write/src/paper.rs"]
 mod paper;
+#[path = "../write/src/stops.rs"]
+mod stops;
 #[path = "../write/src/styles.rs"]
 mod styles;
 #[path = "../write/src/usual.rs"]
@@ -139,7 +141,7 @@ fn a_file_of_libreoffice_is_read() {
     let document = opened(&std::fs::read(SAMPLE).unwrap()).unwrap();
     let kept = |what: &str, words: &str| document.things.iter().any(|thing| matches!(thing, Thing::Kept(kept) if kept.what == what && kept.words == words));
     assert!(kept("place", "") && kept("frame", "In a frame") && kept("section", "") && kept("field", "1/2/26"));
-    assert_eq!(document.source.beside, [("headers and footers of pages".to_string(), 1), ("paragraphs with lines around them, shading or tabs of their own".into(), 5)]);
+    assert_eq!(document.source.beside, [("headers and footers of pages".to_string(), 1)]);
     assert!(document.source.fragile.is_empty());
     assert_eq!(talks(&document), ["\"\u{fffc}\" [A 2026-01-02T03:04:05 \"Is it?\"]"]);
     let plain = bare(document.loosened(false));
@@ -465,6 +467,13 @@ fn files_of_other_programs() {
     assert_eq!(begins(&opened(&bytes).unwrap()), [false, false, true, true, false]);
     let new = part(&bytes, "word/document.xml");
     assert!(new.contains("<w:pStyle w:val=\"New\"/><w:pageBreakBefore w:val=\"0\"/></w:pPr><w:r><w:t>two") && new.contains("<w:pStyle w:val=\"New\"/></w:pPr><w:r><w:t>three"), "{new}");
+    // A list of contents or of figures is one thing, though its paragraphs have stops for their tabs; other words before it part it.
+    let entry = |from: &str, words: &str, to: &str| ["<w:p><w:pPr><w:tabs><w:tab w:val=\"right\" w:leader=\"dot\" w:pos=\"9318\"/></w:tabs></w:pPr>", from, &run(words), "<w:r><w:tab/></w:r>", &run("5"), to, "</w:p>"].concat();
+    let begins = [&field("begin"), "<w:r><w:instrText xml:space=\"preserve\"> TOC \\h \\z \\c \"Figure\" </w:instrText></w:r>", &field("separate")].concat();
+    let list = [entry(&begins, "Figure 1", ""), entry("", "Figure 2", &field("end"))].concat();
+    let found = opened(&holding(&(list.clone() + "<w:p>" + &run("on") + "</w:p>"))).unwrap();
+    assert_eq!(found.paragraphs.iter().map(|p| p.kind).collect::<Vec<_>>(), [Kind::Kept, Kind::Body]);
+    assert_eq!(opened(&holding(&list.replacen("<w:r>", &(run("See: ") + "<w:r>"), 1))).unwrap().paragraphs.iter().map(|p| p.kind).collect::<Vec<_>>(), [Kind::Body, Kind::Body]);
     // A sign of a note that is its own stands in the note's run, whatever letter it is.
     let sample = std::fs::read(SAMPLE).unwrap();
     for sign in ["*", "\u{2020}"] {

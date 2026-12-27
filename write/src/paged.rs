@@ -26,6 +26,8 @@ pub(crate) enum Held {
     /** A picture's handle: whether it is one at its left. */ Picture { chosen: Chosen, left: bool, from: i32, width: u8 },
     /** What is moved across the page, taken at a dot of the pages or, with none, on the ruler; whether it went anywhere, and what it makes of the document. */ Pull { pull: Pull, from: i32, page: Option<(i32, i32)>, went: bool, moved: Option<Moved> },
 }
+/// So many dots from the ruler what is held is no longer on it.
+const OFF: i32 = 24;
 /// Fewer rows of pages have no ruler above them.
 const ROWS: usize = 6;
 
@@ -187,8 +189,14 @@ impl Screen {
         let ruler = self.ruler() as i32;
         let desk = self.desk.as_mut()?;
         if y < 0 {
-            self.held = desk.grip(&self.editor, x, y + ruler).map(|pull| Held::Pull { pull, from: x, page: None, went: false, moved: None });
-            return Some(Outcome::Ignored);
+            let Some(pull) = desk.grip(&self.editor, x, y + ruler) else { self.held = None; return Some(Outcome::Ignored) };
+            // A new stop is there as soon as it is pressed.
+            let moved = if pull.fresh { desk.pulls(&pull, 0, false, self.modifiers & MOD_SHIFT != 0) } else { None };
+            let words = moved.as_ref().map(|moved| pull.told(Some(moved)));
+            self.held = Some(Held::Pull { from: x, page: None, went: pull.fresh, moved, pull });
+            let Some(words) = words else { return Some(Outcome::Ignored) };
+            self.say(true, words);
+            return Some(Outcome::Redraw);
         }
         if let Some((chosen, left)) = desk.handle(&self.editor, x, y) {
             let width = desk.sized(&chosen, 0, left);
@@ -209,8 +217,10 @@ impl Screen {
 
     /// The mouse goes on with what is held.
     pub(crate) fn draws_handle(&mut self) -> Outcome {
-        let (x, _) = self.on_sheets();
+        let (x, y) = self.on_sheets();
         let fine = self.modifiers & MOD_SHIFT != 0;
+        // A stop goes away with a hand that leaves the ruler for good.
+        let off = !(-(self.ruler() as i32) - OFF..OFF).contains(&y);
         let (Some(held), Some(desk)) = (&mut self.held, &mut self.desk) else { return Outcome::Ignored };
         let words = match held {
             Held::Picture { chosen, left, from, width } => {
@@ -222,9 +232,9 @@ impl Screen {
             }
             Held::Pull { pull, from, went, moved, .. } => {
                 // A hand that only presses moves a little too.
-                if !*went && (x - *from).abs() < 2 { return Outcome::Ignored; }
+                if !*went && (x - *from).abs() < 2 && !(off && matches!(pull.grip, Grip::Stop(_))) { return Outcome::Ignored; }
                 let was = (core::mem::replace(went, true), desk.guide);
-                *moved = desk.pulls(pull, x - *from, fine);
+                *moved = desk.pulls(pull, x - *from, off, fine);
                 if was == (true, desk.guide) { return Outcome::Ignored; }
                 pull.told(moved.as_ref())
             }
@@ -247,7 +257,7 @@ impl Screen {
             }
             Held::Pull { moved: Some(moved), pull, .. } => {
                 let words = pull.told(Some(&moved));
-                let done = match moved { Moved::Paper(paper) => self.papered(paper), Moved::Stand(stand) => self.editor.stand(stand), Moved::Spread(nth, depth, spread) => self.editor.spread_at(nth, depth, spread) };
+                let done = match moved { Moved::Paper(paper) => self.papered(paper), Moved::Stand(stand) => self.editor.stand(stand), Moved::Stop(was, now) => self.editor.stop(was, now), Moved::Spread(nth, depth, spread) => self.editor.spread_at(nth, depth, spread) };
                 if done.is_ok() { self.say(true, words); }
                 Some(self.told(done))
             }
@@ -258,7 +268,7 @@ impl Screen {
                 self.follows(false);
                 Some(Outcome::Redraw)
             }
-            Held::Pull { pull, .. } => Some(self.ask(match pull.grip { Grip::Margin(_) => Asked::Sheet, Grip::Edge(_) => Asked::Spread, _ => Asked::Stand })),
+            Held::Pull { pull, .. } => Some(self.ask(match pull.grip { Grip::Margin(_) => Asked::Sheet, Grip::Edge(_) => Asked::Spread, Grip::Stop(_) => Asked::Stops, _ => Asked::Stand })),
         }
     }
 }

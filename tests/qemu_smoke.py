@@ -13671,6 +13671,88 @@ def write_ruler_check(args):
     print("PASS: the ruler above write's pages: an indent, the first line, a margin and the edge of a table are moved on it by the mouse, a line between columns on the page; given up by a key, asked for in numbers by a press, written into the file as drawn; hidden, it stays so", flush=True)
 
 
+def write_stops_check(args):
+    """258-APP-0361: tab stops in `write`: the key Tab leads to one, with Ctrl it types a tab in a cell too; a press on the ruler
+    puts a stop there, the mouse moves it and takes it off; the dialog has them in numbers. The words stand at them on the page
+    with dots on their way, and the file has the stops as they were drawn."""
+    if not raw_tools():
+        print("SKIP: write's check of tab stops needs mkfs.fat and mtools", flush=True)
+        return
+    with tempfile.TemporaryDirectory(prefix="smoke-write-stops-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/a.md": b"---\nwrite: 2\n---\n\nChapter\n\nOther\n\n| a | b |\n|---|---|\n"})
+        down, right, end = b"\x1b[B", b"\x1b[C", b"\x1b[F"
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        seen = Painted(vm)
+        hold = lambda held: vm.qmp("input-send-event", events=[{"type": "btn", "data": {"down": held, "button": "left"}}])
+        def drag(x, by, away, wanted):
+            # What is held is said on the way and stays said once it is let go.
+            since = len(vm.log)
+            vm.tablet_at(round(x), 16 + 4)
+            time.sleep(.2)
+            hold(True)
+            time.sleep(.2)
+            for step in (.5, 1):
+                vm.tablet_at(round(x + by * step), round(20 + away * step))
+                time.sleep(.2)
+            hold(False)
+            vm.logged(wanted, since, timeout=20)
+            time.sleep(.5)
+            vm.collect()
+        mm = lambda n: n / 25.4 * 96
+        text = (1272 - 794) / 2 + mm(25)
+        def dark(first, last, rows):
+            # The columns between two places of the text in which something is drawn on some lines of the screen.
+            left = round(text + mm(first))
+            part = seen.rows(left, rows[0], round(mm(last - first)), rows[1] - rows[0])
+            return [(at + left - text) / mm(1) for at in range(len(part[0]) // 3) if any(row[at * 3] < 128 for row in part)]
+        try:
+            seen.asked(b"write data/a.md\n", "[WRITE] READY ")
+            seen.asked(b"\x10", "VIEW=PAGES ZOOM=100 PAGE=1/1")
+            # Tab in a text is one; the words behind it go to the next stop of all documents.
+            seen.asked(end + b"\t12", "PARAGRAPH=1/4 AT=10/10 KIND=Text UNDO=")
+            # The first line of the text is the first below the margin.
+            rows = (32 + 10 + round(mm(20)), 32 + 10 + round(mm(20)) + 22)
+            words = dark(0, 160, rows)
+            assert 24 < max(words) < 31, words
+            # A press where nothing is on the ruler puts a stop there.
+            since = len(vm.log)
+            seen.click(round(text + mm(100)), 20)
+            vm.logged(", stops 100 UNDO=", since, timeout=20)
+            time.sleep(.5)
+            words = dark(30, 160, rows)
+            assert 99.5 < min(words) and max(words) < 106, words
+            # The dialog: the sixteenth item of the menu Paragraph.
+            seen.asked(b"\x1b[20~" + right * 4 + down * 16 + b"\r", "DIALOG=FORM")
+            assert any("Tab stops" in line for line in screen_text(vm)), "the dialog of stops"
+            vm.serial(enter=False)
+            seen.asked(end + b"\x7f" * 10 + b"160 right dots\r", ", stops 160 right dots UNDO=")
+            time.sleep(.5)
+            words = dark(30, 164, rows)
+            assert 159 < max(words) < 160.5 and len([at for at in words if at < 150]) > 60, words
+            vm.keep("write-stops", vm.screenshot())
+            drag(text + mm(160), -mm(20), 0, ", stops 140 right dots UNDO=")
+            words = dark(30, 164, rows)
+            assert 139 < max(words) < 140.5, words
+            # One more is put and drawn away from the ruler: it is gone.
+            drag(text + mm(60), mm(10), 80, "SAID=The stop is taken off")
+            # In a cell the key goes to the next one, and with Ctrl it is a tab.
+            seen.asked(b"\x1b[H" + down * 2, ", cell A1 of 2 by 1")
+            since = len(vm.log)
+            vm.hmp("sendkey ctrl-tab")
+            vm.logged("PARAGRAPH=3/4 AT=1/2", since, line=True)
+            seen.asked(b"\t", ", cell B1 of 2 by 1")
+            seen.asked(b"\x1bOS", "SAID=Saved ")
+            vm.send_bytes(b"\x1b[21~")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-stops.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        file = subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", "::/data/a.md"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        assert file.startswith(b"---\nwrite: 2\n---\n\n{tabs=140mm:right:dots}\nChapter\t12\n\nOther\n\n| &#9;a | b |\n"), file
+    print("PASS: tab stops in write: Tab leads to the next one, a press on the ruler puts one there, the mouse moves it and takes it off, the dialog has it with a side and dots, which the page draws; Ctrl+Tab is a tab in a cell; the file has them as they were drawn", flush=True)
+
+
 def write_pdf_check(args):
     """258-APP-0343: `write` makes PDF files with their fonts in them, and `read` opens them: a short one with a picture, a
     photo that was taken sideways, a table, a note and links, and one of hundreds of pages, which is written as it is made.
@@ -37103,6 +37185,7 @@ def main():
             write_room_check(args)
             write_widths_check(args)
             write_ruler_check(args)
+            write_stops_check(args)
             write_pdf_check(args)
             write_desk_check(args)
             write_spelling_check(args)

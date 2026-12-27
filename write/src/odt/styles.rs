@@ -3,9 +3,10 @@
 use super::looks::{self, ground, restyled};
 use crate::doc::*;
 use crate::office::looks::{letters, Book, Names, One, Own, Puts};
-use crate::office::own::Stood;
+use crate::office::own::{Counted, Stood};
 use crate::office::xml::{attributes, escaped, value, Attributes};
 use crate::office::{colour, mono, Says};
+use crate::stops::Stop;
 use crate::styles::{Font, BODY, CODE as CODES, HEADING, QUOTE, TITLE};
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
@@ -50,6 +51,9 @@ pub struct Styles {
     fonts: BTreeMap<String, (String, String, bool)>,
     /// What is so in all paragraphs.
     ground: Option<Own>,
+    stops: Option<Vec<Stop>>,
+    /// The stops of tabs are counted from the edge of the text, and not from where a paragraph's lines begin.
+    pub edge: bool,
 }
 
 /// A style's name as it is meant: `Text_20_body` is `text body`.
@@ -86,7 +90,7 @@ impl Styles {
                         if said(&tag, "font-pitch") == Some("fixed") || said(&tag, "font-family-generic") == Some("modern") || mono(&name) || mono(&family) { self.fixed.insert(name); }
                     }
                     b"body" | b"master-styles" => return,
-                    b"default-style" if region == Some(false) => { let parts = parts(&mut reader, xml, &tag); if value(&parts.own, "style:family") == Some("paragraph") { self.ground = Some(looks::own(&parts)); } }
+                    b"default-style" if region == Some(false) => { let parts = parts(&mut reader, xml, &tag); if value(&parts.own, "style:family") == Some("paragraph") { (self.ground, self.stops) = (Some(looks::own(&parts)), looks::stops(&parts)); } }
                     b"style" if region.is_some() => {
                         let parts = parts(&mut reader, xml, &tag);
                         let family = match value(&parts.own, "style:family") { Some("paragraph") => Family::Paragraph, Some("text") => Family::Text, Some("table") => Family::Table, Some("table-column") => Family::Column, _ => continue };
@@ -132,6 +136,15 @@ impl Styles {
         }
     }
 
+    /// With what the package's settings say of them all.
+    pub fn set(self, settings: &str) -> Styles {
+        let mut reader = Reader::new(settings.as_bytes());
+        while let Some(event) = reader.next() {
+            let Event::Start(tag) = event else { continue };
+            if local(tag.name) == b"config-item" && said(&tag, "name") == Some("TabsRelativeToIndent") { return Styles { edge: settings[reader.at()..].trim_start().starts_with("false"), ..self }; }
+        }
+        self
+    }
     /// What a style that is so says of words, alone and with what it is made from.
     pub fn own(&self, parts: &Parts) -> Says { self.says(parts) }
     pub fn said(&self, parts: &Parts) -> Says { value(&parts.own, "style:parent-style-name").map_or(Says::default(), |name| self.look(name)).with(self.says(parts)) }
@@ -214,11 +227,13 @@ impl Styles {
     fn known(&self, mut own: Own) -> Own { own.says.font = own.typeface.as_ref().and_then(|typeface| self.font(&super::writing::told(typeface))); own }
     /// What a paragraph with this style is in the file.
     pub fn stood(&self, name: &str) -> Stood { self.stands(&self.parts(Family::Paragraph, name)) }
+    pub fn counted(&self) -> Counted { if self.edge { Counted::Text(0) } else { Counted::Lines } }
     /// The same of a style of the document alone, by its parts.
     pub fn stands(&self, parts: &Parts) -> Stood {
         let parent = value(&parts.own, "style:parent-style-name").unwrap_or("");
         let close = value(&parts.block, CLOSE).or_else(|| self.chain(Family::Paragraph, parent).find_map(|(_, style, _)| value(&style.parts.block, CLOSE)));
-        Stood { name: self.of(parent).0, own: self.known(looks::own(parts)), close: close == Some("true") }
+        let stops = looks::stops(parts).or_else(|| self.chain(Family::Paragraph, parent).find_map(|(_, style, _)| looks::stops(&style.parts))).or_else(|| self.stops.clone()).unwrap_or_default();
+        Stood { counted: self.counted(), name: self.of(parent).0, own: self.known(looks::own(parts)), close: close == Some("true"), stops }
     }
     /// What is said of words by the styles they stand in, and by the paragraph's.
     pub fn words(&self, paragraph: &str, names: &str) -> Says { names.split(' ').filter(|name| !name.is_empty()).fold(self.dress(paragraph).says, |says, name| says.with(self.look(name))) }

@@ -1,6 +1,7 @@
 //! Documents made of dice, and what the host tests of `write` ask of documents (tests/write_host.rs, write_odt_host.rs, write_docx_host.rs).
 use crate::doc::*;
 use crate::paper::{Paper, NAMED};
+use crate::stops::{self, Stop, Stops};
 use crate::styles::{allowed, Font, Line, Says, Styles};
 
 /// Numbers that come out the same each time.
@@ -230,7 +231,17 @@ pub fn any(seed: u64) -> Document {
     for run in document.paragraphs.iter_mut().flat_map(|p| &mut p.rich.runs) { if run.look.object != 0 && dice.roll(5) == 0 { run.look.marks |= CODE; } }
     if own { commented(&mut dice, &mut document); }
     if own && dice.roll(3) == 0 { tracked(&mut dice, &mut document, false); }
+    // With dice of their own, so that the rest of a seed stays what it was.
+    let mut dice = Dice(seed.wrapping_mul(0xD6E8_FEB8_6659_FD93) | 1);
+    if own && seed % 9 == 2 { document.styles.step = [100, 127, 200, 333][dice.roll(4)]; }
+    if own { for paragraph in document.paragraphs.iter_mut().filter(|p| stops::takes(p)) { if dice.roll(5) == 0 { paragraph.stops = stopped(&mut dice); } } }
     document
+}
+
+/// Where the tabs of a paragraph may lead to.
+pub fn stopped(dice: &mut Dice) -> Stops {
+    let near = 1 + dice.roll(60) as i16;
+    stops::sound((0..1 + dice.roll(4)).map(|nth| Stop { at: near + nth as i16 * 300 + dice.roll(200) as i16, side: stops::SIDES[dice.roll(7) % 4], lead: *stops::LEADS.get(dice.roll(9)).unwrap_or(&stops::Lead::None) }).collect())
 }
 
 pub fn rounds(few: u64) -> u64 { std::env::var("MIND_ROUNDS").ok().and_then(|rounds| rounds.parse().ok()).unwrap_or(few) }
@@ -240,7 +251,7 @@ pub fn said(document: &Document, nth: usize) -> String {
     let Some(p) = document.paragraphs.get(nth) else { return "nothing".into() };
     let within: Vec<String> = p.within.iter().map(|frame| match frame { Frame::Quote(id) => format!("quote {id}"), Frame::Note(id) => format!("note {id}"), Frame::Item(i) => format!("item {} of {} from {:?} loose {} ticked {:?}", i.item, i.list, i.from, i.loose, i.ticked), Frame::Cell(c) => format!("cell {}:{} of {} {}x{} head {} {:?}{}", c.row, c.column, c.table, c.down, c.across, c.head, c.align, document.spread(c.spread).map_or(String::new(), |spread| format!(" {}", crate::attributes::written(&crate::attributes::Attributes::of_table(spread))))) }).collect();
     let words: Vec<String> = p.rich.spans().map(|(range, look)| format!("{:?}{}{}{}{}{}{}{}", &p.rich.text[range], done(document, look.change), if look.said != 0 { format!(" said {:?}", document.said(look.said).iter().map(|id| document.comments.get(id).map(|c| c.said.iter().map(|r| r.words.as_str()).collect::<Vec<_>>())).collect::<Vec<_>>()) } else { String::new() }, if look.marks > 0 { format!(" {:x}", look.marks) } else { String::new() }, look.colour.map_or(String::new(), |c| format!(" ink {c:?}")), look.behind.map_or(String::new(), |c| format!(" on {c:?}")), document.get(look.link).map_or(String::new(), |t| format!(" {t:?}")), document.get(look.object).map_or(String::new(), |t| format!(" {t:?}")))).collect();
-    let own = crate::attributes::written(&crate::attributes::Attributes { own: p.own, ..Default::default() });
+    let own = crate::attributes::written(&crate::attributes::Attributes { own: p.own, stops: p.stops.clone(), ..Default::default() });
     format!("{:?} {:?}{} page {} [{}] {}{}", p.kind, p.align, if own.is_empty() { own } else { format!(" {own}") }, p.page, within.join(", "), words.join(" | "), if p.end == 0 { String::new() } else { format!(" end{}", done(document, p.end)) })
 }
 /// Who put something in and took it out: ` +Ann -Bob`.

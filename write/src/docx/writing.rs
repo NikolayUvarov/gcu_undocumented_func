@@ -11,7 +11,8 @@ use crate::doc::*;
 use crate::office::xml::{added, children, closing, escape, escaped, find, first, ordered, spaced};
 use crate::office::{among, fitted_beside, heads, spoken, uncolumned, Fitted, Written, BOXES, LARGEST, LONG, UNSTYLED};
 use crate::office::looks::{same, used, Book, Look as Shown, Names, Puts, Stands};
-use crate::office::own::{single, Ground, Grounds, Lacks, Place};
+use crate::office::own::{led, single, Ground, Grounds, Lacks, Place};
+use crate::stops::{self, Stops};
 use crate::paper::Paper;
 use crate::tables::guessed;
 use crate::styles::{allowed, sort, Says, BODY, CODE as CODES, HEADING, QUOTE, TITLE};
@@ -147,7 +148,7 @@ pub fn write(document: &Document, when: Option<((u32, u32, u32), u32)>, load: Lo
         let again = parsed(content, &parts, &now).map(|mut again| {
             gathered(&mut again, remarks::told(&remarks), |_, kept| remarks::sign(kept));
             again.styles = table;
-            single(&mut again, &[], (&book, &names), |raw| now.styles.stood(raw), |_, raw| now.styles.words(raw));
+            single(&mut again, &[], (&book, &names), |raw| now.styles.stood(raw, &now.numbers), |_, raw| now.styles.words(raw));
             again
         });
         let (leads, moved) = (writer.leads, writer.moved);
@@ -181,15 +182,16 @@ pub fn write(document: &Document, when: Option<((u32, u32, u32), u32)>, load: Lo
     if parts.iter().any(|part| part.len() > LARGEST) { leave(&mut left, LONG); }
     if ours {
         let raw: BTreeSet<usize> = groups.iter().filter(|group| group.way == Way::Raw).map(|group| group.block).collect();
-        let there: BTreeSet<usize> = document.paragraphs.iter().filter_map(|p| p.origin.map(|origin| origin.block)).collect();
+        let there: BTreeSet<usize> = document.paragraphs.iter().filter_map(|p| p.origin.map(|origin| origin.block())).collect();
         for (block, what) in &document.source.fragile { if !raw.contains(block) && there.contains(block) { leave(&mut left, what); } }
     }
     // Where that paragraph is in the document itself, which has its notes elsewhere.
     let lost = lost.map(|at| { let words = fitted.document.paragraphs.get(at).map_or("", |p| p.text()); document.paragraphs.iter().position(|p| p.text() == words).unwrap_or(0) });
     let is = if puts.is_empty() { was } else { Styles::with(&styled, blank::STYLES, text, &Puts::new(), &texts.letters).book().table(&names) };
     if !same(&is, &document.styles) { leave(&mut left, UNSTYLED); }
-    let settings = texts.told(document.recording);
+    let settings = texts.told(document.recording, document.styles.step);
     if settings.is_none() && document.recording != texts.recording() { leave(&mut left, "whether changes are recorded"); }
+    if settings.is_none() && document.styles.step != texts.step() { leave(&mut left, "how far tabs go that no stop is said for"); }
     let settings = settings.unwrap_or_else(|| if ours { String::new() } else { texts.settings.clone() });
     let bytes = packed(old.as_ref(), &texts, &content, &parts, &styled, &numbered, &settings, &remarks, &leads, &pictures.parts, when)?;
     Ok(Written { bytes, left, lost, album: pictures.album, outside: pictures.outside, gone: pictures.lost })
@@ -221,7 +223,7 @@ fn carried(of: &mut Fitted, around: &Around, leads: &mut Leads) {
     for at in 0..of.document.paragraphs.len() {
         // New notes are footnotes.
         let part = if at < body { 0 } else { notes.iter().find(|(_, range)| range.contains(&at)).map_or(1, |(id, _)| of.document.originals.get(id).and_then(|raw| raw.split('\0').nth(1)?.parse().ok()).unwrap_or(1)) };
-        if of.document.paragraphs[at].origin.is_some_and(|origin| of.intact.contains(&origin.block)) { continue; }
+        if of.document.paragraphs[at].origin.is_some_and(|origin| of.intact.contains(&origin.block())) { continue; }
         for nth in 0..of.document.paragraphs[at].rich.runs.len() {
             let id = of.document.paragraphs[at].rich.runs[nth].look.object;
             let Some(Thing::Kept(kept)) = of.document.get(id) else { continue };
@@ -238,7 +240,7 @@ fn carried(of: &mut Fitted, around: &Around, leads: &mut Leads) {
 /// The groups of the text and of its notes.
 fn groups(fitted: &Fitted, ours: bool) -> Vec<Group> {
     let (mut groups, all) = (Vec::new(), &fitted.document.paragraphs);
-    let raw = |p: &Paragraph| p.origin.filter(|origin| fitted.intact.contains(&origin.block)).map(|origin| origin.block);
+    let raw = |p: &Paragraph| p.origin.filter(|origin| fitted.intact.contains(&origin.block())).map(|origin| origin.block());
     let anew = if ours { Way::Kept } else { Way::Strict };
     let mut at = 0;
     while at < fitted.body {
@@ -481,11 +483,12 @@ impl<'a> Writer<'a> {
         let framed = self.framed(face, &want, here.face == 0 || self.way == Way::Strict);
         if !want.apart.is_empty() && want.list.is_none() {
             let left = |of: Says| of.over(usual::unsaid(self.table, here)).left;
-            let is = left(want.stand.own(&framed.shown, &self.styles.stood(&framed.own)));
+            let is = left(want.stand.own(&framed.shown, &self.styles.stood(&framed.own, &self.numbers)));
             if is != left(want.own) { if let Some(is) = is { self.moved.insert(at, is); } }
         }
         let Framed { mut own, name, shown } = framed;
         if begins { let left = self.styles.dress(&own, &self.numbers).left; if let Some(item) = mine.last() { self.lefts.insert(item.item, left); } }
+        if let Some(stops) = led(here) { own = self.led(own, here, stops); }
         if let Some(raw) = here.rich.runs.last().and_then(|run| of.document.get(run.look.object)).and_then(|thing| match thing { Thing::Kept(kept) if kept.what == "section" => Some(&kept.file), _ => None }) { let mut all = told(&own); put(&mut all, "w:sectPr", &PARAGRAPH, raw.clone()); own = joined(&all); }
         if let Some(change) = of.document.change(here.end) {
             // What was done to its end is said first of the end's look.
@@ -649,9 +652,18 @@ impl<'a> Writer<'a> {
             if !dress(self, own).apart { looks::said_of(own, &Says { above: Some(0), below: Some(ROOM), ..Says::default() }); }
         }
     }
+    // Where its tabs lead to, if they do not go there by its style.
+    fn led(&self, own: String, here: &Paragraph, stops: Stops) -> String {
+        let stood = self.styles.stood(&own, &self.numbers);
+        let by = stood.counted.from(self.table, here);
+        if stops::sound(stops::shifted(&stood.stops, -by)) == stops { return own; }
+        let mut all = told(&own);
+        looks::led(&mut all, &self.styles.tabs(&stood.name), stops::shifted(stops::all(&stops), by), by);
+        joined(&all)
+    }
     // What a paragraph says itself is said beside its style, if that has it otherwise.
     fn stand(&mut self, own: &mut Said, want: &Want) {
-        let lacks = |writer: &mut Self, own: &Said| { let stood = writer.styles.stood(&joined(own)); let shown = writer.shown(&stood.name, want.quote); want.stand.lacks(want.own, want.align, want.page, &shown, &stood) };
+        let lacks = |writer: &mut Self, own: &Said| { let stood = writer.styles.stood(&joined(own), &writer.numbers); let shown = writer.shown(&stood.name, want.quote); want.stand.lacks(want.own, want.align, want.page, &shown, &stood) };
         let first = lacks(self, own);
         if first == Lacks::default() { return; }
         // It may be only itself that says something else.

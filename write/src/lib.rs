@@ -40,6 +40,7 @@ pub mod screen;
 pub mod settings;
 pub mod settled;
 pub mod spelling;
+pub mod stops;
 pub mod styles;
 pub mod usual;
 pub mod tables;

@@ -4,6 +4,7 @@
 use super::looks::{bounded, Book, Look as Shown, Names, Own, QUOTED};
 use super::{narrowed, spoken, Says as Said};
 use crate::doc::*;
+use crate::stops::{self, Stop, Stops};
 use crate::styles::{allowed, sort, Font, Line, Says, Styles};
 use crate::usual::{self, noted, Around};
 use alloc::collections::BTreeMap;
@@ -12,7 +13,19 @@ use alloc::vec::Vec;
 
 /// What a paragraph is in the file: the name of its style, what it says itself, and whether it leaves no room beside its like.
 #[derive(Clone, Debug, Default)]
-pub struct Stood { pub name: String, pub own: Own, pub close: bool }
+pub struct Stood { pub name: String, pub own: Own, pub close: bool, /** Where its tabs lead to, with those of its style, as they are counted there. */ pub stops: Vec<Stop>, pub counted: Counted }
+
+/// From where a file counts the stops of tabs: from where the lines of a paragraph begin, or from where the text does; with the place of an item's words there.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Counted { #[default] Lines, Text(i16) }
+impl Counted {
+    /// How much further than here the stops of a paragraph are there.
+    pub fn from(self, styles: &Styles, paragraph: &Paragraph) -> i16 {
+        match (self, paragraph.within.last()) { (Counted::Lines, _) => -usual::stands(styles, paragraph).left.unwrap_or(0), (Counted::Text(words), Some(Frame::Item(_))) => words, (_, Some(Frame::Quote(_))) => QUOTED, _ => 0 }
+    }
+}
+/// What is to be said of its stops, if that matters: it has some, or a tab that would go to those of its style.
+pub fn led(paragraph: &Paragraph) -> Option<Stops> { Some(paragraph.stops.clone()).filter(|stops| stops::takes(paragraph) && (stops.is_some() || paragraph.text().contains('\t'))) }
 
 /// Whether a paragraph is the last one of the lists it is in, which another one of its list is before: the room below it is that
 /// of the text. `there`: which of them the file has among its text, if not all: only those say how their list stands.
@@ -280,6 +293,7 @@ pub fn single(document: &mut Document, there: &[bool], (book, names): (&Book, &N
         let paragraph = &mut document.paragraphs[at];
         match begins { Some((false, true)) => paragraph.page = true, Some((true, false)) => own.page = Some(false), _ => {} }
         paragraph.own = allowed(paragraph, own);
+        if !stood.stops.is_empty() && stops::takes(paragraph) { paragraph.stops = stops::sound(stops::shifted(&stood.stops, -stood.counted.from(&styles, paragraph))); }
         if let Some(align) = align { paragraph.align = align; if matches!(paragraph.within.last(), Some(Frame::Cell(_))) { deepest = deepest.max(paragraph.within.len()); } }
         for (run, said) in paragraph.rich.runs.iter_mut().zip(&said) { if run.look.object == 0 { run.look = ground.read(said, run.look); } }
     }

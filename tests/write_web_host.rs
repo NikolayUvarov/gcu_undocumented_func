@@ -61,6 +61,8 @@ mod comments;
 mod containers;
 #[path = "../write/src/paper.rs"]
 mod paper;
+#[path = "../write/src/stops.rs"]
+mod stops;
 #[path = "../write/src/styles.rs"]
 mod styles;
 #[path = "../write/src/usual.rs"]
@@ -140,7 +142,7 @@ fn shown(document: &Document) -> Document {
             if !matches!(thing(look.link), Some(Thing::Link { to, .. }) if hypertext::harmless(to) && !matches!(to.as_str(), "" | "#")) { look.link = 0; }
             let look = Look { said: 0, change: 0, face: 0, ..look };
             for c in p.rich.text[range].chars() {
-                let c = if matches!(c, '\n' | '\t') { ' ' } else { c };
+                let c = if c == '\n' { ' ' } else { c };
                 let last = rich.text.chars().next_back();
                 // The first of several spaces and ends of lines is one.
                 if c == HARD { while rich.text.ends_with(' ') { let end = rich.text.len() - 1; rich = rich.part(0..end); } if rich.text.is_empty() || rich.text.ends_with(HARD) { continue; } }

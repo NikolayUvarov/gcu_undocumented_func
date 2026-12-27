@@ -2,6 +2,7 @@
 //! size of each run of words again, which would be braces around every line of a Markdown text. The same for the room, the lines and
 //! the indents that paragraphs say again (258-APP-0358).
 use crate::doc::*;
+use crate::stops;
 use crate::styles::{allowed, line, millimetres, points, sort, Font, Line, Manner, Says, Styles, ASIDE, BODY, SORTS};
 use alloc::collections::BTreeMap;
 use alloc::format;
@@ -104,6 +105,8 @@ pub fn in_words(styles: &Styles, paragraph: &Paragraph) -> String {
     if let Some(high) = own.line { words += &format!(", line {}", line(high)); }
     if (own.left, own.right, own.first) != (None, None, None) { words += &format!(", in {}", [says.left, says.right, says.first].map(|n| millimetres(n.unwrap_or(0))).join(", ")); }
     if own.page.is_some() { words += ", begins no page"; }
+    let stops = stops::of(paragraph);
+    if !stops.is_empty() { words += &format!(", stops {}", stops::told(stops)); }
     words
 }
 
@@ -139,6 +142,8 @@ pub fn bare(styles: &Styles, paragraph: &mut Paragraph) {
 /// are left out of what comes from another file. How many paragraphs had some that are seen.
 pub fn plainer(styles: &Styles, paragraphs: &mut [Paragraph]) -> usize {
     let mut count = 0;
+    // Nor do stops that no tab leads to.
+    for paragraph in paragraphs.iter_mut().filter(|p| p.stops.is_some() && !p.text().contains('\t')) { paragraph.stops = None; }
     for paragraph in paragraphs.iter_mut().filter(|p| p.own != Says::default() && p.within.iter().any(|frame| !matches!(frame, Frame::Quote(_)))) {
         bare(styles, paragraph);
         let own = Says { bold: paragraph.own.bold, italic: paragraph.own.italic, page: paragraph.own.page, ..Says::default() };

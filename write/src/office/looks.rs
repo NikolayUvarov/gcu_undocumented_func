@@ -121,7 +121,7 @@ impl Book {
         let ink = |says: &Says| says.colour.filter(|ink| *ink != [0; 3]);
         let base = Says { colour: ink(&bounded(BODY)), ..body };
         let text = self.typeface(&names[BODY]);
-        let mut styles = Styles { all: [base; SORTS.len()] };
+        let mut styles = Styles { all: [base; SORTS.len()], step: new.step };
         for sort in 1..SORTS.len() {
             let mut says = bounded(sort);
             macro_rules! kept { ($what:ident) => { if new.all[sort].$what.is_none() && says.$what == base.$what { says.$what = None; } } }

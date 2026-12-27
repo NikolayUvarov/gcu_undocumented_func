@@ -48,7 +48,7 @@ Margins, indents and the widths of columns are numbers in dialogs. Whoever sets 
 - The mouse's arrow does not change near a line that can be moved.
 - The edge of a cell's indent, and that of a table wider than its room, may come to stand a little elsewhere than shown, as the page gives them less room than was asked for.
 - A move is not recorded as a change, and that is told.
-- Tab stops: [258-APP-0361](../issues/258-APP-0361-tab-stops.md).
+- Tab stops: [258-APP-0361](258-APP-0361-tab-stops.done).
 
 ## Related
 

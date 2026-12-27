@@ -4,10 +4,12 @@ use super::writing::{drop, joined, put, told, Said, PARAGRAPH, WORDS};
 use crate::doc::Align;
 use crate::office::looks::{letters, Own, Put, Puts};
 use crate::office::xml::{attributes, children, escaped, first, past, text, value, Attributes};
+use crate::stops::{Lead, Side, Stop, AT, MOST};
 use crate::styles::{Font, Line, Says};
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::{String, ToString};
+use alloc::vec::Vec;
 use mind::package::{owned, said};
 use mind::xml::{local, Event, Reader, Tag};
 
@@ -49,12 +51,45 @@ impl Letters {
 
 fn number(tag: &Tag, name: &str) -> Option<f32> { said(tag, name)?.trim().parse().ok().filter(|n: &f32| n.is_finite()) }
 fn twips(n: f32) -> u16 { n.clamp(0.0, 60_000.0) as u16 }
-fn tenths(n: f32) -> i16 { let n = n.clamp(-200_000.0, 180_000.0) as i32 * 254; ((n + if n < 0 { -720 } else { 720 }) / 1440) as i16 }
+pub fn tenths(n: f32) -> i16 { let n = n.clamp(-200_000.0, 180_000.0) as i32 * 254; ((n + if n < 0 { -720 } else { 720 }) / 1440) as i16 }
 
 /// The font a `w:rFonts` gives to words in our letters: its name, or `+` and that of the theme's.
 pub fn typeface(tag: &Tag) -> Option<String> { said(tag, "asciiTheme").or(said(tag, "hAnsiTheme")).map(|theme| format!("+{theme}")).or_else(|| Some(owned(tag, if said(tag, "ascii").is_some() { "ascii" } else { "hAnsi" })).filter(|name| !name.is_empty())) }
 /// The size a `w:sz` gives, in 20ths of a point.
 pub fn size(tag: &Tag) -> Option<u16> { number(tag, "val").map(|n| twips(n * 10.0)) }
+
+/// The stops of tabs by how many twips from the text's edge they are; one that is none is not there though the style has it.
+pub type Tabs = BTreeMap<i32, Option<(Side, Lead)>>;
+/// What a `w:pPr` says of them, beside what `all` has already.
+pub fn stops(block: &str, all: &mut Tabs) {
+    let Some((_, whole)) = children(block).into_iter().find(|(name, _)| *name == "w:tabs") else { return };
+    for (_, whole) in children(inside(whole)).into_iter().filter(|(name, _)| *name == "w:tab").take(MOST) {
+        let Some(tag) = first(whole) else { continue };
+        let Some(at) = number(&tag, "pos").map(|n| n.clamp(-31_680.0, 31_680.0) as i32) else { continue };
+        let side = match said(&tag, "val") { Some("clear") => { all.insert(at, None); continue } Some("left" | "start" | "num") => Side::Left, Some("center") => Side::Middle, Some("right" | "end") => Side::Right, Some("decimal") => Side::Point, _ => continue };
+        let lead = match said(&tag, "leader") { Some("dot") => Lead::Dots, Some("hyphen") => Lead::Dashes, Some("underscore" | "heavy") => Lead::Line, Some("middleDot") => Lead::Middle, _ => Lead::None };
+        all.insert(at, Some((side, lead)));
+    }
+}
+/// Those there are, in tenths of a millimetre.
+pub fn stand(all: &Tabs) -> Vec<Stop> { all.iter().filter_map(|(at, what)| what.map(|(side, lead)| Stop { at: tenths(*at as f32), side, lead })).collect() }
+/// A paragraph that has just these. `style`: those of its style; `by`: from where they count that can be here.
+pub fn led(block: &mut Said, style: &Tabs, mut stops: Vec<Stop>, by: i16) {
+    let mut out: BTreeMap<i32, String> = BTreeMap::new();
+    for (at, what) in style {
+        let (Some((side, lead)), place) = (*what, tenths(*at as f32)) else { continue };
+        if !AT.contains(&(place - by)) { continue; }
+        if let Some(nth) = stops.iter().position(|stop| *stop == Stop { at: place, side, lead }) { stops.remove(nth); } else { out.insert(*at, format!("<w:tab w:val=\"clear\" w:pos=\"{at}\"/>")); }
+    }
+    for stop in stops {
+        let (at, side) = (in_twips(stop.at), match stop.side { Side::Left => "left", Side::Middle => "center", Side::Right => "right", Side::Point => "decimal" });
+        let lead = match stop.lead { Lead::None => "", Lead::Dots => " w:leader=\"dot\"", Lead::Dashes => " w:leader=\"hyphen\"", Lead::Line => " w:leader=\"underscore\"", Lead::Middle => " w:leader=\"middleDot\"" };
+        out.insert(at, format!("<w:tab w:val=\"{side}\"{lead} w:pos=\"{at}\"/>"));
+    }
+    if out.is_empty() { drop(block, &["w:tabs"]); } else { put(block, "w:tabs", &PARAGRAPH, format!("<w:tabs>{}</w:tabs>", out.into_values().collect::<String>())); }
+}
+/// Tenths of a millimetre in twips; read again they are the same.
+pub fn in_twips(tenths: i16) -> i32 { let n = i32::from(tenths) * 1440; (n + if n < 0 { -127 } else { 127 }) / 254 }
 
 /// What stands in a `w:pPr` and in a `w:rPr` of a style.
 pub fn own(block: &str, words: &str) -> Own {
@@ -151,16 +186,15 @@ pub fn said_of(block: &mut Said, says: &Says) {
         put(block, "w:spacing", &PARAGRAPH, whole);
     }
     if (says.left, says.right, says.first) != (None, None, None) {
-        let twips = |tenths: i16| { let n = i32::from(tenths) * 1440; (n + if n < 0 { -127 } else { 127 }) / 254 };
         let whole = otherwise(block, "w:ind", |own| {
             // What is said in letters would come before it.
             for (name, other, letters, said) in [("w:left", "w:start", ["w:leftChars", "w:startChars"], says.left), ("w:right", "w:end", ["w:rightChars", "w:endChars"], says.right)] {
                 let Some(said) = said else { continue };
                 without(own, &letters);
                 let name = if value(own, other).is_some() { other } else { name };
-                set(own, name, twips(said).to_string());
+                set(own, name, in_twips(said).to_string());
             }
-            if let Some(first) = says.first { without(own, &["w:firstLine", "w:hanging", "w:firstLineChars", "w:hangingChars"]); let n = twips(first); set(own, if n < 0 { "w:hanging" } else { "w:firstLine" }, n.abs().to_string()); }
+            if let Some(first) = says.first { without(own, &["w:firstLine", "w:hanging", "w:firstLineChars", "w:hangingChars"]); let n = in_twips(first); set(own, if n < 0 { "w:hanging" } else { "w:firstLine" }, n.abs().to_string()); }
         });
         put(block, "w:ind", &PARAGRAPH, whole);
     }

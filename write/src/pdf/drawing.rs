@@ -9,8 +9,10 @@ use crate::doc::*;
 use crate::hypertext::{harmless, plain};
 use crate::pages::flow::{Piece, Sign, Signed, What};
 use crate::pages::paging::Page;
+use crate::pages::tabs::{signs, Tab};
 use crate::pages::text::{Dress, Line, Text};
 use crate::pages::{lead, Setting, Style, BAR, INK, NUMBER, POINT, SHADE};
+use crate::stops::Lead;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::String;
@@ -23,10 +25,12 @@ const THIN: i64 = 50;
 /// A length told in points.
 fn points(n: i32) -> String { decimal((n as i64 * 100 + POINT as i64 / 2).div_euclid(POINT as i64), 2) }
 
-/// A colour to fill with.
-fn fill(colour: u32) -> String {
+/// A colour to fill with, and one to draw lines with.
+fn fill(colour: u32) -> String { ink(colour, ["g", "rg"]) }
+fn stroke(colour: u32) -> String { ink(colour, ["G", "RG"]) }
+fn ink(colour: u32, [grey, own]: [&str; 2]) -> String {
     let [_, r, g, b] = colour.to_be_bytes().map(|c| decimal((c as i64 * 1000 + 127) / 255, 3));
-    if r == g && g == b { format!("{g} g\n") } else { format!("{r} {g} {b} rg\n") }
+    if r == g && g == b { format!("{g} {grey}\n") } else { format!("{r} {g} {b} {own}\n") }
 }
 
 /// Where the pictures of a document come from, and what is known of each.
@@ -44,7 +48,7 @@ enum Font { Own(u8, bool), Cells { nth: usize, wide: i32, joins: bool } }
 struct Run { font: Font, dress: Dress, size: u16, up: i32, x: i32, /** How far it reached, in thousandths. */ pen: i64, end: i32, shown: String, open: bool }
 
 /// A page as it is being drawn; `y` goes down from its top.
-struct Canvas { number: u32, high: i32, /** Boxes under the words: x, y, how wide, how high, the colour. */ boxes: Vec<(i32, i32, i32, i32, u32)>, lines: String, over: String, /** What is open in it: an element, or none for what is of no part of the text. */ mark: Option<Option<u32>>, texts: bool, ink: Option<u32>, font: Option<(Font, u16)>, elements: Vec<u32>, notes: Vec<u32>, shown: BTreeSet<u32> }
+struct Canvas { number: u32, high: i32, /** Boxes under the words: x, y, how wide, how high, the colour. */ boxes: Vec<(i32, i32, i32, i32, u32)>, lines: String, /** What fills the ways of tabs. */ leads: String, over: String, /** What is open in it: an element, or none for what is of no part of the text. */ mark: Option<Option<u32>>, texts: bool, ink: Option<u32>, font: Option<(Font, u16)>, elements: Vec<u32>, notes: Vec<u32>, shown: BTreeSet<u32> }
 
 impl Canvas {
     fn fill(&mut self, x: i32, y: i32, wide: i32, high: i32, colour: u32) {
@@ -89,7 +93,7 @@ impl<'a, 'f> Drawing<'a, 'f> {
 
     pub fn page(&mut self, page: &Page) -> Result<(), String> {
         let sheet = self.set.sheet;
-        let mut to = Canvas { number: self.file.number(), high: sheet.height, boxes: Vec::new(), lines: String::new(), over: String::new(), mark: None, texts: false, ink: None, font: None, elements: Vec::new(), notes: Vec::new(), shown: BTreeSet::new() };
+        let mut to = Canvas { number: self.file.number(), high: sheet.height, boxes: Vec::new(), lines: String::new(), leads: String::new(), over: String::new(), mark: None, texts: false, ink: None, font: None, elements: Vec::new(), notes: Vec::new(), shown: BTreeSet::new() };
         for (nth, (y, piece)) in page.pieces.iter().enumerate() { self.piece(&mut to, sheet.left, sheet.top + y, piece, nth < page.again)?; }
         if let Some(y) = page.line { to.fill(sheet.left, sheet.top + y, sheet.wide() / 3, POINT / 2, BAR); }
         for (y, piece) in &page.notes { self.piece(&mut to, sheet.left, sheet.top + y, piece, false)?; }
@@ -101,7 +105,7 @@ impl<'a, 'f> Drawing<'a, 'f> {
         }
         to.ends();
         let mut under = String::new();
-        if !to.boxes.is_empty() || !to.lines.is_empty() {
+        if !to.boxes.is_empty() || !to.lines.is_empty() || !to.leads.is_empty() {
             under.push_str("/Artifact BMC\n");
             let mut colour = None;
             for (x, y, wide, high, own) in &to.boxes {
@@ -109,6 +113,8 @@ impl<'a, 'f> Drawing<'a, 'f> {
                 under.push_str(&format!("{} {} {} {} re f\n", points(*x), points(sheet.height - y - high), points(*wide), points(*high)));
             }
             if !to.lines.is_empty() { under.push_str(&format!("{} w {} G\n{}S\n", decimal(THIN, 2), decimal((BAR & 255) as i64 * 1000 / 255, 3), to.lines)); }
+            under.push_str(&to.leads);
+            if !to.leads.is_empty() { under.push_str("[] 0 d\n"); }
             under.push_str("EMC\n");
         }
         if self.pages.len() % 100 == 0 { let holder = self.file.number(); self.holders.push(holder); }
@@ -258,7 +264,13 @@ impl<'a, 'f> Drawing<'a, 'f> {
                 if let Some(link) = link.take() { self.linked(to, text.paragraph, link, y, tall, again)?; }
             }
             let picture = text.pictures.iter().find(|picture| picture.at == at);
-            if let Some(picture) = picture {
+            if let Some(tab) = text.tab(at) {
+                self.of(to, text.paragraph, dress.link, tag, again);
+                self.leads(to, tab, dress, x + set.x, y - dress.up);
+                // Words with a tab between them are two words for whoever copies them.
+                let space = self.fonts.set(&[' '], &|_| dress.way).0;
+                if let Some(space) = space.first() { self.glyph(to, &mut run, &Set { at: set.at, x: set.x, advance: set.advance, ..*space }, &[' '], dress, false, (x, y), tall); }
+            } else if let Some(picture) = picture {
                 self.shows(to, run.take(), y, tall);
                 self.picture(to, text.paragraph, picture.thing, (x + set.x, y, picture.wide, picture.high), again)?;
             } else {
@@ -283,6 +295,23 @@ impl<'a, 'f> Drawing<'a, 'f> {
         self.shows(to, run, y, tall);
         if let Some(link) = link { self.linked(to, text.paragraph, link, y, tall, again)?; }
         Ok(())
+    }
+
+    // What fills the way of a tab: as the font's own signs do, but none of the text.
+    fn leads(&mut self, to: &mut Canvas, tab: &Tab, dress: Dress, x: i32, y: i32) {
+        let em = dress.way.size as i32 * PIXEL;
+        let Some(sign) = tab.lead.sign() else { return };
+        if tab.lead == Lead::Line { to.fill(x, y + em / 9, tab.wide, em / 16, dress.ink); return; }
+        let pitch = self.fonts.width(sign, dress.way);
+        let (first, count) = signs(x, x + tab.wide, pitch);
+        if count == 0 { return; }
+        // Each is in the middle of its room: a round dot, or a stroke that is so long.
+        let (thick, up, long) = match tab.lead { Lead::Dashes => (em / 16, em / 4, pitch * 3 / 4), Lead::Middle => (em / 9, em / 4, 0), _ => (em / 9, em / 18, 0) };
+        let (from, y) = (first + (pitch - long) / 2, points(to.high - y + up));
+        // Where the last one is must not hang on how the numbers were rounded.
+        let end = from + (count - 1) * pitch + if long > 0 { long } else { pitch / 2 };
+        let fine = |n: i32| decimal(n as i64 * 10_000 / POINT as i64, 4);
+        to.leads.push_str(&format!("{}{} w {} J [{} {}] 0 d {} {y} m {} {y} l S\n", stroke(dress.ink), points(thick), i32::from(long == 0), fine(long), fine(pitch - long), points(from), points(end)));
     }
 
     // What follows is of a paragraph, or of a link in it.

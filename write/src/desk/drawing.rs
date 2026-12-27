@@ -7,8 +7,10 @@ use crate::doc::*;
 use crate::editing::Place;
 use crate::pages::flow::{Piece, Sign, Signed, What};
 use crate::pages::paging::Page;
+use crate::pages::tabs::{signs, Tab};
 use crate::pages::text::{Line, Text};
 use crate::pages::{lead, Setting, Style, BAR, INK, LINK, NUMBER, POINT, SHADE};
+use crate::stops::Lead;
 use alloc::format;
 use alloc::vec::Vec;
 use mind::faces::{mixed, stretched, Dots, Fonts, Set, Shape, Way, PIXEL};
@@ -153,6 +155,7 @@ impl Easel<'_, '_> {
             for set in run {
                 let at = line.from + set.at;
                 if let Some(picture) = text.pictures.iter().find(|picture| picture.at == at) { self.picture(picture.thing, x + set.x, y - picture.high, picture.wide, picture.high); continue; }
+                if let Some(tab) = text.tab(at) { self.leads(tab, dress.way, x + set.x, stands, ink); continue; }
                 match set.shape {
                     // Lines and blocks of a program's text touch one another.
                     Shape::Cell(ch) if text.fixed => {
@@ -168,6 +171,16 @@ impl Easel<'_, '_> {
             if dress.under { self.thin(from, stands + em / 9, wide, em / 16, ink); }
             if dress.struck { self.thin(from, stands - em * 27 / 100, wide, em / 16, ink); }
         }
+    }
+
+    // What fills the way of a tab.
+    fn leads(&mut self, tab: &Tab, way: Way, x: i32, y: i32, ink: u32) {
+        let em = way.size as i32 * PIXEL;
+        let Some(sign) = tab.lead.sign() else { return };
+        if tab.lead == Lead::Line { self.thin(x, y + em / 9, tab.wide, em / 16, ink); return; }
+        let (sets, pitch) = self.fonts.set(&[sign], &|_| way);
+        let (first, count) = signs(x, x + tab.wide, pitch);
+        for nth in 0..count { for set in &sets { self.glyph(set, first + nth * pitch + set.x, y - set.up, ink); } }
     }
 
     fn picture(&mut self, thing: Id, x: i32, y: i32, wide: i32, high: i32) {

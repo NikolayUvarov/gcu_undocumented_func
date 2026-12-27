@@ -19,6 +19,9 @@ What [258-APP-0343](../issues-done/258-APP-0343-pdf-with-the-fonts-in-it.done) l
   - `pdftotext` leaves U+00AD at the line's end;
   - PDFium gives U+FFFE instead, and its search does not find the broken word;
   - MuPDF's search finds it, in two pieces.
+- **A tab needs a glyph too** ([258-APP-0361](../issues-done/258-APP-0361-tab-stops.done)): words that stand apart with nothing between them are joined by some programs when they are copied. A space does; the room it leaves is said by the place of what follows.
+- **Dots that lead to a stop** are drawn as a dashed line with round ends (`[0 d] 0 d`, `1 J`, 8.4.3.6), marked as no part of the text (`/Artifact`). As letters they would be copied with the words, some hundred to a line of a list of contents. All lines have their dots on one grid, counted from the sheet's edge, or
+  those under one another do not stand in columns.
 - **A line's end is no space.** Without a glyph for the space after a line's last word some programs join the words of two lines. It is invisible and costs little.
 - **A letter's place may be over the margin while its ink is not:** kerning with the space after it (`y` before a space in PT Serif) makes the last word of a line up to 2.1 points longer by its advance than the line. A check of margins has to allow that.
 - **Marks belong to one element each.** Two mistakes were found by the random documents only: a note named on two pages was set twice, and the numbers of notes and of list items were taken for one row, so that parts of both got one element.

@@ -3,7 +3,8 @@ use crate::attributes::{self, Attributes};
 use crate::changes::clean;
 use crate::doc::*;
 use crate::layers::{steps, Layer, Step};
-use crate::paper::{numbers, Paper};
+use crate::paper::{millimetres as tenths, numbers, Paper};
+use crate::stops::{self, Stops};
 use alloc::borrow::Cow;
 use alloc::format;
 use crate::pictures::within;
@@ -73,7 +74,9 @@ impl<'a> Html<'a> {
                 Step::Words(range, look) => {
                     let text = &rich.text[range];
                     if look.object != 0 { for _ in text.chars() { self.object(look.object); } continue; }
-                    let text = escaped(text).replace(HARD, "<br />\n");
+                    let mut text = escaped(text).replace(HARD, "<br />\n");
+                    // Browsers take a tab for a space, but where they are told to keep it.
+                    if self.leads.is_some() && text.contains('\t') { text = text.replace('\t', TAB); }
                     if look.marks & CODE == 0 { self.out.push_str(&text); continue; }
                     if goes_on { self.out.truncate(self.out.len() - "</code>".len()); } else { self.out.push_str("<code>"); }
                     self.out.push_str(&format!("{text}</code>"));
@@ -158,7 +161,9 @@ impl<'a> Html<'a> {
             for said in stands(&own, &self.document.styles.manner(paragraph)) { if !style.is_empty() { style.push(';'); } style.push_str(&said); }
         }
         if !style.is_empty() { style = format!(" style=\"{style}\""); }
-        if own != Says::default() { style.push_str(&format!(" {STANDS}=\"{}\"", own.words(&Says::default()).join(" "))); }
+        let stops = Attributes { own, stops: paragraph.stops.clone().filter(|_| stops::takes(paragraph)), ..Attributes::default() };
+        let words = attributes::written(&stops);
+        if !words.is_empty() { style.push_str(&format!(" {STANDS}=\"{words}\"")); }
         let name = match paragraph.kind {
             Kind::Matter | Kind::Kept => return,
             Kind::Html => { if self.tags { self.out.push_str(paragraph.text()); self.out.push('\n'); } return; }
@@ -233,6 +238,8 @@ pub struct Page { pub text: String, pub left: Left }
 
 fn side(align: Align) -> Option<&'static str> { match align { Align::Own => None, Align::Left => Some("left"), Align::Centre => Some("center"), Align::Right => Some("right"), Align::Both => Some("justify") } }
 
+/// A tab for a browser.
+const TAB: &str = "<span style=\"white-space:pre\">&#9;</span>";
 const STYLE: &str = "body{max-width:46em;margin:2em auto;padding:0 1em;font-family:serif;line-height:1.5}h1,h2,h3,h4,h5,h6{line-height:1.2}.title{font-size:2.2em;text-align:center}pre,code{font-family:monospace}pre{overflow-x:auto;background:#f4f4f4;padding:.6em}blockquote{border-left:3px solid #bbb;margin-left:0;padding-left:1em}table{border-collapse:collapse}td,th{border:1px solid #999;padding:.2em .5em;vertical-align:top}img{max-width:100%}.notes{font-size:.9em}";
 
 /// Where a page says how it looks, and the paper it is for if that is not the usual one.
@@ -261,10 +268,10 @@ pub fn styles(page: &str) -> Styles {
 /// What a paragraph of a page written here says of itself, in the words that a file of Markdown has for it.
 pub const STANDS: &str = "data-write";
 /// Those words read; none if one of them is not known.
-pub fn standing(words: &str) -> Option<Says> {
-    let mut says = Says::default();
-    for word in words.split_ascii_whitespace() { says.takes(word)?; }
-    Some(says).filter(Says::sound)
+pub fn standing(words: &str) -> Option<(Says, Stops)> {
+    let (mut says, mut stops) = (Says::default(), None);
+    for word in words.split_ascii_whitespace() { if let Some(all) = word.strip_prefix("tabs=") { stops = stops::read(all)?; } else { says.takes(word)?; } }
+    says.sound().then_some((says, stops))
 }
 // The same for a browser; `manner`: how the paragraph looks with it.
 fn stands(own: &Says, manner: &Manner) -> Vec<String> {
@@ -333,7 +340,7 @@ pub fn page(document: &Document, name: &str, leads: Leads) -> Page {
     let heading = document.paragraphs.iter().find(|p| p.kind == Kind::Title).or_else(|| document.paragraphs.iter().find(|p| matches!(p.kind, Kind::Heading(_))));
     let title = heading.map_or(name, |p| p.text()).replace(OBJECT, "").replace([SOFT, HARD], " ");
     let Page { mut text, left } = Html { leads: Some(leads), ..Html::new(document, false) }.whole();
-    text.insert_str(0, &format!("<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\" />\n<meta name=\"generator\" content=\"{GENERATOR}\" />\n<title>{}</title>\n{}{SHEET}{}{}</style>\n</head>\n<body>\n", escaped(title.trim()), document.styles.said().iter().map(|(name, words)| format!("{LOOKS}{name}\" content=\"{words}\" />\n")).collect::<String>(), if document.paper == Paper::default() { String::new() } else { format!("{PAPER}{};margin:{}}}", document.paper.size("mm ") + "mm", document.paper.sides("mm ") + "mm") }, if document.styles == Styles::default() { String::from(STYLE) } else { sheet(&document.styles) }));
+    text.insert_str(0, &format!("<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\" />\n<meta name=\"generator\" content=\"{GENERATOR}\" />\n<title>{}</title>\n{}{SHEET}{}{}{}</style>\n</head>\n<body>\n", escaped(title.trim()), document.styles.said().iter().map(|(name, words)| format!("{LOOKS}{name}\" content=\"{words}\" />\n")).collect::<String>(), if document.paper == Paper::default() { String::new() } else { format!("{PAPER}{};margin:{}}}", document.paper.size("mm ") + "mm", document.paper.sides("mm ") + "mm") }, if document.styles == Styles::default() { String::from(STYLE) } else { sheet(&document.styles) }, if text.contains(TAB) { format!("body{{tab-size:{}mm}}", tenths(document.styles.step)) } else { String::new() }));
     text.push_str("</body>\n</html>\n");
     Page { text, left }
 }

@@ -9,6 +9,7 @@ use crate::inline::{self, address, entity, Context};
 use crate::layers::{parted, steps, Layer, Step};
 use crate::settled::{apart, parts, settled, siblings, simple, Sibling, Sort};
 use crate::paper::Paper;
+use crate::stops;
 use crate::styles::{allowed, Says};
 use alloc::collections::BTreeMap;
 use alloc::format;
@@ -91,8 +92,8 @@ impl<'a> Writer<'a> {
     fn whole(&self, range: &Range<usize>) -> Option<usize> {
         if self.keep == Keep::Nothing { return None; }
         let paragraphs = &self.of.paragraphs[range.clone()];
-        let block = paragraphs[0].origin?.block;
-        let same = self.source.blocks.get(block)?.paragraphs == paragraphs.len() && paragraphs.iter().enumerate().all(|(nth, p)| p.origin == Some(Origin { block, nth }));
+        let block = paragraphs[0].origin?.block();
+        let same = self.source.blocks.get(block)?.paragraphs == paragraphs.len() && paragraphs.iter().enumerate().all(|(nth, p)| p.origin == Some(Origin::of(block, nth)));
         same.then_some(block)
     }
 
@@ -218,7 +219,7 @@ impl<'a> Writer<'a> {
     }
 
     fn dress(&mut self, paragraph: &Paragraph) {
-        let words = attributes::written(&Attributes { title: paragraph.kind == Kind::Title, page: paragraph.page, align: paragraph.align, own: allowed(paragraph, paragraph.own), ..Attributes::default() });
+        let words = attributes::written(&Attributes { title: paragraph.kind == Kind::Title, page: paragraph.page, align: paragraph.align, own: allowed(paragraph, paragraph.own), stops: paragraph.stops.clone().filter(|_| stops::takes(paragraph)), ..Attributes::default() });
         if !words.is_empty() { self.line(&format!("{{{words}}}")); }
     }
 
@@ -234,7 +235,7 @@ impl<'a> Writer<'a> {
                 let depth = paragraph.within.len();
                 let with = |other: Option<&Paragraph>| other.is_some_and(|other| shared(&other.within, &paragraph.within) == depth);
                 let alone = depth > 0 && !with(at.checked_sub(1).and_then(|at| of.paragraphs.get(at))) && !with(of.paragraphs.get(at + 1));
-                if text.is_empty() && !(alone && paragraph.kind == Kind::Body && !paragraph.page && paragraph.align == Align::Own && paragraph.own == Says::default()) { text.push_str("&nbsp;"); }
+                if text.is_empty() && !(alone && paragraph.kind == Kind::Body && !paragraph.page && paragraph.align == Align::Own && paragraph.own == Says::default() && paragraph.stops.is_none()) { text.push_str("&nbsp;"); }
                 if text.is_empty() { return; }
                 for line in text.split('\n') { self.line(line); }
             }
