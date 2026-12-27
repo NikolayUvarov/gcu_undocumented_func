@@ -1,6 +1,6 @@
 # 100005-MOB-0079 — Find when the POCO C40 boot volume loses its FAT16 chains
 
-**Type:** hardware investigation · **Owner:** MOB · **Priority:** P1 · **Status:** B145 recovered, two sectors unstable, second card pending (2026-12-26) · **Blocked by:** second-card comparison and [DRV review](requests-DRV.md#poco-c40-boot-volume-after-staging) · **Roadmap:** H / 100005 · **Constitution:** MC-12.1, MC-12.2, MC-12.3
+**Type:** hardware investigation · **Owner:** MOB · **Priority:** P1 · **Status:** B145 recovered, 16 GB spare passed reader test, handset comparison pending (2026-12-27) · **Blocked by:** second-card comparison and [DRV review](requests-DRV.md#poco-c40-boot-volume-after-staging) · **Roadmap:** H / 100005 · **Constitution:** MC-12.1, MC-12.2, MC-12.3
 
 ## Problem
 
@@ -101,6 +101,16 @@ Do not count this as a successful remote update or a cold power cycle.
 [The 92 differing sector pairs](../docs/boards/poco-c40-journal.md#localising-the-divergent-sectors)
 have identical ranges on both reads. Check these ranges against the
 baseline at each step. A spare test card was unavailable on 2026-12-26.
+
+## Replacement check, 2026-12-27
+
+[The candidate returned inconsistent bytes at the same addresses](../docs/boards/poco-c40-journal.md#rejected-replacement-card-2026-12-27)
+during read-only testing in the USB reader. Do not use it as a control.
+B145 remains on its original card.
+
+[A separate 16 GB spare passed the reader test](../docs/boards/poco-c40-journal.md#spare-card-reader-test-2026-12-27)
+with 3,728 distinct 4 MiB blocks. No MIND layout was written. The
+comparison on the phone and the cold boot checks remain pending.
 
 ## Related
 

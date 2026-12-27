@@ -143,3 +143,64 @@ contents. The comparison cannot tell which side of each pair changed,
 how large a write was or who made it. Compare the three ranges against
 the same card's own baseline after each stage in MOB-0079. Include
 3484–3485 separately to check short-read stability.
+
+## Rejected replacement card, 2026-12-27
+
+Before changing the handset, LEG9 examined an exFAT card in a USB
+reader. Windows reported 134,218,776,576 bytes, 512 bytes per sector.
+The volume started at LBA 2048. Only one of nine visible VDI file
+entries returned the signature 0xBEDA107F at byte 64. No write was
+issued to the card. A second check used a read-only volume handle,
+with offsets (LBA minus 2048) multiplied by 512.
+
+Read 256 sectors from each of 2097152, 3145728, 4194304, 5242880
+and 6291456 in turn. Immediately after each such read, read the
+same target range and count distinct SHA-256 digests at that target.
+For single-sector reads repeat the sequence three times.
+
+| Target LBA | Length | Distinct results / reads |
+| --- | --- | --- |
+| 8042240 | 128 KiB | 1 / 5 |
+| 8042496 | 128 KiB | 5 / 5 |
+| 16000000, 64000000, 128000000, 256000000 | 128 KiB each | 5 / 5 at each |
+| 8042494, 8042495 | 512 bytes each | 1 / 15 at each |
+| 8042496 | 512 bytes | 7 / 15 |
+
+The boundary coincides with a 2026-12-09 Orange Pi 4 Pro F3 8.0
+probe reporting 8,042,496 usable sectors out of 262,146,048 and
+type limbo (local f3probe.log SHA-256
+`366ea8431fab910d00200d5c32c121d1570f1ffcf73920bd2265e4197e38afbb`).
+The reader did not establish card identity across hosts. The lower
+range has not been certified. Reject this candidate even for a smaller
+partition. It was never used in the POCO comparison and explains
+nothing about the fault on the installed card.
+
+## Spare card reader test, 2026-12-27
+
+A separate 15,000 MiB card (15,728,640,000 bytes) in the LEG9 USB
+reader had one FAT32 volume, starting at LBA 31048. Windows reported
+15,648,227,328 data bytes with 8 KiB clusters. The test left the
+partition table and format in place.
+
+From 17:26 to 17:59 in Tashkent, a local PowerShell / .NET test wrote
+3,728 distinct 4 MiB blocks of random data with a block index. The
+reference SHA-256 list stayed on the PC. The writer used 29 files of
+512 MiB and one of 64 MiB, flushing each to disk. After the final
+flush the reader opened the files in reverse order with
+`FILE_FLAG_NO_BUFFERING` and compared each block with its reference.
+
+| Measurement | Result |
+| --- | --- |
+| Data checked | 15,636,365,312 bytes, 99.92% of FAT32 data space |
+| Write including generation and hashing | 1,148.2 seconds, 12.99 MiB/s |
+| Read including verification | 758.8 seconds, 19.65 MiB/s |
+| Mismatches | 0 of 3,728 |
+
+Before the write and after removing only the test files, three passes
+over 72 ranges of 128 KiB agreed within each run. Both FATs matched
+and the boot sector matched its backup. Free space returned to
+15,648,202,752 bytes. Local run log SHA-256
+`787879d17c1f621853bfeb67a2a7462b9317d4f9e0749ad7ea45a597dcc97644`.
+This qualifies a candidate for the comparison in MOB-0079. Unallocated
+space outside the volume, persistence across power loss, the JR510
+controller and booting MIND were outside this test.
