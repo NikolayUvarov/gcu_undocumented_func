@@ -235,8 +235,8 @@ impl Flow {
         let mut shaded = sides.clone();
         let (left, room) = if paragraph.kind == Kind::Code { shaded.push(Side { x, wide, colour: SHADE }); (x + PAD, (wide - 2 * PAD).max(POINT)) } else { (x, wide) };
         let mut text = Text::new(set, nth, self.place.small, room);
-        text.lay(set, room, first, align, fonts);
         text.stand = stand;
+        text.lay(set, room, first, align, fonts);
         let text = Rc::new(text);
         let count = text.lines.len();
         if paragraph.kind == Kind::Code { self.ready.push_back(Piece::space(PAD, shaded.clone(), true)); }
@@ -265,8 +265,8 @@ pub fn widths(set: &Setting, place: &Place, fonts: &mut Fonts) -> (i32, i32) {
             at += 1;
             if unseen(paragraph) { continue; }
             let text = Text::new(set, at - 1, place.small, inner.wide);
-            let own = text.widths(set, fonts);
             let [left, right, first] = set_in(set, paragraph, paragraph.align);
+            let own = text.widths(set, [left, first.max(-left)], fonts);
             let more = left + right + first.max(0);
             if paragraph.kind == Kind::Code { (own.0.min(own.1) + 2 * PAD, own.1 + 2 * PAD) } else { (own.0 + more, own.1 + more) }
         };

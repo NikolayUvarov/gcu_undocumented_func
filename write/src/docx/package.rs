@@ -6,6 +6,7 @@ use super::{blank, numbering, Around, Relation, Relations};
 use crate::office::xml::{added, escaped, first, past, usual, Spaces};
 use crate::office::GENERATOR;
 use crate::pictures::Part;
+use crate::stops::STEP;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -131,23 +132,21 @@ impl Texts {
         while let Some(event) = reader.next() { if let Event::Start(tag) = event { if tag.name == b"w:trackRevisions" { return !matches!(owned(&tag, "val").as_str(), "0" | "false" | "off"); } } }
         false
     }
-    /// The settings that say so, or that they are not; none if the file says that already, or has some that cannot be read.
-    pub fn told(&self, recording: bool) -> Option<String> {
-        if recording == self.recording() || self.settings.is_empty() && !self.names.settings.is_empty() { return None; }
-        let old = if first(&self.settings).is_none_or(|root| root.empty) { format!("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<w:settings xmlns:w=\"{}\"></w:settings>", spaces(self.strict)[0].1) } else { sifted(&self.settings, b"trackRevisions", |_, _| Some(String::new())) };
-        if !recording { return Some(old); }
-        // It stands after all of these.
-        let mut reader = Reader::new(old.as_bytes());
-        let (mut at, mut deep) = (None, 0usize);
-        while let Some(event) = reader.next() {
-            match event {
-                Event::Start(tag) if tag.empty => if deep == 1 && BEFORE.contains(&local(tag.name)) { at = Some(reader.at()); },
-                Event::Start(_) => { deep += 1; if deep == 1 { at = Some(reader.at()); } }
-                Event::End(name) => { deep = deep.saturating_sub(1); if deep == 1 && BEFORE.contains(&local(name)) { at = Some(reader.at()); } }
-                _ => {}
-            }
-        }
-        at.map(|at| [&old[..at], "<w:trackRevisions/>", &old[at..]].concat())
+    /// How far tabs go that no stop is said for (17.15.1.25).
+    pub fn step(&self) -> u16 {
+        let mut reader = Reader::new(self.settings.as_bytes());
+        while let Some(event) = reader.next() { if let Event::Start(tag) = event { if tag.name == b"w:defaultTabStop" { return said(&tag, "val").and_then(|n| n.trim().parse::<f32>().ok()).map(|n| super::looks::tenths(n) as u16).filter(|step| STEP.contains(step)).unwrap_or(HALF); } } }
+        HALF
+    }
+    /// The settings that say so, or that they are not, and how far tabs go; none if the file says that already, or has some that
+    /// cannot be read.
+    pub fn told(&self, recording: bool, step: u16) -> Option<String> {
+        let (turned, stepped) = (recording != self.recording(), step != self.step());
+        if !(turned || stepped) || self.settings.is_empty() && !self.names.settings.is_empty() { return None; }
+        let mut all = if first(&self.settings).is_none_or(|root| root.empty) { format!("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<w:settings xmlns:w=\"{}\"></w:settings>", spaces(self.strict)[0].1) } else { self.settings.clone() };
+        if turned { all = setting(all, b"trackRevisions", if recording { "<w:trackRevisions/>" } else { "" })?; }
+        if stepped { all = setting(all, b"defaultTabStop", &format!("<w:defaultTabStop w:val=\"{}\"/>", super::looks::in_twips(step as i16)))?; }
+        Some(all)
     }
 
     /// What they say of the text.
@@ -157,12 +156,33 @@ impl Texts {
     }
 }
 
-/// The settings that stand before that of recorded changes (ECMA-376-1, 17.15.1.78 CT_Settings).
-const BEFORE: [&[u8]; 31] = [
+// The settings with one of them said so, or not at all.
+fn setting(old: String, name: &[u8], whole: &str) -> Option<String> {
+    let old = sifted(&old, name, |_, _| Some(String::new()));
+    if whole.is_empty() { return Some(old); }
+    // It stands after all of these.
+    let before = BEFORE.iter().position(|other| *other == name).map_or(&BEFORE[..], |nth| &BEFORE[..nth]);
+    let mut reader = Reader::new(old.as_bytes());
+    let (mut at, mut deep) = (None, 0usize);
+    while let Some(event) = reader.next() {
+        match event {
+            Event::Start(tag) if tag.empty => if deep == 1 && before.contains(&local(tag.name)) { at = Some(reader.at()); },
+            Event::Start(_) => { deep += 1; if deep == 1 { at = Some(reader.at()); } }
+            Event::End(name) => { deep = deep.saturating_sub(1); if deep == 1 && before.contains(&local(name)) { at = Some(reader.at()); } }
+            _ => {}
+        }
+    }
+    at.map(|at| [&old[..at], whole, &old[at..]].concat())
+}
+
+/// How far tabs go in a file that does not say it: half an inch.
+const HALF: u16 = 127;
+/// The settings that stand before that of the way of tabs, with that of recorded changes among them (ECMA-376-1, 17.15.1.78 CT_Settings).
+const BEFORE: [&[u8]; 38] = [
     b"writeProtection", b"view", b"zoom", b"removePersonalInformation", b"removeDateAndTime", b"doNotDisplayPageBoundaries", b"displayBackgroundShape", b"printPostScriptOverText", b"printFractionalCharacterWidth",
     b"printFormsData", b"embedTrueTypeFonts", b"embedSystemFonts", b"saveSubsetFonts", b"saveFormsData", b"mirrorMargins", b"alignBordersAndEdges", b"bordersDoNotSurroundHeader", b"bordersDoNotSurroundFooter",
     b"gutterAtTop", b"hideSpellingErrors", b"hideGrammaticalErrors", b"activeWritingStyle", b"proofState", b"formsDesign", b"attachedTemplate", b"linkStyles", b"stylePaneFormatFilter", b"stylePaneSortMethod",
-    b"documentType", b"mailMerge", b"revisionView",
+    b"documentType", b"mailMerge", b"revisionView", b"trackRevisions", b"doNotTrackMoves", b"doNotTrackFormatting", b"documentProtection", b"autoFormatOverride", b"styleLockTheme", b"styleLockQFSet",
 ];
 
 const KINDS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/";

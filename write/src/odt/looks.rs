@@ -3,10 +3,13 @@ use super::styles::{inches, parts, Parts};
 use crate::doc::Align;
 use crate::office::colour;
 use crate::office::looks::{Own, Put, Puts};
-use crate::office::xml::{children, put, text, value, Attributes};
+use crate::office::xml::{added, attributes, children, first, inside, put, text, value, Attributes};
+use crate::stops::{self, Lead, Side, Stop, MOST};
 use crate::styles::{millimetres, points, Font, Line, Says};
 use alloc::format;
 use alloc::string::String;
+use alloc::vec::Vec;
+use core::ops::Range;
 use mind::xml::{local, Event, Reader};
 
 /// What names a font.
@@ -25,6 +28,61 @@ fn part(text: &str) -> Option<f32> { text.trim().strip_suffix('%')?.trim().parse
 pub fn size(text: &str) -> Option<u16> { if text.contains('%') { None } else { Some(twips(text)) } }
 fn twips(text: &str) -> u16 { (inches(text) * 1440.0 + 0.5).clamp(0.0, 60_000.0) as u16 }
 fn tenths(text: &str) -> i16 { let n = inches(text) * 254.0; (n + if n < 0.0 { -0.5 } else { 0.5 }).clamp(-30_000.0, 30_000.0) as i16 }
+
+/// Its stops of tabs, if it says any or that there are none.
+pub fn stops(parts: &Parts) -> Option<Vec<Stop>> {
+    let (_, all) = children(&parts.inside).into_iter().find(|(name, _)| *name == "style:tab-stops")?;
+    Some(children(inside(all)).into_iter().filter(|(name, _)| *name == "style:tab-stop").take(MOST).filter_map(|(_, whole)| {
+        let own = attributes(&first(whole)?);
+        let side = match value(&own, "style:type") { Some("center") => Side::Middle, Some("right") => Side::Right, Some("char") => Side::Point, _ => Side::Left };
+        let lead = match (value(&own, "style:leader-style"), value(&own, "style:leader-text").and_then(|text| text.chars().next())) {
+            (None | Some("none"), _) => Lead::None,
+            (_, Some('.')) | (Some("dotted"), None) => Lead::Dots,
+            (_, Some('-' | '\u{2013}' | '\u{2010}')) | (Some("dash" | "long-dash"), None) => Lead::Dashes,
+            (_, Some('·')) => Lead::Middle,
+            (_, Some(' ')) => Lead::None,
+            _ => Lead::Line,
+        };
+        Some(Stop { at: tenths(value(&own, "style:position")?), side, lead })
+    }).collect())
+}
+/// A paragraph that has just these; `point`: the sign in its numbers.
+pub fn led(within: &mut String, stops: &[Stop], point: char) {
+    unled(within);
+    let mut all = String::from("<style:tab-stops>");
+    for stop in stops {
+        let side = match stop.side { Side::Left => String::new(), Side::Middle => " style:type=\"center\"".into(), Side::Right => " style:type=\"right\"".into(), Side::Point => format!(" style:type=\"char\" style:char=\"{point}\"") };
+        let lead = match stop.lead { Lead::None => "", Lead::Dots => " style:leader-style=\"dotted\" style:leader-text=\".\"", Lead::Dashes => " style:leader-style=\"dash\" style:leader-text=\"-\"", Lead::Line => " style:leader-style=\"solid\" style:leader-text=\"_\"", Lead::Middle => " style:leader-style=\"dotted\" style:leader-text=\"·\"" };
+        all.push_str(&format!("<style:tab-stop style:position=\"{}mm\"{side}{lead}/>", millimetres(stop.at)));
+    }
+    // They stand before all that a paragraph's properties may have beside them.
+    within.insert_str(0, &(all + "</style:tab-stops>"));
+}
+/// One that says nothing of them.
+pub fn unled(within: &mut String) { if within.contains("tab-stops") { *within = children(within).into_iter().filter(|(name, _)| *name != "style:tab-stops").map(|(_, whole)| whole).collect(); } }
+
+/// How far tabs go in a file that no stop is said for, by its styles; and the styles that say so.
+pub fn step(xml: &str) -> u16 { told(xml).and_then(|(_, parts)| value(&parts.block, STEP).map(tenths)).map(|step| step as u16).filter(|step| stops::STEP.contains(step)).unwrap_or(stops::USUAL) }
+pub fn stepped(xml: &str, step: u16) -> String {
+    let said = millimetres(step as i16) + "mm";
+    match told(xml) {
+        Some((range, mut parts)) => { put(&mut parts.block, STEP, &said); [&xml[..range.start], &whole("default-style", &parts), &xml[range.end..]].concat() }
+        None => added(xml, "office:styles", "", &format!("<style:default-style style:family=\"paragraph\"><style:paragraph-properties {STEP}=\"{said}\"/></style:default-style>")),
+    }
+}
+const STEP: &str = "style:tab-stop-distance";
+// Where a file says what is so in all paragraphs.
+fn told(xml: &str) -> Option<(Range<usize>, Parts)> {
+    let mut reader = Reader::new(xml.as_bytes());
+    while let Some(event) = reader.next() {
+        let (Event::Start(tag), from) = (event, reader.start) else { continue };
+        if local(tag.name) == b"automatic-styles" { break; }
+        if local(tag.name) != b"default-style" { continue; }
+        let parts = parts(&mut reader, xml, &tag);
+        if value(&parts.own, "style:family") == Some("paragraph") { return Some((from..reader.at(), parts)); }
+    }
+    None
+}
 
 /// What a style says itself; its font is not known by its kind yet.
 pub fn own(parts: &Parts) -> Own {
@@ -111,8 +169,11 @@ fn styled(mut parts: Parts, more: &Put) -> String {
         // A colour of the theme would come before it.
         parts.within = children(&parts.within).into_iter().filter(|(name, _)| !name.ends_with("char-complex-color")).map(|(_, whole)| whole).collect();
     }
+    whole("style", &parts)
+}
+fn whole(name: &str, parts: &Parts) -> String {
     let element = |name: &str, own: &Attributes, inside: &str| if own.is_empty() && inside.is_empty() { String::new() } else { format!("<style:{name}{}>{inside}</style:{name}>", text(own)) };
-    format!("<style:style{}>{}{}{}</style:style>", text(&parts.own), element("paragraph-properties", &parts.block, &parts.inside), element("text-properties", &parts.words, &parts.within), parts.rest)
+    format!("<style:{name}{}>{}{}{}</style:{name}>", text(&parts.own), element("paragraph-properties", &parts.block, &parts.inside), element("text-properties", &parts.words, &parts.within), parts.rest)
 }
 
 /// The styles of a file with more said in some of them.

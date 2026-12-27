@@ -60,6 +60,8 @@ mod comments;
 mod containers;
 #[path = "../write/src/paper.rs"]
 mod paper;
+#[path = "../write/src/stops.rs"]
+mod stops;
 #[path = "../write/src/styles.rs"]
 mod styles;
 #[path = "../write/src/usual.rs"]
@@ -832,7 +834,7 @@ fn shown() {
     let path = std::env::var("MIND_FILE").unwrap();
     let bytes = std::fs::read(&path).unwrap();
     let document = if path.ends_with(".odt") { opened(&bytes).unwrap() } else { blocks::read(core::str::from_utf8(&bytes).unwrap()).unwrap() };
-    for paragraph in &document.paragraphs { println!("{:?} {:?} align={:?} page={} face={:?} origin={:?}\n    {:?}", paragraph.kind, paragraph.within, paragraph.align, paragraph.page, document.get(paragraph.face), paragraph.origin.map(|o| (o.block, o.nth)), paragraph.text()); for (range, look) in paragraph.rich.spans() { println!("        {range:?} {:x} {:?} {:?} {:?} {:?} {:?}", look.marks, look.colour, look.behind, document.get(look.link), document.get(look.object), document.get(look.face)); } }
+    for paragraph in &document.paragraphs { println!("{:?} {:?} align={:?} page={} face={:?} origin={:?}\n    {:?}", paragraph.kind, paragraph.within, paragraph.align, paragraph.page, document.get(paragraph.face), paragraph.origin.map(|o| (o.block(), o.nth())), paragraph.text()); for (range, look) in paragraph.rich.spans() { println!("        {range:?} {:x} {:?} {:?} {:?} {:?} {:?}", look.marks, look.colour, look.behind, document.get(look.link), document.get(look.object), document.get(look.face)); } }
     println!("beside {:?}\nfragile {:?}", document.source.beside, document.source.fragile);
     if let Ok(to) = std::env::var("MIND_TO") {
         let written = odt::write(&document, None, NONE).unwrap();

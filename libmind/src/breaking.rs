@@ -83,12 +83,13 @@ impl Measured {
 pub struct Room { pub first: i32, pub other: i32 }
 impl Room { fn of(&self, from: usize) -> i32 { if from == 0 { self.first } else { self.other } } }
 
-/// Places are added where a word without any is wider than a line.
+/// Places are added where a word without any is wider than a line: than the first one only if it begins with that.
 pub fn sure(text: &[char], cuts: Vec<Cut>, m: &Measured, room: Room) -> Vec<Cut> {
-    let (room, length) = (room.first.min(room.other).max(1), text.len());
+    let length = text.len();
     let (mut all, mut from) = (Vec::with_capacity(cuts.len() + 1), 0);
     for cut in cuts.into_iter().chain([Cut { end: length, next: length, hyphen: false }]) {
-        while m.width(from, cut) > room && from + 1 < cut.end {
+        while m.width(from, cut) > room.of(from).max(1) && from + 1 < cut.end {
+            let room = room.of(from).max(1);
             let fits = m.x[from..cut.end].partition_point(|&x| x - m.x[from] <= room);
             let mut end = (from + fits.saturating_sub(1)).clamp(from + 1, cut.end - 1);
             // A mark stays with the letter before it.

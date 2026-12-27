@@ -1,9 +1,10 @@
 //! The styles of a `.docx` file, and what a paragraph and words are by them and by what is said of the paragraph or the words
 //! themselves: `raw` is what stands in their `w:pPr` and `w:rPr`.
-use super::looks::{self, ground, Letters};
+use super::looks::{self, ground, Letters, Tabs};
 use crate::doc::*;
 use crate::office::looks::{Book, Names, One, Own, Puts};
-use crate::office::own::Stood;
+use crate::office::own::{Counted, Stood};
+pub use crate::office::xml::inside;
 use crate::office::xml::{children, escaped, first, past};
 use crate::office::{colour, Says};
 use crate::styles::{BODY, CODE as CODES, HEADING, QUOTE, TITLE};
@@ -69,7 +70,7 @@ impl Set {
                     set.ruled = Some(matches!(sides[..], ["w:top"] | ["w:bottom"]));
                     set.odd |= !sides.is_empty();
                 }
-                "w:framePr" | "w:shd" | "w:tabs" | "w:textDirection" => set.odd = true,
+                "w:framePr" | "w:shd" | "w:textDirection" => set.odd = true,
                 _ => {}
             }
         }
@@ -78,12 +79,6 @@ impl Set {
     fn or(self, base: Set) -> Set {
         Set { list: self.list.or(base.list), level: self.level.or(base.level), align: self.align.or(base.align), page: self.page.or(base.page), outline: self.outline.or(base.outline), room: self.room.or(base.room), before: self.before.or(base.before), close: self.close.or(base.close), left: self.left.or(base.left), ruled: self.ruled.or(base.ruled), odd: self.odd }
     }
-}
-
-/// What stands in an element.
-pub fn inside(whole: &str) -> &str {
-    let mut reader = Reader::new(whole.as_bytes());
-    match reader.next() { Some(Event::Start(tag)) if !tag.empty => { let from = reader.at(); let to = whole.rfind("</").filter(|&to| to >= from).unwrap_or(whole.len()); &whole[from..to] } _ => "" }
 }
 
 /// What is said of words.
@@ -146,7 +141,7 @@ pub struct Dress {
 pub enum Family { Paragraph, Words, Other }
 
 #[derive(Clone, Default)]
-struct Style { name: String, based: String, set: Set, words: Words, own: Own, kind: Kind, quote: bool, /** What its words look like, with those it is based on. */ look: Says, hidden: Option<bool>, link: bool }
+struct Style { name: String, based: String, set: Set, words: Words, own: Own, tabs: Tabs, kind: Kind, quote: bool, /** What its words look like, with those it is based on. */ look: Says, hidden: Option<bool>, link: bool }
 
 #[derive(Default)]
 pub struct Styles {
@@ -236,7 +231,7 @@ impl Styles {
             let val = || first(whole).map_or(String::new(), |tag| owned(&tag, "val"));
             match name { "w:name" => style.name = val().to_lowercase(), "w:basedOn" => style.based = val(), "w:pPr" => { block = inside(whole); style.set = Set::of(block).0; } "w:rPr" => { words = inside(whole); style.words = Words::of(words, &self.letters); } _ => {} }
         }
-        if family == Family::Paragraph { style.own = looks::own(block, words); }
+        if family == Family::Paragraph { style.own = looks::own(block, words); looks::stops(block, &mut style.tabs); }
         if family == Family::Paragraph && matches!(said(tag, "default"), Some("1" | "true" | "on")) { self.usual = id.clone(); }
         self.names.entry((family, style.name.clone())).or_insert(id.clone());
         self.all.entry((family, id)).or_insert(style);
@@ -311,11 +306,17 @@ impl Styles {
         (name, sort)
     }
     /// What a paragraph of which this is said is in the file.
-    pub fn stood(&self, raw: &str) -> Stood {
+    pub fn stood(&self, raw: &str, numbers: &Numbers) -> Stood {
         let (set, _) = Set::of(raw);
         let (name, _) = self.of(raw);
         let words = children(raw).into_iter().find(|(name, _)| *name == "w:rPr").map_or("", |(_, whole)| inside(whole));
-        Stood { own: looks::own(raw, words), close: set.close.or(self.get(Family::Paragraph, &name).and_then(|style| style.set.close)).unwrap_or(false), name }
+        Stood { own: looks::own(raw, words), close: set.close.or(self.get(Family::Paragraph, &name).and_then(|style| style.set.close)).unwrap_or(false), stops: { let mut tabs = self.tabs(&name); looks::stops(raw, &mut tabs); looks::stand(&tabs) }, counted: Counted::Text(looks::tenths(self.dress(raw, numbers).left as f32)), name }
+    }
+    /// The stops of a style, with those it is based on.
+    pub fn tabs(&self, name: &str) -> Tabs {
+        let mut next = self.get(Family::Paragraph, name);
+        let chain: Vec<&Style> = core::iter::from_fn(|| { let style = next?; next = self.get(Family::Paragraph, &style.based).filter(|_| !style.based.is_empty()); Some(style) }).take(BASED).collect();
+        chain.into_iter().rev().fold(Tabs::new(), |mut all, style| { all.extend(style.tabs.iter().map(|(at, what)| (*at, *what))); all })
     }
     /// The style of each kind by its name, whatever the text has.
     pub fn standard(&self) -> Names {

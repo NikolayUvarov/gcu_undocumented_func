@@ -333,7 +333,7 @@ fn any_paper_goes_through_every_file() {
         let mut document = random::any(seed);
         document.paper = paper;
         let text = writing::write(&document).text;
-        assert_eq!(blocks::read(&text).unwrap().paper, paper, "seed {seed}: {}", text.lines().nth(1).unwrap());
+        assert_eq!(blocks::read(&text).unwrap().paper, paper, "seed {seed}: {}", text.lines().take(12).collect::<Vec<_>>().join("\n"));
         for format in [Format::Odt, Format::Docx] {
             let written = files::written(&document, format, None, &|_, _| None).unwrap();
             let again = files::read_named(&written.bytes, files::Named::of(files::end(format))).unwrap().0;

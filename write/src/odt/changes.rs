@@ -74,7 +74,7 @@ pub fn named<'a>(text: &'a str, what: &'a str) -> impl Iterator<Item = &'a str> 
 /// The blocks a change goes on from one to another: they stay as the file has them only together.
 pub fn linked<'a>(blocks: &[Block], body: impl Iterator<Item = &'a Paragraph>, intact: &mut BTreeSet<usize>) {
     let body: Vec<&Paragraph> = body.collect();
-    let next: BTreeMap<usize, Option<usize>> = body.iter().enumerate().filter_map(|(at, p)| { let block = p.origin?.block; let next = body.get(at + 1).map(|next| next.origin.map(|origin| origin.block)); (next != Some(Some(block))).then_some((block, next.flatten())) }).collect();
+    let next: BTreeMap<usize, Option<usize>> = body.iter().enumerate().filter_map(|(at, p)| { let block = p.origin?.block(); let next = body.get(at + 1).map(|next| next.origin.map(|origin| origin.block())); (next != Some(Some(block))).then_some((block, next.flatten())) }).collect();
     // Which block comes after one that a change goes on past.
     let mut along: Vec<(usize, usize)> = Vec::new();
     let mut last = None;
@@ -83,7 +83,7 @@ pub fn linked<'a>(blocks: &[Block], body: impl Iterator<Item = &'a Paragraph>, i
     loop {
         let count = intact.len();
         let beside = |pair: &[&Paragraph], intact: &mut BTreeSet<usize>| if pair[0].end != 0 {
-            let of = |p: &Paragraph, intact: &BTreeSet<usize>| p.origin.map(|origin| origin.block).filter(|block| intact.contains(block));
+            let of = |p: &Paragraph, intact: &BTreeSet<usize>| p.origin.map(|origin| origin.block()).filter(|block| intact.contains(block));
             if let (Some(one), None) | (None, Some(one)) = (of(pair[0], intact), of(pair[1], intact)) { intact.remove(&one); }
         };
         let link = |&(one, other): &(usize, usize), intact: &mut BTreeSet<usize>| if !(intact.contains(&one) && intact.contains(&other) && next.get(&one) == Some(&Some(other))) { intact.remove(&one); intact.remove(&other); };
@@ -419,7 +419,7 @@ pub fn folded(fitted: &Fitted, groups: &[Group], text: &str) -> Folded {
     let mut notes = BTreeMap::new();
     for (id, range) in &fitted.notes {
         let begins = folder.out.len();
-        let raw = of.paragraphs[range.clone()].first().is_some_and(|p| p.origin.is_some_and(|origin| fitted.intact.contains(&origin.block)));
+        let raw = of.paragraphs[range.clone()].first().is_some_and(|p| p.origin.is_some_and(|origin| fitted.intact.contains(&origin.block())));
         if raw { folder.out.extend_from_slice(&of.paragraphs[range.clone()]); } else {
             let way = of.paragraphs[..fitted.body].iter().position(|p| p.rich.runs.iter().any(|run| run.look.object == *id)).and_then(|at| groups.iter().find(|group| group.range.contains(&at))).map_or(Way::Kept, |group| group.way);
             folder.story(range.clone(), &|_| way);

@@ -55,7 +55,7 @@ pub fn parsed(content: String, parts: &[Range<usize>; 3], around: &Around) -> Re
     let inside = |file: &str| ["<w:ins ", "<w:del ", "<w:moveFrom ", "<w:moveTo "].iter().any(|one| file.contains(one));
     let kept = if inside(&content) { document.things.iter().filter(|thing| matches!(thing, Thing::Kept(kept) if inside(&kept.file))).count() } else { 0 };
     if kept > 0 { beside.push(("changes in contents, pictures and other things that are kept as they are".into(), kept)); }
-    if odd > 0 { beside.push(("paragraphs with lines around them, shading or tabs of their own".into(), odd)); }
+    if odd > 0 { beside.push(("paragraphs with lines around them or shading".into(), odd)); }
     (document.source.format, document.source.beside, document.source.text) = (Format::Docx, beside, content);
     document.source.ahead.extend([parts[1].clone(), parts[2].clone()]);
     Ok(document)
@@ -215,7 +215,7 @@ impl<'a> Reader<'a> {
             Some(last) => { last.bytes.end = bytes.end; last.whole.end = bytes.end; let before = last.paragraphs; last.paragraphs += count; (blocks.len() - 1, before) }
             None => { blocks.push(Block { whole: bytes.clone(), bytes, paragraphs: count, bullet: 0, along: false, joined: false }); (blocks.len() - 1, 0) }
         };
-        for (nth, paragraph) in self.document.paragraphs[first..].iter_mut().enumerate() { paragraph.origin = Some(Origin { block, nth: before + nth }); }
+        for (nth, paragraph) in self.document.paragraphs[first..].iter_mut().enumerate() { paragraph.origin = Some(Origin::of(block, before + nth)); }
         self.document.source.fragile.extend(self.fragile.drain(..).map(|what| (block, what)));
     }
 
@@ -405,7 +405,7 @@ impl<'a> Reader<'a> {
             let line: String = rich.spans().filter(|(_, look)| !self.document.gone(look.change)).flat_map(|(range, _)| rich.text[range].chars()).filter(|c| *c != OBJECT).map(|c| if c == HARD { '\n' } else { c }).collect();
             let more = self.code && !page;
             match self.document.paragraphs.last_mut().filter(|last| more && last.within == within) {
-                Some(last) => { last.rich.text.push('\n'); last.rich.text.push_str(&line); let len = last.rich.text.len(); last.rich.runs = alloc::vec![Run { len, look: Look::default() }]; self.coded = true; }
+                Some(last) => { last.rich.text.push('\n'); last.rich.text.push_str(&line); let len = last.rich.text.len() as u32; last.rich.runs = alloc::vec![Run { len, look: Look::default() }]; self.coded = true; }
                 None => self.document.paragraphs.push(Paragraph { kind, rich: Rich::plain(&line), within, page, face, ..Paragraph::default() }),
             }
             (self.code, self.page) = (!dress.apart && ends.is_none(), ends);

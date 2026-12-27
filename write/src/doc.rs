@@ -2,6 +2,7 @@
 //! runs of one look. Whatever a change does is a stretch of paragraphs replaced by another, so that undo needs nothing else.
 //! No system calls: tested on the host by tests/write_host.rs.
 use crate::paper::Paper;
+use crate::stops::{self, Stops};
 use crate::styles::{Font, Says, Styles, SORTS};
 use crate::usual;
 use alloc::collections::BTreeMap;
@@ -32,7 +33,7 @@ pub const OBJECT: char = '\u{FFFC}';
 pub struct Look { pub marks: u8, pub colour: Option<[u8; 3]>, pub behind: Option<[u8; 3]>, /** Its own letters, if they are not its kind's: serif or sans; those of one width are `CODE`. */ pub font: Option<Font>, /** Their size in 20ths of a point. */ pub size: Option<u16>, /** The thing that is its link. */ pub link: Id, /** The thing an `OBJECT` is. */ pub object: Id, /** The styles its file gives it: a `Thing::Style`. */ pub face: Id, /** The comments it has: a `Thing::Said`. */ pub said: Id, /** What was done to it and is not settled yet: a `Thing::Change`. */ pub change: Id }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Run { pub len: usize, pub look: Look }
+pub struct Run { pub len: u32, pub look: Look }
 
 /// What a text points to: a link, or an object in it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -131,7 +132,12 @@ pub enum Kind { #[default] Body, Title, Heading(u8), /** Lines as they are, `SOF
 
 /// Where a paragraph was read: the block of the file, and which of the block's paragraphs it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Origin { pub block: usize, pub nth: usize }
+pub struct Origin { block: u32, nth: u32 }
+impl Origin {
+    pub fn of(block: usize, nth: usize) -> Self { Self { block: block as u32, nth: nth as u32 } }
+    pub fn block(self) -> usize { self.block as usize }
+    pub fn nth(self) -> usize { self.nth as usize }
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Paragraph {
@@ -144,6 +150,8 @@ pub struct Paragraph {
     pub page: bool,
     /// What else it says of itself that its kind does not have so: `styles::allowed`.
     pub own: Says,
+    /// Where its tabs lead to: `stops::takes`.
+    pub stops: Stops,
     /// What a program's text is said to be written in.
     pub info: String,
     /// None once it was changed: it is then written anew.
@@ -215,13 +223,13 @@ impl Rich {
     pub fn push(&mut self, text: &str, look: Look) {
         if text.is_empty() { return; }
         self.text.push_str(text);
-        match self.runs.last_mut() { Some(run) if run.look == look => run.len += text.len(), _ => self.runs.push(Run { len: text.len(), look }) }
+        match self.runs.last_mut() { Some(run) if run.look == look => run.len += text.len() as u32, _ => self.runs.push(Run { len: text.len() as u32, look }) }
     }
 
     /// The runs with the bytes each takes.
     pub fn spans(&self) -> impl Iterator<Item = (Range<usize>, Look)> + '_ {
         let mut at = 0;
-        self.runs.iter().map(move |run| { let from = at; at += run.len; (from..at, run.look) })
+        self.runs.iter().map(move |run| { let from = at; at += run.len as usize; (from..at, run.look) })
     }
 
     /// The look of the character that begins at `at`.
@@ -409,7 +417,7 @@ impl Document {
         });
         // Whether a kind's words are bold counts if one of the two says that its own are not.
         let whole = (a.own.bold, a.own.italic) != (b.own.bold, b.own.italic);
-        frames && (a.end == 0 && b.end == 0 || self.change(a.end) == other.change(b.end)) && (a.kind, &a.info, &a.rich.text) == (b.kind, &b.info, &b.rich.text) && (a.page == b.page && a.own.page == b.own.page || usual::begins(&self.styles, a) == usual::begins(&other.styles, b)) && usual::side(&self.styles, a) == usual::side(&other.styles, b) && (a.own == b.own || usual::said(&self.styles, a) == usual::said(&other.styles, b))
+        frames && (a.end == 0 && b.end == 0 || self.change(a.end) == other.change(b.end)) && (a.kind, &a.info, &a.rich.text) == (b.kind, &b.info, &b.rich.text) && (a.page == b.page && a.own.page == b.own.page || usual::begins(&self.styles, a) == usual::begins(&other.styles, b)) && usual::side(&self.styles, a) == usual::side(&other.styles, b) && (a.own == b.own || usual::said(&self.styles, a) == usual::said(&other.styles, b)) && stops::alike(a, b)
             && self.dressed(a, whole).eq(other.dressed(b, whole)) && self.said_alike(&a.rich, other, &b.rich, pairs)
     }
 

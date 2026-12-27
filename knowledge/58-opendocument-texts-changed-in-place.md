@@ -103,6 +103,14 @@ Measured with LibreOffice 24.2.7 on small files of Liberation Serif at 12 points
   parts too (`style:rel-column-width`), which are the same shares in all of them. 271 are as wide as the text (`table:align="margins"`), 143 stand at the left, 3 in the middle; 71 say a part of the text's width (`style:rel-width`).
   `style:use-optimal-column-width` is in none.
 - A table that says both `style:width` and `style:rel-width` is one of that part of the text's width for LibreOffice 24.2.7: saved again it says the part alone. 457 tables in 169 files were given other widths and places, and none was lost when the files were read again.
+- **Tab stops** (2026-12-27, [258-APP-0361](../issues-done/258-APP-0361-tab-stops.done)), tried with small files in LibreOffice 24.2.7, whose PDF files were read by `pdftotext -bbox`:
+  - **From where they are counted** is said by `TabsRelativeToIndent` in the settings. `true`, or nothing: from the paragraph's left indent. With an indent of 30 mm a stop at 50 mm is 80 mm from the text's edge, and tabs without a stop go to 50, 70 and 90 mm
+    with a distance of 20 mm. `false`: from the text's edge, so to 50 mm, and to 40 and 60 mm.
+  - After the last stop of its own a paragraph's tabs go by multiples of the distance (`style:tab-stop-distance`), not by the distance from that stop.
+  - Where the first line stands out of the others, the place where those begin is a stop as well.
+  - **An empty list of stops says that there are none,** though the style it is based on has some. 48 of the 75 lists in the texts of 362 files are empty.
+  - **Rare in real files:** 139 tabs in 26 of 362 files, 47 paragraphs with tabs and stops of their own. All 23 stops there are at the right, 19 with dots.
+  - 922 paragraphs in 241 files were given other stops, and none was lost when the files were read again.
 
 ## Pandoc
 

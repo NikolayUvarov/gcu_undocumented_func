@@ -22,6 +22,7 @@ use alloc::string::String;
 use mind::numbers::Numbers;
 use mind::package::Files;
 use styles::Styles;
+use crate::styles::Styles as Looks;
 
 pub use writing::write;
 
@@ -48,9 +49,10 @@ pub fn read(bytes: &[u8]) -> Result<Document, &'static str> {
     let styles = Styles::with(&texts.styles, blank::STYLES, &document.source.text, &Default::default(), &texts.letters);
     document.source.named = named(&document, |raw| styles.of(raw), styles.standard());
     let (book, names) = (styles.book(), document.source.named.clone());
-    document.styles = book.table(&names);
+    document.styles = Looks { step: texts.step(), ..book.table(&names) };
+    let numbers = numbering::read(&texts.numbering);
     document.source.styles = document.styles;
-    single(&mut document, &[], (&book, &names), |raw| styles.stood(raw), |_, raw| styles.words(raw));
+    single(&mut document, &[], (&book, &names), |raw| styles.stood(raw, &numbers), |_, raw| styles.words(raw));
     document.recording = texts.recording();
     document.source.recording = document.recording;
     Ok(document)

@@ -57,6 +57,8 @@ mod comments;
 mod containers;
 #[path = "../write/src/paper.rs"]
 mod paper;
+#[path = "../write/src/stops.rs"]
+mod stops;
 #[path = "../write/src/styles.rs"]
 mod styles;
 #[path = "../write/src/usual.rs"]
@@ -495,7 +497,7 @@ fn sound(editor: &Editor) -> Result<(), String> {
     for (nth, paragraph) in document.paragraphs.iter().enumerate() {
         let err = |what: &str| Err(format!("{what} at {nth}: {paragraph:?}"));
         let rich = &paragraph.rich;
-        if rich.runs.iter().map(|run| run.len).sum::<usize>() != rich.text.len() || rich.runs.iter().any(|run| run.len == 0) || rich.runs.windows(2).any(|pair| pair[0].look == pair[1].look) { return err("runs"); }
+        if rich.runs.iter().map(|run| run.len as usize).sum::<usize>() != rich.text.len() || rich.runs.iter().any(|run| run.len == 0) || rich.runs.windows(2).any(|pair| pair[0].look == pair[1].look) { return err("runs"); }
         if rich.spans().any(|(range, look)| (look.object != 0) != rich.text[range.clone()].contains(OBJECT) || (look.object != 0 && document.get(look.object).is_none())) { return err("objects"); }
         if paragraph.raw() && rich.runs.iter().any(|run| run.look != Look::default()) { return err("a look in code"); }
         if paragraph.kind == Kind::Matter && nth > 0 { return err("matter"); }

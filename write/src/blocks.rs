@@ -4,6 +4,7 @@ use crate::attributes::{self, Attributes};
 use crate::doc::*;
 use crate::inline::{self, blank, folded, Context};
 use crate::paper::Paper;
+use crate::stops;
 use crate::styles::{allowed, Says, Styles};
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
@@ -542,7 +543,7 @@ pub fn read(text: &str) -> Result<Document, String> {
     crate::changes::from_markdown(&mut document);
     crate::tables::narrowed(&mut document, &BTreeMap::new());
     // Only now it is known which have no words.
-    for paragraph in &mut document.paragraphs { paragraph.own = allowed(paragraph, paragraph.own); }
+    for paragraph in &mut document.paragraphs { paragraph.own = allowed(paragraph, paragraph.own); if !stops::takes(paragraph) { paragraph.stops = None; } }
     document.source.definitions = reader.definitions.iter().zip(&reader.lines).map(|((name, to, title, line), lines)| Definition { name: name.clone(), to: to.clone(), title: title.clone(), bytes: starts[line - 1]..starts[(line - 1 + lines).min(starts.len() - 1)] }).collect();
     for paragraph in &mut document.paragraphs { paragraph.rich.text.shrink_to_fit(); paragraph.rich.runs.shrink_to_fit(); paragraph.within.shrink_to_fit(); }
     (document.source.own, document.source.recording, document.source.paper, document.source.styles) = (document.own, document.recording, document.paper, document.styles);
@@ -572,7 +573,7 @@ impl<'a, 'b> Flat<'a, 'b> {
         // What says that the file is of our own format is not shown: the document knows.
         let lines: Vec<&str> = matter.lines().filter(|line| !(self.document.own && (line.starts_with("write:") || line.starts_with(LOOKS)))).collect();
         if lines.len() <= 2 { ends = matter.len(); } else {
-            self.document.paragraphs.push(Paragraph { kind: Kind::Matter, rich: Rich::plain(&lines.join("\n")), origin: Some(Origin { block: 0, nth: 0 }), ..Paragraph::default() });
+            self.document.paragraphs.push(Paragraph { kind: Kind::Matter, rich: Rich::plain(&lines.join("\n")), origin: Some(Origin::of(0, 0)), ..Paragraph::default() });
             ends = matter.len();
             self.document.source.blocks.push(Block { bytes: 0..ends, whole: 0..ends, paragraphs: 1, bullet: 0, along: false, joined: false });
         }
@@ -585,7 +586,7 @@ impl<'a, 'b> Flat<'a, 'b> {
             let end = starts[self.nodes[at].last.min(starts.len() - 1)];
             let next = blocks.get(nth + 1).map_or(starts[starts.len() - 1], |&next| starts[self.nodes[next].first - 1]);
             let paragraphs = self.document.paragraphs.len() - first;
-            for (nth, paragraph) in self.document.paragraphs[first..].iter_mut().enumerate() { paragraph.origin = Some(Origin { block, nth }); }
+            for (nth, paragraph) in self.document.paragraphs[first..].iter_mut().enumerate() { paragraph.origin = Some(Origin::of(block, nth)); }
             let bullet = match self.nodes[at].is { Is::List(marker) => marker.sign, _ => 0 };
             self.document.source.blocks.push(Block { bytes: from..end.max(from), whole: from..next, paragraphs, bullet, along: false, joined: false });
         }
@@ -596,7 +597,7 @@ impl<'a, 'b> Flat<'a, 'b> {
         let kind = if attributes.title && kind == Kind::Body { Kind::Title } else { kind };
         // The size of an empty one is said as that of words is.
         let own = Says { size: attributes.size, ..attributes.own };
-        self.document.paragraphs.push(Paragraph { kind, rich, within: self.within.clone(), align: attributes.align, page: attributes.page, own, info, ..Paragraph::default() });
+        self.document.paragraphs.push(Paragraph { kind, rich, within: self.within.clone(), align: attributes.align, page: attributes.page, own, stops: attributes.stops.clone(), info, ..Paragraph::default() });
     }
 
     fn inside(&mut self, frame: Frame, children: &[usize]) {

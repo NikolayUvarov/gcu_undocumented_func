@@ -30,6 +30,12 @@ pub fn past(reader: &mut Reader, name: &[u8]) {
     while depth > 0 { match reader.next() { Some(Event::Start(tag)) if tag.name == name && !tag.empty => depth += 1, Some(Event::End(end)) if end == name => depth -= 1, Some(_) => {} None => return } }
 }
 
+/// What stands in an element.
+pub fn inside(whole: &str) -> &str {
+    let mut reader = Reader::new(whole.as_bytes());
+    match reader.next() { Some(Event::Start(tag)) if !tag.empty => { let from = reader.at(); let to = whole.rfind("</").filter(|&to| to >= from).unwrap_or(whole.len()); &whole[from..to] } _ => "" }
+}
+
 /// The elements that stand right in a stretch of it, by their names.
 pub fn children(xml: &str) -> Vec<(&str, &str)> {
     let (mut all, mut reader, mut depth, mut from) = (Vec::new(), Reader::new(xml.as_bytes()), 0usize, None);

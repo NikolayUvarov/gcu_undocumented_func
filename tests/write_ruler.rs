@@ -7,18 +7,18 @@ use crate::styles::Says;
 
 const SIZE: (usize, usize) = (120, 40);
 
-fn pages(text: &str) -> Screen {
+pub fn pages(text: &str) -> Screen {
     let mut s = open(text);
     (s.canvas, s.window) = (true, true);
     sheets(&mut s, SIZE.0, SIZE.1);
     s
 }
 /// Where something is: on the ruler, or on the pages.
-fn on_ruler(s: &mut Screen, grip: Grip) -> Option<(usize, usize)> {
+pub fn on_ruler(s: &mut Screen, grip: Grip) -> Option<(usize, usize)> {
     let (left, top, wide, _) = s.area_dots();
     let desk = s.desk.as_mut().unwrap();
     // The middle of the dots that take it.
-    let y = if grip == Grip::First { 3 } else { HIGH as i32 - 3 };
+    let y = if matches!(grip, Grip::First | Grip::Stop(_)) { 3 } else { HIGH as i32 - 3 };
     let all: Vec<i32> = (0..wide as i32).filter(|&x| desk.grip(&s.editor, x, y).is_some_and(|pull| pull.grip == grip)).collect();
     all.get(all.len() / 2).map(|&x| (left + x as usize, top + y as usize))
 }
@@ -29,10 +29,10 @@ fn on_page(s: &mut Screen, grip: Grip, near: usize) -> Option<(usize, usize)> {
     let all: Vec<i32> = (0..wide as i32).filter(|&x| desk.edge_at(&s.editor, x, y).is_some_and(|pull| pull.grip == grip)).collect();
     Some((left + all[all.len() / 2] as usize, top + HIGH + y as usize))
 }
-fn down(s: &mut Screen, (x, y): (usize, usize)) -> Outcome { s.pointer_dot((x, y), POINTER_LEFT, 0, 0) }
-fn up(s: &mut Screen, (x, y): (usize, usize)) -> Outcome { s.pointer_dot((x, y), 0, 0, 0) }
+pub fn down(s: &mut Screen, (x, y): (usize, usize)) -> Outcome { s.pointer_dot((x, y), POINTER_LEFT, 0, 0) }
+pub fn up(s: &mut Screen, (x, y): (usize, usize)) -> Outcome { s.pointer_dot((x, y), 0, 0, 0) }
 /// Moves it by so many dots; what is said on the way.
-fn drag(s: &mut Screen, from: (usize, usize), by: i32) -> String {
+pub fn drag(s: &mut Screen, from: (usize, usize), by: i32) -> String {
     down(s, from);
     let to = ((from.0 as i32 + by) as usize, from.1);
     down(s, to);
@@ -41,9 +41,9 @@ fn drag(s: &mut Screen, from: (usize, usize), by: i32) -> String {
     sheets(s, SIZE.0, SIZE.1);
     said
 }
-fn ruled(s: &mut Screen, grip: Grip, by: i32) -> String { let at = on_ruler(s, grip).unwrap_or_else(|| panic!("no {grip:?}")); drag(s, at, by) }
+pub fn ruled(s: &mut Screen, grip: Grip, by: i32) -> String { let at = on_ruler(s, grip).unwrap_or_else(|| panic!("no {grip:?}")); drag(s, at, by) }
 fn own(s: &Screen, nth: usize) -> Says { s.editor.document.paragraphs[nth].own }
-fn go(s: &mut Screen, paragraph: usize) { s.editor.go(Place { paragraph, at: 0 }, false); sheets(s, SIZE.0, SIZE.1); }
+pub fn go(s: &mut Screen, paragraph: usize) { s.editor.go(Place { paragraph, at: 0 }, false); sheets(s, SIZE.0, SIZE.1); }
 fn spread(s: &Screen, nth: usize) -> Spread { s.editor.spread(nth).unwrap().0 }
 
 #[test]
@@ -231,17 +231,22 @@ fn what_is_moved_is_where_it_was_shown() {
             if s.status().contains("DIALOG=") { press(&mut s, KEY_ESC); continue; }
             if s.editor.steps().0 == steps { continue; }
             moved += 1;
-            *kinds.entry(match grip { Grip::Edge(_) => "edge".to_string(), Grip::Margin(_) => "margin".into(), other => format!("{other:?}") }).or_insert(0) += 1;
+            *kinds.entry(match grip { Grip::Edge(_) => "edge".to_string(), Grip::Stop(_) => "stop".into(), Grip::Margin(_) => "margin".into(), other => format!("{other:?}") }).or_insert(0) += 1;
             let after = s.desk.as_mut().unwrap().marks(&s.editor);
-            let now = after.grips().into_iter().find(|one| one.0 == grip).map(|one| one.1);
             let shown = guide.unwrap().x;
+            // A stop is known by where it is, so it has another name now.
+            let now = after.grips().into_iter().filter(|one| match grip { Grip::Stop(_) => matches!(one.0, Grip::Stop(_)), _ => one.0 == grip }).map(|one| one.1).min_by_key(|x| (x - shown).abs());
             // A narrow place has its own ways, a cell grows with its words, and a table that is too wide for its place is made
             // narrower; else it is so, but for tenths of a millimetre.
+            // Columns that are as wide as their words go with a stop, and so does a table in the middle or at the right.
+            let went: Vec<i32> = match (&marks.columns, &after.columns) { (Some(was), Some(now)) if matches!(grip, Grip::Stop(_)) => was.edges.iter().zip(&now.edges).map(|(was, now)| now - was).collect(), _ => Vec::new() };
             let narrow = matches!(grip, Grip::Left | Grip::Right | Grip::First) && (marks.columns.is_some() || marks.stand.is_none_or(|stand| stand.wide < long(600)));
             let cell = marks.columns.as_ref().is_some_and(|columns| columns.depth > 0 && s.editor.document.paragraphs[columns.first].within[..columns.depth].iter().any(|frame| matches!(frame, Frame::Cell(_))));
             // One in the middle or at the right that is wider than there is room stands elsewhere once it is narrower.
             let wide = marks.table != Align::Own && marks.columns.as_ref().is_some_and(|columns| columns.edges[0] - columns.room[0] < 2 || columns.room[1] - columns.edges[columns.edges.len() - 1] < 2);
-            if !narrow && !cell && !wide { assert!(now.is_some_and(|now| (now - shown).abs() <= long(6)), "seed {seed}: {grip:?} by {by}: shown at {shown}, is at {now:?}, {:?}, {:?}, {:?}\n{was}\n{}", marks.columns, after.columns, marks.table, all_said(&s)); }
+            // One that a narrower column has no room for is not seen.
+            let narrower = now.is_none() && went.iter().any(|went| *went != 0);
+            if !narrow && !cell && !wide && !narrower { assert!(now.is_some_and(|now| went.iter().chain(&[0]).any(|went| (now - shown - went).abs() <= long(6))), "seed {seed}: {grip:?} by {by}: shown at {shown}, is at {now:?}, {:?}, {:?}, {:?}\n{was}\n{}", marks.columns, after.columns, marks.table, all_said(&s)); }
             s.key(letter('u', MOD_CTRL));
             assert_eq!(all_said(&s), was, "seed {seed}: {grip:?} by {by}");
             sheets(&mut s, SIZE.0, SIZE.1);

@@ -112,6 +112,19 @@ From the 1986 files, of which 1949 could be asked (2026-12-27, [258-APP-0356](..
   of a sample as they were set. Not opened in Word.
 - **Pages beside LibreOffice's:** as many for 338 of the same 430 files, from 329. Of 35 files with more than three pages 10 are within a tenth of its number, from 11, and the median is 0.83 of it, from 0.86; the mean distance (of the logarithms) is 0.319, from 0.331. Those looked at (`0212`, `0231`, `0523`, `1168`) differ by the widths of a table's columns, the heights of its cells and the two points above.
 
+**Tab stops** (2026-12-27, [258-APP-0361](../issues-done/258-APP-0361-tab-stops.done)), from 1972 `.docx` files:
+
+- **How many:** 3078 tabs in 123 files, 1006 paragraphs with some, and 688 of these have stops of their own (`w:tabs`, 17.3.1.38). Stops are in the paragraphs of 162 files and in the styles of 679, where most lead to nothing: headers and footers in the middle and at the right.
+- **What kinds:** left 7408, `clear` 687, right 566, `decimal` 93, `num` (old lists) 72, `center` 30. What leads there: nothing 4250, a line 2052, dots 374. Mostly one or two in a paragraph; 492 have 13, one 31. No file has `w:ptab`.
+- **How far without a stop** (`w:defaultTabStop`, 17.15.1.25): 720 in 1091 files, 708 in 521, 709 in 201, others in 78. 81 say nothing, which is 720, half an inch.
+- **`w:tab` is two things.** In `w:tabs` it is a stop, in `w:r` a tab. Code that looks for words by the name takes a paragraph with stops for one that has words before its field. So it was in `write`: a list of figures (`0065.docx`) was no longer one thing.
+- **In a list of contents each paragraph says a stop at the right with dots,** mostly beyond the paragraph's own right indent, and the words end there. A program that takes the indent for the end of the line puts the numbers of pages elsewhere.
+- **LibreOffice 24.2.7 beside ours,** in 18 cases that are not plain, the same with `compatibilityMode` 14 and 15. A large tab makes a line of small letters no higher. A tab whose words find no room on the line goes to the next one with them. Words that are too long for a stop at the right begin right behind the words before the
+  tab, without a gap; `write` leaves one of a space. A stop beyond the margin is honoured there, so that words may go off the page; `write` ends them at the text's edge. The other cases agree.
+- **Pages beside LibreOffice's:** 339 of 430 files have as many, as before; tabs seldom change how many lines there are. In 151 files with tabs 170 of 290 pairs of words around a tab stand within two points of where LibreOffice has them. Those of the others that were looked at stand in tables
+  or behind words of another font.
+- **Checked:** 2742 paragraphs in 1020 files were given other stops, and none was lost when the files were read again. The two files with a damaged part are not saved.
+
 ## What LibreOffice does with a file
 
 - **Its text of a file written anew** is that of the original in 1926 of 1969. In 24 of the others only spaces differ. For 6 there was no text to compare with. The remaining 13:

@@ -1,13 +1,14 @@
 //! What `write`'s own files say in braces (docs/write/format.md): `{.title align=center page-break}` on a line before a block,
 //! `[words]{.underline color=#c00000}` in a text, `{width=50%}` after a picture. Whatever is not known makes the braces text.
 use crate::doc::*;
+use crate::stops::Stops;
 use crate::styles::{from_points, millimetres, points, Font, Says, FONTS, SIZES};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Attributes { pub title: bool, pub page: bool, pub align: Align, pub marks: u8, pub colour: Option<[u8; 3]>, pub behind: Option<[u8; 3]>, pub font: Option<Font>, pub size: Option<u16>, pub width: u8, pub down: u16, pub across: u16, /** What a paragraph says of itself. */ pub own: Says, /** How wide a table's columns are, and how far in it stands: `Spread`. */ pub columns: Vec<u16>, pub part: bool, pub indent: i16 }
+pub struct Attributes { pub title: bool, pub page: bool, pub align: Align, pub marks: u8, pub colour: Option<[u8; 3]>, pub behind: Option<[u8; 3]>, pub font: Option<Font>, pub size: Option<u16>, pub width: u8, pub down: u16, pub across: u16, /** What a paragraph says of itself. */ pub own: Says, /** And where its tabs lead to. */ pub stops: Stops, /** How wide a table's columns are, and how far in it stands: `Spread`. */ pub columns: Vec<u16>, pub part: bool, pub indent: i16 }
 impl Attributes {
     /// What is said of a table.
     pub fn spread(&self) -> Spread { Spread { columns: self.columns.clone(), part: self.part, align: self.align, indent: self.indent }.sound().unwrap_or_default() }
@@ -58,6 +59,7 @@ pub fn read(text: &str) -> Option<(Attributes, usize)> {
             "down" => found.down = value.parse().ok().filter(|&rows| rows > 0)?,
             "above" | "below" | "line" | "left" | "right" | "first" if value != "body" => found.own.takes(word)?,
             "bold" | "italic" | "new-page" if value == "no" => found.own.takes(word)?,
+            "tabs" => found.stops = crate::stops::read(value)?,
             "columns" => {
                 let (all, part) = match value.strip_suffix('%') { Some(all) => (all, true), None => (value.strip_suffix("mm")?, false) };
                 let range = if part { PART } else { COLUMN };
@@ -193,6 +195,7 @@ pub fn written(attributes: &Attributes) -> String {
     if attributes.width > 0 { words.push(format!("width={}%", attributes.width)); }
     for (name, count) in [("down", attributes.down), ("across", attributes.across)] { if count > 1 { words.push(format!("{name}={count}")); } }
     words.extend(attributes.own.words(&Says::default()));
+    if let Some(stops) = &attributes.stops { words.push(format!("tabs={}", crate::stops::written(stops))); }
     if !attributes.columns.is_empty() { words.push(format!("columns={}{}", attributes.columns.iter().map(|&wide| millimetres(wide as i16)).collect::<Vec<_>>().join(","), if attributes.part { "%" } else { "mm" })); }
     if attributes.indent != 0 { words.push(format!("indent={}mm", millimetres(attributes.indent))); }
     if attributes.page { words.push("page-break".into()); }

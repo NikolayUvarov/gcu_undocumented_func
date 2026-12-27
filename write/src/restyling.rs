@@ -5,6 +5,7 @@
 use crate::doc::{Align, Paragraph, Spread, COLUMN, PART};
 use crate::paper::{millimetres as tenths, number, numbers};
 use crate::screen::{colours, COLOURS};
+use crate::stops::{self, Stops};
 use crate::styles::{from_line, from_millimetres, from_points, line, millimetres, points, sort, Says, Styles, BODY, FONTS, SORTS};
 use crate::usual::{aside, roomy, stands, Stand};
 use alloc::format;
@@ -96,6 +97,22 @@ pub fn stood(form: &Form, styles: &Styles, paragraphs: &[Paragraph]) -> Result<S
     if aside { put!(left 3 "mm" from_millimetres, "a number of millimetres, as 10 or 12.5"; right 4 "mm" from_millimetres, "a number of millimetres, as 10 or 12.5"; first 5 "mm" from_millimetres, "a number of millimetres, as 10 or -10"); }
     let says = Says { above: stand.above.flatten(), below: stand.below.flatten(), line: stand.line.flatten(), left: stand.left.flatten(), right: stand.right.flatten(), first: stand.first.flatten(), ..Says::default() };
     if says.sound() { Ok(stand) } else { Err("50 to 500 %, 500 pt of room, 300 mm; first line 100") }
+}
+
+/// The dialog of where tabs lead to: the stops of the first paragraph that can have any.
+pub fn stops(styles: &Styles, paragraphs: &[Paragraph]) -> Result<Form, &'static str> {
+    let Some(one) = paragraphs.iter().find(|p| stops::takes(p)) else { return Err("There are no tab stops in code and in what is kept as it is") };
+    Ok(Form::new("Tab stops").note("As 25, 80 middle, 120 decimal, 160 right dots, or line".into())
+        .text("The stops here, in mm from where the text begins:", &stops::told(stops::of(one)))
+        .text("Behind them, all over the document, at every, in mm:", &tenths(styles.step)))
+}
+/// What was answered of them: other stops, another distance, or what is wrong.
+pub fn stopped(form: &Form, styles: &Styles, paragraphs: &[Paragraph]) -> Result<(Option<Stops>, Option<u16>), &'static str> {
+    let bare = stops(styles, paragraphs)?;
+    let typed = |at: usize| Some(form.typed(at).trim()).filter(|text| *text != bare.typed(at));
+    let own = typed(0).map(stops::typed).transpose()?;
+    let step = typed(1).map(|text| number(text.trim_end_matches("mm").trim_end()).filter(|step| stops::STEP.contains(step)).ok_or("Those at every so many mm: 1 to 200")).transpose()?;
+    Ok((own, step))
 }
 
 /// The dialog of a table of so many columns, by how it is spread out.

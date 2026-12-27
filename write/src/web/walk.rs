@@ -11,6 +11,7 @@ use crate::attributes::spread;
 use crate::hypertext::{harmless, standing, STANDS};
 use crate::office;
 use crate::pictures::{self, Wide};
+use crate::stops::Stops;
 use crate::styles::{allowed, from_points, Font, Says as Stands, SIZES};
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
@@ -71,7 +72,7 @@ const PLAIN: Style = Style { marks: 0, colour: None, behind: None, font: None, s
 
 /// What an element says of that.
 #[derive(Clone, Copy, Default)]
-struct Own { on: u8, off: u8, colour: Option<Option<[u8; 3]>>, behind: Option<Option<[u8; 3]>>, font: Option<Font>, size: Option<u16>, link: Option<Id>, align: Option<Align>, head: Option<u8>, white: Option<White>, hidden: bool, /** What a paragraph of our own page says of itself. */ stands: Stands }
+struct Own { on: u8, off: u8, colour: Option<Option<[u8; 3]>>, behind: Option<Option<[u8; 3]>>, font: Option<Font>, size: Option<u16>, link: Option<Id>, align: Option<Align>, head: Option<u8>, white: Option<White>, hidden: bool, /** What a paragraph of our own page says of itself. */ stands: Stands, /** And which of `Walk::stops` it has. */ stops: u32 }
 impl Own {
     fn over(&self, outer: Style) -> Style {
         Style { marks: outer.marks & !self.off | self.on, colour: self.colour.unwrap_or(outer.colour), behind: self.behind.unwrap_or(outer.behind), font: self.font.or(outer.font), size: self.size.or(outer.size), link: self.link.unwrap_or(outer.link), align: self.align.unwrap_or(outer.align), head: self.head.unwrap_or(outer.head), white: self.white.unwrap_or(outer.white), hidden: outer.hidden | self.hidden }
@@ -89,7 +90,7 @@ struct List { id: Id, numbers: bool, next: u32, from: u32, last: Option<Item>, /
 struct Table { id: Id, /** The containers around it. */ depth: usize, /** The paragraphs before it. */ before: usize, grid: Grid, spread: Id, /** Something says that it is one to be read. */ told: bool, /** Another stands in it, or it says that it only puts things beside each other. */ layout: bool }
 
 /// A paragraph being read.
-struct Current { rich: Rich, kind: Kind, info: String, align: Align, page: bool, /** A space met that no word follows yet. */ space: Option<Look>, breaks: u32, broken: Look, marks: Vec<(usize, String)>, holder: u32, /** In a `<p>` or a `<div>` of its own. */ own: bool, paragraph: bool, stands: Stands }
+struct Current { rich: Rich, kind: Kind, info: String, align: Align, page: bool, /** A space met that no word follows yet. */ space: Option<Look>, breaks: u32, broken: Look, marks: Vec<(usize, String)>, holder: u32, /** In a `<p>` or a `<div>` of its own. */ own: bool, paragraph: bool, stands: Stands, stops: u32 }
 
 /// A paragraph with what is known of its place in the page.
 #[derive(Default)]
@@ -101,6 +102,7 @@ struct Foreign { name: Name, same: usize, inside: Option<(Name, usize)>, /** Its
 pub struct Walk<'a> {
     pub document: Document, pub drafts: Vec<Draft>,
     open: Vec<Open>, within: Vec<Frame>, current: Option<Current>, lists: Vec<List>, tables: Vec<Table>,
+    /** The stops of tabs that paragraphs have; the first are none. */ stops: Vec<Stops>,
     sheets: Sheets, active: Vec<u16>, /** The next text is a sheet of styles. */ sheet: bool, mono: Vec<u32>,
     /** The names of places that no paragraph has yet. */ pending: Vec<String>, page: bool, foreign: Option<Foreign>, /** Elements deeper than are known of. */ deeper: usize,
     count: u32, weight: usize, titled: bool, /** The page was written by `write`. */ pub exact: bool, base: Option<String>, russian: bool,
@@ -119,7 +121,7 @@ fn blank(text: &str) -> bool { text.chars().all(|c| c == ' ' || c == '\u{A0}') }
 impl<'a> Walk<'a> {
     pub fn new() -> Self {
         Self {
-            document: Document::default(), drafts: Vec::new(), open: Vec::new(), within: Vec::new(), current: None, lists: Vec::new(), tables: Vec::new(), sheets: Sheets::default(), active: Vec::new(), sheet: false,
+            document: Document::default(), drafts: Vec::new(), open: Vec::new(), within: Vec::new(), current: None, lists: Vec::new(), tables: Vec::new(), stops: alloc::vec![None], sheets: Sheets::default(), active: Vec::new(), sheet: false,
             mono: MONO.iter().map(|name| number(0, name.as_bytes())).collect(), pending: Vec::new(), page: false, foreign: None, deeper: 0, count: 0, weight: 0, titled: false, exact: false, base: None, russian: false, loose: BTreeSet::new(), noted: BTreeSet::new(), leading: BTreeSet::new(), leads: BTreeMap::new(), lead: None, first: false, known: BTreeMap::new(), pictures: Vec::new(), held: 0,
         }
     }
@@ -168,10 +170,10 @@ impl<'a> Walk<'a> {
             let block = self.open.iter().rev().find(|open| !matches!(open.role, Role::Inline | Role::Styled | Role::Reading));
             let own = block.is_some_and(|open| (open.role == Role::Paragraph || open.name.as_str() == "div") && open.before == self.drafts.len());
             let paragraph = block.is_some_and(|open| open.role == Role::Paragraph && !(self.exact && open.styled));
-            let stands = block.map_or(Stands::default(), |open| open.own.stands);
+            let (stands, stops) = block.map_or((Stands::default(), 0), |open| (open.own.stands, open.own.stops));
             let holder = self.open.iter().rev().find(|open| matches!(open.role, Role::Item | Role::Meaning | Role::Cell(_)) || matches!(open.name.as_str(), "div" | "section" | "aside" | "article" | "footer" | "main")).map_or(0, |open| open.nth);
             let kind = if self.in_pre() { Kind::Code } else { match style.head { 0 => Kind::Body, TITLE => Kind::Title, level => Kind::Heading(level) } };
-            self.current = Some(Current { rich: Rich::default(), kind, info: String::new(), align: style.align, page: core::mem::take(&mut self.page), space: None, breaks: 0, broken: Look::default(), marks: core::mem::take(&mut self.pending).into_iter().map(|name| (0, name)).collect(), holder, own, paragraph, stands });
+            self.current = Some(Current { rich: Rich::default(), kind, info: String::new(), align: style.align, page: core::mem::take(&mut self.page), space: None, breaks: 0, broken: Look::default(), marks: core::mem::take(&mut self.pending).into_iter().map(|name| (0, name)).collect(), holder, own, paragraph, stands, stops });
         }
         self.current.get_or_insert_with(|| unreachable!())
     }
@@ -190,7 +192,8 @@ impl<'a> Walk<'a> {
                 ('\t', None) => self.put("\t"),
                 (' ' | '\u{A0}' | HARD | '\u{2029}', None) => self.put(" "),
                 ('\n' | '\r', Some(White::Kept | White::Lines)) => self.broken(),
-                (' ' | '\t', Some(White::Kept)) => self.put(" "),
+                ('\t', Some(White::Kept)) => self.put("\t"),
+                (' ', Some(White::Kept)) => self.put(" "),
                 (c, Some(_)) if c.is_ascii_whitespace() || !c.is_control() => self.space(),
                 // Letters of Windows-1252 that were taken for those of Latin-1.
                 ('\u{80}'..='\u{9F}', _) => if let Some(c) = Charset::Windows1252.letter(c as u8) { self.put(c.encode_utf8(&mut [0; 4])); },
@@ -234,7 +237,7 @@ impl<'a> Walk<'a> {
         self.put("\u{FFFD}");
         let Some(current) = &mut self.current else { return };
         current.rich.text.pop();
-        if let Some(run) = current.rich.runs.last_mut() { run.len -= '\u{FFFD}'.len_utf8(); }
+        if let Some(run) = current.rich.runs.last_mut() { run.len -= '\u{FFFD}'.len_utf8() as u32; }
         if current.rich.runs.last().is_some_and(|run| run.len == 0) { current.rich.runs.pop(); }
         current.rich.push("\u{FFFC}", Look { object, marks: look.marks & !CODE, ..look });
     }
@@ -258,7 +261,7 @@ impl<'a> Walk<'a> {
         if current.paragraph && current.kind == Kind::Body { if let Some(Frame::Item(item)) = self.within.last() { self.loose.insert(item.list); } }
         if !self.exact && matches!(current.kind, Kind::Title | Kind::Heading(_)) { self.unhooked(&mut current.rich, &mut current.marks); }
         tidy(&mut current.rich);
-        let paragraph = Paragraph { kind: current.kind, rich: current.rich, align: current.align, page: current.page, own: current.stands, info: current.info, ..Paragraph::default() };
+        let paragraph = Paragraph { kind: current.kind, rich: current.rich, align: current.align, page: current.page, own: current.stands, stops: self.stops.get(current.stops as usize).cloned().flatten(), info: current.info, ..Paragraph::default() };
         self.draft(Draft { paragraph, marks: current.marks, holder: current.holder, ..Draft::default() });
     }
     // A heading that leads to itself has a sign for that.
@@ -436,7 +439,7 @@ impl<'a> Walk<'a> {
         }
         self.push(tag.name, role, element, own);
         let at = self.open.len() - 1;
-        (self.open[at].said, self.open[at].page_after, self.open[at].styled) = (said, says.page_after == Some(true) && !inline, tag.has("style"));
+        (self.open[at].said, self.open[at].page_after, self.open[at].styled) = (said, says.page_after == Some(true) && !inline, tag.has("style") || tag.has(STANDS));
         if !shown { return; }
         self.named(tag);
         if pre {
@@ -656,7 +659,11 @@ impl<'a> Walk<'a> {
                 match what { b"font-family" => it.font = Some(if said.ends_with("sans-serif") { Font::Sans } else { Font::Serif }), b"font-size" => it.size = said.strip_suffix("pt").and_then(from_points).filter(|size| SIZES.contains(size)), _ => {} }
             }
         }
-        if self.exact && matches!(role, Role::Paragraph | Role::Heading(_)) { it.stands = tag.get(STANDS).and_then(|words| standing(&words)).unwrap_or_default(); }
+        if self.exact && matches!(role, Role::Paragraph | Role::Heading(_)) {
+            let (stands, stops) = tag.get(STANDS).and_then(|words| standing(&words)).unwrap_or_default();
+            it.stands = stands;
+            if stops.is_some() { if self.stops.last() != Some(&stops) { self.stops.push(stops); } it.stops = self.stops.len() as u32 - 1; }
+        }
         if name == "font" {
             if let Some(colour) = tag.get("color") { let colour = colour.trim(); let hex = alloc::format!("#{colour}"); if let Some(paint) = css::colour(colour.as_bytes()).or_else(|| css::colour(hex.as_bytes())) { it.colour = Some(painted(paint)); } }
             if tag.raw("face").is_some_and(office::mono) { it.on |= CODE; }

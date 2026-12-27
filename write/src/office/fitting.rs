@@ -35,26 +35,26 @@ fn intact(all: &[Paragraph], blocks: &[Block], to: Format) -> BTreeSet<usize> {
     let mut told: BTreeMap<Id, usize> = BTreeMap::new();
     let mut out = BTreeSet::new();
     for (at, paragraph) in all.iter().enumerate() {
-        let Some(Origin { block, nth }) = paragraph.origin else { continue };
+        let Some((block, nth)) = paragraph.origin.map(|origin| (origin.block(), origin.nth())) else { continue };
         let count = met.entry(block).or_insert(0);
         let note = !flat && noted(paragraph).is_some();
         let whole = noted(paragraph).filter(|_| note).and_then(|(_, id)| told.insert(id, at)).is_none_or(|last| last + 1 == at);
-        let along = nth == 0 || note && whole || at > 0 && all[at - 1].origin == Some(Origin { block, nth: nth - 1 });
+        let along = nth == 0 || note && whole || at > 0 && all[at - 1].origin == Some(Origin::of(block, nth - 1));
         // Another item or cell beside it makes the block another one.
-        let beside = |other: Option<&Paragraph>| other.is_some_and(|other| other.origin.is_none_or(|origin| origin.block != block && !blocks.get(block.min(origin.block)).is_some_and(|block| block.joined)) && matches!((paragraph.within.first(), other.within.first()), (Some(a @ (Frame::Item(_) | Frame::Cell(_))), Some(b)) if a.akin(b) && !(flat && matches!(a, Frame::Item(_)))));
+        let beside = |other: Option<&Paragraph>| other.is_some_and(|other| other.origin.is_none_or(|origin| origin.block() != block && !blocks.get(block.min(origin.block())).is_some_and(|block| block.joined)) && matches!((paragraph.within.first(), other.within.first()), (Some(a @ (Frame::Item(_) | Frame::Cell(_))), Some(b)) if a.akin(b) && !(flat && matches!(a, Frame::Item(_)))));
         if *count != nth || !along || (!note && (beside(at.checked_sub(1).map(|at| &all[at])) || beside(all.get(at + 1)))) { *count = usize::MAX; } else { *count += 1; }
     }
     // Nor is a block one whose note has something new in it.
     let mut notes: BTreeMap<Id, Option<usize>> = BTreeMap::new();
     for paragraph in all.iter().filter(|_| !flat) { if let Some((_, id)) = noted(paragraph) {
-        let of = paragraph.origin.map(|origin| origin.block);
+        let of = paragraph.origin.map(|origin| origin.block());
         let first = *notes.entry(id).or_insert(of);
         if first != of { for block in [first, of].into_iter().flatten() { met.insert(block, usize::MAX); } }
     } }
     // An item that is in another one stands after words of that one, which may be gone.
     for (at, paragraph) in all.iter().enumerate().filter(|_| flat) {
         let common = at.checked_sub(1).map_or(0, |at| shared(&all[at].within, &paragraph.within));
-        if let (Some(origin), true) = (paragraph.origin, paragraph.within[common..].windows(2).any(|pair| matches!(pair, [Frame::Item(_), Frame::Item(_)]))) { met.insert(origin.block, usize::MAX); }
+        if let (Some(origin), true) = (paragraph.origin, paragraph.within[common..].windows(2).any(|pair| matches!(pair, [Frame::Item(_), Frame::Item(_)]))) { met.insert(origin.block(), usize::MAX); }
     }
     for (block, count) in met { if blocks.get(block).is_some_and(|of| of.paragraphs == count) { out.insert(block); } }
     // A block without paragraphs is none that could change.
@@ -97,14 +97,14 @@ pub fn fitted_beside(document: &Document, to: Format, taken: &BTreeSet<String>, 
     let turned = ours && document.paper.text() != document.source.paper.text();
     let intact = |other: &Document| {
         let mut all = intact(&other.paragraphs, &document.source.blocks, to);
-        if turned { for paragraph in &other.paragraphs { if let Some(origin) = paragraph.origin { if paragraph.rich.runs.iter().any(|run| matches!(other.get(run.look.object), Some(Thing::Image { .. }))) { all.remove(&origin.block); } } } }
+        if turned { for paragraph in &other.paragraphs { if let Some(origin) = paragraph.origin { if paragraph.rich.runs.iter().any(|run| matches!(other.get(run.look.object), Some(Thing::Image { .. }))) { all.remove(&origin.block()); } } } }
         all
     };
-    let whole = ours && other.paragraphs.iter().all(|p| p.origin.is_some()) && other.paragraphs.iter().filter(|p| noted(p).is_none()).map(|p| p.origin.map(|origin| (origin.block, origin.nth))).collect::<Vec<_>>().windows(2).all(along) && intact(&other).len() == document.source.blocks.iter().filter(|block| block.paragraphs > 0).count();
+    let whole = ours && other.paragraphs.iter().all(|p| p.origin.is_some()) && other.paragraphs.iter().filter(|p| noted(p).is_none()).map(|p| p.origin.map(|origin| (origin.block(), origin.nth()))).collect::<Vec<_>>().windows(2).all(along) && intact(&other).len() == document.source.blocks.iter().filter(|block| block.paragraphs > 0).count();
     if to == Format::Docx && !whole { fields(&mut other, &mut told); sections(&mut other, &mut told); pages(&mut other); }
     let mut intact = if ours { intact(&other) } else { BTreeSet::new() };
     if to == Format::Odt { crate::odt::changes::linked(&document.source.blocks, other.paragraphs.iter().filter(|p| noted(p).is_none()), &mut intact); }
-    let kept = |p: &Paragraph| p.origin.is_some_and(|origin| intact.contains(&origin.block));
+    let kept = |p: &Paragraph| p.origin.is_some_and(|origin| intact.contains(&origin.block()));
     if to == Format::Odt { sections(&mut other, &mut told); }
     if !ours { places(&mut other, to); }
     // The notes stand by themselves, after all else.
@@ -195,7 +195,7 @@ pub fn ending(document: &Document, rich: &Rich) -> Option<(usize, Id)> {
     for run in rich.runs.iter().rev() {
         match document.get(run.look.object) {
             Some(Thing::Kept(kept)) if kept.what == "page break" => return Some((at - OBJECT.len_utf8(), run.look.object)),
-            Some(Thing::Kept(kept)) if kept.stands == Stands::Mark => at -= run.len,
+            Some(Thing::Kept(kept)) if kept.stands == Stands::Mark => at -= run.len as usize,
             _ => return None,
         }
     }
@@ -207,7 +207,7 @@ pub fn beginning(document: &Document, rich: &Rich) -> Option<usize> {
     for run in &rich.runs {
         match document.get(run.look.object) {
             Some(Thing::Kept(kept)) if kept.what == "page break" => return Some(at),
-            Some(Thing::Kept(kept)) if kept.stands == Stands::Mark => at += run.len,
+            Some(Thing::Kept(kept)) if kept.stands == Stands::Mark => at += run.len as usize,
             _ => return None,
         }
     }

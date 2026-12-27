@@ -5,6 +5,7 @@ use crate::changes::plain;
 use crate::containers::{adopted, begins, whole, List};
 use crate::doc::*;
 use crate::paper::Paper;
+use crate::stops::{self, Stop, Stops};
 use crate::styles::{allowed, next_size, sort, Says, Styles};
 use crate::usual::{self, Stand};
 use alloc::boxed::Box;
@@ -73,7 +74,7 @@ pub(crate) fn bare(text: &str) -> String { text.chars().filter(|&c| c != OBJECT)
 fn unspoken(a: &Paragraph, b: &Paragraph) -> bool {
     if a == b { return true; }
     let quiet = |p: &Paragraph| { let mut rich = p.rich.clone(); rich.dress(0..p.rich.text.len(), |look| look.said = 0); rich };
-    a.rich.text == b.rich.text && quiet(a) == quiet(b) && (a.kind, &a.within, a.align, a.page, a.own, &a.info, a.face, a.end) == (b.kind, &b.within, b.align, b.page, b.own, &b.info, b.face, b.end)
+    a.rich.text == b.rich.text && quiet(a) == quiet(b) && (a.kind, &a.within, a.align, a.page, a.own, &a.stops, &a.info, a.face, a.end) == (b.kind, &b.within, b.align, b.page, b.own, &b.stops, &b.info, b.face, b.end)
 }
 /// A paragraph without words has the size of the ones it had.
 fn emptied(paragraph: &mut Paragraph, look: Look) { if paragraph.text().is_empty() { if let Some(size) = look.size { paragraph.own.size = Some(size); } } }
@@ -243,10 +244,10 @@ impl Editor {
     /// A stretch of paragraphs replaced; what is to be recorded of it is said in them. Those that come out other than they were
     /// are no longer the file's.
     pub(crate) fn lay(&mut self, range: Range<usize>, mut by: Vec<Paragraph>) {
-        for paragraph in &mut by { paragraph.own = allowed(paragraph, paragraph.own); }
+        for paragraph in &mut by { paragraph.own = allowed(paragraph, paragraph.own); if !stops::takes(paragraph) { paragraph.stops = None; } }
         let old = &self.document.paragraphs[range.clone()];
-        let was: BTreeMap<(usize, usize), &Paragraph> = old.iter().filter_map(|p| p.origin.map(|origin| ((origin.block, origin.nth), p))).collect();
-        for paragraph in &mut by { if let Some(origin) = paragraph.origin { if was.get(&(origin.block, origin.nth)).is_none_or(|was| !unspoken(was, paragraph)) { paragraph.origin = None; } } }
+        let was: BTreeMap<(usize, usize), &Paragraph> = old.iter().filter_map(|p| p.origin.map(|origin| ((origin.block(), origin.nth()), p))).collect();
+        for paragraph in &mut by { if let Some(origin) = paragraph.origin { if was.get(&(origin.block(), origin.nth())).is_none_or(|was| !unspoken(was, paragraph)) { paragraph.origin = None; } } }
         let head = old.iter().zip(&by).take_while(|(a, b)| a == b).count();
         let tail = old[head..].iter().rev().zip(by[head..].iter().rev()).take_while(|(a, b)| a == b).count();
         let range = range.start + head..range.end - tail;
@@ -537,8 +538,8 @@ impl Editor {
         tail.rich = here.rich.part(at..text.len());
         tail.page = false;
         for half in [&mut head, &mut tail] { emptied(half, look); }
-        if first { if head.kind != Kind::Body { (head.kind, head.face, head.own) = (Kind::Body, 0, Says::default()); } }
-        else if at == text.len() && matches!(here.kind, Kind::Title | Kind::Heading(_)) { (tail.kind, tail.align, tail.face, tail.own) = (Kind::Body, Align::Own, 0, Says::default()); }
+        if first { if head.kind != Kind::Body { (head.kind, head.face, head.own, head.stops) = (Kind::Body, 0, Says::default(), None); } }
+        else if at == text.len() && matches!(here.kind, Kind::Title | Kind::Heading(_)) { (tail.kind, tail.align, tail.face, tail.own, tail.stops) = (Kind::Body, Align::Own, 0, Says::default(), None); }
         // The letters of a heading are not those of the text after it.
         let look = if tail.kind == here.kind { look } else { Look { font: None, size: None, colour: None, ..look } };
         let mut by = alloc::vec![head, tail];
@@ -820,6 +821,28 @@ impl Editor {
     pub fn align(&mut self, align: Align) -> Done { self.each(|p| if !matches!(p.kind, Kind::Code | Kind::Rule) && !fixed(p) { p.align = align; }) }
     /// The room, the lines and the indents of the paragraphs, as was answered.
     pub fn stand(&mut self, stand: Stand) -> Done { let styles = self.document.styles; self.each(|p| stand.put(&styles, p)) }
+    /// Where the tabs of the paragraphs lead to, and how far from one another those stops stand that none of the document says.
+    pub fn tabs(&mut self, stops: Option<Stops>, step: Option<u16>) -> Done {
+        self.step(|editor| {
+            if let Some(step) = step { let styles = Styles { step, ..editor.document.styles }; editor.missed |= editor.document.recording && editor.document.styles != styles; editor.told_styles(styles); }
+            if let Some(stops) = stops { editor.alters(|p| if stops::takes(p) { p.stops = stops.clone(); }); }
+            Ok(())
+        })
+    }
+    /// One stop of the paragraphs in the place of another; of none, or by none.
+    pub fn stop(&mut self, was: Option<Stop>, now: Option<Stop>) -> Done {
+        self.each(|p| if stops::takes(p) {
+            let mut all: Vec<Stop> = stops::of(p).iter().filter(|stop| was.is_none_or(|was| was.at != stop.at)).copied().collect();
+            all.extend(now);
+            p.stops = stops::sound(all);
+        })
+    }
+    /// What the key Tab does where no item and no cell is: the words behind it go to the next stop; several paragraphs stand
+    /// farther in, and `back` they stand less far.
+    pub fn tab(&mut self, back: bool) -> Done {
+        let lines = self.lines();
+        if back || lines.len() > 1 || self.document.paragraphs[lines].iter().any(|p| p.within.iter().any(|frame| matches!(frame, Frame::Item(_)))) { self.aside(back) } else { self.typed('\t') }
+    }
     /// The paragraphs go a stop farther in, or out again; the items of a list go under the one before.
     pub fn aside(&mut self, out: bool) -> Done {
         let (styles, lines) = (self.document.styles, self.lines());
@@ -881,14 +904,13 @@ impl Editor {
             Ok(())
         })
     }
-    fn each(&mut self, change: impl Fn(&mut Paragraph)) -> Done {
+    fn each(&mut self, change: impl Fn(&mut Paragraph)) -> Done { self.step(|editor| { editor.alters(change); Ok(()) }) }
+    // The same as a part of a step.
+    fn alters(&mut self, change: impl Fn(&mut Paragraph)) {
         let (range, selected) = (self.lines(), self.selected);
-        self.step(|editor| {
-            let by = editor.document.paragraphs[range.clone()].iter().map(|p| { let mut other = p.clone(); change(&mut other); other }).collect();
-            editor.put(range, by);
-            editor.selected = selected;
-            Ok(())
-        })
+        let by = self.document.paragraphs[range.clone()].iter().map(|p| { let mut other = p.clone(); change(&mut other); other }).collect();
+        self.put(range, by);
+        self.selected = selected;
     }
     /// A line across the page.
     pub fn rule(&mut self) -> Done {

@@ -95,7 +95,8 @@ pub fn find(text: &str, part: Range<usize>) -> Fields {
                         continue;
                     }
                     b"w:drawing" | b"w:pict" | b"w:object" | b"mc:AlternateContent" | b"w:footnoteReference" | b"w:endnoteReference" | b"w:commentReference" => { first = false; for field in &mut fields { field.rich = true; } if let Some(last) = paragraphs.last_mut() { last.1 += 1; } }
-                    b"w:t" | b"w:delText" | b"w:tab" | b"w:br" | b"w:sym" | b"w:cr" => { first = false; if let Some(last) = paragraphs.last_mut() { last.1 += 1; } }
+                    // A stop of the paragraph has the name of a tab, but is none of its words.
+                    b"w:t" | b"w:delText" | b"w:tab" | b"w:br" | b"w:sym" | b"w:cr" if around == run => { first = false; if let Some(last) = paragraphs.last_mut() { last.1 += 1; } }
                     _ => if around == run { first = false; },
                 }
                 if !tag.empty { open.push(at.start); }

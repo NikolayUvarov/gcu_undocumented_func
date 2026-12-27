@@ -1,6 +1,7 @@
 //! How the paragraphs of each kind look (258-APP-0355): one place for a whole document, whatever file it is in. All other kinds
 //! look as the body does where they do not say it themselves. No system calls: tested on the host by tests/write_styles.rs.
 use crate::doc::{Align, Frame, Kind, Paragraph};
+use crate::stops;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -42,7 +43,7 @@ pub struct Says { pub font: Option<Font>, pub size: Option<u16>, pub bold: Optio
 pub struct Manner { pub font: Font, pub size: u16, pub bold: bool, pub italic: bool, pub colour: Option<[u8; 3]>, pub align: Align, pub above: u16, pub below: u16, pub line: Line, pub left: i16, pub right: i16, pub first: i16, pub page: bool }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Styles { pub all: [Says; SORTS.len()] }
+pub struct Styles { pub all: [Says; SORTS.len()], /** How far the stops of tabs are from one another that no paragraph has, in tenths of a millimetre. */ pub step: u16 }
 
 /// What a text may have: letters of 2 to 200 points, 500 points of room, 300 mm to the sides and 100 mm of the first line.
 pub(crate) const SIZES: core::ops::RangeInclusive<u16> = 40..=4000;
@@ -60,7 +61,7 @@ impl Default for Styles {
         let body = Says { font: Some(PLAIN.font), size: Some(PLAIN.size), bold: Some(false), italic: Some(false), colour: None, align: Some(PLAIN.align), above: Some(PLAIN.above), below: Some(PLAIN.below), line: Some(PLAIN.line), left: Some(0), right: Some(0), first: Some(0), page: Some(false) };
         // Headings are not set in with the text, nor spread as it may be.
         let head = |size: Option<u16>, bold: bool, italic: bool, above: u16, below: u16| Says { size, bold: Some(bold), italic: Some(italic), align: Some(Align::Left), above: Some(above * 20), below: Some(below * 20), left: Some(0), right: Some(0), first: Some(0), ..Says::default() };
-        Self { all: [
+        Self { step: stops::USUAL, all: [
             body, head(Some(560), false, false, 0, 8),
             head(Some(360), true, false, 18, 6), head(Some(300), true, false, 14, 5), head(Some(260), true, false, 12, 4), head(Some(240), true, true, 10, 3), head(None, true, false, 8, 3), head(None, false, true, 8, 3),
             Says::default(),
@@ -146,6 +147,9 @@ impl Says {
 
 const ALIGNS: [(Align, &str); 4] = [(Align::Left, "left"), (Align::Centre, "center"), (Align::Right, "right"), (Align::Both, "justify")];
 
+/// What the line of a file is named that says how far the stops of tabs are from one another.
+const TABS: &str = "tabs";
+
 impl Styles {
     /// How a kind looks.
     pub fn of(&self, sort: usize) -> Manner { self.whole(self.all[sort]) }
@@ -158,14 +162,22 @@ impl Styles {
     /// How a paragraph stands: as it says itself, or its kind.
     pub fn align(&self, paragraph: &Paragraph) -> Align { if paragraph.align == Align::Own { self.of(sort(paragraph)).align } else { paragraph.align } }
     /// One that a text can be set with, whose body leaves nothing unsaid and is not a page for each paragraph.
-    pub fn sound(self) -> Option<Self> { let body = self.all[BODY]; (self.all.iter().all(Says::sound) && body.page != Some(true) && body == body.over(Self::default().all[BODY])).then_some(self) }
+    pub fn sound(self) -> Option<Self> { let body = self.all[BODY]; (stops::STEP.contains(&self.step) && self.all.iter().all(Says::sound) && body.page != Some(true) && body == body.over(Self::default().all[BODY])).then_some(self) }
     /// The kinds that do not look as in a new document.
     pub fn changed(&self) -> impl Iterator<Item = usize> + '_ { let new = Self::default(); (0..SORTS.len()).filter(move |&sort| self.all[sort] != new.all[sort]) }
 
     /// What is said of each kind that is not as in a new document: its name in a file, and its words.
-    pub fn said(&self) -> Vec<(&'static str, String)> { let new = Self::default(); self.changed().map(|sort| (SORTS[sort].1, self.all[sort].words(&new.all[sort]).join(" "))).collect() }
+    pub fn said(&self) -> Vec<(&'static str, String)> {
+        let new = Self::default();
+        let step = (self.step != new.step).then(|| (TABS, format!("every={}mm", crate::paper::millimetres(self.step))));
+        self.changed().map(|sort| (SORTS[sort].1, self.all[sort].words(&new.all[sort]).join(" "))).chain(step).collect()
+    }
     /// The same read; none if a word of it is not known.
     pub fn takes(&mut self, name: &str, words: &str) -> Option<()> {
+        if name == TABS {
+            self.step = u16::try_from(from_millimetres(words.trim().strip_prefix("every=")?.strip_suffix("mm")?)?).ok()?;
+            return self.sound().map(|_| ());
+        }
         let says = &mut self.all[SORTS.iter().position(|(_, one)| *one == name)?];
         for word in words.split_ascii_whitespace() { says.takes(word)?; }
         self.sound().map(|_| ())

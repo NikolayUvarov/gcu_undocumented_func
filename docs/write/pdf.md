@@ -27,6 +27,7 @@ makes such files and does not open them: `read` does. A PDF file is always a cop
   of what stands in the middle or at the right, of code, and of a picture is not set in more.
 - **Lines** go on until a word has no room (`mind::breaking`). In a paragraph whose both sides are even, they are chosen for the
   paragraph as a whole, and Russian and English words are broken with hyphens, as in `read`.
+- **Tabs** lead to the stops of their paragraph (258-APP-0361, [pages.md](pages.md), section 1).
 - **Tables** have the widths and the place they say themselves (258-APP-0359, [pages.md](pages.md)), or columns as wide as their words need, within the page. A row that a page has no room for goes to the next one. One
   that is higher than a third of a page is parted. The table's head stands on each of its pages.
 - **Notes** stand at the foot of the page that names them first, under a short line. A long one goes on over leaf.
@@ -43,6 +44,7 @@ makes such files and does not open them: `read` does. A PDF file is always a cop
 | fonts | of each font only the glyphs that are used (TrueType within a Type 0 font). Each has the text it stands for, so that words can be found and copied |
 | letters only the screen's font has | a font of drawn shapes (Type 3), with their texts too |
 | words | lines of glyphs with their places. The hyphen that breaks a word at a line's end is a soft one (U+00AD) in the text, so that a program can join the word again |
+| tabs | a space in the text, so that the words on both sides stay apart when they are copied. The dots and lines that lead over it are drawn, and are no part of the text |
 | pictures | a JPEG as its file is, with the turn its camera wrote down; a PNG as it is packed, or packed anew if it has alpha; a BMP packed anew |
 | links | an address on the network, or a place in the document. One that would run a program (`javascript:` and the like) stays words |
 | the list of headings | each under the one before it of a higher level, with its place |

@@ -10,7 +10,7 @@ pub fn types(editor: &mut Editor, text: &str) -> Done { for c in text.chars() { 
 
 pub fn acts(dice: &mut Dice, e: &mut Editor, clip: &mut Option<Document>) -> &'static str {
     if dice.roll(3) == 0 { let paragraph = dice.roll(e.document.paragraphs.len()); let at = dice.roll(e.document.paragraphs[paragraph].text().len() + 1); let select = dice.roll(2) == 0; e.go(Place { paragraph, at }, select); }
-    let _ = match dice.roll(45) {
+    let _ = match dice.roll(46) {
         0..=4 => { let _ = types(e, dice.one(&["word", " ", "- ", "# ", "1. ", "> ", "[ ] ", "[x] ", "a\nb", "---\n", "```\n", "\n"])); return "type"; }
         5 | 6 => { let _ = e.enter(); return "enter"; }
         7 => { let _ = e.another(); return "another"; }
@@ -48,6 +48,12 @@ pub fn acts(dice: &mut Dice, e: &mut Editor, clip: &mut Option<Document>) -> &'s
         },
         43 if dice.roll(2) == 0 => { let styles = if dice.roll(4) == 0 { Default::default() } else { crate::random::looked(dice.roll(1 << 20) as u64) }; if e.document.styles != styles { let _ = e.restyled(styles); return "styles"; } }
         43 => { let paper = Paper { wide: 900 + dice.roll(300) as u16, high: 500 + dice.roll(300) as u16, margins: [dice.roll(100) as u16; 4] }; if e.document.paper != paper { let _ = e.turned(paper, &|_| None); return "paper"; } }
+        44 if dice.roll(2) == 0 => { let _ = e.tab(dice.roll(4) == 0); return "tab"; }
+        44 => {
+            let stops = if dice.roll(3) == 0 { None } else { crate::random::stopped(dice) };
+            let _ = if dice.roll(2) == 0 { e.tabs(Some(stops), None) } else { let was = e.here().stops.as_ref().and_then(|own| own.first().copied()); e.stop(was, stops.and_then(|own| own.last().copied())) };
+            return "stops";
+        }
         _ => { if dice.roll(2) == 0 { let _ = e.set_link("/u", ""); } else { let _ = e.set_image(Thing::Image { from: "p".into(), words: "w".into(), title: String::new(), width: 0 }); } return "link"; }
     };
     "nothing"

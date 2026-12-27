@@ -12,6 +12,7 @@ use crate::office::xml::{attributes, first, put, text as written, usual, value, 
 use crate::office::own::single;
 use crate::office::{boxed, narrowed, spaced, Has, Says, BOXES, LARGEST};
 use crate::pictures::Wide;
+use crate::styles::Styles as Looks;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::String;
@@ -42,13 +43,14 @@ pub fn read(bytes: &[u8]) -> Result<Document, &'static str> {
     super::remarks::gather(&mut document);
     document.paper = super::layouts::most(&document.source.text, &named).unwrap_or_default();
     document.source.paper = document.paper;
-    let mut styles = Styles::default();
+    let settings = text(files.read("settings.xml")?.unwrap_or_default()).unwrap_or_default();
+    let mut styles = Styles::default().set(&settings);
     styles.read(&named, false);
     styles.read(&document.source.text, true);
     styles.offer(super::blank::STYLES, &Default::default());
     document.source.named = crate::office::looks::named(&document, |name| styles.of(name), super::styles::standard());
     let (book, names) = (styles.book(), document.source.named.clone());
-    document.styles = book.table(&names);
+    document.styles = Looks { step: super::looks::step(&named), ..book.table(&names) };
     document.source.styles = document.styles;
     let there = stands_there(&document, &document.paragraphs);
     single(&mut document, &there, (&book, &names), |name| styles.stood(name), |paragraph, words| styles.words(paragraph, words));
@@ -83,7 +85,7 @@ pub fn parsed(content: String, named: &str, manifest: &str, has: Has) -> Result<
     let mut beside = beside(named, core::mem::take(&mut document.source.beside));
     let kept = document.things.iter().filter(|thing| matches!(thing, Thing::Kept(kept) if kept.what != CHANGE && kept.file.contains("<text:change"))).count();
     if kept > 0 { beside.push(("changes in contents, pictures and other things that are kept as they are".into(), kept)); }
-    if odd > 0 { beside.push(("paragraphs with lines around them, shading or tabs of their own".into(), odd)); }
+    if odd > 0 { beside.push(("paragraphs with lines around them or shading".into(), odd)); }
     (document.source.format, document.source.beside, document.source.text) = (Format::Odt, beside, content);
     Ok(document)
 }
@@ -247,9 +249,9 @@ impl<'a> Reader<'a> {
             let block = blocks.len();
             let mine = self.document.paragraphs[first..].iter_mut().chain(self.notes.iter_mut().rev().take_while(|p| p.origin.is_none()).collect::<Vec<_>>().into_iter().rev());
             let mut count = 0;
-            for (nth, paragraph) in mine.enumerate() { paragraph.origin = Some(Origin { block, nth }); count = nth + 1; }
+            for (nth, paragraph) in mine.enumerate() { paragraph.origin = Some(Origin::of(block, nth)); count = nth + 1; }
             if let (Some(before), Some(here)) = (first.checked_sub(1).map(|at| &self.document.paragraphs[at]), self.document.paragraphs.get(first)) {
-                if let (Some(a @ Frame::Item(_)), Some(b), Some(origin)) = (here.within.first(), before.within.first(), before.origin) { blocks[origin.block].joined = a.akin(b); }
+                if let (Some(a @ Frame::Item(_)), Some(b), Some(origin)) = (here.within.first(), before.within.first(), before.origin) { blocks[origin.block()].joined = a.akin(b); }
             }
             blocks.push(Block { whole: bytes.clone(), bytes, paragraphs: count, bullet: 0, along: false, joined: false });
         }
@@ -364,7 +366,7 @@ impl<'a> Reader<'a> {
             let more = code && !dress.page;
             let to = self.to();
             match to.last_mut().filter(|last| more && last.within == within) {
-                Some(last) => { last.rich.text.push('\n'); last.rich.text.push_str(&line); let len = last.rich.text.len(); last.rich.runs = alloc::vec![Run { len, look: Look::default() }]; self.coded = true; }
+                Some(last) => { last.rich.text.push('\n'); last.rich.text.push_str(&line); let len = last.rich.text.len() as u32; last.rich.runs = alloc::vec![Run { len, look: Look::default() }]; self.coded = true; }
                 None => to.push(Paragraph { kind: Kind::Code, rich: Rich::plain(&line), within, page: dress.page, face, ..Paragraph::default() }),
             }
             (self.quote, self.code) = (None, !dress.ends);

@@ -104,6 +104,8 @@ mod containers;
 mod desk;
 #[path = "../write/src/paper.rs"]
 mod paper;
+#[path = "../write/src/stops.rs"]
+mod stops;
 #[path = "../write/src/styles.rs"]
 mod styles;
 #[path = "../write/src/usual.rs"]
@@ -182,6 +184,8 @@ mod places;
 mod widths;
 #[path = "write_ruler.rs"]
 mod ruled;
+#[path = "write_stops.rs"]
+mod tabbed;
 #[path = "write_random.rs"]
 mod random;
 #[path = "../write/src/tables.rs"]
@@ -1722,9 +1726,13 @@ fn a_large_document_is_typed_in_at_once() {
     assert!(letter.as_millis() < 200, "a letter takes {letter:?}");
 }
 
+/// What a paragraph takes says how long a document may be: one of 110 000 short ones opens.
 #[test]
-#[ignore]
-fn sizes() { println!("Paragraph {} Run {} Frame {} Thing {} Look {}", size_of::<Paragraph>(), size_of::<Run>(), size_of::<Frame>(), size_of::<Thing>(), size_of::<Look>()); }
+fn sizes() {
+    println!("Paragraph {} Run {} Frame {} Thing {} Look {}", size_of::<Paragraph>(), size_of::<Run>(), size_of::<Frame>(), size_of::<Thing>(), size_of::<Look>());
+    let one = Paragraph { rich: crate::doc::Rich::plain("a paragraph of words"), ..Paragraph::default() };
+    assert!(editing::weight(&[one]) * 110_000 <= editing::ROOM);
+}
 
 #[test]
 #[ignore]

@@ -4,6 +4,7 @@
 pub mod flow;
 pub mod paging;
 pub mod table;
+pub mod tabs;
 pub mod text;
 
 use crate::changes::Hands;

@@ -100,6 +100,15 @@ named style that is not the one of its kind. What differs:
 - A paragraph in a cell may say where its lines stand; what stands deeper in a cell does not take that from it, so it is said of each.
 - Where recorded changes took paragraphs out, how one stands is decided by the paragraph as it is shown, not by the parts the file has of it.
 
+**Tab stops** (258-APP-0361) are `style:tab-stops` of a paragraph's style, and `style:tab-stop-distance` of the style that all of them have in common:
+
+- **A style that has a list of stops has just those,** and an empty list means none. One without a list has those of the style it is based on.
+- **They are counted from the left indent,** unless the settings of the file say otherwise (`TabsRelativeToIndent` is `false`). Here they are counted from where the text begins, so the indent is added, and taken off again.
+- **Numbers** are aligned by `style:type="char"` with the sign that `style:char` names. `write` reads any sign as "the point of the number" and writes a comma or a point, whichever more numbers at such stops of the document have.
+- **What leads there** is read from `style:leader-text`, or from `style:leader-style` without it: dots, dashes, a line, or a point in the middle. Another sign is a line here.
+- **Written** they are in the automatic style that a paragraph gets for its own looks.
+- In paragraphs with an indent, LibreOffice counts the distance after the last stop from that indent, and `write` from the edge of the text, as Word does. So such words may stand elsewhere on the pages here than there.
+
 **The widths of a table's columns, and where it stands** (258-APP-0359) are in the styles of the table and of its columns:
 
 - **Each column** has `style:column-width`. If the table is as wide as the text (`table:align="margins"`, or none, with no room beside it) or says a part of it

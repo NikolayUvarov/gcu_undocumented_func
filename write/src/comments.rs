@@ -350,7 +350,7 @@ pub fn marked(document: &mut Document, bears: [bool; 3], mut signs: impl FnMut(I
     if all.is_empty() && document.source.marks.is_empty() { return; }
     let marks = core::mem::take(&mut document.source.marks);
     let mut there: BTreeMap<(usize, usize), usize> = BTreeMap::new();
-    for (nth, p) in document.paragraphs.iter().enumerate() { if let Some(origin) = p.origin { there.insert((origin.block, origin.nth), nth); } }
+    for (nth, p) in document.paragraphs.iter().enumerate() { if let Some(origin) = p.origin { there.insert((origin.block(), origin.nth()), nth); } }
     let mut own: BTreeMap<(Id, &str), Vec<usize>> = BTreeMap::new();
     for (nth, mark) in marks.iter().enumerate() { own.entry((mark.comment, &mark.name)).or_default().push(nth); }
     // What is put into each paragraph: where, in which order there, and the look the file gave it.
@@ -372,13 +372,13 @@ pub fn marked(document: &mut Document, bears: [bool; 3], mut signs: impl FnMut(I
             let enough = !more || known.len() >= one.marks.iter().filter(|text| !text.is_empty()).count();
             // An answer the file has no mark for stays without.
             if holds && known.is_empty() && !remark.file.is_empty() && one.name == remark.name { continue; }
-            if holds && enough && !remark.name.is_empty() && one.name == remark.name && known.iter().all(|&nth| there.contains_key(&(marks[nth].origin.block, marks[nth].origin.nth))) {
+            if holds && enough && !remark.name.is_empty() && one.name == remark.name && known.iter().all(|&nth| there.contains_key(&(marks[nth].origin.block(), marks[nth].origin.nth()))) {
                 for &nth in known {
                     let mark = &marks[nth];
                     let own = if let Some(Thing::Kept(kept)) = document.get(mark.look.object) { kept.file.clone() } else { String::new() };
                     let text = if bears[mark.turn as usize] { one.marks[mark.turn as usize].clone() } else { own };
-                    put.entry(there[&(mark.origin.block, mark.origin.nth)]).or_default().push(((mark.at, 1, nth, 0), text, Some(mark.look)));
-                    if mark.turn != Turn::Begins && mark.at == to.at && there[&(mark.origin.block, mark.origin.nth)] == to.paragraph { last = last.max(Some(nth)); }
+                    put.entry(there[&(mark.origin.block(), mark.origin.nth())]).or_default().push(((mark.at, 1, nth, 0), text, Some(mark.look)));
+                    if mark.turn != Turn::Begins && mark.at == to.at && there[&(mark.origin.block(), mark.origin.nth())] == to.paragraph { last = last.max(Some(nth)); }
                 }
                 continue;
             }
@@ -390,7 +390,7 @@ pub fn marked(document: &mut Document, bears: [bool; 3], mut signs: impl FnMut(I
         }
     }
     let mut was: BTreeMap<usize, Vec<(usize, &str)>> = BTreeMap::new();
-    for mark in &marks { if let (Some(&nth), Some(Thing::Kept(kept))) = (there.get(&(mark.origin.block, mark.origin.nth)), document.get(mark.look.object)) { was.entry(nth).or_default().push((mark.at, &kept.file)); } }
+    for mark in &marks { if let (Some(&nth), Some(Thing::Kept(kept))) = (there.get(&(mark.origin.block(), mark.origin.nth())), document.get(mark.look.object)) { was.entry(nth).or_default().push((mark.at, &kept.file)); } }
     let mut other: Vec<usize> = Vec::new();
     for (nth, put) in &mut put { put.sort_by_key(|one| one.0); if was.remove(nth).is_none_or(|was| !was.into_iter().eq(put.iter().map(|one| (one.0.0, one.1.split('\0').next().unwrap_or(""))))) { other.push(*nth); } }
     other.extend(was.into_keys());

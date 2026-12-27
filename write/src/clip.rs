@@ -148,7 +148,7 @@ impl Editor {
     fn pasted(&mut self, mut by: Vec<Paragraph>) -> Done {
         let Place { paragraph: nth, at } = self.selected.cursor;
         let here = self.here().clone();
-        let bare = |p: &Paragraph| p.within.is_empty() && p.kind == Kind::Body && p.align == Align::Own && !p.page && p.own == Says::default();
+        let bare = |p: &Paragraph| p.within.is_empty() && p.kind == Kind::Body && p.align == Align::Own && !p.page && p.own == Says::default() && p.stops.is_none();
         if fixed(&here) { return Err("This is kept as the file has it"); }
         // What is put in the midst of a comment's words is one of them.
         let around = self.document.around(self.selected.cursor);
