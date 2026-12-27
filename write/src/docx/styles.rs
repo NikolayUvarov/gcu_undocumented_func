@@ -4,7 +4,7 @@ use super::looks::{self, ground, Letters};
 use crate::doc::*;
 use crate::office::looks::{Book, Names, One, Own, Puts};
 use crate::office::xml::{children, escaped, first, past};
-use crate::office::{colour, mono, Says};
+use crate::office::{colour, Says};
 use crate::styles::{BODY, CODE as CODES, HEADING, QUOTE, TITLE};
 use alloc::collections::BTreeMap;
 use alloc::format;
@@ -88,7 +88,7 @@ pub fn inside(whole: &str) -> &str {
 
 /// What is said of words.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Words { pub says: Says, pub style: String, pub hidden: Option<bool>, /** A font, a size and the like, which have no place here. */ pub odd: bool }
+pub struct Words { pub says: Says, pub style: String, pub hidden: Option<bool>, /** Letters apart, a line around them and the like, which have no place here. */ pub odd: bool }
 
 const INKS: [(&str, [u8; 3]); 16] = [
     ("black", [0, 0, 0]), ("blue", [0, 0, 255]), ("cyan", [0, 255, 255]), ("green", [0, 255, 0]), ("magenta", [255, 0, 255]), ("red", [255, 0, 0]), ("yellow", [255, 255, 0]), ("white", [255, 255, 255]),
@@ -99,7 +99,7 @@ pub fn marker(ink: [u8; 3]) -> Option<&'static str> { INKS.iter().find(|(_, othe
 fn ink(text: &str) -> Option<[u8; 3]> { colour(&format!("#{text}")) }
 
 impl Words {
-    pub fn of(raw: &str) -> Words {
+    pub fn of(raw: &str, letters: &Letters) -> Words {
         let (mut words, mut marked) = (Words::default(), None);
         for (name, whole) in children(raw) {
             let Some(tag) = first(whole) else { continue };
@@ -113,16 +113,14 @@ impl Words {
                 "w:dstrike" => if on(&tag) { mark(STRUCK, true); },
                 "w:u" => mark(UNDERLINE, on(&tag) && said(&tag, "val").is_some()),
                 "w:vertAlign" => { let place = said(&tag, "val").unwrap_or(""); mark(RAISED, place == "superscript"); mark(LOWERED, place == "subscript"); }
-                "w:rFonts" => {
-                    let font = said(&tag, "ascii").or(said(&tag, "hAnsi"));
-                    if font.is_some() || said(&tag, "asciiTheme").is_some() { let fixed = said(&tag, "asciiTheme").is_none() && font.is_some_and(mono); mark(CODE, fixed); words.odd |= !fixed; }
-                }
+                "w:rFonts" => if let Some(typeface) = looks::typeface(&tag) { says.lettered(letters.of(&typeface)); },
+                "w:sz" => if let Some(size) = looks::size(&tag) { says.sized(size); },
                 // Black is what words are without a colour.
                 "w:color" => words.says.colour = Some(ink(said(&tag, "val").unwrap_or("")).filter(|ink| *ink != [0; 3])),
                 "w:shd" => words.says.behind = Some(said(&tag, "fill").and_then(ink)),
                 "w:highlight" => marked = said(&tag, "val").and_then(|name| INKS.iter().find(|(other, _)| *other == name)).map(|(_, ink)| *ink),
                 "w:vanish" => words.hidden = Some(on(&tag)),
-                "w:sz" | "w:caps" | "w:smallCaps" | "w:spacing" | "w:w" | "w:position" | "w:outline" | "w:shadow" | "w:emboss" | "w:imprint" | "w:bdr" => words.odd = true,
+                "w:caps" | "w:smallCaps" | "w:spacing" | "w:w" | "w:position" | "w:outline" | "w:shadow" | "w:emboss" | "w:imprint" | "w:bdr" => words.odd = true,
                 _ => {}
             }
         }
@@ -158,6 +156,7 @@ pub struct Styles {
     /// The style of paragraphs that name none, and whether room is left after a paragraph if nothing says so.
     pub usual: String,
     room: [Option<bool>; 2],
+    letters: Letters,
     /// How a paragraph looks of which no style says anything.
     ground: Own,
     /// Styles the file has not, as it gets them if they are needed.
@@ -176,11 +175,11 @@ fn named(name: &str) -> Option<(Kind, bool)> {
 }
 
 impl Styles {
-    pub fn read(xml: &str) -> Styles { let mut styles = Styles::parsed(xml); styles.resolve(); styles }
+    pub fn read(xml: &str, letters: &Letters) -> Styles { let mut styles = Styles::parsed(xml, letters); styles.resolve(); styles }
     /// With those of another file whose names this one has not; `text`: may name styles that are nowhere, `puts`: what is to be said
     /// in the others.
-    pub fn with(xml: &str, others: &str, text: &str, puts: &Puts) -> Styles {
-        let mut styles = Styles::parsed(xml);
+    pub fn with(xml: &str, others: &str, text: &str, puts: &Puts, letters: &Letters) -> Styles {
+        let mut styles = Styles::parsed(xml, letters);
         for (name, whole) in children(first(others).map_or("", |_| others.find("<w:styles").map_or("", |at| inside(&others[at..])))) {
             let Some(tag) = first(whole).filter(|_| name == "w:style") else { continue };
             let own = |of: &str| children(inside(whole)).into_iter().find(|(name, _)| *name == of).and_then(|(_, whole)| first(whole)).map_or(String::new(), |tag| owned(&tag, "val"));
@@ -201,8 +200,8 @@ impl Styles {
         styles.resolve();
         styles
     }
-    fn parsed(xml: &str) -> Styles {
-        let mut styles = Styles { ground: ground(), ..Styles::default() };
+    fn parsed(xml: &str, letters: &Letters) -> Styles {
+        let mut styles = Styles { ground: ground(), letters: letters.clone(), ..Styles::default() };
         let mut reader = Reader::new(xml.as_bytes());
         while let Some(event) = reader.next() {
             let Event::Start(tag) = event else { continue };
@@ -235,7 +234,7 @@ impl Styles {
         let (mut style, mut block, mut words) = (Style::default(), "", "");
         for (name, whole) in children(whole) {
             let val = || first(whole).map_or(String::new(), |tag| owned(&tag, "val"));
-            match name { "w:name" => style.name = val().to_lowercase(), "w:basedOn" => style.based = val(), "w:pPr" => { block = inside(whole); style.set = Set::of(block).0; } "w:rPr" => { words = inside(whole); style.words = Words::of(words); } _ => {} }
+            match name { "w:name" => style.name = val().to_lowercase(), "w:basedOn" => style.based = val(), "w:pPr" => { block = inside(whole); style.set = Set::of(block).0; } "w:rPr" => { words = inside(whole); style.words = Words::of(words, &self.letters); } _ => {} }
         }
         if family == Family::Paragraph { style.own = looks::own(block, words); }
         if family == Family::Paragraph && matches!(said(tag, "default"), Some("1" | "true" | "on")) { self.usual = id.clone(); }
@@ -316,15 +315,15 @@ impl Styles {
         core::array::from_fn(|sort| match sort { BODY => self.usual.clone(), sort => self.named(Family::Paragraph, &called(sort)).unwrap_or("").into() })
     }
     /// How they make the kinds of paragraphs look.
-    pub fn book(&self, letters: &Letters) -> Book {
-        let known = |own: &Own| { let mut own = own.clone(); own.says.font = own.typeface.as_ref().map(|font| letters.of(font)); own };
+    pub fn book(&self) -> Book {
+        let known = |own: &Own| { let mut own = own.clone(); own.says.font = own.typeface.as_ref().map(|font| self.letters.of(font)); own };
         let all = self.all.iter().filter(|((family, _), _)| *family == Family::Paragraph).map(|((_, id), style)| (id.clone(), One { base: style.based.clone(), own: known(&style.own), sort: sort(style) })).collect();
         Book { all, ground: known(&self.ground), letters: looks::FONTS, lines: false }
     }
 
     /// How words look of which this is said, and whether they are hidden.
     pub fn look(&self, raw: &str) -> (Words, bool) {
-        let own = Words::of(raw);
+        let own = Words::of(raw, &self.letters);
         let style = self.get(Family::Words, &own.style);
         let says = style.map_or(Says::default(), |style| style.look).with(own.says);
         let hidden = own.hidden.or(style.and_then(|style| style.hidden)).unwrap_or(false);

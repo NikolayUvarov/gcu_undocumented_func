@@ -332,6 +332,8 @@ fn rich(document: &mut Document, from: &Rich, told: &mut Tells) -> Rich {
     for (range, mut look) in from.spans() {
         if look.marks & (RAISED | LOWERED) == RAISED | LOWERED { look.marks &= !LOWERED; }
         look.colour = look.colour.filter(|ink| *ink != [0; 3]);
+        look.font = look.font.filter(|_| look.marks & CODE == 0);
+        if let Some(size) = look.size.filter(|size| docx && size % 10 != 0) { look.size = Some((size + 5) / 10 * 10); leave(&mut told.left, "sizes of letters finer than half a point"); }
         if let Some(Thing::Link { to, title }) = document.get(look.link) {
             let link = Thing::Link { to: if docx && !document.originals.contains_key(&look.link) { plain(&address(to)) } else { address(to) }, title: clean(title) };
             if document.get(look.link) != Some(&link) { look.link = like(document, link, None); }

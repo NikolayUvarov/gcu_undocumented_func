@@ -6,7 +6,7 @@ use crate::doc::*;
 use crate::editing::{weight, Place, ROOM};
 use crate::packed::{number, pack, papered, styled, text, unpack, Reader};
 use crate::pictures::{self, Taken};
-use crate::styles::SORTS;
+use crate::styles::{Font, SORTS};
 use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
 use alloc::string::String;
@@ -46,6 +46,8 @@ pub fn put(read: &Result<Read, String>) -> Vec<u8> {
         for id in [one.look.link, one.look.face] { number(&mut out, u64::from(id)); }
         out.push(one.look.marks);
         for colour in [one.look.colour, one.look.behind] { out.push(u8::from(colour.is_some())); out.extend(colour.into_iter().flatten()); }
+        out.push(one.look.font.map_or(0, |font| font as u8 + 1));
+        number(&mut out, one.look.size.unwrap_or(0).into());
     }
     number(&mut out, source.stood.len() as u64);
     for (id, stood) in &source.stood { number(&mut out, u64::from(*id)); for (origin, at) in stood { for n in [origin.block, origin.nth, *at] { number(&mut out, n as u64); } } }
@@ -105,7 +107,7 @@ fn document(from: &mut Reader) -> Option<Read> {
         let (object, name) = (from.small()?, from.text()?);
         let (link, face, marks) = (from.small()?, from.small()?, from.byte()?);
         let mut colour = || Some(match from.byte()? { 0 => None, 1 => Some([from.byte()?, from.byte()?, from.byte()?]), _ => return None });
-        let look = Look { object, link, face, marks, colour: colour()?, behind: colour()?, ..Look::default() };
+        let look = Look { object, link, face, marks, colour: colour()?, behind: colour()?, font: match from.byte()? { 0 => None, 1 => Some(Font::Serif), 2 => Some(Font::Sans), _ => return None }, size: match from.small()? { 0 => None, size => Some(size) }, ..Look::default() };
         Some(Marked { origin, at, comment, name, turn, look })
     }).collect::<Option<Vec<Marked>>>()?;
     let stood = (0..from.count(7)?).map(|_| {

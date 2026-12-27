@@ -62,6 +62,8 @@ mod containers;
 mod paper;
 #[path = "../write/src/styles.rs"]
 mod styles;
+#[path = "../write/src/usual.rs"]
+mod usual;
 #[path = "../write/src/doc.rs"]
 mod doc;
 #[path = "../write/src/pictures.rs"]
@@ -134,7 +136,7 @@ fn a_file_of_libreoffice_is_read() {
     let document = opened(&bytes).unwrap();
     let kept = |what: &str, words: &str| document.things.iter().any(|thing| matches!(thing, Thing::Kept(kept) if kept.what == what && kept.words == words));
     assert!(kept("place", "") && !kept("change", "") && kept("frame", "In a frame") && kept("section", "Columns") && kept("field", "1/2/26"));
-    assert_eq!(document.source.beside, [("headers and footers of pages".to_string(), 1), ("paragraphs with fonts, sizes or margins of their own".into(), 1)]);
+    assert_eq!(document.source.beside, [("headers and footers of pages".to_string(), 1), ("paragraphs with indents, lines or spacing of their own".into(), 1)]);
     assert!(document.source.fragile.is_empty());
     // What only such files have is left out, for the rest to be looked at.
     assert_eq!(talks(&document), ["\"\u{fffc}\" [A 2026-01-02T03:04:05 \"Is it?\"]"]);

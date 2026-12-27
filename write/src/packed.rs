@@ -3,13 +3,13 @@
 use crate::doc::*;
 use crate::editing::Place;
 use crate::paper::Paper;
-use crate::styles::{Font, Line, Says, Styles, FONTS, SORTS};
+use crate::styles::{Font, Line, Says, Styles, FONTS, SIZES, SORTS};
 use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 
 /// The edition of this form; a record of another one is not read.
-pub const FORM: u32 = 8;
+pub const FORM: u32 = 9;
 
 pub(crate) fn number(out: &mut Vec<u8>, mut n: u64) { while n > 127 { out.push(n as u8 | 128); n >>= 7; } out.push(n as u8); }
 pub(crate) fn text(out: &mut Vec<u8>, text: &str) { number(out, text.len() as u64); out.extend_from_slice(text.as_bytes()); }
@@ -87,8 +87,11 @@ pub fn pack(document: &Document, cursor: Place) -> Vec<u8> {
         number(&mut out, p.rich.runs.len() as u64);
         for Run { len, look } in &p.rich.runs {
             number(&mut out, *len as u64);
-            out.extend([look.marks, u8::from(look.colour.is_some()) | u8::from(look.behind.is_some()) << 1 | u8::from(look.link != 0) << 2 | u8::from(look.object != 0) << 3 | u8::from(look.face != 0) << 4 | u8::from(look.said != 0) << 5 | u8::from(look.change != 0) << 6]);
+            // What few words have is said by one bit more.
+            let more = look.font.is_some() || look.size.is_some();
+            out.extend([look.marks, u8::from(more) << 7 | u8::from(look.colour.is_some()) | u8::from(look.behind.is_some()) << 1 | u8::from(look.link != 0) << 2 | u8::from(look.object != 0) << 3 | u8::from(look.face != 0) << 4 | u8::from(look.said != 0) << 5 | u8::from(look.change != 0) << 6]);
             for colour in [look.colour, look.behind].into_iter().flatten() { out.extend(colour); }
+            if more { out.push(look.font.map_or(0, |font| font as u8 + 1)); number(&mut out, look.size.unwrap_or(0).into()); }
             for id in [look.link, look.object, look.face, look.said, look.change] { if id != 0 { number(&mut out, u64::from(id)); } }
         }
     }
@@ -196,11 +199,12 @@ pub fn unpack(bytes: &[u8]) -> Option<(Document, Place)> {
             at = at.checked_add(len).filter(|&at| text.is_char_boundary(at))?;
             let (marks, flags) = (from.byte()?, from.byte()?);
             let (colour, behind) = (from.colour(flags & 1 != 0)?, from.colour(flags & 2 != 0)?);
+            let (font, size) = if flags & 128 != 0 { (match from.byte()? { 0 => None, 1 => Some(Font::Serif), 2 => Some(Font::Sans), _ => return None }, match from.small()? { 0 => None, size if SIZES.contains(&size) => Some(size), _ => return None }) } else { (None, None) };
             let (link, object, face) = (if flags & 4 != 0 { from.small()? } else { 0 }, if flags & 8 != 0 { from.small()? } else { 0 }, if flags & 16 != 0 { style(from.small()?)? } else { 0 });
             let said = if flags & 32 != 0 { from.small().filter(|&id| matches!(thing(id), Some(Thing::Said(_))))? } else { 0 };
             let change = if flags & 64 != 0 { change(from.small()?)? } else { 0 };
             if [link, object].iter().any(|&id| id != 0 && thing(id).is_none()) { return None; }
-            runs.push(Run { len, look: Look { marks, colour, behind, link, object, face, said, change } });
+            runs.push(Run { len, look: Look { marks, colour, behind, font, size, link, object, face, said, change } });
         }
         if at != text.len() { return None; }
         paragraphs.push(Paragraph { kind, rich: Rich { text, runs }, within, align, page, info, origin, face, end });

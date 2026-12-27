@@ -10,6 +10,7 @@ use crate::editing::{weight, ROOM};
 use crate::hypertext::harmless;
 use crate::office;
 use crate::pictures::{self, Wide};
+use crate::styles::{from_points, Font, SIZES};
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -64,15 +65,15 @@ fn breaks_out(name: &str) -> bool { matches!(role(name), Role::Block | Role::Hea
 
 /// How words look where the page is now.
 #[derive(Clone, Copy)]
-struct Style { marks: u8, colour: Option<[u8; 3]>, behind: Option<[u8; 3]>, link: Id, align: Align, /** A heading's level, `TITLE`, or 0. */ head: u8, white: White, hidden: bool }
-const PLAIN: Style = Style { marks: 0, colour: None, behind: None, link: 0, align: Align::Own, head: 0, white: White::Folded, hidden: false };
+struct Style { marks: u8, colour: Option<[u8; 3]>, behind: Option<[u8; 3]>, font: Option<Font>, size: Option<u16>, link: Id, align: Align, /** A heading's level, `TITLE`, or 0. */ head: u8, white: White, hidden: bool }
+const PLAIN: Style = Style { marks: 0, colour: None, behind: None, font: None, size: None, link: 0, align: Align::Own, head: 0, white: White::Folded, hidden: false };
 
 /// What an element says of that.
 #[derive(Clone, Copy, Default)]
-struct Own { on: u8, off: u8, colour: Option<Option<[u8; 3]>>, behind: Option<Option<[u8; 3]>>, link: Option<Id>, align: Option<Align>, head: Option<u8>, white: Option<White>, hidden: bool }
+struct Own { on: u8, off: u8, colour: Option<Option<[u8; 3]>>, behind: Option<Option<[u8; 3]>>, font: Option<Font>, size: Option<u16>, link: Option<Id>, align: Option<Align>, head: Option<u8>, white: Option<White>, hidden: bool }
 impl Own {
     fn over(&self, outer: Style) -> Style {
-        Style { marks: outer.marks & !self.off | self.on, colour: self.colour.unwrap_or(outer.colour), behind: self.behind.unwrap_or(outer.behind), link: self.link.unwrap_or(outer.link), align: self.align.unwrap_or(outer.align), head: self.head.unwrap_or(outer.head), white: self.white.unwrap_or(outer.white), hidden: outer.hidden | self.hidden }
+        Style { marks: outer.marks & !self.off | self.on, colour: self.colour.unwrap_or(outer.colour), behind: self.behind.unwrap_or(outer.behind), font: self.font.or(outer.font), size: self.size.or(outer.size), link: self.link.unwrap_or(outer.link), align: self.align.unwrap_or(outer.align), head: self.head.unwrap_or(outer.head), white: self.white.unwrap_or(outer.white), hidden: outer.hidden | self.hidden }
     }
 }
 
@@ -154,9 +155,9 @@ impl<'a> Walk<'a> {
     // --- Words ---
 
     fn look(&self) -> Look {
-        let Style { marks, colour, behind, link, .. } = self.style();
+        let Style { marks, colour, behind, font, size, link, .. } = self.style();
         // What is white on a colour of its own would not be seen on paper.
-        Look { marks, colour: colour.filter(|&colour| behind.is_some() || !pale(colour)), behind, link, ..Look::default() }
+        Look { marks, colour: colour.filter(|&colour| behind.is_some() || !pale(colour)), behind, font: font.filter(|_| marks & CODE == 0), size, link, ..Look::default() }
     }
 
     fn begun(&mut self) -> &mut Current {
@@ -644,6 +645,13 @@ impl<'a> Walk<'a> {
         it.colour = colours.colour.map(painted);
         if name == "mark" { it.behind = Some(Some([255, 255, 0])); }
         if line { if let Some(behind) = colours.behind { it.behind = Some(behind.filter(|&colour| !pale(colour))); } }
+        // Of another program's page the letters and their size are its design; ours says what the writer chose.
+        if self.exact && name == "span" {
+            for (what, said) in tag.get("style").iter().flat_map(|style| css::declared(style.as_bytes())) {
+                let said = core::str::from_utf8(said).unwrap_or("");
+                match what { b"font-family" => it.font = Some(if said.ends_with("sans-serif") { Font::Sans } else { Font::Serif }), b"font-size" => it.size = said.strip_suffix("pt").and_then(from_points).filter(|size| SIZES.contains(size)), _ => {} }
+            }
+        }
         if name == "font" {
             if let Some(colour) = tag.get("color") { let colour = colour.trim(); let hex = alloc::format!("#{colour}"); if let Some(paint) = css::colour(colour.as_bytes()).or_else(|| css::colour(hex.as_bytes())) { it.colour = Some(painted(paint)); } }
             if tag.raw("face").is_some_and(office::mono) { it.on |= CODE; }

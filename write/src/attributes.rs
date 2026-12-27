@@ -1,12 +1,13 @@
 //! What `write`'s own files say in braces (docs/write/format.md): `{.title align=center page-break}` on a line before a block,
 //! `[words]{.underline color=#c00000}` in a text, `{width=50%}` after a picture. Whatever is not known makes the braces text.
 use crate::doc::*;
+use crate::styles::{from_points, points, Font, FONTS, SIZES};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Attributes { pub title: bool, pub page: bool, pub align: Align, pub marks: u8, pub colour: Option<[u8; 3]>, pub behind: Option<[u8; 3]>, pub width: u8, pub down: u16, pub across: u16 }
+pub struct Attributes { pub title: bool, pub page: bool, pub align: Align, pub marks: u8, pub colour: Option<[u8; 3]>, pub behind: Option<[u8; 3]>, pub font: Option<Font>, pub size: Option<u16>, pub width: u8, pub down: u16, pub across: u16 }
 
 const MARKS: [(&str, u8); 6] = [(".strong", STRONG), (".emphasis", EMPHASIS), (".struck", STRUCK), (".underline", UNDERLINE), (".super", RAISED), (".sub", LOWERED)];
 const ALIGNS: [(&str, Align); 4] = [("left", Align::Left), ("center", Align::Centre), ("right", Align::Right), ("justify", Align::Both)];
@@ -34,6 +35,9 @@ pub fn read(text: &str) -> Option<(Attributes, usize)> {
             "align" => found.align = ALIGNS.iter().find(|(name, _)| *name == value)?.1,
             "color" => found.colour = Some(colour(value)?),
             "background" => found.behind = Some(colour(value)?),
+            // Letters of one width are code, which has signs of its own.
+            "font" => found.font = Some(FONTS.iter().find(|(font, _, name)| *name == value && *font != Font::Mono)?.0),
+            "size" => found.size = Some(from_points(value.strip_suffix("pt")?).filter(|size| SIZES.contains(size))?),
             "width" => found.width = value.strip_suffix('%')?.parse().ok().filter(|width| (1..=100).contains(width))?,
             "down" => found.down = value.parse().ok().filter(|&rows| rows > 0)?,
             "across" => found.across = value.parse().ok().filter(|&columns| columns > 0)?,
@@ -159,6 +163,8 @@ pub fn written(attributes: &Attributes) -> String {
     for (name, mark) in MARKS { if attributes.marks & mark != 0 { words.push(name.into()); } }
     if let Some((name, _)) = ALIGNS.iter().find(|(_, align)| *align == attributes.align) { words.push(format!("align={name}")); }
     for (name, colour) in [("color", attributes.colour), ("background", attributes.behind)] { if let Some([r, g, b]) = colour { words.push(format!("{name}=#{r:02x}{g:02x}{b:02x}")); } }
+    if let Some((.., name)) = FONTS.iter().find(|(font, ..)| Some(*font) == attributes.font) { words.push(format!("font={name}")); }
+    if let Some(size) = attributes.size { words.push(format!("size={}pt", points(size))); }
     if attributes.width > 0 { words.push(format!("width={}%", attributes.width)); }
     for (name, count) in [("down", attributes.down), ("across", attributes.across)] { if count > 1 { words.push(format!("{name}={count}")); } }
     if attributes.page { words.push("page-break".into()); }

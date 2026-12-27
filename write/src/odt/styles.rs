@@ -3,9 +3,9 @@
 use super::looks::{self, ground, restyled};
 use crate::doc::*;
 use crate::office::looks::{letters, Book, Names, One, Own, Puts};
-use crate::office::xml::{attributes, value, Attributes};
+use crate::office::xml::{attributes, escaped, value, Attributes};
 use crate::office::{colour, mono, Says};
-use crate::styles::{BODY, CODE as CODES, HEADING, QUOTE, TITLE};
+use crate::styles::{Font, BODY, CODE as CODES, HEADING, QUOTE, TITLE};
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::String;
@@ -132,9 +132,27 @@ impl Styles {
     pub fn own(&self, parts: &Parts) -> Says { self.says(parts) }
     pub fn said(&self, parts: &Parts) -> Says { value(&parts.own, "style:parent-style-name").map_or(Says::default(), |name| self.look(name)).with(self.says(parts)) }
 
+    /// Which letters are nearest to those of a font.
+    fn font(&self, said: &Attributes) -> Option<Font> {
+        let (name, family) = (value(said, "style:font-name"), value(said, "fo:font-family"));
+        name.or(family)?;
+        let name = name.unwrap_or("");
+        Some(match self.fonts.get(name) { Some((family, generic, fixed)) => letters(&format!("{name} {family}"), generic, *fixed), None => letters(&format!("{name} {}", family.unwrap_or("")), value(said, "style:font-family-generic").unwrap_or(""), value(said, "style:font-pitch") == Some("fixed")) })
+    }
+    /// A font as any part of the file can name it: by its family. `sort`: of these letters, else it is that of a new file.
+    pub fn typeface(&self, typeface: &str, sort: Font) -> Attributes {
+        let mut said = super::writing::told(typeface);
+        if let Some((family, generic, fixed)) = value(&said, "style:font-name").and_then(|name| self.fonts.get(name)) {
+            said = [("fo:font-family", family.as_str()), ("style:font-family-generic", generic), ("style:font-pitch", if *fixed { "fixed" } else { "variable" })].iter().filter(|(_, said)| !said.is_empty()).map(|(name, said)| (String::from(*name), escaped(said))).collect();
+        }
+        if value(&said, "style:font-name").is_none() && self.font(&said) == Some(sort) { said } else { super::writing::told(looks::LETTERS[sort as usize]) }
+    }
+
     // What a style itself says of words.
     fn says(&self, parts: &Parts) -> Says {
         let (mut says, words) = (Says::default(), &parts.words);
+        if let Some(font) = self.font(words) { says.lettered(font); }
+        if let Some(size) = value(words, "fo:font-size").and_then(looks::size) { says.sized(size); }
         let mut mark = |mark: u8, on: bool| if on { says.on |= mark } else { says.off |= mark };
         if let Some(weight) = value(words, "fo:font-weight") { mark(STRONG, weight == "bold" || weight.parse().is_ok_and(|weight: u32| weight >= 600)); }
         if let Some(style) = value(words, "fo:font-style") { mark(EMPHASIS, matches!(style, "italic" | "oblique")); }
@@ -146,8 +164,6 @@ impl Styles {
             mark(RAISED, up);
             mark(LOWERED, down);
         }
-        let font = value(words, "style:font-name").map(|name| self.fixed.contains(name) || mono(name)).or(value(words, "fo:font-family").map(mono));
-        if let Some(fixed) = font { mark(CODE, fixed); }
         // Black is what words are without a colour.
         if let Some(ink) = value(words, "fo:color") { says.colour = Some(colour(ink).filter(|ink| *ink != [0; 3])); }
         if value(words, "style:use-window-font-color") == Some("true") { says.colour = Some(None); }
@@ -194,11 +210,7 @@ impl Styles {
     pub fn book(&self) -> Book {
         let known = |own: Own| {
             let mut own = own;
-            own.says.font = own.typeface.as_ref().map(|typeface| {
-                let font = super::writing::told(typeface);
-                let of = |name| value(&font, name).unwrap_or("");
-                match self.fonts.get(of("style:font-name")) { Some((family, generic, fixed)) => letters(&format!("{} {family}", of("style:font-name")), generic, *fixed), None => letters(&[of("style:font-name"), " ", of("fo:font-family")].concat(), of("style:font-family-generic"), of("style:font-pitch") == "fixed") }
-            });
+            own.says.font = own.typeface.as_ref().and_then(|typeface| self.font(&super::writing::told(typeface)));
             own
         };
         let all = self.spare.iter().map(|(key, (style, _))| (key, style)).chain(&self.named).filter(|((family, _), _)| *family == Family::Paragraph);
@@ -257,9 +269,9 @@ impl Styles {
     /// Whether a page begins with a table of this style.
     pub fn page(&self, name: &str) -> bool { self.get(Family::Table, name).is_some_and(|(style, _)| value(&style.parts.block, "fo:break-before") == Some("page") || value(&style.parts.own, "style:master-page-name").is_some_and(|name| !name.is_empty())) }
 
-    /// Whether a style of the document alone gives what a document here has no place for: a font, a size, an indent.
+    /// Whether a style of the document alone gives what a document here has no place for: letters apart, an indent.
     pub fn more(&self, family: Family, name: &str) -> bool {
-        self.auto.get(&(family, String::from(name))).is_some_and(|style| style.parts.words.iter().any(|(name, _)| matches!(name.as_str(), "fo:font-size" | "style:font-name" | "fo:font-family" | "fo:letter-spacing" | "fo:text-transform" | "fo:font-variant"))
+        self.auto.get(&(family, String::from(name))).is_some_and(|style| style.parts.words.iter().any(|(name, _)| matches!(name.as_str(), "fo:letter-spacing" | "fo:text-transform" | "fo:font-variant"))
             || style.parts.block.iter().any(|(name, _)| matches!(name.as_str(), "fo:margin-left" | "fo:margin-right" | "fo:text-indent" | "fo:line-height" | "fo:border" | "fo:background-color")))
     }
 }

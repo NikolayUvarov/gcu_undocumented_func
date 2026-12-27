@@ -228,7 +228,7 @@ struct Piece { from: usize, to: usize, sign: u8, signs: usize, code: bool, objec
 struct Signs { piece: usize, sign: u8, count: usize, opens: bool, closes: bool, before: usize, after: usize, gone: bool }
 struct Bracket { piece: usize, /** Where its text begins. */ at: usize, image: bool, signs: usize }
 #[derive(Default)]
-struct Span { from: usize, to: usize, marks: u8, colour: Option<[u8; 3]>, behind: Option<[u8; 3]>, link: Id, /** Whether words were put in or taken out, and by whom. */ done: Option<(bool, usize)> }
+struct Span { from: usize, to: usize, marks: u8, /** Its colours, letters and size. */ ink: Look, link: Id, /** Whether words were put in or taken out, and by whom. */ done: Option<(bool, usize)> }
 
 const NONE: usize = usize::MAX;
 
@@ -473,10 +473,10 @@ impl<'a, 'b> Reader<'a, 'b> {
                 self.seal();
                 return 1 + used;
             }
-            if let Some((given, used)) = attributes::read(&text[end..]).filter(|(given, _)| given.marks != 0 || given.colour.is_some() || given.behind.is_some()) {
+            if let Some((given, used)) = attributes::read(&text[end..]).filter(|(given, _)| given.marks != 0 || (given.colour, given.behind) != (None, None) || (given.font, given.size) != (None, None)) {
                 self.match_signs(bracket.signs);
                 self.pieces[bracket.piece].to = self.pieces[bracket.piece].from;
-                self.spans.push(Span { from: bracket.piece + 1, to: self.pieces.len(), marks: given.marks, colour: given.colour, behind: given.behind, ..Span::default() });
+                self.spans.push(Span { from: bracket.piece + 1, to: self.pieces.len(), marks: given.marks, ink: Look { colour: given.colour, behind: given.behind, font: given.font, size: given.size, ..Look::default() }, ..Span::default() });
                 self.seal();
                 return 1 + used;
             }
@@ -568,10 +568,10 @@ impl<'a, 'b> Reader<'a, 'b> {
         let mut links = alloc::vec![0 as Id; count];
         for span in self.spans.iter().filter(|span| span.link != 0) { links[span.from..span.to].fill(span.link); }
         // The outer spans were found last; those within one another are held open, each with what it has of the outer ones.
-        let mut coloured: Vec<&Span> = self.spans.iter().rev().filter(|span| (span.colour.is_some() || span.behind.is_some() || span.done.is_some()) && span.from < span.to).collect();
+        let mut coloured: Vec<&Span> = self.spans.iter().rev().filter(|span| (span.ink != Look::default() || span.done.is_some()) && span.from < span.to).collect();
         coloured.sort_by_key(|span| span.from);
         let mut coloured = coloured.into_iter().peekable();
-        let mut held: Vec<(usize, Option<[u8; 3]>, Option<[u8; 3]>, [Option<usize>; 2])> = Vec::new();
+        let mut held: Vec<(usize, Look, [Option<usize>; 2])> = Vec::new();
         let mut open = [0; 8];
         let mut rich = Rich::default();
         for (nth, piece) in self.pieces.iter().enumerate() {
@@ -580,12 +580,12 @@ impl<'a, 'b> Reader<'a, 'b> {
             if piece.code { look.marks |= CODE; }
             while held.last().is_some_and(|&(to, ..)| to <= nth) { held.pop(); }
             while let Some(span) = coloured.next_if(|span| span.from == nth) {
-                let (_, colour, behind, mut done) = held.last().copied().unwrap_or_default();
+                let (_, ink, mut done) = held.last().copied().unwrap_or_default();
                 if let Some((gone, hand)) = span.done { done[usize::from(gone)] = Some(hand); }
-                held.push((span.to, span.colour.or(colour), span.behind.or(behind), done));
+                held.push((span.to, Look { colour: span.ink.colour.or(ink.colour), behind: span.ink.behind.or(ink.behind), font: span.ink.font.or(ink.font), size: span.ink.size.or(ink.size), ..ink }, done));
             }
-            if let Some(&(_, colour, behind, done)) = held.last() {
-                (look.colour, look.behind) = (colour, behind);
+            if let Some(&(_, ink, done)) = held.last() {
+                (look.colour, look.behind, look.font, look.size) = (ink.colour, ink.behind, ink.font.filter(|_| look.marks & CODE == 0), ink.size);
                 if done != [None; 2] { let [came, gone] = done.map(|hand| hands.get(&hand?).cloned()); look.change = changes.id(self.document, Change { came, gone }); }
             }
             for _ in 0..piece.signs { rich.push(match piece.sign { b'*' => "*", b'_' => "_", _ => "~" }, look); }

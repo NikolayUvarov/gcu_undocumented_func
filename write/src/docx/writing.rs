@@ -92,9 +92,9 @@ pub fn write(document: &Document, when: Option<((u32, u32, u32), u32)>, load: Lo
     carried(&mut fitted, &around, &mut leads);
     // How the kinds look is said in their styles, before anything else is made of those.
     let text = if ours { document.source.text.as_str() } else { "" };
-    let mut styles = Styles::with(&texts.styles, blank::STYLES, text, &Puts::new());
+    let mut styles = Styles::with(&texts.styles, blank::STYLES, text, &Puts::new(), &texts.letters);
     let names = if ours { document.source.named.clone() } else { styles.standard() };
-    let mut book = styles.book(&texts.letters);
+    let mut book = styles.book();
     let mut used = used(document, |raw| styles.of(raw));
     let others = ["footnote text", "endnote text", "annotation text", "header", "footer"].map(|name| (name, Stands::Aside));
     for (name, stands) in others.into_iter().chain([("list paragraph", Stands::Listed)]) { if let Some(name) = styles.named(Family::Paragraph, name) { used.entry(name.into()).or_insert(stands); } }
@@ -104,11 +104,11 @@ pub fn write(document: &Document, when: Option<((u32, u32, u32), u32)>, load: Lo
     if !puts.is_empty() {
         let more: String = core::iter::once(&styles.usual).chain(names.iter().filter(|name| puts.contains_key(*name) && **name != styles.usual)).filter_map(|name| styles.offers.get(&(Family::Paragraph, name.clone()))).map(String::as_str).collect();
         texts.styles = looks::restyled(&added(sheet(&texts.styles), "w:styles", "", &more), &puts);
-        styles = Styles::with(&texts.styles, blank::STYLES, text, &puts);
-        book = styles.book(&texts.letters);
+        styles = Styles::with(&texts.styles, blank::STYLES, text, &puts, &texts.letters);
+        book = styles.book();
     }
     let body = document.styles.of(BODY);
-    let letters = book.typeface(&names[BODY]).filter(|_| body.font != Font::Mono).unwrap_or(looks::FONTS[0].into());
+    let letters = book.typefaces(&names);
     // The comments, and the document as it is to be read again.
     let sheets = [(Family::Paragraph, "annotation text"), (Family::Words, "annotation reference")].map(|(family, name)| (family, styles.named(family, name).map_or(String::new(), String::from)));
     let marks: BTreeSet<&str> = document.source.marks.iter().filter(|_| ours).map(|mark| mark.name.as_str()).collect();
@@ -135,7 +135,7 @@ pub fn write(document: &Document, when: Option<((u32, u32, u32), u32)>, load: Lo
         };
         let (content, parts) = if same { (document.source.text.clone(), texts.parts.clone()) } else { writer.whole(&groups) };
         let (styled, numbered) = (writer.styled(), writer.numbered());
-        let now = Around { styles: Styles::read(&styled), numbers: numbering::read(&numbered), relations: writer.leads.all.clone(), comments: remarks::names(&remarks) };
+        let now = Around { styles: Styles::read(&styled, &texts.letters), numbers: numbering::read(&numbered), relations: writer.leads.all.clone(), comments: remarks::names(&remarks) };
         let again = parsed(content, &parts, &now).map(|mut again| { gathered(&mut again, remarks::told(&remarks), |_, kept| remarks::sign(kept)); if still { again.closed() } else { again } });
         let leads = writer.leads;
         let unlike = match &again { Ok(again) => wanted.unlike(again), Err(_) => alloc::vec![usize::MAX] };
@@ -168,7 +168,7 @@ pub fn write(document: &Document, when: Option<((u32, u32, u32), u32)>, load: Lo
     }
     // Where that paragraph is in the document itself, which has its notes elsewhere.
     let lost = lost.map(|at| { let words = fitted.document.paragraphs.get(at).map_or("", |p| p.text()); document.paragraphs.iter().position(|p| p.text() == words).unwrap_or(0) });
-    let is = if puts.is_empty() { was } else { Styles::with(&styled, blank::STYLES, text, &Puts::new()).book(&texts.letters).table(&names) };
+    let is = if puts.is_empty() { was } else { Styles::with(&styled, blank::STYLES, text, &Puts::new(), &texts.letters).book().table(&names) };
     if !same(&is, &document.styles) { leave(&mut left, UNSTYLED); }
     let settings = texts.told(document.recording);
     if settings.is_none() && document.recording != texts.recording() { leave(&mut left, "whether changes are recorded"); }
@@ -254,9 +254,9 @@ struct Writer<'a> {
     fresh: &'a BTreeSet<Id>,
     /// The names of the comments the file has signs of.
     marks: &'a BTreeSet<&'a str>,
-    /// The styles of the kinds, the font of the text, and how it looks.
+    /// The styles of the kinds, a font of each sort of letters, and how the text looks.
     names: &'a Names,
-    letters: &'a str,
+    letters: &'a [String; 3],
     body: &'a Manner,
     part: usize,
     way: Way,
@@ -711,7 +711,7 @@ impl<'a> Writer<'a> {
 
     /// What is said of words that look so, with as much of what the file says as can stay. `link`: they are of a new link.
     fn looked(&mut self, raw: &str, look: &Look, link: bool) -> String {
-        let key = format!("{raw}\0{} {:?} {:?} {} {link} {}", look.marks, look.colour, look.behind, look.link != 0, look.object != 0);
+        let key = format!("{raw}\0{link} {:?}", Look { link: Id::from(look.link != 0), object: Id::from(look.object != 0), face: 0, said: 0, change: 0, ..*look });
         if let Some(known) = self.looks.get(&key) { return known.clone(); }
         let mut own = told(raw);
         self.look(&mut own, look, link);
@@ -726,13 +726,25 @@ impl<'a> Writer<'a> {
         let has = |own: &Said, name: &str| own.iter().any(|(other, _)| other == name);
         if look.link == 0 && styles.link(&now(own).0.style) { drop(own, &["w:rStyle"]); }
         if look.object == 0 && now(own).1 { drop(own, &["w:vanish", "w:specVanish"]); if now(own).1 { drop(own, &["w:rStyle"]); } }
+        // A style of the file that says letters or a size where the words have none goes: nothing else can say so.
+        if let Some(style) = own.iter().find(|(name, _)| name == "w:rStyle").map(|(_, whole)| styles.look(whole).0.says) {
+            if (style.font.is_some() && look.font.is_none() && look.marks & CODE == 0) || (style.size.is_some() && look.size.is_none()) { drop(own, &["w:rStyle"]); }
+        }
         if !is(own, CODE) {
-            drop(own, &["w:rFonts"]);
+            looks::font(own, None);
             if !is(own, CODE) {
                 if look.marks & CODE == 0 { drop(own, &["w:rStyle"]); }
                 else if !has(own, "w:rStyle") && !link { let id = self.need(Family::Words, "HTML Code"); put(own, "w:rStyle", &WORDS, format!("<w:rStyle w:val=\"{}\"/>", escaped(&id))); }
-                if !is(own, CODE) { put(own, "w:rFonts", &WORDS, looks::font(if look.marks & CODE != 0 { looks::FONTS[2] } else { self.letters })); }
+                if !is(own, CODE) { looks::font(own, Some(&self.letters[Font::Mono as usize])); }
             }
+        }
+        if now(own).0.says.font != look.font {
+            looks::font(own, None);
+            if now(own).0.says.font != look.font { if let Some(font) = look.font { looks::font(own, Some(&self.letters[font as usize])); } }
+        }
+        if now(own).0.says.size != look.size {
+            looks::points(own, None);
+            if now(own).0.says.size != look.size { looks::points(own, look.size); }
         }
         if link && !has(own, "w:rStyle") { let id = self.need(Family::Words, "Hyperlink"); put(own, "w:rStyle", &WORDS, format!("<w:rStyle w:val=\"{}\"/>", escaped(&id))); }
         for (marks, names, yes, no) in [

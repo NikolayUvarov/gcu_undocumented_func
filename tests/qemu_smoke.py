@@ -13340,6 +13340,88 @@ def write_styles_check(args):
     print("PASS: write's kinds of paragraphs look as is said in one place: both headings red and larger on the pages, undone in one step, in the text's first lines, in a web page and a PDF file, and as before when it is opened again; .docx and .odt files have it in their styles, where it is changed and the text is not")
 
 
+def write_letters_check(args):
+    """258-APP-0357: words in `write` get letters and a size of their own, by the dialog of looks and by keys, are drawn so on the
+    pages, and have them in every kind of file: in a text's braces, in `.docx` and `.odt` files, which are opened with them and
+    changed again, in a web page and in a PDF file."""
+    if not raw_tools():
+        print("SKIP: write's check of letters and sizes needs mkfs.fat and mtools", flush=True)
+        return
+    with tempfile.TemporaryDirectory(prefix="smoke-write-letters-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/a.md": b"One two three.\n\nMore words.\n"})
+        down, right, copy, over = b"\x1b[B", b"\x1b[C", b"\x1b[14;2~", b"\x7f" * 40
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        seen = Painted(vm)
+        def keys(data, wanted, timeout=20):
+            vm.send_bytes(data)
+            return status_line(vm, wanted, timeout=timeout)
+        def pressed(name, wanted):
+            since = len(vm.log)
+            vm.hmp(f"sendkey {name}")
+            vm.serial(enter=False)
+            vm.logged(wanted, since, timeout=20, line=True)
+        # The lines of the sheet, as bands of rows with dark letters.
+        def lines():
+            rows = seen.rows(300, 60, 600, 400)
+            marked = [y for y, row in enumerate(rows) if any(row[x] < 90 and row[x + 1] < 90 and row[x + 2] < 90 for x in range(0, len(row), 3))]
+            return [next(end for end in range(y, 401) if end not in marked) - y for y in marked if y - 1 not in marked]
+        try:
+            keys(b"write data/a.md\n", "PARAGRAPH=1/2 ", timeout=40)
+            seen.asked(b"\x10", "VIEW=PAGES ZOOM=100 PAGE=1/1")
+            before = lines()
+            keys(b"\x1b[1;6C", "SELECTED=1:0-1:4")
+            keys(b"\x1bOQ", "DIALOG=FORM")
+            keys(down * 9 + right * 2 + down + b"28\r", "LOOK=sans, 28 pt SELECTED=1:0-1:4 UNDO=1/0 CHANGED VIEW=PAGES")
+            time.sleep(.5)
+            after = lines()
+            vm.keep("write-letters", vm.screenshot())
+            assert len(before) == len(after) == 2 and after[0] > before[0] * 3 // 2 and after[1] == before[1], f"the first line is higher, the second as it was: {before} {after}"
+            pressed("alt-dot", "SAID=The size of the letters: 36 pt")
+            pressed("alt-comma", "SAID=The size of the letters: 28 pt")
+            keys(b"\x1bOS", "SAID=Saved ")
+            for name in ("a.html", "a.pdf"):
+                keys(copy, "DIALOG=SAVEAS")
+                keys(over + name.encode() + b"\r", f"SAID=A copy in {name}: ")
+            vm.send_bytes(b"\x1b[21~")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+            for kind in ("docx", "odt"):
+                keys(b"write data/a.md\n", "LOOK=sans, 28 pt ", timeout=40)
+                keys(copy, "DIALOG=SAVEAS")
+                keys(over + f"a.{kind}\r".encode(), f"FILE=data/a.{kind} SAID=Saved ")
+                vm.send_bytes(b"\x1b[21~")
+                require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+                # The file says it itself; other words of it get a size too, and what it had stays.
+                keys(f"write data/a.{kind}\n".encode(), "LOOK=sans, 28 pt ", timeout=40)
+                keys(b"\x1b[1;5F\x1b[1;2H", "PARAGRAPH=2/2 AT=0/11 KIND=Text SELECTED=2:0-2:11 ")
+                pressed("alt-dot", "LOOK=12 pt ")
+                keys(copy, "DIALOG=SAVEAS")
+                keys(over + f"b.{kind}\r".encode(), f"FILE=data/b.{kind} SAID=Saved ")
+                vm.send_bytes(b"\x1b[21~")
+                require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+                keys(f"write data/b.{kind}\n".encode(), "LOOK=sans, 28 pt ", timeout=40)
+                keys(copy, "DIALOG=SAVEAS")
+                keys(over + f"{kind}.md\r".encode(), f"FILE=data/{kind}.md SAID=Saved ")
+                vm.send_bytes(b"\x1b[21~")
+                require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-letters.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        raw = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        first = b"[One ]{font=sans size=28pt}two three.\n\n"
+        assert raw("a.md") == b"---\nwrite: 2\n---\n\n" + first + b"More words.\n", raw("a.md")
+        for kind in ("docx", "odt"):
+            assert raw(f"{kind}.md").endswith(b"\n---\n\n" + first + b"[More words.]{size=12pt}\n"), raw(f"{kind}.md")
+        page = raw("a.html").decode()
+        assert re.search(r"<span style=\"[^\"]*font-size: ?28pt", page), page[-2000:]
+        drawn = b"".join(zlib.decompressobj().decompress(body[1]) for body in re.finditer(rb"stream\r?\n(\x78.*?)\s*endstream", raw("a.pdf"), re.S))
+        assert len(re.findall(rb" 28 Tf\n", drawn)) == 1, "the first word in the PDF file"
+        part = lambda name, inner: zipfile.ZipFile(io.BytesIO(raw(name))).read(inner).decode()
+        assert '<w:sz w:val="56"/>' in part("b.docx", "word/document.xml") and '<w:sz w:val="24"/>' in part("b.docx", "word/document.xml"), part("b.docx", "word/document.xml")
+        assert 'fo:font-size="28pt"' in part("b.odt", "content.xml") and 'fo:font-size="12pt"' in part("b.odt", "content.xml"), part("b.odt", "content.xml")
+    print("PASS: words in write get letters and a size of their own by the dialog of looks and by Alt+. and Alt+,: drawn on the pages, in a text's braces, in .docx and .odt files, which are opened with them and changed again, in a web page and in a PDF file", flush=True)
+
+
 def write_pdf_check(args):
     """258-APP-0343: `write` makes PDF files with their fonts in them, and `read` opens them: a short one with a picture, a
     photo that was taken sideways, a table, a note and links, and one of hundreds of pages, which is written as it is made.
@@ -36807,6 +36889,7 @@ def main():
             write_web_check(args)
             write_paper_check(args)
             write_styles_check(args)
+            write_letters_check(args)
             write_pdf_check(args)
             write_desk_check(args)
             write_spelling_check(args)

@@ -20,7 +20,7 @@ use crate::pictures::{carried, led, Album, Part, Pictures};
 use crate::review::{Saying, Talk, Talks, REVIEW};
 use crate::settings::Settings;
 use crate::spelling::Spelling;
-use crate::styles::{sort, SORTS};
+use crate::styles::{from_points, points, sort, FONTS, SIZES, SORTS};
 use crate::{blocks, hypertext, office, pdf, restyling, writing};
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -55,13 +55,13 @@ const TITLES: [&str; 8] = ["File", "Edit", "Insert", "Words", "Paragraph", "Tabl
 const FILE: [&str; 8] = ["New  Ctrl+N", "Open  F3", "Save  F4", "Save as  Shift+F4", "A copy as a web page", "A copy as PDF", "Not saved last time", "Quit  F10"];
 const EDIT: [&str; 15] = ["Undo  Ctrl+U", "Redo  Ctrl+Y", "Cut  Ctrl+X", "Copy  Ctrl+C", "Paste  Ctrl+V", "Paste the words only", "Copy as Markdown", "Paste as Markdown", "Select all  Ctrl+A", "Find  F7", "Find next  Shift+F7", "Find before  Alt+F7", "Replace  Ctrl+F7", "Count words", "Check the spelling  Shift+F1"];
 const INSERT: [&str; 7] = ["Link  F8", "Picture  Shift+F8", "Table", "Footnote  Alt+N", "Line across the page", "New page  Ctrl+Enter", "Line end  Shift+Enter"];
-const WORDS: [&str; 10] = ["Bold  Ctrl+B", "Italic  Ctrl+I", "Underlined  Alt+U", "Struck  Alt+S", "Code  Alt+C", "Raised", "Lowered", "Colours", "All looks  F2", "Plain again  Ctrl+Space"];
+const WORDS: [&str; 12] = ["Bold  Ctrl+B", "Italic  Ctrl+I", "Underlined  Alt+U", "Struck  Alt+S", "Code  Alt+C", "Raised", "Lowered", "Colours and letters", "All looks  F2", "Larger  Alt+.", "Smaller  Alt+,", "Plain again  Ctrl+Space"];
 const PARAGRAPH: [&str; 16] = ["Kind  F6", "List with bullets  Ctrl+L", "Numbered list  Alt+L", "List with boxes  Alt+B", "Tick the box  Alt+X", "Quote  Alt+Q", "Under the item before  Tab", "Out again  Shift+Tab", "As the page has it", "Left", "Middle", "Right", "From edge to edge", "Begins a page", "What the code is in", "How each kind looks  Shift+F2"];
 const TABLE: [&str; 15] = ["New table", "Row above", "Row below", "Column before", "Column after", "Take rows out", "Take columns out", "Take the table out", "Join the cells selected", "Part the cell again", "A head or none", "Column: left", "Column: middle", "Column: right", "Column: as usual"];
 const VIEW: [&str; 15] = ["Headings  F5", "Follow the link or note  F11", "Pages / text  Ctrl+P", "Pages larger  Ctrl +", "Pages smaller  Ctrl -", "Pages: the text's width", "Pages: the sheet's width", "Pages: a whole sheet", "Paper / night", "Text: narrow / whole width", "Unknown words: marked / not", "Not saved: kept / not kept", "Keys  F1", "About this place", "The paper and its margins"];
 const ITEMS: [&[&str]; 8] = [&FILE, &EDIT, &INSERT, &WORDS, &PARAGRAPH, &TABLE, &VIEW, &REVIEW];
 const KEYS: KeyBars<'static> = KeyBars { plain: ["Help", "Looks", "Open", "Save", "Heads", "Kind", "Find", "Link", "Menu", "Quit"], shift: ["Spelling", "Styles", "", "Save as", "Comment", "", "Next", "Picture", "", ""], ctrl: ["", "", "", "", "Pages", "", "Replace", "", "", ""], alt: ["", "", "", "", "", "", "Before", "", "", ""] };
-const HELP: [&str; 27] = [
+const HELP: [&str; 28] = [
     "Type as on paper. Enter: a new paragraph. Shift+Enter: a new line in the same one",
     "At the beginning of a line and a space after: # to ###### a heading, - or * a",
     "list, 1. a numbered one, [ ] a box, > a quote. Enter in an empty item ends the list",
@@ -72,7 +72,8 @@ const HELP: [&str; 27] = [
     "Ctrl+0 text  Ctrl+1 to Ctrl+6 headings  Ctrl+T title  F6: all kinds",
     "Shift+F2: how all headings, quotes, code or the text itself look, changed in one place",
     "Ctrl+L bullets  Alt+L numbers  Alt+B boxes  Alt+X tick  Alt+Q quote",
-    "F2: all looks and colours. Ctrl+Space: plain again",
+    "F2: all looks, colours, letters and their size. Alt+. larger  Alt+, smaller",
+    "Ctrl+Space: plain again",
     "Ctrl+C, Ctrl+X, Ctrl+V: copy, cut, paste. Ctrl+U undo, Ctrl+Y redo",
     "F8: a link. Shift+F8: a picture. Alt+N: a footnote. F11: go where a link leads",
     "F7 find, Shift+F7 next, Alt+F7 before, Ctrl+F7 replace. F5: the headings",
@@ -91,6 +92,8 @@ const HELP: [&str; 27] = [
     "A web page, .html, is opened too and stays as it is: F4 saves a document of it",
 ];
 const KINDS: [(&str, Kind); 9] = [("Text", Kind::Body), ("Title", Kind::Title), ("Heading 1", Kind::Heading(1)), ("Heading 2", Kind::Heading(2)), ("Heading 3", Kind::Heading(3)), ("Heading 4", Kind::Heading(4)), ("Heading 5", Kind::Heading(5)), ("Heading 6", Kind::Heading(6)), ("Code, line by line", Kind::Code)];
+/// How many of the fonts words are given by themselves: those of one width are code.
+const LETTERS: usize = 2;
 const MARKS: [(&str, u8); 7] = [("Bold", STRONG), ("Italic", EMPHASIS), ("Underlined", UNDERLINE), ("Struck", STRUCK), ("Code", CODE), ("Raised", RAISED), ("Lowered", LOWERED)];
 pub(crate) const COLOURS: [(&str, [u8; 3]); 9] = [("Black", [0, 0, 0]), ("Grey", [0x80, 0x80, 0x80]), ("Red", [0xC0, 0, 0]), ("Orange", [0xD0, 0x60, 0]), ("Green", [0, 0x80, 0]), ("Blue", [0, 0x40, 0xC0]), ("Violet", [0x80, 0, 0xA0]), ("Yellow", [0xFF, 0xF0, 0x60]), ("White", [0xFF, 0xFF, 0xFF])];
 const ALIGNS: [Align; 5] = [Align::Own, Align::Left, Align::Centre, Align::Right, Align::Both];
@@ -263,6 +266,8 @@ impl Screen {
         let look = self.editor.look();
         if let Some(colour) = look.colour { all.push(colour_name(colour)); }
         if let Some(colour) = look.behind { all.push(format!("on {}", colour_name(colour))); }
+        if let Some(font) = look.font { all.push(FONTS[font as usize].1.to_lowercase()); }
+        if let Some(size) = look.size { all.push(format!("{} pt", points(size))); }
         if let Some((id, ..)) = self.editor.link() { if let Some(Thing::Link { to, .. }) = self.editor.document.get(id) { all.push(if log { String::from("link") } else { format!("link to {}", single(to)) }); } }
         if let Some((_, id)) = self.editor.image() { if let Some(Thing::Image { from, width, .. }) = self.editor.document.get(id) { all.push(if *width > 0 { format!("picture {} of {width}%", single(from)) } else { format!("picture {}", single(from)) }); } }
         if let Some(kept) = self.kept_here() { all.push(if log || kept.words.is_empty() { kept.what.clone() } else { format!("{}: {}", kept.what, single(&kept.words)) }); }
@@ -460,6 +465,7 @@ impl Screen {
             (2, _) => editor.line_end(),
             (3, 0..=6) => editor.mark([STRONG, EMPHASIS, UNDERLINE, STRUCK, CODE, RAISED, LOWERED][item]),
             (3, 7 | 8) => return self.ask(Asked::Looks),
+            (3, 9 | 10) => { let done = editor.resize(item == 9); if done.is_ok() { let size = editor.look().size.unwrap_or(editor.usual(editor.here())); self.say(true, format!("The size of the letters: {} pt", points(size))); } done }
             (3, _) => editor.looks(|look| *look = Look { link: look.link, object: look.object, ..look.bare() }),
             (4, 0) => { let here = editor.here().kind; let at = KINDS.iter().position(|(_, kind)| *kind == here).unwrap_or(0); self.dialog = Some(Dialog::Kinds(ListState { selected: at, top: 0 })); return Outcome::Redraw; }
             (4, 1) => editor.list(List::Bullets),
@@ -567,7 +573,8 @@ impl Screen {
                 let mut form = Form::new("Looks");
                 for (name, mark) in MARKS { form = form.tick(name, editor.marked(mark)); }
                 let ((inks, ink), (grounds, ground)) = (colours(look.colour, "As usual"), colours(look.behind, "None"));
-                form.pick("Colour", inks, ink).pick("Behind it", grounds, ground)
+                let fonts = core::iter::once("As usual").chain(FONTS[..LETTERS].iter().map(|(_, name, _)| *name)).map(String::from).collect();
+                form.pick("Colour", inks, ink).pick("Behind it", grounds, ground).pick("Letters", fonts, look.font.map_or(0, |font| font as usize + 1)).text("Their size, in points; empty: as usual", &look.size.map_or(String::new(), points))
             }
             Asked::Style(sort) => restyling::form(&editor.document.styles, sort),
             Asked::Info => { if editor.here().kind != Kind::Code { self.say(false, "This is no code: F6 makes it so"); return Outcome::Redraw; } Form::new("Code").text("What it is written in, as rust or sh:", &editor.here().info) }
@@ -602,6 +609,8 @@ impl Screen {
                 if marks.0 & RAISED != 0 && marks.0 & LOWERED != 0 { wrong!("raised or lowered, not both"); }
                 let picked = |at: usize, was: Option<[u8; 3]>| match form.picked(at) { 0 => None, nth => COLOURS.get(nth - 1).map_or(was, |(_, colour)| Some(*colour)) };
                 let (colour, behind) = (picked(MARKS.len(), was.colour), picked(MARKS.len() + 1, was.behind));
+                let font = form.picked(MARKS.len() + 2).checked_sub(1).map(|nth| FONTS[nth].0);
+                let size = match form.typed(MARKS.len() + 3).trim() { "" => None, typed => match from_points(typed).filter(|size| SIZES.contains(size)) { Some(size) => Some(size), None => wrong!("the size is a number of points, 2 to 200") } };
                 self.editor.looks(|look| {
                     look.marks = look.marks & !marks.1 | marks.0;
                     if marks.0 & RAISED != 0 { look.marks &= !LOWERED; }
@@ -609,6 +618,9 @@ impl Screen {
                     // What was not touched stays as each word has it.
                     if colour != was.colour { look.colour = colour; }
                     if behind != was.behind { look.behind = behind; }
+                    if size != was.size { look.size = size; }
+                    // Code is in letters of one width: that was asked for now, or other letters were.
+                    if font != was.font { look.font = font; if font.is_some() && marks.0 & CODE == 0 { look.marks &= !CODE; } }
                 })
             }
             Asked::Info => self.editor.info(form.typed(0)),
@@ -929,7 +941,7 @@ impl Screen {
                 let (menu, item) = match key.letter() {
                     Some('n') => (0, 0), Some('o') => (0, 1), Some('s') => (0, 2),
                     Some('u') => (1, 0), Some('y') => (1, 1), Some('x') => (1, 2), Some('c') => (1, 3), Some('v') => (1, 4), Some('a') => (1, 8), Some('f') => (1, 9),
-                    Some('k') => (2, 0), Some('b') => (3, 0), Some('i') => (3, 1), Some(' ') => (3, 9), Some('l') => (4, 1), Some('p') => (6, 2), Some('=' | '+') => (6, 3), Some('-' | '_') => (6, 4),
+                    Some('k') => (2, 0), Some('b') => (3, 0), Some('i') => (3, 1), Some(' ') => (3, 11), Some('l') => (4, 1), Some('p') => (6, 2), Some('=' | '+') => (6, 3), Some('-' | '_') => (6, 4),
                     Some('t') => return { let done = self.editor.kind(Kind::Title); self.told(done) },
                     Some('0') => return { let done = if self.editor.here().kind == Kind::Body { Ok(()) } else { self.editor.kind(Kind::Body) }; self.told(done) },
                     Some(digit @ '1'..='6') => return { let done = self.editor.kind(Kind::Heading(digit as u8 - b'0')); self.told(done) },
@@ -938,7 +950,7 @@ impl Screen {
                 return self.command(menu, item);
             }
             Code::Char if alt => {
-                let (menu, item) = match key.letter() { Some('u') => (3, 2), Some('s') => (3, 3), Some('c') => (3, 4), Some('n') => (2, 3), Some('l') => (4, 2), Some('b') => (4, 3), Some('x') => (4, 4), Some('q') => (4, 5), Some('k') => (7, 0), Some('a') => (7, 1), Some('d') => (7, 3), Some('e') => (7, 16), Some('j') => (7, if shift { 6 } else { 5 }), Some('g') => (7, if shift { 11 } else { 10 }), Some('y') => (7, 12), Some('z') => (7, 13), _ => return Outcome::Ignored };
+                let (menu, item) = match key.letter() { Some('u') => (3, 2), Some('s') => (3, 3), Some('c') => (3, 4), Some('.' | '>') => (3, 9), Some(',' | '<') => (3, 10), Some('n') => (2, 3), Some('l') => (4, 2), Some('b') => (4, 3), Some('x') => (4, 4), Some('q') => (4, 5), Some('k') => (7, 0), Some('a') => (7, 1), Some('d') => (7, 3), Some('e') => (7, 16), Some('j') => (7, if shift { 6 } else { 5 }), Some('g') => (7, if shift { 11 } else { 10 }), Some('y') => (7, 12), Some('z') => (7, 13), _ => return Outcome::Ignored };
                 return self.command(menu, item);
             }
             Code::Char => match key.text() { Some(c) => self.editor.typed(c), None => return Outcome::Ignored },

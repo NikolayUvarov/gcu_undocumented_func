@@ -63,6 +63,8 @@ mod containers;
 mod paper;
 #[path = "../write/src/styles.rs"]
 mod styles;
+#[path = "../write/src/usual.rs"]
+mod usual;
 #[path = "../write/src/doc.rs"]
 mod doc;
 #[path = "../write/src/pictures.rs"]

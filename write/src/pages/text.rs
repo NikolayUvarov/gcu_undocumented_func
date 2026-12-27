@@ -10,14 +10,15 @@ use mind::shape::mark;
 
 /// A line whose spaces would grow by more than so many times their width is not spread.
 const SPREAD: i64 = 3;
-/// So many characters are measured at once: the places of more of them would not fit into a number.
+/// So many characters are measured at once, fewer of large ones: the places of more of them would not fit into a number.
 const LONG: usize = 20_000;
+const LARGE: usize = 8_000_000;
 /// The narrowest a picture gets in a table's column.
 const NARROW: i32 = 48 * POINT;
 
 /// How a character is set.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Dress { pub way: Way, /** How far above the line it stands. */ pub up: i32, pub ink: u32, pub behind: Option<u32>, pub under: bool, pub struck: bool, pub link: Id }
+pub struct Dress { pub way: Way, /** How far a line goes up and down for it. */ pub tall: [i32; 2], /** How far above the line it stands. */ pub up: i32, pub ink: u32, pub behind: Option<u32>, pub under: bool, pub struck: bool, pub link: Id }
 
 /// A picture among the characters: which it is of them, its own size here, and the thing it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,7 +30,7 @@ pub struct Shown { pub at: usize, pub wide: i32, pub high: i32, pub thing: Id }
 pub struct Line { pub from: usize, pub to: usize, pub x: i32, pub wide: i32, pub hyphen: bool, pub spaced: bool, pub up: i32, pub down: i32 }
 
 /// A paragraph's characters, which are not all of those in the document: `at` says at which byte of its text each stands.
-pub struct Text { pub paragraph: usize, /** The bytes of its text. */ pub bytes: usize, pub style: Style, pub fixed: bool, pub chars: Vec<char>, pub at: Vec<u32>, /** Characters with something unseen before them, and the byte that begins at. */ pub begins: Vec<(usize, u32)>, after: u32, dresses: Vec<(usize, Dress)>, pub pictures: Vec<Shown>, /** The notes named, and by which character. */ pub notes: Vec<(usize, Id)>, pub lines: Vec<Line>, /** The glyphs its lines were made of. */ sets: Vec<Set> }
+pub struct Text { pub paragraph: usize, /** The bytes of its text. */ pub bytes: usize, pub style: Style, pub fixed: bool, pub chars: Vec<char>, pub at: Vec<u32>, /** Characters with something unseen before them, and the byte that begins at. */ pub begins: Vec<(usize, u32)>, after: u32, dresses: Vec<(usize, Dress)>, /** Some of its words have letters or a size of their own. */ varied: bool, pub pictures: Vec<Shown>, /** The notes named, and by which character. */ pub notes: Vec<(usize, Id)>, pub lines: Vec<Line>, /** The glyphs its lines were made of. */ sets: Vec<Set> }
 
 impl Text {
     /// `room`: how wide it may be, which a picture is made to fit in.
@@ -37,7 +38,7 @@ impl Text {
         let paragraph = &set.document.paragraphs[nth];
         let style = Style::of(&set.document.styles, crate::styles::sort(paragraph), small);
         let count = paragraph.text().len();
-        let mut text = Self { paragraph: nth, bytes: count, style, fixed: paragraph.kind == Kind::Code, chars: Vec::with_capacity(count), at: Vec::with_capacity(count), begins: Vec::new(), after: 0, dresses: Vec::new(), pictures: Vec::new(), notes: Vec::new(), lines: Vec::new(), sets: Vec::new() };
+        let mut text = Self { paragraph: nth, bytes: count, style, fixed: paragraph.kind == Kind::Code, chars: Vec::with_capacity(count), at: Vec::with_capacity(count), begins: Vec::new(), after: 0, dresses: Vec::new(), varied: false, pictures: Vec::new(), notes: Vec::new(), lines: Vec::new(), sets: Vec::new() };
         let mut tags = 0;
         for (range, mut look) in paragraph.rich.spans() {
             look.marks |= tags;
@@ -52,7 +53,7 @@ impl Text {
                 Some(Thing::Note(_)) => {
                     text.notes.push((text.chars.len(), look.object));
                     text.push(&alloc::format!("{}", set.notes.get(&look.object).map_or(0, |note| note.0)), at);
-                    dress = text.raised(dress);
+                    dress = text.raised(dress, text.size_of(look));
                 }
                 Some(Thing::Kept(kept)) if kept.stands == Stands::Words => text.push(&kept.words, at),
                 Some(Thing::Tag(tag)) => match does(tag) { Some(Does::Break) => text.add(HARD, at), Some(Does::Begins(mark)) => tags |= mark, Some(Does::Ends(mark)) => tags &= !mark, None => {} },
@@ -65,6 +66,7 @@ impl Text {
             if to > from { match text.dresses.last_mut() { Some(last) if last.1 == dress => last.0 = to, _ => text.dresses.push((to, dress)) } }
         }
         text.hole(count as u32);
+        text.varied = text.dresses.iter().any(|(_, dress)| dress.tall != [style.up, style.down]);
         // The end is a character of its own, if it was changed.
         if set.document.change(paragraph.end).is_some() {
             let dress = text.changed(set, paragraph.end, text.dress_of(Look::default()));
@@ -84,16 +86,46 @@ impl Text {
     fn dress_of(&self, look: Look) -> Dress {
         let has = |mark| look.marks & mark != 0;
         let rgb = |c: [u8; 3]| u32::from_be_bytes([0, c[0], c[1], c[2]]);
-        let mut face = self.style.face;
+        let mut face = look.font.filter(|_| !self.fixed).map_or(self.style.face, |font| self.style.face_of(font));
         if has(STRONG) { face = face.bold(); }
         if has(EMPHASIS) { face = face.slanted(); }
-        let mut size = self.style.size;
-        if has(CODE) { (face, size) = (Face::Mono, size * 7 / 8); }
+        let around = self.size_of(look);
+        // Those of one width look larger than others of their size; a line is as high for them as for the others.
+        let tall = self.style.tall(Way { face, size: around, ..Way::default() });
+        let mut size = around;
+        if has(CODE) { (face, size) = (Face::Mono, if look.size.is_some() { size } else { size * 7 / 8 }); }
         let ink = look.colour.map_or(if look.link != 0 { LINK } else { self.style.ink }, rgb);
-        let dress = Dress { way: Way { face, size, ..Way::default() }, up: 0, ink, behind: look.behind.map(rgb), under: has(UNDERLINE) || look.link != 0, struck: has(STRUCK), link: look.link };
-        if has(RAISED) { self.raised(dress) } else if has(LOWERED) { Dress { up: -(self.style.size as i32 * PIXEL * 14 / 100), ..self.raised(dress) } } else { dress }
+        let dress = Dress { way: Way { face, size, ..Way::default() }, tall, up: 0, ink, behind: look.behind.map(rgb), under: has(UNDERLINE) || look.link != 0, struck: has(STRUCK), link: look.link };
+        if has(RAISED) { self.raised(dress, around) } else if has(LOWERED) { Dress { up: -(around as i32 * PIXEL * 14 / 100), ..self.raised(dress, around) } } else { dress }
     }
-    fn raised(&self, dress: Dress) -> Dress { Dress { way: Way { size: dress.way.size * 5 / 8, ..dress.way }, up: self.style.size as i32 * PIXEL * 33 / 100, ..dress } }
+    /// The size of words that look so, in 16ths of a point.
+    fn size_of(&self, look: Look) -> u16 { look.size.filter(|_| !self.fixed).map_or(self.style.size, |size| (size as u32 * 4 / 5) as u16) }
+    /// `around`: the size of the letters beside it.
+    fn raised(&self, dress: Dress, around: u16) -> Dress { Dress { way: Way { size: dress.way.size * 5 / 8, ..dress.way }, up: around as i32 * PIXEL * 33 / 100, ..dress } }
+
+    // How the characters look, one after another; for no characters how the one there does, or the last.
+    fn over(&self, range: Range<usize>) -> impl Iterator<Item = &Dress> + '_ {
+        let first = self.dresses.partition_point(|&(end, _)| end <= range.start).min(self.dresses.len().saturating_sub(1));
+        let last = self.dresses.partition_point(|&(end, _)| end < range.end).max(first) + 1;
+        self.dresses[first..last.min(self.dresses.len())].iter().map(|(_, dress)| dress)
+    }
+    /// How far a line goes up and down for the letters in it, or for the paragraph's if it has none.
+    fn tall(&self, range: Range<usize>) -> [i32; 2] {
+        let own = [self.style.up, self.style.down];
+        if !self.varied { return own; }
+        // Spaces make a line with words no higher, as in Word and LibreOffice.
+        let [mut words, mut spaces] = [None::<[i32; 2]>; 2];
+        let mut from = range.start;
+        for (nth, dress) in self.over(range.clone()).enumerate() {
+            let to = self.dressed(from).max(from).min(range.end);
+            let all = if nth > 0 && from >= to || self.chars[from.min(to)..to].iter().all(|c| *c == ' ') { &mut spaces } else { &mut words };
+            *all = Some(all.map_or(dress.tall, |high| [high[0].max(dress.tall[0]), high[1].max(dress.tall[1])]));
+            from = to;
+        }
+        words.or(spaces).unwrap_or(own)
+    }
+    /// The most characters that are measured at once.
+    fn long(&self) -> usize { LONG.min(LARGE / self.dresses.iter().map(|(_, dress)| dress.way.size).max().unwrap_or(1).max(1) as usize) }
 
     // Before a character of the byte `at`.
     fn hole(&mut self, at: u32) { if at > self.after { self.begins.push((self.chars.len(), self.after)); self.after = at; } }
@@ -159,15 +191,18 @@ impl Text {
     fn plain(&self) -> Way { self.style.way() }
     fn measured(&self, range: Range<usize>, fonts: &mut Fonts) -> (Measured, Vec<Set>) {
         let sets = self.set(range.clone(), fonts).0;
-        (Measured::new(&self.chars[range], &sets, fonts.width(' ', self.plain()), fonts.width('-', self.plain())), sets)
+        let mut hyphen = fonts.width('-', self.plain());
+        // A hyphen is as large as the word it parts, whichever that will be.
+        if self.varied { for dress in self.over(range.clone()) { hyphen = hyphen.max(fonts.width('-', dress.way)); } }
+        (Measured::new(&self.chars[range], &sets, fonts.width(' ', self.plain()), hyphen), sets)
     }
 
     /// The least width it can be set in without words that are parted, and the one its lines need to be whole.
     pub fn widths(&self, set: &Setting, fonts: &mut Fonts) -> (i32, i32) {
-        let (mut least, mut most) = (0, 0);
+        let (mut least, mut most, long) = (0, 0, self.long());
         for part in self.parts() {
             let mut whole = 0i32;
-            for range in part.clone().step_by(LONG).map(|from| from..(from + LONG).min(part.end)) {
+            for range in part.clone().step_by(long).map(|from| from..(from + long).min(part.end)) {
                 let m = self.measured(range.clone(), fonts).0;
                 whole = whole.saturating_add(m.x[range.len()]);
                 let mut from = 0;
@@ -182,8 +217,7 @@ impl Text {
 
     /// Makes its lines, `room` wide, the first one narrower by `aside`: it stands so much farther in.
     pub fn lay(&mut self, set: &Setting, room: i32, aside: i32, align: Align, fonts: &mut Fonts) {
-        let Style { up, down, .. } = self.style;
-        let whole = room;
+        let (whole, long) = (room, self.long());
         let (mut lines, mut kept) = (Vec::new(), Vec::new());
         for part in self.parts() {
             if self.fixed {
@@ -195,6 +229,7 @@ impl Text {
                     // At the last space that fits, else where the room ends.
                     let to = if to < range.end { self.chars[from..to].iter().rposition(|&c| c == ' ').map_or(to, |at| from + at + 1) } else { to };
                     let to = if to < range.end { (from + 1..=to).rev().find(|&at| !mark(self.chars[at])).unwrap_or(to) } else { to };
+                    let Style { up, down, .. } = self.style;
                     lines.push(Line { from, to, x: 0, wide: 0, hyphen: false, spaced: false, up, down });
                     from = to;
                     if from >= range.end { break; }
@@ -202,7 +237,7 @@ impl Text {
                 self.ends(&mut lines, range.end);
                 continue;
             }
-            let mut range = part.start..part.end.min(part.start + LONG);
+            let mut range = part.start..part.end.min(part.start + long);
             loop {
                 let (m, sets) = self.measured(range.clone(), fonts);
                 kept.extend(sets.into_iter().map(|set| Set { at: range.start + set.at, ..set }));
@@ -220,6 +255,7 @@ impl Text {
                     let both = align == Align::Both && (nth + 1 < count && (room - used) as i64 <= gaps * m.space as i64 * SPREAD || used > room);
                     let x = match align { Align::Centre => (room - used).max(0) / 2, Align::Right => (room - used).max(0), _ => 0 };
                     let high = self.pictures.iter().filter(|picture| (range.start + from..range.start + cut.end).contains(&picture.at)).map(|picture| picture.high).max().unwrap_or(0);
+                    let [up, down] = self.tall(range.start + from..range.start + cut.end);
                     lines.push(Line { from: range.start + from, to: range.start + cut.end, x, wide: if both { room } else { 0 }, hyphen: cut.hyphen, spaced: cut.next > cut.end && !cut.hyphen, up: up.max(high), down });
                     from = cut.next;
                 }
@@ -228,7 +264,7 @@ impl Text {
                 let last = if count > 1 { lines.pop() } else { None };
                 let from = last.map_or(range.end, |line: Line| line.from);
                 kept.truncate(kept.partition_point(|set: &Set| set.at < from));
-                range = from..part.end.min(from + LONG);
+                range = from..part.end.min(from + long);
             }
         }
         (self.lines, self.sets) = (lines, kept);

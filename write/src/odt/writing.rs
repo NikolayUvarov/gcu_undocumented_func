@@ -68,6 +68,7 @@ pub fn write(document: &Document, when: Option<((u32, u32, u32), u32)>, load: Lo
         named = restyled(&with(&spaced(named, &SPACES), &styles, &needed), &puts);
         styles = known(&named, &puts);
     }
+    let letters = styles.book().typefaces(&names);
     let body = document.styles.of(BODY);
     // Other room around the text may close up its lists, or open them: that is no reason to say it of each item.
     let still = !tells(&was, &document.styles);
@@ -82,7 +83,7 @@ pub fn write(document: &Document, when: Option<((u32, u32, u32), u32)>, load: Lo
         let wanted = closed.as_ref().unwrap_or(wanted);
         let folded = changed.then(|| folded(&fitted, &groups, content));
         let (of, all, taken) = match &folded { Some(Folded { of, groups, regions, .. }) => (of, &groups[..], &regions[..]), None => (&fitted, &groups[..], &[][..]) };
-        let mut writer = Writer::new(document, of, &styles, (&names, &body), &has, sizes);
+        let mut writer = Writer::new(document, of, &styles, (&names, &letters, &body), &has, sizes);
         if let Some(folded) = &folded { (writer.beside, writer.taken) = (folded.lists.clone(), true); }
         // A text nobody changed is the file's own as a whole.
         let same = groups.iter().filter(|group| group.way == Way::Raw).map(|group| group.block).eq(document.source.blocks.iter().enumerate().filter(|(_, block)| block.paragraphs > 0).map(|(nth, _)| nth)) && groups.iter().all(|group| group.way == Way::Raw) && !groups.is_empty() && document.recording == document.source.recording;
@@ -156,14 +157,15 @@ fn with(old: &str, styles: &Styles, needed: &BTreeSet<(Family, String)>) -> Stri
 
 /// What is wanted of a paragraph's style.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-struct Want { kind: u8, quote: bool, head: Option<bool>, align: u8, page: bool, apart: Option<bool>, ends: Option<bool>, /** Its words are not all in letters of one width. */ words: bool, place: Place }
+struct Want { kind: u8, quote: bool, head: Option<bool>, align: u8, page: bool, apart: Option<bool>, ends: Option<bool>, /** Some of its words are not in letters of one width; some say no letters, or no size. */ words: bool, letters: bool, sizes: bool, place: Place }
 /// What it stands in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Place { Body, Cell, Note }
 
 struct Writer<'a> {
-    /// The styles of the kinds, and how the text looks.
+    /// The styles of the kinds, a font of each sort of letters, and how the text looks.
     names: &'a Names,
+    letters: &'a [String; 3],
     body: &'a Manner,
     source: &'a Source,
     recording: bool,
@@ -185,7 +187,7 @@ struct Writer<'a> {
     needed: BTreeSet<(Family, String)>,
     /// What was found out about paragraphs and words already.
     paragraphs: BTreeMap<(Way, String, Want), (String, Says)>,
-    words: BTreeMap<(String, u8, [u32; 4], bool, String), Vec<String>>,
+    words: BTreeMap<(String, Look, Says, bool), Vec<String>>,
     dresses: BTreeMap<String, Dress>,
     tables: usize,
     /// The last paragraph of a list, after which there is room whatever its items say.
@@ -203,6 +205,8 @@ struct Writer<'a> {
 }
 
 const ALIGNS: [Align; 5] = [Align::Own, Align::Left, Align::Centre, Align::Right, Align::Both];
+/// What says how large letters are.
+const LARGE: [&str; 6] = ["fo:font-size", "style:font-size-asian", "style:font-size-complex", "style:font-size-rel", "style:font-size-rel-asian", "style:font-size-rel-complex"];
 /// The room after a paragraph that says that a program's text ends.
 const END: &str = "8pt";
 
@@ -215,8 +219,8 @@ pub fn told(raw: &str) -> Attributes {
 }
 
 impl<'a> Writer<'a> {
-    fn new(document: &'a Document, of: &'a Fitted, styles: &'a Styles, (names, body): (&'a Names, &'a Manner), has: Has<'a>, sizes: Sizes<'a>) -> Self {
-        Self { names, body, source: &document.source, recording: document.recording, ours: document.source.format == Format::Odt, of, styles, has, sizes, way: Way::Kept, out: String::new(), gap: true, made: BTreeMap::new(), lists: BTreeMap::new(), more: String::new(), needed: BTreeSet::new(), paragraphs: BTreeMap::new(), words: BTreeMap::new(), dresses: BTreeMap::new(), tables: 1, tail: None, taken: false, away: false, beside: BTreeMap::new(), told: BTreeSet::new(), head: false, ids: BTreeSet::new() }
+    fn new(document: &'a Document, of: &'a Fitted, styles: &'a Styles, (names, letters, body): (&'a Names, &'a [String; 3], &'a Manner), has: Has<'a>, sizes: Sizes<'a>) -> Self {
+        Self { names, letters, body, source: &document.source, recording: document.recording, ours: document.source.format == Format::Odt, of, styles, has, sizes, way: Way::Kept, out: String::new(), gap: true, made: BTreeMap::new(), lists: BTreeMap::new(), more: String::new(), needed: BTreeSet::new(), paragraphs: BTreeMap::new(), words: BTreeMap::new(), dresses: BTreeMap::new(), tables: 1, tail: None, taken: false, away: false, beside: BTreeMap::new(), told: BTreeSet::new(), head: false, ids: BTreeSet::new() }
     }
     fn paragraph(&self, at: usize) -> &'a Paragraph { &self.of.document.paragraphs[at] }
 
@@ -339,7 +343,8 @@ impl<'a> Writer<'a> {
         let quote = matches!(here.within.get(depth), Some(Frame::Quote(_)));
         // What its list says of the room after it.
         let around = depth.checked_sub(1).and_then(|depth| here.within.get(depth));
-        let mut want = Want { kind: match here.kind { Kind::Title => 7, Kind::Heading(level) => level, Kind::Code => 8, Kind::Rule => 9, _ => 0 }, quote, head: None, align: 0, page: here.page, apart: None, ends: None, words: here.rich.runs.iter().any(|run| run.look.marks & CODE == 0), place };
+        let says = |of: &dyn Fn(&Look) -> bool| here.rich.runs.iter().any(|run| of(&run.look));
+        let mut want = Want { kind: match here.kind { Kind::Title => 7, Kind::Heading(level) => level, Kind::Code => 8, Kind::Rule => 9, _ => 0 }, quote, head: None, align: 0, page: here.page, apart: None, ends: None, words: says(&|look| look.marks & CODE == 0), letters: says(&|look| look.marks & CODE == 0 && look.font.is_none()), sizes: says(&|look| look.size.is_none()), place };
         want.align = ALIGNS.iter().position(|align| *align == here.align).unwrap_or(0) as u8;
         let face = self.face(here.face, Family::Paragraph);
         if let Some(Frame::Item(item)) = around { if spoken(here, depth - 1) && (self.way == Way::Strict || face.is_empty()) { want.apart = Some(item.loose || self.tail == Some(at)).filter(|apart| !apart || roomy(self.body)); } }
@@ -377,7 +382,7 @@ impl<'a> Writer<'a> {
         let count = here.text().split('\n').count();
         for (nth, line) in here.text().split('\n').enumerate() {
             let last = nth + 1 == count;
-            let (style, _) = self.style(face, Want { page: want.page && nth == 0, ends: if last && !beside && !face.is_empty() { None } else { Some(last) }, words: false, ..want });
+            let (style, _) = self.style(face, Want { page: want.page && nth == 0, ends: if last && !beside && !face.is_empty() { None } else { Some(last) }, words: false, letters: false, sizes: false, ..want });
             self.open(&style, None);
             self.gap = true;
             self.say(line, true);
@@ -551,12 +556,13 @@ impl<'a> Writer<'a> {
         let (heading, code) = ((1..=6).contains(&want.kind), want.kind == 8);
         let kind = match dress.kind { Kind::Title => 7, Kind::Heading(level) => level, Kind::Code => 8, Kind::Rule => 9, _ => 0 };
         // Words in other letters than its own cannot say so themselves.
-        let fixed = dress.says.on & CODE != 0 && want.words;
+        let fixed = dress.says.on & CODE != 0 && want.words || dress.says.font.is_some() && want.letters;
+        let sized = dress.says.size.is_some() && want.sizes;
         let same = !face.is_empty() && kind == want.kind && (heading || dress.quote == want.quote) && want.head.is_none_or(|head| head == dress.head);
         let align = ALIGNS[usize::from(want.align)];
         let aligned = want.kind >= 8 || dress.align == align;
         let ends = !code || dress.ends == want.ends.unwrap_or(dress.ends);
-        if same && aligned && dress.page == want.page && ends && !fixed && want.apart.is_none_or(|apart| apart == dress.apart) { return (face.into(), dress.says); }
+        if same && aligned && dress.page == want.page && ends && !fixed && !sized && want.apart.is_none_or(|apart| apart == dress.apart) { return (face.into(), dress.says); }
         let base = if same { String::new() } else {
             match want.kind {
                 7 => self.sheet(TITLE), 8 => self.sheet(CODES), 9 => "Horizontal_20_Line".into(), level @ 1..=6 => self.sheet(HEADING + usize::from(level) - 1),
@@ -585,7 +591,8 @@ impl<'a> Writer<'a> {
         }
         if let Some(apart) = want.apart.filter(|apart| *apart != dress.apart) { let (above, below) = if apart { (self.body.above, self.body.below) } else { (0, 0) }; for (side, room) in [("fo:margin-top", above), ("fo:margin-bottom", below)] { put(&mut parts.block, side, &if room > 0 { points(room) + "pt" } else { "0in".into() }); } }
         if let Some(ends) = want.ends.filter(|ends| code && *ends != dress.ends) { put(&mut parts.block, "fo:margin-bottom", if ends { END } else { "0in" }); }
-        if fixed || (want.words && dress.says.on & CODE != 0) { drop(&mut parts.words, &FONTS); dress.says.on &= !CODE; }
+        if fixed { drop(&mut parts.words, &FONTS); (dress.says.on, dress.says.font) = (dress.says.on & !CODE, None); }
+        if sized { drop(&mut parts.words, &LARGE); dress.says.size = None; }
         // Nothing of its own: the style with a name is enough.
         let own = parts.own.iter().any(|(name, _)| !matches!(name.as_str(), "style:name" | "style:family" | "style:parent-style-name"));
         let parent = value(&parts.own, "style:parent-style-name").unwrap_or("").to_string();
@@ -617,10 +624,8 @@ impl<'a> Writer<'a> {
 
     /// The styles that make words look so, each within the one before it.
     fn looks(&mut self, look: &Look, base: Says) -> Vec<String> {
-        let ink = |ink: Option<[u8; 3]>| ink.map_or(u32::MAX, |[r, g, b]| u32::from_be_bytes([0, r, g, b]));
-        let of = |ink: Option<Option<[u8; 3]>>| ink.map_or(u32::MAX - 1, |of| of.map_or(u32::MAX, |[r, g, b]| u32::from_be_bytes([0, r, g, b])));
         let names = self.face(look.face, Family::Text);
-        let key = (names.clone(), look.marks, [ink(look.colour), ink(look.behind), of(base.colour), of(base.behind)], self.way == Way::Strict, format!("{:x}", u16::from(base.on) << 8 | u16::from(base.off)));
+        let key = (names.clone(), Look { link: 0, object: 0, face: 0, said: 0, change: 0, ..*look }, base, self.way == Way::Strict);
         if let Some(known) = self.words.get(&key) { return known.clone(); }
         let known: Vec<String> = names.split(' ').filter(|name| !name.is_empty() && self.styles.has(Family::Text, name)).map(String::from).collect();
         let found = self.dressed(look, base, known.clone()).or_else(|| self.dressed(look, base, Vec::new())).unwrap_or_default();
@@ -629,9 +634,8 @@ impl<'a> Writer<'a> {
     }
     fn dressed(&mut self, look: &Look, base: Says, mut names: Vec<String>) -> Option<Vec<String>> {
         let styles = self.styles;
-        let fits = |says: Says| says.on == look.marks && says.colour.flatten() == look.colour && says.behind.flatten() == look.behind;
         let over = |names: &[String]| names.iter().fold(base, |says, name| says.with(styles.look(name)));
-        if fits(over(&names)) { return Some(names); }
+        if over(&names).fits(look) { return Some(names); }
         let inner = names.pop();
         let outer = over(&names);
         let mut parts = inner.as_ref().map_or(Parts::default(), |name| styles.parts(Family::Text, name));
@@ -653,6 +657,12 @@ impl<'a> Writer<'a> {
                 else { for (name, value) in [("fo:font-family", "'Liberation Mono'"), ("style:font-family-generic", "modern"), ("style:font-pitch", "fixed")] { put(&mut parts.words, name, value); } }
             }
         }
+        let typeface = look.font.map_or(Attributes::new(), |font| styles.typeface(&self.letters[font as usize], font));
+        let typeface: Vec<(&str, &str)> = typeface.iter().map(|(name, said)| (name.as_str(), said.as_str())).collect();
+        says(&mut parts, &FONTS, &|says| says.font == look.font, &typeface);
+        let size = look.size.map_or(String::new(), |size| points(size) + "pt");
+        let sizes = ["fo:font-size", "style:font-size-asian", "style:font-size-complex"].map(|name| (name, size.as_str()));
+        says(&mut parts, &LARGE, &|says| says.size == look.size, if look.size.is_some() { &sizes } else { &[] });
         let weight = if mark(STRONG) { "bold" } else { "normal" };
         says(&mut parts, &["fo:font-weight", "style:font-weight-asian", "style:font-weight-complex"], &is(STRONG), &[("fo:font-weight", weight), ("style:font-weight-asian", weight), ("style:font-weight-complex", weight)]);
         let slant = if mark(EMPHASIS) { "italic" } else { "normal" };
@@ -668,7 +678,7 @@ impl<'a> Writer<'a> {
         says(&mut parts, &["fo:color", "style:use-window-font-color", "loext:opacity", "loext:theme-color", "loext:color-lum-mod", "loext:color-lum-off"], &|says| says.colour.flatten() == look.colour, &[(ink.0, &ink.1)]);
         let paper = look.behind.map_or("transparent".to_string(), hex);
         says(&mut parts, &["fo:background-color", "loext:char-shading-value"], &|says| says.behind.flatten() == look.behind, &[("fo:background-color", &paper)]);
-        if !fits(outer.with(styles.said(&parts))) { return None; }
+        if !outer.with(styles.said(&parts)).fits(look) { return None; }
         drop(&mut parts.own, &["style:name", "style:family"]);
         drop(&mut parts.words, &["officeooo:rsid"]);
         if !parts.words.is_empty() || !parts.within.is_empty() { names.push(self.make(Family::Text, parts)); } else if let Some(parent) = value(&parts.own, "style:parent-style-name") { names.push(parent.into()); }

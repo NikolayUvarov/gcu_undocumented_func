@@ -51,6 +51,11 @@ fn number(tag: &Tag, name: &str) -> Option<f32> { said(tag, name)?.trim().parse(
 fn twips(n: f32) -> u16 { n.clamp(0.0, 60_000.0) as u16 }
 fn tenths(n: f32) -> i16 { let n = n.clamp(-200_000.0, 180_000.0) as i32 * 254; ((n + if n < 0 { -720 } else { 720 }) / 1440) as i16 }
 
+/// The font a `w:rFonts` gives to words in our letters: its name, or `+` and that of the theme's.
+pub fn typeface(tag: &Tag) -> Option<String> { said(tag, "asciiTheme").or(said(tag, "hAnsiTheme")).map(|theme| format!("+{theme}")).or_else(|| Some(owned(tag, if said(tag, "ascii").is_some() { "ascii" } else { "hAnsi" })).filter(|name| !name.is_empty())) }
+/// The size a `w:sz` gives, in 20ths of a point.
+pub fn size(tag: &Tag) -> Option<u16> { number(tag, "val").map(|n| twips(n * 10.0)) }
+
 /// What stands in a `w:pPr` and in a `w:rPr` of a style.
 pub fn own(block: &str, words: &str) -> Own {
     let mut own = Own::default();
@@ -77,8 +82,8 @@ pub fn own(block: &str, words: &str) -> Own {
     for (name, whole) in children(words) {
         let Some(tag) = first(whole) else { continue };
         match name {
-            "w:rFonts" => own.typeface = said(&tag, "asciiTheme").or(said(&tag, "hAnsiTheme")).map(|theme| format!("+{theme}")).or_else(|| Some(owned(&tag, if said(&tag, "ascii").is_some() { "ascii" } else { "hAnsi" })).filter(|name| !name.is_empty())),
-            "w:sz" => says.size = number(&tag, "val").map(|n| twips(n * 10.0)),
+            "w:rFonts" => own.typeface = typeface(&tag),
+            "w:sz" => says.size = size(&tag),
             "w:b" => says.bold = Some(on(&tag)),
             "w:i" => says.italic = Some(on(&tag)),
             "w:color" => says.colour = Some(crate::office::colour(&format!("#{}", said(&tag, "val").unwrap_or(""))).unwrap_or([0; 3])),
@@ -95,8 +100,14 @@ fn otherwise(of: &Said, name: &str, change: impl FnOnce(&mut Attributes)) -> Str
     format!("<{name}{}/>", text(&own))
 }
 
-/// What is said of words with a font: its name, or `+` and that of the theme's.
-pub fn font(typeface: &str) -> String { let mut own = Attributes::new(); named(&mut own, typeface); format!("<w:rFonts{}/>", text(&own)) }
+/// Another font for words, by its name or by `+` and that of the theme's, or none; that of other scripts stays.
+pub fn font(of: &mut Said, typeface: Option<&str>) {
+    let mut own = of.iter().find(|(name, _)| name == "w:rFonts").and_then(|(_, whole)| first(whole)).map(|tag| attributes(&tag)).unwrap_or_default();
+    match typeface { Some(typeface) => named(&mut own, typeface), None => own.retain(|(name, _)| matches!(name.as_str(), "w:eastAsia" | "w:eastAsiaTheme" | "w:hint")) }
+    if own.iter().all(|(name, _)| name == "w:hint") { drop(of, &["w:rFonts"]); } else { put(of, "w:rFonts", &WORDS, format!("<w:rFonts{}/>", text(&own))); }
+}
+/// The same for a size; only one in half points can be said.
+pub fn points(of: &mut Said, size: Option<u16>) { for name in ["w:sz", "w:szCs"] { match size { Some(size) => put(of, name, &WORDS, format!("<{name} w:val=\"{}\"/>", (size + 5) / 10)), None => drop(of, &[name]) } } }
 fn named(own: &mut Attributes, typeface: &str) {
     for (name, theme) in [("w:ascii", "w:asciiTheme"), ("w:hAnsi", "w:hAnsiTheme"), ("w:cs", "w:cstheme")] {
         own.retain(|(other, _)| other != name && other != theme);
@@ -143,7 +154,7 @@ fn styled(whole: &str, more: &Put) -> String {
         let whole = otherwise(&words, "w:rFonts", |own| named(own, &more.typeface));
         put(&mut words, "w:rFonts", &WORDS, whole);
     }
-    if let Some(size) = says.size { for name in ["w:sz", "w:szCs"] { put(&mut words, name, &WORDS, format!("<{name} w:val=\"{}\"/>", (size + 5) / 10)); } }
+    if says.size.is_some() { points(&mut words, says.size); }
     if let Some(ink) = says.colour { let [r, g, b] = ink; put(&mut words, "w:color", &WORDS, if ink == [0; 3] { "<w:color w:val=\"auto\"/>".into() } else { format!("<w:color w:val=\"{r:02X}{g:02X}{b:02X}\"/>") }); }
     const ORDER: [&str; 22] = ["w:name", "w:aliases", "w:basedOn", "w:next", "w:link", "w:autoRedefine", "w:hidden", "w:uiPriority", "w:semiHidden", "w:unhideWhenUsed", "w:qFormat", "w:locked", "w:personal", "w:personalCompose", "w:personalReply", "w:rsid", "w:pPr", "w:rPr", "w:tblPr", "w:trPr", "w:tcPr", "w:tblStylePr"];
     for (name, all) in [("w:pPr", &block), ("w:rPr", &words)] { if all.is_empty() { drop(&mut style, &[name]); } else { put(&mut style, name, &ORDER, format!("<{name}>{}</{name}>", joined(all))); } }

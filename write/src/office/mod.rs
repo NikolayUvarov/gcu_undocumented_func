@@ -7,6 +7,7 @@ pub mod xml;
 pub use fitting::{beginning, ending, fitted, fitted_beside, heads, without, Fitted};
 
 use crate::doc::*;
+use crate::styles::{Font, SIZES};
 pub use crate::hypertext::GENERATOR;
 use crate::pictures::Album;
 pub use crate::pictures::{LARGEST, LIMIT};
@@ -20,12 +21,20 @@ pub const LONG: &str = "so long a text: other programs will open it, `write` wil
 /// Whether the package has a part of this name.
 pub type Has<'a> = &'a dyn Fn(&str) -> bool;
 
-/// What is said of how words look; `off`: marks that they do not have.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Says { pub on: u8, pub off: u8, pub colour: Option<Option<[u8; 3]>>, pub behind: Option<Option<[u8; 3]>> }
+/// What is said of how words look; `off`: marks that they do not have. A font whose letters are of one width is `CODE`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Says { pub on: u8, pub off: u8, pub colour: Option<Option<[u8; 3]>>, pub behind: Option<Option<[u8; 3]>>, pub font: Option<Font>, /** In 20ths of a point. */ pub size: Option<u16> }
 impl Says {
     /// With what another one says over it.
-    pub fn with(self, over: Says) -> Says { Says { on: self.on & !over.off | over.on, off: self.off & !over.on | over.off, colour: over.colour.or(self.colour), behind: over.behind.or(self.behind) } }
+    pub fn with(self, over: Says) -> Says { Says { on: self.on & !over.off | over.on, off: self.off & !over.on | over.off, colour: over.colour.or(self.colour), behind: over.behind.or(self.behind), font: if over.on & CODE != 0 { None } else { over.font.or(self.font) }, size: over.size.or(self.size) } }
+    /// With a font said.
+    pub fn lettered(&mut self, font: Font) {
+        if font == Font::Mono { (self.on, self.off, self.font) = (self.on | CODE, self.off & !CODE, None); } else { (self.on, self.off, self.font) = (self.on & !CODE, self.off | CODE, Some(font)); }
+    }
+    /// With a size said, as one there is room for.
+    pub fn sized(&mut self, size: u16) { self.size = Some(size.clamp(*SIZES.start(), *SIZES.end())); }
+    /// Whether words that look so look as `look` does.
+    pub fn fits(&self, look: &Look) -> bool { self.on == look.marks && self.colour.flatten() == look.colour && self.behind.flatten() == look.behind && (self.font, self.size) == (look.font, look.size) }
 }
 
 const MONO: [&str; 9] = ["courier", "mono", "consolas", "menlo", "typewriter", "terminal", "fixed", "lucida console", "inconsolata"];

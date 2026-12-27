@@ -147,7 +147,7 @@ impl Texts {
     /// What they say of the text.
     pub fn around(&self) -> Around {
         let of = |nth: usize, name: &str| relations(&self.relations[nth], name);
-        Around { styles: Styles::read(&self.styles), numbers: numbering::read(&self.numbering), relations: [of(0, &self.names.main), of(1, &self.names.notes[0]), of(2, &self.names.notes[1])], comments: super::remarks::names(&self.remarks) }
+        Around { styles: Styles::read(&self.styles, &self.letters), numbers: numbering::read(&self.numbering), relations: [of(0, &self.names.main), of(1, &self.names.notes[0]), of(2, &self.names.notes[1])], comments: super::remarks::names(&self.remarks) }
     }
 }
 

@@ -48,7 +48,7 @@ plain text, so a file of somebody else's is never read otherwise than its author
 | What | How it is written |
 |---|---|
 | A paragraph's looks | a line of its own right before it: `{.title}`, `{align=left}`, `center`, `right`, `justify`, `{page-break}`, several in one pair of braces |
-| Words' looks | `[words]{.underline}`, `.super`, `.sub`, `.strong`, `.emphasis`, `.struck`, `color=#c00000`, `background=#ffff00` |
+| Words' looks | `[words]{.underline}`, `.super`, `.sub`, `.strong`, `.emphasis`, `.struck`, `color=#c00000`, `background=#ffff00`, `font=sans`, `size=14pt` |
 | A picture's width | `![words](file){width=50%}`, of the text's width |
 | A table whose cells hold blocks, or are merged | lines beginning with `:::` (below) |
 | A comment | `[what is said]{.comment-start id="1" author="Ann" date="2026-12-26T10:00:00"}` before the words it is on, `[]{.comment-end id="1"}` after them |
@@ -136,13 +136,24 @@ write-heading-1: size=24pt color=#c00000 new-page=yes
   the colour and the line, and the size of headings 5 and 6; the colour of code. So another font of the body is that of the headings too, until they say
   their own. A kind that has something of its own in a new document says `body` as the value to have the body's: `size=body`.
 - How a heading, the title or code stands and how far it is set in is its own, whatever the body's is.
-- What a paragraph or its words say themselves comes first: `{align=left}`, a word's colour.
+- What a paragraph or its words say themselves comes first: `{align=left}`, a word's colour, its letters and its size.
 - **A line of 100 %** is what Word and LibreOffice mean by it: 1.146 of the letters' size for PT Serif and PT Mono, 1.15 for Arimo.
 - In `.docx` and `.odt` files the same is said by their styles ([docx.md](docx.md), section 2), and a page of HTML says it in its style sheet.
 - A line with a kind, a word or a value that `write` does not know makes the file one of another program, as above.
 
 The signs were chosen so that such a file stays readable elsewhere: the words in brackets and the braces are those of Pandoc's
 [bracketed spans](https://pandoc.org/MANUAL.html#divs-and-spans), and a reader without them shows them beside the words.
+
+**Letters and sizes of words** (258-APP-0357): `font=serif` or `font=sans`, and `size=` with 2 to 200 `pt` in steps of a twentieth.
+
+- Letters of one width are the mark of code (`` `words` ``) and nothing else, so `font=mono` is no word here. Code may have a size.
+- What a word's kind has anyway is not said of the word: such braces go at the next save. That is seven eighths of the size
+  around it for code, and nine elevenths of its kind's in a note.
+- Words that say nothing follow their kind when it is changed; the others stay as they are.
+
+**A copy of a `.docx` or `.odt` file as Markdown or as a web page** gets kinds that look as most of its words do. Other programs say the letters and the size
+of each stretch of words again; if more than half of a kind's words have a size or letters, these become the kind's, and only
+the other words say their own. What is seen is the same. Notes and code follow their kind and are not counted.
 
 **A document becomes one of ours by itself** when it is given a look Markdown has no signs for, another paper, or a kind of paragraphs that looks otherwise: `write: 2` is added at its next
 save, and what stood in it as text and would now mean something gets a `\`.
@@ -154,8 +165,8 @@ A document is a row of paragraphs, not a tree. Each paragraph has
 - its kind: body, title, heading of six levels, code, a rule, a block of HTML, the file's first lines;
 - the containers it stands in, the outermost first: a quote, a list's item, a table's cell, a note. Two paragraphs stand in one
   quote or cell when the same number is there;
-- its text, with the look of each stretch: strong, slanted, struck, code, underlined, raised, lowered, a colour, a colour behind, a
-  link. A picture, a note's mark and a tag of HTML are one character each that refers to the thing.
+- its text, with the look of each stretch: strong, slanted, struck, code, underlined, raised, lowered, a colour, a colour behind,
+  letters and a size of their own, a link. A picture, a note's mark and a tag of HTML are one character each that refers to the thing.
 - the comments that are on a stretch, as a part of its look. So editing the words needs nothing more: what is typed among them has
   the comment, and one whose last word is taken out is gone. A comment on a place is one character of its own. A file's marks
   of where comments begin and end are taken out of the text when it is read, and put in again when it is written.

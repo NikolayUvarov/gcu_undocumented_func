@@ -76,6 +76,16 @@ From the 1986 files, of which 1949 could be asked (2026-12-27, [258-APP-0356](..
 - **Checked:** other looks were written into the styles of 1969 files. All parts stay valid by the schema where the originals are, `document.xml` keeps every byte, and read again the styles say what was asked for; in 586 files a size that is not of half a point was rounded, which `write` tells.
 - **Pages beside LibreOffice's:** for 430 files of the sample (`.docx` and `.odt`) `write` makes as many pages as LibreOffice for 330; before it read styles it was 316. Where they differ now, paragraphs and words have sizes and room of their own, which `write` does not show yet.
 
+**Letters and sizes of words** (2026-12-27, [258-APP-0357](../issues-done/258-APP-0357-letters-and-sizes-of-words.done)), from 2266 `.docx` and `.odt` files with words in them:
+
+- **487 have words with a font or a size that is not their kind's.** In 176 of these it is at least nine words of ten: programs say the look of each run again instead of changing a style.
+- **Most words of a kind say the same.** With the kinds made to look as more than half of their words do, 238 files have words with looks of their own, and 20 have them on more than half of their words.
+- **LibreOffice's table of fonts misleads:** in files saved by it `w:family` is `roman` for Calibri in 55 of 66 files and for Tahoma in 18 of 21, and 14 files have two entries for Arial, `swiss` and then `roman`. A few files by Word say `roman` of them too (10 each). A reader that believes it shows these letters with serifs, so the name of a common font has to come before what the table says.
+- **A page break has a run of its own** with a font and a size, though nothing of them is seen but the height of an empty line.
+- **Spaces do not make a line higher:** in a line with other words, spaces of 72 points between words of 11 leave the line as high as the words need (`1086.docx`, a sample about this, in LibreOffice 24.2.7). By its words that was found in Word; it was not tried there.
+- **Checked:** stretches of words in 1969 `.docx` and 362 `.odt` files were given other letters and sizes. Read again, all say what was asked for, and the parts of the `.docx` files are valid by the schema where the originals are.
+- **Pages beside LibreOffice's:** as many for 329 of the same 430 files. Three files came nearer (one from 10 pages to 20 of 23), five went farther: columns of tables have widths of their own there, rows go over the end of a page, and room that paragraphs say themselves is not taken yet.
+
 ## What LibreOffice does with a file
 
 - **Its text of a file written anew** is that of the original in 1926 of 1969. In 24 of the others only spaces differ. For 6 there was no text to compare with. The remaining 13:

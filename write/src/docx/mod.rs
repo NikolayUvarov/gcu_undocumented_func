@@ -43,9 +43,9 @@ pub fn read(bytes: &[u8]) -> Result<Document, &'static str> {
     document.paper = section::most(&document, &document.source.text[document.source.ahead[1].clone()]).unwrap_or_default();
     document.source.paper = document.paper;
     document.widened(&files, document.paper.text(), reading::stated);
-    let styles = Styles::with(&texts.styles, blank::STYLES, &document.source.text, &Default::default());
+    let styles = Styles::with(&texts.styles, blank::STYLES, &document.source.text, &Default::default(), &texts.letters);
     document.source.named = named(&document, |raw| styles.of(raw), styles.standard());
-    document.styles = styles.book(&texts.letters).table(&document.source.named);
+    document.styles = styles.book().table(&document.source.named);
     document.source.styles = document.styles;
     document.recording = texts.recording();
     document.source.recording = document.recording;

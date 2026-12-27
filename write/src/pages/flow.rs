@@ -30,7 +30,21 @@ pub enum Of { Item(Id), Note(Id) }
 
 /// What an item or a note begins with, before its first line: where it is, and which of them it is of.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Signed { pub x: i32, pub sign: Sign, pub of: Of }
+pub struct Signed { pub x: i32, /** The room it has. */ room: i32, pub sign: Sign, pub of: Of, pub way: Way }
+impl Signed {
+    /// The sign of an item has the letters and the size its first words have of their own. One that needs more room begins earlier,
+    /// and is smaller if there is still too little.
+    fn like(&mut self, set: &Setting, paragraph: &Paragraph, small: bool, fonts: &mut Fonts) {
+        let Some(look) = paragraph.rich.runs.iter().map(|run| run.look).find(|look| look.object == 0).filter(|look| matches!(self.of, Of::Item(_)) && look.marks & CODE == 0 && (look.font, look.size) != (None, None)) else { return };
+        let body = Style::body(set.document);
+        if let Some(font) = look.font { self.way.face = body.face_of(font); }
+        if let Some(size) = look.size { self.way.size = noted(i32::from(size) * 4 / 5, small) as u16; }
+        let chars: Vec<char> = match &self.sign { Sign::Number(text) => text.chars().collect(), _ => return };
+        let (wide, before) = (fonts.set(&chars, &|_| self.way).1 + POINT * 2, self.room / 3);
+        self.x -= (wide - self.room).clamp(0, before);
+        if wide > self.room + before { self.way.size = (i64::from(self.way.size) * i64::from(self.room + before) / i64::from(wide)).max(1) as u16; }
+    }
+}
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Sign { Bullet(char), Number(String), Box(bool), Note(String) }
 
@@ -77,6 +91,7 @@ fn inner(set: &Setting, nth: usize, place: &Place) -> Inner {
     let paragraphs = &set.document.paragraphs;
     let within = &paragraphs[nth].within;
     let mut inner = Inner { x: place.x, wide: place.wide, sides: Vec::new(), signs: Vec::new(), cell: None };
+    let way = Style::body(set.document).way();
     let mut lists = 0;
     for (depth, frame) in within.iter().enumerate().skip(place.depth) {
         let begins = begins(paragraphs, nth, depth);
@@ -89,11 +104,11 @@ fn inner(set: &Setting, nth: usize, place: &Place) -> Inner {
                     List::Boxes => Sign::Box(item.ticked == Some(true)),
                     List::Numbers => Sign::Number(format!("{}.", set.numbers.of(item.item).unwrap_or(0))),
                 };
-                if begins { inner.signs.push(Signed { x: inner.x + step / 4, sign, of: Of::Item(item.item) }); }
+                if begins { inner.signs.push(Signed { x: inner.x + step / 4, room: step * 3 / 4, sign, of: Of::Item(item.item), way }); }
                 lists += 1;
                 step
             }
-            Frame::Note(id) => { if begins { inner.signs.push(Signed { x: inner.x, sign: Sign::Note(format!("{}", set.notes.get(id).map_or(0, |note| note.0))), of: Of::Note(*id) }); } NOTE }
+            Frame::Note(id) => { if begins { inner.signs.push(Signed { x: inner.x, room: NOTE, sign: Sign::Note(format!("{}", set.notes.get(id).map_or(0, |note| note.0))), of: Of::Note(*id), way }); } NOTE }
             Frame::Cell(_) => { inner.cell = Some(depth); break; }
         };
         // In a narrow place the words are left what they need at the least, or half of it.
@@ -188,6 +203,7 @@ impl Flow {
         self.before = Some((nth, style.after, heading));
         let Inner { x, wide, sides, .. } = inner;
         let mut signs = core::mem::take(&mut self.signs);
+        for sign in &mut signs { sign.like(set, paragraph, self.place.small, fonts); }
         if paragraph.kind == Kind::Rule {
             self.ready.push_back(Piece { high: style.up + style.down, what: What::Rule { nth, x, wide }, sides, signs, holds: false, notes: Vec::new() });
             return;

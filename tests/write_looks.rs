@@ -5,31 +5,31 @@ use crate::office::looks::{letters, same};
 use crate::office::{Written, UNSTYLED};
 use crate::styles::{Font, Line, Styles, BODY, CODE, HEADING, SORTS};
 
-const NONE: &dyn Fn(&str, usize) -> Option<Vec<u8>> = &|_, _| None;
-const KINDS: [Format; 2] = [Format::Docx, Format::Odt];
-fn made(document: &Document, format: Format) -> Written { if format == Format::Odt { odt::write(document, None, NONE).unwrap() } else { docx::write(document, None, NONE).unwrap() } }
-fn opened(bytes: &[u8], format: Format) -> Document { let mut document = if format == Format::Odt { odt::read(bytes).unwrap() } else { docx::read(bytes).unwrap() }; document.source.package = bytes.to_vec(); document }
-fn part(bytes: &[u8], name: &str) -> String { String::from_utf8(package::Files::open(bytes, 1 << 26, "broken").unwrap().read(name).unwrap().unwrap()).unwrap() }
-fn with(bytes: &[u8], parts: &[(&str, &str)]) -> Vec<u8> {
+pub const NONE: &dyn Fn(&str, usize) -> Option<Vec<u8>> = &|_, _| None;
+pub const KINDS: [Format; 2] = [Format::Docx, Format::Odt];
+pub fn made(document: &Document, format: Format) -> Written { if format == Format::Odt { odt::write(document, None, NONE).unwrap() } else { docx::write(document, None, NONE).unwrap() } }
+pub fn opened(bytes: &[u8], format: Format) -> Document { let mut document = if format == Format::Odt { odt::read(bytes).unwrap() } else { docx::read(bytes).unwrap() }; document.source.package = bytes.to_vec(); document }
+pub fn part(bytes: &[u8], name: &str) -> String { String::from_utf8(package::Files::open(bytes, 1 << 26, "broken").unwrap().read(name).unwrap().unwrap()).unwrap() }
+pub fn with(bytes: &[u8], parts: &[(&str, &str)]) -> Vec<u8> {
     let files = package::Files::open(bytes, 1 << 26, "broken").unwrap();
     let mut out = deflate::Archive::new(None);
     for entry in files.archive.entries().filter(|entry| !entry.is_dir() && !parts.iter().any(|(name, _)| *name == entry.name)) { out.file(entry.name, false); out.write(&files.read(entry.name).unwrap().unwrap()); }
     for (name, text) in parts { out.file(name, true); out.write(text.as_bytes()); }
     out.finish()
 }
-fn sheet(format: Format) -> &'static str { if format == Format::Odt { "styles.xml" } else { "word/styles.xml" } }
-fn text(format: Format) -> &'static str { if format == Format::Odt { "content.xml" } else { "word/document.xml" } }
+pub fn sheet(format: Format) -> &'static str { if format == Format::Odt { "styles.xml" } else { "word/styles.xml" } }
+pub fn text(format: Format) -> &'static str { if format == Format::Odt { "content.xml" } else { "word/document.xml" } }
 /// Two texts are the same, or where they begin to differ is shown.
-fn are_same(is: &str, was: &str, why: &str) {
+pub fn are_same(is: &str, was: &str, why: &str) {
     let Some(at) = is.bytes().zip(was.bytes()).position(|(a, b)| a != b).or((is.len() != was.len()).then(|| is.len().min(was.len()))) else { return };
     let near = |text: &str| String::from_utf8_lossy(&text.as_bytes()[at.saturating_sub(250)..(at + 250).min(text.len())]).into_owned();
     panic!("{why}\n--- is\n{}\n--- was\n{}", near(is), near(was));
 }
-fn told(written: &Written) -> bool { written.left.iter().any(|(what, _)| what == UNSTYLED) }
+pub fn told(written: &Written) -> bool { written.left.iter().any(|(what, _)| what == UNSTYLED) }
 /// What each kind has of its own, in words.
-fn words(styles: &Styles) -> String { styles.said().iter().map(|(name, words)| format!("{name}: {words}\n")).collect() }
+pub fn words(styles: &Styles) -> String { styles.said().iter().map(|(name, words)| format!("{name}: {words}\n")).collect() }
 /// One style of a file, by the words its first tag has.
-fn style<'a>(xml: &'a str, id: &str, end: &str) -> &'a str { let at = xml.find(id).unwrap_or_else(|| panic!("no {id}")); let from = xml[..at].rfind('<').unwrap(); &xml[from..from + xml[from..].find(end).unwrap() + end.len()] }
+pub fn style<'a>(xml: &'a str, id: &str, end: &str) -> &'a str { let at = xml.find(id).unwrap_or_else(|| panic!("no {id}")); let from = xml[..at].rfind('<').unwrap(); &xml[from..from + xml[from..].find(end).unwrap() + end.len()] }
 
 const ALL: &str = "{.title}\nA title\n\n# One\n\n## Two\n\n### Three\n\n#### Four\n\n##### Five\n\n###### Six\n\nWords.\n\n> Said.\n\n```\ncode\n```\n";
 
