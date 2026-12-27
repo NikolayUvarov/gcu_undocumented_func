@@ -181,7 +181,9 @@ fn sections(document: &mut Document, told: &mut Tells) {
     let mut at = 0;
     document.paragraphs.retain(|_| { at += 1; !out.contains(&(at - 1)) });
     // A cell that had nothing else stays.
+    let firsts = crate::tables::firsts(&document.paragraphs);
     document.paragraphs = crate::tables::filled(core::mem::take(&mut document.paragraphs), 0);
+    crate::tables::narrowed(document, &firsts);
 }
 
 /// Whether this is the beginning of something whose end stands elsewhere.

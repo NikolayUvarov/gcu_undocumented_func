@@ -163,6 +163,22 @@ and `first`, with the values they have for a kind.
   kind is, as in a heading: Markdown has no sign for that. Both are written by `write` where they are needed.
 - `new-page=no` before a paragraph of a kind each of which begins a page (`new-page=yes`): this one does not.
 
+**The widths of a table's columns, and where it stands** (258-APP-0359) are in braces before a `|` table, or after the words `::: table`:
+
+```markdown
+{align=center columns=30,50.8mm}
+| a | b |
+|---|---|
+| c | d |
+```
+
+- `columns=` has a number for each column, with one `mm` or `%` after the last. A column is 1 to 1000 mm wide, to a tenth, or 1 to 100 % of the width there
+  is, to a tenth: that is the text's, or the inside of the cell that the table stands in. Without it, columns are as wide as their words need.
+- If there is another number of columns than of widths, those that are too many are left out; if there are too few, none counts.
+- `align=center` or `right` is where the table stands. At the left, `indent=5mm` says how far in it begins, and `indent=-2mm` that it begins that far
+  out of the text; to 200 mm.
+- `page-break` in the same braces begins a page with the table.
+
 **A copy of a `.docx` or `.odt` file as Markdown or as a web page** gets kinds that look as most of its words and paragraphs do. Other programs say the letters and the size
 of each stretch of words again, and the room and the indents of each paragraph; if more than half of a kind's words or paragraphs say something, it becomes the kind's, and only
 the others say their own. What is seen is the same. Notes and code follow their kind and are not counted. Paragraphs in lists, tables and notes would

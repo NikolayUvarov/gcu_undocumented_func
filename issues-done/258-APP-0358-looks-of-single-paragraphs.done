@@ -63,7 +63,7 @@ A paragraph looks as its kind does. What it says itself in a `.docx` or `.odt` f
 - Not looked at in a file: "no room between paragraphs of one style" outside of lists (24 of 1973 files), what a style of tables says of the paragraphs in it, and the named style of a note's paragraph.
 - In an `.odt` file with recorded changes a paragraph's look may not be kept: 6 of 12 000 random documents. `write` tells it before the save.
 - Room, lines and indents are not recorded as changes.
-- A paragraph set in by more than a very narrow page has room for goes over its right margin (one of 10 886 random documents, on A6 with 33 mm of text). It is mended in [258-APP-0359](../issues/258-APP-0359-widths-of-table-columns.md).
+- A paragraph set in by more than a very narrow page has room for goes over its right margin (one of 10 886 random documents, on A6 with 33 mm of text). It is mended in [258-APP-0359](258-APP-0359-widths-of-table-columns.done).
 - There are no tab stops and no ruler. Columns of a table are as wide as their words need, whatever the file says; that is what most of the longer files differ by from LibreOffice's pages.
 
 ## Related

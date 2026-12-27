@@ -9,7 +9,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 /// The edition of this form; a record of another one is not read.
-pub const FORM: u32 = 10;
+pub const FORM: u32 = 11;
 
 pub(crate) fn number(out: &mut Vec<u8>, mut n: u64) { while n > 127 { out.push(n as u8 | 128); n >>= 7; } out.push(n as u8); }
 pub(crate) fn text(out: &mut Vec<u8>, text: &str) { number(out, text.len() as u64); out.extend_from_slice(text.as_bytes()); }
@@ -46,6 +46,7 @@ pub fn pack(document: &Document, cursor: Place) -> Vec<u8> {
             Thing::Said(said) => { out.push(9); number(&mut out, said.len() as u64); for id in said { number(&mut out, u64::from(*id)); } }
             Thing::Spot(id) => { out.push(10); number(&mut out, u64::from(*id)); }
             Thing::Change(change) => { out.push(11); for hand in [&change.came, &change.gone] { match hand { Some(hand) => { out.push(1 + u8::from(hand.moved)); text(&mut out, &hand.who); text(&mut out, &hand.when); } None => out.push(0) } } }
+            Thing::Spread(spread) => { out.extend([12, align(spread.align) | u8::from(spread.part) << 3]); number(&mut out, (i64::from(spread.indent) + 32_768) as u64); number(&mut out, spread.columns.len() as u64); for wide in &spread.columns { number(&mut out, u64::from(*wide)); } }
             Thing::Kept(kept) => { out.push(5 + kept.stands as u8); for one in [&kept.what, &kept.words, &kept.file] { text(&mut out, one); } }
         }
     }
@@ -80,7 +81,7 @@ pub fn pack(document: &Document, cursor: Place) -> Vec<u8> {
                 }
                 Frame::Cell(cell) => {
                     out.extend([3, align(cell.align) | u8::from(cell.head) << 3]);
-                    for n in [cell.table, cell.row, u32::from(cell.column), u32::from(cell.down), u32::from(cell.across), cell.face] { number(&mut out, u64::from(n)); }
+                    for n in [cell.table, cell.row, u32::from(cell.column), u32::from(cell.down), u32::from(cell.across), cell.face, cell.spread] { number(&mut out, u64::from(n)); }
                 }
             }
         }
@@ -157,6 +158,7 @@ pub fn unpack(bytes: &[u8]) -> Option<(Document, Place)> {
             9 => { let count = from.count(1).filter(|&count| count > 0)?; Thing::Said((0..count).map(|_| from.small()).collect::<Option<Vec<Id>>>().filter(|said| said.is_sorted_by(|a, b| a < b))?) }
             10 => Thing::Spot(from.small()?),
             11 => { let mut hand = || Some(match from.byte()? { 0 => None, one @ 1..=2 => Some(Hand { who: from.text()?, when: from.text()?, moved: one == 2 }), _ => return None }); Thing::Change(Change { came: hand()?, gone: hand()? }) }
+            12 => { let flags = from.byte()?; let (align, part, indent) = (aligned(flags & 7)?, flags & 8 != 0, i16::try_from(from.small::<i32>()? - 32_768).ok()?); let count = from.count(1)?; Thing::Spread(Spread { columns: (0..count).map(|_| from.small()).collect::<Option<Vec<u16>>>()?, part, align, indent }.sound()?) }
             _ => return None,
         });
     }
@@ -168,6 +170,7 @@ pub fn unpack(bytes: &[u8]) -> Option<(Document, Place)> {
     }).collect::<Option<BTreeMap<Id, Comment>>>()?;
     let thing = |id: Id| (id as usize).checked_sub(1).and_then(|at| things.get(at));
     let style = |id: Id| (id == 0 || matches!(thing(id), Some(Thing::Style(_)))).then_some(id);
+    let spread = |id: Id| (id == 0 || matches!(thing(id), Some(Thing::Spread(_)))).then_some(id);
     let change = |id: Id| matches!(thing(id), Some(Thing::Change(_))).then_some(id);
     let count = from.count(5)?;
     let mut paragraphs = Vec::with_capacity(count);
@@ -191,7 +194,7 @@ pub fn unpack(bytes: &[u8]) -> Option<(Document, Place)> {
                     let (list, item) = (from.small()?, from.small()?);
                     Frame::Item(Item { list, item, from: if flags & 1 != 0 { Some(from.small()?) } else { None }, loose: flags & 2 != 0, ticked: match flags >> 2 { 0 => None, 1 => Some(false), 2 => Some(true), _ => return None } })
                 }
-                3 => { let flags = from.byte()?; Frame::Cell(Cell { table: from.small()?, row: from.small()?, column: from.small()?, down: from.small()?, across: from.small()?, face: style(from.small()?)?, head: flags & 8 != 0, align: aligned(flags & 7)? }) }
+                3 => { let flags = from.byte()?; Frame::Cell(Cell { table: from.small()?, row: from.small()?, column: from.small()?, down: from.small()?, across: from.small()?, face: style(from.small()?)?, spread: spread(from.small()?)?, head: flags & 8 != 0, align: aligned(flags & 7)? }) }
                 _ => return None,
             });
         }

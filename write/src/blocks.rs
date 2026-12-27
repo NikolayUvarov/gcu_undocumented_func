@@ -394,15 +394,15 @@ impl<'a> Reader<'a> {
         let mut grid = container;
         while grid != 0 && self.nodes[grid].is != Is::Grid { grid = self.nodes[grid].parent; }
         let close = |reader: &mut Self, to: &dyn Fn(&Is) -> bool| while !to(&reader.nodes[reader.tip].is) { let tip = reader.tip; reader.finish(tip, reader.number - 1); };
+        let said = |more: &str| if more.is_empty() { Attributes::default() } else { attributes::read(&format!("{{{more}}}")).map_or(Attributes::default(), |(found, _)| found) };
         match name {
-            "table" if !deep => { self.close_unmatched(); self.add(Is::Grid); }
+            "table" if !deep => { self.close_unmatched(); let at = self.add(Is::Grid); self.nodes[at].attributes = said(more); }
             "row" if grid != 0 => { self.close_unmatched(); close(self, &|is| *is == Is::Grid); self.add(Is::Row(more.trim() == "head")); }
             "cell" if grid != 0 => {
                 self.close_unmatched();
                 close(self, &|is| matches!(is, Is::Grid | Is::Row(_)));
                 if self.nodes[self.tip].is == Is::Grid { self.add(Is::Row(false)); }
-                let found = if more.is_empty() { Attributes::default() } else { attributes::read(&format!("{{{}}}", more)).map_or(Attributes::default(), |(found, _)| found) };
-                self.add(Is::Cell(found));
+                self.add(Is::Cell(said(more)));
             }
             "" if grid != 0 => { self.close_unmatched(); close(self, &|is| *is == Is::Grid); let tip = self.tip; self.finish(tip, self.number); }
             _ => return false,
@@ -540,6 +540,7 @@ pub fn read(text: &str) -> Result<Document, String> {
     Flat::new(&reader, &mut document).all(&text[..begins], &starts);
     crate::comments::from_markdown(&mut document);
     crate::changes::from_markdown(&mut document);
+    crate::tables::narrowed(&mut document, &BTreeMap::new());
     // Only now it is known which have no words.
     for paragraph in &mut document.paragraphs { paragraph.own = allowed(paragraph, paragraph.own); }
     document.source.definitions = reader.definitions.iter().zip(&reader.lines).map(|((name, to, title, line), lines)| Definition { name: name.clone(), to: to.clone(), title: title.clone(), bytes: starts[line - 1]..starts[(line - 1 + lines).min(starts.len() - 1)] }).collect();
@@ -649,6 +650,7 @@ impl<'a, 'b> Flat<'a, 'b> {
             }
             Is::Table(columns) => {
                 let table = self.document.number();
+                let spread = self.document.spreads(node.attributes.spread());
                 let mut lines = 0u32;
                 for (nth, line) in node.text.lines().enumerate() {
                     let cells = row(line);
@@ -659,8 +661,8 @@ impl<'a, 'b> Flat<'a, 'b> {
                         let text = cells.get(column).copied().unwrap_or("");
                         let text = if text.contains("\\|") { text.replace("\\|", "|") } else { text.to_string() };
                         let rich = self.words(&text);
-                        self.within.push(Frame::Cell(Cell { table, row: nth as u32, column: column as u16, down: 1, across: 1, head: nth == 0, align: *align, face: 0 }));
-                        self.add(Kind::Body, rich, String::new(), &if (nth, column) == (0, 0) { node.attributes.clone() } else { Attributes::default() });
+                        self.within.push(Frame::Cell(Cell { table, row: nth as u32, column: column as u16, down: 1, across: 1, head: nth == 0, align: *align, face: 0, spread }));
+                        self.add(Kind::Body, rich, String::new(), &if (nth, column) == (0, 0) { Attributes { align: Align::Own, ..node.attributes.clone() } } else { Attributes::default() });
                         self.within.pop();
                     }
                 }
@@ -668,12 +670,12 @@ impl<'a, 'b> Flat<'a, 'b> {
                 let left: Vec<&str> = node.text.lines().skip(lines as usize).collect();
                 if !left.is_empty() { self.add(Kind::Code, Rich::plain(&left.join("\n")), String::new(), &Attributes::default()); }
             }
-            Is::Grid => self.grid(children),
+            Is::Grid => { let spread = self.document.spreads(node.attributes.spread()); self.grid(children, spread); }
             Is::Document | Is::Item(_) | Is::Row(_) | Is::Cell(_) => {}
         }
     }
 
-    fn grid(&mut self, rows: &[usize]) {
+    fn grid(&mut self, rows: &[usize], spread: Id) {
         let table = self.document.number();
         // The columns still taken by cells of the rows above.
         let mut taken: Vec<u16> = Vec::new();
@@ -690,7 +692,7 @@ impl<'a, 'b> Flat<'a, 'b> {
                 let down = attributes.down.max(1).min((rows.len() - nth).min(u16::MAX as usize) as u16);
                 if taken.len() < column + across { taken.resize(column + across, 0); }
                 taken[column..column + across].fill(down);
-                self.inside(Frame::Cell(Cell { table, row: nth as u32, column: column as u16, down, across: across as u16, head, align: attributes.align, face: 0 }), &self.nodes[cell].children);
+                self.inside(Frame::Cell(Cell { table, row: nth as u32, column: column as u16, down, across: across as u16, head, align: attributes.align, face: 0, spread }), &self.nodes[cell].children);
                 any = true;
                 column += across;
             }

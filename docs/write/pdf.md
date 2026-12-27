@@ -27,7 +27,7 @@ makes such files and does not open them: `read` does. A PDF file is always a cop
   of what stands in the middle or at the right, of code, and of a picture is not set in more.
 - **Lines** go on until a word has no room (`mind::breaking`). In a paragraph whose both sides are even, they are chosen for the
   paragraph as a whole, and Russian and English words are broken with hyphens, as in `read`.
-- **Tables** get columns as wide as their words need, within the page. A row that a page has no room for goes to the next one. One
+- **Tables** have the widths and the place they say themselves (258-APP-0359, [pages.md](pages.md)), or columns as wide as their words need, within the page. A row that a page has no room for goes to the next one. One
   that is higher than a third of a page is parted. The table's head stands on each of its pages.
 - **Notes** stand at the foot of the page that names them first, under a short line. A long one goes on over leaf.
 - **What stands together:** a heading with what follows it, and the first two and the last two lines of a paragraph.

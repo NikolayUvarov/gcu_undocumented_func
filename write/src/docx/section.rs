@@ -12,7 +12,7 @@ use mind::xml::Tag;
 const BEFORE: [&str; 5] = ["w:headerReference", "w:footerReference", "w:footnotePr", "w:endnotePr", "w:type"];
 
 /// A length in inches: a number of twentieths of a point, or one with its unit, as strict files have it.
-fn inches(tag: &Tag, name: &str) -> Option<f32> {
+pub fn inches(tag: &Tag, name: &str) -> Option<f32> {
     let value = said(tag, name)?;
     let value = value.trim();
     let end = value.find(|c: char| !matches!(c, '0'..='9' | '.' | '-' | '+')).unwrap_or(value.len());

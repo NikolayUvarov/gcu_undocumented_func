@@ -157,6 +157,26 @@ fn whole_things_are_put_in_and_taken_out() {
     assert_eq!(settled(&e, true), "ab//");
 }
 
+/// What is put in before a paragraph that begins a page begins it then; taken back, the page begins where it did.
+#[test]
+fn a_page_begins_where_it_did_once_what_came_is_taken_back() {
+    let of = |text: &str| crate::blocks::read(text).unwrap();
+    for clip in ["| a | b |\n|---|---|\n| c | d |\n", "one\n\ntwo\n", "---\n", "- one\n"] {
+        let mut e = Editor::new(of("---\nwrite: 2\n---\none\n\n{page-break}\ntwo\n"));
+        e.hand = bob();
+        e.record(true).unwrap();
+        e.go(Place { paragraph: 1, at: 0 }, false);
+        e.paste(&of(clip)).unwrap();
+        assert!(e.document.paragraphs[1].page && e.document.paragraphs[2..].iter().all(|p| !p.page) && !e.missed(), "{clip}");
+        e.settle_all(false).unwrap();
+        assert_eq!(e.document.paragraphs.iter().map(|p| (p.text(), p.page)).collect::<Vec<_>>(), [("one", false), ("two", true)], "{clip}");
+    }
+    // That a page begins with what is put in is no change that could be taken back.
+    let mut e = bobs("ab¦");
+    e.paste(&of("---\nwrite: 2\n---\n{page-break}\none\n")).unwrap();
+    assert!(e.missed());
+}
+
 /// Words in the place of others.
 #[test]
 fn what_is_replaced_stays_before_what_takes_its_place() {

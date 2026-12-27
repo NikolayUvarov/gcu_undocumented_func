@@ -58,16 +58,17 @@ const EDIT: [&str; 15] = ["Undo  Ctrl+U", "Redo  Ctrl+Y", "Cut  Ctrl+X", "Copy  
 const INSERT: [&str; 7] = ["Link  F8", "Picture  Shift+F8", "Table", "Footnote  Alt+N", "Line across the page", "New page  Ctrl+Enter", "Line end  Shift+Enter"];
 const WORDS: [&str; 12] = ["Bold  Ctrl+B", "Italic  Ctrl+I", "Underlined  Alt+U", "Struck  Alt+S", "Code  Alt+C", "Raised", "Lowered", "Colours and letters", "All looks  F2", "Larger  Alt+.", "Smaller  Alt+,", "Plain again  Ctrl+Space"];
 const PARAGRAPH: [&str; 19] = ["Kind  F6", "List with bullets  Ctrl+L", "Numbered list  Alt+L", "List with boxes  Alt+B", "Tick the box  Alt+X", "Quote  Alt+Q", "Under the item before  Tab", "Out again  Shift+Tab", "As the page has it", "Left", "Middle", "Right", "From edge to edge", "Room, lines, indents  Shift+F6", "Farther in  Alt+I", "Less far in  Alt+O", "Begins a page", "What the code is in", "How each kind looks  Shift+F2"];
-const TABLE: [&str; 15] = ["New table", "Row above", "Row below", "Column before", "Column after", "Take rows out", "Take columns out", "Take the table out", "Join the cells selected", "Part the cell again", "A head or none", "Column: left", "Column: middle", "Column: right", "Column: as usual"];
+const TABLE: [&str; 16] = ["New table", "Row above", "Row below", "Column before", "Column after", "Take rows out", "Take columns out", "Take the table out", "Join the cells selected", "Part the cell again", "A head or none", "Column: left", "Column: middle", "Column: right", "Column: as usual", "Widths, where it stands  Alt+T"];
 const VIEW: [&str; 15] = ["Headings  F5", "Follow the link or note  F11", "Pages / text  Ctrl+P", "Pages larger  Ctrl +", "Pages smaller  Ctrl -", "Pages: the text's width", "Pages: the sheet's width", "Pages: a whole sheet", "Paper / night", "Text: narrow / whole width", "Unknown words: marked / not", "Not saved: kept / not kept", "Keys  F1", "About this place", "The paper and its margins"];
 const ITEMS: [&[&str]; 8] = [&FILE, &EDIT, &INSERT, &WORDS, &PARAGRAPH, &TABLE, &VIEW, &REVIEW];
 const KEYS: KeyBars<'static> = KeyBars { plain: ["Help", "Looks", "Open", "Save", "Heads", "Kind", "Find", "Link", "Menu", "Quit"], shift: ["Spelling", "Styles", "", "Save as", "Comment", "Room", "Next", "Picture", "", ""], ctrl: ["", "", "", "", "Pages", "", "Replace", "", "", ""], alt: ["", "", "", "", "", "", "Before", "", "", ""] };
-const HELP: [&str; 29] = [
+const HELP: [&str; 30] = [
     "Type as on paper. Enter: a new paragraph. Shift+Enter: a new line in the same one",
     "At the beginning of a line and a space after: # to ###### a heading, - or * a",
     "list, 1. a numbered one, [ ] a box, > a quote. Enter in an empty item ends the list",
     "Tab, Shift+Tab: an item in or out; in a table the next cell, or the one before",
     "Alt+Enter: another paragraph in the same item or cell",
+    "Alt+T: how wide the columns of a table are, and where on the page it stands",
     "Shift+movement selects. Ctrl+Left, Right: a word. Ctrl+Home, End: the document",
     "Ctrl+B bold  Ctrl+I italic  Alt+U underlined  Alt+S struck  Alt+C code",
     "Ctrl+0 text  Ctrl+1 to Ctrl+6 headings  Ctrl+T title  F6: all kinds",
@@ -93,6 +94,13 @@ const HELP: [&str; 29] = [
     "What is grey in such a file is kept as it is; F9, View, About says what it is",
     "A web page, .html, is opened too and stays as it is: F4 saves a document of it",
 ];
+// How wide a cell is and where its table stands, if that is said.
+fn spread_in_words(spread: &Spread, cell: &Cell) -> String {
+    let from = usize::from(cell.column);
+    let wide = spread.columns.get(from..from + usize::from(cell.across)).map(|own| own.iter().map(|&one| u32::from(one)).sum::<u32>()).filter(|wide| *wide > 0);
+    let wide = wide.map_or(String::new(), |wide| format!(", {} {} wide", crate::paper::millimetres(wide.min(65_535) as u16), if spread.part { "%" } else { "mm" }));
+    wide + &match (spread.align, spread.indent) { (Align::Centre, _) => String::from(", the table in the middle"), (Align::Right, _) => String::from(", the table at the right"), (_, 0) => String::new(), (_, indent) => format!(", the table {} mm in", crate::styles::millimetres(indent)) }
+}
 const KINDS: [(&str, Kind); 9] = [("Text", Kind::Body), ("Title", Kind::Title), ("Heading 1", Kind::Heading(1)), ("Heading 2", Kind::Heading(2)), ("Heading 3", Kind::Heading(3)), ("Heading 4", Kind::Heading(4)), ("Heading 5", Kind::Heading(5)), ("Heading 6", Kind::Heading(6)), ("Code, line by line", Kind::Code)];
 /// How many of the fonts words are given by themselves: those of one width are code.
 const LETTERS: usize = 2;
@@ -101,7 +109,7 @@ pub(crate) const COLOURS: [(&str, [u8; 3]); 9] = [("Black", [0, 0, 0]), ("Grey",
 const ALIGNS: [Align; 5] = [Align::Own, Align::Left, Align::Centre, Align::Right, Align::Both];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Asked { SaveAs, WebPage, Paper, /** The size of the sheet and its margins (258-APP-0354). */ Sheet, Link, Image, Table, Looks, /** How all of a kind look (258-APP-0355). */ Style(usize), /** The room, lines and indents of single paragraphs (258-APP-0358). */ Stand, Info, Find, Replace, /** What a comment says (258-APP-0346). */ Words(Saying), /** Who makes the changes that are recorded (258-APP-0348). */ Name }
+pub(crate) enum Asked { SaveAs, WebPage, Paper, /** The size of the sheet and its margins (258-APP-0354). */ Sheet, Link, Image, Table, Looks, /** How all of a kind look (258-APP-0355). */ Style(usize), /** The room, lines and indents of single paragraphs (258-APP-0358). */ Stand, /** The widths of a table's columns (258-APP-0359). */ Spread, Info, Find, Replace, /** What a comment says (258-APP-0346). */ Words(Saying), /** Who makes the changes that are recorded (258-APP-0348). */ Name }
 pub(crate) enum Dialog { Help, Form(Asked, Form), /** A word that is in no dictionary (258-APP-0345). */ Spelling(Misspelt, Going), Kinds(ListState), /** The kinds, and how each looks (258-APP-0355). */ Styles(ListState), /** All that is said in a comment, and all comments (258-APP-0346). */ Talk(Talk), Comments(Vec<(Id, Place, String)>, ListState), /** The headings that hold what was typed. */ Heads(Vec<(u8, String, usize)>, ListState), Choose(Chooser),
     /** What was not saved, and the button chosen; all there is of it (258-APP-0340). */ Kept(Offer, usize), NotSaved(Vec<Offer>, ListState), /** Another program changed this file since. */ Changed(String, usize),
     /** The document has changed: save it, not, or stay. */ Unsaved(usize), /** This path is there already. */ Over(String, usize), /** This paragraph is not in the file as it is here. */ Lost(String, bool, usize, usize), /** What the file has no place for. */ Left(String, bool, Left, usize), /** A few lines to be read. */ Told(&'static str, Vec<String>) }
@@ -257,6 +265,7 @@ impl Screen {
                     let range = self.editor.table(nth, depth);
                     let (rows, columns) = self.editor.document.paragraphs[range].iter().filter_map(|p| match p.within.get(depth) { Some(Frame::Cell(cell)) => Some((cell.row + u32::from(cell.down), cell.column + cell.across)), _ => None }).fold((0, 0), |a, b| (a.0.max(b.0), a.1.max(b.1)));
                     words += &format!(", cell {}{} of {columns} by {rows}", letters(usize::from(cell.column)), cell.row + 1);
+                    if let Some(spread) = self.editor.document.spread(cell.spread) { words += &spread_in_words(spread, cell); }
                 }
             }
         }
@@ -341,6 +350,7 @@ impl Screen {
         // Into a program's text or one word after another it goes as it is.
         let unseen = self.unseen_beside(None, false).or_else(|| self.takes_talks(None, false));
         let done = self.editor.paste(&clip);
+        if done.is_ok() && self.editor.document.recording && clip.paragraphs.iter().any(|p| p.page) { self.say(true, "Not recorded as a change: where a page begins"); }
         if let (Some(unseen), Ok(())) = (unseen, done) { self.say(true, unseen); }
         if own && done.is_ok() { self.clip = self.clip.take().map(Document::unmarked); }
         self.told(done);
@@ -485,6 +495,7 @@ impl Screen {
             (4, 17) => return self.ask(Asked::Info),
             (4, _) => { let selected = sort(editor.here()); self.dialog = Some(Dialog::Styles(ListState { selected, top: 0 })); return Outcome::Redraw; }
             (5, 1..=10) => editor.change_table([Cells::Above, Cells::Below, Cells::Before, Cells::After, Cells::RowsOut, Cells::ColumnsOut, Cells::Out, Cells::Join, Cells::Part, Cells::Head][item - 1]),
+            (5, 15) => return self.ask(Asked::Spread),
             (5, _) => editor.align_columns([Align::Left, Align::Centre, Align::Right, Align::Own][item - 11]),
             (6, 0) => { self.heads(); return Outcome::Redraw; }
             (6, 1) => return self.follow(),
@@ -583,6 +594,7 @@ impl Screen {
             }
             Asked::Style(sort) => restyling::form(&editor.document.styles, sort),
             Asked::Stand => match restyling::stand(&editor.document.styles, &editor.document.paragraphs[editor.lines()]) { Ok(form) => form, Err(why) => { self.say(false, why); return Outcome::Redraw; } },
+            Asked::Spread => match editor.spread(editor.cursor().paragraph) { Some((own, columns)) => restyling::spread(&own, columns), None => { self.say(false, "The cursor is in no table"); return Outcome::Redraw; } },
             Asked::Info => { if editor.here().kind != Kind::Code { self.say(false, "This is no code: F6 makes it so"); return Outcome::Redraw; } Form::new("Code").text("What it is written in, as rust or sh:", &editor.here().info) }
             Asked::Find | Asked::Replace => { self.asks_find(asked == Asked::Replace); return Outcome::Redraw; }
             Asked::Words(_) | Asked::Name => return Outcome::Ignored,
@@ -635,6 +647,10 @@ impl Screen {
                 Ok(stand) if stand == Stand::default() => Ok(()),
                 Ok(stand) => self.editor.stand(stand),
             },
+            Asked::Spread => {
+                let Some((was, columns)) = self.editor.spread(self.editor.cursor().paragraph) else { return Outcome::Redraw };
+                match restyling::spread_out(&form, columns) { Err(why) => wrong!(why), Ok(spread) if spread == was => Ok(()), Ok(spread) => self.editor.spread_out(spread) }
+            }
             Asked::Style(sort) => {
                 let was = self.editor.document.styles;
                 let styles = match restyling::answered(&form, &was, sort) { Ok(styles) => styles, Err(why) => wrong!(why) };
@@ -961,7 +977,7 @@ impl Screen {
                 return self.command(menu, item);
             }
             Code::Char if alt => {
-                let (menu, item) = match key.letter() { Some('u') => (3, 2), Some('i') => (4, 14), Some('o') => (4, 15), Some('s') => (3, 3), Some('c') => (3, 4), Some('.' | '>') => (3, 9), Some(',' | '<') => (3, 10), Some('n') => (2, 3), Some('l') => (4, 2), Some('b') => (4, 3), Some('x') => (4, 4), Some('q') => (4, 5), Some('k') => (7, 0), Some('a') => (7, 1), Some('d') => (7, 3), Some('e') => (7, 16), Some('j') => (7, if shift { 6 } else { 5 }), Some('g') => (7, if shift { 11 } else { 10 }), Some('y') => (7, 12), Some('z') => (7, 13), _ => return Outcome::Ignored };
+                let (menu, item) = match key.letter() { Some('u') => (3, 2), Some('i') => (4, 14), Some('o') => (4, 15), Some('t') => (5, 15), Some('s') => (3, 3), Some('c') => (3, 4), Some('.' | '>') => (3, 9), Some(',' | '<') => (3, 10), Some('n') => (2, 3), Some('l') => (4, 2), Some('b') => (4, 3), Some('x') => (4, 4), Some('q') => (4, 5), Some('k') => (7, 0), Some('a') => (7, 1), Some('d') => (7, 3), Some('e') => (7, 16), Some('j') => (7, if shift { 6 } else { 5 }), Some('g') => (7, if shift { 11 } else { 10 }), Some('y') => (7, 12), Some('z') => (7, 13), _ => return Outcome::Ignored };
                 return self.command(menu, item);
             }
             Code::Char => match key.text() { Some(c) => self.editor.typed(c), None => return Outcome::Ignored },

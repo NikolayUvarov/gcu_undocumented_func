@@ -178,6 +178,8 @@ mod dressed;
 mod restyled;
 #[path = "write_places.rs"]
 mod places;
+#[path = "write_widths.rs"]
+mod widths;
 #[path = "write_random.rs"]
 mod random;
 #[path = "../write/src/tables.rs"]

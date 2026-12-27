@@ -256,6 +256,8 @@ fn settled(of: &mut Document, judge: &mut Judge, from: Place, to: Place, mut pla
     let mut out: Vec<Paragraph> = Vec::new();
     // One whose end is gone: what comes next goes on in it.
     let mut open: Option<Paragraph> = None;
+    // One that is gone whole began a page: what comes next does.
+    let mut begins = false;
     // What stood on in the item of one that went into another paragraph stands on in the item of that: those containers and these.
     let mut moved: Vec<(Vec<Frame>, Vec<Frame>)> = Vec::new();
     let mut nth = from.paragraph;
@@ -267,12 +269,12 @@ fn settled(of: &mut Document, judge: &mut Judge, from: Place, to: Place, mut pla
             if along { within = new.iter().take(depth).chain(&within[depth..]).copied().collect(); }
             along
         });
-        if nth >= count || !(nth < to.paragraph || nth == to.paragraph && to.at > 0 || open.is_some() || !moved.is_empty()) { break; }
+        if nth >= count || !(nth < to.paragraph || nth == to.paragraph && to.at > 0 || open.is_some() || begins || !moved.is_empty()) { break; }
         let here = Paragraph { within, ..of.paragraphs[nth].clone() };
-        if rows.paragraphs.contains(&nth) { if place.paragraph == nth { place = Place { paragraph: from.paragraph + out.len(), at: 0 }; } nth += 1; continue; }
+        if rows.paragraphs.contains(&nth) { begins |= here.page; if place.paragraph == nth { place = Place { paragraph: from.paragraph + out.len(), at: 0 }; } nth += 1; continue; }
         let len = here.rich.text.len();
         let (start, end) = (if nth == from.paragraph { from.at } else { 0 }, if nth < to.paragraph { len } else if nth == to.paragraph { to.at } else { 0 });
-        let mut new = Paragraph { rich: Rich::default(), ..here.clone() };
+        let mut new = Paragraph { rich: Rich::default(), page: here.page | core::mem::take(&mut begins), ..here.clone() };
         let before = open.as_ref().map_or(0, |open| open.rich.text.len());
         let mut at = 0;
         for (range, look) in here.rich.spans() {
@@ -316,7 +318,7 @@ fn settled(of: &mut Document, judge: &mut Judge, from: Place, to: Place, mut pla
             if next.is_some_and(|next| together(&of.paragraphs[nth], next) && !matches!(next.kind, Kind::Kept | Kind::Rule)) { open = Some(new); nth += 1; continue; }
             // Before a table, or at the end of what holds it, an empty one goes too, if another one stands there.
             let another = out.last().is_some_and(|last| together(last, &new)) || next.is_some_and(|next| caged(&new) == 0 || together(&of.paragraphs[nth], next));
-            if new.rich.runs.iter().all(|run| matches!(of.get(run.look.object), Some(Thing::Spot(_)))) && another { nth += 1; continue; }
+            if new.rich.runs.iter().all(|run| matches!(of.get(run.look.object), Some(Thing::Spot(_)))) && another { begins = new.page; nth += 1; continue; }
             // An end of one's own that parts it from what it cannot be joined to stays as put in.
             if judge.own.is_some() { let came = of.change(here.end).map_or(Change::default(), |change| Change { gone: None, ..change.clone() }); new.end = of.change_of(came); }
         }
@@ -332,7 +334,9 @@ fn settled(of: &mut Document, judge: &mut Judge, from: Place, to: Place, mut pla
         out.splice(0..0, of.paragraphs[range.start - before..range.start].iter().cloned());
         out.extend_from_slice(&of.paragraphs[range.end..range.end + after]);
         range = range.start - before..range.end + after;
+        let firsts = crate::tables::firsts(&out);
         out = rows.closed(out);
+        crate::tables::narrowed_in(of, &mut out, &firsts);
     }
     (range, out, place)
 }

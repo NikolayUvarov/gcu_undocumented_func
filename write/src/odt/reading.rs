@@ -3,7 +3,8 @@
 use super::blank::SPACES;
 use super::styles::{Dress, Family, Styles};
 use super::changes::{named, regions, rooms, solid, stands_there, ticked, Region};
-use super::{address, DOCUMENT};
+use super::{address, spread, DOCUMENT};
+use crate::attributes;
 use crate::changes::{caged, unseen, Changes, CHANGE};
 use crate::comments::COMMENT;
 use crate::doc::*;
@@ -798,15 +799,19 @@ impl<'a> Reader<'a> {
         if self.to().len() == first { self.alone("table", String::new(), begins..self.xml.at()); return Ok(()); }
         let own = attributes(&tag);
         let page = value(&own, "table:style-name").is_some_and(|name| self.styles.page(name));
-        self.document.containers.insert(id, format!("{}\n{}\n{}", written(&own).trim_start(), table.columns, table.ahead));
         let heads: Vec<bool> = self.to()[first..].iter().map(|p| p.face).collect::<Vec<_>>().into_iter().map(|face| match self.document.get(face) { Some(Thing::Style(name)) => self.dresses.get(name).is_some_and(|dress| dress.head), _ => false }).collect();
+        let count = self.to()[first..].iter().filter_map(|p| if let Some(Frame::Cell(cell)) = p.within.get(depth) { Some(cell.column + cell.across) } else { None }).max().unwrap_or(0);
+        let columns = spread::columns(&table.ahead, usize::from(count));
+        let spread = if columns.len() == usize::from(count) { spread::read(self.styles, value(&own, "table:style-name").unwrap_or(""), &columns) } else { Spread::default() };
+        self.document.containers.insert(id, format!("{}\n{}\n{}\n{}", written(&own).trim_start(), table.columns, attributes::written(&attributes::Attributes::of_table(&spread)), table.ahead));
+        let spread = self.document.spreads(spread);
         let to = self.to();
         for at in first..to.len() {
             let begins = at == first || shared(&to[at - 1].within, &to[at].within) <= depth;
             let Some(Frame::Cell(cell)) = to[at].within.get(depth).copied() else { continue };
             // A cell's first paragraph says that it is a head, and the others with it.
             let head = if begins { cell.head || (heads[at - first] && to[at].within.len() == depth + 1) } else { matches!(to[at - 1].within.get(depth), Some(Frame::Cell(before)) if before.head) };
-            if let Some(Frame::Cell(cell)) = to[at].within.get_mut(depth) { cell.head = head; }
+            if let Some(Frame::Cell(cell)) = to[at].within.get_mut(depth) { (cell.head, cell.spread) = (head, spread); }
         }
         let mut whole = to.split_off(first);
         // No cell reaches further down than there are rows.
@@ -874,7 +879,7 @@ impl<'a> Reader<'a> {
                     let across = (0..usize::from(across)).take_while(|more| table.taken.get(column + more).is_none_or(|&until| until <= table.row)).count().max(1);
                     let begins = self.to().len();
                     let of = |column: usize| u16::try_from(column).map_err(|_| "the file has too large a table");
-                    self.within.push(Frame::Cell(Cell { table: table.id, row: table.row, column: of(column)?, down, across: of(across)?, head, align: Align::Own, face }));
+                    self.within.push(Frame::Cell(Cell { table: table.id, row: table.row, column: of(column)?, down, across: of(across)?, head, align: Align::Own, face, spread: 0 }));
                     if !cell.empty { self.content(cell.name, deep + 1)?; }
                     if self.to().len() == begins { let within = self.within.clone(); let end = self.came; self.add(Paragraph { within, end, ..Paragraph::default() }); }
                     self.within.pop();

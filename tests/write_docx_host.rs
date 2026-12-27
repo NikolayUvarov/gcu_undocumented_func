@@ -145,26 +145,26 @@ fn a_file_of_libreoffice_is_read() {
     let plain = bare(document.loosened(false));
     let lines: Vec<String> = all(&plain).into_iter().enumerate().filter(|(nth, _)| *nth != 2).map(|(_, line)| line).collect();
     assert_eq!(lines, [
-        "Title Centre page false [] \"A sample\"",
-        "Heading(1) Left page false [] \"The first part\"",
-        "Body Centre page false [] \"In the middle of the page, and a frame.\"",
-        "Body Left page false [] \"The first in two columns.\"",
-        "Body Left page false [] \"The second in two columns.\"",
+        "Title Centre above=12pt below=6pt page false [] \"A sample\"",
+        "Heading(1) Left left=0mm first=0mm page false [] \"The first part\"",
+        "Body Centre left=12.7mm page false [] \"In the middle of the page, and a frame.\"",
+        "Body Left above=0pt below=7pt line=115% page false [] \"The first in two columns.\"",
+        "Body Left above=0pt below=7pt line=115% page false [] \"The second in two columns.\"",
         "Body Left page false [item 1 of 2 from Some(1) loose true ticked None] \"one\"",
         "Body Left page false [item 1 of 2 from Some(1) loose true ticked None, item 3 of 4 from None loose true ticked None] \"within one\"",
         "Body Left page false [item 5 of 2 from Some(1) loose true ticked None] \"two\"",
-        "Body Own page false [cell 0:0 of 6 1x2 head false Left] \"across two\"",
-        "Body Own page false [cell 0:2 of 6 2x1 head false Left] \"down two\"",
-        "Body Own page false [cell 1:0 of 6 1x1 head false Left] \"a\"",
-        "Body Own page false [cell 1:1 of 6 1x1 head false Left] \"b\"",
-        "Body Own page false [cell 1:1 of 6 1x1 head false Left] \"c\"",
-        "Heading(1) Left page true [] \"The second part\"",
-        "Body Left page false [quote 7] \"Said by somebody.\"",
+        "Body Own line=100% page false [cell 0:0 of 6 1x2 head false Left columns=42.3,28.2,56.4mm indent=-0.1mm] \"across two\"",
+        "Body Own line=100% page false [cell 0:2 of 6 2x1 head false Left columns=42.3,28.2,56.4mm indent=-0.1mm] \"down two\"",
+        "Body Own line=100% page false [cell 1:0 of 6 1x1 head false Left columns=42.3,28.2,56.4mm indent=-0.1mm] \"a\"",
+        "Body Own line=100% page false [cell 1:1 of 6 1x1 head false Left columns=42.3,28.2,56.4mm indent=-0.1mm] \"b\"",
+        "Body Own line=100% page false [cell 1:1 of 6 1x1 head false Left columns=42.3,28.2,56.4mm indent=-0.1mm] \"c\"",
+        "Heading(1) Left left=0mm first=0mm page true [] \"The second part\"",
+        "Body Left above=0pt below=14.15pt left=5.1mm right=10mm first=0mm page false [quote 7] \"Said by somebody.\"",
         "Code Own page false [] \"fn main() {\\n    x;\\n}\"",
-        "Body Left page false [] \"The end, on page 2.\"",
+        "Body Left above=0pt below=7pt line=115% page false [] \"The end, on page 2.\"",
         "Body Left page false [note 10] \"What it says.\"",
     ].map(String::from));
-    assert_eq!(said(&plain, 2), "Body Left page false [] \"Words, \" | \"bold ones\" 1 | \", \" | \"small red ones\" ink [192, 0, 0] | \" and \" | \"a link\" Link { to: \"https://example.org/a\", title: \"\" } | \", a note\" | \"\u{fffc}\" Note(\"1\") | \", \" | \"words put in later\" +A | \" and a field: 1/2/26.\"");
+    assert_eq!(said(&plain, 2), "Body Left above=0pt below=7pt line=115% page false [] \"Words, \" | \"bold ones\" 1 | \", \" | \"small red ones\" ink [192, 0, 0] | \" and \" | \"a link\" Link { to: \"https://example.org/a\", title: \"\" } | \", a note\" | \"\u{fffc}\" Note(\"1\") | \", \" | \"words put in later\" +A | \" and a field: 1/2/26.\"");
 }
 
 #[test]
@@ -388,7 +388,7 @@ fn the_file_says_whether_changes_are_recorded() {
 
 #[test]
 fn rows_say_what_was_done_to_them() {
-    let cell = |row: u32, column: u16| Frame::Cell(Cell { table: 1, row, column, down: 1, across: 1, head: false, align: Align::Own, face: 0 });
+    let cell = |row: u32, column: u16| Frame::Cell(Cell { table: 1, row, column, down: 1, across: 1, head: false, align: Align::Own, face: 0, spread: 0 });
     let mut document = Document { last: 1, ..Document::default() };
     let hand = |who: &str| Some(Hand { who: who.into(), when: "2026-12-26T10:00:00".into(), moved: false });
     let ids = [Change { came: hand("Ann"), gone: None }, Change { came: None, gone: hand("Bob") }, Change { came: hand("Ann"), gone: hand("Bob") }].map(|change| document.thing(Thing::Change(change)));

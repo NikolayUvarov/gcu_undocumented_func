@@ -99,6 +99,10 @@ Measured with LibreOffice 24.2.7 on small files of Liberation Serif at 12 points
 - **Exactly 30 points** are 30.0. **At least 30 points** are 30.0 too for letters that need less, and what is more than they need is above them.
 - **Room, lines and indents of a paragraph alone** (2026-12-27, [258-APP-0358](../issues-done/258-APP-0358-looks-of-single-paragraphs.done)) are in its automatic style. Of 1086 changes of them in 362 files none was lost when the files were read again.
 - **Where recorded changes took paragraphs out,** what was taken out stands beside the text with styles of its own, and its last words in one paragraph with what follows. How that paragraph stands is said by the style of only one of the parts. In 6 of 12 000 random documents with such changes a paragraph's look was lost, which `write` tells before a save.
+- **Widths of tables** (2026-12-27, [258-APP-0359](../issues-done/258-APP-0359-widths-of-table-columns.done)), from 362 files, 173 of them with 425 tables: 373 say the width of each column (`style:column-width`), and their sum is the table's `style:width` in all. 262 say it in
+  parts too (`style:rel-column-width`), which are the same shares in all of them. 271 are as wide as the text (`table:align="margins"`), 143 stand at the left, 3 in the middle; 71 say a part of the text's width (`style:rel-width`).
+  `style:use-optimal-column-width` is in none.
+- A table that says both `style:width` and `style:rel-width` is one of that part of the text's width for LibreOffice 24.2.7: saved again it says the part alone. 457 tables in 169 files were given other widths and places, and none was lost when the files were read again.
 
 ## Pandoc
 

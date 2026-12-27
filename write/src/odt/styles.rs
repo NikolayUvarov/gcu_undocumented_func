@@ -15,7 +15,7 @@ use mind::package::{owned, said};
 use mind::xml::{local, Event, Reader, Tag};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Family { Paragraph, Text, Table }
+pub enum Family { Paragraph, Text, Table, Column }
 
 /// A style as the file has it: its own attributes, those of its paragraphs (or its table) with what stands in them, those of
 /// its words, and everything else.
@@ -89,7 +89,7 @@ impl Styles {
                     b"default-style" if region == Some(false) => { let parts = parts(&mut reader, xml, &tag); if value(&parts.own, "style:family") == Some("paragraph") { self.ground = Some(looks::own(&parts)); } }
                     b"style" if region.is_some() => {
                         let parts = parts(&mut reader, xml, &tag);
-                        let family = match value(&parts.own, "style:family") { Some("paragraph") => Family::Paragraph, Some("text") => Family::Text, Some("table") => Family::Table, _ => continue };
+                        let family = match value(&parts.own, "style:family") { Some("paragraph") => Family::Paragraph, Some("text") => Family::Text, Some("table") => Family::Table, Some("table-column") => Family::Column, _ => continue };
                         let Some(name) = value(&parts.own, "style:name").map(String::from) else { continue };
                         let style = Style { says: self.says(&parts), parts };
                         (if auto { &mut self.auto } else { &mut self.named }).insert((family, name), style);
@@ -280,6 +280,15 @@ impl Styles {
         all.into_iter().rev().fold(Says::default(), Says::with)
     }
 
+    /// The first of these properties that a style says, or one it is made from, and what it says.
+    pub fn first(&self, family: Family, name: &str, names: &[&str]) -> Option<(String, String)> {
+        self.chain(family, name).find_map(|(_, style, _)| names.iter().find_map(|name| Some(((*name).into(), String::from(value(&style.parts.block, name)?)))))
+    }
+    /// The part of the text's width that a table of this style is, if that is how its width is told.
+    pub fn parted(&self, name: &str) -> Option<String> {
+        self.chain(Family::Table, name).find(|(_, style, _)| value(&style.parts.block, "style:width").is_some() || value(&style.parts.block, "style:rel-width").is_some()).and_then(|(_, style, _)| value(&style.parts.block, "style:rel-width").map(String::from))
+    }
+
     /// Whether a page begins with a table of this style.
     pub fn page(&self, name: &str) -> bool { self.get(Family::Table, name).is_some_and(|(style, _)| value(&style.parts.block, "fo:break-before") == Some("page") || value(&style.parts.own, "style:master-page-name").is_some_and(|name| !name.is_empty())) }
 
@@ -300,12 +309,12 @@ pub fn parts(reader: &mut Reader, xml: &str, tag: &Tag) -> Parts {
     // Where a properties element's contents begin, or another one itself, and how deep one is.
     let (mut from, mut depth) = (0, 0);
     while let Some(event) = reader.next() {
-        let properties = |name: &[u8]| matches!(local(name), b"paragraph-properties" | b"table-properties" | b"text-properties");
+        let properties = |name: &[u8]| matches!(local(name), b"paragraph-properties" | b"table-properties" | b"table-column-properties" | b"text-properties");
         match event {
             Event::Start(tag) => {
                 if depth == 0 {
                     from = reader.start;
-                    match local(tag.name) { b"paragraph-properties" | b"table-properties" => parts.block = attributes(&tag), b"text-properties" => parts.words = attributes(&tag), _ => {} }
+                    match local(tag.name) { b"paragraph-properties" | b"table-properties" | b"table-column-properties" => parts.block = attributes(&tag), b"text-properties" => parts.words = attributes(&tag), _ => {} }
                     if properties(tag.name) { from = reader.at(); } else if tag.empty { parts.rest.push_str(&xml[from..reader.at()]); }
                 }
                 depth += usize::from(!tag.empty);
@@ -314,7 +323,7 @@ pub fn parts(reader: &mut Reader, xml: &str, tag: &Tag) -> Parts {
                 if depth == 0 { break; }
                 depth -= 1;
                 if depth > 0 { continue; }
-                match local(name) { b"paragraph-properties" | b"table-properties" => parts.inside = xml[from..reader.start].into(), b"text-properties" => parts.within = xml[from..reader.start].into(), _ => parts.rest.push_str(&xml[from..reader.at()]) }
+                match local(name) { b"paragraph-properties" | b"table-properties" | b"table-column-properties" => parts.inside = xml[from..reader.start].into(), b"text-properties" => parts.within = xml[from..reader.start].into(), _ => parts.rest.push_str(&xml[from..reader.at()]) }
             }
             _ => {}
         }

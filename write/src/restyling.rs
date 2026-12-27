@@ -1,7 +1,9 @@
 //! The dialog that says how the paragraphs of a kind look (258-APP-0355): what it asks, and what an answer makes of the
 //! styles. What was not touched stays as it is, as the body has it or not. And the one of single paragraphs (258-APP-0358):
-//! the room around them, their lines, and how far they are set in.
-use crate::doc::{Align, Paragraph};
+//! the room around them, their lines, and how far they are set in. And the one of a table (258-APP-0359): the widths of its
+//! columns, and where it stands.
+use crate::doc::{Align, Paragraph, Spread, COLUMN, PART};
+use crate::paper::{millimetres as tenths, number, numbers};
 use crate::screen::{colours, COLOURS};
 use crate::styles::{from_line, from_millimetres, from_points, line, millimetres, points, sort, Says, Styles, BODY, FONTS, SORTS};
 use crate::usual::{aside, roomy, stands, Stand};
@@ -94,4 +96,32 @@ pub fn stood(form: &Form, styles: &Styles, paragraphs: &[Paragraph]) -> Result<S
     if aside { put!(left 3 "mm" from_millimetres, "a number of millimetres, as 10 or 12.5"; right 4 "mm" from_millimetres, "a number of millimetres, as 10 or 12.5"; first 5 "mm" from_millimetres, "a number of millimetres, as 10 or -10"); }
     let says = Says { above: stand.above.flatten(), below: stand.below.flatten(), line: stand.line.flatten(), left: stand.left.flatten(), right: stand.right.flatten(), first: stand.first.flatten(), ..Says::default() };
     if says.sound() { Ok(stand) } else { Err("50 to 500 %, 500 pt of room, 300 mm; first line 100") }
+}
+
+/// The dialog of a table of so many columns, by how it is spread out.
+pub fn spread(own: &Spread, columns: usize) -> Form {
+    let whole = if own.columns.is_empty() { String::from("as wide as its words need") } else if own.part { format!("{} % of the text's width", tenths(own.whole() as u16)) } else { format!("{} mm wide", tenths(own.whole().min(65_535) as u16)) };
+    let widths = own.columns.iter().map(|&wide| tenths(wide)).collect::<Vec<_>>().join(" ");
+    let widths = if widths.is_empty() { widths } else { format!("{widths} {}", if own.part { "%" } else { "mm" }) };
+    let stands = [(Align::Own, "Left"), (Align::Centre, "Middle"), (Align::Right, "Right")];
+    Form::new("The table's columns, and where it stands").note(format!("{columns} column{}; the table is {whole}", if columns == 1 { "" } else { "s" }))
+        .text("Their widths, as 30 50.5 mm or 25 75 %; empty: by words", &widths)
+        .pick("It stands", stands.iter().map(|(_, name)| String::from(*name)).collect(), stands.iter().position(|(align, _)| *align == own.align).unwrap_or(0))
+        .text("In from the left, in mm; -2: out of the text", &millimetres(own.indent))
+}
+/// What was answered of it. One width is that of each column.
+pub fn spread_out(form: &Form, columns: usize) -> Result<Spread, String> {
+    let typed = form.typed(0).trim();
+    let part = typed.contains('%');
+    let bare = typed.replace("mm", " ").replace('%', " ");
+    let all = match (bare.trim(), numbers(&bare)) {
+        ("", _) => Vec::new(),
+        (_, Some(all)) if all.len() == columns => all,
+        (one, all) => match number(one).or(all.filter(|all| all.len() == 1).map(|all| all[0])) { Some(one) => alloc::vec![one; columns], None => return Err(format!("{columns} numbers are needed, or one for all")) },
+    };
+    let range = if part { PART } else { COLUMN };
+    if all.iter().any(|wide| !range.contains(wide)) { return Err("a column is 1 to 1000 mm wide, or 1 to 100 %".into()); }
+    let align = [Align::Own, Align::Centre, Align::Right][form.picked(1).min(2)];
+    let indent = match form.typed(2).trim().trim_end_matches("mm") { "" => 0, typed => from_millimetres(typed).ok_or("a number of millimetres, as 10 or -2")? };
+    Spread { columns: all, part, align, indent }.sound().ok_or_else(|| "at most 200 mm in or out".into())
 }

@@ -3,6 +3,7 @@
 use super::flow::{self, Flow, Piece, Place, Side, What};
 use super::*;
 use crate::settled::parts;
+use crate::tables::shared_out;
 use alloc::boxed::Box;
 use alloc::rc::Rc;
 use alloc::vec::Vec;
@@ -11,6 +12,10 @@ use mind::faces::Fonts;
 /// The room beside a cell's text, and above and below it.
 const ASIDE: i32 = twips(108);
 const ABOVE: i32 = 3 * POINT;
+/// How near to the paper's edges a table may come that stands out into the margins: 5 mm.
+const EDGE: i32 = long(50);
+/// Tenths of a millimetre.
+const fn long(tenths: i32) -> i32 { (tenths as i64 * 72 * POINT as i64 / 254) as i32 }
 
 /// A cell with its place among the rows of its band.
 #[derive(Clone)]
@@ -155,30 +160,34 @@ fn columns(set: &Setting, cells: &[(Cell, Range<usize>)], depth: usize, wide: i3
     all
 }
 
-// The widths of the columns in so much room.
-fn shared_out(columns: &[(i32, i32)], wide: i32) -> Vec<i32> {
-    let (least, most) = columns.iter().fold((0i64, 0i64), |(least, most), column| (least + column.0 as i64, most + column.1 as i64));
-    let wide = wide as i64;
-    if most <= wide { return columns.iter().map(|column| column.1).collect(); }
-    if least <= wide { return columns.iter().map(|&(a, b)| a + ((b - a) as i64 * (wide - least) / (most - least).max(1)) as i32).collect(); }
-    // Narrow columns stay as they are, and the wide ones share what is left.
-    let mut order: Vec<i64> = columns.iter().map(|column| column.0 as i64).collect();
-    order.sort_unstable();
-    let (mut left, mut most) = (wide, 0);
-    for (nth, &own) in order.iter().enumerate() {
-        most = left / (order.len() - nth) as i64;
-        if own > most { break; }
-        left -= own;
-    }
-    columns.iter().map(|column| (column.0 as i64).min(most.max(1)) as i32).collect()
+/// How a table is spread out, if it says that of all its columns or of none, and how wide those are where there is room `wide`.
+fn spread(set: &Setting, cells: &[(Cell, Range<usize>)], wide: i32) -> (Spread, Vec<i32>) {
+    let count = cells.iter().map(|(cell, _)| cell.column as usize + cell.across as usize).max().unwrap_or(1);
+    let spread = cells.first().and_then(|(cell, _)| set.document.spread(cell.spread)).filter(|spread| spread.columns.is_empty() || spread.columns.len() == count).cloned().unwrap_or_default();
+    let columns = spread.columns.iter().map(|&own| if spread.part { (i64::from(own) * i64::from(wide) / 1000) as i32 } else { long(own.into()) }).collect();
+    (spread, columns)
 }
 
 impl Table {
-    /// The table that begins with the first of `range`, `wide` at most from `x` on.
+    /// The table that begins with the first of `range`, where there is room `wide` from `x` on. `out`: it may stand out of that
+    /// into the margins of the paper.
     #[allow(clippy::too_many_arguments)]
-    pub fn new(set: &Setting, range: Range<usize>, depth: usize, sides: &[Side], x: i32, wide: i32, small: bool, fonts: &mut Fonts) -> Self {
+    pub fn new(set: &Setting, range: Range<usize>, depth: usize, sides: &[Side], x: i32, wide: i32, small: bool, out: bool, fonts: &mut Fonts) -> Self {
         let (cells, end) = cells(set, range, depth);
-        let widths = shared_out(&columns(set, &cells, depth, wide, small, fonts), wide);
+        let (spread, mut widths) = spread(set, &cells, wide);
+        let sheet = &set.sheet;
+        let (from, to) = if out { ((EDGE - sheet.left).min(x), (sheet.width - sheet.left - EDGE).max(x + wide)) } else { (x, x + wide) };
+        let indent = if spread.align == Align::Own { long(spread.indent.into()) } else { 0 };
+        if widths.is_empty() {
+            let room = (wide - indent).clamp((wide / 4).max(1), to - from);
+            widths = shared_out(&columns(set, &cells, depth, room, small, fonts), room);
+        }
+        let mut whole: i32 = widths.iter().sum();
+        if whole > to - from {
+            for own in &mut widths { *own = ((*own as i64 * (to - from) as i64 / whole as i64) as i32).max(1); }
+            whole = widths.iter().sum();
+        }
+        let x = match spread.align { Align::Centre => x + (wide - whole) / 2, Align::Right => x + wide - whole, _ => x + indent }.min(to - whole).max(from);
         let edges = core::iter::once(x).chain(widths.iter().scan(x, |x, wide| { *x += wide; Some(*x) })).collect();
         Self { cells: cells.into(), at: 0, depth, edges, sides: sides.to_vec(), small, heads: None, begun: Vec::new(), end }
     }
@@ -187,7 +196,11 @@ impl Table {
     /// Where the table ends in a document, and what it needs within a cell.
     pub fn widths(set: &Setting, range: Range<usize>, depth: usize, wide: i32, small: bool, fonts: &mut Fonts) -> (usize, (i32, i32)) {
         let (cells, end) = cells(set, range, depth);
-        (end, columns(set, &cells, depth, wide, small, fonts).into_iter().fold((0, 0), |(least, most), column| (least + column.0, most + column.1)))
+        let (spread, said) = spread(set, &cells, wide);
+        let (least, most) = columns(set, &cells, depth, wide, small, fonts).into_iter().fold((0, 0), |(least, most), column| (least + column.0, most + column.1));
+        let indent = if spread.align == Align::Own { long(spread.indent.into()).max(0) } else { 0 };
+        let whole: i32 = said.iter().sum();
+        (end, if whole > 0 && !spread.part { (least.min(whole), whole + indent) } else { (least, most + indent) })
     }
 
     /// The next rows.
