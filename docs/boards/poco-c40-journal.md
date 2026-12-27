@@ -143,3 +143,34 @@ contents. The comparison cannot tell which side of each pair changed,
 how large a write was or who made it. Compare the three ranges against
 the same card's own baseline after each stage in MOB-0079. Include
 3484–3485 separately to check short-read stability.
+
+## Rejected replacement card, 2026-12-27
+
+Before changing the handset, LEG9 examined an exFAT card in a USB
+reader. Windows reported 134,218,776,576 bytes, 512 bytes per sector.
+The volume started at LBA 2048. Only one of nine visible VDI file
+entries returned the signature 0xBEDA107F at byte 64. No write was
+issued to the card. A second check used a read-only volume handle,
+with offsets (LBA minus 2048) multiplied by 512.
+
+Read 256 sectors from each of 2097152, 3145728, 4194304, 5242880
+and 6291456 in turn. Immediately after each such read, read the
+same target range and count distinct SHA-256 digests at that target.
+For single-sector reads repeat the sequence three times.
+
+| Target LBA | Length | Distinct results / reads |
+| --- | --- | --- |
+| 8042240 | 128 KiB | 1 / 5 |
+| 8042496 | 128 KiB | 5 / 5 |
+| 16000000, 64000000, 128000000, 256000000 | 128 KiB each | 5 / 5 at each |
+| 8042494, 8042495 | 512 bytes each | 1 / 15 at each |
+| 8042496 | 512 bytes | 7 / 15 |
+
+The boundary coincides with a 2026-12-09 Orange Pi 4 Pro F3 8.0
+probe reporting 8,042,496 usable sectors out of 262,146,048 and
+type limbo (local f3probe.log SHA-256
+`366ea8431fab910d00200d5c32c121d1570f1ffcf73920bd2265e4197e38afbb`).
+The reader did not establish card identity across hosts. The lower
+range has not been certified. Reject this candidate even for a smaller
+partition. It was never used in the POCO comparison and explains
+nothing about the fault on the installed card.
