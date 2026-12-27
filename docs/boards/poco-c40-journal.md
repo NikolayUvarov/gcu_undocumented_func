@@ -204,3 +204,66 @@ and the boot sector matched its backup. Free space returned to
 This qualifies a candidate for the comparison in MOB-0079. Unallocated
 space outside the volume, persistence across power loss, the JR510
 controller and booting MIND were outside this test.
+
+## Reading the original SD56 card in the USB reader
+
+On 2026-12-27 the original B145 card was set read-only on LEG9. Two
+reads of LBAs 0 through 1425407 in 4 MiB requests, with a block cache
+flush before each pass, differed at 583570–583571 and 589208–589209.
+The two copies of the FAT16 table on each pass and the tables across
+passes matched. The data area starts at 600 and clusters have 16
+sectors. The varying sectors belong to clusters 36437 and 36790.
+Both were free on both passes and neither was in any file chain.
+
+All 517 files, 37 directories, 22,130 allocated clusters and their
+chains agreed, with no orphans or cross-links. The LOG and STORE
+partitions compared equal. Both FAT volumes passed `fsck.fat -n`.
+The 458 comparisons with the signed slot packages and the release
+catalogue passed on both reads. The five firmware digests matched.
+The newer record was sequence 404, B confirmed with A as fallback.
+
+Ten further reads per range, dropping the block cache each time,
+returned eight different values for 3484–3485. Seven differed from
+pass one. This is the previously excluded cluster 182. The two new
+ranges, the three FAT samples above and the complete pair of FATs
+each returned just one value in these short tests. The same card
+returned inconsistent bytes under both JR510 and LEG9. There is no
+evidence that either of the new free clusters damaged a live file,
+or that media errors explain all earlier FAT discrepancies.
+
+Local run logs, SHA-256 of the non-private summaries:
+
+- Two passes: `28b510a8d598fec7b294dbd42129c830d128a795d2719cfee1c638c2cf35ef30`.
+- Short reads: `0f045781489e0bd78d848639aa06331bcaf83ac13ae3363d750418074fc22a21`.
+- Source and replacement checks: `c8ccb7e43854dc0c2956ec6780bf0c59064ce50331c990f3a813d34a5c8a237c`.
+
+## Recovering settings for the same test handset
+
+With the owner's consent, retain a protected, local settings backup
+outside the repository and the build cleanup paths. Refresh it after
+changes to enrollment, keys, network or desktop settings and before
+replacing a card. Verify the new copy by restoring it before retiring
+the previous good one. Reject a changed device identity, a partial
+update or an unacknowledged command until the discrepancy is resolved.
+Do not boot two cards with the same registration. Reconcile any
+operations since the snapshot with the server before allowing commands.
+
+For B145 the allowlist comprised the link, update and network settings,
+mode, clock, desktop, agent configuration and policy, device key and
+wrapped secrets, updater trust and timestamp, agent identity, machine
+binding, counter, last result and replay journal. All 64 results had
+matching acknowledgements. Only the eight clock anchor bytes were kept
+from the boot RNG record. Never replay an old seed. Use fresh entropy
+for a replacement. Use only a valid clock anchor for that hardware.
+
+A Windows user-bound DPAPI backup was read back independently on LEG9.
+All 18 files matched after extraction onto a new temporary FAT16 volume
+and `fsck.fat -n` returned zero. A damaged copy was refused. This test
+requires the Windows profile and checks settings recovery only. It
+excludes binaries, slot contents, firmware, logs, the STORE volume and
+the boot RNG seed. Prepare a compatible signed system separately.
+The five existing off-card firmware sources independently matched
+the lengths and SHA-256 values in `tools/jr510_uboot/touch_files.py`
+at 074a188af. A refresh from a read-only mount of the prepared
+volume recovered the same settings. A phone boot from a system built
+solely from this backup and a fresh build remains untested.

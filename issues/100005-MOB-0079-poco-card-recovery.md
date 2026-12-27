@@ -22,7 +22,9 @@ Neither a failed card nor a fault in a particular writer is established.
 
 1. Use a disposable test volume and an independently checked second card.
    At each step record only counts, affected ranges and digests of public
-   payloads. Keep private files and device identities on the handset.
+   payloads. Keep identities and private files off the public record.
+   The owner authorised a protected local settings backup for recovery
+   on this handset.
 2. Compare both FATs and validate all chains before and after staging,
    final timestamp publication, controller reset, seed rotation, MIND
    mount, inactive slot writes, sync and a clean reboot. Separate the
@@ -111,6 +113,12 @@ B145 remains on its original card.
 [A separate 16 GB spare passed the reader test](../docs/boards/poco-c40-journal.md#spare-card-reader-test-2026-12-27)
 with 3,728 distinct 4 MiB blocks. No MIND layout was written. The
 comparison on the phone and the cold boot checks remain pending.
+
+[Read-only comparison of the original B145 card](../docs/boards/poco-c40-journal.md#reading-the-original-sd56-card-in-the-usb-reader)
+reproduced the short-read fault at 3484–3485 in a second controller.
+The four varying sectors on the long reads were unused. Both mirrors
+and every live file agreed. The same-handset [settings restore](../docs/boards/poco-c40-journal.md#recovering-settings-for-the-same-test-handset)
+passed on a fresh FAT16 volume with the source card excluded.
 
 ## Related
 
