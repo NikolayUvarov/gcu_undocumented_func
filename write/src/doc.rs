@@ -2,7 +2,7 @@
 //! runs of one look. Whatever a change does is a stretch of paragraphs replaced by another, so that undo needs nothing else.
 //! No system calls: tested on the host by tests/write_host.rs.
 use crate::paper::Paper;
-use crate::styles::{Styles, SORTS};
+use crate::styles::{Font, Styles, SORTS};
 use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -27,8 +27,8 @@ pub const HARD: char = '\u{2028}';
 pub const OBJECT: char = '\u{FFFC}';
 
 /// How a stretch of text looks, and what it belongs to.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub struct Look { pub marks: u8, pub colour: Option<[u8; 3]>, pub behind: Option<[u8; 3]>, /** The thing that is its link. */ pub link: Id, /** The thing an `OBJECT` is. */ pub object: Id, /** The styles its file gives it: a `Thing::Style`. */ pub face: Id, /** The comments it has: a `Thing::Said`. */ pub said: Id, /** What was done to it and is not settled yet: a `Thing::Change`. */ pub change: Id }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Look { pub marks: u8, pub colour: Option<[u8; 3]>, pub behind: Option<[u8; 3]>, /** Its own letters, if they are not its kind's: serif or sans; those of one width are `CODE`. */ pub font: Option<Font>, /** Their size in 20ths of a point. */ pub size: Option<u16>, /** The thing that is its link. */ pub link: Id, /** The thing an `OBJECT` is. */ pub object: Id, /** The styles its file gives it: a `Thing::Style`. */ pub face: Id, /** The comments it has: a `Thing::Said`. */ pub said: Id, /** What was done to it and is not settled yet: a `Thing::Change`. */ pub change: Id }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Run { pub len: usize, pub look: Look }

@@ -3,9 +3,11 @@ use crate::changes::clean;
 use crate::doc::*;
 use crate::layers::{steps, Layer, Step};
 use crate::paper::{numbers, Paper};
+use alloc::borrow::Cow;
 use alloc::format;
 use crate::pictures::within;
 use crate::styles::{self as looks, millimetres, points, Font, Line, Manner, Styles, BODY, HEADING, QUOTE, TITLE};
+use crate::usual;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -58,7 +60,9 @@ impl<'a> Html<'a> {
                 Step::Close(Layer::Mark(mark)) => self.out.push_str(&format!("</{}>", tag(mark))),
                 Step::Open(Layer::Colour([r, g, b])) => self.out.push_str(&format!("<span style=\"color:#{r:02x}{g:02x}{b:02x}\">")),
                 Step::Open(Layer::Behind([r, g, b])) => self.out.push_str(&format!("<span style=\"background:#{r:02x}{g:02x}{b:02x}\">")),
-                Step::Close(Layer::Colour(_) | Layer::Behind(_)) => self.out.push_str("</span>"),
+                Step::Open(Layer::Font(font)) => self.out.push_str(&format!("<span style=\"font-family:{}\">", if font == Font::Sans { "Arimo,Arial,sans-serif" } else { "'PT Serif',serif" })),
+                Step::Open(Layer::Size(size)) => self.out.push_str(&format!("<span style=\"font-size:{}pt\">", points(size))),
+                Step::Close(Layer::Colour(_) | Layer::Behind(_) | Layer::Font(_) | Layer::Size(_)) => self.out.push_str("</span>"),
                 Step::Open(Layer::Link(id)) => if let Some(Thing::Link { to, title: words }) = document.get(id) {
                     let to = if harmless(to) { address(to) } else { String::new() };
                     self.out.push_str(&format!("<a href=\"{to}\"{}>", title(words)));
@@ -277,7 +281,13 @@ fn sheet(styles: &Styles) -> String {
 
 /// The document as a page of its own, its changes accepted. Tags of HTML it was read with stay out: they could bring a program or another's page.
 pub fn page(document: &Document, name: &str, leads: Leads) -> Page {
-    let document = &*clean(document);
+    let (mut document, led) = (clean(document), document.source.format != Format::Markdown);
+    if led {
+        let mut paragraphs = document.paragraphs.clone();
+        let styles = usual::led(&document.styles, &mut paragraphs);
+        if styles != document.styles { document = Cow::Owned(Document { paragraphs, styles, paper: document.paper, things: document.things.clone(), comments: document.comments.clone(), originals: document.originals.clone(), ..Document::default() }); }
+    }
+    let document = &*document;
     let heading = document.paragraphs.iter().find(|p| p.kind == Kind::Title).or_else(|| document.paragraphs.iter().find(|p| matches!(p.kind, Kind::Heading(_))));
     let title = heading.map_or(name, |p| p.text()).replace(OBJECT, "").replace([SOFT, HARD], " ");
     let Page { mut text, left } = Html { leads: Some(leads), ..Html::new(document, false) }.whole();

@@ -78,7 +78,7 @@ pub fn parsed(content: String, named: &str, manifest: &str, has: Has) -> Result<
     let mut beside = beside(named, core::mem::take(&mut document.source.beside));
     let kept = document.things.iter().filter(|thing| matches!(thing, Thing::Kept(kept) if kept.what != CHANGE && kept.file.contains("<text:change"))).count();
     if kept > 0 { beside.push(("changes in contents, pictures and other things that are kept as they are".into(), kept)); }
-    if odd > 0 { beside.push(("paragraphs with fonts, sizes or margins of their own".into(), odd)); }
+    if odd > 0 { beside.push(("paragraphs with indents, lines or spacing of their own".into(), odd)); }
     (document.source.format, document.source.beside, document.source.text) = (Format::Odt, beside, content);
     Ok(document)
 }
@@ -924,7 +924,7 @@ impl<'a> Reader<'a> {
     fn push(&mut self, text: &str, pen: &Pen, object: Id) {
         if text.is_empty() { return; }
         let face = self.style(&pen.names);
-        self.rich.push(text, Look { marks: pen.says.on, colour: pen.says.colour.flatten(), behind: pen.says.behind.flatten(), link: pen.link, object, face, said: 0, change: self.came });
+        self.rich.push(text, Look { marks: pen.says.on, colour: pen.says.colour.flatten(), behind: pen.says.behind.flatten(), font: pen.says.font, size: pen.says.size, link: pen.link, object, face, said: 0, change: self.came });
     }
     fn thing(&mut self, thing: Thing, pen: &Pen) -> Id {
         let id = self.document.thing(thing);

@@ -53,7 +53,7 @@ pub fn parsed(content: String, parts: &[Range<usize>; 3], around: &Around) -> Re
     let inside = |file: &str| ["<w:ins ", "<w:del ", "<w:moveFrom ", "<w:moveTo "].iter().any(|one| file.contains(one));
     let kept = if inside(&content) { document.things.iter().filter(|thing| matches!(thing, Thing::Kept(kept) if inside(&kept.file))).count() } else { 0 };
     if kept > 0 { beside.push(("changes in contents, pictures and other things that are kept as they are".into(), kept)); }
-    if odd > 0 { beside.push(("paragraphs with fonts, sizes or margins of their own".into(), odd)); }
+    if odd > 0 { beside.push(("paragraphs with indents, lines or spacing of their own".into(), odd)); }
     (document.source.format, document.source.beside, document.source.text) = (Format::Docx, beside, content);
     document.source.ahead.extend([parts[1].clone(), parts[2].clone()]);
     Ok(document)
@@ -95,7 +95,7 @@ struct Reader<'a> {
     /// Those that are there: the footnotes and the endnotes.
     there: [BTreeMap<&'a str, Range<usize>>; 2],
     /// A page ended with the paragraph before; how the file has that.
-    page: Option<Id>,
+    page: Option<Look>,
     /// The paragraph before was a program's text that may go on, and one before a block was gone on with.
     code: bool,
     coded: bool,
@@ -270,8 +270,8 @@ impl<'a> Reader<'a> {
 
     // A page that ended with the last paragraph has nothing after it that can begin one.
     fn unpage(&mut self) {
-        let (Some(object), Some(last)) = (self.page.take(), self.document.paragraphs.last_mut()) else { return };
-        last.rich.push(OBJECT.encode_utf8(&mut [0; 4]), Look { object, ..Look::default() });
+        let (Some(look), Some(last)) = (self.page.take(), self.document.paragraphs.last_mut()) else { return };
+        last.rich.push(OBJECT.encode_utf8(&mut [0; 4]), look);
     }
 
     // --- Blocks ---
@@ -386,7 +386,7 @@ impl<'a> Reader<'a> {
         let mut kind = dress.kind;
         // A page that ends with it begins with the next one.
         let mut ends = None;
-        if self.within.is_empty() { if let Some((at, id)) = ending(&self.document, &rich) { (rich, ends) = (without(&rich, at), Some(id)); } }
+        if self.within.is_empty() { if let Some((at, _)) = ending(&self.document, &rich) { (rich, ends) = (without(&rich, at), Some(rich.look(at))); } }
         if let (OBJECT, 3) = (rich.text.chars().next().unwrap_or(' '), rich.text.len()) { if matches!(self.document.get(rich.look(0).object), Some(Thing::Kept(kept)) if kept.what == "line") { (kind, rich) = (Kind::Rule, Rich::default()); } }
         if kind == Kind::Rule && !rich.text.is_empty() { kind = Kind::Body; }
         if kind == Kind::Body && rich.text.is_empty() && dress.ruled && dress.list.is_none() { kind = Kind::Rule; }
@@ -613,7 +613,7 @@ impl<'a> Reader<'a> {
         };
         self.strange |= words.odd;
         let link = if pen.link != 0 { pen.link } else { self.linked.last().map_or(0, |(_, id)| *id) };
-        (Look { marks: words.says.on, colour: words.says.colour.flatten(), behind: words.says.behind.flatten(), link, object: 0, face, said: 0, change: pen.change }, hidden)
+        (Look { marks: words.says.on, colour: words.says.colour.flatten(), behind: words.says.behind.flatten(), font: words.says.font, size: words.says.size, link, object: 0, face, said: 0, change: pen.change }, hidden)
     }
     // Where something leads to is said by the part it is in.
     fn led(&mut self, object: Id, file: &str) { if self.part != 0 && file.contains(" r:") { self.document.originals.insert(object, format!("{}", self.part)); } }

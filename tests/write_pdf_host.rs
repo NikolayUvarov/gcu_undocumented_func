@@ -81,6 +81,8 @@ mod containers;
 mod paper;
 #[path = "../write/src/styles.rs"]
 mod styles;
+#[path = "../write/src/usual.rs"]
+mod usual;
 #[path = "../write/src/doc.rs"]
 mod doc;
 #[path = "../write/src/pictures.rs"]
@@ -373,8 +375,8 @@ fn unlike(document: &Document) -> Option<String> {
     let sheet = pages::Sheet::of(&document.paper);
     let point = |n: i32| n as f32 / pages::POINT as f32;
     if let Some(page) = told.book.pages.iter().find(|page| { let (wide, high) = page.size(); (wide as f32 - point(sheet.width)).abs() > 0.01 || (high as f32 - point(sheet.height)).abs() > 0.01 }) { return Some(format!("a sheet of {:?} points on {:?}", page.size(), document.paper)); }
-    // A list or a table in one of several columns may be left with less room than a letter takes.
-    let deep = document.paragraphs.iter().any(|p| p.within.iter().position(|frame| matches!(frame, Frame::Cell(_))).is_some_and(|at| at + 1 < p.within.len()));
+    // A list or a table in one of several columns, or on a narrow sheet, may be left with less room than a letter takes.
+    let deep = point(sheet.width - sheet.left - sheet.right) < 100.0 || document.paragraphs.iter().any(|p| p.within.iter().position(|frame| matches!(frame, Frame::Cell(_))).is_some_and(|at| at + 1 < p.within.len()));
     // And one letter may be larger than all the room there is, once it is chosen to be.
     let big = (0..styles::SORTS.len()).map(|sort| f32::from(document.styles.of(sort).size) / 20.0).fold(0.0, f32::max);
     let big = if big > 30.0 { big } else { 0.0 };

@@ -21,6 +21,8 @@ pub const LETTERS: [&str; 3] = [
 pub fn ground() -> Own { Own { says: Says { font: Some(Font::Serif), size: Some(240), bold: Some(false), italic: Some(false), colour: Some([0; 3]), align: Some(Align::Left), above: Some(0), below: Some(0), line: Some(Line::Part(100)), left: Some(0), right: Some(0), first: Some(0), page: Some(false) }, part: None, typeface: Some(LETTERS[0].into()) } }
 
 fn part(text: &str) -> Option<f32> { text.trim().strip_suffix('%')?.trim().parse().ok().filter(|n: &f32| n.is_finite() && *n >= 0.0) }
+/// A size in 20ths of a point; one that is a part of what is around it is none.
+pub fn size(text: &str) -> Option<u16> { if text.contains('%') { None } else { Some(twips(text)) } }
 fn twips(text: &str) -> u16 { (inches(text) * 1440.0 + 0.5).clamp(0.0, 60_000.0) as u16 }
 fn tenths(text: &str) -> i16 { let n = inches(text) * 254.0; (n + if n < 0.0 { -0.5 } else { 0.5 }).clamp(-30_000.0, 30_000.0) as i16 }
 

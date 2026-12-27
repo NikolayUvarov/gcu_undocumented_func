@@ -5,7 +5,8 @@ use crate::changes::plain;
 use crate::containers::{adopted, begins, whole, List};
 use crate::doc::*;
 use crate::paper::Paper;
-use crate::styles::Styles;
+use crate::styles::{next_size, Styles};
+use crate::usual;
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::string::String;
@@ -184,7 +185,7 @@ impl Editor {
         let look = if at > 0 { paragraph.rich.look(before(paragraph.text(), at)) } else { next };
         // A link goes on only inside of itself, and so do comments.
         let link = if at > 0 && at < paragraph.text().len() && look.link == next.link { look.link } else { 0 };
-        let look = if look.object != 0 { Look { marks: look.marks, face: look.face, ..Look::default() } } else { look };
+        let look = if look.object != 0 { Look { marks: look.marks, font: look.font, size: look.size, face: look.face, ..Look::default() } } else { look };
         let around = self.document.around(self.selected.cursor);
         let said = if around.is_empty() { 0 } else { self.document.things.iter().position(|thing| matches!(thing, Thing::Said(said) if *said == around)).map_or(0, |at| at as Id + 1) };
         // What is typed is nobody's change, whatever was done to the words beside it.
@@ -703,13 +704,13 @@ impl Editor {
 
     // --- Looks ---
 
-    fn dressed(&mut self, change: impl Fn(&mut Look)) {
+    fn dressed(&mut self, change: impl Fn(u16, &mut Look)) {
         let Some((from, to)) = self.selection() else { return };
         let selected = self.selected;
         let by = (from.paragraph..=to.paragraph).map(|nth| {
             let mut other = self.document.paragraphs[nth].clone();
-            let end = if nth == to.paragraph { to.at } else { other.text().len() };
-            if !other.raw() && !fixed(&other) { other.rich.dress(if nth == from.paragraph { from.at } else { 0 }..end, &change); }
+            let (end, usual) = (if nth == to.paragraph { to.at } else { other.text().len() }, self.usual(&other));
+            if !other.raw() && !fixed(&other) { other.rich.dress(if nth == from.paragraph { from.at } else { 0 }..end, |look| { change(usual, look); if look.marks & CODE != 0 { look.font = None; } }); }
             other
         }).collect();
         // Those of words the user put in belong to that.
@@ -734,11 +735,17 @@ impl Editor {
         self.looks(|look| look.marks = if on { look.marks & !other | mark } else { look.marks & !mark })
     }
     /// What is selected, or typed next, looks otherwise.
-    pub fn looks(&mut self, change: impl Fn(&mut Look)) -> Done {
+    pub fn looks(&mut self, change: impl Fn(&mut Look)) -> Done { self.lettered(|_, look| change(look)) }
+    /// The letters of what is selected, or typed next, get the next larger or smaller size.
+    pub fn resize(&mut self, larger: bool) -> Done { self.lettered(|usual, look| look.size = Some(next_size(look.size.unwrap_or(usual), larger)).filter(|size| *size != usual)) }
+    /// The size of a paragraph's letters if nothing is said of them.
+    pub fn usual(&self, paragraph: &Paragraph) -> u16 { usual::size(&self.document.styles, paragraph) }
+    fn lettered(&mut self, change: impl Fn(u16, &mut Look)) -> Done {
         if self.selection().is_none() {
             if self.here().raw() || fixed(self.here()) { return Err("A program's text has no looks"); }
             let mut look = self.look();
-            change(&mut look);
+            change(self.usual(self.here()), &mut look);
+            if look.marks & CODE != 0 { look.font = None; }
             self.typing = Some(look);
             return Ok(());
         }

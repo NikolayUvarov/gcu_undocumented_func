@@ -106,7 +106,7 @@ impl Easel<'_, '_> {
 
     fn sign(&mut self, left: i32, y: i32, sign: &Signed) {
         let body = Style::body(self.set.document);
-        let mut way = body.way();
+        let mut way = sign.way;
         let mut up = 0;
         let chars: Vec<char> = match &sign.sign {
             Sign::Bullet(ch) => alloc::vec![*ch],
@@ -143,6 +143,8 @@ impl Easel<'_, '_> {
             let em = dress.way.size as i32 * PIXEL;
             if under {
                 let (up, below) = lead(if dress.up != 0 { dress.way.size * 8 / 5 } else { dress.way.size });
+                // Large spaces make no line higher.
+                let (up, below) = if dress.tall[0] > line.up { (line.up, line.down) } else { (up, below) };
                 if let Some(colour) = dress.behind { self.fill(from, y - up, wide, up + below, colour); }
                 continue;
             }

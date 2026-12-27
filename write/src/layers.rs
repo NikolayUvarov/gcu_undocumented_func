@@ -1,17 +1,18 @@
 //! A text's runs as looks within one another, as HTML and Markdown write them (258-APP-0338).
 use crate::doc::*;
+use crate::styles::Font;
 use alloc::vec::Vec;
 use core::ops::Range;
 
 /// One look, or a link.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Layer { Link(Id), /** What was done to them. */ Change(Id), Mark(u8), Colour([u8; 3]), Behind([u8; 3]) }
+pub enum Layer { Link(Id), /** What was done to them. */ Change(Id), Mark(u8), Colour([u8; 3]), Behind([u8; 3]), Font(Font), Size(u16) }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Step { Open(Layer), Close(Layer), Words(Range<usize>, Look) }
 
 /// The kinds of looks, `CODE` apart, which is said of the words themselves.
-const KINDS: usize = 10;
+const KINDS: usize = 12;
 const MARKS: [u8; 6] = [STRUCK, STRONG, EMPHASIS, UNDERLINE, RAISED, LOWERED];
 
 fn layer(look: &Look, kind: usize) -> Option<Layer> {
@@ -20,7 +21,9 @@ fn layer(look: &Look, kind: usize) -> Option<Layer> {
         1 => (look.change != 0).then_some(Layer::Change(look.change)),
         2 => look.colour.map(Layer::Colour),
         3 => look.behind.map(Layer::Behind),
-        _ => (look.marks & MARKS[kind - 4] != 0).then_some(Layer::Mark(MARKS[kind - 4])),
+        4 => look.font.map(Layer::Font),
+        5 => look.size.map(Layer::Size),
+        _ => (look.marks & MARKS[kind - 6] != 0).then_some(Layer::Mark(MARKS[kind - 6])),
     }
 }
 

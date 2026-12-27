@@ -111,8 +111,18 @@ defaults (`w:docDefaults`) and, below these, Times New Roman at 10 points in sin
 
 A new file has the document's paper, and styles under the names Word gives its own, which look as a new document does here.
 
-What a paragraph or its words say themselves (a font, a size, an indent) is not shown yet, and neither is what a style has that is not
-the one of its kind. `write` says once, when the file is opened, how many paragraphs have such looks of their own (258-APP-0357). They stay in the file.
+**Letters and sizes of words** (258-APP-0357) are what their runs say (`w:rFonts`, `w:sz`), or the style of characters they name:
+
+- **A font** is taken for one of the three sorts as above. One of a single width is the mark of code. Other letters chosen in `write` are named by the font that a kind of the file
+  has for them, else Times New Roman or Arial. Fonts of other scripts (`w:eastAsia`) stay.
+- **A size** is of half a point. A finer one is rounded, which is told before a save.
+- **Words that say what their kind has anyway** go on saying it, so another size of the kind is not theirs, as in Word. Only a copy in Markdown or
+  as a web page leaves it out. A run that nobody touched keeps its bytes.
+- **A style of characters** that gives letters or a size goes from words that are to have none; what else it gave them is said of them then.
+
+What a paragraph says of its room, lines and indents is not shown yet, and neither is what a style of paragraphs has that is not the one of
+its kind: its words look as the kind's. `write` says once, when the file is opened, how many paragraphs have something of the kind of their own
+(258-APP-0358). It stays in the file.
 
 ## 3. Saving
 

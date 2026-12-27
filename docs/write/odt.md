@@ -87,7 +87,13 @@ counted, so `write` does not show it either: what is in it belongs to the item b
 - **Room between two paragraphs** is added up by LibreOffice in `.odt` files, unless their settings say `AddParaTableSpacing` is `false`. A new
   file says it, as `write` takes the larger one. The setting of another program's file stays, and is not looked at.
 
-What a paragraph or its words say themselves is not shown yet, and `write` says so once when the file is opened. It stays in the file.
+**Letters and sizes of words** (258-APP-0357) are read from the automatic styles of their spans, of the paragraph around them and of characters, and
+written into those of the spans by the rules of `.docx` files. What differs:
+
+- A size may be any; one that is a part of the size around it (`fo:font-size="80%"`) is not looked at.
+- A font is named by its family (`fo:font-family`), so that no list of fonts has to have it.
+
+What a paragraph says of its room, lines and indents is not shown yet, and `write` says so once when the file is opened. It stays in the file.
 
 **The paper** (258-APP-0354) is that of the kind of pages (`style:master-page`) that the first paragraph is on, by its style or as `Standard`:
 the size and the margins of its `style:page-layout` in `styles.xml`. A first page of a kind that another one follows (`style:next-style-name`)

@@ -41,6 +41,7 @@ pub mod settings;
 pub mod settled;
 pub mod spelling;
 pub mod styles;
+pub mod usual;
 pub mod tables;
 pub mod view;
 pub mod web;

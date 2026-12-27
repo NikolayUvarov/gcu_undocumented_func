@@ -2,7 +2,7 @@
 //! kinds to look otherwise. Both sorts of files give their styles here as a `Book`, and are told what to put where.
 use super::mono;
 use crate::doc::*;
-use crate::styles::{sort, Font, Line, Manner, Says, Styles, ASIDE, BODY, CODE, FIRST, LINES, PARTS, QUOTE, ROOM, SIZES, SORTS};
+use crate::styles::{sort, Font, Line, Manner, Says, Styles, ASIDE, BODY, CODE, FIRST, FONTS, LINES, PARTS, QUOTE, ROOM, SIZES, SORTS};
 use alloc::collections::BTreeMap;
 use alloc::string::String;
 
@@ -47,7 +47,8 @@ pub struct Put { pub says: Says, pub typeface: String }
 pub type Puts = BTreeMap<String, Put>;
 
 const SERIF: [&str; 34] = ["times", "roman", "serif", "georgia", "garamond", "palatino", "palladio", "book antiqua", "bookman", "schoolbook", "cambria", "caladea", "constantia", "minion", "baskerville", "caslon", "didot", "bodoni", "merriweather", "playfair", "charter", "libertin", "tinos", "gelasio", "antiqua", "century", "simsun", "mincho", "batang", "song", "cmr", "literaturn", "academy", "newton"];
-const SANS: [&str; 5] = ["sans", "gothic", "grotesk", "grotesque", "helvetica"];
+// LibreOffice says of Arial and Calibri in a file's table of fonts that they are of the roman family.
+const SANS: [&str; 21] = ["sans", "gothic", "grotesk", "grotesque", "helvetica", "arial", "arimo", "calibri", "carlito", "verdana", "tahoma", "segoe ui", "trebuchet", "candara", "corbel", "lucida grande", "roboto", "myriad", "frutiger", "univers", "aptos"];
 
 /// Which of our letters are nearest to a font's: by its name, or by what the file says of it.
 pub fn letters(name: &str, family: &str, fixed: bool) -> Font {
@@ -85,6 +86,10 @@ impl Book {
         let mut next = self.all.get_key_value(name);
         core::iter::from_fn(|| { let (name, one) = next?; next = self.all.get_key_value(&one.base).filter(|_| !one.base.is_empty()); Some(name.as_str()) }).take(BASED).collect()
     }
+
+    /// A font of each sort of letters: one that a kind of the file has, or that of a new file.
+    pub fn typefaces(&self, names: &Names) -> [String; 3] { let all: alloc::vec::Vec<Look> = names.iter().map(|name| self.look(name)).collect(); FONTS.map(|(font, ..)| self.lettered(&all, font)) }
+    fn lettered(&self, all: &[Look], font: Font) -> String { all.iter().find(|look| look.says.font == Some(font)).and_then(|look| look.typeface.clone()).unwrap_or_else(|| self.letters[font as usize].into()) }
 
     /// The font of a style.
     pub fn typeface(&self, name: &str) -> Option<String> { self.look(name).typeface }
@@ -166,7 +171,7 @@ impl Book {
                     said!(colour);
                     if let Some(font) = put.says.font {
                         // The one that the file has for such letters already.
-                        put.typeface = olds.iter().find(|old| old.says.font == Some(font)).and_then(|old| old.typeface.clone()).unwrap_or_else(|| self.letters[font as usize].into());
+                        put.typeface = self.lettered(&olds, font);
                         look.typeface = Some(put.typeface.clone());
                     }
                     if put.says != Says::default() { puts.insert(name.into(), put); }

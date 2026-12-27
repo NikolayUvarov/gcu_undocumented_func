@@ -19,6 +19,9 @@ How the program is used is in [docs/tools](../tools/README.md), section 4.23. Ho
   them, for the body, the title, six headings, quotes and code. In the menu Paragraph, "How each kind looks" changes one of
   them, and all pages are set anew ([format.md](format.md), section 2). Of a `.docx` or `.odt` file it is what the styles of its text and
   headings say (258-APP-0356, [docx.md](docx.md), section 2).
+- **Words with letters or a size of their own** (258-APP-0357) stand on one line with the others. The line is as high as the largest of
+  them need; spaces alone make it no higher, as in Word and LibreOffice. The number of a list's item looks as the first words of it, and is smaller
+  if it would not have the room.
 - **At night** the paper is dark and the letters are light. A colour chosen in the document stays, and a dark one is made lighter
   until it can be read.
 - **Words that no dictionary has** are underlined with a red wavy line (258-APP-0345), which paper does not have.

@@ -24,7 +24,7 @@ pub fn sort(paragraph: &Paragraph) -> usize {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Font { #[default] Serif, Sans, Mono }
 pub const FONTS: [(Font, &str, &str); 3] = [(Font::Serif, "Serif", "serif"), (Font::Sans, "Sans", "sans"), (Font::Mono, "Mono", "mono")];
 
@@ -188,6 +188,13 @@ fn hundredths(text: &str) -> Option<u32> {
 }
 /// The 20ths of a point in a number of points.
 pub fn from_points(text: &str) -> Option<u16> { u16::try_from((hundredths(text.trim())? * 20 + 50) / 100).ok() }
+/// The next larger or smaller of the sizes that programs offer.
+pub fn next_size(size: u16, larger: bool) -> u16 {
+    const STEPS: [u16; 16] = [8, 9, 10, 11, 12, 14, 16, 18, 20, 22, 24, 26, 28, 36, 48, 72];
+    let next = if larger { if size < 160 { size / 20 * 20 + 20 } else { STEPS.iter().map(|step| step * 20).find(|step| *step > size).unwrap_or(size / 200 * 200 + 200) } }
+        else if size > 1440 { (size.saturating_sub(1) / 200 * 200).max(1440) } else if size <= 160 { size.saturating_sub(1) / 20 * 20 } else { STEPS.iter().map(|step| step * 20).rfind(|step| *step < size).unwrap_or(160) };
+    next.clamp(*SIZES.start(), *SIZES.end())
+}
 pub fn from_millimetres(text: &str) -> Option<i16> {
     let text = text.trim();
     let (minus, text) = text.strip_prefix(['-', '−']).map_or((false, text), |text| (true, text));

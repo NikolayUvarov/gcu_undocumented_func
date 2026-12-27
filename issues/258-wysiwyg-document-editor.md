@@ -79,6 +79,8 @@
 | [258-APP-0354](../issues-done/258-APP-0354-the-documents-own-paper.done) | the document's own paper: its size, which way it lies and its margins | done (2026-12-26) |
 | [258-APP-0355](../issues-done/258-APP-0355-how-each-kind-looks.done) | how each kind of paragraphs looks, in one place: on the pages, in Markdown, web pages and PDF | done (2026-12-26) |
 | [258-APP-0356](../issues-done/258-APP-0356-styles-of-office-files.done) | `.docx` and `.odt` files look as their styles say, and are changed there | done (2026-12-27) |
+| [258-APP-0357](../issues-done/258-APP-0357-letters-and-sizes-of-words.done) | words have letters and a size of their own, in all files and on the pages | done (2026-12-27) |
+| [258-APP-0358](258-APP-0358-looks-of-single-paragraphs.md) | single paragraphs have room, lines and indents of their own | in progress |
 
 ## Acceptance criteria
 

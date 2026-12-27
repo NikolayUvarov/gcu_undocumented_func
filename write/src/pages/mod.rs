@@ -53,35 +53,47 @@ pub const NUMBER: u16 = 9 * 16;
 /// How a paragraph is set: the size of its letters (16ths of a point), its face and ink, the room above and below, how far
 /// its lines go up and down from where the letters stand, and how far it is set in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Style { pub size: u16, pub face: Face, pub ink: u32, pub before: i32, pub after: i32, pub up: i32, pub down: i32, pub align: Align, pub left: i32, pub right: i32, pub first: i32, pub page: bool }
+pub struct Style { pub size: u16, pub face: Face, pub ink: u32, pub before: i32, pub after: i32, pub up: i32, pub down: i32, /** The same for other letters: how high a line is told to be, and what its face is made of. */ line: Line, small: bool, bold: bool, italic: bool, pub align: Align, pub left: i32, pub right: i32, pub first: i32, pub page: bool }
 
 impl Style {
     /// Of a kind of paragraphs in a document; `small`: in a note.
     pub fn of(styles: &Styles, sort: usize, small: bool) -> Self {
         let manner = styles.of(sort);
-        let part = |n: i32| if small { n * 9 / 11 } else { n };
-        let size = part(i32::from(manner.size) * 4 / 5).max(1);
-        let face = match manner.font { Font::Serif => Face::Plain, Font::Sans => Face::Sans, Font::Mono => Face::Mono };
-        let face = if manner.bold { face.bold() } else { face };
-        let face = if manner.italic { face.slanted() } else { face };
+        let size = noted(i32::from(manner.size) * 4 / 5, small).max(1);
+        let face = face(manner.font, manner.bold, manner.italic);
         let (before, after) = (twips(manner.above.into()), twips(manner.below.into()));
-        // A line of 100 % is 1.15 of the size, as in the fonts of other programs: PT Serif's own is higher, and needs 120.
-        let (own, whole) = if manner.font == Font::Sans { ([1013, 229], 108_000) } else { ([1064, 311], 120_000) };
-        let em = i64::from(size * PIXEL);
-        let of = |hundredths: u16| [0, 1].map(|nth| (em * own[nth] * i64::from(hundredths) / whole) as i32);
-        let [up, down] = match manner.line {
-            Line::Part(hundredths) => of(hundredths),
-            // What it is higher than its letters need is above them.
-            Line::Least(high) => { let [up, down] = of(100); [up.max(part(twips(high.into())) - down), down] }
-            Line::Exact(high) => { let high = part(twips(high.into())); [high * 4 / 5, high - high * 4 / 5] }
-        };
+        let [up, down] = tall(manner.font == Font::Sans, size, manner.line, small);
         let aside = |tenths: i16| (i64::from(tenths) * 72 * i64::from(POINT) / 254) as i32;
         let ink = manner.colour.map_or(INK, |[r, g, b]| u32::from_be_bytes([0, r, g, b]));
-        Self { size: size as u16, face, ink, before: if small { before / 2 } else { before }, after: if small { after / 4 } else { after }, up, down, align: manner.align, left: aside(manner.left), right: aside(manner.right), first: aside(manner.first), page: manner.page }
+        Self { size: size as u16, line: manner.line, small, bold: manner.bold, italic: manner.italic, face, ink, before: if small { before / 2 } else { before }, after: if small { after / 4 } else { after }, up, down, align: manner.align, left: aside(manner.left), right: aside(manner.right), first: aside(manner.first), page: manner.page }
     }
     /// The body's, which signs before items and notes are set in.
     pub fn body(document: &Document) -> Self { Self::of(&document.styles, BODY, false) }
     pub fn way(&self) -> Way { Way { face: self.face, size: self.size, ..Way::default() } }
+    /// How letters of another font look here.
+    pub fn face_of(&self, font: Font) -> Face { face(font, self.bold, self.italic) }
+    /// How far a line goes up and down for letters that look otherwise.
+    pub fn tall(&self, way: Way) -> [i32; 2] { tall(way.face as u8 >= Face::Sans as u8, way.size.into(), self.line, self.small) }
+}
+
+/// What is smaller in a note.
+fn noted(n: i32, small: bool) -> i32 { if small { n * 9 / 11 } else { n } }
+fn face(font: Font, bold: bool, italic: bool) -> Face {
+    let face = match font { Font::Serif => Face::Plain, Font::Sans => Face::Sans, Font::Mono => Face::Mono };
+    let face = if bold { face.bold() } else { face };
+    if italic { face.slanted() } else { face }
+}
+fn tall(sans: bool, size: i32, line: Line, small: bool) -> [i32; 2] {
+    // A line of 100 % is 1.15 of the size, as in the fonts of other programs: PT Serif's own is higher, and needs 120.
+    let (own, whole) = if sans { ([1013, 229], 108_000) } else { ([1064, 311], 120_000) };
+    let em = i64::from(size * PIXEL);
+    let of = |hundredths: u16| [0, 1].map(|nth| (em * own[nth] * i64::from(hundredths) / whole) as i32);
+    match line {
+        Line::Part(hundredths) => of(hundredths),
+        // What it is higher than its letters need is above them.
+        Line::Least(high) => { let [up, down] = of(100); [up.max(noted(twips(high.into()), small) - down), down] }
+        Line::Exact(high) => { let high = noted(twips(high.into()), small); [high * 4 / 5, high - high * 4 / 5] }
+    }
 }
 
 /// How far a line of letters of a size goes up and down from where they stand: PT Serif's own measures, and a little more.

@@ -152,7 +152,7 @@ impl<'a, 'f> Drawing<'a, 'f> {
 
     fn sign(&mut self, to: &mut Canvas, left: i32, y: i32, sign: &Signed, again: bool) {
         let body = Style::body(self.set.document);
-        let mut way = body.way();
+        let mut way = sign.way;
         let (mut up, x) = (0, left + sign.x);
         let chars: Vec<char> = match &sign.sign {
             Sign::Bullet(ch) => alloc::vec![*ch],
@@ -168,7 +168,7 @@ impl<'a, 'f> Drawing<'a, 'f> {
     // Some words by themselves.
     fn words(&mut self, to: &mut Canvas, chars: &[char], (way, ink): (Way, u32), x: i32, y: i32, element: Option<(&str, u32)>) {
         let sets = self.fonts.set(chars, &|_| way).0;
-        let dress = Dress { way, up: 0, ink, behind: None, under: false, struck: false, link: 0 };
+        let dress = Dress { way, tall: [0; 2], up: 0, ink, behind: None, under: false, struck: false, link: 0 };
         to.marked(element, true);
         let mut run = None;
         for (nth, set) in sets.iter().enumerate() {
@@ -234,7 +234,7 @@ impl<'a, 'f> Drawing<'a, 'f> {
         };
         to.over.push_str(&format!("{matrix} {} {} Tm\n[{}{}]TJ\n", points(run.x), points(to.high - down), run.shown, if run.open { ">" } else { "" }));
         // What is behind the letters and under them, or through them.
-        let (up, below) = lead(self.of_line(dress));
+        let (up, below) = if dress.tall[0] > tall.0 { tall } else { lead(self.of_line(dress)) };
         if let Some(colour) = dress.behind { to.fill(run.x, y - up, run.end - run.x, up + below, colour); }
         let thick = (em / 16) as i32;
         if dress.under { to.fill(run.x, stands + (em / 9) as i32, run.end - run.x, thick, dress.ink); }

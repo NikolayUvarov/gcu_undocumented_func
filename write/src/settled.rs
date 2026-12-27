@@ -5,6 +5,7 @@ use crate::comments::{mended, placed, sign, standing};
 use crate::doc::*;
 use crate::paper::Paper;
 use crate::styles::Styles;
+use crate::usual;
 use crate::inline::{html_block, html_end, html_ends};
 use alloc::vec::Vec;
 use core::ops::Range;
@@ -89,7 +90,7 @@ pub fn simple(document: &Document, paragraphs: &[Paragraph], range: Range<usize>
 pub fn own(document: &Document) -> bool {
     let paragraphs = &document.paragraphs;
     if document.recording || document.paper != Paper::default() || document.styles != Styles::default() || !standing(document).is_empty() || any(document) { return true; }
-    let looks = |rich: &Rich| rich.runs.iter().any(|run| run.look.marks & (UNDERLINE | RAISED | LOWERED) != 0 || run.look.colour.is_some() || run.look.behind.is_some() || matches!(document.get(run.look.object), Some(Thing::Image { width: 1.., .. })));
+    let looks = |rich: &Rich| rich.runs.iter().any(|run| run.look.marks & (UNDERLINE | RAISED | LOWERED) != 0 || dressed(&run.look) || matches!(document.get(run.look.object), Some(Thing::Image { width: 1.., .. })));
     paragraphs.iter().any(|p| p.kind == Kind::Title || p.align != Align::Own || p.page || (!p.raw() && looks(&p.rich))) || !tables(document, paragraphs, 0..paragraphs.len(), 0)
 }
 
@@ -100,6 +101,9 @@ fn tables(document: &Document, paragraphs: &[Paragraph], range: Range<usize>, de
         _ => true,
     })
 }
+
+/// Whether words have what is said of them in braces beside their marks.
+fn dressed(look: &Look) -> bool { (look.colour, look.behind) != (None, None) || (look.font, look.size) != (None, None) }
 
 /// A paragraph's text so; `one`: it is written on one line.
 fn rich(document: &Document, rich: &Rich, one: bool) -> Rich {
@@ -124,7 +128,7 @@ fn rich(document: &Document, rich: &Rich, one: bool) -> Rich {
     }
     // Words in brackets at a paragraph's beginning with code that says `]:` would be a definition: a space before them too.
     if let Some((_, look)) = kept.first().filter(|_| !one) {
-        let brackets = look.link != 0 || look.change != 0 || look.colour.is_some() || look.behind.is_some() || look.marks & (UNDERLINE | RAISED | LOWERED) != 0;
+        let brackets = look.link != 0 || look.change != 0 || dressed(look) || look.marks & (UNDERLINE | RAISED | LOWERED) != 0;
         if brackets && kept.windows(2).any(|pair| pair[0].0 == ']' && pair[1].0 == ':' && pair[0].1.marks & CODE != 0) { kept.insert(0, (' ', Look::default())); }
     }
     // A tag that would make its line a block of HTML gets a space before it.
@@ -158,6 +162,8 @@ pub fn settled(document: &Document) -> Document {
     // Markdown has no place for another file's things.
     if document.things.iter().any(|thing| matches!(thing, Thing::Style(_) | Thing::Kept(_))) { other = other.loosened(false); }
     (other.recording, other.paper, other.styles) = (document.recording, document.paper, document.styles);
+    if document.source.format != Format::Markdown { other.styles = usual::led(&document.styles, &mut other.paragraphs); }
+    for paragraph in &mut other.paragraphs { usual::bare(&other.styles, paragraph); }
     other.own = document.own || own(&other);
     // Nor to say that words were moved: they were put in, or taken out.
     for thing in &mut other.things { if let Thing::Change(change) = thing { for hand in [&mut change.came, &mut change.gone].into_iter().flatten() { hand.moved = false; } } }

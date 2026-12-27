@@ -52,6 +52,7 @@ A page's design, scripts and forms have no place in a document. So a page is rea
   `@page` (258-APP-0354), which a browser takes when it prints; pages of others are on A4 here, whatever their `@page` says.
   How its kinds of paragraphs look (258-APP-0355) is in the style sheet, for a browser, and in lines such as
   `<meta name="write-heading-1" content="color=#c00000" />`, for `write`. A copy of a `.docx` or `.odt` file has the looks of its styles there.
+  Letters and sizes of words (258-APP-0357) are the `style` of their `span`. Of other programs' pages they are not read: they were made for a screen.
 
 ## 4. Encodings
 
