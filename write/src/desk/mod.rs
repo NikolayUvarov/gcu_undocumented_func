@@ -5,6 +5,7 @@
 pub mod drawing;
 pub mod leaves;
 pub mod pictures;
+pub mod ruler;
 pub mod spots;
 
 use crate::comments::{self, Extent};
@@ -81,13 +82,15 @@ pub struct Desk {
     pub shelf: Shelf,
     /// A picture is being made larger or smaller: how wide it would be.
     pub sizing: Option<i32>,
+    /// Something is moved across the page.
+    pub guide: Option<ruler::Guide>,
     // What was drawn last.
     drawn: Option<Drawn>,
 }
 
 // All that makes one picture of a desk another one than the last.
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct Drawn { version: u64, cursor: Place, selection: Option<(Place, Place)>, top: (usize, i32), origin: Option<usize>, left: i32, scale: Scale, size: (i32, i32), sizing: Option<i32>, numbered: bool, night: bool, caret: bool, words: Option<(u32, Option<Place>)>, talks: (usize, Option<(usize, u32)>) }
+struct Drawn { version: u64, cursor: Place, selection: Option<(Place, Place)>, top: (usize, i32), origin: Option<usize>, left: i32, scale: Scale, size: (i32, i32), sizing: Option<i32>, guide: Option<ruler::Guide>, numbered: bool, night: bool, caret: bool, words: Option<(u32, Option<Place>)>, talks: (usize, Option<(usize, u32)>) }
 
 /// What the comments show on the pages: where they are and whether it is the one at the cursor, and how far down the line to its
 /// card is.
@@ -104,7 +107,7 @@ impl Desk {
         let shelf = Shelf::new(load, dir);
         let sheet = Sheet::of(&document.paper);
         let main = { let size = shelf.sizes(document); Run::new(&Setting::of(document, sheet, &size, known.clone()), 0) };
-        Self { zoom: Zoom::Text, scale: Scale(100), size: (640, 400), sheet, styles: document.styles, known, version: editor.version, main, near: None, top: (0, -GAP), aside: None, follow: true, wished: None, fonts: Fonts::new(), shelf, sizing: None, drawn: None }
+        Self { zoom: Zoom::Text, scale: Scale(100), size: (640, 400), sheet, styles: document.styles, known, version: editor.version, main, near: None, top: (0, -GAP), aside: None, follow: true, wished: None, fonts: Fonts::new(), shelf, sizing: None, guide: None, drawn: None }
     }
 
     // The document as it is set, for as long as `make` needs it.
@@ -590,7 +593,7 @@ impl Desk {
     /// Whether it is to be drawn again: something is another one than at the last call.
     pub fn changed(&mut self, editor: &Editor, night: bool, caret: bool, words: Option<&Spelling>, talks: &Talks) -> bool {
         let words = words.map(|words| (words.stamp, editor.typing_at()));
-        let now = Some(Drawn { version: editor.version, cursor: editor.cursor(), selection: editor.selection(), top: self.top, origin: self.near.as_ref().map(|near| near.origin), left: self.left(), scale: self.scale, size: self.size, sizing: self.sizing, numbered: self.numbered(), night, caret, words, talks: (talks.tints.len(), talks.thread) });
+        let now = Some(Drawn { version: editor.version, cursor: editor.cursor(), selection: editor.selection(), top: self.top, origin: self.near.as_ref().map(|near| near.origin), left: self.left(), scale: self.scale, size: self.size, sizing: self.sizing, guide: self.guide, numbered: self.numbered(), night, caret, words, talks: (talks.tints.len(), talks.thread) });
         core::mem::replace(&mut self.drawn, now) != now
     }
     /// Draws what is seen. `cursor`: whether it is to be seen too; `words`: what is known of the words, if those that are not
@@ -634,6 +637,8 @@ impl Desk {
                     easel.handles(now);
                 }
             }
+            // Where what is moved would be, on all the pages.
+            if let Some(guide) = desk.guide { let x = desk.left() + desk.scale.px(guide.x); for y in (0..to.height as i32).step_by(6) { to.fill(x, y, 1, 4, paper.colour(crate::pages::LINK, None)); } }
         });
     }
 }

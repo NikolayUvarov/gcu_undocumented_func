@@ -12780,7 +12780,7 @@ def write_kept_check(args):
         fsck_volume(image, start, sectors)
         read = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
         assert read("data/diary.md") == b"# Diary\n\nyesterday\n\ntoday **dug**\n\n**and slept**\n", read("data/diary.md")
-        assert read("system/own/write/settings") == b"colours = night\nwidth = whole\ntexts = kept\nspelling = marked\ncomments = shown\n"
+        assert read("system/own/write/settings") == b"colours = night\nwidth = whole\ntexts = kept\nspelling = marked\ncomments = shown\nruler = shown\n"
         rest = subprocess.run(["mdir", "-b", "-i", f"{image}@@{start * 512}", "::/system/own/write"], env=MTOOLS_ENV, capture_output=True, text=True).stdout.split()
         assert not [name for name in rest if name.endswith(".kept")], rest
     print("PASS: write's documents not saved (258-APP-0340): put back after the program was killed and after the machine went off, one whose file is out of reach offered in a new document, one without a name thrown away; night colours and the whole width kept; a file changed by another program asked about before it is written over", flush=True)
@@ -13190,14 +13190,14 @@ def write_paper_check(args):
             keys(paper, "DIALOG=FORM")
             keys(down * 2 + over + b"100 x 150" + down + over + b"10, 12, 20, 14\r", "CHANGED PAPER=100x150 MARGINS=10,12,20,14 FILE=data/card.md SAID=The paper: 100 ")
             seen.asked(b"\x10", "VIEW=PAGES ZOOM=100 PAGE=1/2")
-            rows = seen.rows(0, 16, 1272, 752)
+            rows = seen.rows(0, 32, 1272, 736)
             vm.keep("write-paper", vm.screenshot())
             left = (1272 - 378) // 2
             assert rows[400][:(left - 3) * 3] == ground * (left - 3) and rows[400][(left + 381) * 3:] == ground * (1272 - left - 381), "a sheet of 100 mm on the desk"
             assert rows[400][(left + 2) * 3:(left + 50) * 3] == sheet * 48 and rows[400][(left + 336) * 3:(left + 376) * 3] == sheet * 40, "its margins"
             assert any(row[(left + 54) * 3:(left + 332) * 3] != sheet * 278 for row in rows[380:420]), "its text"
             top = next(at for at, row in enumerate(rows) if row[(left + 180) * 3:][:3] == sheet)
-            foot = next(at for at in range(top, 752) if rows[at][(left + 180) * 3:][:3] == ground)
+            foot = next(at for at in range(top, 736) if rows[at][(left + 180) * 3:][:3] == ground)
             assert abs(foot - top - 567) < 5, f"a sheet of 150 mm, not {foot - top} points"
             keys(b"\x1bOS", "SAID=Saved ")
             keys(copy, "DIALOG=SAVEAS")
@@ -13581,6 +13581,94 @@ def write_widths_check(args):
         document, content = part("b.docx", "word/document.xml"), part("b.odt", "content.xml")
         assert 'w:type="pct"' in document and document.count("<w:gridCol ") == 3 and 'style:rel-width="99.8%"' in content, (document, content)
     print("PASS: the columns of a table in write get widths and the table its place by a dialog (Alt+T): the pages show them, and they stay in a text's braces, in .docx and .odt files, which are opened with them and changed again, in a web page and in a PDF file", flush=True)
+
+
+def write_ruler_check(args):
+    """258-APP-0360: the ruler above the pages of `write`: the mouse moves an indent, the first line, a margin and the edge of a
+    table on it, and a line between two columns on the page itself. What is held is given up by a key, a press that moves nothing
+    asks for the numbers, the file has what was drawn, and a ruler that is hidden stays so."""
+    if not raw_tools():
+        print("SKIP: write's check of its ruler needs mkfs.fat and mtools", flush=True)
+        return
+    with tempfile.TemporaryDirectory(prefix="smoke-write-ruler-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/a.md": b"---\nwrite: 2\n---\n\nOne.\n\n{columns=30,50.8mm}\n| a | b |\n|---|---|\n| c | d |\n\nTwo.\n"})
+        down = b"\x1b[B"
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        seen = Painted(vm)
+        def drag(x, y, by, wanted, given_up=False):
+            # The arrow goes there in two steps, as a hand would take it, and what is held is said on the way.
+            since = len(vm.log)
+            hold = lambda held: vm.qmp("input-send-event", events=[{"type": "btn", "data": {"down": held, "button": "left"}}])
+            vm.tablet_at(round(x), y)
+            time.sleep(.2)
+            hold(True)
+            time.sleep(.2)
+            for step in (by / 2, by):
+                vm.tablet_at(round(x + step), y)
+                time.sleep(.2)
+            vm.logged(wanted[0], since, timeout=20)
+            if given_up:
+                vm.keep("write-ruler", vm.screenshot())
+                vm.send_bytes(b"\x1b")
+                time.sleep(.5)
+            hold(False)
+            if not given_up: vm.logged(wanted[1], since, timeout=20)
+            time.sleep(.5)
+            vm.collect()
+        # An inch has 96 dots; the sheet of 210 mm is in the middle of 1272 of them, and its margins are of 25 mm at the left and 20 at the right.
+        mm = lambda n: n / 25.4 * 96
+        text, sign, first = (1272 - 794) / 2 + mm(25), 16 + 12, 16 + 3
+        try:
+            seen.asked(b"write data/a.md\n", "[WRITE] READY ")
+            seen.asked(b"\x10", "VIEW=PAGES ZOOM=100 PAGE=1/1")
+            ruler = lambda: seen.rows(0, 16, 1272, 16)
+            was = ruler()
+            drag(text, sign, mm(20), ("SAID=In from the left: 20 mm", ", in 20, 0, 0 UNDO=1/0 CHANGED"))
+            drag(text + mm(20), first, mm(10), ("SAID=The first line: 10 mm farther in", ", in 20, 0, 10 UNDO=2/0 CHANGED"))
+            assert ruler() != was, "its signs go along"
+            # The margin has its sign beside the text's edge.
+            drag(text + mm(165) + 7, sign, -mm(10), ("SAID=The margin at the right: 30 mm", "UNDO=3/0 CHANGED VIEW=PAGES ZOOM=100 PAGE=1/1 PAPER=210x297 MARGINS=20,30,20,25"))
+            # A key gives it up.
+            drag(text + mm(20), sign, mm(30), ("SAID=In from the left: 50 mm", ""), given_up=True)
+            seen.asked(down, ", cell A1 of 2 by 2, 30 mm wide UNDO=3/0 CHANGED")
+            # The line between the columns is taken on the page: it is dark from the table's first line to its last.
+            rows = seen.rows(round(text + mm(30)) - 3, 60, 7, 200)
+            inner = [y for y, row in enumerate(rows) if min(row[at] for at in range(0, 21, 3)) < 200]
+            assert len(inner) > 20, inner
+            drag(text + mm(30), 60 + inner[-1] - 12, mm(10), ("SAID=Column 1: 40 mm, column 2: 40.8 mm", ", cell A1 of 2 by 2, 40 mm wide UNDO=4/0 CHANGED"))
+            # And its last one on the ruler.
+            drag(text + mm(80.8), sign, mm(10), ("SAID=Column 2: 51 mm, the table: 91 mm", ", cell A1 of 2 by 2, 40 mm wide UNDO=5/0 CHANGED"))
+            # A press that moves nothing asks for the numbers.
+            since = len(vm.log)
+            seen.click(round(text + mm(91)), sign)
+            vm.logged("DIALOG=FORM", since)
+            assert any(canon("40 51 mm") in line for line in screen_text(vm)), "the widths in the dialog"
+            vm.serial(enter=False)
+            seen.asked(b"\x1b", "UNDO=5/0 CHANGED")
+            seen.asked(b"\x1bOS", "SAID=Saved ")
+            # Hidden by the last item of the menu View, it is so the next time as well.
+            shown = ruler()
+            seen.asked(b"\x1b[20~" + b"\x1b[D" * 2 + down * 15 + b"\r", "[WRITE] ")
+            time.sleep(1)
+            assert ruler() != shown, "it is hidden"
+            hidden = seen.rows(0, 16, 1272, 200)
+            vm.send_bytes(b"\x1b[21~")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+            time.sleep(.1); vm.collect(); vm.output = ""
+            seen.asked(b"write data/a.md\n", "VIEW=PAGES ZOOM=100 PAGE=1/1")
+            again = seen.rows(0, 16, 1272, 200)
+            ground = again[0][:3]
+            assert all(row[600 * 3:][:3] == ground for row in again[:6]) and all(row[600 * 3:][:3] == ground for row in hidden[:6]), "no ruler where it was"
+            vm.send_bytes(b"\x1b[21~")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-ruler.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        raw = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        file = raw("a.md")
+        assert file.startswith(b"---\nwrite: 2 paper=A4 margins=20,30,20,25\n---\n\n{left=20mm first=10mm}\nOne.\n\n{columns=40,51mm}\n| a | b |\n"), file
+    print("PASS: the ruler above write's pages: an indent, the first line, a margin and the edge of a table are moved on it by the mouse, a line between columns on the page; given up by a key, asked for in numbers by a press, written into the file as drawn; hidden, it stays so", flush=True)
 
 
 def write_pdf_check(args):
@@ -15079,7 +15167,7 @@ def write_desk_check(args):
             assert window and f"[WM] PIXELS {window[1]} 624X352" in vm.log, vm.log[-2000:]
             number, left, top = window[1], (int(window[2]) + 1) * 8, (int(window[3]) + 1) * 16
             time.sleep(2)
-            page = lambda: seen.rows(left, top + 16, 616, 304)
+            page = lambda: seen.rows(left, top + 32, 616, 288)
             first = page()
             vm.keep("write-desk-window", vm.screenshot())
             assert first[4][:3] == ground and first[280] == sheet * 616, "a sheet as wide as its window"
@@ -15090,7 +15178,7 @@ def write_desk_check(args):
             # Its frame made larger: more of the desk, and the key bar at the foot.
             press(["alt-ret"], f"[WM] PIXELS {number} ")
             time.sleep(1)
-            wider = seen.rows(8, 32, 1256, 720)
+            wider = seen.rows(8, 48, 1256, 704)
             assert wider[400][:3] == ground and wider[400][-60:-57] == ground and wider[400][628 * 3:][:3] == sheet, "the window at its new size"
             vm.keep("write-desk-wide", vm.screenshot())
             # Closed, it asks about what was typed, and is left.
@@ -15103,7 +15191,7 @@ def write_desk_check(args):
             # On the screen the text is first.
             seen.asked(b"write data/ours.md\n", "[WRITE] READY ")
             said = seen.asked(b"\x10", "VIEW=PAGES ZOOM=100 PAGE=1/2")
-            page = lambda: seen.rows(0, 16, 1272, 752)
+            page = lambda: seen.rows(0, 32, 1272, 736)
             first = page()
             assert first[400][:237 * 3] == ground * 237 and first[400][240 * 3:1032 * 3] == sheet * 792 and first[400][1035 * 3:] == ground * 237, "a sheet on the desk"
             assert len(colours(row[334 * 3:374 * 3] for row in first[175:199])) > 300, "the picture"
@@ -15115,21 +15203,21 @@ def write_desk_check(args):
             assert page() == first, "the pages under the menu"
             # The mouse: into the heading, on its second press the word; the arrow is where it was put.
             since = len(vm.log)
-            seen.click(395, 16 + 105)
+            seen.click(395, 32 + 105)
             vm.logged("BUTTONS=1", since)
             vm.logged(" AT=", since)
-            seen.click(395, 16 + 105)
+            seen.click(395, 32 + 105)
             vm.logged("SELECTED=", since)
             time.sleep(.5)
             taken = page()
             assert b"\xb4\xd5\xfe" in colours(taken[90:120]) and taken[105][395 * 3:][:3] == b"\0\0\0", "what is selected, and the arrow"
             # The picture is taken by a press, and its lower right handle makes it four times as wide.
             since = len(vm.log)
-            seen.click(354, 16 + 187)
+            seen.click(354, 32 + 187)
             vm.logged("SELECTED=", since)
             time.sleep(.5)
             since = len(vm.log)
-            drag((374, 16 + 199), (374 + 121, 16 + 230))
+            drag((374, 32 + 199), (374 + 121, 32 + 230))
             vm.logged(" UNDO=1/0 CHANGED ", since)
             time.sleep(.5)
             larger = page()
@@ -15242,7 +15330,7 @@ def write_spelling_check(args):
         fsck_volume(image, start, sectors)
         read = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout.decode()
         assert read("data/sp.md") == text.replace("Моя ашибка", "Oen Моя ошибка").replace("wiht **teh**", "with **the**").replace("itme", "item"), read("data/sp.md")
-        assert read("system/own/write/settings") == "colours = paper\nwidth = narrow\ntexts = kept\nspelling = marked\ncomments = shown\nview = pages\nwords = qwrtz\n", read("system/own/write/settings")
+        assert read("system/own/write/settings") == "colours = paper\nwidth = narrow\ntexts = kept\nspelling = marked\ncomments = shown\nruler = shown\nview = pages\nwords = qwrtz\n", read("system/own/write/settings")
     print("PASS: write's spelling (258-APP-0345): words that no dictionary has marked in the text and on the pages, a German sentence not; changed one after another with their looks kept, one made the user's own by the mouse and known at the next start; the marks switched off and on")
 
 
@@ -37014,6 +37102,7 @@ def main():
             write_letters_check(args)
             write_room_check(args)
             write_widths_check(args)
+            write_ruler_check(args)
             write_pdf_check(args)
             write_desk_check(args)
             write_spelling_check(args)

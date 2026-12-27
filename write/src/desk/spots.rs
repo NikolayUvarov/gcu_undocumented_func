@@ -4,6 +4,7 @@
 use crate::doc::*;
 use crate::editing::Place;
 use crate::pages::flow::{Of, Piece, Sign, What};
+use crate::pages::table::Columns;
 use crate::pages::paging::Page;
 use crate::pages::text::{Line, Text};
 use crate::pages::{lead, Setting, POINT};
@@ -20,15 +21,18 @@ pub struct Spot { pub paragraph: usize, pub line: Option<(Rc<Text>, usize)>, pub
 /// The box of an item that can be ticked, and the paragraph it is before.
 pub struct Boxed { pub paragraph: usize, pub x: i32, pub y: i32, pub high: i32 }
 
+/// A line between two cells or beside one: the edge `nth` of the table's columns.
+pub struct Border { pub columns: Rc<Columns>, pub nth: usize, pub x: i32, pub y: i32, pub high: i32 }
+
 /// A page with its lines.
-pub struct Leaf { pub page: Page, pub spots: Vec<Spot>, pub boxes: Vec<Boxed> }
+pub struct Leaf { pub page: Page, pub spots: Vec<Spot>, pub boxes: Vec<Boxed>, pub borders: Vec<Border> }
 
 /// How wide a box is with the room after it.
 const BOX: i32 = 14 * POINT;
 
 impl Leaf {
     pub fn new(set: &Setting, page: Page) -> Self {
-        let mut leaf = Self { page: Page::default(), spots: Vec::new(), boxes: Vec::new() };
+        let mut leaf = Self { page: Page::default(), spots: Vec::new(), boxes: Vec::new(), borders: Vec::new() };
         let (left, top) = (set.sheet.left, set.sheet.top);
         let room = (left, set.sheet.width - set.sheet.right);
         for (y, piece) in page.pieces.iter().skip(page.again) { leaf.add(piece, left, top + y, room, false); }
@@ -46,6 +50,8 @@ impl Leaf {
                 for cell in &band.cells {
                     let (down, high) = band.span(cell);
                     let first = self.spots.len();
+                    let (from, to) = (cell.cell.column as usize, (cell.cell.column + cell.cell.across.max(1)) as usize);
+                    for nth in [from, to] { if nth == to || nth == 0 { self.borders.push(Border { columns: band.columns.clone(), nth, x: left + band.columns.edges[nth.min(band.columns.edges.len() - 1)], y: y + down, high }); } }
                     for (own, piece) in cell.placed() { self.add(piece, left, y + down + own, (left + cell.x, left + cell.x + cell.wide), note); }
                     // All of the cell is its lines'.
                     if let Some(spot) = self.spots.get_mut(first) { spot.above = y + down; }

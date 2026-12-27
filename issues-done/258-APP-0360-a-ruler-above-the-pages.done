@@ -1,0 +1,55 @@
+# 258-APP-0360 — A ruler above the pages of `write`, and lines of tables moved by the mouse — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2026-12-27) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-4.1, MC-12.1
+
+Part of [258](../issues/258-wysiwyg-document-editor.md): its plan has rulers for indents and tab stops. When the pages came ([258-APP-0344](258-APP-0344-the-pages-on-the-screen.done)) there were no indents to move. Now paragraphs have them ([258-APP-0358](258-APP-0358-looks-of-single-paragraphs.done)), the paper its margins ([258-APP-0354](258-APP-0354-the-documents-own-paper.done)) and tables their columns ([258-APP-0359](258-APP-0359-widths-of-table-columns.done)).
+
+## Problem
+
+Margins, indents and the widths of columns are numbers in dialogs. Whoever sets a page wants to see where a line begins and to move it there, and has to try numbers instead.
+
+## Plan
+
+- A ruler above the pages, in millimetres: the margins of the paper, the indents of the paragraph at the cursor and the edges of its table's columns. It can be hidden, and that is kept with the other settings.
+- Each of them is taken by the mouse and moved; a line over the pages shows where it would be, and the numbers are said. The document changes once, when it is let go, as one step that can be undone; a key gives it up.
+- The lines between and beside a table's columns are moved on the page itself too.
+- A press on a sign of the ruler that moves nothing opens the dialog with the numbers.
+- Tab stops are another task: the document has none yet.
+
+## Acceptance criteria
+
+- What is moved is afterwards where it was shown, and undone it is the document before, for random documents.
+- The other ways to press on a page do what they did: a press beside a line of a table puts the cursor.
+- QEMU: an indent, a margin and a table's column moved by the mouse, and the file saved.
+
+## Resolution
+
+**For the user:** above the pages stands a ruler in millimetres. It has the margins of the paper, the indents of the paragraph at the cursor and the edges of its table's columns; each of them is taken by the mouse and moved, and so are the lines of a table on the page itself. Whole millimetres, or tenths of one with Shift; a key gives it up. A press that moves nothing opens the dialog with the numbers. The menu View hides the ruler. [docs/tools/README.md](../docs/tools/README.md), section 4.23.
+
+**In the program:**
+
+- `write/src/desk/ruler.rs` (new) has the ruler's signs, what is under the mouse, and what of the document is so after a move. The document changes once, when the button is let go.
+- `write/src/pages` tells where a paragraph and a table really stand on the page, also where less room is than was asked for ([docs/write/pages.md](../docs/write/pages.md), section 5).
+- The setting `ruler = shown|hidden` is kept with the others.
+
+**Tested here** (2026-12-27, x86-64):
+
+- **`tests/write_ruler.rs`** (new, 7 tests in `write_screen_host`). One of them moves whatever there is to move in random documents and asks whether it is afterwards where it was shown, and whether undone it is the document before: 60 000 rounds. The random keys of the other tests press on the ruler too.
+- **Host tests** as CI compiles them: `write_screen_host` 124, `write_host` 20, `write_docx_host` 18, `write_changes_host` 18, `write_odt_host` 17, `write_web_host` 11, `write_desk_host` 9, `write_comments_host` 7, `write_pdf_host` 6, those of `read`, `calc`, `edit`, `fm` and the spelling. With more random documents: 1200 rounds of keys, 5000 documents through `.docx` and `.odt` each, 20 000 with comments, 14 000 as PDF; and the 652 examples of CommonMark.
+- **PDF:** 337 files of other programs give byte for byte the PDF they gave before.
+- **QEMU** (TCG, 4 CPUs): `write_ruler_check` (new, in the `edit` suite), `write_check` and the other fifteen checks of `write`. All pass. `write_kept_check` failed first: it did not expect the new row of the settings.
+- **Built** for x86-64 and AArch64, 0 warnings.
+
+**Not run** with this commit: the whole suites and the group "host tests"; AArch64 in QEMU; a real machine; a finger on a phone.
+
+**Known limits:**
+
+- There is no ruler at the side: the margins above and below are numbers in the dialog of the paper.
+- The mouse's arrow does not change near a line that can be moved.
+- The edge of a cell's indent, and that of a table wider than its room, may come to stand a little elsewhere than shown, as the page gives them less room than was asked for.
+- A move is not recorded as a change, and that is told.
+- Tab stops: [258-APP-0361](../issues/258-APP-0361-tab-stops.md).
+
+## Related
+
+- [docs/write/pages.md](../docs/write/pages.md), [docs/tools/README.md](../docs/tools/README.md)

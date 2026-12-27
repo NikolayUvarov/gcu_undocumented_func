@@ -2,7 +2,7 @@
 //! in, and the rows of tables. They are made as they are asked for, so that a long document is never set as a whole. No system
 //! calls: tested on the host by tests/write_pdf_host.rs.
 use super::table::{Band, Table};
-use super::text::Text;
+use super::text::{Stand, Text};
 use super::*;
 use crate::containers::{begins, List};
 use crate::styles::allowed;
@@ -126,12 +126,17 @@ fn inner(set: &Setting, nth: usize, place: &Place) -> Inner {
 /// What of a paragraph's kind is not on paper.
 pub fn unseen(paragraph: &Paragraph) -> bool { matches!(paragraph.kind, Kind::Html | Kind::Matter | Kind::Kept) }
 
-/// How far a paragraph is set in: from the left, the right, and its first line; neither a picture nor what is in the middle goes aside.
+/// Whether a paragraph's first line can begin elsewhere than the others: neither a picture nor what is in the middle does.
+pub fn leads(document: &Document, paragraph: &Paragraph, align: Align) -> bool {
+    let picture = paragraph.rich.runs.first().is_some_and(|run| matches!(document.get(run.look.object), Some(Thing::Image { .. })));
+    !picture && paragraph.kind != Kind::Code && !matches!(align, Align::Centre | Align::Right)
+}
+
+/// How far a paragraph is set in: from the left, the right, and its first line.
 fn set_in(set: &Setting, paragraph: &Paragraph, align: Align) -> [i32; 3] {
     let stands = usual::stands(&set.document.styles, paragraph);
-    let [left, right, first] = [stands.left, stands.right, stands.first].map(|tenths| (i64::from(tenths.unwrap_or(0)) * 72 * i64::from(POINT) / 254) as i32);
-    let picture = paragraph.rich.runs.first().is_some_and(|run| matches!(set.document.get(run.look.object), Some(Thing::Image { .. })));
-    [left, right, if picture || paragraph.kind == Kind::Code || matches!(align, Align::Centre | Align::Right) { 0 } else { first.max(-left) }]
+    let [left, right, first] = [stands.left, stands.right, stands.first].map(|tenths| long(tenths.unwrap_or(0).into()));
+    [left, right, if leads(set.document, paragraph, align) { first.max(-left) } else { 0 }]
 }
 
 impl Flow {
@@ -223,12 +228,15 @@ impl Flow {
         let [left, right, first] = set_in(set, paragraph, align);
         // Set in farther than there is room for, it has the last of that.
         let left = left.min((wide - 12 * POINT).max(0));
+        let room = Stand { x, wide, left, right, first };
         let (x, wide) = (x + left, (wide - left - right).max(12 * POINT));
         let first = first.min(wide / 2).max(-left);
+        let stand = Stand { first, ..room };
         let mut shaded = sides.clone();
         let (left, room) = if paragraph.kind == Kind::Code { shaded.push(Side { x, wide, colour: SHADE }); (x + PAD, (wide - 2 * PAD).max(POINT)) } else { (x, wide) };
         let mut text = Text::new(set, nth, self.place.small, room);
         text.lay(set, room, first, align, fonts);
+        text.stand = stand;
         let text = Rc::new(text);
         let count = text.lines.len();
         if paragraph.kind == Kind::Code { self.ready.push_back(Piece::space(PAD, shaded.clone(), true)); }
