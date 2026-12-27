@@ -6,7 +6,7 @@ use crate::paper::{numbers, Paper};
 use alloc::borrow::Cow;
 use alloc::format;
 use crate::pictures::within;
-use crate::styles::{self as looks, millimetres, points, Font, Line, Manner, Styles, BODY, HEADING, QUOTE, TITLE};
+use crate::styles::{self as looks, allowed, millimetres, points, Font, Line, Manner, Says, Styles, BODY, HEADING, QUOTE, TITLE};
 use crate::usual;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -152,7 +152,12 @@ impl<'a> Html<'a> {
         let mut style = String::new();
         if let Some(side) = side(paragraph.align) { style = format!("text-align:{side}"); }
         if paragraph.page { if !style.is_empty() { style.push(';'); } style.push_str("break-before:page"); }
+        let own = allowed(paragraph, paragraph.own);
+        if own != Says::default() {
+            for said in stands(&own, &self.document.styles.manner(paragraph)) { if !style.is_empty() { style.push(';'); } style.push_str(&said); }
+        }
         if !style.is_empty() { style = format!(" style=\"{style}\""); }
+        if own != Says::default() { style.push_str(&format!(" {STANDS}=\"{}\"", own.words(&Says::default()).join(" "))); }
         let name = match paragraph.kind {
             Kind::Matter | Kind::Kept => return,
             Kind::Html => { if self.tags { self.out.push_str(paragraph.text()); self.out.push('\n'); } return; }
@@ -252,16 +257,39 @@ pub fn styles(page: &str) -> Styles {
     }
     styles
 }
+/// What a paragraph of a page written here says of itself, in the words that a file of Markdown has for it.
+pub const STANDS: &str = "data-write";
+/// Those words read; none if one of them is not known.
+pub fn standing(words: &str) -> Option<Says> {
+    let mut says = Says::default();
+    for word in words.split_ascii_whitespace() { says.takes(word)?; }
+    Some(says).filter(Says::sound)
+}
+// The same for a browser; `manner`: how the paragraph looks with it.
+fn stands(own: &Says, manner: &Manner) -> Vec<String> {
+    let page = own.page.map(|_| String::from("break-before:auto"));
+    let (pt, mm) = (|name: &str, n: Option<u16>| n.map(|n| format!("{name}:{}pt", points(n))), |name: &str, n: Option<i16>| n.map(|n| format!("{name}:{}mm", millimetres(n))));
+    let not = |name: &str, on: Option<bool>| on.map(|_| format!("{name}:normal"));
+    [page, pt("margin-top", own.above), pt("margin-bottom", own.below), mm("margin-left", own.left), mm("margin-right", own.right), mm("text-indent", own.first), own.line.map(|_| format!("line-height:{}", high(manner))), pt("font-size", own.size), not("font-weight", own.bold), not("font-style", own.italic)].into_iter().flatten().collect()
+}
+
+// The letters of a font for a browser.
+fn face(font: Font) -> &'static str { match font { Font::Serif => "\"PT Serif\",serif", Font::Sans => "Arimo,Arial,sans-serif", Font::Mono => "monospace" } }
+// How high a line is there.
+fn high(manner: &Manner) -> String {
+    let (need, whole) = if manner.font == Font::Sans { (1242, 108) } else { (1375, 120) };
+    let part = |hundredths: u16| need * u32::from(hundredths) / whole;
+    let line = |line: u32| format!("{}.{:03}", line / 1000, line % 1000);
+    match manner.line {
+        Line::Part(hundredths) => line(part(hundredths)),
+        Line::Least(high) if u32::from(high) * 1000 <= u32::from(manner.size) * part(100) => line(part(100)),
+        Line::Least(high) | Line::Exact(high) => points(high) + "pt",
+    }
+}
 // The same for a browser: what a kind has of its own is said of its tag, and nothing goes aside in lists, tables and notes.
 fn sheet(styles: &Styles) -> String {
     let letters = |manner: &Manner| {
-        let (face, need, whole) = match manner.font { Font::Serif => ("\"PT Serif\",serif", 1375, 120), Font::Sans => ("Arimo,Arial,sans-serif", 1242, 108), Font::Mono => ("monospace", 1375, 120) };
-        let part = |hundredths: u16| need * u32::from(hundredths) / whole;
-        let line = match manner.line {
-            Line::Part(hundredths) => { let line = part(hundredths); format!("{}.{:03}", line / 1000, line % 1000) }
-            Line::Least(high) if u32::from(high) * 1000 <= u32::from(manner.size) * part(100) => { let line = part(100); format!("{}.{:03}", line / 1000, line % 1000) }
-            Line::Least(high) | Line::Exact(high) => points(high) + "pt",
-        };
+        let (face, line) = (face(manner.font), high(manner));
         let colour = manner.colour.map_or(String::new(), |[r, g, b]| format!(";color:#{r:02x}{g:02x}{b:02x}"));
         format!("font-family:{face};font-size:{}pt;font-weight:{};font-style:{};line-height:{line}{colour};text-align:{}", points(manner.size), if manner.bold { "bold" } else { "normal" }, if manner.italic { "italic" } else { "normal" }, side(manner.align).unwrap_or("left"))
     };

@@ -53,6 +53,8 @@ A page's design, scripts and forms have no place in a document. So a page is rea
   How its kinds of paragraphs look (258-APP-0355) is in the style sheet, for a browser, and in lines such as
   `<meta name="write-heading-1" content="color=#c00000" />`, for `write`. A copy of a `.docx` or `.odt` file has the looks of its styles there.
   Letters and sizes of words (258-APP-0357) are the `style` of their `span`. Of other programs' pages they are not read: they were made for a screen.
+  So it is with the room, the lines and the indents of a paragraph (258-APP-0358): a browser takes them from its `style`, and `write` from
+  `data-write="above=12pt line=150%"`, in pages of its own only.
 
 ## 4. Encodings
 

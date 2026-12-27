@@ -36,7 +36,7 @@ impl Text {
     /// `room`: how wide it may be, which a picture is made to fit in.
     pub fn new(set: &Setting, nth: usize, small: bool, room: i32) -> Self {
         let paragraph = &set.document.paragraphs[nth];
-        let style = Style::of(&set.document.styles, crate::styles::sort(paragraph), small);
+        let style = Style::of(&set.document.styles, paragraph, small);
         let count = paragraph.text().len();
         let mut text = Self { paragraph: nth, bytes: count, style, fixed: paragraph.kind == Kind::Code, chars: Vec::with_capacity(count), at: Vec::with_capacity(count), begins: Vec::new(), after: 0, dresses: Vec::new(), varied: false, pictures: Vec::new(), notes: Vec::new(), lines: Vec::new(), sets: Vec::new() };
         let mut tags = 0;

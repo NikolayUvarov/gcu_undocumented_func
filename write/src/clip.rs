@@ -4,6 +4,7 @@ use crate::changes::{accepted, any};
 use crate::comments::{spot, standing};
 use crate::containers::{adopted, List};
 use crate::doc::*;
+use crate::styles::Says;
 use crate::editing::{fixed, weight, Done, Editor, Place, Selected, ROOM};
 use crate::tables::filled;
 use alloc::collections::BTreeMap;
@@ -144,7 +145,7 @@ impl Editor {
     fn pasted(&mut self, mut by: Vec<Paragraph>) -> Done {
         let Place { paragraph: nth, at } = self.selected.cursor;
         let here = self.here().clone();
-        let bare = |p: &Paragraph| p.within.is_empty() && p.kind == Kind::Body && p.align == Align::Own && !p.page;
+        let bare = |p: &Paragraph| p.within.is_empty() && p.kind == Kind::Body && p.align == Align::Own && !p.page && p.own == Says::default();
         if fixed(&here) { return Err("This is kept as the file has it"); }
         // What is put in the midst of a comment's words is one of them.
         let around = self.document.around(self.selected.cursor);

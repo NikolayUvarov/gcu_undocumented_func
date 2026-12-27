@@ -139,7 +139,7 @@ fn a_file_of_libreoffice_is_read() {
     let document = opened(&std::fs::read(SAMPLE).unwrap()).unwrap();
     let kept = |what: &str, words: &str| document.things.iter().any(|thing| matches!(thing, Thing::Kept(kept) if kept.what == what && kept.words == words));
     assert!(kept("place", "") && kept("frame", "In a frame") && kept("section", "") && kept("field", "1/2/26"));
-    assert_eq!(document.source.beside, [("headers and footers of pages".to_string(), 1), ("paragraphs with indents, lines or spacing of their own".into(), 16)]);
+    assert_eq!(document.source.beside, [("headers and footers of pages".to_string(), 1), ("paragraphs with lines around them, shading or tabs of their own".into(), 5)]);
     assert!(document.source.fragile.is_empty());
     assert_eq!(talks(&document), ["\"\u{fffc}\" [A 2026-01-02T03:04:05 \"Is it?\"]"]);
     let plain = bare(document.loosened(false));
@@ -434,7 +434,37 @@ fn files_of_other_programs() {
     // A page begins with a break before or after its words, and with what a paragraph says of itself.
     let page = "<w:r><w:br w:type=\"page\"/></w:r>";
     let pages = ["<w:p>", page, &run("a"), "</w:p><w:p>", &run("b"), page, "</w:p><w:p>", &run("c"), "</w:p><w:p><w:pPr><w:pageBreakBefore/></w:pPr>", &run("d"), "</w:p>"].concat();
-    assert_eq!(plain(&pages).iter().map(|line| line.contains("page true")).collect::<Vec<_>>(), [true, false, true, true]);
+    let begin = |file: &str| plain(file).iter().map(|line| line.contains("page true")).collect::<Vec<_>>();
+    assert_eq!(begin(&pages), [true, false, true, true]);
+    // The end of a column is that of a page, unless there are several.
+    let columns = pages.replace("w:type=\"page\"", "w:type=\"column\"");
+    assert_eq!(begin(&columns), [true, false, true, true]);
+    assert_eq!(begin(&(columns + "<w:sectPr><w:cols w:num=\"2\"/></w:sectPr>")), [false, false, false, true]);
+    // When the paragraph with the last columns goes, a break that stays is that of a page.
+    let mut two = opened(&holding(&["<w:p>", &run("a"), "</w:p><w:p>", &page.replace("page", "column"), &run("b"), "</w:p><w:p><w:pPr><w:sectPr><w:cols w:num=\"2\"/></w:sectPr></w:pPr>", &run("c"), "</w:p><w:p>", &run("d"), "</w:p>"].concat())).unwrap();
+    assert!(two.paragraphs.iter().all(|p| !p.page));
+    two.paragraphs.remove(2);
+    assert_eq!(opened(&kept(&two).unwrap()).unwrap().paragraphs.iter().map(|p| p.page).collect::<Vec<_>>(), [false, true, false]);
+    // One whose style begins a page may say that it does not, and one may begin a page by a style that is not its kind's.
+    let styles = part(&holding(""), "word/styles.xml").replace("</w:styles>", "<w:style w:type=\"paragraph\" w:styleId=\"New\"><w:name w:val=\"New\"/><w:pPr><w:pageBreakBefore/><w:outlineLvl w:val=\"0\"/></w:pPr></w:style></w:styles>");
+    let of = |more: &str, words: &str| format!("<w:p><w:pPr>{more}</w:pPr>{}</w:p>", run(words));
+    let body = [of("", "one"), of("<w:pStyle w:val=\"New\"/>", "two"), of("<w:pStyle w:val=\"New\"/><w:pageBreakBefore w:val=\"0\"/>", "three"), of("<w:pStyle w:val=\"New\"/>", "four, which most of the headings are as"), of("<w:outlineLvl w:val=\"0\"/>", "five")].concat();
+    let document = opened(&with(&holding(&body), &[("word/styles.xml", &styles)])).unwrap();
+    let begins = |document: &Document| document.paragraphs.iter().map(|p| usual::begins(&document.styles, p)).collect::<Vec<_>>();
+    assert_eq!((begins(&document), document.styles.of(crate::styles::HEADING).page), (vec![false, true, false, true, false], true));
+    // It stays so in files written anew, and one that is changed says no more than it has to.
+    for format in [Format::Docx, Format::Markdown] {
+        let mut other = document.clone();
+        for paragraph in &mut other.paragraphs { paragraph.origin = None; }
+        let bytes = if format == Format::Docx { kept(&other).unwrap() } else { crate::writing::write(&other).text.into_bytes() };
+        assert_eq!(begins(&crate::files::read(&bytes).unwrap().0), [false, true, false, true, false]);
+    }
+    let mut other = document.clone();
+    for (nth, page) in [(1, Some(false)), (2, None)] { (other.paragraphs[nth].own.page, other.paragraphs[nth].origin) = (page, None); }
+    let bytes = kept(&other).unwrap();
+    assert_eq!(begins(&opened(&bytes).unwrap()), [false, false, true, true, false]);
+    let new = part(&bytes, "word/document.xml");
+    assert!(new.contains("<w:pStyle w:val=\"New\"/><w:pageBreakBefore w:val=\"0\"/></w:pPr><w:r><w:t>two") && new.contains("<w:pStyle w:val=\"New\"/></w:pPr><w:r><w:t>three"), "{new}");
     // A sign of a note that is its own stands in the note's run, whatever letter it is.
     let sample = std::fs::read(SAMPLE).unwrap();
     for sign in ["*", "\u{2020}"] {

@@ -9,6 +9,7 @@ use crate::inline::{self, address, entity, Context};
 use crate::layers::{parted, steps, Layer, Step};
 use crate::settled::{apart, parts, settled, siblings, simple, Sibling, Sort};
 use crate::paper::Paper;
+use crate::styles::{allowed, Says};
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -217,7 +218,7 @@ impl<'a> Writer<'a> {
     }
 
     fn dress(&mut self, paragraph: &Paragraph) {
-        let words = attributes::written(&Attributes { title: paragraph.kind == Kind::Title, page: paragraph.page, align: paragraph.align, ..Attributes::default() });
+        let words = attributes::written(&Attributes { title: paragraph.kind == Kind::Title, page: paragraph.page, align: paragraph.align, own: allowed(paragraph, paragraph.own), ..Attributes::default() });
         if !words.is_empty() { self.line(&format!("{{{words}}}")); }
     }
 
@@ -233,7 +234,7 @@ impl<'a> Writer<'a> {
                 let depth = paragraph.within.len();
                 let with = |other: Option<&Paragraph>| other.is_some_and(|other| shared(&other.within, &paragraph.within) == depth);
                 let alone = depth > 0 && !with(at.checked_sub(1).and_then(|at| of.paragraphs.get(at))) && !with(of.paragraphs.get(at + 1));
-                if text.is_empty() && !(alone && paragraph.kind == Kind::Body && !paragraph.page && paragraph.align == Align::Own) { text.push_str("&nbsp;"); }
+                if text.is_empty() && !(alone && paragraph.kind == Kind::Body && !paragraph.page && paragraph.align == Align::Own && paragraph.own == Says::default()) { text.push_str("&nbsp;"); }
                 if text.is_empty() { return; }
                 for line in text.split('\n') { self.line(line); }
             }

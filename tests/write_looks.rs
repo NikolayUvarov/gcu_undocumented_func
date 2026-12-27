@@ -72,15 +72,18 @@ fn any_looks_are_kept() {
             // The text of a file whose looks alone are changed stays.
             let left = made(&again, format);
             are_same(&part(&left.bytes, sheet(format)), &part(&written.bytes, sheet(format)), &format!("seed {seed} {format:?}"));
-            let other = random::looked(seed + 991);
+            let mut other = random::looked(seed + 991);
+            if seed % 2 == 0 { for (other, was) in other.all.iter_mut().zip(&styles.all) { (other.above, other.below, other.left, other.right, other.first) = (was.above, was.below, was.left, was.right, was.first); } }
             again.styles = other;
             let twice = made(&again, format);
             let last = opened(&twice.bytes, format);
             assert_eq!(same(&last.styles, &other), !told(&twice), "seed {seed} {format:?}\n{}--- is\n{}--- was", words(&last.styles), words(&other));
             assert!(twice.lost.is_none() || written.lost.is_some(), "seed {seed} {format:?}");
             assert!(!told(&twice) || unsaid(&other, format), "seed {seed} {format:?}\n{}", words(&other));
-            // An item's paragraph may stand under it by its style alone, and says so itself where the style does not any more.
-            if (0..SORTS.len()).all(|sort| other.of(sort).left == styles.of(sort).left) { alike += 1; are_same(&part(&twice.bytes, text(format)), &part(&left.bytes, text(format)), &format!("seed {seed} {format:?}\n{}--- was\n{}", words(&other), words(&styles))); }
+            // Paragraphs of items, cells and notes stand where they do by themselves: they say so where their style would move them. So do words
+            // that are not bold or slanted, whatever their kind is.
+            let places = |styles: &Styles| -> Vec<_> { (0..SORTS.len()).map(|sort| { let of = styles.of(sort); (of.above, of.below, of.left, of.right, of.first) }).collect() };
+            if places(&other) == places(&styles) && document.paragraphs.iter().all(|p| (p.own.bold, p.own.italic) == (None, None)) { alike += 1; are_same(&part(&twice.bytes, text(format)), &part(&left.bytes, text(format)), &format!("seed {seed} {format:?}\n{}--- was\n{}", words(&other), words(&styles))); }
             // And as they were before, it says nothing else than it did.
             again.styles = again.source.styles;
             are_same(&part(&made(&again, format).bytes, sheet(format)), &part(&written.bytes, sheet(format)), &format!("seed {seed} {format:?}"));
@@ -174,15 +177,18 @@ fn bare_paragraphs_stay_bare() {
     let bytes = with(&themed(), &[("word/document.xml", &format!("<w:document {W}><w:body>{main}<w:p><w:r><w:t>Bare words.</w:t></w:r></w:p><w:p/>{ends}{main}</w:body></w:document>"))]);
     let mut document = opened(&bytes, Format::Docx);
     assert_eq!(document.source.named[BODY], "Main");
-    for paragraph in &mut document.paragraphs { paragraph.rich.push("!", Look::default()); paragraph.origin = None; }
+    // What is typed looks as the words before it.
+    let bare = document.paragraphs[1].rich.runs[0].look;
+    for (nth, paragraph) in document.paragraphs.iter_mut().enumerate() { paragraph.rich.push("!", if nth == 1 { bare } else { Look::default() }); paragraph.origin = None; }
     let mut next = document.paragraphs[1].clone();
-    next.rich = Rich::plain("After them.");
+    next.rich = Rich::default();
+    next.rich.push("After them.", bare);
     document.paragraphs.insert(2, next);
     document.paragraphs.push(Paragraph { rich: Rich::plain("New ones."), ..Paragraph::default() });
     let written = made(&document, Format::Docx);
     let text = part(&written.bytes, "word/document.xml");
     assert!(written.lost.is_none());
-    for has in ["<w:p><w:r><w:t>Bare words.!<", "<w:p><w:r><w:t>After them.<", "<w:p><w:r><w:t>!<", "<w:p><w:pPr><w:sectPr>", "<w:p><w:pPr><w:pStyle w:val=\"Main\"/></w:pPr><w:r><w:t>New ones.<"] { assert!(text.contains(has), "{has}\n{text}"); }
+    for has in ["<w:p><w:r><w:t>Bare words.!<", "<w:p><w:r><w:t>After them.<", "<w:p><w:r><w:rPr><w:rFonts w:ascii=\"House\" w:hAnsi=\"House\" w:cs=\"House\"/><w:sz w:val=\"24\"/><w:szCs w:val=\"24\"/></w:rPr><w:t>!<", "<w:p><w:pPr><w:sectPr>", "<w:p><w:pPr><w:pStyle w:val=\"Main\"/></w:pPr><w:r><w:t>New ones.<"] { assert!(text.contains(has), "{has}\n{text}"); }
 }
 
 /// Files that say less than Word does: no style is said to be the usual one, there is none at all, or the text names one in vain.

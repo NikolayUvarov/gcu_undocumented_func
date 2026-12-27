@@ -10,7 +10,8 @@ use crate::changes::Hands;
 use crate::doc::*;
 use crate::containers::Numbers;
 use crate::paper::Paper;
-use crate::styles::{Font, Line, Styles, BODY};
+use crate::styles::{allowed, Font, Line, Manner, Styles, BODY};
+use crate::usual::{self, Around};
 use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
 use core::ops::Range;
@@ -51,24 +52,31 @@ pub const BAR: u32 = 0xA0_A0A0;
 pub const NUMBER: u16 = 9 * 16;
 
 /// How a paragraph is set: the size of its letters (16ths of a point), its face and ink, the room above and below, how far
-/// its lines go up and down from where the letters stand, and how far it is set in.
+/// its lines go up and down from where the letters stand.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Style { pub size: u16, pub face: Face, pub ink: u32, pub before: i32, pub after: i32, pub up: i32, pub down: i32, /** The same for other letters: how high a line is told to be, and what its face is made of. */ line: Line, small: bool, bold: bool, italic: bool, pub align: Align, pub left: i32, pub right: i32, pub first: i32, pub page: bool }
+pub struct Style { pub size: u16, pub face: Face, pub ink: u32, pub before: i32, pub after: i32, pub up: i32, pub down: i32, /** The same for other letters: how high a line is told to be, and what its face is made of. */ line: Line, small: bool, bold: bool, italic: bool, pub align: Align, pub page: bool }
 
 impl Style {
-    /// Of a kind of paragraphs in a document; `small`: in a note.
-    pub fn of(styles: &Styles, sort: usize, small: bool) -> Self {
-        let manner = styles.of(sort);
-        let size = noted(i32::from(manner.size) * 4 / 5, small).max(1);
+    /// Of a paragraph; what it says itself is so in a note too.
+    pub fn of(styles: &Styles, paragraph: &Paragraph, small: bool) -> Self {
+        let (own, manner) = (allowed(paragraph, paragraph.own), styles.manner(paragraph));
+        let mut style = Self::made(&manner, small, small && own.size.is_none(), small && own.line.is_none());
+        let aside = usual::around(paragraph) == Around::Aside;
+        if let Some(above) = own.above.or(aside.then_some(0)) { style.before = twips(above.into()); }
+        if let Some(below) = own.below.or(aside.then_some(0)) { style.after = twips(below.into()); }
+        style
+    }
+    // `small`: in a note, where the letters are smaller, and lines of a height of their own lower.
+    fn made(manner: &Manner, small: bool, fine: bool, low: bool) -> Self {
+        let size = noted(i32::from(manner.size) * 4 / 5, fine).max(1);
         let face = face(manner.font, manner.bold, manner.italic);
         let (before, after) = (twips(manner.above.into()), twips(manner.below.into()));
-        let [up, down] = tall(manner.font == Font::Sans, size, manner.line, small);
-        let aside = |tenths: i16| (i64::from(tenths) * 72 * i64::from(POINT) / 254) as i32;
+        let [up, down] = tall(manner.font == Font::Sans, size, manner.line, low);
         let ink = manner.colour.map_or(INK, |[r, g, b]| u32::from_be_bytes([0, r, g, b]));
-        Self { size: size as u16, line: manner.line, small, bold: manner.bold, italic: manner.italic, face, ink, before: if small { before / 2 } else { before }, after: if small { after / 4 } else { after }, up, down, align: manner.align, left: aside(manner.left), right: aside(manner.right), first: aside(manner.first), page: manner.page }
+        Self { size: size as u16, line: manner.line, small: low, bold: manner.bold, italic: manner.italic, face, ink, before: if small { before / 2 } else { before }, after: if small { after / 4 } else { after }, up, down, align: manner.align, page: manner.page }
     }
     /// The body's, which signs before items and notes are set in.
-    pub fn body(document: &Document) -> Self { Self::of(&document.styles, BODY, false) }
+    pub fn body(document: &Document) -> Self { Self::made(&document.styles.of(BODY), false, false, false) }
     pub fn way(&self) -> Way { Way { face: self.face, size: self.size, ..Way::default() } }
     /// How letters of another font look here.
     pub fn face_of(&self, font: Font) -> Face { face(font, self.bold, self.italic) }

@@ -5,8 +5,8 @@ use crate::changes::plain;
 use crate::containers::{adopted, begins, whole, List};
 use crate::doc::*;
 use crate::paper::Paper;
-use crate::styles::{next_size, Styles};
-use crate::usual;
+use crate::styles::{allowed, next_size, sort, Says, Styles};
+use crate::usual::{self, Stand};
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::string::String;
@@ -73,7 +73,17 @@ pub(crate) fn bare(text: &str) -> String { text.chars().filter(|&c| c != OBJECT)
 fn unspoken(a: &Paragraph, b: &Paragraph) -> bool {
     if a == b { return true; }
     let quiet = |p: &Paragraph| { let mut rich = p.rich.clone(); rich.dress(0..p.rich.text.len(), |look| look.said = 0); rich };
-    a.rich.text == b.rich.text && quiet(a) == quiet(b) && (a.kind, &a.within, a.align, a.page, &a.info, a.face, a.end) == (b.kind, &b.within, b.align, b.page, &b.info, b.face, b.end)
+    a.rich.text == b.rich.text && quiet(a) == quiet(b) && (a.kind, &a.within, a.align, a.page, a.own, &a.info, a.face, a.end) == (b.kind, &b.within, b.align, b.page, b.own, &b.info, b.face, b.end)
+}
+/// A paragraph without words has the size of the ones it had.
+fn emptied(paragraph: &mut Paragraph, look: Look) { if paragraph.text().is_empty() { if let Some(size) = look.size { paragraph.own.size = Some(size); } } }
+/// What more than half of a paragraph's words have of letters, a size and a colour was the look of a paragraph of its kind: one of another kind looks otherwise.
+fn unlettered(rich: &Rich) -> Rich {
+    let most = |has: fn(&Look) -> bool| rich.spans().filter(|(_, look)| has(look)).map(|(range, _)| range.len()).sum::<usize>() * 2 > rich.text.len();
+    let [font, size, colour] = [most(|look| look.font.is_some()), most(|look| look.size.is_some()), most(|look| look.colour.is_some())];
+    let mut rich = rich.clone();
+    if font || size || colour { rich.dress(0..rich.text.len(), |look| *look = Look { font: look.font.filter(|_| !font), size: look.size.filter(|_| !size), colour: look.colour.filter(|_| !colour), ..*look }); }
+    rich
 }
 /// What the paragraphs of a document may take of the memory: written, it is there three times, and once more in a copy.
 pub const ROOM: usize = 32 << 20;
@@ -180,7 +190,7 @@ impl Editor {
         let (paragraph, at) = (self.here(), self.selected.cursor.at);
         if paragraph.raw() { return Look::default(); }
         if let Some(look) = self.typing { return look; }
-        if paragraph.text().is_empty() { return Look::default(); }
+        if paragraph.text().is_empty() { return Look { size: paragraph.own.size, ..Look::default() }; }
         let next = paragraph.rich.look(at);
         let look = if at > 0 { paragraph.rich.look(before(paragraph.text(), at)) } else { next };
         // A link goes on only inside of itself, and so do comments.
@@ -233,6 +243,7 @@ impl Editor {
     /// A stretch of paragraphs replaced; what is to be recorded of it is said in them. Those that come out other than they were
     /// are no longer the file's.
     pub(crate) fn lay(&mut self, range: Range<usize>, mut by: Vec<Paragraph>) {
+        for paragraph in &mut by { paragraph.own = allowed(paragraph, paragraph.own); }
         let old = &self.document.paragraphs[range.clone()];
         let was: BTreeMap<(usize, usize), &Paragraph> = old.iter().filter_map(|p| p.origin.map(|origin| ((origin.block, origin.nth), p))).collect();
         for paragraph in &mut by { if let Some(origin) = paragraph.origin { if was.get(&(origin.block, origin.nth)).is_none_or(|was| !unspoken(was, paragraph)) { paragraph.origin = None; } } }
@@ -525,7 +536,11 @@ impl Editor {
         (head.rich, head.end) = (here.rich.part(0..at), if here.raw() { 0 } else { self.mine() });
         tail.rich = here.rich.part(at..text.len());
         tail.page = false;
-        if first { if head.kind != Kind::Body { (head.kind, head.face) = (Kind::Body, 0); } } else if at == text.len() && matches!(here.kind, Kind::Title | Kind::Heading(_)) { (tail.kind, tail.align, tail.face) = (Kind::Body, Align::Own, 0); }
+        for half in [&mut head, &mut tail] { emptied(half, look); }
+        if first { if head.kind != Kind::Body { (head.kind, head.face, head.own) = (Kind::Body, 0, Says::default()); } }
+        else if at == text.len() && matches!(here.kind, Kind::Title | Kind::Heading(_)) { (tail.kind, tail.align, tail.face, tail.own) = (Kind::Body, Align::Own, 0, Says::default()); }
+        // The letters of a heading are not those of the text after it.
+        let look = if tail.kind == here.kind { look } else { Look { font: None, size: None, colour: None, ..look } };
         let mut by = alloc::vec![head, tail];
         let mut to = nth + 1;
         if let Some(item) = item {
@@ -565,6 +580,7 @@ impl Editor {
         let mut head = paragraphs[first].clone();
         if first == last {
             head.rich.replace(from.at..to.at, &Rich::default());
+            emptied(&mut head, paragraphs[first].rich.look(from.at));
             if fixed(&head) { head = Paragraph { within: head.within, ..Paragraph::default() }; }
             self.put(first..first + 1, alloc::vec![head]);
             self.put_cursor(first, from.at);
@@ -580,6 +596,7 @@ impl Editor {
             if one.kind == Kind::Rule || fixed(&one) { one = Paragraph { within: head.within.clone(), page: head.page, ..Paragraph::default() }; }
             (one.rich, one.end) = (head.rich.part(0..from.at), paragraphs[last].end);
             if one.kind == Kind::Code { one.rich.push(&plain(&self.document, &tail), Look::default()); } else { one.rich.append(&tail); }
+            emptied(&mut one, paragraphs[first].rich.look(from.at));
             let mut by = alloc::vec![one];
             let end = adopted(paragraphs, last, &head.within, &mut by);
             let count = by.len();
@@ -762,7 +779,7 @@ impl Editor {
         self.step(|editor| {
             if editor.document.paragraphs[range.clone()].iter().any(|p| p.kind == Kind::Code) { editor.uncoded(range.clone()); if was { return Ok(()); } }
             let range = if editor.selected == selected { range } else { editor.lines() };
-            let by = editor.document.paragraphs[range.clone()].iter().map(|p| if p.kind == Kind::Rule { p.clone() } else { Paragraph { kind, ..p.clone() } }).collect();
+            let by = editor.document.paragraphs[range.clone()].iter().map(|p| if p.kind == Kind::Rule || p.kind == kind { p.clone() } else { Paragraph { kind, own: Says::default(), rich: unlettered(&p.rich), ..p.clone() } }).collect();
             let selected = editor.selected;
             editor.put(range, by);
             editor.selected = selected;
@@ -801,12 +818,34 @@ impl Editor {
         })
     }
     pub fn align(&mut self, align: Align) -> Done { self.each(|p| if !matches!(p.kind, Kind::Code | Kind::Rule) && !fixed(p) { p.align = align; }) }
+    /// The room, the lines and the indents of the paragraphs, as was answered.
+    pub fn stand(&mut self, stand: Stand) -> Done { let styles = self.document.styles; self.each(|p| stand.put(&styles, p)) }
+    /// The paragraphs go a stop farther in, or out again; the items of a list go under the one before.
+    pub fn aside(&mut self, out: bool) -> Done {
+        let (styles, lines) = (self.document.styles, self.lines());
+        let all = &self.document.paragraphs[lines];
+        if all.iter().all(|p| p.within.iter().any(|frame| matches!(frame, Frame::Item(_)))) { return self.indent(out); }
+        if !all.iter().any(usual::aside) { return Err("This has a place of its own"); }
+        if out && !all.iter().any(|p| usual::aside(p) && usual::stands(&styles, p).left != Some(0)) { return Err("It begins at the edge already"); }
+        self.each(|p| if usual::aside(p) { Stand::beside(&styles, p, out).put(&styles, p); })
+    }
     /// What the program's text here is written in.
     pub fn info(&mut self, info: &str) -> Done { self.each(|p| if p.kind == Kind::Code { p.info = String::from(info.trim()); }) }
     pub fn page(&mut self) -> Done {
         let nth = self.selected.cursor.paragraph;
         if matches!(self.here().kind, Kind::Matter | Kind::Kept) { return Err("This is kept as the file has it"); }
-        self.step(|editor| { let mut other = editor.document.paragraphs[nth].clone(); other.page = !other.page; let selected = editor.selected; editor.put(nth..nth + 1, alloc::vec![other]); editor.selected = selected; Ok(()) })
+        self.step(|editor| {
+            let mut other = editor.document.paragraphs[nth].clone();
+            let (styles, kind) = (editor.document.styles, Says { page: Some(false), ..Says::default() });
+            // Of a kind each of which begins a page it says that it does not, and no more if it does again.
+            let begins = usual::begins(&styles, &other);
+            other.page = false;
+            other.own.page = allowed(&other, kind).page.filter(|_| begins && styles.of(sort(&other)).page);
+            other.page = !begins && !usual::begins(&styles, &other);
+            let selected = editor.selected; editor.put(nth..nth + 1, alloc::vec![other]);
+            editor.selected = selected;
+            Ok(())
+        })
     }
     /// A page begins at the cursor.
     pub fn new_page(&mut self) -> Done {

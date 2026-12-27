@@ -2,9 +2,10 @@
 //! boxes are told there. No system calls: tested on the host by tests/write_odt_host.rs and tests/write_docx_host.rs.
 mod fitting;
 pub mod looks;
+pub mod own;
 pub mod xml;
 
-pub use fitting::{beginning, ending, fitted, fitted_beside, heads, without, Fitted};
+pub use fitting::{beginning, ending, fitted, fitted_beside, heads, uncolumned, without, Fitted};
 
 use crate::doc::*;
 use crate::styles::{Font, SIZES};
@@ -83,7 +84,7 @@ pub fn narrowed(paragraphs: &mut [Paragraph], depth: usize) {
         let mut aligns = cell.iter().filter(|p| stands(p, depth)).map(|p| p.align);
         let first = aligns.next().unwrap_or_default();
         if first != Align::Own && aligns.all(|align| align == first) {
-            for paragraph in cell {
+            for paragraph in cell.iter_mut().filter(|p| matches!(p.within[depth], Frame::Cell(_))) {
                 if stands(paragraph, depth) { paragraph.align = Align::Own; }
                 if let Some(Frame::Cell(cell)) = paragraph.within.get_mut(depth) { cell.align = first; }
             }

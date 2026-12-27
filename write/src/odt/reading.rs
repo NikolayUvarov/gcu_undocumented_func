@@ -2,12 +2,13 @@
 //! the block it stands in: that block stays as it is while nobody changes it.
 use super::blank::SPACES;
 use super::styles::{Dress, Family, Styles};
-use super::changes::{named, regions, rooms, solid, ticked, Region};
+use super::changes::{named, regions, rooms, solid, stands_there, ticked, Region};
 use super::{address, DOCUMENT};
 use crate::changes::{caged, unseen, Changes, CHANGE};
 use crate::comments::COMMENT;
 use crate::doc::*;
 use crate::office::xml::{attributes, first, put, text as written, usual, value, Attributes};
+use crate::office::own::single;
 use crate::office::{boxed, narrowed, spaced, Has, Says, BOXES, LARGEST};
 use crate::pictures::Wide;
 use alloc::collections::{BTreeMap, BTreeSet};
@@ -45,8 +46,11 @@ pub fn read(bytes: &[u8]) -> Result<Document, &'static str> {
     styles.read(&document.source.text, true);
     styles.offer(super::blank::STYLES, &Default::default());
     document.source.named = crate::office::looks::named(&document, |name| styles.of(name), super::styles::standard());
-    document.styles = styles.book().table(&document.source.named);
+    let (book, names) = (styles.book(), document.source.named.clone());
+    document.styles = book.table(&names);
     document.source.styles = document.styles;
+    let there = stands_there(&document, &document.paragraphs);
+    single(&mut document, &there, (&book, &names), |name| styles.stood(name), |paragraph, words| styles.words(paragraph, words));
     document.widened(&files, document.paper.text(), stated);
     if files.archive.entries().any(|entry| entry.name.starts_with("Basic/") || entry.name.starts_with("Scripts/")) { leave(&mut document.source.beside, "programs of its own"); }
     Ok(document)
@@ -78,7 +82,7 @@ pub fn parsed(content: String, named: &str, manifest: &str, has: Has) -> Result<
     let mut beside = beside(named, core::mem::take(&mut document.source.beside));
     let kept = document.things.iter().filter(|thing| matches!(thing, Thing::Kept(kept) if kept.what != CHANGE && kept.file.contains("<text:change"))).count();
     if kept > 0 { beside.push(("changes in contents, pictures and other things that are kept as they are".into(), kept)); }
-    if odd > 0 { beside.push(("paragraphs with indents, lines or spacing of their own".into(), odd)); }
+    if odd > 0 { beside.push(("paragraphs with lines around them, shading or tabs of their own".into(), odd)); }
     (document.source.format, document.source.beside, document.source.text) = (Format::Odt, beside, content);
     Ok(document)
 }

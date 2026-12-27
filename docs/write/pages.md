@@ -22,6 +22,8 @@ How the program is used is in [docs/tools](../tools/README.md), section 4.23. Ho
 - **Words with letters or a size of their own** (258-APP-0357) stand on one line with the others. The line is as high as the largest of
   them need; spaces alone make it no higher, as in Word and LibreOffice. The number of a list's item looks as the first words of it, and is smaller
   if it would not have the room.
+- **Single paragraphs** have room, lines and indents of their own (258-APP-0358): "Room, lines, indents" in the menu Paragraph, or Shift+F6. In a
+  `.docx` or `.odt` file they are what the paragraph or its style says there. The room between two paragraphs is the larger of what both ask for.
 - **At night** the paper is dark and the letters are light. A colour chosen in the document stays, and a dark one is made lighter
   until it can be read.
 - **Words that no dictionary has** are underlined with a red wavy line (258-APP-0345), which paper does not have.
@@ -64,10 +66,9 @@ A long document has thousands of pages, and a key may change where each of them 
 
 ## 5. What it does not have
 
-- **Rulers.** How far a kind of paragraphs is set in is a number in its dialog. A single paragraph has no indents and no tab stops of
-  its own, so there is nothing a ruler could move.
+- **Rulers.** How far a paragraph or a kind of them is set in is a number in a dialog, or a step by a key. There are no tab stops of their own.
 - **An endless sheet** without pages. The text view is one.
-- Pictures beside the text, a font or a size for single words, sheets of two sizes in one document: the pages have none of them.
+- Pictures beside the text, sheets of two sizes in one document: the pages have none of them.
 
 ## 6. How it is checked
 

@@ -14,6 +14,7 @@ mod writing;
 use crate::comments::gathered;
 use crate::doc::Document;
 use crate::office::looks::named;
+use crate::office::own::single;
 use crate::office::LARGEST;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
@@ -45,8 +46,10 @@ pub fn read(bytes: &[u8]) -> Result<Document, &'static str> {
     document.widened(&files, document.paper.text(), reading::stated);
     let styles = Styles::with(&texts.styles, blank::STYLES, &document.source.text, &Default::default(), &texts.letters);
     document.source.named = named(&document, |raw| styles.of(raw), styles.standard());
-    document.styles = styles.book().table(&document.source.named);
+    let (book, names) = (styles.book(), document.source.named.clone());
+    document.styles = book.table(&names);
     document.source.styles = document.styles;
+    single(&mut document, &[], (&book, &names), |raw| styles.stood(raw), |_, raw| styles.words(raw));
     document.recording = texts.recording();
     document.source.recording = document.recording;
     Ok(document)

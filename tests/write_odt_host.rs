@@ -136,7 +136,7 @@ fn a_file_of_libreoffice_is_read() {
     let document = opened(&bytes).unwrap();
     let kept = |what: &str, words: &str| document.things.iter().any(|thing| matches!(thing, Thing::Kept(kept) if kept.what == what && kept.words == words));
     assert!(kept("place", "") && !kept("change", "") && kept("frame", "In a frame") && kept("section", "Columns") && kept("field", "1/2/26"));
-    assert_eq!(document.source.beside, [("headers and footers of pages".to_string(), 1), ("paragraphs with indents, lines or spacing of their own".into(), 1)]);
+    assert_eq!(document.source.beside, [("headers and footers of pages".to_string(), 1)]);
     assert!(document.source.fragile.is_empty());
     // What only such files have is left out, for the rest to be looked at.
     assert_eq!(talks(&document), ["\"\u{fffc}\" [A 2026-01-02T03:04:05 \"Is it?\"]"]);
@@ -254,6 +254,32 @@ fn files_of_other_programs() {
     assert_eq!(refused(&with(&sample, &[("content.xml", "<office:document-content><office:body><office:text><text:p>a</text:h>")])), Some("the file is damaged"));
     assert_eq!(refused(&holding(&"<text:list><text:list-item>".repeat(500))), Some("the file is nested too deep"));
     assert_eq!(refused(&holding("<table:table><table:table-row table:number-rows-repeated=\"4000000000\"><table:table-cell table:number-columns-repeated=\"60000\"/></table:table-row></table:table>")), Some("the file has too large a table"));
+}
+
+/// A paragraph of a style that begins a page may say that it does not, and one may begin a page by a style that is not its kind's.
+#[test]
+fn pages_begin_as_styles_and_paragraphs_say() {
+    let empty = holding("");
+    let page = |name: &str, parent: &str, more: &str, says: &str| format!("<style:style style:name=\"{name}\" style:family=\"paragraph\" style:parent-style-name=\"{parent}\"{more}><style:paragraph-properties fo:break-before=\"{says}\"/></style:style>");
+    let styles = part(&empty, "styles.xml").replace("</office:styles>", &(page("New", "", " style:default-outline-level=\"1\"", "page") + &page("Other", "", "", "page") + "</office:styles>"));
+    let body: String = [("h", "New", "one"), ("h", "P1", "two"), ("p", "Other", "three"), ("h", "New", "four"), ("p", "P2", "five"), ("p", "", "six, the most of the text, which begins no page of its own")].iter().map(|(tag, style, words)| format!("<text:{tag} text:style-name=\"{style}\"{}>{words}</text:{tag}>", if *tag == "h" { " text:outline-level=\"1\"" } else { "" })).collect();
+    let content = part(&holding(&body), "content.xml").replacen("<office:automatic-styles>", &("<office:automatic-styles>".to_string() + &page("P1", "New", "", "auto") + &page("P2", "Other", "", "auto")), 1);
+    let document = opened(&with(&empty, &[("styles.xml", &styles), ("content.xml", &content)])).unwrap();
+    let begins = |document: &Document| document.paragraphs.iter().map(|p| crate::usual::begins(&document.styles, p)).collect::<Vec<_>>();
+    assert_eq!((begins(&document), document.styles.of(crate::styles::HEADING).page, document.styles.of(crate::styles::BODY).page), (vec![true, false, true, true, false, false], true, false));
+    for format in [Format::Odt, Format::Markdown] {
+        let mut other = document.clone();
+        for paragraph in &mut other.paragraphs { paragraph.origin = None; }
+        let bytes = if format == Format::Odt { kept(&other).unwrap() } else { writing::write(&other).text.into_bytes() };
+        assert_eq!(begins(&files::read(&bytes).unwrap().0), [true, false, true, true, false, false]);
+    }
+    let mut other = document.clone();
+    for (nth, own, page) in [(0, Some(false), false), (1, None, false), (2, None, false), (4, None, true)] { (other.paragraphs[nth].own.page, other.paragraphs[nth].page, other.paragraphs[nth].origin) = (own, page, None); }
+    let bytes = kept(&other).unwrap();
+    assert_eq!(begins(&opened(&bytes).unwrap()), [false, true, false, true, true, false]);
+    // What it says no more is that of its style with a name.
+    let new = part(&bytes, "content.xml");
+    assert!(new.contains("<text:h text:style-name=\"New\" text:outline-level=\"1\">two") && new.contains("<text:p text:style-name=\"Other\">five"), "{new}");
 }
 
 /// What the worker answers is the document it read; anything else that comes is refused, or can be shown and written.

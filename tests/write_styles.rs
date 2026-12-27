@@ -161,7 +161,7 @@ fn the_text_shows_them() {
     assert!(cells[y * 60 + x].style.fg == 0x40_A0FF && cells[y * 60 + x + 4].style.fg != 0x40_A0FF && cells[left * 60 + first].style.fg == 0x40_A0FF);
 }
 
-fn paged(document: &Document) -> Vec<Vec<(i32, Piece)>> {
+pub fn paged(document: &Document) -> Vec<Vec<(i32, Piece)>> {
     let none = |_: &str| None;
     let set = Setting::new(document, Sheet::of(&document.paper), &none);
     let (mut pager, mut fonts, mut all) = (Pager::new(&set), Fonts::new(), Vec::new());
@@ -169,16 +169,22 @@ fn paged(document: &Document) -> Vec<Vec<(i32, Piece)>> {
     all
 }
 
+/// A paragraph of a kind that says nothing itself.
+pub fn one_of(sort: usize) -> Paragraph {
+    let kind = match sort { TITLE => Kind::Title, CODE => Kind::Code, _ if (HEADING..QUOTE).contains(&sort) => Kind::Heading((sort - HEADING + 1) as u8), _ => Kind::Body };
+    Paragraph { kind, within: if sort == QUOTE { vec![Frame::Quote(1)] } else { Vec::new() }, ..Paragraph::default() }
+}
+
 /// In a new document all is as it was before there was a choice; and what a kind says is seen on its pages.
 #[test]
 fn pages_show_them() {
     let new = Styles::default();
-    let of = |sort: usize, small| { let style = Style::of(&new, sort, small); (style.size, style.face, style.before, style.after) };
+    let of = |sort: usize, small| { let style = Style::of(&new, &one_of(sort), small); (style.size, style.face, style.before, style.after) };
     let pt = |n: i32| n * POINT;
     assert_eq!([of(BODY, false), of(TITLE, false), of(HEADING, false), of(HEADING + 1, false), of(HEADING + 2, false), of(HEADING + 3, false), of(HEADING + 4, false), of(HEADING + 5, false), of(QUOTE, false), of(CODE, false)],
         [(176, Face::Plain, 0, pt(8)), (448, Face::Plain, 0, pt(8)), (288, Face::Bold, pt(18), pt(6)), (240, Face::Bold, pt(14), pt(5)), (208, Face::Bold, pt(12), pt(4)), (192, Face::BoldItalic, pt(10), pt(3)), (176, Face::Bold, pt(8), pt(3)), (176, Face::Italic, pt(8), pt(3)), (176, Face::Plain, 0, pt(8)), (152, Face::Mono, 0, pt(8))]);
     assert_eq!(of(BODY, true), (144, Face::Plain, 0, pt(2)));
-    for sort in 0..SORTS.len() { for small in [false, true] { let style = Style::of(&new, sort, small); assert_eq!(((style.up, style.down), style.ink, style.left, style.right, style.first, style.page), (lead(style.size), INK, 0, 0, 0, false), "{sort}"); } }
+    for sort in 0..SORTS.len() { for small in [false, true] { let style = Style::of(&new, &one_of(sort), small); assert_eq!(((style.up, style.down), style.ink, style.page), (lead(style.size), INK, false), "{sort}"); } }
 
     let long = "words of a paragraph that goes on for more than one line of the page, as most of them do in a text that is read; ".repeat(2);
     let text = format!("# Head\n\n{long}\n\n> {long}\n\n- {long}\n\n# Next\n\nend\n");
@@ -209,12 +215,12 @@ fn pages_show_them() {
     // Letters without serifs have lines of their own height, larger ones larger lines and a wider step to an item's words.
     document.styles = Styles::default();
     document.styles.takes("body", "font=sans size=22pt").unwrap();
-    let style = Style::of(&document.styles, BODY, false);
+    let style = Style::of(&document.styles, &one_of(BODY), false);
     assert_eq!((style.face, style.size, style.up + style.down), (Face::Sans, 352, 22 * 64 * 16 * 1013 / 900 + 22 * 64 * 16 * 229 / 900));
     let now = lines(&document);
     assert_eq!((line(&now, 3, 0).2, line(&was, 3, 0).2), (pt(2 * 19), pt(24)));
     // A line may be lower than its letters, and no lower than it says.
-    let high = |words: &str| { let style = Style::of(&takes("body", words).unwrap(), BODY, false); style.up + style.down };
+    let high = |words: &str| { let style = Style::of(&takes("body", words).unwrap(), &one_of(BODY), false); style.up + style.down };
     assert_eq!((high("line=5pt"), high("line=5pt+"), high("line=40pt+")), (pt(5), high("line=100%"), pt(40)));
     assert!((high("line=216%") - 2 * high("line=108%")).abs() <= 1);
 }

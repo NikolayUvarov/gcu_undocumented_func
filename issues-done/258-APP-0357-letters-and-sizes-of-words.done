@@ -14,7 +14,7 @@ A word could be bold or red, but not larger than its neighbours or in other lett
 - The same in all that a document goes through: the dialog of looks and keys, Markdown, `.docx`, `.odt`, web pages, the worker's answer, copies, tracked changes, the pages on the screen and in a PDF.
 - A copy of an office file as Markdown stays readable: what most words of a kind say becomes the kind's.
 
-What paragraphs say of their room, lines and indents is the next part, [258-APP-0358](../issues/258-APP-0358-looks-of-single-paragraphs.md).
+What paragraphs say of their room, lines and indents is the next part, [258-APP-0358](258-APP-0358-looks-of-single-paragraphs.done).
 
 ## Acceptance criteria
 
@@ -58,7 +58,7 @@ What paragraphs say of their room, lines and indents is the next part, [258-APP-
 **Known limits:**
 
 - What a paragraph says of its room, lines and indents is not shown yet, nor what a style of paragraphs has that is not the one of its kind, its letters included (258-APP-0358).
-- Columns of a table are equally wide, whatever the file says, and only rows higher than a page go over its end. With larger words in cells this makes some files longer than in LibreOffice.
+- Columns of a table are as wide as their words need, whatever the file says, and only rows higher than a third of a page go over its end. With larger words in cells this makes some files longer than in LibreOffice.
 - Three fonts of our own stand for all others.
 - In `.docx` files a size is of half a point; a finer one is rounded, which is told before a save.
 - Letters and sizes in web pages of other programs are not read.
@@ -66,5 +66,5 @@ What paragraphs say of their room, lines and indents is the next part, [258-APP-
 
 ## Related
 
-- [258](../issues/258-wysiwyg-document-editor.md), [258-APP-0355](258-APP-0355-how-each-kind-looks.done), [258-APP-0356](258-APP-0356-styles-of-office-files.done), [258-APP-0358](../issues/258-APP-0358-looks-of-single-paragraphs.md)
+- [258](../issues/258-wysiwyg-document-editor.md), [258-APP-0355](258-APP-0355-how-each-kind-looks.done), [258-APP-0356](258-APP-0356-styles-of-office-files.done), [258-APP-0358](258-APP-0358-looks-of-single-paragraphs.done)
 - [docs/write/format.md](../docs/write/format.md), [docs/write/docx.md](../docs/write/docx.md), [docs/write/odt.md](../docs/write/odt.md), [docs/write/pages.md](../docs/write/pages.md)

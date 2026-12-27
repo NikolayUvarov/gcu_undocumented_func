@@ -6,7 +6,9 @@ use crate::changes::{caged, hand, together, unseen, Changes, CHANGE};
 use crate::comments::COMMENT;
 use crate::doc::*;
 use crate::office::xml::escaped;
-use crate::office::{spoken, stands, Fitted};
+use crate::office::own::settled;
+use crate::office::{spoken, Fitted};
+use crate::usual::aligned;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::String;
@@ -104,7 +106,7 @@ fn one(document: &Document, all: &[Paragraph], at: usize) -> (usize, usize) {
 }
 
 /// Which paragraphs are those that stand in the text.
-fn stands_there(document: &Document, all: &[Paragraph]) -> Vec<bool> {
+pub fn stands_there(document: &Document, all: &[Paragraph]) -> Vec<bool> {
     let (mut own, mut at) = (alloc::vec![false; all.len()], 0);
     while at < all.len() { let (end, nth) = one(document, all, at); own[nth] = true; at = end; }
     own
@@ -124,6 +126,14 @@ pub fn rooms(document: &Document, all: &mut [Paragraph], depth: usize, apart: im
         for p in &mut all[at..end] { if let Some(Frame::Item(item)) = p.within.get_mut(depth) { item.loose = loose; } }
         at = end;
     }
+}
+
+/// The lists of a document as loose as its file will say them, with the room of their paragraphs as it was.
+pub fn settle(document: &mut Document) {
+    let (styles, mut all) = (document.styles, core::mem::take(&mut document.paragraphs));
+    let there = stands_there(document, &all);
+    settled(&styles, &mut all, &there, &|all, depth, apart| rooms(document, all, depth, apart));
+    document.paragraphs = all;
 }
 
 /// The style that a list's attributes name.
@@ -233,29 +243,14 @@ pub fn fits(document: &mut Document, range: Range<usize>, kept: &dyn Fn(&Paragra
         if solid(p) { new = Change::default(); }
         if new != *change { let id = changes.id(document, new); document.paragraphs[nth].end = id; }
     }
-    items(document, range.clone(), kept, left);
-    // A list is as loose as what stands in the text says of it, or else what was taken out.
-    let own = stands_there(document, &document.paragraphs[range.clone()]);
-    let all = &mut document.paragraphs[range];
-    for depth in 0..all.iter().map(|p| p.within.len()).max().unwrap_or(0) {
-        let list = |p: &Paragraph| match p.within.get(depth) { Some(Frame::Item(item)) => Some(*item), _ => None };
-        let mut at = 0;
-        while at < all.len() {
-            let Some(first) = list(&all[at]) else { at += 1; continue };
-            let end = at + all[at..].iter().take_while(|p| list(p).is_some_and(|item| item.list == first.list)).count();
-            let says = |here: bool| (at..end).find(|&nth| own[nth] == here && spoken(&all[nth], depth)).and_then(|nth| list(&all[nth])).map(|item| item.loose);
-            let loose = says(true).or_else(|| says(false)).unwrap_or(false);
-            if !all[at..end].iter().any(kept) { for p in &mut all[at..end] { if let Some(Frame::Item(item)) = p.within.get_mut(depth) { item.loose = loose; } } }
-            at = end;
-        }
-    }
+    items(document, range, kept, left);
 }
 
-/// One thing that was done, as the file gets it: its paragraphs are those that were taken out.
+/// One thing that was done, as the file gets it: its paragraphs are those that were taken out, with the cell or note they were in.
 pub struct Taken { pub name: String, pub change: Change, pub range: Range<usize>, pub way: Way }
 
 /// The document as the file has it, with marks where something was done, and what was taken out after all else.
-pub struct Folded { pub of: Fitted, pub groups: Vec<Group>, pub regions: Vec<Taken>, /** The lists that go on beside the text: the paragraph each begins with, and its name there. */ pub lists: BTreeMap<Id, (usize, String)> }
+pub struct Folded { pub of: Fitted, pub groups: Vec<Group>, pub regions: Vec<Taken>, /** The lists that go on beside the text: the paragraph each begins with, and its name there. */ pub lists: BTreeMap<Id, (usize, String)>, /** Which paragraph of the document each one is. */ pub was: BTreeMap<usize, usize>, /** Those that have but words of it. */ pub words: BTreeSet<usize>, /** Where the words of each paragraph end in one that is several, and what has the rest of it if that is not itself. */ pub parts: BTreeMap<usize, Vec<(usize, Option<usize>)>> }
 
 struct Folder<'a> {
     of: &'a Document,
@@ -264,6 +259,8 @@ struct Folder<'a> {
     out: Vec<Paragraph>,
     ways: Vec<Way>,
     regions: Vec<(String, Change, Vec<Paragraph>, Way)>,
+    /// Where the words of each paragraph end in one that is several, and which one it is but for its own.
+    parts: BTreeMap<usize, Vec<(usize, Option<usize>)>>,
     /// Which paragraph each of the text is, and each of a region.
     of_text: BTreeMap<usize, usize>,
     of_regions: Vec<Vec<usize>>,
@@ -327,16 +324,16 @@ impl Folder<'_> {
             let way = (at..end).map(way).max().unwrap_or(Way::Kept);
             let mut new = Paragraph { rich: Rich::default(), end: 0, ..of.paragraphs[own].clone() };
             if of.paragraphs[at..end].iter().any(|p| p.origin.is_none()) { new.origin = None; }
-            let cage = caged(here);
             let piece = |nth: usize| {
                 let p = &of.paragraphs[nth];
-                let mut piece = Paragraph { rich: Rich::default(), end: 0, origin: None, within: p.within[cage..].to_vec(), ..p.clone() };
+                let mut piece = Paragraph { rich: Rich::default(), end: 0, origin: None, ..p.clone() };
                 // Its cell is not around it there.
-                if let (Some(Frame::Cell(cell)), true, Align::Own) = (p.within.last(), !p.within.is_empty() && stands(p, p.within.len() - 1), p.align) { piece.align = cell.align; }
+                piece.align = aligned(p);
                 piece
             };
             // What is being taken out here.
             let mut away: Option<(usize, Id)> = None;
+            let mut ends = Vec::new();
             for nth in at..end {
                 let p = &of.paragraphs[nth];
                 let last = nth + 1 == end;
@@ -371,7 +368,9 @@ impl Folder<'_> {
                     for id in marks { new.rich.push(OBJECT.encode_utf8(&mut [0; 4]), Look { object: id, ..context }); }
                     if let Some((range, look)) = words { new.rich.push(&p.rich.text[range], Look { change: 0, ..look }); }
                 }
+                ends.push((new.rich.text.len(), Some(nth).filter(|nth| *nth != own)));
             }
+            if end > at + 1 { self.parts.insert(self.out.len(), ends); }
             self.of_text.insert(self.out.len(), own);
             self.out.push(new);
             self.ways.push(way);
@@ -391,7 +390,8 @@ fn beside(out: &[Paragraph], of_text: &BTreeMap<usize, usize>, regions: &[Taken]
     let away = regions.iter().zip(of_regions).enumerate().flat_map(|(place, (one, of))| one.range.clone().zip(of).map(move |(at, &nth)| (nth, at, place + 1)));
     if regions.iter().all(|one| one.range.len() < 2) { return BTreeMap::new(); }
     for (nth, at, place) in text.chain(away) {
-        for frame in &out[at].within {
+        // What was taken out of a cell or a note is alone there.
+        for frame in &out[at].within[if place > 0 { caged(&out[at]) } else { 0 }..] {
             let Frame::Item(item) = frame else { continue };
             let first = firsts.entry(item.list).or_insert((nth, at, place, false));
             first.3 |= first.2 != place;
@@ -406,7 +406,7 @@ pub fn folded(fitted: &Fitted, groups: &[Group], text: &str) -> Folded {
     let of = &fitted.document;
     let document = Document { things: of.things.clone(), last: of.last, containers: of.containers.clone(), originals: of.originals.clone(), ..Document::default() };
     let old = ["text:id=\"", "text:id='", "xml:id=\"", "xml:id='"].iter().flat_map(|what| text.match_indices(what).filter_map(|(at, what)| text[at + what.len()..].split(['"', '\'']).next())).filter(|name| name.starts_with("ct")).collect();
-    let mut folder = Folder { of, document, out: Vec::with_capacity(of.paragraphs.len()), ways: Vec::new(), regions: Vec::new(), of_text: BTreeMap::new(), of_regions: Vec::new(), old, last: 0, open: None, tables: BTreeMap::new() };
+    let mut folder = Folder { of, document, out: Vec::with_capacity(of.paragraphs.len()), ways: Vec::new(), regions: Vec::new(), parts: BTreeMap::new(), of_text: BTreeMap::new(), of_regions: Vec::new(), old, last: 0, open: None, tables: BTreeMap::new() };
     let mut at = 0;
     while at < groups.len() {
         if groups[at].way == Way::Raw { let range = groups[at].range.clone(); folder.ways.extend(range.clone().map(|_| Way::Raw)); folder.out.extend_from_slice(&of.paragraphs[range]); at += 1; continue; }
@@ -426,10 +426,10 @@ pub fn folded(fitted: &Fitted, groups: &[Group], text: &str) -> Folded {
         }
         notes.insert(*id, begins..folder.out.len());
     }
-    let Folder { mut document, mut out, ways, regions, of_text, of_regions, .. } = folder;
+    let Folder { mut document, mut out, ways, regions, of_text, of_regions, parts, .. } = folder;
     let regions = regions.into_iter().map(|(name, change, mut paragraphs, way)| {
         // Words of one paragraph are no item and begin no page.
-        if let [one] = &mut paragraphs[..] { one.within.clear(); one.page = false; }
+        if let [one] = &mut paragraphs[..] { let (quote, cage) = (one.within.last().copied().filter(|frame| matches!(frame, Frame::Quote(_))), caged(one)); one.within.truncate(cage); one.within.extend(quote); (one.page, one.own) = (false, crate::styles::Says { bold: one.own.bold, italic: one.own.italic, ..Default::default() }); }
         // Something between two of them, so that none goes on in another one.
         out.push(Paragraph::default());
         let begins = out.len();
@@ -438,8 +438,13 @@ pub fn folded(fitted: &Fitted, groups: &[Group], text: &str) -> Folded {
     }).collect::<Vec<Taken>>();
     let lists = beside(&out, &of_text, &regions, &of_regions);
     document.paragraphs = out;
+    let away = regions.iter().zip(&of_regions).flat_map(|(one, of)| one.range.clone().zip(of.iter().copied()));
+    let away: Vec<(usize, usize)> = away.collect();
+    let words = regions.iter().filter(|one| one.range.len() == 1).map(|one| one.range.start).collect::<BTreeSet<usize>>();
+    let parts = parts.into_iter().map(|(at, parts)| (at, parts.into_iter().map(|(end, nth)| (end, away.iter().find(|(at, of)| Some(*of) == nth && !words.contains(at)).map(|(at, _)| *at))).collect())).collect();
+    let was = of_text.iter().map(|(&at, &nth)| (at, nth)).chain(away).collect();
     let of = Fitted { document, told: Vec::new(), to: fitted.to, left: Left::new(), intact: fitted.intact.clone(), body, notes, widths: fitted.widths.clone() };
     let mut groups = super::writing::groups(&of, true);
     for group in &mut groups { group.way = ways[group.range.clone()].iter().copied().max().unwrap_or(Way::Kept); }
-    Folded { of, groups, regions, lists }
+    Folded { of, groups, regions, lists, was, words, parts }
 }

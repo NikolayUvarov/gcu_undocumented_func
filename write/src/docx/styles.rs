@@ -3,6 +3,7 @@
 use super::looks::{self, ground, Letters};
 use crate::doc::*;
 use crate::office::looks::{Book, Names, One, Own, Puts};
+use crate::office::own::Stood;
 use crate::office::xml::{children, escaped, first, past};
 use crate::office::{colour, Says};
 use crate::styles::{BODY, CODE as CODES, HEADING, QUOTE, TITLE};
@@ -60,10 +61,9 @@ impl Set {
                 "w:spacing" => {
                     let room = |name: &str, auto: &str| said(&tag, auto).filter(|itself| !matches!(*itself, "0" | "false" | "off")).map(|_| true).or(number(&tag, name).map(|room| room > 0));
                     (set.room, set.before) = (room("after", "afterAutospacing"), room("before", "beforeAutospacing"));
-                    set.odd |= ["line", "before"].iter().any(|name| said(&tag, name).is_some());
                 }
                 "w:contextualSpacing" => set.close = Some(on(&tag)),
-                "w:ind" => { set.left = number(&tag, "left").or(number(&tag, "start")); set.odd |= set.list.is_none(); }
+                "w:ind" => { set.left = number(&tag, "left").or(number(&tag, "start")); }
                 "w:pBdr" => {
                     let sides: Vec<&str> = children(inside(whole)).into_iter().filter(|(_, side)| first(side).is_some_and(|tag| !matches!(said(&tag, "val"), None | Some("nil" | "none")))).map(|(name, _)| name).collect();
                     set.ruled = Some(matches!(sides[..], ["w:top"] | ["w:bottom"]));
@@ -310,6 +310,13 @@ impl Styles {
         let sort = self.get(Family::Paragraph, &name).and_then(sort);
         (name, sort)
     }
+    /// What a paragraph of which this is said is in the file.
+    pub fn stood(&self, raw: &str) -> Stood {
+        let (set, _) = Set::of(raw);
+        let (name, _) = self.of(raw);
+        let words = children(raw).into_iter().find(|(name, _)| *name == "w:rPr").map_or("", |(_, whole)| inside(whole));
+        Stood { own: looks::own(raw, words), close: set.close.or(self.get(Family::Paragraph, &name).and_then(|style| style.set.close)).unwrap_or(false), name }
+    }
     /// The style of each kind by its name, whatever the text has.
     pub fn standard(&self) -> Names {
         core::array::from_fn(|sort| match sort { BODY => self.usual.clone(), sort => self.named(Family::Paragraph, &called(sort)).unwrap_or("").into() })
@@ -321,6 +328,8 @@ impl Styles {
         Book { all, ground: known(&self.ground), letters: looks::FONTS, lines: false }
     }
 
+    /// What is said of words as they are kept, with what is around them behind it.
+    pub fn words(&self, raw: &str) -> Says { self.look(raw.split('\0').next().unwrap_or("")).0.says }
     /// How words look of which this is said, and whether they are hidden.
     pub fn look(&self, raw: &str) -> (Words, bool) {
         let own = Words::of(raw, &self.letters);

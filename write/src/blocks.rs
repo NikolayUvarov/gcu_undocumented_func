@@ -4,7 +4,7 @@ use crate::attributes::{self, Attributes};
 use crate::doc::*;
 use crate::inline::{self, blank, folded, Context};
 use crate::paper::Paper;
-use crate::styles::Styles;
+use crate::styles::{allowed, Says, Styles};
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -540,6 +540,8 @@ pub fn read(text: &str) -> Result<Document, String> {
     Flat::new(&reader, &mut document).all(&text[..begins], &starts);
     crate::comments::from_markdown(&mut document);
     crate::changes::from_markdown(&mut document);
+    // Only now it is known which have no words.
+    for paragraph in &mut document.paragraphs { paragraph.own = allowed(paragraph, paragraph.own); }
     document.source.definitions = reader.definitions.iter().zip(&reader.lines).map(|((name, to, title, line), lines)| Definition { name: name.clone(), to: to.clone(), title: title.clone(), bytes: starts[line - 1]..starts[(line - 1 + lines).min(starts.len() - 1)] }).collect();
     for paragraph in &mut document.paragraphs { paragraph.rich.text.shrink_to_fit(); paragraph.rich.runs.shrink_to_fit(); paragraph.within.shrink_to_fit(); }
     (document.source.own, document.source.recording, document.source.paper, document.source.styles) = (document.own, document.recording, document.paper, document.styles);
@@ -591,7 +593,9 @@ impl<'a, 'b> Flat<'a, 'b> {
 
     fn add(&mut self, kind: Kind, rich: Rich, info: String, attributes: &Attributes) {
         let kind = if attributes.title && kind == Kind::Body { Kind::Title } else { kind };
-        self.document.paragraphs.push(Paragraph { kind, rich, within: self.within.clone(), align: attributes.align, page: attributes.page, info, origin: None, face: 0, end: 0 });
+        // The size of an empty one is said as that of words is.
+        let own = Says { size: attributes.size, ..attributes.own };
+        self.document.paragraphs.push(Paragraph { kind, rich, within: self.within.clone(), align: attributes.align, page: attributes.page, own, info, ..Paragraph::default() });
     }
 
     fn inside(&mut self, frame: Frame, children: &[usize]) {

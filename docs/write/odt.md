@@ -33,7 +33,7 @@ character, or as one paragraph where it stands between paragraphs, like the two 
 | a title, headings, text, a quote, a program's text | `text:p` and `text:h` with the styles `Title`, `Heading 1`…, `Text body`, `Quotations`, `Preformatted Text`, or any whose parent is one of them |
 | a program's text of several lines | one paragraph for each line, as LibreOffice's own style is meant |
 | a rule | an empty paragraph of the style `Horizontal Line` |
-| a page's beginning | `fo:break-before="page"` in the paragraph's style |
+| a page's beginning | `fo:break-before="page"` in the paragraph's style; `auto` in a paragraph whose kind begins pages and which itself does not |
 | strong, slanted, struck, underlined, raised, lowered, colours | `text:span` with an automatic style |
 | code in a line | a span in the style `Source Text`, or in a font whose letters are all of one width |
 | a list with boxes | items that begin with ☐ or ☒, which is how Pandoc writes them; ☑ is read too |
@@ -93,7 +93,12 @@ written into those of the spans by the rules of `.docx` files. What differs:
 - A size may be any; one that is a part of the size around it (`fo:font-size="80%"`) is not looked at.
 - A font is named by its family (`fo:font-family`), so that no list of fonts has to have it.
 
-What a paragraph says of its room, lines and indents is not shown yet, and `write` says so once when the file is opened. It stays in the file.
+**Room, lines and indents of single paragraphs** (258-APP-0358) are read by the rules of `.docx` files too, from the automatic style a paragraph has and from a
+named style that is not the one of its kind. What differs:
+
+- **Written** they are in a new automatic style (`WP1`) that has all the old one said and is based on the same named style. The other paragraphs of the old one keep it.
+- A paragraph in a cell may say where its lines stand; what stands deeper in a cell does not take that from it, so it is said of each.
+- Where recorded changes took paragraphs out, how one stands is decided by the paragraph as it is shown, not by the parts the file has of it.
 
 **The paper** (258-APP-0354) is that of the kind of pages (`style:master-page`) that the first paragraph is on, by its style or as `Standard`:
 the size and the margins of its `style:page-layout` in `styles.xml`. A first page of a kind that another one follows (`style:next-style-name`)

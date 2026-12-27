@@ -1,7 +1,8 @@
 //! A document as an `.odt` or a `.docx` file can hold it, and what of it such a file has no place for. What is as its own file
 //! has it stays so; the numbers of notes and of quotes side by side may change there too.
+use super::own::settled;
 use super::xml::{closing, escaped, first};
-use super::{boxed, narrowed, spoken, stands, unlooked};
+use super::{boxed, narrowed, spaced, spoken, stands, unlooked};
 use crate::comments::{self, date, gathered, marked, storied, tidy, Told};
 use crate::containers::mended;
 use crate::doc::*;
@@ -30,12 +31,15 @@ fn intact(all: &[Paragraph], blocks: &[Block], to: Format) -> BTreeSet<usize> {
     let flat = to == Format::Docx;
     // How many paragraphs of each block were met in their order.
     let mut met: BTreeMap<usize, usize> = BTreeMap::new();
+    // Where the last paragraph of each note stood: another one between two of them parts its lists.
+    let mut told: BTreeMap<Id, usize> = BTreeMap::new();
     let mut out = BTreeSet::new();
     for (at, paragraph) in all.iter().enumerate() {
         let Some(Origin { block, nth }) = paragraph.origin else { continue };
         let count = met.entry(block).or_insert(0);
         let note = !flat && noted(paragraph).is_some();
-        let along = nth == 0 || note || at > 0 && all[at - 1].origin == Some(Origin { block, nth: nth - 1 });
+        let whole = noted(paragraph).filter(|_| note).and_then(|(_, id)| told.insert(id, at)).is_none_or(|last| last + 1 == at);
+        let along = nth == 0 || note && whole || at > 0 && all[at - 1].origin == Some(Origin { block, nth: nth - 1 });
         // Another item or cell beside it makes the block another one.
         let beside = |other: Option<&Paragraph>| other.is_some_and(|other| other.origin.is_none_or(|origin| origin.block != block && !blocks.get(block.min(origin.block)).is_some_and(|block| block.joined)) && matches!((paragraph.within.first(), other.within.first()), (Some(a @ (Frame::Item(_) | Frame::Cell(_))), Some(b)) if a.akin(b) && !(flat && matches!(a, Frame::Item(_)))));
         if *count != nth || !along || (!note && (beside(at.checked_sub(1).map(|at| &all[at])) || beside(all.get(at + 1)))) { *count = usize::MAX; } else { *count += 1; }
@@ -111,6 +115,7 @@ pub fn fitted_beside(document: &Document, to: Format, taken: &BTreeSet<String>, 
     let mut paragraphs = Vec::with_capacity(body.len());
     for mut paragraph in body {
         if !kept(&paragraph) && !worded(&mut other, &mut paragraph, &mut told) { continue; }
+        paragraph.own.size = paragraph.own.size.map(|size| sized(size, &mut told));
         paragraphs.push(paragraph);
     }
     if paragraphs.is_empty() { paragraphs.push(Paragraph::default()); }
@@ -126,8 +131,9 @@ pub fn fitted_beside(document: &Document, to: Format, taken: &BTreeSet<String>, 
         paragraphs.append(&mut of);
     }
     mended(&mut paragraphs, &mut other.last, &mut other.containers);
+    if to == Format::Docx { settled(&other.styles, &mut paragraphs, &[], &|all, depth, apart| spaced(all, depth, apart)); }
     other.paragraphs = paragraphs;
-    if to == Format::Odt { for range in core::iter::once(0..count).chain(stretches.values().cloned()) { crate::odt::changes::fits(&mut other, range, &kept, &mut told.left); } }
+    if to == Format::Odt { for range in core::iter::once(0..count).chain(stretches.values().cloned()) { crate::odt::changes::fits(&mut other, range, &kept, &mut told.left); } crate::odt::changes::settle(&mut other); }
     Fitted { document: other, told: said, to, left: told.left, intact, body: count, notes: stretches, widths: told.widths }
 }
 
@@ -208,6 +214,11 @@ pub fn beginning(document: &Document, rich: &Rich) -> Option<usize> {
 /// Without the object at a place.
 pub fn without(rich: &Rich, at: usize) -> Rich { let mut other = rich.part(0..at); other.append(&rich.part(at + OBJECT.len_utf8()..rich.text.len())); other }
 
+/// Where no words stand in columns the end of one is that of a page.
+pub fn uncolumned(document: &mut Document) {
+    for thing in &mut document.things { if let Thing::Kept(kept) = thing { if kept.what == "column break" { kept.what = "page break".into(); } } }
+    pages(document);
+}
 /// A page that ends with a paragraph begins with the next one.
 fn pages(document: &mut Document) {
     let body: Vec<usize> = (0..document.paragraphs.len()).filter(|&at| noted(&document.paragraphs[at]).is_none()).collect();
@@ -324,6 +335,13 @@ fn worded(document: &mut Document, paragraph: &mut Paragraph, told: &mut Tells) 
     true
 }
 
+/// A size as such a file can say it.
+fn sized(size: u16, told: &mut Tells) -> u16 {
+    if told.to != Format::Docx || size % 10 == 0 { return size; }
+    leave(&mut told.left, "sizes of letters finer than half a point");
+    (size + 5) / 10 * 10
+}
+
 fn rich(document: &mut Document, from: &Rich, told: &mut Tells) -> Rich {
     let docx = told.to == Format::Docx;
     let mut all: Vec<(char, Look)> = Vec::with_capacity(from.text.len());
@@ -333,7 +351,7 @@ fn rich(document: &mut Document, from: &Rich, told: &mut Tells) -> Rich {
         if look.marks & (RAISED | LOWERED) == RAISED | LOWERED { look.marks &= !LOWERED; }
         look.colour = look.colour.filter(|ink| *ink != [0; 3]);
         look.font = look.font.filter(|_| look.marks & CODE == 0);
-        if let Some(size) = look.size.filter(|size| docx && size % 10 != 0) { look.size = Some((size + 5) / 10 * 10); leave(&mut told.left, "sizes of letters finer than half a point"); }
+        look.size = look.size.map(|size| sized(size, told));
         if let Some(Thing::Link { to, title }) = document.get(look.link) {
             let link = Thing::Link { to: if docx && !document.originals.contains_key(&look.link) { plain(&address(to)) } else { address(to) }, title: clean(title) };
             if document.get(look.link) != Some(&link) { look.link = like(document, link, None); }

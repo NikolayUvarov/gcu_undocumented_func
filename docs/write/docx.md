@@ -37,7 +37,7 @@ The rules are those of `.odt` files:
 | a title, headings, a quote, a program's text | `w:p` with a style named `Title`, `heading 1`…`heading 6`, `Quote`, `HTML Preformatted`, whatever its identifier, or one based on such a style |
 | a program's text of several lines | one paragraph with `w:br` between the lines; paragraphs of such a style that follow one another are read as one |
 | a rule | an empty paragraph with a line below it |
-| a page's beginning | `w:pageBreakBefore`; a `w:br` of a page within a paragraph is kept as a thing, and becomes a page's beginning in a file of another kind if it stands at the paragraph's beginning or end |
+| a page's beginning | `w:pageBreakBefore`, of the paragraph or of its style; `w:val="0"` in a paragraph whose kind begins pages and which itself does not; a `w:br` of a page within a paragraph is kept as a thing, and becomes a page's beginning in a file of another kind if it stands at the paragraph's beginning or end. The end of a column is that of a page in a file that has no columns |
 | strong, slanted, struck, underlined, raised, lowered, colours | the words' own `w:rPr`; a colour behind them is `w:highlight` if it is one of its sixteen, else `w:shd` |
 | code in a line | the style `HTML Code`, or a font whose letters are all of one width |
 | a list | `w:numPr` with a list of the file's or a new one; an item's later paragraphs have its indent and no number |
@@ -120,9 +120,19 @@ A new file has the document's paper, and styles under the names Word gives its o
   as a web page leaves it out. A run that nobody touched keeps its bytes.
 - **A style of characters** that gives letters or a size goes from words that are to have none; what else it gave them is said of them then.
 
-What a paragraph says of its room, lines and indents is not shown yet, and neither is what a style of paragraphs has that is not the one of
-its kind: its words look as the kind's. `write` says once, when the file is opened, how many paragraphs have something of the kind of their own
-(258-APP-0358). It stays in the file.
+**Room, lines and indents of single paragraphs** (258-APP-0358) are what a paragraph says itself (`w:spacing`, `w:ind`), what its list says, and what its
+style has otherwise than the style of its kind. That goes for the letters, sizes and colours of its words as well: a paragraph of a style `Address`
+is one of the body here, with the room and the letters of `Address` as its own.
+
+- **Written** they stand in the paragraph alone (`<w:spacing w:before="760"/>`), in place of what it said, and only where its style in the file has
+  something else. The style stays, and so does all that `write` does not know.
+- **A paragraph that follows its kind** follows it in the file too: another size of the body goes into its style, not into each paragraph.
+- **In a list** the room between items whose list stands close is not shown, as in Word (`w:contextualSpacing`). Elsewhere that word is
+  not looked at: of 1973 files 24 have such paragraphs.
+- **How far items stand in** stays in the file and is not shown: a list here has steps of its own.
+- **What a style of tables says of the paragraphs in its cells** (`w:tblStylePr` and the style's `w:pPr`, `w:rPr`) is not looked at, and neither is the style that a note's
+  paragraph has: notes look as the document's kinds have them, smaller, with what the paragraph and its words say themselves.
+- A tenth of a millimetre and a twentieth of a point are the least that is told apart.
 
 ## 3. Saving
 

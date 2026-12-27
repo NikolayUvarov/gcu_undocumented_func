@@ -1,6 +1,7 @@
 //! Letters and sizes that words have of their own (258-APP-0357), for tests/write_screen_host.rs: what files say of them, their
 //! dialog and keys, and what is made of them on pages.
 use super::looks::{are_same, made, opened, part, with, KINDS};
+use super::restyled::one_of;
 use super::*;
 use crate::faces::{Face, Fonts};
 use crate::pages::flow::What;
@@ -180,7 +181,7 @@ fn pages_show_them() {
         while let Some(page) = pager.next(&set, &mut fonts) { for (_, piece) in page.pieces { if let What::Line { text, nth, .. } = piece.what { let line = &text.lines[nth]; all.push((line.up, line.down, (line.from..line.to).map(|at| { let dress = text.dress(at); (dress.way.face, dress.way.size, dress.up) }).collect::<Vec<_>>())); } } }
         all
     };
-    let style = |size: u16, font: Font| { let mut styles = Styles::default(); (styles.all[BODY].size, styles.all[BODY].font) = (Some(size), Some(font)); let style = Style::of(&styles, BODY, false); (style.up, style.down) };
+    let style = |size: u16, font: Font| { let mut styles = Styles::default(); (styles.all[BODY].size, styles.all[BODY].font) = (Some(size), Some(font)); let style = Style::of(&styles, &one_of(BODY), false); (style.up, style.down) };
     // A line is as high as the largest letters in it need, in the font they are of.
     let all = lines("small\n\n[large]{size=30pt} small\n\n[sans]{font=sans} serif");
     let (usual, sans) = (style(220, Font::Serif), style(220, Font::Sans));
