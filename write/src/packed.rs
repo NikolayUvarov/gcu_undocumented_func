@@ -9,7 +9,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 /// The edition of this form; a record of another one is not read.
-pub const FORM: u32 = 7;
+pub const FORM: u32 = 8;
 
 pub(crate) fn number(out: &mut Vec<u8>, mut n: u64) { while n > 127 { out.push(n as u8 | 128); n >>= 7; } out.push(n as u8); }
 pub(crate) fn text(out: &mut Vec<u8>, text: &str) { number(out, text.len() as u64); out.extend_from_slice(text.as_bytes()); }

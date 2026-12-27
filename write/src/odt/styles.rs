@@ -1,9 +1,13 @@
 //! The styles of an OpenDocument text: what each gives a paragraph or words, and how the file has it, so that a style can be
 //! written anew with one thing changed.
+use super::looks::{self, ground, restyled};
 use crate::doc::*;
+use crate::office::looks::{letters, Book, Names, One, Own, Puts};
 use crate::office::xml::{attributes, value, Attributes};
 use crate::office::{colour, mono, Says};
+use crate::styles::{BODY, CODE as CODES, HEADING, QUOTE, TITLE};
 use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use mind::package::{owned, said};
@@ -19,7 +23,7 @@ pub struct Parts { pub own: Attributes, pub block: Attributes, pub inside: Strin
 
 /// What a paragraph is by its style. Of a style with a name only what it is for is said: how it looks is its own.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Dress { pub kind: Kind, pub quote: bool, /** The head of a table's column. */ pub head: bool, pub align: Align, pub page: bool, /** The last line of a program's text. */ pub ends: bool, /** Room is left after it. */ pub apart: bool, pub says: Says }
+pub struct Dress { pub kind: Kind, pub quote: bool, /** The head of a table's column. */ pub head: bool, pub align: Align, pub page: bool, /** The last line of a program's text. */ pub ends: bool, /** Room is left after it, or before it. */ pub apart: bool, pub says: Says }
 
 /// A level of a list.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -38,6 +42,10 @@ pub struct Styles {
     spare: BTreeMap<(Family, String), (Style, String)>,
     /// Fonts whose letters are all of one width.
     fixed: BTreeSet<String>,
+    /// What is said of each font: its own name and those of others like it, their family, and whether all its letters are of one width.
+    fonts: BTreeMap<String, (String, String, bool)>,
+    /// What is so in all paragraphs.
+    ground: Option<Own>,
 }
 
 /// A style's name as it is meant: `Text_20_body` is `text body`.
@@ -70,9 +78,11 @@ impl Styles {
                     b"automatic-styles" if auto => region = Some(true),
                     b"font-face" => {
                         let (name, family) = (owned(&tag, "name"), owned(&tag, "font-family"));
+                        self.fonts.insert(name.clone(), (family.clone(), owned(&tag, "font-family-generic"), said(&tag, "font-pitch") == Some("fixed")));
                         if said(&tag, "font-pitch") == Some("fixed") || said(&tag, "font-family-generic") == Some("modern") || mono(&name) || mono(&family) { self.fixed.insert(name); }
                     }
                     b"body" | b"master-styles" => return,
+                    b"default-style" if region == Some(false) => { let parts = parts(&mut reader, xml, &tag); if value(&parts.own, "style:family") == Some("paragraph") { self.ground = Some(looks::own(&parts)); } }
                     b"style" if region.is_some() => {
                         let parts = parts(&mut reader, xml, &tag);
                         let family = match value(&parts.own, "style:family") { Some("paragraph") => Family::Paragraph, Some("text") => Family::Text, Some("table") => Family::Table, _ => continue };
@@ -94,8 +104,8 @@ impl Styles {
         }
     }
 
-    /// Styles with names for those the file has not.
-    pub fn offer(&mut self, xml: &str) {
+    /// Styles with names for those the file has not; `puts`: what is to be said in them.
+    pub fn offer(&mut self, xml: &str, puts: &Puts) {
         let mut reader = Reader::new(xml.as_bytes());
         while let Some(event) = reader.next() {
             let (Event::Start(tag), from) = (event, reader.start) else { continue };
@@ -103,10 +113,20 @@ impl Styles {
             let parts = parts(&mut reader, xml, &tag);
             let family = match value(&parts.own, "style:family") { Some("paragraph") => Family::Paragraph, Some("text") => Family::Text, _ => continue };
             let key = (family, String::from(value(&parts.own, "style:name").unwrap_or("")));
-            if !self.named.contains_key(&key) { let style = Style { says: self.says(&parts), parts }; self.spare.insert(key, (style, xml[from..reader.at()].into())); }
+            if !self.named.contains_key(&key) { let style = Style { says: self.says(&parts), parts }; let raw = &xml[from..reader.at()]; let raw = if puts.contains_key(&key.1) { restyled(raw, puts) } else { raw.into() }; self.spare.insert(key, (style, raw)); }
         }
     }
     pub fn offered(&self, family: Family, name: &str) -> Option<String> { self.spare.get(&(family, String::from(name))).map(|(_, raw)| raw.clone()) }
+    /// A style the file is to have, with those it is made from, if it has them not.
+    pub fn needs(&self, family: Family, name: &str, needed: &mut BTreeSet<(Family, String)>) {
+        let mut next = String::from(name);
+        while !self.named(family, &next) {
+            let key = (family, next);
+            let Some((style, _)) = self.spare.get(&key) else { return };
+            if !needed.insert(key) { return; }
+            match value(&style.parts.own, "style:parent-style-name") { Some(parent) => next = parent.into(), None => return }
+        }
+    }
 
     /// What a style that is so says of words, alone and with what it is made from.
     pub fn own(&self, parts: &Parts) -> Says { self.says(parts) }
@@ -164,12 +184,36 @@ impl Styles {
         }
     }
 
+    /// The style with a name that a paragraph's is, or is made from, and the kind that makes it.
+    pub fn of(&self, name: &str) -> (String, Option<usize>) {
+        let Some((name, ..)) = self.chain(Family::Paragraph, name).find(|(.., named)| *named) else { return (String::new(), None) };
+        (name.into(), self.sort(name))
+    }
+    fn sort(&self, name: &str) -> Option<usize> { let Dress { kind, quote, .. } = self.dress(name); match kind { Kind::Body => Some(if quote { QUOTE } else { BODY }), Kind::Title => Some(TITLE), Kind::Heading(level) => Some(HEADING + usize::from(level) - 1), Kind::Code => Some(CODES), _ => None } }
+    /// How they make the kinds of paragraphs look.
+    pub fn book(&self) -> Book {
+        let known = |own: Own| {
+            let mut own = own;
+            own.says.font = own.typeface.as_ref().map(|typeface| {
+                let font = super::writing::told(typeface);
+                let of = |name| value(&font, name).unwrap_or("");
+                match self.fonts.get(of("style:font-name")) { Some((family, generic, fixed)) => letters(&format!("{} {family}", of("style:font-name")), generic, *fixed), None => letters(&[of("style:font-name"), " ", of("fo:font-family")].concat(), of("style:font-family-generic"), of("style:font-pitch") == "fixed") }
+            });
+            own
+        };
+        let all = self.spare.iter().map(|(key, (style, _))| (key, style)).chain(&self.named).filter(|((family, _), _)| *family == Family::Paragraph);
+        let all = all.map(|((_, name), style)| (name.clone(), One { base: value(&style.parts.own, "style:parent-style-name").unwrap_or("").into(), own: known(looks::own(&style.parts)), sort: self.sort(name) })).collect();
+        let base = known(ground());
+        let said = self.ground.clone().map(known).unwrap_or_default();
+        Book { all, ground: Own { says: said.says.over(base.says), part: None, typeface: said.typeface.or(base.typeface) }, letters: looks::LETTERS, lines: true }
+    }
+
     /// What a paragraph with this style is.
     pub fn dress(&self, name: &str) -> Dress {
-        let (mut dress, mut known, mut after) = (Dress::default(), false, None);
+        let (mut dress, mut known, mut rooms) = (Dress::default(), false, [None; 2]);
         for (name, style, named) in self.chain(Family::Paragraph, name) {
             let parts = &style.parts;
-            if after.is_none() { after = value(&parts.block, "fo:margin-bottom").or(value(&parts.block, "fo:margin")).map(|room| length(room) > 0.0); }
+            for (room, side) in rooms.iter_mut().zip(["fo:margin-bottom", "fo:margin-top"]) { if room.is_none() { *room = value(&parts.block, side).or(value(&parts.block, "fo:margin")).map(|room| length(room) > 0.0); } }
             if !named {
                 dress.align = match value(&parts.block, "fo:text-align") { Some("start" | "left") => Align::Left, Some("center") => Align::Centre, Some("end" | "right") => Align::Right, Some("justify") => Align::Both, _ => Align::Own };
                 dress.page = value(&parts.block, "fo:break-before") == Some("page") || value(&parts.own, "style:master-page-name").is_some_and(|name| !name.is_empty());
@@ -190,7 +234,7 @@ impl Styles {
                 _ => if let Some(level) = level { dress.kind = Kind::Heading(level.min(6)); } else { known = false; },
             }
         }
-        dress.apart = after == Some(true);
+        dress.apart = rooms.contains(&Some(true));
         dress.ends &= dress.kind == Kind::Code;
         dress
     }
@@ -220,8 +264,11 @@ impl Styles {
     }
 }
 
+/// The style of each kind, as LibreOffice names them.
+pub fn standard() -> Names { core::array::from_fn(|sort| match sort { BODY => "Text_20_body".into(), TITLE => "Title".into(), QUOTE => "Quotations".into(), CODES => "Preformatted_20_Text".into(), sort => format!("Heading_20_{}", sort + 1 - HEADING) }) }
+
 /// A style's parts, from its first tag on; the reader goes behind it.
-fn parts(reader: &mut Reader, xml: &str, tag: &Tag) -> Parts {
+pub fn parts(reader: &mut Reader, xml: &str, tag: &Tag) -> Parts {
     let mut parts = Parts { own: attributes(tag), ..Parts::default() };
     if tag.empty { return parts; }
     // Where a properties element's contents begin, or another one itself, and how deep one is.

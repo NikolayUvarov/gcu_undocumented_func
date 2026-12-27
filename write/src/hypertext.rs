@@ -251,8 +251,8 @@ pub fn styles(page: &str) -> Styles {
 // The same for a browser: what a kind has of its own is said of its tag, and nothing goes aside in lists, tables and notes.
 fn sheet(styles: &Styles) -> String {
     let letters = |manner: &Manner| {
-        let (face, need) = match manner.font { Font::Serif => ("\"PT Serif\",serif", 1375), Font::Sans => ("Arimo,Arial,sans-serif", 1242), Font::Mono => ("monospace", 1375) };
-        let part = |hundredths: u16| need * u32::from(hundredths) / 108;
+        let (face, need, whole) = match manner.font { Font::Serif => ("\"PT Serif\",serif", 1375, 120), Font::Sans => ("Arimo,Arial,sans-serif", 1242, 108), Font::Mono => ("monospace", 1375, 120) };
+        let part = |hundredths: u16| need * u32::from(hundredths) / whole;
         let line = match manner.line {
             Line::Part(hundredths) => { let line = part(hundredths); format!("{}.{:03}", line / 1000, line % 1000) }
             Line::Least(high) if u32::from(high) * 1000 <= u32::from(manner.size) * part(100) => { let line = part(100); format!("{}.{:03}", line / 1000, line % 1000) }

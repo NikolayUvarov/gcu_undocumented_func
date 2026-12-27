@@ -90,9 +90,11 @@ Measured on the 362 sample files and with LibreOffice 24.2.7, whose PDF files we
 
 ## Room between paragraphs and the height of lines
 
-Measured with LibreOffice 24.2.7 on two small files of Liberation Serif at 12 points, a `.docx` and a flat `.fodt`, whose PDF files were read by `pdftotext -bbox` (2026-12-26, [258-APP-0355](../issues-done/258-APP-0355-how-each-kind-looks.done)). Both kinds of files give the same places.
+Measured with LibreOffice 24.2.7 on small files of Liberation Serif at 12 points, whose PDF files were read by `pdftotext -bbox` (2026-12-26 and 27, [258-APP-0355](../issues-done/258-APP-0355-how-each-kind-looks.done), [258-APP-0356](../issues-done/258-APP-0356-styles-of-office-files.done)).
 
-- **The room below a paragraph and that above the next one are added:** 20 and 30 points make 50. Pages of `write` have the larger of the two.
+- **In an `.odt` file the room below a paragraph and that above the next one are added:** 20 and 30 points make 50, unless the file's settings say otherwise. With `<config:config-item config:name="AddParaTableSpacing" config:type="boolean">false</config:config-item>` in the set `ooo:configuration-settings` of `settings.xml` it is the larger one, 30. The prefix `ooo` has to be declared (`http://openoffice.org/2004/office`), or the set is not read.
+- **In a `.docx` file it is the larger one,** as ECMA-376 asks (17.3.1.33), if the file has a part of settings, an empty one too, whatever `compatibilityMode` it says. They are added if there is no such part, or if it has `w:doNotUseHTMLParagraphAutoSpacing`. Of 1980 real files 55 have no settings and 26 say the latter.
+- Pages of `write` have the larger of the two, and the files it makes say so. It does not look at what another program's file says of it.
 - **A line of 200 %** is 27.6 points high where one of 100 % has 13.8. The first line of such a paragraph stands as if it were of 100 %.
 - **Exactly 30 points** are 30.0. **At least 30 points** are 30.0 too for letters that need less, and what is more than they need is above them.
 

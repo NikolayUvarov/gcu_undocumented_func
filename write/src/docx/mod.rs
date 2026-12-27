@@ -2,6 +2,7 @@
 //! system calls: tested on the host by tests/write_docx_host.rs.
 mod blank;
 mod fields;
+mod looks;
 mod numbering;
 mod package;
 pub mod reading;
@@ -12,6 +13,7 @@ mod writing;
 
 use crate::comments::gathered;
 use crate::doc::Document;
+use crate::office::looks::named;
 use crate::office::LARGEST;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
@@ -41,6 +43,10 @@ pub fn read(bytes: &[u8]) -> Result<Document, &'static str> {
     document.paper = section::most(&document, &document.source.text[document.source.ahead[1].clone()]).unwrap_or_default();
     document.source.paper = document.paper;
     document.widened(&files, document.paper.text(), reading::stated);
+    let styles = Styles::with(&texts.styles, blank::STYLES, &document.source.text, &Default::default());
+    document.source.named = named(&document, |raw| styles.of(raw), styles.standard());
+    document.styles = styles.book(&texts.letters).table(&document.source.named);
+    document.source.styles = document.styles;
     document.recording = texts.recording();
     document.source.recording = document.recording;
     Ok(document)

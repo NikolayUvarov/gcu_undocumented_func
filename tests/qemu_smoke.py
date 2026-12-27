@@ -12840,7 +12840,7 @@ def write_odt_check(args):
         try:
             said = keys(b"write data/their.odt\n", "[WRITE] READY ")
             # The file asks for changes to be recorded: whose they are is asked.
-            assert "PARAGRAPH=1/21 AT=0/8 KIND=Title UNDO=0/0 COMMENTS=1 CHANGES=1 RECORDING PAPER=210x297 MARGINS=25.3,20.3,20.3,20.3 FILE=data/their.odt DIALOG=FORM SAID=A change was recorded in it: Alt+G shows it. What you do is recorded as changes. Kept, not shown: headers and footers of pages" in said, said
+            assert "PARAGRAPH=1/21 AT=0/8 KIND=Title UNDO=0/0 COMMENTS=1 CHANGES=1 RECORDING PAPER=210x297 MARGINS=25.3,20.3,20.3,20.3 STYLES=10 FILE=data/their.odt DIALOG=FORM SAID=A change was recorded in it: Alt+G shows it. What you do is recorded as changes. Kept, not shown: headers and footers of pages" in said, said
             keys(b"Eve\r", "SAID=Your changes and comments are Eve's from now on")
             time.sleep(.5)
             screen = screen_text(vm)
@@ -12858,7 +12858,7 @@ def write_odt_check(args):
             screen = screen_text(vm)
             vm.serial(enter=False)
             for words in ("copy.md has no place for:", "headers and footers of pages"): assert any(canon(words) in line for line in screen), (words, screen)
-            keys(b"\r", " RECORDING PAPER=210x297 MARGINS=25.3,20.3,20.3,20.3 FILE=data/their.odt SAID=A copy in copy.md: ")
+            keys(b"\r", " RECORDING PAPER=210x297 MARGINS=25.3,20.3,20.3,20.3 STYLES=10 FILE=data/their.odt SAID=A copy in copy.md: ")
             assert "The document itself is in their.odt" in vm.log
             keys(f4, "FILE=data/their.odt SAID=Saved ")
             # A file that is long to read: stopped by Esc over the document, which stays. A fast machine may be done before.
@@ -12972,7 +12972,7 @@ def write_docx_check(args):
             keys(f10, "[CALC] DONE")
             time.sleep(.5)
             said = keys(down + f4, "[WRITE] READY ", timeout=40)
-            assert "PARAGRAPH=1/21 AT=0/8 KIND=Title, middle UNDO=0/0 COMMENTS=1 CHANGES=1 RECORDING PAPER=210x297 MARGINS=25.3,20.3,20.3,20.3 FILE=data/word/their.docx DIALOG=FORM SAID=A change was recorded in it: Alt+G shows it. What you do is recorded as changes. Kept, not shown: headers and footers of pages" in said, said
+            assert "PARAGRAPH=1/21 AT=0/8 KIND=Title, middle UNDO=0/0 COMMENTS=1 CHANGES=1 RECORDING PAPER=210x297 MARGINS=25.3,20.3,20.3,20.3 STYLES=10 FILE=data/word/their.docx DIALOG=FORM SAID=A change was recorded in it: Alt+G shows it. What you do is recorded as changes. Kept, not shown: headers and footers of pages" in said, said
             keys(b"Eve\r", "SAID=Your changes and comments are Eve's from now on")
             time.sleep(.5)
             screen = screen_text(vm)
@@ -13188,12 +13188,12 @@ def write_paper_check(args):
             vm.send_bytes(data)
             return status_line(vm, wanted, timeout=timeout)
         try:
-            keys(b"write data/a.docx\n", "MARGINS=25.3,20.3,20.3,20.3 FILE=data/a.docx", timeout=40)
+            keys(b"write data/a.docx\n", "MARGINS=25.3,20.3,20.3,20.3 STYLES=10 FILE=data/a.docx", timeout=40)
             keys(b"Eve\r", "SAID=Your changes and comments are Eve's from now on")
             for name in ("a.docx", "a.odt"):
                 if name == "a.odt":
                     keys(b"\x1bOR", "DIALOG=OPEN")
-                    keys(b"a.odt\r", "MARGINS=25.3,20.3,20.3,20.3 FILE=data/a.odt", timeout=40)
+                    keys(b"a.odt\r", "MARGINS=25.3,20.3,20.3,20.3 STYLES=10 FILE=data/a.odt", timeout=40)
                 # The next size, A5, on its side, and one number for all margins; first one that leaves no room for text.
                 keys(paper, "DIALOG=FORM")
                 vm.send_bytes(b"\x1b[C" + down + b" " + down * 2 + over + b"70\r")
@@ -13204,8 +13204,8 @@ def write_paper_check(args):
                 else: raise AssertionError(said)
                 vm.serial(enter=False)
                 vm.collect(); vm.output = ""
-                keys(over + b"15,5\r", f"PAPER=210x148 MARGINS=15.5,15.5,15.5,15.5 FILE=data/{name} SAID=Not recorded as a change. The paper: A5 on its side, ")
-                keys(b"\x1bOS", f"PAPER=210x148 MARGINS=15.5,15.5,15.5,15.5 FILE=data/{name} SAID=Saved ")
+                keys(over + b"15,5\r", f"PAPER=210x148 MARGINS=15.5,15.5,15.5,15.5 STYLES=10 FILE=data/{name} SAID=Not recorded as a change. The paper: A5 on its side, ")
+                keys(b"\x1bOS", f"PAPER=210x148 MARGINS=15.5,15.5,15.5,15.5 STYLES=10 FILE=data/{name} SAID=Saved ")
             # A size of its own, seen as pages.
             keys(b"\x1bOR", "DIALOG=OPEN")
             keys(b"card.md\r", "PARAGRAPHS OF data/card.md")
@@ -13259,9 +13259,9 @@ def write_paper_check(args):
 
 
 def write_styles_check(args):
-    """258-APP-0355: how a kind of paragraphs looks is changed in one place in `write`, and all of that kind follow: on the
-    pages, in the file, which says it in its first lines and is opened with it again, in a web page and in a PDF file. A copy
-    as `.docx` tells that it is not in it yet."""
+    """258-APP-0355, 0356: how a kind of paragraphs looks is changed in one place in `write`, and all of that kind follow: on the
+    pages, in the file, which says it in its first lines and is opened with it again, in a web page and in a PDF file. Copies as
+    `.docx` and `.odt` have it in their styles, where it is changed again without a touch of the text."""
     if not raw_tools():
         print("SKIP: write's check of the kinds' looks needs mkfs.fat and mtools", flush=True)
         return
@@ -13303,18 +13303,22 @@ def write_styles_check(args):
             for name in ("a.html", "a.pdf"):
                 keys(copy, "DIALOG=SAVEAS")
                 keys(over + name.encode() + b"\r", f"SAID=A copy in {name}: ")
-            keys(copy, "DIALOG=SAVEAS")
-            keys(over + b"a.docx\r", "DIALOG=LEFT")
-            told = screen_text(vm)
-            assert any(canon("how its kinds of paragraphs look") in line for line in told), told
-            vm.serial(enter=False)
-            vm.send_bytes(b"\x1b")
-            time.sleep(.5)
             vm.send_bytes(b"\x1b[21~")
             require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
-            keys(b"write data/a.md\n", "STYLES=2 FILE=data/a.md", timeout=40)
-            vm.send_bytes(b"\x1b[21~")
-            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+            for kind in ("docx", "odt"):
+                keys(b"write data/a.md\n", "STYLES=2 FILE=data/a.md", timeout=40)
+                keys(copy, "DIALOG=SAVEAS")
+                keys(over + f"a.{kind}\r".encode(), f"STYLES=2 FILE=data/a.{kind} SAID=Saved ")
+                vm.send_bytes(b"\x1b[21~")
+                require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+                keys(f"write data/a.{kind}\n".encode(), f"STYLES=2 FILE=data/a.{kind}", timeout=40)
+                keys(looks, "DIALOG=STYLES")
+                keys(b"\r", "DIALOG=FORM")
+                keys(down * 5 + over + b"20\r", f"STYLES=2 FILE=data/a.{kind} SAID=Heading 1: Serif 20, bold, red, ")
+                keys(copy, "DIALOG=SAVEAS")
+                keys(over + f"b.{kind}\r".encode(), f"FILE=data/b.{kind} SAID=Saved ")
+                vm.send_bytes(b"\x1b[21~")
+                require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
         finally:
             vm.close()
             (Path(tempfile.gettempdir()) / "mind-core-write-styles.log").write_text(vm.log)
@@ -13325,7 +13329,15 @@ def write_styles_check(args):
         assert re.search(r"h1\{[^}]*font-size:24pt[^}]*color:#c00000", page) and re.search(r"blockquote p\{font-family:Arimo", page), page[:2000]
         drawn = b"".join(zlib.decompressobj().decompress(body[1]) for body in re.finditer(rb"stream\r?\n(\x78.*?)\s*endstream", raw("a.pdf"), re.S))
         assert len(re.findall(rb" 24 Tf\n\.753 0 0 rg\n", drawn)) == 2, "both headings in the PDF file"
-    print("PASS: write's kinds of paragraphs look as is said in one place: both headings red and larger on the pages, undone in one step, in the text's first lines, in a web page and a PDF file, and as before when it is opened again")
+        part = lambda name, inner: zipfile.ZipFile(io.BytesIO(raw(name))).read(inner).decode()
+        heading = {"docx": ("word/styles.xml", "word/document.xml", r'<w:style [^>]*w:styleId="Heading1">.*?</w:style>', '<w:sz w:val="{}"/>', "C00000", 2),
+                   "odt": ("styles.xml", "content.xml", r'<style:style style:name="Heading_20_1" .*?</style:style>', 'fo:font-size="{}pt"', "#c00000", 1)}
+        for kind, (styles, body, style, size, colour, times) in heading.items():
+            for name, points in (("a", 24), ("b", 20)):
+                of = re.search(style, part(f"{name}.{kind}", styles), re.S)[0]
+                assert size.format(points * times) in of and colour in of, of
+            assert part(f"a.{kind}", body) == part(f"b.{kind}", body), f"the text of the .{kind} file is as it was"
+    print("PASS: write's kinds of paragraphs look as is said in one place: both headings red and larger on the pages, undone in one step, in the text's first lines, in a web page and a PDF file, and as before when it is opened again; .docx and .odt files have it in their styles, where it is changed and the text is not")
 
 
 def write_pdf_check(args):

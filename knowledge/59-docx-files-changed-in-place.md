@@ -61,6 +61,21 @@ In the 1986 files and in LibreOffice 24.2.7 and Pandoc 3.1.3 (2026-12-26, [258-A
 - **Checked:** the 80 files, written anew by `write`, are valid by the schema where the originals are. Read by LibreOffice they have the words of the originals with all accepted and with all taken back in 157 of 160 comparisons. The other three are a table of another width (`accept` of one file) and that joiner, which it did not put into ours (both ways of `1423.docx`). Pandoc reads them as the originals in 157 of 160; the others are a file whose field differs, as it did before this, and one with other empty lines.
 - **A link whose field was partly taken out** (`1162.docx`): once that is accepted, what is left of the field is read as another link. `write` tells so before the save.
 
+## How styles make a text look
+
+From the 1986 files, of which 1949 could be asked (2026-12-27, [258-APP-0356](../issues-done/258-APP-0356-styles-of-office-files.done)):
+
+- **The usual style is the text's in half of them.** The style marked `w:default="1"` has most words of the text in 1099 files; in 549 there is no plain text outside lists and tables. The others have styles named "Normal" that are not the usual one (92), "Body Text", "No Spacing", "Normal (Web)", "Standard" and their own.
+- **One style has nearly all of the text:** all of it in the median file, 80 % in the tenth part with the most styles.
+- **Fonts come from the theme** (`w:asciiTheme="minorHAnsi"`) in 760 files, then Times New Roman 183, Liberation Serif 106, Calibri 85, Arial 77. What the theme's names stand for is in `theme1.xml` alone.
+- **Lines:** 1.15 (`w:line="276"`) in 463 files, nothing said in 333, 1.08 (`259`) in 325, `240` in 107.
+- **What paragraphs say themselves beside it:** room or lines (`w:spacing`) for 30 % of the text, alignment (`w:jc`) for 23.5 %, indents (`w:ind`) for 12 %.
+- **Below all styles** stand 10 points of Times New Roman in single lines, if `w:docDefaults` says nothing.
+- **18 files mark no style as the usual one;** six of those have one named "Normal", which LibreOffice takes for it. Some have a text that names a style, `Title` for one, which is nowhere in the file: it is plain text, and becomes a title if somebody adds a style with that identifier.
+- **Room around paragraphs says two things:** how far they stand apart, and for `write` whether a list is loose. So another room of the body's style closes lists up or opens them, though nobody touched them.
+- **Checked:** other looks were written into the styles of 1969 files. All parts stay valid by the schema where the originals are, `document.xml` keeps every byte, and read again the styles say what was asked for; in 586 files a size that is not of half a point was rounded, which `write` tells.
+- **Pages beside LibreOffice's:** for 430 files of the sample (`.docx` and `.odt`) `write` makes as many pages as LibreOffice for 330; before it read styles it was 316. Where they differ now, paragraphs and words have sizes and room of their own, which `write` does not show yet.
+
 ## What LibreOffice does with a file
 
 - **Its text of a file written anew** is that of the original in 1926 of 1969. In 24 of the others only spaces differ. For 6 there was no text to compare with. The remaining 13:

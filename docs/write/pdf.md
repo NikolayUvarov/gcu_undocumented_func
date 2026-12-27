@@ -18,10 +18,11 @@ makes such files and does not open them: `read` does. A PDF file is always a cop
 - **The fonts** are PT Serif at 11 points for the text and PT Mono at 9.5 for programs, unless the document says otherwise of a kind of its
   paragraphs (258-APP-0355, [format.md](format.md), section 2). Letters they do not have come from Arimo, and the rest from the screen's font.
   Letters without serifs are Arimo's; it has no slanted ones here, so they are leant.
-- **A line's height** is told as a part of what the letters need: 1.375 of their size for PT Serif and PT Mono, 1.242 for Arimo, both at
-  108 %. A height of its own (`14pt`) has four fifths above where the letters stand.
-- **Room between two paragraphs** is the larger of what the one has below and the other above. LibreOffice adds them
-  ([knowledge/58](../../knowledge/58-opendocument-texts-changed-in-place.md)).
+- **A line's height** is told as in Word and LibreOffice: 100 % is about 1.15 of the letters' size, whatever the font. A new document has
+  120 %: 1.375 of the size for PT Serif and PT Mono, 1.38 for Arimo. A height of its own (`14pt`) has four fifths above where the letters stand.
+- **Room between two paragraphs** is the larger of what the one has below and the other above, as ECMA-376 has it (17.3.1.33).
+  LibreOffice does so for most `.docx` files, and in `.odt` files adds them unless the file says otherwise ([knowledge/58](../../knowledge/58-opendocument-texts-changed-in-place.md)). Those that `write`
+  makes say it.
 - **What is set in** (`left`, `right`, `first`): in the text and in quotes. An item, a note or a cell has a place of its own. The first line
   of what stands in the middle or at the right, of code, and of a picture is not set in more.
 - **Lines** go on until a word has no room (`mind::breaking`). In a paragraph whose both sides are even, they are chosen for the

@@ -1,8 +1,11 @@
 //! The styles of a `.docx` file, and what a paragraph and words are by them and by what is said of the paragraph or the words
 //! themselves: `raw` is what stands in their `w:pPr` and `w:rPr`.
+use super::looks::{self, ground, Letters};
 use crate::doc::*;
+use crate::office::looks::{Book, Names, One, Own, Puts};
 use crate::office::xml::{children, escaped, first, past};
 use crate::office::{colour, mono, Says};
+use crate::styles::{BODY, CODE as CODES, HEADING, QUOTE, TITLE};
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::String;
@@ -19,6 +22,9 @@ const BASED: usize = 32;
 pub fn on(tag: &Tag) -> bool { !matches!(said(tag, "val"), Some("0" | "false" | "off" | "none")) }
 fn number(tag: &Tag, name: &str) -> Option<i32> { let text = said(tag, name)?.trim(); text.parse().ok().or_else(|| text.parse::<f64>().ok().map(|number| number as i32)) }
 
+/// How a paragraph stands that says so itself.
+pub fn side(tag: &Tag) -> Option<Align> { match said(tag, "val").unwrap_or("") { "left" | "start" => Some(Align::Left), "center" => Some(Align::Centre), "right" | "end" => Some(Align::Right), "both" | "distribute" | "lowKashida" | "mediumKashida" | "highKashida" | "thaiDistribute" => Some(Align::Both), _ => None } }
+
 /// What is said of a paragraph, by its style or itself.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Set {
@@ -27,8 +33,8 @@ pub struct Set {
     pub align: Option<Align>, pub page: Option<bool>,
     /// Its place in the document's outline, from 0; 9: none.
     pub outline: Option<u8>,
-    /// Room is left after it; not between paragraphs of one style.
-    pub room: Option<bool>, pub close: Option<bool>,
+    /// Room is left after it and before it; not between paragraphs of one style.
+    pub room: Option<bool>, pub before: Option<bool>, pub close: Option<bool>,
     pub left: Option<i32>,
     /// A line over or under it alone.
     pub ruled: Option<bool>,
@@ -48,12 +54,12 @@ impl Set {
                     let Some(tag) = first(whole) else { continue };
                     match name { "w:ilvl" => set.level = number(&tag, "val").map(|level| level.clamp(0, 8) as usize), "w:numId" => set.list = number(&tag, "val").map(|list| list.max(0) as u32), _ => {} }
                 },
-                "w:jc" => set.align = Some(match said(&tag, "val").unwrap_or("") { "left" | "start" => Align::Left, "center" => Align::Centre, "right" | "end" => Align::Right, "both" | "distribute" | "lowKashida" | "mediumKashida" | "highKashida" | "thaiDistribute" => Align::Both, _ => Align::Own }),
+                "w:jc" => set.align = Some(side(&tag).unwrap_or_default()),
                 "w:pageBreakBefore" => set.page = Some(on(&tag)),
                 "w:outlineLvl" => set.outline = number(&tag, "val").map(|level| level.clamp(0, 9) as u8),
                 "w:spacing" => {
-                    if let Some(after) = number(&tag, "after") { set.room = Some(after > 0); }
-                    if let Some(itself) = said(&tag, "afterAutospacing") { if !matches!(itself, "0" | "false" | "off") { set.room = Some(true); } }
+                    let room = |name: &str, auto: &str| said(&tag, auto).filter(|itself| !matches!(*itself, "0" | "false" | "off")).map(|_| true).or(number(&tag, name).map(|room| room > 0));
+                    (set.room, set.before) = (room("after", "afterAutospacing"), room("before", "beforeAutospacing"));
                     set.odd |= ["line", "before"].iter().any(|name| said(&tag, name).is_some());
                 }
                 "w:contextualSpacing" => set.close = Some(on(&tag)),
@@ -70,7 +76,7 @@ impl Set {
         (set, style)
     }
     fn or(self, base: Set) -> Set {
-        Set { list: self.list.or(base.list), level: self.level.or(base.level), align: self.align.or(base.align), page: self.page.or(base.page), outline: self.outline.or(base.outline), room: self.room.or(base.room), close: self.close.or(base.close), left: self.left.or(base.left), ruled: self.ruled.or(base.ruled), odd: self.odd }
+        Set { list: self.list.or(base.list), level: self.level.or(base.level), align: self.align.or(base.align), page: self.page.or(base.page), outline: self.outline.or(base.outline), room: self.room.or(base.room), before: self.before.or(base.before), close: self.close.or(base.close), left: self.left.or(base.left), ruled: self.ruled.or(base.ruled), odd: self.odd }
     }
 }
 
@@ -142,7 +148,7 @@ pub struct Dress {
 pub enum Family { Paragraph, Words, Other }
 
 #[derive(Clone, Default)]
-struct Style { name: String, based: String, set: Set, words: Words, kind: Kind, quote: bool, /** What its words look like, with those it is based on. */ look: Says, hidden: Option<bool>, link: bool }
+struct Style { name: String, based: String, set: Set, words: Words, own: Own, kind: Kind, quote: bool, /** What its words look like, with those it is based on. */ look: Says, hidden: Option<bool>, link: bool }
 
 #[derive(Default)]
 pub struct Styles {
@@ -151,7 +157,9 @@ pub struct Styles {
     names: BTreeMap<(Family, String), String>,
     /// The style of paragraphs that name none, and whether room is left after a paragraph if nothing says so.
     pub usual: String,
-    room: Option<bool>,
+    room: [Option<bool>; 2],
+    /// How a paragraph looks of which no style says anything.
+    ground: Own,
     /// Styles the file has not, as it gets them if they are needed.
     pub offers: BTreeMap<(Family, String), String>,
 }
@@ -169,52 +177,67 @@ fn named(name: &str) -> Option<(Kind, bool)> {
 
 impl Styles {
     pub fn read(xml: &str) -> Styles { let mut styles = Styles::parsed(xml); styles.resolve(); styles }
-    /// With those of another file whose names this one has not.
-    pub fn with(xml: &str, others: &str) -> Styles {
+    /// With those of another file whose names this one has not; `text`: may name styles that are nowhere, `puts`: what is to be said
+    /// in the others.
+    pub fn with(xml: &str, others: &str, text: &str, puts: &Puts) -> Styles {
         let mut styles = Styles::parsed(xml);
         for (name, whole) in children(first(others).map_or("", |_| others.find("<w:styles").map_or("", |at| inside(&others[at..])))) {
             let Some(tag) = first(whole).filter(|_| name == "w:style") else { continue };
             let own = |of: &str| children(inside(whole)).into_iter().find(|(name, _)| *name == of).and_then(|(_, whole)| first(whole)).map_or(String::new(), |tag| owned(&tag, "val"));
             let (family, id) = (match said(&tag, "type") { Some("character") => Family::Words, Some("paragraph") => Family::Paragraph, _ => continue }, owned(&tag, "styleId"));
-            if styles.named(family, &own("w:name")).is_some() || matches!(said(&tag, "default"), Some("1")) { continue; }
+            // The usual style is one for a file that has none.
+            let usual = matches!(said(&tag, "default"), Some("1"));
+            if styles.named(family, &own("w:name")).is_some() || usual && (family != Family::Paragraph || !styles.usual.is_empty()) { continue; }
             // Another style may have its number.
-            let free = core::iter::once(id.clone()).chain((1..).map(|nth| format!("{id}{nth}"))).find(|id| ![Family::Paragraph, Family::Words, Family::Other].iter().any(|family| styles.has(*family, id))).unwrap_or_default();
+            let free = core::iter::once(id.clone()).chain((1..).map(|nth| format!("{id}{nth}"))).find(|id| ![Family::Paragraph, Family::Words, Family::Other].iter().any(|family| styles.has(*family, id)) && !text.contains(&format!("<w:pStyle w:val=\"{id}\""))).unwrap_or_default();
             let base = if styles.usual.is_empty() { String::new() } else { format!("w:val=\"{}\"", escaped(&styles.usual)) };
             let mut raw = whole.replacen(&format!("w:styleId=\"{id}\""), &format!("w:styleId=\"{free}\""), 1);
             raw = if base.is_empty() { raw.replace("<w:basedOn w:val=\"Normal\"/>", "").replace("<w:next w:val=\"Normal\"/>", "") } else { raw.replace("w:val=\"Normal\"", &base) };
+            if puts.contains_key(&free) { raw = looks::restyled(&raw, puts); }
             if let Some(tag) = first(&raw) { styles.style(&tag, inside(&raw)); }
-            styles.offers.insert((family, free), raw.clone());
+            if usual { styles.usual = free.clone(); }
+            styles.offers.insert((family, free), raw);
         }
         styles.resolve();
         styles
     }
     fn parsed(xml: &str) -> Styles {
-        let mut styles = Styles::default();
+        let mut styles = Styles { ground: ground(), ..Styles::default() };
         let mut reader = Reader::new(xml.as_bytes());
         while let Some(event) = reader.next() {
             let Event::Start(tag) = event else { continue };
             let from = reader.start;
             match tag.name {
-                b"w:pPrDefault" | b"w:style" if !tag.empty => {
+                b"w:pPrDefault" | b"w:rPrDefault" | b"w:style" if !tag.empty => {
                     let name = tag.name;
                     past(&mut reader, name);
                     let whole = &xml[from..reader.at()];
-                    if name == b"w:pPrDefault" { for (name, whole) in children(inside(whole)) { if name == "w:pPr" { styles.room = Set::of(inside(whole)).0.room; } } } else if styles.all.len() < STYLES { styles.style(&tag, inside(whole)); }
+                    if name != b"w:style" {
+                        for (name, whole) in children(inside(whole)) {
+                            let (own, block) = (inside(whole), name == "w:pPr");
+                            if block { let (set, _) = Set::of(own); styles.room = [set.room, set.before]; }
+                            let said = if block { looks::own(own, "") } else { looks::own("", own) };
+                            styles.ground = Own { says: said.says.over(styles.ground.says), part: None, typeface: said.typeface.or(styles.ground.typeface.take()) };
+                        }
+                    } else if styles.all.len() < STYLES { styles.style(&tag, inside(whole)); }
                 }
                 _ => {}
             }
         }
+        // Files that do not say which one is usual mean the one named so.
+        if styles.usual.is_empty() { styles.usual = styles.named(Family::Paragraph, "normal").unwrap_or("").into(); }
         styles
     }
 
     fn style(&mut self, tag: &Tag, whole: &str) {
         let family = match said(tag, "type") { Some("character") => Family::Words, Some("table" | "numbering") => Family::Other, _ => Family::Paragraph };
         let id = owned(tag, "styleId");
-        let mut style = Style::default();
+        let (mut style, mut block, mut words) = (Style::default(), "", "");
         for (name, whole) in children(whole) {
             let val = || first(whole).map_or(String::new(), |tag| owned(&tag, "val"));
-            match name { "w:name" => style.name = val().to_lowercase(), "w:basedOn" => style.based = val(), "w:pPr" => style.set = Set::of(inside(whole)).0, "w:rPr" => style.words = Words::of(inside(whole)), _ => {} }
+            match name { "w:name" => style.name = val().to_lowercase(), "w:basedOn" => style.based = val(), "w:pPr" => { block = inside(whole); style.set = Set::of(block).0; } "w:rPr" => { words = inside(whole); style.words = Words::of(words); } _ => {} }
         }
+        if family == Family::Paragraph { style.own = looks::own(block, words); }
         if family == Family::Paragraph && matches!(said(tag, "default"), Some("1" | "true" | "on")) { self.usual = id.clone(); }
         self.names.entry((family, style.name.clone())).or_insert(id.clone());
         self.all.entry((family, id)).or_insert(style);
@@ -276,9 +299,27 @@ impl Styles {
         let signed = level.is_some_and(signed) && matches!(kind, Kind::Body | Kind::Code);
         Dress {
             kind, quote: style.quote && kind == Kind::Body, align: own.align.unwrap_or_default(), page: own.page == Some(true),
-            apart: own.room.or(set.room).or(self.room).unwrap_or(false) && !own.close.or(set.close).unwrap_or(false),
+            apart: (own.room.or(set.room).or(self.room[0]).unwrap_or(false) || own.before.or(set.before).or(self.room[1]).unwrap_or(false)) && !own.close.or(set.close).unwrap_or(false),
             list: place.filter(|_| signed), numbered: signed && level.is_some_and(numbered), counted: place.is_some() && !matches!(kind, Kind::Body | Kind::Code), left, ruled: own.ruled == Some(true), odd: own.odd,
         }
+    }
+
+    /// The style of a paragraph of which this is said, and the kind that makes it.
+    pub fn of(&self, raw: &str) -> (String, Option<usize>) {
+        let (_, name) = Set::of(raw);
+        let name = if self.has(Family::Paragraph, &name) { name } else { self.usual.clone() };
+        let sort = self.get(Family::Paragraph, &name).and_then(sort);
+        (name, sort)
+    }
+    /// The style of each kind by its name, whatever the text has.
+    pub fn standard(&self) -> Names {
+        core::array::from_fn(|sort| match sort { BODY => self.usual.clone(), sort => self.named(Family::Paragraph, &called(sort)).unwrap_or("").into() })
+    }
+    /// How they make the kinds of paragraphs look.
+    pub fn book(&self, letters: &Letters) -> Book {
+        let known = |own: &Own| { let mut own = own.clone(); own.says.font = own.typeface.as_ref().map(|font| letters.of(font)); own };
+        let all = self.all.iter().filter(|((family, _), _)| *family == Family::Paragraph).map(|((_, id), style)| (id.clone(), One { base: style.based.clone(), own: known(&style.own), sort: sort(style) })).collect();
+        Book { all, ground: known(&self.ground), letters: looks::FONTS, lines: false }
     }
 
     /// How words look of which this is said, and whether they are hidden.
@@ -290,6 +331,11 @@ impl Styles {
         (Words { says, ..own }, hidden)
     }
 }
+
+/// The kind of paragraphs a style is for.
+fn sort(style: &Style) -> Option<usize> { match (style.kind, style.quote) { (Kind::Body, true) => Some(QUOTE), (Kind::Body, _) => Some(BODY), (Kind::Title, _) => Some(TITLE), (Kind::Heading(level), _) => Some(HEADING + usize::from(level) - 1), (Kind::Code, _) => Some(CODES), _ => None } }
+/// The name of the style of a kind, in the files of every language.
+pub fn called(sort: usize) -> String { match sort { TITLE => "title".into(), QUOTE => "quote".into(), CODES => "html preformatted".into(), BODY => String::new(), sort => format!("heading {}", sort + 1 - HEADING) } }
 
 /// Whether a level puts a sign before its paragraphs, and whether that is a number.
 pub fn signed(level: &Level) -> bool { !level.text.trim().is_empty() }

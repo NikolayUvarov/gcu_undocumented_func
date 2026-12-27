@@ -1,6 +1,7 @@
 //! What the documents of office programs have in common, `.odt` and `.docx` (258-APP-0341, 258-APP-0342): how lists, cells and
 //! boxes are told there. No system calls: tested on the host by tests/write_odt_host.rs and tests/write_docx_host.rs.
 mod fitting;
+pub mod looks;
 pub mod xml;
 
 pub use fitting::{beginning, ending, fitted, fitted_beside, heads, without, Fitted};
@@ -11,7 +12,7 @@ use crate::pictures::Album;
 pub use crate::pictures::{LARGEST, LIMIT};
 use alloc::vec::Vec;
 
-/// Until these files keep it too (258-APP-0356).
+/// What a style of the file cannot say as it is meant.
 pub const UNSTYLED: &str = "how its kinds of paragraphs look";
 /// What is said of a file that is longer than what `write` opens.
 pub const LONG: &str = "so long a text: other programs will open it, `write` will not";

@@ -65,10 +65,10 @@ impl Style {
         let face = if manner.bold { face.bold() } else { face };
         let face = if manner.italic { face.slanted() } else { face };
         let (before, after) = (twips(manner.above.into()), twips(manner.below.into()));
-        let own = [1064, 311, 1013, 229];
-        let own = if manner.font == Font::Sans { &own[2..] } else { &own[..2] };
+        // A line of 100 % is 1.15 of the size, as in the fonts of other programs: PT Serif's own is higher, and needs 120.
+        let (own, whole) = if manner.font == Font::Sans { ([1013, 229], 108_000) } else { ([1064, 311], 120_000) };
         let em = i64::from(size * PIXEL);
-        let of = |hundredths: u16| [0, 1].map(|nth| (em * own[nth] * i64::from(hundredths) / 108_000) as i32);
+        let of = |hundredths: u16| [0, 1].map(|nth| (em * own[nth] * i64::from(hundredths) / whole) as i32);
         let [up, down] = match manner.line {
             Line::Part(hundredths) => of(hundredths),
             // What it is higher than its letters need is above them.

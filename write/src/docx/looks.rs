@@ -1,0 +1,168 @@
+//! How the styles of a `.docx` file make paragraphs look, and a style with something else said in it (258-APP-0356).
+use super::styles::{inside, on};
+use super::writing::{drop, joined, put, told, Said, PARAGRAPH, WORDS};
+use crate::doc::Align;
+use crate::office::looks::{letters, Own, Put, Puts};
+use crate::office::xml::{attributes, children, escaped, first, past, text, value, Attributes};
+use crate::styles::{Font, Line, Says};
+use alloc::collections::BTreeMap;
+use alloc::format;
+use alloc::string::{String, ToString};
+use mind::package::{owned, said};
+use mind::xml::{local, Event, Reader, Tag};
+
+/// The fonts of a new file for each sort of letters: every system has them, or others of the same widths.
+pub const FONTS: [&str; 3] = ["Times New Roman", "Arial", "Courier New"];
+/// What is so where the file says nothing (ECMA-376-1, 17.7.5).
+pub fn ground() -> Own { Own { says: Says { font: Some(Font::Serif), size: Some(200), bold: Some(false), italic: Some(false), colour: Some([0; 3]), align: Some(Align::Left), above: Some(0), below: Some(0), line: Some(Line::Part(100)), left: Some(0), right: Some(0), first: Some(0), page: Some(false) }, part: None, typeface: Some(FONTS[0].into()) } }
+/// The room that a program chooses itself (`w:beforeAutospacing`), as Word does.
+const ITSELF: u16 = 280;
+
+/// The fonts a file names by its theme, for headings and for the text, and what it says of each font.
+#[derive(Clone, Debug, Default)]
+pub struct Letters { themes: [String; 2], fonts: BTreeMap<String, (String, bool)> }
+impl Letters {
+    pub fn read(theme: &str, table: &str) -> Letters {
+        let mut all = Letters::default();
+        let (mut reader, mut at) = (Reader::new(theme.as_bytes()), None);
+        while let Some(event) = reader.next() {
+            if let Event::Start(tag) = event { match local(tag.name) { b"majorFont" => at = Some(0), b"minorFont" => at = Some(1), b"latin" => if let Some(at) = at.take() { all.themes[at] = owned(&tag, "typeface"); }, _ => {} } }
+        }
+        let (mut reader, mut name) = (Reader::new(table.as_bytes()), String::new());
+        while let Some(event) = reader.next() {
+            let Event::Start(tag) = event else { continue };
+            match local(tag.name) {
+                b"font" => { name = owned(&tag, "name").to_lowercase(); if all.fonts.len() < 1024 { all.fonts.entry(name.clone()).or_default(); } }
+                b"family" => if let Some(font) = all.fonts.get_mut(&name) { font.0 = owned(&tag, "val"); },
+                b"pitch" => if let Some(font) = all.fonts.get_mut(&name) { font.1 = said(&tag, "val") == Some("fixed"); },
+                _ => {}
+            }
+        }
+        all
+    }
+    pub fn of(&self, typeface: &str) -> Font {
+        let name = match typeface.strip_prefix('+') { Some(theme) => self.themes[usize::from(!theme.starts_with("major"))].as_str(), None => typeface };
+        let (family, fixed) = self.fonts.get(&name.to_lowercase()).map_or(("", false), |(family, fixed)| (family, *fixed));
+        letters(name, family, fixed)
+    }
+}
+
+fn number(tag: &Tag, name: &str) -> Option<f32> { said(tag, name)?.trim().parse().ok().filter(|n: &f32| n.is_finite()) }
+fn twips(n: f32) -> u16 { n.clamp(0.0, 60_000.0) as u16 }
+fn tenths(n: f32) -> i16 { let n = n.clamp(-200_000.0, 180_000.0) as i32 * 254; ((n + if n < 0 { -720 } else { 720 }) / 1440) as i16 }
+
+/// What stands in a `w:pPr` and in a `w:rPr` of a style.
+pub fn own(block: &str, words: &str) -> Own {
+    let mut own = Own::default();
+    let says = &mut own.says;
+    for (name, whole) in children(block) {
+        let Some(tag) = first(whole) else { continue };
+        let itself = |name: &str| said(&tag, name).is_some_and(|on| !matches!(on, "0" | "false" | "off"));
+        let room = |name: &str, lines: &str, auto: &str| if itself(auto) { Some(ITSELF) } else { number(&tag, lines).filter(|n| *n > 0.0).map(|n| twips(n * 2.4)).or(number(&tag, name).map(twips)) };
+        match name {
+            "w:jc" => says.align = super::styles::side(&tag),
+            "w:pageBreakBefore" => says.page = Some(on(&tag)),
+            "w:spacing" => {
+                (says.above, says.below) = (room("before", "beforeLines", "beforeAutospacing"), room("after", "afterLines", "afterAutospacing"));
+                says.line = number(&tag, "line").filter(|n| *n >= 0.0).map(|n| match said(&tag, "lineRule") { Some("exact") => Line::Exact(twips(n)), Some("atLeast") => Line::Least(twips(n)), _ => Line::Part(twips(n / 2.4 + 0.5)) });
+            }
+            "w:ind" => {
+                says.left = number(&tag, "left").or(number(&tag, "start")).map(tenths);
+                says.right = number(&tag, "right").or(number(&tag, "end")).map(tenths);
+                says.first = number(&tag, "hanging").map(|n| tenths(-n)).or(number(&tag, "firstLine").map(tenths));
+            }
+            _ => {}
+        }
+    }
+    for (name, whole) in children(words) {
+        let Some(tag) = first(whole) else { continue };
+        match name {
+            "w:rFonts" => own.typeface = said(&tag, "asciiTheme").or(said(&tag, "hAnsiTheme")).map(|theme| format!("+{theme}")).or_else(|| Some(owned(&tag, if said(&tag, "ascii").is_some() { "ascii" } else { "hAnsi" })).filter(|name| !name.is_empty())),
+            "w:sz" => says.size = number(&tag, "val").map(|n| twips(n * 10.0)),
+            "w:b" => says.bold = Some(on(&tag)),
+            "w:i" => says.italic = Some(on(&tag)),
+            "w:color" => says.colour = Some(crate::office::colour(&format!("#{}", said(&tag, "val").unwrap_or(""))).unwrap_or([0; 3])),
+            _ => {}
+        }
+    }
+    own
+}
+
+/// An element as it is there, with some of what it says said otherwise, or no more.
+fn otherwise(of: &Said, name: &str, change: impl FnOnce(&mut Attributes)) -> String {
+    let mut own = of.iter().find(|(other, _)| other == name).and_then(|(_, whole)| first(whole)).map(|tag| attributes(&tag)).unwrap_or_default();
+    change(&mut own);
+    format!("<{name}{}/>", text(&own))
+}
+
+/// What is said of words with a font: its name, or `+` and that of the theme's.
+pub fn font(typeface: &str) -> String { let mut own = Attributes::new(); named(&mut own, typeface); format!("<w:rFonts{}/>", text(&own)) }
+fn named(own: &mut Attributes, typeface: &str) {
+    for (name, theme) in [("w:ascii", "w:asciiTheme"), ("w:hAnsi", "w:hAnsiTheme"), ("w:cs", "w:cstheme")] {
+        own.retain(|(other, _)| other != name && other != theme);
+        match typeface.strip_prefix('+') { Some(font) => own.push((theme.into(), if name == "w:cs" { font.replace("HAnsi", "Bidi") } else { font.into() })), None => own.push((name.into(), escaped(typeface))) }
+    }
+}
+
+/// A style, all of its element, with more said in it.
+fn styled(whole: &str, more: &Put) -> String {
+    let Some(tag) = first(whole) else { return whole.into() };
+    let (mut style, says) = (told(inside(whole)), &more.says);
+    let of = |style: &Said, name: &str| told(style.iter().find(|(other, _)| other == name).map_or("", |(_, whole)| inside(whole)));
+    let (mut block, mut words) = (of(&style, "w:pPr"), of(&style, "w:rPr"));
+    let set = |own: &mut Attributes, name: &str, value: String| crate::office::xml::put(own, name, &value);
+    let without = |own: &mut Attributes, names: &[&str]| own.retain(|(name, _)| !names.contains(&name.as_str()));
+    if (says.above, says.below, says.line) != (None, None, None) {
+        let whole = otherwise(&block, "w:spacing", |own| {
+            if let Some(above) = says.above { without(own, &["w:beforeLines", "w:beforeAutospacing"]); set(own, "w:before", above.to_string()); }
+            if let Some(below) = says.below { without(own, &["w:afterLines", "w:afterAutospacing"]); set(own, "w:after", below.to_string()); }
+            if let Some(line) = says.line { let (n, rule) = match line { Line::Part(part) => ((u32::from(part) * 240 + 50) / 100, "auto"), Line::Least(high) => (high.into(), "atLeast"), Line::Exact(high) => (high.into(), "exact") }; set(own, "w:line", n.to_string()); set(own, "w:lineRule", rule.into()); }
+        });
+        put(&mut block, "w:spacing", &PARAGRAPH, whole);
+    }
+    if (says.left, says.right, says.first) != (None, None, None) {
+        let twips = |tenths: i16| { let n = i32::from(tenths) * 1440; (n + if n < 0 { -127 } else { 127 }) / 254 };
+        let whole = otherwise(&block, "w:ind", |own| {
+            // What is said in letters would come before it.
+            for (name, other, letters, said) in [("w:left", "w:start", ["w:leftChars", "w:startChars"], says.left), ("w:right", "w:end", ["w:rightChars", "w:endChars"], says.right)] {
+                let Some(said) = said else { continue };
+                without(own, &letters);
+                let name = if value(own, other).is_some() { other } else { name };
+                set(own, name, twips(said).to_string());
+            }
+            if let Some(first) = says.first { without(own, &["w:firstLine", "w:hanging", "w:firstLineChars", "w:hangingChars"]); let n = twips(first); set(own, if n < 0 { "w:hanging" } else { "w:firstLine" }, n.abs().to_string()); }
+        });
+        put(&mut block, "w:ind", &PARAGRAPH, whole);
+    }
+    if let Some(align) = says.align { put(&mut block, "w:jc", &PARAGRAPH, format!("<w:jc w:val=\"{}\"/>", match align { Align::Own | Align::Left => "left", Align::Centre => "center", Align::Right => "right", Align::Both => "both" })); }
+    let switch = |of: &mut Said, order: &[&str], name: &str, on: bool| put(of, name, order, format!("<{name}{}/>", if on { "" } else { " w:val=\"0\"" }));
+    if let Some(page) = says.page { switch(&mut block, &PARAGRAPH, "w:pageBreakBefore", page); }
+    if let Some(bold) = says.bold { for name in ["w:b", "w:bCs"] { switch(&mut words, &WORDS, name, bold); } }
+    if let Some(italic) = says.italic { for name in ["w:i", "w:iCs"] { switch(&mut words, &WORDS, name, italic); } }
+    if says.font.is_some() {
+        let whole = otherwise(&words, "w:rFonts", |own| named(own, &more.typeface));
+        put(&mut words, "w:rFonts", &WORDS, whole);
+    }
+    if let Some(size) = says.size { for name in ["w:sz", "w:szCs"] { put(&mut words, name, &WORDS, format!("<{name} w:val=\"{}\"/>", (size + 5) / 10)); } }
+    if let Some(ink) = says.colour { let [r, g, b] = ink; put(&mut words, "w:color", &WORDS, if ink == [0; 3] { "<w:color w:val=\"auto\"/>".into() } else { format!("<w:color w:val=\"{r:02X}{g:02X}{b:02X}\"/>") }); }
+    const ORDER: [&str; 22] = ["w:name", "w:aliases", "w:basedOn", "w:next", "w:link", "w:autoRedefine", "w:hidden", "w:uiPriority", "w:semiHidden", "w:unhideWhenUsed", "w:qFormat", "w:locked", "w:personal", "w:personalCompose", "w:personalReply", "w:rsid", "w:pPr", "w:rPr", "w:tblPr", "w:trPr", "w:tcPr", "w:tblStylePr"];
+    for (name, all) in [("w:pPr", &block), ("w:rPr", &words)] { if all.is_empty() { drop(&mut style, &[name]); } else { put(&mut style, name, &ORDER, format!("<{name}>{}</{name}>", joined(all))); } }
+    format!("<w:style{}>{}</w:style>", text(&attributes(&tag)), joined(&style))
+}
+
+/// The styles of a file with more said in some of them.
+pub fn restyled(xml: &str, puts: &Puts) -> String {
+    let (mut out, mut from, mut reader) = (String::with_capacity(xml.len()), 0, Reader::new(xml.as_bytes()));
+    while let Some(event) = reader.next() {
+        let Event::Start(tag) = event else { continue };
+        if tag.name != b"w:style" { continue; }
+        let begins = reader.start;
+        if !tag.empty { past(&mut reader, tag.name); }
+        if !matches!(said(&tag, "type"), None | Some("paragraph")) { continue; }
+        let Some(more) = puts.get(&owned(&tag, "styleId")) else { continue };
+        out.extend([&xml[from..begins], &styled(&xml[begins..reader.at()], more)]);
+        from = reader.at();
+    }
+    out.push_str(&xml[from..]);
+    out
+}

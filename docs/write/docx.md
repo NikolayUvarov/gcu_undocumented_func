@@ -19,7 +19,7 @@ The rules are those of `.odt` files:
   written as those bytes.
 - **A paragraph that was changed keeps its style and what it says of itself** (`w:pPr`), and its words what they say of themselves
   (`w:rPr`). Only what has to be different is put in, in the order the schema asks for.
-- **All other parts stay as they are:** the styles, with at most the missing ones added; the lists, with new ones added; pictures,
+- **All other parts stay as they are:** the styles, with at most the missing ones added and those changed whose look was chosen anew; the lists, with new ones added; pictures,
   headers and footers, settings, themes.
 - **What `write` does not edit is kept as a thing in the text** and shown as grey words: fields, frames, shapes, charts,
   formulas, controls, breaks of pages and columns within a paragraph, the ends of sections, tables of contents.
@@ -90,11 +90,29 @@ The rules are those of `.odt` files:
   printer's number of the old size (`w:code`). Sections with other sheets, columns, headers and footers stay as they are.
 - A file without a section gets one at its end.
 
-A new file has the document's paper, Calibri at 11 points, and styles under the names Word gives its own.
+**How the kinds of paragraphs look** (258-APP-0356) is what the styles of the file say, with all they are based on, the file's own
+defaults (`w:docDefaults`) and, below these, Times New Roman at 10 points in single lines:
 
-A paragraph whose style has a font, a size or margins of its own is shown without them, and `write` says so once when the file is
-opened. How a kind of paragraphs was made to look in `write` (258-APP-0355) is not written into the file yet, which is told before the
-save.
+- **Each of the ten kinds has one style there:** the one that most words of that kind have, else the one with Word's name for it. For the
+  body the words outside lists, tables and notes count, and all that have the usual style. A style counts only if it makes the kind by itself.
+- **A font is one of three sorts:** its name tells, or the file's table of fonts (`w:family`, `w:pitch`); the names of a theme's fonts
+  (`w:asciiTheme`) come from the theme. The name itself stays in the file.
+- **What the table holds** is what [format.md](format.md) lists in section 2. Borders, tabs, the room between letters and the like stay in the style
+  and are not shown. Sizes are of half a point there: `write` tells before a save that another one is rounded.
+- **Another look goes into the styles, not into the paragraphs:** the kind's style gets what is different, at its place in the schema's
+  order, and the text keeps its bytes. A font that the file has already for such letters is taken by its name; otherwise it is
+  Times New Roman, Arial or Courier New.
+- **Other styles that are used** follow where they had the same as the kind's one: a second style of the text gets the new size if it had the old one.
+  Styles of cells, notes, headers and footers follow in their letters, but keep their room and their indents; those of items keep
+  their indents.
+- **Whether a list is loose** is seen by the room around its paragraphs, which another look changes. The items keep what they say then, and are
+  not written anew for it.
+- A style that the text names and the file does not have stays missing: a new one gets another identifier.
+
+A new file has the document's paper, and styles under the names Word gives its own, which look as a new document does here.
+
+What a paragraph or its words say themselves (a font, a size, an indent) is not shown yet, and neither is what a style has that is not
+the one of its kind. `write` says once, when the file is opened, how many paragraphs have such looks of their own (258-APP-0357). They stay in the file.
 
 ## 3. Saving
 

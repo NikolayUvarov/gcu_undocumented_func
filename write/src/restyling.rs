@@ -28,7 +28,7 @@ pub fn form(styles: &Styles, sort: usize) -> Form {
     let form = Form::new(format!("All of the kind: {}", SORTS[sort].0)).pick("Letters", font.0, font.1).pick("Colour", inks, ink).pick("Stands", align.0, align.1)
         .tick("Bold", manner.bold).tick("Italic", manner.italic)
         .text("The size, in points:", &points(manner.size))
-        .text("A line: 108 % of what is needed, 14 pt, or 14 pt+", &line(manner.line))
+        .text("A line: 120 % of what is needed, 14 pt, or 14 pt+", &line(manner.line))
         .text("Room above and below, in points:", &rooms(styles, sort))
         .text("How far in, mm: left, right, the first line more", &manner.aside())
         .tick("All as in a new document", false);
