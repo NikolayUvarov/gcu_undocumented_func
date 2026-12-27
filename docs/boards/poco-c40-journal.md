@@ -174,3 +174,33 @@ The reader did not establish card identity across hosts. The lower
 range has not been certified. Reject this candidate even for a smaller
 partition. It was never used in the POCO comparison and explains
 nothing about the fault on the installed card.
+
+## Spare card reader test, 2026-12-27
+
+A separate 15,000 MiB card (15,728,640,000 bytes) in the LEG9 USB
+reader had one FAT32 volume, starting at LBA 31048. Windows reported
+15,648,227,328 data bytes with 8 KiB clusters. The test left the
+partition table and format in place.
+
+From 17:26 to 17:59 in Tashkent, a local PowerShell / .NET test wrote
+3,728 distinct 4 MiB blocks of random data with a block index. The
+reference SHA-256 list stayed on the PC. The writer used 29 files of
+512 MiB and one of 64 MiB, flushing each to disk. After the final
+flush the reader opened the files in reverse order with
+`FILE_FLAG_NO_BUFFERING` and compared each block with its reference.
+
+| Measurement | Result |
+| --- | --- |
+| Data checked | 15,636,365,312 bytes, 99.92% of FAT32 data space |
+| Write including generation and hashing | 1,148.2 seconds, 12.99 MiB/s |
+| Read including verification | 758.8 seconds, 19.65 MiB/s |
+| Mismatches | 0 of 3,728 |
+
+Before the write and after removing only the test files, three passes
+over 72 ranges of 128 KiB agreed within each run. Both FATs matched
+and the boot sector matched its backup. Free space returned to
+15,648,202,752 bytes. Local run log SHA-256
+`787879d17c1f621853bfeb67a2a7462b9317d4f9e0749ad7ea45a597dcc97644`.
+This qualifies a candidate for the comparison in MOB-0079. Unallocated
+space outside the volume, persistence across power loss, the JR510
+controller and booting MIND were outside this test.
