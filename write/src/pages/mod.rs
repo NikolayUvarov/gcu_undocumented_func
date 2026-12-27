@@ -27,12 +27,14 @@ pub struct Sheet { pub width: i32, pub height: i32, pub left: i32, pub right: i3
 
 /// 20ths of a point, as Word's files have them.
 pub const fn twips(n: i32) -> i32 { (n as i64 * POINT as i64 / 20) as i32 }
+/// Tenths of a millimetre.
+pub const fn long(tenths: i32) -> i32 { (tenths as i64 * 72 * POINT as i64 / 254) as i32 }
 
 impl Default for Sheet { fn default() -> Self { Self::of(&Paper::default()) } }
 
 impl Sheet {
     pub fn of(paper: &Paper) -> Self {
-        let length = |tenths: u16| (i64::from(tenths) * 72 * i64::from(POINT) / 254) as i32;
+        let length = |tenths: u16| long(tenths.into());
         let [top, right, bottom, left] = paper.margins.map(length);
         Self { width: length(paper.wide), height: length(paper.high), left, right, top, bottom }
     }

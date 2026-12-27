@@ -29,8 +29,13 @@ pub struct Shown { pub at: usize, pub wide: i32, pub high: i32, pub thing: Id }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Line { pub from: usize, pub to: usize, pub x: i32, pub wide: i32, pub hyphen: bool, pub spaced: bool, pub up: i32, pub down: i32 }
 
+/// The room a paragraph is set in, from `x` on and so wide, and how far its lines are from its left, its right, and the first one
+/// from the others.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Stand { pub x: i32, pub wide: i32, pub left: i32, pub right: i32, pub first: i32 }
+
 /// A paragraph's characters, which are not all of those in the document: `at` says at which byte of its text each stands.
-pub struct Text { pub paragraph: usize, /** The bytes of its text. */ pub bytes: usize, pub style: Style, pub fixed: bool, pub chars: Vec<char>, pub at: Vec<u32>, /** Characters with something unseen before them, and the byte that begins at. */ pub begins: Vec<(usize, u32)>, after: u32, dresses: Vec<(usize, Dress)>, /** Some of its words have letters or a size of their own. */ varied: bool, pub pictures: Vec<Shown>, /** The notes named, and by which character. */ pub notes: Vec<(usize, Id)>, pub lines: Vec<Line>, /** The glyphs its lines were made of. */ sets: Vec<Set> }
+pub struct Text { pub paragraph: usize, /** The bytes of its text. */ pub bytes: usize, pub style: Style, pub fixed: bool, pub chars: Vec<char>, pub at: Vec<u32>, /** Characters with something unseen before them, and the byte that begins at. */ pub begins: Vec<(usize, u32)>, after: u32, dresses: Vec<(usize, Dress)>, /** Some of its words have letters or a size of their own. */ varied: bool, pub pictures: Vec<Shown>, /** The notes named, and by which character. */ pub notes: Vec<(usize, Id)>, pub lines: Vec<Line>, pub stand: Stand, /** The glyphs its lines were made of. */ sets: Vec<Set> }
 
 impl Text {
     /// `room`: how wide it may be, which a picture is made to fit in.
@@ -38,7 +43,7 @@ impl Text {
         let paragraph = &set.document.paragraphs[nth];
         let style = Style::of(&set.document.styles, paragraph, small);
         let count = paragraph.text().len();
-        let mut text = Self { paragraph: nth, bytes: count, style, fixed: paragraph.kind == Kind::Code, chars: Vec::with_capacity(count), at: Vec::with_capacity(count), begins: Vec::new(), after: 0, dresses: Vec::new(), varied: false, pictures: Vec::new(), notes: Vec::new(), lines: Vec::new(), sets: Vec::new() };
+        let mut text = Self { paragraph: nth, bytes: count, style, fixed: paragraph.kind == Kind::Code, chars: Vec::with_capacity(count), at: Vec::with_capacity(count), begins: Vec::new(), after: 0, dresses: Vec::new(), varied: false, pictures: Vec::new(), notes: Vec::new(), lines: Vec::new(), stand: Stand::default(), sets: Vec::new() };
         let mut tags = 0;
         for (range, mut look) in paragraph.rich.spans() {
             look.marks |= tags;

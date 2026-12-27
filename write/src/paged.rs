@@ -1,6 +1,7 @@
 //! `write`'s screen while the document is seen as its pages (258-APP-0344): the desk is drawn into dots that the program
 //! gives, under the menus and the dialogs, which stay cells. No system calls: tested on the host by tests/write_screen_host.rs.
 use crate::desk::drawing::{Paper, DAY, NIGHT};
+use crate::desk::ruler::{Grip, Moved, Pull, HIGH};
 use crate::desk::{Chosen, Desk, Talks, Zoom};
 use crate::doc::*;
 use crate::editing::Place;
@@ -20,9 +21,13 @@ const MARK: u32 = 0x5A00_0000;
 /// Whether the pages are seen where this cell is.
 pub fn clear(cell: Cell) -> bool { cell.ch == ' ' && cell.style.fg == MARK }
 
-/// A picture whose handle is held: the picture, whether it is a handle at its left, and where it was taken.
-#[derive(Clone, Copy)]
-pub(crate) struct Held { chosen: Chosen, left: bool, from: i32, width: u8 }
+/// What the mouse holds, and where it took it.
+pub(crate) enum Held {
+    /** A picture's handle: whether it is one at its left. */ Picture { chosen: Chosen, left: bool, from: i32, width: u8 },
+    /** What is moved across the page, taken at a dot of the pages or, with none, on the ruler; whether it went anywhere, and what it makes of the document. */ Pull { pull: Pull, from: i32, page: Option<(i32, i32)>, went: bool, moved: Option<Moved> },
+}
+/// Fewer rows of pages have no ruler above them.
+const ROWS: usize = 6;
 
 impl Screen {
     /// Whether the document is seen as its pages now.
@@ -31,6 +36,9 @@ impl Screen {
 
     /// The colour beside the sheets.
     pub fn ground(&self) -> u32 { self.paper().ground }
+
+    /// How many dots of the pages the ruler takes.
+    pub fn ruler(&self) -> usize { if self.settings.ruler && self.area.h >= ROWS { HIGH } else { 0 } }
 
     // The desk for the document as it is now, in so many dots.
     fn lays(&mut self, size: (usize, usize)) {
@@ -49,12 +57,13 @@ impl Screen {
         let (strip, bar) = (self.strip(page.w), page.right().saturating_sub(1));
         let page = Rect::new(page.x, page.y, page.w.saturating_sub(1 + strip).max(1), page.h);
         self.area = page;
-        self.lays((page.w * CELL.0, page.h * CELL.1));
+        let ruler = self.ruler();
+        self.lays((page.w * CELL.0, page.h * CELL.1 - ruler));
         grid.fill(page, ' ', Style::new(MARK, self.ground()));
         let all = self.talks().to_vec();
         let lines = self.desk.as_mut().map_or(Vec::new(), |desk| if strip > 0 { desk.lines_of(&self.editor, &all) } else { Vec::new() });
-        let seen: Vec<(Id, usize)> = lines.iter().map(|(id, y)| (*id, *y as usize / CELL.1)).collect();
-        let thread = self.draw_cards(grid, Rect::new(page.right(), page.y, strip, page.h), &seen, Style::new(inks.signs, self.ground())).map(|(row, hue)| ((row - page.y) * CELL.1 + CELL.1 / 2, hue));
+        let seen: Vec<(Id, usize)> = lines.iter().map(|(id, y)| (*id, (*y as usize + ruler) / CELL.1)).collect();
+        let thread = self.draw_cards(grid, Rect::new(page.right(), page.y, strip, page.h), &seen, Style::new(inks.signs, self.ground())).map(|(row, hue)| (((row - page.y) * CELL.1 + CELL.1 / 2).saturating_sub(ruler), hue));
         self.sheet_talks = Talks { tints: self.tints(), thread };
         let Some(desk) = &mut self.desk else { return };
         // How far one is, in the last column.
@@ -68,11 +77,15 @@ impl Screen {
 
     /// Draws the pages, if they are others than those drawn last or are to be drawn `anew`; whether it did.
     pub fn paint(&mut self, to: &mut Dots, anew: bool) -> bool {
-        let (night, caret, paper) = (self.settings.night, !self.asks(), self.paper());
+        let (night, caret, paper, ruler) = (self.settings.night, !self.asks(), self.paper(), self.ruler());
         let Some(desk) = &mut self.desk else { return false };
         let mut words = if self.settings.spelling { Some(&mut self.spelling) } else { None };
         let changed = desk.changed(&self.editor, night, caret, words.as_deref(), &self.sheet_talks);
-        if changed || anew { desk.draw(&self.editor, to, paper, caret, words.as_deref_mut(), &self.sheet_talks); }
+        if changed || anew {
+            let (above, pages) = to.dots.split_at_mut(ruler * to.width);
+            desk.draw(&self.editor, &mut Dots { dots: pages, width: to.width, height: to.height - ruler }, paper, caret, words.as_deref_mut(), &self.sheet_talks);
+            if ruler > 0 { desk.rule(&self.editor, &mut Dots { dots: above, width: to.width, height: ruler }, paper); }
+        }
         changed || anew
     }
 
@@ -152,8 +165,8 @@ impl Screen {
         self.dot = dot;
         self.points(dot.0 / CELL.0, dot.1 / CELL.1, buttons, wheel, across)
     }
-    // The dot on the pages.
-    fn on_sheets(&self) -> (i32, i32) { let (x, y, ..) = self.area_dots(); (self.dot.0 as i32 - x as i32, self.dot.1 as i32 - y as i32) }
+    // The dot on the pages; one above them is on the ruler.
+    fn on_sheets(&self) -> (i32, i32) { let (x, y, ..) = self.area_dots(); (self.dot.0 as i32 - x as i32, self.dot.1 as i32 - (y + self.ruler()) as i32) }
 
     pub(crate) fn wheels(&mut self, wheel: i32, across: i32) -> Outcome {
         if wheel != 0 && self.modifiers & MOD_CTRL != 0 { return self.zooms(if wheel < 0 { Size::Larger } else { Size::Smaller }); }
@@ -167,16 +180,23 @@ impl Screen {
     /// The place under the mouse.
     pub(crate) fn sheet_place(&mut self) -> Option<Place> { let (x, y) = self.on_sheets(); self.desk.as_mut()?.place(&self.editor, x, y) }
 
-    /// A press on something else than the text: a handle of a picture, an item's box, or a picture.
+    /// A press on something else than the text: the ruler, a handle of a picture, an item's box, a picture, or a line between a
+    /// table's columns.
     pub(crate) fn press_sheet(&mut self) -> Option<Outcome> {
         let (x, y) = self.on_sheets();
+        let ruler = self.ruler() as i32;
         let desk = self.desk.as_mut()?;
+        if y < 0 {
+            self.held = desk.grip(&self.editor, x, y + ruler).map(|pull| Held::Pull { pull, from: x, page: None, went: false, moved: None });
+            return Some(Outcome::Ignored);
+        }
         if let Some((chosen, left)) = desk.handle(&self.editor, x, y) {
             let width = desk.sized(&chosen, 0, left);
-            self.held = Some(Held { chosen, left, from: x, width });
+            self.held = Some(Held::Picture { chosen, left, from: x, width });
             return Some(Outcome::Ignored);
         }
         if let Some(paragraph) = desk.box_at(&self.editor, x, y) { return self.editor.tick_of(paragraph).ok().map(|()| Outcome::Redraw); }
+        if let Some(pull) = desk.edge_at(&self.editor, x, y) { self.held = Some(Held::Pull { pull, from: x, page: Some((x, y)), went: false, moved: None }); return Some(Outcome::Ignored); }
         let place = desk.picture_at(&self.editor, x, y)?;
         if self.modifiers & (MOD_SHIFT | MOD_CTRL) != 0 { return None; }
         // One more press on it asks what it is to be.
@@ -187,26 +207,59 @@ impl Screen {
         Some(Outcome::Redraw)
     }
 
-    /// The mouse goes on with a handle that is held.
+    /// The mouse goes on with what is held.
     pub(crate) fn draws_handle(&mut self) -> Outcome {
         let (x, _) = self.on_sheets();
+        let fine = self.modifiers & MOD_SHIFT != 0;
         let (Some(held), Some(desk)) = (&mut self.held, &mut self.desk) else { return Outcome::Ignored };
-        let width = desk.sized(&held.chosen, x - held.from, held.left);
-        if width == held.width { return Outcome::Ignored; }
-        held.width = width;
-        desk.sizing = Some(desk.wide_of(width));
-        self.say(true, alloc::format!("{width}% of the text's width"));
+        let words = match held {
+            Held::Picture { chosen, left, from, width } => {
+                let now = desk.sized(chosen, x - *from, *left);
+                if now == *width { return Outcome::Ignored; }
+                *width = now;
+                desk.sizing = Some(desk.wide_of(now));
+                alloc::format!("{now}% of the text's width")
+            }
+            Held::Pull { pull, from, went, moved, .. } => {
+                // A hand that only presses moves a little too.
+                if !*went && (x - *from).abs() < 2 { return Outcome::Ignored; }
+                let was = (core::mem::replace(went, true), desk.guide);
+                *moved = desk.pulls(pull, x - *from, fine);
+                if was == (true, desk.guide) { return Outcome::Ignored; }
+                pull.told(moved.as_ref())
+            }
+        };
+        self.say(true, words);
         Outcome::Redraw
     }
-    /// It is let go: the picture gets the size it was drawn to; or it stays as it was.
+    /// It is let go: the document gets what was made of it; or it stays as it was.
     pub(crate) fn leaves_handle(&mut self, takes: bool) -> Option<Outcome> {
         let held = self.held.take()?;
-        let sized = self.desk.as_mut().and_then(|desk| desk.sizing.take());
+        let sized = self.desk.as_mut().and_then(|desk| { desk.guide = None; desk.sizing.take() });
         self.notice = None;
-        if !takes || sized.is_none() { return Some(Outcome::Redraw); }
-        let Some(Thing::Image { from, words, title, .. }) = self.editor.document.get(held.chosen.thing).cloned() else { return Some(Outcome::Redraw) };
-        let done = self.editor.set_image(Thing::Image { from, words, title, width: held.width });
-        Some(self.told(done))
+        match held {
+            _ if !takes => Some(Outcome::Redraw),
+            Held::Picture { chosen, width, .. } => {
+                if sized.is_none() { return Some(Outcome::Redraw); }
+                let Some(Thing::Image { from, words, title, .. }) = self.editor.document.get(chosen.thing).cloned() else { return Some(Outcome::Redraw) };
+                let done = self.editor.set_image(Thing::Image { from, words, title, width });
+                Some(self.told(done))
+            }
+            Held::Pull { moved: Some(moved), pull, .. } => {
+                let words = pull.told(Some(&moved));
+                let done = match moved { Moved::Paper(paper) => self.papered(paper), Moved::Stand(stand) => self.editor.stand(stand), Moved::Spread(nth, depth, spread) => self.editor.spread_at(nth, depth, spread) };
+                if done.is_ok() { self.say(true, words); }
+                Some(self.told(done))
+            }
+            Held::Pull { went: true, .. } => Some(Outcome::Redraw),
+            // A press alone: beside a line of a table the cursor goes there, on the ruler the numbers are asked for.
+            Held::Pull { page: Some((x, y)), .. } => {
+                if let Some(place) = self.desk.as_mut().and_then(|desk| desk.place(&self.editor, x, y)) { self.editor.go(place, self.modifiers & MOD_SHIFT != 0); }
+                self.follows(false);
+                Some(Outcome::Redraw)
+            }
+            Held::Pull { pull, .. } => Some(self.ask(match pull.grip { Grip::Margin(_) => Asked::Sheet, Grip::Edge(_) => Asked::Spread, _ => Asked::Stand })),
+        }
     }
 }
 

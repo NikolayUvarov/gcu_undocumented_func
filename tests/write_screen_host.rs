@@ -180,6 +180,8 @@ mod restyled;
 mod places;
 #[path = "write_widths.rs"]
 mod widths;
+#[path = "write_ruler.rs"]
+mod ruled;
 #[path = "write_random.rs"]
 mod random;
 #[path = "../write/src/tables.rs"]
@@ -702,6 +704,7 @@ fn sheets(s: &mut Screen, cols: usize, rows: usize) -> (Vec<u32>, usize, bool) {
 /// Where the cursor's line is in the picture of the pages: the dots that go when the cursor is taken away.
 fn caret(s: &mut Screen) -> Option<(usize, usize)> {
     let (_, _, w, h) = { draw(s, 100, 40); s.area_dots() };
+    let h = h - s.ruler();
     let desk = s.desk.as_mut().unwrap();
     let mut make = |cursor| { let mut dots = vec![0; w * h]; desk.draw(&s.editor, &mut faces::Dots { dots: &mut dots, width: w, height: h }, desk::drawing::DAY, cursor, None, &desk::Talks::default()); dots };
     let (with, without) = (make(true), make(false));
@@ -739,15 +742,17 @@ fn the_pages_are_seen_and_written_in() {
     s.editor.go(Place { paragraph: 0, at: 6 }, false);
     let (x, y) = caret(&mut s).unwrap();
     s.key(key(KEY_END, MOD_CTRL));
-    let click = |s: &mut Screen, x: usize, y: usize| { s.pointer_dot((x, y + 16), POINTER_LEFT, 0, 0); s.pointer_dot((x, y + 16), 0, 0, 0); };
+    // The pages are under the title and the ruler.
+    let top = 16 + s.ruler();
+    let click = |s: &mut Screen, x: usize, y: usize| { s.pointer_dot((x, y + top), POINTER_LEFT, 0, 0); s.pointer_dot((x, y + top), 0, 0, 0); };
     click(&mut s, x, y);
     assert_eq!(s.editor.cursor(), Place { paragraph: 0, at: 6 });
     click(&mut s, x, y);
     assert_eq!(chosen(&s), "two");
     press(&mut s, KEY_HOME);
-    s.pointer_dot((x, y + 16), POINTER_LEFT, 0, 0);
-    s.pointer_dot((x + 300, y + 16), POINTER_LEFT, 0, 0);
-    s.pointer_dot((x + 300, y + 16), 0, 0, 0);
+    s.pointer_dot((x, y + top), POINTER_LEFT, 0, 0);
+    s.pointer_dot((x + 300, y + top), POINTER_LEFT, 0, 0);
+    s.pointer_dot((x + 300, y + top), 0, 0, 0);
     assert_eq!(chosen(&s), "wo three");
     // The keys go along the lines of the page.
     press(&mut s, KEY_DOWN);
@@ -772,7 +777,7 @@ fn the_pages_are_seen_and_written_in() {
     s.key(letter('-', MOD_CTRL));
     menu(&mut s, "View", "Pages: a whole");
     sheets(&mut s, 100, 40);
-    assert!(said(&mut s).contains("ZOOM=5"), "{}", said(&mut s));
+    assert!(said(&mut s).contains("ZOOM=49"), "{}", said(&mut s));
     // A menu and a dialog are over them, and the pages are drawn whole under it.
     press(&mut s, f(9));
     sheets(&mut s, 100, 40);
@@ -783,7 +788,7 @@ fn the_pages_are_seen_and_written_in() {
     // Another file is seen as the one before it.
     opens(&mut s, LETTER.as_bytes(), "ram:b.md");
     sheets(&mut s, 100, 40);
-    assert!(s.pages() && said(&mut s).contains("ZOOM=5"), "{}", said(&mut s));
+    assert!(s.pages() && said(&mut s).contains("ZOOM=49"), "{}", said(&mut s));
     // While nothing else is done the pages are counted.
     opens(&mut s, "A paragraph.\n\n".repeat(3000).as_bytes(), "ram:c.md");
     menu(&mut s, "View", "Pages: the text");
@@ -866,6 +871,7 @@ fn a_picture_is_drawn_larger() {
     opens(&mut s, b"---\nwrite: 2\n---\n\nwords ![](cat.png){width=50%} more\n", "ram:a.md");
     sheets(&mut s, 100, 50);
     let (_, top, wide, _) = s.area_dots();
+    let top = top + s.ruler();
     // The picture is where a press takes it alone.
     let (x, y) = (0..wide / 8).flat_map(|x| [(x * 8, 260)]).find(|&(x, y)| s.desk.as_mut().unwrap().picture_at(&s.editor, x as i32, y).is_some()).unwrap();
     let press_at = |s: &mut Screen, x: i32, y: i32| s.pointer_dot((x as usize, y as usize + top), POINTER_LEFT, 0, 0);
@@ -1459,7 +1465,7 @@ fn how_the_user_has_it_stays() {
     let night = wide(&mut s);
     assert_ne!(paper, night);
     assert_eq!(keep(&mut s, 0, &mut own).told, ["SETTINGS WRITTEN"]);
-    assert_eq!(own.files["settings"], b"colours = night\nwidth = whole\ntexts = kept\nspelling = marked\ncomments = shown\n");
+    assert_eq!(own.files["settings"], b"colours = night\nwidth = whole\ntexts = kept\nspelling = marked\ncomments = shown\nruler = shown\n");
     let mut s = run("text", "ram:a.md", 2);
     assert!(keep(&mut s, 0, &mut own).shown);
     assert_eq!((wide(&mut s), &s.settings), (night, &settings::Settings { night: true, wide: true, texts: true, ..Default::default() }));
@@ -1647,7 +1653,7 @@ fn any_keys_on_any_screen() {
                 6..=10 => { let (code, mods) = (KEY_ENTER + dice.roll(26) as u16, *dice.one(&[0, 0, 0, MOD_SHIFT, MOD_CTRL, MOD_ALT, MOD_SHIFT | MOD_CTRL])); log.push(format!("key {code}+{mods}")); s.key(key(code, mods)) }
                 11 => { let (menu, y) = (dice.roll(8), dice.roll(18)); log.push(format!("menu {menu} {y}")); s.menu.open = true; s.menu.menu = menu; s.menu.item = y % s.menu.items[menu].len(); press(&mut s, KEY_ENTER) }
                 12 => { let item = dice.roll(3); log.push(format!("comment {item}")); s.review(item); typed(&mut s, *dice.one(&["why", "a longer one, of more words than a card is wide", ""])); s.key(key(KEY_ENTER, 0)) }
-                _ => { let (x, y, buttons, wheel) = (dice.roll(size.0 + 2), dice.roll(size.1 + 2), dice.roll(2) as u8, if dice.roll(5) == 0 { dice.roll(7) as i32 - 3 } else { 0 }); log.push(format!("mouse {x},{y} {buttons} {wheel}")); s.pointer(x, y, buttons, wheel) }
+                _ => { let (x, y, buttons, wheel) = (dice.roll(size.0 + 2), if dice.roll(4) == 0 { 1 } else { dice.roll(size.1 + 2) }, dice.roll(2) as u8, if dice.roll(5) == 0 { dice.roll(7) as i32 - 3 } else { 0 }); log.push(format!("mouse {x},{y} {buttons} {wheel}")); s.pointer(x, y, buttons, wheel) }
             };
             // What the program does with it.
             match outcome {

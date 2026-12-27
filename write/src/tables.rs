@@ -173,14 +173,21 @@ impl Editor {
     }
     /// The table at the cursor spread out so; the widths are those of all its columns, or none.
     pub fn spread_out(&mut self, spread: Spread) -> Done {
-        let Some((table, _)) = self.apart() else { return Err("The cursor is in no table") };
-        if !spread.columns.is_empty() && spread.columns.len() != usize::from(table.size().1) { return Err("The table has another number of columns"); }
+        let nth = self.selected.cursor.paragraph;
+        let Some((depth, _)) = self.cell(nth) else { return Err("The cursor is in no table") };
+        self.spread_at(nth, depth, spread)
+    }
+    /// The same for the table whose cell at `depth` a paragraph stands in.
+    pub fn spread_at(&mut self, nth: usize, depth: usize, spread: Spread) -> Done {
+        let range = self.table(nth, depth);
+        let count = self.document.paragraphs[range.clone()].iter().filter_map(|p| match p.within.get(depth) { Some(Frame::Cell(cell)) => Some(usize::from(cell.column + cell.across)), _ => None }).max().unwrap_or(0);
+        if !spread.columns.is_empty() && spread.columns.len() != count { return Err("The table has another number of columns"); }
         let Some(spread) = spread.sound() else { return Err("A column is 1 to 1000 mm wide, or 1 to 100 %") };
         let selected = self.selected;
         self.step(|editor| {
             let id = editor.document.spreads(spread);
-            let by = editor.document.paragraphs[table.range.clone()].iter().cloned().map(|mut p| { if let Some(Frame::Cell(cell)) = p.within.get_mut(table.depth) { cell.spread = id; } p.origin = None; p }).collect();
-            editor.put(table.range, by);
+            let by = editor.document.paragraphs[range.clone()].iter().cloned().map(|mut p| { if let Some(Frame::Cell(cell)) = p.within.get_mut(depth) { cell.spread = id; } p.origin = None; p }).collect();
+            editor.put(range, by);
             editor.selected = selected;
             Ok(())
         })

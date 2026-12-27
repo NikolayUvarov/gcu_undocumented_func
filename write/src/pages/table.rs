@@ -14,16 +14,19 @@ const ASIDE: i32 = twips(108);
 const ABOVE: i32 = 3 * POINT;
 /// How near to the paper's edges a table may come that stands out into the margins: 5 mm.
 const EDGE: i32 = long(50);
-/// Tenths of a millimetre.
-const fn long(tenths: i32) -> i32 { (tenths as i64 * 72 * POINT as i64 / 254) as i32 }
 
 /// A cell with its place among the rows of its band.
 #[derive(Clone)]
 pub struct Boxed { pub cell: Cell, pub row: usize, pub down: usize, pub x: i32, pub wide: i32, pub pieces: Vec<Piece> }
 
+/// The columns of a table: the paragraph it begins with and which of its containers it is, the columns' edges, and between which
+/// two places the table has room; `x`: where it would begin that is not set in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Columns { pub first: usize, pub depth: usize, pub edges: Vec<i32>, pub x: i32, pub room: [i32; 2] }
+
 /// Rows of a table that cells of several rows join; mostly it is one row.
 #[derive(Clone)]
-pub struct Band { pub rows: Vec<i32>, pub cells: Vec<Boxed>, pub head: bool, /** The rows of the table's head, which every page of it begins with. */ pub heads: Option<Rc<Vec<Piece>>> }
+pub struct Band { pub rows: Vec<i32>, pub cells: Vec<Boxed>, pub columns: Rc<Columns>, pub head: bool, /** The rows of the table's head, which every page of it begins with. */ pub heads: Option<Rc<Vec<Piece>>> }
 
 fn high(pieces: &[Piece]) -> i32 { pieces.iter().map(|piece| piece.high).sum() }
 
@@ -79,7 +82,7 @@ impl Band {
         }
         if !any { return None; }
         if !left { rest.clear(); }
-        let mut other = Band { rows: alloc::vec![0; self.rows.len() - begins], cells: rest, head: self.head, heads: self.heads.clone() };
+        let mut other = Band { rows: alloc::vec![0; self.rows.len() - begins], cells: rest, columns: self.columns.clone(), head: self.head, heads: self.heads.clone() };
         (self.rows, self.cells) = (alloc::vec![0; cut], first);
         self.settle();
         other.settle();
@@ -127,7 +130,7 @@ impl Piece {
 
 /// A table that is set row by row.
 #[derive(Clone)]
-pub struct Table { cells: Rc<[(Cell, Range<usize>)]>, at: usize, depth: usize, /** The columns' edges. */ edges: Rc<[i32]>, sides: Vec<Side>, small: bool, heads: Option<Rc<Vec<Piece>>>, begun: Vec<Piece>, end: usize }
+pub struct Table { cells: Rc<[(Cell, Range<usize>)]>, at: usize, columns: Rc<Columns>, sides: Vec<Side>, small: bool, heads: Option<Rc<Vec<Piece>>>, begun: Vec<Piece>, end: usize }
 
 fn cells(set: &Setting, range: Range<usize>, depth: usize) -> (Vec<(Cell, Range<usize>)>, usize) {
     let paragraphs = &set.document.paragraphs;
@@ -173,6 +176,7 @@ impl Table {
     /// into the margins of the paper.
     #[allow(clippy::too_many_arguments)]
     pub fn new(set: &Setting, range: Range<usize>, depth: usize, sides: &[Side], x: i32, wide: i32, small: bool, out: bool, fonts: &mut Fonts) -> Self {
+        let first = range.start;
         let (cells, end) = cells(set, range, depth);
         let (spread, mut widths) = spread(set, &cells, wide);
         let sheet = &set.sheet;
@@ -187,9 +191,10 @@ impl Table {
             for own in &mut widths { *own = ((*own as i64 * (to - from) as i64 / whole as i64) as i32).max(1); }
             whole = widths.iter().sum();
         }
+        let begins = x;
         let x = match spread.align { Align::Centre => x + (wide - whole) / 2, Align::Right => x + wide - whole, _ => x + indent }.min(to - whole).max(from);
         let edges = core::iter::once(x).chain(widths.iter().scan(x, |x, wide| { *x += wide; Some(*x) })).collect();
-        Self { cells: cells.into(), at: 0, depth, edges, sides: sides.to_vec(), small, heads: None, begun: Vec::new(), end }
+        Self { cells: cells.into(), at: 0, columns: Rc::new(Columns { first, depth, edges, x: begins, room: [from, to] }), sides: sides.to_vec(), small, heads: None, begun: Vec::new(), end }
     }
     pub fn end(&self) -> usize { self.end }
 
@@ -211,13 +216,14 @@ impl Table {
         while let Some((cell, _)) = self.cells.get(last).filter(|(cell, _)| cell.row < below) { below = below.max(cell.row + cell.down.max(1) as u32); last += 1; }
         let cells = self.cells[self.at..last].iter().map(|(cell, range)| {
             let from = cell.column as usize;
-            let (left, right) = (self.edges[from], self.edges[(from + cell.across.max(1) as usize).min(self.edges.len() - 1)]);
+            let edges = &self.columns.edges;
+            let (left, right) = (edges[from], edges[(from + cell.across.max(1) as usize).min(edges.len() - 1)]);
             let aside = ASIDE.min((right - left) / 4);
-            let place = Place { range: range.clone(), depth: self.depth + 1, x: left + aside, wide: (right - left - 2 * aside).max(POINT), small: self.small, align: cell.align };
+            let place = Place { range: range.clone(), depth: self.columns.depth + 1, x: left + aside, wide: (right - left - 2 * aside).max(POINT), small: self.small, align: cell.align };
             Boxed { cell: *cell, row: (cell.row - top) as usize, down: cell.down.max(1) as usize, x: left, wide: right - left, pieces: Flow::whole(set, place, fonts) }
         }).collect();
         self.at = last;
-        let mut band = Band { rows: alloc::vec![0; (below - top) as usize], cells, head, heads: None };
+        let mut band = Band { rows: alloc::vec![0; (below - top) as usize], cells, columns: self.columns.clone(), head, heads: None };
         band.settle();
         if !head && !self.begun.is_empty() { self.heads = Some(Rc::new(core::mem::take(&mut self.begun))); }
         band.heads = self.heads.clone();

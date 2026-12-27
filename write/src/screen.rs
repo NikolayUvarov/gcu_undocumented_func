@@ -59,10 +59,10 @@ const INSERT: [&str; 7] = ["Link  F8", "Picture  Shift+F8", "Table", "Footnote  
 const WORDS: [&str; 12] = ["Bold  Ctrl+B", "Italic  Ctrl+I", "Underlined  Alt+U", "Struck  Alt+S", "Code  Alt+C", "Raised", "Lowered", "Colours and letters", "All looks  F2", "Larger  Alt+.", "Smaller  Alt+,", "Plain again  Ctrl+Space"];
 const PARAGRAPH: [&str; 19] = ["Kind  F6", "List with bullets  Ctrl+L", "Numbered list  Alt+L", "List with boxes  Alt+B", "Tick the box  Alt+X", "Quote  Alt+Q", "Under the item before  Tab", "Out again  Shift+Tab", "As the page has it", "Left", "Middle", "Right", "From edge to edge", "Room, lines, indents  Shift+F6", "Farther in  Alt+I", "Less far in  Alt+O", "Begins a page", "What the code is in", "How each kind looks  Shift+F2"];
 const TABLE: [&str; 16] = ["New table", "Row above", "Row below", "Column before", "Column after", "Take rows out", "Take columns out", "Take the table out", "Join the cells selected", "Part the cell again", "A head or none", "Column: left", "Column: middle", "Column: right", "Column: as usual", "Widths, where it stands  Alt+T"];
-const VIEW: [&str; 15] = ["Headings  F5", "Follow the link or note  F11", "Pages / text  Ctrl+P", "Pages larger  Ctrl +", "Pages smaller  Ctrl -", "Pages: the text's width", "Pages: the sheet's width", "Pages: a whole sheet", "Paper / night", "Text: narrow / whole width", "Unknown words: marked / not", "Not saved: kept / not kept", "Keys  F1", "About this place", "The paper and its margins"];
+const VIEW: [&str; 16] = ["Headings  F5", "Follow the link or note  F11", "Pages / text  Ctrl+P", "Pages larger  Ctrl +", "Pages smaller  Ctrl -", "Pages: the text's width", "Pages: the sheet's width", "Pages: a whole sheet", "Paper / night", "Text: narrow / whole width", "Unknown words: marked / not", "Not saved: kept / not kept", "Keys  F1", "About this place", "The paper and its margins", "Ruler: shown / hidden"];
 const ITEMS: [&[&str]; 8] = [&FILE, &EDIT, &INSERT, &WORDS, &PARAGRAPH, &TABLE, &VIEW, &REVIEW];
 const KEYS: KeyBars<'static> = KeyBars { plain: ["Help", "Looks", "Open", "Save", "Heads", "Kind", "Find", "Link", "Menu", "Quit"], shift: ["Spelling", "Styles", "", "Save as", "Comment", "Room", "Next", "Picture", "", ""], ctrl: ["", "", "", "", "Pages", "", "Replace", "", "", ""], alt: ["", "", "", "", "", "", "Before", "", "", ""] };
-const HELP: [&str; 30] = [
+const HELP: [&str; 31] = [
     "Type as on paper. Enter: a new paragraph. Shift+Enter: a new line in the same one",
     "At the beginning of a line and a space after: # to ###### a heading, - or * a",
     "list, 1. a numbered one, [ ] a box, > a quote. Enter in an empty item ends the list",
@@ -87,6 +87,7 @@ const HELP: [&str; 30] = [
     "F3 open, F4 save, Shift+F4 under another name. F9: menu. F10: quit",
     "Ctrl+P: the pages as on paper, or the text. Ctrl and +, -, the wheel: their size",
     "A picture on its page is taken by a press and made larger by its corners",
+    "The ruler: margins, indents, a table's columns are moved; a press asks for numbers",
     "The mouse: a press puts the cursor, a drag selects, one more press on the same",
     "place takes the word, then the paragraph; a press on a box ticks it",
     "Files are .docx, as Word has them, .odt, or Markdown, .md. What Markdown has no",
@@ -118,7 +119,7 @@ pub(crate) enum Dialog { Help, Form(Asked, Form), /** A word that is in no dicti
 struct Asking { regex: Regex, with: Replacement, done: usize, button: usize, /** Where it ends, in bytes from the end of the paragraph there. */ last: Option<(usize, usize)> }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Drag { No, Text, Bar, /** A picture's handle. */ Handle }
+enum Drag { No, Text, Bar, /** A picture's handle, or what is moved across the page. */ Handle }
 
 pub struct Screen {
     pub editor: Editor,
@@ -515,6 +516,7 @@ impl Screen {
             }
             (6, 12) => { self.dialog = Some(Dialog::Help); return Outcome::Redraw; }
             (6, 14) => return self.ask(Asked::Sheet),
+            (6, 15) => { self.setting(|settings| settings.ruler = !settings.ruler); return Outcome::Redraw; }
             (7, item) => return self.review(item),
             _ => { let mut lines = alloc::vec![self.place_in_words()]; let look = self.look_in_words(false); if !look.is_empty() { lines.push(look); } let styles = &self.editor.document.styles; let sort = sort(self.editor.here()); lines.push(format!("{}: {}", SORTS[sort].0, styles.of(sort).told(colour_name))); lines.push(format!("Paper: {}", self.editor.document.paper.told())); self.dialog = Some(Dialog::Told("Here", lines)); return Outcome::Redraw; }
         };
@@ -672,8 +674,7 @@ impl Screen {
                 let Some(margins) = Paper::margined(form.typed(3)).or_else(|| number(form.typed(3).trim()).map(|one| [one; 4])) else { wrong!("margins are four numbers, or one") };
                 paper.margins = margins;
                 let Some(paper) = paper.sound() else { wrong!("25.4 mm of text each way; no side over 1200 mm") };
-                let docx = self.editor.document.source.format == Format::Docx;
-                let done = self.editor.turned(paper, &|kept| if docx && kept.what == "section" { crate::docx::section::papered(&kept.file, &was, &paper) } else { None });
+                let done = self.papered(paper);
                 if paper != was { self.say(true, format!("The paper: {}", paper.told())); }
                 done
             }
@@ -689,6 +690,12 @@ impl Screen {
             }
         };
         self.told(done)
+    }
+
+    /// Another paper for the document, and for the sections of a file that had the one before.
+    pub(crate) fn papered(&mut self, paper: Paper) -> Done {
+        let (was, docx) = (self.editor.document.paper, self.editor.document.source.format == Format::Docx);
+        self.editor.turned(paper, &|kept| if docx && kept.what == "section" { crate::docx::section::papered(&kept.file, &was, &paper) } else { None })
     }
 
     // --- Files ---

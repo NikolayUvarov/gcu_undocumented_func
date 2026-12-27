@@ -12,7 +12,7 @@ pub struct Paper { pub wide: u16, pub high: u16, /** Top, right, bottom, left. *
 pub const NAMED: [(&str, u16, u16); 8] = [("A4", 2100, 2970), ("A5", 1480, 2100), ("A3", 2970, 4200), ("A6", 1050, 1480), ("B5", 1760, 2500), ("Letter", 2159, 2794), ("Legal", 2159, 3556), ("Tabloid", 2794, 4318)];
 
 /// An inch, which the text has at least each way; and the longest side.
-const LEAST: u16 = 254;
+pub const LEAST: u16 = 254;
 const MOST: u16 = 12_000;
 /// How far a file's sheet is from the one it means: 11 907 or 11 900 twentieths of a point are an A4 sheet's side too.
 const NEAR: u16 = 3;

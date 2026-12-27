@@ -67,13 +67,33 @@ A long document has thousands of pages, and a key may change where each of them 
   text's width it has, and that is what the document keeps, in whole percents. It is one step to undo. A key pressed meanwhile gives it up.
 - `write` reads the pictures itself, not its worker (MC-11.11), as it does for a PDF: see [pdf.md](pdf.md), section 3.
 
-## 5. What it does not have
+## 5. The ruler, and lines of tables
 
-- **Rulers.** How far a paragraph or a kind of them is set in is a number in a dialog, or a step by a key. There are no tab stops of their own.
+`write/src/desk/ruler.rs` ([258-APP-0360](../../issues-done/258-APP-0360-a-ruler-above-the-pages.done)).
+
+- **A strip of 16 dots above the pages** shows the sheet the cursor is on, across: grey zones for the margins, a number at every 10 mm or more, as there is room for
+  them, counted from where the text begins; in a table from where the text of the cell does. "Ruler: shown / hidden" in the menu View switches it. Where the pages have fewer than six rows
+  of cells there is none.
+- **What has a sign on it:** the two margins (two thin lines beside the text), the first line of the paragraph at the cursor (a triangle at the top), its left and right
+  indents (triangles at the bottom), and the edges of the columns of its table (blue bars).
+- **A sign is moved by the mouse.** So is a line of a table on the page itself, within 3 dots of it. A dashed line over the pages shows where it would be, and the line
+  below says the number.
+  - It goes to whole millimetres, or to whole per cents where a table has parts of the width; with Shift to tenths.
+  - The document changes once, when it is let go. That is one step to undo. A key gives it up.
+  - A press that moves nothing asks for the numbers in the dialog there is for them. Beside a line of a table on a page it puts the cursor there.
+- **What is changed:** the margins of the document's paper; the indents of all paragraphs selected, as the dialog does it. A line between two columns gives to one what the other loses,
+  so the table stays as wide. The outer ones make it wider or narrower; the left one also moves where it begins, one of a table in the middle moves both sides, and a table at the right has none at the right.
+  A table that said no widths says those it was seen with from then on.
+- **The limits:** 25.4 mm of text between the margins, 10 mm between the indents, 4 mm or 2 % for a column, and no table farther out than 5 mm from the paper's edge. A first line begins no farther in than half of what the others are wide.
+- What begins with a picture, or stands in the middle or at the right, has no first line of its own. Lists, notes and code have no indents ([258-APP-0358](../../issues-done/258-APP-0358-looks-of-single-paragraphs.done)). The signs are not there then.
+
+## 6. What it does not have
+
+- **Tab stops** of its own, and a ruler at the side: the margins above and below, and how high a row is, are numbers in a dialog or come from the words.
 - **An endless sheet** without pages. The text view is one.
 - Pictures beside the text, sheets of two sizes in one document: the pages have none of them.
 
-## 6. How it is checked
+## 7. How it is checked
 
 - **On the host,** with documents of dice:
   - the cursor is where a press on it puts it, with letters of any kind's size, larger than the page too;
@@ -81,6 +101,7 @@ A long document has thousands of pages, and a key may change where each of them 
   - the line under an unknown word is as wide as the word;
   - pages made after changes are those of a document set anew;
   - what is drawn after any step is what is drawn at once, dot by dot;
+  - what is moved on the ruler or on a page is afterwards where it was shown, and undone the document is as before (`tests/write_ruler.rs`);
   - and the whole screen with keys, the mouse and the wheel at any size.
 - **In QEMU,** `write_desk_check` of the suite `edit`: the pages in a window of `wm` and on the console, their colours, a menu over them,
-  a press, a picture made larger, a long document counted.
+  a press, a picture made larger, a long document counted. `write_ruler_check`: an indent, a first line, a margin and two lines of a table moved, and the file that comes of it.

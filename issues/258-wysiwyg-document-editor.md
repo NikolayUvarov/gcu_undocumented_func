@@ -82,7 +82,8 @@
 | [258-APP-0357](../issues-done/258-APP-0357-letters-and-sizes-of-words.done) | words have letters and a size of their own, in all files and on the pages | done (2026-12-27) |
 | [258-APP-0358](../issues-done/258-APP-0358-looks-of-single-paragraphs.done) | single paragraphs have room, lines and indents of their own, in all files and on the pages | done (2026-12-27) |
 | [258-APP-0359](../issues-done/258-APP-0359-widths-of-table-columns.done) | the widths of a table's columns, and where it stands, in all files and on the pages | done (2026-12-27) |
-| [258-APP-0360](258-APP-0360-a-ruler-above-the-pages.md) | a ruler for margins, indents and columns, and lines of tables moved by the mouse | in progress |
+| [258-APP-0360](../issues-done/258-APP-0360-a-ruler-above-the-pages.done) | a ruler for margins, indents and columns, and lines of tables moved by the mouse | done (2026-12-27) |
+| [258-APP-0361](258-APP-0361-tab-stops.md) | tab stops in the files, on the pages and on the ruler | in progress |
 
 ## Acceptance criteria
 

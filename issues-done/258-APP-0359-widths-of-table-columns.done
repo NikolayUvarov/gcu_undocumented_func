@@ -63,7 +63,7 @@ The columns of a table are as wide on the pages as their words need, and a table
 - Not looked at in a file: tables that float or stand from right to left, and what a style of tables says of the indent and of the room in cells.
 - Another width is not recorded as a change, and that is told.
 - Where a table without widths is written into a `.docx` file its grid is guessed from the words.
-- The lines between columns cannot be moved by the mouse: [258-APP-0360](../issues/258-APP-0360-a-ruler-above-the-pages.md).
+- The lines between columns cannot be moved by the mouse: [258-APP-0360](258-APP-0360-a-ruler-above-the-pages.done).
 
 ## Related
 
