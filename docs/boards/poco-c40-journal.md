@@ -267,3 +267,43 @@ the lengths and SHA-256 values in `tools/jr510_uboot/touch_files.py`
 at 074a188af. A refresh from a read-only mount of the prepared
 volume recovered the same settings. A phone boot from a system built
 solely from this backup and a fresh build remains untested.
+
+## Replacement medium readback
+
+On 2026-12-28 between 00:17 and 00:21 in Tashkent, the same USB
+reader on LEG9 saw the previously tested 15,000 MiB FAT32 spare.
+The old and new cards have the same capacity. The writer checked
+the reader, partition, FATs, volume serial, empty user directory and
+six saved sample ranges before allowing writes. No partition was
+mounted. The source was no longer present.
+
+The transfer included sectors 0–1425407 (696 MiB). The old card's bad
+cluster marker at 182 was removed from both tables on the replacement
+only. This cluster and the two unallocated clusters with variable
+contents were cleared. A fresh boot RNG seed was generated, retaining
+the clock anchor. Every other file, all cluster chains, both slot
+records, LOG and STORE compared equal to the source. The newest record
+selects confirmed B145 with A142 as fallback. There was no new update
+or trial during this operation.
+
+The writer left sector 0 invalid while it flushed and read back sectors
+1–1425407. It published sector 0 only after that comparison passed.
+Two more reads of the full transferred range matched byte for byte
+after flushing the block cache. Each of these (first LBA, sector count)
+pairs also matched the prepared bytes on all ten repetitions after block cache flushes:
+
+```text
+(64,32) (288,32) (352,32) (3484,2) (583570,2) (589208,2) (64,504)
+```
+
+The kernel reread all three expected partitions. Both FAT volumes
+passed `fsck.fat -n` on the replacement (555 entries and 22,130
+allocated clusters on the first, 198 and 6,274 on the second).
+The temporary migration buffer was removed. These checks cover the
+reader before power removal. They do not measure write retention
+after a power cycle or the JR510 host.
+
+Local summary SHA-256 values:
+
+- Write and readback: `7549330cbd0cc1c1bc4d01a61176523f873673389503d75f61be26685988e1ca`.
+- Independent reread: `cb4e48e09ccbfa596205f5dbaa5880503d81d85badb1c565133f60872a1ed329`.
