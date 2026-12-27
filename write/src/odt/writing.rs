@@ -9,7 +9,7 @@ use super::styles::{inches, standard, Dress, Family, Level, Parts, Styles, CLOSE
 use crate::office::own::Stood;
 use super::remarks::gather;
 use super::changes::{fits, folded, linked, named as names_in, regions, settle, stands_there, Folded, Taken};
-use super::{placed, reading};
+use super::{placed, reading, spread};
 use crate::changes::{any, caged, CHANGE};
 use crate::comments::COMMENT;
 use crate::doc::*;
@@ -20,6 +20,7 @@ use crate::office::own::{single, Ground, Grounds, Lacks, Place};
 use crate::paper::Paper;
 use crate::styles::{allowed, points, sort, BODY, CODE as CODES, HEADING, QUOTE, TITLE};
 use crate::styles::Says as Stand;
+use crate::tables::guessed;
 use crate::usual;
 use crate::pictures::{Heads, Load, Pictures, Sizes, ROOMLESS};
 use alloc::collections::{BTreeMap, BTreeSet};
@@ -229,7 +230,7 @@ const LARGE: [&str; 6] = ["fo:font-size", "style:font-size-asian", "style:font-s
 /// The room after a paragraph that says that a program's text ends.
 const END: &str = "8pt";
 
-fn drop(of: &mut Attributes, names: &[&str]) { of.retain(|(name, _)| !names.contains(&name.as_str())); }
+pub fn drop(of: &mut Attributes, names: &[&str]) { of.retain(|(name, _)| !names.contains(&name.as_str())); }
 /// Attributes as the reader keeps them.
 pub fn told(raw: &str) -> Attributes {
     let tag = format!("<x {raw}/>");
@@ -504,28 +505,44 @@ impl<'a> Writer<'a> {
 
     fn table(&mut self, range: Range<usize>, depth: usize) {
         let of = self.of;
-        let cell = |at: usize| match of.document.paragraphs[at].within[depth] { Frame::Cell(cell) => cell, _ => Cell { table: 0, row: 0, column: 0, down: 1, across: 1, head: false, align: Align::Own, face: 0 } };
+        let cell = |at: usize| match of.document.paragraphs[at].within[depth] { Frame::Cell(cell) => cell, _ => Cell { table: 0, row: 0, column: 0, down: 1, across: 1, head: false, align: Align::Own, face: 0, spread: 0 } };
         let mut cells: Vec<(Cell, Range<usize>)> = Vec::new();
         for at in range.clone() { let here = cell(at); match cells.last_mut() { Some((last, of)) if (last.row, last.column) == (here.row, here.column) => of.end = at + 1, _ => cells.push((here, at..at + 1)) } }
         let (rows, columns) = cells.iter().fold((0, 0), |(rows, columns), (cell, _)| (rows.max(cell.row + u32::from(cell.down)), columns.max(cell.column + cell.across)));
         let raw = of.document.containers.get(&cells[0].0.table).map_or("", String::as_str);
-        let mut said = raw.splitn(3, '\n');
+        let mut said = raw.splitn(4, '\n');
         let mut own = told(said.next().unwrap_or(""));
-        let (count, ahead) = (said.next().and_then(|count| count.parse().ok()).unwrap_or(0usize), said.next().unwrap_or(""));
+        let (count, words, ahead) = (said.next().and_then(|count| count.parse().ok()).unwrap_or(0usize), said.next(), said.next().unwrap_or(""));
+        // How it is spread out: as the file says it, if that is how it is.
+        let none = Spread::default();
+        let columns_of = usize::from(columns);
+        let spread = of.document.spread(cells[0].0.spread).filter(|own| own.columns.is_empty() || own.columns.len() == columns_of).unwrap_or(&none);
+        let there = words.is_some_and(|words| crate::attributes::spread(words) == *spread) && count == columns_of;
+        let wide = if there { Vec::new() } else { guessed(&of.document, &cells, spread, columns_of, of.document.paper.text()) };
         // A page that begins with it.
         let page = self.paragraph(range.start).page;
         let style = value(&own, "table:style-name").filter(|name| self.styles.has(Family::Table, name)).map(String::from);
-        if page != style.as_ref().is_some_and(|name| self.styles.page(name)) {
+        let begins = style.as_ref().is_some_and(|name| self.styles.page(name));
+        if page != begins || !there {
             let mut parts = style.as_ref().map_or(Parts::default(), |name| self.styles.parts(Family::Table, name));
-            drop(&mut parts.own, &["style:master-page-name"]);
-            drop(&mut parts.block, &["fo:break-before"]);
-            if page { put(&mut parts.block, "fo:break-before", "page"); }
+            if page != begins { drop(&mut parts.own, &["style:master-page-name"]); drop(&mut parts.block, &["fo:break-before"]); }
+            if !there { spread::dressed(&mut parts, spread, &wide); }
+            if page && !begins { put(&mut parts.block, "fo:break-before", "page"); }
             let name = self.make(Family::Table, parts);
             put(&mut own, "table:style-name", &name);
         }
         if value(&own, "table:name").is_none() { self.tables += 1; let name = self.table_name(); put(&mut own, "table:name", &name); }
         let _ = write!(self.out, "<table:table{}>", written(&own));
-        if count == usize::from(columns) { self.out.push_str(ahead); } else { let _ = write!(self.out, "<table:table-column table:number-columns-repeated=\"{columns}\"/>"); }
+        if there { self.out.push_str(ahead); } else {
+            let old = if count == columns_of { spread::columns(ahead, count) } else { Vec::new() };
+            let new: Vec<Attributes> = wide.iter().enumerate().map(|(nth, wide)| {
+                let mut own = old.get(nth).cloned().unwrap_or_default();
+                let style = self.make(Family::Column, spread::column(*wide, spread.columns.is_empty()));
+                put(&mut own, "table:style-name", &style);
+                own
+            }).collect();
+            for same in new.chunk_by(|a, b| a == b) { let mut own = same[0].clone(); if same.len() > 1 { put(&mut own, "table:number-columns-repeated", &same.len().to_string()); } let _ = write!(self.out, "<table:table-column{}/>", written(&own)); }
+        }
         let heads = heads(cells.iter().map(|(cell, _)| *cell));
         if heads > 0 { self.out.push_str("<table:table-header-rows>"); }
         // How the cells of a column were before, for new ones.
@@ -700,7 +717,7 @@ impl<'a> Writer<'a> {
     fn make(&mut self, family: Family, mut parts: Parts) -> String {
         drop(&mut parts.own, &["style:name", "style:family"]);
         drop(&mut parts.words, &["officeooo:rsid", "officeooo:paragraph-rsid"]);
-        let (group, block, prefix) = match family { Family::Paragraph => ("paragraph", "paragraph", "WP"), Family::Text => ("text", "text", "WT"), Family::Table => ("table", "table", "WTable") };
+        let (group, block, prefix) = match family { Family::Paragraph => ("paragraph", "paragraph", "WP"), Family::Text => ("text", "text", "WT"), Family::Table => ("table", "table", "WTable"), Family::Column => ("table-column", "table-column", "WColumn") };
         let mut body = String::new();
         let mut element = |name: &str, own: &Attributes, inside: &str| if !own.is_empty() || !inside.is_empty() { let _ = write!(body, "<style:{name}-properties{}", written(own)); if inside.is_empty() { body.push_str("/>"); } else { let _ = write!(body, ">{inside}</style:{name}-properties>"); } };
         if family != Family::Text { element(block, &parts.block, &parts.inside); }

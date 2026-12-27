@@ -203,7 +203,7 @@ impl Flow {
         if let Some(depth) = inner.cell {
             page(&mut self.ready);
             self.space(set, nth, 0, &inner);
-            self.table = Some(Table::new(set, nth..self.place.range.end, depth, &inner.sides, inner.x, inner.wide, self.place.small, fonts));
+            self.table = Some(Table::new(set, nth..self.place.range.end, depth, &inner.sides, inner.x, inner.wide, self.place.small, !self.place.small && !self.place.cell(set), fonts));
             return;
         }
         self.at += 1;
@@ -221,8 +221,10 @@ impl Flow {
         }
         let align = [paragraph.align, self.place.align].into_iter().find(|align| *align != Align::Own).unwrap_or(style.align);
         let [left, right, first] = set_in(set, paragraph, align);
+        // Set in farther than there is room for, it has the last of that.
+        let left = left.min((wide - 12 * POINT).max(0));
         let (x, wide) = (x + left, (wide - left - right).max(12 * POINT));
-        let first = first.min(wide / 2);
+        let first = first.min(wide / 2).max(-left);
         let mut shaded = sides.clone();
         let (left, room) = if paragraph.kind == Kind::Code { shaded.push(Side { x, wide, colour: SHADE }); (x + PAD, (wide - 2 * PAD).max(POINT)) } else { (x, wide) };
         let mut text = Text::new(set, nth, self.place.small, room);

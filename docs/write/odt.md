@@ -100,6 +100,16 @@ named style that is not the one of its kind. What differs:
 - A paragraph in a cell may say where its lines stand; what stands deeper in a cell does not take that from it, so it is said of each.
 - Where recorded changes took paragraphs out, how one stands is decided by the paragraph as it is shown, not by the parts the file has of it.
 
+**The widths of a table's columns, and where it stands** (258-APP-0359) are in the styles of the table and of its columns:
+
+- **Each column** has `style:column-width`. If the table is as wide as the text (`table:align="margins"`, or none, with no room beside it) or says a part of it
+  (`style:rel-width`), the columns are parts of that; else they are as long as they say. If one says no width, or all are to be as their words
+  need (`style:use-optimal-column-width`), they are so here.
+- **Where it stands** is `table:align` (`center`, `right`, else the left) and `fo:margin-left`.
+- **Written:** the table gets a new automatic style with all the old one said besides, and each column one. The widths are said in millimetres always, since
+  LibreOffice needs them so, and `style:rel-width` beside them for parts. A table nobody spread out otherwise keeps its bytes.
+- `style:rel-column-width` is not read: of 373 tables with widths in the files at hand 262 have it, and it says the same in all of them.
+
 **The paper** (258-APP-0354) is that of the kind of pages (`style:master-page`) that the first paragraph is on, by its style or as `Standard`:
 the size and the margins of its `style:page-layout` in `styles.xml`. A first page of a kind that another one follows (`style:next-style-name`)
 is passed over, for the text goes on on the other. Kinds of pages that begin further on in the text are not looked at.

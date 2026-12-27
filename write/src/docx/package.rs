@@ -119,6 +119,12 @@ impl Texts {
         Ok(Texts { styles: read(&names.styles)?, letters, numbering: read(&names.numbering)?, settings: read(&names.settings).unwrap_or_default(), remarks: Parts { comments: read(&names.remarks[0])?, extended: read(&names.remarks[1])?, ids: read(&names.remarks[2])?, extensible: read(&names.remarks[3])? }, relations, strict, all: files.archive.entries().map(|entry| entry.name.into()).collect(), parts, names })
     }
 
+    /// Whether the words of a table begin where the text does, and not its edge: so it is in texts for Word before 2013.
+    pub fn out(&self) -> bool {
+        let mut reader = Reader::new(self.settings.as_bytes());
+        while let Some(event) = reader.next() { if let Event::Start(tag) = event { if tag.name == b"w:compatSetting" && said(&tag, "name") == Some("compatibilityMode") { return said(&tag, "val").and_then(|mode| mode.trim().parse::<u32>().ok()).is_none_or(|mode| mode < 15); } } }
+        true
+    }
     /// Whether changes are to be recorded.
     pub fn recording(&self) -> bool {
         let mut reader = Reader::new(self.settings.as_bytes());
@@ -147,7 +153,7 @@ impl Texts {
     /// What they say of the text.
     pub fn around(&self) -> Around {
         let of = |nth: usize, name: &str| relations(&self.relations[nth], name);
-        Around { styles: Styles::read(&self.styles, &self.letters), numbers: numbering::read(&self.numbering), relations: [of(0, &self.names.main), of(1, &self.names.notes[0]), of(2, &self.names.notes[1])], comments: super::remarks::names(&self.remarks) }
+        Around { out: self.out(), styles: Styles::read(&self.styles, &self.letters), numbers: numbering::read(&self.numbering), relations: [of(0, &self.names.main), of(1, &self.names.notes[0]), of(2, &self.names.notes[1])], comments: super::remarks::names(&self.remarks) }
     }
 }
 

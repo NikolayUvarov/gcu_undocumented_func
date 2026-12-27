@@ -96,6 +96,20 @@ From the 1986 files, of which 1949 could be asked (2026-12-27, [258-APP-0356](..
 - **`w:contextualSpacing` outside of lists** (no room between two paragraphs of one style) is met in 24 files, 224 pairs of paragraphs. `write` does not look at it there.
 - **What a style of tables says of paragraphs and letters** in its cells counts too (17.7.6): in `0523.docx` the size of all words of a table comes from there. `write` does not look at it.
 - **Checked:** other room, lines and indents were given to paragraphs of 1969 files, 5907 of 5913 changes without a loss; the other six are in two files with a damaged part, which are not saved. The parts are valid by the schema where the originals are.
+
+**Widths of tables** (2026-12-27, [258-APP-0359](../issues-done/258-APP-0359-widths-of-table-columns.done)), from 1972 `.docx` files, 470 of them with 774 tables:
+
+- **Four places say a width:** `w:tblW` (17.4.63), `w:tblGrid` (17.4.48), `w:tcW` of each cell (17.4.71) and the layout (17.4.52). `w:tblW` in twentieths of a point agrees with the grid's sum in 214 of 219 tables, `pct` in 64 of 67,
+  and the cells' widths agree with the grid in 626 of 676. About 29 tables say no width at all.
+- **A grid may be nothing but a count of columns.** Libraries write `w:gridCol` of 1000 or so for each column beside `100 %`: such an even grid says nothing where the cells say something else.
+- **Beside the text's width** the grids of 686 tables that stand in no other are: as wide in 182, wider by up to 3 % in 141, by up to 10 % in 43, by more in 37, from half to 95 % in 122, narrower in 130. The 3 % are the room in the
+  cells at both sides, twice 108 twentieths of a point: a table whose words begin where the text does stands out by 0.075 inch at each side.
+- **Whether it does so is told by `compatibilityMode`** in the settings. The same table begins 0.075 inch farther out in LibreOffice 24.2.7 with 11 or 14 than with 15 (seen in the `.fodt` it makes). Of 1980 files 715 say 15, 837 say less, 428 say nothing. Then it is 12
+  by [\[MS-DOCX\]](https://learn.microsoft.com/en-us/openspecs/office_standards/ms-docx/90138c4d-eb18-4edc-aa6c-dfb799cb1d0d), 2.3.5, so `write` lets the table stand out; LibreOffice takes such a file as one with 15. The files `write` makes say 15.
+- **Where tables stand:** 44 in the middle, 6 at the right, 177 say an indent (`w:tblInd`), 185 have text around them (`w:tblpPr`), 86 stand in a cell.
+- **Pages beside LibreOffice's:** with the widths taken, 339 of 430 real files have as many (338 before), and the mean of |log(ours/theirs)| over all is 0.247 (0.319 before): long files with tables came nearer.
+- **Checked:** 832 tables in 470 files were given other widths and places. All say what was asked for when read again, and the parts are valid by the schema where the originals are. LibreOffice 24.2.7 shows the widths, the middle, the right and the indent
+  of a sample as they were set. Not opened in Word.
 - **Pages beside LibreOffice's:** as many for 338 of the same 430 files, from 329. Of 35 files with more than three pages 10 are within a tenth of its number, from 11, and the median is 0.83 of it, from 0.86; the mean distance (of the logarithms) is 0.319, from 0.331. Those looked at (`0212`, `0231`, `0523`, `1168`) differ by the widths of a table's columns, the heights of its cells and the two points above.
 
 ## What LibreOffice does with a file

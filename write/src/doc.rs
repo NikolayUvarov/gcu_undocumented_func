@@ -46,6 +46,38 @@ pub enum Thing {
     /** The comments a stretch of the text has, by their numbers. */ Said(Vec<Id>),
     /** The place of a comment that no words have. */ Spot(Id),
     /** What was done to words, or to a paragraph's end, and is not settled yet. */ Change(Change),
+    /** How a table is spread out. */ Spread(Spread),
+}
+
+/// How wide a table's columns are, in tenths of a millimetre, or nothing: as wide as their words need; `part`: in thousandths of
+/// the width there is; how it stands, `Own` at the left; and how far in from the text's edge it begins there.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Spread { pub columns: Vec<u16>, pub part: bool, pub align: Align, pub indent: i16 }
+/// How wide a column may be, and how far in or out a table may begin.
+pub const COLUMN: core::ops::RangeInclusive<u16> = 10..=10_000;
+pub const PART: core::ops::RangeInclusive<u16> = 10..=1000;
+pub const INDENT: core::ops::RangeInclusive<i16> = -2000..=2000;
+/// The most columns of which widths are kept.
+pub const COLUMNS: usize = 1000;
+impl Spread {
+    /// The same in the one form it has; none if a document has no such.
+    pub fn sound(mut self) -> Option<Spread> {
+        if !matches!(self.align, Align::Centre | Align::Right) { self.align = Align::Own; } else { self.indent = 0; }
+        self.part &= !self.columns.is_empty();
+        let wide = if self.part { PART } else { COLUMN };
+        (self.columns.len() <= COLUMNS && self.columns.iter().all(|own| wide.contains(own)) && INDENT.contains(&self.indent)).then_some(self)
+    }
+    /// Whether another is so within what files round.
+    pub fn near(&self, other: &Spread) -> bool {
+        (self.part, self.align, self.columns.len()) == (other.part, other.align, other.columns.len()) && self.indent.abs_diff(other.indent) <= 1 && self.columns.iter().zip(&other.columns).all(|(a, b)| a.abs_diff(*b) <= 1)
+    }
+    /// Columns that share a width as these numbers do: what is rounded off one is given to the next.
+    pub fn shares(columns: &[f32], whole: f32) -> Vec<u16> {
+        let sum: f32 = columns.iter().sum();
+        let (mut at, mut before) = (0.0, 0u32);
+        columns.iter().map(|own| { at += own; let end = (at / sum.max(1e-6) * whole + 0.5) as u32; let wide = end.saturating_sub(before); before = end; wide.min(65_535) as u16 }).collect()
+    }
+    pub fn whole(&self) -> u32 { self.columns.iter().map(|&wide| u32::from(wide)).sum() }
 }
 
 /// Who changed something, and when, as `2026-12-26T10:00:00`, or nothing; `moved`: from here to another place, or from there.
@@ -88,7 +120,7 @@ pub struct Item { pub list: Id, pub item: Id, /** The number of the list's first
 
 /// A cell of a table; `down` and `across`: how many rows and columns it takes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Cell { pub table: Id, pub row: u32, pub column: u16, pub down: u16, pub across: u16, pub head: bool, pub align: Align, /** What its file says of its row and of itself: a `Thing::Style`. */ pub face: Id }
+pub struct Cell { pub table: Id, pub row: u32, pub column: u16, pub down: u16, pub across: u16, pub head: bool, pub align: Align, /** What its file says of its row and of itself: a `Thing::Style`. */ pub face: Id, /** How its table is spread out, the same in all cells: a `Thing::Spread`, or as its words need. */ pub spread: Id }
 
 /// A container.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -288,6 +320,14 @@ impl Document {
     }
     /// What was done to words with this number.
     pub fn change(&self, id: Id) -> Option<&Change> { match self.get(id) { Some(Thing::Change(change)) if id != 0 => Some(change), _ => None } }
+    /// How a table is spread out whose cells have this number.
+    pub fn spread(&self, id: Id) -> Option<&Spread> { match self.get(id) { Some(Thing::Spread(spread)) if id != 0 => Some(spread), _ => None } }
+    /// The number for a table that is spread out so.
+    pub fn spreads(&mut self, spread: Spread) -> Id {
+        if spread == Spread::default() { return 0; }
+        let thing = Thing::Spread(spread);
+        match self.things.last() { Some(last) if *last == thing => self.things.len() as Id, _ => self.thing(thing) }
+    }
     /// Whether they were taken out.
     pub fn gone(&self, id: Id) -> bool { id != 0 && self.change(id).is_some_and(|change| change.gone.is_some()) }
     /// Whether nothing is left of a paragraph without what only its own file can say.
@@ -364,7 +404,7 @@ impl Document {
             (Frame::Quote(a), Frame::Quote(b)) => pairs.met(a, b),
             (Frame::Note(a), Frame::Note(b)) => self.get(a) == other.get(b),
             (Frame::Item(a), Frame::Item(b)) => pairs.met(a.list, b.list) && pairs.met(a.item, b.item) && (a.from, a.loose, a.ticked) == (b.from, b.loose, b.ticked),
-            (Frame::Cell(a), Frame::Cell(b)) => pairs.met(a.table, b.table) && Cell { table: 0, face: 0, align: Align::Own, ..a } == Cell { table: 0, face: 0, align: Align::Own, ..b },
+            (Frame::Cell(a), Frame::Cell(b)) => pairs.met(a.table, b.table) && Cell { table: 0, face: 0, spread: 0, align: Align::Own, ..a } == Cell { table: 0, face: 0, spread: 0, align: Align::Own, ..b } && (a.spread == 0 && b.spread == 0 || self.spread(a.spread).unwrap_or(&Spread::default()).near(other.spread(b.spread).unwrap_or(&Spread::default()))),
             _ => false,
         });
         // Whether a kind's words are bold counts if one of the two says that its own are not.

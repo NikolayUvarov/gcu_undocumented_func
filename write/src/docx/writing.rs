@@ -5,7 +5,7 @@ use super::{blank, looks};
 use super::package::{packed, program, spaces, Leads, Texts};
 use super::reading::{deleted, image, noted, parsed, sides, stated, styled, EMUS};
 use super::styles::{called, inside, marker, Dress, Family, Styles};
-use super::{numbering, remarks, section, Around};
+use super::{numbering, remarks, section, spread, Around};
 use crate::comments::{gathered, COMMENT};
 use crate::doc::*;
 use crate::office::xml::{added, children, closing, escape, escaped, find, first, ordered, spaced};
@@ -13,6 +13,7 @@ use crate::office::{among, fitted_beside, heads, spoken, uncolumned, Fitted, Wri
 use crate::office::looks::{same, used, Book, Look as Shown, Names, Puts, Stands};
 use crate::office::own::{single, Ground, Grounds, Lacks, Place};
 use crate::paper::Paper;
+use crate::tables::guessed;
 use crate::styles::{allowed, sort, Says, BODY, CODE as CODES, HEADING, QUOTE, TITLE};
 use crate::usual;
 use crate::pictures::{Heads, Load, Pictures, Sizes, ROOMLESS};
@@ -131,7 +132,7 @@ pub fn write(document: &Document, when: Option<((u32, u32, u32), u32)>, load: Lo
     let mut fresh: BTreeSet<Id> = BTreeSet::new();
     let (mut tries, mut before) = (0, None);
     let (content, parts, leads, styled, numbered, shifted, lost) = loop {
-        let mut writer = Writer { document, texts: &texts, of: &fitted, styles: &styles, numbers: around.numbers.clone(), leads: leads.clone(), sizes, put: &pictures, fresh: &fresh, marks: &marks, names: &names, letters: &letters, table: &table, book: &book, moved: BTreeMap::new(), known: BTreeMap::new(), grounds: BTreeMap::new(), part: 0, way: Way::Kept, out: String::new(), needed: sheets.clone(), schemes: BTreeMap::new(), bullets: BTreeMap::new(), nums: BTreeMap::new(), scheme: String::new(), num: String::new(), lefts: BTreeMap::new(), noted: BTreeMap::new(), taken: BTreeSet::new(), frames: BTreeMap::new(), looks: BTreeMap::new(), pictures: 0, turns: 0 };
+        let mut writer = Writer { document, texts: &texts, of: &fitted, styles: &styles, numbers: around.numbers.clone(), leads: leads.clone(), sizes, put: &pictures, fresh: &fresh, marks: &marks, names: &names, letters: &letters, table: &table, book: &book, moved: BTreeMap::new(), known: BTreeMap::new(), grounds: BTreeMap::new(), part: 0, way: Way::Kept, beside: around.out, out: String::new(), needed: sheets.clone(), schemes: BTreeMap::new(), bullets: BTreeMap::new(), nums: BTreeMap::new(), scheme: String::new(), num: String::new(), lefts: BTreeMap::new(), noted: BTreeMap::new(), taken: BTreeSet::new(), frames: BTreeMap::new(), looks: BTreeMap::new(), pictures: 0, turns: 0 };
         // A text nobody changed is the file's own as a whole.
         let same = ours && document.paper == document.source.paper && groups.iter().all(|group| group.way == Way::Raw) && {
             // Notes stand in the document in the order of their signs.
@@ -141,7 +142,7 @@ pub fn write(document: &Document, when: Option<((u32, u32, u32), u32)>, load: Lo
         };
         let (content, parts) = if same { (document.source.text.clone(), texts.parts.clone()) } else { writer.whole(&groups) };
         let (styled, numbered) = (writer.styled(), writer.numbered());
-        let now = Around { styles: Styles::read(&styled, &texts.letters), numbers: numbering::read(&numbered), relations: writer.leads.all.clone(), comments: remarks::names(&remarks) };
+        let now = Around { styles: Styles::read(&styled, &texts.letters), numbers: numbering::read(&numbered), relations: writer.leads.all.clone(), comments: remarks::names(&remarks), out: around.out };
         let columns = section::columns(&content[parts[0].clone()]);
         let again = parsed(content, &parts, &now).map(|mut again| {
             gathered(&mut again, remarks::told(&remarks), |_, kept| remarks::sign(kept));
@@ -283,6 +284,8 @@ struct Writer<'a> {
     grounds: BTreeMap<(String, usize, bool, u8), Rc<Grounds>>,
     part: usize,
     way: Way,
+    /// The words of a table begin where the text does unless it says otherwise.
+    beside: bool,
     out: String,
     /// Styles the file gets.
     needed: BTreeSet<(Family, String)>,
@@ -668,26 +671,34 @@ impl<'a> Writer<'a> {
 
     fn table(&mut self, range: Range<usize>, depth: usize) {
         let of = self.of;
-        let cell = |at: usize| match of.document.paragraphs[at].within[depth] { Frame::Cell(cell) => cell, _ => Cell { table: 0, row: 0, column: 0, down: 1, across: 1, head: false, align: Align::Own, face: 0 } };
+        let cell = |at: usize| match of.document.paragraphs[at].within[depth] { Frame::Cell(cell) => cell, _ => Cell { table: 0, row: 0, column: 0, down: 1, across: 1, head: false, align: Align::Own, face: 0, spread: 0 } };
         let mut cells: Vec<(Cell, Range<usize>)> = Vec::new();
         for at in range.clone() { let here = cell(at); match cells.last_mut() { Some((last, of)) if (last.row, last.column) == (here.row, here.column) => of.end = at + 1, _ => cells.push((here, at..at + 1)) } }
         let (rows, columns) = cells.iter().fold((0, 0), |(rows, columns), (cell, _)| (rows.max(cell.row + u32::from(cell.down)), columns.max(cell.column + cell.across)));
         let raw = of.document.containers.get(&cells[0].0.table).filter(|_| self.way != Way::Strict).map_or("", String::as_str);
-        let (own, grid) = raw.split_once('\0').unwrap_or((raw, ""));
-        let new = own.is_empty();
+        let mut said_there = raw.split('\0');
+        let (own, grid, words) = (said_there.next().unwrap_or(""), said_there.next().unwrap_or(""), said_there.next());
+        let new = raw.is_empty();
+        // How it is spread out: as the file says it, if that is how it is.
+        let none = Spread::default();
+        let spread = of.document.spread(cells[0].0.spread).filter(|own| own.columns.is_empty() || own.columns.len() == usize::from(columns)).unwrap_or(&none);
+        let there = words.is_some_and(|words| crate::attributes::spread(words) == *spread);
+        let out = self.beside && !of.document.paragraphs[range.start].within[..depth].iter().any(|frame| matches!(frame, Frame::Cell(_)));
         self.out.push_str("<w:tbl>");
         if new {
             let sides: String = ["top", "left", "bottom", "right", "insideH", "insideV"].iter().map(|side| format!("<w:{side} w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"808080\"/>")).collect();
-            let _ = write!(self.out, "<w:tblPr><w:tblW w:w=\"5000\" w:type=\"pct\"/><w:tblBorders>{sides}</w:tblBorders><w:tblCellMar><w:left w:w=\"108\" w:type=\"dxa\"/><w:right w:w=\"108\" w:type=\"dxa\"/></w:tblCellMar></w:tblPr>");
-        } else { let _ = write!(self.out, "<w:tblPr>{own}</w:tblPr>"); }
-        let wide: Vec<u32> = children(grid).iter().filter(|(name, _)| *name == "w:gridCol").map(|(_, whole)| first(whole).and_then(|tag| said(&tag, "w")?.parse().ok()).unwrap_or(0)).collect();
-        let same = wide.len() == usize::from(columns);
+            let own = format!("<w:tblBorders>{sides}</w:tblBorders><w:tblCellMar><w:left w:w=\"108\" w:type=\"dxa\"/><w:right w:w=\"108\" w:type=\"dxa\"/></w:tblCellMar>");
+            let _ = write!(self.out, "<w:tblPr>{}</w:tblPr>", spread::dressed(&own, spread, out));
+        } else if there { let _ = write!(self.out, "<w:tblPr>{own}</w:tblPr>"); } else { let _ = write!(self.out, "<w:tblPr>{}</w:tblPr>", spread::dressed(own, spread, out)); }
+        let same = there && children(grid).iter().filter(|(name, _)| *name == "w:gridCol").count() == usize::from(columns);
         if same { let _ = write!(self.out, "<w:tblGrid>{grid}</w:tblGrid>"); } else {
-            let whole = Some(wide.iter().fold(0u32, |all, one| all.saturating_add(*one))).filter(|whole| (500..=100_000).contains(whole)).unwrap_or((self.document.paper.text() * 1440.0) as u32);
+            // Columns that are as wide as their words need are so by a guess for a program that does not reckon them.
+            let wide = guessed(&of.document, &cells, spread, usize::from(columns), self.document.paper.text());
             self.out.push_str("<w:tblGrid>");
-            for _ in 0..columns { let _ = write!(self.out, "<w:gridCol w:w=\"{}\"/>", (whole / u32::from(columns)).max(1)); }
+            for wide in &wide { let _ = write!(self.out, "<w:gridCol w:w=\"{}\"/>", section::twips(*wide)); }
             self.out.push_str("</w:tblGrid>");
         }
+        let same = if same { None } else { Some(spread) };
         let heads = heads(cells.iter().map(|(cell, _)| *cell));
         // How the cells of a column were before, for new ones; and the cells that reach further down.
         let mut faces: Vec<Id> = alloc::vec![0; usize::from(columns)];
@@ -713,7 +724,7 @@ impl<'a> Writer<'a> {
                 let mut ends = String::new();
                 if let Some(&(until, across, face)) = above.get(&column) {
                     if until > row {
-                        self.cell(face, across, Some(false), same, new, row < heads);
+                        self.cell(face, usize::from(column)..usize::from(column + across), Some(false), same, new, row < heads);
                         self.out.push_str("<w:p/></w:tc>");
                         column += across;
                         continue;
@@ -721,7 +732,7 @@ impl<'a> Writer<'a> {
                 }
                 let Some((cell, inside)) = cells[nth..end].first().filter(|(cell, _)| cell.column == column).cloned() else {
                     // One that is nowhere.
-                    self.cell(usual, 1, None, same, new, row < heads);
+                    self.cell(usual, usize::from(column)..usize::from(column) + 1, None, same, new, row < heads);
                     ends.push_str("<w:p/></w:tc>");
                     self.out.push_str(&ends);
                     column += 1;
@@ -731,7 +742,7 @@ impl<'a> Writer<'a> {
                 let face = if cell.face != 0 { cell.face } else if faces[usize::from(column)] != 0 { faces[usize::from(column)] } else { usual };
                 faces[usize::from(column)] = face;
                 if cell.down > 1 { above.insert(column, (row + u32::from(cell.down), cell.across, face)); }
-                self.cell(face, cell.across, Some(true).filter(|_| cell.down > 1), same, new, row < heads);
+                self.cell(face, usize::from(column)..usize::from(column + cell.across), Some(true).filter(|_| cell.down > 1), same, new, row < heads);
                 self.blocks(inside, depth + 1, In::Cell);
                 self.out.push_str("</w:tc>");
                 column += cell.across;
@@ -754,10 +765,12 @@ impl<'a> Writer<'a> {
         }
         first.map(|(gone, hand)| (if gone { "del" } else { "ins" }, Hand { moved: false, ..hand.clone() }))
     }
-    // A cell begins. `down`: it begins or goes on through several rows; `same`: the columns are as they were.
-    fn cell(&mut self, face: Id, across: u16, down: Option<bool>, same: bool, new: bool, head: bool) {
+    // A cell begins that takes these columns. `down`: it begins or goes on through several rows; `spread`: how the table is
+    // spread out now, if the cells do not say it.
+    fn cell(&mut self, face: Id, columns: Range<usize>, down: Option<bool>, spread: Option<&Spread>, new: bool, head: bool) {
+        let across = columns.len();
         let mut own = told(self.face(face).split_once('\0').map_or("", |(_, own)| own));
-        if !same { drop(&mut own, &["w:tcW"]); }
+        if let Some(spread) = spread { put(&mut own, "w:tcW", &CELL, spread::wide("w:tcW", spread, columns)); }
         if across > 1 { put(&mut own, "w:gridSpan", &CELL, format!("<w:gridSpan w:val=\"{across}\"/>")); }
         if let Some(begins) = down { put(&mut own, "w:vMerge", &CELL, if begins { "<w:vMerge w:val=\"restart\"/>" } else { "<w:vMerge/>" }.into()); }
         if new && head { put(&mut own, "w:shd", &CELL, "<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"F2F2F2\"/>".into()); }

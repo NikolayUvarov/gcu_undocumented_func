@@ -363,7 +363,7 @@ impl Editor {
                     paragraph.origin = None;
                     for run in &mut paragraph.rich.runs { thing(&mut run.look.link); thing(&mut run.look.object); thing(&mut run.look.said); thing(&mut run.look.change); }
                     thing(&mut paragraph.end);
-                    for frame in &mut paragraph.within { match frame { Frame::Quote(id) => *id += more, Frame::Item(item) => { item.list += more; item.item += more; } Frame::Cell(cell) => cell.table += more, Frame::Note(id) => thing(id) } }
+                    for frame in &mut paragraph.within { match frame { Frame::Quote(id) => *id += more, Frame::Item(item) => { item.list += more; item.item += more; } Frame::Cell(cell) => { cell.table += more; thing(&mut cell.spread); } Frame::Note(id) => thing(id) } }
                 }
             }
             document.own |= own;

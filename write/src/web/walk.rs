@@ -7,6 +7,7 @@ use super::lists::{self, Lead};
 use super::tags::{spoken, value, Name, Tag, Token, Tokens};
 use crate::doc::*;
 use crate::editing::{weight, ROOM};
+use crate::attributes::spread;
 use crate::hypertext::{harmless, standing, STANDS};
 use crate::office;
 use crate::pictures::{self, Wide};
@@ -85,7 +86,7 @@ impl Open {
 
 struct List { id: Id, numbers: bool, next: u32, from: u32, last: Option<Item>, /** The last term has its meaning. */ meant: bool }
 
-struct Table { id: Id, /** The containers around it. */ depth: usize, /** The paragraphs before it. */ before: usize, grid: Grid, /** Something says that it is one to be read. */ told: bool, /** Another stands in it, or it says that it only puts things beside each other. */ layout: bool }
+struct Table { id: Id, /** The containers around it. */ depth: usize, /** The paragraphs before it. */ before: usize, grid: Grid, spread: Id, /** Something says that it is one to be read. */ told: bool, /** Another stands in it, or it says that it only puts things beside each other. */ layout: bool }
 
 /// A paragraph being read.
 struct Current { rich: Rich, kind: Kind, info: String, align: Align, page: bool, /** A space met that no word follows yet. */ space: Option<Look>, breaks: u32, broken: Look, marks: Vec<(usize, String)>, holder: u32, /** In a `<p>` or a `<div>` of its own. */ own: bool, paragraph: bool, stands: Stands }
@@ -463,7 +464,8 @@ impl<'a> Walk<'a> {
                 let id = self.document.number();
                 if let Some(around) = self.tables.last_mut() { around.layout = true; }
                 let told = tag.raw("border").is_some_and(|border| border.trim() != "0");
-                self.tables.push(Table { id, depth: self.within.len(), before: self.drafts.len(), grid: Grid::default(), told, layout: tag.is("role", &["presentation", "none"]) });
+                let spread = tag.get(STANDS).filter(|_| self.exact).map_or(0, |words| self.document.spreads(spread(&words)));
+                self.tables.push(Table { id, depth: self.within.len(), before: self.drafts.len(), grid: Grid::default(), spread, told, layout: tag.is("role", &["presentation", "none"]) });
                 self.open[at].whole = true;
             }
             Role::Reading => self.put("("),
@@ -545,7 +547,7 @@ impl<'a> Walk<'a> {
                 table.grid.cell(span("rowspan").unwrap_or(1), span("colspan").unwrap_or(1), strong, align);
                 // Which of the grid's it is; its place is known when the table ends.
                 let nth = table.grid.spots.len() as u32 - 1;
-                let frame = Frame::Cell(Cell { table: table.id, row: nth, column: 0, down: 1, across: 1, head: false, align: Align::Own, face: 0 });
+                let frame = Frame::Cell(Cell { table: table.id, row: nth, column: 0, down: 1, across: 1, head: false, align: Align::Own, face: 0, spread: 0 });
                 let room = self.within.len() < CONTAINERS;
                 if let Some(open) = self.open.last_mut() { open.whole = true; }
                 if room { self.within.push(frame); }
@@ -561,7 +563,7 @@ impl<'a> Walk<'a> {
     }
 
     fn table_ends(&mut self) {
-        let Some(Table { id, depth, before, grid, told, layout }) = self.tables.pop() else { return };
+        let Some(Table { id, depth, before, grid, spread, told, layout }) = self.tables.pop() else { return };
         let all = self.drafts.split_off(before.min(self.drafts.len()));
         let cell = |draft: &Draft| match draft.paragraph.within.get(depth) { Some(Frame::Cell(cell)) if cell.table == id => Some(cell.row as usize), _ => None };
         // What stands in it and in no cell stands before it, as browsers have it.
@@ -574,7 +576,7 @@ impl<'a> Walk<'a> {
             for mut draft in own { if draft.blank && draft.paragraph.within.len() == depth + 1 { self.pending.extend(draft.marks.into_iter().map(|(_, name)| name)); continue; } draft.paragraph.within.remove(depth); self.drafts.push(draft); }
             return;
         };
-        let frame = |spot: &Spot| Frame::Cell(Cell { table: id, row: spot.row, column: spot.column, down: spot.down, across: spot.across, head: spot.head, align: spot.align, face: 0 });
+        let frame = |spot: &Spot| Frame::Cell(Cell { table: id, row: spot.row, column: spot.column, down: spot.down, across: spot.across, head: spot.head, align: spot.align, face: 0, spread });
         for draft in &mut own {
             let Some(spot) = cell(draft).and_then(|nth| spots.get(nth)) else { continue };
             draft.paragraph.within[depth] = frame(spot);

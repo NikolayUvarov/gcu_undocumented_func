@@ -2,7 +2,7 @@
 use crate::containers::{span, whole};
 use crate::doc::*;
 use crate::editing::{fixed, Done, Editor, Place};
-use alloc::collections::BTreeSet;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 use core::ops::Range;
 
@@ -21,7 +21,7 @@ struct Table { range: Range<usize>, depth: usize, around: Vec<Frame>, cells: Vec
 impl Table {
     fn size(&self) -> (u32, u16) { self.cells.iter().fold((0, 0), |(rows, columns), (cell, _)| (rows.max(cell.row + u32::from(cell.down)), columns.max(cell.column + cell.across))) }
     fn heads(&self) -> u32 { (0..).take_while(|&row| self.cells.iter().any(|(cell, _)| cell.row == row && cell.head)).count() as u32 }
-    fn new(&self, row: u32, column: u16, align: Align) -> (Cell, Vec<Paragraph>) { (Cell { table: self.cells[0].0.table, row, column, down: 1, across: 1, head: false, align, face: 0 }, alloc::vec![Paragraph::default()]) }
+    fn new(&self, row: u32, column: u16, align: Align) -> (Cell, Vec<Paragraph>) { (Cell { table: self.cells[0].0.table, row, column, down: 1, across: 1, head: false, align, face: 0, spread: self.cells[0].0.spread }, alloc::vec![Paragraph::default()]) }
     /// How a column's words stand.
     fn align(&self, column: u16) -> Align { self.cells.iter().rev().find(|(cell, _)| cell.column == column).map_or(Align::Own, |(cell, _)| cell.align) }
     /// The paragraphs of all cells, one after another.
@@ -34,6 +34,43 @@ impl Table {
         }
         all
     }
+}
+
+/// The widths of columns in so much room; of each is known what it needs at the least, and to have whole lines.
+pub fn shared_out(columns: &[(i32, i32)], wide: i32) -> Vec<i32> {
+    let (least, most) = columns.iter().fold((0i64, 0i64), |(least, most), column| (least + column.0 as i64, most + column.1 as i64));
+    let wide = wide as i64;
+    if most <= wide { return columns.iter().map(|column| column.1).collect(); }
+    if least <= wide { return columns.iter().map(|&(a, b)| a + ((b - a) as i64 * (wide - least) / (most - least).max(1)) as i32).collect(); }
+    // Narrow columns stay as they are, and the wide ones share what is left.
+    let mut order: Vec<i64> = columns.iter().map(|column| column.0 as i64).collect();
+    order.sort_unstable();
+    let (mut left, mut most) = (wide, 0);
+    for (nth, &own) in order.iter().enumerate() {
+        most = left / (order.len() - nth) as i64;
+        if own > most { break; }
+        left -= own;
+    }
+    columns.iter().map(|column| (column.0 as i64).min(most.max(1)) as i32).collect()
+}
+
+/// How wide the columns of a table are where the text is so many inches wide, in tenths of a millimetre; those that are as wide
+/// as their words need by the count of the letters, more or less.
+pub fn guessed(document: &Document, cells: &[(Cell, Range<usize>)], spread: &Spread, count: usize, room: f32) -> Vec<u16> {
+    let most = (room * 254.0).clamp(100.0, 30_000.0);
+    let narrow = |wide: i32| wide.clamp(i32::from(*COLUMN.start()), i32::from(*COLUMN.end())) as u16;
+    if !spread.columns.is_empty() { return spread.columns.iter().map(|&own| if spread.part { narrow((f32::from(own) * most / 1000.0 + 0.5) as i32) } else { own }).collect(); }
+    // A letter is half as wide as high; beside a cell's words are 1.9 mm.
+    let letter = i32::from(document.styles.of(crate::styles::BODY).size) * 127 / 1440;
+    let mut all = alloc::vec![(80, 80); count];
+    for (cell, range) in cells.iter().filter(|(cell, _)| cell.across == 1) {
+        let Some(own) = all.get_mut(usize::from(cell.column)) else { continue };
+        for paragraph in &document.paragraphs[range.clone()] {
+            let long = |pieces: &mut dyn Iterator<Item = &str>| pieces.map(|piece| piece.chars().take(400).count()).max().unwrap_or(0) as i32 * letter + 38;
+            *own = (long(&mut paragraph.text().split([' ', SOFT, HARD])).max(own.0), long(&mut paragraph.text().split([SOFT, HARD])).max(own.1));
+        }
+    }
+    shared_out(&all, most as i32).into_iter().map(narrow).collect()
 }
 
 /// Whether the cells of a table stand in their order and take every place of it once.
@@ -64,7 +101,8 @@ pub fn filled(paragraphs: Vec<Paragraph>, depth: usize) -> Vec<Paragraph> {
         let mut same = alloc::vec![first];
         while let Some(next) = rest.next_if(|next| next.within.get(depth).is_some_and(|other| if matches!(frame, Frame::Cell(_)) { other.akin(&frame) } else { other.joins(&frame) })) { same.push(next); }
         let Frame::Cell(Cell { table, .. }) = frame else { all.extend(filled(same, depth + 1)); continue };
-        let cell = |p: &Paragraph| match p.within.get(depth) { Some(Frame::Cell(cell)) => *cell, _ => Cell { table, row: 0, column: 0, down: 1, across: 1, head: false, align: Align::Own, face: 0 } };
+        let cell = |p: &Paragraph| match p.within.get(depth) { Some(Frame::Cell(cell)) => *cell, _ => Cell { table, row: 0, column: 0, down: 1, across: 1, head: false, align: Align::Own, face: 0, spread: 0 } };
+        let spread = cell(&same[0]).spread;
         let (row, column) = same.iter().map(cell).fold((u32::MAX, u16::MAX), |(row, column), cell| (row.min(cell.row), column.min(cell.column)));
         // A row is one of the head if all that is in it is; a cell that reached down from the head may now stand in another.
         let (mut holes, mut heads, mut plain) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
@@ -73,7 +111,7 @@ pub fn filled(paragraphs: Vec<Paragraph>, depth: usize) -> Vec<Paragraph> {
         for cell in same.iter().map(cell) { for row in cell.row..cell.row + u32::from(cell.down) { for column in cell.column..cell.column + cell.across { holes.remove(&(row, column)); } } if cell.head { heads.insert(cell.row); } else { plain.insert(cell.row); } }
         heads.retain(|row| !plain.contains(row));
         let around = same[0].within[..depth].to_vec();
-        same.extend(holes.into_iter().map(|(row, column)| Paragraph { within: around.iter().copied().chain([Frame::Cell(Cell { table, row, column, down: 1, across: 1, head: heads.contains(&row), align: Align::Own, face: 0 })]).collect(), ..Paragraph::default() }));
+        same.extend(holes.into_iter().map(|(row, column)| Paragraph { within: around.iter().copied().chain([Frame::Cell(Cell { table, row, column, down: 1, across: 1, head: heads.contains(&row), align: Align::Own, face: 0, spread })]).collect(), ..Paragraph::default() }));
         same.sort_by_key(|p| { let cell = cell(p); (cell.row, cell.column) });
         for paragraph in &mut same { if let Some(Frame::Cell(cell)) = paragraph.within.get_mut(depth) { (cell.head, cell.row, cell.column) = (heads.contains(&cell.row), cell.row - row, cell.column - column); } }
         // What stands within a cell, the same way.
@@ -88,7 +126,65 @@ pub fn filled(paragraphs: Vec<Paragraph>, depth: usize) -> Vec<Paragraph> {
     all
 }
 
+/// The first column that each table of some paragraphs has there.
+pub fn firsts(paragraphs: &[Paragraph]) -> BTreeMap<Id, u16> {
+    let mut all = BTreeMap::new();
+    for frame in paragraphs.iter().flat_map(|p| &p.within) { if let Frame::Cell(cell) = frame { all.entry(cell.table).and_modify(|first: &mut u16| *first = cell.column.min(*first)).or_insert(cell.column); } }
+    all
+}
+/// Tables that have not all their columns any more get the widths of those they have; `firsts`: where each began.
+pub fn narrowed(document: &mut Document, firsts: &BTreeMap<Id, u16>) {
+    let mut paragraphs = core::mem::take(&mut document.paragraphs);
+    narrowed_in(document, &mut paragraphs, firsts);
+    document.paragraphs = paragraphs;
+}
+/// The same of some paragraphs that are to be of the document.
+pub fn narrowed_in(document: &mut Document, paragraphs: &mut [Paragraph], firsts: &BTreeMap<Id, u16>) {
+    let mut wide: BTreeMap<Id, (Id, u16)> = BTreeMap::new();
+    for frame in paragraphs.iter().flat_map(|p| &p.within) { if let Frame::Cell(cell) = frame { if cell.spread != 0 { let end = cell.column + cell.across; wide.entry(cell.table).and_modify(|(_, most)| *most = end.max(*most)).or_insert((cell.spread, end)); } } }
+    let mut new: BTreeMap<Id, Id> = BTreeMap::new();
+    for (table, (spread, count)) in wide {
+        let Some(own) = document.spread(spread).filter(|own| !own.columns.is_empty() && own.columns.len() != usize::from(count)) else { continue };
+        let from = usize::from(firsts.get(&table).copied().unwrap_or(0));
+        let other = Spread { columns: own.columns.get(from..from + usize::from(count)).map_or(Vec::new(), <[u16]>::to_vec), ..own.clone() };
+        new.insert(table, document.spreads(other));
+    }
+    if new.is_empty() { return; }
+    for frame in paragraphs.iter_mut().flat_map(|p| &mut p.within) { if let Frame::Cell(cell) = frame { if let Some(&id) = new.get(&cell.table) { cell.spread = id; } } }
+}
+
+impl Spread {
+    /// A column put in at `at`, as wide as the one `beside`; the table gets no wider than `most` by it, or than it was.
+    fn with(&mut self, at: usize, beside: usize, most: u32) {
+        let Some(&wide) = self.columns.get(beside) else { return };
+        let most = if self.part { 1000 } else { most }.max(self.whole());
+        self.columns.insert(at.min(self.columns.len()), wide);
+        let whole = self.whole();
+        if whole > most { for wide in &mut self.columns { *wide = ((u32::from(*wide) * most / whole) as u16).max(*COLUMN.start()); } }
+    }
+}
+
 impl Editor {
+    /// How the table is spread out that a paragraph stands in, and its columns.
+    pub fn spread(&self, nth: usize) -> Option<(Spread, usize)> {
+        let (depth, cell) = self.cell(nth)?;
+        let count = self.document.paragraphs[self.table(nth, depth)].iter().filter_map(|p| if let Some(Frame::Cell(cell)) = p.within.get(depth) { Some(usize::from(cell.column + cell.across)) } else { None }).max()?;
+        Some((self.document.spread(cell.spread).cloned().unwrap_or_default(), count))
+    }
+    /// The table at the cursor spread out so; the widths are those of all its columns, or none.
+    pub fn spread_out(&mut self, spread: Spread) -> Done {
+        let Some((table, _)) = self.apart() else { return Err("The cursor is in no table") };
+        if !spread.columns.is_empty() && spread.columns.len() != usize::from(table.size().1) { return Err("The table has another number of columns"); }
+        let Some(spread) = spread.sound() else { return Err("A column is 1 to 1000 mm wide, or 1 to 100 %") };
+        let selected = self.selected;
+        self.step(|editor| {
+            let id = editor.document.spreads(spread);
+            let by = editor.document.paragraphs[table.range.clone()].iter().cloned().map(|mut p| { if let Some(Frame::Cell(cell)) = p.within.get_mut(table.depth) { cell.spread = id; } p.origin = None; p }).collect();
+            editor.put(table.range, by);
+            editor.selected = selected;
+            Ok(())
+        })
+    }
     /// The cell a paragraph stands in, and which of its containers it is.
     pub fn cell(&self, nth: usize) -> Option<(usize, Cell)> { self.document.paragraphs[nth].within.iter().copied().enumerate().rev().find_map(|(depth, frame)| if let Frame::Cell(cell) = frame { Some((depth, cell)) } else { None }) }
     /// The paragraphs of the table whose cell at `depth` a paragraph stands in.
@@ -136,7 +232,7 @@ impl Editor {
             let mut by = Vec::new();
             for row in 0..rows as u32 { for column in 0..columns as u16 {
                 let mut within = here.within.clone();
-                within.push(Frame::Cell(Cell { table, row, column, down: 1, across: 1, head: head && row == 0, align: Align::Own, face: 0 }));
+                within.push(Frame::Cell(Cell { table, row, column, down: 1, across: 1, head: head && row == 0, align: Align::Own, face: 0, spread: 0 }));
                 by.push(Paragraph { within, ..Paragraph::default() });
             } }
             // Where changes are recorded, what was here stays.
@@ -162,6 +258,9 @@ impl Editor {
         let (rows, columns) = self.chosen(&table, here);
         let ((height, width), mut heads, range) = (table.size(), table.heads(), table.range.clone());
         let mut to = (here.row, here.column);
+        let mut spread = self.document.spread(here.spread).cloned().unwrap_or_default();
+        if spread.columns.len() != usize::from(width) { spread.columns.clear(); }
+        let most = if table.around.iter().any(|frame| matches!(frame, Frame::Cell(_))) { 0 } else { (self.document.paper.text() * 254.0) as u32 };
         // Rows are recorded; columns and joined cells have no change that would say it.
         let mine = if matches!(what, Cells::Above | Cells::Below) { self.mine() } else { 0 };
         if self.document.recording && matches!(what, Cells::RowsOut | Cells::Out) {
@@ -189,6 +288,7 @@ impl Editor {
                     if cell.column >= column { cell.column += 1; } else if cell.column + cell.across > column { cell.across += 1; covered.extend(cell.row..cell.row + u32::from(cell.down)); }
                 }
                 for row in (0..height).filter(|row| !covered.contains(row)) { let new = table.new(row, column, Align::Own); table.cells.push(new); }
+                spread.with(usize::from(column), usize::from(if what == Cells::Before { column } else { column - 1 }), most);
                 to = (here.row, column);
             }
             Cells::RowsOut => {
@@ -206,6 +306,7 @@ impl Editor {
                     table.cells.retain(|(cell, _)| cell.column != column || cell.across > 1);
                     for (cell, _) in &mut table.cells { if cell.column > column { cell.column -= 1; } else if cell.column + cell.across > column { cell.across -= 1; } }
                 }
+                if !spread.columns.is_empty() { spread.columns.drain(usize::from(columns.start)..usize::from(columns.end)); }
                 to = (here.row, columns.start.min(width - columns.len() as u16 - 1));
             }
             Cells::Out => {
@@ -245,6 +346,7 @@ impl Editor {
             }
             Cells::Head => heads = if heads > 0 { 0 } else { 1 },
         }
+        if matches!(what, Cells::Before | Cells::After | Cells::ColumnsOut) { let id = self.document.spreads(spread); for (cell, _) in &mut table.cells { cell.spread = id; } }
         self.built(table, heads, to, mine != 0)
     }
 

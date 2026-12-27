@@ -8,6 +8,7 @@ mod package;
 pub mod reading;
 pub mod remarks;
 pub mod section;
+mod spread;
 mod styles;
 mod writing;
 
@@ -33,7 +34,7 @@ pub type Relations = BTreeMap<String, Relation>;
 /// What the other parts of a file say of its text: the styles, the lists, where the text, its footnotes and its endnotes lead
 /// to, and the names of the comments.
 #[derive(Default)]
-pub struct Around { pub styles: Styles, pub numbers: Numbers, pub relations: [Relations; 3], pub comments: BTreeSet<String> }
+pub struct Around { pub styles: Styles, pub numbers: Numbers, pub relations: [Relations; 3], pub comments: BTreeSet<String>, /** The words of tables begin where the text does. */ pub out: bool }
 
 /// The document in a file's bytes, without the file itself.
 pub fn read(bytes: &[u8]) -> Result<Document, &'static str> {

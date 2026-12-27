@@ -6,7 +6,7 @@ use crate::containers::{adopted, List};
 use crate::doc::*;
 use crate::styles::Says;
 use crate::editing::{fixed, weight, Done, Editor, Place, Selected, ROOM};
-use crate::tables::filled;
+use crate::tables::{filled, firsts, narrowed};
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::String;
@@ -76,7 +76,10 @@ impl Editor {
         }
         let whole = standing(&self.document).into_iter().filter(|(_, extent)| from <= extent.from && extent.to <= to).filter_map(|(id, _)| Some((id, self.document.comments.get(&id)?.clone()))).collect();
         // What was taken out stays where it is, and what was put in is words like others.
-        Some(accepted(Document { paragraphs: filled(paragraphs, 0), comments: whole, things: self.document.things.clone(), last: self.document.last, containers: self.document.containers.clone(), originals: self.document.originals.clone(), ..Document::default() }))
+        let firsts = firsts(&paragraphs);
+        let mut taken = Document { paragraphs: filled(paragraphs, 0), comments: whole, things: self.document.things.clone(), last: self.document.last, containers: self.document.containers.clone(), originals: self.document.originals.clone(), ..Document::default() };
+        narrowed(&mut taken, &firsts);
+        Some(accepted(taken))
     }
 
     /// A copy put in at the cursor, in the place of what is selected.
@@ -127,7 +130,7 @@ impl Editor {
             paragraph.rich = rich;
             let mut style = |id: Id| clip.get(id).map_or(0, |thing| *things.entry(id).or_insert_with(|| self.document.things.iter().rposition(|other| other == thing).map_or_else(|| self.document.thing(thing.clone()), |at| at as Id + 1)));
             paragraph.face = style(paragraph.face);
-            for frame in &mut paragraph.within { if let Frame::Cell(cell) = frame { cell.face = style(cell.face); } }
+            for frame in &mut paragraph.within { if let Frame::Cell(cell) = frame { (cell.face, cell.spread) = (style(cell.face), style(cell.spread)); } }
             let mut number = |id: Id| *ids.entry(id).or_insert_with(|| self.document.number());
             // A note is not copied as one: its words are.
             paragraph.within.retain(|frame| !matches!(frame, Frame::Note(_)));
@@ -153,6 +156,8 @@ impl Editor {
         // Programs' texts and what is kept as a file has it have no changes.
         let mine = if self.document.recording && !by.iter().any(|p| p.raw() || fixed(p)) { self.mine() } else { 0 };
         if mine != 0 { for paragraph in &mut by { let end = paragraph.rich.text.len(); paragraph.rich.dress(0..end, |look| look.change = mine); paragraph.end = mine; } }
+        // A change does not say that a page begins: taken back, one that was put in leaves that to what comes after it.
+        self.missed |= mine != 0 && by.iter().any(|p| p.page);
         let lay = |editor: &mut Self, range: core::ops::Range<usize>, by: Vec<Paragraph>| if mine != 0 { editor.lay(range, by) } else { editor.put(range, by) };
         if here.kind == Kind::Code {
             let clip = Document { paragraphs: by, things: self.document.things.clone(), ..Document::default() };

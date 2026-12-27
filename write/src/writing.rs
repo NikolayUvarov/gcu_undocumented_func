@@ -260,9 +260,12 @@ impl<'a> Writer<'a> {
 
     fn table(&mut self, range: Range<usize>, depth: usize) {
         let of = self.of;
-        let cell = |at: usize| match of.paragraphs[at].within.get(depth) { Some(Frame::Cell(cell)) => *cell, _ => Cell { table: 0, row: 0, column: 0, down: 1, across: 1, head: false, align: Align::Own, face: 0 } };
+        let cell = |at: usize| match of.paragraphs[at].within.get(depth) { Some(Frame::Cell(cell)) => *cell, _ => Cell { table: 0, row: 0, column: 0, down: 1, across: 1, head: false, align: Align::Own, face: 0, spread: 0 } };
+        let mut said = of.spread(cell(range.start).spread).map_or(Attributes::default(), Attributes::of_table);
         if simple(of, &of.paragraphs, range.clone(), depth) {
-            if of.paragraphs[range.start].page { self.line("{page-break}"); }
+            said.page = of.paragraphs[range.start].page;
+            let braces = attributes::written(&said);
+            if !braces.is_empty() { self.line(&format!("{{{braces}}}")); }
             let columns = range.clone().take_while(|&at| cell(at).row == 0).count();
             for (nth, first) in range.clone().step_by(columns).enumerate() {
                 let cells: Vec<String> = (first..first + columns).map(|at| ended(of, &of.paragraphs[at], words(of, &of.paragraphs[at].rich, Place::Cell))).collect();
@@ -274,7 +277,7 @@ impl<'a> Writer<'a> {
             }
             return;
         }
-        self.line("::: table");
+        self.line(format!("::: table {}", attributes::written(&said)).trim_end());
         let (mut row, mut last) = (None, 0);
         for part in parts(&of.paragraphs, range, depth) {
             let this = cell(part.start);

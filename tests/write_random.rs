@@ -66,13 +66,14 @@ pub fn grown(dice: &mut Dice, document: &mut Document, within: &[Frame], own: bo
                 let (table, columns, rows) = (document.number(), 1 + dice.roll(3), 1 + dice.roll(3));
                 let align: Vec<Align> = (0..columns).map(|_| [Align::Own, Align::Left, Align::Centre, Align::Right][dice.roll(4)]).collect();
                 let blocks = own && dice.roll(2) == 0;
+                let spread = if own && dice.roll(3) == 0 { let one = spread(dice, columns); document.spreads(one) } else { 0 };
                 let mut taken = std::collections::BTreeSet::new();
                 for row in 0..rows { for column in 0..columns {
                     if taken.contains(&(row, column)) { continue; }
                     let across = 1 + usize::from(own && column + 1 < columns && !taken.contains(&(row, column + 1)) && dice.roll(6) == 0);
                     let down = 1 + usize::from(own && row + 1 < rows && dice.roll(6) == 0);
                     for row in row..row + down { for column in column..column + across { taken.insert((row, column)); } }
-                    let within = inside(Frame::Cell(Cell { table, row: row as u32, column: column as u16, down: down as u16, across: across as u16, head: row == 0, align: align[column], face: 0 }));
+                    let within = inside(Frame::Cell(Cell { table, row: row as u32, column: column as u16, down: down as u16, across: across as u16, head: row == 0, align: align[column], face: 0, spread }));
                     if blocks { grown(dice, document, &within, own, notes, depth + 1); } else { let rich = dressed(dice, document, own, notes); document.paragraphs.push(Paragraph { within, rich, ..Paragraph::default() }); }
                 } }
                 continue;
@@ -81,6 +82,15 @@ pub fn grown(dice: &mut Dice, document: &mut Document, within: &[Frame], own: bo
         if own && dice.roll(5) == 0 { paragraph.own = placed(dice, &paragraph); }
         document.paragraphs.push(paragraph);
     }
+}
+
+/// How a table of so many columns may be spread out.
+pub fn spread(dice: &mut Dice, columns: usize) -> Spread {
+    let align = [Align::Own, Align::Centre, Align::Right][dice.roll(3)];
+    let even = 100 + dice.roll(600) as u16;
+    let part = dice.roll(3) == 0;
+    let columns = match dice.roll(4) { 0 => Vec::new(), _ if part => Spread::shares(&(0..columns).map(|_| 1.0 + dice.roll(6) as f32).collect::<Vec<_>>(), [1000.0, 1000.0, 500.0, 337.0][dice.roll(4)]), 1 => vec![even; columns], _ => (0..columns).map(|_| 60 + dice.roll(900) as u16).collect() };
+    Spread { columns, part, align, indent: if align == Align::Own && dice.roll(3) == 0 { dice.roll(400) as i16 - 100 } else { 0 } }.sound().unwrap_or_default()
 }
 
 /// A document without its comments.
@@ -228,9 +238,10 @@ pub fn rounds(few: u64) -> u64 { std::env::var("MIND_ROUNDS").ok().and_then(|rou
 /// A paragraph in a few words.
 pub fn said(document: &Document, nth: usize) -> String {
     let Some(p) = document.paragraphs.get(nth) else { return "nothing".into() };
-    let within: Vec<String> = p.within.iter().map(|frame| match frame { Frame::Quote(id) => format!("quote {id}"), Frame::Note(id) => format!("note {id}"), Frame::Item(i) => format!("item {} of {} from {:?} loose {} ticked {:?}", i.item, i.list, i.from, i.loose, i.ticked), Frame::Cell(c) => format!("cell {}:{} of {} {}x{} head {} {:?}", c.row, c.column, c.table, c.down, c.across, c.head, c.align) }).collect();
+    let within: Vec<String> = p.within.iter().map(|frame| match frame { Frame::Quote(id) => format!("quote {id}"), Frame::Note(id) => format!("note {id}"), Frame::Item(i) => format!("item {} of {} from {:?} loose {} ticked {:?}", i.item, i.list, i.from, i.loose, i.ticked), Frame::Cell(c) => format!("cell {}:{} of {} {}x{} head {} {:?}{}", c.row, c.column, c.table, c.down, c.across, c.head, c.align, document.spread(c.spread).map_or(String::new(), |spread| format!(" {}", crate::attributes::written(&crate::attributes::Attributes::of_table(spread))))) }).collect();
     let words: Vec<String> = p.rich.spans().map(|(range, look)| format!("{:?}{}{}{}{}{}{}{}", &p.rich.text[range], done(document, look.change), if look.said != 0 { format!(" said {:?}", document.said(look.said).iter().map(|id| document.comments.get(id).map(|c| c.said.iter().map(|r| r.words.as_str()).collect::<Vec<_>>())).collect::<Vec<_>>()) } else { String::new() }, if look.marks > 0 { format!(" {:x}", look.marks) } else { String::new() }, look.colour.map_or(String::new(), |c| format!(" ink {c:?}")), look.behind.map_or(String::new(), |c| format!(" on {c:?}")), document.get(look.link).map_or(String::new(), |t| format!(" {t:?}")), document.get(look.object).map_or(String::new(), |t| format!(" {t:?}")))).collect();
-    format!("{:?} {:?} page {} [{}] {}{}", p.kind, p.align, p.page, within.join(", "), words.join(" | "), if p.end == 0 { String::new() } else { format!(" end{}", done(document, p.end)) })
+    let own = crate::attributes::written(&crate::attributes::Attributes { own: p.own, ..Default::default() });
+    format!("{:?} {:?}{} page {} [{}] {}{}", p.kind, p.align, if own.is_empty() { own } else { format!(" {own}") }, p.page, within.join(", "), words.join(" | "), if p.end == 0 { String::new() } else { format!(" end{}", done(document, p.end)) })
 }
 /// Who put something in and took it out: ` +Ann -Bob`.
 fn done(document: &Document, id: Id) -> String { document.change(id).map_or(String::new(), |change| [(" +", &change.came), (" -", &change.gone)].iter().filter_map(|(sign, hand)| hand.as_ref().map(|hand| format!("{sign}{}{}", hand.who, if hand.moved { " moved" } else { "" }))).collect()) }
@@ -244,7 +255,9 @@ pub fn least(mut document: Document, bad: impl Fn(&Document) -> bool) -> Documen
     while nth < document.paragraphs.len() {
         let mut less = document.clone();
         less.paragraphs.remove(nth);
+        let firsts = crate::tables::firsts(&less.paragraphs);
         less.paragraphs = crate::tables::filled(less.paragraphs, 0);
+        crate::tables::narrowed(&mut less, &firsts);
         if less.paragraphs.len() < document.paragraphs.len() && !less.paragraphs.is_empty() && bad(&less) { document = less; } else { nth += 1; }
     }
     document
@@ -266,7 +279,9 @@ pub fn changed(document: &mut Document, dice: &mut Dice) {
     // As the editor keeps it.
     let (mut paragraphs, mut last) = (core::mem::take(&mut document.paragraphs), document.last);
     crate::containers::mended(&mut paragraphs, &mut last, &mut document.containers);
+    let firsts = crate::tables::firsts(&paragraphs);
     (document.paragraphs, document.last) = (crate::tables::filled(paragraphs, 0), last);
+    crate::tables::narrowed(document, &firsts);
 }
 
 /// The tags of a text, of which some are gone, twice there, or say something else.

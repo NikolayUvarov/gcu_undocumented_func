@@ -1,13 +1,18 @@
 //! What `write`'s own files say in braces (docs/write/format.md): `{.title align=center page-break}` on a line before a block,
 //! `[words]{.underline color=#c00000}` in a text, `{width=50%}` after a picture. Whatever is not known makes the braces text.
 use crate::doc::*;
-use crate::styles::{from_points, points, Font, Says, FONTS, SIZES};
+use crate::styles::{from_points, millimetres, points, Font, Says, FONTS, SIZES};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Attributes { pub title: bool, pub page: bool, pub align: Align, pub marks: u8, pub colour: Option<[u8; 3]>, pub behind: Option<[u8; 3]>, pub font: Option<Font>, pub size: Option<u16>, pub width: u8, pub down: u16, pub across: u16, /** What a paragraph says of itself. */ pub own: Says }
+pub struct Attributes { pub title: bool, pub page: bool, pub align: Align, pub marks: u8, pub colour: Option<[u8; 3]>, pub behind: Option<[u8; 3]>, pub font: Option<Font>, pub size: Option<u16>, pub width: u8, pub down: u16, pub across: u16, /** What a paragraph says of itself. */ pub own: Says, /** How wide a table's columns are, and how far in it stands: `Spread`. */ pub columns: Vec<u16>, pub part: bool, pub indent: i16 }
+impl Attributes {
+    /// What is said of a table.
+    pub fn spread(&self) -> Spread { Spread { columns: self.columns.clone(), part: self.part, align: self.align, indent: self.indent }.sound().unwrap_or_default() }
+    pub fn of_table(spread: &Spread) -> Attributes { Attributes { columns: spread.columns.clone(), part: spread.part, align: spread.align, indent: spread.indent, ..Attributes::default() } }
+}
 
 const MARKS: [(&str, u8); 6] = [(".strong", STRONG), (".emphasis", EMPHASIS), (".struck", STRUCK), (".underline", UNDERLINE), (".super", RAISED), (".sub", LOWERED)];
 const ALIGNS: [(&str, Align); 4] = [("left", Align::Left), ("center", Align::Centre), ("right", Align::Right), ("justify", Align::Both)];
@@ -18,12 +23,23 @@ pub(crate) fn colour(text: &str) -> Option<[u8; 3]> {
     Some([(value >> 16) as u8, (value >> 8) as u8, value as u8])
 }
 
-/// The longest braces looked into.
-const LONGEST: usize = 256;
+/// The longest braces looked into: a table's may name many columns.
+const LONGEST: usize = 8192;
+
+/// Tenths of a millimetre out of `12.5`.
+pub fn tenths(text: &str) -> Option<i32> {
+    let (sign, digits) = text.strip_prefix('-').map_or((1, text), |digits| (-1, digits));
+    let (whole, part) = digits.split_once('.').unwrap_or((digits, "0"));
+    let plain = |text: &str, most: usize| (1..=most).contains(&text.len()) && text.bytes().all(|byte| byte.is_ascii_digit());
+    (plain(whole, 5) && plain(part, 1)).then(|| sign * (whole.parse::<i32>().unwrap_or(0) * 10 + part.parse::<i32>().unwrap_or(0)))
+}
+
+/// How a table is spread out, by these words without their braces.
+pub fn spread(words: &str) -> Spread { read(&format!("{{{words}}}")).map_or(Spread::default(), |(found, _)| found.spread()) }
 
 /// The attributes a text begins with, and the bytes they take.
 pub fn read(text: &str) -> Option<(Attributes, usize)> {
-    let end = text.strip_prefix('{')?.bytes().take(LONGEST).position(|byte| byte == b'}')? + 1;
+    let end = text.strip_prefix('{')?.bytes().take(LONGEST).position(|byte| matches!(byte, b'}' | b'{')).filter(|&end| text.as_bytes()[end + 1] == b'}')? + 1;
     let mut found = Attributes::default();
     let mut any = false;
     for word in text[1..end].split_ascii_whitespace() {
@@ -42,6 +58,13 @@ pub fn read(text: &str) -> Option<(Attributes, usize)> {
             "down" => found.down = value.parse().ok().filter(|&rows| rows > 0)?,
             "above" | "below" | "line" | "left" | "right" | "first" if value != "body" => found.own.takes(word)?,
             "bold" | "italic" | "new-page" if value == "no" => found.own.takes(word)?,
+            "columns" => {
+                let (all, part) = match value.strip_suffix('%') { Some(all) => (all, true), None => (value.strip_suffix("mm")?, false) };
+                let range = if part { PART } else { COLUMN };
+                found.columns = all.split(',').map(|one| tenths(one).and_then(|wide| u16::try_from(wide).ok()).filter(|wide| range.contains(wide))).collect::<Option<Vec<u16>>>().filter(|all| all.len() <= COLUMNS)?;
+                found.part = part;
+            }
+            "indent" => found.indent = tenths(value.strip_suffix("mm")?).and_then(|n| i16::try_from(n).ok()).filter(|n| INDENT.contains(n))?,
             "across" => found.across = value.parse().ok().filter(|&columns| columns > 0)?,
             _ => return None,
         }
@@ -170,6 +193,8 @@ pub fn written(attributes: &Attributes) -> String {
     if attributes.width > 0 { words.push(format!("width={}%", attributes.width)); }
     for (name, count) in [("down", attributes.down), ("across", attributes.across)] { if count > 1 { words.push(format!("{name}={count}")); } }
     words.extend(attributes.own.words(&Says::default()));
+    if !attributes.columns.is_empty() { words.push(format!("columns={}{}", attributes.columns.iter().map(|&wide| millimetres(wide as i16)).collect::<Vec<_>>().join(","), if attributes.part { "%" } else { "mm" })); }
+    if attributes.indent != 0 { words.push(format!("indent={}mm", millimetres(attributes.indent))); }
     if attributes.page { words.push("page-break".into()); }
     words.join(" ")
 }

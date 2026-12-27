@@ -1,4 +1,5 @@
 //! A document written as HTML (258-APP-0338): one page with its style in it, whose tags are only those of the document.
+use crate::attributes::{self, Attributes};
 use crate::changes::clean;
 use crate::doc::*;
 use crate::layers::{steps, Layer, Step};
@@ -133,7 +134,7 @@ impl<'a> Html<'a> {
                 }
                 Frame::Cell(cell) => {
                     let before = match before { Some(Frame::Cell(before)) => Some(before), _ => None };
-                    if before.is_none() { self.out.push_str("<table>\n"); }
+                    if before.is_none() { match self.document.spread(cell.spread) { Some(spread) => self.out.push_str(&spreads(spread)), None => self.out.push_str("<table>\n") } }
                     if before.is_none_or(|before| before.head != cell.head) { self.out.push_str(if cell.head { "<thead>\n" } else { "<tbody>\n" }); }
                     // Rows that only cells of those above stand in.
                     for _ in before.map_or(0, |before| before.row + 1)..cell.row { self.out.push_str("<tr></tr>\n"); }
@@ -273,6 +274,19 @@ fn stands(own: &Says, manner: &Manner) -> Vec<String> {
     [page, pt("margin-top", own.above), pt("margin-bottom", own.below), mm("margin-left", own.left), mm("margin-right", own.right), mm("text-indent", own.first), own.line.map(|_| format!("line-height:{}", high(manner))), pt("font-size", own.size), not("font-weight", own.bold), not("font-style", own.italic)].into_iter().flatten().collect()
 }
 
+// A table begins that is spread out so.
+fn spreads(spread: &Spread) -> String {
+    let mm = |tenths: i64| format!("{}{}.{}mm", if tenths < 0 { "-" } else { "" }, tenths.abs() / 10, tenths.abs() % 10);
+    let mut style = String::new();
+    let wide = |tenths: u32| if spread.part { format!("{}.{}%", tenths / 10, tenths % 10) } else { mm(i64::from(tenths)) };
+    if !spread.columns.is_empty() { style += &format!("table-layout:fixed;width:{};", wide(spread.whole())); }
+    if matches!(spread.align, Align::Centre | Align::Right) { style += "margin-left:auto;"; }
+    if spread.align == Align::Centre { style += "margin-right:auto;"; }
+    if spread.indent != 0 { style += &format!("margin-left:{};", mm(i64::from(spread.indent))); }
+    let mut out = format!("<table {STANDS}=\"{}\" style=\"{}\">\n", attributes::written(&Attributes::of_table(spread)), style.trim_end_matches(';'));
+    if !spread.columns.is_empty() { out += "<colgroup>"; for &own in &spread.columns { out += &format!("<col style=\"width:{}\" />", wide(own.into())); } out += "</colgroup>\n"; }
+    out
+}
 // The letters of a font for a browser.
 fn face(font: Font) -> &'static str { match font { Font::Serif => "\"PT Serif\",serif", Font::Sans => "Arimo,Arial,sans-serif", Font::Mono => "monospace" } }
 // How high a line is there.

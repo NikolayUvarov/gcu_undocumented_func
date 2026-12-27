@@ -2,7 +2,8 @@
 //! the block it stands in: that block stays as it is while nobody changes it.
 use super::fields::{stretch, Fields, Place};
 use super::styles::{inside, Dress, Words};
-use super::{fields, section, Around, Relation, Relations};
+use super::{fields, section, spread, Around, Relation, Relations};
+use crate::attributes::{self, Attributes};
 use crate::changes::{hand, Changes};
 use crate::comments::COMMENT;
 use crate::doc::*;
@@ -469,8 +470,17 @@ impl<'a> Reader<'a> {
         self.lists.clear();
         self.code = false;
         if self.document.paragraphs.len() == first { let raw = &self.text[begins..self.xml.at()]; self.alone("table", String::new(), raw.into()); return Ok(()); }
-        self.document.containers.insert(id, format!("{}\0{}", rows.own, rows.grid));
+        // What its cells say of their widths, once for all that say the same of the same columns.
+        let mut met: BTreeSet<(u16, u16, Id)> = BTreeSet::new();
+        let mut count = 0;
+        for p in &self.document.paragraphs[first..] { if let Some(Frame::Cell(cell)) = p.within.get(depth) { count = (cell.column + cell.across).max(count); met.insert((cell.column, cell.across, cell.face)); } }
+        let cells: Vec<(u16, u16, &str)> = met.iter().map(|&(column, across, face)| (column, across, match self.document.get(face) { Some(Thing::Style(both)) => both.split_once('\0').map_or("", |(_, own)| own), _ => "" })).collect();
+        let top = !self.within.iter().any(|frame| matches!(frame, Frame::Cell(_)));
+        let own = spread::read(&rows.own, &rows.grid, &cells, usize::from(count), self.around.out && top);
+        self.document.containers.insert(id, format!("{}\0{}\0{}", rows.own, rows.grid, attributes::written(&Attributes::of_table(&own))));
+        let own = self.document.spreads(own);
         let mut whole = self.document.paragraphs.split_off(first);
+        for paragraph in &mut whole { if let Some(Frame::Cell(cell)) = paragraph.within.get_mut(depth) { cell.spread = own; } }
         for paragraph in &mut whole { if let Some(Frame::Cell(cell)) = paragraph.within.get_mut(depth) { if let Some(down) = rows.down.get(&(cell.row, cell.column)) { cell.down = *down; } } }
         let mut whole = crate::tables::filled(whole, depth);
         narrowed(&mut whole, depth);
@@ -589,7 +599,7 @@ impl<'a> Reader<'a> {
         }
         if merged.is_some() { rows.above.insert(at, (rows.row, rows.row + 1, wide)); } else { rows.above.remove(&at); }
         let face = if own.is_empty() && kept.is_empty() { 0 } else { let both = format!("{own}\0{kept}"); match rows.faces.get(&both) { Some(&id) => id, None => { let id = self.document.thing(Thing::Style(both.clone())); rows.faces.insert(both, id); id } } };
-        self.within.push(Frame::Cell(Cell { table: rows.id, row: rows.row, column: at, down: 1, across: wide, head, align: Align::Own, face }));
+        self.within.push(Frame::Cell(Cell { table: rows.id, row: rows.row, column: at, down: 1, across: wide, head, align: Align::Own, face, spread: 0 }));
         self.lists.clear();
         self.code = false;
         if !tag.empty { self.content(tag.name, deep + 1)?; }

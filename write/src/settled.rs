@@ -37,7 +37,7 @@ pub fn siblings(paragraphs: &[Paragraph], range: Range<usize>, depth: usize) -> 
             Some(Frame::Item(item)) => if item.from.is_none_or(|from| from == 1) && !(first.within.len() == depth + 1 && first.kind == Kind::Body && first.text().is_empty() && item.ticked.is_none()) { Sort::List } else { Sort::Late },
         };
         // What a paragraph is dressed in stands on a line before it, and that begins no block after a line of text.
-        let dressed = frame.is_none_or(|frame| matches!(frame, Frame::Cell(_))) && (first.page || (frame.is_none() && (first.align != Align::Own || first.kind == Kind::Title || first.own != Says::default())));
+        let dressed = frame.is_none_or(|frame| matches!(frame, Frame::Cell(_))) && (first.page || matches!(frame, Some(Frame::Cell(cell)) if cell.spread != 0) || (frame.is_none() && (first.align != Align::Own || first.kind == Kind::Title || first.own != Says::default())));
         all.push(Sibling { range: at..end, sort, dressed });
         at = end;
     }
@@ -91,7 +91,7 @@ pub fn own(document: &Document) -> bool {
     let paragraphs = &document.paragraphs;
     if document.recording || document.paper != Paper::default() || document.styles != Styles::default() || !standing(document).is_empty() || any(document) { return true; }
     let looks = |rich: &Rich| rich.runs.iter().any(|run| run.look.marks & (UNDERLINE | RAISED | LOWERED) != 0 || dressed(&run.look) || matches!(document.get(run.look.object), Some(Thing::Image { width: 1.., .. })));
-    paragraphs.iter().any(|p| p.kind == Kind::Title || p.align != Align::Own || p.page || p.own != Says::default() || (!p.raw() && looks(&p.rich))) || !tables(document, paragraphs, 0..paragraphs.len(), 0)
+    paragraphs.iter().any(|p| p.kind == Kind::Title || p.within.iter().any(|frame| matches!(frame, Frame::Cell(cell) if cell.spread != 0)) || p.align != Align::Own || p.page || p.own != Says::default() || (!p.raw() && looks(&p.rich))) || !tables(document, paragraphs, 0..paragraphs.len(), 0)
 }
 
 fn tables(document: &Document, paragraphs: &[Paragraph], range: Range<usize>, depth: usize) -> bool {

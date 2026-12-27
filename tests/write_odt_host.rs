@@ -149,11 +149,11 @@ fn a_file_of_libreoffice_is_read() {
         "Body Own page false [item 2 of 1 from Some(1) loose true ticked None] \"one\"",
         "Body Own page false [item 2 of 1 from Some(1) loose true ticked None, item 4 of 3 from None loose true ticked None] \"within one\"",
         "Body Own page false [item 5 of 1 from Some(1) loose true ticked None] \"two\"",
-        "Body Own page false [cell 0:0 of 6 1x2 head false Own] \"across two\"",
-        "Body Own page false [cell 0:2 of 6 2x1 head false Own] \"down two\"",
-        "Body Own page false [cell 1:0 of 6 1x1 head false Own] \"a\"",
-        "Body Own page false [cell 1:1 of 6 1x1 head false Own] \"b\"",
-        "Body Own page false [cell 1:1 of 6 1x1 head false Own] \"c\"",
+        "Body Own line=100% page false [cell 0:0 of 6 1x2 head false Own columns=42.3,28.2,56.4mm] \"across two\"",
+        "Body Own line=100% page false [cell 0:2 of 6 2x1 head false Own columns=42.3,28.2,56.4mm] \"down two\"",
+        "Body Own line=100% page false [cell 1:0 of 6 1x1 head false Own columns=42.3,28.2,56.4mm] \"a\"",
+        "Body Own line=100% page false [cell 1:1 of 6 1x1 head false Own columns=42.3,28.2,56.4mm] \"b\"",
+        "Body Own line=100% page false [cell 1:1 of 6 1x1 head false Own columns=42.3,28.2,56.4mm] \"c\"",
         "Heading(1) Own page true [] \"The second part\"",
         "Body Own page false [quote 7] \"Said by somebody.\"",
         "Code Own page false [] \"fn main() {\\n    x;\\n}\"",
@@ -161,7 +161,7 @@ fn a_file_of_libreoffice_is_read() {
         "Body Own page false [note 9] \"What it says.\"",
     ].map(String::from));
     assert_eq!(said(&plain, 2), "Body Own page false [] \"Words, \" | \"bold ones\" 1 | \", \" | \"small red ones\" ink [192, 0, 0] | \" and \" | \"a link\" Link { to: \"https://example.org/a\", title: \"\" } | \", a note\" | \"\u{fffc}\" Note(\"1\") | \", \" | \"words put in later\" +A | \" and a field: 1/2/26.\"");
-    assert!(said(&plain, 3).starts_with("Body Centre page false [] \"In the middle of the page"));
+    assert!(said(&plain, 3).starts_with("Body Centre left=12.7mm page false [] \"In the middle of the page"));
 }
 
 #[test]
@@ -435,7 +435,9 @@ fn changes_are_read_and_written() {
         "Body Own page false [] \"Nothing\"", "Body Own page false [] \"f\" end -Eve",
     ];
     // Words left before what was taken out have the paragraph's own style, which is no heading here.
-    let read = all(&bare(document.clone()));
+    let mut plain = bare(document.clone());
+    for paragraph in &mut plain.paragraphs { paragraph.own = Default::default(); }
+    let read = all(&plain);
     for (nth, line) in lines.iter().enumerate().filter(|(nth, _)| *nth != 2) { assert_eq!(read[nth], *line); }
     assert_eq!(read[2], lines[2].replace("Heading(1)", "Body"));
     assert!(read[7].starts_with("Body Own page false [] \"g\" | \"\u{fffc}\" Kept("), "{}", read[7]);

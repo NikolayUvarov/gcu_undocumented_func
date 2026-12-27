@@ -134,6 +134,20 @@ is one of the body here, with the room and the letters of `Address` as its own.
   paragraph has: notes look as the document's kinds have them, smaller, with what the paragraph and its words say themselves.
 - A tenth of a millimetre and a twentieth of a point are the least that is told apart.
 
+**The widths of a table's columns, and where it stands** (258-APP-0359). A file says them in up to four places, and they do not always agree:
+
+- **How wide the table is** is `w:tblW`: a length, a part of the text's width (`pct`, in fiftieths of a per cent), or `auto`. The widths of the columns are those of `w:tblGrid` if
+  their sum is that length within a twentieth; else what the cells say (`w:tcW`), or the grid, made as wide as the table.
+- Many libraries write a grid of even columns that has nothing to do with the table (`gridCol` 1000 each, `100 %`). Where the table is a part of the text and
+  its grid is even, the cells' own widths count, if each column has one.
+- **With `auto`** the grid counts if some cell says a width or the layout is `fixed`. If nothing says any, the columns are as wide as their words need.
+- **Where it stands** is `w:jc`, and at the left `w:tblInd`. In files of Word 2010 and before (`compatibilityMode` below 15 in the settings, or none) the words of a table begin where the text does and
+  its border stands out by the room in a cell (`w:tblCellMar`, else 0.075 inch); since 2013 the border begins there.
+- **A table nobody spread out otherwise** keeps what the file says, to the byte. One that was gets `w:tblW`, `w:jc`, `w:tblInd` and a fixed layout, a new grid and
+  `w:tcW` in its cells, and keeps the rest: its style, borders and colours. If its columns are to be as wide as their words need, the width is `auto`, and the grid is a guess by the
+  number of letters, for programs that do not reckon it.
+- What a table's style says of its indent, tables that text flows around (`w:tblpPr`) and those that run from right to left are not looked at.
+
 ## 3. Saving
 
 1. The document is made to fit the file; what the file cannot say is counted, and listed before the save (MC-11.5).

@@ -13489,6 +13489,100 @@ def write_room_check(args):
     print("PASS: single paragraphs in write get room, lines and indents by a dialog and by Alt+I and Alt+O: they stand so on the pages, in a text's braces, in .docx and .odt files, which are opened with them and changed again, in a web page and in a PDF file", flush=True)
 
 
+def write_widths_check(args):
+    """258-APP-0359: the columns of a table in `write` get widths and the table its place by a dialog; the pages show it, and it
+    stays in every kind of file: in a text's braces, in `.docx` and `.odt` files, which are opened with it and changed again, in a
+    web page and in a PDF file. A column put in takes the width of the one beside it."""
+    if not raw_tools():
+        print("SKIP: write's check of the widths of columns needs mkfs.fat and mtools", flush=True)
+        return
+    with tempfile.TemporaryDirectory(prefix="smoke-write-widths-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/a.md": b"One.\n\n| a | b |\n|---|---|\n| c | d |\n\nTwo.\n"})
+        down, right, copy, over = b"\x1b[B", b"\x1b[C", b"\x1b[14;2~", b"\x7f" * 40
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        seen = Painted(vm)
+        def keys(data, wanted, timeout=20):
+            vm.send_bytes(data)
+            return status_line(vm, wanted, timeout=timeout)
+        def dialog():
+            since = len(vm.log)
+            vm.hmp("sendkey alt-t")
+            vm.serial(enter=False)
+            vm.logged("DIALOG=FORM", since, timeout=20, line=True)
+        # The lines that go down the table: where a column of dots is dark in nearly all of its rows.
+        def sides():
+            time.sleep(.5)
+            rows = [[row[x] for x in range(0, len(row), 3)] for row in seen.rows(260, 60, 760, 300)]
+            across = [y for y, row in enumerate(rows) if sum(dot < 200 for dot in row) > 40]
+            assert across, "a table has lines across"
+            inner = rows[across[0]:across[-1] + 1]
+            marked = [x for x in range(len(rows[0])) if sum(row[x] < 200 for row in inner) > len(inner) * .9]
+            return [x for x in marked if x - 1 not in marked]
+        def done():
+            vm.send_bytes(b"\x1b[21~")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+        try:
+            keys(b"write data/a.md\n", "PARAGRAPH=1/6 ", timeout=40)
+            seen.asked(b"\x10", "VIEW=PAGES ZOOM=100 PAGE=1/1")
+            keys(down, "PARAGRAPH=2/6 AT=0/1 KIND=Text, cell A1 of 2 by 2 ")
+            narrow = sides()
+            dialog()
+            keys(b"30 50.8 mm\r", "KIND=Text, cell A1 of 2 by 2, 30 mm wide UNDO=1/0 CHANGED VIEW=PAGES")
+            wide = sides()
+            vm.keep("write-widths", vm.screenshot())
+            # An inch has 96 dots.
+            assert len(narrow) == len(wide) == 3 and narrow[0] == wide[0] and narrow[2] - narrow[0] < 80, f"by its words: {narrow}, by its widths: {wide}"
+            assert abs(wide[1] - wide[0] - 30 / 25.4 * 96) <= 1.5 and abs(wide[2] - wide[1] - 192) <= 1.5, f"30 and 50.8 mm: {wide}"
+            dialog()
+            keys(down + right + b"\r", "cell A1 of 2 by 2, 30 mm wide, the table in the middle UNDO=2/0")
+            middle = sides()
+            # The text is 165 mm wide.
+            assert all(abs((a - middle[0]) - (b - wide[0])) <= 1 for a, b in zip(middle, wide)) and abs(middle[0] - wide[0] - (165 - 80.8) / 2 / 25.4 * 96) <= 1.5, f"in the middle: {middle}, it was {wide}"
+            keys(b"\x1bOS", "SAID=Saved ")
+            for name in ("a.html", "a.pdf"):
+                keys(copy, "DIALOG=SAVEAS")
+                keys(over + name.encode() + b"\r", f"SAID=A copy in {name}: ")
+            done()
+            for kind in ("docx", "odt"):
+                keys(b"write data/a.md\n", "PARAGRAPH=1/6 ", timeout=40)
+                keys(copy, "DIALOG=SAVEAS")
+                keys(over + f"a.{kind}\r".encode(), f"FILE=data/a.{kind} SAID=Saved ")
+                done()
+                # The file says it itself. Another width of its columns, in parts of the text's, and one column more.
+                keys(f"write data/a.{kind}\n".encode(), "PARAGRAPH=1/6 ", timeout=40)
+                keys(down, "cell A1 of 2 by 2, 30 mm wide, the table in the middle ")
+                dialog()
+                keys(over + b"40 25 %" + down + b"\x1b[D" * 2 + down + over + b"5\r", "cell A1 of 2 by 2, 40 % wide, the table 5 mm in ")
+                # The menu Table has "Column after" as its fifth.
+                keys(b"\x1b[20~" + right * 5 + down * 4 + b"\r", "cell B1 of 3 by 2, 38 % wide, the table 5 mm in ")
+                keys(copy, "DIALOG=SAVEAS")
+                keys(over + f"b.{kind}\r".encode(), f"FILE=data/b.{kind} SAID=Saved ")
+                done()
+                keys(f"write data/b.{kind}\n".encode(), "PARAGRAPH=1/8 ", timeout=40)
+                keys(copy, "DIALOG=SAVEAS")
+                keys(over + f"{kind}.md\r".encode(), f"FILE=data/{kind}.md SAID=Saved ")
+                done()
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-widths.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        raw = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        text = raw("a.md")
+        assert text.startswith(b"---\nwrite: 2\n---\n\nOne.\n\n{align=center columns=30,50.8mm}\n| a | b |\n"), text
+        said = {kind: re.search(rb"\n\{(columns=[^}]*)\}\n\| a \|", raw(f"{kind}.md")) for kind in ("docx", "odt")}
+        assert all(said.values()) and said["docx"][1] == said["odt"][1] == b"columns=38,38,23.8% indent=5mm", said
+        page = raw("a.html").decode()
+        assert re.search(r"<table data-write=\"align=center columns=30,50.8mm\" style=\"[^\"]*width:80.8mm;margin-left:auto;margin-right:auto\">\s*<colgroup><col style=\"width:30.0mm\" />", page), page[-2000:]
+        assert raw("a.pdf").startswith(b"%PDF-"), raw("a.pdf")[:40]
+        part = lambda name, inner: zipfile.ZipFile(io.BytesIO(raw(name))).read(inner).decode()
+        document, content = part("a.docx", "word/document.xml"), part("a.odt", "content.xml")
+        assert '<w:tblW w:w="4581" w:type="dxa"/><w:jc w:val="center"/>' in document and '<w:gridCol w:w="1701"/><w:gridCol w:w="2880"/>' in document, document
+        assert 'table:align="center"' in content and 'style:column-width="30mm"' in content and 'style:column-width="50.8mm"' in content, content
+        document, content = part("b.docx", "word/document.xml"), part("b.odt", "content.xml")
+        assert 'w:type="pct"' in document and document.count("<w:gridCol ") == 3 and 'style:rel-width="99.8%"' in content, (document, content)
+    print("PASS: the columns of a table in write get widths and the table its place by a dialog (Alt+T): the pages show them, and they stay in a text's braces, in .docx and .odt files, which are opened with them and changed again, in a web page and in a PDF file", flush=True)
+
+
 def write_pdf_check(args):
     """258-APP-0343: `write` makes PDF files with their fonts in them, and `read` opens them: a short one with a picture, a
     photo that was taken sideways, a table, a note and links, and one of hundreds of pages, which is written as it is made.
@@ -36919,6 +37013,7 @@ def main():
             write_styles_check(args)
             write_letters_check(args)
             write_room_check(args)
+            write_widths_check(args)
             write_pdf_check(args)
             write_desk_check(args)
             write_spelling_check(args)
