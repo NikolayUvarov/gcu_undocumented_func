@@ -45,7 +45,7 @@ All documents of `write` looked alike: one font, one size of the text, black hea
 - **Host tests** as CI compiles them: `write_screen_host` 87 (9 of kinds' looks, `tests/write_styles.rs`), `write_desk_host` 9, `write_pdf_host` 6, `write_host` 20, `write_changes_host` 17, `write_comments_host` 7, `write_odt_host` 16, `write_docx_host` 18, `write_web_host` 11, and those of `read`, whose letters come from the same module. The documents of dice have tables of any looks now.
 - **More rounds:** 9 000 seeds of all nine tests of `write_desk_host` (cursor, presses, moves, pages after changes, drawing), 3 000 documents made into PDF.
 - **Real files:** 507 documents (Markdown, `.docx`, `.odt`) made into PDF by the program before and by this one: 503 are the same byte for byte. Of the four others two were looked at: a word of a list in a narrow cell stood outside of its cell and is within it now.
-- **QEMU** (TCG, 4 CPUs): `write_styles_check` (new, in the suite `edit`).
+- **QEMU** (TCG, 4 CPUs): `write_styles_check` (new, in the suite `edit`); after the commit (fd6404e4c) `write_check` and the other eleven of `write` passed too.
 - **Built** for x86-64 and AArch64, 0 warnings.
 
 **Not run** with this commit: the whole suites and "host tests"; AArch64 in QEMU; a real machine. The page of HTML was not looked at in a browser.
@@ -54,7 +54,7 @@ All documents of `write` looked alike: one font, one size of the text, black hea
 
 - `.docx` and `.odt` files: their own styles are not shown, and looks chosen here are not written into them (258-APP-0356).
 - Three fonts, and none for single words. A single paragraph has no indents of its own.
-- The room between two paragraphs is the larger of the two; LibreOffice adds them.
+- The room between two paragraphs is the larger of the two; LibreOffice adds them in `.odt` files.
 - In a list, a note or a table the indents of a kind do not count: those have places of their own.
 
 ## Related

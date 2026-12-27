@@ -2,7 +2,7 @@
 //! runs of one look. Whatever a change does is a stretch of paragraphs replaced by another, so that undo needs nothing else.
 //! No system calls: tested on the host by tests/write_host.rs.
 use crate::paper::Paper;
-use crate::styles::Styles;
+use crate::styles::{Styles, SORTS};
 use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -144,7 +144,7 @@ pub struct Marked { pub origin: Origin, pub at: usize, pub comment: Id, pub name
 
 /// The file a document was read from, for what of it stays as it was. In an archive `text` is the document in it, or several, one after another.
 #[derive(Clone, Debug, Default)]
-pub struct Source { pub format: Format, /** It is a web page, which stays as it is: what is made of it gets a file of its own. */ pub page: bool, /** The file asks for changes to be recorded. */ pub recording: bool, /** The sheet it is for, by the file. */ pub paper: Paper, /** How its kinds of paragraphs look, by the file. */ pub styles: Styles, /** The archive. */ pub package: Vec<u8>, /** The pictures of files that were made of the document since. */ pub album: crate::pictures::Album, /** What the file has beside its text. */ pub beside: Left, /** Parts of `text` that are no blocks: those before all of them in an `.odt` file; in a `.docx` file what stands before and after the text, and the footnotes and the endnotes, which are parts of their own there. */ pub ahead: Vec<Range<usize>>, /** What a block has that would be lost if it was written anew. */ pub fragile: Vec<(usize, String)>, pub text: String, /** It said it was of our own format. */ pub own: bool, pub blocks: Vec<Block>, pub definitions: Vec<Definition>, /** The marks of its comments, in its order. */ pub marks: Vec<Marked>, /** Where the words of each comment began and ended when it was read. */ pub stood: BTreeMap<Id, [(Origin, usize); 2]> }
+pub struct Source { pub format: Format, /** It is a web page, which stays as it is: what is made of it gets a file of its own. */ pub page: bool, /** The file asks for changes to be recorded. */ pub recording: bool, /** The sheet it is for, by the file. */ pub paper: Paper, /** How its kinds of paragraphs look, by the file. */ pub styles: Styles, /** The styles of the kinds there, by their names, if it is an office file. */ pub named: [String; SORTS.len()], /** The archive. */ pub package: Vec<u8>, /** The pictures of files that were made of the document since. */ pub album: crate::pictures::Album, /** What the file has beside its text. */ pub beside: Left, /** Parts of `text` that are no blocks: those before all of them in an `.odt` file; in a `.docx` file what stands before and after the text, and the footnotes and the endnotes, which are parts of their own there. */ pub ahead: Vec<Range<usize>>, /** What a block has that would be lost if it was written anew. */ pub fragile: Vec<(usize, String)>, pub text: String, /** It said it was of our own format. */ pub own: bool, pub blocks: Vec<Block>, pub definitions: Vec<Definition>, /** The marks of its comments, in its order. */ pub marks: Vec<Marked>, /** Where the words of each comment began and ended when it was read. */ pub stood: BTreeMap<Id, [(Origin, usize); 2]> }
 
 #[derive(Clone, Debug, Default)]
 pub struct Document {
@@ -341,6 +341,9 @@ impl Document {
 
     /// Whether another has the same paragraphs, whatever its numbers are.
     pub fn same(&self, other: &Document) -> bool { self.differs(other).is_none() }
+
+    /// Its lists say no more whether their items stand apart: files say it by the room around their paragraphs, which others may change.
+    pub fn closed(mut self) -> Document { for paragraph in &mut self.paragraphs { for frame in &mut paragraph.within { if let Frame::Item(item) = frame { item.loose = false; } } } self }
 
     /// The first paragraph another document has otherwise.
     pub fn differs(&self, other: &Document) -> Option<usize> {

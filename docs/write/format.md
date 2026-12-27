@@ -128,7 +128,7 @@ write-heading-1: size=24pt color=#c00000 new-page=yes
 | `color` | `#rrggbb` | black |
 | `align` | `left`, `center`, `right`, `justify` | `left` |
 | `above`, `below` | room in `pt`, to 500 | 0 and 8; headings 18 and 6, 14 and 5, 12 and 4, 10 and 3, 8 and 3, 8 and 3 |
-| `line` | a part of what the letters need (`120%`), `14pt` exactly, or `14pt+` for no less | `108%` |
+| `line` | a part of a line's own height (`150%`), `14pt` exactly, or `14pt+` for no less | `120%` |
 | `left`, `right`, `first` | how far the lines, and the first one more, are set in, in `mm`: to 300, and 100 for the first, which may stand out (`first=-5mm`) | 0 |
 | `new-page` | `yes`, `no`: each begins a page | `no` |
 
@@ -137,6 +137,8 @@ write-heading-1: size=24pt color=#c00000 new-page=yes
   their own. A kind that has something of its own in a new document says `body` as the value to have the body's: `size=body`.
 - How a heading, the title or code stands and how far it is set in is its own, whatever the body's is.
 - What a paragraph or its words say themselves comes first: `{align=left}`, a word's colour.
+- **A line of 100 %** is what Word and LibreOffice mean by it: 1.146 of the letters' size for PT Serif and PT Mono, 1.15 for Arimo.
+- In `.docx` and `.odt` files the same is said by their styles ([docx.md](docx.md), section 2), and a page of HTML says it in its style sheet.
 - A line with a kind, a word or a value that `write` does not know makes the file one of another program, as above.
 
 The signs were chosen so that such a file stays readable elsewhere: the words in brackets and the braces are those of Pandoc's

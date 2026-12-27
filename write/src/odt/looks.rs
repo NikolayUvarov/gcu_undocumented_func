@@ -1,0 +1,113 @@
+//! How the styles of an `.odt` file make paragraphs look, and a style with something else said in it (258-APP-0356).
+use super::styles::{inches, parts, Parts};
+use crate::doc::Align;
+use crate::office::colour;
+use crate::office::looks::{Own, Put, Puts};
+use crate::office::xml::{children, put, text, value, Attributes};
+use crate::styles::{millimetres, points, Font, Line, Says};
+use alloc::format;
+use alloc::string::String;
+use mind::xml::{local, Event, Reader};
+
+/// What names a font.
+pub const FONTS: [&str; 6] = ["style:font-name", "style:font-name-asian", "style:font-name-complex", "fo:font-family", "style:font-family-generic", "style:font-pitch"];
+/// The fonts of a new file for each sort of letters, as attributes.
+pub const LETTERS: [&str; 3] = [
+    " fo:font-family=\"'Liberation Serif'\" style:font-family-generic=\"roman\" style:font-pitch=\"variable\"",
+    " fo:font-family=\"'Liberation Sans'\" style:font-family-generic=\"swiss\" style:font-pitch=\"variable\"",
+    " fo:font-family=\"'Liberation Mono'\" style:font-family-generic=\"modern\" style:font-pitch=\"fixed\"",
+];
+/// What is so where the file says nothing: as LibreOffice has it.
+pub fn ground() -> Own { Own { says: Says { font: Some(Font::Serif), size: Some(240), bold: Some(false), italic: Some(false), colour: Some([0; 3]), align: Some(Align::Left), above: Some(0), below: Some(0), line: Some(Line::Part(100)), left: Some(0), right: Some(0), first: Some(0), page: Some(false) }, part: None, typeface: Some(LETTERS[0].into()) } }
+
+fn part(text: &str) -> Option<f32> { text.trim().strip_suffix('%')?.trim().parse().ok().filter(|n: &f32| n.is_finite() && *n >= 0.0) }
+fn twips(text: &str) -> u16 { (inches(text) * 1440.0 + 0.5).clamp(0.0, 60_000.0) as u16 }
+fn tenths(text: &str) -> i16 { let n = inches(text) * 254.0; (n + if n < 0.0 { -0.5 } else { 0.5 }).clamp(-30_000.0, 30_000.0) as i16 }
+
+/// What a style says itself; its font is not known by its kind yet.
+pub fn own(parts: &Parts) -> Own {
+    let (block, words) = (&parts.block, &parts.words);
+    let mut own = Own::default();
+    let says = &mut own.says;
+    // A part of what another style has is no length.
+    let margin = |side: &str| value(block, side).or(value(block, "fo:margin")).filter(|text| !text.contains('%'));
+    (says.above, says.below) = (margin("fo:margin-top").map(twips), margin("fo:margin-bottom").map(twips));
+    (says.left, says.right) = (margin("fo:margin-left").map(tenths), margin("fo:margin-right").map(tenths));
+    says.first = value(block, "fo:text-indent").filter(|text| !text.contains('%')).map(tenths);
+    says.align = value(block, "fo:text-align").and_then(|side| Some(match side { "start" | "left" => Align::Left, "center" => Align::Centre, "end" | "right" => Align::Right, "justify" => Align::Both, _ => return None }));
+    says.line = match (value(block, "fo:line-height"), value(block, "style:line-height-at-least")) {
+        (Some("normal"), None) => Some(Line::Part(100)),
+        (Some(high), _) if high != "normal" => Some(part(high).map_or_else(|| Line::Exact(twips(high)), |part| Line::Part((part + 0.5).min(60_000.0) as u16))),
+        (_, Some(least)) => Some(Line::Least(twips(least))),
+        _ => None,
+    };
+    says.page = match value(block, "fo:break-before") { Some(before) => Some(before == "page"), None => value(&parts.own, "style:master-page-name").filter(|name| !name.is_empty()).map(|_| true) };
+    if let Some(size) = value(words, "fo:font-size") { match part(size) { Some(part) => own.part = Some((part + 0.5).min(10_000.0) as u16), None => says.size = Some(twips(size)) } }
+    says.bold = value(words, "fo:font-weight").map(|weight| weight == "bold" || weight.parse().is_ok_and(|weight: u32| weight >= 600));
+    says.italic = value(words, "fo:font-style").map(|style| matches!(style, "italic" | "oblique"));
+    says.colour = if value(words, "style:use-window-font-color") == Some("true") { Some([0; 3]) } else { value(words, "fo:color").map(|ink| colour(ink).unwrap_or([0; 3])) };
+    if value(words, "style:font-name").or(value(words, "fo:font-family")).is_some() { own.typeface = Some(text(&words.iter().filter(|(name, _)| FONTS.contains(&name.as_str()) && !name.ends_with("-asian") && !name.ends_with("-complex")).cloned().collect())); }
+    own
+}
+
+/// A style with more said in it.
+fn styled(mut parts: Parts, more: &Put) -> String {
+    let says = &more.says;
+    let (block, words) = (&mut parts.block, &mut parts.words);
+    let drop = |of: &mut Attributes, names: &[&str]| of.retain(|(name, _)| !names.contains(&name.as_str()));
+    if [says.above, says.below].iter().any(Option::is_some) || says.left.or(says.right).is_some() {
+        // One number for all sides is said of each.
+        if let Some(all) = value(block, "fo:margin").map(String::from) { drop(block, &["fo:margin"]); for side in ["fo:margin-left", "fo:margin-right", "fo:margin-top", "fo:margin-bottom"] { if value(block, side).is_none() { put(block, side, &all); } } }
+    }
+    for (name, room) in [("fo:margin-top", says.above), ("fo:margin-bottom", says.below)] { if let Some(room) = room { put(block, name, &(points(room) + "pt")); } }
+    for (name, aside) in [("fo:margin-left", says.left), ("fo:margin-right", says.right), ("fo:text-indent", says.first)] { if let Some(aside) = aside { put(block, name, &(millimetres(aside) + "mm")); } }
+    if says.first.is_some() { put(block, "style:auto-text-indent", "false"); }
+    if let Some(line) = says.line {
+        drop(block, &["fo:line-height", "style:line-height-at-least", "style:line-spacing"]);
+        match line { Line::Part(part) => put(block, "fo:line-height", &format!("{part}%")), Line::Least(high) => put(block, "style:line-height-at-least", &(points(high) + "pt")), Line::Exact(high) => put(block, "fo:line-height", &(points(high) + "pt")) }
+    }
+    if let Some(align) = says.align {
+        drop(block, &["fo:text-align-last"]);
+        put(block, "fo:text-align", match align { Align::Own | Align::Left => "start", Align::Centre => "center", Align::Right => "end", Align::Both => "justify" });
+        put(block, "style:justify-single-word", "false");
+    }
+    if let Some(page) = says.page { if !page { drop(&mut parts.own, &["style:master-page-name"]); } put(block, "fo:break-before", if page { "page" } else { "auto" }); }
+    // The same for other scripts, if it is said of them at all.
+    let mut each = |name: &str, said: &str| { put(words, &format!("fo:{name}"), said); for script in ["asian", "complex"] { let name = format!("style:{name}-{script}"); if value(words, &name).is_some() { put(words, &name, said); } } };
+    if let Some(size) = says.size { each("font-size", &(points(size) + "pt")); }
+    if let Some(bold) = says.bold { each("font-weight", if bold { "bold" } else { "normal" }); }
+    if let Some(italic) = says.italic { each("font-style", if italic { "italic" } else { "normal" }); }
+    if says.font.is_some() {
+        drop(words, &["style:font-name", "fo:font-family", "style:font-family-generic", "style:font-pitch", "style:font-style-name"]);
+        words.extend(super::writing::told(&more.typeface));
+    }
+    if let Some(ink) = says.colour {
+        drop(words, &["style:use-window-font-color"]);
+        let [r, g, b] = ink;
+        put(words, "fo:color", &format!("#{r:02x}{g:02x}{b:02x}"));
+        if ink == [0; 3] { put(words, "style:use-window-font-color", "true"); }
+        // A colour of the theme would come before it.
+        parts.within = children(&parts.within).into_iter().filter(|(name, _)| !name.ends_with("char-complex-color")).map(|(_, whole)| whole).collect();
+    }
+    let element = |name: &str, own: &Attributes, inside: &str| if own.is_empty() && inside.is_empty() { String::new() } else { format!("<style:{name}{}>{inside}</style:{name}>", text(own)) };
+    format!("<style:style{}>{}{}{}</style:style>", text(&parts.own), element("paragraph-properties", &parts.block, &parts.inside), element("text-properties", &parts.words, &parts.within), parts.rest)
+}
+
+/// The styles of a file with more said in some of them.
+pub fn restyled(xml: &str, puts: &Puts) -> String {
+    let (mut out, mut from, mut reader) = (String::with_capacity(xml.len()), 0, Reader::new(xml.as_bytes()));
+    while let Some(event) = reader.next() {
+        let Event::Start(tag) = event else { continue };
+        // Those of the pages' heads and feet have names of their own.
+        if local(tag.name) == b"automatic-styles" { break; }
+        if local(tag.name) != b"style" { continue; }
+        let begins = reader.start;
+        let parts = parts(&mut reader, xml, &tag);
+        if value(&parts.own, "style:family") != Some("paragraph") { continue; }
+        let Some(more) = value(&parts.own, "style:name").and_then(|name| puts.get(name)) else { continue };
+        out.extend([&xml[from..begins], &styled(parts, more)]);
+        from = reader.at();
+    }
+    out.push_str(&xml[from..]);
+    out
+}

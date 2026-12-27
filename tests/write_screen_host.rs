@@ -168,6 +168,8 @@ mod reviews;
 mod pictured;
 #[path = "write_papers.rs"]
 mod papers;
+#[path = "write_looks.rs"]
+mod looks;
 #[path = "write_styles.rs"]
 mod restyled;
 #[path = "write_random.rs"]
@@ -1548,7 +1550,7 @@ fn what_a_file_does_not_hold_is_told_of() {
     assert!(s.status().contains("DIALOG=LEFT"));
     assert_eq!(press(&mut s, KEY_ENTER), Outcome::Save { path: "ram:b.md".into(), sure: false });
     let text = std::str::from_utf8(s.bytes()).unwrap().to_string();
-    assert!(text.starts_with("---\nwrite: 2 recording paper=A4 margins=25.3,20.3,20.3,20.3\n---\n\n{.title}\nA sample\n\n# The first part\n\n[New ]{.insertion author=\"Eve\"}Words, "), "{text}");
+    assert!(text.starts_with("---\nwrite: 2 recording paper=A4 margins=25.3,20.3,20.3,20.3\nwrite-body: size=12pt below=7pt line=115%\nwrite-title: font=sans bold=yes align=center above=12pt below=6pt line=100%\nwrite-heading-1: font=sans above=12pt line=100%\n") && text.contains("\n---\n\n{.title}\nA sample\n\n# The first part\n\n[New ]{.insertion author=\"Eve\"}Words, "), "{text}");
     assert!(text.contains("and a field: 1/2/26.") && !text.contains(OBJECT));
     s.saved(Ok(text.len()));
     assert!(s.status().ends_with(&format!("FILE=ram:a.odt SAID=A copy in b.md: {} bytes. The document itself is in a.odt", text.len())), "{}", s.status());

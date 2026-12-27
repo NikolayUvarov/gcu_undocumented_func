@@ -17,7 +17,8 @@ An `.odt` file says far more than `write` can show. So the file is not turned in
   paragraphs were not changed is written as those bytes. A text that nobody changed is written as a whole as it was.
 - **A paragraph that was changed keeps its style's name.** If it got a look the style does not have, a new style is made: a copy of
   the old one with that one thing changed.
-- **All other parts of the archive stay as they are:** `styles.xml` with at most the named styles that were needed added to it,
+- **All other parts of the archive stay as they are:** `styles.xml` with at most the named styles that were needed added to it, and those
+  changed whose look was chosen anew,
   settings, pictures, objects, scripts.
 - **What would no longer be true goes:** the picture of the first page, signatures, the counts of words and pages. `meta.xml` gets
   the date and the program's name.
@@ -74,9 +75,19 @@ counted, so `write` does not show it either: what is in it belongs to the item b
   attribute they are recorded, as in LibreOffice; where there is no element they are not. A text without changes that is to record
   them gets the element with nothing in it.
 
-A paragraph whose style has a font, a size or margins of its own is shown without them, and `write` says so once when the file is
-opened. The style stays with the paragraph. How a kind of paragraphs was made to look in `write` (258-APP-0355) is not written into the
-file yet, which is told before the save.
+**How the kinds of paragraphs look** (258-APP-0356) is read from the file's named styles and written into them by the rules of `.docx` files
+([docx.md](docx.md), section 2). What differs:
+
+- Below a style and its parents are the defaults of `style:default-style`, and below these a serif font at 12 points.
+- A font's sort is in `style:font-face` (`style:font-family-generic`, `style:font-pitch`), if its name does not tell it.
+- Sizes, room and lines may be parts of the parent's (`fo:font-size="120%"`), which are counted out.
+- A program's text is a paragraph for each line here, and no style says what room is around all of it. `write` tells before a save that another
+  room than a new document's is not kept.
+- The styles a document has for itself (`style:automatic-styles`) belong to single paragraphs: they are not looked at and not changed.
+- **Room between two paragraphs** is added up by LibreOffice in `.odt` files, unless their settings say `AddParaTableSpacing` is `false`. A new
+  file says it, as `write` takes the larger one. The setting of another program's file stays, and is not looked at.
+
+What a paragraph or its words say themselves is not shown yet, and `write` says so once when the file is opened. It stays in the file.
 
 **The paper** (258-APP-0354) is that of the kind of pages (`style:master-page`) that the first paragraph is on, by its style or as `Standard`:
 the size and the margins of its `style:page-layout` in `styles.xml`. A first page of a kind that another one follows (`style:next-style-name`)

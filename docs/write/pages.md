@@ -17,7 +17,8 @@ How the program is used is in [docs/tools](../tools/README.md), section 4.23. Ho
   menu View, "The paper and its margins" changes them.
 - **How each kind of paragraphs looks** (258-APP-0355) is the document's own too: letters, size, colour, lines and the room around
   them, for the body, the title, six headings, quotes and code. In the menu Paragraph, "How each kind looks" changes one of
-  them, and all pages are set anew ([format.md](format.md), section 2).
+  them, and all pages are set anew ([format.md](format.md), section 2). Of a `.docx` or `.odt` file it is what the styles of its text and
+  headings say (258-APP-0356, [docx.md](docx.md), section 2).
 - **At night** the paper is dark and the letters are light. A colour chosen in the document stays, and a dark one is made lighter
   until it can be read.
 - **Words that no dictionary has** are underlined with a red wavy line (258-APP-0345), which paper does not have.

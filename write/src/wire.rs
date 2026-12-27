@@ -6,6 +6,7 @@ use crate::doc::*;
 use crate::editing::{weight, Place, ROOM};
 use crate::packed::{number, pack, papered, styled, text, unpack, Reader};
 use crate::pictures::{self, Taken};
+use crate::styles::SORTS;
 use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
 use alloc::string::String;
@@ -25,6 +26,7 @@ pub fn put(read: &Result<Read, String>) -> Vec<u8> {
     out.extend([1, source.format as u8, u8::from(source.own) | u8::from(source.recording) << 1 | u8::from(source.page) << 2, charset.map_or(0, |charset| 1 + ALL.iter().position(|one| *one == charset).unwrap_or(0) as u8)]);
     papered(&mut out, &source.paper);
     styled(&mut out, &source.styles);
+    for name in &source.named { text(&mut out, name); }
     text(&mut out, &source.text);
     let range = |out: &mut Vec<u8>, range: &Range<usize>| { number(out, range.start as u64); number(out, range.len() as u64); };
     number(&mut out, source.beside.len() as u64);
@@ -70,7 +72,9 @@ fn document(from: &mut Reader) -> Option<Read> {
     let (own, recording, page) = (first & 1 > 0, first & 2 > 0, first & 4 > 0);
     if page && format != Format::Markdown { return None; }
     let charset = match from.byte()? { 0 => None, nth => Some(*ALL.get(usize::from(nth) - 1)?) };
-    let (paper, styles, text) = (from.paper()?, from.styles()?, from.text()?);
+    let (paper, styles, mut named) = (from.paper()?, from.styles()?, <[String; SORTS.len()]>::default());
+    for name in &mut named { *name = from.text()?; }
+    let text = from.text()?;
     let range = |from: &mut Reader| -> Option<Range<usize>> {
         let (start, len): (usize, usize) = (from.small()?, from.small()?);
         let end = start.checked_add(len)?;
@@ -129,6 +133,6 @@ fn document(from: &mut Reader) -> Option<Read> {
     let style = |id: Id| id == 0 || matches!(document.get(id), Some(Thing::Style(_)));
     if marks.iter().any(|mark| !there.get(&(mark.origin.block, mark.origin.nth)).is_some_and(|p| p.text().is_char_boundary(mark.at)) || !document.comments.contains_key(&mark.comment) || !matches!(document.get(mark.look.object), Some(Thing::Kept(_))) || !style(mark.look.face) || mark.look.link != 0 && document.get(mark.look.link).is_none()) { return None; }
     if fragile.iter().any(|(block, _)| *block >= blocks.len()) { return None; }
-    document.source = Source { format, page, own, recording, paper, styles, album, beside, ahead, fragile, text, blocks, definitions, marks, stood, ..Source::default() };
+    document.source = Source { format, page, own, recording, paper, styles, named, album, beside, ahead, fragile, text, blocks, definitions, marks, stood, ..Source::default() };
     Some((document, charset))
 }

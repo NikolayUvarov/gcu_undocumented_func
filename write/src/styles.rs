@@ -28,7 +28,7 @@ pub fn sort(paragraph: &Paragraph) -> usize {
 pub enum Font { #[default] Serif, Sans, Mono }
 pub const FONTS: [(Font, &str, &str); 3] = [(Font::Serif, "Serif", "serif"), (Font::Sans, "Sans", "sans"), (Font::Mono, "Mono", "mono")];
 
-/// How high a line is: a part of what its letters need, in hundredths; no less than so many 20ths of a point; or that many.
+/// How high a line is: a part of what letters of the usual fonts need, 1.15 of their size, in hundredths; no less than so many 20ths of a point; or that many.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Line { Part(u16), Least(u16), Exact(u16) }
 
@@ -45,14 +45,14 @@ pub struct Manner { pub font: Font, pub size: u16, pub bold: bool, pub italic: b
 pub struct Styles { pub all: [Says; SORTS.len()] }
 
 /// What a text may have: letters of 2 to 200 points, 500 points of room, 300 mm to the sides and 100 mm of the first line.
-const SIZES: core::ops::RangeInclusive<u16> = 40..=4000;
-const PARTS: core::ops::RangeInclusive<u16> = 50..=500;
-const LINES: core::ops::RangeInclusive<u16> = 20..=10_000;
-const ROOM: u16 = 10_000;
-const ASIDE: core::ops::RangeInclusive<i16> = 0..=3000;
-const FIRST: core::ops::RangeInclusive<i16> = -1000..=1000;
+pub(crate) const SIZES: core::ops::RangeInclusive<u16> = 40..=4000;
+pub(crate) const PARTS: core::ops::RangeInclusive<u16> = 50..=500;
+pub(crate) const LINES: core::ops::RangeInclusive<u16> = 20..=10_000;
+pub(crate) const ROOM: u16 = 10_000;
+pub(crate) const ASIDE: core::ops::RangeInclusive<i16> = 0..=3000;
+pub(crate) const FIRST: core::ops::RangeInclusive<i16> = -1000..=1000;
 
-const PLAIN: Manner = Manner { font: Font::Serif, size: 220, bold: false, italic: false, colour: None, align: Align::Left, above: 0, below: 160, line: Line::Part(108), left: 0, right: 0, first: 0, page: false };
+const PLAIN: Manner = Manner { font: Font::Serif, size: 220, bold: false, italic: false, colour: None, align: Align::Left, above: 0, below: 160, line: Line::Part(120), left: 0, right: 0, first: 0, page: false };
 
 /// A new document's.
 impl Default for Styles {
@@ -194,7 +194,7 @@ pub fn from_millimetres(text: &str) -> Option<i16> {
     let n = i16::try_from((hundredths(text)? * 10 + 50) / 100).ok()?;
     Some(if minus { -n } else { n })
 }
-/// A line's height typed: `108 %`, `14 pt`, or `14 pt+` for no less than that.
+/// A line's height typed: `120 %`, `14 pt`, or `14 pt+` for no less than that.
 pub fn from_line(text: &str) -> Option<Line> {
     let text = text.trim();
     if let Some(part) = text.strip_suffix('%') { return part.trim().parse().ok().map(Line::Part); }

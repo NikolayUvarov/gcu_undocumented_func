@@ -35,7 +35,7 @@ fn looks_are_said_in_words() {
     assert!(takes("body", "color=body").is_some() && takes("head", "size=12pt").is_none() && takes("title", "font=mono size=body").is_some());
     let told = |styles: &Styles, sort| styles.of(sort).told(|_| "red".into());
     assert_eq!([told(&styles, BODY), told(&styles, HEADING), told(&styles, QUOTE)], ["Sans 11, edge to edge, room 0 and 8, line 150 %", "Sans 20.25, red, room 18 and 6, line 150 %", "Sans 11, italic, edge to edge, room 0 and 8, line 14 pt+, in 12.5, 0, -5"]);
-    assert_eq!(told(&styles, CODE), "Mono 9.5, room 0 and 8, line 108 %");
+    assert_eq!(told(&styles, CODE), "Mono 9.5, room 0 and 8, line 120 %");
     assert_eq!([from_line(" 14,5 pt + "), from_line("14 pt"), from_line("120%"), from_line("120"), from_line("1.5 %")], [Some(Line::Least(290)), Some(Line::Exact(280)), Some(Line::Part(120)), None, None]);
     assert_eq!([from_points("10.5"), from_points("10,05"), from_points("0.05"), from_points("1e3"), from_points("99999")], [Some(210), Some(201), Some(1), None, None]);
 }
@@ -88,14 +88,14 @@ fn a_dialog_changes_a_kind_everywhere() {
     // The list has the cursor's kind chosen, and says how each looks.
     menu(&mut s, "Paragraph", "How each kind");
     let rows = draw(&mut s, 100, 40).0.join("\n");
-    assert!(rows.contains("  Body       Serif 11, room 0 and 8, line 108 %") && rows.contains("  Heading 1  Serif 18, bold, room 18 and 6, line 108 %") && rows.contains("  Heading 6  Serif 11, italic, room 8 and 3") && rows.contains("  Code       Mono 9.5"), "{rows}");
+    assert!(rows.contains("  Body       Serif 11, room 0 and 8, line 120 %") && rows.contains("  Heading 1  Serif 18, bold, room 18 and 6, line 120 %") && rows.contains("  Heading 6  Serif 11, italic, room 8 and 3") && rows.contains("  Code       Mono 9.5"), "{rows}");
     press(&mut s, KEY_ENTER);
     assert!(draw(&mut s, 100, 40).0.join("\n").contains("All of the kind: Heading 1"));
     press(&mut s, KEY_ENTER);
     assert!(!s.editor.modified() && s.dialog.is_none(), "{}", s.status());
     // Only what was touched is said: the letters stay those of the body.
     restyled(&mut s, HEADING, &[(1, ">>>"), (5, "20,5"), (7, "24 3")]);
-    assert!(s.status().contains("UNDO=1/0 CHANGED") && s.status().ends_with(" STYLES=1 FILE=ram:a.md SAID=Heading 1: Serif 20.5, bold, red, room 24 and 3, line 108 %"), "{}", s.status());
+    assert!(s.status().contains("UNDO=1/0 CHANGED") && s.status().ends_with(" STYLES=1 FILE=ram:a.md SAID=Heading 1: Serif 20.5, bold, red, room 24 and 3, line 120 %"), "{}", s.status());
     assert_eq!(s.editor.document.styles.said(), [("heading-1", String::from("size=20.5pt color=#c00000 above=24pt below=3pt"))]);
     restyled(&mut s, BODY, &[(0, ">"), (2, ">>>"), (6, "150 %"), (8, "0, 0, 12,5")]);
     assert_eq!((s.editor.document.styles.of(HEADING).font, s.editor.document.styles.of(QUOTE).first, s.editor.document.styles.of(HEADING).first), (Font::Sans, 125, 0));
@@ -129,7 +129,7 @@ fn a_dialog_changes_a_kind_everywhere() {
     // The place says it; and it is no change that is recorded.
     menu(&mut s, "View", "About");
     let rows = draw(&mut s, 100, 40).0.join("\n");
-    assert!(rows.contains("Heading 1: Sans 18, bold, room 18 and 6, line 108 %"), "{rows}");
+    assert!(rows.contains("Heading 1: Sans 18, bold, room 18 and 6, line 120 %"), "{rows}");
     press(&mut s, KEY_ESC);
     s.settings.name = "Eve".into();
     menu(&mut s, "Review", "Changes: recorded");
@@ -210,7 +210,7 @@ fn pages_show_them() {
     document.styles = Styles::default();
     document.styles.takes("body", "font=sans size=22pt").unwrap();
     let style = Style::of(&document.styles, BODY, false);
-    assert_eq!((style.face, style.size, style.up + style.down), (Face::Sans, 352, 22 * 64 * 16 * 1013 / 1000 + 22 * 64 * 16 * 229 / 1000));
+    assert_eq!((style.face, style.size, style.up + style.down), (Face::Sans, 352, 22 * 64 * 16 * 1013 / 900 + 22 * 64 * 16 * 229 / 900));
     let now = lines(&document);
     assert_eq!((line(&now, 3, 0).2, line(&was, 3, 0).2), (pt(2 * 19), pt(24)));
     // A line may be lower than its letters, and no lower than it says.
@@ -261,18 +261,19 @@ fn every_kind_of_file_has_them_or_tells() {
     let styles = s.editor.document.styles;
     let page = hypertext::page(&s.editor.document, "a", &|from| from.into()).text;
     assert!(page.contains("<meta name=\"write-heading-1\" content=\"color=#c00000 line=14pt+\" />\n<meta name=\"write-quote\" content=\"font=sans new-page=yes\" />\n<style>body{"), "{page}");
-    assert!(page.contains("h1{font-family:\"PT Serif\",serif;font-size:18pt;font-weight:bold;font-style:normal;line-height:1.273;color:#c00000;text-align:left;margin:18pt 0mm 6pt 0mm;text-indent:0mm}") && page.contains("blockquote p{font-family:Arimo,Arial,sans-serif;font-size:11pt;font-weight:normal;font-style:normal;line-height:1.242;text-align:left;margin:0pt 0mm 8pt 0mm;text-indent:0mm;break-before:page}"), "{page}");
+    assert!(page.contains("h1{font-family:\"PT Serif\",serif;font-size:18pt;font-weight:bold;font-style:normal;line-height:1.145;color:#c00000;text-align:left;margin:18pt 0mm 6pt 0mm;text-indent:0mm}") && page.contains("blockquote p{font-family:Arimo,Arial,sans-serif;font-size:11pt;font-weight:normal;font-style:normal;line-height:1.380;text-align:left;margin:0pt 0mm 8pt 0mm;text-indent:0mm;break-before:page}"), "{page}");
     let again = web::read(&page).unwrap();
     assert!(again.styles == styles && again.paragraphs[0].rich.runs.iter().all(|run| run.look == Look::default()), "{:?}", again.paragraphs[0]);
     assert_eq!(web::read(&page.replace("MIND Core", "Other")).unwrap().styles, Styles::default());
     assert_eq!(web::read(&page.replace("line=14pt+", "line=0pt")).unwrap().styles.changed().collect::<Vec<_>>(), [QUOTE]);
-    // Until these files keep them, a save tells that they are not in it.
-    for name in ["ram:b.odt", "ram:b.docx"] {
-        named(&mut s, name);
-        assert!(s.status().contains("DIALOG=LEFT"), "{name}: {}", s.status());
-        assert!(draw(&mut s, 100, 40).0.join("\n").contains("how its kinds of paragraphs look"));
-        press(&mut s, KEY_ESC);
-    }
+    // What the styles of a file cannot say is told of: letters of a part of half a point.
+    let mut s = open("# one\n\n> two\n");
+    restyled(&mut s, HEADING, &[(5, "14.25")]);
+    named(&mut s, "ram:b.docx");
+    assert!(s.status().contains("DIALOG=LEFT") && draw(&mut s, 100, 40).0.join("\n").contains("how its kinds of paragraphs look"), "{}", s.status());
+    press(&mut s, KEY_ESC);
+    named(&mut s, "ram:b.odt");
+    assert!(!s.status().contains("DIALOG=LEFT"), "{}", s.status());
     for seed in 0..random::rounds(400) {
         let (mut document, styles) = (random::any(seed), random::looked(seed + 77));
         document.styles = styles;

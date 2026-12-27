@@ -40,6 +40,13 @@ pub fn read(bytes: &[u8]) -> Result<Document, &'static str> {
     super::remarks::gather(&mut document);
     document.paper = super::layouts::most(&document.source.text, &named).unwrap_or_default();
     document.source.paper = document.paper;
+    let mut styles = Styles::default();
+    styles.read(&named, false);
+    styles.read(&document.source.text, true);
+    styles.offer(super::blank::STYLES, &Default::default());
+    document.source.named = crate::office::looks::named(&document, |name| styles.of(name), super::styles::standard());
+    document.styles = styles.book().table(&document.source.named);
+    document.source.styles = document.styles;
     document.widened(&files, document.paper.text(), stated);
     if files.archive.entries().any(|entry| entry.name.starts_with("Basic/") || entry.name.starts_with("Scripts/")) { leave(&mut document.source.beside, "programs of its own"); }
     Ok(document)

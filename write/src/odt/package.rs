@@ -63,7 +63,8 @@ pub fn packed(old: Option<&Files>, content: &str, styles: &str, more: &[Part], w
     let (meta, manifest) = (meta(&part("meta.xml", blank::META)?, when), manifest(&part("META-INF/manifest.xml", blank::MANIFEST)?, more));
     let texts = [("content.xml", content), ("styles.xml", styles), ("meta.xml", &meta), ("META-INF/manifest.xml", &manifest)];
     let mut met: BTreeSet<&str> = BTreeSet::from(["mimetype"]);
-    for (name, text) in texts { met.insert(name); out.file(name, true); out.write(text.as_bytes()); }
+    let settings = old.is_none().then_some(("settings.xml", blank::SETTINGS));
+    for (name, text) in texts.into_iter().chain(settings) { met.insert(name); out.file(name, true); out.write(text.as_bytes()); }
     for part in more { met.insert(&part.name); out.file(&part.name, part.packed()); out.write(&part.bytes); }
     if let Some(old) = old {
         for entry in old.archive.entries() {

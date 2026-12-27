@@ -1,4 +1,5 @@
 //! The parts of a `.docx` file: found by the relations between them, not by their names, and written again with a changed text.
+use super::looks::Letters;
 use super::remarks::Parts;
 use super::styles::Styles;
 use super::{blank, numbering, Around, Relation, Relations};
@@ -25,15 +26,15 @@ pub const SPACES: [(&str, &str); 15] = [
 /// Those a new part or a changed one needs.
 pub fn spaces(strict: bool) -> &'static Spaces { if strict { &SPACES[9..14] } else { &SPACES[..5] } }
 
-/// The names of the parts: the text, its styles, its lists and its settings, the notes, and those with comments.
+/// The names of the parts: the text, its styles, its lists and its settings, its theme and what is said of its fonts, the notes, and those with comments.
 #[derive(Clone, Debug, Default)]
-pub struct Names { pub main: String, pub styles: String, pub numbering: String, pub settings: String, pub notes: [String; 2], pub remarks: [String; 4] }
+pub struct Names { pub main: String, pub styles: String, pub theme: String, pub fonts: String, pub numbering: String, pub settings: String, pub notes: [String; 2], pub remarks: [String; 4] }
 
 /// The parts beside the text; one that is not there is empty. `parts`: where the text, its footnotes and its endnotes are, which
 /// stand one after another; `strict`: the names are those of the standard's strict form; `all`: the
 /// names of all parts.
 #[derive(Clone, Debug, Default)]
-pub struct Texts { pub names: Names, pub parts: [Range<usize>; 3], pub styles: String, pub numbering: String, pub settings: String, pub relations: [String; 3], pub remarks: Parts, pub strict: bool, pub all: BTreeSet<String> }
+pub struct Texts { pub names: Names, pub parts: [Range<usize>; 3], pub styles: String, pub letters: Letters, pub numbering: String, pub settings: String, pub relations: [String; 3], pub remarks: Parts, pub strict: bool, pub all: BTreeSet<String> }
 
 /// Programs a file has of its own.
 pub fn program(name: &str) -> bool { let name = name.rsplit('/').next().unwrap_or(name); name.starts_with("vba") && (name.ends_with(".bin") || name.ends_with(".xml")) }
@@ -106,6 +107,7 @@ impl Texts {
         for relation in relations(&part(files, &related(&names.main))?, &names.main).into_values().filter(|one| !one.outside) { kinds.entry(relation.kind).or_insert(relation.to); }
         let mut of = |kind: &str| kinds.remove(kind).filter(|name| files.has(name)).unwrap_or_default();
         (names.styles, names.numbering, names.settings, names.notes, names.remarks) = (of("styles"), of("numbering"), of("settings"), [of("footnotes"), of("endnotes")], ["comments", "commentsExtended", "commentsIds", "commentsExtensible"].map(&mut of));
+        (names.theme, names.fonts) = (of("theme"), of("fontTable"));
         Ok(names)
     }
     fn around_it(files: &Files, names: Names, content: &str, parts: [Range<usize>; 3]) -> Result<Texts, &'static str> {
@@ -113,7 +115,8 @@ impl Texts {
         let of = |name: &str| if name.is_empty() { Ok(String::new()) } else { part(files, &related(name)) };
         let relations = [of(&names.main)?, of(&names.notes[0])?, of(&names.notes[1])?];
         let read = |name: &str| part(files, name).map(|text| usual(text, &SPACES));
-        Ok(Texts { styles: read(&names.styles)?, numbering: read(&names.numbering)?, settings: read(&names.settings).unwrap_or_default(), remarks: Parts { comments: read(&names.remarks[0])?, extended: read(&names.remarks[1])?, ids: read(&names.remarks[2])?, extensible: read(&names.remarks[3])? }, relations, strict, all: files.archive.entries().map(|entry| entry.name.into()).collect(), parts, names })
+        let letters = Letters::read(&read(&names.theme).unwrap_or_default(), &read(&names.fonts).unwrap_or_default());
+        Ok(Texts { styles: read(&names.styles)?, letters, numbering: read(&names.numbering)?, settings: read(&names.settings).unwrap_or_default(), remarks: Parts { comments: read(&names.remarks[0])?, extended: read(&names.remarks[1])?, ids: read(&names.remarks[2])?, extensible: read(&names.remarks[3])? }, relations, strict, all: files.archive.entries().map(|entry| entry.name.into()).collect(), parts, names })
     }
 
     /// Whether changes are to be recorded.

@@ -77,7 +77,8 @@
 | [258-APP-0352](../issues-done/258-APP-0352-pictures-as-large-as-their-file-says.done) | pictures as large as their file says | done (2026-12-26) |
 | [258-APP-0353](../issues-done/258-APP-0353-web-pages-opened.done) | web pages opened as documents | done (2026-12-26) |
 | [258-APP-0354](../issues-done/258-APP-0354-the-documents-own-paper.done) | the document's own paper: its size, which way it lies and its margins | done (2026-12-26) |
-| [258-APP-0355](../issues-done/258-APP-0355-how-each-kind-looks.done) | how each kind of paragraphs looks, in one place: on the pages, in Markdown, web pages and PDF (`.docx` and `.odt` next) | done (2026-12-26) |
+| [258-APP-0355](../issues-done/258-APP-0355-how-each-kind-looks.done) | how each kind of paragraphs looks, in one place: on the pages, in Markdown, web pages and PDF | done (2026-12-26) |
+| [258-APP-0356](../issues-done/258-APP-0356-styles-of-office-files.done) | `.docx` and `.odt` files look as their styles say, and are changed there | done (2026-12-27) |
 
 ## Acceptance criteria
 

@@ -345,7 +345,8 @@ impl<'a> Reader<'a> {
     fn dress(&mut self, raw: &str) -> (Id, Dress) {
         if let Some(known) = self.dresses.get(raw) { return *known; }
         let dress = self.around.styles.dress(raw, &self.around.numbers);
-        let id = if raw.is_empty() { 0 } else { self.document.thing(Thing::Style(raw.into())) };
+        // One of which nothing is said has a style as well: a new paragraph has none.
+        let id = self.document.thing(Thing::Style(raw.into()));
         self.dresses.insert(raw.into(), (id, dress));
         (id, dress)
     }
