@@ -124,6 +124,7 @@ impl<'a> Html<'a> {
                     if next.is_none() { self.out.push_str("</table>\n"); }
                 }
                 Frame::Note(_) => self.out.push_str("</li>\n"),
+                Frame::End(_) => {}
             }
         }
         for (depth, frame) in next.iter().enumerate().skip(kept) {
@@ -148,6 +149,7 @@ impl<'a> Html<'a> {
                     self.out.push_str(&format!("<{}{align}{across}{down}>", if cell.head { "th" } else { "td" }));
                 }
                 Frame::Note(id) => { let nth = self.notes.iter().position(|note| note == id).unwrap_or(0) + 1; self.out.push_str(&format!("<li id=\"note-{nth}\">")); }
+                Frame::End(_) => {}
             }
         }
     }
@@ -250,7 +252,7 @@ pub fn paper(page: &str) -> Option<Paper> {
     let said = page.split(SHEET).nth(1)?.strip_prefix(PAPER)?.split('}').next()?;
     let (size, margins) = said.split_once(";margin:")?;
     let [wide, high] = numbers(size)?[..] else { return None };
-    Paper { wide, high, margins: numbers(margins)?.try_into().ok()? }.sound()
+    Paper { wide, high, margins: numbers(margins)?.try_into().ok()?, ..Paper::default() }.sound()
 }
 
 /// What the line of a page's head that says how a kind of paragraphs looks begins with; the same words are in a file of Markdown.
@@ -330,7 +332,8 @@ fn sheet(styles: &Styles) -> String {
 
 /// The document as a page of its own, its changes accepted. Tags of HTML it was read with stay out: they could bring a program or another's page.
 pub fn page(document: &Document, name: &str, leads: Leads) -> Page {
-    let (mut document, led) = (clean(document), document.source.format != Format::Markdown);
+    let (mut document, led, mut lacks) = (clean(document), document.source.format != Format::Markdown, Left::new());
+    if let Some(other) = crate::ends::without(&document, &mut lacks) { document = Cow::Owned(other); }
     if led {
         let mut paragraphs = document.paragraphs.clone();
         let styles = usual::led(&document.styles, &mut paragraphs);
@@ -339,7 +342,8 @@ pub fn page(document: &Document, name: &str, leads: Leads) -> Page {
     let document = &*document;
     let heading = document.paragraphs.iter().find(|p| p.kind == Kind::Title).or_else(|| document.paragraphs.iter().find(|p| matches!(p.kind, Kind::Heading(_))));
     let title = heading.map_or(name, |p| p.text()).replace(OBJECT, "").replace([SOFT, HARD], " ");
-    let Page { mut text, left } = Html { leads: Some(leads), ..Html::new(document, false) }.whole();
+    let Page { mut text, mut left } = Html { leads: Some(leads), ..Html::new(document, false) }.whole();
+    left.append(&mut lacks);
     text.insert_str(0, &format!("<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\" />\n<meta name=\"generator\" content=\"{GENERATOR}\" />\n<title>{}</title>\n{}{SHEET}{}{}{}</style>\n</head>\n<body>\n", escaped(title.trim()), document.styles.said().iter().map(|(name, words)| format!("{LOOKS}{name}\" content=\"{words}\" />\n")).collect::<String>(), if document.paper == Paper::default() { String::new() } else { format!("{PAPER}{};margin:{}}}", document.paper.size("mm ") + "mm", document.paper.sides("mm ") + "mm") }, if document.styles == Styles::default() { String::from(STYLE) } else { sheet(&document.styles) }, if text.contains(TAB) { format!("body{{tab-size:{}mm}}", tenths(document.styles.step)) } else { String::new() }));
     text.push_str("</body>\n</html>\n");
     Page { text, left }

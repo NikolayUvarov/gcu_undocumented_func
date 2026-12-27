@@ -382,8 +382,9 @@ impl Folder<'_> {
     }
 }
 
-/// The lists that stand in several places of the file, with the paragraph that each begins with and a name.
-fn beside(out: &[Paragraph], of_text: &BTreeMap<usize, usize>, regions: &[Taken], of_regions: &[Vec<usize>]) -> BTreeMap<Id, (usize, String)> {
+/// The lists that stand in several places of the file, with the paragraph that each begins with and a name that is not among
+/// those `old` ones.
+fn beside(out: &[Paragraph], of_text: &BTreeMap<usize, usize>, regions: &[Taken], of_regions: &[Vec<usize>], old: &BTreeSet<&str>) -> BTreeMap<Id, (usize, String)> {
     // The paragraph as the document has it, that of the file, and in which place that is: the first of all is the text.
     let mut firsts: BTreeMap<Id, (usize, usize, usize, bool)> = BTreeMap::new();
     let text = of_text.iter().map(|(&at, &nth)| (nth, at, 0));
@@ -398,7 +399,8 @@ fn beside(out: &[Paragraph], of_text: &BTreeMap<usize, usize>, regions: &[Taken]
             if nth < first.0 { (first.0, first.1) = (nth, at); }
         }
     }
-    firsts.into_iter().filter(|(_, first)| first.3).enumerate().map(|(nth, (id, (_, at, ..)))| (id, (at, format!("ctl{}", nth + 1)))).collect()
+    let mut names = (1..).map(|nth| format!("ctl{nth}")).filter(|name| !old.contains(name.as_str()));
+    firsts.into_iter().filter(|(_, first)| first.3).filter_map(|(id, (_, at, ..))| Some((id, (at, names.next()?)))).collect()
 }
 
 /// `groups`: how each block is written; `text`: the file that is there.
@@ -426,7 +428,7 @@ pub fn folded(fitted: &Fitted, groups: &[Group], text: &str) -> Folded {
         }
         notes.insert(*id, begins..folder.out.len());
     }
-    let Folder { mut document, mut out, ways, regions, of_text, of_regions, parts, .. } = folder;
+    let Folder { mut document, mut out, ways, regions, of_text, of_regions, parts, old, .. } = folder;
     let regions = regions.into_iter().map(|(name, change, mut paragraphs, way)| {
         // Words of one paragraph are no item and begin no page.
         if let [one] = &mut paragraphs[..] { let (quote, cage) = (one.within.last().copied().filter(|frame| matches!(frame, Frame::Quote(_))), caged(one)); one.within.truncate(cage); one.within.extend(quote); (one.page, one.own) = (false, crate::styles::Says { bold: one.own.bold, italic: one.own.italic, ..Default::default() }); }
@@ -436,7 +438,7 @@ pub fn folded(fitted: &Fitted, groups: &[Group], text: &str) -> Folded {
         out.append(&mut paragraphs);
         Taken { name, change, range: begins..out.len(), way }
     }).collect::<Vec<Taken>>();
-    let lists = beside(&out, &of_text, &regions, &of_regions);
+    let lists = beside(&out, &of_text, &regions, &of_regions, &old);
     document.paragraphs = out;
     let away = regions.iter().zip(&of_regions).flat_map(|(one, of)| one.range.clone().zip(of.iter().copied()));
     let away: Vec<(usize, usize)> = away.collect();

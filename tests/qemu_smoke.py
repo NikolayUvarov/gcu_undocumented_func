@@ -13775,6 +13775,92 @@ def write_stops_check(args):
     print("PASS: tab stops in write: Tab leads to the next one, a press on the ruler puts one there, the mouse moves it and takes it off, the dialog has it with a side and dots, which the page draws; Ctrl+Tab is a tab in a cell; the file has them as they were drawn", flush=True)
 
 
+def write_ends_check(args):
+    """258-APP-0362: heads and feet of the pages in `write`: the menu makes a foot with the page's number in it, and how many
+    pages there are beside it; the first page gets a head and a foot of its own; a press leads into a head. Each page has its own
+    on the screen and in a PDF, and the file has them as notes of certain names."""
+    if not raw_tools():
+        print("SKIP: write's check of heads and feet needs mkfs.fat and mtools", flush=True)
+        return
+    with tempfile.TemporaryDirectory(prefix="smoke-write-ends-", dir=ROOT / IMAGE) as temp:
+        text = b"---\nwrite: 2 paper=148x90 margins=20\n---\n\nOne\n\n{page-break}\nTwo\n\n{page-break}\nThree\n"
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/a.md": text})
+        down, right, end, menu = b"\x1b[B", b"\x1b[C", b"\x1b[F", b"\x1b[20~"
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        seen = Painted(vm)
+        mm = lambda n: n / 25.4 * 96
+        left, tops = (1272 - mm(148)) / 2, [32 + 10 + nth * (mm(90) + 12) for nth in range(2)]
+        def ink(page, first, last):
+            # Where on the sheet something is drawn between two heights of a page, across, in millimetres.
+            top = round(tops[page] + mm(first))
+            part = seen.rows(round(left + 4), top, round(mm(148)) - 8, round(tops[page] + mm(last)) - top)
+            all = [(at + 4) / mm(1) for at in range(len(part[0]) // 3) if any(row[at * 3] < 128 for row in part)]
+            return (min(all), max(all)) if all else None
+        # The line of the cursor stands beside the words it is in.
+        near = lambda one, other: one and other and all(abs(a - b) < 1 for a, b in zip(one, other))
+        try:
+            seen.asked(b"write data/a.md\n", "[WRITE] READY ")
+            seen.asked(b"\x10", "VIEW=PAGES ZOOM=100 PAGE=1/3")
+            assert ink(0, 8, 18) is None, "a head that nobody made"
+            # A foot is made with the number in it, and more is typed around that.
+            seen.asked(menu + right * 2 + down * 9 + b"\r", "KIND=Text, middle, in the foot of the pages UNDO=1/0")
+            seen.asked(b"Page " + end + b" of ", "AT=10/10 ")
+            seen.asked(menu + right * 2 + down * 11 + b"\r", "AT=11/11 KIND=Text, middle, in the foot of the pages")
+            time.sleep(.5)
+            feet = [ink(page, 71, 79) for page in (0, 1)]
+            assert all(foot and 55 < foot[0] < 68 and 80 < foot[1] < 93 and abs(foot[0] + foot[1] - 148) < 2 for foot in feet), feet
+            vm.keep("write-ends", vm.screenshot())
+            # The first page has its own: a head that is typed, and no foot.
+            seen.asked(menu + right * 2 + down * 12 + b"\r", "DIALOG=FORM")
+            assert any("Heads and feet of the pages" in line for line in screen_text(vm)), "the dialog of heads and feet"
+            vm.serial(enter=False)
+            seen.asked(b" \r", "in the head of the first page UNDO=")
+            seen.asked(b"Report", "AT=6/6 KIND=Text, in the head of the first page")
+            time.sleep(.5)
+            head = ink(0, 11, 19)
+            assert head and 19 < head[0] < 21 and head[1] < 36 and ink(0, 71, 79) is None and ink(1, 71, 79), (head, ink(0, 71, 79), ink(1, 71, 79))
+            # From the second page's text its head is another one, that of all pages.
+            seen.click(round(left + mm(24)), round(tops[1] + mm(23)))
+            seen.asked(menu + right * 2 + down * 8 + b"\r", "in the head of the pages")
+            seen.asked(b"All", "AT=3/3 KIND=Text, in the head of the pages")
+            time.sleep(.5)
+            heads = ink(0, 11, 19), ink(1, 11, 19)
+            assert near(heads[0], head) and heads[1] and heads[1][1] < 28, (head, heads)
+            # A press puts the cursor into the head of the page it is on, and Down leads to the text.
+            since = len(vm.log)
+            seen.click(round(left + mm(21)), round(tops[0] + mm(14.5)))
+            vm.logged("in the head of the first page", since, timeout=20)
+            seen.asked(down, "PARAGRAPH=1/7 AT=")
+            seen.asked(b"\x1bOS", "SAID=Saved ")
+            # Opened again it is the same; a PDF has them on its pages, and `read` finds the numbers there.
+            def quits(key, program):
+                vm.send_bytes(key)
+                require(vm.expect("EXITED. SHELL RESUMED."), f"[{program}] DONE")
+                time.sleep(.1); vm.collect(); vm.output = ""
+            quits(b"\x1b[21~", "WRITE")
+            seen.asked(b"write data/a.md\n", "[WRITE] READY ")
+            time.sleep(.5)
+            again = [ink(0, 11, 19), ink(1, 11, 19), ink(1, 71, 79)]
+            assert all(map(near, again, [*heads, feet[1]])) and ink(0, 71, 79) is None, (again, heads, feet)
+            seen.asked(b"\x1b[14;2~", "DIALOG=SAVEAS")
+            seen.asked(b"\x7f" * 40 + b"a.pdf\r", "SAID=A copy in a.pdf: 3 pages, ", timeout=60)
+            quits(b"\x1b[21~", "WRITE")
+            seen.asked(b"read data/a.pdf\n", " BYTES, PDF, 3 PAGES, ", timeout=40)
+            vm.logged("[READ] PAGE 1: ", 0, timeout=40)
+            time.sleep(1)
+            for words, page in (("Report", 1), ("Page 2 of 3", 2), ("Page 3 of 3", 3)):
+                seen.asked(b"/" + (b"" if page == 1 else b"\x19") + words.encode() + b"\r", f"[READ] FOUND ON PAGE {page}:")
+            seen.asked(b"/\x19Page 1 of 3\r", "[READ] NOT FOUND")
+            quits(b"q", "READ")
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-ends.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        file = subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", "::/data/a.md"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        assert file == text + b"\n[^page-foot]: {align=center}\n    Page [#]{.page-number} of [#]{.page-count}\n\n[^first-page-head]: Report\n\n[^first-page-foot]:\n\n[^page-head]: All\n", file
+    print("PASS: heads and feet of pages in write: a foot with the page's number and how many there are, a first page with a head of its own and no foot, a press leads into a head and Down out of it; each page has its own on the screen, the file has them by their names and is the same when it is opened again, and a PDF has them with their numbers", flush=True)
+
+
 def write_pdf_check(args):
     """258-APP-0343: `write` makes PDF files with their fonts in them, and `read` opens them: a short one with a picture, a
     photo that was taken sideways, a table, a note and links, and one of hundreds of pages, which is written as it is made.
@@ -37247,6 +37333,7 @@ def main():
             write_widths_check(args)
             write_ruler_check(args)
             write_stops_check(args)
+            write_ends_check(args)
             write_pdf_check(args)
             write_desk_check(args)
             write_spelling_check(args)

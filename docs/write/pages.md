@@ -33,6 +33,15 @@ How the program is used is in [docs/tools](../tools/README.md), section 4.23. Ho
   - Words that find no room before their stop stand a space away from those before the tab. A tab whose words find no room on the line goes with them to the next one.
   - A stop at the right may be beyond the paragraph's right indent, as the numbers in a list of contents have it, but nothing goes past the edge of the text.
   - In a line whose both sides are even only the spaces after its last tab grow, so what stands at a stop stays there.
+- **Heads and feet of the pages** (258-APP-0362) stand in the margins above and below the text of each page, and are written in there. In the menu Insert:
+  - "Head of the pages" and "Foot of the pages" lead to the one that the cursor's page has, and make it if there is none. A new foot has the page's number in it, as long as no
+    head has it: without a foot each page shows its number anyway.
+  - "The page's number" and "How many pages there are" put these where the cursor is in a head or a foot. From the text they go to the end of the foot. In the text itself such a
+    number may stand as well, if its file or a copy brings it.
+  - "Heads and feet: which pages, where" gives the first page and the even ones their own, or takes them away, and says how far they stand from the paper's edges. The first page's are
+    empty to begin with, those of even pages a copy of what all have.
+  - One that is higher than its margin takes room from the text: of its own page only, if that is the first one or an even one. It is at the most two fifths of the paper
+    high, and the text keeps an inch. What goes beyond is not seen.
 - **At night** the paper is dark and the letters are light. A colour chosen in the document stays, and a dark one is made lighter
   until it can be read.
 - **Words that no dictionary has** are underlined with a red wavy line (258-APP-0345), which paper does not have.
@@ -64,6 +73,8 @@ A long document has thousands of pages, and a key may change where each of them 
   as one sign (`ffi`) is a part of that sign.
 - **Up and Down** go to the next line of the page and keep to the place across it. In a table they stay in the column of cells, and
   go from the last row out of it. Notes come after the text of their page.
+- **A press in a head or a foot** puts the cursor there. Left and Right, and selecting all, stay within it. Down leads from a head to the text of its page, Up from a foot; Ctrl+Home and
+  Ctrl+End lead to the text's beginning and end. It is one text for all pages that have it: what is typed on one of them is on the others at once.
 - What is not seen has places in the text all the same. The cursor passes them one by one, and stands where the next letter does.
 
 ## 4. Pictures

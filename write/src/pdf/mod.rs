@@ -54,20 +54,22 @@ impl<'a> Paper<'a> {
     pub fn write(&self, name: &str, when: When, sink: &mut Sink) -> Result<(usize, u64), String> {
         let document = self.document;
         let size = |from: &str| self.size(from);
-        let set = Setting::new(document, Sheet::of(&document.paper), &size);
+        let mut fonts = Fonts::new();
+        let set = Setting::new(document, Sheet::of(&document.paper), &size).roomed(&mut fonts);
         let load = |from: &str| document.source.picture(from, usize::MAX).or_else(|| (self.load)(from, usize::MAX));
         let places = places(document);
-        let heads: Vec<(u8, String, usize)> = document.paragraphs.iter().enumerate().filter_map(|(nth, p)| match p.kind { Kind::Heading(level) => Some((level, crate::clip::words(document, p).replace('\n', " "), nth)), _ => None }).filter(|head| !head.1.trim().is_empty()).collect();
+        let heads: Vec<(u8, String, usize)> = document.paragraphs.iter().enumerate().filter(|(_, p)| crate::ends::of(p).is_none()).filter_map(|(nth, p)| match p.kind { Kind::Heading(level) => Some((level, crate::clip::words(document, p).replace('\n', " "), nth)), _ => None }).filter(|head| !head.1.trim().is_empty()).collect();
         let wanted: BTreeSet<usize> = places.values().copied().chain(heads.iter().map(|head| head.2)).collect();
+        // How many pages there are is said on the first one only when all were made once before.
+        let pages = if set.ends.counts { let mut pager = Pager::new(&set); let mut count = 0; while pager.next(&set, &mut fonts).is_some() { count += 1; } Some(count) } else { None };
         let mut pager = Pager::new(&set);
-        let mut fonts = Fonts::new();
         let mut page = pager.next(&set, &mut fonts);
         let mut next = pager.next(&set, &mut fonts);
         let pictures = Pictures { known: self.known.clone(), load: &load };
         let mut drawing = Drawing::new(&set, File::new(sink)?, pictures, wanted, next.is_some());
         drawing.tree.places = places;
         while let Some(now) = page {
-            drawing.page(&now)?;
+            drawing.page(&now.dressed(&set, pages, &mut fonts))?;
             page = next;
             next = if page.is_some() { pager.next(&set, &mut fonts) } else { None };
         }

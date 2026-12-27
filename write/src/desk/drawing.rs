@@ -60,12 +60,12 @@ impl Easel<'_, '_> {
         self.to.fill(self.left, self.top, wide, high, self.paper.sheet);
         for under in [true, false] {
             if !under { for &([x, y, wide, high], colour) in grounds { self.fill(x, y, wide, high, colour); } }
-            for (y, piece) in &page.pieces { self.piece(sheet.left, sheet.top + y, piece, under); }
-            for (y, piece) in &page.notes { self.piece(sheet.left, sheet.top + y, piece, under); }
+            for (y, piece) in page.pieces.iter().chain(&page.notes) { self.piece(sheet.left, page.top + y, piece, under); }
+            for (y, piece) in &page.ends { self.piece(sheet.left, *y, piece, under); }
         }
         for word in wrong { self.wave(word); }
-        if let Some(y) = page.line { self.thin(sheet.left, sheet.top + y, sheet.wide() / 3, POINT / 2, self.paper.colour(BAR, None)); }
-        if let Some(down) = sheet.number().filter(|_| numbered) {
+        if let Some(y) = page.line { self.thin(sheet.left, page.top + y, sheet.wide() / 3, POINT / 2, self.paper.colour(BAR, None)); }
+        if let Some(down) = sheet.number().filter(|_| numbered && page.counted(self.set)) {
             let way = Way { size: NUMBER, ..Style::body(self.set.document).way() };
             let chars: Vec<char> = format!("{}", page.number).chars().collect();
             let wide = self.fonts.set(&chars, &|_| way).1;

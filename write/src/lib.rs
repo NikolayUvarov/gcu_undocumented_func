@@ -19,6 +19,7 @@ pub mod desk;
 pub mod doc;
 pub mod docx;
 pub mod editing;
+pub mod ends;
 pub mod files;
 pub mod find;
 pub mod hypertext;

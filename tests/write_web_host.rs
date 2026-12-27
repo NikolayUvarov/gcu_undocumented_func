@@ -61,6 +61,8 @@ mod comments;
 mod containers;
 #[path = "../write/src/paper.rs"]
 mod paper;
+#[path = "../write/src/ends.rs"]
+mod ends;
 #[path = "../write/src/stops.rs"]
 mod stops;
 #[path = "../write/src/styles.rs"]
@@ -123,7 +125,9 @@ fn goes(all: &mut Vec<Paragraph>, which: impl Fn(&Paragraph) -> bool) {
 }
 /// A document as its page shows it.
 fn shown(document: &Document) -> Document {
-    let mut document = bare(changes::clean(document).into_owned());
+    let clean = changes::clean(document);
+    // A page of the web has no heads and feet, and no numbers of pages.
+    let mut document = bare(ends::without(&clean, &mut Vec::new()).unwrap_or_else(|| clean.into_owned()));
     let things = document.things.clone();
     let thing = |id: Id| (id as usize).checked_sub(1).and_then(|nth| things.get(nth));
     for thing in &mut document.things {

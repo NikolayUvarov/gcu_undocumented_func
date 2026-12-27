@@ -34,7 +34,7 @@ pub fn tail(all: &[Paragraph], there: &[bool], at: usize) -> bool {
     if !there(at) { return false; }
     let within = &all[at].within;
     let Some(depth) = within.iter().rposition(|frame| matches!(frame, Frame::Item(_))) else { return false };
-    let from = within.iter().rposition(|frame| matches!(frame, Frame::Cell(_) | Frame::Note(_))).map_or(0, |at| at + 1);
+    let from = within.iter().rposition(|frame| matches!(frame, Frame::Cell(_) | Frame::Note(_) | Frame::End(_))).map_or(0, |at| at + 1);
     let list = |p: &Paragraph, depth: usize| match p.within.get(depth) { Some(Frame::Item(item)) => Some(item.list), _ => None };
     let Some(outer) = list(&all[at], from) else { return false };
     // Notes may stand among the paragraphs that point to them.

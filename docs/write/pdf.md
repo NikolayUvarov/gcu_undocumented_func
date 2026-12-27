@@ -32,7 +32,10 @@ makes such files and does not open them: `read` does. A PDF file is always a cop
   that is higher than a third of a page is parted. The table's head stands on each of its pages.
 - **Notes** stand at the foot of the page that names them first, under a short line. A long one goes on over leaf.
 - **What stands together:** a heading with what follows it, and the first two and the last two lines of a paragraph.
-- **A page's number** is at its foot, if there are two pages or more, in the middle of the margin there. A margin below of less than 18
+- **Heads and feet** (258-APP-0362, [pages.md](pages.md), section 1) stand as far from the paper's edges as the document says, and one that is higher than its margin takes room from the text. If one of
+  them or the text says how many pages there are, all pages are made once before to count them.
+- **A page's number** is at its foot, if there are two pages or more, in the middle of the margin there, unless the page has a foot of the document's own or one of the heads and
+  feet says the number. A margin below of less than 18
   points (6.4 mm) has no room for it, and there is none.
 - **What no page has room for** does not run off it: a table's head is left out on a page where the row after it would find no room, and
   a row in a note may take the whole page. If a line is higher than the page, each page has one, in a row of a table as well.
@@ -48,7 +51,7 @@ makes such files and does not open them: `read` does. A PDF file is always a cop
 | pictures | a JPEG as its file is, with the turn its camera wrote down; a PNG as it is packed, or packed anew if it has alpha; a BMP packed anew |
 | links | an address on the network, or a place in the document. One that would run a program (`javascript:` and the like) stays words |
 | the list of headings | each under the one before it of a higher level, with its place |
-| what each part is | a tree of headings, paragraphs, lists, tables, quotes, code, notes and pictures with their words (tagged PDF, ISO 32000-1, 14.8), in the document's order. A table's head on its later pages, page numbers and lines are marked as no part of the text |
+| what each part is | a tree of headings, paragraphs, lists, tables, quotes, code, notes and pictures with their words (tagged PDF, ISO 32000-1, 14.8), in the document's order. The heads and feet of pages, a table's head on its later pages, page numbers and lines are marked as no part of the text |
 | about the file | the title (that of the document, its first heading, or the file's name), the day it was made, and Russian or English as its language if most small words are of one of them |
 
 Small objects are packed together, and the list of objects is a stream, as PDF has allowed since version 1.5. The file is written

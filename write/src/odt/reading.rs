@@ -477,7 +477,7 @@ impl<'a> Reader<'a> {
         let id = done(self, 0);
         Ok((all, id))
     }
-    fn cage(&self) -> usize { self.within.iter().rposition(|frame| matches!(frame, Frame::Cell(_) | Frame::Note(_))).map_or(0, |at| at + 1) }
+    fn cage(&self) -> usize { self.within.iter().rposition(|frame| matches!(frame, Frame::Cell(_) | Frame::Note(_) | Frame::End(_))).map_or(0, |at| at + 1) }
     // It is put back among the words where it stood.
     fn put_in(&mut self, all: Vec<Paragraph>) {
         if all.is_empty() { return; }
@@ -924,7 +924,7 @@ impl<'a> Reader<'a> {
         Ok(paragraphs.into_iter().map(|mut p| {
             for (at, frame) in p.within.iter_mut().enumerate().skip(depth) {
                 let mut other = |id: Id| *ids.entry(id).or_insert_with(|| { let new = self.document.number(); if let Some(said) = self.document.containers.get(&id).cloned() { self.document.containers.insert(new, said); } new });
-                match frame { Frame::Cell(cell) if at == depth => change(cell), Frame::Cell(cell) => cell.table = other(cell.table), Frame::Item(item) => (item.list, item.item) = (other(item.list), other(item.item)), Frame::Quote(id) => *id = other(*id), Frame::Note(_) => {} }
+                match frame { Frame::Cell(cell) if at == depth => change(cell), Frame::Cell(cell) => cell.table = other(cell.table), Frame::Item(item) => (item.list, item.item) = (other(item.list), other(item.item)), Frame::Quote(id) => *id = other(*id), Frame::Note(_) | Frame::End(_) => {} }
             }
             p
         }).collect())

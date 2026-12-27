@@ -55,6 +55,8 @@ mod comments;
 mod containers;
 #[path = "../write/src/paper.rs"]
 mod paper;
+#[path = "../write/src/ends.rs"]
+mod ends;
 #[path = "../write/src/stops.rs"]
 mod stops;
 #[path = "../write/src/styles.rs"]
@@ -163,7 +165,7 @@ fn turns(before: &str, what: impl FnOnce(&mut Editor), after: &str) {
     while one.undo(false) {}
     assert_eq!(one.document.paragraphs, was);
 }
-fn yes(e: &mut Editor) { assert!(e.settle_change(true).is_ok()); }
+fn yes(e: &mut Editor) { assert_eq!(e.settle_change(true).err(), None); }
 fn no(e: &mut Editor) { assert!(e.settle_change(false).is_ok()); }
 
 #[test]

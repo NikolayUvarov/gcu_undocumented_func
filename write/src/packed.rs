@@ -2,6 +2,7 @@
 //! so that what was not saved comes back as it was. No system calls: tested on the host by tests/write_host.rs.
 use crate::doc::*;
 use crate::editing::Place;
+use crate::ends::ENDS;
 use crate::paper::Paper;
 use crate::stops::{self, Stop, Stops, LEADS, SIDES};
 use crate::styles::{Font, Line, Says, Styles, FONTS, SIZES, SORTS};
@@ -10,7 +11,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 /// The edition of this form; a record of another one is not read.
-pub const FORM: u32 = 12;
+pub const FORM: u32 = 13;
 
 pub(crate) fn number(out: &mut Vec<u8>, mut n: u64) { while n > 127 { out.push(n as u8 | 128); n >>= 7; } out.push(n as u8); }
 pub(crate) fn text(out: &mut Vec<u8>, text: &str) { number(out, text.len() as u64); out.extend_from_slice(text.as_bytes()); }
@@ -18,7 +19,7 @@ pub(crate) fn text(out: &mut Vec<u8>, text: &str) { number(out, text.len() as u6
 fn align(align: Align) -> u8 { match align { Align::Own => 0, Align::Left => 1, Align::Centre => 2, Align::Right => 3, Align::Both => 4 } }
 fn aligned(n: u8) -> Option<Align> { [Align::Own, Align::Left, Align::Centre, Align::Right, Align::Both].get(usize::from(n)).copied() }
 
-pub(crate) fn papered(out: &mut Vec<u8>, paper: &Paper) { for n in [paper.wide, paper.high].into_iter().chain(paper.margins) { number(out, u64::from(n)); } }
+pub(crate) fn papered(out: &mut Vec<u8>, paper: &Paper) { for n in [paper.wide, paper.high].into_iter().chain(paper.margins).chain(paper.ends) { number(out, u64::from(n)); } }
 /// What each kind says: the fields there are, and then what they say.
 pub(crate) fn styled(out: &mut Vec<u8>, styles: &Styles) { for says in &styles.all { spoken(out, says); } number(out, styles.step.into()); }
 fn spoken(out: &mut Vec<u8>, says: &Says) {
@@ -48,6 +49,7 @@ pub fn pack(document: &Document, cursor: Place) -> Vec<u8> {
             Thing::Spot(id) => { out.push(10); number(&mut out, u64::from(*id)); }
             Thing::Change(change) => { out.push(11); for hand in [&change.came, &change.gone] { match hand { Some(hand) => { out.push(1 + u8::from(hand.moved)); text(&mut out, &hand.who); text(&mut out, &hand.when); } None => out.push(0) } } }
             Thing::Spread(spread) => { out.extend([12, align(spread.align) | u8::from(spread.part) << 3]); number(&mut out, (i64::from(spread.indent) + 32_768) as u64); number(&mut out, spread.columns.len() as u64); for wide in &spread.columns { number(&mut out, u64::from(*wide)); } }
+            Thing::Count(count) => out.extend([13, *count as u8]),
             Thing::Kept(kept) => { out.push(5 + kept.stands as u8); for one in [&kept.what, &kept.words, &kept.file] { text(&mut out, one); } }
         }
     }
@@ -77,6 +79,7 @@ pub fn pack(document: &Document, cursor: Place) -> Vec<u8> {
             match frame {
                 Frame::Quote(id) => { out.push(0); number(&mut out, u64::from(*id)); }
                 Frame::Note(id) => { out.push(1); number(&mut out, u64::from(*id)); }
+                Frame::End(end) => out.extend([4, end.nth() as u8]),
                 Frame::Item(item) => {
                     out.extend([2, u8::from(item.from.is_some()) | u8::from(item.loose) << 1 | match item.ticked { None => 0, Some(false) => 4, Some(true) => 8 }]);
                     for n in [item.list, item.item].into_iter().chain(item.from) { number(&mut out, u64::from(n)); }
@@ -114,7 +117,7 @@ impl<'a> Reader<'a> {
     pub fn small<T: TryFrom<u64>>(&mut self) -> Option<T> { T::try_from(self.number()?).ok() }
     // How many of something there are, of which each takes so many bytes at least.
     pub fn count(&mut self, bytes: usize) -> Option<usize> { self.small().filter(|count| *count <= self.bytes.len() / bytes) }
-    pub fn paper(&mut self) -> Option<Paper> { Paper { wide: self.small()?, high: self.small()?, margins: [self.small()?, self.small()?, self.small()?, self.small()?] }.sound() }
+    pub fn paper(&mut self) -> Option<Paper> { Paper { wide: self.small()?, high: self.small()?, margins: [self.small()?, self.small()?, self.small()?, self.small()?], ends: [self.small()?, self.small()?] }.sound() }
     pub fn styles(&mut self) -> Option<Styles> {
         let mut styles = Styles::default();
         for says in styles.all.iter_mut().take(SORTS.len()) { *says = self.says()?; }
@@ -166,6 +169,7 @@ pub fn unpack(bytes: &[u8]) -> Option<(Document, Place)> {
             stands @ 5..=8 => Thing::Kept(Kept { what: from.text()?, words: from.text()?, file: from.text()?, stands: [Stands::Words, Stands::Mark, Stands::Object, Stands::Block][usize::from(stands) - 5] }),
             9 => { let count = from.count(1).filter(|&count| count > 0)?; Thing::Said((0..count).map(|_| from.small()).collect::<Option<Vec<Id>>>().filter(|said| said.is_sorted_by(|a, b| a < b))?) }
             10 => Thing::Spot(from.small()?),
+            13 => Thing::Count(match from.byte()? { 0 => Count::Page, 1 => Count::Pages, _ => return None }),
             11 => { let mut hand = || Some(match from.byte()? { 0 => None, one @ 1..=2 => Some(Hand { who: from.text()?, when: from.text()?, moved: one == 2 }), _ => return None }); Thing::Change(Change { came: hand()?, gone: hand()? }) }
             12 => { let flags = from.byte()?; let (align, part, indent) = (aligned(flags & 7)?, flags & 8 != 0, i16::try_from(from.small::<i32>()? - 32_768).ok()?); let count = from.count(1)?; Thing::Spread(Spread { columns: (0..count).map(|_| from.small()).collect::<Option<Vec<u16>>>()?, part, align, indent }.sound()?) }
             _ => return None,
@@ -199,6 +203,7 @@ pub fn unpack(bytes: &[u8]) -> Option<(Document, Place)> {
             within.push(match from.byte()? {
                 0 => Frame::Quote(from.small()?),
                 1 => Frame::Note(from.small().filter(|&id| matches!(thing(id), Some(Thing::Note(_))))?),
+                4 => Frame::End(*ENDS.get(usize::from(from.byte()?))?),
                 2 => {
                     let flags = from.byte()?;
                     let (list, item) = (from.small()?, from.small()?);

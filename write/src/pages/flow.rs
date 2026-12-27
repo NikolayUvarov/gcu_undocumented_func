@@ -5,6 +5,7 @@ use super::table::{Band, Table};
 use super::text::{Stand, Text};
 use super::*;
 use crate::containers::{begins, List};
+use crate::ends;
 use crate::styles::allowed;
 use crate::usual::{self, Around};
 use alloc::boxed::Box;
@@ -73,7 +74,7 @@ impl Piece {
 #[derive(Clone, Debug)]
 pub struct Place { pub range: Range<usize>, pub depth: usize, pub x: i32, pub wide: i32, pub small: bool, /** How lines stand that do not say it themselves. */ pub align: Align }
 
-impl Place { /** It is a cell of a table. */ fn cell(&self, set: &Setting) -> bool { self.depth.checked_sub(1).is_some_and(|depth| matches!(set.document.paragraphs[self.range.start].within.get(depth), Some(Frame::Cell(_)))) } }
+impl Place { /** It is a cell of a table or a page's head or foot: the room of its first and its last paragraph is within it. */ fn cell(&self, set: &Setting) -> bool { self.depth.checked_sub(1).is_some_and(|depth| matches!(set.document.paragraphs[self.range.start].within.get(depth), Some(Frame::Cell(_) | Frame::End(_)))) } }
 
 #[derive(Clone)]
 pub struct Flow { place: Place, /** The next paragraph. */ at: usize, /** The one before it that is seen, the room below it, and whether it holds the next. */ before: Option<(usize, i32, bool)>, table: Option<Table>, ready: VecDeque<Piece>, /** Signs whose line is still to come. */ signs: Vec<Signed> }
@@ -114,6 +115,7 @@ fn inner(set: &Setting, nth: usize, place: &Place) -> Inner {
             }
             Frame::Note(id) => { if begins { inner.signs.push(Signed { x: inner.x, room: NOTE, sign: Sign::Note(format!("{}", set.notes.get(id).map_or(0, |note| note.0))), of: Of::Note(*id), way }); } NOTE }
             Frame::Cell(_) => { inner.cell = Some(depth); break; }
+            Frame::End(_) => 0,
         };
         // In a narrow place the words are left what they need at the least, or half of it.
         let step = step.min((inner.wide - 12 * POINT).max(inner.wide / 2));
@@ -149,10 +151,17 @@ impl Flow {
     pub fn ends(&mut self, count: usize) { self.place.range.end = count; }
 
     /// All there is: a note's without the room around it, a cell's with that of its paragraphs.
-    pub fn whole(set: &Setting, place: Place, fonts: &mut Fonts) -> Vec<Piece> {
+    pub fn whole(set: &Setting, place: Place, fonts: &mut Fonts) -> Vec<Piece> { Self::filled(set, place, i32::MAX, fonts) }
+    /// As much of it as goes into such a height.
+    pub fn filled(set: &Setting, place: Place, most: i32, fonts: &mut Fonts) -> Vec<Piece> {
         let mut flow = Self::new(place);
-        let mut all = Vec::new();
-        while let Some(piece) = flow.next(set, fonts) { if !matches!(piece.what, What::Page) { all.push(piece); } }
+        let (mut all, mut high) = (Vec::new(), 0i32);
+        while let Some(piece) = flow.next(set, fonts) {
+            if matches!(piece.what, What::Page) { continue; }
+            high = high.saturating_add(piece.high);
+            if high > most { return all; }
+            all.push(piece);
+        }
         // Behind a table there is none.
         let table = |nth: usize| set.document.paragraphs[nth].within[flow.place.depth..].iter().any(|frame| matches!(frame, Frame::Cell(_)));
         if let Some((nth, below, _)) = flow.before { if below > 0 && flow.place.cell(set) && !table(nth) { all.push(Piece::space(below, Vec::new(), false)); } }
@@ -183,7 +192,7 @@ impl Flow {
         let close = match (list(a), list(b)) {
             (Some(a), Some(b)) => a.list == b.list && !a.loose,
             // Within one item, or a list that begins in one.
-            _ => a[..same].iter().rev().find_map(|frame| match frame { Frame::Item(item) => Some(!item.loose), Frame::Cell(_) | Frame::Note(_) => Some(false), _ => None }).unwrap_or(false),
+            _ => a[..same].iter().rev().find_map(|frame| match frame { Frame::Item(item) => Some(!item.loose), Frame::Cell(_) | Frame::Note(_) | Frame::End(_) => Some(false), _ => None }).unwrap_or(false),
         };
         // What the two say themselves is so there as well.
         let says = |nth: usize| allowed(&set.document.paragraphs[nth], set.document.paragraphs[nth].own);
@@ -199,8 +208,8 @@ impl Flow {
     fn paragraph(&mut self, set: &Setting, fonts: &mut Fonts) {
         let nth = self.at;
         let paragraph = &set.document.paragraphs[nth];
-        // Notes stand at the foot of the page they are named on.
-        if !self.place.small && set.is_note(nth) { self.at += 1; return; }
+        // Notes stand at the foot of the page they are named on, heads and feet in the margins.
+        if self.place.depth == 0 && (ends::of(paragraph).is_some() || !self.place.small && set.is_note(nth)) { self.at += 1; return; }
         let mut inner = inner(set, nth, &self.place);
         self.signs.append(&mut inner.signs);
         let style = Style::of(&set.document.styles, paragraph, self.place.small);

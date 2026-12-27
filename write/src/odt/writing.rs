@@ -123,14 +123,14 @@ pub fn write(document: &Document, when: Option<((u32, u32, u32), u32)>, load: Lo
                     intact.remove(&block);
                     linked(&document.source.blocks, fitted.document.paragraphs[..fitted.body].iter(), &mut intact);
                     for group in groups.iter_mut().filter(|group| group.way == Way::Raw && !intact.contains(&group.block)) { group.way = Way::Kept; }
-                    let kept = |p: &Paragraph| p.origin.is_some_and(|origin| intact.contains(&origin.block()));
-                    for range in core::iter::once(0..fitted.body).chain(fitted.notes.values().cloned()) { fits(&mut fitted.document, range, &kept, &mut fitted.left); }
-                    settle(&mut fitted.document);
-                    fitted.intact = intact;
+                    again_fits(&mut fitted, intact);
                     if own.is_some() { own = Some(fitted.wanted()); }
                 }
             }
-            _ => for group in &mut groups { group.way = Way::Strict; },
+            _ => {
+                for group in &mut groups { group.way = Way::Strict; }
+                if changed && !fitted.intact.is_empty() { again_fits(&mut fitted, BTreeSet::new()); if own.is_some() { own = Some(fitted.wanted()); } }
+            }
         }
     };
     let mut left = fitted.left;
@@ -147,6 +147,14 @@ pub fn write(document: &Document, when: Option<((u32, u32, u32), u32)>, load: Lo
     let lost = lost.map(|at| { let words = fitted.document.paragraphs.get(at).map_or("", |p| p.text()); document.paragraphs.iter().position(|p| p.text() == words).unwrap_or(0) });
     let bytes = packed(old.as_ref(), &text, &styled, &pictures.parts, when)?;
     Ok(Written { bytes, left, lost, album: pictures.album, outside: pictures.outside, gone: pictures.lost })
+}
+
+// What was done is made to fit the file once more, now that no other blocks than these stay as they are.
+fn again_fits(fitted: &mut Fitted, intact: BTreeSet<usize>) {
+    let kept = |p: &Paragraph| p.origin.is_some_and(|origin| intact.contains(&origin.block()));
+    for range in core::iter::once(0..fitted.body).chain(fitted.notes.values().cloned()) { fits(&mut fitted.document, range, &kept, &mut fitted.left); }
+    settle(&mut fitted.document);
+    fitted.intact = intact;
 }
 
 /// The blocks of the text: those as the file has them, and the others by what holds them together.

@@ -81,6 +81,8 @@ mod comments;
 mod containers;
 #[path = "../write/src/paper.rs"]
 mod paper;
+#[path = "../write/src/ends.rs"]
+mod ends;
 #[path = "../write/src/stops.rs"]
 mod stops;
 #[path = "../write/src/styles.rs"]
@@ -193,7 +195,7 @@ fn shown() {
 }
 
 /// Paper so small that a few words take several sheets.
-const SMALL: Paper = Paper { wide: 917, high: 600, margins: [85, 88, 85, 106] };
+const SMALL: Paper = Paper { wide: 917, high: 600, margins: [85, 88, 85, 106], ends: crate::paper::ENDS };
 
 /// All that is on a page, in words.
 fn said(page: &Page) -> String {
@@ -213,17 +215,21 @@ fn said(page: &Page) -> String {
     for piece in &page.notes { of(&mut out, piece, 1); }
     out
 }
+/// The head and the foot of a page.
+fn ends_said(page: &Page) -> String { said(&Page { pieces: page.ends.clone(), ..Page::default() }) }
 fn editor(seed: u64) -> Editor { on_small(random::any(seed)) }
 fn on_small(mut document: Document) -> Editor { document.paper = SMALL; Editor::new(document) }
 fn desk(editor: &Editor) -> Desk { Desk::new(editor, nothing, String::new()) }
 
 /// The pages made in one go, as the PDF file has them.
-fn pages_of(editor: &Editor) -> Vec<String> {
+fn pages_of(editor: &Editor) -> Vec<(String, String)> {
     let none = |_: &str| None;
-    let set = Setting::new(&editor.document, Sheet::of(&editor.document.paper), &none);
-    let (mut pager, mut fonts, mut all) = (Pager::new(&set), faces::Fonts::new(), Vec::new());
-    while let Some(page) = pager.next(&set, &mut fonts) { all.push(said(&page)); }
-    all
+    let mut fonts = faces::Fonts::new();
+    let set = Setting::new(&editor.document, Sheet::of(&editor.document.paper), &none).roomed(&mut fonts);
+    let (mut pager, mut all) = (Pager::new(&set), Vec::new());
+    while let Some(page) = pager.next(&set, &mut fonts) { all.push(page); }
+    let count = all.len();
+    all.into_iter().map(|page| { let page = page.dressed(&set, Some(count), &mut fonts); (said(&page), ends_said(&page)) }).collect()
 }
 
 /// However the document was changed and whichever pages were asked for before, they are those made in one go.
@@ -246,11 +252,15 @@ fn pages_after_changes_are_those_made_anew() {
             let wanted = pages_of(&editor);
             let mut nths: Vec<usize> = (0..wanted.len() + 1).collect();
             for at in 0..nths.len() { let other = dice.roll(nths.len()); nths.swap(at, other); }
+            // How many pages there are is said in the text itself once they are counted.
+            let counts = ends::Ends::new(&editor.document);
             for nth in nths {
                 let found = desk.with(&editor.document, |desk, set| desk.main.leaf(nth, set, &mut desk.fonts).map(|leaf| said(&leaf.page)));
-                assert_eq!(found.as_ref(), wanted.get(nth), "seed {seed}, step {step}, page {nth}: {log:?}");
+                if counts.within && counts.counts { assert_eq!(found.is_some(), nth < wanted.len()); } else { assert_eq!(found.as_ref(), wanted.get(nth).map(|page| &page.0), "seed {seed}, step {step}, page {nth}: {log:?}"); }
             }
             assert!(desk.main.complete && desk.main.count() == wanted.len());
+            // Now that they are counted the heads and feet are as they stay.
+            for (nth, page) in wanted.iter().enumerate() { assert_eq!(desk.with(&editor.document, |desk, set| { let leaf = desk.main.leaf(nth, set, &mut desk.fonts).unwrap(); (said(&leaf.page), ends_said(&leaf.page)) }), *page, "seed {seed}, step {step}, page {nth}: {log:?}"); }
         }
     }
 }
@@ -266,7 +276,7 @@ fn each_line_is_on_the_pages_once() {
         desk.with(&editor.document, |desk, set| {
             let mut nth = 0;
             while let Some(leaf) = desk.main.leaf(nth, set, &mut desk.fonts) {
-                for spot in &leaf.spots {
+                for spot in leaf.spots.iter().filter(|spot| !spot.part.end()) {
                     let (line, of) = spot.line.as_ref().map_or((0, 1), |(text, line)| (*line, text.lines.len()));
                     let next = lines.entry(spot.paragraph).or_insert((0, of));
                     assert_eq!((line, of), *next, "seed {seed}, page {nth}: a line of the paragraph {}", spot.paragraph);
@@ -284,7 +294,7 @@ fn each_line_is_on_the_pages_once() {
 fn places(editor: &Editor) -> Vec<Place> {
     let none = |_: &str| None;
     let set = Setting::new(&editor.document, Sheet::of(&editor.document.paper), &none);
-    let shown = |nth: usize| !pages::flow::unseen(&editor.document.paragraphs[nth]) && !set.is_note(nth);
+    let shown = |nth: usize| !pages::flow::unseen(&editor.document.paragraphs[nth]) && !set.is_note(nth) && ends::of(&editor.document.paragraphs[nth]).is_none();
     (0..editor.document.paragraphs.len()).filter(|&nth| shown(nth)).flat_map(|paragraph| {
         let text = editor.document.paragraphs[paragraph].text();
         let mut at = Some(0);
@@ -366,7 +376,7 @@ fn moves_go_over_all_lines() {
 fn seeded() {
     let editor = editor(std::env::var("MIND_SEED").unwrap().parse().unwrap());
     println!("{}", random::all(&editor.document).join("\n"));
-    println!("{}", pages_of(&editor).join("\n"));
+    println!("{}", pages_of(&editor).into_iter().map(|page| page.0 + &page.1).collect::<Vec<_>>().join("\n"));
 }
 
 /// The way down over a random document and up again: MIND_SEED, MIND_SCREENS.
@@ -381,7 +391,7 @@ fn walked() {
             desk.follow = true;
             desk.fit(&editor, (320, 60 + std::env::var("MIND_SEED").unwrap().parse::<usize>().unwrap() % 300));
             let cursor = editor.cursor();
-            let line = desk.with(&editor.document, |desk, set| { let (page, nth) = desk.reach(set, cursor)?; let leaf = desk.leaf(page, set)?; let spot = &leaf.spots[nth]; Some(format!("page {page} spot {nth} y {} x {}..{} {} {:?}..{:?}", spot.y, spot.from, spot.to, spot.note, spot.first(), spot.last())) });
+            let line = desk.with(&editor.document, |desk, set| { let (page, nth) = desk.reach(set, cursor)?; let leaf = desk.leaf(page, set)?; let spot = &leaf.spots[nth]; Some(format!("page {page} spot {nth} y {} x {}..{} {:?} {:?}..{:?}", spot.y, spot.from, spot.to, spot.part, spot.first(), spot.last())) });
             println!("{cursor:?} {line:?} {:?}", desk.top);
             let next = if std::env::var("MIND_SCREENS").is_ok() { desk.turned(&editor, down) } else { desk.along(&editor, down) };
             if next == cursor { println!("ended"); break; }
@@ -451,7 +461,7 @@ fn far_places_are_seen_at_once() {
     assert_eq!(top_line(&mut desk, &editor), was);
     assert_ne!(dots, vec![0; dots.len()]);
     // So many states are kept, and any page is made from one of them.
-    for nth in [count - 1, 0, count / 2, count / 3] { let set = pages_of(&editor)[nth].clone(); assert_eq!(desk.with(&editor.document, |desk, own| said(&desk.leaf(nth, own).unwrap().page)), set); }
+    for nth in [count - 1, 0, count / 2, count / 3] { let set = pages_of(&editor)[nth].0.clone(); assert_eq!(desk.with(&editor.document, |desk, own| said(&desk.leaf(nth, own).unwrap().page)), set); }
 }
 
 /// Any size, zoom, wheel, press and change: the screen is drawn, the cursor is on it when it is followed, and a press on a
@@ -471,7 +481,7 @@ fn anything_is_done_to_a_desk() {
                 2 => desk.zoomed(dice.roll(2) == 0),
                 3 => { let by = dice.roll(4000) as i32 - 2000; desk.scroll(&editor, by); }
                 4 => desk.part(&editor, dice.roll(101), 100),
-                5 => { let (x, y) = (dice.roll(size.0 + 40) as i32 - 20, dice.roll(size.1 + 40) as i32 - 20); if let Some(place) = desk.place(&editor, x, y) { editor.go(place, dice.roll(2) == 0); desk.follow = true; } desk.box_at(&editor, x, y); desk.picture_at(&editor, x, y); }
+                5 => { let (x, y) = (dice.roll(size.0 + 40) as i32 - 20, dice.roll(size.1 + 40) as i32 - 20); if let Some(place) = desk.place(&editor, x, y, None) { editor.go(place, dice.roll(2) == 0); desk.follow = true; } desk.box_at(&editor, x, y); desk.picture_at(&editor, x, y); }
                 6 => { let next = match dice.roll(4) { 0 => desk.along(&editor, true), 1 => desk.along(&editor, false), 2 => desk.turned(&editor, dice.roll(2) == 0), _ => desk.edge(&editor, dice.roll(2) == 0) }; editor.go(next, dice.roll(2) == 0); desk.follow = true; }
                 7 => { for _ in 0..dice.roll(40) { if desk.works(&editor).is_none() { break; } } }
                 _ => { acts::acts(&mut dice, &mut editor, &mut clip); desk.follow = true; }
@@ -493,7 +503,7 @@ fn anything_is_done_to_a_desk() {
             };
             let high = desk.scale.px(caret.bottom - caret.top);
             assert!((-1..=size.0 as i32).contains(&x) && (0..size.1 as i32).contains(&y) || high > size.1 as i32 / 2, "seed {seed} step {step}: the cursor at {x}, {y} of {size:?}");
-            let place = desk.place(&editor, x, y).unwrap();
+            let place = desk.place(&editor, x, y, None).unwrap();
             let other = desk.with(&editor.document, |desk, set| desk.caret(set, place)).unwrap();
             assert!((desk.scale.px(other.1.x) - desk.scale.px(caret.x)).abs() <= 1 + desk.scale.px(2 * POINT) || !held || within || !(0..size.1 as i32).contains(&y), "seed {seed} step {step}: {place:?} pressed for {cursor:?} at {x}, {y} of {size:?}, {:?} and {caret:?}, {:?}, {} %", other.1, desk.top, desk.percent());
         }
@@ -673,5 +683,5 @@ fn changes_are_seen_on_pages() {
     same.go(Place { paragraph: 0, at: words.len() }, false);
     e.go(Place { paragraph: 0, at: words.len() }, false);
     let (_, y, _, high) = { let dots = drawn(&mut desk, &e, size, DAY); let own: Vec<usize> = (0..dots.len()).filter(|&at| at % size.0 > end && dots[at] & 0xffffff == bob).collect(); (0, own[0] / size.0, 0, own[own.len() - 1] / size.0) };
-    for x in [end + 2, end + 5, end + 100] { assert_eq!(desk.place(&e, x as i32, (y + high) as i32 / 2), Some(Place { paragraph: 0, at: words.len() })); }
+    for x in [end + 2, end + 5, end + 100] { assert_eq!(desk.place(&e, x as i32, (y + high) as i32 / 2, None), Some(Place { paragraph: 0, at: words.len() })); }
 }

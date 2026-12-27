@@ -55,6 +55,8 @@ mod comments;
 mod containers;
 #[path = "../write/src/paper.rs"]
 mod paper;
+#[path = "../write/src/ends.rs"]
+mod ends;
 #[path = "../write/src/stops.rs"]
 mod stops;
 #[path = "../write/src/styles.rs"]

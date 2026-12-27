@@ -81,6 +81,8 @@ pub fn fitted(document: &Document, to: Format) -> Fitted { fitted_beside(documen
 pub fn fitted_beside(document: &Document, to: Format, taken: &BTreeSet<String>, names: &BTreeMap<Id, String>) -> Fitted {
     let ours = document.source.format == to;
     let mut told = Tells { to, ours, names: Some(names), ..Tells::default() };
+    let bodied = crate::ends::without(document, &mut told.left);
+    let document = bodied.as_ref().unwrap_or(document);
     let mut other = Document { paragraphs: document.paragraphs.clone(), things: document.things.clone(), last: document.last, containers: document.containers.clone(), originals: document.originals.clone(), comments: document.comments.clone(), recording: document.recording, paper: document.paper, styles: document.styles, ..Document::default() };
     if !ours {
         other = other.loosened(false);
@@ -328,7 +330,7 @@ fn worded(document: &mut Document, paragraph: &mut Paragraph, told: &mut Tells) 
         }
         _ => if document.alone(paragraph).is_none() {
             paragraph.rich = rich(document, &paragraph.rich, told);
-            if told.to == Format::Docx && paragraph.within.iter().any(|frame| matches!(frame, Frame::Cell(_) | Frame::Note(_))) {
+            if told.to == Format::Docx && paragraph.within.iter().any(|frame| matches!(frame, Frame::Cell(_) | Frame::Note(_) | Frame::End(_))) {
                 let at = paragraph.rich.text.len().saturating_sub(OBJECT.len_utf8());
                 if paragraph.rich.runs.last().is_some_and(|run| matches!(document.get(run.look.object), Some(Thing::Kept(kept)) if kept.what == "section")) { paragraph.rich = without(&paragraph.rich, at); leave(&mut told.left, "sections that end in tables or notes"); }
             }

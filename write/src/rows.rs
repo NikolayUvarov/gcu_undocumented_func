@@ -135,6 +135,7 @@ impl Sheet<'_> {
                     shown(&mut all, &short, Style::new(inks.signs, style.bg), range.start);
                     continue;
                 }
+                Some(Thing::Count(count)) => { shown(&mut all, crate::ends::sign(*count), Style::new(inks.link, inks.code_paper), range.start); continue; }
                 Some(Thing::Spot(_)) => { shown(&mut all, "◄", Style::new(inks.hues[0], style.bg), range.start); continue; }
                 Some(Thing::Kept(kept)) => {
                     match kept.stands {
@@ -227,6 +228,7 @@ impl Sheet<'_> {
                     List::Numbers => { let wide = self.numbers.widest(item.list); format!("{:>wide$}. ", self.numbers.of(item.item).unwrap_or(0)) }
                 }, self.inks.head),
                 Frame::Note(id) => (match self.document.get(id) { Some(Thing::Note(name)) => format!("[{name}] "), _ => String::from("[] ") }, self.inks.link),
+                Frame::End(end) => (String::from(end.sign()), self.inks.link),
                 Frame::Cell(_) => continue,
             };
             let bar = matches!(self.document.paragraphs[nth].within[depth], Frame::Quote(_));
@@ -434,5 +436,5 @@ fn shares(wants: &[usize], least: &[usize], needs: &[usize], room: usize) -> Vec
 
 /// The headings of a document: their level, their words and where they are.
 pub fn outline(document: &Document) -> Vec<(u8, String, usize)> {
-    document.paragraphs.iter().enumerate().filter_map(|(nth, p)| { let level = match p.kind { Kind::Title => 0, Kind::Heading(level) => level, _ => return None }; Some((level, crate::clip::words(document, p).replace('\n', " "), nth)) }).collect()
+    document.paragraphs.iter().enumerate().filter(|(_, p)| crate::ends::of(p).is_none()).filter_map(|(nth, p)| { let level = match p.kind { Kind::Title => 0, Kind::Heading(level) => level, _ => return None }; Some((level, crate::clip::words(document, p).replace('\n', " "), nth)) }).collect()
 }

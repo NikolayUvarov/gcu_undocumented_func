@@ -1,7 +1,7 @@
 //! The pages of a document as they are asked for (258-APP-0344): made one after another, kept near the place one looks at,
 //! and after a change of the document made again from where it is. No system calls: tested on the host by
 //! tests/write_desk_host.rs.
-use super::spots::{Leaf, Spot};
+use super::spots::{Leaf, Part, Spot};
 use crate::doc::*;
 use crate::editing::Place;
 use crate::pages::paging::Pager;
@@ -23,13 +23,16 @@ const LONG: usize = 400;
 struct Begun { state: Option<Pager>, used: usize, told: usize, named: Vec<Id>, first: Place, last: usize }
 
 /// Pages in a row from a paragraph on.
-pub struct Run { pub origin: usize, begun: Vec<Begun>, /** How things stand after the last of them. */ ahead: Pager, /** There are no more. */ pub complete: bool, step: usize, leaves: BTreeMap<usize, Rc<Leaf>>, asked: usize }
+pub struct Run { pub origin: usize, begun: Vec<Begun>, /** How things stand after the last of them. */ ahead: Pager, /** There are no more. */ pub complete: bool, /** How many there are, or were before the last change. */ pub total: Option<usize>, step: usize, leaves: BTreeMap<usize, Rc<Leaf>>, asked: usize }
 
 impl Run {
-    pub fn new(set: &Setting, origin: usize) -> Self { Self { origin, begun: Vec::new(), ahead: Pager::from(set, origin), complete: false, step: 1, leaves: BTreeMap::new(), asked: 0 } }
+    pub fn new(set: &Setting, origin: usize) -> Self { Self { origin, begun: Vec::new(), ahead: Pager::from(set, origin), complete: false, total: None, step: 1, leaves: BTreeMap::new(), asked: 0 } }
 
     /// The pages made so far.
     pub fn count(&self) -> usize { self.begun.len() }
+
+    /// The first place of the text on a page.
+    pub fn first(&self, nth: usize) -> Place { self.begun.get(nth).map_or(Place::default(), |begun| begun.first) }
 
     fn holds(&self, nth: usize) -> bool { nth % self.step == 0 || nth.abs_diff(self.asked) <= NEAR }
 
@@ -40,10 +43,10 @@ impl Run {
         let goes_on = self.ahead.goes_on();
         let (used, told, named) = (self.ahead.used(), self.ahead.told().len(), self.ahead.names());
         let state = self.holds(nth).then(|| self.ahead.clone());
-        let Some(page) = self.ahead.next(set, fonts) else { self.complete = true; return false };
-        let leaf = Leaf::new(set, page);
+        let Some(page) = self.ahead.next(set, fonts) else { self.completed(set); return false };
+        let leaf = Leaf::new(set, page.dressed(set, self.total, fonts));
         let before = self.begun.last().map_or((Place { paragraph: self.origin, at: 0 }, self.origin), |begun| (begun.first, begun.last));
-        let texts = || leaf.spots.iter().filter(|spot| !spot.note);
+        let texts = || leaf.spots.iter().filter(|spot| spot.part == Part::Text);
         let first = texts().map(Spot::first).min().unwrap_or(before.0);
         if goes_on { for begun in self.begun.iter_mut().rev().take_while(|begun| begun.first > first) { begun.first = first; } }
         self.begun.push(Begun { state, used, told, named, first, last: texts().map(|spot| spot.paragraph).max().unwrap_or(0).max(before.1) });
@@ -54,6 +57,15 @@ impl Run {
         }
         true
     }
+
+    // How many there are is known now: heads and feet that say it are set again.
+    fn completed(&mut self, set: &Setting) {
+        let total = Some(self.begun.len());
+        if core::mem::replace(&mut self.total, total) != total && set.ends.counts { self.leaves.clear(); }
+        self.complete = true;
+    }
+    /// The heads and feet are others now, as high as they were.
+    pub fn redressed(&mut self) { self.leaves.clear(); }
 
     fn keep(&mut self, nth: usize, leaf: Rc<Leaf>) { if nth.abs_diff(self.asked) <= NEAR { self.leaves.insert(nth, leaf); } }
 
@@ -69,7 +81,7 @@ impl Run {
         for at in from..=nth {
             if self.holds(at) && self.begun[at].state.is_none() { self.begun[at].state = Some(state.clone()); }
             let page = state.next(set, fonts)?;
-            if at.abs_diff(self.asked) <= NEAR { self.leaves.entry(at).or_insert_with(|| Rc::new(Leaf::new(set, page))); }
+            if at.abs_diff(self.asked) <= NEAR && !self.leaves.contains_key(&at) { let leaf = Leaf::new(set, page.dressed(set, self.total, fonts)); self.leaves.insert(at, Rc::new(leaf)); }
         }
         self.leaves.get(&nth).cloned()
     }
@@ -87,7 +99,7 @@ impl Run {
     pub fn find(&mut self, place: Place, set: &Setting, fonts: &mut Fonts) -> Option<(usize, usize)> {
         while !self.passed(place) { if !self.more(set, fonts) { break; } }
         let (from, to) = (self.begun.partition_point(|begun| begun.last < place.paragraph), self.begun.partition_point(|begun| begun.first <= place));
-        (from..to).rev().find_map(|nth| Some((nth, self.leaf(nth, set, fonts)?.spot_of(place, false)?)))
+        (from..to).rev().find_map(|nth| Some((nth, self.leaf(nth, set, fonts)?.spot_of(place)?)))
     }
     /// The same of a place in a note that is named at `named`.
     pub fn find_note(&mut self, id: Id, named: Place, place: Place, set: &Setting, fonts: &mut Fonts) -> Option<(usize, usize)> {
@@ -96,7 +108,7 @@ impl Run {
         let from = self.begun.partition_point(|begun| begun.told <= nth).saturating_sub(1);
         for nth in from..from + LONG {
             let leaf = self.leaf(nth, set, fonts)?;
-            if let Some(spot) = leaf.spot_of(place, true) { return Some((nth, spot)); }
+            if let Some(spot) = leaf.spot_of(place) { return Some((nth, spot)); }
             if nth > from && leaf.page.notes.is_empty() { return None; }
         }
         None

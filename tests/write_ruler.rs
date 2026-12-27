@@ -244,9 +244,11 @@ fn what_is_moved_is_where_it_was_shown() {
             let cell = marks.columns.as_ref().is_some_and(|columns| columns.depth > 0 && s.editor.document.paragraphs[columns.first].within[..columns.depth].iter().any(|frame| matches!(frame, Frame::Cell(_))));
             // One in the middle or at the right that is wider than there is room stands elsewhere once it is narrower.
             let wide = marks.table != Align::Own && marks.columns.as_ref().is_some_and(|columns| columns.edges[0] - columns.room[0] < 2 || columns.room[1] - columns.edges[columns.edges.len() - 1] < 2);
+            // What of a head or a foot has no room any more is not seen.
+            let gone = now.is_none() && ends::of(&s.editor.document.paragraphs[paragraph]).is_some();
             // One that a narrower column has no room for is not seen.
             let narrower = now.is_none() && went.iter().any(|went| *went != 0);
-            if !narrow && !cell && !wide && !narrower { assert!(now.is_some_and(|now| went.iter().chain(&[0]).any(|went| (now - shown - went).abs() <= long(6))), "seed {seed}: {grip:?} by {by}: shown at {shown}, is at {now:?}, {:?}, {:?}, {:?}\n{was}\n{}", marks.columns, after.columns, marks.table, all_said(&s)); }
+            if !narrow && !cell && !wide && !narrower && !gone { assert!(now.is_some_and(|now| went.iter().chain(&[0]).any(|went| (now - shown - went).abs() <= long(6))), "seed {seed}: {grip:?} by {by}: shown at {shown}, is at {now:?}, {:?}, {:?}, {:?}\n{was}\n{}", marks.columns, after.columns, marks.table, all_said(&s)); }
             s.key(letter('u', MOD_CTRL));
             assert_eq!(all_said(&s), was, "seed {seed}: {grip:?} by {by}");
             sheets(&mut s, SIZE.0, SIZE.1);

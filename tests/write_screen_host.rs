@@ -104,6 +104,8 @@ mod containers;
 mod desk;
 #[path = "../write/src/paper.rs"]
 mod paper;
+#[path = "../write/src/ends.rs"]
+mod ends;
 #[path = "../write/src/stops.rs"]
 mod stops;
 #[path = "../write/src/styles.rs"]
@@ -186,6 +188,8 @@ mod widths;
 mod ruled;
 #[path = "write_stops.rs"]
 mod tabbed;
+#[path = "write_ends.rs"]
+mod ended;
 #[path = "write_random.rs"]
 mod random;
 #[path = "../write/src/tables.rs"]

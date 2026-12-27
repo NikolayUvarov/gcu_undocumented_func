@@ -3,6 +3,7 @@
 //! tests/write_desk_host.rs.
 use crate::doc::*;
 use crate::editing::Place;
+use crate::ends;
 use crate::pages::flow::{Of, Piece, Sign, What};
 use crate::pages::table::Columns;
 use crate::pages::paging::Page;
@@ -16,7 +17,12 @@ use mind::shape::mark;
 
 /// A line of a paragraph, or the one across a page. A press between `from` and `to` and between `above` and `below` is one
 /// on it.
-pub struct Spot { pub paragraph: usize, pub line: Option<(Rc<Text>, usize)>, pub x: i32, pub y: i32, pub high: i32, pub from: i32, pub to: i32, pub above: i32, pub below: i32, pub note: bool }
+pub struct Spot { pub paragraph: usize, pub line: Option<(Rc<Text>, usize)>, pub x: i32, pub y: i32, pub high: i32, pub from: i32, pub to: i32, pub above: i32, pub below: i32, pub part: Part }
+
+/// Which part of a page a line is in: the notes stand below the text, heads and feet in the margins.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part { Text, Note, Head, Foot }
+impl Part { pub fn end(self) -> bool { matches!(self, Part::Head | Part::Foot) } }
 
 /// The box of an item that can be ticked, and the paragraph it is before.
 pub struct Boxed { pub paragraph: usize, pub x: i32, pub y: i32, pub high: i32 }
@@ -33,15 +39,17 @@ const BOX: i32 = 14 * POINT;
 impl Leaf {
     pub fn new(set: &Setting, page: Page) -> Self {
         let mut leaf = Self { page: Page::default(), spots: Vec::new(), boxes: Vec::new(), borders: Vec::new() };
-        let (left, top) = (set.sheet.left, set.sheet.top);
+        let (left, top) = (set.sheet.left, page.top);
         let room = (left, set.sheet.width - set.sheet.right);
-        for (y, piece) in page.pieces.iter().skip(page.again) { leaf.add(piece, left, top + y, room, false); }
-        for (y, piece) in &page.notes { leaf.add(piece, left, top + y, room, true); }
+        for (y, piece) in page.pieces.iter().skip(page.again) { leaf.add(piece, left, top + y, room, Part::Text); }
+        for (y, piece) in &page.notes { leaf.add(piece, left, top + y, room, Part::Note); }
+        // Where the pieces of the foot begin is told by the paragraphs.
+        for (y, piece) in &page.ends { let from = leaf.spots.len(); leaf.add(piece, left, *y, room, Part::Head); for spot in &mut leaf.spots[from..] { if ends::of(&set.document.paragraphs[spot.paragraph]).is_some_and(|end| end.foot) { spot.part = Part::Foot; } } }
         leaf.page = page;
         leaf
     }
 
-    fn add(&mut self, piece: &Piece, left: i32, y: i32, (from, to): (i32, i32), note: bool) {
+    fn add(&mut self, piece: &Piece, left: i32, y: i32, (from, to): (i32, i32), part: Part) {
         let (paragraph, line, x) = match &piece.what {
             What::Space | What::Page => return,
             What::Rule { nth, x, .. } => (*nth, None, left + x),
@@ -52,7 +60,7 @@ impl Leaf {
                     let first = self.spots.len();
                     let (from, to) = (cell.cell.column as usize, (cell.cell.column + cell.cell.across.max(1)) as usize);
                     for nth in [from, to] { if nth == to || nth == 0 { self.borders.push(Border { columns: band.columns.clone(), nth, x: left + band.columns.edges[nth.min(band.columns.edges.len() - 1)], y: y + down, high }); } }
-                    for (own, piece) in cell.placed() { self.add(piece, left, y + down + own, (left + cell.x, left + cell.x + cell.wide), note); }
+                    for (own, piece) in cell.placed() { self.add(piece, left, y + down + own, (left + cell.x, left + cell.x + cell.wide), part); }
                     // All of the cell is its lines'.
                     if let Some(spot) = self.spots.get_mut(first) { spot.above = y + down; }
                     if self.spots.len() > first { if let Some(spot) = self.spots.last_mut() { spot.below = y + down + high; } }
@@ -61,16 +69,21 @@ impl Leaf {
             }
         };
         for sign in &piece.signs { if let (Sign::Box(_), Of::Item(_)) = (&sign.sign, sign.of) { self.boxes.push(Boxed { paragraph, x: left + sign.x, y, high: piece.high }); } }
-        self.spots.push(Spot { paragraph, line, x, y, high: piece.high, from, to, above: y, below: y + piece.high, note });
+        self.spots.push(Spot { paragraph, line, x, y, high: piece.high, from, to, above: y, below: y + piece.high, part });
     }
 
-    /// The line a place of the text is on: one in a note, or one that is not.
-    pub fn spot_of(&self, place: Place, note: bool) -> Option<usize> { self.spots.iter().position(|spot| spot.note == note && spot.paragraph == place.paragraph && spot.covers(place.at)) }
+    /// The line a place is on.
+    pub fn spot_of(&self, place: Place) -> Option<usize> { self.spots.iter().position(|spot| spot.paragraph == place.paragraph && spot.covers(place.at)) }
 
-    /// The line at a point, or the one nearest to it.
-    pub fn spot_at(&self, x: i32, y: i32) -> Option<usize> {
+    /// The line at a point, or the one nearest to it, of those that `among` takes: in a margin one of the head or the foot that
+    /// is there, elsewhere one of the text and the notes.
+    pub fn spot_at(&self, x: i32, y: i32, among: &dyn Fn(&Spot) -> bool) -> Option<usize> {
+        let end = if y < self.page.top { Some(Part::Head) } else if y >= self.page.top + self.page.high { Some(Part::Foot) } else { None };
+        let mut all: Vec<usize> = (0..self.spots.len()).filter(|&nth| among(&self.spots[nth])).collect();
+        let own = |nth: &usize| match end { Some(end) => self.spots[*nth].part == end, None => !self.spots[*nth].part.end() };
+        if all.iter().any(own) { all.retain(own); } else if all.iter().any(|&nth| !self.spots[nth].part.end()) { all.retain(|&nth| !self.spots[nth].part.end()); }
         let far = |at: i32, from: i32, to: i32| if at < from { from - at } else { (at - to + 1).max(0) };
-        (0..self.spots.len()).min_by_key(|&nth| { let spot = &self.spots[nth]; (far(y, spot.above, spot.below), far(x, spot.from, spot.to)) })
+        all.into_iter().min_by_key(|&nth| { let spot = &self.spots[nth]; (far(y, spot.above, spot.below), far(x, spot.from, spot.to)) })
     }
     /// The box at a point.
     pub fn box_at(&self, x: i32, y: i32) -> Option<usize> { self.boxes.iter().find(|one| (one.x - POINT..one.x + BOX).contains(&x) && (one.y..one.y + one.high).contains(&y)).map(|one| one.paragraph) }

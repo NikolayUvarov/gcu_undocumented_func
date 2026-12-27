@@ -74,6 +74,11 @@ pub fn read(text: &str) -> Option<(Attributes, usize)> {
     (any && found.own.sound()).then_some((found, end + 1))
 }
 
+const COUNTS: [(&str, Count); 2] = [("{.page-number}", Count::Page), ("{.page-count}", Count::Pages)];
+/// What is counted of pages, and the bytes that says it.
+pub fn count(text: &str) -> Option<(Count, usize)> { COUNTS.iter().find(|(words, _)| text.starts_with(words)).map(|(words, count)| (*count, words.len())) }
+pub fn counted(count: Count) -> &'static str { COUNTS[count as usize].0 }
+
 /// What a mark of a comment says, as Pandoc has it: `{.comment-start id="1" author="Ann" date="2026-12-26T10:00:00"}` after the
 /// comment's words in brackets, and `{.comment-end id="1"}`. `.done` says that it is settled, `parent` which one it answers.
 #[derive(Clone, Debug, Default, PartialEq)]

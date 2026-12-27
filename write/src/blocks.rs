@@ -3,6 +3,7 @@
 use crate::attributes::{self, Attributes};
 use crate::doc::*;
 use crate::inline::{self, blank, folded, Context};
+use crate::ends::End;
 use crate::paper::Paper;
 use crate::stops;
 use crate::styles::{allowed, Says, Styles};
@@ -488,6 +489,7 @@ fn own(line: &str) -> Option<Own> {
             None if word == "recording" => own.recording = true,
             Some(("paper", size)) => (own.paper.wide, own.paper.high) = Paper::sized(size)?,
             Some(("margins", sides)) => own.paper.margins = Paper::margined(sides)?,
+            Some(("ends", ends)) => own.paper.ends = crate::paper::ended(ends)?,
             _ => return None,
         }
     }
@@ -558,13 +560,13 @@ fn ticked(text: &str) -> Option<bool> {
 }
 
 /// The tree of blocks laid out as paragraphs.
-struct Flat<'a, 'b> { nodes: &'a [Node], context: Context<'a>, document: &'b mut Document, within: Vec<Frame>, cells: usize, /** The bytes of the box an item's text begins with. */ skip: usize, /** The notes whose words were read. */ said: BTreeSet<Id> }
+struct Flat<'a, 'b> { nodes: &'a [Node], context: Context<'a>, document: &'b mut Document, within: Vec<Frame>, cells: usize, /** The bytes of the box an item's text begins with. */ skip: usize, /** The notes whose words were read. */ said: BTreeSet<Id>, ends: Vec<End> }
 
 impl<'a, 'b> Flat<'a, 'b> {
     fn new(reader: &'a Reader, document: &'b mut Document) -> Self {
         let mut notes = BTreeMap::new();
-        for node in &reader.nodes { if let Is::Note(name) = &node.is { let folded = folded(name); if !notes.contains_key(&folded) { notes.insert(folded, document.thing(Thing::Note(name.clone()))); } } }
-        Self { nodes: &reader.nodes, context: Context { definitions: &reader.definitions, known: &reader.known, notes, own: reader.own }, document, within: Vec::new(), cells: 0, skip: 0, said: BTreeSet::new() }
+        for node in &reader.nodes { if let Is::Note(name) = &node.is { let folded = folded(name); if !notes.contains_key(&folded) && !(reader.own && End::named(name).is_some()) { notes.insert(folded, document.thing(Thing::Note(name.clone()))); } } }
+        Self { nodes: &reader.nodes, context: Context { definitions: &reader.definitions, known: &reader.known, notes, own: reader.own }, document, within: Vec::new(), cells: 0, skip: 0, said: BTreeSet::new(), ends: Vec::new() }
     }
 
     fn all(mut self, matter: &str, starts: &[usize]) {
@@ -590,7 +592,7 @@ impl<'a, 'b> Flat<'a, 'b> {
             let bullet = match self.nodes[at].is { Is::List(marker) => marker.sign, _ => 0 };
             self.document.source.blocks.push(Block { bytes: from..end.max(from), whole: from..next, paragraphs, bullet, along: false, joined: false });
         }
-        if self.document.paragraphs.is_empty() || (self.document.paragraphs.len() == 1 && self.document.paragraphs[0].kind == Kind::Matter) { self.document.paragraphs.push(Paragraph::default()); }
+        crate::ends::bodied(&mut self.document.paragraphs);
     }
 
     fn add(&mut self, kind: Kind, rich: Rich, info: String, attributes: &Attributes) {
@@ -633,9 +635,15 @@ impl<'a, 'b> Flat<'a, 'b> {
                 self.add(Kind::Code, Rich::plain(text.strip_suffix('\n').unwrap_or(text)), inline::unescaped(info.trim_matches([' ', '\t'])), &node.attributes);
             }
             Is::Quote => { let id = self.document.number(); self.inside(Frame::Quote(id), children); }
+            // Of two heads of the same pages the first one stands.
+            Is::Note(name) if self.context.own && self.within.is_empty() && End::named(name).is_some_and(|end| !self.ends.contains(&end)) => {
+                let end = End::named(name).unwrap_or_default();
+                self.ends.push(end);
+                self.inside(Frame::End(end), children);
+            }
             Is::Note(name) => {
                 let known = self.context.notes.get(&folded(name)).copied().unwrap_or(0);
-                let id = if !self.said.insert(known) { self.document.thing(Thing::Note(name.clone())) } else { known };
+                let id = if known == 0 || !self.said.insert(known) { self.document.thing(Thing::Note(name.clone())) } else { known };
                 self.inside(Frame::Note(id), children);
             }
             Is::List(marker) => {

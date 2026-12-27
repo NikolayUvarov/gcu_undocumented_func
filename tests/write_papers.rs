@@ -5,19 +5,19 @@ use crate::deflate::Archive;
 use crate::package::Files;
 use crate::paper::{numbers, Paper, NAMED};
 
-const LETTER_SIZED: Paper = Paper { wide: 2159, high: 2794, margins: [254; 4] };
+const LETTER_SIZED: Paper = Paper { wide: 2159, high: 2794, margins: [254; 4], ends: crate::paper::ENDS };
 
 #[test]
 fn a_paper_is_said_in_words() {
     for (_, wide, high) in NAMED { for (wide, high) in [(wide, high), (high, wide)] {
-        let paper = Paper { wide, high, margins: [100, 205, 300, 254] };
+        let paper = Paper { wide, high, margins: [100, 205, 300, 254], ends: crate::paper::ENDS };
         let said = paper.said();
         let (size, margins) = said.strip_prefix("paper=").unwrap().split_once(" margins=").unwrap();
         assert_eq!((Paper::sized(size), Paper::margined(margins)), (Some((wide, high)), Some(paper.margins)), "{said}");
         assert_eq!(paper.name().unwrap().1, wide > high);
     } }
     assert_eq!(Paper::default().told(), "A4, 210 × 297 mm, margins 20, 20, 20, 25 mm");
-    assert_eq!(Paper { wide: 3000, high: 2005, margins: [0; 4] }.said(), "paper=300x200.5 margins=0");
+    assert_eq!(Paper { wide: 3000, high: 2005, margins: [0; 4], ends: crate::paper::ENDS }.said(), "paper=300x200.5 margins=0");
     assert_eq!(LETTER_SIZED.said(), "paper=Letter margins=25.4");
     for (text, wanted) in [("210 x 297", Some(vec![2100, 2970])), ("210x297", Some(vec![2100, 2970])), (" 210mm × 297mm ", Some(vec![2100, 2970])), ("20,20,20,25", Some(vec![200, 200, 200, 250])), ("20, 20, 20, 25.4", Some(vec![200, 200, 200, 254])), ("20 20 20 25,4", Some(vec![200, 200, 200, 254])), ("25.46", Some(vec![254])), ("", None), ("a4", None), ("-1", None), ("1..2", None), ("99999", None), (".5", None), ("20 cm", None)] { assert_eq!(numbers(text), wanted, "{text}"); }
     // What a file means by a few twentieths of a point more or less.
@@ -25,16 +25,16 @@ fn a_paper_is_said_in_words() {
     assert_eq!([of(11906.0, 16838.0), of(11907.0, 16840.0), of(11900.0, 16832.0), of(12240.0, 15840.0), of(16838.0, 11906.0), of(11500.0, 16838.0)], [Some(("A4", false)), Some(("A4", false)), Some(("A4", false)), Some(("Letter", false)), Some(("A4", true)), None]);
     // No room for a text, and what is no length.
     for (wide, high, margins) in [(1.9, 10.0, [0.5; 4]), (8.0, 0.9, [0.0; 4]), (f32::NAN, 10.0, [0.0; 4]), (8.0, 10.0, [f32::INFINITY, 0.0, 0.0, 0.0]), (-8.0, 10.0, [0.0; 4]), (70.0, 10.0, [0.0; 4])] { assert_eq!(Paper::of(wide, high, margins), None); }
-    for (wide, high, margins) in [(u16::MAX, u16::MAX, [u16::MAX; 4]), (0, 0, [0; 4]), (500, 500, [200, 200, 200, u16::MAX])] { assert_eq!(Paper { wide, high, margins }.sound(), None); }
+    for (wide, high, margins) in [(u16::MAX, u16::MAX, [u16::MAX; 4]), (0, 0, [0; 4]), (500, 500, [200, 200, 200, u16::MAX])] { assert_eq!(Paper { wide, high, margins, ends: crate::paper::ENDS }.sound(), None); }
 }
 
 #[test]
 fn markdown_says_it_in_its_first_line() {
     let of = |text: &str| { let (document, _) = files::read(text.as_bytes()).unwrap(); let said = writing::write(&document).text; assert_eq!(said, text); document };
     assert_eq!(of("---\nwrite: 2 paper=Letter margins=25.4\n---\n\na\n").paper, LETTER_SIZED);
-    assert_eq!(of("---\nwrite: 2 recording paper=A5-landscape margins=10,11,12,13.5\n---\n\na\n").paper, Paper { wide: 2100, high: 1480, margins: [100, 110, 120, 135] });
+    assert_eq!(of("---\nwrite: 2 recording paper=A5-landscape margins=10,11,12,13.5\n---\n\na\n").paper, Paper { wide: 2100, high: 1480, margins: [100, 110, 120, 135], ends: crate::paper::ENDS });
     // Not as it is written here, it stays so while nobody changes it; and what it does not say is as usual.
-    assert_eq!(of("---\nwrite: 2 margins=10 paper=a4-landscape\nauthor: A\n---\n*  a\n").paper, Paper { wide: 2970, high: 2100, margins: [100; 4] });
+    assert_eq!(of("---\nwrite: 2 margins=10 paper=a4-landscape\nauthor: A\n---\n*  a\n").paper, Paper { wide: 2970, high: 2100, margins: [100; 4], ends: crate::paper::ENDS });
     assert_eq!(of("---\nwrite: 2 paper=100x100mm\n---\n*  a\n").paper, Paper { wide: 1000, high: 1000, ..Paper::default() });
     assert_eq!(of("a\n").paper, Paper::default());
     // What is not understood makes a text of another edition, whose first lines stay.
@@ -77,11 +77,11 @@ fn a_dialog_changes_it_and_a_step_takes_it_back() {
     turned(&mut s, 1, false, None, Some("10, 15, 20, 25"));
     assert!(s.status().contains(" PAPER=148x210 MARGINS=10,15,20,25 ") && s.status().ends_with("SAID=The paper: A5, 148 × 210 mm, margins 10, 15, 20, 25 mm") && s.status().contains("UNDO=1/0 CHANGED"), "{}", s.status());
     turned(&mut s, 0, true, None, None);
-    assert_eq!(s.editor.document.paper, Paper { wide: 2100, high: 1480, margins: [100, 150, 200, 250] });
+    assert_eq!(s.editor.document.paper, Paper { wide: 2100, high: 1480, margins: [100, 150, 200, 250], ends: crate::paper::ENDS });
     turned(&mut s, 0, false, Some("333.3x200"), Some("5"));
-    assert_eq!(s.editor.document.paper, Paper { wide: 3333, high: 2000, margins: [50; 4] });
+    assert_eq!(s.editor.document.paper, Paper { wide: 3333, high: 2000, margins: [50; 4], ends: crate::paper::ENDS });
     turned(&mut s, 0, true, None, None);
-    assert_eq!(s.editor.document.paper, Paper { wide: 2000, high: 3333, margins: [50; 4] });
+    assert_eq!(s.editor.document.paper, Paper { wide: 2000, high: 3333, margins: [50; 4], ends: crate::paper::ENDS });
     turned(&mut s, 0, false, None, Some(" 15,5"));
     assert_eq!(s.editor.document.paper.margins, [155; 4]);
     s.editor.undo(false);
@@ -96,7 +96,7 @@ fn a_dialog_changes_it_and_a_step_takes_it_back() {
     four(&mut s);
     assert!(s.editor.document.paper == Paper::default() && !s.editor.modified() && !s.editor.undo(false));
     for _ in 0..4 { assert!(s.editor.undo(true)); }
-    assert_eq!(s.editor.document.paper, Paper { wide: 2000, high: 3333, margins: [50; 4] });
+    assert_eq!(s.editor.document.paper, Paper { wide: 2000, high: 3333, margins: [50; 4], ends: crate::paper::ENDS });
     // Its place says it, and the Markdown file has it.
     menu(&mut s, "View", "About");
     assert!(draw(&mut s, 100, 40).0.join("\n").contains("Paper: 200 × 333.3 mm, margins 5, 5, 5, 5 mm"));
@@ -151,7 +151,7 @@ fn sections_of_a_docx_file_have_papers() {
     let body = [end("one", WIDE), line("two"), end("three", USUAL), line("four"), USUAL.into()].concat();
     let mut s = Screen::new(Document::default());
     opens(&mut s, &docx(&body), "ram:a.docx");
-    let usual = Paper { wide: 2159, high: 2794, margins: [254, 318, 254, 318] };
+    let usual = Paper { wide: 2159, high: 2794, margins: [254, 318, 254, 318], ends: crate::paper::ENDS };
     assert_eq!((s.editor.document.paper, s.editor.document.source.paper), (usual, usual));
     // Nothing changed is nothing changed.
     typed(&mut s, "x");
@@ -170,7 +170,7 @@ fn sections_of_a_docx_file_have_papers() {
     let now = "<w:sectPr><w:pgSz w:w=\"15840\" w:h=\"12240\" w:orient=\"landscape\"/><w:pgMar w:top=\"1701\" w:right=\"1134\" w:bottom=\"1440\" w:left=\"1134\" w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/><w:cols w:space=\"720\"/><w:docGrid w:linePitch=\"360\"/></w:sectPr>";
     assert!(text.contains(WIDE) && text.matches(now).count() == 2, "{text}");
     let again = files::read_named(&bytes, files::Named::of("a.docx")).unwrap().0;
-    assert_eq!(again.paper, Paper { wide: 2794, high: 2159, margins: [300, 200, 254, 200] });
+    assert_eq!(again.paper, Paper { wide: 2794, high: 2159, margins: [300, 200, 254, 200], ends: crate::paper::ENDS });
     // Taken back, the file is as it was.
     while s.editor.undo(false) {}
     assert_eq!(part(&saves(&mut s), "word/document.xml"), part(&docx(&body), "word/document.xml"));
@@ -178,7 +178,7 @@ fn sections_of_a_docx_file_have_papers() {
     // The paper on its side, where most is on that; the others stay.
     let body = [line("a"), line("b"), end("one", WIDE), line("two"), USUAL.into()].concat();
     opens(&mut s, &docx(&body), "ram:a.docx");
-    assert_eq!(s.editor.document.paper, Paper { wide: 2970, high: 2100, margins: [127; 4] });
+    assert_eq!(s.editor.document.paper, Paper { wide: 2970, high: 2100, margins: [127; 4], ends: crate::paper::ENDS });
     turned(&mut s, 1, false, None, None);
     let text = part(&saves(&mut s), "word/document.xml");
     assert!(text.contains(USUAL) && text.contains("<w:type w:val=\"nextPage\"/><w:pgSz w:w=\"11906\" w:h=\"8391\" w:orient=\"landscape\"/><w:pgMar w:top=\"720\" w:right=\"720\"") && text.contains("w:header=\"100\" w:footer=\"200\" w:gutter=\"0\"/><w:cols w:num=\"2\""), "{text}");
@@ -188,7 +188,7 @@ fn sections_of_a_docx_file_have_papers() {
 #[test]
 fn a_docx_file_may_say_little_of_its_paper() {
     let mut s = Screen::new(Document::default());
-    let plain = Paper { wide: 2159, high: 2794, margins: [254; 4] };
+    let plain = Paper { wide: 2159, high: 2794, margins: [254; 4], ends: crate::paper::ENDS };
     let line = "<w:p><w:r><w:t>a</w:t></w:r></w:p>";
     let own = "<w:pgSz w:w=\"12240\" w:h=\"20160\"/><w:pgMar w:top=\"567\" w:right=\"567\" w:bottom=\"567\" w:left=\"567\" w:gutter=\"0\" w:header=\"709\" w:footer=\"709\"/>";
     for (section, was) in [("", plain), ("<w:sectPr/>", plain), ("<w:sectPr></w:sectPr>", plain), ("<w:sectPr><w:cols w:space=\"1\"/></w:sectPr>", plain),
@@ -207,7 +207,7 @@ fn a_docx_file_may_say_little_of_its_paper() {
         let tail = &text[text.find("</w:p>").unwrap()..];
         assert!(tail.contains("w:w=\"12240\" w:h=\"20160\"") && tail.contains("w:top=\"567\"") && tail.contains("w:left=\"567\"") && tail.matches("<w:sectPr").count() == 1, "{section}: {text}");
         if section.is_empty() { assert!(tail.contains(own), "{text}"); }
-        assert_eq!(files::read_named(&bytes, files::Named::of("a.docx")).unwrap().0.paper, Paper { wide: 2159, high: 3556, margins: [100; 4] }, "{section}");
+        assert_eq!(files::read_named(&bytes, files::Named::of("a.docx")).unwrap().0.paper, Paper { wide: 2159, high: 3556, margins: [100; 4], ends: crate::paper::ENDS }, "{section}");
     }
 }
 
@@ -233,7 +233,7 @@ fn layouts_of_an_odt_file_have_papers() {
     let usual = Paper { margins: [200; 4], ..Paper::default() };
     let side = "<style:style style:name=\"P1\" style:family=\"paragraph\" style:parent-style-name=\"Standard\" style:master-page-name=\"Side\"/>";
     let text = |style: &str| format!("<text:sequence-decls/><text:p text:style-name=\"{style}\">a</text:p><text:p text:style-name=\"Standard\">b</text:p>");
-    for (style, was) in [("Standard", usual), ("Front", usual), ("None", usual), ("P1", Paper { wide: 2970, high: 2100, margins: [100; 4] })] {
+    for (style, was) in [("Standard", usual), ("Front", usual), ("None", usual), ("P1", Paper { wide: 2970, high: 2100, margins: [100; 4], ends: crate::paper::ENDS })] {
         opens(&mut s, &odt(&layouts, &masters, side, &text(style)), "ram:a.odt");
         assert_eq!(s.editor.document.paper, was, "{style}");
     }
@@ -306,7 +306,7 @@ fn a_header_of_an_odt_file_takes_room() {
 fn every_kind_of_file_has_it() {
     let mut s = open("one\n\n![a](p.png){width=50%}\n\ntwo\n");
     turned(&mut s, 5, true, None, Some("10, 20, 30, 40"));
-    let paper = Paper { wide: 2794, high: 2159, margins: [100, 200, 300, 400] };
+    let paper = Paper { wide: 2794, high: 2159, margins: [100, 200, 300, 400], ends: crate::paper::ENDS };
     assert_eq!(s.editor.document.paper, paper);
     // As a new file of each kind, and as a page that is opened again.
     for name in ["ram:b.odt", "ram:b.docx", "ram:b.md"] {
@@ -371,7 +371,7 @@ fn files_have() {
 #[test]
 #[ignore]
 fn files_are_turned() {
-    let (mut all, mut good, now) = (0, 0, Paper { wide: 2000, high: 2600, margins: [310, 320, 330, 340] });
+    let (mut all, mut good, now) = (0, 0, Paper { wide: 2000, high: 2600, margins: [310, 320, 330, 340], ends: crate::paper::ENDS });
     for path in std::fs::read_to_string(std::env::var("MIND_FILES").unwrap()).unwrap().lines() {
         let named = files::Named::of(path);
         let bytes = std::fs::read(path).unwrap();

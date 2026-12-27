@@ -1,6 +1,7 @@
 //! A document as `write` holds it (258-APP-0338): paragraphs in a row, each with the containers it stands in and its text in
 //! runs of one look. Whatever a change does is a stretch of paragraphs replaced by another, so that undo needs nothing else.
 //! No system calls: tested on the host by tests/write_host.rs.
+use crate::ends::End;
 use crate::paper::Paper;
 use crate::stops::{self, Stops};
 use crate::styles::{Font, Says, Styles, SORTS};
@@ -48,7 +49,12 @@ pub enum Thing {
     /** The place of a comment that no words have. */ Spot(Id),
     /** What was done to words, or to a paragraph's end, and is not settled yet. */ Change(Change),
     /** How a table is spread out. */ Spread(Spread),
+    /** The page's number, or how many pages there are. */ Count(Count),
 }
+
+/// What is counted of pages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Count { Page, Pages }
 
 /// How wide a table's columns are, in tenths of a millimetre, or nothing: as wide as their words need; `part`: in thousandths of
 /// the width there is; how it stands, `Own` at the left; and how far in from the text's edge it begins there.
@@ -125,7 +131,7 @@ pub struct Cell { pub table: Id, pub row: u32, pub column: u16, pub down: u16, p
 
 /// A container.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Frame { Quote(Id), Item(Item), Cell(Cell), Note(Id) }
+pub enum Frame { Quote(Id), Item(Item), Cell(Cell), Note(Id), /** The head or the foot of pages, around all others. */ End(End) }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Kind { #[default] Body, Title, Heading(u8), /** Lines as they are, `SOFT` between them. */ Code, Rule, /** A block of HTML, kept as it is. */ Html, /** What a file says of itself at its start, kept as it is. */ Matter, /** Something its file has between paragraphs, kept as it is: a `Thing::Kept` alone. */ Kept }
@@ -276,6 +282,7 @@ impl Frame {
     pub fn joins(&self, other: &Frame) -> bool {
         match (self, other) {
             (Frame::Quote(a), Frame::Quote(b)) | (Frame::Note(a), Frame::Note(b)) => a == b,
+            (Frame::End(a), Frame::End(b)) => a == b,
             (Frame::Item(a), Frame::Item(b)) => a.item == b.item,
             (Frame::Cell(a), Frame::Cell(b)) => (a.table, a.row, a.column) == (b.table, b.row, b.column),
             _ => false,
@@ -411,6 +418,7 @@ impl Document {
         let frames = a.within.len() == b.within.len() && a.within.iter().zip(&b.within).all(|(a, b)| match (*a, *b) {
             (Frame::Quote(a), Frame::Quote(b)) => pairs.met(a, b),
             (Frame::Note(a), Frame::Note(b)) => self.get(a) == other.get(b),
+            (Frame::End(a), Frame::End(b)) => a == b,
             (Frame::Item(a), Frame::Item(b)) => pairs.met(a.list, b.list) && pairs.met(a.item, b.item) && (a.from, a.loose, a.ticked) == (b.from, b.loose, b.ticked),
             (Frame::Cell(a), Frame::Cell(b)) => pairs.met(a.table, b.table) && Cell { table: 0, face: 0, spread: 0, align: Align::Own, ..a } == Cell { table: 0, face: 0, spread: 0, align: Align::Own, ..b } && (a.spread == 0 && b.spread == 0 || self.spread(a.spread).unwrap_or(&Spread::default()).near(other.spread(b.spread).unwrap_or(&Spread::default()))),
             _ => false,
