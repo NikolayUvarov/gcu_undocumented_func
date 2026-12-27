@@ -1,6 +1,7 @@
 //! The heads and feet of pages (258-APP-0362): paragraphs that stand in the margins above and below the text of each page. The
 //! first page and those of even numbers may have their own. No system calls: tested on the host by tests/write_ends.rs.
 use crate::doc::*;
+use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use core::ops::Range;
 
@@ -68,6 +69,21 @@ pub fn without(document: &Document, left: &mut Left) -> Option<Document> {
     }
     bodied(&mut other.paragraphs);
     Some(other)
+}
+
+/// The paragraphs of a head or a foot again, as those of another one that has none.
+pub fn copy(document: &mut Document, from: End, to: End) {
+    let mut numbers: BTreeMap<Id, Id> = BTreeMap::new();
+    let mut other = |id: &mut Id, last: &mut Id| *id = *numbers.entry(*id).or_insert_with(|| { *last += 1; *last });
+    let mut own: Vec<Paragraph> = document.paragraphs.iter().filter(|p| of(p) == Some(from)).cloned().collect();
+    for paragraph in &mut own {
+        paragraph.origin = None;
+        for frame in &mut paragraph.within {
+            match frame { Frame::End(end) => *end = to, Frame::Quote(id) => other(id, &mut document.last), Frame::Item(item) => { other(&mut item.list, &mut document.last); other(&mut item.item, &mut document.last); } Frame::Cell(cell) => other(&mut cell.table, &mut document.last), Frame::Note(_) => {} }
+        }
+    }
+    for (old, new) in numbers { if let Some(said) = document.containers.get(&old).cloned() { document.containers.insert(new, said); } }
+    document.paragraphs.extend(own);
 }
 
 /// The paragraphs of each head and foot, in the order of `ENDS`; none: the document has no such.

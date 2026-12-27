@@ -346,7 +346,7 @@ fn changes_are_read_and_written() {
     assert_eq!(all(&document), [
         "Body Own page false [] \"One\" | \"two\" +Ann | \"three\" -Bob | \"\\tb\" -Bob 1",
         "Body Own page false [] \"a\" +Ann | \"b\" +Ann -Bob end +Ann -Bob",
-        "Body Own page false [] \"far\" -Ann moved | \"near\" +Ann moved | \"\u{fffc}\" - Kept(Kept { what: \"field\", words: \"7\", file: \"<w:r><w:fldChar w:fldCharType=\\\"begin\\\"/></w:r><w:r><w:instrText> PAGE </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\\\"separate\\\"/></w:r><w:r><w:t>7</w:t></w:r><w:r><w:fldChar w:fldCharType=\\\"end\\\"/></w:r>\", stands: Words })",
+        "Body Own page false [] \"far\" -Ann moved | \"near\" +Ann moved | \"\u{fffc}\" - Count(Page)",
         "Body Own page false [] \"end\"",
     ]);
     // Written anew it is the same but for the numbers.

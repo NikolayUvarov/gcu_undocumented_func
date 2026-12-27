@@ -214,7 +214,8 @@ fn lettered(was: &Styles, paragraphs: &mut [Paragraph]) -> Styles {
     for paragraph in paragraphs.iter().filter(|p| !noted(p)) {
         let (count, usual) = (&mut counts[sort(paragraph)], was.of(sort(paragraph)));
         count.there = true;
-        if paragraph.raw() { continue; }
+        // The heads and feet of pages are no measure for the text.
+        if paragraph.raw() || crate::ends::of(paragraph).is_some() { continue; }
         for (range, look) in paragraph.rich.spans().filter(|(_, look)| words(look)) {
             count.all += range.len();
             count.fonts[look.font.unwrap_or(usual.font) as usize] += range.len();

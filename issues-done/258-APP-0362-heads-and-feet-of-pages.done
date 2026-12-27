@@ -51,6 +51,8 @@ A page of `write` has its number in the middle of the lower margin, and nothing 
 - What is made with the menu is not recorded as a change, and that is told. What is typed in a head is.
 - They have no notes and no comments.
 
+**Correction (2026-12-27):** the message of commit `1365e52d4` cites MC-9.1 and MC-9.4 by mistake; those are about boot and rollback. The clauses this task serves are the ones in its header above.
+
 ## Related
 
 - [docs/write/pages.md](../docs/write/pages.md), [docs/write/format.md](../docs/write/format.md), [docs/tools/README.md](../docs/tools/README.md)

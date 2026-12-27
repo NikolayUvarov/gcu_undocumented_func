@@ -202,7 +202,7 @@ pub fn same(a: &Styles, b: &Styles) -> bool { (0..SORTS.len()).all(|sort| alike(
 pub fn named(document: &Document, mut style: impl FnMut(&str) -> (String, Option<usize>), usual: Names) -> Names {
     let mut faces: BTreeMap<Id, (String, Option<usize>)> = BTreeMap::new();
     let mut weights: BTreeMap<(usize, String), usize> = BTreeMap::new();
-    for paragraph in &document.paragraphs {
+    for paragraph in document.paragraphs.iter().filter(|p| crate::ends::of(p).is_none()) {
         let kind = sort(paragraph);
         let raw = match document.get(paragraph.face) { Some(Thing::Style(raw)) => raw.as_str(), _ => "" };
         let (name, of) = faces.entry(paragraph.face).or_insert_with(|| style(raw));

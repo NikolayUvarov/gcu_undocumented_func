@@ -13,7 +13,7 @@ use alloc::vec::Vec;
 use mind::package::{owned, said};
 
 /// `document`: with its comments as marks among the words, and `told`: what the file says of them.
-pub struct Fitted { pub document: Document, pub told: Vec<Told>, pub to: Format, pub left: Left, /** The blocks of its file that are as they were. */ pub intact: BTreeSet<usize>, /** Where the notes begin, and the paragraphs of each by the number of its thing. */ pub body: usize, pub notes: BTreeMap<Id, core::ops::Range<usize>>, /** How wide pictures are to be, in hundredths of the text's width, where the file says only how large they are. */ pub widths: BTreeMap<Id, u8> }
+pub struct Fitted { pub document: Document, pub told: Vec<Told>, pub to: Format, pub left: Left, /** The blocks of its file that are as they were. */ pub intact: BTreeSet<usize>, /** Where the notes begin, and the paragraphs of each by the number of its thing. */ pub body: usize, pub notes: BTreeMap<Id, core::ops::Range<usize>>, /** The paragraphs of the heads and feet of pages after them, in the order of `ENDS`. */ pub ends: [core::ops::Range<usize>; 6], /** How wide pictures are to be, in hundredths of the text's width, where the file says only how large they are. */ pub widths: BTreeMap<Id, u8> }
 
 /// Whether XML can say a character.
 fn sayable(c: char) -> bool { !matches!(c, '\0'..='\x08' | '\x0B' | '\x0C' | '\x0E'..='\x1F' | '\u{FFFE}' | '\u{FFFF}') }
@@ -23,6 +23,9 @@ fn address(text: &str) -> String { let mut out = String::new(); for c in text.tr
 
 /// Which note a paragraph stands in, if it does.
 fn noted(paragraph: &Paragraph) -> Option<(usize, Id)> { paragraph.within.iter().enumerate().rev().find_map(|(at, frame)| if let Frame::Note(id) = frame { Some((at, *id)) } else { None }) }
+
+/// The text of its own that a paragraph stands in: a note, a head or a foot of pages.
+fn story(paragraph: &Paragraph) -> Option<(bool, Id)> { crate::ends::of(paragraph).map(|end| (true, end.nth() as Id)).or_else(|| noted(paragraph).map(|(_, id)| (false, id))) }
 
 /// The blocks of the file all of whose paragraphs are there as they were, one after another, and beside nothing new that
 /// belongs to them.
@@ -76,14 +79,16 @@ struct Tells<'a> { to: Format, /** The document came from such a file. */ ours: 
 impl Tells<'_> { fn once(&mut self, what: &'static str, id: Id) { if self.met.insert((what, id)) { leave(&mut self.left, what); } } }
 
 /// `to`: the kind of file.
-pub fn fitted(document: &Document, to: Format) -> Fitted { fitted_beside(document, to, &BTreeSet::new(), &BTreeMap::new()) }
-/// `taken`: the names of all comments the file has; `names`: those of the pictures it gets, by the things they are.
-pub fn fitted_beside(document: &Document, to: Format, taken: &BTreeSet<String>, names: &BTreeMap<Id, String>) -> Fitted {
+pub fn fitted(document: &Document, to: Format) -> Fitted { fitted_beside(document, to, &BTreeSet::new(), &BTreeMap::new(), &|_| {}) }
+/// `taken`: the names of all comments the file has; `names`: those of the pictures it gets, by the things they are; `more`: puts
+/// in what such a file needs beside.
+pub fn fitted_beside(document: &Document, to: Format, taken: &BTreeSet<String>, names: &BTreeMap<Id, String>, more: &dyn Fn(&mut Document)) -> Fitted {
     let ours = document.source.format == to;
     let mut told = Tells { to, ours, names: Some(names), ..Tells::default() };
-    let bodied = crate::ends::without(document, &mut told.left);
+    let bodied = if to == Format::Docx { None } else { crate::ends::without(document, &mut told.left) };
     let document = bodied.as_ref().unwrap_or(document);
     let mut other = Document { paragraphs: document.paragraphs.clone(), things: document.things.clone(), last: document.last, containers: document.containers.clone(), originals: document.originals.clone(), comments: document.comments.clone(), recording: document.recording, paper: document.paper, styles: document.styles, ..Document::default() };
+    more(&mut other);
     if !ours {
         other = other.loosened(false);
         for paragraph in &mut other.paragraphs { paragraph.origin = None; }
@@ -109,9 +114,14 @@ pub fn fitted_beside(document: &Document, to: Format, taken: &BTreeSet<String>, 
     let kept = |p: &Paragraph| p.origin.is_some_and(|origin| intact.contains(&origin.block()));
     if to == Format::Odt { sections(&mut other, &mut told); }
     if !ours { places(&mut other, to); }
-    // The notes stand by themselves, after all else.
+    // The notes stand by themselves, after all else, and the heads and feet after them.
     let (mut body, mut notes): (Vec<Paragraph>, BTreeMap<Id, Vec<Paragraph>>) = (Vec::new(), BTreeMap::new());
+    let mut ends: [Vec<Paragraph>; 6] = Default::default();
     for mut paragraph in core::mem::take(&mut other.paragraphs) {
+        if let Some(end) = crate::ends::of(&paragraph) {
+            if kept(&paragraph) || { unnoted(&other, &mut paragraph, &mut told); worded(&mut other, &mut paragraph, &mut told) } { ends[end.nth()].push(paragraph); }
+            continue;
+        }
         match noted(&paragraph) { Some((at, id)) => { paragraph.within.drain(..at); notes.entry(id).or_default().push(paragraph); } None => body.push(paragraph) }
     }
     let mut paragraphs = Vec::with_capacity(body.len());
@@ -132,11 +142,17 @@ pub fn fitted_beside(document: &Document, to: Format, taken: &BTreeSet<String>, 
         stretches.insert(id, paragraphs.len()..paragraphs.len() + of.len());
         paragraphs.append(&mut of);
     }
+    let ends = ends.map(|of| {
+        let mut of = level(of, to, &mut told, &kept);
+        let from = paragraphs.len();
+        paragraphs.append(&mut of);
+        from..paragraphs.len()
+    });
     mended(&mut paragraphs, &mut other.last, &mut other.containers);
     if to == Format::Docx { settled(&other.styles, &mut paragraphs, &[], &|all, depth, apart| spaced(all, depth, apart)); }
     other.paragraphs = paragraphs;
     if to == Format::Odt { for range in core::iter::once(0..count).chain(stretches.values().cloned()) { crate::odt::changes::fits(&mut other, range, &kept, &mut told.left); } crate::odt::changes::settle(&mut other); }
-    Fitted { document: other, told: said, to, left: told.left, intact, body: count, notes: stretches, widths: told.widths }
+    Fitted { document: other, told: said, to, left: told.left, intact, body: count, notes: stretches, ends, widths: told.widths }
 }
 
 /// The comments become marks among the words, as the kind of file has them; what it is to say of each.
@@ -225,7 +241,7 @@ pub fn uncolumned(document: &mut Document) {
 }
 /// A page that ends with a paragraph begins with the next one.
 fn pages(document: &mut Document) {
-    let body: Vec<usize> = (0..document.paragraphs.len()).filter(|&at| noted(&document.paragraphs[at]).is_none()).collect();
+    let body: Vec<usize> = (0..document.paragraphs.len()).filter(|&at| story(&document.paragraphs[at]).is_none()).collect();
     for pair in body.windows(2) {
         let here = &document.paragraphs[pair[0]];
         if !here.within.is_empty() || matches!(here.kind, Kind::Kept | Kind::Code | Kind::Rule) || document.paragraphs[pair[1]].kind == Kind::Kept { continue; }
@@ -252,7 +268,7 @@ fn fields(document: &mut Document, told: &mut Tells) {
     let mut out: BTreeSet<Id> = BTreeSet::new();
     let mut within = None;
     for paragraph in &document.paragraphs {
-        let here = noted(paragraph).map(|(_, id)| id);
+        let here = story(paragraph);
         if here != within { out.extend(open.drain(..)); within = here; }
         for id in paragraph.rich.runs.iter().map(|run| run.look.object).filter(|id| *id != 0) {
             match turns(id) { (1, 0, _) => open.push(id), (0, 1, _) => if open.pop().is_none() { out.insert(id); }, (0, 0, true) if open.is_empty() => { out.insert(id); } _ => {} }
@@ -266,6 +282,16 @@ fn fields(document: &mut Document, told: &mut Tells) {
         for (range, look) in paragraph.rich.spans() { if out.contains(&look.object) { leave(&mut told.left, "fields without one of their ends"); } else { rich.push(&paragraph.rich.text[range], look); } }
         (paragraph.rich, paragraph.origin) = (rich, None);
     }
+}
+
+/// A head or a foot of pages has no notes.
+fn unnoted(document: &Document, paragraph: &mut Paragraph, told: &mut Tells) {
+    let note = |look: &Look| matches!(document.get(look.object), Some(Thing::Note(_)));
+    if !paragraph.rich.runs.iter().any(|run| note(&run.look)) { return; }
+    leave(&mut told.left, "notes in the heads and feet of pages");
+    let mut rich = Rich::default();
+    for (range, look) in paragraph.rich.spans() { if !note(&look) { rich.push(&paragraph.rich.text[range], look); } }
+    paragraph.rich = rich;
 }
 
 /// The name Word gives a place: 40 characters at most, of which the first is a letter.
@@ -392,6 +418,7 @@ fn rich(document: &mut Document, from: &Rich, told: &mut Tells) -> Rich {
                     Some(Thing::Kept(kept)) if docx && unlooked(kept) => look = Look { object: look.object, link: look.link, face: look.face, change: look.change, ..Look::default() },
                     Some(Thing::Note(_)) if docx => look.marks &= !RAISED,
                     Some(Thing::Note(_) | Thing::Kept(_)) => {}
+                    Some(Thing::Count(_)) if docx => {}
                     Some(_) => { look.object = 0; c = '\u{FFFD}'; }
                 }
             }
