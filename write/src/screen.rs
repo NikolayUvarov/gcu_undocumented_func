@@ -7,6 +7,7 @@ use crate::checking::Going;
 use crate::comments::Extent;
 use crate::doc::*;
 use crate::editing::{Done, Editor, Place};
+use crate::ends::{Ends, On};
 use crate::files::{self, name_of, When};
 use crate::find::{self, Query};
 use crate::rows::{self, INKS, NOWHERE};
@@ -55,14 +56,14 @@ pub struct File { pub path: String, pub format: Format, pub read_only: bool, /**
 const TITLES: [&str; 8] = ["File", "Edit", "Insert", "Words", "Paragraph", "Table", "View", "Review"];
 const FILE: [&str; 8] = ["New  Ctrl+N", "Open  F3", "Save  F4", "Save as  Shift+F4", "A copy as a web page", "A copy as PDF", "Not saved last time", "Quit  F10"];
 const EDIT: [&str; 15] = ["Undo  Ctrl+U", "Redo  Ctrl+Y", "Cut  Ctrl+X", "Copy  Ctrl+C", "Paste  Ctrl+V", "Paste the words only", "Copy as Markdown", "Paste as Markdown", "Select all  Ctrl+A", "Find  F7", "Find next  Shift+F7", "Find before  Alt+F7", "Replace  Ctrl+F7", "Count words", "Check the spelling  Shift+F1"];
-const INSERT: [&str; 8] = ["Link  F8", "Picture  Shift+F8", "Table", "Footnote  Alt+N", "Line across the page", "New page  Ctrl+Enter", "Line end  Shift+Enter", "A tab  Ctrl+Tab"];
+const INSERT: [&str; 13] = ["Link  F8", "Picture  Shift+F8", "Table", "Footnote  Alt+N", "Line across the page", "New page  Ctrl+Enter", "Line end  Shift+Enter", "A tab  Ctrl+Tab", "Head of the pages", "Foot of the pages", "The page's number", "How many pages there are", "Heads and feet: which pages, where"];
 const WORDS: [&str; 12] = ["Bold  Ctrl+B", "Italic  Ctrl+I", "Underlined  Alt+U", "Struck  Alt+S", "Code  Alt+C", "Raised", "Lowered", "Colours and letters", "All looks  F2", "Larger  Alt+.", "Smaller  Alt+,", "Plain again  Ctrl+Space"];
 const PARAGRAPH: [&str; 20] = ["Kind  F6", "List with bullets  Ctrl+L", "Numbered list  Alt+L", "List with boxes  Alt+B", "Tick the box  Alt+X", "Quote  Alt+Q", "Under the item before  Tab", "Out again  Shift+Tab", "As the page has it", "Left", "Middle", "Right", "From edge to edge", "Room, lines, indents  Shift+F6", "Farther in  Alt+I", "Less far in  Alt+O", "Tab stops", "Begins a page", "What the code is in", "How each kind looks  Shift+F2"];
 const TABLE: [&str; 16] = ["New table", "Row above", "Row below", "Column before", "Column after", "Take rows out", "Take columns out", "Take the table out", "Join the cells selected", "Part the cell again", "A head or none", "Column: left", "Column: middle", "Column: right", "Column: as usual", "Widths, where it stands  Alt+T"];
 const VIEW: [&str; 16] = ["Headings  F5", "Follow the link or note  F11", "Pages / text  Ctrl+P", "Pages larger  Ctrl +", "Pages smaller  Ctrl -", "Pages: the text's width", "Pages: the sheet's width", "Pages: a whole sheet", "Paper / night", "Text: narrow / whole width", "Unknown words: marked / not", "Not saved: kept / not kept", "Keys  F1", "About this place", "The paper and its margins", "Ruler: shown / hidden"];
 const ITEMS: [&[&str]; 8] = [&FILE, &EDIT, &INSERT, &WORDS, &PARAGRAPH, &TABLE, &VIEW, &REVIEW];
 const KEYS: KeyBars<'static> = KeyBars { plain: ["Help", "Looks", "Open", "Save", "Heads", "Kind", "Find", "Link", "Menu", "Quit"], shift: ["Spelling", "Styles", "", "Save as", "Comment", "Room", "Next", "Picture", "", ""], ctrl: ["", "", "", "", "Pages", "", "Replace", "", "", ""], alt: ["", "", "", "", "", "", "Before", "", "", ""] };
-const HELP: [&str; 33] = [
+const HELP: [&str; 34] = [
     "Type as on paper. Enter: a new paragraph. Shift+Enter: a new line in the same one",
     "At the beginning of a line and a space after: # to ###### a heading, - or * a",
     "list, 1. a numbered one, [ ] a box, > a quote. Enter in an empty item ends the list",
@@ -88,6 +89,7 @@ const HELP: [&str; 33] = [
     "F3 open, F4 save, Shift+F4 under another name. F9: menu. F10: quit",
     "Ctrl+P: the pages as on paper, or the text. Ctrl and +, -, the wheel: their size",
     "A picture on its page is taken by a press and made larger by its corners",
+    "F9, Insert: heads and feet of the pages, and their numbers. A press leads into one",
     "The ruler: margins, indents, stops, columns are moved; a press asks for numbers, or",
     "sets a stop where there is nothing. One that is drawn off the ruler is gone",
     "The mouse: a press puts the cursor, a drag selects, one more press on the same",
@@ -112,7 +114,7 @@ pub(crate) const COLOURS: [(&str, [u8; 3]); 9] = [("Black", [0, 0, 0]), ("Grey",
 const ALIGNS: [Align; 5] = [Align::Own, Align::Left, Align::Centre, Align::Right, Align::Both];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Asked { SaveAs, WebPage, Paper, /** The size of the sheet and its margins (258-APP-0354). */ Sheet, Link, Image, Table, Looks, /** How all of a kind look (258-APP-0355). */ Style(usize), /** The room, lines and indents of single paragraphs (258-APP-0358). */ Stand, /** Where tabs lead to (258-APP-0361). */ Stops, /** The widths of a table's columns (258-APP-0359). */ Spread, Info, Find, Replace, /** What a comment says (258-APP-0346). */ Words(Saying), /** Who makes the changes that are recorded (258-APP-0348). */ Name }
+pub(crate) enum Asked { SaveAs, WebPage, Paper, /** The size of the sheet and its margins (258-APP-0354). */ Sheet, /** Which pages have heads and feet of their own, and where these stand (258-APP-0362). */ Ends, Link, Image, Table, Looks, /** How all of a kind look (258-APP-0355). */ Style(usize), /** The room, lines and indents of single paragraphs (258-APP-0358). */ Stand, /** Where tabs lead to (258-APP-0361). */ Stops, /** The widths of a table's columns (258-APP-0359). */ Spread, Info, Find, Replace, /** What a comment says (258-APP-0346). */ Words(Saying), /** Who makes the changes that are recorded (258-APP-0348). */ Name }
 pub(crate) enum Dialog { Help, Form(Asked, Form), /** A word that is in no dictionary (258-APP-0345). */ Spelling(Misspelt, Going), Kinds(ListState), /** The kinds, and how each looks (258-APP-0355). */ Styles(ListState), /** All that is said in a comment, and all comments (258-APP-0346). */ Talk(Talk), Comments(Vec<(Id, Place, String)>, ListState), /** The headings that hold what was typed. */ Heads(Vec<(u8, String, usize)>, ListState), Choose(Chooser),
     /** What was not saved, and the button chosen; all there is of it (258-APP-0340). */ Kept(Offer, usize), NotSaved(Vec<Offer>, ListState), /** Another program changed this file since. */ Changed(String, usize),
     /** The document has changed: save it, not, or stay. */ Unsaved(usize), /** This path is there already. */ Over(String, usize), /** This paragraph is not in the file as it is here. */ Lost(String, bool, usize, usize), /** What the file has no place for. */ Left(String, bool, Left, usize), /** A few lines to be read. */ Told(&'static str, Vec<String>) }
@@ -262,6 +264,7 @@ impl Screen {
         for (depth, frame) in paragraph.within.iter().enumerate().rev() {
             match frame {
                 Frame::Quote(_) => words += ", in a quote",
+                Frame::End(end) => words += &format!(", in {}", end.told()),
                 Frame::Item(item) => match List::of(item) { List::Bullets => words += ", in a list", List::Numbers => words += &self.view_number(item.item), List::Boxes => words += if item.ticked == Some(true) { ", in a list, ticked" } else { ", in a list, not ticked" } },
                 Frame::Note(id) => if let Some(Thing::Note(name)) = self.editor.document.get(*id) { words += &format!(", in note {}", single(name)); },
                 Frame::Cell(cell) => {
@@ -309,6 +312,7 @@ impl Screen {
         out += &page;
         out += &self.talks_in_words();
         if self.editor.document.paper != Paper::default() { out += &format!(" PAPER={} MARGINS={}", self.editor.document.paper.size("x"), self.editor.document.paper.sides(",")); }
+        if self.editor.document.paper.ends != crate::paper::ENDS { out += &format!(" ENDS={}", self.editor.document.paper.ends.map(millimetres).join(",")); }
         let changed = self.editor.document.styles.changed().count();
         if changed > 0 { out += &format!(" STYLES={changed}"); }
         if !self.file.path.is_empty() { out += &format!(" FILE={}", self.file.path); }
@@ -389,7 +393,7 @@ impl Screen {
         // Several lines or paragraphs selected are where it is done; a word is where it begins.
         let chosen = self.editor.selection().filter(|(from, to)| from.paragraph != to.paragraph || find::find(&self.editor.document, &regex, *from, false).is_none_or(|(a, b, _)| (a, b) != (*from, *to)));
         if all {
-            let (from, to) = chosen.unwrap_or((Place::default(), self.editor.end()));
+            let (from, to) = chosen.unwrap_or((Place::default(), self.editor.outmost()));
             return self.replace_all(&regex, &with, from, to, 0);
         }
         let from = chosen.map_or(self.editor.selection().map_or(self.editor.cursor(), |(from, _)| from), |(from, _)| from);
@@ -406,7 +410,7 @@ impl Screen {
         self.told(done)
     }
     // Where the asking replacement ends.
-    fn asked_to(&self) -> Place { self.asking.as_ref().and_then(|asking| asking.last).map_or(self.editor.end(), |(paragraph, rest)| Place { paragraph, at: self.editor.document.paragraphs[paragraph].text().len().saturating_sub(rest) }) }
+    fn asked_to(&self) -> Place { self.asking.as_ref().and_then(|asking| asking.last).map_or(self.editor.outmost(), |(paragraph, rest)| Place { paragraph, at: self.editor.document.paragraphs[paragraph].text().len().saturating_sub(rest) }) }
     fn next_place(&mut self, from: Place) {
         let end = self.asked_to();
         let Some(asking) = &mut self.asking else { return };
@@ -479,7 +483,13 @@ impl Screen {
             (2, 4) => editor.rule(),
             (2, 5) => editor.new_page(),
             (2, 6) => editor.line_end(),
-            (2, _) => editor.typed('\t'),
+            (2, 7) => editor.typed('\t'),
+            (2, 12) => return self.ask(Asked::Ends),
+            (2, item) => {
+                // The page that is seen, where pages are.
+                let page = self.page();
+                match item { 8 | 9 => self.editor.head(page, item == 9), _ => self.editor.counted(if item == 10 { Count::Page } else { Count::Pages }, page) }
+            }
             (3, 0..=6) => editor.mark([STRONG, EMPHASIS, UNDERLINE, STRUCK, CODE, RAISED, LOWERED][item]),
             (3, 7 | 8) => return self.ask(Asked::Looks),
             (3, 9 | 10) => { let done = editor.resize(item == 9); if done.is_ok() { let size = editor.look().size.unwrap_or(editor.usual(editor.here())); self.say(true, format!("The size of the letters: {} pt", points(size))); } done }
@@ -528,7 +538,7 @@ impl Screen {
     }
 
     fn count(&mut self) {
-        let count = |document: &Document| document.paragraphs.iter().filter(|p| !matches!(p.kind, Kind::Html | Kind::Matter | Kind::Kept)).fold((0, 0, 0), |(paragraphs, words, chars), p| { let (w, c) = rows::counted(p.text()); (paragraphs + usize::from(c > 0), words + w, chars + c) });
+        let count = |document: &Document| document.paragraphs.iter().filter(|p| !matches!(p.kind, Kind::Html | Kind::Matter | Kind::Kept) && crate::ends::of(p).is_none()).fold((0, 0, 0), |(paragraphs, words, chars), p| { let (w, c) = rows::counted(p.text()); (paragraphs + usize::from(c > 0), words + w, chars + c) });
         let (paragraphs, words, chars) = count(&crate::changes::clean(&self.editor.document));
         let mut lines = alloc::vec![format!("The document: {words} words, {chars} characters, {paragraphs} paragraphs")];
         if let Some(taken) = self.editor.taken() { let (paragraphs, words, chars) = count(&taken); lines.push(format!("Selected: {words} words, {chars} characters, {paragraphs} paragraphs")); }
@@ -579,6 +589,10 @@ impl Screen {
                 let names: Vec<String> = NAMED.iter().map(|(name, wide, high)| format!("{name}  {} x {}", millimetres(*wide), millimetres(*high))).chain([String::from("another one")]).collect();
                 let at = paper.name().and_then(|(name, _)| NAMED.iter().position(|(other, ..)| *other == name)).unwrap_or(NAMED.len());
                 Form::new("The paper and its margins").pick("Its size, mm", names, at).tick("On its side", paper.wide > paper.high).text("Another size, width x height in mm:", &paper.size(" x ")).text("Margins, mm: above, right, below, left; or one for all", &paper.sides(", "))
+            }
+            Asked::Ends => {
+                let (ends, [head, foot]) = (Ends::new(&editor.document), editor.document.paper.ends);
+                Form::new("Heads and feet of the pages").tick("The first page has its own", ends.has(On::First)).tick("Even pages have their own", ends.has(On::Even)).text("The head from the paper's upper edge, mm:", &millimetres(head)).text("The foot from its lower edge, mm:", &millimetres(foot))
             }
             Asked::Link => {
                 let (to, title) = editor.link().and_then(|(id, ..)| match editor.document.get(id) { Some(Thing::Link { to, title }) => Some((to.clone(), title.clone())), _ => None }).unwrap_or_default();
@@ -683,10 +697,22 @@ impl Screen {
                 // Two numbers are no margins: 15,5 is one of them.
                 let Some(margins) = Paper::margined(form.typed(3)).or_else(|| number(form.typed(3).trim()).map(|one| [one; 4])) else { wrong!("margins are four numbers, or one") };
                 paper.margins = margins;
+                paper.ends = paper.ends.map(|end| end.min(paper.high / 2));
                 let Some(paper) = paper.sound() else { wrong!("25.4 mm of text each way; no side over 1200 mm") };
                 let done = self.papered(paper);
                 if paper != was { self.say(true, format!("The paper: {}", paper.told())); }
                 done
+            }
+            Asked::Ends => {
+                let was = self.editor.document.paper;
+                let (Some(head), Some(foot)) = (number(form.typed(2).trim()), number(form.typed(3).trim())) else { wrong!("how far they stand from the edges is a number each") };
+                let Some(paper) = (Paper { ends: [head, foot], ..was }).sound() else { wrong!("no farther than the middle of the page") };
+                let (own, ends) = ([form.ticked(0), form.ticked(1)], Ends::new(&self.editor.document));
+                if paper != was || own != [ends.has(On::First), ends.has(On::Even)] {
+                    let done = self.editor.heads(own, paper);
+                    self.say(true, format!("Heads and feet: {}, {} and {} mm from the edges", match own { [false, false] => "the same on all pages", [true, false] => "the first page has its own", [false, true] => "even pages have their own", _ => "the first page and even ones have their own" }, millimetres(head), millimetres(foot)));
+                    done
+                } else { Ok(()) }
             }
             Asked::Find | Asked::Replace => {
                 let to = usize::from(asked == Asked::Replace);
@@ -955,7 +981,7 @@ impl Screen {
                 let to = self.view.along(&self.editor, by);
                 return self.go(to, shift);
             }
-            Code::Home => { let to = if ctrl { Place::default() } else { self.edge(false) }; return self.go(to, shift); }
+            Code::Home => { let to = if ctrl { self.editor.first() } else { self.edge(false) }; return self.go(to, shift); }
             Code::End => { let to = if ctrl { self.editor.end() } else { self.edge(true) }; return self.go(to, shift); }
             Code::Enter if ctrl => self.editor.new_page(),
             Code::Enter if alt => self.editor.another(),
@@ -1134,7 +1160,7 @@ impl Screen {
             self.notice = None;
             if pages { if let Some(outcome) = self.press_sheet() { if self.held.is_some() { self.drag = Drag::Handle; } return outcome; } } else if self.press_box(x, row) { return Outcome::Redraw; }
         }
-        let Some(to) = (if pages { self.sheet_place() } else { self.view.place(&self.editor.document, cell, row) }) else { return Outcome::Ignored };
+        let Some(to) = (if pages { self.sheet_place(!pressed || self.modifiers & MOD_SHIFT != 0) } else { self.view.place(&self.editor.document, cell, row) }) else { return Outcome::Ignored };
         if !pressed {
             if self.presses.0 > 1 || to == self.editor.cursor() { return Outcome::Ignored; }
             self.editor.go(to, true);

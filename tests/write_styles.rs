@@ -249,12 +249,12 @@ fn any_looks_have_pages() {
     for seed in 0..random::rounds(300) {
         let mut document = random::any(seed);
         document.styles = random::looked(seed);
-        document.paper = Paper { wide: 700, high: 500, margins: [50; 4] };
+        document.paper = Paper { wide: 700, high: 500, margins: [50; 4], ends: crate::paper::ENDS };
         let count: usize = paged(&document).iter().map(Vec::len).sum();
         assert!(count > 0 || document.paragraphs.iter().all(|p| p.text().is_empty() || p.raw() || matches!(p.within.first(), Some(Frame::Note(_)))), "seed {seed}");
     }
     let mut document = files::read("# one\n\ntwo three\n\n- four\n".as_bytes()).unwrap().0;
-    document.paper = Paper { wide: 300, high: 300, margins: [0; 4] };
+    document.paper = Paper { wide: 300, high: 300, margins: [0; 4], ends: crate::paper::ENDS };
     document.styles.takes("body", "size=200pt line=500pt above=500pt below=500pt left=300mm right=300mm first=-100mm").unwrap();
     assert!((3..200).contains(&paged(&document).len()));
 }

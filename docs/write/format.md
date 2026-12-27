@@ -56,6 +56,8 @@ plain text, so a file of somebody else's is never read otherwise than its author
 | The end of a paragraph that somebody put in or took out | `[]{.paragraph-insertion …}`, `[]{.paragraph-deletion …}`, the last thing in the paragraph |
 | What is done from now on is recorded as changes | `write: 2 recording` in the first lines |
 | The paper | `write: 2 paper=Letter margins=25.4` in the first lines |
+| A head or a foot of the pages | a note of a certain name: `[^page-head]: The report` (below) |
+| The page's number, and how many pages there are | `[#]{.page-number}`, `[#]{.page-count}` |
 | How a kind of paragraphs looks | `write-heading-1: size=24pt color=#c00000`, a line of its own among the first lines |
 
 ```markdown
@@ -106,8 +108,30 @@ and which row a table has are not recorded: a heading whose end is taken out tak
 - `paper=` is a name (`A3`, `A4`, `A5`, `A6`, `B5`, `Letter`, `Legal`, `Tabloid`), with `-landscape` after it for one on its side, or
   the width and the height in millimetres: `paper=100x150`.
 - `margins=` is one number for all sides, or four of them: above, right, below, left, as in CSS. They are millimetres, to a tenth.
+- `ends=` is how far the head of the pages stands from the paper's upper edge and the foot from the lower one (258-APP-0362): two numbers, or one for
+  both. In a new document it is 12.5 mm. Neither is more than half of the paper's height.
 - They stand after the version, `recording` before them. Only what is not as in a new document is written. A paper that leaves less than
   25.4 mm for the text either way, or has a side of more than 1200 mm, is a word that `write` does not know.
+
+**Heads and feet of pages** (258-APP-0362) are written as notes that no mark leads to:
+
+```markdown
+[^page-head]: The *report*
+
+[^page-foot]: {align=center}
+    [#]{.page-number} of [#]{.page-count}
+
+[^first-page-foot]:
+```
+
+- **There are six:** `page-head` and `page-foot` of all pages, `first-page-head` and `first-page-foot` of the first one alone, `even-page-head` and `even-page-foot` of
+  those with even numbers. Each may hold whatever a note does: paragraphs, lists, tables, pictures, but no notes. One without words is an empty head, not none.
+- **What a page has:** its own by these names, or that of all pages. The head and the foot are asked for each by itself, so a file with a `first-page-foot` alone has the
+  head of all pages on the first one too.
+- They stand anywhere in the file outside of other blocks, and those that are made in `write` at its end. A second one of a name is a note like others.
+- In a file that is not ours these are the names of notes, as any others. A note of such a name in a document that becomes one of ours gets another: `page-head-note`.
+- `[#]{.page-number}` and `[#]{.page-count}` may stand in the text too, and then say the number of the page that they are on.
+- Another program shows the heads and feet as notes after the text, or leaves them out, and a `#` for the numbers.
 
 **How the kinds of paragraphs look** (258-APP-0355). There are ten kinds: `body`, `title`, `heading-1` to `heading-6`, `quote` and `code`.
 A line `write-KIND:` says how all paragraphs of one look, wherever they stand. A kind that is as in a new document has no line.
@@ -212,7 +236,7 @@ save, and what stood in it as text and would now mean something gets a `\`.
 A document is a row of paragraphs, not a tree. Each paragraph has
 
 - its kind: body, title, heading of six levels, code, a rule, a block of HTML, the file's first lines;
-- the containers it stands in, the outermost first: a quote, a list's item, a table's cell, a note. Two paragraphs stand in one
+- the containers it stands in, the outermost first: a quote, a list's item, a table's cell, a note, a head or a foot of the pages. Two paragraphs stand in one
   quote or cell when the same number is there;
 - what it says of itself beside its kind: where its lines stand, its room, lines and indents, a new page;
 - its text, with the look of each stretch: strong, slanted, struck, code, underlined, raised, lowered, a colour, a colour behind,

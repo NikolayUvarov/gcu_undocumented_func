@@ -84,7 +84,8 @@
 | [258-APP-0359](../issues-done/258-APP-0359-widths-of-table-columns.done) | the widths of a table's columns, and where it stands, in all files and on the pages | done (2026-12-27) |
 | [258-APP-0360](../issues-done/258-APP-0360-a-ruler-above-the-pages.done) | a ruler for margins, indents and columns, and lines of tables moved by the mouse | done (2026-12-27) |
 | [258-APP-0361](../issues-done/258-APP-0361-tab-stops.done) | tab stops in the files, on the pages and on the ruler | done (2026-12-27) |
-| [258-APP-0362](258-APP-0362-heads-and-feet-of-pages.md) | heads and feet of pages, with the page's number and how many there are | in progress |
+| [258-APP-0362](../issues-done/258-APP-0362-heads-and-feet-of-pages.done) | heads and feet of pages, with the page's number and how many there are | done (2026-12-27) |
+| [258-APP-0363](258-APP-0363-heads-and-feet-of-docx-files.md) | those of `.docx` files, shown and changed | in progress |
 
 ## Acceptance criteria
 

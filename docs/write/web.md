@@ -19,6 +19,8 @@ A page's design, scripts and forms have no place in a document. So a page is rea
 - **A page is one by its name** (`.html`, `.htm`, `.xhtml`, `.xht`, `.shtml`), or by its first bytes when the name says nothing:
   `<!DOCTYPE html` or `<html`, after comments and an XML line.
 
+- **A copy as a web page** has no pages, so it is without the document's heads and feet and the numbers of pages (258-APP-0362). `write` says so before it makes one.
+
 ## 2. What a page's elements are there
 
 | In the page | In `write` |

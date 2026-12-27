@@ -80,7 +80,7 @@ pub fn allowed(paragraph: &Paragraph, says: Says) -> Says {
     let placed = paragraph.within.iter().any(|frame| matches!(frame, Frame::Item(_) | Frame::Note(_)));
     let (aside, empty) = (|n: Option<i16>| n.filter(|_| !placed), paragraph.text().is_empty());
     let not = |on: Option<bool>| on.filter(|on| !on && !empty);
-    let page = says.page.filter(|on| !on && !paragraph.page && !paragraph.within.iter().any(|frame| matches!(frame, Frame::Cell(_) | Frame::Note(_))));
+    let page = says.page.filter(|on| !on && !paragraph.page && !paragraph.within.iter().any(|frame| matches!(frame, Frame::Cell(_) | Frame::Note(_) | Frame::End(_))));
     Says { above: says.above, below: says.below, line: says.line, left: aside(says.left), right: aside(says.right), first: aside(says.first), size: says.size.filter(|_| empty), bold: not(says.bold), italic: not(says.italic), page, ..Says::default() }
 }
 

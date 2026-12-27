@@ -2,6 +2,8 @@
 //! what a change leaves in two places gets a number of its own.
 use crate::doc::*;
 use crate::editing::{Done, Editor, Place};
+use crate::ends::{self, End, Ends, On, ENDS};
+use crate::paper::Paper;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::String;
@@ -113,7 +115,7 @@ pub fn mended(paragraphs: &mut [Paragraph], last: &mut Id, said: &mut BTreeMap<I
                 }
                 (_, Frame::Cell(cell)) => Frame::Cell(Cell { table: match before { Some((Frame::Cell(old), Frame::Cell(new))) if old.table == cell.table => new.table, _ => number(&mut seen, 2, cell.table) }, ..cell }),
                 (_, Frame::Quote(id)) => Frame::Quote(number(&mut seen, 3, id)),
-                (_, Frame::Note(id)) => Frame::Note(id),
+                (_, Frame::Note(_) | Frame::End(_)) => frame,
             });
             along &= same;
         }
@@ -138,8 +140,8 @@ fn stand(all: &[Paragraph], depth: usize, last: Id, seen: &mut BTreeSet<(u8, Id)
         let count = |of: &[Paragraph], one: &dyn Fn(&Frame) -> bool| of.iter().take_while(|p| p.within.get(depth).is_some_and(one)).count();
         let (mut parts, after) = rest.split_at(count(rest, &|other| other.akin(frame)));
         rest = after;
-        let (what, id) = match *frame { Frame::Item(item) => (0, item.list), Frame::Cell(cell) => (2, cell.table), Frame::Quote(id) => (3, id), Frame::Note(id) => (4, id) };
-        if (what != 4 && id > last) || !seen.insert((what, id)) { return false; }
+        let (what, id) = match *frame { Frame::Item(item) => (0, item.list), Frame::Cell(cell) => (2, cell.table), Frame::Quote(id) => (3, id), Frame::Note(id) => (4, id), Frame::End(end) => (5, end.nth() as Id) };
+        if (what < 4 && id > last) || !seen.insert((what, id)) { return false; }
         let mut cells = Vec::new();
         while let Some(own) = parts.first().map(|p| p.within[depth]) {
             let (part, others) = parts.split_at(count(parts, &|other| other.joins(&own)));
@@ -332,7 +334,7 @@ impl Editor {
             }
             // Around whole items and cells, where more than one is selected.
             let depth = all[range.clone()].windows(2).map(|pair| shared(&pair[0].within, &pair[1].within)).min().unwrap_or(all[range.start].within.len());
-            if all[range.clone()].iter().any(|p| matches!(p.within.get(depth), Some(Frame::Note(_)))) { return Err("A note stands in no quote"); }
+            if all[range.clone()].iter().any(|p| matches!(p.within.get(depth), Some(Frame::Note(_) | Frame::End(_)))) { return Err("A note or a head of pages stands in no quote"); }
             // A table is quoted whole.
             let around = |nth: usize| match all[nth].within.get(depth) { None => nth..nth + 1, Some(Frame::Cell(_)) => whole(all, nth, depth), Some(_) => span(all, nth, depth) };
             let (from, to) = (around(range.start).start, around(range.end - 1).end);
@@ -354,6 +356,7 @@ impl Editor {
             let here = editor.here();
             if here.raw() || matches!(here.kind, Kind::Rule | Kind::Kept) { return Err("A note's mark stands in a text"); }
             if here.within.iter().any(|frame| matches!(frame, Frame::Note(_))) { return Err("A note has no notes"); }
+            if crate::ends::of(here).is_some() { return Err("The heads and feet of pages have no notes"); }
             let taken: BTreeSet<&str> = editor.document.things.iter().filter_map(|thing| match thing { Thing::Note(name) => Some(name.as_str()), _ => None }).collect();
             let name = (1..).map(|n| format!("{n}")).find(|name| !taken.contains(name.as_str())).unwrap_or_default();
             let id = editor.document.thing(Thing::Note(name));
@@ -374,6 +377,96 @@ impl Editor {
         other.rich.replace(at..at, &mark);
         self.lay(paragraph..paragraph + 1, alloc::vec![other]);
         self.put_cursor(paragraph, at + OBJECT.len_utf8());
+    }
+
+    // A head or a foot at the document's end, with what is counted in its middle; the cursor goes to its beginning.
+    fn new_end(&mut self, end: End, counts: &[Count]) {
+        let mut paragraph = Paragraph { within: alloc::vec![Frame::End(end)], ..Paragraph::default() };
+        if !counts.is_empty() { paragraph.align = Align::Centre; }
+        let mut bytes = [0; 4];
+        for (nth, count) in counts.iter().enumerate() {
+            if nth > 0 { paragraph.rich.push(" / ", Look::default()); }
+            let object = self.document.thing(Thing::Count(*count));
+            paragraph.rich.push(OBJECT.encode_utf8(&mut bytes), Look { object, ..Look::default() });
+        }
+        let at = self.document.paragraphs.len();
+        self.put(at..at, alloc::vec![paragraph]);
+        self.put_cursor(at, 0);
+    }
+    /// The cursor goes to the head or the foot of a page, by its number from 1 on. If there is none, all pages have one from
+    /// now on; the number that stands below a text without a foot stays in it.
+    pub fn head(&mut self, page: Option<usize>, foot: bool) -> Done {
+        let ends = Ends::new(&self.document);
+        if let Some(range) = ends.on(page, foot).and_then(|end| ends.get(end)) { self.go(Place { paragraph: range.start, at: 0 }, false); return Ok(()); }
+        self.step(|editor| { editor.new_end(End { foot, on: On::All }, if foot && !ends.numbers { &[Count::Page] } else { &[] }); Ok(()) })
+    }
+    /// The page's number, or how many there are, at the cursor in a head or a foot; from the text it goes to the end of the
+    /// foot that this page has.
+    pub fn counted(&mut self, count: Count, page: Option<usize>) -> Done {
+        let ends = Ends::new(&self.document);
+        let foot = ends.on(page, true).and_then(|end| ends.get(end)).map(|range| range.end - 1);
+        let from_text = ends::of(self.here()).is_none();
+        self.step(|editor| {
+            let place = match foot.filter(|_| from_text) {
+                Some(paragraph) => Place { paragraph, at: editor.document.paragraphs[paragraph].text().len() },
+                None if from_text => {
+                    editor.new_end(End { foot: true, on: On::All }, if count == Count::Pages { &[Count::Page, Count::Pages] } else { &[Count::Page] });
+                    let nth = editor.selected.cursor.paragraph;
+                    editor.put_cursor(nth, editor.document.paragraphs[nth].text().len());
+                    return Ok(());
+                }
+                None => { editor.erase_selected()?; editor.selected.cursor }
+            };
+            let mut other = editor.document.paragraphs[place.paragraph].clone();
+            if other.raw() || matches!(other.kind, Kind::Rule | Kind::Kept) { return Err("A page's number stands among words"); }
+            let (mut mark, mut bytes, change) = (Rich::default(), [0; 4], editor.mine());
+            // From the text it stands apart from what is there.
+            if from_text && other.text().ends_with(|c: char| !c.is_whitespace()) { mark.push(" ", Look { change, ..Look::default() }); }
+            let around = editor.document.around(place);
+            let object = editor.document.thing(Thing::Count(count));
+            mark.push(OBJECT.encode_utf8(&mut bytes), Look { object, said: editor.document.say(around), change, ..Look::default() });
+            other.rich.replace(place.at..place.at, &mark);
+            editor.lay(place.paragraph..place.paragraph + 1, alloc::vec![other]);
+            editor.put_cursor(place.paragraph, place.at + mark.text.len());
+            Ok(())
+        })
+    }
+    /// Whether the first page and those of even numbers have heads and feet of their own, and how far these stand from the
+    /// paper's edges. The first page's are empty when they are new, those of even pages are what all pages had.
+    pub fn heads(&mut self, own: [bool; 2], paper: Paper) -> Done {
+        self.step(|editor| {
+            editor.missed |= editor.document.recording && editor.document.paper != paper;
+            editor.told_paper(paper);
+            // Where the cursor goes: into the first that is made, or where it was.
+            let (mut was, mut new) = (Some(editor.selected.cursor), None::<Place>);
+            for (on, own) in [On::First, On::Even].into_iter().zip(own) {
+                let ends = Ends::new(&editor.document);
+                if own == ends.has(on) { continue; }
+                if !own {
+                    while let Some(last) = editor.document.paragraphs.iter().rposition(|p| ends::of(p).is_some_and(|end| end.on == on)) {
+                        let first = last + 1 - editor.document.paragraphs[..=last].iter().rev().take_while(|p| ends::of(p).is_some_and(|end| end.on == on)).count();
+                        for place in [&mut was, &mut new] { *place = place.and_then(|was| if was.paragraph > last { Some(Place { paragraph: was.paragraph - (last + 1 - first), ..was }) } else { Some(was).filter(|was| was.paragraph < first) }); }
+                        editor.put(first..last + 1, Vec::new());
+                    }
+                    continue;
+                }
+                let at = editor.document.paragraphs.len();
+                new = new.or(Some(Place { paragraph: at, at: 0 }));
+                let all: Vec<(End, Range<usize>)> = ENDS[..2].iter().filter(|_| on == On::Even).filter_map(|&end| Some((end, ends.get(end)?))).collect();
+                if all.is_empty() { for foot in [false, true] { if on == On::First || !foot { editor.new_end(End { foot, on }, &[]); } } }
+                for (end, range) in all {
+                    let document = &editor.document;
+                    let clip = Document { paragraphs: document.paragraphs[range].to_vec(), things: document.things.clone(), containers: document.containers.clone(), originals: document.originals.clone(), ..Document::default() };
+                    let mut by = editor.imported(&crate::changes::accepted(clip));
+                    for paragraph in &mut by { paragraph.within.insert(0, Frame::End(End { on, ..end })); }
+                    let at = editor.document.paragraphs.len();
+                    editor.put(at..at, by);
+                }
+            }
+            let to = new.or(was).unwrap_or_else(|| editor.start());
+            editor.put_cursor(to.paragraph, to.at);
+            Ok(())
+        })
     }
 
     /// From a mark to its note, and from a note back to its mark.

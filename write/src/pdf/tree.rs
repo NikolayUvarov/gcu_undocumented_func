@@ -96,7 +96,8 @@ impl Tree {
         self.open(&mut all, String::from("Document"), file);
         let whole = all[0].number;
         let mut frames: Vec<(Frame, usize)> = Vec::new();
-        for (nth, paragraph) in document.paragraphs.iter().enumerate() {
+        // What stands in the margins is no part of the text.
+        for (nth, paragraph) in document.paragraphs.iter().enumerate().filter(|(_, p)| crate::ends::of(p).is_none()) {
             let before: Vec<Frame> = frames.iter().map(|frame| frame.0).collect();
             let same = shared(&before, &paragraph.within);
             while frames.len() > same {
@@ -114,6 +115,7 @@ impl Tree {
                 let first = all.len() - open;
                 match frame {
                     Frame::Quote(_) => self.open(&mut all, String::from("BlockQuote"), file),
+                    Frame::End(_) => {}
                     Frame::Note(id) => { self.open(&mut all, String::from("Note"), file); self.labelled(&mut all, Of::Note(id), file)?; }
                     Frame::Item(item) => {
                         if open == 0 { self.open(&mut all, format!("L/A<</O/List/ListNumbering/{}>>", if List::of(&item) == List::Numbers { "Decimal" } else { "Disc" }), file); }

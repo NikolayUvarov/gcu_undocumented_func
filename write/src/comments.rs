@@ -551,6 +551,7 @@ impl Editor {
     /// The words that a comment would be on: what is selected, or the word at the cursor; none: the place alone.
     pub fn to_comment(&self) -> Result<Option<Extent>, &'static str> {
         let (from, to) = self.selection().unwrap_or_else(|| self.word_at(self.cursor()));
+        if self.document.paragraphs[from.paragraph..=to.paragraph].iter().any(|p| crate::ends::of(p).is_some()) { return Err("The heads and feet of pages take no comments"); }
         if self.selection().is_none() && !open(self.here()) { return Err("There is no place for a comment inside of this"); }
         // From the first letter to the last one.
         let mut ends: Option<Extent> = None;

@@ -43,6 +43,7 @@ pub fn words(document: &Document, paragraph: &Paragraph) -> String {
             Some(Thing::Image { words, .. }) => out.push_str(words),
             Some(Thing::Note(name)) => out += &format!("[{name}]"),
             Some(Thing::Kept(kept)) if kept.stands == Stands::Words => out.push_str(&kept.words),
+            Some(Thing::Count(count)) => out.push_str(crate::ends::sign(*count)),
             Some(Thing::Tag(_) | Thing::Kept(_) | Thing::Spot(_)) => {}
             _ => out.extend(paragraph.rich.text[range].chars().map(|c| match c { HARD => '\n', SOFT => ' ', c => c })),
         }
@@ -92,7 +93,7 @@ impl Editor {
     }
 
     // Its containers and things with numbers of this document.
-    fn imported(&mut self, clip: &Document) -> Vec<Paragraph> {
+    pub(crate) fn imported(&mut self, clip: &Document) -> Vec<Paragraph> {
         let (mut ids, mut things): (BTreeMap<Id, Id>, BTreeMap<Id, Id>) = (BTreeMap::new(), BTreeMap::new());
         let mut paragraphs = clip.paragraphs.clone();
         for paragraph in &mut paragraphs {
@@ -133,9 +134,9 @@ impl Editor {
             for frame in &mut paragraph.within { if let Frame::Cell(cell) = frame { (cell.face, cell.spread) = (style(cell.face), style(cell.spread)); } }
             let mut number = |id: Id| *ids.entry(id).or_insert_with(|| self.document.number());
             // A note is not copied as one: its words are.
-            paragraph.within.retain(|frame| !matches!(frame, Frame::Note(_)));
+            paragraph.within.retain(|frame| !matches!(frame, Frame::Note(_) | Frame::End(_)));
             for frame in &mut paragraph.within {
-                match frame { Frame::Quote(id) => *id = number(*id), Frame::Item(item) => (item.list, item.item) = (number(item.list), number(item.item)), Frame::Cell(cell) => cell.table = number(cell.table), Frame::Note(_) => {} }
+                match frame { Frame::Quote(id) => *id = number(*id), Frame::Item(item) => (item.list, item.item) = (number(item.list), number(item.item)), Frame::Cell(cell) => cell.table = number(cell.table), Frame::Note(_) | Frame::End(_) => {} }
             }
         }
         for (old, new) in ids {

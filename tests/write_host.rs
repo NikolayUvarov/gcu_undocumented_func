@@ -63,6 +63,8 @@ mod stops;
 mod styles;
 #[path = "../write/src/usual.rs"]
 mod usual;
+#[path = "../write/src/ends.rs"]
+mod ends;
 #[path = "../write/src/doc.rs"]
 mod doc;
 #[path = "../write/src/pictures.rs"]
@@ -504,7 +506,7 @@ fn sound(editor: &Editor) -> Result<(), String> {
         let before = nth.checked_sub(1).map(|at| &document.paragraphs[at].within[..]).unwrap_or(&[]);
         let common = shared(before, &paragraph.within);
         for (depth, frame) in paragraph.within.iter().enumerate() {
-            let number = match frame { Frame::Quote(id) => (0, *id, 0, 0), Frame::Item(item) => (1, item.item, 0, 0), Frame::Cell(cell) => (2, cell.table, cell.row, cell.column), Frame::Note(id) => (3, *id, 0, 0) };
+            let number = match frame { Frame::Quote(id) => (0, *id, 0, 0), Frame::End(end) => (5, end.nth() as u32, 0, 0), Frame::Item(item) => (1, item.item, 0, 0), Frame::Cell(cell) => (2, cell.table, cell.row, cell.column), Frame::Note(id) => (3, *id, 0, 0) };
             if depth < common { if before[depth] != *frame { return err("two views of a container"); } } else if !seen.insert(number) { return err("a container met again"); }
             if let Frame::Item(item) = frame {
                 let of = (item.from, item.loose, depth);

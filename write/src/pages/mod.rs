@@ -2,6 +2,7 @@
 //! them; and lines put on pages with their notes at the foot. Lengths are in parts of a point, whatever they are shown on, so
 //! that a page is the same on a screen and on paper. No system calls: tested on the host by tests/write_pdf_host.rs.
 pub mod flow;
+pub mod margins;
 pub mod paging;
 pub mod table;
 pub mod tabs;
@@ -10,13 +11,15 @@ pub mod text;
 use crate::changes::Hands;
 use crate::doc::*;
 use crate::containers::Numbers;
+use crate::ends::{self, Ends};
 use crate::paper::Paper;
 use crate::styles::{allowed, Font, Line, Manner, Styles, BODY};
 use crate::usual::{self, Around};
 use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
 use core::ops::Range;
-use mind::faces::{Face, Way, PIXEL};
+use mind::faces::{Face, Fonts, Way, PIXEL};
+use margins::{Rooms, Shows};
 use mind::hyphen::Hyphens;
 
 /// The parts of a point, of which 72 are an inch. A letter's size is told in 16ths of a point, which is a pixel of `faces`.
@@ -24,7 +27,7 @@ pub const POINT: i32 = 16 * PIXEL;
 
 /// A sheet of paper and its margins.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Sheet { pub width: i32, pub height: i32, pub left: i32, pub right: i32, pub top: i32, pub bottom: i32 }
+pub struct Sheet { pub width: i32, pub height: i32, pub left: i32, pub right: i32, pub top: i32, pub bottom: i32, /** How far the head and the foot are from the edges. */ pub ends: [i32; 2] }
 
 /// 20ths of a point, as Word's files have them.
 pub const fn twips(n: i32) -> i32 { (n as i64 * POINT as i64 / 20) as i32 }
@@ -37,7 +40,7 @@ impl Sheet {
     pub fn of(paper: &Paper) -> Self {
         let length = |tenths: u16| long(tenths.into());
         let [top, right, bottom, left] = paper.margins.map(length);
-        Self { width: length(paper.wide), height: length(paper.high), left, right, top, bottom }
+        Self { width: length(paper.wide), height: length(paper.high), left, right, top, bottom, ends: paper.ends.map(length) }
     }
     /// The room of the text.
     pub fn wide(&self) -> i32 { (self.width - self.left - self.right).max(POINT * 36) }
@@ -119,15 +122,16 @@ pub type Notes = BTreeMap<Id, (u32, Range<usize>)>;
 
 /// What of a document is known before it is set. It is made once for each change of the document.
 #[derive(Clone)]
-pub struct Known { pub numbers: Rc<Numbers>, pub notes: Rc<Notes>, pub hyphens: Rc<Hyphens>, /** Who changed something. */ pub hands: Rc<Hands> }
+pub struct Known { pub numbers: Rc<Numbers>, pub notes: Rc<Notes>, pub hyphens: Rc<Hyphens>, /** Who changed something. */ pub hands: Rc<Hands>, pub ends: Rc<Ends>, /** What the one who sets the document finds out with its fonts. */ pub rooms: Rooms }
 
-/// A document that is set, and what of it is known before.
-pub struct Setting<'a> { pub document: &'a Document, pub sheet: Sheet, pub size: Size<'a>, pub numbers: Rc<Numbers>, pub notes: Rc<Notes>, pub hyphens: Rc<Hyphens>, pub hands: Rc<Hands> }
+/// A document that is set, and what of it is known before; `shows`: the numbers of the page that is set.
+#[derive(Clone)]
+pub struct Setting<'a> { pub document: &'a Document, pub sheet: Sheet, pub size: Size<'a>, pub numbers: Rc<Numbers>, pub notes: Rc<Notes>, pub hyphens: Rc<Hyphens>, pub hands: Rc<Hands>, pub ends: Rc<Ends>, pub rooms: Rooms, pub shows: Shows }
 
 impl Known {
-    pub fn new(document: &Document) -> Self { Self { numbers: Rc::new(Numbers::new(document)), notes: Rc::new(notes(document)), hyphens: Rc::new(Hyphens::new()), hands: Rc::new(hands(document, Hands::default())) } }
+    pub fn new(document: &Document) -> Self { Self { numbers: Rc::new(Numbers::new(document)), notes: Rc::new(notes(document)), hyphens: Rc::new(Hyphens::new()), hands: Rc::new(hands(document, Hands::default())), ends: Rc::new(Ends::new(document)), rooms: Rooms::default() } }
     /// The same of the document as it is now.
-    pub fn again(&self, document: &Document) -> Self { Self { numbers: Rc::new(Numbers::new(document)), notes: Rc::new(notes(document)), hyphens: self.hyphens.clone(), hands: Rc::new(hands(document, (*self.hands).clone())) } }
+    pub fn again(&self, document: &Document) -> Self { Self { numbers: Rc::new(Numbers::new(document)), notes: Rc::new(notes(document)), hyphens: self.hyphens.clone(), hands: Rc::new(hands(document, (*self.hands).clone())), ends: Rc::new(Ends::new(document)), rooms: Rooms::default() } }
 }
 
 fn hands(document: &Document, mut hands: Hands) -> Hands { hands.follow(document); hands }
@@ -145,7 +149,7 @@ fn notes(document: &Document) -> Notes {
     // They are numbered as they are named, those that notes name after the others.
     let (mut notes, mut order) = (BTreeMap::new(), alloc::vec::Vec::new());
     let mut named = |range: Range<usize>, order: &mut alloc::vec::Vec<Range<usize>>, within: bool| {
-        for paragraph in paragraphs[range].iter().filter(|p| within || own(p).is_none()) {
+        for paragraph in paragraphs[range].iter().filter(|p| within || own(p).is_none() && ends::of(p).is_none()) {
             for id in paragraph.rich.runs.iter().map(|run| run.look.object).filter(|&id| matches!(document.get(id), Some(Thing::Note(_)))) {
                 let (next, range) = (notes.len() as u32 + 1, ranges.get(&id).cloned().unwrap_or(0..0));
                 notes.entry(id).or_insert_with(|| { order.push(range.clone()); (next, range) });
@@ -160,8 +164,12 @@ fn notes(document: &Document) -> Notes {
 
 impl<'a> Setting<'a> {
     pub fn new(document: &'a Document, sheet: Sheet, size: Size<'a>) -> Self { Self::of(document, sheet, size, Known::new(document)) }
-    pub fn of(document: &'a Document, sheet: Sheet, size: Size<'a>, known: Known) -> Self { let Known { numbers, notes, hyphens, hands } = known; Self { document, sheet, size, numbers, notes, hyphens, hands } }
+    pub fn of(document: &'a Document, sheet: Sheet, size: Size<'a>, known: Known) -> Self { let Known { numbers, notes, hyphens, hands, ends, rooms } = known; Self { document, sheet, size, numbers, notes, hyphens, hands, ends, rooms, shows: Shows::default() } }
+    /// The room of its heads and feet found out.
+    pub fn roomed(mut self, fonts: &mut Fonts) -> Self { self.rooms = Rooms::new(&self, fonts); self }
+    /// How high the text of every page can be at the least.
+    pub fn high(&self) -> i32 { self.rooms.high(&self.sheet, &self.ends) }
 
-    /// The parts of the document that are pages' text: all but the notes.
+    /// Whether a paragraph is a part of a note.
     pub fn is_note(&self, nth: usize) -> bool { matches!(self.document.paragraphs[nth].within.first(), Some(Frame::Note(_))) }
 }

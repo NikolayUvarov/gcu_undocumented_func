@@ -4,6 +4,7 @@ use super::tabs::{self, Tab, Track, ENDLESS};
 use super::*;
 use crate::changes::HUES;
 use crate::stops::Lead;
+use alloc::string::String;
 use alloc::vec::Vec;
 use mind::breaking::{cuts, even, filled, spread, sure, wide, Cut, Measured, Room, Words};
 use mind::faces::{Fonts, Set, Shape, Way};
@@ -39,7 +40,8 @@ pub struct Line { pub from: usize, pub to: usize, pub x: i32, pub wide: i32, pub
 pub struct Stand { pub x: i32, pub wide: i32, pub left: i32, pub right: i32, pub first: i32 }
 
 /// A paragraph's characters, which are not all of those in the document: `at` says at which byte of its text each stands.
-pub struct Text { pub paragraph: usize, /** The bytes of its text. */ pub bytes: usize, pub style: Style, pub fixed: bool, pub chars: Vec<char>, pub at: Vec<u32>, /** Characters with something unseen before them, and the byte that begins at. */ pub begins: Vec<(usize, u32)>, after: u32, dresses: Vec<(usize, Dress)>, /** Some of its words have letters or a size of their own. */ varied: bool, pub pictures: Vec<Shown>, /** Those among its characters, each as it is on its line. */ pub tabs: Vec<Tab>, /** The notes named, and by which character. */ pub notes: Vec<(usize, Id)>, pub lines: Vec<Line>, pub stand: Stand, /** The glyphs its lines were made of. */ sets: Vec<Set> }
+#[derive(Clone)]
+pub struct Text { /** It stands in the head or the foot of pages. */ end: bool, /** The places of the page's number and of how many there are, where they were not known. */ pub counts: Vec<(usize, Count)>, /** How its lines stand. */ align: Align, pub paragraph: usize, /** The bytes of its text. */ pub bytes: usize, pub style: Style, pub fixed: bool, pub chars: Vec<char>, pub at: Vec<u32>, /** Characters with something unseen before them, and the byte that begins at. */ pub begins: Vec<(usize, u32)>, after: u32, dresses: Vec<(usize, Dress)>, /** Some of its words have letters or a size of their own. */ varied: bool, pub pictures: Vec<Shown>, /** Those among its characters, each as it is on its line. */ pub tabs: Vec<Tab>, /** The notes named, and by which character. */ pub notes: Vec<(usize, Id)>, pub lines: Vec<Line>, pub stand: Stand, /** The glyphs its lines were made of. */ sets: Vec<Set> }
 
 impl Text {
     /// `room`: how wide it may be, which a picture is made to fit in.
@@ -47,7 +49,7 @@ impl Text {
         let paragraph = &set.document.paragraphs[nth];
         let style = Style::of(&set.document.styles, paragraph, small);
         let count = paragraph.text().len();
-        let mut text = Self { paragraph: nth, bytes: count, style, fixed: paragraph.kind == Kind::Code, chars: Vec::with_capacity(count), at: Vec::with_capacity(count), begins: Vec::new(), after: 0, dresses: Vec::new(), varied: false, pictures: Vec::new(), tabs: Vec::new(), notes: Vec::new(), lines: Vec::new(), stand: Stand::default(), sets: Vec::new() };
+        let mut text = Self { end: crate::ends::of(paragraph).is_some(), counts: Vec::new(), align: Align::Own, paragraph: nth, bytes: count, style, fixed: paragraph.kind == Kind::Code, chars: Vec::with_capacity(count), at: Vec::with_capacity(count), begins: Vec::new(), after: 0, dresses: Vec::new(), varied: false, pictures: Vec::new(), tabs: Vec::new(), notes: Vec::new(), lines: Vec::new(), stand: Stand::default(), sets: Vec::new() };
         let mut tags = 0;
         for (range, mut look) in paragraph.rich.spans() {
             look.marks |= tags;
@@ -65,6 +67,10 @@ impl Text {
                     dress = text.raised(dress, text.size_of(look));
                 }
                 Some(Thing::Kept(kept)) if kept.stands == Stands::Words => text.push(&kept.words, at),
+                Some(Thing::Count(count)) => match set.shows.of(*count) {
+                    Some(number) => text.push(&alloc::format!("{number}"), at),
+                    None => { if !text.end { text.counts.push((text.chars.len(), *count)); } text.push("…", at); }
+                },
                 Some(Thing::Tag(tag)) => match does(tag) { Some(Does::Break) => text.add(HARD, at), Some(Does::Begins(mark)) => tags |= mark, Some(Does::Ends(mark)) => tags &= !mark, None => {} },
                 // What a page has no place for: shapes, places of comments.
                 Some(Thing::Kept(_) | Thing::Spot(_)) => {}
@@ -164,7 +170,7 @@ impl Text {
         let own = (w as i64 * POINT as i64 * 3 / 4, h as i64 * POINT as i64 * 3 / 4);
         let own = if width > 0 { let wide = set.sheet.wide() as i64 * width as i64 / 100; (wide, own.1 * wide / own.0.max(1)) } else { own };
         // It is no higher than a page with a line of text on it.
-        let most = (room.max(1) as usize, (set.sheet.high() - 2 * self.style.size as i32 * PIXEL).max(POINT) as usize);
+        let most = (room.max(1) as usize, (if self.end { margins::most(&set.sheet) } else { set.high() } - 2 * self.style.size as i32 * PIXEL).max(POINT) as usize);
         let (wide, high) = picture::shrunk((own.0.max(1) as usize, own.1.max(1) as usize), most);
         self.hole(at);
         self.pictures.push(Shown { at: self.chars.len(), wide: wide as i32, high: high as i32, thing });
@@ -299,11 +305,35 @@ impl Text {
                 range = from..part.end.min(from + long);
             }
         }
-        (self.lines, self.sets, self.tabs) = (lines, kept, tabs);
+        (self.lines, self.sets, self.tabs, self.align) = (lines, kept, tabs, align);
     }
 
     // Where the writer ended a line there is an end of words too.
     fn ends(&self, lines: &mut [Line], at: usize) { if at < self.chars.len() { if let Some(line) = lines.last_mut() { line.spaced = true; } } }
+
+    /// The same lines with the numbers among their words, which are known once the page is made.
+    pub fn numbered(&self, set: &Setting, fonts: &mut Fonts) -> Self {
+        let signs: Vec<(usize, String)> = self.counts.iter().filter_map(|&(at, count)| Some((at, alloc::format!("{}", set.shows.of(count)?)))).collect();
+        let to = |at: usize| at + signs.iter().take_while(|sign| sign.0 < at).map(|sign| sign.1.len() - 1).sum::<usize>();
+        let mut other = Self { counts: Vec::new(), chars: Vec::new(), at: Vec::new(), sets: Vec::new(), ..self.clone() };
+        for (nth, (&c, &byte)) in self.chars.iter().zip(&self.at).enumerate() {
+            match signs.iter().find(|sign| sign.0 == nth) { Some(sign) => for c in sign.1.chars() { other.chars.push(c); other.at.push(byte); }, None => { other.chars.push(c); other.at.push(byte); } }
+        }
+        for one in &mut other.begins { one.0 = to(one.0); }
+        for one in &mut other.dresses { one.0 = to(one.0); }
+        for one in &mut other.notes { one.0 = to(one.0); }
+        for one in &mut other.pictures { one.at = to(one.at); }
+        for one in &mut other.tabs { one.at = to(one.at); }
+        let part = match self.align { Align::Right => 1, Align::Centre => 2, _ => 0 };
+        for (nth, line) in self.lines.iter().enumerate() {
+            (other.lines[nth].from, other.lines[nth].to) = (to(line.from), to(line.to));
+            if part == 0 || !signs.iter().any(|sign| (line.from..line.to).contains(&sign.0)) { continue; }
+            let wide = |text: &Self, fonts: &mut Fonts| text.glyphs(&text.lines[nth], fonts).1.last().map_or(0, |set| set.x + set.advance);
+            let more = wide(&other, fonts) - wide(self, fonts);
+            other.lines[nth].x = (line.x - more / part).max(0);
+        }
+        other
+    }
 
     /// The characters of a line, with a hyphen if one ends it, and their glyphs from the line's beginning on.
     pub fn glyphs(&self, line: &Line, fonts: &mut Fonts) -> (Vec<char>, Vec<Set>) {

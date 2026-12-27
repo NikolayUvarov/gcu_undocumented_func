@@ -182,7 +182,7 @@ const ROWS: [&str; 7] = ["w:ins", "w:del", "w:cellIns", "w:cellDel", "w:cellMerg
 /// Whether two paragraphs stand in the same cell or note, or both in none.
 pub fn together(a: &Paragraph, b: &Paragraph) -> bool { let (one, other) = (caged(a), caged(b)); one == other && shared(&a.within, &b.within) >= one }
 /// How many of its containers a paragraph's cell or note takes.
-pub fn caged(p: &Paragraph) -> usize { p.within.iter().rposition(|frame| matches!(frame, Frame::Cell(_) | Frame::Note(_))).map_or(0, |depth| depth + 1) }
+pub fn caged(p: &Paragraph) -> usize { p.within.iter().rposition(|frame| matches!(frame, Frame::Cell(_) | Frame::Note(_) | Frame::End(_))).map_or(0, |depth| depth + 1) }
 
 /// The rows of tables that go: their paragraphs, and their numbers in each table.
 #[derive(Default)]
@@ -347,7 +347,7 @@ pub fn accepted(mut of: Document) -> Document {
     let count = of.paragraphs.len();
     let (_, mut paragraphs, _) = settled(&mut of, &mut Judge::new(true, true), Place::default(), Place { paragraph: count, at: 0 }, Place::default());
     paragraphs = without_notes(&of, paragraphs);
-    if paragraphs.is_empty() { paragraphs.push(Paragraph::default()); }
+    crate::ends::bodied(&mut paragraphs);
     of.paragraphs = paragraphs;
     of
 }
@@ -392,7 +392,7 @@ impl Editor {
         match next { Some(one) => Some((*one, false)), None => (if back { all.last() } else { all.first() }).map(|one| (*one, true)) }
     }
     /// A place there is: the end of the last paragraph for the beginning of one after it.
-    pub fn placed(&self, place: Place) -> Place { if place.paragraph < self.document.paragraphs.len() { place } else { self.end() } }
+    pub fn placed(&self, place: Place) -> Place { if place.paragraph < self.document.paragraphs.len() { place } else { self.outmost() } }
 
     fn settle_between(&mut self, from: Place, to: Place, accept: bool, all: bool) { let cursor = self.cursor(); self.judged(Judge::new(accept, all), from, to, cursor); }
     /// What one of this name put in and took out again between two places goes; `place`: where the cursor stood then.

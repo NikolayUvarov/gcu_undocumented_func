@@ -79,6 +79,8 @@ mod comments;
 mod containers;
 #[path = "../write/src/paper.rs"]
 mod paper;
+#[path = "../write/src/ends.rs"]
+mod ends;
 #[path = "../write/src/stops.rs"]
 mod stops;
 #[path = "../write/src/styles.rs"]
@@ -157,14 +159,18 @@ fn made(document: &Document, load: printed::Load) -> (Vec<u8>, usize, Left) {
     (out, pages, paper.left)
 }
 
-/// The words that pages show of a document, a paragraph a line, without the signs of items and notes.
+/// What stands for the page's number and for how many pages there are among the words that are wanted.
+const COUNTS: [char; 2] = ['\u{E000}', '\u{E001}'];
+/// The words that pages show of a document's text, a paragraph a line, without the signs of items and notes.
 fn words_of(document: &Document, load: printed::Load) -> String {
     let paper = printed::Paper::new(document, load);
     let size = |from: &str| paper.size(from);
     let set = pages::Setting::new(document, pages::Sheet::default(), &size);
     let mut out = String::new();
-    for nth in (0..document.paragraphs.len()).filter(|&nth| !pages::flow::unseen(&document.paragraphs[nth]) && (!set.is_note(nth) || set.notes.values().any(|note| note.1.contains(&nth)))) {
-        out.extend(pages::text::Text::new(&set, nth, false, 1 << 19).chars.iter().filter(|&&c| c != OBJECT));
+    for nth in (0..document.paragraphs.len()).filter(|&nth| !pages::flow::unseen(&document.paragraphs[nth]) && ends::of(&document.paragraphs[nth]).is_none() && (!set.is_note(nth) || set.notes.values().any(|note| note.1.contains(&nth)))) {
+        let mut text = pages::text::Text::new(&set, nth, false, 1 << 19);
+        for (at, count) in core::mem::take(&mut text.counts) { text.chars[at] = COUNTS[count as usize]; }
+        out.extend(text.chars.iter().filter(|&&c| c != OBJECT));
         out.push('\n');
     }
     out
@@ -361,6 +367,13 @@ fn a_document_becomes_pages() {
     assert_eq!(heads, [("Страница и её части".into(), 0, 0), ("Another part".into(), 1, 0), ("Third".into(), 2, 1)]);
     assert_eq!((told.book.told("Title"), told.book.told("Producer"), told.book.told("CreationDate")), ("Страница и её части".into(), "MIND write".into(), "D:20261226010101".into()));
 }
+/// Whether words are those that are wanted, a number of the page being any that there is.
+fn said(words: &str, wanted: &str, count: usize) -> bool {
+    let Some(at) = wanted.find(COUNTS) else { return words == wanted };
+    let (Some(rest), Some(sign)) = (words.strip_prefix(&wanted[..at]), wanted[at..].chars().next()) else { return false };
+    let digits = rest.chars().take_while(|c| c.is_ascii_digit()).count();
+    (1..=digits).any(|to| rest[..to].parse().is_ok_and(|number: usize| if sign == COUNTS[0] { (1..=count).contains(&number) } else { number == count }) && said(&rest[to..], &wanted[at + sign.len_utf8()..], count))
+}
 /// What is wrong with the pages of a document: words that are lost or in another order, or letters outside of the margins.
 fn wrong(document: &Document) -> Option<String> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unlike(document))).unwrap_or_else(|why| Some(why.downcast_ref::<String>().cloned().unwrap_or_else(|| "a panic".into())))
@@ -373,10 +386,15 @@ fn unlike(document: &Document) -> Option<String> {
     told.elements();
     let bare = |text: &str| text.chars().filter(|&c| !c.is_whitespace() && !shape::unseen(c)).collect::<String>();
     let (words, wanted) = (bare(&told.said), bare(&words_of(document, &cat)));
-    if words != wanted { return Some(format!("{words:?}, not {wanted:?}")); }
+    if !said(&words, &wanted, count) { return Some(format!("{words:?}, not {wanted:?}")); }
     let sheet = pages::Sheet::of(&document.paper);
     let point = |n: i32| n as f32 / pages::POINT as f32;
     if let Some(page) = told.book.pages.iter().find(|page| { let (wide, high) = page.size(); (wide as f32 - point(sheet.width)).abs() > 0.01 || (high as f32 - point(sheet.height)).abs() > 0.01 }) { return Some(format!("a sheet of {:?} points on {:?}", page.size(), document.paper)); }
+    // A head or a foot stands nearer to the sheet's edge than the text.
+    let own = ends::Ends::new(document);
+    let has = |foot: bool| [None, Some(1), Some(2)].into_iter().any(|page| own.on(page, foot).is_some());
+    let upper = point(if has(false) { sheet.top.min(sheet.ends[0]) } else { sheet.top });
+    let lower = point(sheet.number().unwrap_or(sheet.height - sheet.bottom).max(if has(true) { sheet.height - sheet.ends[1] } else { 0 }));
     // A list or a table in one of several columns, or on a narrow sheet, may be left with less room than a letter takes.
     let deep = point(sheet.width - sheet.left - sheet.right) < 100.0 || document.paragraphs.iter().any(|p| p.within.iter().position(|frame| matches!(frame, Frame::Cell(_))).is_some_and(|at| at + 1 < p.within.len()));
     // A table by itself may stand out into the margins, up to half a centimetre from the paper's edge.
@@ -391,7 +409,7 @@ fn unlike(document: &Document) -> Option<String> {
             let (left, right) = if out { (left.min(14.0), right.max(point(sheet.width) - 14.0)) } else { (left, right) };
             // A letter at a line's end stands a little nearer to the space after it than its width says; that of a mark over a
             // letter is not its own.
-            if !letter.c.is_whitespace() && !matches!(letter.c, '\u{300}'..='\u{36F}') && (x < left || end > right || y < point(sheet.top) - 1.0 || y > point(sheet.number().unwrap_or(sheet.height - sheet.bottom)) + 0.1 + big) { return Some(format!("{:?} on page {} at {x}..{end}, {y}", letter.c, nth + 1)); }
+            if !letter.c.is_whitespace() && !matches!(letter.c, '\u{300}'..='\u{36F}') && (x < left || end > right || y < upper - 1.0 || y > lower + 0.1 + big) { return Some(format!("{:?} on page {} at {x}..{end}, {y}", letter.c, nth + 1)); }
         }
     }
     None

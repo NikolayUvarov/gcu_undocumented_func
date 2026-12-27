@@ -4,6 +4,7 @@
 use crate::changes::plain;
 use crate::containers::{adopted, begins, whole, List};
 use crate::doc::*;
+use crate::ends;
 use crate::paper::Paper;
 use crate::stops::{self, Stop, Stops};
 use crate::styles::{allowed, next_size, sort, Says, Styles};
@@ -133,6 +134,8 @@ impl Editor {
     // --- Where one is ---
 
     pub fn cursor(&self) -> Place { self.selected.cursor }
+    /// Where what is selected begins or would begin.
+    pub fn anchor(&self) -> Place { self.selected.anchor.unwrap_or(self.selected.cursor) }
     pub fn here(&self) -> &Paragraph { &self.document.paragraphs[self.selected.cursor.paragraph] }
     /// The ends of what is selected, the first one first.
     pub fn selection(&self) -> Option<(Place, Place)> {
@@ -146,7 +149,7 @@ impl Editor {
             None => self.selected.cursor.paragraph..self.selected.cursor.paragraph + 1,
         }
     }
-    pub fn end(&self) -> Place { let last = self.document.paragraphs.len() - 1; Place { paragraph: last, at: self.document.paragraphs[last].text().len() } }
+    pub fn end(&self) -> Place { let last = ends::last(&self.document.paragraphs); Place { paragraph: last, at: self.document.paragraphs[last].text().len() } }
 
     /// The cursor goes to a place; `select`: what lies between is selected.
     pub fn go(&mut self, to: Place, select: bool) {
@@ -160,20 +163,34 @@ impl Editor {
         self.how = How::Other;
     }
     pub fn select(&mut self, from: Place, to: Place) { self.go(from, false); self.go(to, true); }
-    /// All but what the file says of itself.
-    pub fn select_all(&mut self) { let (from, end) = (self.start(), self.end()); self.select(from, end); }
-    pub fn start(&self) -> Place { Place { paragraph: usize::from(self.document.paragraphs[0].kind == Kind::Matter && self.document.paragraphs.len() > 1), at: 0 } }
+    /// The end of the last paragraph, whatever it stands in.
+    pub fn outmost(&self) -> Place { let last = self.document.paragraphs.len() - 1; Place { paragraph: last, at: self.document.paragraphs[last].text().len() } }
+    /// All but what the file says of itself and its heads and feet; in one of these, all of it.
+    pub fn select_all(&mut self) {
+        let (mut from, mut end) = (self.start(), self.end());
+        if let Some(own) = ends::of(self.here()) {
+            let (at, all) = (self.selected.cursor.paragraph, &self.document.paragraphs);
+            let same = |p: &&Paragraph| ends::of(p) == Some(own);
+            let (first, last) = (at - all[..at].iter().rev().take_while(same).count(), at + all[at..].iter().take_while(same).count() - 1);
+            (from, end) = (Place { paragraph: first, at: 0 }, Place { paragraph: last, at: all[last].text().len() });
+        }
+        self.select(from, end);
+    }
+    /// The first place of the text: no head and no foot of pages is there.
+    pub fn first(&self) -> Place { Place { paragraph: self.document.paragraphs.iter().position(|p| ends::of(p).is_none()).unwrap_or(0), at: 0 } }
+    pub fn start(&self) -> Place { let all = &self.document.paragraphs; Place { paragraph: all.iter().position(|p| p.kind != Kind::Matter && ends::of(p).is_none()).unwrap_or(0), at: 0 } }
 
-    /// The place a character or a word away.
+    /// The place a character or a word away; it is in the text, or in the same head or foot of pages.
     pub fn beside(&self, from: Place, back: bool, word: bool) -> Place {
-        let text = self.document.paragraphs[from.paragraph].text();
+        let all = &self.document.paragraphs;
+        let (text, own) = (all[from.paragraph].text(), ends::of(&all[from.paragraph]));
+        let same = |p: &Paragraph| ends::of(p) == own;
         if back {
             if from.at > 0 { return Place { at: if word { word_before(text, from.at) } else { before(text, from.at) }, ..from }; }
-            let Some(paragraph) = from.paragraph.checked_sub(1) else { return from };
-            return Place { paragraph, at: self.document.paragraphs[paragraph].text().len() };
+            return all[..from.paragraph].iter().rposition(same).map_or(from, |paragraph| Place { paragraph, at: all[paragraph].text().len() });
         }
         if from.at < text.len() { return Place { at: if word { word_after(text, from.at) } else { after(text, from.at) }, ..from }; }
-        if from.paragraph + 1 < self.document.paragraphs.len() { Place { paragraph: from.paragraph + 1, at: 0 } } else { from }
+        all[from.paragraph + 1..].iter().position(same).map_or(from, |away| Place { paragraph: from.paragraph + 1 + away, at: 0 })
     }
     /// The word at a place, or what stands there.
     pub fn word_at(&self, place: Place) -> (Place, Place) {
@@ -225,6 +242,13 @@ impl Editor {
                 self.lay(nth..nth + 1, alloc::vec![other]);
                 self.selected = selected;
             }
+        }
+        // Heads and feet alone are no document.
+        if ends::alone(&self.document.paragraphs) {
+            let (at, mut selected) = (usize::from(self.document.paragraphs[0].kind == Kind::Matter), self.selected);
+            self.lay(at..at, alloc::vec![Paragraph::default()]);
+            for place in core::iter::once(&mut selected.cursor).chain(selected.anchor.as_mut()) { place.paragraph += usize::from(place.paragraph >= at); }
+            self.selected = selected;
         }
         self.left = self.selected;
         if let Some(change) = self.done.last_mut().filter(|change| change.step == self.step) { change.after = self.selected; }
@@ -364,7 +388,7 @@ impl Editor {
                     paragraph.origin = None;
                     for run in &mut paragraph.rich.runs { thing(&mut run.look.link); thing(&mut run.look.object); thing(&mut run.look.said); thing(&mut run.look.change); }
                     thing(&mut paragraph.end);
-                    for frame in &mut paragraph.within { match frame { Frame::Quote(id) => *id += more, Frame::Item(item) => { item.list += more; item.item += more; } Frame::Cell(cell) => { cell.table += more; thing(&mut cell.spread); } Frame::Note(id) => thing(id) } }
+                    for frame in &mut paragraph.within { match frame { Frame::Quote(id) => *id += more, Frame::Item(item) => { item.list += more; item.item += more; } Frame::Cell(cell) => { cell.table += more; thing(&mut cell.spread); } Frame::Note(id) => thing(id), Frame::End(_) => {} } }
                 }
             }
             document.own |= own;
@@ -587,7 +611,7 @@ impl Editor {
             self.put_cursor(first, from.at);
             return;
         }
-        let cages = |p: &Paragraph| p.within.iter().copied().enumerate().filter(|(_, frame)| matches!(frame, Frame::Cell(_) | Frame::Note(_))).collect::<Vec<_>>();
+        let cages = |p: &Paragraph| p.within.iter().copied().enumerate().filter(|(_, frame)| matches!(frame, Frame::Cell(_) | Frame::Note(_) | Frame::End(_))).collect::<Vec<_>>();
         let (a, b) = (cages(&paragraphs[first]), cages(&paragraphs[last]));
         let tail = paragraphs[last].rich.part(to.at..paragraphs[last].text().len());
         if a.len() == b.len() && a.iter().zip(&b).all(|(a, b)| a.1.joins(&b.1)) {
@@ -686,12 +710,12 @@ impl Editor {
 
     // Whether two paragraphs stand in the same cell or note, or both in none.
     fn together(&self, a: usize, b: usize) -> bool {
-        let cage = |at: usize| self.document.paragraphs[at].within.iter().rposition(|frame| matches!(frame, Frame::Cell(_) | Frame::Note(_))).map_or(0, |depth| depth + 1);
+        let cage = |at: usize| self.document.paragraphs[at].within.iter().rposition(|frame| matches!(frame, Frame::Cell(_) | Frame::Note(_) | Frame::End(_))).map_or(0, |depth| depth + 1);
         let (one, other) = (cage(a), cage(b));
         one == other && shared(&self.document.paragraphs[a].within, &self.document.paragraphs[b].within) >= one
     }
     // Whether a paragraph can go without a cell or a note being left with none.
-    fn alone(&self, nth: usize) -> bool { !self.here().within.iter().any(|frame| matches!(frame, Frame::Cell(_) | Frame::Note(_))) && self.document.paragraphs.len() > 1 && nth < self.document.paragraphs.len() }
+    fn alone(&self, nth: usize) -> bool { !self.here().within.iter().any(|frame| matches!(frame, Frame::Cell(_) | Frame::Note(_) | Frame::End(_))) && self.document.paragraphs.iter().filter(|p| ends::of(p).is_none()).nth(1).is_some() && nth < self.document.paragraphs.len() }
 
     // The paragraph after this one is joined to it; `back`: from there.
     fn next_joined(&mut self, nth: usize, back: bool) -> Done {

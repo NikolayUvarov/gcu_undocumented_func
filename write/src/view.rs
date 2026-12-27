@@ -159,7 +159,7 @@ impl View {
             let row = &laid.rows[to.1];
             if row.part_at(x).is_some_and(|part| !part.below) { break row.place_of(x); }
         };
-        let place = place.map_or(if by.abs() == 1 { cursor } else if by < 0 { Place::default() } else { editor.end() }, |(paragraph, at)| Place { paragraph, at });
+        let place = place.map_or(if by.abs() == 1 { cursor } else if by < 0 { Place::default() } else { editor.outmost() }, |(paragraph, at)| Place { paragraph, at });
         self.wished = Some((place, x));
         place
     }

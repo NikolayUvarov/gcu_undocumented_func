@@ -32,7 +32,7 @@ pub fn siblings(paragraphs: &[Paragraph], range: Range<usize>, depth: usize) -> 
         let sort = match frame {
             None => match first.kind { Kind::Body | Kind::Title => Sort::Body, Kind::Heading(_) => Sort::Heading, Kind::Code => Sort::Code, Kind::Rule => Sort::Rule, Kind::Html | Kind::Matter | Kind::Kept => Sort::Html },
             Some(Frame::Quote(_)) => Sort::Quote,
-            Some(Frame::Note(_)) => Sort::Note,
+            Some(Frame::Note(_) | Frame::End(_)) => Sort::Note,
             Some(Frame::Cell(_)) => Sort::Table,
             Some(Frame::Item(item)) => if item.from.is_none_or(|from| from == 1) && !(first.within.len() == depth + 1 && first.kind == Kind::Body && first.text().is_empty() && item.ticked.is_none()) { Sort::List } else { Sort::Late },
         };
@@ -90,8 +90,8 @@ pub fn simple(document: &Document, paragraphs: &[Paragraph], range: Range<usize>
 pub fn own(document: &Document) -> bool {
     let paragraphs = &document.paragraphs;
     if document.recording || document.paper != Paper::default() || document.styles != Styles::default() || !standing(document).is_empty() || any(document) { return true; }
-    let looks = |rich: &Rich| rich.runs.iter().any(|run| run.look.marks & (UNDERLINE | RAISED | LOWERED) != 0 || dressed(&run.look) || matches!(document.get(run.look.object), Some(Thing::Image { width: 1.., .. })));
-    paragraphs.iter().any(|p| p.kind == Kind::Title || p.within.iter().any(|frame| matches!(frame, Frame::Cell(cell) if cell.spread != 0)) || p.align != Align::Own || p.page || p.own != Says::default() || p.stops.is_some() || (!p.raw() && looks(&p.rich))) || !tables(document, paragraphs, 0..paragraphs.len(), 0)
+    let looks = |rich: &Rich| rich.runs.iter().any(|run| run.look.marks & (UNDERLINE | RAISED | LOWERED) != 0 || dressed(&run.look) || matches!(document.get(run.look.object), Some(Thing::Image { width: 1.., .. } | Thing::Count(_))));
+    paragraphs.iter().any(|p| p.kind == Kind::Title || crate::ends::of(p).is_some() || p.within.iter().any(|frame| matches!(frame, Frame::Cell(cell) if cell.spread != 0)) || p.align != Align::Own || p.page || p.own != Says::default() || p.stops.is_some() || (!p.raw() && looks(&p.rich))) || !tables(document, paragraphs, 0..paragraphs.len(), 0)
 }
 
 fn tables(document: &Document, paragraphs: &[Paragraph], range: Range<usize>, depth: usize) -> bool {
@@ -168,10 +168,22 @@ pub fn settled(document: &Document) -> Document {
     }
     for paragraph in &mut other.paragraphs { usual::bare(&other.styles, paragraph); }
     other.own = document.own || own(&other);
+    // There the name of a note may be that of a head or a foot of pages.
+    if other.own {
+        let notes = |other: &Document| other.things.iter().filter_map(|thing| match thing { Thing::Note(name) => Some(crate::inline::folded(name)), _ => None }).collect::<alloc::collections::BTreeSet<_>>();
+        for nth in 0..other.things.len() {
+            let Thing::Note(name) = &other.things[nth] else { continue };
+            if crate::ends::End::named(name).is_none() { continue; }
+            let there = notes(&other);
+            let new = core::iter::once(alloc::format!("{name}-note")).chain((2..).map(|nth| alloc::format!("{name}-note-{nth}"))).find(|new| !there.contains(&crate::inline::folded(new)));
+            if let Some(new) = new { other.things[nth] = Thing::Note(new); }
+        }
+    }
     // Nor to say that words were moved: they were put in, or taken out.
     for thing in &mut other.things { if let Thing::Change(change) = thing { for hand in [&mut change.came, &mut change.gone].into_iter().flatten() { hand.moved = false; } } }
     // An empty paragraph at the end, where one would go on typing, is not a part of the file.
-    while other.paragraphs.last().is_some_and(|p| *p == Paragraph::default()) { other.paragraphs.pop(); }
+    while !other.paragraphs.is_empty() { let last = crate::ends::last(&other.paragraphs); if other.paragraphs[last] != Paragraph::default() { break; } other.paragraphs.remove(last); }
+    if other.paragraphs.iter().any(|p| crate::ends::of(p).is_some()) { crate::ends::bodied(&mut other.paragraphs); }
     let count = other.paragraphs.len();
     let said = standing(&other);
     let mut lines = alloc::vec![false; count];

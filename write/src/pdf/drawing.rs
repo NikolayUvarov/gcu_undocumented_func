@@ -94,10 +94,12 @@ impl<'a, 'f> Drawing<'a, 'f> {
     pub fn page(&mut self, page: &Page) -> Result<(), String> {
         let sheet = self.set.sheet;
         let mut to = Canvas { number: self.file.number(), high: sheet.height, boxes: Vec::new(), lines: String::new(), leads: String::new(), over: String::new(), mark: None, texts: false, ink: None, font: None, elements: Vec::new(), notes: Vec::new(), shown: BTreeSet::new() };
-        for (nth, (y, piece)) in page.pieces.iter().enumerate() { self.piece(&mut to, sheet.left, sheet.top + y, piece, nth < page.again)?; }
-        if let Some(y) = page.line { to.fill(sheet.left, sheet.top + y, sheet.wide() / 3, POINT / 2, BAR); }
-        for (y, piece) in &page.notes { self.piece(&mut to, sheet.left, sheet.top + y, piece, false)?; }
-        if let Some(down) = sheet.number().filter(|_| self.numbered) {
+        for (nth, (y, piece)) in page.pieces.iter().enumerate() { self.piece(&mut to, sheet.left, page.top + y, piece, nth < page.again)?; }
+        if let Some(y) = page.line { to.fill(sheet.left, page.top + y, sheet.wide() / 3, POINT / 2, BAR); }
+        for (y, piece) in &page.notes { self.piece(&mut to, sheet.left, page.top + y, piece, false)?; }
+        // What stands in the margins is no part of the text that is read out.
+        for (y, piece) in &page.ends { self.piece(&mut to, sheet.left, *y, piece, true)?; }
+        if let Some(down) = sheet.number().filter(|_| self.numbered && page.counted(self.set)) {
             let (text, way) = (format!("{}", page.number), Way { size: NUMBER, ..Style::body(self.set.document).way() });
             let chars: Vec<char> = text.chars().collect();
             let wide = self.fonts.set(&chars, &|_| way).1;

@@ -103,6 +103,9 @@ impl<'a> Writer<'a> {
         let mut blocks = siblings(&of.paragraphs, 0..of.paragraphs.len(), 0);
         let matter = blocks.first().filter(|_| of.paragraphs[0].kind == Kind::Matter).cloned();
         if matter.is_some() { blocks.remove(0); }
+        // A document of heads and feet alone: that its text is empty is not said.
+        let mut text = blocks.iter().enumerate().filter(|(_, block)| crate::ends::of(&of.paragraphs[block.range.start]).is_none());
+        if let (Some((at, _)), None) = (text.next().filter(|(_, block)| of.paragraphs[block.range.start] == Paragraph::default() && block.range.len() == 1), text.next()) { if blocks.len() > 1 { blocks.remove(at); } }
         let stays = of.own == self.source.own && of.recording == self.source.recording && of.paper == self.source.paper && of.styles == self.source.styles;
         let mut ours = format!("write: {FORMAT}{}", if of.recording { " recording" } else { "" });
         if of.paper != Paper::default() { ours.push(' '); ours.push_str(&of.paper.said()); }
@@ -197,7 +200,7 @@ impl<'a> Writer<'a> {
             }
             Sort::Quote => { let outer = self.enter("> ", "> "); self.blocks(range, depth + 1, true, None, 0); self.leave(outer); }
             Sort::Note => {
-                let name = match of.paragraphs[range.start].within.get(depth) { Some(Frame::Note(id)) => match of.get(*id) { Some(Thing::Note(name)) => name.as_str(), _ => "" }, _ => "" };
+                let name = match of.paragraphs[range.start].within.get(depth) { Some(Frame::End(end)) => end.name(), Some(Frame::Note(id)) => match of.get(*id) { Some(Thing::Note(name)) => name.as_str(), _ => "" }, _ => "" };
                 let outer = self.enter(&format!("[^{name}]: "), "    ");
                 self.blocks(range, depth + 1, true, None, 0);
                 self.leave(outer);
@@ -540,6 +543,7 @@ impl<'a> Emit<'a> {
                 format!("![{}]({}{}){}", inner.out, destination(from, cell), title(more, cell), if *width > 0 { format!("{{width={width}%}}") } else { String::new() })
             }
             Some(Thing::Note(name)) => format!("[^{name}]"),
+            Some(Thing::Count(count)) => format!("[#]{}", attributes::counted(*count)),
             Some(Thing::Tag(tag)) => if cell { tag.replace('|', "\\|") } else { tag.clone() },
             // As the file had it, or its words written anew.
             Some(Thing::Kept(kept)) if kept.what == COMMENT => {

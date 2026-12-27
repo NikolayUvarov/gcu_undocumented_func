@@ -100,6 +100,8 @@ impl Screen {
         desk.works(&self.editor).or(if desk.main.complete && !whole { Some(true) } else { None })
     }
 
+    /// The page the cursor is on, from 1 on, where pages are shown.
+    pub(crate) fn page(&mut self) -> Option<usize> { if self.pages() { self.desk.as_mut()?.number(&self.editor).0 } else { None } }
     /// The page the cursor is on and how many there are, for a person or for the log.
     pub(crate) fn page_in_words(&mut self, log: bool) -> String {
         let Some(desk) = &mut self.desk else { return String::from(if log { "VIEW=PAGES" } else { "" }) };
@@ -180,7 +182,7 @@ impl Screen {
     }
 
     /// The place under the mouse.
-    pub(crate) fn sheet_place(&mut self) -> Option<Place> { let (x, y) = self.on_sheets(); self.desk.as_mut()?.place(&self.editor, x, y) }
+    pub(crate) fn sheet_place(&mut self, selects: bool) -> Option<Place> { let (x, y) = self.on_sheets(); let from = selects.then(|| self.editor.anchor()); self.desk.as_mut()?.place(&self.editor, x, y, from) }
 
     /// A press on something else than the text: the ruler, a handle of a picture, an item's box, a picture, or a line between a
     /// table's columns.
@@ -264,7 +266,9 @@ impl Screen {
             Held::Pull { went: true, .. } => Some(Outcome::Redraw),
             // A press alone: beside a line of a table the cursor goes there, on the ruler the numbers are asked for.
             Held::Pull { page: Some((x, y)), .. } => {
-                if let Some(place) = self.desk.as_mut().and_then(|desk| desk.place(&self.editor, x, y)) { self.editor.go(place, self.modifiers & MOD_SHIFT != 0); }
+                let selects = self.modifiers & MOD_SHIFT != 0;
+                let from = selects.then(|| self.editor.anchor());
+                if let Some(place) = self.desk.as_mut().and_then(|desk| desk.place(&self.editor, x, y, from)) { self.editor.go(place, selects); }
                 self.follows(false);
                 Some(Outcome::Redraw)
             }

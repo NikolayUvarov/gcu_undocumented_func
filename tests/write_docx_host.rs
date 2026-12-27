@@ -60,6 +60,8 @@ mod comments;
 mod containers;
 #[path = "../write/src/paper.rs"]
 mod paper;
+#[path = "../write/src/ends.rs"]
+mod ends;
 #[path = "../write/src/stops.rs"]
 mod stops;
 #[path = "../write/src/styles.rs"]
@@ -643,6 +645,8 @@ fn comments_of_dice_come_back() {
     let mut met = 0;
     for seed in 1..=rounds(1200) {
         let mut document = any(seed);
+        // Such a file is not given the heads and feet of pages yet.
+        if let Some(other) = ends::without(&document, &mut Vec::new()) { document = other; }
         // A comment stays in the text or in the note it begins in.
         comments::storied(&mut document, |_| false);
         let written = made(&document);
