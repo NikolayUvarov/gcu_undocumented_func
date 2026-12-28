@@ -23697,7 +23697,10 @@ def ladybird_check(args, disk, headless_only=False):
     js_bin = lbd_out / "js.elf"
     t262_bin = lbd_out / "test262-runner.elf"
     hlweb_bin = lbd_out / "headless-browser.elf"
-    if not (js_bin.is_file() and t262_bin.is_file() and hlweb_bin.is_file()):
+    m_abi = re.search(r"^\s*pub const ABI_VERSION:\s*u32\s*=\s*(\d+)\s*;", (ROOT / "common/abi.rs").read_text(), re.M)
+    repo_abi = m_abi.group(1) if m_abi else ""
+    stamped_abi = (lbd_out / ".abi_version").read_text().strip() if (lbd_out / ".abi_version").is_file() else ""
+    if not (js_bin.is_file() and t262_bin.is_file() and hlweb_bin.is_file() and stamped_abi == repo_abi):
         subprocess.run([str(ROOT / "ports/ladybird/build.sh"), args.arch], check=True)
     if not headless_only:
         shutil.copy2(js_bin, disk / "js.elf")

@@ -292,23 +292,44 @@ fn cached_ladybird_archive_builds_valid_mind_elfs() {
     let _ = fs::remove_dir_all(&tmp_extract);
     assert!(extract_ok.success(), "fetch.py clean extraction + 0001/0002/0003 patch application failed");
 
+    let abi_src = fs::read_to_string(root.join("common/abi.rs")).expect("read common/abi.rs");
+    let repo_abi = abi_src
+        .lines()
+        .find_map(|line| {
+            let trimmed = line.trim();
+            let rest = trimmed.strip_prefix("pub const ABI_VERSION: u32 =")?;
+            Some(rest.trim().trim_end_matches(';').trim().to_string())
+        })
+        .expect("parse ABI_VERSION from common/abi.rs");
+
     for arch in ["x86_64", "aarch64"] {
         let js_elf = root.join(format!("ports/target/ladybird/{arch}/js.elf"));
         let t262_elf = root.join(format!("ports/target/ladybird/{arch}/test262-runner.elf"));
         let headless_elf = root.join(format!("ports/target/ladybird/{arch}/headless-browser.elf"));
-        if !js_elf.is_file() || !t262_elf.is_file() || !headless_elf.is_file() {
+        let stamped_abi = fs::read_to_string(root.join(format!("ports/target/ladybird/{arch}/.abi_version")))
+            .unwrap_or_default();
+        let required_archives = [
+            "libladybird_mind_engine.a",
+            "libladybird_mind_engine_rust.a",
+            "libladybird_mind_imagedecoder.a",
+            "libladybird_mind_imagedecoder_rust.a",
+        ];
+        let archives_ok = required_archives
+            .iter()
+            .all(|a| root.join(format!("ports/target/ladybird/{arch}/{a}")).is_file());
+        if !js_elf.is_file()
+            || !t262_elf.is_file()
+            || !headless_elf.is_file()
+            || !archives_ok
+            || stamped_abi.trim() != repo_abi
+        {
             let status = Command::new(root.join("ports/ladybird/build.sh"))
                 .arg(arch)
                 .status()
                 .expect("run ports/ladybird/build.sh");
             assert!(status.success(), "ports/ladybird/build.sh {arch} failed");
         }
-        for archive_file in [
-            "libladybird_mind_engine.a",
-            "libladybird_mind_engine_rust.a",
-            "libladybird_mind_imagedecoder.a",
-            "libladybird_mind_imagedecoder_rust.a",
-        ] {
+        for archive_file in required_archives {
             let p = root.join(format!("ports/target/ladybird/{arch}/{archive_file}"));
             assert!(p.is_file(), "missing expected archive {}", p.display());
         }

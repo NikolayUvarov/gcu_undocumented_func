@@ -296,7 +296,16 @@ def run_suite(args) -> None:
     boot_efi = "EFI/BOOT/BOOTAA64.EFI" if arch == "aarch64" else "EFI/BOOT/BOOTX64.EFI"
     assert (image_dir / boot_efi).is_file(), f"missing built OS image at {image_dir / boot_efi}"
 
-    pkg_zip = Path(args.package_zip) if args.package_zip else (ROOT / f"ports/target/ladybird/{arch}/ladybird-1-{arch}.zip")
+    if args.package_zip:
+        pkg_zip = Path(args.package_zip)
+    else:
+        lbd_out = ROOT / f"ports/target/ladybird/{arch}"
+        pkg_zip = lbd_out / f"ladybird-1-{arch}.zip"
+        m_abi = re.search(r"^\s*pub const ABI_VERSION:\s*u32\s*=\s*(\d+)\s*;", (ROOT / "common/abi.rs").read_text(), re.M)
+        repo_abi = m_abi.group(1) if m_abi else ""
+        stamped_pkg = (lbd_out / ".pkg_abi_version").read_text().strip() if (lbd_out / ".pkg_abi_version").is_file() else ""
+        if not pkg_zip.is_file() or stamped_pkg != repo_abi:
+            subprocess.run([str(ROOT / "ports/ladybird/package/build_package.sh"), "--require-engine", arch], check=True)
     assert pkg_zip.is_file(), f"missing signed Ladybird package zip at {pkg_zip} (run ports/ladybird/package/build_package.sh {arch})"
     archive_bytes = pkg_zip.read_bytes()
     archive_sha = hashlib.sha256(archive_bytes).hexdigest()

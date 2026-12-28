@@ -341,6 +341,10 @@ build_arch() {
         -o "${headless_bin}"
     python3 -B "${TOOLCHAIN_DIR}/check_elf.py" --arch "${arch}" "${headless_bin}"
 
+    if [[ -n "${MIND_REPO_ABI_VERSION:-}" ]]; then
+        printf '%s\n' "${MIND_REPO_ABI_VERSION}" > "${out_dir}/.abi_version"
+    fi
+
     echo "[ladybird:${arch}] OK -> js.elf, test262-runner.elf, headless-browser.elf, libladybird_mind_engine.a, libladybird_mind_imagedecoder.a" >&2
 }
 

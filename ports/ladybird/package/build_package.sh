@@ -75,9 +75,18 @@ build_for_arch() {
     local helper_hdr="${PORTS_DIR}/posix/include/sys/mind_helper.h"
     local engine_lib="${out_dir}/libladybird_mind_engine.a"
     local imgdec_lib="${out_dir}/libladybird_mind_imagedecoder.a"
+    # shellcheck source=../../toolchain/_rust_env.sh
+    source "${TOOLCHAIN_DIR}/_rust_env.sh"
+
+    local engine_abi_stale=0
+    if [[ -n "${MIND_REPO_ABI_VERSION:-}" ]]; then
+        local stamped_eng=""
+        [[ -f "${out_dir}/.abi_version" ]] && stamped_eng="$(tr -d '[:space:]' < "${out_dir}/.abi_version" || true)"
+        [[ "${stamped_eng}" != "${MIND_REPO_ABI_VERSION}" ]] && engine_abi_stale=1
+    fi
 
     if [[ -f "${embed_hdr}" && -f "${helper_hdr}" ]]; then
-        if [[ ! -f "${engine_lib}" || ! -f "${imgdec_lib}" ]]; then
+        if [[ ! -f "${engine_lib}" || ! -f "${imgdec_lib}" || "${engine_abi_stale}" == "1" ]]; then
             echo "[ladybird-pkg:${arch}] invoking ports/ladybird/build.sh ${arch} for engine archives..." >&2
             "${PORT_DIR}/build.sh" "${arch}"
         fi
@@ -87,8 +96,6 @@ build_for_arch() {
         echo "[ladybird-pkg:${arch}] linking C++23 webcontent.elf (LibWeb/LibJS/Skia) and imagedecoder.elf..." >&2
         local sysroot_dir="${MIND_SYSROOT_ROOT:-${PORTS_DIR}/target/sysroot}/${arch}"
         local posix_staticlib="${PORTS_DIR}/posix/target/${arch}-unknown-mind/release/libmind_posix.a"
-        # shellcheck source=../../toolchain/_rust_env.sh
-        source "${TOOLCHAIN_DIR}/_rust_env.sh"
         local skia_needs_refresh=0
         if [[ ! -f "${sysroot_dir}/lib/libskia.a" ]] || [[ -n "$(find "${PORTS_DIR}/skia" -maxdepth 3 \( -name '*.rs' -o -name '*.toml' -o -name '*.h' \) -newer "${sysroot_dir}/lib/libskia.a" -print -quit 2>/dev/null)" ]]; then
             skia_needs_refresh=1
@@ -157,6 +164,9 @@ build_for_arch() {
         --arch "${arch}" \
         --stage-dir "${stage_dir}" \
         -o "${zip_out}"
+    if [[ -n "${MIND_REPO_ABI_VERSION:-}" ]]; then
+        printf '%s\n' "${MIND_REPO_ABI_VERSION}" > "${out_dir}/.pkg_abi_version"
+    fi
 }
 
 for arch in "${ARCHS[@]}"; do
