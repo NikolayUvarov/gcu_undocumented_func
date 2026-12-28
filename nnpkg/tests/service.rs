@@ -1,7 +1,7 @@
 // nnd's clients on NRL's pinned model (262-APP-0112, docs/nn/runtime.md sections 1, 4, 5 and 8): badges, budgets,
 // jobs and retirement, the jobs run in place of a worker.
 use nnpkg::package::{self, Package};
-use nnpkg::service::{execute, Budget, Error, Service, State, SHELL};
+use nnpkg::service::{execute, Budget, Error, RetiringQueue, Service, State, SHELL};
 use nrl_runtime::{Checkpoint, Control};
 use std::path::PathBuf;
 
@@ -233,4 +233,56 @@ fn a_worker_that_ends_without_answering_poisons_its_session() {
     assert_eq!(s.take(1, job), Err(Error::Failed));
     assert!(s.usage(1, session, 0).unwrap().ended);
     assert_eq!(s.workers, 0);
+}
+
+#[test]
+fn deferred_retirements_keep_at_most_one_per_badge_and_for_retire_all() {
+    let mut s = loaded(&[7, 8]);
+    let s7 = s.open(7, &id(), budget(), 0).unwrap();
+    let _j7 = s.submit(7, s7, 3, &read("input.f64le")).unwrap();
+    let r7 = s.start().unwrap();
+    let s8 = s.open(8, &id(), budget(), 0).unwrap();
+    let _j8 = s.submit(8, s8, 3, &read("input.f64le")).unwrap();
+    let r8 = s.start().unwrap();
+
+    s.retire(SHELL, 7).unwrap();
+    assert!(s.retiring(Some(7)) && !s.retiring(Some(8)) && s.retiring(None));
+
+    let mut q: RetiringQueue<u32> = RetiringQueue::new();
+    assert_eq!(q.push(Some(7), 1), None);
+    for retry in 2..=50 {
+        let replaced = q.push(Some(7), retry).expect("older call for badge 7 replaced");
+        assert_eq!((replaced.badge, replaced.call), (Some(7), retry - 1));
+        assert_eq!(q.len(), 1);
+    }
+
+    s.retire_all(SHELL).unwrap();
+    assert!(s.retiring(Some(7)) && s.retiring(Some(8)) && s.retiring(None));
+    assert_eq!(q.push(Some(8), 101), None);
+    assert_eq!(q.push(None, 201), None);
+    for retry in 202..=250 {
+        let replaced = q.push(None, retry).expect("older retire-all replaced");
+        assert_eq!((replaced.badge, replaced.call), (None, retry - 1));
+        assert_eq!(q.len(), 3);
+    }
+    assert!(q.take_ready(&s).is_empty());
+
+    // Badge 7's worker exits cooperatively: only badge 7's latest deferred call is released.
+    let input7 = s.jobs.iter().find(|j| j.id == r7.job).unwrap().input.clone();
+    let out7 = execute(&s.model(&id()).unwrap().package, &r7, &input7, &mut clock());
+    s.finish(r7.job, out7);
+    let ready = q.take_ready(&s);
+    assert_eq!(ready.len(), 1);
+    assert_eq!((ready[0].badge, ready[0].call), (Some(7), 50));
+    assert_eq!(q.len(), 2);
+
+    // Badge 8's stuck worker is forcibly terminated at the grace bound (`lost`): both badge 8 and retire-all answer.
+    s.lost(r8.job);
+    assert!(!s.retiring(Some(8)) && !s.retiring(None));
+    let ready = q.take_ready(&s);
+    assert_eq!(ready.len(), 2);
+    assert_eq!((ready[0].badge, ready[0].call), (Some(8), 101));
+    assert_eq!((ready[1].badge, ready[1].call), (None, 250));
+    assert!(q.is_empty() && s.jobs.is_empty() && s.sessions.is_empty() && s.models.is_empty());
+    assert_eq!((s.workers, s.used), (0, 0));
 }

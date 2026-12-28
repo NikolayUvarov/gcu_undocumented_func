@@ -18,7 +18,7 @@ use mind::idl::wire::{self, Call};
 use mind::ipc::{self, Endpoint, Received};
 use mind::mem::{Mapping, Pages};
 use nnpkg::package::{self, Package};
-use nnpkg::service::{self, Budget, Error, Outcome, Run, Service, State};
+use nnpkg::service::{self, Budget, Error, Outcome, RetiringQueue, Run, Service, State};
 use nnpkg::Refusal;
 use nrl_runtime::{Checkpoint, Control, Status};
 
@@ -36,6 +36,7 @@ const MIB: u64 = 1 << 20;
 const DEFAULT_MIB: u64 = 16; // without `--memory`
 const WORKER_MIB: u64 = 4; // what a live worker may take of the quota: its image, stack and heap
 const PARSE_MS: u32 = 60_000; // a parser's longest run
+const RETIRE_GRACE_NS: u64 = 500 * 1_000_000; // a cancelled worker of an ended session is killed after 500 ms
 const PAGE: usize = 4096;
 const MODEL_DISK: usize = 2; // init's read-only scope of the model disk, `models:` (262-KRN-0178)
 
@@ -159,14 +160,12 @@ fn job() {
 
 // A model's description, sealed read-only, for its jobs' workers.
 struct Sealed { id: [u8; 32], cap: usize, len: usize }
-// A job's worker and its memory.
-struct Worker { job: u32, pid: u64, memory: Pages }
+// A job's worker, its memory and, once its session ended, when a stuck worker is killed.
+struct Worker { job: u32, pid: u64, memory: Pages, kill_at_ns: Option<u64> }
 // A `wait` answered when its job ends or its time is up.
 struct Waiter { job: u32, badge: u16, until_ns: u64, call: Call }
-// A `retire` or `retire-all` deferred until the badge's cancelled workers exit.
-struct Retiring { badge: Option<u16>, call: Call }
 
-struct Nnd { service: Service, sealed: Vec<Sealed>, workers: Vec<Worker>, waiters: Vec<Waiter>, retiring: Vec<Retiring> }
+struct Nnd { service: Service, sealed: Vec<Sealed>, workers: Vec<Worker>, waiters: Vec<Waiter>, retiring: RetiringQueue<Call> }
 
 fn arg(name: &str) -> Option<u64> {
     let mut words = mind::process::args_str().split_whitespace();
@@ -229,12 +228,12 @@ fn serve(cpus: u32) {
     let quota = arg("--memory").unwrap_or(DEFAULT_MIB) * MIB;
     let workers_max = if may_start_workers() { cpus } else { 0 };
     let reserved = workers_max as u64 * WORKER_MIB * MIB + 2 * MIB;
-    let mut nnd = Nnd { service: Service::new(quota.saturating_sub(reserved), workers_max), sealed: Vec::new(), workers: Vec::new(), waiters: Vec::new(), retiring: Vec::new() };
+    let mut nnd = Nnd { service: Service::new(quota.saturating_sub(reserved), workers_max), sealed: Vec::new(), workers: Vec::new(), waiters: Vec::new(), retiring: RetiringQueue::new() };
     mind::println!("[NND] READY: QUOTA {} MIB, {} WORKERS AT MOST{}", quota / MIB, workers_max, if workers_max == 0 { " (NO SPAWN_WORKERS: NOTHING PARSED OR RUN)" } else { "" });
     let scratch = unsafe { &mut *core::ptr::addr_of_mut!(SCRATCH) };
     loop {
         let now = mind::time::monotonic_ns();
-        let wait_ms = nnd.waiters.iter().map(|w| w.until_ns.saturating_sub(now) / 1_000_000 + 1).min().unwrap_or(60_000).min(60_000) as u32;
+        let wait_ms = nnd.next_wake_ms(now);
         match Endpoint::SERVICE.recv_timeout(RECEIVED, wait_ms) {
             Ok(request) if request.exit.is_some() => nnd.ended(request.exit.unwrap().pid),
             Ok(request) if request.is_call => nnd.answer(&request, scratch),
@@ -244,6 +243,7 @@ fn serve(cpus: u32) {
             }
             _ => {}
         }
+        nnd.reap_overdue_workers();
         nnd.start_jobs();
         nnd.answer_waiters();
         nnd.answer_retiring();
@@ -288,7 +288,7 @@ impl Nnd {
                 let u = s.usage(badge, session, now).map(|u| nn::Usage { rows: u.rows, work: u.work, jobs: u.jobs, memory: u.memory, elapsed_ms: u.elapsed_ms, ended: u.ended });
                 nn::reply_usage(call, u.as_ref().map_err(|e| error(*e)))
             }
-            Request::Close { session } => { let r = s.close(badge, session); self.flag_gone(); self.forget_unused(); nn::reply_close(call, r.map_err(error)) }
+            Request::Close { session } => { let r = s.close(badge, session); self.flag_gone(now); self.forget_unused(); nn::reply_close(call, r.map_err(error)) }
             Request::Status => {
                 let sessions = s.sessions.iter().filter(|x| !x.closed).count() as u32;
                 let status = nn::Status { quota: s.quota, used: s.used, workers: s.workers, workers_max: s.workers_max, models: s.models.len() as u32, sessions, badges: s.badges() as u32 };
@@ -298,15 +298,15 @@ impl Nnd {
                 let r = s.retire(badge, retired);
                 match r {
                     Ok(()) => {
-                        self.flag_gone();
+                        self.flag_gone(now);
                         self.drop_waiters(Some(retired));
                         self.forget_unused();
                         if self.service.retiring(Some(retired)) {
-                            let mut call = call;
-                            if call.defer().is_ok() { self.retiring.push(Retiring { badge: Some(retired), call }); Ok(()) } else { nn::reply_retire(call, Ok(())) }
+                            self.defer_retiring(Some(retired), call)
                         } else {
-                            mind::println!("[NND] BADGE {} RETIRED", retired);
-                            nn::reply_retire(call, Ok(()))
+                            let res = nn::reply_retire(call, Ok(()));
+                            if res.is_ok() { mind::println!("[NND] BADGE {} RETIRED", retired); }
+                            res
                         }
                     }
                     Err(e) => nn::reply_retire(call, Err(error(e))),
@@ -316,12 +316,11 @@ impl Nnd {
                 let r = s.retire_all(badge);
                 match r {
                     Ok(()) => {
-                        self.flag_gone();
+                        self.flag_gone(now);
                         self.drop_waiters(None);
                         self.forget_unused();
                         if self.service.retiring(None) {
-                            let mut call = call;
-                            if call.defer().is_ok() { self.retiring.push(Retiring { badge: None, call }); Ok(()) } else { nn::reply_retire_all(call, Ok(())) }
+                            self.defer_retiring(None, call)
                         } else {
                             nn::reply_retire_all(call, Ok(()))
                         }
@@ -332,10 +331,49 @@ impl Nnd {
         };
     }
 
-    // The workers of jobs whose session ended are told to stop.
-    fn flag_gone(&mut self) {
+    // Next wake deadline in ms across deferred waits and cancelled `gone` workers' kill deadlines.
+    fn next_wake_ms(&self, now: u64) -> u32 {
+        let waits = self.waiters.iter().map(|w| w.until_ns);
+        let kills = self.workers.iter().filter_map(|w| w.kill_at_ns);
+        waits.chain(kills).map(|until| (until.saturating_sub(now) / 1_000_000 + 1).min(60_000)).min().unwrap_or(60_000) as u32
+    }
+
+    // Defers a retirement call, replacing at most one older deferred call for the same key and freeing its reply slot.
+    fn defer_retiring(&mut self, badge: Option<u16>, mut call: Call) -> mind::sys::Result<()> {
+        if call.defer().is_err() { return reply_retiring(badge, call, Err(nn::Error::Pending)); }
+        if let Some(old) = self.retiring.push(badge, call) {
+            let _ = reply_retiring(old.badge, old.call, Err(nn::Error::Pending));
+        }
+        Ok(())
+    }
+
+    // The workers of jobs whose session ended are told to stop and given RETIRE_GRACE_NS to exit before kill.
+    fn flag_gone(&mut self, now: u64) {
+        let deadline = now.saturating_add(RETIRE_GRACE_NS);
         let gone: Vec<u32> = self.service.jobs.iter().filter(|j| j.gone).map(|j| j.id).collect();
-        for job in gone { self.flag_cancel(job); }
+        for job in gone {
+            if let Some(w) = self.workers.iter_mut().find(|w| w.job == job) {
+                unsafe { (w.memory.address() as *mut u64).add(CANCEL).write_volatile(1) };
+                w.kill_at_ns.get_or_insert(deadline);
+            }
+        }
+    }
+
+    // Ends cancelled workers of closed or retired sessions that did not exit within RETIRE_GRACE_NS.
+    fn reap_overdue_workers(&mut self) {
+        let now = mind::time::monotonic_ns();
+        let mut i = 0;
+        while i < self.workers.len() {
+            if self.workers[i].kill_at_ns.is_some_and(|at| now >= at) {
+                let w = self.workers.remove(i);
+                let _ = mind::control::kill(w.pid);
+                mind::println!("[NND] KILLED CANCELLED WORKER PID {} OF JOB {} PAST {} MS", w.pid, w.job, RETIRE_GRACE_NS / 1_000_000);
+                self.service.lost(w.job);
+                self.forget_unused();
+            } else {
+                i += 1;
+            }
+        }
     }
 
     fn flag_cancel(&mut self, job: u32) {
@@ -435,7 +473,7 @@ impl Nnd {
         let _ = ipc::drop_cap(shared);
         let pid = started?;
         mind::process::watch(pid, Endpoint::SERVICE)?;
-        Ok(Worker { job: run.job, pid, memory })
+        Ok(Worker { job: run.job, pid, memory, kill_at_ns: None })
     }
 
     // A worker's exit notice: its answer read from the job's memory, or the job lost.
@@ -483,22 +521,24 @@ impl Nnd {
         }
     }
 
-    // Deferred retirements whose cancelled workers have now all exited.
+    // Deferred retirements whose cancelled workers have now all exited or been reaped.
     fn answer_retiring(&mut self) {
-        let mut i = 0;
-        while i < self.retiring.len() {
-            if !self.service.retiring(self.retiring[i].badge) {
-                let r = self.retiring.remove(i);
-                self.forget_unused();
-                match r.badge {
-                    Some(b) => { mind::println!("[NND] BADGE {} RETIRED", b); let _ = nn::reply_retire(r.call, Ok(())); }
-                    None => { let _ = nn::reply_retire_all(r.call, Ok(())); }
+        for r in self.retiring.take_ready(&self.service) {
+            self.forget_unused();
+            match r.badge {
+                Some(b) => {
+                    if nn::reply_retire(r.call, Ok(())).is_ok() {
+                        mind::println!("[NND] BADGE {} RETIRED", b);
+                    }
                 }
-            } else {
-                i += 1;
+                None => { let _ = nn::reply_retire_all(r.call, Ok(())); }
             }
         }
     }
+}
+
+fn reply_retiring(badge: Option<u16>, call: Call, result: Result<(), nn::Error>) -> mind::sys::Result<()> {
+    match badge { Some(_) => nn::reply_retire(call, result), None => nn::reply_retire_all(call, result) }
 }
 
 fn reply_output(call: Call, taken: Result<Vec<f64>, Error>) -> mind::sys::Result<()> {

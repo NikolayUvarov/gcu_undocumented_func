@@ -36,7 +36,7 @@ const MEMORY: u64 = 64 * 1024; // a session's memory, room for 256 rows' output
 
 mind::entry!(main);
 fn main(_info: &'static BootInfo) {
-    mind::about!("nncheck — checks the model service's client the shell lent this start, and runs NRL's pinned model through nnd.\nUsage: nncheck [hold SECONDS] | nncheck load PATH ID | nncheck run PATH ID | nncheck share PATH ID SECONDS | nncheck pass PATH ID | nncheck other SESSION JOB ID");
+    mind::about!("nncheck — checks the model service's client the shell lent this start, and runs NRL's pinned model through nnd.\nUsage: nncheck [hold SECONDS] | nncheck load PATH ID | nncheck run PATH ID | nncheck share PATH ID SECONDS | nncheck pass PATH ID | nncheck inflight PATH ID | nncheck other SESSION JOB ID");
     let (kind, badge, rights) = mind::dev::cap_info(SLOT_NN);
     if kind != CAP_KIND_ENDPOINT { mind::println!("NNCHECK CLIENT NONE"); mind::process::exit_with(1); }
     let mut ok = badge != 0 && rights & CAP_BADGE as usize == 0;
@@ -45,13 +45,14 @@ fn main(_info: &'static BootInfo) {
     let mode = words.next();
     let mut id = [0u8; 32];
     match mode {
-        Some("load" | "run" | "share" | "pass") => {
+        Some("load" | "run" | "share" | "pass" | "inflight") => {
             let path = words.next().unwrap_or("");
             if !hex(words.next().unwrap_or(""), &mut id) { usage(); }
             ok &= match mode {
                 Some("load") => load_once(path, &id),
                 Some("run") => run(path, &id),
                 Some("pass") => pass_to_child(path, &id),
+                Some("inflight") => inflight(path, &id),
                 _ => share(path, &id, words.next().and_then(|w| w.parse().ok()).unwrap_or(60)),
             };
         }
@@ -390,5 +391,18 @@ fn child(session: u32) -> bool {
     );
     mind::println!("NNCHECK CHILD LINGERING");
     let _ = mind::time::sleep(15_000);
+    ok
+}
+
+// Submits four 256-row jobs and exits at once while workers are running, exercising deferred retirement completion.
+fn inflight(path: &str, id: &[u8; 32]) -> bool {
+    let Ok(_) = load(path, id) else { mind::println!("NNCHECK INFLIGHT LOAD WRONG"); return false };
+    let Ok(s) = open(id, ample()) else { mind::println!("NNCHECK INFLIGHT OPEN WRONG"); return false };
+    let mut jobs = 0u32;
+    for _ in 0..4 {
+        if submit(s, LONG).is_ok() { jobs += 1; }
+    }
+    let ok = jobs == 4;
+    mind::println!("NNCHECK INFLIGHT SESSION={} JOBS={} {}", s, jobs, if ok { "OK" } else { "WRONG" });
     ok
 }

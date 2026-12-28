@@ -4529,6 +4529,20 @@ def nn_model_check(vm):
     require_all(out, "NNCHECK CLIENT BADGE=1 ", "NNCHECK OTHER USAGE Err(NotFound)", "NNCHECK OTHER SUBMIT Err(NotFound)", "NNCHECK OTHER WAIT Err(NotFound)",
                 "NNCHECK OTHER CANCEL Err(NotFound)", "NNCHECK OTHER CLOSE Err(NotFound)", "NNCHECK OTHER UNLOAD Err(NotFound)", "NNCHECK OTHER OPEN Err(NotFound)")
     require(vm.command("nn models", raw=True), "NO MODEL LOADED")
+    # 262-KRN-0178 bounded deferred retirement: a client exits with four 256-row jobs still running/queued; nnd cancels
+    # and drains the gone workers before answering retire(1), returning badge 1 with zero models, sessions or memory used.
+    before = len(retired())
+    inflight_out = vm.command(f"nncheck inflight models:conformance {ident}", raw=True, timeout=90)
+    require_all(inflight_out, "NNCHECK CLIENT BADGE=1 ", "JOBS=4 OK", "NNCHECK DONE")
+    for _ in range(100):
+        if 1 in retired()[before:]:
+            break
+        time.sleep(.1)
+    else:
+        raise AssertionError(vm.command("dmesg -s nnd", raw=True)[-1500:])
+    after_inflight = vm.command("nncheck", raw=True, timeout=60)
+    require_all(after_inflight, "NNCHECK CLIENT BADGE=1 ", "USED=0 WORKERS=0/", "MODELS=0 SESSIONS=0", "NNCHECK DONE")
+    require(vm.command("nn models", raw=True), "NO MODEL LOADED")
     require(vm.command("rm data/memory.conf"), "OK")
     accel = "KVM" if "kvm" in (getattr(vm.args, "machine", None) or "") else "TCG"
     print(f"PASS: nnd runs NRL's pinned model on QEMU {vm.arch}, {vm.cpus} CPUs, {accel} (262-APP-0112, 262-KRN-0178): loaded from both data/models/ and models: through the shell's badged client; a wrong ID, "
