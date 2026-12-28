@@ -16,6 +16,41 @@ pub const HOLD_MS: usize = 500;
 /// How far, in pixels, a finger may wander before its press is a drag.
 pub const SLOP_PX: usize = 16;
 
+/// How near an edge of the screen, in pixels, a finger must come down for a swipe in from it (100005-APP-0197 item 4).
+pub const EDGE_PX: usize = 24;
+/// How far in from its edge, in pixels, a finger must move for a swipe.
+pub const SWIPE_PX: usize = 64;
+
+/// The edges a swipe comes in from (100005-APP-0197 item 4): the left one opens the launcher, the bottom one the list
+/// of windows, the top one what waits for the user.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Edge { Left, Bottom, Top }
+
+/// The edges near cell (x, y) of a screen of `size` cells, cells of `cell` pixels: the cell's middle within `EDGE_PX`.
+pub fn edges(x: usize, y: usize, size: (usize, usize), cell: (usize, usize)) -> Vec<Edge> {
+    let (mx, my) = (x * cell.0 + cell.0 / 2, y * cell.1 + cell.1 / 2);
+    let bottom = (size.1 * cell.1).saturating_sub(my);
+    [(Edge::Left, mx < EDGE_PX), (Edge::Bottom, bottom < EDGE_PX), (Edge::Top, my < EDGE_PX)].into_iter().filter(|e| e.1).map(|e| e.0).collect()
+}
+
+/// What a finger down at cell `from` and now at cell `to` is, near `edges` (100005-APP-0197 item 4): a swipe once it has
+/// come `SWIPE_PX` in from one of them, mostly straight; a press like any other once it has gone `SLOP_PX` any other
+/// way; still undecided before.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Gesture { Undecided, Swipe(Edge), Press }
+
+pub fn gesture(edges: &[Edge], from: (usize, usize), to: (usize, usize), cell: (usize, usize)) -> Gesture {
+    let (dx, dy) = ((to.0 as isize - from.0 as isize) * cell.0 as isize, (to.1 as isize - from.1 as isize) * cell.1 as isize);
+    for &edge in edges {
+        let (inward, across) = match edge { Edge::Left => (dx, dy), Edge::Bottom => (-dy, dx), Edge::Top => (dy, dx) };
+        if inward > 0 && inward >= 2 * across.abs() {
+            if inward as usize >= SWIPE_PX { return Gesture::Swipe(edge); }
+            return Gesture::Undecided;
+        }
+    }
+    if dx.unsigned_abs() > SLOP_PX || dy.unsigned_abs() > SLOP_PX { Gesture::Press } else { Gesture::Undecided }
+}
+
 /// Touch mode (100005-APP-0197): `auto` is on when the screen's own panel stands upright, as a phone's does. The input
 /// cannot tell: QEMU's tablet and a touchpad give absolute places as a touch panel does, and the ABI names no finger.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

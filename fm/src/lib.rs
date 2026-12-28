@@ -4,8 +4,8 @@
 #![no_std]
 extern crate alloc;
 
-pub use edit::{buffer, editor};
-pub use mind::{abi, cid, dag, keys, pattern, tui};
+pub use edit::{across, buffer, commands, document, editor, find, kept, macros, origin, places, settings, versions, watch};
+pub use mind::{abi, chooser, cid, dag, keys, pattern, regex, tui};
 
 pub mod panel;
 pub mod fm;

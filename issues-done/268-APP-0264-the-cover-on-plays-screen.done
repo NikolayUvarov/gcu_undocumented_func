@@ -1,0 +1,33 @@
+# 268-APP-0264 — The cover on `play`'s screen — done
+
+**Type:** feature · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-23) · **Blocked by:** — · **Roadmap:** G / [268](../issues/268-an-audio-player.md) · **Constitution:** MC-3.1, MC-11.4, MC-11.11
+
+## Problem
+
+Music files carry a picture of their cover in their tags, and players show it. `play` passed over it.
+
+## Plan
+
+- **Find it** in each format's tags without copying what does not need it: FLAC's picture block, ID3v2's `APIC` (`PIC` in 2.2), `METADATA_BLOCK_PICTURE` among Ogg's comments. The front cover, else the first picture.
+- **Read it** with the decoders `wm`'s background has (`mind::jpegdec`, `mind::png`), shrunk as its rows come, so that a large picture is never held. A picture that cannot be read is named in the log and does not stop the file (MC-11.11).
+- **Draw it** in quarter blocks, four dots of two colours a cell: `play` keeps its text screen, which `wm` shows in a window as well.
+- **The sound goes on meanwhile.** `play` has one thread, so it fills the sound queue between parts of the picture.
+
+## Acceptance criteria
+
+- `tests/play_host.rs`: covers are found in all four formats, also in unsynchronised tags of ID3v2.2 to 2.4 and among several pictures; a picture is shrunk to the mean of its pixels; refusals are named; the screen's layout holds with a cover at many sizes.
+- In QEMU: a JPEG and a large PNG cover show in their place and colours while their files play with no underrun, and a file without a cover shows none.
+
+## Resolution
+
+Done on 2026-12-23 on `claude/wizardly-franklin-kec1a9`: `play/src/cover.rs`, `layout.rs`, `view.rs` and `main.rs`; `Picture::parse` in `libmind/src/flac.rs`, `Tags::find` in `mp3.rs`, `Comments::picture` in `ogg.rs`. What was learned is in [knowledge/38](../knowledge/38-covers-in-sound-files.md).
+
+**The checks** (this track's container, 2026-12-23):
+- `tests/play_host.rs`, `mp3_host.rs`, `flac_host.rs`, `vorbis_host.rs`, `opus_host.rs` and `image_host.rs` pass.
+- FFmpeg 6.1.1's covers in MP3 (ID3v2.3 and 2.4) and in FLAC (JPEG and PNG) are found and read.
+- `play` builds for x86-64 and AArch64 with no warnings.
+- In QEMU (TCG, x86-64, HD Audio), with 268-APP-0265 and 0266 on top of it: a FLAC with a small JPEG and an MP3 with a PNG of 1500 by 1500 pixels, each cover in its place and colours on the screen, a WAV with none, and no underrun. The PNG took 0.69 s there while its file played.
+
+**Not checked:** AArch64 in QEMU, a real machine, and a cover in a window of `wm`.
+
+**Limits.** Keys wait while a cover is decoded. A picture of over 4096 pixels a side, an interlaced PNG and a linked picture (a web address in the tag) are not shown.

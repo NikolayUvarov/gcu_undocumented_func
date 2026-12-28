@@ -8,7 +8,7 @@ impl From<Fault> for Error { fn from(f: Fault) -> Self { Self::Bus(f) } }
 #[derive(Debug, PartialEq, Eq)]
 pub struct D80 { pub wlan: u8, pub bsp: u8 }
 
-fn identity<B: Bus, C: Clock>(host: &mut Host<B, C>, function: u8) -> Result<(u16, u16), Error> {
+pub fn identity<B: Bus, C: Clock>(host: &mut Host<B, C>, function: u8) -> Result<(u16, u16), Error> {
     let mut byte = |address| sdio::read_byte(host, 0, address).map_err(Error::Bus);
     let base = sdio::fbr(function);
     if byte(base)? & 15 != 7 { return Err(Error::Class); }

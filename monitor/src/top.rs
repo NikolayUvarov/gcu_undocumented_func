@@ -3,8 +3,9 @@ use crate::abi::*;
 use crate::keys::{Code, Key};
 use crate::model::*;
 use crate::text;
+use crate::touch::{Does, Places, Word};
 use crate::tui::widgets::{buttons_key, dialog, message, ListState};
-use crate::tui::{Grid, Style, Theme};
+use crate::tui::{Grid, Rect, Style, Theme};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -12,6 +13,10 @@ use core::cmp::Ordering;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Sort { Cpu, Memory, Pid, Time }
+
+/// The words at the foot; the columns' titles sort as well.
+const WORDS: [Word; 9] = [("o sort (P/M/N/T)", Does::Types('o')), ("S services", Does::Types('s')), ("t tree", Does::Types('t')), ("Enter details", Does::Key(KEY_ENTER)), ("k stop", Does::Types('k')),
+    ("r restart", Does::Types('r')), ("+ slower", Does::Types('+')), ("- faster", Does::Types('-')), ("q quit", Does::Types('q'))];
 
 /// Refresh intervals that `+` and `-` step through.
 pub const INTERVALS: [u64; 4] = [500, 1000, 2000, 5000];
@@ -49,6 +54,7 @@ pub struct Top {
     /// k or r asked for: (restart, PID, name, service) and the selected button.
     pub confirm: Option<(bool, u64, String, bool)>,
     choice: usize,
+    places: Places,
 }
 
 impl Default for Top { fn default() -> Self { Self::new() } }
@@ -57,7 +63,7 @@ impl Top {
     pub fn new() -> Self {
         Self { tasks: Vec::new(), usage: Vec::new(), previous: Vec::new(), previous_ns: 0, busy: Vec::new(), cpu_times: Vec::new(), memory: Memory::default(), load: Load::default(),
                rates: Rates::default(), sort: Sort::Cpu, hide_services: false, tree: false, list: ListState::default(), selected: None, details: None,
-               interval_ms: 1000, notice: None, height: 10, confirm: None, choice: 1 }
+               interval_ms: 1000, notice: None, height: 10, confirm: None, choice: 1, places: Places::default() }
     }
 
     /// New task records at `now_ns`: CPU use and syscall rate from the deltas since the previous ones; a task seen
@@ -169,7 +175,7 @@ impl Top {
 
     fn header(&self, grid: &mut Grid, theme: &Theme) -> usize {
         let w = grid.cols;
-        grid.fill(crate::tui::Rect::new(0, 0, w, 1), ' ', theme.status);
+        grid.fill(Rect::new(0, 0, w, 1), ' ', theme.status);
         grid.text(1, 0, &format!("top   up {}   load average {} {} {}", text::uptime(self.load.uptime_ms), text::hundredths(self.load.one), text::hundredths(self.load.five), text::hundredths(self.load.fifteen)), theme.status);
         grid.text_right(w - 1, 0, &format!("every {}.{} s", self.interval_ms / 1000, self.interval_ms % 1000 / 100), theme.status);
         let count = |states: &[u8]| self.tasks.iter().filter(|t| states.contains(&t.state)).count();
@@ -224,16 +230,18 @@ impl Top {
         y + 3
     }
 
-    /// Columns that fit in `width` cells: name, width, right-aligned. Lower-priority columns are dropped first.
-    pub fn columns(width: usize) -> Vec<(&'static str, usize, bool)> {
+    /// Columns that fit in `width` cells: name, width, right-aligned. Lower-priority columns are dropped first, the one
+    /// the table is `sorted` by never.
+    pub fn columns(width: usize, sorted: &str) -> Vec<(&'static str, usize, bool)> {
         // (title, width, right-aligned, priority: higher stays longer)
         const ALL: [(&str, usize, bool, u8); 14] = [("PID", 5, true, 9), ("PPID", 5, true, 3), ("NAME", 16, false, 9), ("STATE", 5, false, 8), ("CPU", 3, true, 5),
             ("%CPU", 5, true, 9), ("TIME", 9, true, 7), ("SYSC/s", 7, true, 6), ("MEM", 7, true, 7), ("HEAP", 7, true, 4), ("SHARED", 7, true, 2), ("CAPS", 4, true, 3), ("EP", 5, true, 1),
             ("BUDGET", 9, true, 5)];
         let mut keep = 0u8;
         loop {
-            let used: usize = ALL.iter().filter(|c| c.3 > keep).map(|c| c.1 + 1).sum();
-            if used <= width || keep >= 8 { return ALL.iter().filter(|c| c.3 > keep).map(|c| (c.0, c.1, c.2)).collect(); }
+            let kept = |c: &&(&str, usize, bool, u8)| c.3 > keep || c.0 == sorted;
+            let used: usize = ALL.iter().filter(kept).map(|c| c.1 + 1).sum();
+            if used <= width || keep >= 8 { return ALL.iter().filter(kept).map(|c| (c.0, c.1, c.2)).collect(); }
             keep += 1;
         }
     }
@@ -269,23 +277,27 @@ impl Tool for Top {
     fn draw(&mut self, grid: &mut Grid, theme: &Theme) {
         let (w, h) = (grid.cols, grid.rows);
         grid.clear(theme.panel);
-        let y = self.header(grid, theme).min(h.saturating_sub(3));
-        let columns = Self::columns(w.saturating_sub(1));
-        let mut x = 1;
-        grid.fill(crate::tui::Rect::new(0, y, w, 1), ' ', theme.menu);
+        self.places.begin();
+        let bottom = h - Places::foot_lines(grid, &WORDS);
+        let y = self.header(grid, theme).min(bottom.saturating_sub(2));
         let sorted = match self.sort { Sort::Cpu => "%CPU", Sort::Memory => "MEM", Sort::Pid => "PID", Sort::Time => "TIME" };
+        let columns = Self::columns(w.saturating_sub(1), sorted);
+        let mut x = 1;
+        grid.fill(Rect::new(0, y, w, 1), ' ', theme.menu);
         for &(title, width, right) in &columns {
             let style = if title == sorted { theme.menu_selected } else { theme.menu };
             if right { grid.text_right(x + width, y, title, style); } else { grid.text(x, y, title, style); }
+            self.places.note(Rect::new(x, y, width + 1, 1), match title { "PID" => Does::Types('n'), "%CPU" => Does::Types('p'), "MEM" => Does::Types('m'), "TIME" => Does::Types('T'), _ => Does::Nothing });
             x += width + 1;
         }
-        self.height = h.saturating_sub(y + 2);
+        self.height = bottom.saturating_sub(y + 1);
         self.list.scroll(self.rows().len(), self.height);
+        self.places.list(Rect::new(0, y + 1, w, self.height), self.list.top);
         let rows = self.rows();
         for (i, &(task, depth)) in rows.iter().enumerate().skip(self.list.top).take(self.height) {
             let row = y + 1 + i - self.list.top;
             let style = if i == self.list.selected { theme.selected } else if task.service() { theme.dim } else if task.flags & TASK_FOCUS != 0 { theme.accent } else { theme.panel };
-            grid.fill(crate::tui::Rect::new(0, row, w, 1), ' ', style);
+            grid.fill(Rect::new(0, row, w, 1), ' ', style);
             let mut x = 1;
             for &(title, width, right) in &columns {
                 let value = self.cell(title, task, depth);
@@ -293,18 +305,18 @@ impl Tool for Top {
                 x += width + 1;
             }
         }
-        let hint = self.notice.clone().unwrap_or_else(|| String::from("P/M/N/T sort  S services  t tree  Enter details  k stop  r restart  +/- interval  q quit"));
-        grid.fill(crate::tui::Rect::new(0, h - 1, w, 1), ' ', theme.status);
-        grid.text(1, h - 1, &hint, theme.status);
+        self.places.foot(grid, &WORDS, self.notice.as_deref(), theme);
         if let Some((restart, pid, name, _)) = &self.confirm {
             let line = format!("{} {} (PID {})?", if *restart { "Restart" } else { "Stop" }, name, pid);
-            message(grid, if *restart { "Restart" } else { "Stop" }, &[line.as_str()], &[if *restart { "Restart" } else { "Stop" }, "Cancel"], self.choice, theme);
+            let buttons = message(grid, if *restart { "Restart" } else { "Stop" }, &[line.as_str()], &[if *restart { "Restart" } else { "Stop" }, "Cancel"], self.choice, theme);
+            self.places.ask(buttons);
         }
         if let Some(details) = &self.details {
             let lines = Self::details_lines(details, self.previous_ns);
             let width = (lines.iter().map(|l| l.chars().count()).max().unwrap_or(0) + 4).min(w);
             let inner = dialog(grid, &format!("Task {}", details.task.pid), width, lines.len() + 4, theme);
             for (i, line) in lines.iter().enumerate() { grid.text_max(inner.x + 1, inner.y + 1 + i, line, inner.w.saturating_sub(2), theme.dialog); }
+            self.places.over(Does::Key(KEY_ESC));
         }
     }
 
@@ -341,6 +353,8 @@ impl Tool for Top {
             Some('m') | Some('M') => { self.sort = Sort::Memory; self.follow(); Flow::Redraw }
             Some('n') | Some('N') => { self.sort = Sort::Pid; self.follow(); Flow::Redraw }
             Some('T') => { self.sort = Sort::Time; self.follow(); Flow::Redraw }
+            // One after another, for a press: a narrow screen has not all the titles to press.
+            Some('o') | Some('O') => { self.sort = match self.sort { Sort::Cpu => Sort::Memory, Sort::Memory => Sort::Pid, Sort::Pid => Sort::Time, Sort::Time => Sort::Cpu }; self.follow(); Flow::Redraw }
             Some('t') => { self.tree = !self.tree; self.follow(); Flow::Redraw }
             Some('s') | Some('S') => { self.hide_services = !self.hide_services; self.follow(); Flow::Redraw }
             Some('+') | Some('=') => { self.interval_ms = INTERVALS.iter().copied().find(|&i| i > self.interval_ms).unwrap_or(self.interval_ms); Flow::Redraw }
@@ -358,6 +372,11 @@ impl Tool for Top {
     }
 
     fn interval_ms(&self) -> u64 { self.interval_ms }
+
+    fn places(&mut self) -> &mut Places { &mut self.places }
+    fn list(&mut self) -> Option<(&mut ListState, usize, usize)> { let len = self.rows().len(); Some((&mut self.list, len, self.height)) }
+    fn chosen(&mut self, _source: &mut dyn Source) { self.notice = None; self.selected = self.rows().get(self.list.selected).map(|r| r.0.pid); }
+    fn button(&mut self, index: usize) { self.choice = index; }
 
     fn status(&self) -> String {
         let sort = match self.sort { Sort::Cpu => "CPU", Sort::Memory => "MEM", Sort::Pid => "PID", Sort::Time => "TIME" };

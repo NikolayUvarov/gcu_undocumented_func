@@ -1,6 +1,6 @@
 # 100005-APP-0214 — the aquarium's horizon level with the ground as the phone turns, and the background's settings on three pages
 
-**Type:** tools (`wm/`) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** open (2026-12-16) · **Blocked by:** — (the phone's reading reaches `wm` with MOB's integration of the tilt, as for [100005-APP-0206](100005-APP-0206-the-aquarium-steered-by-the-phones-tilt.md)) · **Asked by:** the maintainer, 2026-12-16 · **Roadmap:** H / 100005 · **Constitution:** MC-12.1, MC-12.3
+**Type:** tools (`wm/`) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** open (2026-12-16) · **Blocked by:** on the phone only: MOB's integration of the tilt (100005-MOB-0073), which reads by `Aquarium::wants_tilt` and while paused since 5f7c57c19 (on MOB's branch, not yet in `main`), and the operator's look on the handset · **Asked by:** the maintainer, 2026-12-16 · **Roadmap:** H / 100005 · **Constitution:** MC-12.1, MC-12.3
 
 ## Problem
 
@@ -67,6 +67,20 @@ The maintainer asked for two things.
 - Nothing has been seen on a phone: no tilt reading reaches `wm` on `main` or `fast-test` yet. Until it does, `level` draws along the screen.
 - In `fast-test`, merged beside MOB's first-person lens (000-APP-0190, 205-MOB-0023). The fish's lens is worked out on the screen's own rows and width inside the wider frame, so a frame of the screen's size is as before. The Eye lens row is the Motion page's last while a fish's eye is looked out of.
 - Checked in a scratch merge of this branch with `codex/205-MOB-0023-aquarium-lens`, never pushed: tests/wm_host.rs 93 pass, with MOB's lens test and 100005-MOB-0073's finger test moved to the Motion page. tests/aquarium_host.rs: 71 of 72 pass. The one that fails is MOB's `close_shrimp_in_the_live_reef_is_visible_for_the_last_eight_steps_before_contact`, which follows seed 2026's path; it fails the same way in a scratch merge of the commit before this task (told to MOB).
+
+2026-12-21: when `wm` reads the sensor.
+- **Found in `fast-test`** (its `wm/src/main.rs`, from 7afb33948 and e2231d6c5 for 100005-MOB-0071 and 0073): the integration asks `display::gravity` only while the steering is not `off`, and only in the pass that advances a moving scene.
+  - With the steering `off` (the default) and `level`, the horizon never gets a reading. Settings then says there is no tilt sensor.
+  - Paused, nothing is read, so a turned phone does not turn the horizon.
+- **The rule in the aquarium:** `Aquarium::wants_tilt` is true while the horizon is level (paused or not, whatever the steering) and while the steering is on and the scene moves.
+  - Host test: `the_sensor_is_read_while_the_horizon_is_level_or_the_steering_moves_the_scene`. tests/aquarium_host.rs: 65 pass on this cloud container (x86-64 Linux host).
+  - `docs/wm-aquarium-background.md` says when the sensor is read.
+- **MOB's integration** is to call it and read outside the advancing pass (`MOB/2026-12-21T1300Z-APP-0214-read-the-tilt-by-wants-tilt-and-while-paused.md` on `internal-dev-messages`). That code is not on `main` and is not APP's to change on MOB's branch.
+- **2026-12-22: MOB's integration reviewed (APP's review of 5f7c57c19, on `codex/100005-MOB-0073-poco-horizon`).**
+  - `wm`'s loop now asks `Backdrop::ticking()` (the scene moves, wants the tilt, or its horizon still turns) and calls `Backdrop::tick()`. That reads the sensor only when `Aquarium::wants_tilt()` says so, advances the scene and asks for a picture only when the scene moves or the horizon's angle changed. So a paused reef with a level horizon follows the phone, and is drawn again only while its angle changes.
+  - MOB's host test `paused_level_reef_reads_without_steering_and_only_repaints_a_changed_angle` (in `tests/wm_host.rs` on that branch) checks it: no reading and an old one leave the view flat; a fresh one turns it; a settled angle asks for no picture; a stale reading brings it back to flat, with the scene's own state unchanged; steering alone does not wake a paused scene.
+  - APP's review, on `internal-dev-messages` (`MOB/`): accepted, with two remarks. Neither blocks the landing.
+  - Still to come: the look on the handset (the last criterion), after that branch lands.
 
 ## Related
 

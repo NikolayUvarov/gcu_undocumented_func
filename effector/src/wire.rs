@@ -70,6 +70,52 @@ pub fn direct_check<'b>(buf: &'b mut [u8], command: &str) -> Result<&'b [u8], Er
     Ok(w.finish()?)
 }
 
+/// One operation done in a LAN session (750-EFF-0050), as reported to the server: never its bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DirectEvent<'a> {
+    pub seq: u64, pub op: &'a str,
+    /// The command (`exec`) or the path (`put`, `get`).
+    pub subject: &'a str,
+    /// For `put` and `get`: the size and SHA-256 moved; 0 and empty otherwise.
+    pub size: u64, pub sha256: &'a str,
+    pub status: &'a str, pub exit_code: u64, pub error: &'a str, pub at: &'a str,
+}
+
+/// A session's report: `{"command_id": ID, "direct_events": [...]}` on `/api/commands/ack`.
+pub fn direct_events<'b>(buf: &'b mut [u8], command: &str, events: &[DirectEvent<'_>]) -> Result<&'b [u8], Error> {
+    let mut w = Writer::new(buf);
+    w.object()?;
+    w.field_str("command_id", command)?;
+    w.key("direct_events")?; w.array()?;
+    for e in events {
+        w.object()?;
+        w.field_u64("seq", e.seq)?;
+        w.field_str("op", e.op)?;
+        w.field_str(if e.op == "exec" { "command" } else { "path" }, e.subject)?;
+        if e.op != "exec" { w.field_u64("size", e.size)?; w.field_str("sha256", e.sha256)?; }
+        w.field_str("status", e.status)?;
+        w.field_u64("exit_code", e.exit_code)?;
+        if !e.error.is_empty() { w.field_str("error", e.error)?; }
+        w.field_str("at", e.at)?;
+        w.end()?;
+    }
+    w.end()?;
+    w.end()?;
+    Ok(w.finish()?)
+}
+
+/// A LAN session's acceptance (750-EFF-0050, the server's task 121): `{"command_id": ID, "status": "accepted",
+/// "direct_session": {"expires_at": T}}` on `/api/commands/ack`, sent once it listens; the operation stays running.
+pub fn direct_session_accepted<'b>(buf: &'b mut [u8], command: &str, expires_at: &str) -> Result<&'b [u8], Error> {
+    let mut w = Writer::new(buf);
+    w.object()?;
+    w.field_str("command_id", command)?;
+    w.field_str("status", "accepted")?;
+    w.key("direct_session")?; w.object()?; w.field_str("expires_at", expires_at)?; w.end()?;
+    w.end()?;
+    Ok(w.finish()?)
+}
+
 /// Whether the answer to `direct_check` names `command` active.
 pub fn direct_active(values: &[Value<'_>], command: &str) -> Result<bool, Error> {
     root(values)?;
@@ -140,6 +186,7 @@ pub fn heartbeat<'b>(buf: &'b mut [u8], h: &Heartbeat<'_>) -> Result<&'b [u8], E
     if let Some(d) = h.direct {
         w.key("direct")?; w.object()?;
         w.field_str("address", d.address)?; w.field_u64("port", d.port as u64)?; w.field_str("certificate_sha256", d.certificate_sha256)?;
+        if d.session { w.field_bool("session", true)?; }
         w.end()?;
     }
     w.field_bool("busy", h.busy.is_some())?;
@@ -300,13 +347,15 @@ pub fn ok_answer(values: &[Value<'_>]) -> Result<(), Error> {
 pub struct Delivered<'a> { pub command: Command<'a>, pub initiator: &'a str, pub reason: &'a str, pub operation: &'a str, pub direct: Option<Direct<'a>> }
 
 /// A `direct_v1` command's `direct` object (750-EFF-0046, the server's task 115): the executor's IPv4, the SHA-256 of
-/// its one-time key, and the certificate it pinned.
+/// its one-time key, and the certificate it pinned. A `direct_session_v1` command's (750-EFF-0050) adds the session's
+/// `minutes` (None when not named) and `ops`, the operations it may carry as `direct::OP_*` bits (all three when not named).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Direct<'a> { pub peer: &'a str, pub key_sha256: &'a str, pub certificate_sha256: &'a str }
+pub struct Direct<'a> { pub peer: &'a str, pub key_sha256: &'a str, pub certificate_sha256: &'a str, pub minutes: Option<u64>, pub ops: u8 }
 
-/// The heartbeat's offer of single-use LAN operations: the private address, the port, the certificate's SHA-256.
+/// The heartbeat's offer of single-use LAN operations: the private address, the port, the certificate's SHA-256, and
+/// whether the owner allows LAN sessions too (`session`, 750-EFF-0050).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct DirectOffer<'a> { pub address: &'a str, pub port: u16, pub certificate_sha256: &'a str }
+pub struct DirectOffer<'a> { pub address: &'a str, pub port: u16, pub certificate_sha256: &'a str, pub session: bool }
 
 /// A poll's answer: its commands in order, and whether the server waits for the owner to activate this agent.
 #[derive(Clone, Copy, Debug)]
@@ -334,8 +383,26 @@ pub fn commands<'a>(values: &[Value<'a>]) -> Result<Commands<'a>, Error> {
             None | Some(Kind::Null) => None,
             Some(Kind::Object) => {
                 let d = direct.unwrap();
-                let [peer, key, certificate] = members(values, d, ["peer", "key_sha256", "certificate_sha256"])?;
-                Some(Direct { peer: string(values, peer)?, key_sha256: string(values, key)?, certificate_sha256: string(values, certificate)? })
+                let [peer, key, certificate, minutes, ops] = members(values, d, ["peer", "key_sha256", "certificate_sha256", "minutes", "ops"])?;
+                let minutes = match minutes.map(|m| values[m]) {
+                    None => None,
+                    Some(v) if v.kind == Kind::Null => None,
+                    Some(v) if v.kind == Kind::Number => Some(v.text.parse::<u64>().map_err(|_| Error::Type)?),
+                    Some(_) => return Err(Error::Type),
+                };
+                let ops = match ops.map(|o| (o, values[o].kind)) {
+                    None | Some((_, Kind::Null)) => crate::direct::OP_EXEC | crate::direct::OP_PUT | crate::direct::OP_GET,
+                    Some((o, Kind::Array)) => {
+                        let mut bits = 0u8;
+                        for v in values.iter().skip(o + 1).filter(|v| v.parent == Some(o as u16)) {
+                            if v.kind != Kind::String { return Err(Error::Type); }
+                            bits |= crate::direct::op_bit(v.text).ok_or(Error::Type)?;
+                        }
+                        bits
+                    }
+                    Some(_) => return Err(Error::Type),
+                };
+                Some(Direct { peer: string(values, peer)?, key_sha256: string(values, key)?, certificate_sha256: string(values, certificate)?, minutes, ops })
             }
             Some(_) => return Err(Error::Type),
         };

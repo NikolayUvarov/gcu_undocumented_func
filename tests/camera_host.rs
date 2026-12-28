@@ -2,7 +2,9 @@
 //! the next one round from the last, and the window's title. The camera's modes (camera/src/modes.rs, 158-APP-0152):
 //! `-m <n>` checked, `m` and Shift+`m` round the offered ones, a mode in words. A recording's sound (camera/src/sound.rs,
 //! 205-APP-0196): whole blocks, lined up with the first frame, as long as the frames, and its drift. A recording in
-//! segments (camera/src/segments.rs): its list written and read again, a time found, a part exported.
+//! segments (camera/src/segments.rs): its list written and read again, a time found, a part exported. The application
+//! (267-APP-0282): where a frame goes in its space (camera/src/place.rs); the names of photos and videos, the mode they are
+//! taken in, what is told of them beside them and inside a JPEG, which gallery reads (camera/src/shots.rs).
 #![allow(dead_code)]
 extern crate alloc;
 #[path = "../camera/src/segments.rs"]
@@ -13,6 +15,21 @@ mod pick;
 mod modes;
 #[path = "../camera/src/sound.rs"]
 mod sound;
+#[path = "../camera/src/place.rs"]
+mod place;
+#[path = "../camera/src/shots.rs"]
+mod shots;
+#[path = "../gallery/src/exif.rs"]
+mod exif;
+#[path = "../gallery/src/turn.rs"]
+mod turn;
+#[path = "../libmind/src/jpeg.rs"]
+mod jpeg;
+#[path = "../libmind/src/jpegdec.rs"]
+mod jpegdec;
+#[path = "../rec/src/names.rs"]
+mod names;
+use shots::Kind;
 
 #[test]
 fn a_camera_chosen_and_the_next_one() {
@@ -206,4 +223,91 @@ fn the_picture_shown_at_a_frame() {
     assert_eq!([0, 1, 2, 3, 4, 9].map(|f| segments::picture_at(&frames, f)), [Some(0), Some(0), Some(0), Some(3), Some(3), Some(3)]);
     assert_eq!(segments::picture_at(&[(4, 0), (12, 0)], 1), None, "the picture is in an earlier segment");
     assert_eq!(segments::picture_at(&[], 0), None);
+}
+
+#[test]
+fn a_frame_in_the_space_there_is() {
+    let frame: Vec<u32> = (0..12).collect();
+    let drawn = |space: (usize, usize), fit: bool| {
+        let (place, mut out) = (place::Place::new(space, 4, 3, fit), vec![99; space.0 * space.1]);
+        place.draw(&frame, 4, &mut out, space.0);
+        out
+    };
+    assert_eq!(drawn((4, 3), true), frame, "at its own size it is copied unchanged");
+    assert_eq!(drawn((8, 6), true), (0..48).map(|at| (at / 8 / 2 * 4 + at % 8 / 2) as u32).collect::<Vec<_>>(), "twice as large");
+    let wide = drawn((9, 3), true);
+    assert_eq!((&wide[..9], &wide[9..18]), (&[99, 99, 0, 1, 2, 3, 99, 99, 99][..], &[99, 99, 4, 5, 6, 7, 99, 99, 99][..]), "in the middle of a wider space, its aspect kept");
+    let high = drawn((2, 5), true);
+    assert_eq!(high, [99, 99, 99, 99, 0, 2, 99, 99, 99, 99], "smaller: every second pixel, one row of three");
+    assert_eq!(drawn((2, 2), false), [0, 1, 4, 5], "at its own size on a smaller screen its corner is seen");
+    // A space of nothing but a pixel holds one: nothing is drawn past it.
+    assert_eq!(drawn((1, 1), true), [0]);
+}
+
+#[test]
+fn photos_and_videos_are_named_by_their_time() {
+    let taken = ["2026-12-24_1423_07", "2026-12-24_1423_07-2"];
+    let stem = names::stem((2026, 12, 24), 14 * 3600 + 23 * 60 + 7);
+    assert_eq!(shots::free(&stem, |_| false), "2026-12-24_1423_07");
+    assert_eq!(shots::free(&stem, |name| taken.contains(&name)), "2026-12-24_1423_07-3", "three within one second");
+    assert_eq!((shots::beside("data/photos/2026-12-24_1423_07.jpg").as_str(), shots::beside("video-001").as_str()), ("data/photos/2026-12-24_1423_07.json", "video-001.json"));
+    assert_eq!((Kind::Photo.place(), Kind::Video.place(), Kind::Photo.other(), Kind::Video.other()), ("data/photos", "data/videos", Kind::Video, Kind::Photo));
+    assert_eq!([0, 3, 10, 7].map(shots::next_timer), [3, 10, 0, 0]);
+}
+
+#[test]
+fn the_mode_a_photo_and_a_video_are_taken_in() {
+    let best = |modes: &[(usize, usize, u8)], kind| shots::best(modes.iter().enumerate().map(|(i, m)| (m.0, m.1, m.2, i)), kind);
+    let pattern = [(640, 480, 30), (320, 240, 10), (160, 120, 5)];
+    assert_eq!((best(&pattern, Kind::Photo), best(&pattern, Kind::Video)), (Some(0), Some(0)));
+    // A camera whose largest pictures come slowly, as YUY2 over USB 2.0 does.
+    let camera = [(640, 480, 30), (640, 480, 60), (1280, 720, 10), (1920, 1080, 5), (1920, 1080, 3), (320, 240, 30)];
+    assert_eq!(best(&camera, Kind::Photo), Some(3), "the largest picture, the sooner of the two");
+    assert_eq!(best(&camera, Kind::Video), Some(0), "the largest that moves smoothly, no faster than it needs");
+    let slow = [(640, 480, 15), (1280, 720, 15), (1920, 1080, 15), (320, 240, 15)];
+    assert_eq!((best(&slow, Kind::Photo), best(&slow, Kind::Video)), (Some(2), Some(1)), "a video of 1280x720 at most");
+    assert_eq!((best(&[(1920, 1080, 30)], Kind::Video), best(&[], Kind::Photo), best(&[(0, 0, 30)], Kind::Photo)), (Some(0), None, None));
+}
+
+#[test]
+fn what_is_told_of_a_photo() {
+    let taken = Some(((2026, 12, 24), 14 * 3600 + 23 * 60 + 7));
+    assert_eq!(shots::told(Kind::Photo, "2026-12-24_1423_07.jpg", "test pattern", "640x480 at 30/s SYNTHETIC", (640, 480), taken, 180),
+               "{\"photo\":\"2026-12-24_1423_07.jpg\",\"camera\":\"test pattern\",\"mode\":\"640x480 at 30/s SYNTHETIC\",\"width\":640,\"height\":480,\"taken\":\"2026-12-24T14:23:07+03:00\"}\n");
+    assert!(shots::told(Kind::Video, "a.avi", "", "", (1, 1), taken, -210).ends_with("T14:23:07-03:30\"}\n"), "west of UTC by three hours and a half");
+    // A camera names itself, and may say anything; without a clock there is no time.
+    assert_eq!(shots::told(Kind::Video, "video-001.avi", "a \"b\" \\ \u{1}c", "", (4, 3), None, 0), "{\"video\":\"video-001.avi\",\"camera\":\"a \\\"b\\\" \\\\  c\",\"mode\":\"\",\"width\":4,\"height\":3}\n");
+}
+
+#[test]
+fn a_photo_says_its_camera_and_time_and_still_decodes() {
+    let pixels: Vec<u32> = (0..32 * 16).map(|at| if at % 32 < 16 { 0xFF_0000 } else { 0x00_00FF }).collect();
+    let mut plain = Vec::new();
+    jpeg::Encoder::new(92).encode(&pixels, 32, 16, 32, &mut plain);
+    let decoded = |bytes: &[u8]| { let mut rows = Vec::new(); let size = jpegdec::decode(bytes, 4096, &mut |_, row| rows.extend_from_slice(row)).unwrap(); (size, rows) };
+    let taken = Some(((2026, 2, 3), 4 * 3600 + 5 * 60 + 6));
+    for (camera, taken) in [("test pattern", taken), ("USB2.0 HD UVC WebCam", taken), ("ab", taken), ("abc", None), ("abcd", taken), ("", taken), ("camera", None)] {
+        let mut photo = plain.clone();
+        shots::insert(&mut photo, &shots::exif(camera, taken));
+        assert_eq!(&photo[..20], &plain[..20], "the JFIF segment stays the first");
+        assert_eq!(&photo[photo.len() - (plain.len() - 20)..], &plain[20..], "and nothing else changes");
+        let said = exif::read(&photo);
+        assert_eq!((said.camera.as_str(), said.taken, said.turn), (camera, taken.map(|(day, _)| (day, (4, 5, 6))), turn::Turn::of(1)));
+        assert_eq!(decoded(&photo), decoded(&plain));
+    }
+}
+
+#[test]
+fn the_screen_of_the_application() {
+    assert_eq!(shots::state(Kind::Photo, false, true, 0), "Photo · JPEG");
+    assert_eq!(shots::state(Kind::Photo, true, true, 3), "Photo · BMP · timer 3 s");
+    assert_eq!((shots::state(Kind::Video, true, true, 0), shots::state(Kind::Video, false, false, 10)), ("Video · with sound".into(), "Video · no sound · timer 10 s".into()));
+    // Its window: the picture at its own size when the screen has the room, else as large as leaves an eighth of it free.
+    let bars = |width: usize| if width < 400 { 112 } else { 80 };
+    assert_eq!(shots::window((320, 240), (1280, 800), bars), (320, 352));
+    assert_eq!(shots::window((640, 480), (1280, 800), bars), (640, 560));
+    assert_eq!(shots::window((1920, 1080), (1280, 800), bars), (1102, 699), "as high as is left over the bars");
+    let phone = shots::window((1920, 1080), (720, 1600), bars);
+    assert_eq!(phone, (630, 354 + 80), "as wide as a phone's screen lets it");
+    assert_eq!(shots::window((0, 0), (0, 0), bars).0, 1, "no size of nothing");
 }

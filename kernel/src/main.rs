@@ -7,7 +7,6 @@
 extern crate alloc;
 
 use core::alloc::{GlobalAlloc, Layout};
-use core::ffi::c_void;
 use core::panic::PanicInfo;
 use linked_list_allocator::LockedHeap;
 
@@ -30,6 +29,8 @@ unsafe impl GlobalAlloc for IrqAllocator {
 mod abi;
 #[path = "../../common/fadt.rs"]
 mod fadt;
+#[path = "../../common/mem_words.rs"]
+mod mem_words;
 #[path = "../../common/spinlock.rs"]
 mod spinlock;
 #[path = "../../common/text_ring.rs"]
@@ -71,37 +72,6 @@ mod task_table;
 mod tpm2;
 mod trial;
 mod user_heap;
-
-#[no_mangle]
-pub unsafe extern "C" fn memset(s: *mut c_void, c: i32, n: usize) -> *mut c_void {
-    let s_u8 = s as *mut u8;
-    for i in 0..n {
-        core::ptr::write_volatile(s_u8.add(i), c as u8);
-    }
-    s
-}
-#[no_mangle]
-pub unsafe extern "C" fn memcpy(dest: *mut c_void, src: *const c_void, n: usize) -> *mut c_void {
-    let d_u8 = dest as *mut u8;
-    let s_u8 = src as *const u8;
-    for i in 0..n {
-        core::ptr::write_volatile(d_u8.add(i), core::ptr::read_volatile(s_u8.add(i)));
-    }
-    dest
-}
-#[no_mangle]
-pub unsafe extern "C" fn memcmp(s1: *const c_void, s2: *const c_void, n: usize) -> i32 {
-    let s1_u8 = s1 as *const u8;
-    let s2_u8 = s2 as *const u8;
-    for i in 0..n {
-        let a = core::ptr::read_volatile(s1_u8.add(i));
-        let b = core::ptr::read_volatile(s2_u8.add(i));
-        if a != b {
-            return (a as i32) - (b as i32);
-        }
-    }
-    0
-}
 
 // Boot line and kernel diagnostics go to COM1, and to the screen until a task takes it (211-KRN-0013); the command
 // shell is a ring 3 service started by init.
@@ -186,7 +156,9 @@ pub unsafe fn boot(raw_info: *const BootInfo) {
             let map = core::slice::from_raw_parts(info.memory_map, info.memory_map_len);
             // U-Boot's EHCI and OHCI keep their lists there (100004-KRN-0307).
             arch::devicetree::stop_usb(info.device_tree, |at| map.iter().any(|r| nodes::holds_ram(r.kind) && r.start <= at && at < r.start + r.pages * 4096));
-            let (taken, kept) = frames::take_boot_services(map, &keep);
+            // A failed PCIe handoff cannot establish ownership of firmware DMA buffers.
+            let (taken, kept) = if pcicfg::probe(info.device_tree, map) { frames::take_boot_services(map, &keep) }
+                else { (0, map.iter().filter(|r| matches!(r.kind, 3 | 4)).count()) };
             let _ = core::fmt::Write::write_fmt(&mut PanicSerial, format_args!("MIND CORE KERNEL: FRAMES: {} KIB MORE FROM THE FIRMWARE'S BOOT-SERVICES MEMORY, {} RANGES OF IT KEPT (THE BOOT CPU'S STACK AT {:#x})\n", taken >> 10, kept, sp));
         }
         // The loader's seed into the generator and wiped, before the scheduler copies the record (100000-KRN-0279).

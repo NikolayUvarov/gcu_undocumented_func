@@ -1,0 +1,35 @@
+# 268-APP-0269 — `play` started from `wm`'s menu shows a window — done
+
+**Type:** fault · **Owner:** tools track (`APP`) · **Priority:** P1 · **Status:** done (2026-12-23) · **Blocked by:** — · **Roadmap:** G / [268](../issues/268-an-audio-player.md) · **Constitution:** MC-11.11
+
+## Problem
+
+`wm`'s menu lists every program on the boot disk, so it has had `play` since 268-APP-0255, under "Other". Started there with no list kept, `play` printed `PLAY: NAME A FILE OR A DIRECTORY` to its log and ended: the user saw nothing. The same happened without an audio device, and with a directory that holds no sounds. The `wm` suite refuses such an entry (`every_entry_reacts`, 000-APP-0056): on 2026-12-23 it failed with `started with no window: ['Other>play']`. The suite had not been run since `play` came, so the fault was also in the landing request at 97c951a7a.
+
+## Plan
+
+- `play` started in a window with nothing to play stays open, says why and how to begin, and offers the kept lists. Without an audio device it says that.
+- At the shell's console it answers with a line and ends, as before.
+- The menu has `play` under "Sound and voice".
+
+## Acceptance criteria
+
+- The `wm` suite passes, and finds the reason in `play`'s window.
+- In the `tablet` suite, with a sound card: `play` clicked in the menu says that there is nothing to play and shows the kept lists on a press.
+
+## Resolution
+
+Done on 2026-12-23 on `claude/wizardly-franklin-kec1a9`, in `play/src/main.rs` (`wait`), `view.rs`, `layout.rs` (`NOTHING`, `CLOSE`) and `wm/src/menu.rs`.
+
+**The checks** (this track's container, x86-64):
+- `tests/play_host.rs` and `tests/wm_host.rs` pass.
+- In QEMU (TCG) the suites `tablet`, `wm` and `audio` pass, the first two with the new checks.
+- `play` builds for AArch64 with no warnings.
+
+**Not checked:** AArch64 in QEMU, and a real machine.
+
+**For the next program with a screen:** the `wm` suite belongs to its tests, as the menu finds it by itself.
+
+## Related
+
+[000-APP-0056](000-APP-0056-every-entry-of-wms-menu-reacts.done), [268-APP-0260](268-APP-0260-play-keeps-lists-and-the-place.done)

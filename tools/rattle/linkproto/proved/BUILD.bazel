@@ -1,0 +1,7 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# The same COBS and CRC-32C in plain Rattle, with contracts: total (no panic, terminates) and COBS's output has no zero.
+rattle_library(
+    name = "linkproto_proved",
+    deps = ["@rattle//library/std"],
+)

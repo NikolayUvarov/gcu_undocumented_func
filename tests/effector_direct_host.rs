@@ -57,3 +57,52 @@ fn the_one_time_key_and_the_refusals() {
     let n = failure(&mut out, "direct_not_authorized").unwrap();
     assert_eq!(core::str::from_utf8(&out[..n]).unwrap(), r#"{"status":"failed","exit_code":-1,"error":"direct_not_authorized"}"#);
 }
+
+fn session_head(lines: &[&str]) -> Vec<u8> { format!("{}\r\n\r\n", lines.join("\r\n")).into_bytes() }
+
+#[test]
+fn a_session_requests_head_names_its_number_and_operation() {
+    // 750-EFF-0050: POST /direct/{session}/{seq}, the key, the length, the operation and its own headers.
+    let key = format!("X-Effector-Local-Key: {}", "ab".repeat(32));
+    let sha = format!("X-Effector-Sha256: {}", "cd".repeat(32));
+    let exec = session_head(&["POST /direct/s-1/1 HTTP/1.1", &key, "Content-Length: 0", "X-Effector-Direct-Op: exec", "X-Effector-Command: health"]);
+    let h = parse_session_head(&exec, "s-1").unwrap();
+    assert_eq!((h.seq, h.length, h.op.clone()), (1, 0, SessionOp::Exec { command: "health".into() }));
+    assert_eq!(h.key, [0xab; 32]);
+    let put = session_head(&["POST /direct/s-1/12 HTTP/1.1", &key, "Content-Length: 5", "X-Effector-Direct-Op: put", "X-Effector-Path: data/inbox/a b.bin", &sha, "X-Effector-Overwrite: 1"]);
+    assert_eq!(parse_session_head(&put, "s-1").unwrap().op, SessionOp::Put { path: "data/inbox/a b.bin".into(), sha256: [0xcd; 32], overwrite: true });
+    let get = session_head(&["POST /direct/s-1/13 HTTP/1.1", &key, "Content-Length: 0", "X-Effector-Direct-Op: get", "X-Effector-Path: data/inbox/a.bin"]);
+    assert_eq!(parse_session_head(&get, "s-1").unwrap().op.bit(), OP_GET);
+    // Another session, another path or method: not this one.
+    for target in ["POST /direct/s-2/1 HTTP/1.1", "POST /direct/s-1 HTTP/1.1", "GET /direct/s-1/1 HTTP/1.1", "POST /direct/s-10/1 HTTP/1.1"] {
+        let t = session_head(&[target, &key, "Content-Length: 0", "X-Effector-Direct-Op: exec", "X-Effector-Command: health"]);
+        assert_eq!(parse_session_head(&t, "s-1").unwrap_err(), Bad::NotThis, "{target}");
+    }
+    // Malformed: a number from 1 without a leading zero, the operation's own headers, a body only for put.
+    let refused: [&[&str]; 9] = [
+        &["POST /direct/s-1/0 HTTP/1.1", &key, "Content-Length: 0", "X-Effector-Direct-Op: exec", "X-Effector-Command: health"],
+        &["POST /direct/s-1/01 HTTP/1.1", &key, "Content-Length: 0", "X-Effector-Direct-Op: exec", "X-Effector-Command: health"],
+        &["POST /direct/s-1/1 HTTP/1.1", &key, "Content-Length: 4", "X-Effector-Direct-Op: exec", "X-Effector-Command: health"],
+        &["POST /direct/s-1/1 HTTP/1.1", &key, "Content-Length: 0", "X-Effector-Direct-Op: format", "X-Effector-Command: health"],
+        &["POST /direct/s-1/1 HTTP/1.1", &key, "Content-Length: 0", "X-Effector-Command: health"],
+        &["POST /direct/s-1/1 HTTP/1.1", &key, "Content-Length: 5", "X-Effector-Direct-Op: put", "X-Effector-Path: a"],
+        &["POST /direct/s-1/1 HTTP/1.1", &key, "Content-Length: 5", "X-Effector-Direct-Op: put", "X-Effector-Path: a", &sha, "X-Effector-Overwrite: yes"],
+        &["POST /direct/s-1/1 HTTP/1.1", &key, "Content-Length: 0", "X-Effector-Direct-Op: get", "X-Effector-Path: a", "X-Effector-Path: b"],
+        &["POST /direct/s-1/1 HTTP/1.1", &key, "Content-Length: 0", "X-Effector-Direct-Op: get", "X-Effector-Path: a\u{1}b"],
+    ];
+    for lines in refused { assert_eq!(parse_session_head(&session_head(lines), "s-1").unwrap_err(), Bad::Malformed, "{lines:?}"); }
+    let keyless = session_head(&["POST /direct/s-1/1 HTTP/1.1", "Content-Length: 0", "X-Effector-Direct-Op: exec", "X-Effector-Command: health"]);
+    assert_eq!(parse_session_head(&keyless, "s-1").unwrap_err().status(), 403);
+}
+
+#[test]
+fn a_sessions_minutes_are_the_servers_cut_to_the_owners() {
+    // 750-EFF-0050: 180 when the server names none; never above the owner's word; none without it.
+    assert_eq!(session_minutes(None, 720), Some(180));
+    assert_eq!(session_minutes(Some(30), 720), Some(30));
+    assert_eq!(session_minutes(Some(1000), 60), Some(60));
+    assert_eq!(session_minutes(None, 0), None);
+    assert_eq!(session_minutes(Some(0), 60), None);
+    assert_eq!((op_bit("exec"), op_bit("put"), op_bit("get"), op_bit("rm")), (Some(OP_EXEC), Some(OP_PUT), Some(OP_GET), None));
+}
+

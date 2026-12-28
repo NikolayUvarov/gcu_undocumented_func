@@ -4,7 +4,7 @@
 
 ## Problem
 
-APP's request (`issues/requests-KRN.md`, 2026-12-16, for [205-APP-0194](205-APP-0194-a-pixel-window-for-the-recorder.md)).
+APP's request (`issues/requests-KRN.md`, 2026-12-16, for [205-APP-0194](../issues-done/205-APP-0194-a-pixel-window-for-the-recorder.done)).
 - `mind::window::pointer_at` gives a window's pointer event as a cell of its content, and `wm` gives a cell for pixel windows too (`wm/src/desk.rs`, `to_window`).
 - A pixel window does not know the size of `wm`'s cell: 8 × 16 at 100 %, larger at other scales. Even if it did, a cell is too coarse for a tap on a picture.
 - `pixwin` puts its marker at the cell's middle for 8 × 16 cells, and says so.
@@ -57,4 +57,4 @@ APP makes the change in `libmind/src/window.rs` under this number. KRN reviews t
 
 ## Related
 
-[205-APP-0194](205-APP-0194-a-pixel-window-for-the-recorder.md), 000-APP-0061 (`wm`'s scale).
+[205-APP-0194](../issues-done/205-APP-0194-a-pixel-window-for-the-recorder.done), 000-APP-0061 (`wm`'s scale).

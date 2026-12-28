@@ -422,6 +422,7 @@ dependencies = [
  "hmac",
  "pbkdf2",
  "sha1",
+ "zeroize",
 ]
 
 [[package]]

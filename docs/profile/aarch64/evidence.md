@@ -51,8 +51,67 @@ Tests are run as in [README.md](README.md) ("Building and running"); CI runs the
 | Revocation in steps (000-KRN-0104), as on x86: kbench's rows of 10 to 10 000 nodes over four tasks, 10 000 in at least 40 steps with another task's sleeps on time | `qemu_smoke.py --arch aarch64 --suites smp` (`revocation_steps_check`), `--suites bench` (kbench's rows) |
 | The model service `nnd` runs `NRL`'s pinned model (262-APP-0112), as on x86: the loading refusals, the reference outputs of 3 and 256 rows within `NRL`'s tolerance and their charges, the budgets, a cancellation and a deadline partway, a numeric failure and a new session, nnd's memory back after the unload, two clients and a retired badge taken again | `qemu_smoke.py --arch aarch64 --suites nnd` (`nn_model_check`), passed 2026-11-04 on the tools track's branch: the suite once and the check alone twice more, TCG. From its submit to its end a 3-row job took 93 to 108 ms, most of it the worker's start, and a 256-row one 73 to 225 ms; the check repeats the cancellation and the deadline until one lands partway, and prints each try |
 
+## Separate RAM-only Image experiment (100005-PRT-0024)
+
+On LEG9 with QEMU virt 8.2.2, 085f09c2a, handoff 54, the raw EL1
+loader with the MMU off reached a small init on the virtual board.
+The [board evidence](../../boards/xiaomi-mi-max3.md#ram-only-loader-and-first-kernel-test-2026-12-22-utc)
+distinguishes virtual devices from a separate debugger stop before SMC
+with the nitrogen tree. Only one CPU is admitted in the handset path.
+The loader copies the FDT and exposes only the Image's memory, including
+16 MiB of heap and 16 MiB of frames. Its trust boundary includes the
+firmware that places the Image and supplies the FDT, the raw front end,
+the kernel and the RAM test program. There is no UEFI entry, firmware
+variable service, EFI RTC, GOP or screen. No evidence of physical
+interrupts, return to Android or storage on the handset follows from
+these emulator runs. The UEFI profile above has a separate scope.
+At 88a2c8349 the front end also refuses overlapping firmware initrd
+bounds before publishing the map. The [host and QEMU results](../../boards/xiaomi-mi-max3.md#initrd-bounds-on-the-ram-path-2026-12-22-utc)
+do not verify actual firmware placement.
+
+The handoff 57 candidate installs the early identity map before kernel locks
+on untranslated EL1 entry and invalidates the Image after the uncached writes.
+It assumes the incoming Image is clean to the point of coherency. The earlier
+handoff 54 runs do not test this change. QEMU does not model stale device caches.
+
 ## Not covered by any test
 
 - The FADT's SMC conduit (QEMU uses HVC), a MADT with more than 16 CPUs (16 are tested, issue 171), addresses beyond the first TiB, real hardware, QEMU `sbsa-ref`.
 - A board without a PL031 (its `rtc` would not start) or whose SPCR names no PL011.
 - QEMU under Apple's hypervisor (HVF) with `-cpu host` on an Apple Silicon Mac, and macOS as the build host: nothing has run there (issue [600](../../../issues/600-apple-silicon-mac-vm-host.md), [docs/apple-silicon.md](../../apple-silicon.md)).
+
+The [handoff 55 checks](../../boards/xiaomi-mi-max3.md#handoff-55-before-interrupts-2026-12-23-utc)
+on LEG9 at f1475f617 covered nine raw QEMU cases, ten placements of
+the packaged Image and the virt control. A panic before the RAM task
+ran recovered through PSCI in the forced timeout case. The handset
+uses a different reset conduit. The two physical trials below are
+separate from the virtual board.
+
+In the [one physical pre-IRQ trial](../../boards/xiaomi-mi-max3.md#physical-return-from-the-pre-irq-package-2026-12-23-utc),
+FASTBOOT accepted a RAM boot. Android returned on a new boot, with
+16.371 s estimated to its kernel start. Both reasons were `bootloader`.
+That run did not establish the reset location, interrupt delivery or task execution.
+
+The [packaged timer tests](../../boards/xiaomi-mi-max3.md#handset-package-checks-2026-12-23-utc)
+at 4a4e40c56 selected the 18 s reset for a polled tick and the 30 s
+reset for a forced busy distributor. These use the virt controller
+and timer with GDB substitutions. The [second physical RAM boot](../../boards/xiaomi-mi-max3.md#physical-timer-return-on-nitrogen-2026-12-23-utc)
+returned to Android in an estimated 22.394 s to kernel start. This is
+consistent with the polling path for PPI 19 while interrupts are
+masked. Timing alone cannot establish interrupt vector delivery or
+the exact reset location.
+
+The physical [vector](../../boards/xiaomi-mi-max3.md#physical-vector-trial-on-nitrogen-2026-12-24-utc)
+and [shifted control](../../boards/xiaomi-mi-max3.md#shifted-vector-control-on-nitrogen-2026-12-24-utc)
+returned to Android in their respective time windows. This is indirect
+evidence for the vector path. For the [round 260 RAM task](../../boards/xiaomi-mi-max3.md#round-260-ram-init-candidate-2026-12-25-utc)
+at 87e8f5693, QEMU covered the EL0 waits and injected faults.
+Disabling PPI 27 in idle prevented the timed restart. This
+configuration has no independent recovery timer.
+
+In the [one physical RAM trial](../../boards/xiaomi-mi-max3.md#physical-ram-init-return-2026-12-25-utc)
+on nitrogen, both clocks placed Android's return in the window
+for the 39 s path. This is indirect evidence of one CPU reaching
+the EL0 task, its checked waits and restart request. Timing alone
+cannot locate the reset or rule out a different reset at the same
+delay. No claim about other CPUs, a display, storage or independent boot.

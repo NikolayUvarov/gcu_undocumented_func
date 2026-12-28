@@ -97,6 +97,7 @@ fn pin_irq_truncation_is_qualified_but_unknown_resources_are_refused() {
     assert_eq!(mmc::find(&tree,records.as_bytes()),None);
 }
 
+#[path = "../common/a733_rails.rs"] mod a733_rails;
 #[path = "../common/a733_sdio.rs"] mod radio;
 use mmc as a733_mmc;
 
@@ -155,4 +156,30 @@ fn sdc1_has_its_own_irq_pins_and_shared_radio_supplies() {
     for fault in ["disabled", "sd", "irq", "no-sdio", "duplicate", "alias", "pins", "gpio", "bt", "rail"] {
         assert_eq!(radio_binding(&radio_blob(fault)), None, "{fault}");
     }
+}
+
+// 205-DRV-0141: init's SDC1 setup touches PG0..PG5 and PM1 alone, opens the gate before the clock and holds the radio
+// in reset before releasing it.
+#[test]
+fn radio_setup_keeps_uart1_and_other_pins_and_pulses_reg_on_last() {
+    use radio::{Block, SETUP, CLOCK, GATE, MSI_LITE1, PG_MUX, PG_DRIVE, PG_PULL, PM_MUX, PM_DATA};
+    for w in SETUP {
+        assert_eq!(w.value & !w.mask, 0);
+        match (w.block, w.offset) {
+            (Block::Pins, PG_MUX) | (Block::Pins, PG_DRIVE) => assert_eq!(w.mask & 0xFF00_0000, 0, "PG6, PG7 are UART1's"),
+            (Block::Pins, PG_PULL) => assert_eq!(w.mask, 0xFFF),
+            (Block::RPins, PM_MUX) => assert_eq!(w.mask, 0xF0),
+            (Block::RPins, PM_DATA) => assert_eq!(w.mask, 1 << 1),
+            (Block::Ccu, CLOCK) | (Block::Ccu, GATE) => {}
+            (Block::Ccu, MSI_LITE1) => assert_eq!((w.mask, w.value), (0x3_0001, 0x3_0001), "opened, never closed"),
+            other => panic!("unexpected write {:?}", other),
+        }
+    }
+    let at = |b: Block, o: usize, v: u32| SETUP.iter().position(|w| w.block == b && w.offset == o && w.value == v).unwrap();
+    assert!(at(Block::Ccu, MSI_LITE1, 0x3_0001) < at(Block::Ccu, CLOCK, 0), "the bridge before the controller");
+    assert!(at(Block::Ccu, CLOCK, 0) < at(Block::Ccu, GATE, 0x0001_0001));
+    assert!(at(Block::Ccu, GATE, 0x0001_0001) < at(Block::Ccu, CLOCK, 0x8000_0000));
+    let (low, high) = (at(Block::RPins, PM_DATA, 0), at(Block::RPins, PM_DATA, 1 << 1));
+    assert!(at(Block::RPins, PM_MUX, 0x10) < low && low + 1 == high && high == SETUP.len() - 1);
+    assert!(SETUP[low].settle_ms >= 10 && SETUP[high].settle_ms >= 50);
 }

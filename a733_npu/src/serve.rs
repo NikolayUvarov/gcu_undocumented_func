@@ -176,7 +176,8 @@ impl Service {
                 fe::Outcome::Quarantined(_) => { self.in_flight = None; return Err(Error::Quarantined); }
                 fe::Outcome::Pending | fe::Outcome::Stale(_) => {
                     if (dev.now_ns() - waited) / 1_000_000 >= timeout_ms.min(first::JOB_TIMEOUT_MS as u32 + 10) as u64 { return Err(Error::Pending); }
-                    dev.wait_event(1);
+                    let left = (first::JOB_TIMEOUT_MS as u32).saturating_sub(((dev.now_ns() - start) / 1_000_000) as u32).max(1);
+                    dev.wait_event(left);
                 }
             }
         }

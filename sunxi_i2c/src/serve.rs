@@ -33,6 +33,8 @@ impl From<Fault> for Error {
 pub fn transfer<E: Engine>(engine: &mut E, bus: u64, badge: u16, address: u8, write: &[u8], read: usize, out: &mut [u8; MAX]) -> Result<usize, Error> {
     if address > 0x7F || write.len() > MAX || read > MAX { return Err(Error::Invalid); }
     if !clients::allows(badge, bus, address, write.len(), read) { return Err(Error::Denied); }
+    if badge == clients::BADGE_HYM8563 && !clients::snapshot(write, read) { return Err(Error::Denied); }
+    if badge == clients::BADGE_AXP8191 && !clients::rails(write, read) { return Err(Error::Denied); }
     engine.transfer(address, write, &mut out[..read])?;
     Ok(read)
 }

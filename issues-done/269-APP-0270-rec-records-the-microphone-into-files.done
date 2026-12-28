@@ -1,0 +1,52 @@
+# 269-APP-0270 — `rec`: the microphone recorded into files, a second at a time — done
+
+**Type:** feature · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-24) · **Blocked by:** — · **Roadmap:** G / [269](../issues/269-a-voice-recorder.md) · **Constitution:** MC-3.1, MC-5.1, MC-12.1, MC-12.3
+
+## Problem
+
+`listen` tests the microphone: what it records is kept in memory for one playback and lost. Nothing in MIND Core keeps a recording.
+
+## Plan
+
+The first part of [269](../issues/269-a-voice-recorder.md): the program `rec` and its files. Playing, renaming and removing the recordings in `rec` is the next task; FLAC and Opus come after it.
+
+- **Recording:** start, pause, go on, stop and a mark, by keys and by presses; the time, a level meter for each channel and the time left on the disk.
+- **Files:** WAV, 16-bit at 48 kHz, named by the date and time, on the disk every second; a new file every hour.
+- **After a cut:** the header is completed at the stop, or from the file's size at the next start.
+- **Reach:** `data/recordings/` and the microphone, nothing else of the user's.
+
+## Acceptance criteria
+
+- **Host tests:** the WAV writer; a recording cut at any time, with a torn write, got back but for its last second; the split with nothing lost; the marks; a full disk.
+- **QEMU:** a known sound in the microphone's place got back byte for byte; 30 s of QEMU's microphone with a pause; a recording whose program is killed, completed at the next start; a recording cut by stopping QEMU, with all but its last second on the disk.
+- **The `wm` suite** finds `rec`'s window from the menu.
+
+## Resolution
+
+Done on 2026-12-24 on `claude/wizardly-franklin-kec1a9`, in the new program `rec/`. `docs/tools/README.md`, section 4.19, says what it does and what it does not do yet.
+
+- `rec/src/tape.rs`: the recording under way, over a trait the host tests stand in for: pieces, flushes, one channel or two, the split, the marks.
+- `rec/src/wav.rs`: the header, and what a file is by its header and its size.
+- `rec/src/main.rs`: the options, the microphone or the file in its place, `data/recordings/` as the only directory it keeps, the completion at the start, the loop.
+- `rec/src/view.rs`: the screen. Its bottom line is `play/src/buttons.rs`, taken out of `play/src/layout.rs` for both.
+- `wm/src/menu.rs`: `rec` under "Sound and voice".
+
+**A fault found and mended on the way.** The first version wrote each second of sound at once. On HD Audio `audio_gw` keeps 341 ms for a late reader, not the seconds it keeps on AC'97, and the write took longer: 29 gaps in 30 s in QEMU. `rec` now writes 16 KiB at a time and reads the microphone between two. [knowledge/40](../knowledge/40-recording-sound-without-losing-it.md) has the figures, and `rec_check` fails at 10 gaps or more.
+
+**The checks** (this track's container, x86-64 in QEMU under TCG):
+- `tests/rec_host.rs` passes, `tests/play_host.rs` and `tests/wm_host.rs` too.
+- `rec_check`, new in the `audio` suite, passes with QEMU's test tone and with a silent microphone.
+- In the `wm` suite `rec` opens its window from the menu, as every entry does. The suite then failed on what that leaves behind: `data/recordings/`, a directory the picture chooser's check did not expect before `sky.bmp`. The check now passes over it, as over `data/media/`. The whole `wm`, `tablet`, `shell` and `audio` suites run with the next task, 269-APP-0271, whose issue says their result.
+- `rec` and `play` build for AArch64 with no warnings.
+
+**Not checked:** AArch64 in QEMU, a real microphone, a real disk, a real power cut.
+
+**What is weaker than the plan:**
+- **The reach.** The launcher lends `rec` the user's files, and `rec` itself narrows them to `data/recordings/` before it records. Until it has, it holds more than it needs.
+- **The microphone** is every program's until 205-KRN-0429, and no mark shows that it is open.
+- **The quota** (MC-5.1) is `rec`'s own rule: it stops when a twentieth of the disk is left, 256 MB at most. `vfs_server` holds it to nothing.
+- **A slow disk.** One flush longer than 341 ms on HD Audio still loses sound; `rec` counts and shows it. A longer copy in the gateway is asked of DRV ([requests-DRV.md](../issues/requests-DRV.md)).
+
+## Related
+
+[551-APP-0161](../issues/551-APP-0161-listen-for-any-time-until-a-key-and-live.md) (`listen`), [205-KRN-0429](../issues/205-KRN-0429-the-microphone-lent-like-the-camera-and-its-mark.md) (who may have the microphone, and its mark), [268-APP-0269](268-APP-0269-play-from-the-menu-shows-a-window.done)

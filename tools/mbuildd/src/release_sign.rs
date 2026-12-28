@@ -116,51 +116,94 @@ pub fn signature_line(key: &SigningKey, body: &[u8]) -> String {
     format!("ed25519 {pub_hex} {sig_hex}\n")
 }
 
-/// Extracts `(flags, memory_mib)` from an ELF binary's `.mind_request` section, matching `scripts/sign_manifest.py`.
+/// Extracts `(flags, memory_mib)` from an ELF binary's `PT_NOTE` `.mind_request` (`MIND\0`, type 1, `MINDREQ2`), matching `scripts/sign_manifest.py` (`262-KRN-0356`, `100005-KRN-0416`).
 pub fn elf_requests(data: &[u8]) -> (u32, u32) {
-    if data.len() < 64 || &data[..4] != b"\x7fELF" {
+    if data.len() < 64 || &data[..4] != b"\x7fELF" || data[4] != 2 || data[5] != 1 {
         return (0, 0);
     }
     let u16_at = |off: usize| u16::from_le_bytes([data[off], data[off + 1]]) as usize;
-    let u64_at = |off: usize| {
-        let mut b = [0u8; 8];
-        b.copy_from_slice(&data[off..off + 8]);
-        u64::from_le_bytes(b) as usize
-    };
-    let shoff = u64_at(0x28);
-    let shentsize = u16_at(0x3a);
-    let shnum = u16_at(0x3c);
-    let shstrndx = u16_at(0x3e);
-    if shentsize != 64 || shnum == 0 || shnum > 64 || shstrndx >= shnum {
-        return (0, 0);
+    let phoff = u64_at_slice(data, 0x20);
+    let phentsize = u16_at(0x36);
+    let phnum = u16_at(0x38);
+    if phentsize == 56 && phnum > 0 {
+        if let Some(ph_end) = phoff.checked_add(phnum.saturating_mul(phentsize)).filter(|&end| end <= data.len()) {
+            let _ = ph_end;
+            for i in 0..phnum {
+                let p = &data[phoff + i * phentsize..phoff + i * phentsize + 56];
+                if u32::from_le_bytes([p[0], p[1], p[2], p[3]]) != 4 {
+                    continue;
+                }
+                let off = u64_at_slice(p, 8);
+                let filesz = u64_at_slice(p, 32);
+                let Some(seg) = off.checked_add(filesz).and_then(|end| data.get(off..end)) else {
+                    continue;
+                };
+                let mut cur = 0usize;
+                while cur + 12 <= seg.len() {
+                    let namesz = u32::from_le_bytes([seg[cur], seg[cur + 1], seg[cur + 2], seg[cur + 3]]) as usize;
+                    let descsz = u32::from_le_bytes([seg[cur + 4], seg[cur + 5], seg[cur + 6], seg[cur + 7]]) as usize;
+                    let ntype = u32::from_le_bytes([seg[cur + 8], seg[cur + 9], seg[cur + 10], seg[cur + 11]]);
+                    let Some(name_end) = (12usize).checked_add(namesz) else { break };
+                    let name_aligned = (name_end + 3) & !3;
+                    let Some(desc_end) = name_aligned.checked_add(descsz) else { break };
+                    let record_len = (desc_end + 3) & !3;
+                    if cur + desc_end > seg.len() || record_len == 0 {
+                        break;
+                    }
+                    let name = &seg[cur + 12..cur + 12 + namesz];
+                    let desc = &seg[cur + name_aligned..cur + desc_end];
+                    if name == b"MIND\0" || name == b"MIND" {
+                        if ntype == 1 && desc.len() == 20 && &desc[..8] == REQUEST_MAGIC {
+                            let flags = u32::from_le_bytes([desc[8], desc[9], desc[10], desc[11]]);
+                            let mib = u32::from_le_bytes([desc[12], desc[13], desc[14], desc[15]]);
+                            return (flags, mib);
+                        }
+                        return (0, 0);
+                    }
+                    cur += record_len;
+                }
+            }
+        }
     }
-    let Some(table_end) = shoff.checked_add(shnum * 64) else {
-        return (0, 0);
-    };
-    if table_end > data.len() {
-        return (0, 0);
-    }
-    let section = |i: usize| &data[shoff + i * 64..shoff + (i + 1) * 64];
-    let strtab = section(shstrndx);
-    let str_off = u64_at_slice(strtab, 0x18);
-    let str_len = u64_at_slice(strtab, 0x20);
-    let Some(str_end) = str_off.checked_add(str_len) else {
-        return (0, 0);
-    };
-    if str_end > data.len() {
-        return (0, 0);
-    }
-    let names = &data[str_off..str_end];
-    for i in 0..shnum {
-        let s = section(i);
-        let name_idx = u32::from_le_bytes([s[0], s[1], s[2], s[3]]) as usize;
-        if names.get(name_idx..name_idx + 14) == Some(b".mind_request\0") {
-            let note_off = u64_at_slice(s, 0x18);
-            if let Some(note) = data.get(note_off..note_off + 16) {
-                if &note[..8] == REQUEST_MAGIC {
-                    let flags = u32::from_le_bytes([note[8], note[9], note[10], note[11]]);
-                    let mib = u32::from_le_bytes([note[12], note[13], note[14], note[15]]);
-                    return (flags, mib);
+    if data.len() <= 8 * 1024 * 1024 {
+        let shoff = u64_at_slice(data, 0x28);
+        let shentsize = u16_at(0x3a);
+        let shnum = u16_at(0x3c);
+        let shstrndx = u16_at(0x3e);
+        if shentsize == 64 && shnum > 0 && shnum <= 64 && shstrndx < shnum {
+            if let Some(table_end) = shoff.checked_add(shnum * 64).filter(|&end| end <= data.len()) {
+                let _ = table_end;
+                let section = |idx: usize| &data[shoff + idx * 64..shoff + (idx + 1) * 64];
+                let strtab = section(shstrndx);
+                let str_off = u64_at_slice(strtab, 0x18);
+                let str_len = u64_at_slice(strtab, 0x20);
+                if let Some(names) = str_off.checked_add(str_len).and_then(|end| data.get(str_off..end)) {
+                    for idx in 0..shnum {
+                        let s = section(idx);
+                        let name_idx = u32::from_le_bytes([s[0], s[1], s[2], s[3]]) as usize;
+                        if names.get(name_idx..name_idx + 14) != Some(b".mind_request\0") {
+                            continue;
+                        }
+                        let note_off = u64_at_slice(s, 0x18);
+                        let note_sz = u64_at_slice(s, 0x20);
+                        let Some(sec) = note_off.checked_add(note_sz).and_then(|end| data.get(note_off..end)) else {
+                            return (0, 0);
+                        };
+                        if sec.len() == 40
+                            && &sec[..17] == b"\x05\x00\x00\x00\x14\x00\x00\x00\x01\x00\x00\x00MIND\0"
+                            && &sec[20..28] == REQUEST_MAGIC
+                        {
+                            let flags = u32::from_le_bytes([sec[28], sec[29], sec[30], sec[31]]);
+                            let mib = u32::from_le_bytes([sec[32], sec[33], sec[34], sec[35]]);
+                            return (flags, mib);
+                        }
+                        if sec.len() == 20 && &sec[..8] == REQUEST_MAGIC {
+                            let flags = u32::from_le_bytes([sec[8], sec[9], sec[10], sec[11]]);
+                            let mib = u32::from_le_bytes([sec[12], sec[13], sec[14], sec[15]]);
+                            return (flags, mib);
+                        }
+                        return (0, 0);
+                    }
                 }
             }
         }

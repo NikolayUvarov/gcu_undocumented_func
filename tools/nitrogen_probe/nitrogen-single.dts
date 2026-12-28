@@ -1,0 +1,14 @@
+/include/ "nitrogen-board.dts"
+
+/* The transient kernel sees only the boot affinity. Keep the full hardware tree for ABL. */
+/ {
+    cpus {
+        cpu@1   { status = "disabled"; };
+        cpu@2   { status = "disabled"; };
+        cpu@3   { status = "disabled"; };
+        cpu@100 { status = "disabled"; };
+        cpu@101 { status = "disabled"; };
+        cpu@102 { status = "disabled"; };
+        cpu@103 { status = "disabled"; };
+    };
+};

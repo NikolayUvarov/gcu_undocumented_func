@@ -53,6 +53,8 @@ These are observations on one board, not proofs (MC-12.1, 12.2).
   - data type fields 1 and 7;
   - pooling field 2 (boot 7).
 
+- **The interrupt, SPI 65** (2026-12-19, boot 17, ring `3048c6d7…`; 178-KRN-0341 part B, 205-KRN-0398): lent through the A733's wakeupgen bridge, it fires at the job's end event. Waiting on it, submit to event for the first job was least 41 µs, median 186 µs and most 2535 µs (20 jobs). Polling every 1 ms gave least 1013 µs and median 1014 µs.
+
 ## The NN descriptor as this core reads it (Mesa's `etna_nn_params`, 34 words)
 
 | Field | What this core does | Evidence |

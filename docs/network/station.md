@@ -1,6 +1,6 @@
 # The Wi-Fi station: what joins by itself
 
-**Version:** 0.8 (2026-12-02): over a FullMAC radio (100004-NET-0103); 0.7 (2026-11-28): an access point that failed a try is set aside (550-NET-0097), and a client's join during a scan waits for its end (550-NET-0098); 0.6 (2026-11-26): `00` may be chosen as the country (550-NET-0096); 0.5 (2026-11-21) · **Track:** `NET`, tasks [550-NET-0041](../../issues-done/550-NET-0041-wlan-joins-a-remembered-network-by-itself.done), [550-NET-0058](../../issues-done/550-NET-0058-a-read-only-wifi-client.done) (who may change the station) and [801-NET-0084](../../issues-done/801-NET-0084-the-station-joins-again-the-network-a-client-gave-it.done) (the network a client joined, the access point a key joins) and [550-NET-0090](../../issues/550-NET-0090-the-station-on-5-ghz.md) (5 GHz first, a rejoin on a radar channel) and [100004-NET-0103](../../issues-done/100004-NET-0103-a-fullmac-radio-that-wlan-drives.done) (a FullMAC radio) for main tasks [550](../../issues/550-network-on-real-hardware.md) and [801](../../issues/801-the-bench-stays-manageable.md) · **Roadmap:** track D · **Constitution:** MC-11.9, MC-12.3
+**Version:** 0.9 (2026-12-20): remembering after a handshake (100005-NET-0128). 0.8 (2026-12-02): over a FullMAC radio (100004-NET-0103); 0.7 (2026-11-28): an access point that failed a try is set aside (550-NET-0097), and a client's join during a scan waits for its end (550-NET-0098); 0.6 (2026-11-26): `00` may be chosen as the country (550-NET-0096); 0.5 (2026-11-21) · **Track:** `NET`, tasks [550-NET-0041](../../issues-done/550-NET-0041-wlan-joins-a-remembered-network-by-itself.done), [550-NET-0058](../../issues-done/550-NET-0058-a-read-only-wifi-client.done) (who may change the station) and [801-NET-0084](../../issues-done/801-NET-0084-the-station-joins-again-the-network-a-client-gave-it.done) (the network a client joined, the access point a key joins) and [550-NET-0090](../../issues/550-NET-0090-the-station-on-5-ghz.md) (5 GHz first, a rejoin on a radar channel) and [100004-NET-0103](../../issues-done/100004-NET-0103-a-fullmac-radio-that-wlan-drives.done) (a FullMAC radio) for main tasks [550](../../issues/550-network-on-real-hardware.md) and [801](../../issues/801-the-bench-stays-manageable.md) · **Roadmap:** track D · **Constitution:** MC-11.9, MC-12.3
 
 `wlan` is the 802.11 station, a boot service that runs when a radio does (`bcm_wifi`, `rtw88_wifi`, `rtw89_wifi`, or `wlansim` in the tests; over a FullMAC radio, `bcm_fmac`, as [below](#over-a-fullmac-radio)). A program joins a network through its `idl/wifi.wit` client (the `wifi` tool). The station also joins a network by itself, as this page describes. It is a boot service, so every release, including one put through the link, brings this behaviour with it. A script at the volume's root does not.
 
@@ -12,6 +12,7 @@
   - If that fails, a search begins.
 - **A remembered network, or the one a client joined this boot.**
   - A remembered network is one `keystore` keeps a key for (550-NET-0024).
+  - With `wifi.wit` 1.5, `--remember` checks the list for room first. The supplied key replaces a previous one only after both keys are installed on the selected BSSID or the FullMAC radio reports its matching link-up. A refused, cancelled or timed-out attempt, or loss of the radio, leaves the earlier key alone. A late refusal to store the key leaves the link up but that key expires with the link. The log distinguishes `REMEMBERED BY KEYSTORE AFTER ITS HANDSHAKE` and `NOT REMEMBERED`.
   - The network a client joined that `keystore` does not keep (`wifi join` without `--remember`) is held by `wlan`: its name, and its PMK, or none for an open network (801-NET-0084). It is held from the moment the station joins it, across a radio's restart and a search, until `wifi leave`, `forget` of that name, or a client's join of another network that joins. The PMK is wiped when it is dropped. The passphrase is not kept, and nothing goes to `keystore`.
   - With nothing remembered and nothing held, the station tries nothing. It says so once a loss: `AUTO-JOIN: NO REMEMBERED NETWORK; A JOIN NEEDS THE USER`.
 - **Which one.** The network the station last joined, when it hears it. Otherwise the strongest of those it may join that it hears. Each try scans first.
@@ -37,6 +38,8 @@
 ## While the link is down
 
 When the station's link goes down with a lease, `netstack` holds the card's address and its TCP connections for 30 s (801-NET-0089), as it does for any card. A radio driver's restart takes 2 to 5 s on the Ryzen (213-DRV-0032). If the station joins again within that time and DHCP gives the same address and gateway, the connections go on. Otherwise they are aborted, as before. `wifi leave` is held the same way: the stack sees only the link.
+
+A lease may also end with the link up: no server renewed it, or one took it back. `netstack` then says so for any card (100005-NET-0132): `[NETSTACK] CARD 2 LEASE OF 10.0.4.15 ENDED AFTER 20 S, ITS LINK UP: NOT RENEWED, OR TAKEN BACK; SINCE IT BEGAN 9 FRAMES TAKEN, 0 REFUSED, 0 UNANSWERED, 0 WITH THE LINK DOWN`. The four counts are what became of the frames handed to the card: the driver took them, answered no, did not answer in time, or did not take them while its link was down. The minute line of each card shows the same four.
 
 ## What the log says
 
@@ -78,12 +81,13 @@ The H5's AP6212, a BCM43430 (`bcm_fmac`, MOB's 100004-MOB-0015), is a FullMAC ra
 - **The join** is the radio's: `wlan` names the access point, its channel and `wpa2-psk`, `wpa2-psk-tkip-group` when the network's RSN names a TKIP group, or `open`, with the PMK. The access point is chosen as before: the order, the set-asides, a key for WPA2 alone.
 - **The key.** The firmware needs the PMK. For a remembered network `wlan` asks `keystore` for it just before each join, rejoins included (`keystore.wit` 1.9 `wifi-pmk`, station badge alone, within the 60 a minute of `wifi-keys`), hands it to the radio and wipes its copy. So over a FullMAC radio a remembered network's PMK reaches the station and the chip's firmware: a stated cost, not a guarantee (MC-11.9 holds over `wlanhw` alone; [the board's threat model](../profile/aarch64-orangepi-zero-plus2/threat-model.md)). The firmware draws the SNonce, so a station without RDRAND or RNDR still joins WPA2 there.
 - **The link** is the radio's events: `link-up` is joined, and a `link-up` while joined is the firmware's move to another access point of the network. A `link-down` while joined is a loss: joined again 3 s later, then the search. A `link-down` during a join fails it with the cause's reason: refused, deauthenticated or disassociated as `REFUSED`, a failed handshake as `WRONG PASSPHRASE`, the rest as `NO ANSWER`. A join neither up nor down in 20 s is left, `NO ANSWER`.
-- **Frames** go to the radio as they come from `netstack`, and back. Those the radio answers busy are held in order and sent again, at most 16, each for 1 s, as over a SoftMAC radio; those held when the link goes down are dropped. `wifi status` gives no rate (0): the radio does not say it.
+- **Frames** go to the radio as they come from `netstack`, and back. Only an explicit busy response allows a retry. The station holds up to 16 frames in order for up to 1 s. A full queue returns busy. A direct refusal or a missing provider fails the send. An accepted frame can still fail later. A failure while draining the queue counts as a drop, as do expiry and link loss. A successful queue submission does not establish delivery over the air. `wifi status` gives no rate (0): the radio does not say it.
 
 The log says, besides the lines above:
 
 | Line | Meaning |
 |---|---|
+| `[WLAN] FULLMAC MINUTE 2 REPLIED TAKEN 7 REFUSED 2 LOST TAKEN 1 REFUSED 0` | For the elapsed monotonic minute, seven acceptances and two refusals reached the stack. One acceptance and no refusal failed at reply time. A late reply cannot undo the send. Taken includes queued frames. Drops while held are counted separately. A request timing out before dispatch has no reply here. Idle minutes are silent. |
 | `[WLAN] FULLMAC RADIO 02:11:22:33:44:55, 13 CHANNELS OF ITS OWN, 11 UNDER ITS LIMITS NOW: ITS FIRMWARE SCANS, JOINS AND MAKES THE HANDSHAKE` | the FullMAC radio answered |
 | `[WLAN] NO COUNTRY CHOSEN: A FULLMAC RADIO'S SCAN NAMES NO ACCESS POINT'S COUNTRY, SO NONE IS ANNOUNCED` | followed by `COUNTRY 00 (NONE CHOSEN, NONE ANNOUNCED: …)` |
 | `[WLAN] LINK UP: A0:36:BC:11:F8:8C ON CHANNEL 6` | joined |
@@ -104,7 +108,7 @@ Checked on the host alone (`tests/wlan_fullmac_host.rs`, against a fake radio); 
   - how leave and join turn it off and on;
   - the choice: the previous network, the strongest, an unknown signal, a hidden network.
 - The `net` suite runs over `wlansim`, on x86 and aarch64:
-  - after `keystore` and `wlan` restart, the remembered `MIND-TEST` is joined with no command;
+  - a wrong replacement with `--remember` is refused. After `keystore` and `wlan` restart, the earlier key joins `MIND-TEST` with no command (100005-NET-0128).
   - the access point goes away for 25 s, and the station's failed tries are logged before it joins again by itself;
   - after `wifi leave`, nothing is joined by itself;
   - MIND-TEST joined without `--remember`, its radio restarted: the station joins it again by itself with the PMK it held, and `keystore` is not asked for its keys; after `wifi leave`, a fresh `wlan` says once that a join needs the user (801-NET-0084);

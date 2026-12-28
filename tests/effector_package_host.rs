@@ -95,7 +95,7 @@ impl Verify for Stand {
 }
 
 #[derive(Default)]
-struct Disk { files: BTreeMap<String, Vec<u8>>, full_after: Option<usize> }
+struct Disk { files: BTreeMap<String, Vec<u8>>, full_after: Option<usize>, max_append: usize }
 impl Apps for Disk {
     fn read(&mut self, path: &str, max: usize) -> Result<Option<Vec<u8>>, Code> {
         Ok(self.files.get(path).map(|d| d[..d.len().min(max)].to_vec()))
@@ -103,6 +103,14 @@ impl Apps for Disk {
     fn write(&mut self, path: &str, data: &[u8]) -> Result<(), Code> {
         if let Some(n) = self.full_after.as_mut() { if *n == 0 { return Err(Code::Space); } *n -= 1; }
         self.files.insert(path.into(), data.to_vec());
+        Ok(())
+    }
+    fn append_file(&mut self, path: &str, offset: u64, data: &[u8]) -> Result<(), Code> {
+        if let Some(n) = self.full_after.as_mut() { if *n == 0 { return Err(Code::Space); } *n -= 1; }
+        self.max_append = self.max_append.max(data.len());
+        let entry = self.files.entry(path.into()).or_default();
+        assert_eq!(entry.len() as u64, offset, "streamed append must be contiguous at offset");
+        entry.extend_from_slice(data);
         Ok(())
     }
     fn rename(&mut self, from: &str, to: &str) -> Result<(), Code> {
@@ -185,8 +193,8 @@ fn a_refusal_leaves_the_installed_version_and_nothing_half_written() {
     changed[at + 5] ^= 1;
     let code = run(&changed, Operation::Install, "x64", &mut Stand, &mut disk).unwrap_err().code;
     assert!(code == Code::Digest || code == Code::Format, "{code:?}"); // the CRC-32 or the SHA-256 finds it
-    // The disk full after the first file.
-    disk.full_after = Some(1);
+    // The disk full after the first file (`begin_file` + `append_file` = 2 writes for file 1, so file 2's `begin_file` hits 0).
+    disk.full_after = Some(2);
     let two_files = package_zip(MANIFEST_JSON, "app", 3, &[("m", PROGRAM), ("d", DATA)], [7; 64]);
     assert_eq!(run(&two_files, Operation::Install, "x64", &mut Stand, &mut disk).unwrap_err().code, Code::Space);
     disk.full_after = None;
@@ -223,4 +231,48 @@ fn the_lines_follow_the_contract() {
     assert_eq!(refusal_line(&r), "refused older: version 1 is below the installed 2");
     let names: Vec<&str> = [Code::Unsupported, Code::Denied, Code::Digest, Code::Format, Code::Signature, Code::Arch, Code::System, Code::Older, Code::Space, Code::Busy, Code::Io].iter().map(|c| c.name()).collect();
     assert_eq!(names, ["unsupported", "denied", "digest", "format", "signature", "arch", "system", "older", "space", "busy", "io"]);
+}
+
+struct ChunkedArchive<'a> {
+    bytes: &'a [u8],
+    max_read: usize,
+}
+
+impl zip::Source for ChunkedArchive<'_> {
+    fn len(&self) -> u64 { self.bytes.len() as u64 }
+    fn read_at(&mut self, offset: u64, out: &mut [u8]) -> Result<(), zip::Error> {
+        self.max_read = self.max_read.max(out.len());
+        let mut slice = self.bytes;
+        slice.read_at(offset, out)
+    }
+}
+
+#[test]
+fn large_package_over_16_mib_streams_in_bounded_chunks_and_cleans_up_on_midstream_failure() {
+    assert_eq!(ARCHIVE_MAX, 512 << 20);
+    assert_eq!(MANIFEST_MAX, 512 * 1024);
+    let large: Vec<u8> = (0..(18 << 20)).map(|i| ((i * 13 + (i >> 9) * 7) & 0xff) as u8).collect();
+    let archive = package_zip(MANIFEST_JSON, "bigapp", 1, &[("bin/webcontent.elf", &large), ("data/icudtl.dat", DATA)], [7; 64]);
+    assert!(archive.len() > 18 << 20);
+
+    let mut disk = Disk::default();
+    let mut source = ChunkedArchive { bytes: &archive, max_read: 0 };
+    let report = run_stream(&mut source, Operation::Install, "x64", &mut Stand, &mut disk).unwrap();
+    assert_eq!((report.name.as_str(), report.version, report.files), ("bigapp", 1, 2));
+    // Every read from `.incoming.zip` was bounded to at most the 64 KiB EOCD tail window, and every write to WRITE_CHUNK (16 KiB).
+    assert!(source.max_read <= 22 + 0xFFFF, "max_read={}", source.max_read);
+    assert_eq!(disk.max_append, WRITE_CHUNK);
+    assert_eq!(disk.files["bigapp/1/bin/webcontent.elf"].len(), large.len());
+    assert_eq!(sha(&disk.files["bigapp/1/bin/webcontent.elf"]), sha(&large));
+    assert_eq!(disk.files["bigapp/current"], b"1\n");
+
+    // A mid-stream Space failure during an 18 MiB upgrade leaves version 1 intact and cleans `.new-2`.
+    let before_keys: Vec<String> = disk.files.keys().cloned().collect();
+    disk.full_after = Some(50);
+    let upgrade = package_zip(MANIFEST_JSON, "bigapp", 2, &[("bin/webcontent.elf", &large)], [7; 64]);
+    let mut up_source = ChunkedArchive { bytes: &upgrade, max_read: 0 };
+    assert_eq!(run_stream(&mut up_source, Operation::Reinstall, "x64", &mut Stand, &mut disk).unwrap_err().code, Code::Space);
+    disk.full_after = None;
+    assert_eq!(disk.files["bigapp/current"], b"1\n");
+    assert_eq!(disk.files.keys().cloned().collect::<Vec<_>>(), before_keys);
 }

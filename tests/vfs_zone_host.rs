@@ -106,6 +106,8 @@ fn ram_scopes_preserve_the_boundary_and_never_amplify_access() {
     assert_eq!(Zone::root("", true).scope(true), Zone::BootReadOnly);
     assert_eq!(Zone::root("models", true), Zone::ReadOnly);
     assert_eq!(Zone::root("log", true), Zone::Writable);
+    assert_eq!(Zone::root("apps", true).scope(true), Zone::Writable);
+    assert_eq!(Zone::root("apps", false), Zone::ReadOnly);
     assert!(Zone::System.visible("keystore", BADGE_USER));
 }
 
