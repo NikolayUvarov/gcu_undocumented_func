@@ -165,13 +165,14 @@ mod window_tests {
         // Wrapped a column short of the window's width.
         assert_eq!(&lines[3..7], [" The speakers crackle when the volume", " is above eighty percent, at every", " boot.", ""]);
         assert_eq!(lines[7], " #1 comment, agent");
-        assert_eq!(lines[11], " r comment  a answer #2  y accept #3  c", "the keys for what waits, cut at the width");
+        // The keys for what waits on as many rows as they take, each whole (100003-APP-0202, item 3); the status above.
+        assert_eq!(&lines[9..12], [" r comment  a answer #2  y accept #3", " c correct  d decline  g read again", " Esc back"]);
         // ↓ scrolls a line, End to the last page and no further, Home back.
         w.key(code(KEY_DOWN));
         assert_eq!(screen(&mut w, 40, 12).0[1], "");
         w.key(code(KEY_END));
         let last = screen(&mut w, 40, 12).0;
-        assert_eq!(&last[8..10], [" #3 proposal, agent (waits for your answ", "   Lower the gain."]);
+        assert_eq!(&last[6..8], [" #3 proposal, agent (waits for your answ", "   Lower the gain."]);
         w.key(code(KEY_HOME));
         assert_eq!(w.scroll, 0);
         // a: the answer to question 2, typed, a character erased, sent.
@@ -228,6 +229,96 @@ mod window_tests {
         assert_eq!(w.key(code(KEY_ENTER)), Ask::Send { id: 3, compose: Compose::Verdict(Verdict::Partly), text: "Quieter, still once a day".into() });
         assert_eq!(w.key(code(KEY_F1 + 4)), Ask::Open(3), "F5 reads it again");
         assert_eq!(w.key(chr('g')), Ask::Open(3));
+    }
+
+    // The cell where `text` begins on `line`, in characters.
+    fn at(line: &str, text: &str) -> usize { line[..line.find(text).unwrap_or_else(|| panic!("{text:?} in {line:?}"))].chars().count() }
+    fn tap(w: &mut Window, x: usize, y: usize) -> Option<Ask> { assert_eq!(w.pointer(x, y, true, 0), None, "a press alone asks nothing"); w.pointer(x, y, false, 0) }
+    fn many(n: u64) -> Vec<Row> { (1..=n).map(|id| Row { id, state: "new".into(), title: format!("Request {id}"), waits: Waits::Nothing }).collect() }
+
+    #[test]
+    fn taps_open_a_request_and_press_the_keys_named() {
+        let mut w = Window::new();
+        w.listed(rows());
+        let (lines, _) = screen(&mut w, 72, 10);
+        // A tap on a row opens its request, chosen; on the status line or the empty rows, nothing.
+        assert_eq!(tap(&mut w, 30, 2), Some(Ask::Open(3)));
+        assert_eq!(w.selected, 1);
+        assert_eq!(tap(&mut w, 30, 8), Some(Ask::Nothing));
+        assert_eq!(tap(&mut w, 30, 6), Some(Ask::Nothing));
+        // The keys the bottom row names: each pressed by a tap on it, its name or its words.
+        let keys = &lines[9];
+        assert_eq!(tap(&mut w, at(keys, "n new") + 3, 9), Some(Ask::Begin));
+        assert_eq!(tap(&mut w, at(keys, "g read again"), 9), Some(Ask::List));
+        assert_eq!(tap(&mut w, at(keys, "Enter open") + 6, 9), Some(Ask::Open(3)));
+        // ↑ and ↓ are a key each; the word after them none.
+        assert_eq!(tap(&mut w, at(keys, "↓"), 9), Some(Ask::Nothing));
+        assert_eq!(w.selected, 2);
+        tap(&mut w, at(keys, "↑"), 9);
+        assert_eq!(w.selected, 1);
+        assert_eq!((tap(&mut w, at(keys, "choose"), 9), w.selected), (Some(Ask::Nothing), 1));
+        assert_eq!(tap(&mut w, at(keys, "Esc quit") + 5, 9), Some(Ask::Quit));
+        // A request's keys, on the rows they take at 40 columns: a, Esc, y.
+        w.opened(request(false));
+        let lines = screen(&mut w, 40, 12).0;
+        assert_eq!(tap(&mut w, at(&lines[9], "a answer #2"), 9), Some(Ask::Nothing));
+        assert_eq!(w.mode, Mode::Typing { compose: Compose::Answer(2), line: String::new() });
+        typed(&mut w, "The Ryzen");
+        let lines = screen(&mut w, 40, 12).0;
+        assert_eq!(lines[11], " Enter send  Esc drop  Backspace erase");
+        assert_eq!(tap(&mut w, at(&lines[11], "Backspace"), 11), Some(Ask::Nothing));
+        assert_eq!(tap(&mut w, at(&lines[11], "Enter send"), 11), Some(Ask::Send { id: 3, compose: Compose::Answer(2), text: "The Ryze".into() }));
+        let lines = screen(&mut w, 40, 12).0;
+        assert_eq!(tap(&mut w, at(&lines[9], "y accept #3"), 9), Some(Ask::Accept { id: 3, proposal: 3 }));
+        assert_eq!(tap(&mut w, 2, 11), Some(Ask::List), "Esc back");
+        // A right button's press is no tap; nor is a move with no button down.
+        w.listed(rows());
+        screen(&mut w, 72, 10);
+        assert_eq!(w.pointer(30, 2, false, 0), None);
+    }
+
+    #[test]
+    fn a_drag_or_the_wheel_scrolls_and_is_no_tap() {
+        let mut w = Window::new();
+        w.listed(many(30));
+        let lines = screen(&mut w, 72, 10).0;
+        assert!(lines[1].starts_with(" #1 "), "{:?}", lines[1]);
+        // Up by three rows: the list follows the finger, the choice stays on the rows shown, and the release opens nothing.
+        assert_eq!(w.pointer(10, 6, true, 0), None);
+        assert_eq!(w.pointer(10, 3, true, 0), Some(Ask::Nothing));
+        assert_eq!(w.pointer(10, 3, false, 0), None, "a drag is no tap");
+        assert_eq!((w.top, w.selected), (3, 3));
+        let lines = screen(&mut w, 72, 10).0;
+        assert!(lines[1].starts_with(" #4 "), "{:?}", lines[1]);
+        // A move within the row is still a tap; across a row it is a drag even back where it began.
+        assert_eq!(w.pointer(10, 2, true, 0), None);
+        assert_eq!(w.pointer(11, 2, true, 0), None);
+        assert_eq!(w.pointer(11, 2, false, 0), Some(Ask::Open(5)));
+        w.pointer(10, 2, true, 0);
+        w.pointer(10, 3, true, 0);
+        w.pointer(10, 2, true, 0);
+        assert_eq!(w.pointer(10, 2, false, 0), None);
+        assert_eq!(w.top, 3);
+        // The wheel: three rows a step, within the list.
+        assert_eq!(w.pointer(0, 0, false, 1), Some(Ask::Nothing));
+        assert_eq!(w.top, 6);
+        w.pointer(0, 0, false, 20);
+        assert_eq!((w.top, w.selected), (23, 23), "the last seven rows shown");
+        w.pointer(0, 0, false, -20);
+        assert_eq!((w.top, w.selected), (0, 6));
+        // A key that moves the choice off the rows shown brings them along.
+        w.key(code(KEY_END));
+        screen(&mut w, 72, 10);
+        assert_eq!((w.top, w.selected), (23, 29));
+        // A request's lines: a drag up of two rows shows the third line first; the wheel back to the top.
+        w.opened(request(false));
+        let before = screen(&mut w, 40, 12).0;
+        w.pointer(5, 6, true, 0);
+        w.pointer(5, 4, true, 0);
+        w.pointer(5, 4, false, 0);
+        assert_eq!(screen(&mut w, 40, 12).0[1], before[3]);
+        w.pointer(0, 0, false, -1);
+        assert_eq!(screen(&mut w, 40, 12).0[1], before[1]);
     }
 
     #[test]
@@ -407,5 +498,55 @@ mod new_request_tests {
         w.begin(Form::new(ID.into()));
         let lines = screen(&mut w, 30, 24).0;
         assert_eq!((lines[1].as_str(), lines[2].as_str()), (" Kind", " < fault >"));
+    }
+
+    fn tap(w: &mut Window, x: usize, y: usize) -> Ask { assert_eq!(w.pointer(x, y, true, 0), None); w.pointer(x, y, false, 0).unwrap() }
+    fn row_of(lines: &[String], text: &str) -> usize { lines.iter().position(|l| l.contains(text)).unwrap_or_else(|| panic!("{text:?} in {lines:?}")) }
+
+    #[test]
+    fn the_form_by_taps_at_both_widths() {
+        for (cols, rows) in [(72, 14), (30, 24)] {
+            let mut w = Window::new();
+            w.begin(Form::new(ID.into()));
+            let lines = screen(&mut w, cols, rows).0;
+            // The kind's `<` turns it back, its value on; each on the field.
+            let y = row_of(&lines, "< fault >");
+            let x = lines[y].find('<').unwrap();
+            assert_eq!(tap(&mut w, x, y), Ask::Nothing);
+            assert_eq!(w.form.as_ref().unwrap().kind, Kind::Capability, "{cols}x{rows}");
+            tap(&mut w, x + 4, y);
+            tap(&mut w, x + 4, y);
+            assert_eq!(w.form.as_ref().unwrap().kind, Kind::Improvement);
+            // The title's label chooses it; what is typed goes there.
+            tap(&mut w, 2, row_of(&lines, "Title"));
+            assert_eq!(field(&w), Field::Title);
+            typed(&mut w, "Quieter fan");
+            // Submit with no text: refused, the text chosen to type it.
+            let lines = screen(&mut w, cols, rows).0;
+            let y = row_of(&lines, "[ Submit ]");
+            assert_eq!(tap(&mut w, lines[y].find("[ Submit ]").unwrap() + 3, y), Ask::Nothing);
+            assert_eq!((field(&w), w.status.as_str()), (Field::Text, "The text is empty: type it first"));
+            typed(&mut w, "It hums");
+            // The visibility's value turns it; a tap on the text's rows chooses the text again.
+            let lines = screen(&mut w, cols, rows).0;
+            let y = row_of(&lines, "< public >");
+            tap(&mut w, lines[y].find('>').unwrap(), y);
+            assert_eq!((w.form.as_ref().unwrap().visibility, field(&w)), (Visibility::Private, Field::Visibility));
+            tap(&mut w, cols - 2, row_of(&lines, "It hums"));
+            assert_eq!(field(&w), Field::Text);
+            // The keys' row: Tab moves on, Esc leaves with the form kept.
+            let lines = screen(&mut w, cols, rows).0;
+            let keys = row_of(&lines, "Tab next");
+            tap(&mut w, lines[keys].find("Tab").unwrap(), keys);
+            assert_eq!(field(&w), Field::Visibility);
+            // Submit sends it; Drop drops it.
+            let lines = screen(&mut w, cols, rows).0;
+            let y = row_of(&lines, "[ Submit ]");
+            assert_eq!(tap(&mut w, lines[y].find("[ Submit ]").unwrap(), y), Ask::Submit, "{cols}x{rows}");
+            w.mode = Mode::New;
+            let lines = screen(&mut w, cols, rows).0;
+            assert_eq!(tap(&mut w, lines[y].find("[ Drop ]").unwrap() + 7, y), Ask::Drop);
+            assert_eq!((w.form.is_none(), &w.mode), (true, &Mode::List));
+        }
     }
 }

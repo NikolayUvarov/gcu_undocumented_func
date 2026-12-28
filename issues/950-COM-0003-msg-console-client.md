@@ -1,6 +1,6 @@
 # 950-COM-0003 — The MIND Core console client, `msg`, and its QEMU end-to-end suite against `msgd`
 
-**Type:** program (MIND Core, `no_std`) · **Owner:** communication clients track (`COM`) · **Priority:** P2 · **Status:** in progress (2026-12-11) · **Blocked by:** `KRN` gate group registration for `msg` (`ci_local.sh` / `ci.yml`); real-machine run ([950](950-our-own-micro-messenger.md), MC-12.1) · **Main task:** [950](950-our-own-micro-messenger.md), stage 2 · **Roadmap:** track G (user services), track D (session parsers) · **Constitution:** MC-3.1, MC-6.6, MC-10.3, MC-11.5, MC-11.6, MC-11.9, MC-11.11, MC-12.1, MC-12.3, MC-12.4
+**Type:** program (MIND Core, `no_std`) · **Owner:** communication clients track (`COM`) · **Priority:** P2 · **Status:** in progress (2026-12-20) · **Blocked by:** real-machine run ([950](950-our-own-micro-messenger.md), MC-12.1) · **Main task:** [950](950-our-own-micro-messenger.md), stage 2 · **Roadmap:** track G (user services), track D (session parsers) · **Constitution:** MC-3.1, MC-6.6, MC-10.3, MC-11.5, MC-11.6, MC-11.9, MC-11.11, MC-12.1, MC-12.3, MC-12.4
 
 ## Problem
 
@@ -33,14 +33,15 @@ MIND Core needs the console micro-messenger client `msg` ([950](950-our-own-micr
 - [x] `msg --help` and `help msg` state the exit statuses and plainly state that Stage 1 uses TLS without end-to-end encryption (MC-12.3).
 - [x] Host tests in `tests/msg_host.rs` pass via `scripts/host_tests.sh`.
 - [x] QEMU suite `msg` passes on `x86_64` and `aarch64`: two accounts register and exchange messages with one offline in between, verifying history and `delivered`/`read` marks, >4096-byte message refusal, ungranted host refusal, and untrusted certificate refusal, with no message text in `msgd`'s log.
-- [ ] `msg` suite registered in `ci_local.sh` / `ci.yml` by `KRN` and verified on real hardware ([950](950-our-own-micro-messenger.md), MC-12.1).
+- [x] `msg` suite registered in `ci_local.sh` / `ci.yml` by `KRN` ([000-KRN-0364](../issues-done/000-KRN-0364-the-communication-clients-in-the-gate.done)).
+- [ ] Verified on real hardware ([950](950-our-own-micro-messenger.md), MC-12.1).
 
 ## Progress (2026-12-11)
 
 - **`msg/`** (`msg/src/{cli,main}.rs`, `msg/Cargo.toml`, `msg/Cargo.lock`, `msg/.cargo/config.toml`, `msg/linker.ld`) implemented and registered in `02_build.sh` for both `x86_64` and `aarch64`.
 - **`tests/msg_host.rs`** (3 host test suites, auto-discovered by `scripts/host_tests.sh`) passed.
 - **`msg_check` (`--suites msg` in `tests/qemu_smoke.py`)** passed on both `x86_64` and `aarch64` QEMU against the real `tools/msgd` over TLS 1.3 (test CA in `tlsroots.pem` for `alice`, SPKI pin for `bob`), verifying `help msg` / `msg --help` (`MC-12.3`), ungranted host refusal (exit 4, `MC-11.6`), untrusted CA and wrong pin refusal (exit 5), contacts, `#lab` room creation and messaging, offline message queuing, piped stdin and `--client-id` idempotency (`MC-6.6`), SSE `msg wait` (`delivered` mark), `msg read` history ordering and `read` mark, SSE `msg read --follow`, >4096-byte message refusal (exit 2), and zero message text in `msgd`'s `audit.log` (`MC-10.2`, `MC-10.3`).
-- **Remaining:** `KRN` CI gate group registration (`ci_local.sh` / `ci.yml`) and named real-machine run ([950](950-our-own-micro-messenger.md), `MC-12.1`).
+- **Remaining:** named real-machine run ([950](950-our-own-micro-messenger.md), `MC-12.1`; CI gate group registration landed in [000-KRN-0364](../issues-done/000-KRN-0364-the-communication-clients-in-the-gate.done) and `init` `msgd` boot service in [950-KRN-0425](../issues-done/950-KRN-0425-msgd-as-a-boot-service.done)).
 
 ## Related
 

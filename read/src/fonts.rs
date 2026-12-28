@@ -1,0 +1,288 @@
+//! The fonts a page is set in (266-APP-0325): PT Serif and PT Mono, a part of the program. Characters become glyphs in
+//! their places, and glyphs become dots with smooth edges. A book's own fonts come before them (266-APP-0326), each read
+//! when a text first asks for it. What no font has is taken from the system's own. No system calls: tested on the host by tests/read_page_host.rs.
+use crate::book::Typeface;
+use alloc::collections::BTreeMap;
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+use mind::font16;
+use mind::opentype::{Font, Pen, UNIT};
+use mind::raster::{Mask, Raster, Rule, Scale};
+use mind::shape::{unseen, Shaper};
+
+/// Widths are in these parts of a pixel.
+pub const PIXEL: i32 = 64;
+/// A glyph is drawn at one of so many places across a pixel.
+const PLACES: i32 = 4;
+/// The dots of glyphs kept, at most.
+const HELD: usize = 4 << 20;
+/// The bytes of a book's own fonts, at most.
+const OWN: usize = 16 << 20;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Face { #[default] Plain, Italic, Bold, BoldItalic, Mono }
+
+impl Face {
+    pub fn bold(self) -> Self { match self { Face::Plain => Face::Bold, Face::Italic => Face::BoldItalic, other => other } }
+    /// Slanted, or upright among what is slanted.
+    pub fn slanted(self) -> Self { match self { Face::Plain => Face::Italic, Face::Italic => Face::Plain, Face::Bold => Face::BoldItalic, Face::BoldItalic => Face::Bold, Face::Mono => Face::Mono } }
+}
+
+/// How a character is set: its font, and the height of an em in pixels.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Way { pub face: Face, pub size: u16, /** Of the book's own fonts, 0 for none. */ pub family: u32, /** A title's letters are not made bold if its font has no bold ones. */ pub title: bool }
+
+/// Letters: those of a font by its number, ours before the book's; made slanted or bold where the font has none that are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Letters { font: u8, leant: bool, heavy: bool }
+impl Letters { fn ours(face: Face) -> Self { Self { font: face as u8, leant: false, heavy: false } } }
+
+/// A font of the book: what became of its file.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum State { Unread, /** Asked for by a text. */ Wanted, /** Its number; whether all its letters are of a width. */ Read(u8, bool), No }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Shape { Glyph(Letters, u16), /** The system's own font. */ Cell(char), Nothing }
+
+/// A glyph on a line: the character it begins with, where it stands from the line's beginning, and how far it reaches;
+/// `up`: above the line (parts of a pixel).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Set { pub at: usize, pub x: i32, pub advance: i32, up: i32, size: u16, shape: Shape }
+
+/// Dots to draw on, `width` a row.
+pub struct Dots<'a> { pub dots: &'a mut [u32], pub width: usize, pub height: usize }
+
+impl Dots<'_> {
+    pub fn fill(&mut self, x: i32, y: i32, width: i32, height: i32, colour: u32) {
+        let (right, bottom) = ((x + width).clamp(0, self.width as i32) as usize, (y + height).clamp(0, self.height as i32) as usize);
+        let x = (x.max(0) as usize).min(right);
+        for y in y.max(0) as usize..bottom { self.dots[y * self.width + x..y * self.width + right].fill(colour); }
+    }
+    /// A mask's dots over what is there, its own place moved by (`x`, `y`).
+    pub fn lay(&mut self, mask: &Mask, x: i32, y: i32, colour: u32) {
+        let (left, top) = (mask.left + x, mask.top + y);
+        for (row, cover) in mask.cover.chunks_exact(mask.width.max(1)).enumerate() {
+            let y = top + row as i32;
+            if y < 0 || y >= self.height as i32 { continue; }
+            for (column, &cover) in cover.iter().enumerate() {
+                let x = left + column as i32;
+                if cover == 0 || x < 0 || x >= self.width as i32 { continue; }
+                let dot = &mut self.dots[y as usize * self.width + x as usize];
+                *dot = mixed(*dot, colour, cover as u32);
+            }
+        }
+    }
+}
+
+/// `part` of 255 of `over`, and the rest of `under`.
+pub fn mixed(under: u32, over: u32, part: u32) -> u32 {
+    let one = |shift: u32| ((under >> shift & 255) * (255 - part) + (over >> shift & 255) * part + 127) / 255 << shift;
+    one(16) | one(8) | one(0)
+}
+
+pub struct Fonts {
+    shapers: Vec<Shaper>, masks: BTreeMap<(Shape, u16, u8), Mask>, held: usize, raster: Raster,
+    /// Whether the book's own fonts are used; what they are, their bytes that are held, and for a face of a family which of
+    /// them come first, each leant or made heavy if it has to be.
+    own: bool, files: Vec<(Typeface, State)>, bytes: usize, order: BTreeMap<(u32, Face), Vec<(usize, bool, bool)>>,
+    /// What there is to say of the fonts read last.
+    pub said: Vec<String>,
+}
+
+/// What a character is set as: a glyph of a font for the character given, a space of so many parts of 60 of an em, or one of
+/// the system's font; the size, and how far up.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Chosen { kind: Kind, size: u16, up: i32 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind { Letters(Letters), Space(u8), Cell }
+
+impl Fonts {
+    pub fn new() -> Self {
+        // The files are the program's own: they are fonts. One for each `Face`; what follows them is for PDF files.
+        let shapers = crate::letters::FILES[..=Face::Mono as usize].iter().filter_map(|&file| Font::new(file, 0).ok()).map(Shaper::new).collect();
+        Self { shapers, masks: BTreeMap::new(), held: 0, raster: Raster::new(Scale::new(PIXEL, 1)), own: false, files: Vec::new(), bytes: 0, order: BTreeMap::new(), said: Vec::new() }
+    }
+
+    /// The fonts of the book that is set, and whether they are to be used.
+    pub fn of_book(&mut self, all: &[Typeface], own: bool) {
+        self.own = own;
+        if !self.files.is_empty() || all.is_empty() { return; }
+        self.files = all.iter().map(|&face| (face, State::Unread)).collect();
+        for one in all {
+            for face in [Face::Plain, Face::Italic, Face::Bold, Face::BoldItalic, Face::Mono] {
+                let (slanted, bold) = (matches!(face, Face::Italic | Face::BoldItalic), matches!(face, Face::Bold | Face::BoldItalic));
+                let mut order: Vec<usize> = (0..all.len()).filter(|&nth| all[nth].family == one.family).collect();
+                order.sort_by_key(|&nth| (all[nth].slanted != slanted, far(all[nth].weight, bold)));
+                self.order.insert((one.family, face), order.into_iter().map(|nth| (nth, slanted && !all[nth].slanted, bold && all[nth].weight < 600)).collect());
+            }
+        }
+    }
+
+    /// Reads the fonts of the book that a text asked for; whether there were any, and it is to be set again.
+    pub fn bring(&mut self, file: &dyn Fn(usize) -> Result<Vec<u8>, &'static str>) -> bool {
+        let mut any = false;
+        for nth in 0..self.files.len() {
+            if self.files[nth].1 != State::Wanted { continue; }
+            any = true;
+            let read = file(nth).and_then(|bytes| {
+                let size = bytes.len();
+                if self.bytes + size > OWN { return Err("is one too many: those before it take 16 MB"); }
+                Font::new(bytes, 0).map(|font| (font, size)).map_err(|_| "is damaged, or of a kind not read here")
+            });
+            let (face, count) = (self.files[nth].0, self.files.len());
+            let what = format!("FONT {} OF {} OF THE BOOK ({}{})", nth + 1, count, face.weight, if face.slanted { ", SLANTED" } else { "" });
+            self.files[nth].1 = match read {
+                Ok((font, size)) => {
+                    let wide = |ch: char| font.glyph(ch).map(|glyph| font.advance(glyph));
+                    let even = wide('i').is_some() && wide('i') == wide('M');
+                    self.bytes += size;
+                    self.shapers.push(Shaper::new(font));
+                    self.said.push(format!("{}: {} BYTES", what, size));
+                    State::Read((self.shapers.len() - 1) as u8, even)
+                }
+                Err(why) => { self.said.push(format!("{} {}", what, why.to_uppercase())); State::No }
+            };
+        }
+        any
+    }
+
+    fn has(&self, font: u8, ch: char) -> bool { self.shapers[font as usize].font().glyph(ch).is_some() }
+
+    // The letters a character is set in, and the character whose glyph is: the first font of the family that has it, else ours.
+    fn letters(&mut self, ch: char, way: Way) -> Option<(Letters, char)> {
+        let Self { order, files, shapers, .. } = self;
+        for &(nth, leant, heavy) in order.get(&(way.family, way.face)).filter(|_| self.own).into_iter().flatten() {
+            let (font, even) = match files[nth].1 { State::Read(font, even) => (font, even), State::No => continue, _ => { files[nth].1 = State::Wanted; break } };
+            // A program keeps its columns.
+            if way.face == Face::Mono && !even { continue; }
+            let has = |ch: char| shapers[font as usize].font().glyph(ch).is_some();
+            // Few fonts that are cut down to a book's letters have this space.
+            let ch = if ch == '\u{A0}' && !has(ch) { ' ' } else { ch };
+            if has(ch) || unseen(ch) { return Some((Letters { font, leant, heavy: heavy && !way.title }, ch)); }
+        }
+        (self.has(way.face as u8, ch) || unseen(ch)).then(|| (Letters::ours(way.face), ch))
+    }
+
+    // How a character is set, and the character whose glyph is.
+    fn choose(&mut self, ch: char, way: Way) -> (Chosen, char) {
+        // Small figures are the font's own made smaller, all of one height: it has but three of them.
+        let (figure, size, up) = match raised(ch) { Some(figure) => (figure, (way.size * 5 / 8).max(1), way.size as i32 * PIXEL * 21 / 64), None => (ch, way.size, 0) };
+        let (kind, ch) = match self.letters(figure, way) {
+            Some((letters, ch)) => (Kind::Letters(letters), ch),
+            None => (if let Some(wide) = space(ch) { Kind::Space(wide) } else if self.has(Face::Mono as u8, ch) { Kind::Letters(Letters::ours(Face::Mono)) } else { Kind::Cell }, ch),
+        };
+        (Chosen { kind, size, up }, ch)
+    }
+
+    /// A text on one line, and its width; `way` says how each character is set.
+    pub fn set(&mut self, text: &[char], way: &dyn Fn(usize) -> Way) -> (Vec<Set>, i32) {
+        let (mut all, mut x, mut from, mut run) = (Vec::with_capacity(text.len()), 0, 0, Vec::new());
+        while from < text.len() {
+            let (chosen, first) = self.choose(text[from], way(from));
+            run.clear();
+            run.push(first);
+            while let Some(&ch) = text.get(from + run.len()) {
+                let (next, ch) = self.choose(ch, way(from + run.len()));
+                if next != chosen { break; }
+                run.push(ch);
+            }
+            let (size, up) = (chosen.size, chosen.up);
+            match chosen.kind {
+                Kind::Letters(letters) => {
+                    let shaper = &mut self.shapers[letters.font as usize];
+                    let scale = Scale::new(size as i32 * PIXEL, shaper.font().units());
+                    // Summed in units, so that a line is as wide as its letters whatever their number.
+                    let mut units = 0;
+                    for one in shaper.shape(&run) {
+                        let at = scale.across(units);
+                        units += one.advance;
+                        all.push(Set { at: from + one.at, x: x + at + scale.across(one.x), advance: scale.across(units) - at, up: up + scale.across(one.y), size, shape: Shape::Glyph(letters, one.glyph) });
+                    }
+                    x += scale.across(units);
+                }
+                kind => for (i, &ch) in run.iter().enumerate() {
+                    let (advance, shape) = match kind { Kind::Space(wide) => (size as i32 * PIXEL * wide as i32 / 60, Shape::Nothing), _ => (cell(size).0 as i32 * PIXEL, Shape::Cell(ch)) };
+                    all.push(Set { at: from + i, x, advance, up, size, shape });
+                    x += advance;
+                },
+            }
+            from += run.len();
+        }
+        (all, x)
+    }
+
+    /// The width of a character alone.
+    pub fn width(&mut self, ch: char, way: Way) -> i32 { self.set(&[ch], &|_| way).1 }
+
+    /// Draws a glyph of a line that begins at `x` (parts of a pixel) and stands on row `y`.
+    pub fn draw(&mut self, to: &mut Dots, set: &Set, x: i32, y: i32, colour: u32) {
+        if set.shape == Shape::Nothing { return; }
+        let x = x + set.x + PIXEL / PLACES / 2;
+        let place = (x & (PIXEL - 1)) / (PIXEL / PLACES);
+        let key = (set.shape, set.size, place as u8);
+        if !self.masks.contains_key(&key) {
+            let mask = self.mask(set.shape, set.size, place * (PIXEL / PLACES));
+            if self.held + mask.cover.len() > HELD { self.masks.clear(); self.held = 0; }
+            self.held += mask.cover.len();
+            self.masks.insert(key, mask);
+        }
+        to.lay(&self.masks[&key], x.div_euclid(PIXEL), y - (set.up + PIXEL / 2).div_euclid(PIXEL), colour);
+    }
+
+    fn mask(&mut self, shape: Shape, size: u16, left: i32) -> Mask {
+        match shape {
+            Shape::Glyph(letters, glyph) => {
+                let font = self.shapers[letters.font as usize].font();
+                let scale = Scale { left, ..Scale::new(size as i32 * PIXEL, font.units()) }.fitted(font.measures().x_height);
+                self.raster.again(scale);
+                // A bold letter is made of two, the second a little to the right.
+                for aside in [0, font.units() as i32 * UNIT / 30].into_iter().take(1 + letters.heavy as usize) {
+                    if !font.outline(glyph, &mut Made { to: &mut self.raster, aside, leant: letters.leant }) { return Mask::default(); }
+                }
+                self.raster.fill(4 * size as usize + 4, 4 * size as usize + 4, Rule::NonZero).unwrap_or_default()
+            }
+            Shape::Cell(ch) => stretched(font16::glyph(ch), size),
+            Shape::Nothing => Mask::default(),
+        }
+    }
+}
+
+// How far a weight is from a plain one or from a bold one, as CSS chooses: a lighter one for the plain before one that is
+// bold, a heavier one for the bold before one that is not.
+fn far(weight: u16, bold: bool) -> u16 {
+    match (bold, weight) { (false, 400..=500) => weight - 400, (false, ..400) => 500 - weight, (false, _) => weight, (true, 700..) => weight - 700, (true, _) => 1700u16.saturating_sub(weight) }
+}
+
+/// An outline moved to the right, and leant if it is to be.
+struct Made<'a> { to: &'a mut Raster, aside: i32, leant: bool }
+impl Made<'_> { fn x(&self, x: i32, y: i32) -> i32 { x.saturating_add(self.aside).saturating_add(if self.leant { (y as i64 * 7 / 32) as i32 } else { 0 }) } }
+impl Pen for Made<'_> {
+    fn move_to(&mut self, x: i32, y: i32) { self.to.move_to(self.x(x, y), y); }
+    fn line_to(&mut self, x: i32, y: i32) { self.to.line_to(self.x(x, y), y); }
+    fn quad_to(&mut self, x1: i32, y1: i32, x: i32, y: i32) { self.to.quad_to(self.x(x1, y1), y1, self.x(x, y), y); }
+    fn curve_to(&mut self, x1: i32, y1: i32, x2: i32, y2: i32, x: i32, y: i32) { self.to.curve_to(self.x(x1, y1), y1, self.x(x2, y2), y2, self.x(x, y), y); }
+    fn close(&mut self) { self.to.close(); }
+}
+
+// The pixels a character of the system's font takes among letters of a size.
+fn cell(size: u16) -> (usize, usize) { let width = (size as usize * 9 / 16).max(4); (width, 2 * width) }
+
+// A glyph of the system's font in so many pixels: the share of each that is lit, told at 16 of its points.
+fn stretched(glyph: &[u8; 16], size: u16) -> Mask {
+    let (width, height) = cell(size);
+    let lit = |x: usize, y: usize| glyph[y * 16 / (4 * height)] >> (7 - x * 8 / (4 * width)) & 1;
+    let cover = (0..width * height).map(|at| { let (x, y) = (at % width * 4, at / width * 4); ((0..16).map(|i| lit(x + i % 4, y + i / 4) as u32).sum::<u32>() * 255 / 16) as u8 }).collect();
+    // Its letters stand on the twelfth of its rows.
+    Mask { left: 0, top: -((height * 12 / 16) as i32), width, height, cover }
+}
+
+// A small figure's own.
+fn raised(ch: char) -> Option<char> {
+    Some(match ch { '⁰' => '0', '¹' => '1', '²' => '2', '³' => '3', '⁴'..='⁹' => char::from(b'4' + (ch as u32 - '⁴' as u32) as u8), _ => return None })
+}
+
+// The width of a space a font may lack, in parts of 60 of an em.
+fn space(ch: char) -> Option<u8> {
+    Some(match ch { '\u{2000}' | '\u{2002}' | '\u{2007}' => 30, '\u{2001}' | '\u{2003}' | '\u{3000}' => 60, '\u{2004}' => 20, '\u{2005}' | '\u{205F}' => 15, '\u{2006}' => 10, '\u{2008}' | '\u{2009}' | '\u{202F}' => 12, '\u{200A}' => 6, _ => return None })
+}

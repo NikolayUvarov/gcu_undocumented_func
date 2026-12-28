@@ -12,6 +12,7 @@
 extern crate alloc;
 mod disk;
 mod fat;
+mod handles;
 mod install;
 mod installer;
 mod cadence;
@@ -23,6 +24,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use disk::{Disk, Io, Shared};
 use fat::{Node, Volume};
+use handles::Handles;
 use journal::Journal;
 use zone::{Zone, PRIVATE, RECORD};
 use mind::abi::*;
@@ -49,7 +51,7 @@ struct Scope { badge: u16, volume: usize, node: Node, name: String, zone: Zone, 
 
 // `inactive`: the slot the updater may fill, None on a system booted from its volume's root.
 // `live`: on a live boot, the installer's disks (352-KRN-0269).
-struct Server { volumes: Vec<Mounted>, handles: Vec<Option<Handle>>, scopes: Vec<Option<Scope>>, next_badge: u16, journal: Option<(usize, Journal)>, inactive: Option<&'static str>, live: Option<installer::Live> }
+struct Server { volumes: Vec<Mounted>, handles: Handles<Handle>, scopes: Vec<Option<Scope>>, next_badge: u16, journal: Option<(usize, Journal)>, inactive: Option<&'static str>, live: Option<installer::Live> }
 
 const SCOPES: usize = 64; // the loader's programs' own directories (000-KRN-0170) beside the launchers' scopes
 const FILL_WINDOW: usize = 64 << 20; // `fill` maps the lent object this much at a time, within the shared-mapping limit
@@ -101,17 +103,13 @@ impl Server {
     }
 
     fn get(&self, id: u32, sender: u64, badge: u16) -> Result<&Handle, Error> {
-        match self.handles.get(id as usize) { Some(Some(h)) if h.owner == sender && h.badge == badge => Ok(h), _ => Err(Error::Invalid) }
+        self.handles.get(id).filter(|h| h.owner == sender && h.badge == badge).ok_or(Error::Invalid)
     }
 
     fn add(&mut self, handle: Handle) -> Result<u32, Error> {
-        if !self.handles.iter().any(Option::is_none) {
-            // Handles of dead clients are freed when the table is full.
-            for slot in self.handles.iter_mut() { if slot.as_ref().is_some_and(|h| !mind::process::alive(h.owner)) { *slot = None; } }
-        }
-        let id = self.handles.iter().position(Option::is_none).ok_or(Error::Handles)?;
-        self.handles[id] = Some(handle);
-        Ok(id as u32)
+        // Handles of dead clients are freed when the table is full.
+        if self.handles.full() { self.handles.close_all(|h| !mind::process::alive(h.owner)); }
+        self.handles.add(handle).ok_or(Error::Handles)
     }
 
     // From directory node `node` (zone `zone`) along `parts`; `create` makes missing directories where allowed.
@@ -151,7 +149,7 @@ impl Server {
 
     // After a change to a file, other handles of the same entry see its new size and clusters.
     fn refresh(&mut self, volume: usize, node: Node) {
-        for h in self.handles.iter_mut().flatten() { if h.volume == volume && node.entry.is_some() && h.node.entry == node.entry { h.node = node; } }
+        for h in self.handles.iter_mut() { if h.volume == volume && node.entry.is_some() && h.node.entry == node.entry { h.node = node; } }
     }
 
     fn scope_of(&self, badge: u16) -> Option<usize> {
@@ -336,9 +334,7 @@ impl Server {
                         if self.scopes[index].as_ref().is_some_and(|s| s.volume == volume && entry.node.cluster >= 2 && s.node.cluster == entry.node.cluster) { self.end_scope(index); }
                     }
                     // Handles of the removed entry are closed: its clusters may be reused.
-                    for slot in self.handles.iter_mut() {
-                        if slot.as_ref().is_some_and(|h| h.volume == volume && (h.node.entry == entry.node.entry || (entry.node.cluster >= 2 && h.node.cluster == entry.node.cluster))) { *slot = None; }
-                    }
+                    self.handles.close_all(|h| h.volume == volume && (h.node.entry == entry.node.entry || (entry.node.cluster >= 2 && h.node.cluster == entry.node.cluster)));
                     // Only directory entries and the FAT changed, which no close flushes: a pulled disk keeps the removal (000-KRN-0212).
                     self.volumes[volume].volume.flush().map_err(error)
                 })();
@@ -354,7 +350,7 @@ impl Server {
                     let v = &mut self.volumes[volume].volume;
                     let old = v.find(&source, name).map_err(error)?.node;
                     let moved = v.rename(&source, name, &destination, new_name).map_err(error)?;
-                    for h in self.handles.iter_mut().flatten() { if h.volume == volume && old.entry.is_some() && h.node.entry == old.entry { h.node = moved; h.name = String::from(new_name); } }
+                    for h in self.handles.iter_mut() { if h.volume == volume && old.entry.is_some() && h.node.entry == old.entry { h.node = moved; h.name = String::from(new_name); } }
                     // As a removal: a pulled disk keeps the new name, not the old file's removal alone (000-KRN-0212).
                     self.volumes[volume].volume.flush().map_err(error)
                 })();
@@ -415,12 +411,12 @@ impl Server {
                     let label = label.as_str();
                     if !label.bytes().all(|b| b.is_ascii_graphic() || b == b' ') { return Err(Error::Name); }
                     // Handles below the root and scopes on the volume end; root handles stay valid (clients cache them).
-                    for slot in self.handles.iter_mut() { if slot.as_ref().is_some_and(|h| h.volume == volume && h.node.entry.is_some()) { *slot = None; } }
+                    self.handles.close_all(|h| h.volume == volume && h.node.entry.is_some());
                     for index in 0..self.scopes.len() { if self.scopes[index].as_ref().is_some_and(|s| s.volume == volume) { self.end_scope(index); } }
                     let label = if label.trim().is_empty() { "MIND RAM" } else { label };
                     self.volumes[volume].volume.reformat(label, now()).map_err(error)?;
                     let root = self.volumes[volume].volume.root();
-                    for h in self.handles.iter_mut().flatten().filter(|h| h.volume == volume) { h.node = root; }
+                    for h in self.handles.iter_mut().filter(|h| h.volume == volume) { h.node = root; }
                     mind::println!("[VFS] FORMATTED RAM: AS {} (FAT{})", self.volumes[volume].volume.label(), self.volumes[volume].volume.bits());
                     Ok(())
                 })();
@@ -475,7 +471,7 @@ impl Server {
                 // Closing a file opened for writing flushes its volume.
                 let result = self.get(handle, sender, badge).map(|h| (h.volume, h.zone == Zone::Writable && !h.node.is_dir()));
                 let result = result.and_then(|(volume, wrote)| {
-                    self.handles[handle as usize] = None;
+                    self.handles.close(handle);
                     if wrote { self.volumes[volume].volume.flush().map_err(error) } else { Ok(()) }
                 });
                 vfs::reply_close(call, result)
@@ -699,7 +695,7 @@ fn main(info: &'static BootInfo) {
         Some(slot) if !volumes.is_empty() => mind::println!("[VFS] UPDATE ZONE: MIND/{} AND THE BOOT RECORDS, FOR THE UPDATER'S BADGE", slot),
         _ => mind::println!("[VFS] NO UPDATE ZONE: THE SYSTEM DID NOT BOOT FROM A SLOT"),
     }
-    let mut server = Server { volumes, handles: (0..HANDLES).map(|_| None).collect(), scopes: (0..SCOPES).map(|_| None).collect(), next_badge: SCOPE_BADGE_FIRST, journal, inactive, live };
+    let mut server = Server { volumes, handles: Handles::new(HANDLES), scopes: (0..SCOPES).map(|_| None).collect(), next_badge: SCOPE_BADGE_FIRST, journal, inactive, live };
     // The private copy of each request (MC-2.11); the data of a write is decoded in place from it.
     let mut scratch: Box<[u8; vfs::REQUEST_MAX]> = alloc::vec![0u8; vfs::REQUEST_MAX].into_boxed_slice().try_into().unwrap();
     loop {

@@ -18,6 +18,7 @@
 // stack client to mint from (slot 2), a VFS client with the broker's own badge (slot 3), the stack's policy client (slot 4).
 extern crate alloc;
 
+mod again;
 mod mode;
 
 use alloc::string::String;
@@ -26,6 +27,7 @@ use mind::abi::{BootInfo, BOOT_SERVICES, CAP_GRANT, CAP_WRITE};
 use mind::idl::codec::{List, Text};
 use mind::idl::netpolicy::{self, Error};
 use mind::idl::socket::{self, ListenRule, Named, Protocol, Proxy, Rule};
+use again::Again;
 use mode::{Line, Mode, Verdict};
 use mind::idl::wire;
 use mind::ipc::{self, Endpoint};
@@ -46,11 +48,9 @@ const SECONDS: u32 = 3600; // a line without a term
 const BYTES: u64 = 16 * 1024 * 1024; // a line without a volume
 const ANSWER_MS: u64 = 60_000; // a question no one answers in this time is refused (000-NET-0049)
 
-const PENDING_MS: u64 = 2000; // how often a host name that waits for the network is looked up again (111-NET-0074)
-
-// A line whose host name did not resolve for want of a network when its grant was made (a boot service's, before
-// DHCP): looked up again once the network is up, and its rule added to the live grant (socket.wit 2.12).
-struct Pending { name: Text<253>, port: u16, protocol: Protocol, resolver: (u32, u16) }
+// A line whose host name had no address when its grant was made, for want of a network (a boot service's, before DHCP)
+// or of an answer (000-NET-0139): looked up again, and its rule added to the live grant (socket.wit 2.12).
+struct Pending { name: Text<253>, port: u16, protocol: Protocol, resolver: (u32, u16), again: Again }
 
 // `direct`: whether it reaches past loopback, so that turning the proxy-only mode on ends it (104000-NET-0121).
 struct Grant { badge: u16, program: Text<64>, cap: usize, rules: u8, taken: bool, pid: u64, names: Vec<Named>, pending: Vec<Pending>, direct: bool }
@@ -111,8 +111,9 @@ fn is_name(word: &str) -> bool {
         && word.split('.').all(|label| !label.is_empty() && label.len() <= 63 && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
 }
 
-// What a lookup gave: an address, a wait for the network (none is up yet, 111-NET-0074), or nothing (logged).
-enum Looked { Found(u32), Later, Never }
+// What a lookup gave: an address, a wait for the network (none is up yet, 111-NET-0074), no answer that settles it
+// (logged), or a name that does not exist (logged).
+enum Looked { Found(u32), Later, Silent, Never }
 
 // The address of `name` now (351-NET-0003): the grant keeps it, later changes of the name do not follow.
 fn lookup(program: &str, name: &str, (server, port): (u32, u16)) -> Looked {
@@ -123,8 +124,11 @@ fn lookup(program: &str, name: &str, (server, port): (u32, u16)) -> Looked {
             Looked::Found(address)
         }
         Ok(Err(socket::Error::NoNetwork)) => Looked::Later,
-        Ok(Err(error)) => { mind::println!("[NETPOLICY] {}: {} NOT RESOLVED ({:?})", program, name, error); Looked::Never }
-        _ => { mind::println!("[NETPOLICY] {}: {} NOT RESOLVED (NO ANSWER)", program, name); Looked::Never }
+        Ok(Err(error)) => {
+            mind::println!("[NETPOLICY] {}: {} NOT RESOLVED ({:?})", program, name, error);
+            if error == socket::Error::NotFound { Looked::Never } else { Looked::Silent }
+        }
+        _ => { mind::println!("[NETPOLICY] {}: {} NOT RESOLVED (NO ANSWER)", program, name); Looked::Silent }
     }
 }
 
@@ -135,10 +139,13 @@ fn lookup(program: &str, name: &str, (server, port): (u32, u16)) -> Looked {
 // a line that waits for the network too (the defaults where none does).
 // Its `listen` lines (110-NET-0052) give the ports it may listen on and the networks peers may connect from. The host
 // names its rules were resolved from come with them, one an address, at most 8 (socket.wit 2.12, 111-NET-0074); a
-// name that waits for the network is kept as a pending line.
-fn policy_for(program: &str, dns: u32) -> Policy {
+// name that waits for the network is kept as a pending line, and so is one a boot service's lookup had no answer for:
+// its grant lives over its restarts, so a rule left out would stay out (000-NET-0139).
+fn policy_for(program: &str, dns: u32, boot: bool) -> Policy {
     let (mut rules, mut listen, mut names, mut seconds, mut bytes) = (Vec::new(), Vec::new(), Vec::<Named>::new(), None::<u32>, None::<u64>);
     let mut pending = Vec::new();
+    // Once a name server said nothing, the grant's other names wait too: each lookup would hold the broker as long.
+    let mut silent = None::<Again>;
     let Some(text) = policy_text() else { return Policy { rules, listen, names, pending, seconds: 0, bytes: 0, proxy: None } };
     let text = text.as_str();
     let resolver = resolver(text);
@@ -195,18 +202,22 @@ fn policy_for(program: &str, dns: u32) -> Policy {
             let address = match (parse_ip(words[1]), named) {
                 (Some(address), _) => Some(address),
                 (None, false) => None,
-                (None, true) => match lookup(program, words[1], resolver) {
+                (None, true) => match if silent.is_some() { Looked::Silent } else { lookup(program, words[1], resolver) } {
                     Looked::Found(address) => Some(address),
-                    Looked::Never => None,
-                    Looked::Later => {
+                    looked @ (Looked::Later | Looked::Silent) if matches!(looked, Looked::Later) || boot => {
+                        let now = mind::time::uptime_ms() as u64;
+                        let network = matches!(looked, Looked::Later);
+                        let again = if network { Again::network(now) } else { *silent.get_or_insert_with(|| Again::silent(None, now)) };
                         if rules.len() + pending.len() < 16 {
                             if let Some(name) = Text::new(words[1]) {
-                                mind::println!("[NETPOLICY] {}: {} WAITS FOR THE NETWORK: ITS RULE IS ADDED TO THE GRANT ONCE IT RESOLVES", program, words[1]);
-                                pending.push(Pending { name, port, protocol, resolver });
+                                mind::println!("[NETPOLICY] {}: {} WAITS FOR {}: ITS RULE IS ADDED TO THE GRANT ONCE IT RESOLVES", program, words[1],
+                                    if network { "THE NETWORK" } else { "ITS NAME SERVER" });
+                                pending.push(Pending { name, port, protocol, resolver, again });
                             }
                         }
                         None
                     }
+                    _ => None,
                 },
             };
             address.filter(|&a| a != 0).map(|address| {
@@ -337,9 +348,9 @@ impl Broker {
         if program.is_empty() { return Err(Error::Invalid); }
         if self.grants.len() >= GRANTS { return Err(Error::Limit); }
         let dns = match socket::config(CONTROL) { Ok(Ok(config)) => config.dns, _ => 0 };
-        let Policy { rules, listen, names, pending, seconds, bytes, proxy } = policy_for(program, dns);
-        if rules.is_empty() && listen.is_empty() && pending.is_empty() { mind::println!("[NETPOLICY] REFUSED {}: NO POLICY", program); return Err(Error::NoPolicy); }
         let boot = sender == 1 && BOOT_SERVICES.iter().any(|s| s.eq_ignore_ascii_case(program));
+        let Policy { rules, listen, names, pending, seconds, bytes, proxy } = policy_for(program, dns, boot);
+        if rules.is_empty() && listen.is_empty() && pending.is_empty() { mind::println!("[NETPOLICY] REFUSED {}: NO POLICY", program); return Err(Error::NoPolicy); }
         let badge = self.badge(boot);
         let cap = ipc::mint_badged(SOURCE, CAP_WRITE | CAP_GRANT, badge).map_err(|_| Error::Limit)?;
         let helper = program.contains('/');
@@ -358,7 +369,7 @@ impl Broker {
         let direct = mode::reaches_past_loopback(rules.iter().map(|r| r.address)) || waiting > 0;
         self.grants.push(Grant { badge, program: Text::new(program).unwrap_or_default(), cap, rules: rules.len() as u8, taken: false, pid: 0, names, pending, direct });
         let browsing = rules.iter().filter(|r| r.address == 0).count();
-        let waits = if waiting > 0 { alloc::format!(", {} WAITING FOR THE NETWORK", waiting) } else { String::new() };
+        let waits = if waiting > 0 { alloc::format!(", {} WAITING FOR AN ADDRESS", waiting) } else { String::new() };
         let through = proxy.map(|port| alloc::format!(", THROUGH THE PROXY ON 127.0.0.1:{}", port)).unwrap_or_default();
         mind::println!("[NETPOLICY] GRANT {} TO {}: {} RULES{}{}{}, {} S, {} BYTES{}", badge, program, rules.len(), waits,
             if browsing > 0 { ", BROWSING ANY PUBLIC ADDRESS" } else { "" }, through, seconds, bytes,
@@ -388,15 +399,26 @@ impl Broker {
 
     // Grants whose term or volume ran out, or whose process ended.
     // The host names that waited for the network, looked up again (111-NET-0074): each that resolves adds its rule to
-    // its live grant, with its name; one the network answers without an address is dropped, as at the grant.
+    // its live grant, with its name; one that does not exist is dropped, as at the grant. A name server that says
+    // nothing is asked once a pass: the pass ends there, and its names wait longer each time (000-NET-0139).
     fn resolve_pending(&mut self) {
+        let mut silent = false;
         for grant in self.grants.iter_mut().filter(|g| !g.pending.is_empty()) {
             let program = String::from(grant.program.as_str());
             let mut found = Vec::new();
-            grant.pending.retain(|p| match lookup(&program, p.name.as_str(), p.resolver) {
-                Looked::Found(address) => { found.push((Rule { address, port: p.port, protocol: p.protocol }, p.name)); false }
-                Looked::Later => true,
-                Looked::Never => false,
+            grant.pending.retain_mut(|p| {
+                if silent || !p.again.due(mind::time::uptime_ms() as u64) { return true; }
+                match lookup(&program, p.name.as_str(), p.resolver) {
+                    Looked::Found(address) => { found.push((Rule { address, port: p.port, protocol: p.protocol }, p.name)); false }
+                    Looked::Later => { p.again = Again::network(mind::time::uptime_ms() as u64); true }
+                    Looked::Silent => {
+                        p.again = Again::silent(Some(p.again), mind::time::uptime_ms() as u64);
+                        mind::println!("[NETPOLICY] {}: {} ASKED AGAIN IN {} S", program, p.name, p.again.seconds());
+                        silent = true;
+                        true
+                    }
+                    Looked::Never => false,
+                }
             });
             if found.is_empty() { continue; }
             let rules: Vec<Rule> = found.iter().map(|(r, _)| *r).collect();
@@ -407,7 +429,7 @@ impl Broker {
                 && matches!(socket::policy_names(CONTROL, grant.badge, &grant.names), Ok(Ok(())));
             if added {
                 grant.rules = grant.rules.saturating_add(rules.len() as u8);
-                mind::println!("[NETPOLICY] GRANT {} TO {}: {} RULES ADDED, ITS HOST NAMES RESOLVED ONCE THE NETWORK CAME UP", grant.badge, program, rules.len());
+                mind::println!("[NETPOLICY] GRANT {} TO {}: {} RULES ADDED, ITS HOST NAMES HAVE THEIR ADDRESSES", grant.badge, program, rules.len());
             } else {
                 mind::println!("[NETPOLICY] GRANT {} TO {}: THE NETWORK STACK DID NOT TAKE {} RULES OF ITS HOST NAMES", grant.badge, program, rules.len());
             }
@@ -485,7 +507,7 @@ impl Broker {
             match lookup(program, host, resolver(&policy_text().unwrap_or_default())) {
                 Looked::Found(address) => Some(address),
                 Looked::Later => { mind::println!("[NETPOLICY] {}: {} NOT RESOLVED (NoNetwork)", program, printable(host)); None }
-                Looked::Never => None,
+                Looked::Silent | Looked::Never => None,
             }
         });
         let Some(address) = address.filter(|&a| a != 0) else {
@@ -607,7 +629,7 @@ fn main(_info: &'static BootInfo) {
     loop {
         let now = mind::time::uptime_ms() as u64;
         if now - checked >= 1000 { checked = now; broker.expire(); broker.questions(now); }
-        if now - looked >= PENDING_MS { looked = now; broker.resolve_pending(); }
+        if now - looked >= again::PENDING_MS { looked = now; broker.resolve_pending(); }
         if now - broker.told >= PREFER_MS { broker.prefer(false, now); }
         let Ok(request) = Endpoint::SERVICE.recv_timeout(RECEIVED, 1000) else { continue };
         if !request.is_call { continue; }

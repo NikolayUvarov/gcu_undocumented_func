@@ -20,7 +20,7 @@ The values are from MOB's request: the vendor tree (linux-orangepi 3de7a14a) and
 2. **The clock.** CCU+0x538 must read 24 MHz undivided (mux 26:24 = 0, M 4:0 = 0), or the channel is refused, as 0378 refuses the H5's APB2. 1 500 000 baud is divisor 1.
 3. **Gate, reset and pins.**
    - UART1's gate and reset are CCU+0xE04 bits 0 and 16.
-   - PG6..PG9 go to function 2, changing only PIO+0x380 bits 24–31 and PIO+0x384 bits 0–7. PG0..PG5 are SDC1's ([205-KRN-0388](205-KRN-0388-the-a733s-sdio-for-the-aic8800-in-init.md)).
+   - PG6..PG9 go to function 2, changing only PIO+0x380 bits 24–31 and PIO+0x384 bits 0–7. PG0..PG5 are SDC1's ([205-KRN-0388](../issues-done/205-KRN-0388-the-a733s-sdio-for-the-aic8800-in-init.done)).
    - No pull, as Linux has it.
 4. **Flow control.** AFCE (MCR 0x22) as 0378. The transmit room counts the 256-byte FIFO.
 5. **The holder.** As 0378: init asks for `PLATFORM_CONSOLE` 1 once, and gives it to Bluetooth's transport once BLT's service exists. Bluetooth makes sense only after the chip's patches went in over SDIO (205-DRV-0141).
@@ -33,4 +33,4 @@ The values are from MOB's request: the vendor tree (linux-orangepi 3de7a14a) and
 
 ## Related
 
-[100004-KRN-0378](100004-KRN-0378-the-h5s-uart1-a-second-console-channel.md), [205-DRV-0141](205-DRV-0141-the-a733s-aic8800-wi-fi.md), [205-KRN-0388](205-KRN-0388-the-a733s-sdio-for-the-aic8800-in-init.md), [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md).
+[100004-KRN-0378](100004-KRN-0378-the-h5s-uart1-a-second-console-channel.md), [205-DRV-0141](205-DRV-0141-the-a733s-aic8800-wi-fi.md), [205-KRN-0388](../issues-done/205-KRN-0388-the-a733s-sdio-for-the-aic8800-in-init.done), [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md).

@@ -21,6 +21,16 @@ class Font(unittest.TestCase):
         missing = [ch for ch in need if ord(ch) not in self.glyphs]
         self.assertEqual(missing, [])
 
+    def test_letters_of_books_and_names(self):
+        # 000-KRN-0437: Latin Extended-A and Greek whole, the small figures, the Russian spelling before 1918.
+        need = [chr(c) for c in range(0x100, 0x180)] + list("ΆΈΉΊΌΎΏΐΰάέήίόύώϊϋςΑΒΓΔΕΖΗΘΙΚΛΜΝΞΟΠΡΣΤΥΦΧΨΩαβγδεζηθικλμνξοπρστυφχψω")
+        need += list("⁰ⁱ⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ⁿ₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎ѢѣѲѳѴѵ")
+        self.assertEqual([ch for ch in need if ord(ch) not in self.glyphs], [])
+
+    def test_the_old_letters_differ_from_their_neighbours(self):
+        for old, like in ("ѢБ", "ѣь", "ѲО", "ѳо", "ѴV", "ѵv", "Ѵѵ"):
+            self.assertNotEqual(self.glyphs[ord(old)][1], self.glyphs[ord(like)][1], old)
+
     def test_russian_letter_forms(self):
         # The default Terminus и/й/д/в are Bulgarian forms (и like u, д like g); the subset uses variants ij1 and dv1.
         for latin, cyrillic in (("u", "и"), ("g", "д"), ("b", "в")):

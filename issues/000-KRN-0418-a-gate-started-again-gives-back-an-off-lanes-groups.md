@@ -30,4 +30,4 @@ Round 249's second gate, r249b (2026-12-17, candidate d16e3cadb3c1), ran its las
 
 ## Related
 
-[000-KRN-0397](000-KRN-0397-the-lanes-of-one-machine-build-before-their-suites.md) (builds before suites on a shared machine), [knowledge/19](../knowledge/19-the-gates-host-tests-group-and-a-silent-gate.md) (a silent gate).
+[000-KRN-0397](../issues-done/000-KRN-0397-the-lanes-of-one-machine-build-before-their-suites.done) (builds before suites on a shared machine), [knowledge/19](../knowledge/19-the-gates-host-tests-group-and-a-silent-gate.md) (a silent gate).

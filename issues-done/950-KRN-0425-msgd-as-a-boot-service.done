@@ -1,0 +1,44 @@
+# 950-KRN-0425 — `msgd` as a `FLOW_ONLY` boot service in `init`, as `unred` and `httpd` are — done
+
+**Type:** `init` · **Owner:** `KRN` (implemented by `COM` / Antigravity under the maintainer's cross-track word of 2026-12-19; KRN reviews) · **Priority:** P2 · **Status:** done (2026-12-20) · **Blocked by:** [950-COM-0017](../issues/950-COM-0017-native-msgd-service-on-mind-core.md)'s `msgd` in `main` · **Roadmap:** 950 · **Constitution:** MC-3.1, MC-3.4, MC-11.3, MC-11.4, MC-11.6
+
+**Asked by:** COM, 2026-12-12, in `requests-KRN.md` (`agy/950-COM-0016-e2ee-files-and-native-msgd`) · **Recorded:** 2026-12-20, by the kernel session
+
+## Problem
+
+`msgd` (`950-COM-0017`) is MIND Core's own `mmp/2` messenger server for a machine with a public address, built as `httpd` is (110-NET-0070). Started from `msh`, its `SLOT_TLS` carries `BADGE_TLS_NO_DEVICE`, so `tls::listen` is rightly refused. To serve, it needs `init`'s boot-service grants, under the same rule as `unred` ([104000-KRN-0359](../issues-done/104000-KRN-0359-the-proxy-as-a-boot-service.done)).
+
+## Plan
+
+1. **`msgd` among `init`'s `FLOW_ONLY` boot services.** It is started once all three hold:
+   - `msgd.elf` is on the boot volume;
+   - `data/msgd/config.json` exists;
+   - `netpolicy` grants program `msgd` a listening port.
+
+   Otherwise one line: `[INIT] msgd NOT STARTED: …`.
+2. **What it is lent, and nothing else:**
+   - a read-only scope of `data/msgd/` in `SLOT_VFS`;
+   - its private state directory in `SLOT_OWN`, as [205-KRN-0353](205-KRN-0353-effector-state-on-a-live-boot.done) does for Effector;
+   - its flow in `SLOT_NETWORK`;
+   - `SLOT_PARSE`;
+   - a server-role client of `tls` without `BADGE_TLS_NO_DEVICE`, as `httpd` has, so that `keystore` signs the handshakes and `msgd` never holds the device key.
+3. **Its place:** after `netpolicy`, `tls` and `parse`, configurable, with the boot image's handoff number taken above `main`'s when it lands.
+
+## Acceptance criteria
+
+- [x] `services_host`: its place, configurable, and the needs it states.
+- [x] **QEMU:**
+  - not started without its file or its port, with the line;
+  - started with both, its `tls` listening;
+  - a client's `mmp/2` exchange through it.
+- [x] `boot_abi_host` with the new image and handoff.
+
+## Resolution (2026-12-20)
+
+- **`common/abi.rs` (Handoff 54; `ABI_VERSION` remains 49):** added `"msgd"` / `"msgd.elf"` to `BOOT_SERVICES` and `BOOT_FILES` (`BOOT_IMAGES = 69`, `BootInfo` `1656` bytes) right after `"unred"` and last before `"shell"`.
+- **`init/src/services.rs` & `init/src/main.rs`:** added `"msgd"` to `CONFIGURABLE` (`NEEDS`: `("msgd", "netpolicy")`, `("msgd", "tls")`, `("msgd", "parse")`) and `FLOW_ONLY`, starting `msgd` once `msgd.elf`, `data/msgd/config.json`, and a `netpolicy` listening grant (`policy_listens("msgd")`) all hold (otherwise logging `[INIT] msgd NOT STARTED: NO data/msgd/config.json` or `[INIT] msgd NOT STARTED: THE POLICY GIVES IT NO LISTENING GRANT` once). Lent only the 6 required slots: read-only scope of `data/msgd/` in `SLOT_VFS`, private state scope `system/own/msgd` (`ram:system/own/msgd` on a live boot, `205-KRN-0353`) in `SLOT_OWN`, its flow in `SLOT_NETWORK`, `SLOT_PARSE`, server-role `SLOT_TLS` without `BADGE_TLS_NO_DEVICE`, and `SLOT_LOG`.
+- **`msgd/src/main.rs`, docs & tests:** updated `msgd` for boot-service `data/msgd/` scope and `ram:` Live-boot `SLOT_OWN` root, updated [bootstrap.md](../docs/profile/bootstrap.md), [docs/api/README.md](../docs/api/README.md), [README.md](../README.md), and [msgd.md](../docs/communications/msgd.md) / [msgd_RU.md](../docs/communications/msgd_RU.md), extended `tests/boot_abi_host.rs` and `tests/services_host.rs`, and verified `normal`, `boot`, `services`, and `msg` QEMU suites on both `x86_64` and `aarch64` (showing `[INIT] msgd NOT STARTED: ...` without file or listening port, automatic start on `netpolicy add listen msgd ...`, `caps` holding `[3, 12, 18, 20, 28, 39]`, `tls` serving the device certificate signed by `keystore`, `/mmp/1/session` refusal `MC-12.4`, and `msg.elf` E2EE registration + message + 12.1 KB file exchange surviving `svc restart msgd`).
+
+## Related
+
+[950-COM-0017](../issues/950-COM-0017-native-msgd-service-on-mind-core.md), [104000-KRN-0359](104000-KRN-0359-the-proxy-as-a-boot-service.done).

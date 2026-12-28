@@ -1,0 +1,55 @@
+# 269-APP-0273 — `rec`: speech recorded in Opus — done
+
+**Type:** feature · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-24) · **Blocked by:** — · **Roadmap:** G / [269](../issues/269-a-voice-recorder.md) · **Constitution:** MC-12.1, MC-12.2, MC-12.3
+
+## Problem
+
+An hour of speech takes 346 MB in WAV and more than half of that in FLAC. [269](../issues/269-a-voice-recorder.md) asks for Opus at about 24 kbit/s, an hour in about 11 MB. The repository has a decoder ([268-APP-0258](268-APP-0258-an-opus-decoder.done)) and no encoder.
+
+## Plan
+
+- **An encoder of speech** in `libmind`: Opus's speech layer (SILK) in wide band, one channel or two, packets of 60 ms, in Ogg pages of about a second (RFC 6716, RFC 7845).
+- **`rec` writes Opus when the user chooses it,** with the promises it makes for WAV and FLAC: on the disk every second, whole after a cut, split with no frame lost between, played from any place in the list.
+- **WAV stays the default** until the user chooses.
+
+## Acceptance criteria
+
+- **Host tests:**
+  - after every packet the decoder has the encoder's sound and range to the bit, for speech, two channels, silence, noise and odd signals;
+  - a stream has exactly as many frames as were given, and its sound in its place;
+  - speech takes about 24 kbit/s, and no packet is longer than its bound;
+  - a recording cut after any second, with the write after it torn, keeps all but the last second;
+  - a file is read from any place, and past a damaged page with all else in its place.
+- **A decoder of someone else** gives the same samples as ours.
+- **QEMU:** a known sound recorded in two files, their pages checked by a reader that shares nothing with ours; played by the list and by `play`; the choice remembered; a killed recording kept.
+
+## Resolution
+
+Done on 2026-12-24 on `claude/wizardly-franklin-kec1a9`. `docs/tools/README.md`, section 4.19, says how it is used; [knowledge/36](../knowledge/36-opus-decoding.md), last section, what was learned and measured.
+
+- `libmind/src/opus_silk_enc.rs`: the speech layer. What must follow the decoder to the bit is ported from RFC 6716's reference (THIRD_PARTY.md); the analysis is our own.
+- `libmind/src/opus_enc.rs` (`mind::opus::enc`): packets, two channels as their middle and their difference, the Ogg pages.
+- `libmind/src/opus_range.rs`: the range coder's writing half.
+- `rec/src/speech.rs`: an Opus file read from any place; what the file is by its head and its last page.
+- `rec/src/tape.rs`, `main.rs`, `names.rs`: the third kind. F goes from WAV to FLAC to Opus.
+- `rec/linker.ld`: a stack of 256 KiB, as the encoder's frames take about half of the 64 KiB a program has otherwise.
+
+**What differs from FLAC:**
+- The sound is not the same: what is above 8 kHz is gone. It is meant for speech.
+- A file cut short needs nothing written. Its pages say how long it is; what a torn write left after the last whole page is cut off.
+- After a jump the sound is told from 0.4 s earlier. In speech it is then all but what playing through gives; a loud steady tone may differ for half a second more.
+
+**The checks** (this track's container, x86-64):
+- `tests/opusenc_host.rs` (5 tests), `tests/rec_host.rs` (23), `tests/opus_host.rs` (9) and `tests/play_host.rs` (31) pass.
+- FFmpeg 6.1.1's libopus decoded 16 of our files to the samples `mind::opus` gives, as many as went in.
+- 40 000 packets of odd signals: the decoder had the encoder's sound after each.
+- Three samples of speech took 22.6 to 23.4 kbit/s.
+- `rec_opus_check`, new in the `audio` suite, passes in QEMU under TCG: 12 s of tones in two files at 15 kbit/s, played with no underrun; 5.7 s kept of a recording that was killed.
+- `rec` and `play` build for x86-64 and for AArch64 with no warnings.
+- The whole suite `audio` runs after this commit. Its result is recorded in [269](../issues/269-a-voice-recorder.md).
+
+**Not checked:** how it sounds to a person, beside libopus or alone; clean recordings of speech (the samples had been through Opus once); AArch64 in QEMU; the encoder's cost on a real machine; a real microphone, disk and power cut.
+
+## Related
+
+[269-APP-0272](269-APP-0272-rec-records-in-flac.done) (FLAC), [268-APP-0258](268-APP-0258-an-opus-decoder.done) (the decoder), [268](../issues/268-an-audio-player.md) (`play`).

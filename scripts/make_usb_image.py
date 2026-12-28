@@ -48,6 +48,9 @@ DIAG = tuple(sorted(f"diag/{p.name}" for p in (ROOT / "diag").glob("*.msh")))
 # Mozilla's public roots, which tls reads (000-NET-0046); at the root, shared by the slots, and the owner's to change.
 ROOTS = ("tlsroots.pem",)
 SECTOR = 512
+# The bootloader's buffer for the kernel and a boot service (its FILE_BUFFER_PAGES); `loader` reads a program, up to IMAGE_MAX (000-UPD-0067).
+BOOT_FILE_MAX = 4 * 1024 * 1024
+APPLICATION_MAX = 64 * 1024 * 1024
 # The log partition after the boot one (211-PRT-0006): FAT16 with an ordinary MBR type (0x0E, FAT16 LBA), which Windows,
 # macOS and Linux mount and write. vfs_server mounts it as log: by its label and saves each boot's system log there.
 LOG_LABEL = b"MIND LOG   "
@@ -78,6 +81,11 @@ def applications(source):
     """The applications in `source`: every *.elf but the kernel and the boot services, listed when the image is made, after
     the build (175-PRT-0007: a list taken at import missed every program of a clean tree's first build)."""
     return tuple(sorted(p.name for p in Path(source).glob("*.elf") if p.name != "kernel.elf" and p.name not in BOOT_FILES))
+
+
+def largest(name):
+    """The largest size of the volume's file `name`: an application's, or what the bootloader reads."""
+    return APPLICATION_MAX if "/" not in name and name.endswith(".elf") and name != "kernel.elf" and name not in BOOT_FILES else BOOT_FILE_MAX
 
 
 def files(arch, source=None):
@@ -122,9 +130,8 @@ def read_payloads(source, arch="x86_64"):
         file = source / name
         if not file.is_file():
             raise ValueError(f"Missing {file}. Run the build without --no-build.")
-        # The current bootloader's ELF read buffer is 4 MiB.
-        if not 0 < file.stat().st_size <= 4 * 1024 * 1024:
-            raise ValueError(f"Invalid size of {file}: expected 1..4194304 bytes.")
+        if not 0 < file.stat().st_size <= largest(name):
+            raise ValueError(f"Invalid size of {file}: {file.stat().st_size} bytes, expected 1..{largest(name)}.")
         data = file.read_bytes()
         if name in LICENSES or name in VOICE or name in DIAG or name in ROOTS or name in SIGNED or name.startswith("KEYS."):
             pass
@@ -362,7 +369,7 @@ def check_image(image, payloads, mark_esp=False):
             while first < 0xfff8:
                 require(2 <= first < clusters + 2 and first not in visited, "cluster chain")
                 visited.add(first)
-                require(len(visited) * cluster_size <= 4 * 1024 * 1024 + cluster_size,
+                require(len(visited) * cluster_size <= APPLICATION_MAX + cluster_size,
                         "cluster chain too long")
                 disk.seek((start + first_data + (first - 2) * spc) * SECTOR)
                 result.extend(disk.read(cluster_size))

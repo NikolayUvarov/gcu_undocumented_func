@@ -1,0 +1,50 @@
+# 268-APP-0260 — `play` keeps the last list, the place in it, and lists under names — done
+
+**Type:** tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-23) · **Blocked by:** — · **Roadmap:** G / [268](../issues/268-an-audio-player.md) · **Constitution:** MC-3.1, MC-3.8, MC-12.1
+
+## Problem
+
+[268](../issues/268-an-audio-player.md) wants a playlist saved and the place in the last one kept across restarts. `play` forgets both when it ends. 268 names `data/apps/play/` for them, but `data/apps/` is closed to programs.
+
+## Plan
+
+**Where:** `play`'s own directory, `system/own/play/` (`REQUEST_OWN`, [000-KRN-0170](000-KRN-0170-a-programs-own-data-directory.done)). No other program reads it, and `play` still writes nowhere else (MC-3.1).
+
+**The last list and its place:**
+- `last.m3u8` holds the files, what repeats and the order when it is shuffled. It is written when a list begins and when R or S changes it.
+- `place.txt` holds the file and the second. It is written when a file begins, at a pause, each minute, and at a stop.
+- `play` with no arguments goes on from there. A list that ended begins again.
+
+**Lists under names:**
+- K asks for a name, offering a free one, and keeps the list. A name already kept is replaced only after a second Enter.
+- L shows the kept lists: Enter plays the one picked, Del removes it.
+- `play @NAME` plays one.
+
+**The buttons** of the bottom line take as many lines as they need, so that all are reached in a narrow window.
+
+## Acceptance criteria
+
+- `tests/play_host.rs`: a list with its order and repeating is read back as it was; one changed by hand or cut short plays from what is left; a bad place is the start; which names a list takes; the buttons at every width.
+- `play` builds for x86-64 and AArch64 with no warnings.
+- `play_check` of the `audio` suite passes on x86-64: a list kept, replaced after a second Enter, picked, played by name and removed; `play` alone goes on where it stopped.
+- `docs/tools/README.md`, its Russian copy and `play --help` describe it.
+
+## Resolution
+
+Done on 2026-12-23 on `claude/wizardly-franklin-kec1a9`, in `play/src/queue.rs` (`Kept`, the place, the names), `layout.rs` (the buttons over several lines), `view.rs` (the name and the kept lists in the list's place) and `main.rs` (the files).
+
+**The checks** (x86-64, this track's container, 2026-12-23):
+- `tests/play_host.rs`: 19 tests pass. `play` builds for both architectures with no warnings.
+- **`play_check`** passes on AC'97 and HD Audio (4 CPUs, local QEMU). It kept a list, was asked before replacing it, stopped `long.wav` at 0:11, and `play` alone went on at 0:11 of the second file, repeating as before. It played the kept list from L and by `play @list 2`, and removed it. The shell's `ls system/own/play` is refused.
+
+**Not checked:**
+- the place after a reboot of the machine: the check starts `play` again in the same boot;
+- AArch64 in QEMU, and a finger on a real touch screen;
+- a power cut while a file is written: a list or a place that does not read is passed over, and `play` then asks for a file.
+
+**Known limits:**
+- One list and one place are kept: a single sound opened from `fm` becomes the last list. A list kept under a name has no place of its own.
+- A name with spaces at its ends, or one that contains `://`, cannot be in a kept list, since a playlist's line cannot say it.
+- A kept list leaves `play` only by its files' names on the screen: nothing copies it to `data/`.
+
+**Left in [268](../issues/268-an-audio-player.md):** gapless playback, ReplayGain, MP3's covers, chained Ogg streams, AAC and ALAC.

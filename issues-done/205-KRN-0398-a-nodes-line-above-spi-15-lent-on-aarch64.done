@@ -64,7 +64,7 @@ Each of these services polls today.
 ## Related
 
 - [178-KRN-0341](../issues/178-KRN-0341-a733s-npu-memory-interrupt-and-dma.md): part B's line.
-- [205-KRN-0388](../issues/205-KRN-0388-the-a733s-sdio-for-the-aic8800-in-init.md): no interrupt until this task.
+- [205-KRN-0388](205-KRN-0388-the-a733s-sdio-for-the-aic8800-in-init.done): no interrupt until this task.
 - 205-KRN-0352 (in `issues-done/`): the GMAC polls.
 
 **Tested again** at 3442690972, with main's round 243 merged and 205-KRN-0396 merged under it: this session's container, QEMU under TCG.
@@ -89,8 +89,13 @@ Each of these services polls today.
 - the devicetree suite with the H5's lines below 16;
 - both pass in the gate's aarch64 groups since round 246.
 
-**Criterion 3 moved to [178-KRN-0341](../issues/178-KRN-0341-a733s-npu-memory-interrupt-and-dma.md).** It is unmet and nothing here claims it.
+**Criterion 3 moved to [178-KRN-0341](../issues/178-KRN-0341-a733s-npu-memory-interrupt-and-dma.md), and is met there since 2026-12-19** (below).
 - **Why it belongs there.** The grant of SPI 65 to `a733_npu` is init's part B of 0341. That part lives only on MOB's bench branch `claude/205-MOB-0023-a733-npu-bench-1216`.
 - **Why it has not run.** The bench branch was cut from `main` on 2026-12-16 at 15:56 UTC (c13c3b9297), before round 246. Its kernel still refuses lines above 15, and its init still logs `SPI 65 NOT LENT (NotFound): THE KERNEL LENDS NODE LINES SPI 0..15 ONLY`.
 - **What runs it.** The run needs that branch with `main` merged, and a board boot, which is MOB's (the kernel session does not reboot Effector machines).
 - **Who else can use it.** The other A733 lines above 15 can now be lent the same way: SDC1's SPI 162 (205-KRN-0388), the GMAC's 172 to 178 (205-KRN-0352) and the audio's (205-KRN-0399). Each is that task's own grant and board run.
+
+**Criterion 3, met on 2026-12-19** (A733 boot 17; evidence for that board and build only, MC-12.1):
+- bench 110382b03, part B at 997d6b738 on `claude/178-KRN-0341-a733-npu-part-b`, a branch from `main` after round 246; ring SHA-256 `3048c6d785963017f4608bdfffc33b53d7b3b619436e041b6a5b97b92e1b9c3e`.
+- init lent SPI 65, `a733_npu` logged `LINE BOUND`, and its job ends woke it through the line: median 186 µs submit to event, against 1014 µs polled.
+- The record is in [178-KRN-0341](../issues/178-KRN-0341-a733s-npu-memory-interrupt-and-dma.md#progress).

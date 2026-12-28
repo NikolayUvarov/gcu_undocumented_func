@@ -1921,7 +1921,58 @@ fn test_cross_toolchain_c11_and_cxx23_elfs() {
             .arg("4")
             .status()
             .expect("invoke cmake --build");
+        let check_cmake_obj_e_machine = |require_main_obj: bool| {
+            let expected_em: u16 = match arch {
+                "x86_64" => 0x003E,
+                "aarch64" => 0x00B7,
+                other => panic!("unexpected arch {other}"),
+            };
+            fn walk_objs(dir: &Path, expected_em: u16, arch: &str, count: &mut usize, seen_main: &mut bool) {
+                let Ok(entries) = fs::read_dir(dir) else {
+                    return;
+                };
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if path.is_dir() {
+                        walk_objs(&path, expected_em, arch, count, seen_main);
+                    } else if matches!(path.extension().and_then(|e| e.to_str()), Some("o" | "obj")) {
+                        let bytes = fs::read(&path)
+                            .unwrap_or_else(|e| panic!("failed reading object {}: {e}", path.display()));
+                        assert!(
+                            bytes.len() >= 20 && &bytes[0..4] == b"\x7fELF" && bytes[4] == 2 && bytes[5] == 1,
+                            "object {} is not an ELF64 little-endian relocatable for {arch}",
+                            path.display()
+                        );
+                        let em = u16::from_le_bytes([bytes[18], bytes[19]]);
+                        assert_eq!(
+                            em,
+                            expected_em,
+                            "wrong ELF e_machine in {}: got 0x{em:04x}, expected 0x{expected_em:04x} for {arch}",
+                            path.display()
+                        );
+                        *count += 1;
+                        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                        if (name == "main.cpp.obj" || name == "main.cpp.o")
+                            && path.to_string_lossy().contains("cmkguest.dir")
+                        {
+                            *seen_main = true;
+                        }
+                    }
+                }
+            }
+            let mut obj_count = 0usize;
+            let mut seen_main = false;
+            walk_objs(&cmake_build.join("CMakeFiles"), expected_em, arch, &mut obj_count, &mut seen_main);
+            if require_main_obj {
+                assert!(
+                    seen_main && obj_count >= 5,
+                    "expected CMakeFiles/cmkguest.dir/main.cpp.obj(.o) and >=5 ELF64 objects for {arch} (found {obj_count}, seen_main={seen_main})"
+                );
+            }
+        };
+        check_cmake_obj_e_machine(false);
         assert!(bld_status.success(), "cmake --build failed for {arch}");
+        check_cmake_obj_e_machine(true);
 
         let cmk_elf = cmake_build.join("cmkguest.elf");
         assert!(cmk_elf.is_file(), "expected cmkguest.elf for {arch}");

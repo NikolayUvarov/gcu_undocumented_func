@@ -12,7 +12,7 @@ mod font16;
 #[path = "../libmind/src/window.rs"]
 mod window;
 
-use window::{bytes, Kind, Surface, EVENTS, STATE_CLOSE};
+use window::{bytes, Kind, Surface, EVENTS, STATE_ASKS, STATE_CLOSE, STATE_HIDDEN, STATE_SHOWN};
 
 #[allow(dead_code)]
 #[repr(align(4096))]
@@ -80,6 +80,25 @@ fn events_size_requests_and_state() {
     assert_eq!(s.wanted(), None, "taken once");
     s.set_state(STATE_CLOSE);
     assert_eq!(s.state(), STATE_CLOSE);
+}
+
+// window.wit 2.2 (000-KRN-0447): the program answers a close, and nothing else of the manager's.
+#[test]
+fn a_program_takes_a_close_and_stays() {
+    let mut memory = region(bytes(Kind::Text, 4, 2));
+    let s = surface(&mut memory);
+    s.init(Kind::Text, 4, 2, "edit");
+    assert!(!s.take_close() && !s.stay(), "nothing was closed");
+    s.set_state(STATE_HIDDEN);
+    assert!(!s.take_close() && s.state() == STATE_HIDDEN);
+    s.set_state(STATE_CLOSE);
+    assert!(!s.stay() && s.state() == STATE_CLOSE, "not taken yet");
+    assert!(s.take_close() && s.state() == STATE_ASKS);
+    assert!(!s.take_close(), "taken once");
+    // Closed again while it asks: a new close to take, and no staying over it.
+    s.set_state(STATE_CLOSE);
+    assert!(!s.stay() && s.take_close());
+    assert!(s.stay() && s.state() == STATE_SHOWN);
 }
 
 #[test]
