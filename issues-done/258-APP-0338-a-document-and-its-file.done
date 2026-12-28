@@ -1,0 +1,49 @@
+# 258-APP-0338 — The document of `write` and its file — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2026-12-25) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-4.1, MC-11.5, MC-12.1, MC-12.3
+
+The first part of [258](../issues/258-wysiwyg-document-editor.md): what a document is in memory, what its file looks like, and the way from one to the other. No program uses it yet.
+
+## Problem
+
+- 258 leaves the choice of a file to a design page: Markdown with a stated set of extensions, or a format of our own.
+- An editor of formatted text must not lose anything: not what it does not show, and not the way its author wrote the parts that were not touched.
+
+## Plan
+
+- The choice, with its reasons: [docs/write/format.md](../docs/write/format.md).
+- A crate `write/` with the model, the reader, the writer and the page of HTML, tested on the host. The program comes with the next part.
+
+## Acceptance criteria
+
+- [x] The format is written down with its version; a file with another version is refused by a message that names both.
+- [x] Markdown is read as CommonMark 0.31.2 says, with GitHub's tables, ticked items and struck words, and footnotes.
+- [x] A file saved without a change is the same byte for byte, and so is every block that was not changed in one that was.
+- [x] What was written is read again and compared; what cannot be said is named, not lost in silence.
+- [x] No text makes reading or writing take longer than in proportion to its length.
+
+## Resolution
+
+- **The file is Markdown.** What it has no signs for (underlined, raised and lowered words, colours, a title, alignment, a page's break, a picture's width, cells of several paragraphs and merged ones) is written in signs of ours, in a file that says `write: 1` in its first lines. In any other file they stay text.
+- **`write/src/doc.rs`:** a document is a row of paragraphs, each with the containers it stands in and its text in runs, not a tree: an edit is a stretch of paragraphs replaced.
+- **`blocks.rs`, `inline.rs`, `attributes.rs`:** the reader.
+- **`writing.rs`, `layers.rs`, `settled.rs`:** the writer. A changed block is written in one of five ways, each read again until one says the same.
+- **`hypertext.rs`:** the document as a page of HTML, without the tags it came with and without links that run programs.
+
+**Tested here** (2026-12-25, x86-64, host):
+- `tests/write_host.rs`, 10 tests. Among them random documents and random texts, a part of them changed and moved, and 59 kinds of hostile texts at two sizes. With 300 000 rounds each instead of the 1200 and 2000 of the test's own, both pass.
+- All 652 examples of CommonMark 0.31.2 are read as they say, left as they were, and written anew with nothing lost. They are under CC BY-SA 4.0 and are not in the repository; the test takes their file's name (`MIND_COMMONMARK`).
+- 2107 texts of this repository: read, left as they were byte for byte, written anew with nothing lost. Against pandoc 3.1.3, 2078 give the same page; why the other 29 do not is in [knowledge/57](../knowledge/57-markdown-read-and-written-back.md).
+- 10 MB: read in 0.2 s; written anew as a whole, read again and compared in 2.3 s more.
+- The crate is built for x86-64 and AArch64.
+
+**Not run:** nothing in the system: there is no program yet.
+
+**Known limits:**
+- A change in a list, a quote or a table writes the whole of it our way.
+- A link's name (`[words][name]`) in a paragraph that was changed becomes the address itself.
+- Containers deeper than 32 and tables past 256 columns or 400 000 cells are not read as such; their text stays.
+
+## Related
+
+- [258](../issues/258-wysiwyg-document-editor.md), [257](257-full-text-editor.done)

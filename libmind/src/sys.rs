@@ -99,6 +99,7 @@ pub(crate) unsafe fn call_on(mb: *mut SyscallMailbox, number: usize, arg1: usize
     Raw { result: out.result, arg1: out.arg1, arg2: out.arg2, msg: out.msg }
 }
 
+#[inline(never)] // one copy a program: it finds the calling thread's mailbox (650-KRN-0355)
 pub fn syscall(number: usize, arg1: usize, arg2: usize, msg: [usize; 4]) -> Raw {
     let mb = current_mailbox();
     if mb.is_null() { loop { core::hint::spin_loop(); } } // without entry! there is no way to call the kernel

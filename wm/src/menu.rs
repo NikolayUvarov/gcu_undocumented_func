@@ -46,10 +46,10 @@ pub fn with_shell(mut menu: Vec<Item>) -> Vec<Item> {
 /// gathers the self-test and the benchmarks, console programs whose tables show in `console`'s window, and panelgrid,
 /// a pattern on a screen's whole raster for a camera (100005-APP-0213).
 pub const CATEGORIES: [(&str, &[&str]); 6] = [
-    ("Files", &["fm", "edit", "view", "find", "grep", "df", "fsck", "format"]),
+    ("Files", &["fm", "edit", "view", "read", "gallery", "calc", "find", "grep", "df", "fsck", "format"]),
     ("System", &["console", "top", "memmap", "load", "hw", "ipc", "caps", "dmesg", "svc", "keys", "keymap", "screenshot", "uptime", "pinmap"]),
     ("Clocks", &["clock", "dzen-clock"]),
-    ("Sound and voice", &["beep", "say", "listen", "hear"]),
+    ("Sound and voice", &["beep", "say", "listen", "rec", "hear", "play"]),
     ("Network", &["wifi", "netcheck"]),
     ("Tests and performance", &["check", "bench", "kbench", "netbench", "memtest", "panelgrid"]),
 ];

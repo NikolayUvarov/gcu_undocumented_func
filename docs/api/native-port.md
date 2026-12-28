@@ -71,9 +71,10 @@ A recorder may split its work in two ways.
   - Any program may start one.
   - It passes only copies of capabilities it holds, into the 24 launch slots. Nothing else reaches the second program, whatever its request note asks.
 - **A worker** (`mind::process::start_worker`, the system call `WORKER_START`): a copy of the same program on another CPU, in an address space of its own. It holds exactly the capabilities passed to it.
-  - Only a program the owner names in `data/memory.conf` may start workers: the loader then starts it with `SPAWN_WORKERS`.
+  - A program the owner names in `data/memory.conf` may start workers: the loader then starts it with `SPAWN_WORKERS`. One that asks `more::WORKER` in its request note may start a single one (000-KRN-0448).
   - At most one live worker per online CPU, and two on a machine with one CPU.
   - A worker ends when its creator ends.
+  - `mind::apart` has one read a file from outside with nothing but its bytes (259-APP-0335), `gallery` a video's pictures one after another (267-APP-0336), and `read` has one read and draw a text for as long as it is open, with the files, the window and the keys left to the program (266-APP-0337); `calc` is the shortest example.
 
 What each grant does when it is passed on, read from the services' code at this revision:
 
@@ -123,9 +124,9 @@ What a port can take from it:
 What it shows, round by round:
 
 1. **Lent, written, taken back.** The borrower reads the counter and the pattern. The owner then writes a new counter, and the borrower reads the new one in the same pages: they are shared, not copied. After `revoke`, the borrower's slot is empty and its range reads zeros.
-2. **The owner killed while it lends.** The borrower's next call fails (`Peer`, within about a second). The kernel has taken the lease back as `revoke` does: the borrower's slot is empty and its range reads zeros.
+2. **The owner killed while it lends.** The borrower's next call fails (`Peer`, within about a second). The kernel takes the lease back as `revoke` does: the borrower's slot is empty and its range reads zeros. It does so as it clears the ended task away, which may come after that answer: right after `Peer` the borrower was seen still holding the lease once (QEMU x86-64 without KVM, 4 CPUs, 2026-12-24). So the borrower waits for its slot to empty, 1 s at most, and says how long it took.
 
-So an owner's end, by exit or by kill, takes back what it lent (ABI 48, [205-KRN-0396](../../issues/205-KRN-0396-memory-lent-by-a-task-that-dies.md)). The owner needs no code of its own for that, and could run none, since a stop gives no notice (above). A borrower must expect its range to turn to zeros at any time, and must not take zeros for data: a call that fails with `Peer` tells it why. Before ABI 48, a kill took back nothing: the borrower kept the lease and the owner's last bytes.
+So an owner's end, by exit or by kill, takes back what it lent (ABI 48, [205-KRN-0396](../../issues-done/205-KRN-0396-memory-lent-by-a-task-that-dies.done)). The owner needs no code of its own for that, and could run none, since a stop gives no notice (above). A borrower must expect its range to turn to zeros at any time, and must not take zeros for data: a call that fails with `Peer` tells it why. Before ABI 48, a kill took back nothing: the borrower kept the lease and the owner's last bytes.
 
 This is what the kernel does on the configuration where it was checked, not a guarantee. `tests/lend_host.rs` checks `lend`'s own parts, and the QEMU run is recorded in the issue.
 
@@ -144,7 +145,7 @@ What a native recorder finds for pictures, sound and files, format by format. Ea
 | Need | Today | Where, bounds, tests | Status |
 |---|---|---|---|
 | A JPEG still, written | baseline 8-bit YCbCr 4:2:0, quality scaled as libjpeg scales it, a restart marker each row of 16×16 blocks | `libmind/src/jpeg.rs`; `tests/jpeg_host.rs` decodes what it writes | present |
-| A JPEG read | baseline greyscale or YCbCr, any sampling, restart markers; progressive and 12-bit refused; a row of blocks at a time | `libmind/src/jpegdec.rs`; `tests/image_host.rs`, fuzzed | present |
+| A JPEG read | greyscale or YCbCr, any sampling, restart markers; baseline (`decode`) and progressive (`progressive`, or `preview` for an eighth of its size); 12-bit refused; a row of blocks at a time | `libmind/src/jpegdec.rs`; `tests/image_host.rs`, `tests/progressive_host.rs`, fuzzed | present |
 | PNG | read only: greyscale, RGB, palette, 1 to 16 bits, not interlaced | `libmind/src/png.rs`; `tests/image_host.rs` | present (read); writing it: not needed by the recorder |
 | A BMP still | written by `camera` | `camera/src/main.rs` | present, in `camera` only |
 | Motion JPEG video | AVI with one Motion JPEG stream: the header first and again at the end, the `idx1` index after the frames | `libmind/src/avi.rs`; `tests/jpeg_host.rs`; used by `record` and `camera` | present |
@@ -156,9 +157,9 @@ What a native recorder finds for pictures, sound and files, format by format. Ea
 | A WAV file | 16 kHz mono, written by `hear` | `hear/src/lib.rs` `wav_bytes` | present, in `hear` only |
 | Camera frames | pixels (`0x00RRGGBB`) with a sequence number and a time on the monotonic clock: when the frame was due, not when the camera took it. A Motion JPEG camera's frames are decoded by the gateway (video.wit 1.2), so a recorder encodes them again | `idl/video.wit` `read` and `frame` | present |
 | A camera's Motion JPEG passed through, not decoded | none | `video_gw` | gap, DRV's (item 3 of the A733 recorder request in [requests-DRV.md](../../issues/requests-DRV.md#a733-recorder-camera-and-microphone-paths-2026-12-14)) |
-| H.264 or H.265 | none, in software or hardware | — | out of scope until 0196 step 4 writes down the cost, the licence and the patents; a hardware engine (the A733's) is DRV's to bring up first |
-| AAC | none | — | out of scope until 0196 step 4 |
-| MP4 | none; AVI is the container today | — | out of scope until 0196 step 4 |
+| H.264 or H.265 | none, in software or hardware. The A733's engine encodes both up to 4K at 30 frames/s, by its datasheet; mainline Linux has no driver for it | [knowledge/28](../../knowledge/28-video-and-sound-codecs-for-the-recorder.md) | gap, DRV's: the engine's bring-up ([requests-DRV.md](../../issues/requests-DRV.md#a733-recorder-media-acceleration-and-counters-2026-12-14)). No software encoder: the usable ones are GPL, and the patent pools are the maintainer's question ([issues-human §26](../../issues-human/README.md#26-patent-pools-for-h264-h265-and-aac-may-mind-core-ship-them-and-in-what-form-a-legal-question)) |
+| AAC | none; the A733's engine has no sound codec | [knowledge/28](../../knowledge/28-video-and-sound-codecs-for-the-recorder.md) | out of scope: sound stays PCM. Opus is the royalty-free choice; AAC waits on [issues-human §26](../../issues-human/README.md#26-patent-pools-for-h264-h265-and-aac-may-mind-core-ship-them-and-in-what-form-a-legal-question) |
+| MP4 | none; AVI is the container today | [knowledge/28](../../knowledge/28-video-and-sound-codecs-for-the-recorder.md) | out of scope until a compressed stream exists; then MP4 (ISO/IEC 14496-12, a paid text) or Matroska (RFC 9559) |
 
 ## The system's counters (step 6)
 
@@ -186,7 +187,7 @@ What a native recorder can measure today, through which interface, and the grant
 
 ## Where a recording is written (step 6)
 
-What a program may write, and how it asks. The durable archive itself, with its space, quota and recovery, is STO's: [307-STO-0062](../../issues/307-STO-0062-a-recorders-archive-in-the-store.md) for the contract and [307-STO-0063](../../issues/307-STO-0063-the-recorders-archive-on-the-a733.md) for the A733.
+What a program may write, and how it asks. The durable archive itself, with its space, quota and recovery, is STO's: [307-STO-0062](../../issues-done/307-STO-0062-a-recorders-archive-in-the-store.done) for the contract and [307-STO-0063](../../issues/307-STO-0063-the-recorders-archive-on-the-a733.md) for the A733.
 
 | Where | How it is lent | What survives | Space |
 |---|---|---|---|

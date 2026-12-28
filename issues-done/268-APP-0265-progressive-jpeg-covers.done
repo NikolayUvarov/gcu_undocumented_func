@@ -1,0 +1,28 @@
+# 268-APP-0265 — Progressive JPEG covers — done
+
+**Type:** feature · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-23) · **Blocked by:** — · **Roadmap:** G / [268](../issues/268-an-audio-player.md) · **Constitution:** MC-11.4, MC-11.11
+
+## Problem
+
+`play` showed baseline JPEG covers only ([268-APP-0264](268-APP-0264-the-cover-on-plays-screen.done)). Pictures from the web are often progressive.
+
+## Plan
+
+- **Not a whole progressive decoder.** It would keep every coefficient of the picture until the last scan. A cover on a text screen needs 128 dots a side.
+- **`mind::jpegdec::preview`:** the first scans of a progressive JPEG hold the mean of each 8 by 8 block, which is the picture at an eighth of its size. Only they are read.
+- `decode` still refuses a progressive picture, so `wm`'s background and `video_gw` do what they did.
+
+## Acceptance criteria
+
+- `tests/image_host.rs`: against libjpeg's own decoding at an eighth of grey, 4:4:4 and 4:2:0 pictures of an odd size, and against known values for scans of one component each; a cut or damaged file is refused or gives the same picture, with no panic.
+- `tests/play_host.rs`: a progressive cover shows in its colours.
+
+## Resolution
+
+Done on 2026-12-23 on `claude/wizardly-franklin-kec1a9`, in `libmind/src/jpegdec.rs` (`preview`, and one reader of the headers for it and `decode`) and `play/src/cover.rs`. The test pictures come from `tests/data/images/make.py`. What was learned, with the differences from libjpeg, is in [knowledge/38](../knowledge/38-covers-in-sound-files.md).
+
+**The checks** (this track's container, 2026-12-23): `tests/image_host.rs`, `play_host.rs`, `wm_host.rs` and `video_host.rs` pass. A progressive cover of 1200 by 1200 pixels is read in 1 ms on the host.
+
+**Not checked:** a progressive cover in QEMU or on a machine; only the host has shown one.
+
+**Limits.** A progressive picture as `wm`'s background is still refused. One under about 1000 pixels a side gives fewer than the 128 dots kept, so its cover is coarser than a baseline one's.

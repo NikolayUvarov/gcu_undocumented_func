@@ -64,6 +64,20 @@ Still to do: plan item 1 (KRN's), plan item 4 with 0197's touch mode, and the QE
 
 **2026-12-16, plan item 4.** 100005-APP-0197's launcher already makes a target `TARGET_PX` (72) pixels high whatever the text's scale, and a target is at least one cell, so a larger text makes it larger, never smaller. 72 pixels are 7 mm on the POCO's 268 ppi panel only. No part of the system knows a screen's size in millimetres, so that is asked of KRN, which numbered it [100005-KRN-0403](100005-KRN-0403-a-screens-size-in-millimetres.md): it comes through `display.wit` 1.8, with 0 for unknown, where the 72 pixels stay.
 
+**2026-12-23, the QEMU check at a phone's sizes.** `phone_check` in `tests/qemu_smoke.py`, run in the `tablet` suite (the gate's group "x86: keys, shell, tools") or alone with `--suites phone`:
+- **What it does.** QEMU's VGA is asked for a phone's size through `data/displays.txt`, `wm` starts at 100 %, and Settings' screen page is reached by keys. → steps through the scales offered until 200 %. The check then holds that:
+  - 200 % is applied at once, at 16 × 32 cells: 45 × 51 upright and 103 × 22 across;
+  - it is kept in `data/wm.conf`;
+  - the screen, read at that cell, shows the Scale row at 200 % and the keys;
+  - Settings, closed, open again with their pages.
+- **Across is 1648 × 720, not 1650 × 720.** QEMU's VGA rounds a width down to a multiple of 8, while OVMF gives the guest the 1650 asked, so every row of 1650 × 720 was shown sheared and could not be read. Why, with QEMU's source line: [knowledge/30-qemu-vga-widths.md](../knowledge/30-qemu-vga-widths.md). 1648 × 720 gives the same 103 × 22 cells at 200 %. 1650 × 720 itself stays covered by the host test `settings_reflow_on_a_phone`. The check now first asserts that QEMU's screen is the size the guest was given.
+- **Evidence.** QEMU 8.2.2 (TCG, 4 CPUs, OVMF 2024.02) in this track's container, on the image of 19f42ed06's code (the check changes only the test script):
+  - `--suites phone`: PASS, "720 × 1650: 45 × 51 cells; 1648 × 720: 103 × 22 cells";
+  - `--suites tablet`, with the check in it: PASS, rc 0 (touch mode, the tablet's positions, then the phone sizes).
+- These are QEMU's screens, not the POCO's panel (MC-12.1).
+
+Left: plan item 4's millimetres (KRN-0403) and the phone's look at 150 % and 200 % (MOB, the maintainer).
+
 ## Related
 
 - [100005-APP-0197](100005-APP-0197-wms-touch-mode.md), [100005-APP-0198](100005-APP-0198-the-screens-safe-areas.md), [100005-APP-0199](100005-APP-0199-portrait-and-landscape.md).

@@ -856,6 +856,18 @@ fn the_regions_tail_is_lent_to_the_companion() {
     nothing_wrong();
 }
 
+// 205-DRV-0157: a high-bandwidth stream (3x1024 bytes a microframe, the 534D:2109 at its setting 3) keeps 64 frames of
+// iTDs (64 ms) after the companion's loan; the 16 of the old region fell behind 850 times in 10 s on the A733.
+#[test]
+fn a_high_bandwidth_stream_keeps_64_frames_beside_the_companion() {
+    let mut bus = bus(1, 1);
+    // About what the A733's OHCI borrows (usb_host/src/ohci.rs, DMA_BYTES): its data and a bulk buffer.
+    assert!(bus.hc.lend_tail(160 * 1024).is_some());
+    let packet = 0x0400 | (2 << 11); // 1024 bytes, three transactions a microframe
+    assert_eq!(bus.hc.start_iso(2, 3, packet, 1), Ok(64));
+    assert!(bus.hc.stop_iso().is_some());
+}
+
 #[test]
 fn the_a733s_registers_as_mob_read_them_are_taken() {
     // Its operational registers 0x10 in, one root port, one companion of one port (its OHCI), 32-bit DMA.

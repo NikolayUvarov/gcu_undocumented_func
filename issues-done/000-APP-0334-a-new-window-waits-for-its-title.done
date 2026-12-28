@@ -1,0 +1,32 @@
+# 000-APP-0334 — `wm` takes a new window with its title, not before it — done
+
+**Type:** tools (`wm/`, `tests/latewin_stub/`, `tests/qemu_smoke.py`) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-25) · **Blocked by:** — · **Asked by:** `LNK` (2026-12-25, after a gate of its own branch) · **Roadmap:** application environments · **Constitution:** MC-12.2
+
+## Problem
+
+- `hub_check` failed once in a gate of `LNK`'s: `wm` took `improve`'s window as `80X25 ""`, and its title came in a line of its own afterwards. The check waits for the title in the window's line. That `wm` read the title of the broker's list, as before 000-APP-0302.
+- 000-APP-0302 waits only for a window that has no title **and** fills its memory. Since 000-KRN-0446 a program writes its size first and its title last, so a `wm` that looks between the two sees the program's size and no title, and takes the window without one. `LNK` found this gap by reading.
+
+## Plan
+
+A new window waits for its title alone, a second at most: with the title comes the size (000-KRN-0446). What the window's memory holds need not be compared any more.
+
+## Acceptance criteria
+
+- [x] A window whose program says its size and, after more than one look of `wm`, its title is taken with both.
+- [x] A program that says neither gets its window all the same.
+
+## Resolution
+
+- `is_unset` of `wm/src/desk.rs` asks for the title and the time only; `sync` of `wm/src/main.rs` reads the title and then the size.
+- `tests/latewin_stub` says its size after 300 ms and its title 400 ms later. `wm` looks every 250 ms, so it always looks between the two.
+- **Tested here (2026-12-25, x86-64, QEMU without KVM, 4 CPUs):** `late_window` of the `wm` suite. With the `wm` before: `160X96 ""` and then `TITLE 1 "latewin 710"`, and the check fails, as `LNK`'s log has it. With this change: `160X96 "latewin 707"` at once.
+- `wm_host`: 97 tests. Built for x86-64 and AArch64.
+
+**Known limit:** a window whose program gives it no title comes a second later. None of our programs opens one.
+
+**Not run:** `hub_check` itself, AArch64 in QEMU.
+
+## Related
+
+[000-APP-0302](000-APP-0302-a-new-window-waits-for-its-programs-size.done), [000-KRN-0446](000-KRN-0446-a-windows-size-before-its-title.done).

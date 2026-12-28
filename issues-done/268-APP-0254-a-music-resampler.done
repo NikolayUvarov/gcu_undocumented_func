@@ -1,0 +1,65 @@
+# 268-APP-0254 — `mind::resample`: any rate to 48 kHz at music's quality — done
+
+**Type:** tools (`libmind`) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-23) · **Blocked by:** — · **Roadmap:** G / [268](../issues/268-an-audio-player.md) · **Constitution:** MC-11.4, MC-12.2
+
+## Problem
+
+`audio_gw` plays 48 kHz. [268](../issues/268-an-audio-player.md)'s player must change each file's rate to that.
+
+The plan asks for:
+- a polyphase filter of music's quality;
+- its passband flat to 20 kHz within 0.1 dB;
+- its stopband stated and measured.
+
+`mind::voice`'s resampler is built for speech at 16 kHz. Programs are built without hardware floating point (`x86_64-unknown-none`, `aarch64-unknown-none-softfloat`), so the filter must run in integers.
+
+## Plan
+
+1. **`libmind/src/resample.rs`** (`mind::resample`, with `alloc`).
+   - **The design.** A Kaiser-windowed sinc, β = 0.1102 × (100 − 8.7) for 100 dB. Its cutoff is half the lower rate.
+     - The passband reaches min(20 kHz, 45.352 % of the lower rate): 20 kHz exactly at 44.1 kHz.
+     - The stopband starts where an image or alias of the passband would fall back into it: the lower rate less the passband's edge.
+     - The length comes from Kaiser's formula: 70 taps a phase for 44.1 kHz, 156 for 192 kHz.
+   - **The table.**
+     - One row of coefficients for each phase of the ratio (to / gcd): 160 for 44.1 kHz, 640 for 11.025 kHz.
+     - Over 1024 phases (an odd rate such as 44 099 Hz), 1025 rows, interpolated linearly between.
+     - Each row sums to exactly 1 in Q30, so DC passes unchanged.
+     - It is computed once at the start in floating point, the only place floating point is used: the window is tabulated in x² (no square root), and the sines are taken once per tap and once per row.
+   - **The run.**
+     - 24-bit samples in an i32, products summed in an i64, full scale clamped.
+     - Output sample n is input time n × from / to exactly: the filter's half span is held as latency, not added as delay.
+     - `finish` gives the output still owed, ceil(input × to / from) frames in all.
+   - **The memory** is the caller's quota (`memory(from, to, channels)`): under 256 KiB for 11.025 kHz stereo.
+2. **Host tests,** `tests/resample_host.rs`, measured in floating point at 11 rates from 8 kHz to 192 kHz, 44 099 Hz among them.
+
+## Acceptance criteria
+
+- **The passband** is flat to its edge within 0.1 dB at every rate, and a tone's phase is unchanged (no delay).
+- **Leaks:**
+  - from 44.1 kHz, what is not the tone itself (its images) is 96 dB down or more;
+  - from 96 kHz, tones from 28 kHz up are 96 dB down or more.
+- **DC** passes within one step, and the output's length is the ratio's.
+- **Streaming:** pieces of any size give the same output as one piece.
+- **The edges:** the same rate passes through, full scale is clamped, and rates and quotas out of range are refused.
+
+## Resolution
+
+Done in `libmind/src/resample.rs`, with `tests/resample_host.rs`. The 7 tests pass with the debug assertions on, in this track's container (x86-64), 2026-12-23.
+
+- **The passband:** flat within 0.00006 dB at worst (96 kHz) and 0.00003 dB at 44.1 kHz.
+- **Leaks:**
+  - 44.1 kHz up: 109 to 122 dB down for tones of 1 to 20 kHz;
+  - 96 kHz down: 106 to 110 dB down for tones of 28 to 47 kHz.
+- **Speed on the host** (`rustc -O`, with hardware floating point for the table), stereo, 10 s of input:
+  - 214 times real time from 44.1 kHz, its table in 0.2 ms;
+  - 116 times from 192 kHz;
+  - 96 times from 44 099 Hz, interpolated.
+
+  The target's soft floating point makes the table slower. `play` logs that time in QEMU ([268](../issues/268-an-audio-player.md)'s next step).
+
+Nothing was measured on a board. The method and the numbers are in [knowledge/32](../knowledge/32-music-resampling.md).
+
+## Related
+
+- [268](../issues/268-an-audio-player.md): the player.
+- `libmind/src/voice/front.rs`: the speech resampler to 16 kHz, which stays as it is.

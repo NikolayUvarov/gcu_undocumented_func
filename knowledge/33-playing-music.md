@@ -1,0 +1,60 @@
+# Playing music through the audio gateway
+
+What [268-APP-0255](../issues-done/268-APP-0255-play-wav-and-flac.done) learned while writing `play` (`play/src/`) on `mind::flac` and `mind::resample`, and while checking it in QEMU.
+
+## Keys reach a program with a screen, not a console program
+
+- **A console program gets no keys.** A program that asks for `REQUEST_CONSOLE` runs inside the shell. The shell keeps the focus and pumps the program's output into its console. Of the keys typed meanwhile, Esc and Ctrl+C kill the program; the shell drops the rest (`shell/src/main.rs`, `fn key`: "other keys are not for the shell").
+- **Seen in QEMU** (x86-64, QEMU 8.2.2, this track's container, 2026-12-23): `play` built as a console program played a 24 s file through to its end. Neither keys sent as PS/2 scancodes (`sendkey right`, `spc`, `n`) nor the same keys as UART bytes (`ESC [ C`, a space, `n`) reached it.
+- **A program with a screen is in front** and gets both. `play` therefore has a screen of its own, or a `wm` window, drawn with `mind::tui` (`Terminal::open`). It writes its log lines with `mind::println!` as before.
+
+## What the gateway does with a buffer given in part
+
+- **HD Audio pads it with silence.** `audio_gw/src/hda.rs`, `submit`, zero-fills the rest of each 4 KiB buffer after the bytes it was given. A player that hands over each chunk as it is made leaves a gap of up to one buffer (21 ms) after every chunk.
+- **AC'97 does not.** `audio_gw/src/main.rs`, `submit`, writes the bytes given into the buffer descriptor's length, so a buffer given in part plays as long as it is.
+- **So `play` hands over whole buffers** (1024 frames of 16-bit stereo) and only a file's last one in part. `libmind`'s `audio::Stream` flushes at 16 KiB, four whole buffers, and pads only at `flush()`.
+
+## Pacing by the gateway's free buffers
+
+- `audio.wit`'s `wait(1)` answers at once with the free buffers when one is free. While nothing plays, AC'97 gives 31, one less than the 32 of its ring (`audio_gw/src/main.rs`, `free`).
+- `play` takes the most it has seen as the empty ring's count, and what is queued as that count less the free ones, in 1024-frame buffers. What has played is what was written less what is queued, by the device's own clock.
+- It writes while less than 400 ms is queued. With it, `play`'s check heard no silence inside any file on AC'97 or HD Audio (QEMU 8.2.2, 4 CPUs, TCG; 2026-12-23).
+- An underrun is counted when a write finds the queue empty after the first. `audio.wit` has no underrun counter of its own.
+- **A file's first write gives four buffers.** With one buffer first, one run of the suite counted an underrun at the start of the 96 kHz six-channel WAV (AC'97, 2026-12-23). The next buffer was made from two 1024-frame reads, a mixdown and a 2:1 resampling, and it had to come within the first buffer's 21 ms. The other runs counted none. Four buffers (85 ms, `audio::play`'s most at once) were then made before the first write.
+- **Four were too few on a busy machine.** A file of 0.6 s played 20 times in a boot (HD Audio, QEMU TCG, x86-64) had underruns in 7 of 60 runs while 4 or 8 loops kept the container's 4 processors busy, twice two in one run, and in none of 20 with nothing else running. With eight buffers (171 ms) made whenever nothing is queued, after an underrun too, it had them in 0 of 80 ([268-APP-0268](../issues-done/268-APP-0268-a-sounds-start-holds-out-longer.done)).
+- **On HD Audio the count runs one buffer ahead** once the device has started: `audio_gw/src/hda.rs`, `update`, takes a buffer off the queue when the position enters the next one, and a sound that joins a running, silent ring begins one buffer after the position. So the queue reads as empty while its last buffer still plays. This was read in the code, not measured.
+
+## Costs measured in QEMU
+
+In QEMU 8.2.2 (x86-64, TCG, 4 CPUs, this track's container, 2026-12-23), with `play`'s soft-float table set-up (`mind::resample`). The time is from `play`'s log line, over four runs:
+
+| From | Filter made in |
+|---|---|
+| 44.1 kHz | 44–61 ms |
+| 96 kHz | 21–55 ms |
+| 8 kHz | 20–53 ms |
+
+The spread between runs is larger than between rates. It is likely TCG's pace on a shared host, not the work (a guess).
+
+The gap between two files, from the capture: 0.40 s after the 1.5 s FLAC and before the 1.4 MB WAV, 0.12 s before the next small WAV. Most of it is likely reading the next file whole before it starts (a guess: the read was not timed). Gapless playback is not done.
+
+## QEMU's `wav` backend and what a capture can tell
+
+- **A device that ran dry writes silence; a stopped one writes nothing.** In `play`'s AC'97 capture the 3.3 s between two runs of `play` are zeros in the file. The 1 s pause, during which `play` had called `audio::stop()`, left nothing: the sound before and after it is joined. The likely reason, not checked in QEMU's source: `stop()` resets the gateway's DMA, and QEMU's AC'97 writes samples only while its bus master runs.
+- **A pause is therefore checked by time, not by silence.** Between → and ← the check heard 3.05 s of sound in 4 s of wall time, the pause's second missing.
+- **Telling 440 Hz from 479 Hz needs a long window.** A file played at 48 kHz without resampling sounds 8.8 % high. With 40 ms windows the bins are 25 Hz wide, and a 440 Hz tone leaked into the 479 Hz measure at about a fifth of its strength, so a 20× test failed. A window of 0.2 s holds a whole number of cycles of each test tone (440, 660, 700, 1000 and 1500 Hz), and the leak at 479 Hz falls to about 2 %.
+
+## Mixing more channels down
+
+- `play` mixes in FLAC's and WAV's channel order (front left, front right, centre, LFE, back or side left and right, then side left and right for 7.1).
+  - The centre goes to both sides at −3 dB.
+  - The surrounds go to their own side at −3 dB, and a 6.1 back centre to both at −6 dB.
+  - The LFE is left out.
+- Each side's weights are scaled to sum to one, so a full-scale signal in every channel stays at full scale.
+- The price is level: a 5.1 front channel alone plays at 16384 / 39554 of its stereo level, −7.66 dB. The QEMU check measured that ratio within 2 %.
+
+## Sources
+
+- `play/src/` and `tests/play_host.rs` (268-APP-0255); `play_check` in `tests/qemu_smoke.py`'s `audio` suite.
+- `audio_gw/src/hda.rs` and `audio_gw/src/main.rs` (`submit`, `free`); `idl/audio.wit`.
+- `shell/src/main.rs` (`fn key`, `fn started`).

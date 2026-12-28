@@ -1,6 +1,8 @@
 //! What the monitors show, as plain values copied out of sysmon's replies (idl/sysinfo.wit), and the interface they
 //! read it through.
 use crate::keys::Key;
+use crate::touch::{Did, Place, Places};
+use crate::tui::widgets::ListState;
 use crate::tui::{Grid, Theme};
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -161,6 +163,49 @@ pub trait Tool {
     fn interval_ms(&self) -> u64;
     /// One line of state for the log after each key (tests follow it).
     fn status(&self) -> String;
+
+    /// Where its screen can be pressed, as it was drawn last.
+    fn places(&mut self) -> &mut Places;
+    /// The list on the screen: its state, its length and the lines it has there.
+    fn list(&mut self) -> Option<(&mut ListState, usize, usize)> { None }
+    /// The selection of the list was changed by the pointer.
+    fn chosen(&mut self, _source: &mut dyn Source) {}
+    /// The button of a question that was pressed is chosen (`Enter` follows).
+    fn button(&mut self, _index: usize) {}
+    /// Moves what is shown by lines: the list with its selection kept on the screen, or by the arrow keys.
+    fn scroll(&mut self, lines: isize, source: &mut dyn Source) -> Flow {
+        let Some((list, len, height)) = self.list() else {
+            let key = Key(crate::keys::event(if lines < 0 { crate::abi::KEY_UP } else { crate::abi::KEY_DOWN }, 0, 0));
+            for _ in 0..lines.unsigned_abs() { self.key(key, source); }
+            return Flow::Redraw;
+        };
+        if len == 0 { return Flow::Ignored; }
+        let last = len.saturating_sub(height.max(1));
+        list.top = list.top.saturating_add_signed(lines).min(last);
+        list.selected = list.selected.clamp(list.top, (list.top + height.max(1) - 1).min(len - 1));
+        self.chosen(source);
+        Flow::Redraw
+    }
+    /// The pointer at a cell, its button held or not, and the wheel's steps (000-APP-0305): a press on a word, a title or
+    /// a button does what its key does; one on a line goes to it, one on the line chosen does what Enter does.
+    fn pointer(&mut self, x: usize, y: usize, held: bool, wheel: i32, source: &mut dyn Source) -> Flow {
+        let enter = Key(crate::keys::event(crate::abi::KEY_ENTER, 0, 0));
+        match self.places().pointer(x, y, held, wheel) {
+            Did::Nothing | Did::Press(Place::Nothing) => Flow::Ignored,
+            Did::Scroll(lines) => self.scroll(lines, source),
+            Did::Take => self.key(enter, source),
+            Did::Press(Place::Key(key)) => self.key(key, source),
+            Did::Press(Place::Button(index)) => { self.button(index); self.key(enter, source) }
+            Did::Press(Place::Row(row)) => {
+                let Some((list, len, height)) = self.list() else { return Flow::Ignored };
+                if row >= len { return Flow::Ignored; }
+                if list.selected == row { self.places().again(); return Flow::Ignored; }
+                list.select(row, len, height);
+                self.chosen(source);
+                Flow::Redraw
+            }
+        }
+    }
 }
 
 /// Name of the task with `pid`, or "?".

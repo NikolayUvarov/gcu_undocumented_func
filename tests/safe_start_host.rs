@@ -6,10 +6,13 @@ use safe::*;
 
 const A: u8 = 1;
 const B: u8 = 2;
-const RADIO: u8 = 1 << 0;
-const SOUND: u8 = 1 << 2;
+const RADIO: u16 = 1 << 0;
+const SOUND: u16 = 1 << 2;
+// Past the eight bits of version 2 (205-KRN-0400).
+const HIGH: u16 = 1 << 9;
+const HIGH_RADIO: u16 = 1 << 12;
 
-fn kept(slot: u8, starting: u8, suspected: u8) -> Option<Read> { Some(Read::Kept(Mark { slot, starting, suspected })) }
+fn kept(slot: u8, starting: u16, suspected: u16) -> Option<Read> { Some(Read::Kept(Mark { slot, starting, suspected })) }
 
 #[test]
 fn a_run_that_ended_as_asked_leaves_nothing_out() {
@@ -56,6 +59,33 @@ fn a_mark_of_another_version_or_damaged_is_read_as_unknown() {
     assert_eq!(decide(Some(Mark::read(&[1])), A, true), Decision { left_out: 0, named: 0, suspected: 0, why: Why::Unknown });
     let mark = Mark { slot: B, starting: RADIO, suspected: SOUND };
     assert_eq!(Mark::read(&mark.bytes()), Read::Kept(mark));
+    assert_eq!(mark.bytes(), [3, B, 1, 0, 4, 0]);
+}
+
+#[test]
+fn a_version_2_mark_names_no_service_and_leaves_nothing_out() {
+    // Version 2 held two masks of eight bits: read as unknown for that one boot, never as version 3's (MC-12.4).
+    let old = Mark::read(&[2, A, 0xFF, 0xFF]);
+    assert_eq!(old, Read::Version(2));
+    for evidence in [false, true] { assert_eq!(decide(Some(old), A, evidence), Decision { left_out: 0, named: 0, suspected: 0, why: Why::Unknown }); }
+    // A version 3 mark cut short to version 2's length is damaged, not read in part.
+    assert_eq!(Mark::read(&[VERSION, A, 0xFF, 0xFF]), Read::Damaged);
+}
+
+#[test]
+fn the_bits_past_the_eighth_are_kept_left_out_and_returned_the_radios_first() {
+    let mark = Mark { slot: A, starting: HIGH | HIGH_RADIO, suspected: 1 << 15 };
+    assert_eq!(Mark::read(&mark.bytes()), Read::Kept(mark));
+    let frozen = decide(Some(Mark::read(&mark.bytes())), A, true);
+    assert_eq!(frozen, Decision { left_out: HIGH | HIGH_RADIO, named: HIGH | HIGH_RADIO, suspected: HIGH | HIGH_RADIO, why: Why::Evidence });
+    let once = decide(kept(A, HIGH | RADIO, 0), A, false);
+    assert_eq!((once.left_out, once.suspected, once.why), (0, HIGH | RADIO, Why::Once));
+    assert_eq!(decide(kept(A, HIGH, once.suspected), A, false).left_out, HIGH);
+    // The radio returns first although its bit is the higher, then the other.
+    let (radios, ready, now) = (RADIO | HIGH_RADIO, Some(10_000), 10_000 + RETURN_MS);
+    assert_eq!(next_return(frozen.left_out, radios, false, ready, now), Some(12));
+    assert_eq!(next_return(frozen.left_out & !bit(12), radios, false, ready, now), Some(9));
+    assert_eq!(next_return(0, radios, false, ready, now), None);
 }
 
 #[test]
@@ -69,7 +99,7 @@ fn a_start_settles_once_it_and_the_boot_ran_long_enough() {
 
 #[test]
 fn the_left_out_come_back_one_at_a_time_radios_first() {
-    assert_eq!((bit(0), bit(2), bit(8)), (RADIO, SOUND, 0));
+    assert_eq!((bit(0), bit(2), bit(9), bit(15), bit(16)), (RADIO, SOUND, HIGH, 1 << 15, 0));
     let radios = RADIO | 1 << 4 | 1 << 5;
     let ready = Some(10_000);
     assert_eq!(next_return(SOUND | 1 << 4, radios, false, ready, 10_000 + RETURN_MS - 1), None);

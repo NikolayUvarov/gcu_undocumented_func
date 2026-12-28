@@ -30,10 +30,14 @@ pub struct Image<'a> {
 }
 
 impl<'a> Image<'a> {
-    pub fn page_segments(&self) -> impl Iterator<Item = (usize, usize, u32)> + '_ {
+    // Each loaded segment's pages: their offset, their length, its flags, and how many bytes are lazy zero pages at the end
+    // (a large .bss: whole pages past the file data of a writable segment, 000-KRN-0431).
+    pub fn page_segments(&self) -> impl Iterator<Item = (usize, usize, u32, usize)> + '_ {
         self.headers.chunks_exact(56).filter(|p| u32_at(p, 0) == PT_LOAD && word(p, 40) != 0).map(|p| {
             let start = (word(p, 16) - self.min) & !4095;
-            (start, (word(p, 16) - self.min + word(p, 40)).next_multiple_of(4096) - start, u32_at(p, 4))
+            let end = |bytes: usize| (word(p, 16) - self.min + bytes).next_multiple_of(4096) - start;
+            let (len, flags) = (end(word(p, 40)), u32_at(p, 4));
+            (start, len, flags, if flags & 2 != 0 && len - end(word(p, 32)) >= crate::abi::LAZY_BSS_MIN { len - end(word(p, 32)) } else { 0 })
         })
     }
     pub fn copy_segment(&self, seg_off: usize, seg_len: usize, mut write: impl FnMut(usize, &[u8])) {
@@ -47,6 +51,12 @@ impl<'a> Image<'a> {
             crate::elf_reloc::apply_with(self.size, self.min as u64, base as u64, word(p, 16) as u64, word(p, 32), &mut read_word, &mut write_word)?;
         }
         base.checked_add(self.entry - self.min).ok_or("ELF ENTRY OVERFLOW")
+    }
+    // Where the loaded image holds its program headers (0 where no segment's file data holds them), and their number.
+    pub fn headers_at(&self, base: usize) -> (usize, usize) {
+        let (at, len) = (word(self.data, 32), self.headers.len());
+        let p = self.headers.chunks_exact(56).find(|p| u32_at(p, 0) == PT_LOAD && at >= word(p, 8) && at + len <= word(p, 8) + word(p, 32));
+        (p.map_or(0, |p| base + word(p, 16) - self.min + at - word(p, 8)), len / 56)
     }
     pub fn tls(&self, base: usize) -> crate::abi::TlsTemplate {
         let (off, filesz, memsz, align) = self.tls;
