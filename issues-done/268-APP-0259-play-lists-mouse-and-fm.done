@@ -1,0 +1,63 @@
+# 268-APP-0259 — `play`: repeat, shuffle, M3U8 playlists and the mouse, and Enter on a sound in `fm` — done
+
+**Type:** tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-23) · **Blocked by:** — · **Roadmap:** G / [268](../issues/268-an-audio-player.md) · **Constitution:** MC-3.1, MC-11.11, MC-12.1
+
+## Problem
+
+`play` reads every format of [268](../issues/268-an-audio-player.md)'s first three steps, but it plays its files once, in one order, and only by keys. It refuses a playlist as an unknown file, a name with spaces is taken for several names, and `fm` shows a sound file's bytes in its viewer.
+
+## Plan
+
+**The order of the files,** `play/src/queue.rs`, with no system calls:
+- R repeats the whole list, then one file, then nothing; S shuffles, the file playing first, and undoes it;
+- a list whose every file is refused ends, though it repeats.
+
+**Playlists:** a `.m3u8` or `.m3u` file in UTF-8, at most 1 MiB and 4096 files.
+- A name in it is taken from the playlist's own directory; `..` never leaves the volume.
+- `#` lines are passed over. Streams (`http://…`), playlists in a playlist and lines that are not UTF-8 are skipped and counted.
+- `play` reads the files through the read-only client it has already, so a playlist gives it nothing it could not open before (MC-3.1).
+
+**The mouse,** on the parts `play/src/layout.rs` places, for the drawing and for the presses alike:
+- the bar goes to that place, the time beside it pauses, a file of the list plays;
+- each word of the bottom line is a button for its key, so that a finger alone reaches everything;
+- the wheel moves the list.
+
+**A name with spaces,** given alone, is one file.
+
+**`fm`:** Enter on a sound or a playlist starts `play` with it. F3 still views it. A file of the block store is viewed as before, since `play` gets no client of the store.
+
+**Not here:** saving a playlist and the last place. 268 plans them in `data/apps/play/`, but `data/apps/` is closed to programs (only the Effector gateway has a writable directory there), so that is a task of its own.
+
+## Acceptance criteria
+
+- `tests/play_host.rs` checks the order with repeating and shuffling, a list of refused files, the names a playlist gives, and what a press at each part of the screen asks for, at any size of the screen.
+- `tests/fm_host.rs`: Enter on a sound and on a playlist starts `play` with the whole name.
+- `play` and `fm` build for x86-64 and AArch64 without warnings.
+- `play_check` of the `audio` suite passes on x86-64: a playlist with a stream and a missing file, a name with spaces, the presses and Enter in `fm`.
+- `docs/tools/README.md`, its Russian copy and `play --help` describe it.
+
+## Related
+
+[268-APP-0255](268-APP-0255-play-wav-and-flac.done) (`play`), [268](../issues/268-an-audio-player.md).
+
+## Resolution
+
+Done on 2026-12-23 on `claude/wizardly-franklin-kec1a9`, commit 2b8a9969c.
+
+**What was made:**
+- `play/src/queue.rs`: the order, repeating and shuffling, and the names a playlist gives;
+- `play/src/layout.rs`: where the screen's parts are, for the drawing and the presses;
+- `play/src/main.rs` and `view.rs`: the keys R and S, the pointer, a name with spaces, playlists;
+- `fm`: Enter on a sound or a playlist starts `play`.
+
+**The checks** (x86-64, this track's container, 4 CPUs, local QEMU, 2026-12-23):
+- `tests/play_host.rs`, 16 tests, and `tests/fm_host.rs`, 23, pass. `play` and `fm` build for x86-64 and AArch64 with no warnings.
+- **The `audio` suite** passes on the full image built from this commit. On HD Audio `play_check` played a playlist with a stream skipped and a missing file named, and a name with spaces. It pressed R, S, Space, N and Q on the bottom line, the time, the bar (to 0:18 of 0:24) and a file of the list, let the list repeat, and played a FLAC with Enter in `fm`, which came back.
+- The suites `tablet`, `shell` and `vfs` pass on the same image.
+- **In a `wm` window** the presses were looked at once by hand in QEMU, on frames of the screen: repeat, shuffle, pause, the bar and a file of the list did what they say. No suite checks that.
+
+**Found on the way.** The first form of the press rule, `down && !replace(&mut held, down)`, never saw the button come up, since `&&` skips its right side: every press after the first was lost. The rule is now `layout.rs`'s `Press`, with a host test.
+
+**Not run:** AArch64 in QEMU, and a finger on a real touch screen.
+
+**Left in [268](../issues/268-an-audio-player.md):** saving a playlist and the last place (268-APP-0260), gapless playback, ReplayGain, MP3's covers, chained Ogg streams, AAC and ALAC.

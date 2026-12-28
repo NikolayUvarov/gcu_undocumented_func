@@ -105,3 +105,34 @@ records the firmware, image and timing. The controller started and rtc
 obtained a hardware sample through the client. The host model refused
 other addresses before MMIO. The two negative hardware cases, a foreign
 address and a refused binding followed by a shell, remain open.
+
+### For 205-KRN-0400's landing request (2026-12-23)
+
+The A733's binding of R_TWI2 and `rtc`'s client of it go to `main` with that branch. The two negative cases on the
+hardware, a foreign address and a refused binding followed by a shell, are still open, so this issue stays open.
+
+### `sunxi_i2c` stopped starting once `aic8800` came before it (found 2026-12-23)
+
+- **The fault** is in 205-KRN-0400's branch, not in `main`. `services::MOVED` starts `aic8800` right after `sunxi_i2c#1`, and
+  `aic8800` is lent R_PIO's whole page. The kernel refuses `NODE_UPDATE` in a lent range, so `init` could no longer open
+  R_TWI2, whose pins PL10 and PL11 are on that page: `A733 R_TWI2 SETUP FAILED (Rights)`, `sunxi_i2c NOT STARTED`, and
+  `rtc` said `HYM8563 Bus(Peer), CLOCK IN MEMORY`. The board's logs of 2026-12-19 and 2026-12-20 have these lines. Those
+  of 2026-12-16, before the order changed, have the HYM8563's time.
+- **What it costs.** This board's clock chip has no battery, so it keeps the time only across restarts without a power loss.
+  - After such a restart the fault takes that time away: MIND has none until NTP answers, and a TLS session needs one.
+  - After a power-off the chip says its low-voltage flag, and the time comes from NTP with the fix or without it.
+- **205-KRN-0400's first landing request missed it,** though these logs were at hand. That request (2026-12-23 13:35 UTC) was
+  withdrawn.
+- **The fix** (`init/src/r_pio.rs`). `init` opens R_TWI2 as it lends the page: the bus first, then the loan. `sunxi_i2c`'s own
+  start hears the answer kept from then. The kernel's rule is unchanged, and so are the start order and the grants. No
+  other board is touched.
+- **The other writes on that page** come before the loan: S_TWI0's (`sunxi_i2c#1` starts before `aic8800`) and
+  `aic8800`'s own setup of PM1. A restart of `sunxi_i2c`, `sunxi_i2c#1` or `aic8800` uses the capabilities kept from its
+  first start and makes no `init` write.
+- **The limit.** While `aic8800` holds the page, `init` cannot set PL's pins again. A bus whose pins were changed after the
+  boot stays so until a reboot.
+- **Host test:** `tests/a733_twi_host.rs` runs `init`'s real start order over the kernel's rule. The order alone gives the
+  board's `Rights`, and the bus opens with the fix.
+- **Not shown yet:** the board has not run this build (MC-12.1). The next round is to read the HYM8563 with `aic8800`
+  up on the same boot: the chip written from Ubuntu first, then a restart without a power loss. After a cold start
+  `HYM8563 LowVoltage` is the expected line, not a failure.

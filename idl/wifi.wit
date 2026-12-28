@@ -29,7 +29,10 @@
 /// 1.4 (550-NET-0096; the maintainer's word of 2026-11-25, «на этапе тестирования мы не привязываемся к странам»):
 /// `set-country` takes `00`, the rules every country allows, as a choice. `keystore` keeps it as it keeps a country,
 /// and an announcement never moves the station from it. A 1.3 client loses nothing: it was answered `invalid` for `00`.
-package mind:wifi@1.4.0;
+///
+/// 1.5 (100005-NET-0128): a successful join call starts a try. Only the first matching link-up can replace a
+/// remembered key. Rebuild clients and station together. The 1.4 write before the handshake is gone.
+package mind:wifi@1.5.0;
 
 interface wifi {
     /// How a network is protected: `wpa2` is RSN with PSK and CCMP, which the station joins, as it joins `open`;
@@ -58,9 +61,11 @@ interface wifi {
     /// or joined it does not leave the channel and answers the list as it stands.
     scan: func() -> result<list<network, 32>, error>;
     /// Starts joining the strongest access point of `ssid` from the last scan (`status` follows). `passphrase` empty for
-    /// an open network or one the station remembers. `remember` has `keystore` keep the network's key (550-NET-0024): it
-    /// alone holds it, and the station gets each handshake's keys from it (MC-11.9); `unsupported` when it cannot. The
-    /// passphrase is never answered back. Change badge only.
+    /// an open network or one the station remembers. With `remember`, `unsupported` if keystore cannot list its
+    /// networks or keeps 16 other names. Only once the selected BSSID has installed both keys does the station ask
+    /// keystore to keep the PMK (MC-11.9). A failure, leave, replacement join, timeout or radio loss before that
+    /// leaves the earlier key alone. A late refusal is logged and the link stays up. No passphrase is returned.
+    /// Change badge only.
     join: func(ssid: list<u8, 32>, passphrase: string<64>, remember: bool) -> result<_, error>;
     status: func() -> status;
     /// Leaves the network (change badge only).

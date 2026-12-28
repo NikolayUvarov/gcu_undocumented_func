@@ -23,7 +23,8 @@ fn no_second_word_reads_as_zero() {
 
 #[test]
 fn the_second_words_flags() {
-    assert_eq!(more::BENCH, More(1));
+    assert_eq!((more::BENCH, more::WORKER), (More(1), More(4)));
+    assert!(more::WORKER.in_word(5) && !more::WORKER.in_word(3));
     assert!(more::BENCH.in_word(1) && more::BENCH.in_word(0xFFFF_FFFF));
     assert!(!more::BENCH.in_word(0) && !more::BENCH.in_word(2));
     assert!(!More::NONE.in_word(0xFFFF_FFFF));

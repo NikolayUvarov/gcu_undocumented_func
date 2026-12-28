@@ -1,6 +1,6 @@
 #![no_std]
 #![no_main]
-// grep: lines of text files that match a simple regular expression (search::grep), a console program reading through
+// grep: lines of text files that match a regular expression (search::grep), a console program reading through
 // the application's read-only file client. It exits with 0 when a line matched, 1 when none did, 2 on an error (as
 // POSIX grep; issue 166), so a script can tell them apart.
 extern crate alloc;
@@ -24,14 +24,14 @@ impl Tree for Fs {
 
 mind::entry!(main);
 fn main(_info: &'static mind::BootInfo) {
-    mind::about!("grep — prints the lines of text files that match a pattern (. * [a-z] [^...] ^ $ \\).\nUsage: grep [-i] [-n] [-r] [-l] [-c] pattern [path...]\n-i ignore case, -n line numbers, -r into directories, -l file names only, -c counts only.\nWithout a path it reads its text input: ps | grep wm.");
+    mind::about!("grep — prints the lines of text files that match a regular expression.\nUsage: grep [-i] [-w] [-F] [-n] [-r] [-l] [-c] pattern [path...]\nIn a pattern: . [a-z] [^a-z] \\d \\w \\s ^ $ \\b * + ? {2,3} ( ) | and \\ before a sign meant as itself; a pattern or path with spaces in \"quotes\".\n-i ignore case, -w whole words, -F the pattern as it is, -n line numbers, -r into directories, -l file names only, -c counts only.\nWithout a path it reads its text input: ps | grep wm.");
     let options = match grep::parse(mind::process::args_str()) { Ok(options) => options, Err(usage) => { mind::println!("{}", usage); mind::process::exit_with(2) } };
     // No path: the lines of the text input the shell gave it (`|`, 000-APP-0074); without one, the usage.
     if options.paths.is_empty() {
         if !mind::io::has_input() { mind::println!("{}", grep::USAGE); mind::process::exit_with(2) }
         let mut read = |buffer: &mut [u8]| mind::io::read(buffer).map_err(|error| format!("{:?}", error));
         let quiet = options.names_only || options.count;
-        let scan = grep::scan(&mut read, &options.pattern, &mut |number, text| if !quiet { mind::println!("{}", grep::line(&options, false, "", number, text)); });
+        let scan = grep::scan(&mut read, &options.regex, &mut |number, text| if !quiet { mind::println!("{}", grep::line(&options, false, "", number, text)); });
         let matched = match scan {
             Ok(scan) if options.count => { mind::println!("{}", scan.matched); scan.matched > 0 }
             Ok(scan) if scan.matched > 0 && options.names_only => { mind::println!("(THE INPUT)"); true }
@@ -48,7 +48,7 @@ fn main(_info: &'static mind::BootInfo) {
         let mut file = match mind::fs::File::open(path) { Ok(file) => file, Err(error) => { failed = true; mind::println!("GREP: {}: {:?}", path, error); continue; } };
         let mut read = |buffer: &mut [u8]| file.read(buffer).map_err(|error| format!("{:?}", error));
         let quiet = options.names_only || options.count;
-        let scan = grep::scan(&mut read, &options.pattern, &mut |number, text| if !quiet { mind::println!("{}", grep::line(&options, several, path, number, text)); });
+        let scan = grep::scan(&mut read, &options.regex, &mut |number, text| if !quiet { mind::println!("{}", grep::line(&options, several, path, number, text)); });
         if scan.as_ref().is_ok_and(|s| s.matched > 0) { matched = true; }
         match scan {
             Ok(scan) if options.count => mind::println!("{}{}", if several { format!("{}:", path) } else { String::new() }, scan.matched),

@@ -37,6 +37,7 @@ if crates; then
 # The WPA2-PSK library uses RustCrypto crates, so Cargo builds its tests and the station's (550-NET-0016, 0017).
 cargo test --quiet --manifest-path wpa/Cargo.toml --target-dir "$OUT/wpa-target"
 cargo test --quiet --manifest-path dot11/Cargo.toml --target-dir "$OUT/wpa-target" # the station (550-NET-0017)
+cargo test --quiet --lib --manifest-path aic8800/Cargo.toml --target-dir "$OUT/wpa-target" # the AIC8800 as a wlanfm 1.1 radio, the WPA2 exchange on the host (205-DRV-0141)
 cargo test --quiet --manifest-path apppkg/Cargo.toml --target-dir "$OUT/wpa-target" # signed application packages (750-UPD-0019)
 cargo test --quiet --manifest-path improve/proto/Cargo.toml --target-dir "$OUT/improve-proto-target" # MIND Hub's protocol and its vectors (100003-APP-0145)
 (cd improve/proto && cargo build --quiet --release --target x86_64-unknown-none --target-dir "$OUT/improve-proto-target") # and still no_std, as MIND Core's programs link it
@@ -97,6 +98,7 @@ rustc --edition=2021 -O -C debug-assertions=on --test tests/vector_host.rs -o "$
 rustc --edition=2021 -O --test tests/voice_host.rs -o "$OUT/voice-tests"
 "$OUT/voice-tests"
 python3 tests/idl_test.py
+python3 tests/check_a53_test.py # the Cortex-A53 erratum 843419 found in an aarch64 program, and the option that parts it (000-KRN-0454)
 python3 tests/land_test.py # the landing queue's requests, plan and candidate (AGENTS.md, section 4)
 python3 tests/link_update_test.py # an update through the link: what goes over the cable, the log followed (351-KRN-0141)
 python3 tests/kernel_budget_test.py

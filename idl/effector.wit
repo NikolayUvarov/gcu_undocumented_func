@@ -54,7 +54,11 @@
 /// 2.4 (100005-EFF-0049, for 100005-MOB-0078): bench lines. The session hands a bench program (panelgrid) one command
 /// line at a time under the owner's `bench on` and asks for its answer; the program, through a client badged
 /// `BADGE_BENCH` that the shell lends it, takes the line and answers. A 2.3 client never calls them.
-package mind:effector@2.4.0;
+///
+/// 2.5 (750-EFF-0050): `direct-session-minutes` says the longest LAN session the owner's policy allows (`direct-session
+/// N` beside `direct on`), 0 for none, for the heartbeat's offer and a session's admission. The session only; a 2.4
+/// client never calls it.
+package mind:effector@2.5.0;
 
 interface effector {
     /// Why a request was not done. `denied`: the policy does not name it, or the client's badge may not ask it;
@@ -195,6 +199,9 @@ interface effector {
     /// Whether the owner's policy says `direct on` (2.3): single-use LAN operations may be offered. The files and
     /// commands they carry are still asked one by one. The session alone gets a true answer; it changes nothing.
     direct-allowed: func() -> bool;
+    /// The longest LAN session the owner's policy allows, in minutes (2.5): `direct-session N` with `direct on`, else 0.
+    /// The operations a session carries are still asked one by one. The session alone gets a non-zero answer.
+    direct-session-minutes: func() -> u16;
     /// A line handed to a bench program (2.4): its number and its text, printable ASCII.
     record bench-line { id: u32, line: string<128> }
     /// The session: hands the bench program one line, under `bench on`, audited. `busy` while another waits for its

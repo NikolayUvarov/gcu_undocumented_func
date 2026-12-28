@@ -1,6 +1,6 @@
 # 253-COM-0010 — Full-screen `mind::tui` client for `tgtxt` (`tgtxt` with no subcommand, shared `ChatScreen`)
 
-**Type:** program TUI (MIND Core, `no_std`) · **Owner:** communication clients track (`COM`) · **Priority:** P2 · **Status:** in progress (2026-12-12) · **Blocked by:** `KRN` gate group registration for `tgtxt` (`ci_local.sh` / `ci.yml`); live maintainer bot exchange ([253](253-telegram-and-whatsapp-text-client.md), MC-12.1) · **Main task:** [253](253-telegram-and-whatsapp-text-client.md), stage 1 TUI · **Roadmap:** track G (user services), track D (session parsers) · **Constitution:** MC-3.1, MC-10.3, MC-11.5, MC-11.6, MC-11.9, MC-11.11, MC-12.1, MC-12.3
+**Type:** program TUI (MIND Core, `no_std`) · **Owner:** communication clients track (`COM`) · **Priority:** P2 · **Status:** in progress (2026-12-20) · **Blocked by:** live maintainer bot exchange ([253](253-telegram-and-whatsapp-text-client.md), MC-12.1) · **Main task:** [253](253-telegram-and-whatsapp-text-client.md), stage 1 TUI · **Roadmap:** track G (user services), track D (session parsers) · **Constitution:** MC-3.1, MC-10.3, MC-11.5, MC-11.6, MC-11.9, MC-11.11, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -24,13 +24,14 @@ Stage 1 of [253](253-telegram-and-whatsapp-text-client.md) (`253-COM-0007`) deli
 - [x] `tgtxt` and `msg` build cleanly in `./02_build.sh` (`x86_64`) and `ARCH=aarch64 ./02_build.sh` (`aarch64`) sharing `msg/src/tui.rs` with zero warnings.
 - [x] `tests/telegram_host.rs` passes `ChatScreen` media, inline button, download prompt, `/send`, and history persistence tests.
 - [x] QEMU suite `tgtxt` passes on `x86_64` and `aarch64`, driving full-screen `tgtxt` in `wm` via keys (`1` inline callback button, `d` media download verified by SHA-256, `Shift+Enter` multi-line compose, `/send` document upload, `/` search, unread badges, and `0` token leaks).
-- [ ] `tgtxt` suite registered in `ci_local.sh` / `ci.yml` by `KRN` and tested against `api.telegram.org` with a live maintainer bot ([253](253-telegram-and-whatsapp-text-client.md), `MC-12.1`).
+- [x] `tgtxt` suite registered in `ci_local.sh` / `ci.yml` by `KRN` ([000-KRN-0364](../issues-done/000-KRN-0364-the-communication-clients-in-the-gate.done)).
+- [ ] Tested against `api.telegram.org` with a live maintainer bot ([253](253-telegram-and-whatsapp-text-client.md), `MC-12.1`).
 
 ## Progress (2026-12-12)
 
 - Extended `msg/src/tui.rs` and wired `#[path = "../../msg/src/tui.rs"] mod ui;` + `REQUEST_WINDOW` (dropped on all non-TUI invocations) + bounded per-chat history persistence into `tgtxt/src/{cli,main}.rs` and `libmind/src/telegram.rs`.
 - Extended `tests/telegram_host.rs` (6/6 passing), `tests/telegram_bot_stub.py` (`answerCallbackQuery`), `docs/communications/tgtxt{,_RU}.md`, and `tgtxt_check` in `tests/qemu_smoke.py` (verified on both `x86_64` and `aarch64`).
-- **Remaining:** `KRN` CI gate group registration and named live bot exchange (`MC-12.1`).
+- **Remaining:** named live bot exchange (`MC-12.1`; CI gate group registration landed in [000-KRN-0364](../issues-done/000-KRN-0364-the-communication-clients-in-the-gate.done)).
 
 ## Related
 

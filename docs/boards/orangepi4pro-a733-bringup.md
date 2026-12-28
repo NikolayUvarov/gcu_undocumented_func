@@ -12,6 +12,50 @@ obtains native Ethernet DHCP without a manual driver replacement; see
 205-DRV-0140 for exact hashes and traffic results. USB serial works on xHCI;
 EHCI serial, a normal network Effector session and native NVMe remain open.
 
+## Connectivity and media, 2026-12-16 (Claude session)
+
+The state of each device. Host results are not board results (MC-12.1). The board has had no microSD since 12-14:
+it boots SPI U-Boot, then NVMe p1's `boot.scr`. A MIND trial is armed by writing `MIND` into `UOVNEXT.BIN`. Ubuntu
+on NVMe p2 is the default and runs the maintainer's recorder demo.
+
+| Device | State | Evidence | Blocked by |
+| --- | --- | --- | --- |
+| Wi-Fi, AIC8800D80 on SDC1 ([205-DRV-0141](../../issues/205-DRV-0141-the-a733s-aic8800-wi-fi.md), [205-KRN-0400](../../issues/205-KRN-0400-init-gives-wlan-the-a733s-aic8800-as-its-fullmac-radio.md), [hwdocs](../../hwdocs/aic8800.md)) | **joined** the maintainer's WPA2 network in MIND (2026-12-19): `wlan` with `fullmac` over aic8800's wlanfm 1.1, the 4-way handshake on the host, DHCP, a gateway ping, Effector over Wi-Fi; `claude/205-KRN-0400-aic8800-wlan` | five bench boots of 2026-12-19, 14:23–15:12 UTC: link-up 9 ms after association, DHCP 192.168.2.187 on card 2, ping 11.5–27 ms, Effector's session on card 2 (519 frames sent there, 20 on the wired card); recovery after the AP goes away not tried | NET: review of wlanfm 1.1 (ALL/2026-12-16T1400Z…); KRN: review of init's diff and the safe start's mask |
+| Bluetooth, the same chip on UART1 | not started in MIND; its patches load with the Wi-Fi firmware (the BT patch, ADID and 2880 table writes in each load) | board loads of 2026-12-16; Linux log: UART1, 1.5 Mbaud | 205-KRN-0390 (UART1 as the second channel) and 100004-BLT-0016 (H4 transport) |
+| Native display ([205-DRV-0142](../../issues/205-DRV-0142-the-a733s-native-display.md), [hwdocs](../../hwdocs/a733-hdmi.md)) | sunxi_display reads the sink's EDID and sets the mode it names where it has rows (1080p60, 720p60), else 1080p60; re-times the firmware's output itself; a smaller mode filled by VCH0's scaler; no hot-plug | EDID and display boots of 2026-12-16 (EDID "HDMI TO USB" 1920x1080; 1280x720 set in 52 ms; the stick's frames at both); host test a733_hdmi | init's part and a 1280x720 BootInfo for a laid-out 720p (KRN request); rows for other modes; hot-plug; the maintainer's monitor |
+| Audio, ES8389 at I2C7 0x10 with I2S4 ([205-DRV-0156](../../issues/205-DRV-0156-the-a733s-es8389-audio-over-i2s4.md), [es8389](../../hwdocs/es8389.md), [a733-audio](../../hwdocs/a733-audio.md)) | codec, I2S4 and tone models host-tested; not played from MIND | Linux's live words (the codec differs from the model in 21 registers; I2S4 CLKDIV 0x182, its BCLK code open); a ≤5 s tone under Ubuntu | KRN: TWI7 and I2S4/DMA grants (KRN/2026-12-16T1230Z…); the CLKDIV coding; the maintainer's ears |
+| USB cameras (UVC) ([205-DRV-0157](../../issues/205-DRV-0157-the-a733s-usb-cameras-and-microphone.md), [stick](../../hwdocs/ms2109-hdmi-capture.md)) | 0BDA:3035 on DWC3 good; the 534D:2109 capture stick on EHCI works with the 64-frame ring, but loses frames when reads come slowly | 80/80 good (RDSC); the stick 98/100 in one boot, 78–97 good with drops in others | per-read timing in `video_gw`; unplug and recovery; the recorder's concurrency items |
+| USB hosts ([205-DRV-0138](../../issues/205-DRV-0138-the-a733s-ehci-registers-and-split-transactions.md), [hwdocs](../../hwdocs/a733-usb.md)) | DWC3, EHCI 0 with its OHCI and EHCI 1 with a hub enumerate on every boot; isochronous streams on DWC3 and EHCI; the link's CH340 on OHCI 0 at full speed | every boot of 2026-12-16 | a key report from the Logitech receiver (the maintainer's hands); unplug and recovery |
+
+**The Wi-Fi join from files kept on the board, 2026-12-19 evening.** At the maintainer's word, the join files live
+root-only on the board's Ubuntu (`/root/mind-wifi/`), and each staging copies them into the image written to p3
+(`inject-join-on-board.sh`). MIND joins the 2.4 GHz or 5 GHz network at start by itself; the one-shot LAN server below is
+retired. `--remember` waits for NVMe writes (205-DRV-0137). Details in 205-DRV-0141, "second round".
+
+**The Wi-Fi join, 2026-12-19.** The board joins the maintainer's network in a one-shot Live MIND boot with no network
+name or passphrase in the image: its `autorun.msh` fetches the two lines once over the LAN from LEG9's one-shot server
+(`~/.local/share/mind-bench/a733-wifi-trial/a733-join-serve.py`), writes them to `ram:`, runs `wifi join … --passphrase-file
+ram:wifijoin.txt`, removes the file and logs it gone, with the name replaced in every logged line. Effector's `deliver`
+cannot be used for it on a Live boot: the boot volume is read-only and the policy's roots lie under `data/`. With
+`default card 2` in `netpolicy.txt` and the join before timed's first round, Effector's first connection goes over
+Wi-Fi; one made earlier stays on the wired card. Details in 205-DRV-0141.
+
+**Linux register reference** (read-only `/dev/mem` and debugfs on the running Ubuntu, 2026-12-16). Linux's Wi-Fi was
+up at the time:
+- **SMHC1.** CCU+0xD10 = 0x83000000 (a PLL source after tuning); +0xD1C = 0x00010001.
+- **PG.** PIO+0x380 = 0x22222222: PG0..PG5 are SDC1 and PG6, PG7 UART1, all function 2. PIO+0x384 = 0x0FFFF022.
+  Drive at +0x3A0 = 0x00000001. Pull at +0x3B0 = 0x555: PG0..PG5 pulled up.
+- **R_PIO PM bank** (stride 0x30). Configuration at +0x30 = 0x00F0111E; data at +0x40 = 0x1A, so PM1 is high.
+- **SDC1** (0x04021000). GCTRL 0x20000010, NTSR 0x01710000.
+- **AXP8191** (S_TWI0, 0x36). 0x21 = 0xBE; 0x2E = 0x2F = 0x0D, which is BLDO5 and CLDO1 at 1.8 V.
+- **Bank G's IO voltage** is detected by the pin controller itself (`auto_power_source_switch` in the vendor driver),
+  so MIND writes no voltage-mode register for PG.
+
+**Timed return.** A trial packaged with `package_native.py --trial` boots slot A on trial with one try. init waits
+up to 600 s for the Effector server to accept the agent; otherwise init (or the kernel, at 120 s, if init never
+confirms) restarts the board, and the spent one-shot gives Ubuntu. Restage p3 before the next one-shot: the loader
+leaves the record with no tries. Never boot a seeded image (owner ID inside) in QEMU with networking.
+
 ## Hardware and local evidence, 2026-12-13
 
 [Trial 11](../../issues/205-MOB-0023-a733-boot-and-device-baseline.md#native-trial-11-on-the-orange-pi-4-pro-2026-12-13)

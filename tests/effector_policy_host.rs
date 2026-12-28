@@ -220,6 +220,22 @@ fn direct_on_is_the_owners_word_for_single_use_lan_operations() {
 }
 
 #[test]
+fn direct_session_is_the_owners_bound_on_lan_sessions() {
+    // 750-EFF-0050: none unless said; 1 to 720 minutes or off; said once; only beside `direct on`.
+    assert_eq!(full().direct_session_minutes(), 0, "not said: none");
+    let p = |t: &str| Policy::parse(t.as_bytes()).unwrap().direct_session_minutes();
+    assert_eq!(p("effector-policy 1\nagent on\ndirect on\ndirect-session 180\n"), 180);
+    assert_eq!(p("effector-policy 1\nagent on\ndirect on\ndirect-session 720\n"), 720);
+    assert_eq!(p("effector-policy 1\nagent on\ndirect on\ndirect-session off\n"), 0);
+    assert_eq!(p("effector-policy 1\nagent on\ndirect-session 180\n"), 0, "without `direct on`");
+    for bad in ["0", "721", "+5", "-1", "on", "180m"] {
+        assert_eq!(kind(&format!("effector-policy 1\ndirect-session {bad}\n")).1, ErrorKind::Malformed, "{bad}");
+    }
+    assert_eq!(kind("effector-policy 1\ndirect-session 10\ndirect-session 20\n").1, ErrorKind::Duplicate);
+    assert_eq!(kind("effector-policy 1\ndirect-session 10 20\n").1, ErrorKind::Malformed);
+}
+
+#[test]
 fn bench_on_is_the_owners_word_for_panelgrids_lines() {
     // 100005-EFF-0049: off unless said; said once; on or off only.
     assert_eq!(full().decide(Ask::Bench), Err(Deny::NotNamed));

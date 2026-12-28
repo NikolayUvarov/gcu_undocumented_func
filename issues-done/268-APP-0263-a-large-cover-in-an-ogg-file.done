@@ -1,0 +1,27 @@
+# 268-APP-0263 — An Ogg file with a large cover plays — done
+
+**Type:** bug · **Owner:** tools track (`APP`) · **Priority:** P1 · **Status:** done (2026-12-23) · **Blocked by:** — · **Roadmap:** G / [268](../issues/268-an-audio-player.md) · **Constitution:** MC-11.4, MC-11.11
+
+## Problem
+
+An Ogg Vorbis or Ogg Opus file whose comment header is longer than 256 KiB was refused as damaged: `its Vorbis headers are damaged or not Vorbis I`. A cover is kept in that header as Base64, so any file with a picture over about 190 KB was refused. FFmpeg 6.1.1 reads the same files.
+
+`mind::vorbis` ([268-APP-0257](268-APP-0257-an-ogg-vorbis-decoder.done)) and `mind::opus::ogg` ([268-APP-0258](268-APP-0258-an-opus-decoder.done)) bounded every packet by 256 KiB, the comment header with the rest. The longer packet was dropped, and the one after it was taken for the comments. The test corpus had no covers.
+
+## Plan
+
+- The comment header is read as its pages come (`mind::ogg::Packets::pour`), at any length, and no more than 1100 bytes of one comment are held. Memory does not grow with the cover (MC-11.4).
+- Every other packet keeps its bound.
+
+## Acceptance criteria
+
+- `tests/play_host.rs`: both formats with a 600 KB comment before the title play the same sound as without it, and the title is read; a page of the header lost, or the file cut inside it, is refused with no panic.
+- The other tests of both decoders pass.
+
+## Resolution
+
+Done on 2026-12-23 on `claude/wizardly-franklin-kec1a9`, in `libmind/src/ogg.rs` (`Comments`, `Packets::pour`), `vorbis.rs` and `opus_ogg.rs`.
+
+**The checks** (this track's container, 2026-12-23): `tests/play_host.rs` 26, `tests/vorbis_host.rs` 9 and `tests/opus_host.rs` 9 pass. By hand, four files with real JPEG covers of 136 KB and 598 KB in their comments: the two with the larger one were refused before the change and open after it, their titles read.
+
+FLAC and MP3 were not affected: their pictures are passed over where they lie. An MP3 with the 598 KB cover opened before the change too.

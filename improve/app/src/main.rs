@@ -20,7 +20,7 @@ mod words;
 // window.rs draws with `tui` and takes `keys`, as crate paths, so the host tests give it theirs; newform.rs checks with
 // improve/proto's `form` and `trust` the same way.
 use improve_proto::{form, trust};
-use mind::{keys, tui};
+use mind::{abi, keys, tui};
 
 use alloc::format;
 use alloc::string::String;
@@ -34,6 +34,7 @@ use mind::http::{self, Connection, Method, Transport, Url};
 use mind::idl::codec::List;
 use mind::idl::{keystore, parse, socket, update};
 use mind::tls;
+use mind::input::KeyOrPointer;
 use mind::ipc::Endpoint;
 use words::Config;
 
@@ -863,6 +864,9 @@ fn show_window(info: &'static BootInfo) -> Result<(), String> {
     let mut hub = Hub::open()?;
     let mut w = window::Window::new();
     w.form = read_draft();
+    // Taps and drags as well as keys (100003-APP-0202, item 3).
+    mind::input::pointer(true);
+    term.show_pointer(true);
     let draw = |term: &mut tui::Terminal, w: &mut window::Window| {
         let cursor = { let mut grid = term.grid(); w.draw(&mut grid, &tui::CLASSIC) };
         term.set_cursor(cursor);
@@ -875,13 +879,21 @@ fn show_window(info: &'static BootInfo) -> Result<(), String> {
         // What the key asked, done; a refusal said on the status line, the window kept.
         match window_ask(&mut hub, &mut w, ask) {
             Ok(true) => {}
-            Ok(false) => { mind::println!("[IMPROVE] WINDOW: DONE"); return Ok(()); }
+            Ok(false) => { mind::input::pointer(false); mind::println!("[IMPROVE] WINDOW: DONE"); return Ok(()); }
             Err(why) => { mind::println!("[IMPROVE] WINDOW: {why}"); w.status = why; }
         }
         draw(&mut term, &mut w);
         ask = window::Ask::Nothing;
-        let Some(key) = mind::input::wait_key_or_modifiers(mind::input::modifiers()) else { continue };
-        ask = w.key(key);
+        // A key, or a pointer's event that changed something; a move that changed nothing is not drawn for.
+        let asked = loop {
+            match mind::input::wait_key_pointer_or_modifiers(mind::input::modifiers()) {
+                None => break None,
+                Some(KeyOrPointer::Key(key)) => break Some(w.key(key)),
+                Some(KeyOrPointer::Pointer(p)) => if let Some(asked) = w.pointer(p.x, p.y, p.buttons & abi::POINTER_LEFT != 0, p.wheel) { break Some(asked) },
+            }
+        };
+        let Some(asked) = asked else { continue };
+        ask = asked;
         // A call can take a while: what it does is said first.
         if !matches!(ask, window::Ask::Nothing | window::Ask::Quit) {
             if w.status.is_empty() || matches!(ask, window::Ask::List | window::Ask::Open(_)) { w.status = String::from("Reading from the hub…"); }

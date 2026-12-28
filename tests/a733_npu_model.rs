@@ -195,7 +195,8 @@ impl fe::Registers for Exec {
 }
 impl first::Device for Exec {
     fn now_ns(&mut self) -> u64 { self.clock += 1000; self.clock }
-    fn wait_event(&mut self, ms: u32) { self.clock += ms as u64 * 1_000_000; }
+    // The model's line fires within a millisecond of a wait.
+    fn wait_event(&mut self, ms: u32) { self.clock += ms.min(1) as u64 * 1_000_000; }
     fn acknowledge(&mut self) {}
 }
 

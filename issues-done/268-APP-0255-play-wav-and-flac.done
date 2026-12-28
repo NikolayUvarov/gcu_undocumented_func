@@ -1,0 +1,94 @@
+# 268-APP-0255 — `play`: WAV and FLAC files, with keys — done
+
+**Type:** tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-23) · **Blocked by:** — · **Roadmap:** G / [268](../issues/268-an-audio-player.md) · **Constitution:** MC-3.1, MC-11.4, MC-11.11, MC-12.2
+
+## Problem
+
+[268](../issues/268-an-audio-player.md) plans one program, `play`. Its first two steps are done:
+- [268-APP-0253](268-APP-0253-a-flac-decoder.done), `mind::flac`, decodes FLAC;
+- [268-APP-0254](268-APP-0254-a-music-resampler.done), `mind::resample`, changes a rate to 48 kHz.
+
+No program plays a file with them yet. `listen --wav` plays one 16-bit WAV once, as a test of the voice front end.
+
+## Plan
+
+**`play FILE|DIRECTORY ...`, on a screen of its own or in a `wm` window.**
+- A screen, not the shell's console: a console program runs inside the shell, which keeps the keys (only Esc and Ctrl+C reach it, and they stop it). A program with a screen is in front and gets them.
+- The screen shows the file, its format and tags, where it is, and the list with each refused file's reason (`mind::tui`). The log has a line for each event.
+- A directory plays its `.wav` and `.flac` files in name order.
+- Each file is read whole through the program's own file client, read-only (MC-3.1), and decoded from memory.
+
+**The formats, each an adapter that sees only the file's bytes and a quota (MC-11.4):**
+- **WAV:** PCM of 8, 16, 24 and 32 bits and 32-bit floating point, plain or `WAVE_FORMAT_EXTENSIBLE`. Our own parser: `mind::voice`'s reads 16-bit PCM only.
+- **FLAC:** `mind::flac`, with its tags (title, artist, album) shown.
+- A file of another format is refused with a message naming the formats `play` reads.
+- A malformed file is refused or read short, never a panic (MC-11.11).
+
+**The sound:**
+- 1 to 8 channels mixed to stereo in FLAC's and WAV's channel order:
+  - the centre at −3 dB to both sides, the surrounds at −3 dB to their side, the LFE left out;
+  - each side's weights summing to one, so nothing clips.
+- `mind::resample` to the gateway's rate, then 16-bit samples.
+- Written at most 400 ms ahead of what has played, as the gateway's free buffers say.
+- Whole 4 KiB buffers only, since HD Audio pads a buffer given in part with silence, except for a file's last.
+- Four buffers made before the first write, at a start, a seek or a pause's end.
+
+**The keys:**
+- Space pauses and goes on.
+- ← and → go 10 s back and on.
+- N or Enter is the next file; P is the previous one, or this one again after its first 3 s.
+- Esc or Q stops.
+
+**What it reports:**
+- each file's format, rate, channels, bits and length, and its tags;
+- the filter's set-up time;
+- where it ended, the underruns seen, and the FLAC frames skipped as damaged.
+
+**The checks:**
+- `tests/play_host.rs` on the host:
+  - every WAV format read to the same samples;
+  - refusals named;
+  - FLAC read as the decoder gives it;
+  - the mixdown;
+  - seeking.
+- `play_check` in the `audio` suite on AC'97 and HD Audio, with the sound captured through QEMU's `wav` backend:
+  - pitch, side, level and length of each file, with no silence inside it;
+  - on AC'97 the keys as well, heard in the capture.
+
+**Not in this task:** the mouse, `fm`'s Enter, M3U8 playlists, repeat and shuffle, gapless playback, ReplayGain, and the other formats. They stay in [268](../issues/268-an-audio-player.md).
+
+## Acceptance criteria
+
+- `play` builds for x86-64 and AArch64 and is on the image.
+- `tests/play_host.rs`, `tests/flac_host.rs` and `tests/resample_host.rs` pass.
+- The `audio` suite passes on x86-64 with `play_check`.
+- `docs/tools/README.md` and its Russian copy describe `play`.
+
+## Resolution
+
+Done on 2026-12-23 on `claude/wizardly-franklin-kec1a9`.
+
+**The program, `play/`:**
+- `src/source.rs` holds the adapters: WAV (PCM of 8 to 32 bits, 32-bit float read in integers, `WAVE_FORMAT_EXTENSIBLE`) and FLAC through `mind::flac`. It also holds the mixdown to stereo, seeking and the clock. It sees only the file's bytes and a quota of 8 MiB, and a file it refuses is named with its reason.
+- `src/view.rs` is its screen on `mind::tui`, on a screen of its own or in a `wm` window. It shows the file, its format, tags and a bar, and the list with each refused file's reason.
+- `src/main.rs` reads each file whole through the program's file client and resamples with `mind::resample` (with `reset()`, added here for a seek). It writes whole 4 KiB buffers at most 400 ms ahead, four of them first, and reads the keys.
+- The first version was a console program. The shell keeps the keys while a console program runs, so none reached it ([knowledge/33](../knowledge/33-playing-music.md)). `play` therefore has a screen.
+- `02_build.sh` puts `play.elf` on the image. It builds for x86-64 and AArch64 with no warnings.
+
+**The checks** (x86-64, QEMU 8.2.2, 4 CPUs, this track's container):
+- `tests/play_host.rs`: 7 tests pass. `tests/flac_host.rs` passes 10 with `play_tone.flac` added to its corpus (`tests/data/flac/make.sh`), and `tests/resample_host.rs` passes 8 with `reset`.
+- The `audio` suite passed whole with `play_check`. On AC'97 and on HD Audio, `play music` played:
+  - a 44.1 kHz FLAC, at 440 Hz and not 479 Hz, with its right channel at a quarter;
+  - a six-channel 24-bit WAV at 96 kHz, its front left at −7.66 dB within 2 % and its LFE and right not heard on the left;
+  - an 8-bit WAV at 8 kHz.
+- Each file was heard at its length with no silence inside it. A text file was refused.
+- On AC'97 the keys were heard in the capture: → 10 s on, Space twice (a second's pause), ← 10 s back, N to the next file, and Q on a second run. They were sent on the UART.
+- Not checked: AArch64 in QEMU (the build only), real hardware, the mouse, and a `wm` window's own keys.
+
+**Found:** HD Audio pads a buffer given in part with silence and AC'97 does not; a console program gets no keys; a stopped AC'97 leaves nothing in QEMU's capture; a 0.2 s window tells 440 Hz from 479 Hz. All are in [knowledge/33-playing-music.md](../knowledge/33-playing-music.md).
+
+**Left in [268](../issues/268-an-audio-player.md):** the mouse, `fm`'s Enter, M3U8 playlists, repeat and shuffle, gapless playback, ReplayGain and the other formats.
+
+## Related
+
+[268](../issues/268-an-audio-player.md), [268-APP-0253](268-APP-0253-a-flac-decoder.done), [268-APP-0254](268-APP-0254-a-music-resampler.done), [551](../issues/551-sound-on-pcs.md) (sound on real PCs).

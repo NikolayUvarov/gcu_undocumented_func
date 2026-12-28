@@ -1,0 +1,46 @@
+# 650-KRN-0355 — Threads in one address space, and a wait on a memory word (`futex`) — done
+
+**Type:** kernel, ABI · **Owner:** `KRN` · **Priority:** P2 · **Status:** done (2026-12-19) · **Blocked by:** [650-KRN-0354](650-KRN-0354-elf-tls-and-the-thread-pointer.done) (each thread's own thread pointer) · **Roadmap:** [650](../issues/650-building-on-the-target.md) stage 2, [264](../issues/264-ladybird-on-mind-core-a-port-kept-outside-the-os.md) · **Constitution:** MC-3.1, MC-3.13, MC-5.1, MC-6.1, MC-12.4
+
+**Asked by:** DEV, 2026-12-11, for 650-DEV-0002 phase B and 264; APP's part 2 of 2026-11-27 asked the same · **Recorded:** 2026-12-12, numbered by the kernel session from `issues/requests-KRN.md`
+
+## Problem
+
+- `WORKER_START` (262-KRN-0163) starts workers that run on several CPUs. They are separate tasks: a later `ALLOC`, `FREE` or `MEM_MAP` of one is not seen by the others.
+- `pthread_*`, Rust's `std::thread` and `std::sync`, and Ladybird's threads all need:
+  - threads that share one address space as it changes;
+  - a wait on a 32-bit word in it, with an optional timeout, and a wake of N waiters.
+
+## Plan
+
+1. **A thread** is a schedulable context of a task. It has its own stack, registers and thread pointer (650-KRN-0354), and it shares the task's address space, capabilities and quotas.
+   - A mapping made or removed by one thread holds for all of them. On every CPU that runs one, the TLB is shot down before the call returns.
+   - Its stack and kernel state are charged to the task's memory quota, and its CPU time to the task's budget (MC-3.13). A task's thread count has a bound.
+   - A fault in one thread ends the whole task (MC-6.1), as a fault ends a task today.
+2. **The wait:** `wait(address, expected, timeout)` sleeps only while the word still holds `expected`, read atomically with the queueing. `wake(address, n)` wakes at most `n` waiters.
+   - The address is the task's own; across tasks the word must be in a shared memory object. The same mechanism then serves [262-KRN-0179](../issues/262-KRN-0179-a-wait-on-a-shared-word.md).
+   - A waiter's queue entry is bounded and charged, and a wake without waiters costs nothing.
+3. **The ABI version goes up,** with the transition stated (MC-12.4). `WORKER_START`'s workers stay as they are.
+
+## Acceptance criteria
+
+- [x] A QEMU test program on x86 and aarch64, with 4 CPUs and with 1:
+  - N threads increment a counter under a mutex built on the wait;
+  - the total is exact;
+  - a memory mapped by one thread is read by another.
+- [x] A timed wait returns after its timeout, and a wait whose word has changed returns at once.
+- [x] A thread's fault ends the task, and its threads' memory returns to the quota.
+- [x] The scheduling, isolation and heap suites pass on 1 CPU and on 4.
+
+## Resolution
+
+- **ABI 51 (`common/abi.rs`, `docs/api/README.md`, `docs/profile/kernel-objects.md`, MC-12.4):** Added `THREADS_MAX = 64`, `WAIT_FUTEX = 9`, `SYSCALL_THREAD_START = 69`, `SYSCALL_THREAD_EXIT = 70`, `SYSCALL_FUTEX_WAIT = 71`, and `SYSCALL_FUTEX_WAKE = 72`; shifted `USER_EXIT` above the `THREADS_MAX`-page `USER_MAILBOX` window so each thread `k` has its own mailbox page at `USER_MAILBOX + k * 4096`.
+- **Shared-space threads, TLB shootdowns and fault containment (`kernel/src/scheduler.rs`, `kernel/src/arch/*/context.rs`, `kernel/src/scheduler/stat.rs`):** Sibling threads share their leader's `paging::Space`, `Heap`, capability space, CPU band/budget, and memory quota (`MC-3.13`, `MC-5.1`), with each thread's kernel structures and mailbox page charged to the task's quota and reclaimed by `reap_threads`; `FREE`, `MEM_DETACH`, and `CAP_REVOKE` shoot down TLBs on every sibling CPU before frames are released; any unhandled user fault on any thread terminates the whole task and wakes sibling CPUs (`MC-6.1`).
+- **Word waits (`futex`, `kernel/src/scheduler.rs`):** Atomic 32-bit word comparison and sleep under the scheduler lock (`ERR_BUSY` immediately on mismatch, optional nanosecond deadline expired in `timers` with `ERR_TIMEOUT`, FIFO wake order stored directly in `Task.futex` with zero dynamic kernel heap allocation, keyed by `(0, phys)` on shared memory mappings and `(leader_pid, addr)` on private memory).
+- **`libmind` runtime (`libmind/src/thread.rs`, `libmind/src/sys.rs`, `libmind/src/lib.rs`):** Per-thread mailbox lookup, futex-protected `GlobalAlloc`, `RawMutex` / `Mutex<T>`, `spawn` / `spawn_with_stack` / `JoinHandle`, `start_raw`, `exit`, `futex_wait`, and `futex_wake`.
+- **Kernel line budget (`MC-1.2`):** Raised to `9284` in dedicated commit `ebe66a9cd`.
+- **Evidence (MC-12.1, MC-12.2):** Host tests (`scripts/host_tests.sh --part files` and `--part crates`); QEMU `memtest threads 4` (4 concurrent threads incrementing 8000 under `Mutex`, dynamic mapping visibility across threads, 72-thread sequential churn past `THREADS_MAX`, `ERR_BUSY` and timed wait `ERR_TIMEOUT`) and `memtest threads 4 fault` (whole-task termination and full frame/arena reclamation) plus `busy`, `smp`, `isolation`, `heap`, and `services` suites on `x86_64` (4 CPUs and 1 CPU) and `ladybird_kernel`, `normal`, `shell`, `smp`, `busy` on `aarch64` (4 CPUs and 1 CPU).
+
+## Related
+
+- 262-KRN-0163: the workers; [262-KRN-0179](../issues/262-KRN-0179-a-wait-on-a-shared-word.md): a wait on a shared word between tasks.

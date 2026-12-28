@@ -59,6 +59,12 @@ QEMU is started with `-audiodev alsa,id=snd0,in.dev=tone,out.dev=quiet,in.freque
 
 **What the suite does with it.** `device_pace` in `tests/qemu_smoke.py` measures that pace, and `camera_sound_check` asks that the drift be `(pace - 1) × the time camera measured it over`, within the same 500 ms: here 1330.4 ms was expected and 1179.5 ms said. With `-audiodev none` the pace is taken as 1: the run of 2026-12-16 with silence said a drift of -0.5 ms. `camera`'s summary says that time (`DRIFT … MS OVER … MS`) for this. The microphone itself was not made real-time: ALSA offers no timed device without a sound card or a server here, and a shorter buffer only makes it slow when QEMU's timer is late.
 
+**An overflow takes that drift away** (KRN's five runs of 2026-12-24 and two of ours, after which the check knows it). The gateway says that it dropped sound, not how much. `camera` works that out by the clock: what is missing for the time gone, put back as silence. A fast device is ahead of the clock, so a part of what was dropped, or all of it, is made up by what it was ahead. The sound is on the clock again and drifts anew from there.
+- **KRN's container,** 6 to 10 overflows in 3.5 to 4.3 s: the device at 1.424 to 1.431 of real time, 1502 to 1838 ms of drift expected of that pace, 1.5 to 67.1 ms said.
+- **This container,** the `cameras` suite with nothing beside it: 3 overflows, 0.0 ms missing by the clock, +1022.6 ms over 3073.3 ms at 1.437; and in the segments' recording 4 overflows and +503.2 ms over 3059.4 ms.
+- **So with an overflow** the drift said lies anywhere from none to all of what the pace gives, and "nothing lost" may stand beside one. The suite asks for that range, the same 500 ms on both sides of it; without an overflow it asks for the whole as before.
+- **What this means for a recording:** its sound keeps the time of its pictures after an overflow, and the length of the silence is what the clock lacked, not what the device dropped.
+
 These are QEMU's figures under TCG, not a board's (MC-12.1). A sound card's clock is its own, and `camera` measures it the same way.
 
 **Not verified:** **guess:** QEMU's ALSA back end polls the device's descriptors by default, and a `null` device's descriptor is believed always ready, which would keep QEMU's loop busy. The suite turns polling off for that reason. This was not observed either way.

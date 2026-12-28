@@ -1,0 +1,120 @@
+# 268-APP-0257 — `mind::ogg` and `mind::vorbis`: an Ogg Vorbis decoder in integers, and `play` reads Ogg Vorbis — done
+
+**Type:** tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-23) · **Blocked by:** — · **Roadmap:** G / [268](../issues/268-an-audio-player.md) · **Constitution:** MC-3.1, MC-11.4, MC-11.11, MC-12.2
+
+## Problem
+
+[268](../issues/268-an-audio-player.md)'s third step is Ogg Vorbis and Opus, both royalty-free. WAV, FLAC and MP3 play already ([268-APP-0255](268-APP-0255-play-wav-and-flac.done), [268-APP-0256](268-APP-0256-an-mp3-decoder.done)).
+
+**Why our own decoder.** The reasons are those of the MP3 decoder:
+- programs are soft-float and have no `libm`;
+- libvorbis and Tremor are C, and FFmpeg's decoder is LGPL floating point.
+
+The specification is free to use, and its one table is data. Opus is a separate task.
+
+## Plan
+
+**`mind::ogg` in libmind:** Ogg pages (RFC 3533) checked by their CRC-32, and packets put together across pages for one stream.
+- Pages of other streams, bytes between pages and pages lost (a gap in the sequence numbers) are passed over and counted.
+- A packet continued from a lost page is dropped.
+
+**`mind::vorbis` beside it:**
+- **The input:** the file's bytes and a memory quota (MC-11.4).
+- **What it decodes** (Vorbis I):
+  - the three headers;
+  - codebooks of lookup types 1 and 2;
+  - floor 1;
+  - residues 0, 1 and 2;
+  - mappings with submaps and coupling;
+  - long and short blocks with their windows.
+
+  The output is 24-bit, in integers, in WAV's channel order.
+- **The length and seeking:** a walk over the packets when the file is opened gives:
+  - every block's position;
+  - where the granule positions put the start and the end;
+  - a seek point per page.
+
+  A seek decodes from the page before its target, and its samples are those of decoding from the start.
+- **Comments:** TITLE, ARTIST and ALBUM.
+- **Refused by name:**
+  - Ogg Opus and other Ogg codecs;
+  - floors of type 0;
+  - a later Vorbis version;
+  - damaged headers;
+  - a stream larger than its quota.
+
+  Damage in the audio is passed over and counted, never a panic (MC-11.11).
+- **The floor 1 table** comes from the specification through `scripts/vorbis_tables.py`, which pins its SHA-256 and checks each value against its formula.
+
+**`play` reads Ogg Vorbis:**
+- `.ogg` and `.oga` files in a directory;
+- the format named on the screen and in the log;
+- the comments;
+- the trimmed length;
+- seeking.
+
+**The checks:**
+- **On the host,** `tests/vorbis_host.rs`, on a corpus made by FFmpeg's libvorbis and its own encoder:
+  - each file against FFmpeg's decoder, with RMS and largest differences and the length;
+  - seeking against decoding from the start;
+  - the granule trim, damage, lost pages and refusals.
+- **In QEMU,** an Ogg Vorbis joins `play_check`'s directory and is heard.
+
+## Acceptance criteria
+
+- `tests/vorbis_host.rs` passes, with its differences from FFmpeg stated as measurements on a stated corpus, not as conformance (MC-12.2).
+- `tests/play_host.rs` passes with Ogg Vorbis.
+- `play` builds for x86-64 and AArch64, and the `audio` suite passes on x86-64 with the Ogg Vorbis heard.
+- THIRD_PARTY.md records the table's source. `knowledge/` records what was learned. `docs/tools/README.md` and its Russian copy describe Ogg Vorbis in `play`.
+
+## Resolution
+
+Done on 2026-12-23 on `claude/wizardly-franklin-kec1a9`.
+
+**`libmind/src/ogg.rs`:**
+- `page()` and `find()` check a page's header, sizes and CRC.
+- `Packets` puts one stream's packets together, as the plan says. It gives each packet's length, first two bytes, granule position, page and whether a gap came before it. It counts `lost` pages and packets, and `junk` bytes.
+
+**`libmind/src/vorbis.rs`:**
+- **API.** The same shape as `mind::flac` and `mind::mp3`:
+  - `Decoder::new(bytes, quota)`, `info()`, `tag()`, `samples(channel)`, `next_block()` and `seek()`;
+  - the counters `skipped`, `lost()` and `junk()`.
+- **Arithmetic.**
+  - Residues are Q32 in `i64`, and the floor Q48.
+  - The spectrum is saturated at ±256.
+  - The inverse MDCT is a DCT-IV through an FFT of n/4 points, with Q30 twiddles from a Taylor series.
+  - The window is Q30.
+- **Memory.** Every allocation is taken from the quota first. The corpus's streams take 365 to 790 thousand bytes.
+- **Placement.** Where a stream starts and ends follows its granule positions as the specification and FFmpeg read them. Where FFmpeg's demuxer differs is in [knowledge/35](../knowledge/35-vorbis-decoding.md).
+
+**The table.** `scripts/vorbis_tables.py` generates `libmind/src/vorbis_tables.rs` from the Vorbis I specification, pinned by SHA-256 and recorded in THIRD_PARTY.md.
+
+**`play/`:**
+- **The adapter.** `src/source.rs` has an Ogg Vorbis adapter for files that begin `OggS`. It trims to the granule positions and names the format `OGG` with the detail "Vorbis 128 kbit/s".
+- **Refusals.** Opus and other codecs are refused with the decoder's words, and a stream of more than eight channels with its own.
+- **Elsewhere:**
+  - `src/main.rs` lists `.ogg` and `.oga` files and has a new `--help`;
+  - it builds for x86-64 and AArch64 with no warnings.
+
+**The checks** (x86-64, this track's container, 2026-12-23):
+- **`tests/vorbis_host.rs`: 9 tests pass.** The corpus is `tests/data/vorbis/make.sh`: ten libvorbis files with FFmpeg-decoded 24-bit FLAC references, one file of FFmpeg's own encoder, and files for the tags, refusals and the QEMU test.
+  - Against FFmpeg's `vorbis` decoder, every file's RMS difference is 0.63 to 0.66 steps of 24 bits, and the largest single difference is 2, at 8 to 96 kHz, mono, stereo and 5.1.
+  - Each length equals FFmpeg's.
+  - The FFmpeg-encoded file matches libvorbis' decoder. FFmpeg's own decoder reads that file's right channel differently.
+  - Moving every granule position by ±100 moves the start as it should.
+  - Seeks give the samples of decoding from the start, bit for bit.
+  - A page with a bad CRC, a page taken out and bytes between pages are counted. Cut, damaged and refused streams cause no panic.
+- **`tests/play_host.rs`: 9 tests pass,** Ogg Vorbis among them (a copy with its positions moved trims its first 300 samples).
+- **A scratch fuzz run** decoded 1 018 892 blocks of 70 368 damaged streams that opened, out of 100 000 rounds, with no panic, with overflow checks on.
+- **The `audio` suite** (`play_check` alone, at the full image built from this tree, 4 CPUs, local QEMU): PASS on AC97 and HDA. `music/c.ogg` was announced as `OGG 44100 HZ, 2 CHANNELS, VORBIS 128 KBIT/S, 0:01`, ended at 0:01 with 0 underruns and 0 damaged frames, and was heard at its pitch, side, level and length without silences beside the FLAC, WAV and MP3 files (AC97 peak 12208, HDA peak 16384).
+
+**Left in [268](../issues/268-an-audio-player.md):**
+- Opus (the next task);
+- chained Ogg streams, of which only the first is played;
+- MP3's covers;
+- gapless playback from one file to the next;
+- AAC, and the player's other parts.
+
+## Related
+
+[268](../issues/268-an-audio-player.md), [268-APP-0256](268-APP-0256-an-mp3-decoder.done) (`mind::mp3`, whose shape this follows), [268-APP-0255](268-APP-0255-play-wav-and-flac.done) (`play`), [knowledge/35](../knowledge/35-vorbis-decoding.md), [knowledge/28](../knowledge/28-video-and-sound-codecs-for-the-recorder.md) (codecs' licences and patents).

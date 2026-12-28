@@ -1,6 +1,6 @@
-//! Name masks and simple regular expressions for `fm`, `find` and `grep`. Matching folds case for every script Rust
-//! knows (Latin, Cyrillic, ...) when asked; it works on characters, not bytes. The masks are `mind::mask` (no
-//! allocation, so the shell can use them too).
+//! Name masks for `fm`, `find` and `edit`, and simple regular expressions for `msh` and `agent` (`mind::regex` has the
+//! full ones). Matching folds case for every script Rust knows (Latin, Cyrillic, ...) when asked; it works on
+//! characters, not bytes. The masks are `mind::mask` (no allocation, so the shell can use them too).
 use alloc::vec::Vec;
 
 pub use crate::mask::{glob, matches};

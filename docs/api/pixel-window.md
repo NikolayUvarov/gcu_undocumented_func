@@ -1,6 +1,6 @@
 # A pixel window: the `pixwin` example
 
-**Issue:** [205-APP-0194](../../issues/205-APP-0194-a-pixel-window-for-the-recorder.md) · **Program:** [`pixwin/`](../../pixwin/src/main.rs) · **Interfaces:** `idl/window.wit` 2.0 (through `mind::windowed::Window`), `idl/video.wit` (the camera, when one is lent) · **Constitution:** MC-3.1, MC-11.5, MC-12.1, MC-12.3
+**Issue:** [205-APP-0194](../../issues-done/205-APP-0194-a-pixel-window-for-the-recorder.done) · **Program:** [`pixwin/`](../../pixwin/src/main.rs) · **Interfaces:** `idl/window.wit` 2.0 (through `mind::windowed::Window`), `idl/video.wit` (the camera, when one is lent) · **Constitution:** MC-3.1, MC-11.5, MC-12.1, MC-12.3
 
 `pixwin` is a short program to start a port from: a program that shows a picture in a window of `wm`, takes the sizes the window manager gives it, reads keys and the mouse, refreshes at a bounded rate, and lets its window close without stopping what feeds it. It was written for a video recorder that an external team ports to MIND Core. The recorder's own control interface is that team's, and this page names none of it.
 
@@ -46,6 +46,7 @@ A program that opens its window with `mind::windowed::pixels` ends when the mana
 - When the manager closes it (Alt+W), the program drops the `Window`. Its memory is unmapped and the window is removed from the broker, which frees it once the manager has listed the windows without it.
 - The source goes on: a camera's stream stays open and its frames are still read, and the synthetic clock keeps running.
 - With `-o`, a new `Window` opens after that many seconds and shows the source as it is then. A recorder's preview would open on its control's word instead. If no manager shows the new window (`wm` ended and closed every window), `pixwin` ends rather than run unseen.
+- A program that must ask its user first keeps its window instead (`window.wit` 2.2): `mind::windowed::closes_itself()` once at the start, then `closing()` in its loop, which is true once for each close and has to be called, as the program's waits return at once until it is. The program then ends, or calls `stays()`. `edit`, `calc` and `fm` do so (000-APP-0323).
 - Esc or `q` ends the program. It removes its window and closes the camera's stream, and `wm` takes the window off the screen.
 
 ## What it logs

@@ -1,0 +1,198 @@
+//! A document written as HTML (258-APP-0338): one page with its style in it, whose tags are only those of the document.
+use crate::doc::*;
+use crate::layers::{steps, Layer, Step};
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+/// `&`, `<`, `>` and `"` as a page has them.
+pub fn escaped(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() { match c { '&' => out.push_str("&amp;"), '<' => out.push_str("&lt;"), '>' => out.push_str("&gt;"), '"' => out.push_str("&quot;"), _ => out.push(c) } }
+    out
+}
+
+/// Where a link leads, with what an address may not have written by its bytes.
+pub fn address(to: &str) -> String {
+    let bytes = to.as_bytes();
+    let mut out = String::with_capacity(to.len());
+    for (at, &byte) in bytes.iter().enumerate() {
+        let said = byte == b'%' && bytes.get(at + 1..at + 3).is_some_and(|two| two.iter().all(u8::is_ascii_hexdigit));
+        if said || byte.is_ascii_alphanumeric() || b";/?:@&=+$,-_.!~*'()#".contains(&byte) { out.push(byte as char); } else { out.push_str(&format!("%{byte:02X}")); }
+    }
+    escaped(&out)
+}
+
+/// Whether a link may be followed from a page: one that runs a program is written without its address.
+fn harmless(to: &str) -> bool {
+    let scheme: String = to.chars().filter(|c| !c.is_whitespace() && !c.is_control()).take_while(|&c| c != ':').collect::<String>().to_ascii_lowercase();
+    !matches!(scheme.as_str(), "javascript" | "vbscript" | "data")
+}
+
+fn tag(mark: u8) -> &'static str { match mark { STRONG => "strong", EMPHASIS => "em", STRUCK => "del", UNDERLINE => "u", RAISED => "sup", _ => "sub" } }
+pub fn title(title: &str) -> String { if title.is_empty() { String::new() } else { format!(" title=\"{}\"", escaped(title)) } }
+
+/// Writes a document; `tags`: with the tags of HTML it was read with.
+pub struct Html<'a> { document: &'a Document, tags: bool, out: String, /** The footnotes in the order they are first named. */ notes: Vec<Id> }
+
+impl<'a> Html<'a> {
+    pub fn new(document: &'a Document, tags: bool) -> Self { Self { document, tags, out: String::new(), notes: Vec::new() } }
+
+    fn words(&mut self, rich: &Rich) {
+        let document = self.document;
+        for step in steps(rich) {
+            match step {
+                Step::Open(Layer::Mark(mark)) => self.out.push_str(&format!("<{}>", tag(mark))),
+                Step::Close(Layer::Mark(mark)) => self.out.push_str(&format!("</{}>", tag(mark))),
+                Step::Open(Layer::Colour([r, g, b])) => self.out.push_str(&format!("<span style=\"color:#{r:02x}{g:02x}{b:02x}\">")),
+                Step::Open(Layer::Behind([r, g, b])) => self.out.push_str(&format!("<span style=\"background:#{r:02x}{g:02x}{b:02x}\">")),
+                Step::Close(Layer::Colour(_) | Layer::Behind(_)) => self.out.push_str("</span>"),
+                Step::Open(Layer::Link(id)) => if let Some(Thing::Link { to, title: words }) = document.get(id) {
+                    let to = if harmless(to) { address(to) } else { String::new() };
+                    self.out.push_str(&format!("<a href=\"{to}\"{}>", title(words)));
+                },
+                Step::Close(Layer::Link(_)) => self.out.push_str("</a>"),
+                Step::Words(range, look) => {
+                    let text = &rich.text[range];
+                    if look.object != 0 { for _ in text.chars() { self.object(look.object); } continue; }
+                    let text = escaped(text).replace(HARD, "<br />\n");
+                    if look.marks & CODE != 0 { self.out.push_str(&format!("<code>{text}</code>")); } else { self.out.push_str(&text); }
+                }
+            }
+        }
+    }
+
+    fn object(&mut self, id: Id) {
+        match self.document.get(id) {
+            Some(Thing::Image { from, words, title: more, width }) => {
+                let width = if *width > 0 { format!(" style=\"width:{width}%\"") } else { String::new() };
+                self.out.push_str(&format!("<img src=\"{}\" alt=\"{}\"{}{width} />", address(from), escaped(words), title(more)));
+            }
+            Some(Thing::Note(_)) => {
+                let nth = self.notes.iter().position(|&note| note == id).unwrap_or_else(|| { self.notes.push(id); self.notes.len() - 1 }) + 1;
+                self.out.push_str(&format!("<sup><a href=\"#note-{nth}\">{nth}</a></sup>"));
+            }
+            Some(Thing::Tag(tag)) if self.tags => self.out.push_str(tag),
+            _ => {}
+        }
+    }
+
+    /// Closes what `next` does not go on with, and opens what it has more.
+    fn frames(&mut self, open: &[Frame], next: &[Frame]) {
+        let kept = shared(open, next);
+        for (depth, frame) in open.iter().enumerate().skip(kept).rev() {
+            let akin = depth == kept && next.get(depth).is_some_and(|other| other.akin(frame));
+            match frame {
+                Frame::Quote(_) => self.out.push_str("</blockquote>\n"),
+                Frame::Item(item) => { self.out.push_str("</li>\n"); if !akin { self.out.push_str(if item.from.is_some() { "</ol>\n" } else { "</ul>\n" }); } }
+                Frame::Cell(cell) => {
+                    self.out.push_str(if cell.head { "</th>\n" } else { "</td>\n" });
+                    let next = match next.get(depth) { Some(Frame::Cell(next)) if akin => Some(next), _ => None };
+                    if next.is_none_or(|next| next.row != cell.row) { self.out.push_str("</tr>\n"); }
+                    if next.is_none_or(|next| next.head != cell.head) { self.out.push_str(if cell.head { "</thead>\n" } else { "</tbody>\n" }); }
+                    if next.is_none() { self.out.push_str("</table>\n"); }
+                }
+                Frame::Note(_) => self.out.push_str("</li>\n"),
+            }
+        }
+        for (depth, frame) in next.iter().enumerate().skip(kept) {
+            let before = if depth == kept { open.get(depth).filter(|other| other.akin(frame)) } else { None };
+            match frame {
+                Frame::Quote(_) => self.out.push_str("<blockquote>\n"),
+                Frame::Item(item) => {
+                    if before.is_none() { self.out.push_str(&match item.from { None => String::from("<ul>\n"), Some(1) => String::from("<ol>\n"), Some(from) => format!("<ol start=\"{from}\">\n") }); }
+                    self.out.push_str("<li>");
+                    if let Some(ticked) = item.ticked { self.out.push_str(if ticked { "<input type=\"checkbox\" checked disabled /> " } else { "<input type=\"checkbox\" disabled /> " }); }
+                }
+                Frame::Cell(cell) => {
+                    let before = match before { Some(Frame::Cell(before)) => Some(before), _ => None };
+                    if before.is_none() { self.out.push_str("<table>\n"); }
+                    if before.is_none_or(|before| before.head != cell.head) { self.out.push_str(if cell.head { "<thead>\n" } else { "<tbody>\n" }); }
+                    // Rows that only cells of those above stand in.
+                    for _ in before.map_or(0, |before| before.row + 1)..cell.row { self.out.push_str("<tr></tr>\n"); }
+                    if before.is_none_or(|before| before.row != cell.row) { self.out.push_str("<tr>\n"); }
+                    let align = side(cell.align).map_or(String::new(), |side| format!(" style=\"text-align:{side}\""));
+                    let across = if cell.across > 1 { format!(" colspan=\"{}\"", cell.across) } else { String::new() };
+                    let down = if cell.down > 1 { format!(" rowspan=\"{}\"", cell.down) } else { String::new() };
+                    self.out.push_str(&format!("<{}{align}{across}{down}>", if cell.head { "th" } else { "td" }));
+                }
+                Frame::Note(id) => { let nth = self.notes.iter().position(|note| note == id).unwrap_or(0) + 1; self.out.push_str(&format!("<li id=\"note-{nth}\">")); }
+            }
+        }
+    }
+
+    fn paragraph(&mut self, paragraph: &Paragraph, alone: bool) {
+        let mut style = String::new();
+        if let Some(side) = side(paragraph.align) { style = format!("text-align:{side}"); }
+        if paragraph.page { if !style.is_empty() { style.push(';'); } style.push_str("break-before:page"); }
+        if !style.is_empty() { style = format!(" style=\"{style}\""); }
+        let name = match paragraph.kind {
+            Kind::Matter => return,
+            Kind::Html => { if self.tags { self.out.push_str(paragraph.text()); self.out.push('\n'); } return; }
+            Kind::Rule => { self.out.push_str("<hr />\n"); return; }
+            Kind::Code => {
+                let language = paragraph.info.split_ascii_whitespace().next().map_or(String::new(), |name| format!(" class=\"language-{}\"", escaped(name)));
+                let end = if paragraph.text().is_empty() || paragraph.text() == "\n" { "" } else { "\n" };
+                self.out.push_str(&format!("<pre><code{language}>{}{end}</code></pre>\n", escaped(paragraph.text())));
+                return;
+            }
+            Kind::Body if alone && style.is_empty() => "",
+            Kind::Body => "p",
+            Kind::Title => "p class=\"title\"",
+            Kind::Heading(level) => ["h1", "h2", "h3", "h4", "h5", "h6"][usize::from(level.clamp(1, 6)) - 1],
+        };
+        if name.is_empty() { self.words(&paragraph.rich); self.out.push('\n'); return; }
+        self.out.push_str(&format!("<{name}{style}>"));
+        if paragraph.text().is_empty() && !matches!(paragraph.kind, Kind::Heading(_)) { self.out.push_str("&nbsp;"); }
+        self.words(&paragraph.rich);
+        self.out.push_str(&format!("</{}>\n", if name.starts_with('p') { "p" } else { name }));
+    }
+
+    fn row(&mut self, paragraphs: &[Paragraph]) {
+        let mut open: &[Frame] = &[];
+        for (nth, paragraph) in paragraphs.iter().enumerate() {
+            self.frames(open, &paragraph.within);
+            open = &paragraph.within;
+            let with = |other: Option<&Paragraph>| other.is_some_and(|other| shared(&other.within, open) == open.len());
+            let only = !with(nth.checked_sub(1).and_then(|nth| paragraphs.get(nth))) && !with(paragraphs.get(nth + 1));
+            if only && paragraph.kind == Kind::Body && paragraph.text().is_empty() && !open.is_empty() { continue; }
+            let alone = match open.last() { Some(Frame::Item(item)) => !item.loose, Some(Frame::Cell(_)) => only, _ => false };
+            self.paragraph(paragraph, alone);
+        }
+        self.frames(open, &[]);
+    }
+
+    /// What stands between the page's `<body>` tags.
+    pub fn body(mut self) -> String {
+        let document = self.document;
+        if document.paragraphs.len() == 1 && document.paragraphs[0].text().is_empty() && document.paragraphs[0].kind == Kind::Body && document.paragraphs[0].within.is_empty() { return self.out; }
+        let (mut from, count) = (0, document.paragraphs.len());
+        let note = |paragraph: &Paragraph| match paragraph.within.first() { Some(Frame::Note(id)) => Some(*id), _ => None };
+        while from < count {
+            let to = from + document.paragraphs[from..].iter().take_while(|p| note(p).is_none()).count();
+            self.row(&document.paragraphs[from..to]);
+            from = to + document.paragraphs[to..].iter().take_while(|p| note(p).is_some()).count();
+        }
+        // A note may name others: they are added as they are met.
+        let mut nth = 0;
+        while let Some(&id) = self.notes.get(nth) {
+            if nth == 0 { self.out.push_str("<hr />\n<ol class=\"notes\">\n"); }
+            let paragraphs: Vec<Paragraph> = document.paragraphs.iter().filter(|p| note(p) == Some(id)).cloned().collect();
+            self.row(&paragraphs);
+            nth += 1;
+        }
+        if nth > 0 { self.out.push_str("</ol>\n"); }
+        self.out
+    }
+}
+
+fn side(align: Align) -> Option<&'static str> { match align { Align::Own => None, Align::Left => Some("left"), Align::Centre => Some("center"), Align::Right => Some("right"), Align::Both => Some("justify") } }
+
+const STYLE: &str = "body{max-width:46em;margin:2em auto;padding:0 1em;font-family:serif;line-height:1.5}h1,h2,h3,h4,h5,h6{line-height:1.2}.title{font-size:2.2em;text-align:center}pre,code{font-family:monospace}pre{overflow-x:auto;background:#f4f4f4;padding:.6em}blockquote{border-left:3px solid #bbb;margin-left:0;padding-left:1em}table{border-collapse:collapse}td,th{border:1px solid #999;padding:.2em .5em;vertical-align:top}img{max-width:100%}.notes{font-size:.9em}";
+
+/// The document as a page of its own. Tags of HTML it was read with stay out: they could bring a program or another's page.
+pub fn page(document: &Document, name: &str) -> String {
+    let heading = document.paragraphs.iter().find(|p| p.kind == Kind::Title).or_else(|| document.paragraphs.iter().find(|p| matches!(p.kind, Kind::Heading(_))));
+    let title = heading.map_or(name, |p| p.text()).replace(OBJECT, "").replace([SOFT, HARD], " ");
+    format!("<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\" />\n<title>{}</title>\n<style>{STYLE}</style>\n</head>\n<body>\n{}</body>\n</html>\n", escaped(title.trim()), Html::new(document, false).body())
+}

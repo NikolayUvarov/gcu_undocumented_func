@@ -19,9 +19,13 @@ WIDTH, HEIGHT, ASCENT = 8, 16, 12
 RANGES = [
     (0x0020, 0x007E),  # ASCII
     (0x00A0, 0x00FF),  # Latin-1
+    (0x0100, 0x017F),  # Latin Extended-A: Central European and Turkish letters, œ
+    (0x0384, 0x03CE),  # Greek
     (0x0400, 0x045F),  # Cyrillic
+    (0x0462, 0x0463),  # Ѣ ѣ of the Russian spelling before 1918
     (0x0490, 0x0491),  # Ґ ґ
     (0x2010, 0x203F),  # dashes, quotes, bullet, ellipsis, per mille, ‹ ›, ‼
+    (0x2070, 0x208E),  # superscripts and subscripts
     (0x20AC, 0x20AC),  # €
     (0x2116, 0x2116),  # №
     (0x2122, 0x2122),  # ™
@@ -40,7 +44,12 @@ RANGES = [
 OWN = {
     # ⚡ HIGH VOLTAGE SIGN: on the mains, in wm's battery item (211-APP-0070).
     0x26A1: ("uni26A1", [0x00, 0x00, 0x0E, 0x1C, 0x38, 0x70, 0xFE, 0x1C, 0x38, 0x70, 0xE0, 0xC0, 0x80, 0x00, 0x00, 0x00]),
+    # Ѵ ѵ IZHITSA, of the Russian spelling before 1918: V and v with a hook on the right arm (000-KRN-0437).
+    0x0474: ("uni0474", [0x00, 0x00, 0x46, 0x44, 0x44, 0x44, 0x44, 0x28, 0x28, 0x28, 0x10, 0x10, 0x00, 0x00, 0x00, 0x00]),
+    0x0475: ("uni0475", [0x00, 0x00, 0x00, 0x00, 0x00, 0x46, 0x44, 0x44, 0x28, 0x28, 0x10, 0x10, 0x00, 0x00, 0x00, 0x00]),
 }
+# Letters the source has only under another code point, drawn the same: Ѳ ѳ FITA from Ө ө BARRED O.
+SAME = {0x0472: ("uni0472", 0x04E8), 0x0473: ("uni0473", 0x04E9)}
 
 
 def parse_bdf(text):
@@ -86,7 +95,8 @@ def wanted(code):
 
 def write_subset(source):
     header, glyphs = parse_bdf(Path(source).read_text(encoding="latin-1"))
-    keep = dict(sorted(({c: g for c, g in glyphs.items() if wanted(c)} | OWN).items()))
+    same = {c: (name, glyphs[like][1]) for c, (name, like) in SAME.items()}
+    keep = dict(sorted(({c: g for c, g in glyphs.items() if wanted(c)} | same | OWN).items()))
     rename = {
         "FONT": "FONT -mind-MIND Mono-Medium-R-Normal--16-160-72-72-C-80-ISO10646-1",
         "FAMILY_NAME": 'FAMILY_NAME "MIND Mono"',

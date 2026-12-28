@@ -1,0 +1,54 @@
+# 100005-APP-0252 — `wifi` says a key is kept only once the link is up — done
+
+**Type:** tools (`wifi`) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-23) · **Blocked by:** — · **Main task:** [100005](../issues/100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Roadmap:** H / 100005 · **Constitution:** MC-11.9, MC-12.3
+
+**Asked by:** the network track (`NET`), 2026-12-23, for [100005-NET-0128](../issues-done/100005-NET-0128-a-key-kept-only-after-its-handshake.done) ([requests-APP.md](../issues/requests-APP.md), "`wifi join --remember` after wifi.wit 1.5").
+
+## Problem
+
+- **What changed.** Since round 255 (`main` 0f254828f) the station keeps a remembered network's key only once the join's handshake succeeds (`idl/wifi.wit` 1.5). A wrong passphrase given with `--remember` keeps the earlier key.
+- **`unsupported` changed too.** With `remember` it now means only that `keystore` cannot list its networks or keeps 16 other names.
+- **A late refusal.** A refusal by `keystore` after the link is up is not answered to the client. `wlan` logs `[WLAN] <name> NOT REMEMBERED: <why>`, and the link stays up.
+- **`wifi`'s texts still said otherwise.**
+  - Its help said Tab "requests saving in keystore", with nothing on when.
+  - Its window and its headless line said the station "does not remember networks yet" / "keeps no networks" for `unsupported`.
+  - `docs/tools/README.md` and `README_RU.md` said `--remember` and **Remember** (Tab) ask the station to keep the key, with nothing on when.
+
+## Plan
+
+1. `wifi`'s help: Tab and `--remember` keep the key only once the link is up, and a wrong passphrase keeps the earlier key.
+2. The passphrase dialog: while **Remember** is ticked, a line under it says "Kept once joined; a wrong password keeps the old key".
+3. `unsupported` with `remember`, which `wifi` still answers by joining without it:
+   - the window: "the passphrase was not kept, since keystore cannot list its networks or keeps 16 others";
+   - the headless line: `JOINED …, NOT REMEMBERED: KEYSTORE CANNOT LIST ITS NETWORKS OR KEEPS 16 OTHERS`.
+4. `docs/tools/README.md` and `README_RU.md`: the **Remember** (Tab) sentence and the headless join's sentence say the same, and where a late refusal is seen.
+
+`join`'s signature is unchanged, so no code path changes but the texts.
+
+## Acceptance criteria
+
+- `tests/wifi_host.rs` checks the window's and the headless line's new texts for a station that cannot keep the key.
+- `wifi` builds with no warnings.
+- Both READMEs say it, in the same words.
+
+## Progress
+
+**2026-12-23: the plan done, on the tools track's branch (not landed).**
+- **The texts.**
+  - `wifi/src/main.rs`: the help.
+  - `wifi/src/view.rs`: the dialog's line under **Remember**, shown while it is ticked and no problem is named, and the window's notice.
+  - `wifi/src/headless.rs`: the headless line.
+  - `docs/tools/README.md` and `README_RU.md`: both sentences.
+- **Host tests.** `tests/wifi_host.rs`: 27 of 27 pass in this session's container. `a_station_that_does_not_remember_joins_without_keeping_the_key` now also reads the dialog's line on the screen, and the window's and the headless line's new texts are checked.
+- **QEMU.** The `shell` suite's `wifi --demo` step now waits for the dialog's line on the screen before it types. `./02_build.sh` rc 0, then `--suites shell` (x86-64, QEMU 8.2.2 TCG, 4 CPUs, OVMF, this session's container): PASS, rc 0, 24 checks, among them "wifi --demo joins MIND-Lab with a passphrase shown as dots, Remember saying the key is kept only once joined".
+- Not run: aarch64; the `net` suite, whose `wifi join` lines match only the parts before the changed text.
+
+## Resolution
+
+`wifi`'s help, its passphrase dialog, its window's notice and its headless line, and both READMEs, say that `--remember` and **Remember** (Tab) keep the key only once the link is up, that a wrong passphrase keeps the earlier key, and what `unsupported` now means (`keystore` cannot list its networks or keeps 16 other names). Where a late refusal by `keystore` is seen is in the READMEs: `wlan`'s log. Checked by `tests/wifi_host.rs` and the `shell` suite. Nothing about hardware or a technology was learned beyond NET's own record in `docs/network/station.md`.
+
+## Related
+
+- [100005-NET-0128](../issues-done/100005-NET-0128-a-key-kept-only-after-its-handshake.done): the station's side.
+- [docs/network/station.md](../docs/network/station.md): the station's order of the join and the key.
+- [550-APP-0033](../issues/550-APP-0033-wifi-setup-program.md): `wifi`'s window; [550-APP-0078](../issues/550-APP-0078-wifi-join-without-a-screen.md): its headless join.

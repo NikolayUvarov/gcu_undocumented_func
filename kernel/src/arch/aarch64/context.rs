@@ -14,6 +14,11 @@ pub const NODE_LINES: usize = 16;
 // Vector kinds (the pushed KIND word).
 const SYNC_KERNEL: u64 = 0; const IRQ_KERNEL: u64 = 1; const SYNC_TASK: u64 = 2; const IRQ_TASK: u64 = 3;
 
+// The vector test has no scheduler. Sync, FIQ and SError use the spare exception stack even if saving a frame failed.
+#[cfg(feature = "milestone-vector")]
+#[no_mangle]
+unsafe extern "C" fn milestone_exception() -> ! { super::cpu::milestone_reset(66) }
+
 global_asm!(r#"
     .arch_extension fp
     .arch_extension simd
@@ -46,42 +51,52 @@ global_asm!(r#"
         str x0, [sp, #288]
         b context_common
     .endm
+    .macro fault kind
+    .if {milestone}
+        msr daifset, #0xf
+        mrs x0, tpidr_el1
+        mov sp, x0
+        b milestone_exception
+    .else
+        save \kind
+    .endif
+    .endm
     .section .text.vectors, "ax"
     .balign 2048
     .global exception_vectors
 exception_vectors:
     .balign 128
-    save 4
+    fault 4
     .balign 128
     save 4
     .balign 128
-    save 4
+    fault 4
     .balign 128
-    save 4
+    fault 4
     .balign 128
-    save 0
+    fault 0
     .balign 128
     save 1
     .balign 128
-    save 4
+    fault 4
     .balign 128
-    save 4
+    fault 4
     .balign 128
-    save 2
+    fault 2
     .balign 128
     save 3
     .balign 128
-    save 4
+    fault 4
+    .balign 128
+    fault 4
+    .balign 128
+    fault 4
     .balign 128
     save 4
     .balign 128
-    save 4
+    fault 4
     .balign 128
-    save 4
-    .balign 128
-    save 4
-    .balign 128
-    save 4
+    fault 4
 context_common:
     add x0, sp, #304
     stp q0, q1, [x0, #0]
@@ -158,7 +173,7 @@ context_common:
     ldp x0, x1, [x0]
     eret
     .previous
-"#, handler = sym crate::scheduler::interrupt);
+"#, handler = sym crate::scheduler::interrupt, milestone = const cfg!(feature = "milestone-vector") as usize);
 
 unsafe extern "C" {
     pub static exception_vectors: u8;
@@ -222,11 +237,17 @@ pub unsafe fn resume_at(sp: usize, pc: u64) { let f = frame(sp); f[ELR] = pc; f[
 pub unsafe fn save(sp: usize, destination: usize) { core::ptr::copy(sp as *const u8, destination as *mut u8, SIZE); }
 
 pub unsafe fn initial(saved: usize, entry: usize, stack_top: usize) {
+    initial_with(saved, entry, stack_top, crate::paging::USER_INFO, crate::paging::USER_MAILBOX, crate::paging::USER_EXIT);
+}
+pub unsafe fn initial_thread(saved: usize, entry: usize, stack_top: usize, arg0: usize, arg1: usize) {
+    initial_with(saved, entry, stack_top, arg0, arg1, 0);
+}
+unsafe fn initial_with(saved: usize, entry: usize, stack_top: usize, arg0: usize, arg1: usize, lr: usize) {
     core::ptr::write_bytes(saved as *mut u8, 0, SIZE); // the vector registers and FPCR start at zero too
     let f = frame(saved);
-    f[X0] = crate::paging::USER_INFO as u64;
-    f[X0 + 1] = crate::paging::USER_MAILBOX as u64;
-    f[30] = crate::paging::USER_EXIT as u64;
+    f[X0] = arg0 as u64;
+    f[X0 + 1] = arg1 as u64;
+    f[30] = lr as u64;
     f[SP_EL0] = stack_top as u64;
     f[ELR] = entry as u64;
     f[SPSR] = 0; // EL0t, interrupts enabled

@@ -345,6 +345,13 @@ impl Gateway {
         badge == Badge::Session && self.policy.as_ref().is_some_and(|p| p.decide(Ask::Direct).is_ok())
     }
 
+    /// The longest LAN session the policy allows, in minutes (750-EFF-0050): `direct-session N` with `direct on`; 0 for
+    /// none, and to any client but the session. Audits nothing, changes nothing.
+    pub fn direct_session_minutes(&self, badge: Badge) -> u16 {
+        if badge != Badge::Session { return 0; }
+        self.policy.as_ref().map_or(0, |p| p.direct_session_minutes())
+    }
+
     /// The session hands the bench program a line (100005-EFF-0049) under `bench on`, audited; `busy` while another
     /// waits. Its number.
     pub fn bench_put(&mut self, m: &mut dyn Machine, badge: Badge, o: &Origin<'_>, line: &str) -> Result<u32, Fail> {
@@ -509,7 +516,7 @@ impl Gateway {
         if self.out.is_some() || self.inc.is_some() { self.audited(m, Some(o), &request, "busy", "refused"); return Err(Fail::Busy); }
         let Some(sha) = unhex(sha256) else { self.audited(m, Some(o), &request, "malformed", "refused"); return Err(Fail::Malformed) };
         self.admit(m, badge, o, &request, Some(Ask::Packages(size)))?;
-        // Read whole in memory at the commit: a larger archive is refused before a byte comes.
+        // Streamed from `.incoming.zip` at the commit (264-UPD-0058): an archive past ARCHIVE_MAX is refused before a byte comes.
         if size > package::ARCHIVE_MAX { let _ = self.audited(m, Some(o), &request, "unsupported", "larger than the gateway takes"); return Err(Fail::Unsupported); }
         let handle = self.handle();
         self.inc = Some(Incoming { handle, command: String::from(o.command), size, sha256: sha, written: 0, sink: Sink::Package { operation, hash: Sha256::new() } });

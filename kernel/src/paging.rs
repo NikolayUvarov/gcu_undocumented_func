@@ -16,6 +16,7 @@ pub const USER_SCREEN: usize = ABOVE_IMAGE + 0x0100_0000;
 pub const USER_INFO: usize = ABOVE_IMAGE + 0x0300_0000;
 pub const USER_MAILBOX: usize = USER_INFO + PAGE;
 pub const USER_EXIT: usize = ABOVE_IMAGE + 0x0400_0000;
+pub const USER_RUNTIME: usize = ABOVE_IMAGE + 0x0480_0000; // a runtime's image, RUNTIME_MAX below the heap (000-KRN-0430)
 pub const USER_HEAP: usize = ABOVE_IMAGE + 0x0500_0000;
 pub const USER_END: usize = USER_IMAGE + (1 << 39); // the task's whole top-level entry: its heap window holds 511 GiB (262-KRN-0160)
 const TABLES: usize = 33_792; // 64 GiB mapped in 4 KiB pages and the levels above (each table a page of the frame pool, charged: 171-KRN-0032)
@@ -160,9 +161,36 @@ mod tests {
         assert_eq!(space.table_count(), 4);
         assert_eq!(space.readable(USER_HEAP + LARGE - 1), Some(physical + LARGE - 1));
     }
+    #[test]
+    fn set_page_splits_large_blocks_for_guards_cow_and_wx_protections() {
+        const LARGE: usize = 2 << 20;
+        let memory = Region::new(LARGE, LARGE).unwrap();
+        let physical = memory.ptr() as usize;
+        let mut space = Space::new().unwrap();
+        space.map(USER_HEAP, physical, LARGE, true, false).unwrap();
+        assert_eq!(space.table_count(), 3);
+        // Guard page inside a 2 MiB block splits the block and leaves neighbors writable.
+        space.protect_none(USER_HEAP + PAGE, PAGE).unwrap();
+        assert_eq!(space.table_count(), 4);
+        assert!(space.readable(USER_HEAP + PAGE).is_none());
+        assert_eq!(space.writable(USER_HEAP), Some(physical));
+        assert_eq!(space.writable(USER_HEAP + 2 * PAGE), Some(physical + 2 * PAGE));
+        // W+X is refused; RW -> RX and CoW frame replacement preserve neighbors.
+        assert!(space.set_page(USER_HEAP, Some((physical, true, true, Caching::Memory))).is_err());
+        space.set_page(USER_HEAP, Some((physical, false, true, Caching::Memory))).unwrap();
+        assert_eq!(mmu::attributes(leaf(&space, USER_HEAP)), (false, true, false));
+        let copy = Region::new(PAGE, PAGE).unwrap();
+        space.set_page(USER_HEAP + PAGE, Some((copy.ptr() as usize, true, false, Caching::Memory))).unwrap();
+        assert_eq!(space.writable(USER_HEAP + PAGE), Some(copy.ptr() as usize));
+        space.unmap(USER_HEAP, LARGE);
+        assert_eq!(space.table_count(), 1);
+    }
 }
 
 impl Space {
+    pub fn empty() -> Self {
+        Self { tables: alloc::vec::Vec::new_in(Frames), kept: None, touched: core::cell::Cell::new(false) }
+    }
     pub fn new() -> Result<Self, &'static str> {
         let mut space = Self { tables: alloc::vec::Vec::new_in(Frames), kept: None, touched: core::cell::Cell::new(false) };
         let root = space.table()?;
@@ -289,8 +317,7 @@ impl Space {
                     || (large && shift <= 30 && (shift == 21 || mmu::huge_pages()) && (address | frame) & (span - 1) == 0 && size - offset >= span);
                 // An empty table already there (kept by unmap_leaves) takes smaller pages instead.
                 if fits && value & mmu::VALID == 0 {
-                    let leaf = mmu::leaf(frame as u64, writable, executable, caching == Caching::Device);
-                    let leaf = match caching { Caching::WriteCombining => mmu::write_combining(leaf), Caching::Uncached => mmu::dma_uncached(leaf), _ => leaf };
+                    let leaf = Self::leaf_entry(frame, writable, executable, caching);
                     unsafe { entry.write(if shift == 12 { leaf } else { mmu::block(leaf) }); }
                     offset += span;
                     break;
@@ -306,6 +333,68 @@ impl Space {
         }
         Ok(())
     }
+
+    fn leaf_entry(physical: usize, writable: bool, executable: bool, caching: Caching) -> u64 {
+        let leaf = mmu::leaf(physical as u64, writable, executable, caching == Caching::Device);
+        match caching { Caching::WriteCombining => mmu::write_combining(leaf), Caching::Uncached => mmu::dma_uncached(leaf), _ => leaf }
+    }
+
+    // Sets or clears one 4 KiB page, splitting any 1 GiB or 2 MiB block covering it first (264-KRN-0357).
+    pub fn set_page(&mut self, address: usize, mapping: Option<(usize, bool, bool, Caching)>) -> Result<(), &'static str> {
+        if !(USER_IMAGE..USER_END).contains(&address) || address % PAGE != 0 { return Err("INVALID USER MAPPING"); }
+        if let Some((phys, w, x, _)) = mapping { if phys % PAGE != 0 || (w && x) { return Err("INVALID USER MAPPING"); } }
+        let mut table = self.root();
+        for shift in [39, 30, 21] {
+            let entry = unsafe { (table as *mut u64).add((address >> shift) & 511) };
+            let value = unsafe { entry.read() };
+            if value & mmu::VALID == 0 {
+                if mapping.is_none() { return Ok(()); }
+                unsafe { entry.write(self.table()? as u64 | mmu::TABLE); }
+            } else if shift <= 30 && mmu::large(value) {
+                let child = self.table()?;
+                let (step, base, attr) = (1usize << (shift - 9), (value & ADDRESS) as usize & !((1usize << shift) - 1), mmu::page(value) & !ADDRESS);
+                for i in 0..512 {
+                    let desc = attr | (base + i * step) as u64;
+                    unsafe { (child as *mut u64).add(i).write(if shift == 21 { desc } else { mmu::block(desc) }); }
+                }
+                mmu::table_ready();
+                unsafe { entry.write(0); }
+                mmu::flush_range(self.root(), address & !((1usize << shift) - 1), PAGE);
+                unsafe { entry.write(child as u64 | mmu::TABLE); }
+            }
+            table = (unsafe { entry.read() } & ADDRESS) as usize;
+        }
+        let entry = unsafe { (table as *mut u64).add((address >> 12) & 511) };
+        let old = unsafe { entry.read() };
+        match mapping {
+            None => if old & mmu::VALID != 0 { unsafe { entry.write(0); } },
+            Some((phys, w, x, caching)) => {
+                let next = Self::leaf_entry(phys, w, x, caching);
+                if old != next {
+                    if old & mmu::VALID != 0 { unsafe { entry.write(0); } mmu::flush_range(self.root(), address, PAGE); }
+                    unsafe { entry.write(next); }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    // Unmaps [start, start + size) for PROT_NONE, clearing whole large pages in place and splitting partial boundaries.
+    pub fn protect_none(&mut self, start: usize, size: usize) -> Result<(), &'static str> {
+        let mut at = start;
+        let end = start + size;
+        while at < end {
+            match self.find(at) {
+                Err(absent) => at = at.saturating_add(absent).min(end),
+                Ok((_, span)) if span > PAGE && at & (span - 1) == 0 && at + span <= end => { self.unmap_leaves(at, span); at += span; }
+                Ok(_) => { self.set_page(at, None)?; at += PAGE; }
+            }
+        }
+        mmu::flush_range(self.root(), start, size);
+        Ok(())
+    }
+
+    pub fn flush_pages(&self, start: usize, size: usize) { mmu::flush_range(self.root(), start, size); }
 
     // Called with local IRQs off and the scheduler lock held. A Space is either
     // inactive or belongs to the sole, pinned task currently in this syscall.
