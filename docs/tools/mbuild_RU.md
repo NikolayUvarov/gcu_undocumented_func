@@ -1,6 +1,6 @@
 # Сборка по запросу с целевой машины без нативного компилятора: `mbuild` и `tools/mbuildd`
 
-**Версия:** 1.1 (2026-12-28): `tools/mbuildd` записывает `store <n>` из `blockstore/src/store.rs` в подписываемые манифесты ([310-DEV-0019](../../issues/310-DEV-0019-mbuildd-store-layout.md)); 1.0 (2026-12-13) · **Трек:** `DEV` ([TRACKS.md](../../TRACKS.md)), основная задача [650](../../issues/650-building-on-the-target.md) (этап 2, [650-DEV-0014](../../issues-done/650-DEV-0014-remote-target-build-and-trial-update.done)) · **English:** [mbuild.md](mbuild.md)
+**Версия:** 1.1 (2026-12-28): `tools/mbuildd` записывает `store <n>` из `blockstore/src/store.rs` в подписываемые манифесты ([310-DEV-0019](../../issues-done/310-DEV-0019-mbuildd-store-layout.done)); 1.0 (2026-12-13) · **Трек:** `DEV` ([TRACKS.md](../../TRACKS.md)), основная задача [650](../../issues/650-building-on-the-target.md) (этап 2, [650-DEV-0014](../../issues-done/650-DEV-0014-remote-target-build-and-trial-update.done)) · **English:** [mbuild.md](mbuild.md)
 
 Этап 2 задачи [650](../../issues/650-building-on-the-target.md) позволяет вносить правки в исходный код непосредственно на целевой машине MIND Core (в дерево, полученное через `mgit`), отправлять их на сборочный сервер с зафиксированным тулчейном, подписывать собранный образ (`350`) и устанавливать его **исключительно через штатный механизм самообновления MIND Core (`351`) — пробную загрузку (trial boot) с откатом к последнему исправному слоту (last-known-good)** без единого ручного действия на хосте.
 

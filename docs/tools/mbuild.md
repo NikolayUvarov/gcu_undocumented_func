@@ -1,6 +1,6 @@
 # Target-initiated builds without a native compiler: `mbuild` and `tools/mbuildd`
 
-**Version:** 1.1 (2026-12-28): `tools/mbuildd` writes `store <n>` from `blockstore/src/store.rs` into signed manifests ([310-DEV-0019](../../issues/310-DEV-0019-mbuildd-store-layout.md)); 1.0 (2026-12-13) · **Track:** `DEV` ([TRACKS.md](../../TRACKS.md)), main task [650](../../issues/650-building-on-the-target.md) (stage 2, [650-DEV-0014](../../issues-done/650-DEV-0014-remote-target-build-and-trial-update.done)) · **Russian:** [mbuild_RU.md](mbuild_RU.md)
+**Version:** 1.1 (2026-12-28): `tools/mbuildd` writes `store <n>` from `blockstore/src/store.rs` into signed manifests ([310-DEV-0019](../../issues-done/310-DEV-0019-mbuildd-store-layout.done)); 1.0 (2026-12-13) · **Track:** `DEV` ([TRACKS.md](../../TRACKS.md)), main task [650](../../issues/650-building-on-the-target.md) (stage 2, [650-DEV-0014](../../issues-done/650-DEV-0014-remote-target-build-and-trial-update.done)) · **Russian:** [mbuild_RU.md](mbuild_RU.md)
 
 Stage 2 of [650](../../issues/650-building-on-the-target.md) enables source edits made directly on a MIND Core machine (fetched via `mgit` and edited on the target) to be compiled with the pinned host toolchain, signed (`350`), and activated **solely through MIND Core's self-update trial boot with last-known-good (`351`)**, with no manual step on the host.
 
