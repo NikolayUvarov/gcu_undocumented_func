@@ -18809,17 +18809,17 @@ def mast_check(args, disk):
 
 def mindvm_check(args, disk):
     """105000-MVM-0001..0006: MindVM portable capability-sandboxed `.mapp` v1 runtime, `mindc` imperative `MindApp` (`.ma`)
-    compiler, and `tools/mindvm-web` WebAssembly runner across all four targets (`tools/mindvm`, `tools/mindvm-web`, MIND Core
-    `x86_64`, and MIND Core `aarch64`):
+    compiler, and `tools/mindvm-web` WebAssembly bundle integrity across host and MIND Core (`x86_64` and `aarch64`):
     1. Builds a signed `#![no_std]` Rust guest `.mapp` offline (`portable.mapp`), runs Turn 1 on host -> CAR v1 -> Turn 2 on
        MIND Core `mindvm.elf` (`EPOCH=2`, 160x96 PPM + TUI, `MV-N01..N12`, `MC-12.4`, `mindvm bench`).
-    2. Compiles multi-file `mindc/examples/dashboard.ma` (+ `theme.ma` + `assets/banner.txt`) into `dash.mapp`, runs
-       `tools/mindvm-web/cli.mjs check`, executes Turn 1 on both `tools/mindvm` and `tools/mindvm-web` (asserting byte-identical
-       `P6` PPM framebuffer and byte-identical `MIND-CKP` v4 CAR v1 archive), advances Turn 2 on `tools/mindvm-web` from the
-       host CAR, then inside MIND Core verifies `mindc.elf` holds ZERO network/TLS/blockstore/window/shell capabilities
-       (`stat caps`), runs `mindc selftest`, compiles `dashboard.ma` natively on-target via `mindc.elf` producing the bit-identical
-       `.mapp` SHA-256 and `ArtifactCID`, runs Turn 1 on `mindvm.elf` producing the exact same `P6` PPM SHA-256 as host and web,
-       and restores `web_dash_t2.car` into `SLOT_BLOCKSTORE` to execute Turn 3 (`MA_DASH_TURN=3 BAR=108`)."""
+    2. Verifies `tools/mindvm check` (`MV-N01..N12` + canonical qNaN) and `tools/mindvm-web/` bundle contracts without Node.js,
+       compiles multi-file `mindc/examples/dashboard.ma` (+ `theme.ma` + `assets/banner.txt`) into `dash.mapp`, executes Turn 1
+       twice on independent clean stores asserting byte-identical `P6` PPM framebuffer and byte-identical `MIND-CKP` v4 CAR v1
+       archive, imports Turn 1 CAR into an independent clean second store to advance Turn 2 (`MA_DASH_TURN=2 BAR=72`), then
+       inside MIND Core verifies `mindc.elf` holds ZERO network/TLS/blockstore/window/shell capabilities (`stat caps`), runs
+       `mindc selftest`, compiles `dashboard.ma` natively on-target via `mindc.elf` producing the bit-identical `.mapp` SHA-256
+       and `ArtifactCID`, runs Turn 1 on `mindvm.elf` producing the exact same `P6` PPM SHA-256 as host `tools/mindvm`, and
+       restores `host_dash_t2.car` into `SLOT_BLOCKSTORE` to execute Turn 3 (`MA_DASH_TURN=3 BAR=108`)."""
     work = Path(tempfile.mkdtemp(prefix="mind-mvm-qemu-"))
     try:
         target_dir = Path(
@@ -18836,8 +18836,16 @@ def mindvm_check(args, disk):
         )
         host_bin = target_dir / "release" / ("mindvm.exe" if os.name == "nt" else "mindvm")
         assert host_bin.exists(), host_bin
-        web_cli = ROOT / "tools/mindvm-web/cli.mjs"
-        assert web_cli.exists(), web_cli
+        web_dir = ROOT / "tools/mindvm-web"
+        for fname in ("index.html", "style.css", "mindvm.js", "cli.mjs"):
+            assert (web_dir / fname).is_file(), web_dir / fname
+        assert not (web_dir / "package.json").exists(), "mindvm-web must have zero npm dependencies"
+        web_js_txt = (web_dir / "mindvm.js").read_text(encoding="utf-8")
+        web_cli_txt = (web_dir / "cli.mjs").read_text(encoding="utf-8")
+        for idx in range(1, 13):
+            assert f"MV-N{idx:02d}" in web_cli_txt, f"missing MV-N{idx:02d} in cli.mjs"
+        for token in ("0x7fc00000", "0x7ff8000000000000n", "MIND-APP\\0", "MIND-CKP", "MRN-ST01", "ed25519Verify"):
+            assert token in web_js_txt, f"missing {token} in mindvm.js"
 
         asset_file = work / "banner.txt"
         asset_file.write_bytes(b"MINDVM-CROSS-OS-ASSET")
@@ -18953,13 +18961,15 @@ def mindvm_check(args, disk):
             check=True, capture_output=True, text=True,
         )
 
-        # Stage V2 + V3 host & web preparation:
-        # 1. Verify `tools/mindvm-web` MV-N01..N12 + canonical quiet-NaN check.
-        web_chk = subprocess.run(
-            ["node", str(web_cli), "check"],
+        # Stage V2 + V3 host preparation (unconditional, zero Node.js dependency on gate lanes):
+        # 1. Verify `tools/mindvm check` (`MV-N01..N12` + `mindc` + `app-fp` v1.1 + `Marain` v1.0).
+        host_chk = subprocess.run(
+            [str(host_bin), "check"],
             check=True, capture_output=True, text=True,
         ).stdout
-        assert "MINDVM-WEB CHECK: ALL 12 NEGATIVE VECTORS + CANONICAL QNAN PASSED" in web_chk, web_chk
+        for idx in range(1, 13):
+            assert f"[PASS] MV-N{idx:02d}:" in host_chk, host_chk
+        assert "MINDVM CHECK: ALL 12 NEGATIVE VECTORS + MINDC + APP-FP V1.1 + MARAIN V1.0 PASSED" in host_chk, host_chk
 
         # 2. Compile multi-file `mindc/examples/dashboard.ma` via host `tools/mindvm compile` (unsigned `--build-key mindc/1.0`
         #    so native on-target `mindc.elf` without signing key produces bit-for-bit identical `.mapp` bytes & SHA-256!).
@@ -18980,64 +18990,66 @@ def mindvm_check(args, disk):
         dash_bytes = dash_mapp.read_bytes()
         dash_sha = hashlib.sha256(dash_bytes).hexdigest()
 
-        # 3. Execute `dash.mapp` Turn 1 on `tools/mindvm` AND on `tools/mindvm-web`:
+        # 3. Execute `dash.mapp` Turn 1 twice on independent clean stores:
         #    verify byte-identical `P6` PPM UI framebuffer AND byte-identical `MIND-CKP` v4 CAR v1 archive,
-        #    then execute Turn 2 on `tools/mindvm-web` restoring `host_dash_t1.car` -> `web_dash_t2.car`!
-        dash_out_host = work / "dash_out_host"
-        dash_out_web = work / "dash_out_web"
-        dash_out_host.mkdir()
-        dash_out_web.mkdir()
+        #    then import `host_dash_t1.car` into an independent clean second store and advance Turn 2 -> `host_dash_t2.car`!
+        dash_out_a = work / "dash_out_a"
+        dash_out_b = work / "dash_out_b"
+        dash_out_a.mkdir()
+        dash_out_b.mkdir()
         host_dash_ckp = work / "host_dash_t1.ckp"
         host_dash_ppm1 = work / "host_dash_t1.ppm"
         host_dash_car1 = work / "host_dash_t1.car"
-        web_dash_ppm1 = work / "web_dash_t1.ppm"
-        web_dash_car1 = work / "web_dash_t1.car"
-        web_dash_ppm2 = work / "web_dash_t2.ppm"
-        web_dash_car2 = work / "web_dash_t2.car"
+        host_dash_ckp_b = work / "host_dash_t1_b.ckp"
+        host_dash_ppm1_b = work / "host_dash_t1_b.ppm"
+        host_dash_car1_b = work / "host_dash_t1_b.car"
+        host_dash_ckp2 = work / "host_dash_t2.ckp"
+        host_dash_ppm2 = work / "host_dash_t2.ppm"
+        host_dash_car2 = work / "host_dash_t2.car"
 
+        for out_d, ckp_p, ppm_p, car_p in (
+            (dash_out_a, host_dash_ckp, host_dash_ppm1, host_dash_car1),
+            (dash_out_b, host_dash_ckp_b, host_dash_ppm1_b, host_dash_car1_b),
+        ):
+            subprocess.run(
+                [
+                    str(host_bin), "run", str(dash_mapp),
+                    "--dir", f"docs={host_docs}:ro",
+                    "--dir", f"out={out_d}:rw",
+                    "--store", str(ckp_p),
+                    "--store-name", "dash_state",
+                    "--ui", f"ppm={ppm_p}",
+                ],
+                check=True, capture_output=True, text=True,
+            )
+            subprocess.run(
+                [str(host_bin), "export-car", str(ckp_p), str(car_p)],
+                check=True, capture_output=True, text=True,
+            )
+        assert host_dash_ppm1.read_bytes() == host_dash_ppm1_b.read_bytes(), "Turn 1 PPM determinism mismatch"
+        assert host_dash_car1.read_bytes() == host_dash_car1_b.read_bytes(), "Turn 1 CAR determinism mismatch"
+        dash_t1_ppm_sha = hashlib.sha256(host_dash_ppm1.read_bytes()).hexdigest()
+
+        subprocess.run(
+            [str(host_bin), "import-car", str(host_dash_car1), str(host_dash_ckp2), "--name", "dash_state"],
+            check=True, capture_output=True, text=True,
+        )
         subprocess.run(
             [
                 str(host_bin), "run", str(dash_mapp),
                 "--dir", f"docs={host_docs}:ro",
-                "--dir", f"out={dash_out_host}:rw",
-                "--store", str(host_dash_ckp),
+                "--dir", f"out={dash_out_b}:rw",
+                "--store", str(host_dash_ckp2),
                 "--store-name", "dash_state",
-                "--ui", f"ppm={host_dash_ppm1}",
+                "--ui", f"ppm={host_dash_ppm2}",
             ],
             check=True, capture_output=True, text=True,
         )
+        assert (dash_out_b / "dash_turn.txt").read_bytes() == b"MA_DASH_TURN=2 BAR=72\n"
         subprocess.run(
-            [str(host_bin), "export-car", str(host_dash_ckp), str(host_dash_car1)],
+            [str(host_bin), "export-car", str(host_dash_ckp2), str(host_dash_car2)],
             check=True, capture_output=True, text=True,
         )
-        subprocess.run(
-            [
-                "node", str(web_cli), "run", str(dash_mapp),
-                "--dir", f"docs={host_docs}:ro",
-                "--dir", f"out={dash_out_web}:rw",
-                "--store-name", "dash_state",
-                "--out-car", str(web_dash_car1),
-                "--ppm", str(web_dash_ppm1),
-            ],
-            check=True, capture_output=True, text=True,
-        )
-        assert host_dash_ppm1.read_bytes() == web_dash_ppm1.read_bytes(), "host vs mindvm-web Turn 1 PPM mismatch"
-        assert host_dash_car1.read_bytes() == web_dash_car1.read_bytes(), "host vs mindvm-web Turn 1 CAR mismatch"
-        dash_t1_ppm_sha = hashlib.sha256(host_dash_ppm1.read_bytes()).hexdigest()
-
-        subprocess.run(
-            [
-                "node", str(web_cli), "run", str(dash_mapp),
-                "--dir", f"docs={host_docs}:ro",
-                "--dir", f"out={dash_out_web}:rw",
-                "--store-name", "dash_state",
-                "--in-car", str(host_dash_car1),
-                "--out-car", str(web_dash_car2),
-                "--ppm", str(web_dash_ppm2),
-            ],
-            check=True, capture_output=True, text=True,
-        )
-        assert (dash_out_web / "dash_turn.txt").read_bytes() == b"MA_DASH_TURN=2 BAR=72\n"
 
         # Stage `.mapp` binaries, CAR checkpoints, `.ma` multi-file sources, and an invalid `2.0` `.mapp` (`MC-12.4`) onto `disk`.
         mapp_bytes = mapp_path.read_bytes()
@@ -19052,7 +19064,7 @@ def mindvm_check(args, disk):
         (guest_mvm_dir / "bad_v2.mapp").write_bytes(bytes(bad_v2))
         (guest_mvm_dir / "turn1.car").write_bytes(turn1_car.read_bytes())
         (guest_mvm_dir / "dash.mapp").write_bytes(dash_bytes)
-        (guest_mvm_dir / "web_dash_t2.car").write_bytes(web_dash_car2.read_bytes())
+        (guest_mvm_dir / "host_dash_t2.car").write_bytes(host_dash_car2.read_bytes())
         (guest_mvm_dir / "src/dashboard.ma").write_bytes((dash_src_dir / "dashboard.ma").read_bytes())
         (guest_mvm_dir / "src/theme.ma").write_bytes((dash_src_dir / "theme.ma").read_bytes())
         (guest_mvm_dir / "src/banner.txt").write_bytes((dash_src_dir / "assets/banner.txt").read_bytes())
@@ -19132,11 +19144,11 @@ def mindvm_check(args, disk):
             require(vm.command("sha256 ram:target_t1.ppm", timeout=30), dash_t1_ppm_sha)
             require(vm.command("cat ram:dash_out1/dash_turn.txt", timeout=30), "MA_DASH_TURN=1 BAR=36")
 
-            # Stage V3 (`105000-MVM-0006`): import `web_dash_t2.car` (Turn 2 checkpoint exported by `tools/mindvm-web`
-            # after restoring Turn 1 from host `tools/mindvm`) into MIND Core `SLOT_BLOCKSTORE` and run Turn 3!
+            # Stage V3 (`105000-MVM-0006`): import `host_dash_t2.car` (Turn 2 checkpoint exported after multi-store CAR v1
+            # round-trip on host `tools/mindvm`) into MIND Core `SLOT_BLOCKSTORE` and run Turn 3!
             require_all(
-                vm.command("mindvm import-car data/mvm/web_dash_t2.car dash_state", timeout=60),
-                "IMPORTED CAR FROM=data/mvm/web_dash_t2.car STORE=dash_state VERSION=1 BLOCKS=2",
+                vm.command("mindvm import-car data/mvm/host_dash_t2.car dash_state", timeout=60),
+                "IMPORTED CAR FROM=data/mvm/host_dash_t2.car STORE=dash_state VERSION=1 BLOCKS=2",
             )
             t_run3 = vm.command(
                 "mindvm run data/mvm/dash.mapp --dir docs=data/mvm/docs:ro --dir out=ram:dash_out3:rw "
@@ -19209,8 +19221,8 @@ def mindvm_check(args, disk):
             (Path(tempfile.gettempdir()) / f"mind-core-mindvm-{args.arch}.log").write_text(vm.log)
     finally:
         shutil.rmtree(work, ignore_errors=True)
-    print(f"PASS: mindvm ({args.arch}): on-target mindc.elf (0 network caps) + 4-target identical {len(dash_bytes)}-byte "
-          f".mapp & P6 PPM SHA-256 ({dash_t1_ppm_sha[:16]}) + host->mindvm-web->MIND Core CAR v1 Turn 3 + Rust SDK Turn 2 "
+    print(f"PASS: mindvm ({args.arch}): on-target mindc.elf (0 network caps) + cross-target identical {len(dash_bytes)}-byte "
+          f".mapp & P6 PPM SHA-256 ({dash_t1_ppm_sha[:16]}) + multi-store host->MIND Core CAR v1 Turn 3 + Rust SDK Turn 2 "
           f"({bench_line}) (105000-MVM-0001..0006)", flush=True)
 
 

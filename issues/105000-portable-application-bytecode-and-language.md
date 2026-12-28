@@ -1,6 +1,6 @@
 # 105000 — Portable application bytecode (`mindvm`, `.mapp`) and imperative on-target application language (`MindApp`, `mindc`)
 
-**Type:** main task, runtime and compiler (`mindvm/`, `mindc/`, `tools/mindvm/`, `tools/mindvm-web/`, `docs/mvm/`) · **Owner:** `MVM` (`agy/MVM-bytecode`, opened 2026-12-13) · **Priority:** P2 · **Status:** open (2026-12-13) · **Blocked by:** — (stages V0–V3 run on current ABI 46; optional stage V4 install-time baseline AOT waits for [264-KRN-0357](264-KRN-0357-more-mappings-private-file-mappings-and-protections.md)) · **Roadmap:** tracks E (component runtime) and G (user services); [RFC 002](../constitution/EN/RFC_002_MindVM_and_MindApp_v0.1.md) ([RU](../constitution/RU/RFC_002_MindVM_and_MindApp_v0.1.md)) · **Constitution:** MC-3.1, MC-3.7, MC-5.1, MC-6.10–6.12, MC-11.1, MC-11.5, MC-12.1–12.5
+**Type:** main task, runtime and compiler (`mindvm/`, `mindc/`, `tools/mindvm/`, `tools/mindvm-web/`, `docs/mvm/`) · **Owner:** `MVM` (`agy/MVM-bytecode`, opened 2026-12-13) · **Priority:** P2 · **Status:** open (2026-12-13) · **Blocked by:** — (stages V0–V3 run on current ABI 46; optional stage V4 install-time baseline AOT waits for [264-KRN-0357](../issues-done/264-KRN-0357-more-mappings-private-file-mappings-and-protections.done)) · **Roadmap:** tracks E (component runtime) and G (user services); [RFC 002](../constitution/EN/RFC_002_MindVM_and_MindApp_v0.1.md) ([RU](../constitution/RU/RFC_002_MindVM_and_MindApp_v0.1.md)) · **Constitution:** MC-3.1, MC-3.7, MC-5.1, MC-6.10–6.12, MC-11.1, MC-11.5, MC-12.1–12.5
 
 ## Problem
 
@@ -33,7 +33,7 @@ Split into numbered `105000-MVM-MMMM` tasks along the five stages of [RFC 002 §
    - Requests to `APP` and `UPD` (if needed) for direct `.mapp` launch in `shell` / `wm` and syntax support in `edit`; on-device `.ma -> mindc -> mindvm` sandboxed tool synthesis in `agent`;
    - End-to-end user-facing `.mapp` application verified identically on MIND Core (`x86_64`, `aarch64`), host `tools/mindvm`, and `mindvm-web`.
 5. **Stage V4 — Optional install-time baseline AOT (`105000-MVM-0012`, later):**
-   - Single-pass `Wasm -> x86_64 / aarch64` baseline AOT cache keyed by `BuildKey`, mapping verified code `RW -> RX` under `W^X` after [264-KRN-0357](264-KRN-0357-more-mappings-private-file-mappings-and-protections.md) lands, checked by differential fuzzing against the `V1` `#![forbid(unsafe_code)]` interpreter.
+   - Single-pass `Wasm -> x86_64 / aarch64` baseline AOT cache keyed by `BuildKey`, mapping verified code `RW -> RX` under `W^X` after [264-KRN-0357](../issues-done/264-KRN-0357-more-mappings-private-file-mappings-and-protections.done) lands, checked by differential fuzzing against the `V1` `#![forbid(unsafe_code)]` interpreter.
 
 ## Acceptance criteria
 
@@ -53,7 +53,7 @@ Split into numbered `105000-MVM-MMMM` tasks along the five stages of [RFC 002 §
 - **2026-12-20 — Stages `V2` and `V3` completed (`Path B: MindApp .ma + mindc.elf` and `tools/mindvm-web`):**
   - [105000-MVM-0005](../issues-done/105000-MVM-0005-mindapp-language-and-on-target-mindc.done): Implemented `#![no_std]`, `#![forbid(unsafe_code)]` imperative `MindApp` (`.ma`) multi-file compiler (`mindvm/src/mindc/`), native on-target `mindc.elf` (`mindc/`, `MINDREQ2` `REQUEST_CONSOLE | REQUEST_FILES | REQUEST_OWN` — zero network/TLS/blockstore/window/shell capabilities verified by live `stat caps` in QEMU on `x86_64` and `aarch64`), `tools/mindvm compile` & `check-ma`, and multi-file application `mindc/examples/{dashboard.ma,theme.ma,assets/banner.txt}`.
   - [105000-MVM-0006](../issues-done/105000-MVM-0006-mindvm-web-and-cross-runtime-checkpoints.done): Implemented zero-dependency browser `<canvas>` & Node.js runner `tools/mindvm-web/` (`mindvm.js`, `index.html`, `style.css`, `cli.mjs`) with pure-JS Ed25519 verification, single-pass Wasm deterministic fuel/depth/memory/canonical-qNaN instrumentation, `MV-N01..N12` enforcement, byte-identical `P6` PPM UI framebuffer parity across all four targets (`tools/mindvm`, `tools/mindvm-web`, MIND Core `x86_64` QEMU, MIND Core `aarch64` QEMU), bidirectional `MIND-CKP` format-4 CAR v1 checkpoint migration, and updated bilingual specifications ([docs/mvm/README.md](../docs/mvm/README.md), [docs/mvm/README_RU.md](../docs/mvm/README_RU.md)).
-  - **Remaining optional / deferred follow-ups (`MC-12.1`–`12.3`):** All five core acceptance criteria for Stages `V0`–`V3` are met on Linux host and QEMU (`x86_64` and `aarch64`; physical hardware board runs are not claimed). Main task `105000` stays open only for optional Stage `V4` install-time baseline AOT (`105000-MVM-0012`, blocked on [264-KRN-0357](264-KRN-0357-more-mappings-private-file-mappings-and-protections.md)) and optional cross-track `APP`/`UPD`/`AGT` convenience hooks (`shell`/`wm` `.mapp` alias, `edit` `.ma` syntax, `agent` synthesis wrapper).
+  - **Remaining optional / deferred follow-ups (`MC-12.1`–`12.3`):** All five core acceptance criteria for Stages `V0`–`V3` are met on Linux host and QEMU (`x86_64` and `aarch64`; physical hardware board runs are not claimed). Main task `105000` stays open only for optional Stage `V4` install-time baseline AOT (`105000-MVM-0012`, blocked on [264-KRN-0357](../issues-done/264-KRN-0357-more-mappings-private-file-mappings-and-protections.done)) and optional cross-track `APP`/`UPD`/`AGT` convenience hooks (`shell`/`wm` `.mapp` alias, `edit` `.ma` syntax, `agent` synthesis wrapper).
 
 ## Related
 
@@ -62,4 +62,4 @@ Split into numbered `105000-MVM-MMMM` tasks along the five stages of [RFC 002 §
 - [650](650-building-on-the-target.md) — on-target development (`DEV`)
 - [260](260-ai-agents-on-the-platform.md) — on-platform coding agent (`AGT`)
 - [100003](100003-mind-hub-requests-conversation-check-and-updates.md) — MIND Hub (`APP`)
-- [264-KRN-0357](264-KRN-0357-more-mappings-private-file-mappings-and-protections.md) — `W^X` protection changes (`RW -> RX`) required only for optional Stage V4 baseline AOT
+- [264-KRN-0357](../issues-done/264-KRN-0357-more-mappings-private-file-mappings-and-protections.done) — `W^X` protection changes (`RW -> RX`) required only for optional Stage V4 baseline AOT
