@@ -23256,11 +23256,16 @@ def mbuild_check(args, disk):
     wrong_pin = _spki_pin(rogue_certs / "server.pem")
     assert wrong_pin != pin
 
-    # 1. Create the Git repository holding `rust-toolchain.toml`, `NOTES.md`, and the real `uptime/` crate.
+    # 1. Create the Git repository holding `rust-toolchain.toml`, `blockstore/src/store.rs`, `NOTES.md`, and `uptime/`.
+    layout_match = re.search(r"^pub const LAYOUT: u16 = (\d+);", (ROOT / "blockstore/src/store.rs").read_text(), re.M)
+    assert layout_match is not None, "missing pub const LAYOUT in blockstore/src/store.rs"
+    expected_store_layout = int(layout_match[1])
     git_repo = temp / "git_repo"
     (git_repo / "uptime" / "src").mkdir(parents=True)
     (git_repo / "uptime" / ".cargo").mkdir(parents=True)
+    (git_repo / "blockstore" / "src").mkdir(parents=True)
     shutil.copyfile(ROOT / "rust-toolchain.toml", git_repo / "rust-toolchain.toml")
+    (git_repo / "blockstore" / "src" / "store.rs").write_text(f"pub const LAYOUT: u16 = {expected_store_layout};\n")
     (git_repo / "NOTES.md").write_text("placeholder note removed on target\n")
     for rel in ("Cargo.toml", "Cargo.lock", "linker.ld", ".cargo/config.toml", "src/main.rs"):
         shutil.copyfile(ROOT / "uptime" / rel, git_repo / "uptime" / rel)
@@ -23532,6 +23537,8 @@ def mbuild_check(args, disk):
             "MBUILD: JOB job-000001 READY: SIGNED RELEASE VERSION 6 ON CHANNEL stable",
             "351-UPD-0009",
         )
+        manifest6_lines = (releases_dir / "releases/6" / arch / "MANIFEST").read_text().splitlines()
+        assert manifest6_lines[5] == "version 6" and manifest6_lines[6] == f"store {expected_store_layout}", manifest6_lines[:8]
 
         # Install the signed release SOLELY through `self-update` (`update check`, `update fetch`, `update apply`) into slot B on trial!
         chk_out = vm.command("update check", raw=True, timeout=60)

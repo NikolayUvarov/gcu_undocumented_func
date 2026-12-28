@@ -1,13 +1,13 @@
 # Target-initiated builds without a native compiler: `mbuild` and `tools/mbuildd`
 
-**Version:** 1.0 (2026-12-13) · **Track:** `DEV` ([TRACKS.md](../../TRACKS.md)), main task [650](../../issues/650-building-on-the-target.md) (stage 2, [650-DEV-0014](../../issues-done/650-DEV-0014-remote-target-build-and-trial-update.done)) · **Russian:** [mbuild_RU.md](mbuild_RU.md)
+**Version:** 1.1 (2026-12-28): `tools/mbuildd` writes `store <n>` from `blockstore/src/store.rs` into signed manifests ([310-DEV-0019](../../issues/310-DEV-0019-mbuildd-store-layout.md)); 1.0 (2026-12-13) · **Track:** `DEV` ([TRACKS.md](../../TRACKS.md)), main task [650](../../issues/650-building-on-the-target.md) (stage 2, [650-DEV-0014](../../issues-done/650-DEV-0014-remote-target-build-and-trial-update.done)) · **Russian:** [mbuild_RU.md](mbuild_RU.md)
 
 Stage 2 of [650](../../issues/650-building-on-the-target.md) enables source edits made directly on a MIND Core machine (fetched via `mgit` and edited on the target) to be compiled with the pinned host toolchain, signed (`350`), and activated **solely through MIND Core's self-update trial boot with last-known-good (`351`)**, with no manual step on the host.
 
 It consists of two pure-Rust components:
 
 1. **`mbuild` (`mbuild/`):** `#![no_std]` on-target console program on MIND Core (`x86_64` and `aarch64`) that inspects an `mgit` working tree (`status`, `diff`) and submits `base_commit` plus validated working-tree changes to a pinned `mbuildd` host over TLS 1.3.
-2. **`tools/mbuildd` (`tools/mbuildd/`):** authenticated TLS 1.3 Linux host build and release server that checks out `base_commit` in an isolated scratch workspace, verifies `rust-toolchain.toml` is pinned (`MC-9.1`), applies the bounded patch, runs the build, signs the resulting `MIND-MANIFEST 1` (`350`) and `351` channel/timestamp metadata, and serves the standard `351` HTTPS update tree directly to MIND Core's unmodified `updater` service.
+2. **`tools/mbuildd` (`tools/mbuildd/`):** authenticated TLS 1.3 Linux host build and release server that checks out `base_commit` in an isolated scratch workspace, verifies `rust-toolchain.toml` is pinned (`MC-9.1`), applies the bounded patch, runs the build, reads `pub const LAYOUT: u16` from `blockstore/src/store.rs` in the built tree (failing the build if missing, `310-DEV-0019`), signs the resulting `MIND-MANIFEST 1` (`version <n>` followed by `store <n>`, `350`) and `351` channel/timestamp metadata, and serves the standard `351` HTTPS update tree directly to MIND Core's unmodified `updater` service.
 
 ---
 
