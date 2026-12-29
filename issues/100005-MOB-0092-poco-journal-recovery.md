@@ -55,6 +55,14 @@ passed three times on the same B145 boot through 1,530 s.
 the existing agent completed ring and health operations before and
 after an ordinary reboot on the new medium. No live failure occurred.
 
+## A148 on the replacement, 2026-12-29
+
+[The signed trial and journal](../docs/boards/poco-c40-journal.md#a148-verifies-both-previous-pins-2026-12-29)
+survived confirmation, compaction and USB retrieval. A Wi-Fi failure
+occurred before the station started. It did not reproduce a journal
+open failure. Same-boot recovery after such a failure remains unverified
+on hardware.
+
 ## Related
 
 [0089](100005-MOB-0089-poco-journal.md), [0079](100005-MOB-0079-poco-card-recovery.md),

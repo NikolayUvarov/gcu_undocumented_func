@@ -1,6 +1,6 @@
 # 100005-MOB-0079 — Find when the POCO C40 boot volume loses its FAT16 chains
 
-**Type:** hardware investigation · **Owner:** MOB · **Priority:** P1 · **Status:** A146 and B147 confirmed on spare, physical rollback and cold ACK open (2026-12-29) · **Blocked by:** post-boot FAT comparison and [DRV review](requests-DRV.md#poco-c40-boot-volume-after-staging) · **Roadmap:** H / 100005 · **Constitution:** MC-12.1, MC-12.2, MC-12.3
+**Type:** hardware investigation · **Owner:** MOB · **Priority:** P1 · **Status:** A148 verified both pins, two firmware digests differ on phone, reader check pending (2026-12-29) · **Blocked by:** post-boot FAT comparison and [DRV review](requests-DRV.md#poco-c40-boot-volume-after-staging) · **Roadmap:** H / 100005 · **Constitution:** MC-12.1, MC-12.2, MC-12.3
 
 ## Problem
 
@@ -138,9 +138,10 @@ cold start remain open.
 
 [A146 and B147](../docs/boards/poco-c40-journal.md#a146-and-b147-on-the-replacement-2026-12-29)
 confirmed on the 16 GB spare. The two FAT copies matched at all three
-mounts. Both emulator fallbacks passed. The retained B147 pair still
-needs full readback after the trial observer rejected its own slot
-selection. The synthetic near-end reuse check passed without reproducing
+mounts. Both emulator fallbacks passed. The B147 observer rejected its own slot selection.
+[A148](../docs/boards/poco-c40-journal.md#a148-verifies-both-previous-pins-2026-12-29)
+verified both pins and the B147 fallback. Two separate radio firmware
+checks failed on the phone. Obtain an off-phone comparison before repair. The synthetic near-end reuse check passed without reproducing
 the STORE counters. Keep the live journal and investigate the original
 failure independently.
 
