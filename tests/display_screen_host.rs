@@ -1,4 +1,4 @@
-// Host cases of display's stage 16 against display.wit 1.3 (213-DRV-0092, 213-KRN-0272): screen.rs's offer and
+// Host cases of display's stage 16 against display.wit 1.10 (213-DRV-0092, 213-KRN-0272): screen.rs's offer and
 // screen_gone go through libmind's generated client, a model of the IPC, the generated `decode` the compositor runs, its
 // answer by the rules of its second_screen, the generated reply, and back to step 4's names for the answers.
 #![allow(dead_code)]
@@ -157,20 +157,24 @@ fn granted() {
 }
 fn sent() -> Vec<(usize, ipc::Message)> { ipc::SENT.with(|s| s.borrow().clone()) }
 fn decoded() -> Vec<Request> { DECODED.with(|d| d.borrow().clone()) }
+// display.wit 1.10 starts at 59. Keep the wire values independent of the generated client and decoder.
+const OFFER_SCREEN: usize = 63 | 1 << 8;
+const SCREEN_GONE: usize = 64 | 1 << 8;
+
 /// What stage 16 offers (light.rs's Step::Offer): the picture's shape, a row 4 bytes a pixel apart.
 fn offer() -> Result<(), ScreenRefused> {
     screen::Compositor { pixels: SLOT_MEM }.offer(picture::WIDTH as u16, picture::HEIGHT as u16, (picture::PITCH * 4) as u32)
 }
 
 #[test]
-fn stage_16s_offer_reaches_the_compositor_as_display_wit_1_3_decodes_it_and_is_taken() {
+fn stage_16s_offer_reaches_the_compositor_as_display_wit_1_10_decodes_it_and_is_taken() {
     granted();
     assert_eq!(offer(), Ok(()));
-    // One call to SLOT_DISPLAY, slot 5 lent (copied, not moved: display keeps its range); method 5 of major 1.
+    // One call to SLOT_DISPLAY, slot 5 lent (copied, not moved: display keeps its range); method 63 of major 1.
     let s = sent();
     assert_eq!(s.len(), 1);
     assert_eq!((s[0].0, s[0].1.cap, s[0].1.moved), (SLOT_DISPLAY, Some(SLOT_MEM), false));
-    assert_eq!(s[0].1.data[0] & 0xFFFF, 5 | 1 << 8);
+    assert_eq!(s[0].1.data[0] & 0xFFFF, OFFER_SCREEN);
     // The compositor's decode: 1920x1080, pitch 7680 bytes, bgr, the pixels its receive slot, an MMIO capability.
     assert_eq!(decoded(), [Request::OfferScreen { width: 1920, height: 1080, pitch: 7680, format: PixelFormat::Bgr, pixels: ipc::RECEIVED }]);
     assert_eq!(REJECTED.with(|r| r.get()), 0);
@@ -179,10 +183,10 @@ fn stage_16s_offer_reaches_the_compositor_as_display_wit_1_3_decodes_it_and_is_t
     // The compositor let its copy of the capability go; display's own stays.
     assert!(ipc::DROPPED.with(|d| d.borrow().contains(&ipc::RECEIVED)));
     assert_eq!(ipc::slot(SLOT_MEM), Some((CAP_KIND_MMIO, 0x0140_0000)));
-    // screen_gone: method 6, no capability, taken.
+    // screen_gone: method 64, no capability, taken.
     assert_eq!(screen::Compositor { pixels: SLOT_MEM }.gone(), Ok(()));
     let s = sent();
-    assert_eq!((s[1].0, s[1].1.cap, s[1].1.data[0] & 0xFFFF), (SLOT_DISPLAY, None, 6 | 1 << 8));
+    assert_eq!((s[1].0, s[1].1.cap, s[1].1.data[0] & 0xFFFF), (SLOT_DISPLAY, None, SCREEN_GONE));
     assert_eq!(decoded()[1], Request::ScreenGone);
 }
 
@@ -246,7 +250,7 @@ fn the_third_screen_goes_through_slot_8_with_slot_7_lent_and_the_second_stays_on
     // Each through its own client, its own pixels lent; the compositor's rule names the third screen, then the second.
     let s = sent();
     assert_eq!(s.iter().map(|(at, m)| (*at, m.cap, m.data[0] & 0xFFFF)).collect::<Vec<_>>(),
-               [(SLOT_THIRD_SCREEN, Some(SLOT_THIRD_PIXELS), 5 | 1 << 8), (SLOT_DISPLAY, Some(SLOT_MEM), 5 | 1 << 8), (SLOT_THIRD_SCREEN, None, 6 | 1 << 8)]);
+               [(SLOT_THIRD_SCREEN, Some(SLOT_THIRD_PIXELS), OFFER_SCREEN), (SLOT_DISPLAY, Some(SLOT_MEM), OFFER_SCREEN), (SLOT_THIRD_SCREEN, None, SCREEN_GONE)]);
     assert_eq!(SCREENS.with(|s| s.borrow().clone()), [Some(1), Some(0), Some(1)]);
     assert_eq!(decoded()[0], Request::OfferScreen { width: 1366, height: 768, pitch: 5632, format: PixelFormat::Bgr, pixels: ipc::RECEIVED });
     // Slot 8 not granted (an init without 0285): said as the third's client, nothing sent.
