@@ -1,0 +1,66 @@
+# 650-DEV-0002 — Freestanding Rust POSIX layer (`ports/posix/`) over `libmind` — done
+
+**Type:** runtime library (`ports/posix/`) · **Owner:** `DEV` (`agy/650-DEV-0002-posix-core`, `agy/650-DEV-0018-posix-abi54-threads-mmap-helpers`) · **Priority:** P1 · **Status:** done (2026-12-29) · **Blocked by:** — (`650-KRN-0354`, `650-KRN-0355`, `262-KRN-0356`, `264-KRN-0357`, `264-KRN-0358` done) · **Main task:** [650](../issues/650-building-on-the-target.md), stage 3; prerequisite of [264](../issues/264-ladybird-on-mind-core-a-port-kept-outside-the-os.md) (`LBD`) · **Constitution:** MC-3.1, MC-3.3, MC-3.4, MC-3.11, MC-3.13, MC-11.1, MC-12.1, MC-12.3
+
+## Problem
+
+Ported programs ([264](../issues/264-ladybird-on-mind-core-a-port-kept-outside-the-os.md)'s Ladybird C++23/Rust components and [650](../issues/650-building-on-the-target.md)'s stage 3–4 tools) expect a C11 and POSIX call surface (`Core::System` in Ladybird wraps 88 POSIX calls, `poll` + self-pipe event loops, `socketpair` IPC, `mmap`, `pthread` and `thread_local`), while MIND Core's native programs remain `#![no_std]` Rust over `libmind`.
+
+Under [264](../issues/264-ladybird-on-mind-core-a-port-kept-outside-the-os.md)'s strict boundary rule:
+- the OS's own directories hold **no C or C++** (verified by a tree check outside `ports/` and RP2040 bridge firmware);
+- the POSIX compatibility layer itself is written in Rust over `libmind` (evaluating Redox's MIT-licensed `relibc` design and recording any third-party code in [THIRD_PARTY.md](../THIRD_PARTY.md)), linked into ported programs alone, with its sysroot C headers kept under `ports/posix/include/`.
+
+Part of POSIX was built and tested on ABI 46 immediately (Phase A), whereas multi-threading, `PT_TLS`, private copy-on-write file mappings and application helper spawning required kernel capabilities belonging to `KRN` (Phase B, `MC-12.3`: kept distinct, never stubbed as fake guarantees).
+
+## Plan
+
+### Directory boundary
+- Everything lives under `ports/posix/` (`ports/posix/Cargo.toml` producing `libmind_posix.a`, `ports/posix/include/` holding the freestanding C11/POSIX headers for `ports/toolchain/`, and `ports/posix/tests/`). Nothing enters `kernel/`, `libmind/`, `02_build.sh` or any OS service directory.
+
+### Phase A — Core C11 & single-thread POSIX over `libmind`
+1. **Process startup, environment and C runtime core:**
+   - `_start(info: &'static BootInfo, mailbox: *mut SyscallMailbox)` initializing `libmind::sys`, checking `ABI_VERSION`, parsing `mind::process::args()` into `argc`/`argv`, maintaining an in-process `environ` table (`getenv`, `setenv`, `unsetenv`), `errno`, `exit` / `_exit` (`SYSCALL_EXIT`) and `abort`.
+   - Pure-Rust `string.h`, `stdlib.h`, `stdio.h` buffered streams, `ctype.h`, `inttypes.h`, `math`.
+   - Large ELF images up to `IMAGE_MAX = 512 MiB` ([262-KRN-0292](../issues/262-KRN-0292-programs-larger-than-8-mib.md) step 1), stacks up to `STACK_MAX_BYTES = 8 MiB` via `PT_GNU_STACK` ([262-KRN-0164](262-KRN-0164-stacks-larger-than-64-kib.done)) and `.mind_request` memory quotas up to `1024 MiB`.
+2. **File descriptors and filesystem over `mind::fs` (`vfs.wit` 2.x):**
+   - Per-process descriptor table mapping `0`/`1`/`2` to console input/log (`SYSCALL_READ_INPUT` / `mind::process::log`) and `3..N` to `mind::fs::File`, `mind::fs::Dir`, sockets and in-process pipes/eventfds (`pipe`, `pipe2`).
+   - `open`, `openat`, `close`, `read`, `pread`, `write`, `pwrite`, `lseek`, `dup`, `dup2`, `fcntl` (`F_GETFL`/`F_SETFL`/`F_DUPFD_CLOEXEC`), `stat`, `fstat`, `ftruncate`, `mkdir`, `unlink`, `rmdir`, `rename`, `opendir`/`readdir`/`closedir`, and user-space `getcwd`/`chdir` prefixing relative paths within the granted VFS scope (`SLOT_FILE` / `SLOT_VFS` / `SLOT_STOREFS` / `SLOT_OWN`).
+3. **Heap and `mmap` subset over `mind::heap` and `mind::mem`:**
+   - `malloc`, `free`, `calloc`, `realloc`, `posix_memalign` backed by `mind::heap::Heap`.
+   - `mmap(MAP_ANONYMOUS | MAP_PRIVATE, PROT_READ | PROT_WRITE)` backed by `mind::mem::Pages` with user-space arena sub-allocation.
+   - Read-only `mmap(PROT_READ, MAP_PRIVATE | MAP_SHARED, fd, offset)` backed by `mind::fs::File::fill` (`vfs.wit` 2.4) into a detached, sealed `CAP_READ` memory object (`mind::mem::Mapping`, up to `256 MiB`).
+   - Any unsupported `mmap` flag (`PROT_WRITE | PROT_EXEC`, writable `MAP_SHARED` file write-back) fails explicitly with `ENOTSUP` / `EACCES`.
+4. **Clocks, timers and randomness:**
+   - `clock_gettime(CLOCK_MONOTONIC)` via `SYSCALL_CLOCK`; `clock_gettime(CLOCK_REALTIME)` and `gettimeofday` via `idl/rtc.wit` cached through `mind::wallclock::WallClock`; `nanosleep` / `usleep` via `SYSCALL_WAIT`; `getrandom` / `arc4random_buf` via `mind::random::fill` (`SYSCALL_RANDOM`, ABI 42).
+5. **Sockets and `poll` over `netstack` (`socket.wit` 2.x):**
+   - `socket(AF_INET, SOCK_STREAM | SOCK_DGRAM)`, `connect`, `bind`, `listen`, `accept`, `send`, `recv`, `sendto`, `recvfrom`, `shutdown`, `getsockopt`/`setsockopt` (non-blocking flags), `getaddrinfo` (`socket::resolve`, plus `socket::ask` when configured), and `poll` / `select` multiplexing in-process pipes and non-blocking `socket.wit` handles with bounded IPC/sleep waits.
+
+### Phase B — Multi-threading, `PT_TLS`, CoW `mmap` & package-scoped helpers (ABI 54+)
+1. **ELF `PT_TLS` and thread pointer (`FS.base` / `TPIDR_EL0`):** per-thread TLS block allocation from the ELF's `PT_TLS` template (`local-exec` TLS) and per-thread `#[thread_local]` `errno`, `__cxa_thread_atexit` destructors, and `pthread_key_create`.
+2. **Threads in one shared address space + `futex`:** `pthread_create`, `pthread_join`, `pthread_detach`, `pthread_mutex_*`, `pthread_cond_*`, `pthread_rwlock_*`, `pthread_once` over kernel threads sharing one virtual address space (`SYSCALL_THREAD_START` / `SYSCALL_THREAD_EXIT`) and 32-bit word wait/wake (`SYSCALL_FUTEX_WAIT` / `SYSCALL_FUTEX_WAKE`).
+3. **Expanded VM mappings (`262-KRN-0356` + `264-KRN-0357` `mprotect` / CoW):** raised block limits, `PROT_NONE` guard pages and `mprotect` (strictly W^X via `SYSCALL_MEM_PROTECT`), hardware 4 KiB CoW private file mappings (`File::read_sealed` + `Mapping::new_private`), `CAP_KIND_MEMORY`-backed `shm_open`/`shm_unlink`, and shared read-only ELF segments across instances.
+4. **Package-scoped helper spawning and capability-passing `socketpair`:** `<sys/mind_helper.h>` (`mind_spawn_helper`) starting only helper binaries named in the signed `MIND-APP-MANIFEST 2` package manifest via `loader.wit` `begin-helper`, passing attenuated IPC endpoints and `SCM_RIGHTS` file descriptors (`socketpair` + `mind_ipc_pair`), and collecting exit statuses via `waitpid` over `loader::watch` without `SLOT_CONTROL`. Ambient `fork`/`execve`/`posix_spawn` continue returning `ENOSYS` (`MC-3.11`, `MC-12.3`).
+
+## Acceptance criteria
+
+- [x] **Phase A (ABI 46):** `ports/posix/` builds `libmind_posix.a` for `x86_64-unknown-mind` and `aarch64-unknown-mind` with zero C/C++ in OS directories; single-threaded C11 (`posix_smoke.c`) and freestanding C++23 (`cxx23_smoke.cpp`) test binaries exercising file I/O, directory traversal, `malloc`/anonymous+read-only `mmap`, clocks, `getrandom`, pipes, `poll`/`select` and TCP sockets pass in QEMU on `x86_64` and `aarch64`.
+- [x] **Phase B (ABI 54..57):** multi-threaded C11, C++23 (`thread_local`, `std::thread`, `std::mutex`, `std::condition_variable`, `std::shared_mutex`) and Rust `std` (`-Z build-std` and `mind_std`) test programs, hardware CoW `MAP_PRIVATE` file `mmap` + W^X `mprotect` + `shm_open`, and package-scoped `<sys/mind_helper.h>` spawning + `socketpair`/`mind_ipc_pair` `SCM_RIGHTS` descriptor passing + `waitpid` pass in QEMU on `x86_64` and `aarch64` (`MC-12.1`).
+- [x] Every unimplemented or ambient-authority POSIX call (`fork`, `vfork`, `execve`, ambient `posix_spawn`, writable `MAP_SHARED` VFS file write-back, `PROT_WRITE | PROT_EXEC`) returns `ENOSYS` / `ENOTSUP` / `EACCES` explicitly — never silent success (`MC-12.3`).
+
+## Resolution
+
+Implemented and verified across Phase A ([650-DEV-0004](650-DEV-0004-cxx23-containers-and-mixed-rust-ffi.done), [650-DEV-0005](650-DEV-0005-setjmp-associative-stl-and-posix-helpers.done), [650-DEV-0006](650-DEV-0006-cmake-cross-toolchain-wchar-and-cxx23-streams.done)) and Phase B ([650-DEV-0018](650-DEV-0018-posix-abi54-threads-mmap-and-helpers.done)) in `ports/posix/` (`#![no_std]` + `alloc` first-party Rust over `libmind`, zero third-party code, zero C/C++ in OS directories):
+
+1. **C11 & POSIX Core Runtime (`ports/posix/src/{crt.rs,stdlib_c.rs,stdio_c.rs,format_c.rs,string_c.rs,ctype_c.rs,math_c.rs,wchar_c.rs,fd.rs,path_util.rs,pipe_buf.rs,time_c.rs,net_c.rs,setjmp_c.rs,signal_c.rs,getopt_c.rs,fnmatch_c.rs,dlfcn_c.rs,utsname_c.rs}`):**
+   - Process startup (`_start` -> `PT_TLS` `init_main` -> `.init_array` -> `main(argc, argv, envp)` -> per-thread `pthread_key` & `__cxa_thread_atexit` destructors -> LIFO `atexit`/`__cxa_atexit` -> stream flush -> `SYSCALL_EXIT`), thread-safe `environ`/`getenv`/`setenv`/`unsetenv`, 16-byte-aligned `malloc`/`calloc`/`realloc`/`free`/`posix_memalign`/`aligned_alloc`, thread-safe buffered `FILE` streams & `printf`/`scanf`, pure-Rust IEEE-754 `<math.h>` (including C99 `lround*`/`lrint*`/`modf*`/`fdim*`/`remainder*`/`nextafter*`), `<wchar.h>`/`<wctype.h>`/`<uchar.h>` UTF-8/16/32, ABI-exact `<setjmp.h>` (`x86_64` & `aarch64` GP+FP), `<signal.h>`, `getopt_long`, `fnmatch`, `realpath`/`mkstemp`/`tmpfile`, scoped VFS descriptors + pipes + advisory `fcntl` locks, `WallClock`/`SYSCALL_CLOCK` timers, `SYSCALL_RANDOM` entropy, `AF_INET` TCP/UDP + `AF_UNIX` `socketpair`/`sendmsg`/`recvmsg` + `poll`/`select`, and honest `<dlfcn.h>` static-PIE refusal (`MC-12.3`).
+2. **Phase-B `PT_TLS`, Preemptive `pthread`, CoW `mmap` / W^X `mprotect`, and Package Helpers (`ports/posix/src/{pthread_c.rs,errno_c.rs,cxx_rt.rs,mem_c.rs,arena.rs,helper_c.rs,sync_lock.rs}`, [650-DEV-0018](650-DEV-0018-posix-abi54-threads-mmap-and-helpers.done)):**
+   - Native ELF `PT_TLS` on `x86_64` (Variant II `FS.base`) and `aarch64` (Variant I `TPIDR_EL0`) for C `_Thread_local`, C++23 `thread_local`, Rust `#[thread_local]`, and thread-local `errno`.
+   - Preemptive `pthread_create`/`join`/`detach`/`exit` over `SYSCALL_THREAD_START`/`SYSCALL_THREAD_EXIT` and futex-backed `pthread_mutex_*`/`cond_*`/`rwlock_*`/`once` + `__cxa_guard_*` over `SYSCALL_FUTEX_WAIT`/`SYSCALL_FUTEX_WAKE`.
+   - Hardware 4 KiB CoW `MAP_PRIVATE` file `mmap` (`File::read_sealed` + `Mapping::new_private`), `ArenaManager` + direct slab `MAP_ANONYMOUS` past 64 blocks, `CAP_KIND_MEMORY`-backed `shm_open`/`shm_unlink`, `SCM_RIGHTS` FD transfer, and strict W^X `mprotect` (`SYSCALL_MEM_PROTECT`, refusing `PROT_WRITE | PROT_EXEC` with `EACCES`, `MC-3.3`).
+   - Attenuated signed-package helper spawning (`<sys/mind_helper.h>`: `mind_spawn_helper`, `mind_helper_kill`, `mind_ipc_pair`/`adopt`, `mind_shm_create`/`adopt`, and `waitpid` via `loader::watch` without `SLOT_CONTROL`) over `loader.wit` `begin-helper` with zero ambient capabilities (`MC-3.1`, `MC-3.4`, `MC-3.13`), while `fork`/`vfork`/`execve`/ambient `posix_spawn` explicitly return `ENOSYS` (`MC-3.11`, `MC-12.3`).
+3. **Verification Evidence (`MC-12.1`, `MC-12.2`):**
+   - Verified by `tests/ports_boundary_host.rs`, `tests/posix_host.rs` (including on `x32-128` under CMake 3.22.1 + Clang 14.0.0), and 4-CPU QEMU `--suites posix,ladybird,ladybird_kernel` on both `x86_64` (`OVMF.fd`) and `aarch64` (`AAVMF_CODE.fd`) with zero faults and full kernel heap reclamation.
+
+## Related
+
+[650](../issues/650-building-on-the-target.md), [650-DEV-0003](../issues/650-DEV-0003-cross-toolchain-and-std-target.md), [650-DEV-0004](650-DEV-0004-cxx23-containers-and-mixed-rust-ffi.done), [650-DEV-0005](650-DEV-0005-setjmp-associative-stl-and-posix-helpers.done), [650-DEV-0006](650-DEV-0006-cmake-cross-toolchain-wchar-and-cxx23-streams.done), [650-DEV-0018](650-DEV-0018-posix-abi54-threads-mmap-and-helpers.done), [264](../issues/264-ladybird-on-mind-core-a-port-kept-outside-the-os.md), [650-KRN-0354](650-KRN-0354-elf-tls-and-the-thread-pointer.done), [650-KRN-0355](650-KRN-0355-threads-in-one-address-space-and-a-wait-on-a-word.done), [262-KRN-0356](262-KRN-0356-large-images-shared-and-in-pieces.done), [264-KRN-0357](264-KRN-0357-more-mappings-private-file-mappings-and-protections.done), [264-KRN-0358](264-KRN-0358-a-packages-own-helper-programs.done), [requests-KRN.md](../issues/requests-KRN.md).
