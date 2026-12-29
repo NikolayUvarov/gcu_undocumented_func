@@ -4,7 +4,7 @@
 tracks the driver work. The results below apply to one enrolled handset,
 SD handoff 56, the UZ channel 8 profile and the identified signed slots.
 The station branch and card are ahead of main. USB supplied power during
-the pauses. Only the host relay stopped.
+the earlier relay pauses. B149 started with USB physically unplugged.
 
 ## B119 over Wi-Fi, 2026-12-22 UTC
 
@@ -61,3 +61,33 @@ The separate block store reported 3,826 blocks, 261,446 of 262,144 sectors,
 CORRUPT=5 and DAMAGED=9. The last two counters match the previous
 [observations](poco-c40-retention.md). No scrub or pin removal was performed.
 Reported to EFF and STO as 06163d102 and 3e26eb601 on internal-dev-messages.
+
+## B149 with USB unplugged, 2026-12-29
+
+The operator removed USB on paired A148 before a wireless update to
+B149 (`c81d19082`). The before and after Effector rings have SHA-256
+`0243ce83c0cf8ee60026ab7884cf4b6b27de367955790b357cad2ab289688432`
+and `db9c4c3051c302bbe52ee3a25ccba0d67d7242c7164a8104506b388e59069292`.
+The source boot had an explicit USB link-down event. B149 did not.
+The earlier host verifier stopped at the trial heartbeat even though
+Effector returned success and the fresh ring confirmed B with fallback A.
+
+In `usb_serial/src/usb_net.rs` at the paired commit, `serve` starts
+with the link down and reports changes and resets. A boot with neither
+can emit only the ACM startup line. In `init/src/main.rs` the USB Ethernet
+handoff precedes the driver. Its initial off state alone cannot say
+whether the link came up later. The independent counters in
+`netstack/src/sends.rs` count frames per outcome. A taken frame wins
+even if the last sampled link was down.
+
+| Uptime (s) | Observation on B149 |
+| --- | --- |
+| 0.037–0.211 | Verified launch, USB Ethernet off, driver started and ACM announced. |
+| 2.300–2.339 | Network stack started and card 0 ready. |
+| 15.874–16.709 | Station confirmed its peer and both keys. Card 2 acquired a DHCP lease and became the default. |
+| 24.903–27.321 | Effector accepted the trial heartbeat. The updater reported confirmation on disk. |
+| 60.044 and 120.356 | In each interval card 0 recorded six sends with link down and zero taken, refused or unanswered. |
+
+This evidence applies to the unbroken boot log and the reported default
+route. It cannot identify every packet or detect a cable that never
+established a data link. The access point stayed available.
