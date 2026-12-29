@@ -556,3 +556,7 @@ changes, including event routing, password visibility and scan behavior.
 - **Configuration reported:** MIND Hub web interface (`https://mindcore-hub.qublo.org`, `hub-api 3`).
 - **Problem:** The web sign-in page and new-request entry interface are visually sparse and hard to scan, with unstyled form inputs and minimal guidance on code entry, request categories, character bounds, and visibility options.
 - **Numbered:** Taken directly as [100003-APP-0400](100003-APP-0400-mind-hub-web-sign-in-and-request-form-ux.md) (in the `0400+` block, together with the maintainer's 30-minute code lifetime request above) at the maintainer's explicit instruction of 2026-12-29.
+
+## 2026-12-29 — MOB requests review of the touch desktop and pinned backgrounds
+
+The maintainer delegated this wm change to MOB on a separate branch. Please review [100005-MOB-0097](100005-MOB-0097-poco-desktop.md) on `codex/100005-MOB-0097-poco-desktop`, especially clipping, keyboard navigation, persisted shortcut names and the compositor. Please coordinate integration with the pending APP changes. The paired SD56 updater observation belongs only to the bench branch.

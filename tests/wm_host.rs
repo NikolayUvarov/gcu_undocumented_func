@@ -1253,11 +1253,11 @@ fn the_aquarium_is_configured_drawn_under_the_information_and_freed() {
     assert_eq!(rows[1..6].iter().map(|r| r.0).collect::<Vec<_>>(), SCENE_ROWS);
     assert!(rows[1].1.contains("< aquarium >") && rows[5].1.contains("< on >  a new reef at each start") && rows[18].1.contains("< 10 a second >"), "{:?}", rows);
     let names = |config: &Config, page: usize| page_rows(config, page).iter().map(|&r| settings::row_name(config, r)).collect::<Vec<_>>();
-    assert_eq!(names(&chosen, PICTURE), ["Picture", "Fish", "Scene light", "Water", "Sand", "Palette", "Fish at most", "Beams", "Detail"]);
+    assert_eq!(names(&chosen, PICTURE), ["Picture", "Fish", "Scene light", "Water", "Sand", "Palette", "Fish at most", "Beams", "Detail", "Icon fade"]);
     assert_eq!(names(&chosen, MOTION), ["Motion", "Camera", "Animation", "Frames", "Fish brain", "Runs on", "Decisions", "Budget", "Steering", "Horizon"]);
     let over = ["Brightness", "Time", "Seconds", "Time size", "Date", "CPU load", "Free memory", "Battery", "Network", "Text size", "Place", "Face"];
     assert_eq!((names(&chosen, TIME), names(&combined, TIME)), (Vec::from(over), Vec::from(over)));
-    assert_eq!((names(&combined, PICTURE), names(&combined, MOTION)), (vec!["Picture", "Image file", "Pattern", "Contrast", "Complexity"], vec!["Speed", "Frames"]));
+    assert_eq!((names(&combined, PICTURE), names(&combined, MOTION)), (vec!["Picture", "Image file", "Pattern", "Contrast", "Complexity", "Icon fade"], vec!["Speed", "Frames"]));
     // Every row on one of the three pages, once.
     for config in [&chosen, &combined] {
         let mut all: Vec<usize> = [PICTURE, TIME, MOTION].iter().flat_map(|&p| page_rows(config, p)).collect();
@@ -1310,12 +1310,12 @@ fn the_aquarium_is_configured_drawn_under_the_information_and_freed() {
     // The fish's intelligence (000-APP-0174) and the tilt on the motion's page, the colours and the workload on the
     // picture's; each key of its own.
     use settings::{row_count, COLOUR_ROWS, HORIZON_ROW, MIND_ROW, MIND_ROWS, ROWS, STEER_ROW, STEER_ROWS, WATER_ROW, WORK_ROW, WORK_ROWS};
-    assert_eq!((row_count(&travel, PICTURE), row_count(&travel, TIME), row_count(&travel, MOTION), row_count(&Config::default(), MOTION)), (9, 12, 10, 2));
+    assert_eq!((row_count(&travel, PICTURE), row_count(&travel, TIME), row_count(&travel, MOTION), row_count(&Config::default(), MOTION)), (10, 12, 10, 2));
     let rows = s.rows(&travel);
-    assert_eq!(rows.len(), ROWS.len() + COLOUR_ROWS.len() + MIND_ROWS.len() + WORK_ROWS.len() + STEER_ROWS.len());
+    assert_eq!(rows.len(), ROWS.len() + COLOUR_ROWS.len() + MIND_ROWS.len() + WORK_ROWS.len() + STEER_ROWS.len() + 1);
     assert_eq!(rows[MIND_ROW..WORK_ROW].iter().map(|r| r.0).collect::<Vec<_>>(), MIND_ROWS);
     assert_eq!(rows[WORK_ROW..STEER_ROW].iter().map(|r| r.0).collect::<Vec<_>>(), WORK_ROWS);
-    assert_eq!(rows[STEER_ROW..].iter().map(|r| r.0).collect::<Vec<_>>(), STEER_ROWS);
+    assert_eq!(rows[STEER_ROW..=HORIZON_ROW].iter().map(|r| r.0).collect::<Vec<_>>(), STEER_ROWS);
     // The water's and the sand's colours (000-APP-0175), each a box of its own.
     assert_eq!(rows[WATER_ROW..MIND_ROW].iter().map(|r| (r.0, r.1.as_str())).collect::<Vec<_>>(),
                [("Water", "[x]  the water's blues"), ("Sand", "[x]  the sea floor's sand colour"), ("Palette", "< bright >  deeper water between the beams")]);
@@ -1383,6 +1383,8 @@ fn the_aquarium_is_configured_drawn_under_the_information_and_freed() {
     assert_eq!((s.page, s.on_pages), (PICTURE, true));
     s.key(key(KEY_ENTER), &travel);
     for _ in 0..30 { s.key(key(KEY_DOWN), &travel); }
+    assert_eq!(settings::row_name(&travel, s.row), "Icon fade");
+    s.key(key(KEY_UP), &travel);
     assert_eq!((s.row, settings::row_name(&travel, s.row)), (settings::WORK_ROW + 2, "Detail"));
     assert_eq!(s.rows(&travel)[settings::WORK_ROW + 2].1, "< normal >  a point for each cell a fish covers");
     let Outcome::Changed(high) = s.key(key(KEY_RIGHT), &travel) else { panic!("detail") };
@@ -5598,4 +5600,204 @@ fn a_program_may_ask_before_its_window_closes() {
     // One that wm did not close asks nothing, whatever it writes.
     let mut one = Closing::No;
     for state in [STATE_ASKS, STATE_CLOSE, STATE_ASKS, 77, STATE_SHOWN] { assert_eq!((one.step(state, 9000, true), one), (None, Closing::No)); }
+}
+
+#[test]
+fn settings_tabs_match_every_drawn_cell_and_dismiss_works_by_touch() {
+    use settings::{layout, Outcome, Settings, PAGES};
+    let config = background::Config::default();
+    for cols in 40..=85 {
+        let l = layout((cols, 51));
+        for i in 0..PAGES.len() {
+            let (x, y, w) = l.page_at(i);
+            for col in x..x + w { assert_eq!(l.page_of(col, y), Some(i), "{cols} columns, cell {col}"); }
+            if i % l.columns == l.columns - 1 { assert_eq!(x + w, l.pages.right()); }
+        }
+    }
+    for (cols, rows) in [(40, 20), (45, 51), (103, 22), (160, 50)] {
+        let mut s = Settings::new(&config, (cols, rows));
+        let l = s.layout();
+        let button = l.dismiss();
+        assert!(button.y >= l.page.bottom() && button.right() <= l.window.inner().right());
+        let mut cells = vec![Cell::BLANK; cols * rows];
+        let mut grid = Grid::new(&mut cells, cols, rows);
+        s.draw(&mut grid, &DARK, &config);
+        let label = |grid: &Grid<'_>| (button.x..button.right()).map(|x| grid.get(x, button.y).ch).collect::<String>();
+        assert!(label(&grid).contains("Close"));
+        let (x, y) = (button.right() - 1, button.bottom() - 1);
+        s.press(x, y);
+        assert_eq!(s.release(x - settings::SWIPE, y, &config), Outcome::Stay);
+        s.key(key(KEY_ENTER), &config);
+        s.key(key(KEY_DOWN), &config);
+        s.key(key(KEY_ENTER), &config);
+        assert!(s.browser.is_some());
+        s.draw(&mut grid, &DARK, &config);
+        assert!(label(&grid).contains("Back"));
+        assert_eq!(s.click(x, y, &config), Outcome::Stay);
+        assert!(s.browser.is_none());
+        s.press(x, y);
+        assert_eq!(s.release(x, y, &config), Outcome::Close);
+    }
+}
+
+#[test]
+fn settings_icon_fade_steps_on_both_pictures_by_key_and_touch() {
+    use settings::{page_rows, Outcome, Settings, PICTURE};
+    for picture in [background::Picture::Abstract, background::Picture::Aquarium] {
+        for (cols, rows) in [(40, 20), (45, 51), (103, 22), (160, 50)] {
+            let mut c = background::Config { picture: picture.clone(), ..Default::default() };
+            let mut s = Settings::new(&c, (cols, rows));
+            let ids = page_rows(&c, PICTURE);
+            s.key(key(KEY_ENTER), &c);
+            for _ in 1..ids.len() { s.key(key(KEY_DOWN), &c); }
+            assert_eq!(Some(&s.row), ids.last());
+            assert_eq!(settings::row_name(&c, s.row), "Icon fade");
+            assert_eq!(c.icon_transparency, 0);
+            assert_eq!(s.key(key(KEY_LEFT), &c), Outcome::Stay);
+            for value in [25, 50, 75, 100] {
+                let Outcome::Changed(next) = s.key(key(KEY_RIGHT), &c) else { panic!("missing step {value}") };
+                c.icon_transparency = value;
+                assert_eq!(next, c);
+            }
+            assert_eq!(s.key(key(KEY_RIGHT), &c), Outcome::Stay);
+            let l = s.layout();
+            let y = l.page.y + ids.len().min(l.rows_shown());
+            let x = l.page.x + 12;
+            let mut cells = vec![Cell::BLANK; cols * rows];
+            let mut grid = Grid::new(&mut cells, cols, rows);
+            s.draw(&mut grid, &DARK, &c);
+            let line: String = (l.page.x..l.page.right()).map(|col| grid.get(col, y).ch).collect();
+            assert!(line.starts_with("Icon fade   < 100% >"), "{line}");
+            assert_eq!(grid.get(x, y).style, DARK.selected);
+            let Outcome::Changed(lower) = s.click(x, y, &c) else { panic!("left arrow") };
+            assert_eq!(lower.icon_transparency, 75);
+            s.press(x, y);
+            assert_eq!(s.release(x + settings::SWIPE, y, &lower), Outcome::Changed(c.clone()));
+            let Outcome::Changed(first) = s.key(key(KEY_ENTER), &c) else { panic!("wrap") };
+            assert_eq!(first.icon_transparency, 0);
+        }
+    }
+}
+
+#[test]
+fn background_presets_in_the_programs_menu_apply_without_a_shell() {
+    use background::Preset;
+    let mut wm = Wm::new(120, 40);
+    wm.programs = menu::with_backgrounds(menu::with_shell(catalogue(&programs(true))));
+    for (index, preset) in [Preset::Aquarium, Preset::Text, Preset::Blobs].iter().copied().enumerate() {
+        wm.key(alt_char('p'));
+        wm.key(key(KEY_UP));
+        wm.key(key(KEY_RIGHT));
+        for _ in 0..index { wm.key(key(KEY_DOWN)); }
+        assert!(wm.status().contains("MENU=Backgrounds>"), "{}", wm.status());
+        let mut expected = wm.background.clone();
+        expected.apply_preset(preset);
+        assert_eq!(wm.key(key(KEY_ENTER)), Action::Settings(expected.clone()));
+        assert_eq!(wm.background, expected);
+        assert!(matches!(wm.mode, Mode::Normal));
+    }
+}
+
+#[test]
+fn a_background_applied_by_touch_or_pinned_then_reloaded_and_removed() {
+    use background::{Config, Preset};
+    let mut wm = Wm::new(45, 51);
+    (wm.scale, wm.touch) = (200, true);
+    wm.programs = menu::with_backgrounds(Vec::new());
+    let entry = |wm: &Wm, index| {
+        let Mode::Launcher(open) = &wm.mode else { panic!("{}", wm.status()) };
+        open.entry(&open.layout_keys(wm.launcher_area(), wm.cell(), true), index).unwrap()
+    };
+    let touch = |wm: &mut Wm, r: Rect, hold: bool| {
+        wm.now += 100;
+        wm.pointer(r.x + 1, r.y + 1, 1, 0);
+        if hold { wm.now += launcher::HOLD_MS; assert!(wm.tick()); }
+        wm.pointer(r.x + 1, r.y + 1, 0, 0)
+    };
+    let backgrounds = |wm: &mut Wm| {
+        wm.open_launcher();
+        let group = entry(wm, 0);
+        touch(wm, group, false);
+        assert!(wm.status().contains("LAUNCHER=Backgrounds"), "{}", wm.status());
+    };
+    backgrounds(&mut wm);
+    let text = entry(&wm, 1);
+    let mut expected = wm.background.clone();
+    expected.apply_preset(Preset::Text);
+    assert_eq!(touch(&mut wm, text, false), Action::Settings(expected.clone()));
+    for index in 0..3 {
+        backgrounds(&mut wm);
+        let row = entry(&wm, index);
+        let Action::Pinned(config, _) = touch(&mut wm, row, true) else { panic!("{}", wm.status()) };
+        expected.shortcuts = config.shortcuts.clone();
+        assert_eq!(config, expected, "holding a shortcut must not apply the preset");
+    }
+    let (config, errors) = Config::parse(&wm.background.format());
+    assert!(errors.is_empty(), "{:?}", errors);
+    assert_eq!(config.shortcuts, expected.shortcuts);
+    wm.background = config;
+    assert_eq!(shortcuts::format(&wm.background.shortcuts), "Aqua+tilt: @background/aquarium, Text: @background/text, Blobs: @background/blobs");
+    for (index, preset) in [Preset::Aquarium, Preset::Text, Preset::Blobs].iter().copied().enumerate() {
+        let tile = wm.tiles()[index];
+        let mut applied = wm.background.clone();
+        applied.apply_preset(preset);
+        assert_eq!(touch(&mut wm, tile, false), Action::Settings(applied));
+        assert_eq!(wm.background.shortcuts, expected.shortcuts);
+    }
+    let tile = wm.tiles()[1];
+    touch(&mut wm, tile, true);
+    assert!(matches!(wm.mode, Mode::Unpin { index: 1, .. }));
+    let (_, remove, _) = shortcuts::offer_rects(wm.launcher_area(), wm.cell());
+    assert!(matches!(wm.pointer(remove.x + 1, remove.y + 1, 1, 0), Action::Pinned(..)));
+    expected.shortcuts.remove(1);
+    assert_eq!(wm.background.shortcuts, expected.shortcuts);
+}
+
+#[test]
+fn a_background_shortcut_never_runs_a_program_named_like_it() {
+    let root = menu::with_backgrounds(vec![Item::program("Text", "editor")]);
+    let mut list = Vec::new();
+    shortcuts::pin(&mut list, &root[0]).unwrap();
+    shortcuts::pin(&mut list, &root[1].children[1]).unwrap();
+    assert!(shortcuts::pin(&mut list, &root[1].children[1]).is_err());
+    assert_eq!(shortcuts::find(&root, &list[0]), Some(&root[0]));
+    assert_eq!(shortcuts::find(&root, &list[1]), Some(&root[1].children[1]));
+    assert_eq!(shortcuts::find(&root[..1], &list[1]), None);
+    assert_eq!(shortcuts::find(&root[1..], &list[0]), None);
+}
+
+#[test]
+fn icon_fade_keeps_captions_and_press_feedback_and_round_trips() {
+    use background::{Config, Preset};
+    assert_eq!(shortcuts::tint(0xffffff, 0), 0x24405c);
+    assert_eq!(shortcuts::tint(0x000000, 50), 0x12202e);
+    assert_eq!(shortcuts::tint(0xab1234, 100), 0xab1234);
+    assert!(!Config::parse("icon-transparency = 17\n").1.is_empty());
+    let mut wm = Wm::new(45, 51);
+    (wm.scale, wm.touch, wm.desk.background) = (200, true, true);
+    wm.programs = menu::with_backgrounds(Vec::new());
+    wm.background.apply_preset(Preset::Aquarium);
+    shortcuts::pin(&mut wm.background.shortcuts, &wm.programs[0].children[1]).unwrap();
+    let r = wm.tiles()[0];
+    let mut cells = vec![Cell::BLANK; 45 * 51];
+    let mut grid = Grid::new(&mut cells, 45, 51);
+    for fade in [0, 25, 50, 75, 100] {
+        wm.background.icon_transparency = fade;
+        let (loaded, why) = Config::parse(&wm.background.format());
+        assert!(why.is_empty(), "{why:?}");
+        assert_eq!(loaded, wm.background);
+        wm.draw(&mut grid, &DARK, &mut |_, _, _| None, None);
+        let label: String = (r.x..r.right()).map(|x| grid.get(x, r.y + (r.h - 1) / 2).ch).collect();
+        assert_eq!(label.trim(), "Text");
+        let corner = grid.get(r.x, r.y);
+        match fade {
+            0 => assert_eq!(corner.style, tui::Style::new(0xffffff, 0x24405c)),
+            100 => assert_eq!(corner, desk::BACKGROUND),
+            _ => assert_eq!(corner, shortcuts::GLASS),
+        }
+    }
+    wm.pointer(r.x, r.y, 1, 0);
+    wm.draw(&mut grid, &DARK, &mut |_, _, _| None, None);
+    assert_eq!(grid.get(r.x, r.y).style.bg, 0x4a7aa8);
+    assert!(matches!(wm.pointer(r.x, r.y, 0, 0), Action::Settings(config) if config.icon_transparency == 100 && config.contrast == 0));
 }

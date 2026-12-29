@@ -2,6 +2,7 @@
 //! by category; a category's programs open beside it when the mouse is on it or Right is pressed; a click or Enter on
 //! a program starts it in a window. A level taller than the screen shows the page of its highlighted item, ▲ and ▼ on
 //! its frame turning the pages (100005-APP-0212). No system calls: tests/wm_host.rs.
+use crate::background::Preset;
 use crate::keys::{Code, Key};
 use crate::tui::{Grid, Line, Rect, Style, Theme};
 use alloc::format;
@@ -9,16 +10,25 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
-/// An entry: a program to start (`command`), a submenu (`children`), or neither, with what Enter or a click on it
-/// tells the user (`why`, 000-APP-0056).
+/// A program to start, a built-in background, a submenu or a note.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Item { pub label: String, pub command: Option<String>, pub children: Vec<Item>, pub why: Option<String> }
+pub struct Item { pub label: String, pub command: Option<String>, pub preset: Option<Preset>, pub children: Vec<Item>, pub why: Option<String> }
 
 impl Item {
-    pub fn program(label: &str, command: &str) -> Self { Self { label: String::from(label), command: Some(String::from(command)), children: Vec::new(), why: None } }
-    pub fn submenu(label: &str, children: Vec<Item>) -> Self { Self { label: String::from(label), command: None, children, why: None } }
+    pub fn program(label: &str, command: &str) -> Self { Self { label: String::from(label), command: Some(String::from(command)), preset: None, children: Vec::new(), why: None } }
+    pub fn submenu(label: &str, children: Vec<Item>) -> Self { Self { label: String::from(label), command: None, preset: None, children, why: None } }
     /// An entry that starts nothing: Enter or a click on it says `why`.
-    pub fn note(label: &str, why: &str) -> Self { Self { label: String::from(label), command: None, children: Vec::new(), why: Some(String::from(why)) } }
+    pub fn note(label: &str, why: &str) -> Self { Self { label: String::from(label), command: None, preset: None, children: Vec::new(), why: Some(String::from(why)) } }
+}
+
+/// A preset is always a wm action, including on a desk with no shell (100005-MOB-0097).
+pub fn with_backgrounds(mut menu: Vec<Item>) -> Vec<Item> {
+    let choices = [("Aquarium + tilt", Preset::Aquarium), ("Text", Preset::Text), ("Blobs fast", Preset::Blobs)];
+    let items = choices.into_iter().map(|(label, preset)| Item {
+        label: String::from(label), command: None, preset: Some(preset), children: Vec::new(), why: None,
+    }).collect();
+    menu.push(Item::submenu("Backgrounds", items));
+    menu
 }
 
 /// How a program runs, from what it asks its launcher for.
@@ -92,15 +102,19 @@ pub fn catalogue(programs: &[(String, Kind)]) -> Vec<Item> {
     menu
 }
 
-// What an entry that starts nothing tells the user.
-fn say(item: &Item) -> Outcome { Outcome::Say(item.why.clone().unwrap_or_else(|| format!("\"{}\" starts nothing", item.label))) }
+// A menu leaf never sends a background selection to a process.
+fn select(item: &Item) -> Outcome {
+    if let Some(preset) = item.preset { return Outcome::Background(preset); }
+    if let Some(command) = &item.command { return Outcome::Run(command.clone()); }
+    Outcome::Say(item.why.clone().unwrap_or_else(|| format!("\"{}\" starts nothing", item.label)))
+}
 
 /// No item of a level is highlighted.
 pub const NONE: usize = usize::MAX;
 
 /// What the menu did with an event: `Say` closes it with a line for the status line (an entry that starts nothing).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Outcome { Stay, Close, Run(String), Say(String) }
+pub enum Outcome { Stay, Close, Run(String), Background(Preset), Say(String) }
 
 /// An open menu: where it was opened and the highlighted item of each open level; level k + 1 lists the children of
 /// level k's highlighted item.
@@ -188,7 +202,7 @@ impl Menu {
             Some((level, index)) => {
                 self.highlight(root, level, index);
                 let item = &self.items(root, level)[index];
-                match &item.command { Some(command) if pressed => Outcome::Run(command.clone()), None if pressed && item.children.is_empty() => say(item), _ => Outcome::Stay }
+                if pressed && item.children.is_empty() { select(item) } else { Outcome::Stay }
             }
             None if pressed && !self.rects(root, cols, rows).iter().any(|r| r.contains(x, y)) => Outcome::Close,
             None => Outcome::Stay,
@@ -208,9 +222,8 @@ impl Menu {
             }
             Code::Right | Code::Enter if current != NONE => {
                 let item = &self.items(root, level)[current];
-                if let (Some(command), Code::Enter) = (&item.command, key.code()) { return Outcome::Run(command.clone()); }
                 if !item.children.is_empty() { self.levels.push(0); }
-                else if item.command.is_none() && key.code() == Code::Enter { return say(item); }
+                else if key.code() == Code::Enter { return select(item); }
             }
             Code::Left | Code::Esc => {
                 if level == 0 { return Outcome::Close; }
@@ -229,7 +242,7 @@ impl Menu {
             let inner = r.inner();
             let (items, first) = (self.items(root, level), self.first(level, inner.h));
             for (index, item) in items.iter().enumerate().skip(first).take(inner.h) {
-                let style = if self.levels[level] == index { theme.selected } else if item.command.is_none() && item.children.is_empty() { Style::new(theme.dim.fg, theme.dialog.bg) } else { theme.dialog };
+                let style = if self.levels[level] == index { theme.selected } else if item.why.is_some() { Style::new(theme.dim.fg, theme.dialog.bg) } else { theme.dialog };
                 let y = inner.y + index - first;
                 grid.text_padded(inner.x, y, &format!(" {}", item.label), inner.w, style);
                 if !item.children.is_empty() { grid.put(inner.right().saturating_sub(1), y, '►', style); }

@@ -1135,11 +1135,18 @@ impl Wm {
         }
     }
 
+    fn choose_background(&mut self, preset: crate::background::Preset) -> Action {
+        self.mode = Mode::Normal;
+        self.background.apply_preset(preset);
+        Action::Settings(self.background.clone())
+    }
+
     // What the launcher's outcome does: a program pinned closes it, so that the desk shows the new shortcut.
     fn launched(&mut self, outcome: launcher::Outcome) -> Action {
         match outcome {
             launcher::Outcome::Stay => Action::Redraw,
             launcher::Outcome::Close => { self.mode = Mode::Normal; Action::Redraw }
+            launcher::Outcome::Background(preset) => self.choose_background(preset),
             launcher::Outcome::Run(command) => { self.mode = Mode::Normal; Action::Run(command) }
             launcher::Outcome::Say(text) => { self.notice = Some(text); Action::Redraw }
             launcher::Outcome::Keys => { self.show_keyboard(false); Action::Redraw }
@@ -1156,7 +1163,9 @@ impl Wm {
     // Shortcut `index` started: the program as the catalogue has it now, or why it is not there.
     fn start_shortcut(&mut self, index: usize) -> Action {
         let Some(s) = self.background.shortcuts.get(index) else { return Action::Redraw };
-        match shortcuts::find(&self.programs, s).and_then(|item| item.command.clone()) {
+        let item = shortcuts::find(&self.programs, s);
+        if let Some(preset) = item.and_then(|item| item.preset) { return self.choose_background(preset); }
+        match item.and_then(|item| item.command.clone()) {
             Some(command) => Action::Run(command),
             None => { self.notice = Some(format!("{} is not among the programs now: hold its shortcut to remove it", s.label)); Action::Redraw }
         }
@@ -1218,6 +1227,7 @@ impl Wm {
                 return match open.key(&self.programs, key) {
                     menu::Outcome::Stay => Action::Redraw,
                     menu::Outcome::Close => { self.mode = Mode::Normal; Action::Redraw }
+                    menu::Outcome::Background(preset) => self.choose_background(preset),
                     menu::Outcome::Run(command) => { self.mode = Mode::Normal; Action::Run(command) }
                     menu::Outcome::Say(text) => { self.mode = Mode::Normal; self.notice = Some(text); Action::Redraw }
                 };
@@ -1473,6 +1483,7 @@ impl Wm {
             return match open.pointer(&self.programs, view.w, view.h, lx, ly, pressed || other_pressed) {
                 menu::Outcome::Stay => Action::Redraw,
                 menu::Outcome::Close => { self.mode = Mode::Normal; Action::Redraw }
+                menu::Outcome::Background(preset) => self.choose_background(preset),
                 menu::Outcome::Run(command) => { self.mode = Mode::Normal; Action::Run(command) }
                 menu::Outcome::Say(text) => { self.mode = Mode::Normal; self.notice = Some(text); Action::Redraw }
             };
@@ -1868,7 +1879,19 @@ impl Wm {
             shortcuts::draw(&mut tile, &self.programs, &self.background.shortcuts[index..=index], &[Rect::new(0, 0, r.w, r.h)], lit.filter(|l| l.0 == index).map(|l| (0, l.1)));
             for (i, c) in cells.iter().enumerate() {
                 let (x, y) = (r.x + i % r.w, r.y + i / r.w);
-                if self.desk.hit(x, y) == Hit::Desktop { grid.put(x, y, c.ch, c.style); }
+                if self.desk.hit(x, y) != Hit::Desktop { continue; }
+                let fade = self.background.icon_transparency;
+                // The caption and press feedback stay legible even on a bright moving reef.
+                if fade == 0 || lit.map(|l| l.0) == Some(index) || i / r.w == r.h.saturating_sub(1) / 2 {
+                    grid.put(x, y, c.ch, c.style);
+                } else if fade < 100 {
+                    if self.desk.background {
+                        grid.put(x, y, shortcuts::GLASS.ch, shortcuts::GLASS.style);
+                    } else {
+                        let under = grid.get(x, y);
+                        grid.put(x, y, under.ch, Style::new(shortcuts::tint(under.style.fg, fade), shortcuts::tint(under.style.bg, fade)));
+                    }
+                }
             }
         }
         if let Some(r) = self.icon() { launcher::draw_icon(grid, r); }

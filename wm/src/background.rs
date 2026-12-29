@@ -94,6 +94,8 @@ pub struct Config {
     pub touch: crate::launcher::Touch,
     /// The programs pinned to the desk (100005-APP-0203).
     pub shortcuts: Vec<crate::shortcuts::Shortcut>,
+    /// The share of the wallpaper visible through an idle shortcut, in percent.
+    pub icon_transparency: u8,
     /// wm's bars, windows and controls kept clear of the notch and the rounded corners (100005-APP-0198): on by default,
     /// with the board's safe area or `safe_insets`.
     pub safe_area: bool,
@@ -109,12 +111,59 @@ impl Default for Config {
     fn default() -> Self {
         Self { picture: Picture::Abstract, pattern: Pattern::Waves, speed: 1, contrast: 20, complexity: 2, info: 30, time: true, date: true, cpu: true, memory: true, net: false, place: Place::BottomRight,
                battery: false, seconds: true, time_size: 100, text_size: 100, face: Face::Digital, scale: None, pointer: None, pointer_colour: 0, frame_ms: None,
-               aquarium: aquarium::Settings::default(), desk: Lend::Auto, desktop: false, touch: crate::launcher::Touch::Auto, shortcuts: Vec::new(),
+               aquarium: aquarium::Settings::default(), desk: Lend::Auto, desktop: false, touch: crate::launcher::Touch::Auto, shortcuts: Vec::new(), icon_transparency: 0,
                safe_area: true, safe_insets: None, whole: Vec::new() }
     }
 }
 
+/// Built-in wallpaper actions. They change the existing configuration without launching another program.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Preset { Aquarium, Text, Blobs }
+
 impl Config {
+    pub fn apply_preset(&mut self, preset: Preset) {
+        match preset {
+            Preset::Aquarium => {
+                self.picture = Picture::Aquarium;
+                let a = &mut self.aquarium;
+                a.motion = aquarium::Motion::FishEye;
+                a.follow = aquarium::Follow::Auto;
+                a.steer = aquarium::Steering::Forward;
+                a.horizon = aquarium::Horizon::Level;
+                a.paused = false;
+                if a.speed == 0 { a.speed = 5; }
+                if a.fish_cap == Some(0) { a.fish_cap = Some(8); }
+                a.water = true;
+                a.sand = true;
+                a.beams = 100;
+                a.brightness = 90;
+                a.detail = aquarium::Detail::High;
+            }
+            Preset::Text => {
+                self.picture = Picture::Abstract;
+                self.pattern = Pattern::Waves;
+                self.speed = 1;
+                self.contrast = 0;
+                self.face = Face::Digital;
+                self.time = true;
+                self.date = true;
+                self.cpu = true;
+                self.memory = true;
+                self.net = true;
+                self.info = 75;
+                self.place = Place::BottomRight;
+            }
+            Preset::Blobs => {
+                self.picture = Picture::Abstract;
+                self.pattern = Pattern::Blobs;
+                self.speed = SPEED.1;
+                self.frame_ms = None;
+                self.contrast = 40;
+                self.complexity = 3;
+            }
+        }
+    }
+
     /// Defaults for a POCO with no saved configuration (100005-KRN-0385).
     pub fn phone_defaults() -> Self {
         let aquarium = aquarium::Settings {
@@ -328,6 +377,10 @@ impl Config {
                         Some(edges) => config.safe_insets = edges,
                         None => wrong("safe-insets is auto or five numbers of pixels: top right bottom left radius"),
                     },
+                    "icon-transparency" => match number(value, (0, 100)) {
+                        Some(n) if n % 25 == 0 => config.icon_transparency = n,
+                        _ => wrong("icon-transparency is 0, 25, 50, 75 or 100"),
+                    },
                     "shortcuts" => match crate::shortcuts::parse(value) {
                         Ok(list) => config.shortcuts = list,
                         Err(why) => wrong(&why),
@@ -406,7 +459,7 @@ impl Config {
                  aquarium-animation = {}\naquarium-seed = {}\naquarium-follow = {}\naquarium-showcase-anemone = {}\naquarium-showcase-travel = {}\n\
                  aquarium-showcase-fish = {}\naquarium-showcase-blend = {}\naquarium-intelligence = {}\naquarium-brain = {}\n\
                  aquarium-brain-rate = {}\naquarium-brain-budget = {}\naquarium-water = {}\naquarium-sand = {}\naquarium-palette = {}\naquarium-fish-cap = {}\naquarium-beams = {}\n\
-                 aquarium-detail = {}\naquarium-steer = {}\naquarium-horizon = {}\ndesk = {}\ndesktop = {}\ntouch = {}\nshortcuts = {}\nsafe-area = {}\nsafe-insets = {}\nwhole-screen = {}\n",
+                 aquarium-detail = {}\naquarium-steer = {}\naquarium-horizon = {}\ndesk = {}\ndesktop = {}\ntouch = {}\nshortcuts = {}\nicon-transparency = {}\nsafe-area = {}\nsafe-insets = {}\nwhole-screen = {}\n",
                 picture, pattern, self.speed, self.contrast, self.complexity, self.info, if shown.is_empty() { String::from("none") } else { shown.join(", ") },
                 self.time_size, self.text_size, FACES.iter().find(|f| f.1 == self.face).map_or("digital", |f| f.0), place,
                 self.frame_ms.map_or(String::from("auto"), |ms| format!("{}", ms)), scale,
@@ -416,7 +469,7 @@ impl Config {
                 if a.water { "on" } else { "off" }, if a.sand { "on" } else { "off" }, a.palette.name(),
                 a.fish_cap.map_or(String::from("auto"), |n| format!("{}", n)), a.beams, a.detail.name(), a.steer.name(), a.horizon.name(), LENDS.iter().find(|l| l.1 == self.desk).map_or("auto", |l| l.0),
                 if self.desktop { "on" } else { "off" }, crate::launcher::TOUCHES.iter().find(|t| t.1 == self.touch).map_or("auto", |t| t.0),
-                crate::shortcuts::format(&self.shortcuts), if self.safe_area { "on" } else { "off" },
+                crate::shortcuts::format(&self.shortcuts), self.icon_transparency, if self.safe_area { "on" } else { "off" },
                 self.safe_insets.map_or(String::from("auto"), |e| format!("{} {} {} {} {}", e[0], e[1], e[2], e[3], e[4])),
                 if self.whole.is_empty() { String::from("none") } else { self.whole.join(", ") })
     }
@@ -560,6 +613,7 @@ fn fill(frame: &mut [u32], width: usize, height: usize, paint: &Paint, level: im
 /// Frame `phase` of the pattern `config` chooses into `frame` (`width` × `height` pixels, row after row), between its
 /// contrast's colours. The phase counts eighths of a table step: 16 a second at speed 1.
 pub fn pattern(frame: &mut [u32], width: usize, height: usize, config: &Config, phase: u32) {
+    if config.contrast == 0 { frame.fill(MID); return; }
     let (dark, light) = colours(config.contrast);
     let palette: Vec<u32> = (0..256).map(|k| mix(dark, light, k)).collect();
     draw(frame, width, height, config, phase, &Paint::Palette(&palette));
@@ -1335,6 +1389,6 @@ impl Backdrop {
     /// The pattern moves (a picture alone does not): `abstract`, `combined`, or a picture that could not be read.
     pub fn moving(&self) -> bool {
         if self.config.picture == Picture::Aquarium { return self.scene.as_ref().is_some_and(|s| !s.settings.paused || s.turning()); }
-        self.shown() && (self.base.is_none() || matches!(self.config.picture, Picture::Combined(_)))
+        self.shown() && self.config.contrast != 0 && (self.base.is_none() || matches!(self.config.picture, Picture::Combined(_)))
     }
 }
