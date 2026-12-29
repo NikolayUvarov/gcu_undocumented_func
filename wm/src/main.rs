@@ -1291,7 +1291,7 @@ fn show_clock(settings: &mut wm::settings::Settings) {
     settings.zone = mind::rtc::zone().minutes();
 }
 fn main(info: &'static BootInfo) {
-    mind::about!("wm — window manager: programs in windows side by side (text and pixel windows), moved, resized and snapped.\nUsage: wm [program ...]   (wm fm fm clock dzen-clock; with arguments: wm fm data, edit ram:a.txt)\n       wm panelgrid   full-screen panel check (also panelgrid in Run); tap for next, Esc to exit\n       wm reef [seconds] [key=value ...]   the aquarium for that long (60 s) with data/wm.conf's keys and these over them, unsaved;\n       its frames a second, the fish and the points drawn every 10 s and in sum, then wm leaves (wm reef 120 aquarium-detail=low)\nAlt+Tab next window, Alt+arrows halves, Alt+1..4 quarters, Alt+Enter maximize, Alt+F full screen, Alt+L the windows,\nAlt+M move/resize, Alt+W close, Alt+R run, Alt+H keys, Alt+Q leave (the programs keep running), Alt+X close all.\nThe mouse drags titles and corners.");
+    mind::about!("wm — window manager: programs in windows side by side (text and pixel windows), moved, resized and snapped.\nUsage: wm [program ...]   (wm fm fm clock dzen-clock; with arguments: wm fm data, edit ram:a.txt)\n       wm reef [seconds] [key=value ...]   the aquarium for that long (60 s) with data/wm.conf's keys and these over them, unsaved;\n       its frames a second, the fish and the points drawn every 10 s and in sum, then wm leaves (wm reef 120 aquarium-detail=low)\nAlt+Tab next window, Alt+arrows halves, Alt+1..4 quarters, Alt+Enter maximize, Alt+F full screen, Alt+L the windows,\nAlt+M move/resize, Alt+W close, Alt+R run, Alt+H keys, Alt+Q leave (the programs keep running), Alt+X close all.\nThe mouse drags titles and corners.");
     if !holds(SLOT_WINDOW) { mind::println!("[WM] NO WINDOW BROKER CLIENT: START WM FROM THE SHELL"); return; }
     // `wm reef SECONDS [key=value ...]`: a repeatable run of the aquarium, then wm leaves (000-APP-0180).
     let run = match wm::reefrun::asked(mind::process::args_str()) {
@@ -1419,9 +1419,8 @@ fn main(info: &'static BootInfo) {
     // `wm fm, fm data, clock` or `wm fm fm clock`: the programs to start.
     let args = if run.is_some() { "" } else { mind::process::args_str().trim() };
     // A dedicated POCO bench release may show the grids once on trial. Normal boots keep the desktop.
-    let on_trial = phone && info.boot_slot.trial != 0 && option_env!("MIND_POCO_PANEL_GRID") == Some("1");
-    let mut calibrate = args == "panelgrid" || (args.is_empty() && run.is_none() && on_trial);
-    let args = if args == "panelgrid" { "" } else { args };
+    let mut calibrate = phone && info.boot_slot.trial != 0 && option_env!("MIND_POCO_PANEL_GRID") == Some("1")
+        && args.is_empty() && run.is_none();
     let commands: Vec<&str> = if args.contains(',') { args.split(',').map(str::trim).filter(|c| !c.is_empty()).collect() } else { args.split_whitespace().collect() };
     for command in commands {
         // A program that asks for what only the shell lends starts in its window, as from the menu.
@@ -1683,14 +1682,6 @@ fn main(info: &'static BootInfo) {
                 Action::Typed(_) => {}
                 Action::Redraw => {}
                 Action::Close(id) => manager.close(id),
-                Action::Run(command) if command == "panelgrid" => {
-                    // Run acts on the press. End this button in the normal desk before the probe consumes the release.
-                    if let Input::Pointer(p) = input {
-                        if p.buttons != 0 { let _ = manager.wm.pointer(p.x, p.y, 0, 0); }
-                    }
-                    calibrate = true;
-                    break;
-                }
                 Action::Run(command) if command == menu::SHELL && holds(SLOT_SHELL) => {
                     // The shell opens another window of its own each time (211-APP-0044, shell.wit 1.8, 000-APP-0097);
                     // it may be busy with a command for a while.

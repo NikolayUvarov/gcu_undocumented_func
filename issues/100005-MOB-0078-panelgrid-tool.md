@@ -82,3 +82,13 @@ still runs the temporary wm loop. The first portrait measurements in
 the independent application or remote commands. Keep a hold and explicit
 frame acknowledgement in the application. Several markers washed out on
 bright frames and a partial camera frame needed to be discarded.
+
+## Integration follow-up (2026-12-29)
+
+The MOB branch still intercepted the exact program name in Run and at wm
+startup. On 5b797186b the x86 wm suite saw the embedded pattern pages
+instead of the shell lending a bench client to the standalone application.
+Leave the automatic sequence only on an explicitly configured POCO trial
+boot without arguments. Route interactive panelgrid requests through the
+ordinary launcher, as on main. Frozen SD56 phone builds do not include the
+standalone application and keep their paired diagnostic.
