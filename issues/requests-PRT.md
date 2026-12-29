@@ -30,3 +30,8 @@ service. The paired loader reads voltage and percentage from SH366101
 on I2C6. The current service assumes an ACPI EC. Avoid invented current,
 power source, charging state and time estimates. Agree a versioned
 partial reading if needed. Keep timestamps and unavailable states explicit.
+
+[100005-MOB-0099](100005-MOB-0099-poco-low-charge.md) also needs a
+current, independently sampled power source with an unknown state and
+a stable sample identity across cached calls. A USB role, VBUS sourced
+by the phone or the last gauge value at boot cannot confirm charging.

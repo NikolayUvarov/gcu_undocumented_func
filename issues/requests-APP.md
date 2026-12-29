@@ -550,3 +550,11 @@ Taken into [100005-APP-0198](100005-APP-0198-the-screens-safe-areas.md) on 2026-
 - **Configuration reported:** MIND Hub web interface (`https://mindcore-hub.qublo.org`, `hub-api 3`).
 - **Problem:** The web sign-in page and new-request entry interface are visually sparse and hard to scan, with unstyled form inputs and minimal guidance on code entry, request categories, character bounds, and visibility options.
 - **Numbered:** Taken directly as [100003-APP-0400](100003-APP-0400-mind-hub-web-sign-in-and-request-form-ux.md) (in the `0400+` block, together with the maintainer's 30-minute code lifetime request above) at the maintainer's explicit instruction of 2026-12-29.
+
+## POCO C40 low charge
+
+For [100005-MOB-0099](100005-MOB-0099-poco-low-charge.md) please review
+the warning and countdown placement on the compact desktop when a live
+source becomes available. Show low (10%), very low (5%) and a cancellable
+shutdown countdown (3%). Clear it on power, recovery or unknown status.
+Preserve the camera cutout and compositor marks. No shutdown authority in wm.

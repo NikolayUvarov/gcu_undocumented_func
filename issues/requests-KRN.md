@@ -37,3 +37,12 @@ BAR/start control, Realtek boot grants and the ABI 11 transition. This is the
 bounded integration dependency of DRV-0031/0032, not ownership of the remaining
 kernel backlog. No change is sent to the kernel owner's branch. Physical
 MacBook/Ryzen evidence and the deferred ARM gate remain open.
+
+## POCO C40 low charge
+
+For [100005-MOB-0099](100005-MOB-0099-poco-low-charge.md) please name
+the narrow I2C6 clock owner for KRN-0408 and the init owner for a local,
+board-only low-charge decision. Recheck supply and reader liveness at
+commit, exclude update writes, retain the KRN-0401 normal prepare and
+sync path, and refuse on ambiguity. Keep existing operator checks.
+The gauge and wm must not gain shutdown authority.
