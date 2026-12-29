@@ -1940,18 +1940,21 @@ impl Wm {
         }
         if let Some(title) = title { grid.text_right(cols.saturating_sub(chip_w + hub_w), 0, &title, Style::new(0xFFFFFF, 0x305070)); }
         let status_y = grid.rows.saturating_sub(1);
+        // Keep the whole action visible on a phone and preserve notices verbatim.
+        let hint = |long: &str, short: &str| String::from(if long.chars().count() <= cols { long } else { short });
         let status = match (&self.mode, &self.notice) {
-            (Mode::Move { .. }, _) => String::from("MOVE: arrows move (Ctrl: 8 cells), Shift+arrows resize; Enter: done (snaps at the edges); Esc: back"),
-            (Mode::Menu(_), _) => String::from("PROGRAMS: a click or Enter starts one in a window; arrows move; Esc or a click elsewhere: close"),
-            (Mode::List { .. }, _) => String::from("WINDOWS: arrows and Enter or a click bring one to the front; Alt+W closes it; Esc: back"),
-            (Mode::Settings(_), _) => String::from("SETTINGS: changes show at once and are kept in data/wm.conf; Esc or Alt+S: close"),
-            (Mode::More { .. }, _) => String::from("MORE: what the top bar has no room for; a click or Enter does it, as its key does; Esc: close"),
+            (Mode::Move { .. }, _) => hint("MOVE   Arrows move   Shift+Arrows resize   Ctrl moves 8 cells   Enter snaps   Esc cancels", "Arrows move   Shift resizes   Esc back"),
+            (Mode::Menu(_), _) => hint("PROGRAMS   Arrows navigate   Click or Enter opens   Esc closes", "Arrows move   Enter open   Esc close"),
+            (Mode::List { .. }, _) => hint("WINDOWS   Click or Enter to switch   Alt+W closes the window   Esc returns", "Enter switch   Alt+W close   Esc back"),
+            (Mode::Settings(_), _) => hint("SETTINGS   Changes apply immediately   Saved in data/wm.conf   Esc or Alt+S closes", "Settings   Changes apply immediately"),
+            (Mode::More { .. }, _) => hint("MORE   Click or Enter chooses an action   Esc returns", "Enter choose   Esc back"),
             (Mode::Launcher(_), Some(notice)) => notice.clone(),
-            (Mode::Launcher(_), _) => String::from("PROGRAMS: a tap opens a group or starts a program; hold one to pin it to the desk; drag to scroll; ×: close"),
-            (Mode::Unpin { .. }, _) => String::from("SHORTCUT: Remove takes it off the desk; Keep, Esc or a tap elsewhere leaves it"),
-            (Mode::Run(_), _) => String::from("RUN: Enter or Run starts the program in a window; Esc, Cancel, × or a tap elsewhere: close"),
+            (Mode::Launcher(_), _) => hint("PROGRAMS   Tap to open   Hold to pin   Drag to scroll   × closes", "Tap open   Hold to pin   Drag to scroll"),
+            (Mode::Unpin { .. }, _) => hint("SHORTCUT   Remove takes it off the desk   Tap elsewhere or press Esc to keep it", "Remove shortcut?   Tap away to keep"),
+            (Mode::Run(_), _) => hint("RUN   Enter or Run starts the program   Esc, Cancel or × closes", "Enter to run   Esc or × to close"),
             (_, Some(notice)) => notice.clone(),
-            _ if self.desk.windows.is_empty() => String::from("No windows. Enter or Alt+R: run a program in a window; F1 or Alt+H: keys; Alt+Q: leave"),
+            _ if self.desk.windows.is_empty() && self.touch => String::from("No windows. Tap ≡ to open Programs"),
+            _ if self.desk.windows.is_empty() => hint("No windows. Enter or Alt+R to run a program   F1 or Alt+H for help   Alt+Q to leave", "No windows. Enter run   F1 help"),
             _ => format!("{} windows; keys go to \"{}\"", self.desk.windows.len(), self.desk.focused().map_or("", |w| w.title.as_str())),
         };
         grid.text_padded(0, status_y, &status, cols, Style::new(0xE0E0E0, 0x000000));

@@ -82,3 +82,7 @@ Ethernet, init leaves `link` off and the relay cannot inject those keys.
 
 - [Mobile test stand](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md)
 - The two MOB requests to APP on 2026-12-13 at 14:25 and 14:55 UTC, with the latter assigning selection to a second hold.
+
+### Phone menu state in production builds (2026-12-29)
+
+The x86 image build at 42a881e68 failed in pmic_keys on the three calls to Menu::press, available only under cfg(test). The driver mirrors volume, tap and hold for the POCO backlight. Use the same press_on function as the shell with the phone flag set, as the test wrapper does. The phone driver is built into both architecture trees. This is independent of the wm background presets.

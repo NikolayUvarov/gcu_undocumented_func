@@ -5865,3 +5865,28 @@ fn icon_fade_keeps_captions_and_press_feedback_and_round_trips() {
     assert_eq!(grid.get(r.x, r.y).style.bg, 0x4a7aa8);
     assert!(matches!(wm.pointer(r.x, r.y, 0, 0), Action::Settings(config) if config.icon_transparency == 100 && config.contrast == 0));
 }
+
+#[test]
+fn status_hints_fit_the_phone_without_losing_pin_or_notice() {
+    for cols in [40, 45, 60, 85, 102, 160] {
+        let mut wm = Wm::new(cols, 51);
+        wm.touch = true;
+        wm.programs = menu::with_backgrounds(Vec::new());
+        let mut cells = vec![Cell::BLANK; cols * 51];
+        let mut grid = Grid::new(&mut cells, cols, 51);
+        let mut status = |wm: &mut Wm| {
+            wm.draw(&mut grid, &DARK, &mut |_, _, _| None, None);
+            (0..cols).map(|x| grid.get(x, 50).ch).collect::<String>().trim_end().to_string()
+        };
+        assert_eq!(status(&mut wm), "No windows. Tap ≡ to open Programs");
+        wm.open_launcher();
+        let help = status(&mut wm);
+        assert!(help.contains("Hold to pin") && (help.ends_with("scroll") || help.ends_with("closes")), "{cols} {help}");
+        wm.notice = Some("Text is on the desk".into());
+        assert_eq!(status(&mut wm), "Text is on the desk");
+        wm.notice = None;
+        wm.open_settings();
+        let help = status(&mut wm);
+        assert!(help.ends_with("immediately") || help.ends_with("closes"), "{cols} {help}");
+    }
+}
