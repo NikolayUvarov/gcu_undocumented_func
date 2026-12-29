@@ -26,3 +26,12 @@ position when lifted or disconnected. Keep the keyboard interface separate.
 
 [100004-MOB-0019](100004-MOB-0019-the-zero-plus2s-expansion-board-usb.md),
 [100004-DRV-0149](100004-DRV-0149-usb-hubs-on-the-allwinner-ehci-and-ohci.md).
+
+## Progress on 2026-12-29
+
+Five touch and 21 HID host tests passed. The [board record](../docs/boards/orangepi-zero-plus2-h5.md#expansion-hub-and-touchscreen-2026-12-29)
+separates the tap, stroke and two-finger test on boot 116 with a live
+driver from enumeration in the installed release on boot 117.
+A USB host replacement and return to the boot image each reacquired the
+digitizer and keyboard. Motion and the visible pointer against the panel
+corners still need a display. Unplug while pressed is host-tested only.

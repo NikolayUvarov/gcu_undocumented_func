@@ -93,7 +93,7 @@ The log lines are in the issue.
 | The kernel's reader takes the GIC, the timer, PSCI, four CPUs and the 16550 console from Linux v6.12's tree of this board | `tests/fdt_host.rs` (`the_orange_pi_zero_plus2s_tree`), `tests/nodes_host.rs` | Linux's tree, not U-Boot's copy, on the host |
 | The card's layout: U-Boot at 8 KiB, the partitions from 4 MiB, the volumes read whole | `tests/board_image_test.py` | the card's bytes, made on the host |
 | The card's U-Boot sets `PA9`, the Wi-Fi module's WL_REG_ON, high at its preboot, after the LEDs (100004-MOB-0017) | the built `CONFIG_PREBOOT`, checked by `scripts/board_uboot.sh`; the bytes pinned in `scripts/boards.toml`; `tests/board_image_test.py` for the entry | the firmware's settings, built on the host; the pin's level never measured |
-| The card's tree has HCI2 and HCI3 (`ehci2`, `ohci2`, `ehci3`, `ohci3`) `okay`, and nothing else in the firmware changed (100004-MOB-0019) | `scripts/board_uboot.sh` reads the four nodes' status in the built firmware's tree; two builds in two cache directories gave the same bytes (`d9f7287f…`, 761253 bytes), and against the firmware before them only those four statuses differ; `tests/board_image_test.py` for the entry | the firmware, built on the host; U-Boot's `usb start` on them and `usb_host` on them not seen |
+| The card's tree has HCI2 and HCI3 (`ehci2`, `ohci2`, `ehci3`, `ohci3`) `okay`, and nothing else in the firmware changed (100004-MOB-0019) | `scripts/board_uboot.sh` reads the four nodes' status in the built firmware's tree; two builds in two cache directories gave the same bytes (`d9f7287f…`, 761253 bytes), and against the firmware before them only those four statuses differ; `tests/board_image_test.py` for the entry | the firmware build was tested on the host. For the installed tree and both active ports see [boot 117](#boot-117-on-2026-12-29) |
 | The card's tree also has the codec (`codec`) and the IR receiver (`ir`) `okay`, the receiver's default pins PL11's group `r_ir_rx_pin`, and nothing else in the firmware changed (100004-MOB-0020) | `scripts/board_uboot.sh` reads the six nodes' status and the receiver's `pinctrl-names` and `pinctrl-0` in the built firmware's tree; two builds in two cache directories gave the same bytes (`a31bb52b…`, 761285 bytes, the firmware pinned now); against `d9f7287f…` the SPL, U-Boot proper, BL31 and the environment are the same bytes, and the tree, its phandles mapped by node path (68 of 111 renumbered by dtc for the new reference), differs only in those two statuses and two pin properties; `tests/board_image_test.py` for the entry | the firmware, built on the host; the nodes in the kernel's table and the drivers on them not seen |
 | MIND Core boots to the shell under U-Boot's UEFI at EL2 on four Cortex-A53 | the CI group `aarch64: the board from a device tree, under U-Boot` | QEMU `virt` only (MC-12.1) |
 
@@ -201,3 +201,31 @@ The console's capture also holds U-Boot's `gpio: pin PA9 (gpio 9) value is 1` af
   still showed that condition at 953381.657 s uptime. The operator set UTC through
   UART0 at 15:16:05 UTC and Effector was back by 15:16:34 UTC without restarting.
   This recovery used a trusted local clock. It does not establish unaided cold boot.
+
+## Boot 117 on 2026-12-29
+
+One Zero Plus 2 H5 on the existing test card. The slot A bundle
+202612291559 from `77b510159993` has SHA-256
+`d44b678493edf846fed0fe91617ac82235113e3c9140d7b498310d8663d5dd76`.
+The full card and firmware hashes are unknown. The first attempt at
+updating the previous slot timed out after a restart around the time the
+modem was plugged in. No cause for that restart was established.
+
+- Serial boot excerpt SHA-256
+  `389fbdc08bf85786dd6423c2749c8c92acbc5e0fc93cc941043ff970a9b22229`.
+  HCI2 and HCI3 were running under U-Boot. Both were halted, with
+  their OHCIs reset, before MIND used EHCI nodes 11, 13 and 15.
+- Boot log through slot confirmation, SHA-256
+  `9f5f661e237cf9918ae6d6b62e736b9aebce415cbf40c3089466020051daffcc`.
+  Three EHCI/OHCI pairs started. EHCI 1 found 05e3:0608 and through
+  translator port 4 the 222a:0001 touchscreen. EHCI 2 found 2c7c:0125.
+  TWI0 binding was refused because the node was disabled. The RTC
+  retained UTC on its crystal across the restart. At 38.842 s timed
+  applied −324 ms (three of four servers, one NTS). The updater confirmed
+  slot A with fallback B at 43.201 s. Cold power loss was not tested.
+- Hardware report hw0117.txt SHA-256
+  `f4477c3b62602fb9c6c708bc38882ed77617a38578e93960e7bca20b23dea049`.
+  Four of four CPUs started. The reported MIDR was 0x410fd034,
+  REVIDR 0x180 and CTR_EL0 0x84448004.
+- The [physical touch sequence](../../boards/orangepi-zero-plus2-h5.md#expansion-hub-and-touchscreen-2026-12-29)
+  was recorded in the previous boot with a replacement driver.

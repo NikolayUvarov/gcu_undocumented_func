@@ -86,3 +86,6 @@ uses USB. Neither is a device on TWI0.
   install that firmware.
 - Still required on hardware: idle header scan, identity, moving samples,
   power restoration and a denied out-of-scope call. No sensor is attached.
+- [Boot 117](../docs/profile/aarch64-orangepi-zero-plus2/evidence.md#boot-117-on-2026-12-29)
+  stopped at the intended guard at 0.094 s, with `TWI0 IS NOT OKAY IN THE TREE`.
+  This is the installed firmware. No bus traffic or chip result is claimed.
