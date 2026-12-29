@@ -5,12 +5,15 @@ use crate::panel::{VFS_ENTRY_ARCHIVE, VFS_ENTRY_HIDDEN, VFS_ENTRY_READ_ONLY, VFS
 use crate::buffer::Buffer;
 use crate::chooser::Entry as EditEntry;
 use crate::editor::{Editor, Outcome as EditOutcome};
-use crate::abi::{KEY_DOWN, KEY_F1, KEY_UP, POINTER_LEFT, POINTER_RIGHT};
+use crate::kept::{Kept, Own};
+use crate::origin::Origin;
+use crate::abi::{KEY_DOWN, KEY_ENTER, KEY_ESC, KEY_F1, KEY_UP, POINTER_LEFT, POINTER_RIGHT};
 use crate::keys::{self, Code, Key};
 use crate::panel::{self, display, inside, is_root, join, matches, parent, resolve, same_volume, Entry, Mode, Panel, Sort};
 use crate::tui::viewer::{Action, Source, Viewer};
-use crate::tui::widgets::{buttons_key, dialog, fkey_at, fkey_bar, input_dialog, message, progress, Edit, InputLine, KeyBars, ListState, MenuAction, MenuBar};
+use crate::tui::widgets::{buttons_key, dialog, fkey_at, fkey_bar, input_dialog, message, progress, Buttons, Edit, InputLine, KeyBars, ListState, MenuAction, MenuBar};
 use crate::tui::{Grid, Line, Rect, Theme};
+use crate::watch::Stamp;
 use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
@@ -51,6 +54,10 @@ pub trait Disk {
     fn list(&mut self, path: &str) -> Result<Vec<Entry>, String>;
     /// A file to read.
     fn open(&mut self, path: &str) -> Option<Box<dyn Source>>;
+    /// A large file that is read while it is edited (257-APP-0309).
+    fn window(&mut self, path: &str) -> Option<Box<dyn Origin>> { Some(Box::new(Still(self.open(path)?))) }
+    /// How far long work is.
+    fn tell(&mut self, _text: &str) {}
     /// Starts a program with arguments; says where it shows itself.
     fn run(&mut self, path: &str, args: &str) -> Result<Started, String>;
     /// Asks the shell to run a script in its window, on its authority, once the user agrees there (000-APP-0067): what
@@ -72,6 +79,8 @@ pub trait Disk {
     fn flush(&mut self, path: &str) -> Result<(), Failure>;
     /// The store volumes `storefs` serves (311-APP-0135), each as `notes:`; none without its client.
     fn store_volumes(&mut self) -> Vec<String> { Vec::new() }
+    /// How a file is on the disk (257-APP-0312), or none if that is not known.
+    fn stamp(&mut self, _path: &str) -> Option<Stamp> { None }
     /// Whether fm holds the system clipboard (000-APP-0032); without it the editor keeps its own copy.
     fn clipboard(&mut self) -> bool { false }
     /// A text to the system clipboard: why not, when it did not take it.
@@ -117,6 +126,20 @@ struct Searched<'a>(&'a mut dyn Disk);
 impl crate::across::Files for Searched<'_> {
     fn list(&mut self, dir: &str) -> Result<Vec<EditEntry>, String> { Ok(self.0.list(dir)?.into_iter().map(|entry| EditEntry { name: entry.name, dir: entry.dir }).collect()) }
     fn open(&mut self, path: &str) -> Result<Box<dyn Source>, String> { self.0.open(path).ok_or_else(|| String::from("cannot be opened")) }
+}
+
+// How far the reading or writing of a large text is.
+fn told(what: &str, path: &str, done: usize, all: usize) -> String { format!("{} {}: {} %   Esc stops it", what, display(path), done as u64 * 100 / all as u64) }
+
+// A file that stays as it is while it is open.
+pub(crate) struct Still(pub Box<dyn Source>);
+impl Origin for Still {
+    fn size(&self) -> u64 { self.0.size() }
+    fn read(&mut self, offset: u64, out: &mut [u8]) -> usize {
+        let mut done = 0;
+        while done < out.len() { let got = self.0.read(offset + done as u64, &mut out[done..]); if got == 0 { break; } done += got; }
+        done
+    }
 }
 
 /// A boxed source as a `Source`.
@@ -357,6 +380,9 @@ pub struct Fm<'b> {
     pub notice: Option<String>,
     pub job: Option<Box<Job>>,
     pub editor: Option<Editor>,
+    left: Option<Editor>, // closed, and what was kept of its texts not yet removed
+    /// Who writes the records of what is typed in the editor (`Editor::keeps_as`); 0 when nothing is kept.
+    pub writer: u64,
     viewer: Option<Viewer<'b, Boxed>>,
     window: Option<&'b mut [u8]>,
     quick: Vec<u8>,
@@ -377,7 +403,13 @@ pub struct Fm<'b> {
     /// after on the same entry is a double click.
     buttons: u8,
     click: Option<(usize, usize, usize)>,
+    /// The open dialog's list and its buttons, or the job's, as they were drawn.
+    rows: Rect,
+    foot: Buttons,
 }
+
+// Keeps where the buttons under a line that is asked for are; the cursor's place in the line.
+fn placed(foot: &mut Buttons, (cursor, buttons): ((usize, usize), Buttons)) -> Option<(usize, usize)> { *foot = buttons; Some(cursor) }
 
 /// Two clicks on an entry within this many milliseconds open it.
 pub const DOUBLE_CLICK_MS: usize = 500;
@@ -386,8 +418,8 @@ impl<'b> Fm<'b> {
     /// Both panels on the root; `window` is the viewer's buffer (64 KiB is plenty).
     pub fn new(window: &'b mut [u8], disk: &mut dyn Disk) -> Self {
         let mut fm = Self { panels: [Panel::new(Mode::Full), Panel::new(Mode::Brief)], active: 0, menu: MenuBar::new(&MENU_TITLES, &MENU_ITEMS), dialog: None, notice: None,
-                            job: None, editor: None, viewer: None, window: Some(window), quick: vec![0; PREVIEW], preview: None, volumes: [String::new(), String::new()],
-                            modifiers: 0, stop: || false, command: InputLine::new(), hidden: [false; 2], output: Vec::new(), size: (0, 0), buttons: 0, click: None };
+                            job: None, editor: None, left: None, writer: 0, viewer: None, window: Some(window), quick: vec![0; PREVIEW], preview: None, volumes: [String::new(), String::new()],
+                            modifiers: 0, stop: || false, command: InputLine::new(), hidden: [false; 2], output: Vec::new(), size: (0, 0), buttons: 0, click: None, rows: Rect::default(), foot: Buttons::default() };
         fm.load(0, "", None, disk);
         fm.load(1, "", None, disk);
         fm
@@ -461,19 +493,25 @@ impl<'b> Fm<'b> {
         self.viewer = Some(Viewer::new(Boxed(source), window, &display(path)));
     }
 
-    // The text of `path` for the editor (none of a missing file when `new`), and whether it may not be changed.
-    fn text(path: &str, new: bool, disk: &mut dyn Disk) -> Result<(Vec<u8>, bool), String> {
+    // The text of `path` for the editor (none of a missing file when `new`), and whether it may not be changed. A large one
+    // stays on the disk.
+    fn text(path: &str, new: bool, disk: &mut dyn Disk, stop: fn() -> bool) -> Result<(Buffer, bool), String> {
         let text = match disk.open(path) {
             Some(mut source) => {
                 let size = source.size();
-                if size > crate::buffer::LIMIT as u64 { return Err(format!("{} is larger than 8 MiB", display(path))); }
-                let mut text = vec![0u8; size as usize];
-                let mut at = 0;
-                while at < text.len() { let n = source.read(at as u64, &mut text[at..]); if n == 0 { break; } at += n; }
-                text.truncate(at);
-                text
+                if size > crate::buffer::LIMIT as u64 {
+                    drop(source);
+                    let file = disk.window(path).ok_or_else(|| format!("Cannot open {}", display(path)))?;
+                    Buffer::window(file, &mut |done, all| { disk.tell(&told("Reading", path, done, all)); !stop() }).map_err(|why| format!("{}: {}", display(path), why.text()))?
+                } else {
+                    let mut text = vec![0u8; size as usize];
+                    let mut at = 0;
+                    while at < text.len() { let n = source.read(at as u64, &mut text[at..]); if n == 0 { break; } at += n; }
+                    text.truncate(at);
+                    Buffer::from(text)
+                }
             }
-            None if new => return Ok((Vec::new(), false)),
+            None if new => return Ok((Buffer::from(Vec::new()), false)),
             None => return Err(format!("Cannot open {}", display(path))),
         };
         Ok((text, !new && !disk.writable(path)))
@@ -481,9 +519,10 @@ impl<'b> Fm<'b> {
 
     /// Opens `path` in the editor (a missing file when `new`).
     pub fn edit(&mut self, path: &str, new: bool, disk: &mut dyn Disk) {
-        let (text, read_only) = match Self::text(path, new, disk) { Ok(read) => read, Err(why) => { self.notice = Some(why); return; } };
+        let (text, read_only) = match Self::text(path, new, disk, self.stop) { Ok(read) => read, Err(why) => { self.notice = Some(why); return; } };
         let mut editor = Editor::new(text, path, read_only);
         editor.system = disk.clipboard();
+        editor.keeps_as(self.writer);
         editor.stop = self.stop;
         // fm lends its editor every volume: another file may be opened anywhere (257-APP-0285).
         editor.root = String::from(&path[..path.find(':').map_or(0, |at| at + 1)]);
@@ -495,7 +534,7 @@ impl<'b> Fm<'b> {
     // Saves the editor's text through a staging file of its own (`name.tmp`, else `name.tmp1`, … never one that exists,
     // 175-APP-0035), flushed to its medium before the old file goes (175-APP-0036); then it replaces the file (best effort
     // on FAT).
-    fn save(path: &str, text: &Buffer, disk: &mut dyn Disk) -> Result<usize, String> {
+    fn save(path: &str, text: &mut Buffer, disk: &mut dyn Disk, stop: fn() -> bool) -> Result<usize, String> {
         let mut staged = None;
         for n in 0..100 {
             let name = if n == 0 { format!("{}.tmp", path) } else { format!("{}.tmp{}", path, n) };
@@ -506,31 +545,89 @@ impl<'b> Fm<'b> {
             }
         }
         let Some((mut sink, temporary)) = staged else { return Err(format!("{}.tmp to {}.tmp99 all exist", display(path), display(path))) };
-        let written = (|| -> Result<(), Failure> {
-            let mut part = vec![0u8; SLICE.min(text.len())];
-            for at in (0..text.len()).step_by(SLICE) { let got = text.read(at, &mut part); sink.write(&part[..got])?; }
-            sink.finish()
-        })();
+        let mut size = 0;
+        let written = text.write(&mut |_, part| { size += part.len(); sink.write(part).map_err(|failure| failure.text()) }, &mut |done, all| { disk.tell(&told("Saving", path, done, all)); !stop() })
+            .and_then(|ends| sink.finish().map(|()| ends).map_err(|failure| failure.text()));
         drop(sink);
-        if let Err(failure) = written { let _ = disk.remove(&temporary); return Err(failure.text()); }
+        let ends = match written { Ok(ends) => ends, Err(why) => { let _ = disk.remove(&temporary); return Err(why); } };
         if let Err(failure) = disk.flush(&temporary) { let _ = disk.remove(&temporary); return Err(format!("not written to disk: {}", failure.text())); }
         match disk.remove(path) {
             Ok(()) | Err(Failure::NotFound) => {}
             Err(failure) => { let _ = disk.remove(&temporary); return Err(failure.text()); }
         }
-        disk.rename(&temporary, path).map_err(|f| format!("{} (the text is in {})", f.text(), display(&temporary)))?;
+        let renamed = disk.rename(&temporary, path);
+        // What stayed in the old file is read from the new one.
+        if text.windowed() {
+            match disk.window(if renamed.is_ok() { path } else { &temporary }) { Some(file) => text.written(file, ends), None => text.lose() }
+        }
+        renamed.map_err(|f| format!("{} (the text is in {})", f.text(), display(&temporary)))?;
         disk.flush(path).map_err(|f| format!("not written to disk: {}", f.text()))?;
-        Ok(text.len())
+        Ok(size)
     }
 
     fn close_editor(&mut self, disk: &mut dyn Disk) {
         let Some(editor) = self.editor.take() else { return };
         let (dir, name) = parent(&editor.file().path);
+        self.left = (self.writer != 0).then_some(editor);
         for side in 0..2 {
             let focus = (self.panels[side].path.eq_ignore_ascii_case(&dir) && side == self.active).then_some(name.as_str());
             let path = self.panels[side].path.clone();
             self.load(side, &path, focus, disk);
         }
+    }
+
+    /// Looks whether other programs changed the editor's files, and reads those again that they did (257-APP-0312).
+    pub fn watch(&mut self, now: usize, disk: &mut dyn Disk) -> Kept {
+        let kept = self.editor.as_mut().map_or_else(Kept::default, |editor| editor.watch(now, &mut |path| disk.stamp(path)));
+        self.read_again(disk);
+        kept
+    }
+    fn opened(editor: &mut Editor, path: &str, new: bool, disk: &mut dyn Disk, stop: fn() -> bool) {
+        match Self::text(path, new, disk, stop) { Ok((text, read_only)) => editor.open(text, path, read_only), Err(why) => editor.refused(why) }
+    }
+    // The files read again, and those chosen among the ones of last time (257-APP-0313).
+    fn read_again(&mut self, disk: &mut dyn Disk) {
+        let Some(editor) = self.editor.as_mut() else { return };
+        while let Some(path) = editor.rereads() {
+            let stamp = disk.stamp(&path);
+            let read = Self::text(&path, false, disk, self.stop);
+            editor.reread(&path, stamp, read);
+        }
+        while let Some(path) = editor.opens() { if disk.open(&path).is_none() { editor.missing(path); } else { Self::opened(editor, &path, false, disk, self.stop); } }
+    }
+
+    /// What is typed in the editor and not saved is kept for a crash, a part at a time (257-APP-0311).
+    pub fn keep(&mut self, now: usize, own: &mut dyn Own) -> Kept {
+        if let Some(mut left) = self.left.take() { left.leave(own); }
+        self.editor.as_mut().map_or_else(Kept::default, |editor| editor.keep(now, own))
+    }
+    /// Its window was closed (000-APP-0323): asks whether to stop what is being copied, or about what the editor has not saved.
+    pub fn closes(&mut self, disk: &mut dyn Disk) -> Outcome {
+        if let Some(job) = self.job.as_mut() {
+            if job.failure.is_none() && !job.asking { (job.asking, job.choice) = (true, 1); }
+            return Outcome::Redraw;
+        }
+        if let Some(editor) = self.editor.as_mut() {
+            let outcome = editor.closes();
+            self.editor_outcome(outcome, disk);
+        }
+        if self.busy_with() { Outcome::Redraw } else { Outcome::Quit }
+    }
+    /// Whether it has something that is not to be left without a question.
+    pub fn busy_with(&self) -> bool { self.job.is_some() || self.editor.is_some() }
+    /// Whether that waits for an answer.
+    pub fn waits(&self) -> bool { self.job.as_ref().is_some_and(|job| job.asking || job.failure.is_some()) || self.editor.as_ref().is_some_and(|editor| editor.waits()) }
+
+    /// Whether something was left of the file just opened is still to be seen.
+    pub fn asks_kept(&self) -> bool { self.left.is_some() || self.editor.as_ref().is_some_and(|editor| editor.asks_kept()) }
+
+    /// Whether the editor plays a macro: `play` is called then in place of waiting for a key, after `keep` if it `wants` that.
+    pub fn playing(&self) -> bool { self.editor.as_ref().is_some_and(|editor| editor.playing()) }
+    pub fn wants(&self) -> bool { self.editor.as_ref().is_some_and(|editor| editor.wants()) }
+    pub fn play(&mut self, disk: &mut dyn Disk) -> Outcome {
+        let Some(editor) = self.editor.as_mut() else { return Outcome::Ignored };
+        let outcome = editor.play();
+        self.editor_outcome(outcome, disk)
     }
 
     fn editor_key(&mut self, key: Key, disk: &mut dyn Disk) -> Outcome {
@@ -543,22 +640,28 @@ impl<'b> Fm<'b> {
         let Some(editor) = self.editor.as_mut() else { return Outcome::Ignored };
         match outcome {
             EditOutcome::Quit => self.close_editor(disk),
+            EditOutcome::Save(path) if editor.overwrites(&path, disk.stamp(&path)) => {}
             EditOutcome::Save(path) => {
-                let result = Self::save(&path, &editor.file().buffer, disk);
+                // What is there now is kept as an earlier version (257-APP-0315).
+                let stamp = disk.stamp(&path);
+                if editor.keeps_version(&path, stamp) { if let (Some(Some((_, at))), Ok((text, _))) = (stamp, Self::text(&path, false, disk, self.stop)) { if let Ok(text) = text.raw() { editor.writes_over(&path, at, text); } } }
+                let result = Self::save(&path, &mut editor.file_mut().buffer, disk, self.stop);
                 if editor.saved(&path, result) == EditOutcome::Quit { self.close_editor(disk); }
             }
             EditOutcome::Open(path) => {
                 let new = disk.open(&path).is_none();
-                match Self::text(&path, new, disk) { Ok((text, read_only)) => editor.open(text, &path, read_only), Err(why) => editor.refused(why) }
+                Self::opened(editor, &path, new, disk, self.stop);
             }
+            EditOutcome::Seek(places) => if let EditOutcome::Open(path) = editor.sought(places, &mut |path| disk.open(path).is_some()) { Self::opened(editor, &path, false, disk, self.stop); },
             EditOutcome::List(dir) => match disk.list(&dir) {
                 Ok(entries) => editor.listed(&dir, entries.into_iter().filter(|entry| entry.name != "..").map(|entry| EditEntry { name: entry.name, dir: entry.dir }).collect()),
                 Err(why) => editor.refused(format!("{}: {}", display(&dir), why)),
             },
-            EditOutcome::Redraw => {}
+            // The menu may have asked for a file to be read again.
+            EditOutcome::Redraw => self.read_again(disk),
             EditOutcome::Ignored => return Outcome::Ignored,
             // Through the system clipboard (000-APP-0032); the editor's own copy where it does not answer.
-            EditOutcome::Copy(text) => if let Err(why) = disk.copy(&text) { editor.refused(format!("Copied here only: {}", why)); },
+            EditOutcome::Copy(text) => if let Err(why) = disk.copy(&text) { editor.copied_here(format!("Copied here only: {}", why), disk.paste().ok()); },
             EditOutcome::Paste => match disk.paste() { Ok(text) => editor.paste_text(&text), Err(_) => editor.paste() },
         }
         Outcome::Redraw
@@ -1076,6 +1179,37 @@ impl<'b> Fm<'b> {
         (0..2).find(|&side| !self.hidden[side] && self.panel_area(side).contains(x, y))
     }
 
+    // The mouse over a dialog or a job (000-APP-0304): a press on a button does what its key does, on a row of a list it
+    // takes the row, the wheel moves along the list.
+    fn dialog_pointer(&mut self, x: usize, y: usize, pressed: bool, wheel: i32, disk: &mut dyn Disk) -> Outcome {
+        let (foot, rows) = (self.foot, self.rows);
+        let key = |code: u16| Some(Key(keys::event(code, 0, 0)));
+        if self.job.is_none() {
+            let (list, len) = match &mut self.dialog { Some(Dialog::Results { found, list, .. }) => (Some(list), found.len()), Some(Dialog::Volume { list, paths, .. }) => (Some(list), paths.len()), _ => (None, 0) };
+            if let Some(list) = list.filter(|_| len > 0) {
+                if wheel != 0 { list.select((list.selected as i64 + wheel as i64).clamp(0, len as i64 - 1) as usize, len, rows.h); return Outcome::Redraw; }
+                let row = list.top + y.saturating_sub(rows.y);
+                if pressed && rows.contains(x, y) && row < len {
+                    // A file found can be viewed as well: the first press only goes to it.
+                    let taken = core::mem::replace(&mut list.selected, row) == row || matches!(self.dialog, Some(Dialog::Volume { .. }));
+                    return if taken { self.dialog_key(Key(keys::event(KEY_ENTER, 0, 0)), disk) } else { Outcome::Redraw };
+                }
+            }
+        }
+        if !pressed { return Outcome::Ignored; }
+        let key = match (self.job.as_mut(), self.dialog.as_mut()) {
+            // A job asks something, or runs and can be stopped.
+            (Some(job), _) if job.failure.is_some() || job.asking => foot.choose(x, y, &mut job.choice),
+            (Some(_), _) => foot.at(x, y).and_then(|_| key(KEY_ESC)),
+            (None, Some(Dialog::Delete { selected, .. } | Dialog::Overwrite { selected, .. })) => foot.choose(x, y, selected),
+            // Read, and closed by a press anywhere.
+            (None, Some(Dialog::Help | Dialog::Message { .. })) => key(KEY_ESC),
+            (None, Some(Dialog::Results { .. })) => foot.keyed(x, y, &[(KEY_ENTER, 0), (KEY_F1 + 2, 0)]),
+            _ => foot.answer(x, y),
+        };
+        key.map_or(Outcome::Ignored, |key| self.key(key, disk))
+    }
+
     /// A mouse event at cell (x, y) of the grid last drawn, with `buttons` held (`POINTER_*`) and the wheel turned
     /// `wheel` steps (negative: up), `now` ms after start (issue u001). A click on an entry makes its panel active and
     /// puts the cursor on it, a second click soon after opens it as Enter does, a right click marks it as Insert does;
@@ -1091,7 +1225,8 @@ impl<'b> Fm<'b> {
             return match press(KEY_F1 + fkey_at(w, x) - 1, self.modifiers) { Some(key) => self.key(key, disk), None => Outcome::Ignored };
         }
         let lines = 3 * wheel.unsigned_abs() as usize;
-        if self.job.is_some() || self.dialog.is_some() { return Outcome::Ignored; }
+        // Results stay open under the file that is viewed from them.
+        if self.job.is_some() || self.dialog.is_some() && self.viewer.is_none() { return self.dialog_pointer(x, y, pressed & POINTER_LEFT != 0, wheel, disk); }
         // An open menu takes the mouse (issue u013): a title, an item chosen, the item under the mouse highlighted.
         if self.menu.open {
             let before = (self.menu.menu, self.menu.item);
@@ -1106,7 +1241,8 @@ impl<'b> Fm<'b> {
             let outcome = editor.pointer(x, y, buttons, wheel);
             return self.editor_outcome(outcome, disk);
         }
-        if self.viewer.is_some() {
+        if let Some(viewer) = self.viewer.as_ref() {
+            if let Some(key) = if pressed & POINTER_LEFT != 0 { viewer.button(x, y) } else { None } { return self.key(key, disk); }
             if wheel == 0 { return Outcome::Ignored; }
             let Some(key) = press(if wheel < 0 { KEY_UP } else { KEY_DOWN }, 0) else { return Outcome::Ignored };
             for _ in 0..lines { if self.key(key, disk) == Outcome::Quit { return Outcome::Quit; } }
@@ -1199,12 +1335,12 @@ impl<'b> Fm<'b> {
         }
     }
 
-    fn draw_job(job: &Job, grid: &mut Grid, theme: &Theme) {
+    // Returns where its buttons are.
+    fn draw_job(job: &Job, grid: &mut Grid, theme: &Theme) -> Buttons {
         if let Some(failure) = &job.failure {
             let what = job.steps.get(job.index).map_or(String::new(), |s| s.describe());
             let lines = [what, format!("failed: {}", failure.text())];
-            message(grid, "Error", &[lines[0].as_str(), lines[1].as_str()], &["Retry", "Skip", "Abort"], job.choice, theme);
-            return;
+            return message(grid, "Error", &[lines[0].as_str(), lines[1].as_str()], &["Retry", "Skip", "Abort"], job.choice, theme);
         }
         let width = (grid.cols * 3 / 4).clamp(20, 70).min(grid.cols);
         let inner = dialog(grid, job.op.title(), width, 8, theme);
@@ -1215,8 +1351,8 @@ impl<'b> Fm<'b> {
         progress(grid, inner.x + 1, inner.y + 3, inner.w.saturating_sub(2), job.done, job.total, theme.selected, theme.dialog);
         let totals = if job.op == Op::Delete { format!("{} of {}", job.at(), job.steps()) } else { format!("{} of {}; {} of {} bytes", job.at(), job.steps(), job.done, job.total) };
         grid.text_max(inner.x + 1, inner.y + 4, &totals, inner.w.saturating_sub(2), theme.dialog);
-        grid.text_max(inner.x + 1, inner.y + 5, "Esc: stop", inner.w.saturating_sub(2), theme.dialog);
-        if job.asking { message(grid, job.op.title(), &["Stop the operation?"], &["Stop", "Continue"], job.choice, theme); }
+        let stop = Buttons::words(grid, inner.x + 1, inner.y + 5, inner.w.saturating_sub(2), &["Esc: stop"], theme.dialog);
+        if job.asking { message(grid, job.op.title(), &["Stop the operation?"], &["Stop", "Continue"], job.choice, theme) } else { stop }
     }
 
     /// Draws everything; returns the cursor of an open input line.
@@ -1261,30 +1397,31 @@ impl<'b> Fm<'b> {
         }
         fkey_bar(grid, h - 1, KEYS.labels(self.modifiers), theme);
         if self.menu.open { self.menu.draw(grid, 0, theme); }
-        if let Some(job) = self.job.as_ref() { Self::draw_job(job, grid, theme); return None; }
+        self.foot = Buttons::default();
+        if let Some(job) = self.job.as_ref() { self.foot = Self::draw_job(job, grid, theme); return None; }
         match self.dialog.as_mut() {
             None => if self.menu.open { None } else { cursor },
-            Some(Dialog::Help) => { message(grid, "fm — keys", &HELP[..HELP.len() - 1], &["OK"], 0, theme); None }
-            Some(Dialog::Message { title, lines }) => { let refs: Vec<&str> = lines.iter().map(|l| l.as_str()).collect(); message(grid, title, &refs, &["OK"], 0, theme); None }
-            Some(Dialog::Mask { select, line }) => Some(input_dialog(grid, if *select { "Select" } else { "Unselect" }, "Files matching (* and ?, several with ,):", line, 50, theme)),
-            Some(Dialog::Find { line }) => Some(input_dialog(grid, "Find file", "Names matching (* and ?), from this directory down:", line, 60, theme)),
+            Some(Dialog::Help) => { self.foot = message(grid, "fm — keys", &HELP[..HELP.len() - 1], &["OK"], 0, theme); None }
+            Some(Dialog::Message { title, lines }) => { let refs: Vec<&str> = lines.iter().map(|l| l.as_str()).collect(); self.foot = message(grid, title, &refs, &["OK"], 0, theme); None }
+            Some(Dialog::Mask { select, line }) => placed(&mut self.foot, input_dialog(grid, if *select { "Select" } else { "Unselect" }, "Files matching (* and ?, several with ,):", line, 50, theme)),
+            Some(Dialog::Find { line }) => placed(&mut self.foot, input_dialog(grid, "Find file", "Names matching (* and ?), from this directory down:", line, 60, theme)),
             Some(Dialog::Target { op, line, sources }) => {
                 let what = if sources.len() == 1 { sources[0].1.name.clone() } else { format!("{} entries", sources.len()) };
                 let prompt = format!("{} {} to (A:/..., ram:/...):", if *op == Op::Copy { "Copy" } else { "Move or rename" }, what);
-                Some(input_dialog(grid, if *op == Op::Copy { "Copy" } else { "Move" }, &prompt, line, 64, theme))
+                placed(&mut self.foot, input_dialog(grid, if *op == Op::Copy { "Copy" } else { "Move" }, &prompt, line, 64, theme))
             }
-            Some(Dialog::Mkdir { line }) => Some(if outside_data(&self.panels[self.active].path) {
+            Some(Dialog::Mkdir { line }) => placed(&mut self.foot, if outside_data(&self.panels[self.active].path) {
                 input_dialog(grid, "Make directory", "Only data/ may be written here: a name is made in A:/data/", line, 64, theme)
             } else { input_dialog(grid, "Make directory", "Name (parents are made too):", line, 50, theme) }),
-            Some(Dialog::NewFile { line }) => Some(input_dialog(grid, "Edit new file", "Name:", line, 50, theme)),
+            Some(Dialog::NewFile { line }) => placed(&mut self.foot, input_dialog(grid, "Edit new file", "Name:", line, 50, theme)),
             Some(Dialog::Delete { job, count, selected }) => {
                 let lines = [format!("Delete {} {}", count, if *count == 1 { "entry" } else { "entries" }), format!("({} files and directories in all)?", job.steps.len())];
-                message(grid, "Delete", &[lines[0].as_str(), lines[1].as_str()], &["Delete", "Cancel"], *selected, theme);
+                self.foot = message(grid, "Delete", &[lines[0].as_str(), lines[1].as_str()], &["Delete", "Cancel"], *selected, theme);
                 None
             }
             Some(Dialog::Overwrite { count, selected, .. }) => {
                 let line = format!("{} of the targets exist already.", count);
-                message(grid, "Overwrite", &[line.as_str(), "Overwrite them, skip them, or cancel?"], &["Overwrite", "Skip", "Cancel"], *selected, theme);
+                self.foot = message(grid, "Overwrite", &[line.as_str(), "Overwrite them, skip them, or cancel?"], &["Overwrite", "Skip", "Cancel"], *selected, theme);
                 None
             }
             Some(Dialog::Results { mask, found, list }) => {
@@ -1296,11 +1433,14 @@ impl<'b> Fm<'b> {
                     grid.text_padded(inner.x + 1, inner.y + 1 + i - list.top, &display(path), inner.w.saturating_sub(2), style);
                 }
                 if found.is_empty() { grid.text(inner.x + 1, inner.y + 1, "Nothing found", theme.dialog); }
-                grid.text(inner.x + 1, inner.bottom() - 1, "Enter: go to   F3: view   Esc: close", theme.dialog);
+                self.rows = Rect::new(inner.x, inner.y + 1, inner.w, rows.min(inner.h.saturating_sub(2)));
+                self.foot = Buttons::words(grid, inner.x + 1, inner.bottom() - 1, inner.w.saturating_sub(2), &["Enter: go to", "F3: view", "Esc: close"], theme.dialog);
                 None
             }
             Some(Dialog::Volume { side, list, lines, .. }) => {
-                let inner = dialog(grid, if *side == 0 { "Left panel volume" } else { "Right panel volume" }, 64, lines.len() + 4, theme);
+                let inner = dialog(grid, if *side == 0 { "Left panel volume" } else { "Right panel volume" }, 64, lines.len() + 5, theme);
+                self.rows = Rect::new(inner.x, inner.y + 1, inner.w, lines.len().min(inner.h.saturating_sub(3)));
+                self.foot = Buttons::words(grid, inner.x + 1, inner.bottom() - 1, inner.w.saturating_sub(2), &["Enter: open it", "Esc: close"], theme.dialog);
                 for (i, volume) in lines.iter().enumerate() {
                     grid.text_padded(inner.x + 1, inner.y + 1 + i, volume, inner.w.saturating_sub(2), if i == list.selected { theme.selected } else { theme.dialog });
                 }

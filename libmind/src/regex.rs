@@ -10,6 +10,8 @@
 //!
 //! A match stays in its line unless the expression has `\n`: `.`, `\s` and the classes do not match a line's end, and `\n`
 //! is either ending (LF or CR LF). An invalid byte is a character of its own that `.` and `[^...]` match.
+//!
+//! `Regex::bytes` finds bytes written in hexadecimal instead, wherever they lie (257-APP-0310).
 use alloc::boxed::Box;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -235,12 +237,29 @@ impl Parser {
 
 enum Escape { Item(Item), Char(char), Edge(Edge) }
 
+/// Bytes written in hexadecimal, two digits each, with blanks between them or without; `??` is any byte.
+pub fn hexadecimal(text: &str) -> Result<Vec<Option<u8>>, Error> {
+    let (mut bytes, mut chars) = (Vec::new(), text.chars().enumerate().filter(|(_, c)| !c.is_whitespace()));
+    while let Some((at, c)) = chars.next() {
+        let second = chars.next();
+        // The two stand together.
+        bytes.push(match (c, second.filter(|&(next, _)| next == at + 1).map(|(_, c)| c)) {
+            ('?', Some('?')) => None,
+            (high, Some(low)) if high.is_ascii_hexdigit() && low.is_ascii_hexdigit() => Some((high.to_digit(16).unwrap_or(0) << 4 | low.to_digit(16).unwrap_or(0)) as u8),
+            _ => return Err(Error { at, why: "bytes are two digits each, 0-9 and A-F: 4D 5A 90" }),
+        });
+    }
+    Ok(bytes)
+}
+
 /// A compiled expression.
 #[derive(Clone, Debug)]
 pub struct Regex {
     program: Vec<Op>,
     classes: Vec<Class>,
     fold: bool,
+    // Whether each byte is taken as the character of its number.
+    bytes: bool,
     groups: usize,
     // The bytes a match may begin with; none when it may be empty.
     first: Option<Box<[bool; 256]>>,
@@ -263,8 +282,15 @@ impl Regex {
         Self::made(Node::Sequence(text.chars().map(|c| if c == '\n' { Node::NewLine } else { Node::Char(c) }).collect()), edges, Vec::new(), options.ignore_case, 0)
     }
 
-    fn made(node: Node, edges: [bool; 2], classes: Vec<Class>, fold: bool, groups: usize) -> Result<Self, Error> {
-        let mut regex = Self { program: Vec::new(), classes, fold, groups, first: None };
+    /// Finds bytes written in hexadecimal (`hexadecimal`), in any data.
+    pub fn bytes(text: &str) -> Result<Self, Error> {
+        let nodes = hexadecimal(text)?.into_iter().map(|byte| byte.map_or(Node::Any, |byte| Node::Char(byte as char))).collect();
+        Self::of(Node::Sequence(nodes), [false; 2], Vec::new(), false, 0, true)
+    }
+
+    fn made(node: Node, edges: [bool; 2], classes: Vec<Class>, fold: bool, groups: usize) -> Result<Self, Error> { Self::of(node, edges, classes, fold, groups, false) }
+    fn of(node: Node, edges: [bool; 2], classes: Vec<Class>, fold: bool, groups: usize, bytes: bool) -> Result<Self, Error> {
+        let mut regex = Self { program: Vec::new(), classes, fold, bytes, groups, first: None };
         regex.put(Op::Save(0))?;
         if edges[0] { regex.put(Op::Edge(Edge::Word))?; }
         regex.compile(&node)?;
@@ -277,6 +303,9 @@ impl Regex {
 
     /// How many groups it keeps, the whole match not counted.
     pub fn groups(&self) -> usize { self.groups }
+
+    // The character at `at` and its length.
+    fn decode(&self, text: &[u8], at: usize) -> (char, usize) { if self.bytes { (text[at] as char, 1) } else { decode(text, at) } }
 
     fn put(&mut self, op: Op) -> Result<usize, Error> {
         if self.program.len() == PROGRAM { return Err(Error { at: 0, why: "the expression is too long" }); }
@@ -357,6 +386,7 @@ impl Regex {
                 Op::Jump(to) => stack.push(to),
                 Op::Save(_) | Op::Edge(_) => stack.push(pc + 1),
                 Op::Any => first.fill(true),
+                Op::Char(c) if self.bytes => first[c as usize & 0xFF] = true,
                 Op::Char(c) => {
                     first[lead(c)] = true;
                     if c == '\u{FFFD}' { first[0x80..].fill(true); }
@@ -386,8 +416,26 @@ impl List {
 
 enum Step { Go(u16), Put(u8, u32) }
 
-/// A search with an expression; it keeps its tables from one match to the next.
-pub struct Search<'r> { regex: &'r Regex, now: List, next: List, stack: Vec<Step>, found: [u32; 2 * GROUPS] }
+/// A text that need not be in memory: it is searched in a window of it at a time (257-APP-0309).
+pub trait Text {
+    fn len(&self) -> usize;
+    /// Copies bytes from `at` on into `out`; returns how many, fewer only at the text's end.
+    fn read(&self, at: usize, out: &mut [u8]) -> usize;
+}
+impl Text for &[u8] {
+    fn len(&self) -> usize { <[u8]>::len(self) }
+    fn read(&self, at: usize, out: &mut [u8]) -> usize { let end = self.len().min(at + out.len()); out[..end - at].copy_from_slice(&self[at..end]); end - at }
+}
+/// Bytes of such a text searched at once.
+const WINDOW: usize = 64 << 10;
+/// More bytes than a character and what is looked at before and after it take.
+const AROUND: usize = 16;
+
+/// A search with an expression; it keeps its tables from one match to the next, and the window on the text it searches.
+pub struct Search<'r> { regex: &'r Regex, now: List, next: List, stack: Vec<Step>, found: [u32; 2 * GROUPS], window: Vec<u8>, base: usize }
+
+// How far a search has come: at what byte, whether it has a match that may still become longer, and its steps.
+struct Way { at: usize, matched: bool, steps: u32 }
 
 /// The search was told to stop.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -397,14 +445,14 @@ impl<'r> Search<'r> {
     pub fn new(regex: &'r Regex) -> Self {
         let len = regex.program.len();
         let list = || List { dense: Vec::with_capacity(len), sparse: vec![0; len], kept: vec![NONE; len * 2 * (regex.groups + 1)] };
-        Self { regex, now: list(), next: list(), stack: Vec::new(), found: [NONE; 2 * GROUPS] }
+        Self { regex, now: list(), next: list(), stack: Vec::new(), found: [NONE; 2 * GROUPS], window: Vec::new(), base: 0 }
     }
 
     /// The last match's group `index` (0: the whole of it), if it took part.
     pub fn group(&self, index: usize) -> Option<(usize, usize)> { let (start, end) = (self.found[2 * index], self.found[2 * index + 1]); (start != NONE && end != NONE).then_some((start as usize, end as usize)) }
 
-    // Every place reached from `pc` without taking a character, in the order they are preferred in.
-    fn follow(&mut self, text: &[u8], at: usize, pc: u16, kept: &mut [u32; 2 * GROUPS]) {
+    // Every place reached from `pc` without taking a character, in the order they are preferred in; `text` begins at `base`.
+    fn follow(&mut self, text: &[u8], base: usize, at: usize, pc: u16, kept: &mut [u32; 2 * GROUPS]) {
         let width = 2 * (self.regex.groups + 1);
         self.stack.push(Step::Go(pc));
         while let Some(step) = self.stack.pop() {
@@ -414,7 +462,7 @@ impl<'r> Search<'r> {
                 match self.regex.program[pc as usize] {
                     Op::Jump(to) => pc = to,
                     Op::Split(first, second) => { self.stack.push(Step::Go(second)); pc = first; }
-                    Op::Save(slot) => { self.stack.push(Step::Put(slot, core::mem::replace(&mut kept[slot as usize], at as u32))); pc += 1; }
+                    Op::Save(slot) => { self.stack.push(Step::Put(slot, core::mem::replace(&mut kept[slot as usize], (base + at) as u32))); pc += 1; }
                     Op::Edge(edge) => { if !edge.holds(text, at) { break; } pc += 1; }
                     _ => { self.next.kept[index * width..][..width].copy_from_slice(&kept[..width]); break; }
                 }
@@ -424,21 +472,54 @@ impl<'r> Search<'r> {
 
     /// The first match in `text` that begins at `from` or later: its bytes. `stop` is asked now and then whether to give up.
     pub fn find(&mut self, text: &[u8], from: usize, stop: &mut dyn FnMut() -> bool) -> Result<Option<(usize, usize)>, Stopped> {
+        self.now.dense.clear();
+        let mut way = Way { at: from, matched: false, steps: 0 };
+        self.go(text, 0, true, &mut way, stop)?;
+        Ok(if way.matched { self.group(0) } else { None })
+    }
+
+    /// The same in a text that need not be in memory; it stays as it is for as long as this search is used on it.
+    pub fn find_in(&mut self, text: &dyn Text, from: usize, stop: &mut dyn FnMut() -> bool) -> Result<Option<(usize, usize)>, Stopped> {
+        self.now.dense.clear();
+        let (mut way, mut len) = (Way { at: from, matched: false, steps: 0 }, text.len());
+        let mut window = core::mem::take(&mut self.window);
+        let done = loop {
+            let begin = way.at.saturating_sub(AROUND);
+            if begin < self.base || way.at + AROUND > self.base + window.len() && self.base + window.len() < len {
+                self.base = begin;
+                window.resize(WINDOW.min(len - begin.min(len)), 0);
+                let got = text.read(begin, &mut window);
+                // A text that could not be read to its end ends here.
+                if got < window.len() { window.truncate(got); len = begin + got; }
+            }
+            match self.go(&window, self.base, self.base + window.len() >= len, &mut way, stop) { Ok(false) => {} done => break done }
+        };
+        self.window = window;
+        done?;
+        Ok(if way.matched { self.group(0) } else { None })
+    }
+
+    // Goes on through `text`, the part of one from `base` on, as far as the search's end or to where more of it must be there.
+    // Whether it is done.
+    fn go(&mut self, text: &[u8], base: usize, last: bool, way: &mut Way, stop: &mut dyn FnMut() -> bool) -> Result<bool, Stopped> {
         let regex = self.regex;
         let width = 2 * (regex.groups + 1);
-        let (mut at, mut matched, mut steps) = (from, false, 0u32);
-        self.now.dense.clear();
+        // As far as what comes after a character is there too.
+        let known = if last { usize::MAX } else { text.len().saturating_sub(AROUND) };
+        let (mut at, mut matched, mut steps) = (way.at - base, way.matched, way.steps);
         loop {
+            if at > known { *way = Way { at: base + at, matched, steps }; return Ok(false); }
             if self.now.dense.is_empty() {
                 if matched { break; }
                 // Nothing under way: on to a byte a match may begin with.
                 if let Some(first) = &regex.first {
-                    while at < text.len() && !first[text[at] as usize] {
-                        at += if text[at] < 0x80 { 1 } else { decode(text, at).1 };
+                    while at < text.len().min(known) && !first[text[at] as usize] {
+                        at += if text[at] < 0x80 { 1 } else { regex.decode(text, at).1 };
                         steps += 1;
                         if steps & 0xFFFF == 0 && stop() { return Err(Stopped); }
                     }
-                    if at >= text.len() { return Ok(None); }
+                    if at > known { continue; }
+                    if at >= text.len() { return Ok(true); }
                 }
             }
             steps += 1;
@@ -446,12 +527,12 @@ impl<'r> Search<'r> {
             // A match may begin here as well, though those under way are preferred.
             if !matched && regex.first.as_ref().is_none_or(|first| at < text.len() && first[text[at] as usize]) {
                 core::mem::swap(&mut self.now, &mut self.next);
-                self.follow(text, at, 0, &mut [NONE; 2 * GROUPS]);
+                self.follow(text, base, at, 0, &mut [NONE; 2 * GROUPS]);
                 core::mem::swap(&mut self.now, &mut self.next);
             }
-            let (c, len) = if at < text.len() { decode(text, at) } else { ('\0', 0) };
+            let (c, len) = if at < text.len() { regex.decode(text, at) } else { ('\0', 0) };
             let end = len == 0;
-            let line = !end && (c == '\n' || c == '\r' && text.get(at + 1) == Some(&b'\n'));
+            let line = !end && !regex.bytes && (c == '\n' || c == '\r' && text.get(at + 1) == Some(&b'\n'));
             let (lowered, now) = (if regex.fold { lower(c) } else { c }, core::mem::take(&mut self.now));
             self.next.dense.clear();
             for (index, &pc) in now.dense.iter().enumerate() {
@@ -470,19 +551,31 @@ impl<'r> Search<'r> {
                 if end || !takes { continue; }
                 let mut kept = [NONE; 2 * GROUPS];
                 kept[..width].copy_from_slice(&now.kept[index * width..][..width]);
-                self.follow(text, at + len, pc + 1, &mut kept);
+                self.follow(text, base, at + len, pc + 1, &mut kept);
             }
             self.now = core::mem::replace(&mut self.next, now);
             if end { break; }
             at += len;
         }
-        Ok(if matched { self.group(0) } else { None })
+        way.matched = matched;
+        Ok(true)
     }
 
     /// The match after the one that ended at `end`, for going through them all: an empty one right there is passed over.
     pub fn after(&mut self, text: &[u8], end: usize, stop: &mut dyn FnMut() -> bool) -> Result<Option<(usize, usize)>, Stopped> {
         match self.find(text, end, stop)? {
-            Some((start, to)) if start == end && to == end => if end < text.len() { self.find(text, end + decode(text, end).1, stop) } else { Ok(None) },
+            Some((start, to)) if start == end && to == end => if end < text.len() { self.find(text, end + self.regex.decode(text, end).1, stop) } else { Ok(None) },
+            found => Ok(found),
+        }
+    }
+    /// The same in a text that need not be in memory.
+    pub fn after_in(&mut self, text: &dyn Text, end: usize, stop: &mut dyn FnMut() -> bool) -> Result<Option<(usize, usize)>, Stopped> {
+        match self.find_in(text, end, stop)? {
+            Some((start, to)) if start == end && to == end => {
+                let mut next = [0; 4];
+                let got = text.read(end, &mut next);
+                if got > 0 { self.find_in(text, end + self.regex.decode(&next[..got], 0).1, stop) } else { Ok(None) }
+            }
             found => Ok(found),
         }
     }
@@ -496,6 +589,12 @@ enum Part { Text(Vec<u8>), Group(usize) }
 pub struct Replacement { parts: Vec<Part> }
 
 impl Replacement {
+    /// Bytes written in hexadecimal.
+    pub fn bytes(text: &str) -> Result<Self, Error> {
+        let bytes = hexadecimal(text)?.into_iter().collect::<Option<Vec<u8>>>().ok_or(Error { at: text.chars().position(|c| c == '?').unwrap_or(0), why: "?? is only for what is found" })?;
+        Ok(Self { parts: vec![Part::Text(bytes)] })
+    }
+
     /// `text` as it is.
     pub fn literal(text: &str) -> Self { Self { parts: vec![Part::Text(text.as_bytes().to_vec())] } }
 
@@ -535,12 +634,16 @@ impl Replacement {
     /// Appends what `search`'s last match in `text` is replaced with to `out`; false once that would be over `limit` bytes, or
     /// over what memory has.
     #[must_use]
-    pub fn write(&self, search: &Search, text: &[u8], out: &mut Vec<u8>, limit: usize) -> bool {
+    pub fn write(&self, search: &Search, text: &dyn Text, out: &mut Vec<u8>, limit: usize) -> bool {
         self.parts.iter().all(|part| {
-            let bytes = match part { Part::Text(bytes) => bytes, Part::Group(index) => search.group(*index).map_or(&[][..], |(start, end)| &text[start..end]) };
-            let fits = out.len() + bytes.len() <= limit && out.try_reserve(bytes.len()).is_ok();
-            if fits { out.extend_from_slice(bytes); }
-            fits
+            let (start, end) = match part { Part::Text(bytes) => (0, bytes.len()), Part::Group(index) => search.group(*index).unwrap_or((0, 0)) };
+            let begin = out.len();
+            if begin + end - start > limit || out.try_reserve(end - start).is_err() { return false; }
+            match part {
+                Part::Text(bytes) => out.extend_from_slice(bytes),
+                Part::Group(_) => { out.resize(begin + end - start, 0); let got = text.read(start, &mut out[begin..]); out.truncate(begin + got); }
+            }
+            true
         })
     }
 }

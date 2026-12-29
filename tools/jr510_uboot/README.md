@@ -866,7 +866,7 @@ A drop of 1.5 through 4.5 dB in the median at the lower cap returns 0,
 an out-of-tolerance difference 1 and invalid input 2. An RSSI difference
 does not establish the absolute radiated power.
 
-### Preserve the POCO link transitions across log rollover (100005-MOB-0065)
+### Preserve the POCO link transitions across log rollover (100005-MOB-0045 and 100005-MOB-0065)
 
 With the USB relay active, run a bounded foreground observation on one boot.
 
@@ -890,7 +890,7 @@ A card2-lease-ended row covers the lifetime of the lease and includes
 the elapsed seconds and link state. It omits the address. Do not add
 overlapping counts or infer whether the server revoked the lease.
 
-For 100005-MOB-0065 each observation also counts new Effector link
+For 100005-MOB-0045 and 100005-MOB-0065 each observation also counts new Effector link
 failures by direction in \`effector_failures\`. An \`effector-failure\`
 event retains only its time, direction and a known cause. This covers
 all routes. Compare with the default route events separately. Add

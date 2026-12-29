@@ -57,6 +57,7 @@ fn files_of_ffmpeg_are_read_as_ffprobe_reads_them() {
         let (movie, reads, taken) = open(&bytes);
         if file[1] != "mjpeg" { assert_eq!(movie, Err("a video that is not Motion JPEG"), "{file:?}"); continue; }
         let movie = movie.unwrap();
+        assert_eq!(Movie::unpacked(&movie.packed()).as_ref(), Some(&movie), "{file:?}: told by a worker it is another one");
         assert!(movie.whole && taken < 24_000 && reads < 20, "{file:?}: {taken} bytes in {reads} reads");
         let (rate, scale) = file[4].split_once('/').unwrap();
         assert_eq!((movie.width.to_string(), movie.height.to_string()), (file[2].clone(), file[3].clone()));
@@ -230,4 +231,25 @@ fn damaged_files_are_refused_or_read_in_part() {
     }
     assert!(read > 5000 && refused > 1000, "{read} read, {refused} refused");
     for (file, why) in [(&b""[..], "not an AVI file"), (b"RIFF\x04\0\0\0WAVE", "not an AVI file"), (b"RIFF\x04\0\0\0AVI ", "an AVI file with no video in it")] { assert_eq!(open(file).0, Err(why)); }
+}
+
+#[test]
+fn an_index_that_is_told_is_checked() {
+    let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+    let mut random = |below: usize| { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; (seed >> 11) as usize % below };
+    let (mut taken, mut refused) = (0, 0);
+    for sound in [None, Some(avi::Sound { rate: 8000, channels: 2 })] {
+        let told = open(&written(&frames(5), sound, true)).0.unwrap().packed();
+        for len in 0..told.len() { assert!(Movie::unpacked(&told[..len]).is_none()); }
+        for _ in 0..20_000 {
+            let mut bad = told.clone();
+            for _ in 0..1 + random(3) { let at = random(bad.len() / 4) * 4; let word = [0, 1, 2, 24, 0x7FFF_FFFF, u32::MAX, 100_000, random(1 << 30) as u32][random(8)]; bad[at..at + 4].copy_from_slice(&word.to_le_bytes()); }
+            let Some(movie) = Movie::unpacked(&bad) else { refused += 1; continue };
+            taken += 1;
+            assert!((1..=16_384).contains(&movie.width) && (1..=16_384).contains(&movie.height));
+            assert!(movie.frames[movie.picture(movie.at(movie.length() / 2))].len > 0);
+            if let Some(track) = &movie.sound { for _ in 0..8 { if let Some(piece) = track.from(random(track.samples().max(1) as usize) as u64) { assert!(piece.len as usize >= track.block() && piece.at.checked_add(piece.len).is_some()); } } }
+        }
+    }
+    assert!(taken > 5000 && refused > 5000, "{taken} taken, {refused} refused");
 }

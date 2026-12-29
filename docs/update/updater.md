@@ -109,12 +109,15 @@ MC-9.3 asks that the recovery images and the objects they need be kept from ordi
   - a staged one, once `fetch` or `install-commit` has written it and its files passed their checks.
 
   Each file is read from the slot (or, for an application a slot does not hold, from the root) and checked by size and SHA-256 as it is put. A blob a kept release already holds is taken from that tree, not put again. The log says what was put and taken: `[UPDATER] STORE: VERSION 6 KEPT AS PIN …, ROOT …: … FILES, … BYTES PUT FROM SLOT B, … TAKEN FROM A KEPT RELEASE, IN … MS`.
+
+  If the store refuses the pin as `Incomplete` after a file was taken from a kept release, the updater reads every listed file again from the slot alone. It checks each size and SHA-256, puts the files and the tree again, and tries the pin once more (100005-UPD-0064). The log records how many files it put again. A read or verification failure stops the attempt. A second refusal is final for that call. Recovery drops no pins and adds no block walk to the normal path.
 - **Which stay** (`plan::keeps`), after a confirmed boot and after a staging:
   - the running release;
   - the last known good: the newest below the running one and not below the minimum (the highest the updater has seen, or the records' floor), which a rollback may boot;
   - a staged release above the running one.
 
   The pins of the others end (`[UPDATER] STORE: VERSION 4 LET GO (PIN 1)`), and the log lists what stays (`[UPDATER] STORE KEEPS VERSIONS 6, 5`). Nothing ends while the running slot is on trial, since the other slot is then its fallback. While the running version is not known, nothing ends.
+- **A store that does not answer** (801-UPD-0065), for one while it mounts a large or slow medium, holds up nothing. The updater gives it 3 s at its start, says `[UPDATER] STORE: NOT ANSWERING YET; RELEASES ARE KEPT ONCE IT DOES`, serves its clients and asks again every 10 s. A later call the store leaves unanswered for 60 s closes it the same way. `rollback` and `apply` find no kept release meanwhile.
 - **A damaged slot written again.** `rollback` checks the other slot first. If it is not as its manifest lists it, the last known good release the store keeps is written there again as from any source (`Source::Store`): its channel against the release keys of the key file the updater holds (351-UPD-0027) and its version, its manifest against the channel and the boot key, and every file by size and SHA-256. An application the running slot holds as listed is copied from there. The channel's expiry is not asked, as for a rollback. Then the slot is checked as the bootloader will check it, and booted on trial.
   - `apply` does the same for a staged slot that is not as its manifest lists it (351-UPD-0034), with the release staged there: only the version the slot's channel named at the updater's start or the last fetch, above the running one, and only if the store keeps it. Its channel's expiry is then asked as for any apply. Without such a release the apply is refused as before (`digest`, or `not-staged`).
 

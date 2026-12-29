@@ -1,5 +1,6 @@
 ENTRY(_start)
 PHDRS {
+    stack PT_GNU_STACK FLAGS(6);
     text PT_LOAD FLAGS(5);
     rodata PT_LOAD FLAGS(4);
     data PT_LOAD FLAGS(6);
@@ -22,5 +23,7 @@ SECTIONS {
     .data : { *(.data .data.*) *(.got .got.*) } :data
     .dynamic : { *(.dynamic) } :data :dynamic
     .bss (NOLOAD) : { *(.bss .bss.*) } :data
+    /* The stack the program asks for, 512 KiB: a PDF file's page is drawn by parts within one another (266-APP-0329); no memory of the image. */
+    .stack (NOLOAD) : { . = . + 0x80000; } :stack
     /DISCARD/ : { *(.eh_frame) }
 }

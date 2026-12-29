@@ -40,16 +40,17 @@ pub fn repair(path: &str) -> Result<Repaired, String> {
     let mut file = File::open_mode(path, MODE_WRITE).map_err(failed)?;
     let len = file.size();
     let (shape, index) = read_index(path, &file)?;
-    let table = index.index();
+    let (at, table) = index.rest(len);
+    let end = at + table.len();
     let mut repaired = Repaired { frames: index.frames.len() as u32, pictures: index.frames.iter().filter(|f| f.1 > 0).count(), blocks: index.blocks.len(), samples: index.samples(),
-                                  rate: index.sound.map(|s| s.rate), len, chunks: index.end(), was: len, changed: false };
+                                  rate: index.sound.map(|s| s.rate), len, chunks: at, was: len, changed: false };
     let mut tail = alloc::vec![0u8; table.len()];
-    if len == index.end() + table.len() && file.read_at(index.end(), &mut tail).map_err(failed)? == tail.len() && tail == table { return Ok(repaired); }
-    file.write_at(index.end(), &table).map_err(failed)?;
+    if len == end && file.read_at(at, &mut tail).map_err(failed)? == tail.len() && tail == table { return Ok(repaired); }
+    file.write_at(at, &table).map_err(failed)?;
     file.write_at(0, &avi::header(shape.width, shape.height, shape.fps, &index, true)).map_err(failed)?;
-    if len > index.end() + table.len() { file.truncate(index.end() + table.len()).map_err(failed)?; }
+    if len > end { file.truncate(end).map_err(failed)?; }
     file.flush().map_err(failed)?;
-    (repaired.len, repaired.changed) = (index.end() + table.len(), true);
+    (repaired.len, repaired.changed) = (end, true);
     Ok(repaired)
 }
 

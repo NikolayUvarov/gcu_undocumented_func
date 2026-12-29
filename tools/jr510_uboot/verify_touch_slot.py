@@ -21,13 +21,13 @@ def profile(revision):
     if not re.fullmatch(r"[0-9a-f]{40}", revision):
         raise ValueError("expected a full commit hash")
     abi = subprocess.check_output(["git", "-C", ROOT, "show", revision + ":common/abi.rs"], text=True)
-    for name, value in (("BOOT_IMAGES", 73), ("BOOT_HANDOFF_VERSION", 61), ("ABI_VERSION", 57)):
+    for name, value in (("BOOT_IMAGES", 73), ("BOOT_HANDOFF_VERSION", 62), ("ABI_VERSION", 57)):
         if not re.search(rf"^pub const {name}: (?:usize|u32) = {value};$", abi, re.M):
             raise ValueError(f"expected {name} {value}")
     names = re.search(r"BOOT_FILES[^=]*=\s*\[(.*?)\];", abi, re.S)
     files = re.findall(r'"([\w-]+\.elf)"', names[1]) if names else []
     if hashlib.sha256("\n".join(files).encode()).hexdigest() != ORDER:
-        raise ValueError("POCO handoff 61 requires the ordered panel, accelerometer and station image table")
+        raise ValueError("POCO handoff 62 requires the ordered panel, accelerometer and station image table")
     return files
 
 
@@ -112,4 +112,4 @@ if __name__ == "__main__":
         present = check(args.volume, args.revision, args.require_usb, args.sd_power, args.panel_only, args.compare)
     except (OSError, ValueError, subprocess.CalledProcessError, release.ReleaseError) as e:
         parser.error(str(e))
-    print(f"POCO release checked: 61/73 ABI 57, loader, kernel and {present} required aarch64 services")
+    print(f"POCO release checked: 62/73 ABI 57, loader, kernel and {present} required aarch64 services")

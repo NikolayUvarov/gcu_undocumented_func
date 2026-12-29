@@ -569,3 +569,25 @@ fn the_reading_badge_reads_alone_and_the_gateway_changes_while_remote_update_cou
     // A badge init does not mint may only read, as every client may (status, metadata and kept are no Call).
     assert_eq!((at(Call::Check, 9), at(Call::Change, 9), at(Call::Bundle, 9)), (Rule::Deny, Rule::Deny, Rule::Deny));
 }
+
+#[test]
+fn only_an_incomplete_pin_after_reuse_reads_the_slot_again() {
+    let mut store = Blocks::default();
+    let mut builder = Box::new(dag::Builder::new());
+    let b = blob(&mut store, &mut builder, b"slot");
+    for (reused, answer) in [(true, Ok(1)), (true, Err("quota")), (true, Err("tree")), (false, Err("incomplete"))] {
+        let mut calls = 0;
+        let result = kept::pin_with_retry(&mut store, &mut [b], reused,
+            |_, _| { calls += 1; answer }, |e| *e == "incomplete", |_, _| panic!("unexpected slot read"));
+        assert_eq!((calls, result), (1, answer));
+    }
+    let (mut calls, mut reads) = (0, Vec::new());
+    let result = kept::pin_with_retry(&mut store, &mut [b; 3], true, |_, _| {
+        calls += 1;
+        Err::<(), _>("incomplete")
+    }, |e| *e == "incomplete", |_, i| {
+        reads.push(i);
+        if i == 1 { Err("manifest mismatch") } else { Ok(b) }
+    });
+    assert_eq!((calls, reads, result), (1, vec![0, 1], Err("manifest mismatch")));
+}

@@ -7,6 +7,7 @@ packager's own list. Needs qemu-img (the packager's FAT writer). --packager test
 """
 import argparse
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -14,7 +15,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from scripts.make_usb_image import check_image  # reads an image; the packager under test runs in its own tree
+from scripts.make_usb_image import APPLICATION_MAX, BOOT_FILE_MAX, BOOT_FILES, check_image, largest  # reads an image; the packager under test runs in its own tree
 
 BUILD = '''#!/usr/bin/env bash
 # A stand-in for 02_build.sh: the files a build puts in usb_root/, the programs from programs.txt.
@@ -36,9 +37,10 @@ def elf(name):
     return b"\x7fELF\x02\x01" + bytes(12) + b">\x00" + name.encode().ljust(64, b"\0")
 boot = re.findall(r'"([\w-]+\.elf)"', re.search(r"BOOT_FILES[^=]*=\s*\[(.*?)\];", (root / "common/abi.rs").read_text(), re.S)[1])
 programs = (root / "programs.txt").read_text().split()
+large = dict(line.split() for line in (root / "large.txt").read_text().splitlines()) if (root / "large.txt").is_file() else {}
 put("EFI/BOOT/BOOTX64.EFI", b"MZ" + bytes(62))
 for name in ["kernel.elf", *boot, *programs]:
-    put(name, elf(name))
+    put(name, elf(name).ljust(int(large.get(name, 0)), b"\x5a"))
 for licence in [root / "LICENSE-MIT", root / "LICENSE-APACHE", root / "THIRD_PARTY.md", *(root / "LICENSES").glob("*.txt")]:
     put(f"LICENSES/{licence.name}", licence.read_bytes())
 put("voice/model.bin", b"model")
@@ -97,6 +99,21 @@ def main():
             (tree / "programs.txt").write_text("shell.elf edit.elf added.elf\n")
             assert "added.elf" in package(tree, args.packager, qemu_img)
             print("PASS: a program added to the build is in the next image")
+            # 000-UPD-0067: a program may be larger than the bootloader's buffer; the kernel and a boot service may not.
+            pages = int(re.search(r"^const FILE_BUFFER_PAGES: usize = (\d+);", (ROOT / "bootloader/src/main.rs").read_text(), re.M)[1])
+            assert BOOT_FILE_MAX == pages * 4096 < APPLICATION_MAX, (BOOT_FILE_MAX, pages)
+            assert largest("kernel.elf") == largest(BOOT_FILES[0]) == largest("EFI/BOOT/BOOTX64.EFI") == BOOT_FILE_MAX
+            (tree / "large.txt").write_text(f"added.elf {BOOT_FILE_MAX + 99_424}\n")
+            assert "added.elf" in package(tree, args.packager, qemu_img)
+            for name in ("kernel.elf", BOOT_FILES[0]):
+                (tree / "large.txt").write_text(f"{name} {BOOT_FILE_MAX + 1}\n")
+                try:
+                    package(tree, args.packager, qemu_img)
+                except subprocess.CalledProcessError as error:
+                    assert name in error.stderr and "Invalid size" in error.stderr, error.stderr
+                else:
+                    raise AssertionError(f"{name} larger than the bootloader's buffer was packed")
+            print("PASS: a program past the bootloader's 4 MiB is packed, a kernel or a boot service past them is refused")
         except (ValueError, subprocess.CalledProcessError) as error:
             detail = getattr(error, "stderr", "") or ""
             sys.exit(f"FAIL: {error} {detail}".strip())

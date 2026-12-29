@@ -36,18 +36,23 @@ fn hits<'a>(chapter: usize, blocks: &'a [Block], words: &'a [char]) -> impl Iter
 }
 
 /// The first place `words` are at from `from` on, or with `back` the last before it, going round the end; whether it did.
-pub fn find(book: &dyn Book, words: &str, from: Place, back: bool) -> Option<(Hit, bool)> {
+#[allow(dead_code)]
+pub fn find(book: &dyn Book, words: &str, from: Place, back: bool) -> Option<(Hit, bool)> { find_while(book, words, from, back, &mut |_| true).unwrap_or(None) }
+
+/// The same as long as it is wanted, which is asked before each chapter is looked through: else the chapter it stopped at.
+pub fn find_while(book: &dyn Book, words: &str, from: Place, back: bool, wanted: &mut dyn FnMut(usize) -> bool) -> Result<Option<(Hit, bool)>, usize> {
     let words: Vec<char> = folded(words.trim()).into_iter().map(|ch| ch.0).collect();
-    if words.is_empty() { return None; }
+    if words.is_empty() { return Ok(None); }
     let count = book.chapters();
     for step in 0..=count {
         let chapter = if back { (from.chapter + 2 * count - step) % count } else { (from.chapter + step) % count };
+        if !wanted(chapter) { return Err(chapter); }
         let (blocks, _) = book.chapter(chapter);
         // The chapter begun in is looked through twice: on this side of the place, and at last on the other.
         let (first, last) = (step == 0, step == count);
         let within = |hit: &Hit| if first { (hit.place >= from) != back } else { !last || (hit.place >= from) == back };
         let found = if back { hits(chapter, &blocks, &words).filter(within).last() } else { hits(chapter, &blocks, &words).find(within) };
-        if let Some(hit) = found { return Some((hit, last || if back { chapter > from.chapter } else { chapter < from.chapter })); }
+        if let Some(hit) = found { return Ok(Some((hit, last || if back { chapter > from.chapter } else { chapter < from.chapter }))); }
     }
-    None
+    Ok(None)
 }

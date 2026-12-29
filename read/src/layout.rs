@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 use mind::picture;
 
 /// A place a word may be broken at that the text itself gives; it is shown only there.
-const SOFT: char = '\u{AD}';
+pub const SOFT: char = '\u{AD}';
 /// How far a paragraph's first line is set in, and a step of what is set in as a whole.
 const INDENT: usize = 3;
 /// A word is broken when more than this part of the line would be left empty.
@@ -15,20 +15,22 @@ const EMPTY: usize = 8;
 /// The narrowest page with a third of it left empty beside an epigraph.
 const ASIDE: usize = 36;
 /// A break in a paragraph's last word leaves so many characters for its last line, at least.
-const LAST: usize = 4;
+pub const LAST: usize = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind { Text, /** An empty line. */ Blank, /** A strip of a picture. */ Picture }
 
 /// A line of the screen: characters `from..to` of a block, the first of them the chapter's character `at`; or line `from`
-/// of a picture's `to`.
+/// of a picture's `to`. `high`: the lines of the page it takes, or pixels where a page is set in fonts (266-APP-0325); there
+/// `wide` are the pixels its words are spread over, 0 as they are.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Line { pub kind: Kind, pub block: usize, pub from: usize, pub to: usize, pub at: usize, pub indent: usize, pub hyphen: bool }
+pub struct Line { pub kind: Kind, pub block: usize, pub from: usize, pub to: usize, pub at: usize, pub indent: usize, pub hyphen: bool, pub high: usize, pub wide: usize }
 
 /// A block's characters, and how they are shown.
-pub struct Shown { pub text: Vec<char>, pub look: Look, /** The cells of the picture it is. */ pub picture: Option<(usize, usize)>, spans: Vec<crate::book::Span> }
+pub struct Shown { pub text: Vec<char>, pub look: Look, pub fixed: bool, /** The cells of the picture it is, or its pixels on a page set in fonts. */ pub picture: Option<(usize, usize)>, spans: Vec<crate::book::Span> }
 
 impl Shown {
+    pub fn new(text: Vec<char>, block: &Block, picture: Option<(usize, usize)>) -> Self { Self { text, look: block.look, fixed: block.fixed, picture, spans: block.spans.clone() } }
     /// Whether a picture has words of its own, which stand under it.
     pub fn worded(&self) -> bool { self.text.iter().copied().take(PICTURE.len()).eq(PICTURE.chars()) }
     /// The link a character is in.
@@ -66,7 +68,7 @@ impl Laid {
         let width = width.max(1);
         let (mut texts, mut lines) = (Vec::with_capacity(blocks.len()), Vec::new());
         for (index, block) in blocks.iter().enumerate() {
-            if block.gap { lines.push(Line { kind: Kind::Blank, block: index, from: 0, to: 0, at: block.at, indent: 0, hyphen: false }); }
+            if block.gap { lines.push(Line { kind: Kind::Blank, block: index, from: 0, to: 0, at: block.at, indent: 0, hyphen: false, high: 1, wide: 0 }); }
             let mut text: Vec<char> = block.text.chars().collect();
             let (left, room) = set(block, width);
             // A paragraph's first line is set in, and all but the first of a line of verse that is too long for the page.
@@ -78,7 +80,7 @@ impl Laid {
             let picture = block.picture.filter(|_| rows > 0).map(|size| {
                 let worded = block.text.starts_with(PICTURE);
                 let cells = cells(size, CELL, room, rows - (worded && rows > 1) as usize);
-                lines.extend((0..cells.1).map(|row| Line { kind: Kind::Picture, block: index, from: row, to: cells.1, at: block.at, indent: left + (room - cells.0) / 2, hyphen: false }));
+                lines.extend((0..cells.1).map(|row| Line { kind: Kind::Picture, block: index, from: row, to: cells.1, at: block.at, indent: left + (room - cells.0) / 2, hyphen: false, high: 1, wide: 0 }));
                 // Its words stand under it, without the marks around them.
                 if worded && text.last() == Some(&PICTURE_END) { text.pop(); }
                 pos = if worded { PICTURE.len() } else { text.len() };
@@ -90,12 +92,12 @@ impl Laid {
                 let (to, hyphen) = if block.fixed { fixed(&text, pos, room) } else { fill(&text, pos, room - more, words) };
                 let used = || text[pos..to].iter().filter(|&&ch| ch != SOFT).count() + hyphen as usize;
                 let indent = left + match (block.look, block.align) { (Look::Title | Look::Subtitle | Look::Picture, _) | (_, Align::Middle) => (room - used().min(room)) / 2, (Look::Author, _) | (_, Align::Right) => room - used().min(room), _ => more };
-                lines.push(Line { kind: Kind::Text, block: index, from: pos, to, at: (block.at + pos).min(most), indent, hyphen });
+                lines.push(Line { kind: Kind::Text, block: index, from: pos, to, at: (block.at + pos).min(most), indent, hyphen, high: 1, wide: 0 });
                 pos = to;
                 while pos < text.len() && (text[pos] == ' ' || text[pos] == SOFT) { pos += 1; }
                 if pos >= text.len() { break; }
             }
-            texts.push(Shown { text, look: block.look, picture, spans: block.spans.clone() });
+            texts.push(Shown::new(text, block, picture));
         }
         Self { blocks: texts, lines, length, width }
     }
@@ -115,10 +117,10 @@ impl Laid {
     }
 }
 
-fn dash(ch: char) -> bool { matches!(ch, '—' | '–' | '-') }
+pub fn dash(ch: char) -> bool { matches!(ch, '—' | '–' | '-') }
 
 // Where a line of `text` from `pos` on ends, its spaces kept: at the last space that fits, else where the width ends.
-fn fixed(text: &[char], pos: usize, width: usize) -> (usize, bool) {
+pub fn fixed(text: &[char], pos: usize, width: usize) -> (usize, bool) {
     if text.len() - pos <= width { return (text.len(), false); }
     let end = pos + width;
     let word = |i: &usize| text[*i] == ' ' && text[pos..*i].iter().any(|&ch| ch != ' ');

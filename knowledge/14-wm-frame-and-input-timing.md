@@ -80,7 +80,7 @@ QEMU (TCG, x86-64, 4 vCPUs, this track's container), 3440 × 1440, a move of 8 p
   - after: those, plus 18 blocks in `follow()` and 13 around the reads of the battery and MIND Hub's requests.
 
   `follow()` reads shared memory and calls nothing that waits for long, so a block of 300 to 570 ms there means `wm` was not run for that long. Why this happens after the fix and not before is not known. One untested guess: the move drawn at once wakes the compositor on `wm`'s own CPU 0.
-- **`wm`'s own slow part.** While the programs' catalogue loads, its reads (two files a pass) take 0.15 to 0.8 s a pass in the slow mode, and the whole catalogue 14 to 28 s. They run only in passes without input, but the next input still waits behind such a pass.
+- **`wm`'s own slow part.** While the programs' catalogue loads, its reads (two files a pass) take 0.15 to 0.8 s a pass in the slow mode, and the whole catalogue 14 to 28 s. They run only in passes without input, but the next input still waits behind such a pass. Since 2026-12-25 the loader's list has the request words (000-KRN-0433), and `wm` knows its 85 programs 55 to 145 ms after its start (QEMU, TCG, x86-64; 3.5 to 7.7 s before).
 
 ## 6. Not known yet
 

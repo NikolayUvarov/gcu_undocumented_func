@@ -40,6 +40,21 @@ mod picture;
 #[allow(dead_code)]
 #[path = "../libmind/src/html.rs"]
 mod html;
+#[allow(dead_code)]
+#[path = "../common/font16.rs"]
+mod font16;
+#[allow(dead_code)]
+#[path = "../libmind/src/opentype.rs"]
+mod opentype;
+#[allow(dead_code)]
+#[path = "../libmind/src/cff.rs"]
+mod cff;
+#[allow(dead_code)]
+#[path = "../libmind/src/raster.rs"]
+mod raster;
+#[allow(dead_code)]
+#[path = "../libmind/src/shape.rs"]
+mod shape;
 #[path = "../read/src/archive.rs"]
 mod archive;
 #[path = "../read/src/book.rs"]
@@ -56,12 +71,19 @@ mod compound;
 mod doc;
 #[path = "../read/src/docx.rs"]
 mod docx;
+#[path = "../read/src/embedded.rs"]
+mod embedded;
 #[path = "../read/src/epub.rs"]
 mod epub;
 #[path = "../read/src/fb2.rs"]
 mod fb2;
 #[path = "../read/src/find.rs"]
 mod find;
+#[path = "../read/src/letters.rs"]
+mod letters;
+#[allow(dead_code)]
+#[path = "../read/src/fonts.rs"]
+mod fonts;
 #[path = "../read/src/flow.rs"]
 mod flow;
 #[path = "../read/src/formats.rs"]
@@ -85,8 +107,19 @@ mod pages;
 mod pictures;
 #[path = "../read/src/text.rs"]
 mod text;
+#[allow(dead_code)]
+#[path = "../read/src/typeset.rs"]
+mod typeset;
+#[path = "../read/src/wire.rs"]
+mod wire;
 #[path = "../read/src/xhtml.rs"]
 mod xhtml;
+
+/// As in `mind::input`.
+pub mod input {
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct Pointer { pub buttons: u8, pub dx: i32, pub dy: i32, pub wheel: i32, pub across: i32, pub x: usize, pub y: usize }
+}
 
 use book::{Block, Book, Lines, Look, Place, Span, Target, Tone};
 use charset::Charset;
@@ -309,7 +342,7 @@ fn long() -> Text { Text::new((0..300).map(|i| format!("Абзац {}. {}", i, S
 fn pages_follow_one_another_and_go_back() {
     let book = long();
     assert!(book.chapters() > 3);
-    for setting in [Setting { width: 40, rows: 11, columns: 1 }, Setting { width: 66, rows: 20, columns: 2 }] {
+    for setting in [Setting { width: 40, rows: 11, columns: 1, size: 0 }, Setting { width: 66, rows: 20, columns: 2, size: 0 }] {
         let mut pager = Pager::new();
         pager.set(&book, setting);
         let (mut tops, mut read, mut percent) = (vec![pager.place()], String::new(), 0);
@@ -341,12 +374,12 @@ fn pages_follow_one_another_and_go_back() {
 fn a_place_is_kept_at_any_width() {
     let book = long();
     let mut pager = Pager::new();
-    pager.set(&book, Setting { width: 66, rows: 20, columns: 1 });
+    pager.set(&book, Setting { width: 66, rows: 20, columns: 1, size: 0 });
     pager.go_thousandths(&book, 374);
     let (place, near) = (pager.place(), pager.thousandths(&book));
     assert!((373..=374).contains(&near), "{}", near);
     for width in [30, 120, 66] {
-        pager.set(&book, Setting { width, rows: 9, columns: 1 });
+        pager.set(&book, Setting { width, rows: 9, columns: 1, size: 0 });
         assert_eq!(pager.place(), place);
         assert!(pager.shows(&book, place));
     }
@@ -392,6 +425,16 @@ fn words_are_found_both_ways_and_round_the_end() {
     // е is ё, quotes and dashes are of any kind.
     assert!(find::find(&book, "еще один день\", - говорил", start, false).is_some());
     for none in ["", "  ", "нет такого"] { assert_eq!(find::find(&book, none, start, false), None); }
+    // A search that is not wanted any longer stops at the chapter it came to; each is asked for once, the first again at the end.
+    let count = book.chapters();
+    for back in [false, true] {
+        let order: Vec<usize> = (0..=count).map(|nth| if back { count + 1 - nth } else { 1 + nth } % count).collect();
+        for stop in [1, count, count + 1] {
+            let mut asked = vec![];
+            assert_eq!(find::find_while(&book, "нет такого", Place { chapter: 1, at: 0 }, back, &mut |nth| { asked.push(nth); asked.len() < stop }), Err(order[stop - 1]), "{back} {stop}");
+            assert_eq!(asked, order[..stop]);
+        }
+    }
     // The only one, from after it.
     let small = Text::new("одно слово".into(), None, false);
     assert!(matches!(find::find(&small, "слово", Place { chapter: 0, at: 7 }, false), Some((hit, true)) if hit.from == 5));
@@ -400,7 +443,7 @@ fn words_are_found_both_ways_and_round_the_end() {
     for words in STORY.split('\n').filter(|p| !p.is_empty()) { assert!(find::find(&file, words, start, false).is_some()); }
     // The page goes to what was found, and stays when it is on it.
     let mut pager = Pager::new();
-    pager.set(&book, Setting { width: 66, rows: 20, columns: 1 });
+    pager.set(&book, Setting { width: 66, rows: 20, columns: 1, size: 0 });
     pager.show(&book, back.place);
     let place = pager.place();
     assert!(pager.shows(&book, back.place) && place < back.place);
@@ -412,7 +455,7 @@ fn words_are_found_both_ways_and_round_the_end() {
 fn what_is_kept_reads_back() {
     let mark = |at, words: &str| keep::Mark { place: Place { chapter: 2, at }, words: words.into() };
     let kept = keep::Kept {
-        name: String::from("Книга «А» — Автор"), path: "data/книги/a \"b\"\\c.txt".into(), charset: Some(Charset::Koi8R), as_is: true, place: Place { chapter: 3, at: 1234 }, thousandths: 374, seen: 1_798_000_000,
+        name: String::from("Книга «А» — Автор"), path: "data/книги/a \"b\"\\c.txt".into(), charset: Some(Charset::Koi8R), as_is: true, place: Place { chapter: 3, at: 1234 }, zoom: "125".into(), turn: 3, anew: true, thousandths: 374, seen: 1_798_000_000,
         marks: vec![mark(5, "первые слова\u{1}"), mark(90, "")],
     };
     assert_eq!(keep::Kept::read(kept.text().as_bytes()), Ok(kept.clone()));
@@ -438,7 +481,7 @@ fn any_bytes_are_a_text() {
         let bytes: Vec<u8> = (0..size).map(|_| if next() % 4 == 0 { next() as u8 } else { kinds[next() as usize % kinds.len()] }).collect();
         for charset in [None, Some(charset::ALL[round % 6])] {
             let book = Text::new(bytes.clone(), charset, round % 3 == 0);
-            let setting = Setting { width: 1 + next() as usize % 90, rows: 1 + next() as usize % 40, columns: 1 + next() as usize % 2 };
+            let setting = Setting { width: 1 + next() as usize % 90, rows: 1 + next() as usize % 40, columns: 1 + next() as usize % 2, size: 0 };
             pager.set(&book, setting);
             pager.go_thousandths(&book, next() as usize % 1001);
             for _ in 0..6 { shown(&mut pager, &book); pager.next(&book); pager.scroll(&book, 3); pager.previous(&book); pager.scroll(&book, -2); }
@@ -666,12 +709,12 @@ fn a_book_that_is_not_well_formed_is_read_as_far_as_it_goes() {
     assert_eq!(text(&deep), ["| > Text: Глубоко", "| > Text: Мелко"]);
     // An empty book has a page, and nothing on it moves.
     let (book, mut pager) = (opened(b"<FictionBook>"), Pager::new());
-    pager.set(&*book, Setting { width: 40, rows: 10, columns: 1 });
+    pager.set(&*book, Setting { width: 40, rows: 10, columns: 1, size: 0 });
     assert!(!pager.next(&*book) && !pager.previous(&*book) && !pager.scroll(&*book, 5) && pager.thousandths(&*book) == 1000);
     pager.end(&*book);
     // The first chapter with nothing in it is passed over.
     let book = opened(b"<FictionBook><body><title/></body><body><p>Text</p></body></FictionBook>");
-    pager.set(&*book, Setting { width: 40, rows: 10, columns: 1 });
+    pager.set(&*book, Setting { width: 40, rows: 10, columns: 1, size: 0 });
     pager.go(&*book, Place::default());
     assert_eq!(pager.page(&*book).columns[0].len(), 1);
 }
@@ -716,7 +759,7 @@ fn a_books_pictures_are_found_and_read() {
     // The characters of a chapter are as many whether it is read or gone through: its contents are in their places.
     assert_eq!(book.contents().iter().map(|entry| (entry.title.as_str(), entry.place)).collect::<Vec<_>>(), [("Маяк", Place { chapter: 0, at: 0 }), ("Глава", Place { chapter: 1, at: 0 })]);
     // Each is read once for a size, and the oldest is let go.
-    let mut pictures = Pictures::default();
+    let mut pictures = Pictures::new(0xFF_FFFF);
     let (cover, mark) = (links[0], links[1]);
     let read = pictures.read(&*book, cover, (80, 80), 0).as_ref().unwrap();
     assert_eq!((read.kind, read.stored, (read.width, read.height), read.dots.len()), ("JPEG", (160, 96), (80, 48), 80 * 48));
@@ -768,7 +811,7 @@ fn a_picture_is_not_parted_and_nothing_is_passed_over() {
         }).collect();
         let binaries: String = sizes.iter().enumerate().map(|(i, &(w, h))| binary(&format!("p{i}"), &png_of(w, h))).collect();
         let book = opened(format!("<FictionBook><body><section>{body}</section></body>{binaries}</FictionBook>").as_bytes());
-        let setting = Setting { width: 10 + random(80), rows: 1 + random(50), columns: 1 + random(2) };
+        let setting = Setting { width: 10 + random(80), rows: 1 + random(50), columns: 1 + random(2), size: 0 };
         let mut pager = Pager::new();
         pager.set(&*book, setting);
         let (mut read, mut tops) = (Vec::new(), vec![pager.place()]);
@@ -840,8 +883,8 @@ fn mutated_books_are_read_without_a_crash() {
         fb2 += (book.format() == "FB2") as usize;
         if round % 10 == 0 {
             let mut pager = Pager::new();
-            pager.set(&*book, Setting { width: 30 + random(50), rows: 5 + random(30), columns: 1 + random(2) });
-            for link in pictures_of(&*book) { let _ = Pictures::default().read(&*book, link, (1 + random(200), 1 + random(200)), 0); }
+            pager.set(&*book, Setting { width: 30 + random(50), rows: 5 + random(30), columns: 1 + random(2), size: 0 });
+            for link in pictures_of(&*book) { let _ = Pictures::new(0xFF_FFFF).read(&*book, link, (1 + random(200), 1 + random(200)), 0); }
             let mut pages = 1;
             while pager.next(&*book) { pages += 1; assert!(pages < 20_000); }
             pager.go_thousandths(&*book, random(1001));
@@ -1068,15 +1111,15 @@ fn mutated_epubs_are_read_without_a_crash() {
     let mut seed = 0xC2B2_AE3D_27D4_EB4Fu64;
     let mut random = move |below: usize| { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; (seed >> 11) as usize % below.max(1) };
     const TAGS: [&str; 34] = ["<div>", "</div>", "<p>", "</p>", "<h1>", "</h1>", "<h2 id='n'>", "<ul>", "</ul>", "<ol>", "<li>", "</li>", "<table>", "</table>", "<tr>", "<td>", "</td>", "<pre>", "</pre>", "<a href='#n'>", "</a>", "<sup>", "</sup>", "<br/>", "<hr/>", "<img src='images/map.png' alt='x y'/>", "<svg>", "</svg>", "<b>", "</b>", "<i class='c'>", "</i>", "<![CDATA[", "<p id='n'>"];
-    const CSS: [&str; 14] = ["{", "}", ";", ":", "/*", "*/", "\"", ".c", "#n", "p ", "font-style:italic", "text-align:right", "display:none", "@media x"];
-    let (mut opened, mut whole) = (0, 0);
+    const CSS: [&str; 22] = ["{", "}", ";", ":", "/*", "*/", "\"", ".c", "#n", "p ", "font-style:italic", "text-align:right", "display:none", "@media x", "@font-face{", "@font-face{font-family:A;src:url(images/map.png)}", "font-family:A", "src:", "url(", ")", ",", "font:bold 1em A"];
+    let (mut opened, mut whole, mut fonts) = (0, 0, 0);
     for round in 0..5000 {
         // A document of tags as they come, with words between them, and a sheet of the same kind.
         let mut soup: String = (0..random(60)).map(|_| format!("{}{}", TAGS[random(TAGS.len())], ["", " ", "слово и дело ", "1", "\n", "&nbsp;", "&#x41;"][random(7)])).collect();
         if round % 50 == 0 { soup = soup.repeat(400); }
         let sheet: String = (0..random(40)).map(|_| CSS[random(CSS.len())]).collect();
         let mut files = lighthouse(("nav.xhtml", NAV));
-        if round % 2 == 0 { files = epub(METADATA, &["one.xhtml", "a.xhtml"], &[("one.xhtml", xhtml("", &soup).as_bytes()), ("a.xhtml", xhtml(&format!("<style>{sheet}</style>"), &soup).as_bytes()), ("nav.xhtml", soup.as_bytes()), ("images/map.png", &png_of(9, 9))]); }
+        if round % 2 == 0 { files = epub(METADATA, &["one.xhtml", "a.xhtml"], &[("one.xhtml", xhtml("", &soup).as_bytes()), ("a.xhtml", xhtml(&format!("<style>{sheet}</style>"), &soup).as_bytes()), ("nav.xhtml", soup.as_bytes()), ("images/map.png", &png_of(9, 9)), ("META-INF/encryption.xml", format!("<encryption><EncryptedData><EncryptionMethod Algorithm='http://www.idpf.org/2008/embedding'/>{soup}<CipherReference URI='OEBPS/images/map.png'/></EncryptedData></encryption>").as_bytes())]); }
         else {
             // The bytes of an archive changed, their sums made right again so that the damage is read.
             for _ in 0..random(6) + 1 { let at = random(files.len()); files[at] = [random(256) as u8, b'<', b'>', b'/', b'"', b'#', b'&'][random(7)]; }
@@ -1085,15 +1128,16 @@ fn mutated_epubs_are_read_without_a_crash() {
         let Ok(book) = formats::book(files, None, false, 4 << 20) else { continue };
         opened += 1;
         whole += (is_whole(&*book) > 0) as usize;
+        fonts += (0..book.fonts().len()).filter(|&nth| book.font(nth).is_err()).count();
         if round % 10 == 0 {
             let mut pager = Pager::new();
-            pager.set(&*book, Setting { width: 20 + random(60), rows: 4 + random(30), columns: 1 + random(2) });
+            pager.set(&*book, Setting { width: 20 + random(60), rows: 4 + random(30), columns: 1 + random(2), size: 0 });
             let mut pages = 1;
             while pager.next(&*book) { pages += 1; assert!(pages < 40_000); }
             let _ = find::find(&*book, "дело", pager.place(), random(2) == 0);
         }
     }
-    assert!(opened > 4000 && whole > 3500, "{} {}", opened, whole);
+    assert!(opened > 4000 && whole > 3500 && fonts > 200, "{} {} {}", opened, whole, fonts);
 }
 
 // ---- DOCX (266-APP-0279) ----
@@ -1320,7 +1364,7 @@ fn mutated_documents_are_read_without_a_crash() {
         whole += (is_whole(&*book) > 0) as usize;
         if round % 10 == 0 {
             let mut pager = Pager::new();
-            pager.set(&*book, Setting { width: 20 + random(60), rows: 4 + random(30), columns: 1 + random(2) });
+            pager.set(&*book, Setting { width: 20 + random(60), rows: 4 + random(30), columns: 1 + random(2), size: 0 });
             let mut pages = 1;
             while pager.next(&*book) { pages += 1; assert!(pages < 40_000); }
         }
@@ -1622,7 +1666,7 @@ fn mutated_old_documents_are_read_without_a_crash() {
         for link in pictures_of(&*book) { let _ = book.picture(link); }
         if round % 10 == 0 {
             let mut pager = Pager::new();
-            pager.set(&*book, Setting { width: 20 + random(60), rows: 4 + random(30), columns: 1 + random(2) });
+            pager.set(&*book, Setting { width: 20 + random(60), rows: 4 + random(30), columns: 1 + random(2), size: 0 });
             let mut pages = 1;
             while pager.next(&*book) { pages += 1; assert!(pages < 40_000); }
         }
@@ -1641,4 +1685,33 @@ fn mended(bytes: &mut [u8]) {
         if let Some(sum) = bytes.get(from..from.saturating_add(size)).map(|bytes| zip::crc32_update(0, bytes)) { bytes[at + 16..at + 20].copy_from_slice(&sum.to_le_bytes()); }
         at += 46 + name;
     }
+}
+
+#[test]
+fn a_worker_and_its_program_understand_each_other() {
+    use wire::{Call, End, Event, What};
+    let calls = [
+        Call::Event(0), Call::Event(u32::MAX), Call::Screen, Call::Show([1, 2, 65_535, 4]), Call::Words(What::Say, 7), Call::Words(What::Title, 0), Call::Words(What::Record, 9), Call::Words(What::First, 9), Call::Words(What::Looks, 1),
+        Call::Types(true), Call::Types(false), Call::Forget(3), Call::End(End::Closed), Call::End(End::Shelf), Call::End(End::Take(5)), Call::End(End::Refused(40)),
+    ];
+    for (nth, call) in calls.into_iter().enumerate() {
+        assert_eq!(Call::of(call.words()), Some(call));
+        assert!(calls[..nth].iter().all(|other| other.words() != call.words()), "{call:?}");
+    }
+    // What is none of them is told.
+    for words in [[0, 0], [0, 11], [0, usize::MAX], [5, 4 | 5 << 8], [5, 4 | usize::MAX << 8]] { assert_eq!(Call::of(words), None, "{words:?}"); }
+    let pointer = input::Pointer { buttons: 0b101, wheel: -3, x: 1279, y: 799, ..Default::default() };
+    for event in [Event::Nothing, Event::Key(0xFFFF_0123_4567), Event::Pointer(pointer), Event::Sized(1280, 800), Event::Sized(1, 1)] { assert_eq!(Event::of(event.words()), event); }
+
+    let texts = ["", "Старый смотритель", "a\nb"];
+    let mut room = wire::packed(texts);
+    assert_eq!(wire::unpacked(&room, usize::MAX), texts);
+    for length in 0..room.len() { assert!(wire::unpacked(&room[..length], usize::MAX).len() < 3); }
+    // A room longer than what is in it; a length past its end.
+    room.resize(4096, 0);
+    assert_eq!(wire::unpacked(&room, 3), texts);
+    assert!(wire::unpacked(&[0xFF; 64], 9).is_empty());
+    // Words for the log and the title are a line, however they were written.
+    assert_eq!(wire::line("a\nb\u{1b}[2J \u{9b}в".as_bytes(), 99), "a b [2J  в");
+    assert_eq!(wire::line(b"\xFFabc", 2), "\u{FFFD}a");
 }

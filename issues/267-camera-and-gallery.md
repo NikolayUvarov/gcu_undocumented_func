@@ -73,6 +73,7 @@
 - **Step 3 is done** ([267-APP-0283](../issues-done/267-APP-0283-gallery-plays-videos.done), 2026-12-24): `gallery` lists and plays Motion JPEG videos in AVI with their sound, those of `camera` and `record` and of other writers.
 - **JPEGs are decoded twice as fast or more** ([267-APP-0284](../issues-done/267-APP-0284-jpegs-decoded-faster.done), 2026-12-24), pixel for pixel as before: a video of 1920 × 1080 at 30 frames a second is now within reach of one core of a 2.1 GHz Xeon.
 - **The whole suites on all of it** (2026-12-24, merged with `main` of round 257 and with 257-APP-0287; QEMU x86-64 without KVM, 4 CPUs): `edit`, `tools`, `shell`, `tablet`, `wm`, `audio`, `vfs`, `store`, `normal` and `cameras` pass.
+- **Files are read in a worker** ([267-APP-0336](../issues-done/267-APP-0336-gallery-reads-files-in-a-worker.done), 2026-12-25): pictures and videos are decoded by a copy of `gallery` that has the bytes of one file and nothing else, and the next picture is shown while one is read.
 - **Left of the player:** the parts of an OpenDML file after its first gigabyte, other codecs, a faster and a slower speed.
 - **Left of the application:** the camera's controls; a trial with a real camera and a real microphone; buttons of a size for a finger on a phone's screen.
 

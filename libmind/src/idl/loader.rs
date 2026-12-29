@@ -9,6 +9,8 @@
 //! and within its own memory and CPU quotas, and `program-of` names what a task runs (1.14, 264-KRN-0358). The lists give
 //! each program's request word, which the loader reads between its requests (2.0, 000-KRN-0433): `program` has two more
 //! fields, so its layout and the size of a list's reply changed, and a client of 1.x is refused by its version (MC-12.4).
+//! `linux` runs a session's program, a static-pie Linux x86_64 ELF, under the runtime `linuxrt` in its own task (2.1,
+//! 000-LNK-0064).
 #![allow(clippy::all, unused_imports, unused_mut, unused_variables)]
 use crate::abi::*;
 use crate::ipc::{Endpoint, Received};
@@ -18,7 +20,7 @@ use super::codec::{self, List, Reader, Text, Wire, Writer};
 use super::wire::{self, Call, Reject};
 
 pub const PACKAGE: &str = "mind:loader";
-pub const VERSION: (u8, u8, u8) = (2, 0, 0);
+pub const VERSION: (u8, u8, u8) = (2, 1, 0);
 const MAJOR: usize = 2;
 
 /// Why a launch session failed; `unreadable` (1.7): the program's file could not be read, its drive does not answer.
@@ -346,6 +348,19 @@ pub fn program_of(endpoint: Endpoint, pid: u64) -> Result<core::result::Result<T
     Ok(Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <Text<64> as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? }))
 }
 
+/// The session's program is a static-pie Linux x86_64 ELF: it starts under `linuxrt`, the boot disk's runtime, as a
+/// console program with no workers; with `list-capabilities` the runtime first lists what the task holds. `invalid`
+/// where the kernel has no runtimes (aarch64), on a helper's session, and where the runtime's own words (`--caps`, the
+/// name) and the arguments together pass the 1024 bytes a task takes: nothing is cut. `not-found` for an unknown session,
+/// and where the disk has no `linuxrt`: the session stays, so `abort` tells the two apart (2.1, 000-LNK-0064).
+pub fn linux(endpoint: Endpoint, session: u32, list_capabilities: bool) -> Result<core::result::Result<(), Error>> {
+    let words = [21 | MAJOR << 8 | ((session) as usize) << 16 | ((list_capabilities) as usize) << 48, 0];
+    let reply = wire::call(endpoint, words, None)?;
+    if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
+    wire::check_reply(&reply, [0, 0], false)?;
+    Ok(Ok(()))
+}
+
 /// A request to the `loader` interface that passed the receiver's schema check.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Request {
@@ -369,6 +384,7 @@ pub enum Request {
     BeginHelper { helper: Text<128>, args: Text<1024>, memory_mib: u16 },
     LimitCpu { session: u32, budget_us: u32, period_us: u32 },
     ProgramOf { pid: u64 },
+    Linux { session: u32, list_capabilities: bool },
 }
 
 /// Checks a received message against the schema (MC-2.4): method, major version, unused bits, capability kind, and
@@ -499,6 +515,10 @@ pub fn decode(request: &Received, cap: usize) -> core::result::Result<(Request, 
             if !r.done() { return Err(Reject::Invalid); }
             Ok((Request::ProgramOf { pid }, call))
         }
+        21 => {
+            wire::body(request, cap, [0x1ffffffff0000, 0x0], CAP_KIND_NONE, false)?;
+            Ok((Request::Linux { session: wire::field(&words, 0, 16, 32) as u32, list_capabilities: wire::field(&words, 0, 48, 1) != 0 }, Call::words(request, cap)))
+        }
         _ => { wire::discard(request, cap); Err(Reject::Invalid) }
     }
 }
@@ -581,4 +601,8 @@ pub fn reply_limit_cpu(call: Call, value: core::result::Result<(), Error>) -> Re
 pub fn reply_program_of(call: Call, value: core::result::Result<&str, Error>) -> Result<()> {
     let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
     wire::reply_buffer(call, |w| codec::encode_str::<64>(value, w))
+}
+pub fn reply_linux(call: Call, value: core::result::Result<(), Error>) -> Result<()> {
+    let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
+    wire::finish(call, [0, 0])
 }

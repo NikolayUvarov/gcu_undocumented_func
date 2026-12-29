@@ -36,6 +36,7 @@ Done on 2026-12-24 on `claude/wizardly-franklin-kec1a9`. `docs/tools/README.md`,
 **The checks** (this track's container, x86-64 in QEMU under TCG):
 - `tests/stretch_host.rs` and `tests/rec_host.rs` pass, `tests/play_host.rs` too.
 - `rec_list_check`, new in the `audio` suite, passes: the tones of the seconds asked for are in the sound device's capture, 0.50 to 0.54 s each at twice the speed, with no underrun.
+  - Corrected on 2026-12-24 after round 258's gate failed on a machine at UTC+3 (KRN's message): the check took the day in UTC while the emulated machine had the host's local time, so between 21:00 and 24:00 UTC five days in the trash were six there. It has a date of its own now and no network to take another from. Reproduced here with `TZ=Etc/GMT-3` at 23:37 UTC, where the old check fails and the new one passes.
 - `rec` and `play` build for x86-64 and for AArch64 with no warnings.
 - The whole suites `audio`, `shell`, `tablet` and `wm` run after this commit, 269-APP-0270's with them. Their result is recorded in [269](../issues/269-a-voice-recorder.md).
 

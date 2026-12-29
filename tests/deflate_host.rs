@@ -57,6 +57,25 @@ fn what_is_written_is_read_back() {
     for length in (0..400).chain(65_530..65_545).chain([131_069, 131_070, 131_071]) { assert!(unpacked(&packed(&table[..length], 777)) == table[..length], "{length}"); }
 }
 
+/// Short inputs, for which the code that both sides know is shorter than one of their own (259-APP-0327): of any bytes, and
+/// as zlib writes them when it is told to use that code.
+#[test]
+fn short_inputs_of_any_bytes() {
+    let mut state = 5;
+    for round in 0..20_000 {
+        let kinds = 1 + dice(&mut state) % [2, 5, 30, 256][round % 4];
+        let data: Vec<u8> = (0..dice(&mut state) % 300).map(|_| (dice(&mut state) % kinds * 97) as u8).collect();
+        assert!(unpacked(&packed(&data, 64)) == data, "{data:?}");
+    }
+    let hex = |bytes: Vec<u8>| bytes.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    assert_eq!(hex(packed("Маяк — 1".as_bytes(), 9)), "bb30e7c2868bfd1776293c6a98a2600800");
+    assert_eq!(hex(packed(&(120..=255).step_by(8).collect::<Vec<u8>>(), 9)), "ab68e8983063c18a0d3b0e9cb870e3c18b0f3f00");
+    // A table that ends soon after a block does, with letters other than ASCII's in the rest.
+    let mut table = String::new();
+    for row in 0..900 { write!(table, "<table:table-row><table:table-cell office:value-type=\"string\"><text:p>{}{}</text:p></table:table-cell></table:table-row>", ["Маяк", "Туман", "Лестница", "Шторм"][dice(&mut state) as usize % 4], row).unwrap(); }
+    for length in 65_535..table.len().min(66_800) { assert!(unpacked(&packed(&table.as_bytes()[..length], usize::MAX)) == table.as_bytes()[..length], "{length}"); }
+}
+
 #[test]
 fn it_is_small() {
     let sizes: Vec<(&str, usize, usize)> = inputs().iter().map(|(name, data)| (*name, data.len(), packed(data, 4096).len())).collect();

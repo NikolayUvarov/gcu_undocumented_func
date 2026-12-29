@@ -30,6 +30,11 @@ pub struct Kept {
     /// Lines as they are in the file.
     pub as_is: bool,
     pub place: Place,
+    /// How large the pages of a PDF file were shown, and by how many quarters they were turned (266-APP-0331).
+    pub zoom: String,
+    pub turn: u8,
+    /// The text of its pages was read set anew (266-APP-0332).
+    pub anew: bool,
     pub thousandths: usize,
     /// When it was last read, in seconds; later than all others when there is no clock.
     pub seen: u64,
@@ -68,6 +73,7 @@ impl Kept {
         if !self.name.is_empty() { out.push_str(",\"name\":"); quoted(&mut out, &self.name); }
         let _ = write!(out, ",\"chapter\":{},\"at\":{},\"thousandths\":{},\"seen\":{},\"as_is\":{}", self.place.chapter, self.place.at, self.thousandths, self.seen, self.as_is as u8);
         if let Some(charset) = self.charset { out.push_str(",\"charset\":"); quoted(&mut out, charset.name()); }
+        if !self.zoom.is_empty() { out.push_str(",\"zoom\":"); quoted(&mut out, &self.zoom); let _ = write!(out, ",\"turn\":{},\"anew\":{}", self.turn, self.anew as u8); }
         out.push_str(",\"marks\":[");
         for (i, mark) in self.marks.iter().enumerate() {
             let _ = write!(out, "{}{{\"chapter\":{},\"at\":{},\"words\":", if i > 0 { "," } else { "" }, mark.place.chapter, mark.place.at);
@@ -90,6 +96,9 @@ impl Kept {
                 b"name" => kept.name = owned(reader.string(&mut string)?),
                 b"chapter" => kept.place.chapter = reader.integer()? as usize,
                 b"at" => kept.place.at = reader.integer()? as usize,
+                b"zoom" => kept.zoom = owned(reader.string(&mut string)?),
+                b"turn" => kept.turn = (reader.integer()? % 4) as u8,
+                b"anew" => kept.anew = reader.integer()? != 0,
                 b"thousandths" => kept.thousandths = (reader.integer()? as usize).min(1000),
                 b"seen" => kept.seen = reader.integer()?,
                 b"as_is" => kept.as_is = reader.integer()? != 0,

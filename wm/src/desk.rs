@@ -56,6 +56,12 @@ impl Win {
     }
 }
 
+/// How long a new window may stay without its program's title.
+pub const UNSET_MS: usize = 1000;
+/// Whether a new window, seen first `since` ms ago, waits for its program (000-APP-0302, 000-APP-0334): the broker makes it
+/// as large as its memory and without a title, and the program writes its size and then its title a moment later.
+pub fn is_unset(title: &str, since: usize) -> bool { title.is_empty() && since < UNSET_MS }
+
 /// What is under a cell of the screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hit { Desktop, Title(u32), Close(u32), Zoom(u32), Corner(u32), Border(u32), Content(u32) }
@@ -659,7 +665,7 @@ pub const HELP: [&str; 21] = [
     "Alt+0 or a double click on the title — the frame back to its content's first size (a camera's picture pixel for pixel)",
     "Alt+L — the list of windows: arrows and Enter or a click bring one to the front, Alt+W closes it",
     "Alt+M — move and resize: arrows move, Shift+arrows resize, Enter ends (at an edge it snaps), Esc goes back",
-    "Alt+W or Alt+F4 — close the window (its program ends)",
+    "Alt+W or Alt+F4 — close the window (its program ends, or asks first about what is not saved)",
     "Alt+R — run a program in a new window: fm, top, clock, dzen-clock, edit <file>, …",
     "Alt+P or a right click on the desktop — the programs by category: a click or Enter starts one",
     "Alt+Q — leave wm: the programs keep running, the next wm shows them where they were",

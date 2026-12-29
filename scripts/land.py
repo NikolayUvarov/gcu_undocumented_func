@@ -343,9 +343,11 @@ SLOW_CAP = 1200
 # guest's clock to the host's (timed_check, clock_suite) fail there at times.
 # PCU: no aarch64 group since 000-KRN-0419 (000-KRN-0331 kept the link's two off it before); its 4 CPUs take no 16-CPU
 # guest, and the update from the previous release builds that release too: 4197 s there held round 257's gate for 21
-# minutes (000-KRN-0439).
+# minutes (000-KRN-0439). It has no python3-virt-firmware, which the Secure Boot group needs: the group failed there in 2 s
+# and held round 260's pool for 18 minutes (000-KRN-0452).
 KEPT_OFF = {"x86: network, TLS and Effector": {"x32", "i9"}, "x86: TSC measured again": {"i9"}, "x86: 16 CPUs": {"pcu"},
-            "x86: an update from the previous release": {"pcu"}, "x86: reproducible build": {"pcu"}}
+            "x86: an update from the previous release": {"pcu"}, "x86: reproducible build": {"pcu"},
+            "x86: Secure Boot with our keys": {"pcu"}}
 
 
 def pick(queue, lane, ready, seconds, broken=()):

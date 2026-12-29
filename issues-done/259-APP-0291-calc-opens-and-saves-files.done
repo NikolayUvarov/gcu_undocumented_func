@@ -2,7 +2,7 @@
 
 **Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-24) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-3.1, MC-5.1, MC-11.3, MC-11.5, MC-12.1, MC-12.3
 
-The fourth step of [259](../issues/259-spreadsheet.md), after [the core](259-APP-0288-the-core-of-a-spreadsheet.done), [the screen](259-APP-0289-the-screen-of-a-spreadsheet.done) and [the DEFLATE writer](259-APP-0290-deflate-and-zip-written.done).
+The fourth step of [259](259-spreadsheet.done), after [the core](259-APP-0288-the-core-of-a-spreadsheet.done), [the screen](259-APP-0289-the-screen-of-a-spreadsheet.done) and [the DEFLATE writer](259-APP-0290-deflate-and-zip-written.done).
 
 ## Problem
 

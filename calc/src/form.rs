@@ -1,6 +1,6 @@
 //! A dialog of a few lines to type in, boxes to tick and choices (259-APP-0289, 259-APP-0292).
 use crate::keys::{Code, Key};
-use crate::tui::widgets::{dialog, Edit, InputLine};
+use crate::tui::widgets::{dialog, Buttons, Edit, InputLine};
 use crate::tui::{Grid, Rect, Style, Theme};
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -25,6 +25,9 @@ impl Form {
     pub fn typed(&self, index: usize) -> &str { match self.fields.get(index) { Some((_, Field::Text(line))) => line.as_str(), _ => "" } }
     pub fn picked(&self, index: usize) -> usize { match self.fields.get(index) { Some((_, Field::Pick(_, selected))) => *selected, _ => 0 } }
     pub fn ticked(&self, index: usize) -> bool { matches!(self.fields.get(index), Some((_, Field::Tick(true)))) }
+
+    /// Another choice is made without a key.
+    pub fn choose(&mut self, index: usize, to: usize) { if let Some((_, Field::Pick(options, selected))) = self.fields.get_mut(index) { *selected = to.min(options.len() - 1); } }
 
     /// Whether the first or the last field has the keys, and to give them to one.
     pub fn first(&self) -> bool { self.focus == 0 }
@@ -77,14 +80,16 @@ impl Form {
         false
     }
 
-    pub fn draw(&mut self, grid: &mut Grid, theme: &Theme) -> Option<(usize, usize)> {
+    /// Draws it as a dialog; returns where the cursor is, and the buttons.
+    pub fn draw(&mut self, grid: &mut Grid, theme: &Theme) -> (Option<(usize, usize)>, Buttons) {
         let noted = if self.note.is_empty() { 0 } else { 2 };
-        let inner = dialog(grid, &self.title, 58, self.height() + 3 + noted, theme);
+        let inner = dialog(grid, &self.title, 58, self.height() + 4 + noted, theme);
         grid.text_max(inner.x + 1, inner.y, &self.note, inner.w.saturating_sub(2), theme.dialog);
-        self.draw_in(grid, Rect::new(inner.x, inner.y + noted, inner.w, inner.h.saturating_sub(noted)), true, theme)
+        let foot = Buttons::foot(grid, inner, &["OK", "Cancel"], theme);
+        (self.draw_in(grid, Rect::new(inner.x, inner.y + noted, inner.w, inner.h.saturating_sub(noted + 1)), true, theme), foot)
     }
-    // Its lines, without the one for what is wrong.
-    fn height(&self) -> usize { self.fields.iter().map(|(_, field)| if matches!(field, Field::Text(_)) { 2 } else { 1 }).sum() }
+    /// Its lines, without the one for what is wrong.
+    pub fn height(&self) -> usize { self.fields.iter().map(|(_, field)| if matches!(field, Field::Text(_)) { 2 } else { 1 }).sum() }
 
     /// Draws it into a part of another dialog; `active`: it has the keys.
     pub fn draw_in(&mut self, grid: &mut Grid, inner: Rect, active: bool, theme: &Theme) -> Option<(usize, usize)> {

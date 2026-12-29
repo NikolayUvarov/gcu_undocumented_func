@@ -1,4 +1,4 @@
-"""Exercise the offline POCO 61 release check without a board or firmware."""
+"""Exercise the offline POCO 62 release check without a board or firmware."""
 import hashlib
 import os
 import tempfile
@@ -35,7 +35,7 @@ class TouchRelease(unittest.TestCase):
                 extra = b"W8: WLANFM 1.1 READY"
             (self.volume / name).write_bytes(arm + extra)
         self.sign()
-        abi = f"pub const BOOT_IMAGES: usize = 73;\npub const BOOT_HANDOFF_VERSION: u32 = 61;\npub const ABI_VERSION: u32 = 57;\npub const BOOT_FILES: [&str; 73] = {self.files};"
+        abi = f"pub const BOOT_IMAGES: usize = 73;\npub const BOOT_HANDOFF_VERSION: u32 = 62;\npub const ABI_VERSION: u32 = 57;\npub const BOOT_FILES: [&str; 73] = {self.files};"
         self.abi = abi.replace("'", '"')
 
     def sign(self):
@@ -54,7 +54,7 @@ class TouchRelease(unittest.TestCase):
 
     def test_earlier_panel_table_and_missing_thermal_service(self):
         current = self.abi
-        for key, value, old in (("BOOT_HANDOFF_VERSION: u32", 61, 59), ("BOOT_IMAGES: usize", 73, 71)):
+        for key, value, old in (("BOOT_HANDOFF_VERSION: u32", 62, 59), ("BOOT_HANDOFF_VERSION: u32", 62, 61), ("BOOT_IMAGES: usize", 73, 71)):
             self.abi = current.replace(f"{key} = {value};", f"{key} = {old};")
             with self.assertRaisesRegex(ValueError, "expected BOOT_"):
                 self.check()

@@ -60,7 +60,7 @@ impl Kind {
 pub fn begins(name: &[u8]) -> bool { kind(name) == Kind::Title }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct Tones { slanted: bool, bold: bool, code: bool, struck: bool }
+struct Tones { slanted: bool, bold: bool, code: bool, struck: bool, /** The family of the book's own fonts, 0 for none. */ family: u32 }
 
 /// What an element gives to those within it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -134,12 +134,12 @@ impl<'a> Walk<'a> {
 
     // The tones of the characters since they changed.
     fn end_run(&mut self) {
-        let (Tones { slanted, bold, code, struck }, from) = core::mem::take(&mut self.run);
+        let (Tones { slanted, bold, code, struck, family }, from) = core::mem::take(&mut self.run);
         let to = self.flow.length;
         let Some(block) = self.flow.block.as_mut().filter(|_| from < to) else { return };
         // A title is bold as it is.
         let bold = bold && !matches!(block.look, Look::Title | Look::Subtitle);
-        block.spans.extend([(bold, Tone::Strong), (slanted, Tone::Emphasis), (code, Tone::Code), (struck, Tone::Struck)].into_iter().filter(|one| one.0).map(|(_, tone)| Span { from, to, tone }));
+        block.spans.extend([(bold, Tone::Strong), (slanted, Tone::Emphasis), (code, Tone::Code), (struck, Tone::Struck), (family != 0, Tone::Family(family))].into_iter().filter(|one| one.0).map(|(_, tone)| Span { from, to, tone }));
     }
     fn tone(&mut self) {
         let tones = self.state.style().tones;
@@ -230,6 +230,7 @@ impl<'a> Walk<'a> {
         set(&mut style.tones.bold, says.bold);
         set(&mut style.tones.struck, says.struck.filter(|&struck| struck));
         set(&mut style.unmarked, says.unmarked);
+        if let Some(names) = says.family { style.tones.family = self.sheets.family(&names); }
         style.align = says.align.unwrap_or(style.align);
         style.hidden |= says.hidden == Some(true) || kind == Kind::Passed || tag.attribute("hidden").is_some() || typed(tag, &["pagebreak", "doc-pagebreak"]);
         style.silent |= kind == Kind::Drawing;
@@ -363,7 +364,9 @@ fn own(tag: &Tag, outer: Style) -> Style {
     match local(tag.name) {
         b"i" | b"em" | b"cite" | b"var" | b"dfn" => tones.slanted = true,
         b"b" | b"strong" | b"th" => tones.bold = true,
-        b"code" | b"kbd" | b"samp" | b"tt" => tones.code = true,
+        b"code" | b"kbd" | b"samp" | b"tt" => (tones.code, tones.family) = (true, 0),
+        // A program is not set in the letters of what is around it.
+        b"pre" => tones.family = 0,
         b"s" | b"strike" | b"del" => tones.struck = true,
         b"center" | b"figcaption" | b"caption" => style.align = Align::Middle,
         // The lists of the contents have no marks of their own.
