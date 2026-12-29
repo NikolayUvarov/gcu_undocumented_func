@@ -1,6 +1,6 @@
 # 100005-KRN-0408 — The POCO C40's fuel gauge in `init`
 
-**Type:** init (aarch64) · **Owner:** `KRN`; MOB makes it, delegated (2026-12-16) · **Priority:** P2 · **Status:** open (2026-12-16) · **Blocked by:** — · **Roadmap:** H / 100005 · **Constitution:** MC-3.1, MC-3.3, MC-12.1, MC-12.3
+**Type:** init (aarch64) · **Owner:** `KRN`; MOB makes it, delegated (2026-12-16) · **Priority:** P2 · **Status:** reader model staged (2026-12-29) · **Blocked by:** I2C6 clock owner and [PRT service](requests-PRT.md#poco-c40-battery-status) · **Roadmap:** H / 100005 · **Constitution:** MC-3.1, MC-3.3, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -27,6 +27,14 @@ KRN's decisions of 2026-12-16:
 1. Host tests: the reader's SMBus words and their decoding, its rate bound, and `unknown` after a failed or stale read.
 2. QEMU: `init` builds for aarch64, and the aarch64 groups pass unchanged.
 3. On the POCO C40 (MC-12.1, MOB's bench): the charge read while charging and on battery, and gone from the status when the reader is stopped.
+
+## Reader boundary, 2026-12-29
+
+The board-only reader requests fixed SH366101 words through the
+existing DesignWare bus interface. See [the board notes](../docs/boards/poco-c40-gauge.md).
+No change to init, active grants, power control or the service ABI.
+A client still needs a bounded call and a liveness signal so it can
+drop cached values immediately when the reader stops.
 
 ## Related
 
