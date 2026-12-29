@@ -1,6 +1,6 @@
 # 100005-MOB-0057 — POCO C40 host-managed station behind wlanfm
 
-**Type:** driver · **Owner:** MOB, delegated NET station boundary only · **Priority:** P1 · **Status:** in progress (2026-12-29, A148 WCN inputs mismatch, USB working, AP rejoin open) · **Blocked by:** independent read of wlanmdsp.mbn and bdwlan.bin, radio rejoin · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-11.9, MC-12.1, MC-12.3, MC-12.4
+**Type:** driver · **Owner:** MOB, delegated NET station boundary only · **Priority:** P1 · **Status:** in progress (2026-12-29, A148 Wi-Fi and USB handover verified after file repair, AP rejoin open) · **Blocked by:** physical AP disappearance and rejoin · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-11.9, MC-12.1, MC-12.3, MC-12.4
 
 ## Problem
 
@@ -732,6 +732,14 @@ and failed teardown separately. A live AP disappearance remains open.
 
 [Paired board results and reader procedure](../docs/boards/poco-c40-wifi.md#missing-radio-input-after-a146-2026-12-29).
 B147 and A148 reached the desktop with no WCN node set. A148 independently
-found two mismatching payloads. The agent returned over the cable. Keep
-the AP rejoin acceptance open until the firmware has been checked off
-the handset and WCN is running again. Do not skip the loader digest check.
+found two mismatching payloads. The agent returned over the cable.
+
+### A148 after the reader repair, 2026-12-29
+
+MOB-0079 confirmed both differences in the reader and restored the two
+files at a5ae51184. [Cold boot and handover](../docs/boards/poco-c40-wifi.md#a148-after-the-reader-repair-2026-12-29)
+passed without changing A148 or relaxing the digest check. The agent
+connected before the cable relay started and returned three fresh logs
+over Wi-Fi during a relay pause. USB took priority again on the same
+boot. Some frames went unacknowledged. The AP remained available, so
+rejoin after a sustained AP loss remains open.
