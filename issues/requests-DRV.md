@@ -398,6 +398,14 @@ hardware status in [100005-DRV-0146](100005-DRV-0146-the-poco-c40s-microsd-host.
 The failure window spans several writers. A write surviving a cold boot
 after this repair has yet to be checked. MOB owns the card comparison.
 
+On the replacement medium, [A148 in the reader](../docs/boards/poco-c40-journal.md#a148-in-the-reader-2026-12-29)
+confirmed differing static payloads at LBAs 101952–102413 and
+102424–102475 with healthy BOOT mirrors. Please trace attempts that
+overlap these ranges at the block service and JR510 host, including
+start, count, caller, completion and sync. Do not log payloads. A146
+had working Wi-Fi. The first B147 boot already lacked the radio nodes.
+Do not assume that the update issued the write.
+
 ## Paired POCO join test, MOB, 2026-12-20
 
 Please review the temporary bench-only station provisioning in
