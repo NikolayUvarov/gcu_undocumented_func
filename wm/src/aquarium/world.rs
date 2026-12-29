@@ -184,6 +184,7 @@ pub struct World {
     pub eaten: u64,
     /// The tilt's stick while it steers (100005-APP-0206): the fish followed in `fish-eye`, the camera in `travel`; the
     /// fish it last steered, and the shrimp it ate.
+    pub always_swim: bool, cruising: bool,
     pub pilot: Option<Pilot>, piloted: Option<u64>, pub caught: u64,
     /// The most fish the reef keeps (`aquarium-fish-cap`, 000-APP-0180); None, the density's own number.
     pub cap: Option<u8>,
@@ -195,7 +196,7 @@ impl World {
         let mut w = World { seed, motion, density: density.clamp(1, 5), speed: speed.min(10), origin: 0, segs: Vec::new(), fish: Vec::new(), anemones: Vec::new(),
                             motes: Vec::new(), corals: Vec::new(), cam: Camera::default(), steps: 0, rng: Rng::new(hash(seed, 0x51A7)), visitors: 0, rebased: 0, retired: 0, made: 0,
                             eye: Eye::default(), blend: None, follow: None, want: Follow::Auto, follows: 0, phase: Phase::Anemone, phase_left: 0, station: 0,
-                            times: SHOWTIMES, waited: 0, next_tag: 1, eaten: 0, pilot: None, piloted: None, caught: 0, cap: None, lens: super::Lens::default() };
+                            times: SHOWTIMES, waited: 0, next_tag: 1, eaten: 0, always_swim: true, cruising: false, pilot: None, piloted: None, caught: 0, cap: None, lens: super::Lens::default() };
         w.segs.try_reserve_exact(WINDOW).ok()?;
         w.fish.try_reserve_exact(MAX_FISH).ok()?;
         w.anemones.try_reserve_exact(MAX_ANEMONES).ok()?;
@@ -662,16 +663,36 @@ impl World {
         (self.station, self.phase, self.phase_left) = (n, Phase::Return, 0);
     }
 
+    // Rejoin the scheduled leg at the current position only when leaving continuous travel.
+    fn travel(&mut self) {
+        if self.always_swim && self.pilot.is_some() {
+            self.cruising = true;
+            self.cam.speed = CRUISE * self.speed as F / 5;
+            self.cam.abs += mul(self.cam.speed, STEP) as i64;
+            return;
+        }
+        if self.cruising {
+            self.cruising = false;
+            let leg = (self.cam.abs - dwell_z(0)).div_euclid(LEG);
+            let mut lo = leg * (DWELL_MS + TRAVEL_MS) + DWELL_MS;
+            let mut hi = lo + TRAVEL_MS;
+            while lo < hi {
+                let mid = lo + (hi - lo) / 2;
+                if schedule(mid).0 < self.cam.abs { lo = mid + 1; } else { hi = mid; }
+            }
+            self.cam.clock = lo;
+        }
+        self.cam.clock += 50 * self.speed as i64 / 5;
+        let (abs, v) = schedule(self.cam.clock);
+        (self.cam.abs, self.cam.speed) = (abs, v * self.speed as F / 5);
+    }
+
     /// One step of 50 ms: the camera, the window, every fish, the anemones and the plankton.
     pub fn step(&mut self) {
         self.steps += 1;
         let t = self.time();
         match self.motion {
-            Motion::Travel => {
-                self.cam.clock += 50 * self.speed as i64 / 5;
-                let (abs, v) = schedule(self.cam.clock);
-                (self.cam.abs, self.cam.speed) = (abs, v * self.speed as F / 5);
-            }
+            Motion::Travel => self.travel(),
             Motion::Aquarium => {
                 self.watch(Some(0));
                 self.cam.speed = 0;
@@ -679,11 +700,7 @@ impl World {
             Motion::FishEye => {
                 // the fish followed, or a new one when it left; without any the camera travels until one comes
                 if self.follow.is_none_or(|id| !self.alive(id)) || matches!(self.want, Follow::Number(n) if self.followed().is_none_or(|f| f.0 != n)) { self.choose(true); }
-                if self.follow.is_none() {
-                    self.cam.clock += 50 * self.speed as i64 / 5;
-                    let (abs, v) = schedule(self.cam.clock);
-                    (self.cam.abs, self.cam.speed) = (abs, v * self.speed as F / 5);
-                }
+                if self.follow.is_none() { self.travel(); }
             }
             Motion::Showcase => {
                 if self.follow.is_some_and(|id| !self.alive(id)) {
@@ -873,7 +890,7 @@ impl World {
         if over > 0 { to.x -= if off > 0 { 2 * over } else { -2 * over }; }
         (f.steer, f.prey, f.stare, f.rest, f.timer) = (Some(to), None, 0, 0, q!(1.0));
         f.cruise = if f.design == Design::Moray { mul(FISH_CRUISE, q!(0.7)) } else { FISH_CRUISE };
-        f.step();
+        f.swim(if self.always_swim { f.cruise / 2 } else { 0 });
         if self.catch(f.mouth(), BITE + mul(f.length, q!(0.1)), t) {
             (self.caught, self.eaten, f.hunger) = (self.caught + 1, self.eaten + 1, (f.hunger - MEAL).max(0));
         }
@@ -1021,7 +1038,7 @@ impl World {
         let mut h = Fnv(0xCBF2_9CE4_8422_2325);
         (self.origin, &self.segs, &self.fish, &self.anemones, &self.motes, &self.cam, self.steps, &self.rng).hash(&mut h);
         (self.eye, self.blend, self.follow, self.phase, self.phase_left, self.station, self.waited, self.next_tag, self.eaten).hash(&mut h);
-        (self.pilot, self.piloted, self.caught).hash(&mut h);
+        (self.pilot, self.piloted, self.caught, self.cruising).hash(&mut h);
         h.finish()
     }
 }

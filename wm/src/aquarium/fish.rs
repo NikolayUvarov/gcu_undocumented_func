@@ -297,7 +297,10 @@ impl Fish {
     pub fn velocity(&self) -> V3 { self.heading().scale(mul(self.speed, mul(self.length, shape(self.design).pace))) }
 
     /// One step of 50 ms: turn towards the target, beat the tail as hard as it wants to go, be slowed by the water.
-    pub fn step(&mut self) {
+    pub fn step(&mut self) { self.swim(0); }
+
+    // Only the tilt-controlled fish can ask for sustained thrust through a tight turn.
+    pub(super) fn swim(&mut self, min_effort: F) {
         // The steering model's way, while it steers, else the way to its target; bent away from bodies too near.
         let aim = self.steer.unwrap_or_else(|| self.target.sub(self.pos));
         let dist = aim.len().max(q!(0.01));
@@ -328,6 +331,7 @@ impl Fish {
         if self.steer.is_some() { want = mul(want, div(dist, q!(0.6)).min(ONE)); } else if !resting && dist < q!(0.35) { want = mul(want, q!(0.5) + dist); }
         // A body ahead holds it back, never to a stop.
         if self.avoid != V3::default() { want = mul(want, (ONE + self.avoid.dot(self.heading()).min(0)).max(q!(0.3))); }
+        want = want.max(min_effort);
         let rate = if want < self.effort { q!(2.2) } else { q!(1.1) + mul(q!(2.2), (want - q!(1.2)).max(0)) };
         self.effort += mul(mul(want - self.effort, rate), STEP);
         let hz = q!(0.7) + mul(q!(1.05), self.effort);

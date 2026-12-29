@@ -1949,6 +1949,7 @@ fn showcase_opens_and_closes_the_lens_with_the_camera() {
 fn the_travel_camera_turns_rises_and_keeps_to_its_corridor() {
     for seed in [5u64, 99] {
         let mut w = World::new(seed, Motion::Travel, 3, 5).unwrap();
+        w.always_swim = false;
         let path = |w: &World| path_x(w.cam.abs + q!(3.2) as i64);
         w.steer(Some(Stick { dive: ONE, turn: ONE }));
         for k in 0..900 {
@@ -2007,6 +2008,7 @@ fn a_shrimp_reached_by_the_steered_fish_or_the_camera_is_eaten_once_and_counted(
     assert_eq!(w.caught, 1, "eaten once");
     // the travel camera, resting at an anemone, its eye at a morsel
     let mut w = World::new(41, Motion::Travel, 3, 5).unwrap();
+    w.always_swim = false;
     w.steer(Some(Stick::default()));
     while w.cam.speed > 0 || w.cam.turn != 0 { w.step(); }
     let at = a_morsel(&w);
@@ -2430,4 +2432,60 @@ fn the_turned_frame_fits_the_widest_and_its_memory_the_budget() {
     assert!(b.turning() || b.level.now != 0, "turned, as asked");
     let along = c.render().cells.clone();
     assert!(b.render().cells == along && b.workspace() <= small, "no room to turn: along the screen");
+}
+
+#[test]
+fn always_swim_crosses_stations_after_a_single_reading_and_rejoins_without_a_jump() {
+    for motion in [Motion::Travel, Motion::FishEye] {
+        let mut a = an_aquarium(motion, Steering::Forward);
+        assert!(a.configure(Settings { fish_cap: Some(0), ..a.settings }));
+        assert!(a.settings.always_swim);
+        for _ in 0..650 { a.advance(50); }
+        assert_eq!(a.world().cam.speed, 0, "no sensor, scheduled stop");
+        a.sense(reading(45.0, 0.0, Turn::Up), Turn::Up);
+        let start = a.world().cam.abs;
+        for k in 0..2300 {
+            let before = a.world().cam.abs;
+            a.advance(50);
+            assert!(a.world().cam.abs > before, "{motion:?} step {k}");
+            a.check().unwrap();
+        }
+        assert!(a.world().cam.abs > start + 2 * LEG);
+        assert_eq!(a.tilt_state(), TiltState::Quiet);
+        assert!(a.configure(Settings { paused: true, ..a.settings }));
+        let here = a.world().cam.abs;
+        assert_eq!(a.advance(200), 0);
+        assert_eq!(a.world().cam.abs, here);
+        assert!(a.configure(Settings { paused: false, always_swim: false, ..a.settings }));
+        a.advance(50);
+        assert!((0..=ONE as i64 / 20).contains(&(a.world().cam.abs - here)));
+        assert!((0..1300).any(|_| { a.advance(50); a.world().cam.speed == 0 }));
+        assert!(a.configure(Settings { always_swim: true, ..a.settings }));
+        a.advance(50);
+        assert!(a.world().cam.speed > 0);
+    }
+}
+
+#[test]
+fn always_swim_keeps_the_piloted_fish_moving_with_a_stationary_phone() {
+    for (base, steer) in [(45.0, Steering::Forward), (-45.0, Steering::Back)] {
+        let mut a = an_aquarium(Motion::FishEye, steer);
+        let id = a.world().follow.unwrap();
+        for k in 0..2000 {
+            if k < 500 { a.sense(reading(base, 0.0, Turn::Up), Turn::Up); }
+            if k == 500 { a.sense(reading(base, 25.0, Turn::Up), Turn::Up); }
+            let pos = |a: &Aquarium| {
+                let f = the_followed(a.world());
+                (f.pos.x, f.pos.y, a.world().origin * SEG as i64 + f.pos.z as i64)
+            };
+            let before = pos(&a);
+            a.advance(50);
+            let f = the_followed(a.world());
+            assert_eq!(f.id, id);
+            assert!(f.speed > 0 && f.rest == 0 && f.stare == 0);
+            assert_ne!(pos(&a), before, "step {k}");
+            a.check().unwrap();
+        }
+        assert_eq!(a.tilt_state(), TiltState::Quiet);
+    }
 }

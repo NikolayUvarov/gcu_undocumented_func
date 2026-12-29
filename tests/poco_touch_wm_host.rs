@@ -159,6 +159,14 @@ fn touch_horizon(turn: u8, scale: u16) {
     }
     assert_eq!(wm.background, before);
     let (x, y) = (page.x + 14, page.y + rows.len() - end);
+    assert_eq!(rows[rows.len() - 2], settings::SWIM_ROW);
+    let box_at = (page.x + 13, y - 1);
+    let mut stops = before.clone();
+    stops.aquarium.always_swim = false;
+    gesture(&mut wm, box_at, box_at);
+    assert_eq!(wm.background, stops);
+    gesture(&mut wm, box_at, box_at);
+    assert_eq!(wm.background, before);
     gesture(&mut wm, (x, y), (x + settings::SWIPE, y));
     let mut level = before.clone();
     level.aquarium.horizon = Horizon::Level;

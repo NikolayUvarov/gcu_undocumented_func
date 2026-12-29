@@ -61,9 +61,10 @@ pub const WORK_ROW: usize = MIND_ROW + MIND_ROWS.len();
 const BEAMS_ROW: usize = WORK_ROW + 1;
 const DETAIL_ROW: usize = WORK_ROW + 2;
 /// What the phone's tilt steers from (100005-APP-0206), after the workload; where the horizon lies (100005-APP-0214).
-pub const STEER_ROWS: [&str; 2] = ["Steering", "Horizon"];
+pub const STEER_ROWS: [&str; 3] = ["Steering", "Always swim", "Horizon"];
 pub const STEER_ROW: usize = WORK_ROW + WORK_ROWS.len();
-pub const HORIZON_ROW: usize = STEER_ROW + 1;
+pub const SWIM_ROW: usize = STEER_ROW + 1;
+pub const HORIZON_ROW: usize = SWIM_ROW + 1;
 /// The first-person eye's lens (000-APP-0190), last, while a fish's eye is looked out of.
 pub const LENS_ROW: usize = STEER_ROW + STEER_ROWS.len();
 const ICON_LABEL: &str = "Icon fade";
@@ -80,7 +81,7 @@ pub fn page_rows(config: &Config, page: usize) -> Vec<usize> {
         PICTURE if aquarium => Vec::from([0, 3, 4, WATER_ROW, SAND_ROW, PALETTE_ROW, WORK_ROW, BEAMS_ROW, DETAIL_ROW, ICON_ROW]),
         PICTURE => Vec::from([0, FILE, 2, 4, 5, ICON_ROW]),
         MOTION if aquarium => {
-            let mut rows = Vec::from([1, 2, 5, FRAMES_ROW, MIND_ROW, BRAIN_ROW, RATE_ROW, BUDGET_ROW, STEER_ROW, HORIZON_ROW]);
+            let mut rows = Vec::from([1, 2, 5, FRAMES_ROW, MIND_ROW, BRAIN_ROW, RATE_ROW, BUDGET_ROW, STEER_ROW, SWIM_ROW, HORIZON_ROW]);
             if config.aquarium.motion.turns() { rows.push(LENS_ROW); }
             rows
         }
@@ -727,6 +728,7 @@ impl Settings {
                 LENS_ROW => a.lens = a.lens.other(),
                 DETAIL_ROW => a.detail = aquarium::Detail::ALL[cycle(aquarium::Detail::ALL.iter().position(|&d| d == a.detail).unwrap_or(1), aquarium::Detail::ALL.len())],
                 STEER_ROW => a.steer = aquarium::Steering::ALL[cycle(aquarium::Steering::ALL.iter().position(|&s| s == a.steer).unwrap_or(0), aquarium::Steering::ALL.len())],
+                SWIM_ROW => a.always_swim = !a.always_swim,
                 HORIZON_ROW => a.horizon = aquarium::Horizon::ALL[cycle(aquarium::Horizon::ALL.iter().position(|&h| h == a.horizon).unwrap_or(0), aquarium::Horizon::ALL.len())],
                 _ => a.fps = next(&range(aquarium::FPS), a.fps, step),
             }
@@ -1198,6 +1200,7 @@ impl Settings {
         let seed = a.seed.map_or_else(|| String::from("a new reef at each start"), |s| format!("reef {} (data/wm.conf)", s));
         let motion = match a.motion {
             aquarium::Motion::Aquarium => String::from("< aquarium >  the camera stays at the anemone"),
+            aquarium::Motion::Travel if a.always_swim && a.steer != aquarium::Steering::Off && self.tilt => String::from("< travel >  pass anemones without stopping"),
             aquarium::Motion::Travel => String::from("< travel >  the camera swims on, stopping at each anemone"),
             aquarium::Motion::FishEye => String::from("< fish-eye >  through a fish's eyes"),
             aquarium::Motion::Showcase => format!("< showcase >  anemone {} s, travel {} s, a fish {} s", a.show.anemone, a.show.travel, a.show.fish),
@@ -1236,12 +1239,13 @@ impl Settings {
                          if self.tilt { "" } else { "; no tilt sensor here" }),
         };
         rows.push((STEER_ROWS[0], format!("< {} >  {}", a.steer.name(), steer)));
+        rows.push((STEER_ROWS[1], format!("{}  keep moving with tilt steering", check(a.always_swim))));
         // The horizon (100005-APP-0214): along the screen, or level with the ground by the same sensor.
         let horizon = match a.horizon {
             aquarium::Horizon::Screen => String::from("along the screen"),
             aquarium::Horizon::Level => format!("level with the ground as the phone turns{}", if self.tilt { "" } else { "; no tilt sensor here" }),
         };
-        rows.push((STEER_ROWS[1], format!("< {} >  {}", a.horizon.name(), horizon)));
+        rows.push((STEER_ROWS[2], format!("< {} >  {}", a.horizon.name(), horizon)));
         if a.motion.turns() { rows.push(("Eye lens", format!("< {} >  while looking through a fish’s eyes", a.lens.name()))); }
         rows
     }
