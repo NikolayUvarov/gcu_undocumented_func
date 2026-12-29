@@ -51,3 +51,12 @@ the Motion page through native Novatek contacts, the rotated pointer,
 the last-row swipe in both directions and the saved configuration at
 all four turns and 100%, 150% and 200%. Check the physical horizon,
 both steering bases and sleep independently of those host tests.
+
+The paired B149 image (c81d19082) passed 94 wm, 66 aquarium and 9 POCO
+touch host tests on LEG9 and [booted on the phone](../docs/boards/poco-c40-wifi.md#b149-from-a148-with-no-pc-cable-2026-12-29).
+The integration branch at 9a1593ea4 separately built release wm for
+x86_64-unknown-none and aarch64-unknown-none-softfloat and passed 102 wm,
+66 aquarium, 15 JR510 accelerometer and 9 POCO touch tests on LEG9.
+The touch test includes all 12 turn/scale combinations, independent of
+steering. The host checks used rustc --edition=2021 --test with
+opt-level=1 and debug assertions. The owner saw the running aquarium.
