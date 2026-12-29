@@ -1,6 +1,6 @@
 # 100005-MOB-0073 — Give the foreground aquarium the POCO C40's tilt
 
-**Type:** integration · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-16) · **Blocked by:** KRN review under 100005-KRN-0385 and APP review for landing · **Roadmap:** H / 100005 · **Constitution:** MC-3.1, MC-12.1, MC-12.4
+**Type:** integration · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-29, A148 steering and active rate verified) · **Blocked by:** KRN review under 100005-KRN-0385 for landing · **Roadmap:** H / 100005 · **Constitution:** MC-3.1, MC-12.1, MC-12.4
 
 ## Problem
 
@@ -51,3 +51,15 @@ The x86_64 host suites passed 99/99 in `tests/wm_host.rs` and 66/66 in
 paused-scene test covers absent, stale and fresh samples, a steady
 angle without repaint, return to level and unchanged simulation and
 decision counts. These checks do not measure handset power or rate.
+
+## Steering and level on the POCO integration branch, 2026-12-29
+
+[Handset evidence](../docs/boards/poco-c40-bench.md#aquarium-input-on-the-paired-poco-c40-2026-12-29)
+confirms Steering on A148 and a 49.40/s weighted active sample rate.
+APP accepted the paused-level polling change in message 3e083539d.
+Carry that change to the current integration branch. The touch harness
+also needs the BMP reader used by the current wallpaper module. Exercise
+the Motion page through native Novatek contacts, the rotated pointer,
+the last-row swipe in both directions and the saved configuration at
+all four turns and 100%, 150% and 200%. Check the physical horizon,
+both steering bases and sleep independently of those host tests.

@@ -35,3 +35,27 @@ For the private USB network test only, use a clean tree with no configured signi
 The `.poco-bench` file marks private working directories, outside the shipped manifest. Keep it with each directory. This detects accidental reuse after clearing the environment. It cannot authenticate the origin of arbitrary imported binaries or detect a stripped marker. No approved distribution may use outputs of such a build.
 
 Checks: `tests/poco_release_test.py` and the existing manifest, release, ISO and USB tests. Recheck this table when `git grep -n MIND_POCO_ -- '*.rs' '*.sh'` changes.
+
+## Aquarium input on the paired POCO C40, 2026-12-29
+
+On SD56 A148 (`2fc7aeb51`), the owner reached Steering at the foot of
+Settings → Background and confirmed that tilt worked after removing USB.
+The private pre-update Effector ring, SHA-256
+`0243ce83c0cf8ee60026ab7884cf4b6b27de367955790b357cad2ab289688432`,
+identifies the SC7A20 at 0x18, ID 0x11. Summing the 133 complete
+`[JR510_ACCEL] TILT n FRESH REPORTS IN t MS` windows gives 32,904 reports
+in 666,023 ms (49.40/s, individual windows 47.80–50.01/s). These count
+samples accepted by the compositor during active use, not rendered frames.
+The rate with the screen dark was not measured in this run.
+
+A148 has no Horizon setting. On the B149 image (`c81d19082`), choose
+aquarium under Picture, then open the Motion page and swipe up to the
+last row, Horizon, directly below Steering. Swipe right from screen to
+level. Keep Steering off to turn only the view, or keep the chosen tilt
+control. The setting is `aquarium-horizon = level` in `data/wm.conf`.
+The water and sand counter-rotate when the phone rolls. The information
+overlay stays aligned with the screen. A nearly flat phone provides no
+stable direction across the panel, so the last angle is held. Losing
+the sensor for a second lets the picture return to screen alignment.
+See [APP-0214](../wm-aquarium-background.md) and the
+[handset checks](../../issues/100005-MOB-0073-poco-gravity.md).

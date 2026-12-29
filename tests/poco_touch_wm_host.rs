@@ -9,6 +9,7 @@ extern crate alloc;
 #[path = "../libmind/src/tui/mod.rs"] mod tui;
 #[path = "../libmind/src/inflate.rs"] mod inflate;
 #[path = "../libmind/src/png.rs"] mod png;
+#[path = "../libmind/src/bmp.rs"] mod bmp;
 #[path = "../libmind/src/jpeg.rs"] mod jpeg;
 #[path = "../libmind/src/jpegdec.rs"] mod jpegdec;
 #[path = "../wm/src/keyboard.rs"] mod keyboard;
@@ -58,9 +59,14 @@ fn packet(state: u8, x: u16, y: u16) -> [u8; report::BYTES] {
 }
 
 fn deliver(wm: &mut desk::Wm, pen: &mut report::Pointer, raw: [u8; report::BYTES]) -> Option<(usize, usize, u8)> {
+    deliver_turned(wm, pen, raw, 0)
+}
+
+fn deliver_turned(wm: &mut desk::Wm, pen: &mut report::Pointer, raw: [u8; report::BYTES], turn: u8) -> Option<(usize, usize, u8)> {
     let report::Report::Fingers(points, n) = report::parse(&raw, pen.x_max, pen.y_max) else { return None };
     pen.feed(&points[..n], &mut |m| {
-        sys::submit(abi::pointer_absolute(if m.pressed { abi::POINTER_LEFT } else { 0 }, m.x, m.y, 0));
+        let (x, y) = panel_turn::touch(turn, abi::POINTER_SCALE, abi::POINTER_SCALE, m.x, m.y);
+        sys::submit(abi::pointer_absolute(if m.pressed { abi::POINTER_LEFT } else { 0 }, x, y, 0));
     });
     let input::Input::Pointer(p) = input::read_input()? else { panic!("a contact must be a pointer") };
     wm.pointer_scroll(p.x, p.y, p.buttons, p.wheel, p.across);
@@ -100,6 +106,66 @@ fn a_frost_tap_opens_and_closes_the_top_menu_and_a_drag_moves_a_title() {
     assert_eq!(deliver(&mut wm, &mut pen, packet(1, 719, 1649)), Some((89, 102, abi::POINTER_LEFT)));
     assert_eq!(deliver(&mut wm, &mut pen, up), Some((89, 102, 0)));
     assert_eq!(deliver(&mut wm, &mut pen, up), None);
+    // Use the same input test because the pointer area and the pending tablet report are global.
+    for turn in 0..4 {
+        for scale in [100, 150, 200] { touch_horizon(turn, scale); }
+    }
+}
+
+// 100005-MOB-0073: native panel contacts reach Motion and its last row even after a quarter turn at 200%.
+fn touch_horizon(turn: u8, scale: u16) {
+    use aquarium::{Horizon, Steering};
+    let screen = panel_turn::size(turn, SIZE.0, SIZE.1);
+    assert!(scale::fits(scale, screen));
+    let (cols, rows) = scale::cells(scale, screen);
+    let cell = scale::cell(scale);
+    let origin = ((screen.0 - cols * cell.0) / 2, (screen.1 - rows * cell.1) / 2);
+    input::pointer_area_cells(screen, origin.0, origin.1, cols * cell.0, rows * cell.1, cell);
+    let mut wm = desk::Wm::new(cols, rows);
+    wm.touch = true;
+    wm.scale = scale;
+    wm.tilt = true;
+    wm.background.picture = background::Picture::Aquarium;
+    let before = wm.background.clone();
+    assert_eq!((before.aquarium.steer, before.aquarium.horizon), (Steering::Off, Horizon::Screen));
+    wm.key(keys::Key(keys::event(0, 's' as u32, abi::MOD_ALT)));
+    let mut pen = report::Pointer::new(SIZE.0 as u16, SIZE.1 as u16, abi::POINTER_SCALE);
+    let mut gesture = |wm: &mut desk::Wm, from: (usize, usize), to: (usize, usize)| {
+        for (state, (x, y)) in [(1, from), (2, to), (0, to)] {
+            if state == 2 && from == to { continue; }
+            let (px, py) = panel_turn::scan(turn, SIZE.0, SIZE.1,
+                origin.0 + x * cell.0 + cell.0 / 2, origin.1 + y * cell.1 + cell.1 / 2);
+            let raw = if state == 0 { [0; report::BYTES] } else { packet(state, px as u16, py as u16) };
+            assert_eq!(deliver_turned(wm, &mut pen, raw, turn), Some((x, y, if state == 0 { 0 } else { abi::POINTER_LEFT })));
+        }
+    };
+    let desk::Mode::Settings(s) = &wm.mode else { panic!() };
+    let layout = s.layout();
+    let (px, py, _) = layout.page_at(settings::MOTION);
+    gesture(&mut wm, (px + 1, py), (px + 1, py));
+    let (page, shown) = (layout.page, layout.rows_shown());
+    let rows = settings::page_rows(&before, settings::MOTION);
+    assert_eq!(rows.last(), Some(&settings::HORIZON_ROW));
+    let end = rows.len().saturating_sub(shown);
+    let first = |wm: &desk::Wm| {
+        let desk::Mode::Settings(s) = &wm.mode else { panic!() };
+        assert_eq!(s.page, settings::MOTION);
+        s.first_shown(&wm.background, shown)
+    };
+    while first(&wm) != end {
+        let start = first(&wm);
+        gesture(&mut wm, (page.x + 2, page.y + shown), (page.x + 2, page.y + 1));
+        assert!(first(&wm) > start);
+    }
+    assert_eq!(wm.background, before);
+    let (x, y) = (page.x + 14, page.y + rows.len() - end);
+    gesture(&mut wm, (x, y), (x + settings::SWIPE, y));
+    let mut level = before.clone();
+    level.aquarium.horizon = Horizon::Level;
+    assert_eq!(wm.background, level);
+    assert_eq!(background::Config::parse(&wm.background.format()), (level, Vec::new()));
+    gesture(&mut wm, (x + settings::SWIPE, y), (x, y));
+    assert_eq!(wm.background, before);
 }
 
 #[test]
