@@ -1337,7 +1337,19 @@ fn a_silent_peer_releases_the_radio_only_after_complete_cleanup() {
             let mut next = Io::default();
             let mut new = join(&mut r, &mut next);
             assert_eq!(new.loss.missing, 0);
-            associate(&mut new);
+            // The radio never reuses management descriptors from the old association.
+            assert_eq!(new.radio.next_management, 3);
+            new.wmi_event(&completion(0, 0, false), 1).unwrap();
+            new.wmi_event(&auth(), 2).unwrap();
+            assert_eq!(new.phase, Phase::Authentication);
+            new.wmi_event(&completion(2, 0, false), 3).unwrap();
+            assert_eq!(new.phase, Phase::Association);
+            new.wmi_event(&associated(8), 4).unwrap();
+            new.wmi_event(&completion(3, 0, true), 5).unwrap();
+            assert_eq!(new.phase, Phase::Peer(8));
+            new.wmi_event(&peer_confirmation(), 6).unwrap();
+            assert_eq!(new.phase, Phase::Keys);
+            assert!(!new.linked());
         }
     }
 }
