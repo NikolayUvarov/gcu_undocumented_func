@@ -26,6 +26,11 @@ impl Station<'_> {
                 self.completed_data = self.completed_data.saturating_add(1);
                 if status == DataStatus::NoAck { self.lost_data = self.lost_data.saturating_add(1); }
                 self.last_data = Some(status);
+                if self.linked() && self.install.is_none() {
+                    self.loss.completed(status, now);
+                } else {
+                    self.loss = Default::default();
+                }
             }
             Ok(None) => {}
             Err(_) => {
@@ -37,7 +42,17 @@ impl Station<'_> {
         }
         let mut payload = Zeroizing::new([0; BUF]);
         match self.io.next(&mut *payload) {
-            Ok(Incoming::Idle) => { self.idle(now)?; return Ok(false); }
+            Ok(Incoming::Idle) => {
+                self.idle(now)?;
+                // Process queued receives first. A fresh protected frame cancels the loss observation.
+                if self.loss.sustained() && now.wrapping_sub(self.loss.last) <= 1_000
+                    && self.linked() && self.install.is_none() && self.pending.is_none() {
+                    self.note("DATA ACK LOSS", 0, None);
+                    self.disconnect_inner(0, true)?;
+                    return Err(Error::Left);
+                }
+                return Ok(false);
+            }
             Ok(Incoming::Wmi(n)) if n <= BUF => self.wmi_event(&payload[..n], now)?,
             Ok(Incoming::Htt(n)) if n <= BUF => {
                 self.note("HTT DATA", n, None);
@@ -184,6 +199,7 @@ impl Station<'_> {
             let floor = if group { &mut self.replay.group[tid] } else { &mut self.replay.pair[tid] };
             if pn <= *floor { return Ok(()); }
             *floor = pn;
+            self.loss = Default::default();
         } else if self.phase != Phase::Keys || !eapol {
             return Ok(());
         }

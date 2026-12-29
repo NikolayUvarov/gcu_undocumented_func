@@ -11,6 +11,33 @@ use management::Reply;
 
 const JOIN_MS: u64 = 10_000;
 
+// A missing peer may send no leave frame. Require sustained traffic loss, never just an idle clock.
+#[derive(Default)]
+struct PeerLoss {
+    first: u64,
+    last: u64,
+    missing: u16,
+}
+
+impl PeerLoss {
+    fn completed(&mut self, status: DataStatus, now: u64) {
+        if status != DataStatus::NoAck {
+            *self = Self::default();
+            return;
+        }
+        if self.missing == 0 || now.wrapping_sub(self.last) > 30_000 {
+            self.first = now;
+            self.missing = 0;
+        }
+        self.last = now;
+        self.missing = self.missing.saturating_add(1);
+    }
+
+    fn sustained(&self) -> bool {
+        self.missing >= 8 && self.last.wrapping_sub(self.first) >= 8_000
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error { Busy, Unsupported, Refused, Timeout, Transport, Handshake, Left, NoAck }
 
@@ -87,6 +114,7 @@ pub struct Station<'a> {
     completed_data: u64,
     lost_data: u64,
     last_data: Option<DataStatus>,
+    loss: PeerLoss,
 }
 
 impl<'a> Station<'a> {
@@ -114,7 +142,7 @@ impl<'a> Station<'a> {
         let sequence = radio.next_management as u16 + 1;
         let mut station = Self { radio, io, index, own, ap, pmk: Zeroizing::new(*pmk), handshake: Some(hs),
             phase: Phase::Authentication, pending: None, early: None, install: None, replay: receive::Replay::default(), started: now, last: JoinCheck::default(),
-            mgmt_retries: 0, response_since: None, auth_no_ack_since: None, m2_loss: false, sequence, retry_frame: false, dropped_header: 0, completed_data: 0, lost_data: 0, last_data: None };
+            mgmt_retries: 0, response_since: None, auth_no_ack_since: None, m2_loss: false, sequence, retry_frame: false, dropped_header: 0, completed_data: 0, lost_data: 0, last_data: None, loss: PeerLoss::default() };
         station.submit()?;
         Ok(station)
     }
@@ -169,7 +197,7 @@ impl<'a> Station<'a> {
         if matches!(h.subtype, frame::DEAUTHENTICATION | frame::DISASSOCIATION) && body.len() >= 2
             && (h.a1 == self.own || h.a1 == frame::BROADCAST) {
             self.note("DISCONNECT", bytes.len(), Some(u16::from_le_bytes([body[0], body[1]])));
-            // Only this management path can own the whole RX queue outside an HTT batch.
+            // The disconnect came from WMI, outside any HTT batch.
             self.disconnect_inner(u16::from_le_bytes([body[0], body[1]]), true)?;
             return Err(Error::Left);
         }
@@ -217,7 +245,7 @@ impl<'a> Station<'a> {
         self.disconnect_inner(reason, false)
     }
 
-    fn disconnect_inner(&mut self, reason: u16, management: bool) -> Result<(), Error> {
+    fn disconnect_inner(&mut self, reason: u16, outside_batch: bool) -> Result<(), Error> {
         if self.phase == Phase::Down { return Ok(()); }
         let linked = self.linked();
         let awaiting = self.pending.is_some() || matches!(self.phase, Phase::Peer(_)) || self.install.is_some();
@@ -230,7 +258,7 @@ impl<'a> Station<'a> {
         self.radio.clear_link();
         self.radio.push_event(RadioEvent::LinkDown { bssid, channel, reason });
         // Losing a completion leaves firmware with a DMA reference, even if peer cleanup succeeds.
-        let clear = self.io.clear((management && linked && !awaiting).then_some(self.radio));
+        let clear = self.io.clear((outside_batch && linked && !awaiting).then_some(self.radio));
         if !clear || awaiting { self.radio.transport_failed(); }
         if !clear {
             return Err(Error::Transport);
