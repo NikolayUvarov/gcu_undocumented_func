@@ -8,7 +8,8 @@
 // by its report descriptor, become pointer events for the focused task. Devices are claimed as they come; one that
 // goes away is let go. A MacBook's trackpad goes by the user's settings, data/input/trackpad.conf, read through the
 // read-only scope in SLOT_INPUT_SETTINGS at start and every 2 s (700-BLT-0014).
-use mind::abi::{BootInfo, SLOT_DEV0};
+use mind::abi::{self, BootInfo, SLOT_DEV0};
+mod touch;
 use mind::hid::{report_descriptor_length, wellspring, GestureSettings, Keyboard, Pointer, Trackpad, LIGHTS_REQUEST, WELLSPRING_LONGEST, WELLSPRING_MODE};
 use mind::idl::{keyboard, wire};
 use mind::ipc::Endpoint;
@@ -30,7 +31,7 @@ const FINGERS_HOLD_MS: u64 = 300; // a trackpad's mouse interface is ignored thi
 const PADS: usize = 2;
 const LENGTHS: usize = 6; // a trackpad's first packet of each length is logged
 
-enum Kind { Keyboard(Keyboard), Pointer(Pointer), Trackpad(Trackpad) }
+enum Kind { Keyboard(Keyboard), Touch(touch::Touch), Pointer(Pointer), Trackpad(Trackpad) }
 // `switch`: a trackpad's mode switch still to make, through interface 0's handle, at a time; `seen`: its packet lengths;
 // `dark`: a keyboard that refused its lights, not sent them again.
 struct Device { handle: u32, info: Interface, endpoint: u8, kind: Kind, complained: bool, shown: u8, ids: [u64; 4], misses: u8, switch: Option<(u32, u64)>, seen: [u16; LENGTHS], dark: bool }
@@ -85,6 +86,11 @@ fn setup(host: &mut Host, handle: u32, info: &Interface, first: bool, keyboard: 
     if named.is_none() && matches!(length, Ok(0)) { length = host.control(handle, 0x81, 6, 0x2200, number, 255); }
     // Logged once, for a pointer whose layout is read wrong (211-DRV-0008: a mouse that moved only sideways).
     if first { if let Ok(n) = length { dump(name, if named.is_some() { "REPORT DESCRIPTOR" } else { "REPORT DESCRIPTOR (ITS LENGTH NOT IN THE CONFIGURATION)" }, &host.buffer()[..n]); } }
+    if length.is_ok_and(|n| touch::Touch::matches(name.0, name.1, info.number, &host.buffer()[..n])) {
+        host.control(handle, 0x21, 0x0B, 1, number, 0).map_err(Some)?;
+        mind::println!("[USB_HID] {:04X}:{:04X} TOUCHSCREEN: PRIMARY CONTACT, REPORT 21, 800x480", name.0, name.1);
+        return Ok(device(Kind::Touch(touch::Touch::default()), [0; 4]));
+    }
     let (parsed, ids) = match length { Ok(n) => (Pointer::parse(&host.buffer()[..n]), report_ids(&host.buffer()[..n])), Err(_) => (None, [0; 4]) };
     let pointer = match (parsed, length) {
         // The firmware may have left a boot device in the boot protocol, whose reports the descriptor does not describe.
@@ -225,11 +231,24 @@ fn main(_info: &'static BootInfo) {
             let mut keep = |report: &[u8]| {
                 if count < 8 { let n = report.len().min(WELLSPRING_LONGEST as usize); events[count][..n].copy_from_slice(&report[..n]); lengths[count] = n; count += 1; }
             };
-            let result = if matches!(device.kind, Kind::Trackpad(_)) { host.reports_up_to(device.handle, device.endpoint, WELLSPRING_LONGEST, &mut keep) }
+            // Drain every touch frame, including an up event at the end of a long batch.
+            let result = if let Kind::Touch(screen) = &mut device.kind {
+                host.reports(device.handle, device.endpoint, |report| {
+                    let down = screen.pressed();
+                    if let Some(event) = screen.event(report) {
+                        let sent = mind::dev::input_key(event, event, false);
+                        if device.shown < SHOWN && down != screen.pressed() {
+                            mind::println!("[USB_HID] TOUCH {}: {:?}", if down { "UP" } else { "DOWN" }, sent);
+                            if down { device.shown += 1; }
+                        }
+                    }
+                })
+            } else if matches!(device.kind, Kind::Trackpad(_)) { host.reports_up_to(device.handle, device.endpoint, WELLSPRING_LONGEST, &mut keep) }
                          else { host.reports(device.handle, device.endpoint, &mut keep) };
             for (report, &n) in events.iter().zip(&lengths).take(count) {
                 let report = &report[..n];
                 match &mut device.kind {
+                    Kind::Touch(_) => {}
                     Kind::Keyboard(keyboard) => keyboard.feed(report, now, &mut |byte| deliver(&mut decoder, byte)),
                     Kind::Trackpad(pad) => {
                         let name = (device.info.vendor, device.info.product);
@@ -268,6 +287,9 @@ fn main(_info: &'static BootInfo) {
             if let Err(error) = result { if !device.complained && !matches!(error, Error::NotFound | Error::Peer) { device.complained = true; mind::println!("[USB_HID] REPORTS: {:?}", error); } }
             if matches!(result, Err(Error::NotFound | Error::Peer)) {
                 if let Kind::Keyboard(keyboard) = &mut device.kind { keyboard.release_all(&mut |byte| deliver(&mut decoder, byte)); }
+                if let Kind::Touch(screen) = &mut device.kind {
+                    if let Some(event) = screen.release() { let _ = mind::dev::input_key(event, event, false); }
+                }
                 mind::println!("[USB_HID] DEVICE GONE");
                 *entry = None;
                 claimed_at = 0;
