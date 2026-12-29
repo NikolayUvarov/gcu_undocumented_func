@@ -1,6 +1,6 @@
 # 100005-KRN-0408 — The POCO C40's fuel gauge in `init`
 
-**Type:** init (aarch64) · **Owner:** `KRN`; MOB makes it, delegated (2026-12-16) · **Priority:** P2 · **Status:** five host cases passed (2026-12-29) · **Blocked by:** I2C6 clock owner and [PRT service](requests-PRT.md#poco-c40-battery-status) · **Roadmap:** H / 100005 · **Constitution:** MC-3.1, MC-3.3, MC-12.1, MC-12.3
+**Type:** init (aarch64) · **Owner:** `KRN`; MOB makes it, delegated (2026-12-16) · **Priority:** P2 · **Status:** I2C6 discovery and gauge transfer model tested (2026-12-29) · **Blocked by:** I2C6 clock owner and [PRT service](requests-PRT.md#poco-c40-battery-status) · **Roadmap:** H / 100005 · **Constitution:** MC-3.1, MC-3.3, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -49,3 +49,8 @@ The archived ring confirms the battery service lacked a device at
 the hardware. The paired loader has no runtime gauge node. Clock ownership,
 a service for partial readings and physical validation remain open.
 See [the configuration and evidence](../docs/boards/poco-c40-gauge.md#missing-charge-on-b151-2026-12-29).
+
+The [host and QEMU runs](../docs/boards/poco-c40-gauge.md#host-checks-2026-12-29)
+cover a disabled and an enabled fixture, rejection of invalid resources,
+the two words on the model and the return from a failed poll. Two
+four-CPU AArch64 suites passed. The complete gate is outstanding.

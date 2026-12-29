@@ -65,3 +65,34 @@ paired loader deployed with B151 supplies no such handoff.
 A future reader needs the clock owner's narrow enable call and the
 partial battery reading agreed with PRT. Do not send the shared
 top_crg page to the reader. Do not display the boot percentage in wm.
+
+## Host checks, 2026-12-29
+
+On LEG9 at `84153f48b` both init targets built. The 16 JR510 node,
+24 FDT and five gauge tests passed. At `3adf1eae4` all 14 accelerometer
+and controller tests passed. The new controller case runs the reader
+through DwI2c on a model. The data commands for each word were the
+register number, 0x500 and 0x300. A NACK on the second word invalidated
+the reading. The next successful poll at the five-second boundary
+returned a genuine 0%. The 19.2 MHz input is a test value only.
+
+DTC 1.7.2-g52f07dcc compiled the branch's jr510-frost.dts with the
+[unselected fragment](../../tools/jr510_uboot/files/board/jlq/jr510/gauge.dtsi)
+appended. The ordinary tree and the tree with the disabled node each
+yielded three platform nodes and no gauge. Changing only the new node
+to okay in the host fixture yielded four nodes and candidate index 3.
+The disabled and enabled DTB hashes were respectively
+`0d3e91536eda7ee41a8b55a66d797bd9c31170dc4a773b209cef1b377f34e487`
+and `9264307cfe0d62d1b397cba0c4b64eda16a3e5a45540419e1335ee9ebe061973`.
+Neither tree was installed. The fragment is not part of any automatic boot profile.
+
+Separately, all nine tests in tests/poco_touch_wm_host.rs passed on
+paired `15d75c7d1`. Synthetic 100% charge fits beside CPU 100% for four
+turns, three scales and two corner radii in the layout model. The
+absent-sample case leaves the field empty. This is not a camera check.
+
+Effector on x32-128 built `84153f48b` for AArch64 with fixtures and
+passed QEMU normal and devicetree on four CPUs. The retained output
+SHA-256 is `b8afe9ed7153228eec75f0798c519daa83dd65025f4abc4e7ab57ad4bab3a4fa`.
+Neither suite emulates the phone's gauge. The complete AArch64 gate
+and physical power checks are still pending.
