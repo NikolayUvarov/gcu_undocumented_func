@@ -1326,7 +1326,7 @@ impl Updater {
             }
         }
         #[cfg(feature = "poco-readback")]
-        if self.trial && self.running == 146 && self.slot == b'A' && !paired_check::check(self) {
+        if self.trial && self.running == 147 && self.slot == b'B' && !paired_check::check(self) {
             mind::println!("[POCO BENCH] READBACK INCOMPLETE, LEAVING THE PINS UNTOUCHED");
             return;
         }
