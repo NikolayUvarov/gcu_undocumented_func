@@ -1,6 +1,6 @@
 # 100005-MOB-0097 — Readable touch settings and pinned backgrounds
 
-**Type:** enhancement · **Owner:** MOB · **Priority:** P1 · **Status:** in progress · **Blocked by:** APP review · **Roadmap:** H / 100005 · **Constitution:** MC-3.1, MC-12.1, MC-12.3, MC-12.4
+**Type:** enhancement · **Owner:** MOB · **Priority:** P1 · **Status:** in progress · **Blocked by:** APP review and [heap investigation](requests-KRN.md) · **Roadmap:** H / 100005 · **Constitution:** MC-3.1, MC-12.1, MC-12.3, MC-12.4
 
 ## Problem
 
@@ -37,3 +37,4 @@ The handoff to APP is on internal-dev-messages, c36b28d26. Integration commits e
 - SD56 commit 15d75c7d1 pairs the screen fixes, compact hints and B151 readback. The 453 host and crate tests include 103 wm, 9 poco_touch_wm, 66 aquarium and 26 updater. Two builds of the signed bundle were identical. All 15 altered bundles were rejected. AAVMF booted B151 and recovered A150 on both missing confirmation and modified trial executable, then fsck passed. This paired build retains the embedded panel calibration loop.
 - Repeated the 1280×800 desktop test on a9a6b27dc, including all three pinned actions after restart and selection on transparent tiles. The private QEMU log has SHA-256 `740e5dac8f3bb0ded91da854619a73d6cafce16a3d00b20b17516e43f2f775dd`.
 - On the POCO, Effector confirmed B151 over Wi-Fi at 18:20:27 Tashkent time on 2026-12-29. The post-boot check passed with clean FAT copies, 141 A150 fallback files and a live accelerometer. Handset visual confirmation and APP review are outstanding.
+- Full x86 wm group on a9a6b27dc failed after the 91 menu reactions passed. The heap was 456 bytes above its initial reading after close-all. All eight isolated controls returned to the baseline. [KRN](requests-KRN.md) and [APP](requests-APP.md) have the request. Review remains open. See [bench results](../docs/boards/poco-c40-bench.md) for configuration and log hashes.

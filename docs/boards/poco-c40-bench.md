@@ -83,3 +83,29 @@ The paired SD56 build `15d75c7d1` includes the compact status hints, digital lay
 The wireless operation was submitted from A150 at 18:11:17 and confirmed B151 at 18:20:27 Tashkent time. The boot log (private Effector ring, SHA-256 `e1dba121a92888d9d81ff5033b092ae459ef207c8b05caf08a335a4f702cc512`) reports the 720×1650 panel, verified manifest `cf159ef84790c3e5`, FAT16 copies clean and equal, wm in front and PID 39 started at 10.270 s. WCN confirmed its keys at 14.491 s, card 2 became the default route at 15.433 s. Record 422 confirmed B with A fallback. Readback passed in 55,304 ms including 141 A150 files. Store versions 151 and 150 remained.
 
 A second ring (SHA-256 `9b05f8dea13a651185c4f05778e6262c1e4f1c157f805c666f345741f5607d79`) contains 5,450 fresh SC7A20 tilt reports over 110,120 ms. The health operation returned 0 on the same boot at 18:21 with USB still absent. The phone's physical appearance has not been verified for this revision.
+
+### Desktop integration check, separate from the handset
+
+On LEG9, x86_64 QEMU, 4 vCPUs, OVMF, 1280×800, integration source
+`a9a6b27dc`, the `x86: the window manager` group ran for 1302 s.
+It passed panelgrid, 19 background settings and the reactions to all 91
+menu entries, including all three presets. After detach, kill, restore,
+close-all and task reaping the kernel heap check failed. Four initial
+readings were 124368 bytes and 42 final readings were 124824 bytes.
+The SHA-256 of the serial log is
+`6dbae4d610a5dc08bc26563a86b93c5c1fcfaa927dbce4ae77fbc660b6414440`.
+
+Two controls used the same executable with a writable data directory and
+the suite's wintest warm-up. All eight cycles returned to 124368 bytes.
+
+- Two empty sessions and three sessions switching through all three
+  presets, restoring none and closing wm. Serial log SHA-256
+  `99ddd278d419acde70059aafdce601d783fc84466c15d6a945cd43518378324d`.
+- Three sessions with fm, clock and top, including two with all presets.
+  Each detached, killed a replacement wm, restored the three windows
+  and closed all. Serial log SHA-256
+  `3cb5d06e74834548b62efe8f5f8c71f19cb2b228048b96c0c253c0185a2edf8e`.
+
+The first control setup lacked data/ and correctly reported NOT SAVED.
+The controls used a writable directory on the rerun. The difference in
+the broad run has no established cause. No heap assertion was changed.

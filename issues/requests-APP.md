@@ -560,3 +560,10 @@ changes, including event routing, password visibility and scan behavior.
 ## 2026-12-29 — MOB requests review of the touch desktop and pinned backgrounds
 
 The maintainer delegated this wm change to MOB on a separate branch. Please review [100005-MOB-0097](100005-MOB-0097-poco-desktop.md) on `codex/100005-MOB-0097-poco-desktop`, especially clipping, keyboard navigation, persisted shortcut names and the compositor. Please coordinate integration with the pending APP changes. The paired SD56 updater observation belongs only to the bench branch.
+
+### 2026-12-29 — Follow-up on 100005-MOB-0097
+
+The x86 wm group on `a9a6b27dc` passed all 91 menu actions but returned a
+456-byte excess in the kernel heap after close-all. Please coordinate
+with [KRN](requests-KRN.md) on attribution before landing. This was absent
+in eight isolated wm cycles. See the [issue](100005-MOB-0097-poco-desktop.md).
