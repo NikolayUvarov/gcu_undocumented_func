@@ -531,3 +531,14 @@ same geometry for other inset displays in
 [100005-APP-0198](100005-APP-0198-the-screens-safe-areas.md).
 
 Taken into [100005-APP-0198](100005-APP-0198-the-screens-safe-areas.md) on 2026-12-16, plan item 6. The phone hook was reviewed and passed its host test here (`MOB/2026-12-16T2311Z-APP-review-of-0080-wallpaper-area.md` on `internal-dev-messages`). The general step follows once 0080 is on `main`.
+
+## MIND Hub sign-in and pairing codes valid for 30 minutes (maintainer's request via `SUP`, 2026-12-29)
+
+**For:** [100003](100003-mind-hub-requests-conversation-check-and-updates.md) (`tools/mindhub/`, `improve/`, `docs/hub/`) · **Priority:** P1 (requested by the maintainer, 2026-12-29) · **Constitution:** MC-10.3, MC-12.3, MC-12.4
+
+1. **Extend one-time pairing and admin sign-in code lifetime from 10 minutes to 30 minutes:**
+   - Raise `pub const CODE_MS: u64 = 10 * 60_000;` to `30 * 60_000` in `tools/mindhub/src/hub.rs` (covering both `POST /hub/v1/devices/pair` user/browser pairing codes and `POST /hub/admin/v1/sign-in-code` admin codes).
+   - Update the matching user-facing messages, web sign-in copy, tests, and bilingual docs (`tools/mindhub/src/{hub,main,pages}.rs`, `tools/mindhub/tests/hub.rs`, `improve/app/src/main.rs`, `docs/hub/{README,improve,server}.md`) so every place states `30 minutes` accurately (`MC-12.3`).
+   - Note: once landed, the deployed `mindhub` binary on `https://mindcore-hub.qublo.org` will need a rebuild/restart for live codes to carry the 30-minute `until_ms`.
+2. **Related host `improve` observation on `mindcore-hub.qublo.org` (`100003-APP-0160`):**
+   - `https://mindcore-hub.qublo.org` terminates TLS with an RSA certificate chain, so `mindhub call --ca /etc/ssl/certs/ca-certificates.crt` connects cleanly while host `improve` (`improve/host/`, which currently exposes only `--pin` with `ED25519`/`ECDSA_NISTP256_SHA256` handshake schemes) fails with `HandshakeFailure`. Allowing `--ca BUNDLE.pem` (or RSA TLS 1.3 handshake verification under `--pin`) in `improve/host/` would let `improve` connect directly on Linux workstations as `mindhub` already does.
