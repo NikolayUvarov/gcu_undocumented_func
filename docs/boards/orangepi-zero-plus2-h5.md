@@ -36,7 +36,7 @@
 | Sound | the codec (`allwinner,sun8i-h3-codec`) on the expansion board's line-out and MIC1 | `audio_gw`'s back end, 48 kHz stereo S16, two DMA channels, polled ([100004-DRV-0123](../../issues/100004-DRV-0123-the-h5s-audio-codec.md)) | release 202612080506 (codex branch 3d5312f92, its audio code the same as `main`'s): tones heard; a 5 s microphone capture replayed intelligibly. main, 2026-12-13: `READY`, nobody listening | left and right came out swapped through speakers not checked; `beep`'s gaps fixed in [100004-APP-0165](../../issues/100004-APP-0165-beep-plays-its-notes-as-one-stream.md) but not heard again on the board |
 | IR receiver | the expansion board's receiver on R_CIR, pin PL11 | `sunxi_ir`: NEC, RC-5, RC-6 from the polled FIFO ([100004-DRV-0124](../../issues/100004-DRV-0124-the-h5s-ir-receiver.md)) | release 202612071704 (branch): fourteen NECX codes, address 0x00EF, from an LED-strip remote. main, 2026-12-13: `RECEIVING`, 8 MHz | a key reaching a program through `data/input/ir.conf`; the volume keys (54f690f8d, not in `main`) |
 | USB, micro-USB | HCI0 (EHCI 0x01C1A000 and its OHCI), also the board's power input; MUSB in peripheral mode | `usb_host` on EHCI 0 and its OHCI | main, 2026-12-13: driven, port empty | MUSB, OTG ([100004-MOB-0038](../../issues/100004-MOB-0038-the-h5s-micro-usb-otg.md)) |
-| USB, expansion board | two USB-A sockets on HCI2 and HCI3 | both enabled in the card's tree ([100004-MOB-0019](../../issues/100004-MOB-0019-the-zero-plus2s-expansion-board-usb.md)); `init` lends three EHCIs ([100004-KRN-0314](../../issues/100004-KRN-0314-init-keeps-four-sunxi-ehci-nodes.md)) | main, 2026-12-13: U-Boot names all four controllers; `usb_host` EHCI 0, 1, 2 with their OHCIs, ports empty. A Logitech receiver ran on OHCI 1 only on codex branch 3d5312f92 (2026-12-08) | a device in either socket on `main`; which socket is HCI2 and which HCI3 |
+| USB, expansion board | two USB-A sockets on HCI2 and HCI3 | both enabled in the card's tree ([100004-MOB-0019](../../issues/100004-MOB-0019-the-zero-plus2s-expansion-board-usb.md)); `init` lends three EHCIs ([100004-KRN-0314](../../issues/100004-KRN-0314-init-keeps-four-sunxi-ehci-nodes.md)) | main, 2026-12-13: U-Boot names all four controllers; `usb_host` EHCI 0, 1, 2 with their OHCIs, ports empty. A Logitech receiver ran on OHCI 1 only on codex branch 3d5312f92 (2026-12-08) | 2026-12-29, branch `77b510159`: hub with touchscreen on HCI2 and modem on HCI3 simultaneously. Physical orientation and a direct OHCI receiver on the same build remain to check |
 | Calendar time | the RTC with a 32 768 Hz crystal; no battery | `rtc` selects the crystal ([100004-MOB-0021](../../issues-done/100004-MOB-0021-the-boards-rtc-keeps-time.done)); `timed` sets a clock that reads none | main, 2026-12-13: `FROM THE 32768 HZ CRYSTAL, AS AN EARLIER START SELECTED IT`; the time kept across the restart; `timed` set it, 4 of 4 servers, 1 by NTS. On 2026-12-03 `timed`'s corrections drifted about 15 ppm | the paired board record of [100004-MOB-0016](../../issues/100004-MOB-0016-the-boards-clock-so-their-updates-apply.md) |
 | Watchdog, reboot | the A31's watchdog at 0x01C20CA0 | armed by the kernel at 16 s, fed by the tick; armed at 0.5 s before PSCI `SYSTEM_RESET` ([100004-PRT-0015](../../issues/100004-PRT-0015-the-allwinner-socs-watchdog.md), [PRT-0020](../../issues-done/100004-PRT-0020-the-watchdog-backs-a-reboot.done)) | main + `watchdog-test`, 2026-12-13: the board restarted 16.0 s after every CPU stopped, then fell back to its confirmed slot; a reboot reached the SPL 0.56 s after `REBOOT VIA PSCI` | a board stopped in U-Boot needs a power cut |
 | LEDs | green power on PL10, red status on PA17 | U-Boot lights both; the kernel flips PA17 every second with its tick ([100004-PRT-0019](../../issues/100004-PRT-0019-the-status-led-blinks-with-the-tick.md)) | the maintainer saw it blink, 2026-11-29 (`fast-test` cards) | the LED seen still when the kernel stops |
@@ -83,7 +83,7 @@ On `main` 7ffb81e37, 2026-12-13 (`kbench --quick` and `bench --quick` on the con
 ## Records this page supersedes (2026-12-17)
 
 These older statements on `main` are contradicted by the dated runs above and were left as they are, as they belong to versioned or other records; this page has the later evidence:
-- The profile's rows "Memory", "Interrupts", "Timer", "CPUs" ("host test of the tree only"), "Status LED" ("not seen on the board"), its USB row ("HCI2, HCI3: built, not seen").
+- The profile's rows "Memory", "Interrupts", "Timer", "CPUs" ("host test of the tree only"), "Status LED" ("not seen on the board").
 - [100004-MOB-0005](../../issues/100004-MOB-0005-the-allwinner-mmc-controller.md): "not tested: the H5 at all".
 
 ## Expansion hub and touchscreen, 2026-12-29
@@ -109,6 +109,25 @@ Controller indices are the order in this device tree (HCI0, HCI2, HCI3).
   coordinates in the report. They do not identify a panel resolution.
   HID field meanings follow the [USB-IF Usage Tables](https://usb.org/sites/default/files/hut1_2.pdf)
   (Digitizers) and [parallel reports](https://learn.microsoft.com/en-us/windows-hardware/design/component-guidelines/touchscreen-packet-reporting-modes).
+
+For the physical test we replaced only `usb_hid` in boot 116 via the serial
+link at 788.598 s. Source `77b510159` was built against the running ABI 46
+using the release's libraries (ELF SHA-256
+`a81e28992f48202e9b002a3f5ab3029eb1320e377c6216275024b361f7944c76`).
+A tap, diagonal stroke and two fingers with the first lifted before the
+second each yielded one successful DOWN/UP pair at 860.588/860.699,
+862.290/863.425 and 864.666/865.987 s. The serial log SHA-256 is
+`34efb918bf3250e6cb4b8a6a24911930ea837ea277ef53dae1d473683fb30abc`.
+This records press and release only. It does not measure cursor motion,
+calibration, gestures or removal of the hub while pressed.
+
+Boot 117 ran the complete `77b510159` release 202612291559 in slot A.
+U-Boot saw three devices including the root on usb@1c1c000, two on
+usb@1c1d000. The kernel halted both EHCIs and reset their companions.
+MIND saw the same hub and digitizer on EHCI 1 and the modem on EHCI 2.
+At 3.386 s the driver selected report 21 with 800×480 logical range.
+TWI0 was disabled in the installed tree. Changing an OS slot does not
+replace U-Boot. See the [boot record](../profile/aarch64-orangepi-zero-plus2/evidence.md#boot-117-on-2026-12-29).
 
 For an HDMI panel on this H5, power the panel before boot and verify its
 preferred detailed timing. U-Boot v2026.10 (GPL-2.0+, `drivers/video/sunxi/sunxi_de2.c`,
