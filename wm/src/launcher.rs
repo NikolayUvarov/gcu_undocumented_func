@@ -44,7 +44,7 @@ pub fn draw_icon(grid: &mut Grid, r: Rect) {
 
 /// What the launcher did with an event.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Outcome { Stay, Close, Run(String), Say(String), Pin(Item), Keys }
+pub enum Outcome { Stay, Close, Run(String), Background(crate::background::Preset), Say(String), Pin(Item), Keys }
 
 /// What a cell is in the launcher.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -146,7 +146,7 @@ impl Launcher {
     /// Time passing with the finger still down: a program pressed `HOLD_MS` is held, to be pinned when the finger lifts.
     /// Whether that changed what is drawn.
     pub fn tick(&mut self, root: &[Item], now: usize) -> bool {
-        let pinnable = |on: Target| matches!(on, Target::Item(i) if self.items(root).get(i).is_some_and(|item| item.command.is_some()));
+        let pinnable = |on: Target| matches!(on, Target::Item(i) if self.items(root).get(i).is_some_and(|item| item.command.is_some() || item.preset.is_some()));
         match self.press {
             Some(p) if !p.moved && !p.held && now.saturating_sub(p.at) >= HOLD_MS && pinnable(p.on) => { self.press = Some(Press { held: true, ..p }); true }
             _ => false,
@@ -198,6 +198,7 @@ impl Launcher {
             (self.scroll, self.chosen) = (0, None);
             return Outcome::Stay;
         }
+        if let Some(preset) = item.preset { return Outcome::Background(preset); }
         match &item.command {
             Some(command) => Outcome::Run(command.clone()),
             None => Outcome::Say(item.why.clone().unwrap_or_else(|| format!("\"{}\" starts nothing", item.label))),
@@ -273,7 +274,7 @@ impl Launcher {
             grid.fill(r, ' ', lit);
             let top = (index * layout.row) as isize - self.scroll as isize;
             let label_y = top + (layout.row as isize - 1) / 2;
-            let dim = item.command.is_none() && item.children.is_empty();
+            let dim = item.why.is_some();
             let style = if dim && lit == ground { Style::new(0x8090A0, ground.bg) } else { lit };
             if label_y >= 0 && (label_y as usize) < layout.list.h {
                 let y = layout.list.y + label_y as usize;
