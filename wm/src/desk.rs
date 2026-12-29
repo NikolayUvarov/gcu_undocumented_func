@@ -1951,7 +1951,7 @@ impl Wm {
             (Mode::Launcher(_), Some(notice)) => notice.clone(),
             (Mode::Launcher(_), _) => hint("PROGRAMS   Tap to open   Hold to pin   Drag to scroll   × closes", "Tap open   Hold to pin   Drag to scroll"),
             (Mode::Unpin { .. }, _) => hint("SHORTCUT   Remove takes it off the desk   Tap elsewhere or press Esc to keep it", "Remove shortcut?   Tap away to keep"),
-            (Mode::Run(_), _) => hint("RUN   Enter or Run starts the program   Esc, Cancel or × closes", "Enter to run   Esc or × to close"),
+            (Mode::Run(_), _) => hint("RUN   Enter or Run starts the program   Esc, Cancel, × or a tap elsewhere: close", "Run   Cancel, × or tap outside to close"),
             (_, Some(notice)) => notice.clone(),
             _ if self.desk.windows.is_empty() && self.touch => String::from("No windows. Tap ≡ to open Programs"),
             _ if self.desk.windows.is_empty() => hint("No windows. Enter or Alt+R to run a program   F1 or Alt+H for help   Alt+Q to leave", "No windows. Enter run   F1 help"),
