@@ -332,6 +332,65 @@ impl RegBus for DwModel {
     }
 }
 
+#[path = "../jr510_gauge/src/reading.rs"]
+mod gauge;
+
+struct GaugeChip {
+    reply: VecDeque<u8>,
+    charge: Option<u16>,
+}
+
+impl I2cSlave for GaugeChip {
+    fn write_bytes(&mut self, bytes: &[u8]) -> bool {
+        assert!(self.reply.is_empty());
+        let value = match bytes {
+            [4] => 3800,
+            [0x1c] => match self.charge { Some(n) => n, None => return false },
+            _ => panic!("unexpected gauge command"),
+        };
+        self.reply.extend(value.to_le_bytes());
+        true
+    }
+
+    fn read_byte(&mut self) -> u8 { self.reply.pop_front().expect("only one word per command") }
+}
+
+struct GaugeTrace {
+    commands: Vec<u32>,
+    model: DwModel,
+}
+
+impl RegBus for GaugeTrace {
+    fn read(&mut self, at: usize) -> u32 { self.model.read(at) }
+    fn write(&mut self, at: usize, value: u32) {
+        if at == IC_DATA_CMD { self.commands.push(value); }
+        self.model.write(at, value);
+    }
+}
+
+// A synthetic 19.2 MHz input exercises standard mode, without assuming the phone's actual source clock.
+#[test]
+fn gauge_uses_two_smbus_words_and_recovers_after_a_nack() {
+    let mut trace = GaugeTrace { commands: Vec::new(), model: DwModel::new() };
+    let chip = |charge| Box::new(GaugeChip { reply: VecDeque::new(), charge });
+    trace.model.attach(0x55, chip(Some(69)));
+    let mut bus = DwI2c::start(trace, 19_200_000, 100_000).unwrap();
+    let mut reader = gauge::Gauge::default();
+    assert_eq!(reader.poll(&mut bus, 0).unwrap().percent, 69);
+    assert_eq!(bus.bus.commands, [0x04, 0x500, 0x300, 0x1c, 0x500, 0x300]);
+    assert_eq!(bus.bus.model.tar, 0x55);
+    assert_eq!(bus.bus.model.enable_status, 0);
+    bus.bus.model.attach(0x55, chip(None));
+    assert_eq!(reader.poll(&mut bus, 5_000), None);
+    assert_eq!(bus.bus.model.enable_status, 0);
+    bus.bus.model.attach(0x55, chip(Some(0)));
+    bus.bus.commands.clear();
+    assert_eq!(reader.poll(&mut bus, 9_999), None);
+    assert!(bus.bus.commands.is_empty());
+    assert_eq!(reader.poll(&mut bus, 10_000).unwrap().percent, 0);
+    assert_eq!(bus.bus.commands, [0x04, 0x500, 0x300, 0x1c, 0x500, 0x300]);
+}
+
 // ---- DW I2C tests --------------------------------------------------------------------------------------------------
 
 #[test]
