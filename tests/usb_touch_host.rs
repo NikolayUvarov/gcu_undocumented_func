@@ -88,3 +88,42 @@ fn only_the_parallel_touch_interface_matches() {
     d[8 + 71 * 9 + 19] = 0;
     assert!(!Touch::matches(0x222a, 1, 0, &d));
 }
+
+// Pass the actual event word to libmind's screen input path without a kernel or a window manager.
+#[allow(unused_imports)]
+#[path = "../libmind/src/input.rs"] mod input;
+#[path = "../libmind/src/keys.rs"] mod keys;
+mod sys {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static WORD: AtomicUsize = AtomicUsize::new(0);
+    pub type Result<T> = std::result::Result<T, ()>;
+    pub fn check(_: usize) -> Result<usize> { unreachable!() }
+    pub fn send(event: usize) { assert_eq!(WORD.swap(event, Ordering::Relaxed), 0); }
+    pub fn call(number: usize, _: usize, _: usize) -> usize {
+        assert_eq!(number, crate::abi::SYSCALL_READ_INPUT);
+        WORD.swap(0, Ordering::Relaxed)
+    }
+}
+mod windowed {
+    pub fn active() -> bool { false }
+    pub fn event() -> usize { unreachable!() }
+    pub fn resize_pending() -> bool { unreachable!() }
+}
+mod time { pub fn sleep(_: usize) { unreachable!() } }
+mod process { pub fn exit() -> ! { unreachable!() } }
+
+#[test]
+fn glass_coordinates_reach_all_four_corners_of_a_1024_by_600_panel() {
+    let mut t = Touch::default();
+    input::pointer_area((1024, 600), 0, 0, 1024, 600);
+    for (raw_x, raw_y, x, y) in [(0, 0, 0, 0), (800, 0, 1023, 0), (800, 480, 1023, 599),
+                                 (0, 480, 0, 599), (400, 240, 511, 299)] {
+        for (packet, buttons) in [(report(&[(0, 1, raw_x, raw_y)]), POINTER_LEFT), (report(&[]), 0)] {
+            sys::send(t.event(&packet).unwrap());
+            let Some(input::Input::Pointer(p)) = input::read_input() else { panic!("no pointer") };
+            assert_eq!((p.buttons, p.x, p.y), (buttons, x / 8, y / 16));
+            assert_eq!(input::pointer_pixel(), Some((x, y)));
+            assert!(input::read_input().is_none());
+        }
+    }
+}
