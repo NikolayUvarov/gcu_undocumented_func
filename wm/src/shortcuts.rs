@@ -1,17 +1,28 @@
 //! Shortcuts on the desk (100005-APP-0203): programs pinned by holding them in the touch launcher, kept in
 //! data/wm.conf as one line, `shortcuts = fm: fm, top: console top`, each found again in wm's catalogue when it is
 //! drawn or started, so a program that moved to another group keeps its shortcut. No system calls: tests/wm_host.rs.
+use crate::background::Preset;
 use crate::launcher::target;
 use crate::menu::Item;
-use crate::tui::{Grid, Rect, Style};
+use crate::tui::{Cell, Grid, Rect, Style};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+/// The compositor substitutes live colours for this idle tile surface.
+pub const GLASS: Cell = Cell { ch: ' ', style: Style { fg: 0x89_DF_EA, bg: 0x24_40_5C } };
+
+/// Mix the original frame with the tile colour in each channel, without accumulating previous frames.
+pub fn tint(rgb: u32, transparency: u8) -> u32 {
+    let a = transparency.min(100) as u32;
+    let channel = |s: u32| ((((rgb >> s) & 255) * a + ((GLASS.style.bg >> s) & 255) * (100 - a) + 50) / 100) << s;
+    channel(16) | channel(8) | channel(0)
+}
+
 /// The most shortcuts kept.
 pub const MOST: usize = 24;
 
-/// A program pinned: its label and command as `menu::catalogue` gave them.
+/// A program or a background pinned by its stable catalogue key.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Shortcut { pub label: String, pub command: String }
 
@@ -39,14 +50,24 @@ pub fn parse(value: &str) -> Result<Vec<Shortcut>, String> {
     Ok(list)
 }
 
-/// `item` pinned at the end of `list`; why not when it is not a program, is there already, cannot be kept or is one too
-/// many.
+// Stable keys keep a preset separate from a program even when their display labels match.
+fn tile(preset: Preset) -> (&'static str, &'static str) {
+    match preset {
+        Preset::Aquarium => ("Aqua+tilt", "@background/aquarium"),
+        Preset::Text => ("Text", "@background/text"),
+        Preset::Blobs => ("Blobs", "@background/blobs"),
+    }
+}
+
+/// Pin a program or a background at the end of the list.
 pub fn pin(list: &mut Vec<Shortcut>, item: &Item) -> Result<(), String> {
-    let Some(command) = &item.command else { return Err(format!("\"{}\" is no program to pin", item.label)) };
-    if list.iter().any(|s| &s.command == command) { return Err(format!("{} is on the desk already", item.label)); }
-    if !fits(&item.label) || !fits(command) { return Err(format!("{} cannot be kept in data/wm.conf: its name has , : ; # or =", item.label)); }
+    let (label, command) = if let Some(preset) = item.preset { tile(preset) }
+        else if let Some(command) = &item.command { (item.label.as_str(), command.as_str()) }
+        else { return Err(format!("\"{}\" is no program to pin", item.label)) };
+    if list.iter().any(|s| s.command == command) { return Err(format!("{} is on the desk already", item.label)); }
+    if !fits(label) || !fits(command) { return Err(format!("{} cannot be kept in data/wm.conf: its name has , : ; # or =", item.label)); }
     if list.len() >= MOST { return Err(format!("The desk holds {} shortcuts: remove one first", MOST)); }
-    list.push(Shortcut { label: item.label.clone(), command: command.clone() });
+    list.push(Shortcut { label: String::from(label), command: String::from(command) });
     Ok(())
 }
 
@@ -54,9 +75,12 @@ pub fn pin(list: &mut Vec<Shortcut>, item: &Item) -> Result<(), String> {
 /// same name whose command changed (a console program that got a window); none when it is gone.
 pub fn find<'a>(root: &'a [Item], s: &Shortcut) -> Option<&'a Item> {
     fn walk<'a>(items: &'a [Item], hit: &dyn Fn(&Item) -> bool) -> Option<&'a Item> {
-        items.iter().find_map(|item| if item.command.is_some() && hit(item) { Some(item) } else { walk(&item.children, hit) })
+        items.iter().find_map(|item| if hit(item) { Some(item) } else { walk(&item.children, hit) })
     }
-    walk(root, &|item| item.command.as_deref() == Some(s.command.as_str())).or_else(|| walk(root, &|item| item.label == s.label))
+    if s.command.starts_with("@background/") {
+        return walk(root, &|item| item.preset.is_some_and(|p| tile(p).1 == s.command));
+    }
+    walk(root, &|item| item.command.as_deref() == Some(s.command.as_str())).or_else(|| walk(root, &|item| item.command.is_some() && item.label == s.label))
 }
 
 /// The tiles of `count` shortcuts in `area` from its top-left corner, a target high and wide enough for the longest of

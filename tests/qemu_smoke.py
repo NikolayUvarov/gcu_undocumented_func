@@ -31544,7 +31544,7 @@ AQUARIUM_KEYS = ("aquarium-lens = fisheye; aquarium-motion = aquarium; aquarium-
                  "aquarium-palette = bright; aquarium-fish-cap = auto; aquarium-beams = 100; aquarium-detail = normal; aquarium-steer = off; aquarium-horizon = screen")
 # The keys data/wm.conf's line ends with: the aquarium's, the desk's (177-APP-0094), wm at each boot (000-APP-0178), then
 # touch mode (100005-APP-0197) and the desk's shortcuts (100005-APP-0203).
-LAST_KEYS = f"{AQUARIUM_KEYS}; desk = auto; desktop = off; touch = auto; shortcuts = none; safe-area = on; safe-insets = auto; whole-screen = none"
+LAST_KEYS = f"{AQUARIUM_KEYS}; desk = auto; desktop = off; touch = auto; shortcuts = none; icon-transparency = 0; safe-area = on; safe-insets = auto; whole-screen = none"
 
 
 def request_words(data):
@@ -32538,21 +32538,21 @@ def wm_suite(vm):
         keys("down", text="SETTINGS=Screen:Colour")
         keys("down", text="SETTINGS=Screen:Mode")
         keys("down", text="SETTINGS=Screen:At boot")
-        keys("ret", text="; desk = auto; desktop = on; touch = auto; shortcuts = none; safe-area = on; safe-insets = auto; whole-screen = none; SAVED")
+        keys("ret", text="; desk = auto; desktop = on; touch = auto; shortcuts = none; icon-transparency = 0; safe-area = on; safe-insets = auto; whole-screen = none; SAVED")
         screen_has("At boot     [x]  wm, started by the shell after autorun.msh")
         keys("ret", text=f"; {LAST_KEYS}; SAVED")
         # 100005-APP-0197: Touch, below At boot, goes on, off and back to auto, which is off on QEMU's landscape screen.
         keys("down", text="SETTINGS=Screen:Touch")
         screen_has("Touch       < auto > off")
-        keys("ret", text="; touch = on; shortcuts = none; safe-area = on; safe-insets = auto; whole-screen = none; SAVED")
+        keys("ret", text="; touch = on; shortcuts = none; icon-transparency = 0; safe-area = on; safe-insets = auto; whole-screen = none; SAVED")
         until("[WM] TOUCH ON (ON, THE PANEL 1280X800)")
-        keys("ret", text="; touch = off; shortcuts = none; safe-area = on; safe-insets = auto; whole-screen = none; SAVED")
+        keys("ret", text="; touch = off; shortcuts = none; icon-transparency = 0; safe-area = on; safe-insets = auto; whole-screen = none; SAVED")
         until("[WM] TOUCH OFF (OFF, THE PANEL 1280X800)")
         keys("ret", text=f"; {LAST_KEYS}; SAVED")
         # 100005-APP-0198: Safe area, below Touch, goes off and on again; QEMU's screen gives no insets, so nothing moves.
         keys("down", text="SETTINGS=Screen:Safe area")
         screen_has("Safe area   [x]  clear of the board's notch and corners")
-        keys("ret", text="; shortcuts = none; safe-area = off; safe-insets = auto; whole-screen = none; SAVED")
+        keys("ret", text="; shortcuts = none; icon-transparency = 0; safe-area = off; safe-insets = auto; whole-screen = none; SAVED")
         screen_has("Safe area   [ ]  the whole screen")
         keys("ret", text=f"; {LAST_KEYS}; SAVED")
         keys("esc", text="MODE=NORMAL")
@@ -32753,6 +32753,12 @@ def wm_suite(vm):
         RUN_TO_END = {"check", "bench", "kbench"}
         POWER = {"Restart": ("reboot", "RESTART THE MACHINE? (Y/N)"), "Turn off": ("poweroff", "TURN THE MACHINE OFF? (Y/N)")}
         assert {"System>Restart", "System>Turn off"} <= {name for _, name in tree}, tree
+        backgrounds = {
+            "Backgrounds>Aquarium + tilt": ("background = aquarium", "aquarium-motion = fish-eye", "aquarium-steer = tilt-forward", "aquarium-horizon = level"),
+            "Backgrounds>Text": ("background = abstract", "pattern = waves", "speed = 1", "contrast = 0"),
+            "Backgrounds>Blobs fast": ("background = abstract", "pattern = blobs", "speed = 50"),
+        }
+        assert set(backgrounds) <= {name for _, name in tree}, tree
         for path, name in tree:
             keys("alt-p", text="MODE=MENU")
             for level, index in enumerate(path):
@@ -32762,6 +32768,15 @@ def wm_suite(vm):
                     keys(*["down"] * (index + (level == 0)))
             assert at() == name, (at(), name)
             mark = len("".join(seen))
+            if name in backgrounds:
+                # A preset is applied and saved by wm without opening a window or running a command.
+                mode, _, windows = keys("ret", text="[WM] SETTINGS ")
+                log = "".join(seen)[mark:]
+                saved = re.findall(r"\[WM\] SETTINGS ([^\n]*); SAVED", log)
+                assert len(saved) == 1 and set(backgrounds[name]) <= set(saved[0].split("; ")), (name, log)
+                assert mode == "NORMAL" and set(windows) == base and not reaction_re.search(log), (name, log)
+                said.append(f"{name}: applied in wm")
+                continue
             if name.split(">")[-1] in POWER:
                 # Restart and Turn off (000-APP-0065): console passes the command to the shell, which asks in its
                 # window, in front as a new window is; meanwhile it passes wm's lines on no more, so Enter waits for no
@@ -32848,7 +32863,7 @@ def wm_suite(vm):
         # box again), and the image's file with nothing typed says what to do; each page to read says so on Enter; Enter
         # on a field of the date page sets the clock at once. The background's rows on its three pages (100005-APP-0214).
         kept = re.findall(r"\[WM\] SETTINGS ([^\n]*); SAVED", "".join(seen))[-1]
-        pages = [("Picture", ["Picture", "Image file", "Pattern", "Contrast", "Complexity"]),
+        pages = [("Picture", ["Picture", "Image file", "Pattern", "Contrast", "Complexity", "Icon fade"]),
                  ("Time and CPU", ["Brightness", "Time", "Seconds", "Time size", "Date", "CPU load", "Free memory", "Battery", "Network", "Text size", "Place", "Face"]),
                  ("Motion", ["Speed", "Frames"])]
         keys("alt-s", text="MODE=SETTINGS")
@@ -33785,10 +33800,15 @@ def wm_suite(vm):
     clock_from_settings()
     keyboard_from_settings()
     values_and_run_by_the_mouse()
-    every_entry_reacts()
     settings_react()
     full_screen_and_list(fm, clock, top)
     scale_from_settings()
+    every_entry_reacts()
+    # The last preset selected the abstract picture. Restore none for the restart checks.
+    keys("alt-s", text="MODE=SETTINGS")
+    keys("ret", text="SETTINGS=Picture:Picture")
+    keys("left", text="[WM] SETTINGS background = none;")
+    keys("esc", text="MODE=NORMAL")
     # Leaving: the programs keep running; the next wm shows them where they were.
     places = state()[2]
     assert set(places) == {fm, clock, top}, places

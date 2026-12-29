@@ -1246,3 +1246,9 @@ Since 2026-10-06 the tools track is `APP` in the track registry ([TRACKS.md](../
 4. **Font:** a subset of Terminus 4.49.1 (SIL OFL 1.1) named **MIND Mono 16** — the OFL forbids the reserved name "Terminus Font" for modified versions ([fonts/](../../fonts/README.md)).
 5. **Keys:** Norton Commander / FAR conventions; the layout switches with Ctrl+Shift or Alt+Shift pressed and released alone; Ctrl+Z stays the system attention key, so undo is Ctrl+U or Alt+Backspace.
 6. **Screen mode:** the bootloader selects a fixed target mode ([issue 009](../../issues-done/009-gop-pixel-format.done)).
+
+### Pinned backgrounds in wm (100005-MOB-0097)
+
+Open Programs (Alt+P or the touch launcher), then Backgrounds. Choose **Aquarium + tilt** for fish-eye, forward tilt control, a level horizon, water, sand, light and high detail. The frame limit and optional intelligence setting stay under user control. Tilt and levelling require motion sensor samples. **Text** shows a digital clock, date and system information on a solid background. **Blobs fast** selects the fastest blobs with automatic frame timing.
+
+On touch screens hold an entry to pin it without applying it. Tap its tile to switch or hold it to offer removal. Settings → Picture → Icon fade sets how much background shows through pinned tiles. Captions stay readable, and pressed tiles, launcher and keyboard controls stay solid. The optional `icon-transparency` setting in `data/wm.conf` accepts 0 (default), 25, 50, 75 or 100 percent. Reserved shortcut keys are `@background/aquarium`, `@background/text` and `@background/blobs`. They select built-in actions and never execute a shell command.

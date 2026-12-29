@@ -820,7 +820,7 @@ fn cpu_times() -> Option<(u64, u64)> {
 // On a lent desk, each cell painted is in `damage` (177-APP-0094).
 #[allow(clippy::too_many_arguments)]
 #[allow(clippy::too_many_arguments)]
-fn paint(screen: &Screen, rows: &Pixels, origin: (usize, usize), cell: (usize, usize), cols: usize, count: usize, cells: impl Iterator<Item = usize>, backdrop: &Backdrop,
+fn paint(screen: &Screen, rows: &Pixels, origin: (usize, usize), cell: (usize, usize), cols: usize, visibility: &[u8], cells: impl Iterator<Item = usize>, backdrop: &Backdrop,
          damage: &mut Damage, shown: &mut Drawn<wm::aquarium::Cell>) -> (usize, usize) {
     let mut fill = |x: usize, y: usize, w: usize, h: usize, colour: u32| screen.fill(x, y, w, h, colour);
     let (mut painted, mut kept, mut run): (usize, usize, Option<(usize, usize)>) = (0, 0, None); // the run of cells: its first and its length
@@ -832,7 +832,7 @@ fn paint(screen: &Screen, rows: &Pixels, origin: (usize, usize), cell: (usize, u
         // The reef's cell as drawn last time stays; under the information it is drawn each time.
         let reef = backdrop.cell(index % cols, index / cols);
         let over = backdrop.over(index % cols, index / cols);
-        if !shown.draw(index, count, reef.filter(|_| !over)) {
+        if !shown.draw(index, visibility.len(), reef.filter(|_| !over)) {
             kept += 1;
             if let Some(done) = run.take() { flush(done); }
             continue;
@@ -841,16 +841,24 @@ fn paint(screen: &Screen, rows: &Pixels, origin: (usize, usize), cell: (usize, u
         damage.cell(index, cols, origin, cell);
         // The reef's glyph in its cell (000-APP-0171), the information's pixels over it where they are drawn; the frame's
         // pixels elsewhere.
+        let fade = visibility[index];
+        let tint = |rgb| if fade == 100 { rgb } else { wm::shortcuts::tint(rgb, fade) };
         if let Some(c) = reef {
             if let Some(done) = run.take() { flush(done); }
             let (x, y) = (origin.0 + index % cols * cell.0, origin.1 + index / cols * cell.1);
             // a cell of the 8 × 16 font a row at a time (000-APP-0188); any other, or one off the edge, a pixel at a time
-            if cell != (8, 16) || !rows.glyph(x, y, mind::font16::glyph(c.ch as char), c.fg, c.bg) {
-                screen.glyph_cell(x, y, cell.0, cell.1, c.ch as char, c.fg, Some(c.bg));
+            if cell != (8, 16) || !rows.glyph(x, y, mind::font16::glyph(c.ch as char), tint(c.fg), tint(c.bg)) {
+                screen.glyph_cell(x, y, cell.0, cell.1, c.ch as char, tint(c.fg), Some(tint(c.bg)));
             }
             if over {
-                backdrop.blocks(x, y, cell.0, cell.1, &mut |x, y, w, h, colour| if colour != CLEAR { screen.fill(x, y, w, h, colour) });
+                backdrop.blocks(x, y, cell.0, cell.1, &mut |x, y, w, h, colour| if colour != CLEAR { screen.fill(x, y, w, h, tint(colour)) });
             }
+            continue;
+        }
+        if fade < 100 {
+            if let Some(done) = run.take() { flush(done); }
+            let (x, y) = (origin.0 + index % cols * cell.0, origin.1 + index / cols * cell.1);
+            backdrop.blocks(x, y, cell.0, cell.1, &mut |x, y, w, h, colour| screen.fill(x, y, w, h, tint(colour)));
             continue;
         }
         run = match run {
@@ -1358,7 +1366,7 @@ fn main(info: &'static BootInfo) {
         mind::println!("[WM] RUN HISTORY: {} LINES FROM data/wm-run.txt", manager.wm.runs.len());
     }
     // The desktop's cells that showed the background when the screen was last drawn, the clock and the CPU's times.
-    let (mut shown_background, mut clock, mut cpu, mut next_pattern, mut next_info): (Vec<bool>, _, Option<(u64, u64)>, usize, usize) = (Vec::new(), mind::rtc::Clock::new(), None, 0, 0);
+    let (mut shown_background, mut clock, mut cpu, mut next_pattern, mut next_info): (Vec<u8>, _, Option<(u64, u64)>, usize, usize) = (Vec::new(), mind::rtc::Clock::new(), None, 0, 0);
     let mut phone_info = phone_status::Status::default();
     let mut last_pattern = mind::time::uptime_ms();
     let mut frame_times = FrameTimes::default();
@@ -1432,6 +1440,7 @@ fn main(info: &'static BootInfo) {
     manager.wm.shell = holds(SLOT_SHELL);
     manager.wm.lister = list_dir;
     if holds(SLOT_SHELL) { manager.wm.programs = menu::with_shell(core::mem::take(&mut manager.wm.programs)); }
+    if run.is_none() { manager.wm.programs = menu::with_backgrounds(core::mem::take(&mut manager.wm.programs)); }
     mind::input::pointer(true);
     // The pointer's pixel on the screen: mind::input follows a mouse's movement or a tablet's position (issue 161).
     let middle = |lent: Option<&Lent>, screen: &Screen| lent.map_or((screen.width / 2, screen.height / 2), |l| { let f = l.first(); (f.0 + f.2 / 2, f.1 + f.3 / 2) });
@@ -1916,6 +1925,7 @@ fn main(info: &'static BootInfo) {
                 if p.step() {
                     manager.wm.programs = menu::catalogue(&p.found);
                     if holds(SLOT_SHELL) { manager.wm.programs = menu::with_shell(core::mem::take(&mut manager.wm.programs)); }
+                    manager.wm.programs = menu::with_backgrounds(core::mem::take(&mut manager.wm.programs));
                     mind::println!("[WM] PROGRAMS: {} IN {} CATEGORIES IN {} MS", p.found.len(), manager.wm.programs.len(), mind::time::uptime_ms() - p.since);
                     programs = None;
                 }
@@ -2096,7 +2106,7 @@ fn main(info: &'static BootInfo) {
             }
         }
         // The reef holds while no cell shows it: no steps, and none to catch up once a cell shows it again (000-APP-0171).
-        if backdrop.scene.is_some() && !shown_background.is_empty() && !shown_background.contains(&true) && now >= next_pattern {
+        if backdrop.scene.is_some() && !shown_background.is_empty() && shown_background.iter().all(|&v| v == 0) && now >= next_pattern {
             (last_pattern, next_pattern) = (now, now + backdrop.interval());
         }
         if phone {
@@ -2226,7 +2236,16 @@ fn main(info: &'static BootInfo) {
                     keyboard.draw(&mut grid, &mut owner, cursor, phone_keys::Target::of(&manager.wm));
                 }
                 // The cells still showing the background after everything was drawn (000-APP-0047).
-                let cells: Vec<bool> = if backdrop.shown() { (0..grid.cols * grid.rows).map(|i| grid.get(i % grid.cols, i / grid.cols) == BACKGROUND).collect() } else { Vec::new() };
+                let cells: Vec<u8> = if backdrop.shown() {
+                    (0..grid.cols * grid.rows).map(|i| {
+                        let (x, y) = (i % grid.cols, i / grid.cols);
+                        match grid.get(x, y) {
+                            BACKGROUND => 100,
+                            wm::shortcuts::GLASS if manager.wm.desk.hit(x, y) == wm::desk::Hit::Desktop => backdrop.config.icon_transparency,
+                            _ => 0,
+                        }
+                    }).collect()
+                } else { Vec::new() };
                 // On a lent desk, the cells that changed since it was last drawn, and the cursor's (177-APP-0094).
                 if lent.is_some() {
                     let count = grid.cols * grid.rows;
@@ -2258,11 +2277,11 @@ fn main(info: &'static BootInfo) {
             // The background in the cells that just became the desktop's, those under the pointer, or all when it moved.
             if !cells.is_empty() {
                 // A cell that showed something else (a window, the pointer, the screen drawn from nothing) is drawn whole.
-                for (i, &now_shown) in cells.iter().enumerate() { if !now_shown || !shown_background.get(i).copied().unwrap_or(false) { reef_shown.stale(i); } }
+                for (i, &now_shown) in cells.iter().enumerate() { if now_shown == 0 || shown_background.get(i) != Some(&now_shown) { reef_shown.stale(i); } }
                 for &i in &touched { reef_shown.stale(i); }
-                let fresh = |i: &usize| cells[*i] && (background_moved || !shown_background.get(*i).copied().unwrap_or(false) || touched.contains(i));
+                let fresh = |i: &usize| cells[*i] != 0 && (background_moved || shown_background.get(*i) != Some(&cells[*i]) || touched.contains(i));
                 let expanding = Elapsed::start();
-                cells_drawn = paint(&screen, &row_pixels, (x0, y0), cell, cols, cells.len(), (0..cells.len()).filter(fresh), &backdrop, &mut damage, &mut reef_shown);
+                cells_drawn = paint(&screen, &row_pixels, (x0, y0), cell, cols, &cells, (0..cells.len()).filter(fresh), &backdrop, &mut damage, &mut reef_shown);
                 expanded = expanding.elapsed();
                 if cells_drawn == (0, 0) { frame_began = None; }
             } else { frame_began = None; }
@@ -2309,7 +2328,7 @@ fn main(info: &'static BootInfo) {
                         let (top, bottom) = (y0 + first * cell.1, y0 + end * cell.1);
                         let hidden = shown_pointer.filter(|&(_, sy, size)| wm::bands::meets(top, bottom, sy, size.1));
                         if let Some((sx, sy, size)) = hidden { put_under(&screen, sx, sy, size, &under); }
-                        let band = paint(&screen, &row_pixels, (x0, y0), cell, cols, count, (first * cols..end * cols).filter(|&i| shown_background[i]), &backdrop, &mut damage, &mut reef_shown);
+                        let band = paint(&screen, &row_pixels, (x0, y0), cell, cols, &shown_background, (first * cols..end * cols).filter(|&i| shown_background[i] != 0), &backdrop, &mut damage, &mut reef_shown);
                         (cells_drawn.0, cells_drawn.1) = (cells_drawn.0 + band.0, cells_drawn.1 + band.1);
                         if let Some((sx, sy, size)) = hidden {
                             under = save_under(&screen, sx, sy, size);
