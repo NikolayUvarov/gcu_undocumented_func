@@ -5335,3 +5335,24 @@ fn text_preset_fits_the_clock_and_graphs_on_both_phone_axes() {
     overlay(&mut vec![0; 1920 * 1080], 1920, 1080, 1, 100, &c, &info, &glyph);
     assert_eq!((c.time_size, c.text_size), (50, 300));
 }
+
+#[test]
+fn portrait_touch_keys_leave_the_whole_network_legend_visible() {
+    let mut c = Config::phone_defaults();
+    c.apply_preset(background::Preset::Text);
+    for (cols, rows, scale) in [(45, 51, 200), (41, 45, 200), (60, 66, 150), (90, 95, 100)] {
+        let mut wm = Wm::new(cols, rows);
+        wm.scale = scale;
+        assert_eq!(wm.wallpaper_bounds(), wm.first());
+        wm.touch = true;
+        let bounds = wm.wallpaper_bounds();
+        let (cw, ch) = wm.cell();
+        let ((_, y, _, h), _, _) = layout(&c, bounds.w * cw, bounds.h * ch, 1, scale as usize).unwrap();
+        assert!(y + h < wm.keyboard_icon().unwrap().y * ch);
+        assert!(y + h < wm.icon().unwrap().y * ch);
+    }
+    let mut wide = Wm::new(103, 22);
+    wide.touch = true;
+    wide.scale = 200;
+    assert_eq!(wide.wallpaper_bounds(), wide.first());
+}

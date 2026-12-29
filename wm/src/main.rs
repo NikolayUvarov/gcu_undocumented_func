@@ -1879,10 +1879,12 @@ fn main(info: &'static BootInfo) {
         if backdrop.scene.is_some() && !shown_background.is_empty() && shown_background.iter().all(|&v| v == 0) && now >= next_pattern {
             (last_pattern, next_pattern) = (now, now + backdrop.interval());
         }
-        if phone {
-            let area = manager.wm.safe.filter(|_| manager.wm.desk.screens.screens.len() == 1)
-                .map(|_| phone_status::wallpaper_area(manager.wm.first(), cell, (x0, y0)))
-                .or_else(|| lent.as_ref().map(Lent::first));
+        {
+            let desk = manager.wm.wallpaper_bounds();
+            let area = if manager.wm.desk.screens.screens.len() == 1
+                && ((phone && manager.wm.safe.is_some()) || desk != manager.wm.first()) {
+                Some(phone_status::wallpaper_area(desk, cell, (x0, y0)))
+            } else { lent.as_ref().map(Lent::first) };
             if backdrop.area != area {
                 backdrop.area = area;
                 next_info = 0;
