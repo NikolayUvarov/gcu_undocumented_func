@@ -1025,3 +1025,37 @@ fn modem_inventory_rejects_short_packets_and_inconsistent_layouts_as_a_unit() {
     ehci::quectel_ports(0x2c7c, 0x0126, &c, fail);
     ehci::quectel_ports(0x2c6c, 0x0125, &c, fail);
 }
+
+#[test]
+fn h5_quectel_enumeration_is_passive_and_never_grants_a_serial_converter() {
+    let mut bus = bus(2, 0);
+    let mut modem = Device::new(Speed::High, 0x2c7c, 0x0125, [255, 0, 0], &[]);
+    // Bulk pairs observed on the H5. No string, interrupt or functional descriptors are needed here.
+    let mut c = vec![9, 2, 0, 0, 5, 1, 0, 0x80, 0];
+    for (number, input) in [0x81, 0x82, 0x84, 0x86, 0x88].into_iter().enumerate() {
+        let code = if number == 0 || number == 4 { 0xff } else { 0 };
+        let info = usb::Interface { vendor: 0x2c7c, product: 0x0125, number: number as u8,
+            class: 255, subclass: code, protocol: code, ..Default::default() };
+        assert!(!usb::claims(usb::BADGE_SERIAL, &info));
+        c.extend([9, 4, info.number, 0, 2, info.class, code, code, 0]);
+        c.extend([7, 5, input, 2, 0, 2, 0]);
+        c.extend([7, 5, info.number + 1, 2, 0, 2, 0]);
+    }
+    c[2] = c.len() as u8;
+    modem.config = c;
+    plug(1, modem);
+    bus.scan();
+    assert!(said("QUECTEL IF 2 FF/00/00 BULK IN 84 OUT 03"));
+    assert!(said("QUECTEL IF 4 FF/FF/FF BULK IN 88 OUT 05"));
+    let index = index_of(&bus, 1);
+    for ep in 1..=15 {
+        assert!(bus.pipe_of(index, ep).is_none() && bus.pipe_of(index, ep | 0x80).is_none());
+    }
+    on_port(1, |d| {
+        assert_eq!(d.configured, 1);
+        assert_eq!(d.requests.iter().map(|s| (s[0], s[1], s[3])).collect::<Vec<_>>(),
+            [(128, 6, 1), (0, 5, 0), (128, 6, 1), (128, 6, 2), (128, 6, 2), (0, 9, 0)]);
+        assert!(d.bulk_out.is_empty());
+    });
+    nothing_wrong();
+}
