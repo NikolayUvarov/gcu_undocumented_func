@@ -354,6 +354,11 @@ pub fn platform_nodes(link: &[u8]) -> Nodes {
             found.a733_sdio = crate::a733_sdio::find(&t, table.1.as_slice());
             found.jr510 = crate::jr510_nodes::find(&t, table.1.as_slice());
             found.jr510_bt = crate::jr510_bt::find(&t, table.1.as_slice());
+            match crate::jr510_gauge::discover(&t, table.1.as_slice()) {
+                Ok(Some(n)) => mind::println!("[INIT] JR510 I2C6 NODE {}: GAUGE BUS FOUND, NO CLOCK GRANT", n),
+                Ok(None) => (),
+                Err(reason) => mind::println!("[INIT] JR510 GAUGE REFUSED: {}", reason),
+            }
             found.twi = match crate::sunxi_twi_nodes::find(&t, table.1.as_slice()) {
                 Ok(binding) => binding,
                 Err(reason) => { mind::println!("[INIT] I2C BUS BINDING REFUSED: {}", reason); None }

@@ -84,3 +84,10 @@ The compositor dot remained visible. The clock advanced between shots.
 This checks the current portrait layout only. The log said
 `battery NOT STARTED: NO DEVICE`, and no percentage appeared. Keep the
 SH366101 grant, runtime service and checks of all scales and rotations open.
+
+## B151 missing percentage, 2026-12-29
+
+The [saved B151 ring](../docs/boards/poco-c40-gauge.md#missing-charge-on-b151-2026-12-29)
+confirms that init found no device for the battery service. The desktop
+does not have a live percentage. The off-mode charge screen still has
+a separate reader in the paired loader.
