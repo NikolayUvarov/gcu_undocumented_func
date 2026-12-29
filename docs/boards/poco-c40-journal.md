@@ -429,3 +429,38 @@ It does not reconstruct the original distribution of holes, the
 updater's directory graph, controller behaviour or a power cut. It
 did not reproduce the 5/9 counters. The copied STORE and its 5/9
 remain under investigation, separately from FAT mirrors.
+
+## A148 verifies both previous pins, 2026-12-29
+
+The fresh signed update via USB from B147 was acknowledged by Effector
+at 10:41:30 Tashkent. A148, paired 2fc7aeb51, wrote sequence 413 with
+fallback B. On the 16 GB replacement the boot FATs agreed at 0.351 s,
+and at 29.378 s the log end was 261446/262144, with 4118 indexed blocks,
+five corrupt records and nine damaged sectors. The slot observer now
+accepts the other slot in either direction. It reported all 141 files
+verified from each source before retention changed.
+
+| Source | Version | Bytes verified |
+|---|---:|---:|
+| STORE pin 124 | 146 | 42,126,856 |
+| STORE pin 125 | 147 | 42,126,808 |
+| Slot B on FAT16 | 147 | 42,126,808 |
+
+The check took 52,779 ms. Retention subsequently kept 148 (126)
+and 147 (125). The trial journal compacted at 7.034 s. USB log
+retrieval worked. A148 did not encounter the journal open failure.
+The 26 host updater cases included both orientations and a stale older
+record. AAVMF returned to B147 on an unconfirmed slot and after a
+one-byte change to the trial agent in a disposable disk file. The
+15 modified bundles were refused offline. No hardware fault was injected.
+
+The firmware files are outside the signed slot set. Two same-length
+files, wlanmdsp.mbn and bdwlan.bin, failed the independent digest check
+on the handset before the pin walk. modem.pil passed. See MOB-0057
+at baa76ea35 for the independent reader procedure. Check the complete
+FAT graph, repeat cold reads and compare the static firmware sectors
+to off-card references before any new staging. A second physical read
+is needed to decide whether the files themselves changed.
+
+- A148 signed bundle SHA-256 `c782dfb8427c9123a253e858bc964d1ed402646ac7e639927d6f7404ee46e55e`.
+- A148 private ring SHA-256 `c908a422c6ecc0bcc3bb12af902e48502d6de8a88cc8f0ee3205a2253492fb7a`.
