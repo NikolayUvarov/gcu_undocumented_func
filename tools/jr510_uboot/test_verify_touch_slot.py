@@ -54,7 +54,7 @@ class TouchRelease(unittest.TestCase):
 
     def test_earlier_panel_table_and_missing_thermal_service(self):
         current = self.abi
-        for key, value, old in (("BOOT_HANDOFF_VERSION: u32", 62, 59), ("BOOT_IMAGES: usize", 73, 71)):
+        for key, value, old in (("BOOT_HANDOFF_VERSION: u32", 62, 59), ("BOOT_HANDOFF_VERSION: u32", 62, 61), ("BOOT_IMAGES: usize", 73, 71)):
             self.abi = current.replace(f"{key} = {value};", f"{key} = {old};")
             with self.assertRaisesRegex(ValueError, "expected BOOT_"):
                 self.check()

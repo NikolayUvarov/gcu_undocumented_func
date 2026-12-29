@@ -2378,3 +2378,31 @@ SHA-256 of the signed A142 bundle and private final rings (in order):
 - 42,591,239 bytes, `054597fef836b1d1abfa0e8dbefe204ebf44c4c135639185808cca78c8d73f65`
 - B141 at 306.009 s, 55,191 bytes, `1e23edb4641f956736571715255cb9d6e9f283ba84f8c25f956b56064c954a43`
 - A142 at 509.824 s, 71,984 bytes, `f3b9f2c46422b265cc2e6d244dfecc02346e3e43839906cbda3ca3ebd5d4dcd7`
+
+### USB and wireless handover on A146
+
+On 2026-12-29, paired POCO SD56 A146 (0bf8fb3dd), the first USB
+Ethernet route appeared at 2.516 s. WCN confirmed both keys at 16.641 s.
+DHCP on card 2 followed at 17.601 s. Stopping the PC relay with VBUS
+present dropped card 0 at 155.336 s. Card 2 became default at 156.145 s.
+One receive hit its deadline at 165.841 s. The agent reconnected at
+166.057 s. Three independent requests returned 40063, 43384 and 44161
+bytes over card 2. After the relay resumed, USB link returned at
+228.609 s, default card 0 at 229.411 s, idle TLS renewal at 230.222 s
+and connection at 230.418 s. The same boot returned a 47364 byte ring
+over USB. SHA-256 of the final private ring on LEG9
+`c760d02ecc3c35a42f9f7f75482352920a00fe71d618c648250846165d20eb18`.
+The AP remained available throughout. This run did not use the loss
+detector below. A request in flight can still reach its deadline.
+
+A silent AP sends no disconnect frame. The candidate in
+`wcn_wifi/src/station/receive.rs` counts completed data frames without
+an ACK. The bench threshold is eight over at least eight seconds with
+no adjacent gap over thirty seconds. It is a heuristic, not a measured
+distinction between interference and a missing AP. Success, unknown
+completion, fresh protected receive or a long gap breaks the sequence.
+An idle link without traffic does not qualify. Only outside an HTT
+batch, after pending receives and on a linked peer without pending key
+installation, allow the existing teardown to reclaim validated buffers.
+A failed cleanup must leave the transport unavailable. No extra probes,
+management retries or channel permissions are introduced.

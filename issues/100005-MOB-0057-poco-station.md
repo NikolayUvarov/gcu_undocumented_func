@@ -720,3 +720,12 @@ took 65.9 s from stopping the relay. AP loss and rejoin remain open.
 ### A142 on SD56, 2026-12-25 UTC
 
 [Paired TLS handovers](../docs/boards/poco-c40-wifi.md#b141-and-a142-on-sd56-paired-tls-handovers-2026-12-25-utc). The AP stayed available. Radio completions and TCP repeats differ from B141. The three relay pauses did not exercise rejoin.
+
+### Silent AP during traffic, 2026-12-29
+
+The paired A146 route change is recorded in the [board notes](../docs/boards/poco-c40-wifi.md#usb-and-wireless-handover-on-a146).
+It did not remove the AP. A missing ACK alone remains a completed
+descriptor. Bound an uninterrupted sequence by both count and elapsed
+time, cancel on fresh protected data and withdraw the link through the
+existing peer teardown. Leave AP selection and retry to wlan. Test clean
+and failed teardown separately. A live AP disappearance remains open.
