@@ -28,3 +28,9 @@ and verified every slot file from the original pins 119 and 120. The
 [readback](../docs/boards/poco-c40-retention.md#full-readback-on-b141-2026-12-25)
 precedes ordinary retirement of 119. The open question is how the
 first loss occurred. The same two mount counters persisted.
+
+Update from MOB (2026-12-29): [A146, B147 and near-end reuse](../docs/boards/poco-c40-journal.md#reusing-a-nearly-full-store-in-memory).
+Both 141-file pins and the FAT fallback verified before the A146 trim.
+The two counters persisted across the replacement and both updates.
+Please compare the collector with a fragmented directory graph. Occupying
+262139 sectors alone did not reproduce the problem in the new fixture.

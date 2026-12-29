@@ -353,3 +353,79 @@ SHA-256 of the private rings:
 
 - First boot: `21e728d47ee7f63b3b3af40d8ef1411059851e3bbe9eac2b0e606a5506cc1a6b`.
 - After reboot: `14f24b0e8abc5c97067a5c76d84fc32228934ef3ddb60d2a43df031e97cc0908`.
+
+## A146 and B147 on the replacement, 2026-12-29
+
+Times here are Tashkent (UTC+5). The handset is the paired frost BOE,
+SD handoff 62. The PC relay carried native Effector over USB. The
+16 GB spare held B145 when this run started. The settings-only backup
+described above stays off the card. No reset of the operation journal,
+manual unpin, live scrub or repair was requested.
+
+| Candidate | Source | Clean MMC FAT16 copies at LBA 63 | Confirmation on disk | STORE at mount (blocks, end, corrupt, damaged) |
+|---|---|---|---|---|
+| A146 | 0bf8fb3dd | 0.353 s | 407, fallback B at 10.951 s | 3998, 261446, 5, 9 |
+| B147 | a9d429ad9 | 0.351 s | 410, fallback A at 8.211 s | 4059, 261446, 5, 9 |
+| B147 normal reboot | same | 0.351 s | B confirmed | 4059, 261446, 5, 9 |
+
+These are observations of the two tables at mount. Equal tables cannot
+exclude invalid data shared by both copies or later write faults. On
+LEG9 at 0bf8fb3dd, the 25 FAT cases in tests/fat_host.rs included
+changes to entry 4180 in either copy and different changes to both.
+The fixture refused creation of journal.new and counted zero writes
+even after the subsequent chain check and flush. A damaged table was
+never put on the phone.
+
+A146 read the two existing pins before ordinary retention. Pin 122
+(version 142) verified 141 files / 42,106,032 bytes. Pin 123 (version
+145) verified 141 / 42,112,744, as did fallback B read from FAT. The
+whole check took 54,048 ms. Only then did the updater release pin 122,
+keep 146 as 124 and report 146 and 145. Effector acknowledged the
+trial at 10:00:02.
+
+B147 was acknowledged at 10:27:25. Its optional observer expected
+fallback B even when running B. It returned before checking any
+pin. The observer reported INCOMPLETE and left retention alone.
+This is a diagnostic failure. On the ordinary reboot via Effector at
+10:30, the standard retention path released 123 and kept 147 as 125
+alongside 146. A new log and health check completed by 10:31:55.
+The next observer checks the newest confirmed record, zero tries and
+the opposite slot for either direction. The host test at 2fc7aeb51
+exercises both file orders, both slots and invalid combinations.
+
+For each package two publications with the same time matched. The
+offline verifier refused 15 changed payloads per package. For each
+transition on LEG9, AAVMF booted the trial, returned to the preceding
+slot after a missing confirmation and also selected it after a change
+to the trial's effector.elf. The FAT fixture passed fsck. The emulator
+used a test disk. Neither a physical rollback nor a cold start with an
+acknowledged log operation has been shown on the replacement.
+
+SHA-256 of the local signed bundles, then the private boot rings:
+
+| Version | Bundle | Trial ring |
+|---|---|---|
+| 146 | `c0aca632815da08cab58f2d07a32501367c491def81440a87607da10979a6de7` | `b3894c04f9c8e781502faa2994d416b00e745b8f264411e83c797e77f759548b` |
+| 147 | `d40f1deded425663f2a18f93d13ff054cea5fb312592d987d52560636b5a02e3` | `8a920e61714920bea9165ec02b029d439bffd148da1ae7f8d1a64b2a2f36f6d6` |
+
+The B147 normal reboot ring has SHA-256
+`d7462a9ee9e5d14ecd56252beeff65575270783f079bb604f51cc0a5c18aee30`.
+
+## Reusing a nearly full STORE in memory
+
+On LEG9 Linux at 7b0a425dd, run
+`bash tools/jr510_uboot/check_store_reuse.sh`. The fixture appends a
+single test to the host store fixture in the compiler's input. It
+builds synthetic, distinct chunks and checks every retained byte across
+five revisions. At mount two the 262144-sector device had 7956 blocks,
+a high water mark of 262139 and five sectors free. After unpin, lease
+expiry and automatic collection the next mount had 5165 blocks and
+92093 sectors free. Both final roots and their descendants verified.
+All mounts reported zero corrupt records and zero damaged sectors.
+The same experiment against a9d429ad9 gave the same counts.
+
+This models the end position from the [A128 observation](poco-c40-retention.md).
+It does not reconstruct the original distribution of holes, the
+updater's directory graph, controller behaviour or a power cut. It
+did not reproduce the 5/9 counters. The copied STORE and its 5/9
+remain under investigation, separately from FAT mirrors.
