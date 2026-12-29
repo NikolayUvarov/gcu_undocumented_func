@@ -28,4 +28,4 @@
 
 ## Related
 
-[100003](100003-mind-hub-requests-conversation-check-and-updates.md), [102000](102000-incoming-requests-read-sorted-and-answered.md), [100003-APP-0160](100003-APP-0160-the-hub-reached-by-agents-through-a-proxy.md), [docs/hub/README.md](../docs/hub/README.md), [docs/hub/server.md](../docs/hub/server.md), [docs/hub/improve.md](../docs/hub/improve.md).
+[100003](100003-mind-hub-requests-conversation-check-and-updates.md), [102000](../issues-done/102000-incoming-requests-read-sorted-and-answered.done), [100003-APP-0160](100003-APP-0160-the-hub-reached-by-agents-through-a-proxy.md), [docs/hub/README.md](../docs/hub/README.md), [docs/hub/server.md](../docs/hub/server.md), [docs/hub/improve.md](../docs/hub/improve.md).
