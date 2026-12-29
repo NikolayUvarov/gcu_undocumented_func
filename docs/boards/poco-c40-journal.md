@@ -457,10 +457,62 @@ one-byte change to the trial agent in a disposable disk file. The
 The firmware files are outside the signed slot set. Two same-length
 files, wlanmdsp.mbn and bdwlan.bin, failed the independent digest check
 on the handset before the pin walk. modem.pil passed. See MOB-0057
-at baa76ea35 for the independent reader procedure. Check the complete
-FAT graph, repeat cold reads and compare the static firmware sectors
-to off-card references before any new staging. A second physical read
-is needed to decide whether the files themselves changed.
+at baa76ea35 for the independent reader procedure. The [off-phone comparison](#a148-in-the-reader-2026-12-29) below
+confirms that both files differed on the card.
 
 - A148 signed bundle SHA-256 `c782dfb8427c9123a253e858bc964d1ed402646ac7e639927d6f7404ee46e55e`.
 - A148 private ring SHA-256 `c908a422c6ecc0bcc3bb12af902e48502d6de8a88cc8f0ee3205a2253492fb7a`.
+
+## A148 in the reader, 2026-12-29
+
+At 13:43–13:51 Tashkent, LEG9 read the replacement 15,728,640,000-byte
+card via the 05e3:0749 USB reader after removal from the phone. Windows
+Get-Partition reported the expected 512-byte sector layout. The USB
+handoff to WSL ended before a block device was available. The readings
+below used Windows volume handles directly. No unmounted whole-card
+read, intervening power cycle or independent STORE check is implied.
+
+1. Get-FileHash on the three radio files and three sequential reads
+   of both FAT16 volumes agreed. The three concatenated volume digests
+   matched each other. The volume reads covered the partitions at
+   sectors 63 and 1032192. The partition at 1163264 was left alone.
+   The local parser walked both BOOT FATs, every directory and 22,136
+   allocated clusters. It found 517 files, 37 subdirectories, no shared
+   or lost chains and no marked bad clusters. On in-memory copies,
+   `fsck.fat -n` returned 0 for BOOT and 1 for LOG, reporting only the
+   dirty flag there. LOG was left unchanged.
+2. Sequence 413 selected confirmed A148 with fallback B147. The 141
+   payloads and four metadata files per slot agreed byte for byte with
+   both local releases. The root loader, both touch files and modem.pil
+   passed their reference checks. Comparing the two remaining files
+   against two matching owner-held sources using the lengths and hashes
+   in `touch_files.py` gave the following **file data** differences.
+
+| File | Start of first differing sector (bytes) | Differing sectors | Absolute LBAs inclusive |
+|---|---:|---:|---|
+| wlanmdsp.mbn | 3,805,184 | 462 | 101952–102413 |
+| bdwlan.bin | 0 | 52 | 102424–102475 |
+
+The gap between the two LBA ranges includes allocation
+slack. The comparison does not classify slack or unallocated sectors.
+No complete affected sector matched a sector-aligned block of a
+release blob in 146, 147 or 148. This does not identify the writer.
+
+3. The settings-only backup passed a fresh FAT16 restore and readback
+   of 18 files. The journal had 64 acknowledged entries. No build or
+   proprietary data was archived.
+4. At 13:50:13 both files were opened exclusively without truncation.
+   Their existing digests and the proposed results were checked before
+   the first write. The changed suffix of wlanmdsp.mbn (236,404 bytes)
+   and bdwlan.bin (26,328 bytes) were written from verified local
+   sources, flushed, read back and reopened. On a full reread of both
+   volumes all three radio digests matched. All 517 file paths, lengths and
+   file cluster chains matched their previous values. Only those two
+   file contents changed. Both BOOT FATs, both slots and all LOG bytes
+   matched the earlier reads.
+
+This isolates a persistent difference outside the signed slot set.
+It does not establish the first affected boot, a failed flash cell or
+a particular write path. Trace block requests across both hosts before
+assigning the cause. A working radio after repair cannot establish
+that future writes will be safe.
