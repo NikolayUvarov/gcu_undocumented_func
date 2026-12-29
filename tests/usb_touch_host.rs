@@ -127,3 +127,20 @@ fn glass_coordinates_reach_all_four_corners_of_a_1024_by_600_panel() {
         }
     }
 }
+
+#[test]
+fn only_position_changes_of_the_primary_finger_count_as_motion() {
+    let mut t = Touch::default();
+    for x in 0..=800 {
+        let frame = report(&[(0, 2, x, x * 3 / 5)]);
+        assert!(t.event(&frame).is_some());
+        assert!(t.event(&frame).is_none());
+        assert_eq!(t.moves(), x);
+    }
+    assert!(t.event(&report(&[(0, 1, 10, 20), (1, 2, 800, 480)])).is_none());
+    assert!(t.release().is_some());
+    assert_eq!(t.moves(), 800);
+    assert!(t.event(&report(&[(0, 3, 15, 15)])).is_some());
+    assert!(t.event(&report(&[])).is_some());
+    assert_eq!(t.moves(), 0);
+}

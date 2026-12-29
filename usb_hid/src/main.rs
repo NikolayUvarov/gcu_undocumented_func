@@ -238,8 +238,12 @@ fn main(_info: &'static BootInfo) {
                     if let Some(event) = screen.event(report) {
                         let sent = mind::dev::input_key(event, event, false);
                         if device.shown < SHOWN && down != screen.pressed() {
-                            mind::println!("[USB_HID] TOUCH {}: {:?}", if down { "UP" } else { "DOWN" }, sent);
-                            if down { device.shown += 1; }
+                            if down {
+                                mind::println!("[USB_HID] TOUCH UP: {:?}, {} MOVES", sent, screen.moves());
+                                device.shown += 1;
+                            } else {
+                                mind::println!("[USB_HID] TOUCH DOWN: {:?}", sent);
+                            }
                         }
                     }
                 })
@@ -288,7 +292,10 @@ fn main(_info: &'static BootInfo) {
             if matches!(result, Err(Error::NotFound | Error::Peer)) {
                 if let Kind::Keyboard(keyboard) = &mut device.kind { keyboard.release_all(&mut |byte| deliver(&mut decoder, byte)); }
                 if let Kind::Touch(screen) = &mut device.kind {
-                    if let Some(event) = screen.release() { let _ = mind::dev::input_key(event, event, false); }
+                    if let Some(event) = screen.release() {
+                        let sent = mind::dev::input_key(event, event, false);
+                        mind::println!("[USB_HID] TOUCH UP ON DISCONNECT: {:?}, {} MOVES", sent, screen.moves());
+                    }
                 }
                 mind::println!("[USB_HID] DEVICE GONE");
                 *entry = None;

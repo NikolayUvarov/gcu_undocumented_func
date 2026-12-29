@@ -10,6 +10,7 @@ const TIP: u8 = 1 << 6;
 pub struct Touch {
     held: Option<(u8, usize, usize)>,
     wait_for_lift: bool,
+    moves: u16,
 }
 
 impl Touch {
@@ -31,6 +32,9 @@ impl Touch {
                 desc[start - 2..start] == [5, 13] && &desc[start..start + finger.len()] == finger
             })
     }
+
+    // Count position changes in the current stroke without recording a coordinate trace.
+    pub fn moves(&self) -> u16 { self.moves }
 
     pub fn pressed(&self) -> bool { self.held.is_some() }
 
@@ -56,6 +60,7 @@ impl Touch {
         let y = scale(c[3], c[4], 480);
         let next = Some((c[0] & 63, x, y));
         if self.held == next { return None; }
+        self.moves = if self.held.is_some() { self.moves.saturating_add(1) } else { 0 };
         self.held = next;
         Some(pointer_absolute(POINTER_LEFT, x, y, 0))
     }
