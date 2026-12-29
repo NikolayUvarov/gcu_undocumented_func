@@ -85,3 +85,33 @@ On `main` 7ffb81e37, 2026-12-13 (`kbench --quick` and `bench --quick` on the con
 These older statements on `main` are contradicted by the dated runs above and were left as they are, as they belong to versioned or other records; this page has the later evidence:
 - The profile's rows "Memory", "Interrupts", "Timer", "CPUs" ("host test of the tree only"), "Status LED" ("not seen on the board"), its USB row ("HCI2, HCI3: built, not seen").
 - [100004-MOB-0005](../../issues/100004-MOB-0005-the-allwinner-mmc-controller.md): "not tested: the H5 at all".
+
+## Expansion hub and touchscreen, 2026-12-29
+
+Bench release 202612130947, branch `5d56be108bc1`, slot B, boot 116.
+The serial capture through 343 s has SHA-256
+`0bd8a06032ca5cf2bca5d9787bf6d0b83be13e0e70643cf0981787201ea2e4aa`.
+Controller indices are the order in this device tree (HCI0, HCI2, HCI3).
+
+- EHCI 2 saw high-speed `2c7c:0125` at 1.033 s. The owner identified the
+  device as an EC25 in a USB enclosure. Enumeration alone says nothing
+  about AT, SIM, registration or data service.
+- At 233.499 s EHCI 1 saw high-speed `05e3:0608`. At 233.975 s it saw
+  full-speed `222a:0001` through that hub's translator on port 4. Interface 0
+  exposes a 749-byte report descriptor, endpoint 81. Interface 1 advertises
+  a boot keyboard, endpoint 82. The glass is sold as GT911. The host sees
+  the USB adapter and cannot confirm the underlying I2C chip from that ID.
+- The first interrupt packet after the owner's touches was 52 bytes at
+  343.211 s. The digitizer report ID is 0x15. Its first contact had the tip
+  set, X=0, Y=69. The old tablet parser used bits 368 and 384 (tenth slot).
+  The [primary contact driver](../../issues/100004-DRV-0160-h5-usb-touch.md)
+  uses the logical maxima 800 and 480 to scale to the screen. These are
+  coordinates in the report. They do not identify a panel resolution.
+  HID field meanings follow the [USB-IF Usage Tables](https://usb.org/sites/default/files/hut1_2.pdf)
+  (Digitizers) and [parallel reports](https://learn.microsoft.com/en-us/windows-hardware/design/component-guidelines/touchscreen-packet-reporting-modes).
+
+For an HDMI panel on this H5, power the panel before boot and verify its
+preferred detailed timing. U-Boot v2026.10 (GPL-2.0+, `drivers/video/sunxi/sunxi_de2.c`,
+`drivers/video/display-uclass.c`) reads the display timing and supplies the
+framebuffer. An actual 1024×600 mode and the mapping at all four corners
+remain to be checked on the proposed panel.
