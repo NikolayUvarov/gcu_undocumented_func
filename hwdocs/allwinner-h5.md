@@ -137,7 +137,7 @@ Read at U-Boot's prompt on a `fast-test` afb3a8e54 card, 2026-11-30, firmware be
 
 ## RTC
 
-**Sources:** the manual, 4.8 and table 10-6; `rtc/src/sunxi.rs`; [100004-MOB-0016](../issues/100004-MOB-0016-the-boards-clock-so-their-updates-apply.md), [100004-MOB-0021](../issues/100004-MOB-0021-the-boards-rtc-keeps-time.md), [100004-KRN-0312](../issues/100004-KRN-0312-init-starts-rtc-on-the-boards-rtc-or-with-a-clock-in-memory.md).
+**Sources:** the manual, 4.8 and table 10-6; `rtc/src/sunxi.rs`; [100004-MOB-0016](../issues/100004-MOB-0016-the-boards-clock-so-their-updates-apply.md), [100004-MOB-0021](../issues-done/100004-MOB-0021-the-boards-rtc-keeps-time.done), [100004-KRN-0312](../issues/100004-KRN-0312-init-starts-rtc-on-the-boards-rtc-or-with-a-clock-in-memory.md).
 
 - `allwinner,sun50i-h5-rtc` at 0x01F00000 (0x400); its page holds the R_INTC too, and `rtc` touches only 0x000–0x014 and 0x11C.
 - **Registers:** LOSC_CTRL 0x00 (power-on 0x4000; key 0x16AA in 31:16 to write bit 0; LOSC_AUTO_SWT_EN bit 14; access bits 9:7; LOSC_SRC_SEL bit 0: 0 the internal 16 MHz RC /32/N, 1 the 32 768 Hz crystal), LOSC_AUTO_SWT_STA 0x04, INTOSC_CLK_PRESCAL 0x08 (N − 1, 0xF at power-on), YY_MM_DD 0x10 (day 4:0, month 11:8, year 21:16, LEAP bit 22), HH_MM_SS 0x14 (weekday 31:29), GP_DATA_REG7 0x11C (0 at power-on, kept while RTC-VIO is above 1.0 V). The counters are undefined at power-on. The H5 has no calibration of its RC. *source*; power-on LOSC_CTRL 0x00004000 and N − 1 = 15 *board* (2026-11-30).

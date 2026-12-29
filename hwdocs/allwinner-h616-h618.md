@@ -105,7 +105,7 @@ Each from the kernel's `REGISTER +off: old -> new` lines (or a driver's line), o
 
 ## RTC
 
-**Sources:** `rtc/src/sunxi.rs`; [100004-MOB-0016](../issues/100004-MOB-0016-the-boards-clock-so-their-updates-apply.md), [100004-MOB-0021](../issues/100004-MOB-0021-the-boards-rtc-keeps-time.md); messages `NET/2026-12-03T0534Z-MOB-timed-past-an-hour-on-the-zero-3-and-a-set-every-minute.md`, `NET/2026-12-13T1834Z-MOB-100004-net-0105-zero-3-six-hour-timed-confirmed.md`.
+**Sources:** `rtc/src/sunxi.rs`; [100004-MOB-0016](../issues/100004-MOB-0016-the-boards-clock-so-their-updates-apply.md), [100004-MOB-0021](../issues-done/100004-MOB-0021-the-boards-rtc-keeps-time.done); messages `NET/2026-12-03T0534Z-MOB-timed-past-an-hour-on-the-zero-3-and-a-set-every-minute.md`, `NET/2026-12-13T1834Z-MOB-100004-net-0105-zero-3-six-hour-timed-confirmed.md`.
 
 - `allwinner,sun50i-h616-rtc` at 0x07000000, its page alone. RTC_DAY_REG 0x10 is a 16-bit day count; the manual names no epoch, and MIND counts from 1970-01-01 as Linux and Allwinner do, up to 2099-12-31. HH_MM_SS has no weekday. LOSC_CTRL at power-on 0x00004010; only its access bits are named, and `rtc` writes nothing else there. *source*, *board* (2026-11-30).
 - **No 32 kHz crystal input** on the package; HOSC's 32 kHz reaches only X32KFOUT. The RTC runs on the internal 16 MHz RC, /32/N at power-on. *source*.
