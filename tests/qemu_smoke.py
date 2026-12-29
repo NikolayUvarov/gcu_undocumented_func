@@ -19030,6 +19030,60 @@ def mindvm_check(args, disk):
         assert host_dash_car1.read_bytes() == host_dash_car1_b.read_bytes(), "Turn 1 CAR determinism mismatch"
         dash_t1_ppm_sha = hashlib.sha256(host_dash_ppm1.read_bytes()).hexdigest()
 
+        # Stage V4 (`105000-MVM-0007`) host reference:
+        # 1) Run V1 reference Turn 1 under `--store-name dash_aot_s1` so `export-car` produces the exact reference
+        #    `MIND-CKP` format-4 CAR v1 SHA-256 for on-target Stage V4 native AOT (`mindvm run --aot --store dash_aot_s1`)!
+        v1_ref_out = work / "v1_ref_out"
+        v1_ref_out.mkdir()
+        v1_ref_ckp = work / "v1_ref_aot_s1.ckp"
+        v1_ref_ppm = work / "v1_ref_aot_s1.ppm"
+        v1_ref_car = work / "v1_ref_aot_s1.car"
+        subprocess.run(
+            [
+                str(host_bin), "run", str(dash_mapp),
+                "--dir", f"docs={host_docs}:ro",
+                "--dir", f"out={v1_ref_out}:rw",
+                "--store", str(v1_ref_ckp),
+                "--store-name", "dash_aot_s1",
+                "--ui", f"ppm={v1_ref_ppm}",
+            ],
+            check=True, capture_output=True, text=True,
+        )
+        subprocess.run(
+            [str(host_bin), "export-car", str(v1_ref_ckp), str(v1_ref_car)],
+            check=True, capture_output=True, text=True,
+        )
+        assert hashlib.sha256(v1_ref_ppm.read_bytes()).hexdigest() == dash_t1_ppm_sha
+        dash_aot_s1_car_sha = hashlib.sha256(v1_ref_car.read_bytes()).hexdigest()
+
+        # 2) Cross-compile `dash.mapp` deterministically on host into both `x86_64` and `aarch64` `.maot` v1 caches!
+        maot_x64 = work / "dash_x86_64.maot"
+        maot_arm = work / "dash_aarch64.maot"
+        for arch_name, out_maot in (("x86_64", maot_x64), ("aarch64", maot_arm)):
+            subprocess.run(
+                [
+                    str(host_bin), "aot-compile", str(dash_mapp),
+                    "-o", str(out_maot),
+                    "--arch", arch_name,
+                    "--build-key", "mindc-aot/1.0",
+                ],
+                check=True, capture_output=True, text=True,
+            )
+            ai_out = subprocess.run(
+                [str(host_bin), "aot-info", str(out_maot)],
+                check=True, capture_output=True, text=True,
+            ).stdout
+            assert f"ARCH={arch_name}" in ai_out and "BUILD_KEY=mindc-aot/1.0" in ai_out, ai_out
+        target_maot = maot_arm if args.arch == "aarch64" else maot_x64
+        foreign_maot = maot_x64 if args.arch == "aarch64" else maot_arm
+        target_maot_sha = hashlib.sha256(target_maot.read_bytes()).hexdigest()
+
+        tampered_maot_bytes = bytearray(target_maot.read_bytes())
+        tampered_maot_bytes[len(tampered_maot_bytes) // 2] ^= 0x40
+        bad_v21_maot_bytes = bytearray(target_maot.read_bytes())
+        bad_v21_maot_bytes[9:11] = (2).to_bytes(2, "little")
+        bad_v21_maot_bytes[11:13] = (1).to_bytes(2, "little")
+
         subprocess.run(
             [str(host_bin), "import-car", str(host_dash_car1), str(host_dash_ckp2), "--name", "dash_state"],
             check=True, capture_output=True, text=True,
@@ -19064,6 +19118,9 @@ def mindvm_check(args, disk):
         (guest_mvm_dir / "bad_v2.mapp").write_bytes(bytes(bad_v2))
         (guest_mvm_dir / "turn1.car").write_bytes(turn1_car.read_bytes())
         (guest_mvm_dir / "dash.mapp").write_bytes(dash_bytes)
+        (guest_mvm_dir / "dash_foreign.maot").write_bytes(foreign_maot.read_bytes())
+        (guest_mvm_dir / "dash_tampered.maot").write_bytes(bytes(tampered_maot_bytes))
+        (guest_mvm_dir / "dash_v21.maot").write_bytes(bytes(bad_v21_maot_bytes))
         (guest_mvm_dir / "host_dash_t2.car").write_bytes(host_dash_car2.read_bytes())
         (guest_mvm_dir / "src/dashboard.ma").write_bytes((dash_src_dir / "dashboard.ma").read_bytes())
         (guest_mvm_dir / "src/theme.ma").write_bytes((dash_src_dir / "theme.ma").read_bytes())
@@ -19144,6 +19201,63 @@ def mindvm_check(args, disk):
             require(vm.command("sha256 ram:target_t1.ppm", timeout=30), dash_t1_ppm_sha)
             require(vm.command("cat ram:dash_out1/dash_turn.txt", timeout=30), "MA_DASH_TURN=1 BAR=36")
 
+            # Stage V4 (`105000-MVM-0007`): compile `ram:target_dash.mapp` natively on-target into `.maot` v1,
+            # assert bit-for-bit identical `.maot` SHA-256 to host cross-compilation, run native `W^X` (`RW -> RX`
+            # via `SYSCALL_MEM_PROTECT`) AOT execution, and assert byte-for-byte identical `160x96` `P6` PPM
+            # AND `MIND-CKP` format-4 `.car` v1 checkpoint to the `V1` interpreter!
+            aot_comp = vm.command(
+                "mindvm aot-compile ram:target_dash.mapp -o ram:target_dash.maot --build-key mindc-aot/1.0",
+                timeout=60,
+            )
+            require_all(
+                aot_comp,
+                "AOT COMPILED ram:target_dash.mapp -> ram:target_dash.maot",
+                f"ARCH={args.arch}",
+                "BUILD_KEY=mindc-aot/1.0",
+            )
+            require(vm.command("sha256 ram:target_dash.maot", timeout=30), target_maot_sha)
+            require_all(
+                vm.command("mindvm aot-info ram:target_dash.maot", timeout=30),
+                f"MAOT 1.0 APP=mind.demo.dashboard ARCH={args.arch}",
+                "BUILD_KEY=mindc-aot/1.0",
+            )
+
+            aot_run1 = vm.command(
+                "mindvm run ram:target_dash.mapp --aot --aot-cache ram:target_dash.maot --build-key mindc-aot/1.0 "
+                "--dir docs=data/mvm/docs:ro --dir out=ram:aot_out1:rw "
+                "--store dash_aot_s1 --ppm ram:aot_t1.ppm",
+                timeout=90,
+            )
+            require_all(aot_run1, "MA_DASH_TURN=1 BAR=36", "MINDVM EXIT=1 ", "EPOCH=1")
+            require(vm.command("sha256 ram:aot_t1.ppm", timeout=30), dash_t1_ppm_sha)
+            require(vm.command("cat ram:aot_out1/dash_turn.txt", timeout=30), "MA_DASH_TURN=1 BAR=36")
+            require(
+                vm.command("mindvm export-car dash_aot_s1 ram:aot_t1.car", timeout=60),
+                "EXPORTED CAR STORE=dash_aot_s1 TO=ram:aot_t1.car",
+            )
+            require(vm.command("sha256 ram:aot_t1.car", timeout=30), dash_aot_s1_car_sha)
+
+            # Negative `.maot` v1 checks on MIND Core (`MC-12.4`): unknown version 2.1, tampered bytes, wrong BuildKey, wrong arch.
+            maot_v21_out = vm.command('msh -c "mindvm aot-info data/mvm/dash_v21.maot or { print(error) }"', timeout=30)
+            require_all(maot_v21_out, "2.1 is unsupported; expected 1.0 (MC-12.4)", "mindvm exited with 1")
+
+            maot_tamper_out = vm.command('msh -c "mindvm aot-info data/mvm/dash_tampered.maot or { print(error) }"', timeout=30)
+            require_all(maot_tamper_out, "SHA-256 digest mismatch", "mindvm exited with 1")
+
+            maot_bk_out = vm.command(
+                'msh -c "mindvm run ram:target_dash.mapp --aot-cache ram:target_dash.maot --build-key wrong/9.9 '
+                '--dir docs=data/mvm/docs:ro --dir out=ram:aot_out1:rw --store dash_aot_s1 or { print(error) }"',
+                timeout=30,
+            )
+            require_all(maot_bk_out, "BuildKey mismatch", "mindvm exited with 1")
+
+            maot_arch_out = vm.command(
+                'msh -c "mindvm run ram:target_dash.mapp --aot-cache data/mvm/dash_foreign.maot --build-key mindc-aot/1.0 '
+                '--dir docs=data/mvm/docs:ro --dir out=ram:aot_out1:rw --store dash_aot_s1 or { print(error) }"',
+                timeout=30,
+            )
+            require_all(maot_arch_out, "architecture mismatch", "mindvm exited with 1")
+
             # Stage V3 (`105000-MVM-0006`): import `host_dash_t2.car` (Turn 2 checkpoint exported after multi-store CAR v1
             # round-trip on host `tools/mindvm`) into MIND Core `SLOT_BLOCKSTORE` and run Turn 3!
             require_all(
@@ -19170,7 +19284,7 @@ def mindvm_check(args, disk):
             chk_out = vm.command("mindvm check", timeout=90)
             for idx in range(1, 13):
                 require(chk_out, f"[PASS] MV-N{idx:02d}:")
-            require(chk_out, "MINDVM CHECK: ALL 12 NEGATIVE VECTORS +")
+            require_all(chk_out, "[PASS] MV-AOT:", "MINDVM CHECK: ALL 12 NEGATIVE VECTORS +")
 
             bench_out = vm.command("mindvm bench", timeout=90)
             require(bench_out, "MINDVM BENCH: SIZE=538B")
@@ -19221,9 +19335,9 @@ def mindvm_check(args, disk):
             (Path(tempfile.gettempdir()) / f"mind-core-mindvm-{args.arch}.log").write_text(vm.log)
     finally:
         shutil.rmtree(work, ignore_errors=True)
-    print(f"PASS: mindvm ({args.arch}): on-target mindc.elf (0 network caps) + cross-target identical {len(dash_bytes)}-byte "
-          f".mapp & P6 PPM SHA-256 ({dash_t1_ppm_sha[:16]}) + multi-store host->MIND Core CAR v1 Turn 3 + Rust SDK Turn 2 "
-          f"({bench_line}) (105000-MVM-0001..0006)", flush=True)
+    print(f"PASS: mindvm ({args.arch}): on-target mindc.elf (0 network caps) + Stage V4 W^X AOT ({target_maot_sha[:16]}) + "
+          f"cross-target identical {len(dash_bytes)}-byte .mapp, P6 PPM ({dash_t1_ppm_sha[:16]}) & CAR ({dash_aot_s1_car_sha[:16]}) + "
+          f"host->MIND Core CAR v1 Turn 3 + Rust SDK Turn 2 ({bench_line}) (105000-MVM-0001..0007)", flush=True)
 
 
 def tone_power(samples, rate, start, hz, seconds=0.04):
