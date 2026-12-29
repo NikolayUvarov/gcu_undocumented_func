@@ -49,6 +49,7 @@ impl Pool for Memory {
 #[derive(Default)]
 struct Io {
     completion: Option<DataStatus>,
+    outcomes: std::collections::VecDeque<DataStatus>,
     reclaim: bool,
     fail: &'static str,
     dma: Memory,
@@ -143,7 +144,7 @@ impl PeerIo for Io {
     }
     fn poll_data(&mut self) -> Result<Option<DataStatus>, Error> {
         if self.fail == "data-stale" && self.completion.is_some() { return Err(Error::Transport); }
-        Ok(self.completion.take())
+        Ok(self.completion.take().or_else(|| self.outcomes.pop_front()))
     }
     fn ethernet(&mut self, eth: &[u8], no_encrypt: bool) -> Result<(), Error> {
         if eth[12..14] == [8, 6] {
@@ -1273,4 +1274,103 @@ fn invalid_completion_after_submission_disconnects_even_without_a_new_request() 
     assert_eq!(s.data_counts(), (0, 0));
     assert!(matches!(s.event(), Some(RadioEvent::LinkDown { .. })));
     assert!(!s.linked() && !s.radio.ready);
+}
+
+#[test]
+fn only_sustained_unacknowledged_data_can_expire_a_peer() {
+    let mut run = PeerLoss::default();
+    for i in 0..50 { run.completed(DataStatus::NoAck, 100 + i); }
+    assert!(!run.sustained());
+    run.completed(DataStatus::NoAck, 30_150);
+    assert_eq!(run.missing, 1);
+    for reset in [DataStatus::Ack, DataStatus::Discard, DataStatus::Postpone] {
+        let mut run = PeerLoss::default();
+        run.completed(DataStatus::NoAck, 30_150);
+        for i in 0..7 { run.completed(DataStatus::NoAck, 31_000 + 2_000 * i); }
+        assert!(run.sustained());
+        run.completed(reset, 45_000);
+        assert!(!run.sustained());
+        assert_eq!(run.missing, 0);
+    }
+    let mut run = PeerLoss::default();
+    for i in 0..7 { run.completed(DataStatus::NoAck, 2_000 * i); }
+    assert!(!run.sustained());
+    run.completed(DataStatus::NoAck, 14_000);
+    assert!(run.sustained());
+}
+
+#[test]
+fn silence_after_the_last_completion_cannot_extend_a_short_outage() {
+    let mut r = radio(&scan::own_rsne());
+    let mut io = Io::default();
+    io.outcomes.extend([DataStatus::NoAck; 8]);
+    let mut s = join(&mut r, &mut io);
+    associate(&mut s);
+    s.phase = Phase::Up;
+    for i in 0..8 { assert!(!s.pump(&[0; 32], 10 + 1000 * i).unwrap()); }
+    assert!(!s.pump(&[0; 32], 200_000).unwrap());
+    assert!(s.linked() && s.event().is_none());
+}
+
+#[test]
+fn a_silent_peer_releases_the_radio_only_after_complete_cleanup() {
+    for clear in [true, false] {
+        let mut r = radio(&scan::own_rsne());
+        let mut io = Io::default();
+        io.outcomes.extend([DataStatus::NoAck; 9]);
+        if !clear { io.fail = "clear"; }
+        let mut s = join(&mut r, &mut io);
+        associate(&mut s);
+        s.phase = Phase::Up;
+        for i in 0..8 { s.pump(&[0; 32], 10 + 1000 * i).unwrap(); }
+        assert_eq!(s.pump(&[0; 32], 8010), Err(if clear { Error::Left } else { Error::Transport }));
+        assert_eq!(s.data_counts(), (9, 9));
+        assert_eq!(s.join_check().step, "DATA ACK LOSS");
+        assert!(!s.linked() && !s.radio.can_rescan());
+        assert_eq!(s.event(), Some(RadioEvent::LinkDown { bssid: BSSID, channel: 8, reason: 0 }));
+        assert!(s.event().is_none());
+        drop(s);
+        assert!(io.reclaim);
+        assert_eq!(io.cleared, 1);
+        assert_eq!(r.can_rescan(), clear);
+        if clear {
+            let mut next = Io::default();
+            let mut new = join(&mut r, &mut next);
+            assert_eq!(new.loss.missing, 0);
+            // The radio never reuses management descriptors from the old association.
+            assert_eq!(new.radio.next_management, 3);
+            new.wmi_event(&completion(0, 0, false), 1).unwrap();
+            new.wmi_event(&auth(), 2).unwrap();
+            assert_eq!(new.phase, Phase::Authentication);
+            new.wmi_event(&completion(2, 0, false), 3).unwrap();
+            assert_eq!(new.phase, Phase::Association);
+            new.wmi_event(&associated(8), 4).unwrap();
+            new.wmi_event(&completion(3, 0, true), 5).unwrap();
+            assert_eq!(new.phase, Phase::Peer(8));
+            new.wmi_event(&peer_confirmation(), 6).unwrap();
+            assert_eq!(new.phase, Phase::Keys);
+            assert!(!new.linked());
+        }
+    }
+}
+
+#[test]
+fn only_fresh_protected_rx_resets_a_gap_before_teardown() {
+    let mut r = radio(&scan::own_rsne());
+    let mut io = Io::default();
+    let mut s = join(&mut r, &mut io);
+    associate(&mut s);
+    s.phase = Phase::Up;
+    let mut eth = ethernet(&[0; 46]);
+    eth[12..14].copy_from_slice(&[8, 6]);
+    inject(&mut s, &eth, 1, 7).unwrap();
+    for i in 0..9 { s.loss.completed(DataStatus::NoAck, 10 + 1000 * i); }
+    inject(&mut s, &eth, 1, 8011).unwrap();
+    assert!(s.loss.sustained());
+    inject(&mut s, &eth, 0, 8012).unwrap();
+    assert!(s.loss.sustained());
+    inject(&mut s, &eth, 2, 8013).unwrap();
+    assert_eq!(s.loss.missing, 0);
+    s.pump(&[0; 32], 8020).unwrap();
+    assert!(s.linked() && s.event().is_none());
 }
