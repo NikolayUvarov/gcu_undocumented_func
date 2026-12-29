@@ -1,7 +1,7 @@
-// Bench-only observation of the two pins seen before the B141 update, after confirmation and before trim.
+// Bench-only observation of the two pins seen before the A146 update, after confirmation and before trim.
 use super::*;
 
-const TARGETS: [(u32, u64); 2] = [(119, 128), (120, 140)];
+const TARGETS: [(u32, u64); 2] = [(122, 142), (123, 145)];
 const LIMIT_MS: usize = 90_000;
 
 fn release_files(u: &Updater, root: &Cid, version: u64) -> Result<([u8; 32], Vec<release::File>), Error> {
@@ -53,7 +53,7 @@ fn fallback(u: &Updater, until: usize) -> Result<(), Error> {
     if !boot_signed(&keys, &manifest, &sig) { return Err(Error::Signature); }
     let digest = mind::sha256::digest(&manifest);
     let channel = u.kept(slot, Some(digest), parser.endpoint()).ok_or(Error::Digest)?;
-    if channel.version != 140 { return Err(Error::Digest); }
+    if channel.version != 145 { return Err(Error::Digest); }
     let files = slot_files(&manifest, parser.endpoint())?;
     drop(parser);
     let mut total = 0u64;
@@ -73,7 +73,7 @@ pub fn check(u: &Updater) -> bool {
     let until = started + LIMIT_MS;
     let records = u.records();
     let Some((_, active)) = plan::newest(records) else { return false };
-    if !active.confirmed || active.slot != u.slot || active.fallback != b'A' || active.tries != 0 { return false; }
+    if !active.confirmed || active.slot != u.slot || active.fallback != b'B' || active.tries != 0 { return false; }
     for (i, record) in records.iter().enumerate() {
         if let Some(r) = record {
             mind::println!("[POCO BENCH] BOOT{} SEQ {} SLOT {} FALLBACK {} CONFIRMED {} TRIES {}", i, r.sequence, r.slot as char, r.fallback as char, r.confirmed, r.tries);
