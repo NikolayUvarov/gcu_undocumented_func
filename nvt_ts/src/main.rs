@@ -19,6 +19,7 @@ mod fw;
 mod nvt;
 mod report;
 mod ssi;
+mod usb_id;
 
 use args::{args, Pinned};
 use nvt::{Map, Nvt};
@@ -106,6 +107,7 @@ fn main(_info: &'static BootInfo) {
     }
     if cap_info(SLOT_DEV0).0 != CAP_KIND_MMIO || cap_info(SLOT_DEV1).0 != CAP_KIND_MMIO { mind::println!("{} NO SPI CONTROLLER IN SLOT_DEV0 OR NO GPIO BLOCK IN SLOT_DEV1", TAG); return; }
     let (Ok(ssi_regs), Ok(gpio_regs)) = (Mmio::map(SLOT_DEV0), Mmio::map(SLOT_DEV1)) else { mind::println!("{} ITS REGISTERS NOT MAPPED", TAG); return };
+    let gpio_bytes = gpio_regs.len();
     let observe = option_env!("MIND_POCO_SCAN_BENCH") == Some("sd-power8")
         && a.lv && a.cs == 65 && a.irq == 9 && gpio_regs.len() >= ssi::gpio_span(69);
     let mut step = 0;
@@ -152,8 +154,24 @@ fn main(_info: &'static BootInfo) {
     let mut turn = 0;
     let mut buffer = [0u8; report::BYTES];
     let (mut failed, mut bad, mut watchdog, mut touched, mut handshake) = (0u32, 0u32, 0u32, false, false);
+    // Start the sampling clock after the touch firmware upload.
+    let mut observer = option_env!("MIND_POCO_USB_ID").and_then(|selected| {
+        usb_id::Observer::start(Some(selected), a.lv, a.cs, a.irq, gpio_bytes, mind::time::uptime_ms())
+    });
     loop {
         mind::time::sleep(POLL_MS);
+        if matches!(option_env!("MIND_POCO_USB_ID"), Some("gpio61")) {
+            if let Some(observer) = observer.as_mut() {
+                let now = mind::time::uptime_ms();
+                if let Some(level) = observer.sample(now, &mut nvt.spi.0.bus) {
+                    mind::println!("{} PASSIVE GPIO61 {:?} (USB ROLE UNCHANGED)", TAG, level);
+                }
+                if let Some(s) = observer.summary(now) {
+                    mind::println!("{} PASSIVE GPIO61 {} {} MS LOW {} HIGH {} OUTPUT {} UNSTABLE {} GAPS {}",
+                        TAG, if s.finished { "END" } else { "WINDOW" }, s.elapsed_ms, s.low, s.high, s.output, s.unstable, s.gaps);
+                }
+            }
+        }
         if observe && step < ssi::PANEL_TIMES.len() {
             if let Some([dir, out, pin]) = nvt.spi.0.panel_lines(mind::time::uptime_ms(), &mut step) {
                 mind::println!("{} PANEL ENP ENN RESET (BITS 0..2) DIR {} OUT {} PIN {}", TAG, dir, out, pin);

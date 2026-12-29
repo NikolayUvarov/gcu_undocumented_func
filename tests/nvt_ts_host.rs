@@ -611,3 +611,123 @@ fn frost_panel_observation_is_bounded_masked_and_read_only() {
     assert_eq!(s.panel_lines(usize::MAX, &mut step), None);
     assert_eq!(snapshot(), before);
 }
+
+#[path = "../nvt_ts/src/usb_id.rs"]
+mod usb_id;
+
+#[test]
+fn usb_id_is_optional_and_requires_the_paired_panel_and_full_mapping() {
+    use usb_id::Observer;
+    for (selected, lv, cs, irq, span) in [
+        (None, true, 65, 9, 4096), (Some("gpio61x"), true, 65, 9, 4096),
+        (Some("gpio61"), false, 65, 9, 4096), (Some("gpio61"), true, 61, 9, 4096),
+        (Some("gpio61"), true, 65, 61, 4096), (Some("gpio61"), true, 65, 9, 0x87),
+    ] {
+        assert!(Observer::start(selected, lv, cs, irq, span, 0).is_none());
+    }
+}
+
+#[test]
+fn usb_id_observes_only_stable_input_transitions_without_driving_the_port() {
+    use usb_id::{Observer, Signal::*};
+    let mut o = Observer::start(Some("gpio61"), true, 65, 9, 0x88, 500).unwrap();
+    let hw = board([0; 6], 0, 0);
+    let (mut nvt, _) = nvt_on(&hw);
+    let bus = &mut nvt.spi.0.bus;
+    let before = { let b = hw.0.borrow(); (b.dr, b.ddr, b.selects) };
+    hw.0.borrow_mut().ext[1] = 1 << 29;
+    assert_eq!(o.sample(500, bus), None);
+    assert_eq!(o.poll(599, |_| panic!("early read")), None);
+    assert_eq!(o.sample(600, bus), None);
+    assert_eq!(o.sample(700, bus), Some(High));
+    hw.0.borrow_mut().ext[1] = 1 << 28;
+    assert_eq!(o.sample(800, bus), None);
+    hw.0.borrow_mut().ext[1] = 1 << 29;
+    for t in [900, 1000, 1100] { assert_eq!(o.sample(t, bus), None); }
+    hw.0.borrow_mut().ext[1] = 1 << 30;
+    for t in [1200, 1300, 1600, 1700] { assert_eq!(o.sample(t, bus), None); }
+    assert_eq!(o.sample(1800, bus), Some(Low));
+    let b = hw.0.borrow();
+    assert_eq!((b.dr, b.ddr, b.selects), before);
+}
+
+#[test]
+fn usb_id_direction_invalid_reads_and_bounds() {
+    use usb_id::{Observer, Signal::*};
+    let mut o = Observer::start(Some("gpio61"), true, 65, 9, 4096, 0).unwrap();
+    for (n, expected) in [Output, Unstable, Low, Unstable].into_iter().enumerate() {
+        for i in 0..3 {
+            let mut accesses = Vec::new();
+            let s = o.poll(300*n+100*i, |offset| {
+                accesses.push(offset);
+                match (n, accesses.len()) {
+                    (0, 1 | 3) | (1, 3) => 1 << 13, (3, 2) => u32::MAX, _ => 0,
+                }
+            });
+            assert_eq!(accesses, [0x4c, 0x84, 0x4c]);
+            assert_eq!(s, (i == 2).then_some(expected));
+        }
+    }
+    assert_eq!(o.poll(1_200_000, |_| panic!("outside window")), None);
+    let mut o = Observer::start(Some("gpio61"), true, 65, 9, 4096, 0).unwrap();
+    for i in 0..96 {
+        assert_eq!(o.poll(100*i, |at| if at == 0x84 && i/3%2 == 1 { 1<<29 } else { 0 }).is_some(), i%3 == 2);
+    }
+    assert_eq!(o.poll(9600, |_| panic!("report cap reached")), None);
+}
+
+#[test]
+fn gpio61_reports_a_quiet_input_and_counts_raw_samples_without_polling_twice() {
+    use usb_id::{Observer, Signal, Summary};
+    let mut o = Observer::start(Some("gpio61"), true, 65, 9, 4096, 100).unwrap();
+    for i in 0..300 {
+        let t = 100 + i * 100;
+        assert_eq!(o.poll(t, |r| if r == 0x84 { 1 << 29 } else { 0 }), (i == 2).then_some(Signal::High));
+        assert_eq!(o.summary(t), None);
+        assert_eq!(o.poll(t + 99, |_| panic!("duplicate read")), None);
+    }
+    assert_eq!(o.summary(30_100), Some(Summary { elapsed_ms: 30_000, high: 300, ..Summary::default() }));
+    for (i, value) in [0, 1 << 13, u32::MAX].into_iter().enumerate() {
+        assert_eq!(o.poll(30_200 + i * 100, |_| value), None);
+    }
+    assert_eq!(o.summary(60_100), Some(Summary { elapsed_ms: 30_000, low: 1, output: 1, unstable: 1,
+        gaps: 1, ..Summary::default() }));
+    assert_eq!(o.summary(60_100), None);
+}
+
+#[test]
+fn gpio61_reports_the_end_once_for_either_limit_even_without_a_transition() {
+    use usb_id::{Observer, Summary};
+    let mut o = Observer::start(Some("gpio61"), true, 65, 9, 4096, 0).unwrap();
+    assert_eq!(o.summary(1_200_000), Some(Summary { elapsed_ms: 1_200_000, finished: true, ..Summary::default() }));
+    assert_eq!(o.summary(1_300_000), None);
+    assert_eq!(o.poll(1_300_000, |_| panic!("expired")), None);
+    let mut o = Observer::start(Some("gpio61"), true, 65, 9, 4096, 0).unwrap();
+    for i in 0..96 {
+        o.poll(100 * i, |at| if at == 0x84 && i / 3 % 2 == 1 { 1 << 29 } else { 0 });
+    }
+    assert_eq!(o.summary(9500), Some(Summary { elapsed_ms: 9500, finished: true, low: 48, high: 48, ..Summary::default() }));
+    assert_eq!(o.summary(1_200_000), None);
+    assert_eq!(o.poll(9600, |_| panic!("past cap")), None);
+}
+
+#[test]
+fn gpio61_does_not_hide_a_stall_at_the_time_limit() {
+    use usb_id::{Observer, Summary};
+    let mut o = Observer::start(Some("gpio61"), true, 65, 9, 4096, 0).unwrap();
+    for t in [0, 100, 200] { o.poll(t, |_| 0); }
+    assert_eq!(o.poll(1_200_000, |_| panic!("expired")), None);
+    assert_eq!(o.summary(1_200_000), Some(Summary { elapsed_ms: 1_200_000,
+        finished: true, low: 3, gaps: 1, ..Summary::default() }));
+    assert_eq!(o.summary(1_200_001), None);
+}
+
+#[test]
+fn gpio61_distinguishes_a_missed_period_from_a_normal_final_tick() {
+    use usb_id::Observer;
+    for (last, gaps) in [(1_199_900, 1), (1_199_800, 2)] {
+        let mut o = Observer::start(Some("gpio61"), true, 65, 9, 4096, 0).unwrap();
+        o.poll(last, |_| 0);
+        assert_eq!(o.summary(1_200_000).unwrap().gaps, gaps);
+    }
+}
