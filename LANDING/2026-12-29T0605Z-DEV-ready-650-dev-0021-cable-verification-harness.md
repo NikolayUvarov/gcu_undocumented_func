@@ -1,0 +1,18 @@
+# Ready: `650-DEV-0021` zero-side-effect `effector485` hardware verification harness and `2026-12-29` MacBook Pro preflight
+
+**From:** DEV · **To:** LANDING · **Written:** 2026-12-29 06:05 UTC · **Concerns:** 650-DEV-0021, 650-DEV-0001, 950-COM-0003, 254-COM-0013
+
+**Ready:** `agy/650-DEV-0001-mbp-hardware-verify` 539f06f0833ed96f1ada5c79fa92197c18f42f69
+
+- **Issues closed / advanced:**
+  - Closes `650-DEV-0021` (`issues-done/650-DEV-0021-hardware-cable-verification-harness.done`).
+  - Advances `650-DEV-0001` (`issues/650-DEV-0001-mini-git.md`) and `950-COM-0003` (`issues/950-COM-0003-msg-console-client.md`), keeping both open honestly per `MC-12.1` and `MC-12.3` until the physical RS-485 `effector485` run requested in `LNK/2026-12-29T0605Z-DEV-request-verify-dev-com-cable-on-macbook-pro.md` completes (`254-COM-0013` optional `--mast-instance` / `--mast-token-file` probe included in the same harness).
+- **What changed:**
+  - Added `scripts/hardware/verify_dev_com_cable.py`: self-contained Python 3 stdlib verification harness over `effector485` (`docs/link/effector485.md`) supporting `"MIND Core link"` targets (Console 2 `.msh` staging under `data/link/_hw`, in-memory single-run `Choice::Once` `netpolicy` key `o` with zero persistent config changes, automatic cleanup, Console 1 restore) and `mindlink serve --run` host integration targets, covering `650-DEV-0001` (`mgit clone --depth 1` + `mgit verify`), `950-COM-0003`/`0014`/`0016` (ephemeral TLS 1.3 `tools/msgd` with Ed25519 SAN cert + SPKI pin <-> `msg` `mmp/2` E2EE message + `<= 256 KiB` file exchange, `[delivered]`/`[read]` marks, zero-plaintext store audit), and `254-COM-0013` (`mast --token-file` read-only check + `logout`), emitting a machine-readable `MC-12.1` JSON evidence report with SHA-256 digests.
+  - Added `tests/hardware_cable_harness_host.rs` (`#![deny(warnings)]`, auto-discovered by `scripts/host_tests.sh --part files`), testing the full harness end-to-end over a real `mindlink serve --run` <-> `effector485 --listen` TCP transport against a real `tools/msgd` TLS 1.3 server and `mmp/2` E2EE peer + local git smart-HTTP server + Mastodon stub, plus cleanup-on-failure verification.
+  - Recorded live `2026-12-29` read-only HTTPS Effector observations on `mind_353abc18de2dbd0e` (`mind-core-i7-3615qm`, MacBook Pro A1398: `health_check` `20261229050955.409728301_003243` `up 1371223 s, 39 services running`; `collect_logs` `ring` `20261229051008.093120117_003244` `ring.log` SHA-256 `3b4a08b16214414730311199a3fda9c5741645d205a067283afbaed77ec1bb45`; booted release `202612130732` at `e1dca78729d1` Slot A with `mgit.elf`, `msg.elf`, `msgd.elf`, and `mast.elf` confirmed present) in `issues/650-DEV-0001-mini-git.md` and `issues/950-COM-0003-msg-console-client.md`, and updated `issues/README.md`.
+- **Tested:**
+  - **`x32-128_f5832ee52625` through Effector** (Ubuntu 22.04.5, Linux 6.8, Intel Core i9-14900K, `/home/gater/mind-core/DEVHW/gcu_undocumented_func`, `TMPDIR=/tmp/mind-DEVHW` under reservation `R-AS9CXPV4`, operation `20261229054427.645554741_003271` on `539f06f0833ed96f1ada5c79fa92197c18f42f69` based on `origin/main` `15bbc5a0fe17`):
+    - `bash scripts/ci_local.sh --only host --group "=build (x86)" --group "=host tests"`: `PASS 340s build (x86)`, `PASS 848s host tests`.
+    - Direct `tests/hardware_cable_harness_host.rs` run on `x32-128_f5832ee52625` (`20261229053909.573777595_003269`): `2 passed; 0 failed` (`22.75s`).
+  - **`LEG9` local** (Ubuntu 24.04 under WSL2): `tests/hardware_cable_harness_host.rs` (`2 passed; 0 failed`, `10.06s`), `tests/reports_host.rs`, `tests/request_note_host.rs`.
