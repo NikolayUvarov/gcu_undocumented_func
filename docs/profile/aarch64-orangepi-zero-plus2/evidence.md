@@ -255,3 +255,25 @@ modem was plugged in. No cause for that restart was established.
   header scan finished with no replies. At 36.795 s timed applied
   −315 ms (four of four servers, two NTS). Effector accepted boot 118
   and delivered this log. No attached I2C device or display was tested.
+
+### Direct glass disconnect during boot 118
+
+The operator drew a slow stroke, held a finger while removing the USB
+plug and tapped again after reconnecting. A live replacement of usb_hid
+from `8c4109683` counted coordinate changes, with ELF SHA-256
+`8affb279a767bf16a59b0cc6a28296d815ebfe22579e9ba808ee268da69fae50`.
+OHCI 1 reported condition 5 on both interrupt endpoints at 294.504 s.
+Both interfaces went away. At 304.010 s EHCI noticed insertion. At
+304.195 s OHCI enumerated 222a:0001. Polling resumed by 304.204 s.
+No first report appeared on endpoint 81 in this run, including before
+removal. There was no recorded DOWN to release and no measured movement.
+The log does not distinguish silence at the adapter from a failure in
+the host path. The boot 117 press/release remains a separate observation.
+
+The original usb_hid was restored at 1419.854 s, the touchscreen was
+identified at 1419.870 s and the temporary executable removed at 1423.090 s.
+Serial log SHA-256
+`d15f881e9a2fdcbcacee2bf5c9b8883b089371bd707d23d2410151c04f761f84`.
+Repeat first with an untouched cable, then compare the hub and the direct
+port on the same boot. Require a nonzero movement count and an explicit
+release on removal before considering the stuck-button test complete.

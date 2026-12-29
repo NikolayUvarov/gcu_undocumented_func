@@ -134,7 +134,10 @@ replace U-Boot. See the [boot record](../profile/aarch64-orangepi-zero-plus2/evi
 [Direct USB test](../profile/aarch64-orangepi-zero-plus2/evidence.md#direct-input-and-a-one-boot-twi0-on-2026-12-29).
 Plugging the same adapter straight into the expansion socket after
 removing the hub switched it to OHCI 1 without a restart. Press and
-release reached the kernel. It was detected there again on boot 118.
+release reached the kernel on boot 117. In the
+[boot 118 disconnect test](../profile/aarch64-orangepi-zero-plus2/evidence.md#direct-glass-disconnect-during-boot-118)
+both interfaces came back but the host logged no incoming touch report.
+Keep direct input under investigation.
 
 For an HDMI panel on this H5, power the panel before boot and verify its
 preferred detailed timing. U-Boot v2026.10 (GPL-2.0+, `drivers/video/sunxi/sunxi_de2.c`,
