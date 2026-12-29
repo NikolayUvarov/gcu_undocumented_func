@@ -37,6 +37,8 @@ mod fdt;
 mod dwc3_platform;
 #[path = "../../common/a733_usb.rs"]
 mod a733_usb;
+#[path = "../../common/jr510_gauge.rs"]
+mod jr510_gauge;
 #[path = "../../common/jr510_nodes.rs"]
 mod jr510_nodes;
 #[path = "../../common/jr510_pmic.rs"]

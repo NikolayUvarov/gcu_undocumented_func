@@ -40,3 +40,28 @@ every millisecond, time regression, loss of the clock and expiry at
 10 seconds. All 13 jr510_accel_host cases on this branch also passed.
 The A148 trial on the handset still reported no battery device.
 That boot used paired 2fc7aeb51 and did not contain this reader.
+
+## Missing charge on B151, 2026-12-29
+
+The owner reported no charge beside the cutout. The [B151 image](https://github.com/NikolayUvarov/gcu_undocumented_func/commit/15d75c7d18a45d4c364f65234b966afbf0be9faf)
+has the percentage field. Its phone layout omits absent, invalid and
+stale readings. The archived trial ring with manifest `cf159ef84790c3e5`
+(SHA-256 `e1dba121a92888d9d81ff5033b092ae459ef207c8b05caf08a335a4f702cc512`)
+records `[INIT] battery NOT STARTED: NO DEVICE` at 0.648 s. At 4.123 s
+the SC7A20 was detected on I2C5. That bus supplies motion only.
+The later ring had already rolled over. Reading the saved ring for this
+release avoided a phone restart. The paired init uses battery_place()
+with an ACPI embedded controller. The external-power screen reads
+SH366101 before boot and restores the clock bits on exit.
+
+The new init check is passive. The proposed flat handoff on frost
+identifies /i2c@30706000 as `jlq,jr510-i2c6`, one 4096-byte page, a
+100000 Hz bus and a GIC SPI with cells <0 54 4>. The second cell in
+the original fdtget -tx output was hexadecimal 36. The check compares
+the tree and kernel table and refuses a second node or shared resources.
+It maps no registers and makes no changes to existing boot media. The
+paired loader deployed with B151 supplies no such handoff.
+
+A future reader needs the clock owner's narrow enable call and the
+partial battery reading agreed with PRT. Do not send the shared
+top_crg page to the reader. Do not display the boot percentage in wm.

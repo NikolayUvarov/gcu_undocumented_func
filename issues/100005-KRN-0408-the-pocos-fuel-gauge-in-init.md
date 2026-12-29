@@ -41,3 +41,11 @@ drop cached values immediately when the reader stops.
 
 - [100005-MOB-0076](100005-MOB-0076-poco-status.md), PRT's and APP's requests (POCO C40 battery status; POCO status beside the camera).
 - [100005-KRN-0409](100005-KRN-0409-the-compositors-marks-clear-of-a-rounded-corner.md): the marks beside that status.
+
+## B151 field report, 2026-12-29
+
+The archived ring confirms the battery service lacked a device at
+0.648 s. Init can now check the proposed I2C6 handoff without accessing
+the hardware. The paired loader has no runtime gauge node. Clock ownership,
+a service for partial readings and physical validation remain open.
+See [the configuration and evidence](../docs/boards/poco-c40-gauge.md#missing-charge-on-b151-2026-12-29).
