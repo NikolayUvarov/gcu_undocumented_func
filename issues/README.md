@@ -279,7 +279,7 @@ Tracks work in parallel; open tracks can be taken now. Their codes, ranges, owne
 | [100005-MOB-0048](100005-MOB-0048-poco-effector.md) | POCO C40 Effector startup on a Live volume and confirmation of a signed trial on persistent storage | `MOB` | P1 | A142 confirmed via USB, nine Wi-Fi logs, signed catalog pending | H / 100005 |
 | [100005-MOB-0071](100005-MOB-0071-poco-screen-sleep-and-touch.md) | POCO C40 screen-off aquarium pause, display insets and touch checks | `MOB` | P1 | 28 confirmed, touch navigation and sleep checks pending | H / 100005 |
 | [100005-MOB-0072](100005-MOB-0072-poco-power-off.md) | POCO C40 stays off after shutdown | `MOB` | P1 | in progress, B 27 menu and long hold observed on battery and USB, production integration and DRV review open | H / 100005 |
-| [100005-MOB-0073](100005-MOB-0073-poco-gravity.md) | POCO C40 gravity for APP aquarium steering | `MOB` | P1 | 28 sensor detected, touch access and active rate pending | H / 100005 |
+| [100005-MOB-0073](100005-MOB-0073-poco-gravity.md) | POCO C40 gravity for APP aquarium steering | `MOB` | P1 | A148 tilt confirmed at 49.40 reports per second, level and sleep checks pending | H / 100005 |
 | [100005-MOB-0074](100005-MOB-0074-poco-otg.md) | POCO C40 OTG host on SD, direct and hub HID, return to PC | `MOB` | P1 | Adapter detection on this board, then KRN-0406 and DRV | H / 100005 |
 | [100005-MOB-0075](100005-MOB-0075-poco-bluetooth.md) | POCO C40 onboard Bluetooth keyboard and mouse | `MOB` | P1 | JR510 UART, shared WCN power, BLT and KRN-0407 | H / 100005, 700 |
 | [100005-MOB-0076](100005-MOB-0076-poco-status.md) | POCO C40 status on both sides of the front camera | `MOB` | P1 | B30 time, USB and CPU visible, charge and turns pending | H / 100005 |
