@@ -2406,3 +2406,75 @@ batch, after pending receives and on a linked peer without pending key
 installation, allow the existing teardown to reclaim validated buffers.
 A failed cleanup must leave the transport unavailable. No extra probes,
 management retries or channel permissions are introduced.
+
+## Missing radio input after A146, 2026-12-29
+
+On the paired BOE frost with the replacement 16 GB card, A146
+started wcn_wifi with 15 platform nodes. Both B147 starts (trial
+and normal) and A148 each had **8** nodes. The seven WCN resources
+were absent before the driver could start. After the B147 cable
+relay was stopped at 10:28:29 Tashkent, no fresh heartbeat arrived
+within 65 s. The relay returned at 10:29:40 and a USB ring arrived at
+10:30:00 on the same boot. Do not repeat the cut on an unconnected
+radio. This failure happened before any AP association or no-ACK
+handling. The normal reboot retained versions 147 and 146. Private
+rings, SHA-256:
+
+- B147 trial: `8a920e61714920bea9165ec02b029d439bffd148da1ae7f8d1a64b2a2f36f6d6`
+- B147 USB restored: `0c782f5c57be991b103fa216667169bd94bb3ceae17062634ee2f02c9c1dfb75`
+- B147 normal boot: `d7462a9ee9e5d14ecd56252beeff65575270783f079bb604f51cc0a5c18aee30`
+- A148 trial: `c908a422c6ecc0bcc3bb12af902e48502d6de8a88cc8f0ee3205a2253492fb7a`
+
+The A148 observer (paired 2fc7aeb51) checked the three firmware files
+under data/firmware/qcom/jr510 using the byte lengths and SHA-256
+values in touch_files.py. No private binding was read. At 43.884 s
+modem.pil matched. At 45.231 s wlanmdsp.mbn and at 45.276 s bdwlan.bin
+had the right lengths but different digests. Both on-host source copies
+matched the reference. The SD loader's radio_file check in sd_radio.h
+requires a full read and the correct digest before modem startup. A
+refusal there allows ordinary boot without the WCN resources. The first
+refusal in the loader is not directly logged in this MIND ring.
+
+Both FAT16 copies agreed on A148 and the fallback and kept releases
+passed readback. They cover different bytes from the firmware. The
+ring cannot distinguish persistent sector damage from a transient
+controller or read path fault. The elapsed interval includes update
+writes and remounts. Do not assume the station driver caused the loss.
+
+### Inspect without changing the medium
+
+Use an unmounted dedicated card or whole-disk capture and the verified
+owner's directory outside Git. On LEG9 from tools/jr510_uboot:
+
+```sh
+python3 -B -m unittest test_check_radio_card test_sd_radio test_sd_session
+python3 -B check_radio_card.py "$CARD" "$RADIO_ORIGINALS"
+```
+
+The reader validates the MBR, fixed paired FAT16 geometry, both FATs,
+the directory chain and the three expected file lengths. It follows
+short FAT names only, requires the reference digests, rejects chain
+overlap among the traversed paths and prints only relative sector
+numbers and absolute LBAs for differences. It does not check unrelated
+chains or obtain a synchronized copy of a mounted filesystem. Use a
+separate complete filesystem check before any repair. Exit 0 means
+the compared payloads matched. Exit 1 also covers a refused comparison,
+which prints a reason. Repeat on a new read after removing power.
+
+At 8fc0469c2 all 16 host cases passed. A separate in-memory exercise
+read the three local files through 6167 interleaved clusters using
+the paired geometry and detected one flipped byte in each of the last
+two files at the expected physical offsets. No phone sectors were
+read on the PC in this exercise.
+
+### Station timeout coverage
+
+At c6586df5c the station model counts retired data descriptors only,
+requires at least eight consecutive missing ACKs over at least eight
+seconds, and starts again after a gap over 30 seconds. Fresh protected
+data or a non-loss completion clears the count. Idle time alone does
+not withdraw a link. The clean teardown case checks new management
+descriptor numbers on rejoin and ignores an old completion. A teardown
+failure must not falsely advertise a usable radio. On LEG9 92 driver
+cases and 23 station, 27 fullmac, 9 boot ABI and 24 Python cases
+passed. Radio removal and rejoin on the physical AP still need a run.
