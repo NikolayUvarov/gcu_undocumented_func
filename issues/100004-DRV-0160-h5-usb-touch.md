@@ -40,3 +40,15 @@ The release driver delivered a press and release on direct OHCI 1 after
 the hub was removed, then identified the panel again on boot 118
 ([record](../docs/profile/aarch64-orangepi-zero-plus2/evidence.md#direct-input-and-a-one-boot-twi0-on-2026-12-29)).
 The screen input host model reaches all four corner pixels at 1024×600.
+
+## Direct unplug with a movement counter, 2026-12-29
+
+The [boot 118 test](../docs/profile/aarch64-orangepi-zero-plus2/evidence.md#direct-glass-disconnect-during-boot-118)
+confirmed hot re-enumeration. There was no interrupt report to decode.
+Physical movement and the release of a held contact remain open.
+Seven touchscreen host cases now pass, including the coordinate-change
+count and panel corners. On `cdca942d3`, before the counter, the four-CPU
+QEMU USB, EHCI and OHCI suites passed on acc-1 (AArch64) and acc-2
+(x86-64). The x86-64 run also passed the tablet suite. These suites do
+not emulate this glass. The final local run included 245 passing host
+cases across 26 suites on `7c4beb401`.
