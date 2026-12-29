@@ -1263,7 +1263,7 @@ fn the_aquarium_is_configured_drawn_under_the_information_and_freed() {
     assert!(rows[1].1.contains("< aquarium >") && rows[5].1.contains("< on >  a new reef at each start") && rows[18].1.contains("< 10 a second >"), "{:?}", rows);
     let names = |config: &Config, page: usize| page_rows(config, page).iter().map(|&r| settings::row_name(config, r)).collect::<Vec<_>>();
     assert_eq!(names(&chosen, PICTURE), ["Picture", "Fish", "Scene light", "Water", "Sand", "Palette", "Fish at most", "Beams", "Detail", "Icon fade"]);
-    assert_eq!(names(&chosen, MOTION), ["Motion", "Camera", "Animation", "Frames", "Fish brain", "Runs on", "Decisions", "Budget", "Steering", "Horizon"]);
+    assert_eq!(names(&chosen, MOTION), ["Motion", "Camera", "Animation", "Frames", "Fish brain", "Runs on", "Decisions", "Budget", "Steering", "Always swim", "Horizon"]);
     let over = ["Brightness", "Time", "Seconds", "Time size", "Date", "CPU load", "Free memory", "Battery", "Network", "Text size", "Place", "Face"];
     assert_eq!((names(&chosen, TIME), names(&combined, TIME)), (Vec::from(over), Vec::from(over)));
     assert_eq!((names(&combined, PICTURE), names(&combined, MOTION)), (vec!["Picture", "Image file", "Pattern", "Contrast", "Complexity", "Icon fade"], vec!["Speed", "Frames"]));
