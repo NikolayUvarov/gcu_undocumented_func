@@ -129,7 +129,7 @@ fn main(_info: &'static BootInfo) {
             match out {
                 Out::Volume(key, pressed) => {
                     if pressed && menu.is_some() {
-                        Menu::press(&mut menu, if key == Key::VolumeUp { Press::Up } else { Press::Down }, now);
+                        Menu::press_on(&mut menu, if key == Key::VolumeUp { Press::Up } else { Press::Down }, now, true);
                     }
                     let code = if key == Key::VolumeUp { KEY_VOLUME_UP } else { KEY_VOLUME_DOWN };
                     if pressed && first(key, &mut said) { mind::println!("{} {} PRESSED: KEY CODE {}{} (THE FIRST; THE NEXT NOT LOGGED)", TAG, name(key), code, if input { "" } else { " NOT SENT" }); }
@@ -137,7 +137,7 @@ fn main(_info: &'static BootInfo) {
                 }
                 Out::PowerDown => if first(Key::Power, &mut said) { mind::println!("{} POWER PRESSED (THE FIRST; THE NEXT NOT LOGGED)", TAG); },
                 Out::PowerTap if menu.is_some() => {
-                    Menu::press(&mut menu, Press::Tap, now);
+                    Menu::press_on(&mut menu, Press::Tap, now, true);
                     if input { shortcut::send(out, input_key); }
                 }
                 Out::PowerTap => match screen.as_mut() {
@@ -161,7 +161,7 @@ fn main(_info: &'static BootInfo) {
                     }
                     if screen.is_some() { panel.changed(true); mind::println!("{} MENU BRIGHTNESS SENT", TAG); }
                     if input && shortcut::send(out, input_key) && screen.is_some() {
-                        Menu::press(&mut menu, Press::Hold, now);
+                        Menu::press_on(&mut menu, Press::Hold, now, true);
                     }
                 }
             }
