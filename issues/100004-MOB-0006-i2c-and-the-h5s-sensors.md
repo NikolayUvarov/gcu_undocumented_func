@@ -1,6 +1,6 @@
 # 100004-MOB-0006 — The I2C controller (TWI) and sensors on the H5's header
 
-**Type:** driver (the phone's own chip) · **Owner:** `MOB` · **Priority:** P3 · **Status:** in progress (2026-12-29, GY-521 bench client) · **Blocked by:** enabled TWI0 in the boot tree and [KRN's opt-in grant](requests-KRN.md#h5-gy-521-bench-client) · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md); [100000](100000-a-phone-the-pinephone-first.md), stage 2 (the touchscreen and the sensors are on I2C) · **Constitution:** MC-2.3, MC-12.1
+**Type:** driver (the phone's own chip) · **Owner:** `MOB` · **Priority:** P3 · **Status:** in progress (2026-12-29, GY-521 bench client) · **Blocked by:** a connected GY-521 and [KRN's opt-in grant](requests-KRN.md#h5-gy-521-bench-client) · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md); [100000](100000-a-phone-the-pinephone-first.md), stage 2 (the touchscreen and the sensors are on I2C) · **Constitution:** MC-2.3, MC-12.1
 
 ## Problem
 
@@ -63,7 +63,7 @@ init's binding on both boards is [100004-KRN-0366](100004-KRN-0366-the-allwinner
 ## Progress (2026-12-13): the Zero 3's R_I2C on the board
 
 - **On the Zero 3,** release `202612130721` (`72f0b75d44a7`; [evidence](../docs/profile/aarch64-orangepi-zero3/evidence.md)), `sunxi_i2c` found R_I2C idle as U-Boot left it (STATUS 0xF8, SDA and SCL high), reset it, and served `axp_pmic`'s reads. After a reboot it found the controller idle again.
-- **The H5's header bus** waits for the card. U-Boot's tree now sets TWI0 okay (`tree-enable` gains `i2c0`; the new u-boot-sunxi-with-spl.bin is f7111a26…). The maintainer writes that card. Until then init refuses the H5's bus with one line, and no scan has run.
+- **The H5's header bus** on the original card was disabled. U-Boot's tree now sets TWI0 okay (`tree-enable` gains `i2c0`; the new u-boot-sunxi-with-spl.bin is f7111a26…). The original card still needs the new firmware for persistent use. See the one-boot test below.
 
 ## Progress (2026-12-29)
 
@@ -84,8 +84,11 @@ uses USB. Neither is a device on TWI0.
   -I dtb -O dts u-boot.dtb` shows clock 0x3b, reset 0x2e and
   `status = "okay"` at `i2c@1c2ac00`. An A/B system release does not
   install that firmware.
-- Still required on hardware: idle header scan, identity, moving samples,
+- Still required on hardware: identity, moving samples,
   power restoration and a denied out-of-scope call. No sensor is attached.
 - [Boot 117](../docs/profile/aarch64-orangepi-zero-plus2/evidence.md#boot-117-on-2026-12-29)
   stopped at the intended guard at 0.094 s, with `TWI0 IS NOT OKAY IN THE TREE`.
   This is the installed firmware. No bus traffic or chip result is claimed.
+- [Boot 118](../hwdocs/gy-521.md#one-boot-with-an-empty-header) on the same
+  release used a working copy of the tree and completed the empty-header
+  scan on hardware. The GY-521 and its client were absent.
