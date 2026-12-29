@@ -1568,6 +1568,90 @@ fn test_fontconfig_unwind_ogg_and_vorbis_host() {
                 }
             }
         }
+
+        // Unit-test DWARF `.eh_frame_hdr` binary search + `.eh_frame` CIE/FDE/CFI interpreter
+        // (`650-DEV-0020`: `zPLR` x86_64 `DW_CFA_GNU_args_size` & `remember_state`/`restore_state`,
+        // plus AArch64 `r72` `d8` `DW_CFA_offset_extended` & `DW_CFA_AARCH64_negate_ra_state`).
+        {
+            use mind_libunwind::{evaluate_fde_row, find_fde_for_pc, CfaRule, RegRule};
+            let eh_base = 0x20_0000usize;
+            // CIE (offset 0, len=0x14): v1, "zR\0", code_align=1, data_align=-8 (0x78), ra_reg=16,
+            // aug_len=1, R=0x1b (pcrel|sdata4), DW_CFA_def_cfa r7 ofs 8, DW_CFA_offset r16 cfa-8.
+            // FDE 0 (offset 0x18, len=0x1c): cie_delta=0x1c, pc=0x10_1000..0x10_1040, aug_len=0,
+            //   advance_loc 4 -> def_cfa_offset 16, offset r6 cfa-16,
+            //   advance_loc 4 -> def_cfa_register r6, offset r3 cfa-24, DW_CFA_GNU_args_size 16,
+            //   advance_loc 16 -> remember_state, def_cfa r7 8, advance_loc 4 -> restore_state.
+            // FDE 1 (offset 0x38, len=0x18): AArch64-style FDE: cie_delta=0x3c, pc=0x10_2000..0x10_2030,
+            //   def_cfa r31 32, DW_CFA_AARCH64_negate_ra_state (0x2d), DW_CFA_offset_extended r72 (d8) 2 (cfa-16).
+            let mut eh = Vec::<u8>::new();
+            eh.extend_from_slice(&0x14u32.to_le_bytes());
+            eh.extend_from_slice(&0u32.to_le_bytes());
+            eh.extend_from_slice(&[1, b'z', b'R', 0, 1, 0x78, 16, 1, 0x1b, 0x0c, 7, 8, 0x90, 1, 0, 0]);
+            assert_eq!(eh.len(), 0x18);
+
+            let fde0_off = eh.len();
+            eh.extend_from_slice(&0x20u32.to_le_bytes());
+            eh.extend_from_slice(&((fde0_off + 4) as u32).to_le_bytes());
+            let fde0_pc_field = eh_base + eh.len();
+            let fde0_init = 0x10_1000usize;
+            eh.extend_from_slice(&((fde0_init as i64 - fde0_pc_field as i64) as i32).to_le_bytes());
+            eh.extend_from_slice(&0x40u32.to_le_bytes());
+            eh.extend_from_slice(&[
+                0, // aug_len
+                0x44, 0x0e, 16, 0x86, 2, // +4: def_cfa_offset 16, r6 at cfa-16
+                0x44, 0x0d, 6, 0x83, 3, 0x2e, 16, // +8: def_cfa_reg r6, r3 at cfa-24, gnu_args_size 16
+                0x50, 0x0a, 0x0c, 7, 8, // +24: remember_state, def_cfa r7 8
+                0x44, 0x0b, // +28: restore_state
+            ]);
+            assert_eq!(eh.len(), 0x3c);
+
+            let fde1_off = eh.len();
+            eh.extend_from_slice(&0x18u32.to_le_bytes());
+            eh.extend_from_slice(&((fde1_off + 4) as u32).to_le_bytes());
+            let fde1_pc_field = eh_base + eh.len();
+            let fde1_init = 0x10_2000usize;
+            eh.extend_from_slice(&((fde1_init as i64 - fde1_pc_field as i64) as i32).to_le_bytes());
+            eh.extend_from_slice(&0x30u32.to_le_bytes());
+            eh.extend_from_slice(&[
+                0, // aug_len
+                0x0c, 31, 32, // def_cfa r31 32
+                0x2d, // DW_CFA_AARCH64_negate_ra_state
+                0x05, 72, 2, // DW_CFA_offset_extended r72 (d8) at cfa-16
+                0, 0, 0, 0,
+            ]);
+            eh.extend_from_slice(&0u32.to_le_bytes());
+
+            // Build `.eh_frame_hdr` v1 at `hdr_base = 0x1f_0000` with 2 sorted `datarel|sdata4` (`0x3b`) entries.
+            let hdr_base = 0x1f_0000usize;
+            let mut hdr = vec![1u8, 0x1b, 0x03, 0x3b];
+            let eh_ptr_field = hdr_base + hdr.len();
+            hdr.extend_from_slice(&((eh_base as i64 - eh_ptr_field as i64) as i32).to_le_bytes());
+            hdr.extend_from_slice(&2u32.to_le_bytes());
+            for (init_pc, fde_off) in [(fde0_init, fde0_off), (fde1_init, fde1_off)] {
+                hdr.extend_from_slice(&((init_pc as i64 - hdr_base as i64) as i32).to_le_bytes());
+                hdr.extend_from_slice(&(((eh_base + fde_off) as i64 - hdr_base as i64) as i32).to_le_bytes());
+            }
+
+            let found0 = find_fde_for_pc(&hdr, hdr_base, &eh, eh_base, 0x10_1010, false)
+                .expect("binary search FDE 0");
+            assert_eq!(found0.initial_loc, 0x10_1000);
+            let row_mid = evaluate_fde_row(&found0, 0x10_1010, false).expect("eval FDE 0 at +16");
+            assert_eq!(row_mid.cfa, CfaRule::RegOffset { reg: 6, offset: 16 });
+            assert_eq!(row_mid.regs[3], RegRule::Offset(-24));
+            assert_eq!(row_mid.gnu_args_size, 16);
+
+            let row_epilogue = evaluate_fde_row(&found0, 0x10_1019, false).expect("eval FDE 0 in remember_state");
+            assert_eq!(row_epilogue.cfa, CfaRule::RegOffset { reg: 7, offset: 8 });
+            let row_restored = evaluate_fde_row(&found0, 0x10_1020, false).expect("eval FDE 0 after restore_state");
+            assert_eq!(row_restored.cfa, CfaRule::RegOffset { reg: 6, offset: 16 });
+
+            let found1 = find_fde_for_pc(&hdr, hdr_base, &eh, eh_base, 0x10_2008, false)
+                .expect("binary search FDE 1");
+            let row_a64 = evaluate_fde_row(&found1, 0x10_2008, false).expect("eval FDE 1");
+            assert_eq!(row_a64.cfa, CfaRule::RegOffset { reg: 31, offset: 32 });
+            assert!(row_a64.ra_sign_state);
+            assert_eq!(row_a64.regs[72], RegRule::Offset(-16));
+        }
     }
 
     // 4. Ogg RFC 3533 muxing + CRC rejection + Vorbis I 440 Hz synthesis & seeking
@@ -1759,6 +1843,7 @@ fn test_cross_toolchain_c11_and_cxx23_elfs() {
     let check_elf = root.join("ports/toolchain/check_elf.py");
     let c_src = root.join("ports/posix/tests/posix_smoke.c");
     let cxx_src = root.join("ports/posix/tests/cxx23_smoke.cpp");
+    let eh_rtti_src = root.join("ports/posix/tests/eh_rtti_smoke.cpp");
     let mix_cxx_src = root.join("ports/posix/tests/mixed_ffi_smoke.cpp");
     let guest_manifest = root.join("ports/posix/tests/rust_ffi_guest/Cargo.toml");
     let rstd_manifest = root.join("ports/posix/tests/rust_std_smoke/Cargo.toml");
@@ -1809,6 +1894,157 @@ fn test_cross_toolchain_c11_and_cxx23_elfs() {
             .status()
             .expect("invoke check_elf.py on cxx23");
         assert!(cxx_check.success(), "check_elf.py failed on C++23 ELF for {arch}");
+
+        // Cross-compile multi-threaded DWARF `-fexceptions -frtti` C++23 test binary (`650-DEV-0020`)
+        // and verify non-empty `PT_GNU_EH_FRAME` (`.eh_frame_hdr` v1) + `check_elf.py`.
+        let eh_out = base_out.join(format!("eh_rtti_smoke_{arch}.elf"));
+        let eh_status = Command::new(&mind_cxx)
+            .arg("--arch")
+            .arg(arch)
+            .arg("-O2")
+            .arg("-Wall")
+            .arg("-Wextra")
+            .arg("-fexceptions")
+            .arg("-frtti")
+            .arg(&eh_rtti_src)
+            .arg("-o")
+            .arg(&eh_out)
+            .status()
+            .expect("invoke mind-cxx -fexceptions -frtti");
+        assert!(eh_status.success(), "mind-cxx -fexceptions -frtti failed for {arch}");
+
+        let eh_check = Command::new("python3")
+            .arg("-B")
+            .arg(&check_elf)
+            .arg("--arch")
+            .arg(arch)
+            .arg(&eh_out)
+            .status()
+            .expect("invoke check_elf.py on eh_rtti_smoke");
+        assert!(eh_check.success(), "check_elf.py failed on eh_rtti_smoke ELF for {arch}");
+
+        {
+            let eh_bytes = fs::read(&eh_out).expect("read eh_rtti_smoke ELF");
+            let e_phoff = u64::from_le_bytes(eh_bytes[32..40].try_into().unwrap()) as usize;
+            let e_phentsize = u16::from_le_bytes(eh_bytes[54..56].try_into().unwrap()) as usize;
+            let e_phnum = u16::from_le_bytes(eh_bytes[56..58].try_into().unwrap()) as usize;
+            let mut saw_eh_frame_hdr = false;
+            for idx in 0..e_phnum {
+                let ph = &eh_bytes[e_phoff + idx * e_phentsize..e_phoff + (idx + 1) * e_phentsize];
+                let p_type = u32::from_le_bytes(ph[0..4].try_into().unwrap());
+                let p_offset = u64::from_le_bytes(ph[8..16].try_into().unwrap()) as usize;
+                let p_filesz = u64::from_le_bytes(ph[32..40].try_into().unwrap()) as usize;
+                if p_type == 0x6474_e550 && p_filesz >= 12 {
+                    assert_eq!(
+                        eh_bytes[p_offset], 1,
+                        "expected .eh_frame_hdr version 1 in eh_rtti_smoke_{arch}.elf"
+                    );
+                    saw_eh_frame_hdr = true;
+                }
+            }
+            assert!(
+                saw_eh_frame_hdr,
+                "expected non-empty PT_GNU_EH_FRAME (.eh_frame_hdr) in eh_rtti_smoke_{arch}.elf"
+            );
+        }
+
+        // Validate static-only vcpkg triplet (`x64-mind.cmake` / `arm64-mind.cmake`, `650-DEV-0003`, `650-DEV-0020`)
+        // both via `cmake -P` property assertions and an end-to-end chainloaded CMake + Ninja cross-build.
+        {
+            let (triplet_name, want_vcpkg_arch) = if arch == "x86_64" {
+                ("x64-mind", "x64")
+            } else {
+                ("arm64-mind", "arm64")
+            };
+            let triplet_file = root.join(format!("ports/toolchain/vcpkg/triplets/{triplet_name}.cmake"));
+            assert!(triplet_file.is_file(), "missing vcpkg triplet {}", triplet_file.display());
+
+            let vcpkg_dir = base_out.join(format!("vcpkg_triplet_check_{arch}"));
+            let _ = fs::remove_dir_all(&vcpkg_dir);
+            fs::create_dir_all(&vcpkg_dir).expect("create vcpkg_triplet_check dir");
+
+            let verify_script = vcpkg_dir.join("verify_triplet.cmake");
+            fs::write(
+                &verify_script,
+                format!(
+                    "include(\"{}\")\n\
+                     if(NOT VCPKG_TARGET_ARCHITECTURE STREQUAL \"{}\")\n\
+                         message(FATAL_ERROR \"bad VCPKG_TARGET_ARCHITECTURE: ${{VCPKG_TARGET_ARCHITECTURE}}\")\n\
+                     endif()\n\
+                     if(NOT VCPKG_CRT_LINKAGE STREQUAL \"static\" OR NOT VCPKG_LIBRARY_LINKAGE STREQUAL \"static\")\n\
+                         message(FATAL_ERROR \"vcpkg linkage must be static-only\")\n\
+                     endif()\n\
+                     if(NOT VCPKG_CMAKE_SYSTEM_NAME STREQUAL \"Generic\")\n\
+                         message(FATAL_ERROR \"expected Generic VCPKG_CMAKE_SYSTEM_NAME\")\n\
+                     endif()\n\
+                     if(NOT EXISTS \"${{VCPKG_CHAINLOAD_TOOLCHAIN_FILE}}\")\n\
+                         message(FATAL_ERROR \"missing VCPKG_CHAINLOAD_TOOLCHAIN_FILE: ${{VCPKG_CHAINLOAD_TOOLCHAIN_FILE}}\")\n\
+                     endif()\n",
+                    triplet_file.display(),
+                    want_vcpkg_arch
+                ),
+            )
+            .expect("write verify_triplet.cmake");
+            let v_st = Command::new("cmake")
+                .arg("-P")
+                .arg(&verify_script)
+                .status()
+                .expect("run cmake -P verify_triplet.cmake");
+            assert!(v_st.success(), "vcpkg triplet check failed for {triplet_name}");
+
+            let chain_tc = vcpkg_dir.join("vcpkg_chainload_tc.cmake");
+            fs::write(
+                &chain_tc,
+                format!(
+                    "include(\"{}\")\n\
+                     include(\"${{VCPKG_CHAINLOAD_TOOLCHAIN_FILE}}\")\n\
+                     string(APPEND CMAKE_C_FLAGS_INIT \" ${{VCPKG_C_FLAGS}}\")\n\
+                     string(APPEND CMAKE_CXX_FLAGS_INIT \" ${{VCPKG_CXX_FLAGS}}\")\n",
+                    triplet_file.display()
+                ),
+            )
+            .expect("write vcpkg_chainload_tc.cmake");
+            let vcpkg_src_dir = vcpkg_dir.join("src");
+            let vcpkg_bld_dir = vcpkg_dir.join("build");
+            fs::create_dir_all(&vcpkg_src_dir).expect("create vcpkg_src_dir");
+            fs::write(
+                vcpkg_src_dir.join("CMakeLists.txt"),
+                format!(
+                    "cmake_minimum_required(VERSION 3.22)\n\
+                     project(vcpkg_triplet_probe LANGUAGES C CXX)\n\
+                     if(\"cxx_std_23\" IN_LIST CMAKE_CXX_COMPILE_FEATURES)\n\
+                         set(CMAKE_CXX_STANDARD 23)\n\
+                     endif()\n\
+                     mind_add_executable(vcpkg_ehrtti \"{}\")\n",
+                    eh_rtti_src.display()
+                ),
+            )
+            .expect("write vcpkg probe CMakeLists.txt");
+            let vc_cfg = Command::new("cmake")
+                .env("RUSTUP_TOOLCHAIN", &pinned_tc)
+                .arg("-G")
+                .arg("Ninja")
+                .arg("-S")
+                .arg(&vcpkg_src_dir)
+                .arg("-B")
+                .arg(&vcpkg_bld_dir)
+                .arg(format!("-DCMAKE_TOOLCHAIN_FILE={}", chain_tc.display()))
+                .arg("-DCMAKE_BUILD_TYPE=Release")
+                .status()
+                .expect("cmake configure via vcpkg triplet chainload");
+            assert!(vc_cfg.success(), "vcpkg triplet chainload configure failed for {triplet_name}");
+            let vc_bld = Command::new("cmake")
+                .env("RUSTUP_TOOLCHAIN", &pinned_tc)
+                .arg("--build")
+                .arg(&vcpkg_bld_dir)
+                .arg("--parallel")
+                .arg("4")
+                .status()
+                .expect("cmake build via vcpkg triplet chainload");
+            assert!(vc_bld.success(), "vcpkg triplet chainload build failed for {triplet_name}");
+            assert!(vcpkg_bld_dir.join("vcpkg_ehrtti.elf").is_file());
+            let _ = fs::remove_dir_all(&vcpkg_dir);
+        }
 
         // Build Rust staticlib guest (`mind_std`) and link it into C++23 STL `mixed_ffi_smoke.cpp`.
         let guest_a = base_out.join(format!("librust_ffi_guest_{arch}.a"));
@@ -2173,6 +2409,7 @@ fn test_cross_toolchain_c11_and_cxx23_elfs() {
         let _ = fs::remove_file(&big_blob);
         let _ = fs::remove_file(&c_out);
         let _ = fs::remove_file(&cxx_out);
+        let _ = fs::remove_file(&eh_out);
         let _ = fs::remove_file(&guest_a);
         let _ = fs::remove_file(&mix_out);
         let _ = fs::remove_file(&rstd_out);
@@ -2295,7 +2532,24 @@ fi
         assert!(c14_bld.success(), "CMake build with fake Clang 14 failed");
         assert!(c14_cmake.join("cmkguest.elf").is_file());
 
+        let c14_eh_elf = base_out.join("ehrtti_clang14_x86_64.elf");
+        let c14_eh_status = Command::new(&mind_cxx)
+            .env("MIND_CXX", &fake_clang14)
+            .arg("--arch")
+            .arg("x86_64")
+            .arg("-std=gnu++23")
+            .arg("-O2")
+            .arg("-fexceptions")
+            .arg("-frtti")
+            .arg(&eh_rtti_src)
+            .arg("-o")
+            .arg(&c14_eh_elf)
+            .status()
+            .expect("invoke mind-cxx -fexceptions -frtti with fake Clang 14");
+        assert!(c14_eh_status.success(), "mind-cxx Clang 14 -fexceptions -frtti failed");
+
         let _ = fs::remove_file(&c14_elf);
+        let _ = fs::remove_file(&c14_eh_elf);
         let _ = fs::remove_file(&fake_clang14);
         let _ = fs::remove_dir_all(&c14_cmake);
     }

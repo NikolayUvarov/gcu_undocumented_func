@@ -33,6 +33,7 @@ SKIA_DIR="${PORTS_DIR}/skia"
 
 ARCHS=()
 POSIX_ONLY=0
+LIBUNWIND_ONLY=0
 while [[ $# -gt 0 ]]; do
     case "$1" in
         x86_64|aarch64)
@@ -47,8 +48,12 @@ while [[ $# -gt 0 ]]; do
             POSIX_ONLY=1
             shift
             ;;
+        --libunwind-only)
+            LIBUNWIND_ONLY=1
+            shift
+            ;;
         *)
-            echo "usage: $0 [--posix-only] [x86_64|aarch64|--all]" >&2
+            echo "usage: $0 [--posix-only|--libunwind-only] [x86_64|aarch64|--all]" >&2
             exit 2
             ;;
     esac
@@ -73,19 +78,26 @@ build_sysroot_staticlib() {
 }
 
 for arch in "${ARCHS[@]}"; do
+    sysroot="${MIND_SYSROOT_ROOT:-${PORTS_DIR}/target/sysroot}/${arch}"
+    mkdir -p "${sysroot}/include" "${sysroot}/lib/pkgconfig" "${sysroot}/bin"
+
+    if [[ ${LIBUNWIND_ONLY} -eq 1 ]]; then
+        build_sysroot_staticlib "${arch}" "${LIBUNWIND_DIR}/Cargo.toml" "${sysroot}/lib/libunwind.a"
+        cp "${LIBUNWIND_DIR}/include/unwind.h" "${sysroot}/include/unwind.h"
+        cp "${LIBUNWIND_DIR}/include/libunwind.h" "${sysroot}/include/libunwind.h"
+        continue
+    fi
+
     spec="${SCRIPT_DIR}/targets/${arch}-unknown-mind.json"
     (
         cd "${POSIX_DIR}"
-        RUSTFLAGS="-C relocation-model=pic -C force-frame-pointers=yes" \
+        RUSTFLAGS="-C relocation-model=pic -C force-frame-pointers=yes -C force-unwind-tables=yes" \
         cargo build --release --locked \
             -Z build-std=core,alloc,compiler_builtins \
             -Z build-std-features=compiler-builtins-mem \
             -Z json-target-spec \
             --target "${spec}"
     )
-
-    sysroot="${MIND_SYSROOT_ROOT:-${PORTS_DIR}/target/sysroot}/${arch}"
-    mkdir -p "${sysroot}/include" "${sysroot}/lib/pkgconfig" "${sysroot}/bin"
 
     posix_target_root="${CARGO_TARGET_DIR:-${POSIX_DIR}/target}"
     cp "${posix_target_root}/${arch}-unknown-mind/release/libmind_posix.a" "${sysroot}/lib/libmind_posix.a"

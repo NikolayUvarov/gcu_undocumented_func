@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdlib>
+#include <exception>
 #include <functional>
 #include <memory>
 #include <new>
@@ -11,6 +12,21 @@
 #include <utility>
 
 namespace std {
+
+class bad_variant_access : public exception {
+public:
+    constexpr bad_variant_access() noexcept = default;
+    ~bad_variant_access() noexcept override = default;
+    const char *what() const noexcept override { return "std::bad_variant_access"; }
+};
+
+[[noreturn]] inline void __throw_bad_variant_access() {
+#if defined(__EXCEPTIONS) || defined(__cpp_exceptions)
+    throw bad_variant_access{};
+#else
+    ::abort();
+#endif
+}
 
 struct monostate {};
 constexpr bool operator==(monostate, monostate) noexcept { return true; }
@@ -266,21 +282,21 @@ const T *get_if(const variant<Types...> *pv) noexcept {
 template <size_t I, class... Types>
 variant_alternative_t<I, variant<Types...>> &get(variant<Types...> &v) {
     auto *p = get_if<I>(&v);
-    if (!p) ::abort();
+    if (!p) __throw_bad_variant_access();
     return *p;
 }
 
 template <size_t I, class... Types>
 const variant_alternative_t<I, variant<Types...>> &get(const variant<Types...> &v) {
     auto *p = get_if<I>(&v);
-    if (!p) ::abort();
+    if (!p) __throw_bad_variant_access();
     return *p;
 }
 
 template <size_t I, class... Types>
 variant_alternative_t<I, variant<Types...>> &&get(variant<Types...> &&v) {
     auto *p = get_if<I>(&v);
-    if (!p) ::abort();
+    if (!p) __throw_bad_variant_access();
     return std::move(*p);
 }
 
@@ -309,7 +325,7 @@ namespace __visit_detail {
 template <size_t I, class Visitor, class Variant>
 decltype(auto) __dispatch_one(Visitor &&vis, Variant &&var) {
     if constexpr (I + 1 == variant_size_v<remove_cvref_t<Variant>>) {
-        if (var.index() != I) ::abort();
+        if (var.index() != I) __throw_bad_variant_access();
         return std::invoke(std::forward<Visitor>(vis), std::get<I>(std::forward<Variant>(var)));
     } else {
         if (var.index() == I) {
