@@ -5890,3 +5890,31 @@ fn status_hints_fit_the_phone_without_losing_pin_or_notice() {
         assert!(help.ends_with("immediately") || help.ends_with("closes"), "{cols} {help}");
     }
 }
+
+#[test]
+fn text_preset_fits_the_clock_and_graphs_on_both_phone_axes() {
+    let mut c = Config::phone_defaults();
+    c.apply_preset(background::Preset::Text);
+    c.seconds = true;
+    c.battery = true;
+    let info = Info { seconds: Some(3600), date: Some((2026, 12, 29)), cpu: &[20], ..Info::default() };
+    for (w, h) in [(720, 1650), (1648, 720), (656, 1408), (1456, 608)] {
+        for unit in [1, 2] {
+            let (fw, fh) = (w / unit, h / unit);
+            let ((x, y, width, height), clock, text) = layout(&c, fw, fh, unit, 200).unwrap();
+            assert!(x >= 64 / unit && y >= 64 / unit && x + width <= fw - 64 / unit && y + height <= fh - 64 / unit);
+            assert!(clock > 0 && text > 0 && width >= 64 * clock && width >= 192 * text);
+            let mut frame = vec![0; fw * fh];
+            overlay(&mut frame, fw, fh, unit, 200, &c, &info, &glyph);
+            let line_lit = |a: usize, b: usize| frame[a * fw..b * fw].contains(&background::ink(c.info).0);
+            assert!(line_lit(y, y + 16 * clock), "clock");
+            assert!(line_lit(y + height - 16 * text, y + height), "network legend");
+            assert!(frame[(fh - 32 / unit) * fw..].iter().all(|&v| v == 0), "status bar");
+        }
+    }
+    assert_eq!(layout(&c, 1920, 1080, 1, 200).map(|(_, b, s)| (b, s)), Some((12, 4)));
+    c.time_size = 50;
+    c.text_size = 300;
+    overlay(&mut vec![0; 1920 * 1080], 1920, 1080, 1, 100, &c, &info, &glyph);
+    assert_eq!((c.time_size, c.text_size), (50, 300));
+}
