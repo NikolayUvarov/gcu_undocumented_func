@@ -43,11 +43,12 @@ pub const SCENE_ROWS: [&str; 5] = ["Motion", "Camera", "Fish", "Scene light", "A
 /// intelligence on or off, where it runs, each fish's decisions a second and a step's time for them (µs). The light's
 /// palette after the colours (000-APP-0181).
 pub const COLOUR_ROWS: [&str; 3] = ["Water", "Sand", "Palette"];
-pub const WATER_ROW: usize = ROWS.len();
+const ICON_ROW: usize = ROWS.len();
+pub const WATER_ROW: usize = ICON_ROW + 1;
 const SAND_ROW: usize = WATER_ROW + 1;
 pub const PALETTE_ROW: usize = WATER_ROW + 2;
 pub const MIND_ROWS: [&str; 4] = ["Fish brain", "Runs on", "Decisions", "Budget"];
-pub const MIND_ROW: usize = ROWS.len() + COLOUR_ROWS.len();
+pub const MIND_ROW: usize = WATER_ROW + COLOUR_ROWS.len();
 const BRAIN_ROW: usize = MIND_ROW + 1;
 const RATE_ROW: usize = MIND_ROW + 2;
 const BUDGET_ROW: usize = MIND_ROW + 3;
@@ -66,8 +67,6 @@ pub const HORIZON_ROW: usize = STEER_ROW + 1;
 /// The first-person eye's lens (000-APP-0190), last, while a fish's eye is looked out of.
 pub const LENS_ROW: usize = STEER_ROW + STEER_ROWS.len();
 const ICON_LABEL: &str = "Icon fade";
-// Keep the existing indices in both row sets.
-fn icon_row(config: &Config) -> usize { if config.picture == Picture::Aquarium { LENS_ROW + usize::from(config.aquarium.motion.turns()) } else { ROWS.len() } }
 // The caps on the fish offered: auto (the density's own number), then none to all.
 const CAPS: [Option<u8>; 11] = [None, Some(0), Some(1), Some(2), Some(4), Some(8), Some(12), Some(16), Some(20), Some(24), Some(32)];
 /// The background's rows page `page` shows, by number, in order (100005-APP-0214): over the picture, the time and the
@@ -78,8 +77,8 @@ pub fn page_rows(config: &Config, page: usize) -> Vec<usize> {
     let aquarium = config.picture == Picture::Aquarium;
     match page {
         TIME => (6..=17).collect(),
-        PICTURE if aquarium => Vec::from([0, 3, 4, WATER_ROW, SAND_ROW, PALETTE_ROW, WORK_ROW, BEAMS_ROW, DETAIL_ROW, icon_row(config)]),
-        PICTURE => Vec::from([0, FILE, 2, 4, 5, icon_row(config)]),
+        PICTURE if aquarium => Vec::from([0, 3, 4, WATER_ROW, SAND_ROW, PALETTE_ROW, WORK_ROW, BEAMS_ROW, DETAIL_ROW, ICON_ROW]),
+        PICTURE => Vec::from([0, FILE, 2, 4, 5, ICON_ROW]),
         MOTION if aquarium => {
             let mut rows = Vec::from([1, 2, 5, FRAMES_ROW, MIND_ROW, BRAIN_ROW, RATE_ROW, BUDGET_ROW, STEER_ROW, HORIZON_ROW]);
             if config.aquarium.motion.turns() { rows.push(LENS_ROW); }
@@ -106,7 +105,7 @@ fn scene_row(config: &Config, row: usize) -> bool {
 fn follow_row(config: &Config, row: usize) -> bool { config.picture == Picture::Aquarium && row == 2 && config.aquarium.motion == aquarium::Motion::FishEye }
 /// The background page's row `row` by its name as the page shows it.
 pub fn row_name(config: &Config, row: usize) -> &'static str {
-    if row == icon_row(config) { return ICON_LABEL; }
+    if row == ICON_ROW { return ICON_LABEL; }
     if follow_row(config, row) { return "Follow"; }
     match row {
         1..=5 if config.picture == Picture::Aquarium => SCENE_ROWS[row - 1],
@@ -695,7 +694,7 @@ impl Settings {
     // ends), 0 toggled or cycled on (numbers back to the first after the last).
     fn change(&self, config: &Config, row: usize, step: i32) -> Option<Config> {
         let mut c = config.clone();
-        if row == icon_row(config) {
+        if row == ICON_ROW {
             c.icon_transparency = next(&[0, 25, 50, 75, 100], c.icon_transparency, step);
             return (c != *config).then_some(c);
         }
@@ -853,7 +852,7 @@ impl Settings {
                 Edit::Submit => self.take_file(config),
                 _ => Outcome::Stay,
             },
-            Code::Left if STEPPED.contains(&self.row) || scene_row(config, self.row) || self.row == icon_row(config) => self.changed(config, self.row, -1),
+            Code::Left if STEPPED.contains(&self.row) || scene_row(config, self.row) || self.row == ICON_ROW => self.changed(config, self.row, -1),
             Code::Left => { self.on_pages = true; Outcome::Stay }
             Code::Right => self.changed(config, self.row, 1),
             Code::Enter => self.changed(config, self.row, 0),
@@ -1009,7 +1008,7 @@ impl Settings {
 
     // Why row `row` did not change.
     fn why(&self, config: &Config, row: usize, step: i32) -> String {
-        if row == icon_row(config) { return format!("Icon fade is already {}%", config.icon_transparency); }
+        if row == ICON_ROW { return format!("Icon fade is already {}%", config.icon_transparency); }
         if follow_row(config, row) { return String::from("No fish here to follow yet: auto takes the nearest that comes"); }
         if scene_row(config, row) {
             let a = &config.aquarium;
@@ -1192,7 +1191,8 @@ impl Settings {
                    (ROWS[17], String::from(if config.face == Face::Analog { "< analog >  a dial, and gauges of CPU, memory, battery" } else { "< digital >  digits, and a graph of the CPU" })),
                    (ROWS[FRAMES_ROW], format!("< {} >  fewer frames, less tearing", frames(config)))]);
         let fade = (ICON_LABEL, format!("< {}% >  desktop icon transparency", config.icon_transparency));
-        if config.picture != Picture::Aquarium { rows.push(fade); return rows; }
+        rows.push(fade);
+        if config.picture != Picture::Aquarium { return rows; }
         // The aquarium's rows in place of the image's and the pattern's (000-APP-0171).
         let a = &config.aquarium;
         let seed = a.seed.map_or_else(|| String::from("a new reef at each start"), |s| format!("reef {} (data/wm.conf)", s));
@@ -1243,7 +1243,6 @@ impl Settings {
         };
         rows.push((STEER_ROWS[1], format!("< {} >  {}", a.horizon.name(), horizon)));
         if a.motion.turns() { rows.push(("Eye lens", format!("< {} >  while looking through a fish’s eyes", a.lens.name()))); }
-        rows.push(fade);
         rows
     }
 
