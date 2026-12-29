@@ -20,3 +20,9 @@ Extend the delegated mobile desktop controls in a separate branch. Add a saved c
 ## Related
 
 [Mobile desktop](100005-MOB-0097-poco-desktop.md) · [Tilt](100005-APP-0206-the-aquarium-steered-by-the-phones-tilt.md) · [POCO](../docs/boards/poco-c40-bench.md)
+
+## Progress — 2026-12-30
+
+- Integrated the checked-by-default Always swim control through `d0e1a8306`. APP review requested. The two tilt modes keep propulsion independent of fresh sensor samples after the first reading.
+- 188 integration host tests passed. The x86_64 desktop in QEMU showed and saved both checkbox states at portrait and landscape sizes. The separate SD56 source `23bb5bca5` passed 455 checks. Signed A152 reached the kernel on trial under AAVMF and both rollback cases returned to B151. See the [bench results](../docs/boards/poco-c40-bench.md#2026-12-30--tilt-steering-and-a152-bench-checks-100005-mob-0098).
+- Pending the phone returning online, verify B151, install A152 and confirm the slot. Check Travel and fish-eye on the physical phone held still through an anemone pass. Only Travel stops were reproduced in the host replay.

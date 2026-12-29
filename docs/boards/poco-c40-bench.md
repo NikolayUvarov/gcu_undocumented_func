@@ -109,3 +109,49 @@ the suite's wintest warm-up. All eight cycles returned to 124368 bytes.
 The first control setup lacked data/ and correctly reported NOT SAVED.
 The controls used a writable directory on the rerun. The difference in
 the broad run has no established cause. No heap assertion was changed.
+
+## 2026-12-30 — Tilt steering and A152 bench checks (100005-MOB-0098)
+
+On LEG9, integration branch through `d0e1a8306`, the aquarium, wm and
+POCO touch host suites passed 68, 111 and 9 tests respectively. The first
+runs exposed stale expectations for the complete default config and the
+Motion row sequence. Both assertions now cover the new field.
+
+A host replay on that branch used 8 fish at most, seed 77, tilt-forward,
+level horizon, one gravity reading (0, 707, 707), then no further samples.
+On both 45×51 and 103×22 grids, across 1,200 steps of 100 ms, Travel had
+300 unchanged camera positions with Always swim off and zero with it on.
+Fish-eye had zero in both cases. A second fish-eye replay with 60 seeds
+also found no stationary step in either mode. The Travel stops came from
+the anemone schedule. These runs do not establish the cause of a perceived
+fish-eye stall on a handset. See `tests/aquarium_host.rs` (`always_swim_*`).
+Replay log SHA-256 `c40616a2ee175ec263fa8276f4548a7cee791a6922ceeafdad7df39288c1aa80`.
+
+With tilt-back, seed 42 and speeds 1–10, 6,580 changes to steering or
+Always swim produced no reverse step or step over 6,000 Q16 units per
+50 ms. Speed 0 held position. Aquarium and Showcase simulation digests
+matched with and without the option over 150 s.
+Log SHA-256 `371bb4d12d7be5dd9d2bacf72fc25333b80e16a2253e9f11b56a1932e90ee687`.
+
+The x86_64 `02_build.sh` desktop ran in OVMF/QEMU with four vCPUs and
+a virtual tablet at 720×1650 and 1648×720, touch on and scale 200%.
+The initial config set fish-eye, tilt-forward and level but omitted
+`aquarium-always-swim`. Settings → Motion showed Steering, Always swim
+[x] and Horizon in that order. Two taps saved off, then on, preserving
+the other two settings. The first readback after a tap was obscured by
+the pointer. Moving it away before reading each frame verified both
+states at both sizes. Result log SHA-256, portrait then wide
+
+- `74a14f75edfb3dfe3c328a18e005eed228a6f8496983f5af7e68957707cb7c9b`
+- `1269c2f57e0c73acb7af32cdc9b7193601f10c2ef4e2f048dc7584b326cdfe1d`
+
+The separate SD56 source `23bb5bca5` for the installed loader passed
+363 host tests and 92 wcn_wifi library tests. The signed A152 ZIP
+SHA-256 is `377434aa02cd2e262ea3c7bb92dd617065a6f4ad70878f05d937d4858965f463`.
+Changing each of 15 payloads individually with the ZIP CRC recomputed
+failed verification. AArch64 QEMU/AAVMF reached the kernel in A152
+on trial, returned to B151 on exhausted tries and also returned to B151
+on a changed effector.elf. The volume check passed. Boot log SHA-256
+`2d842e3a953abee4f63a37f20e26085b2a0a8d25998b54eec75af1db03c2e3c1`.
+No phone operation was submitted during these checks. The test handset
+was offline over both USB and Wi-Fi. Its last confirmed build was B151.
