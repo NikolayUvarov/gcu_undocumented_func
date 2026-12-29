@@ -65,3 +65,32 @@ advancing the reef. Also passed 9 poco_touch_wm, 59 aquarium,
 These runs do not measure power, touch latency or sensor orientation
 on an active phone. A screen cutout and both landscape directions
 still require a physical check.
+
+## Cable control and remaining hardware checks
+
+The A146 control ring captured at 10:18:22 Tashkent on 2026-12-29
+(SHA-256 `225245eccad2cf33db5614c2cc1275c30b7622d051b66430b95895c8c3e46735`)
+covered 39 complete passive GPIO61 windows through 1,175,076 ms uptime.
+The windows reported 11,528 high samples, zero low, output, unstable
+or gap reports. This is a partial trace with the PC cable present.
+It does not establish an OTG role. The 18 observer tests at c9d2939ce
+exercise missing, mixed and incomplete evidence. Before sourcing VBUS
+compare an empty port and each orientation of a passive adapter.
+Verify keyboard and mouse separately and behind a hub only once the
+role and disconnect path are established.
+
+At 3d7f37de0 on LEG9, 80 bt_host cases passed, including the synthetic
+JR510 H4 transport, as did 15 jr510_nodes, 12 jr510_usb_role,
+11 spmi_pmic and 9 pmic_keys host cases. In the board tree WCD937x
+shares PM6125 L9 with Bluetooth. ICNSS shares L16, L17 and L23.
+The A146 WCN log acknowledged 11 votes at 2.192 s, which does not
+establish the Bluetooth IO supply. Keep the UART client inactive until
+the power and pin owners grant it. There is no physical HCI identity,
+keyboard, mouse or coexistence result from this run.
+
+A148 (paired 2fc7aeb51) still reported no device for usb_host,
+usb_hid, battery, audio_gw and bt_hci. The SC7A20 returned 5, -44,
+980 mg at 2.156 s. The charge word tests under KRN-0408 at 82e22c5cf
+were on a separate host model. Do not present them as a running battery
+service. The mobile desktop still needs real touch input, manual
+screen-off and orientation changes on this release.
