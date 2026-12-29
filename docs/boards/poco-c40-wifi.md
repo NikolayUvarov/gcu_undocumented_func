@@ -2557,3 +2557,58 @@ Private ring SHA-256 values in observation order:
 
 - `4afdc94ec0d1b038b5f32f22ad05927dcd0a4754b6b141a394eacfdf93c1a218`
 - `73d59c7ab0eda3264c37b1ceae930fd7422da534d1e02ab6d8079274dac61ebc`
+
+## B149 from A148 with no PC cable, 2026-12-29
+
+This test used the paired POCO C40, SD56, the replacement 16 GB card
+and the UZ channel 8 station. The AP stayed on. Times are in Tashkent.
+The owner confirmed working tilt on A148. The preflight checked the
+same confirmed A148 boot, the wireless route and the host USB inventory.
+The 42,627,535-byte B149 bundle from `c81d19082` had SHA-256
+`7c37dbfd74d8fa127cf7d389c6430f484c2b3371e667fc6c700868d2f8e9ad77`.
+It was built twice identically. The USB and Wi-Fi verifiers accepted it
+and rejected the 15 single-file mutations. On disposable AAVMF media
+B149 started on trial. A missing confirmation and a changed agent
+file each led back to A148. This was not a forced hardware rollback.
+
+Effector accepted one update at 16:48:13. A148 reported shutting down
+at 16:54:46. At 16:58:05 the same operation returned exit 0 and
+`updated 149, slot B confirmed`. The fresh ring records these events
+in seconds since the new boot.
+
+| Uptime | Observation |
+| ---: | --- |
+| 0.037 | B trial, manifest 60dc4431fd51d4a6, 63 images checked |
+| 0.200–0.211 | init selected DWC2 USB Ethernet, link off. The ACM service started. |
+| 0.352 | The mounted FAT16 copies agreed and were clean. |
+| 15.874 | WCN reported the peer and both keys confirmed. |
+| 16.709 | DHCP and default route on card 2 |
+| 24.903 | init reported the server's accepted heartbeat. |
+| 27.321 | B confirmed on disk, record 416 with fallback A |
+| 47.077–48.492 | All three external WCN inputs verified. |
+| 67.128–103.862 | Pins 125 (147), 126 (148), and FAT fallback A148 each verified 141 files. |
+| 104.312–109.309 | The store released 147 and retained 149 and 148. |
+
+The original host observer at `0ee023509` accepted the manifest and the
+on-disk confirmation but reported “requested route missing at trial
+heartbeat”. On this boot the gadget emitted no LINK transition.
+`usb_serial/src/usb_net.rs` in the paired source starts with the link
+down and logs a reset or a transition. Card 0 at 60.044 and 120.356 s
+reported zero taken, refused or unanswered sends and six with the link
+down per interval. There was no other default route. Keep the
+observation failure distinct from the successful update.
+
+At 109.560 s the agent reported spending 83,688 ms waiting for updater
+state while its heartbeat worker sent 35 heartbeats. At 111.082 s it
+reported an 86 s gap in command polling. The owner saw green Wi-Fi and
+a grey Effector mark, then red. The ring also has radio and TCP delays.
+The association persisted. This does not establish continuous command
+availability or AP rejoin. A second log extended the first. A readiness
+check immediately after that collection saw a busy agent. The same boot
+then passed a separate health request at 17:03:53 with exit 0 and no
+journal error. The host still found no paired USB device.
+
+Private ring SHA-256 values, first read and follow-up:
+
+- `db9c4c3051c302bbe52ee3a25ccba0d67d7242c7164a8104506b388e59069292`
+- `9fed5350ee9ffce6769548f0527ad4956d298cddaa41176bb09a17d6dac232e0`
