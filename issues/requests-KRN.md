@@ -69,3 +69,12 @@ No service endpoint, raw MMIO, IRQ or automatic restart. The program exits
 after a bounded sample series. If absent, refused or failed, boot must continue.
 The dispatch filter limits commands to identity, power and a sensor burst
 on address 0x68. No ABI or IDL change requested.
+
+## POCO C40 low charge
+
+For [100005-MOB-0099](100005-MOB-0099-poco-low-charge.md) please name
+the narrow I2C6 clock owner for KRN-0408 and the init owner for a local,
+board-only low-charge decision. Recheck supply and reader liveness at
+commit, exclude update writes, retain the KRN-0401 normal prepare and
+sync path, and refuse on ambiguity. Keep existing operator checks.
+The gauge and wm must not gain shutdown authority.

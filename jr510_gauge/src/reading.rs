@@ -2,7 +2,7 @@
 use super::dw_i2c::I2cBus;
 
 const ADDRESS: u8 = 0x55;
-const POLL_MS: u64 = 5_000;
+pub(super) const POLL_MS: u64 = 5_000;
 const STALE_MS: u64 = 10_000;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

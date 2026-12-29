@@ -37,3 +37,11 @@ a positive result. A fresh check must distinguish current from newer
 without staging, applying, restarting or accepting a caller-supplied
 URL. No general file-write grant. If an existing supported workflow
 meets these conditions, please point MOB to it for the hardware test.
+
+## POCO C40 low charge
+
+For [100005-MOB-0099](100005-MOB-0099-poco-low-charge.md) please agree
+with KRN on an interlock between normal shutdown and update writes.
+Reject new staging when charge is critical. Confirm a safe point before
+shutdown and prevent a new write until shutdown starts or is cancelled.
+A sampled idle flag alone leaves a race.

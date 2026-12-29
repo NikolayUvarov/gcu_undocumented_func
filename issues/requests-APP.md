@@ -529,3 +529,11 @@ in eight isolated wm cycles. See the [issue](100005-MOB-0097-poco-desktop.md).
 ### 2026-12-30 — Review continuous swimming on the POCO desktop
 
 Please review [100005-MOB-0098](100005-MOB-0098-continuous-steering.md) on `codex/100005-MOB-0098-continuous-steering` as a follow-up to the delegated mobile interface work. It adds an opt-out for continuous swimming in the two tilt-controlled modes.
+
+## POCO C40 low charge
+
+For [100005-MOB-0099](100005-MOB-0099-poco-low-charge.md) please review
+the warning and countdown placement on the compact desktop when a live
+source becomes available. Show low (10%), very low (5%) and a cancellable
+shutdown countdown (3%). Clear it on power, recovery or unknown status.
+Preserve the camera cutout and compositor marks. No shutdown authority in wm.
