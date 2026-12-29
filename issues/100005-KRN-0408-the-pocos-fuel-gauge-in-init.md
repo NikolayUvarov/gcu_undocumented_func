@@ -1,6 +1,6 @@
 # 100005-KRN-0408 — The POCO C40's fuel gauge in `init`
 
-**Type:** init (aarch64) · **Owner:** `KRN`; MOB makes it, delegated (2026-12-16) · **Priority:** P2 · **Status:** reader model staged (2026-12-29) · **Blocked by:** I2C6 clock owner and [PRT service](requests-PRT.md#poco-c40-battery-status) · **Roadmap:** H / 100005 · **Constitution:** MC-3.1, MC-3.3, MC-12.1, MC-12.3
+**Type:** init (aarch64) · **Owner:** `KRN`; MOB makes it, delegated (2026-12-16) · **Priority:** P2 · **Status:** five host cases passed (2026-12-29) · **Blocked by:** I2C6 clock owner and [PRT service](requests-PRT.md#poco-c40-battery-status) · **Roadmap:** H / 100005 · **Constitution:** MC-3.1, MC-3.3, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -32,6 +32,7 @@ KRN's decisions of 2026-12-16:
 
 The board-only reader requests fixed SH366101 words through the
 existing DesignWare bus interface. See [the board notes](../docs/boards/poco-c40-gauge.md).
+All five gauge cases and 13 accelerometer cases passed on LEG9.
 No change to init, active grants, power control or the service ABI.
 A client still needs a bounded call and a liveness signal so it can
 drop cached values immediately when the reader stops.
