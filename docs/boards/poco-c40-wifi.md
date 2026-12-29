@@ -2520,3 +2520,40 @@ At 440.816 s WCN reported 43 missing acknowledgements among the first
 the handovers. That sample is not an application loss rate. The AP
 stayed available. Neither AP rejoin nor a wireless update follows from
 this test. The original cause of the on-card changes remains open.
+
+### A148 after physical USB removal, 2026-12-29
+
+The maintainer unplugged the cable on the same A148 boot as the
+preceding relay test. LEG9 checked that the paired USB device was
+absent before and after each operation. The phone's ring gave these
+times relative to boot.
+
+| Event | Uptime in seconds | Seconds since USB link fell |
+| --- | ---: | ---: |
+| USB network link down | 4036.648 | 0 |
+| Card 2 became the default route | 4037.270 | 0.622 |
+| Agent renewed idle TLS on card 2 | 4037.627 | 0.979 |
+| Pinned connection to Effector reported | 4037.847 | 1.199 |
+
+At 16:20:57 and 16:21:23 Tashkent, fresh Effector log operations
+returned 126,514 and 128,273 bytes in 17.8 and 16.8 seconds respectively.
+Both passed artifact length, digest, boot ID and wireless route checks.
+The first ring extends the 72,547-byte USB ring, and the second extends
+the first. It records server acceptance of the first result. At 16:22:30
+a separate health check completed with exit code 0 in 6.2 seconds on
+the same boot. No journal failure was reported.
+
+At uptime 4050.284 s TCP socket 1 reported 5,005 ms without an ACK.
+The recovery line at 4053.287 s measured the full interval as 8,008 ms
+and listed three retransmissions at 4046.813, 4048.813 and 4052.815 s.
+WCN separately logged three missing acknowledgements and a recovery
+interval from 4045.811427 to 4052.816107 s. The timing is consistent
+with a radio delay. It does not identify the cause. No station teardown
+was observed. These operations exercise an existing association after
+cable removal. They do not exercise AP disappearance, a battery-only
+cold boot or a wireless update.
+
+Private ring SHA-256 values in observation order:
+
+- `4afdc94ec0d1b038b5f32f22ad05927dcd0a4754b6b141a394eacfdf93c1a218`
+- `73d59c7ab0eda3264c37b1ceae930fd7422da534d1e02ab6d8079274dac61ebc`

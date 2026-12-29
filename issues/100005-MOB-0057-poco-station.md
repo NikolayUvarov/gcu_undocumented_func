@@ -1,6 +1,6 @@
 # 100005-MOB-0057 — POCO C40 host-managed station behind wlanfm
 
-**Type:** driver · **Owner:** MOB, delegated NET station boundary only · **Priority:** P1 · **Status:** in progress (2026-12-29, A148 Wi-Fi and USB handover verified after file repair, AP rejoin open) · **Blocked by:** physical AP disappearance and rejoin · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-11.9, MC-12.1, MC-12.3, MC-12.4
+**Type:** driver · **Owner:** MOB, delegated NET station boundary only · **Priority:** P1 · **Status:** in progress (2026-12-29, A148 Effector verified with USB physically unplugged, AP rejoin open) · **Blocked by:** physical AP disappearance and rejoin · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-11.9, MC-12.1, MC-12.3, MC-12.4
 
 ## Problem
 
@@ -743,3 +743,11 @@ connected before the cable relay started and returned three fresh logs
 over Wi-Fi during a relay pause. USB took priority again on the same
 boot. Some frames went unacknowledged. The AP remained available, so
 rejoin after a sustained AP loss remains open.
+
+### Physical USB removal, 2026-12-29
+
+[On A148](../docs/boards/poco-c40-wifi.md#a148-after-physical-usb-removal-2026-12-29)
+the cable was removed after the relay check. The agent reconnected
+over Wi-Fi in 1.199 s from the USB link-down event. Two fresh logs
+and a health check returned on the same boot. TCP acknowledgements
+paused for 8.008 s once. Keep the AP loss and rejoin check separate.
