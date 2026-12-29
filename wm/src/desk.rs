@@ -1024,6 +1024,16 @@ impl Wm {
     /// The keyboard's icon right of the launcher's, while the keyboard is hidden.
     pub fn keyboard_icon(&self) -> Option<Rect> { self.icon().map(|launcher| keyboard::icon(self.desk.area(), launcher)) }
 
+    /// Reserve the bottom touch buttons on upright screens without shrinking a wide desktop.
+    pub fn wallpaper_bounds(&self) -> Rect {
+        let mut first = self.first();
+        if self.touch && first.w * self.cell().0 < first.h * self.cell().1 {
+            let button = launcher::icon(self.desk.area(), self.cell());
+            first.h = first.h.saturating_sub(button.h);
+        }
+        first
+    }
+
     /// The on-screen keyboard shown, by its icon or by a field that asks for text (`asked`): no window loses the focus
     /// or its text, the windows of the first screen keep above it.
     pub fn show_keyboard(&mut self, asked: bool) {
