@@ -1,6 +1,6 @@
 # 100005-MOB-0057 — POCO C40 host-managed station behind wlanfm
 
-**Type:** driver · **Owner:** MOB, delegated NET station boundary only · **Priority:** P1 · **Status:** in progress (2026-12-25, A142 nine Wi-Fi logs, 79 of 1245 posts without ACK, AP rejoin open) · **Blocked by:** radio loss and rejoin, data no-ACK under sustained traffic · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-11.9, MC-12.1, MC-12.3, MC-12.4
+**Type:** driver · **Owner:** MOB, delegated NET station boundary only · **Priority:** P1 · **Status:** in progress (2026-12-29, A148 WCN inputs mismatch, USB working, AP rejoin open) · **Blocked by:** independent read of wlanmdsp.mbn and bdwlan.bin, radio rejoin · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-11.9, MC-12.1, MC-12.3, MC-12.4
 
 ## Problem
 
@@ -727,3 +727,11 @@ descriptor. Bound an uninterrupted sequence by both count and elapsed
 time, cancel on fresh protected data and withdraw the link through the
 existing peer teardown. Leave AP selection and retry to wlan. Test clean
 and failed teardown separately. A live AP disappearance remains open.
+
+### Radio input failure and host rejoin coverage, 2026-12-29
+
+[Paired board results and reader procedure](../docs/boards/poco-c40-wifi.md#missing-radio-input-after-a146-2026-12-29).
+B147 and A148 reached the desktop with no WCN node set. A148 independently
+found two mismatching payloads. The agent returned over the cable. Keep
+the AP rejoin acceptance open until the firmware has been checked off
+the handset and WCN is running again. Do not skip the loader digest check.
