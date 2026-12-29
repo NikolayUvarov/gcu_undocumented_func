@@ -848,10 +848,10 @@ pub fn layout(config: &Config, width: usize, height: usize, unit: usize, zoom: u
     let z = |pixels: usize| pixels * zoom.max(100) / 100 / unit;
     let sized = |pixels: usize, size: u16| sized(pixels, size, zoom, unit);
     let (big, small, gap) = (sized(6, config.time_size), sized(2, config.text_size), z(8));
-    let mut w = 0;
-    let mut h = 0;
-    let mut add = |line_w: usize, line_h: usize| { w = w.max(line_w); h += if h > 0 { gap } else { 0 } + line_h; };
     if config.face == Face::Analog {
+        let mut w = 0;
+        let mut h = 0;
+        let mut add = |line_w: usize, line_h: usize| { w = w.max(line_w); h += if h > 0 { gap } else { 0 } + line_h; };
         // The dial (its radius in place of the time's glyph scale), the date, the gauges in a row, the network.
         let (radius, gauge) = (sized(DIAL, config.time_size), sized(GAUGE, config.text_size));
         let gauges = config.cpu as usize + config.memory as usize + config.battery as usize;
@@ -861,13 +861,33 @@ pub fn layout(config: &Config, width: usize, height: usize, unit: usize, zoom: u
         if config.net { add(NET * 8 * small, 16 * small); }
         return place(config, width, height, z(32), (w, h)).map(|at| (at, radius, small));
     }
-    if config.time { add(time_chars(config) * 8 * big, 16 * big); }
-    if config.date { add(DATE * 8 * small, 16 * small); }
-    if config.cpu { add(GRAPH * 8 * small, 16 * small + gap / 2 + GRAPH_ROWS * small); }
-    if config.memory { add(MEMORY * 8 * small, 16 * small); }
-    if config.battery { add(BATTERY * 8 * small, 16 * small); }
-    if config.net { add(NET * 8 * small, 16 * small + gap / 2 + traffic_rows(small) + gap / 2 + 16 * small); }
-    place(config, width, height, z(32), (w, h)).map(|at| (at, big, small))
+    // Keep the requested sizes on roomy screens. Fit whole glyph pixels inside the same margins on rotation.
+    let margin = z(32);
+    let space = (width.saturating_sub(2 * margin), height.saturating_sub(2 * margin));
+    for small in (1..=small).rev() {
+        let (mut w, mut h) = (0, 0);
+        let mut add = |cols: usize, rows: usize| {
+            w = w.max(cols * 8 * small);
+            h += if h > 0 { gap } else { 0 } + rows;
+        };
+        if config.date { add(DATE, 16 * small); }
+        if config.cpu { add(GRAPH, 16 * small + gap / 2 + GRAPH_ROWS * small); }
+        if config.memory { add(MEMORY, 16 * small); }
+        if config.battery { add(BATTERY, 16 * small); }
+        if config.net { add(NET, 16 * small + gap / 2 + traffic_rows(small) + gap / 2 + 16 * small); }
+        if w > space.0 || h > space.1 { continue; }
+        let mut clock = big;
+        if config.time {
+            let cols = time_chars(config) * 8;
+            if h > 0 { h += gap; }
+            clock = clock.min(space.0 / cols).min(space.1.saturating_sub(h) / 16);
+            if clock < big.min(small) { continue; }
+            w = w.max(cols * clock);
+            h += 16 * clock;
+        }
+        return place(config, width, height, margin, (w, h)).map(|at| (at, clock, small));
+    }
+    None
 }
 
 // `pixels` at the first size, at `size` percent and wm's scale `zoom`, in frame pixels of `unit` screen pixels.
@@ -1086,7 +1106,7 @@ fn digital(frame: &mut [u32], width: usize, height: usize, (x, mut y): (usize, u
         };
         // A glyph's ink starts in its second column: the large digits moved left by the difference, so their edge is the
         // smaller lines' edge.
-        text(frame, width, height, x.saturating_sub(big - small), y, &line, big, ink, glyph);
+        text(frame, width, height, x.saturating_sub(big.saturating_sub(small)), y, &line, big, ink, glyph);
         y += 16 * big + gap;
     }
     if config.date {
