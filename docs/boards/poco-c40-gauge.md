@@ -32,3 +32,11 @@ and run the resulting test executable. The hardware requires an exclusive
 I2C6 grant, gate ownership, permission for the fixed words and a service
 that reports loss of its reader. No reader starts on the handset from
 this change.
+
+On LEG9 at 82e22c5cf, the five reader cases passed with the repository
+Rust toolchain. The cases exercise the exact bus words, the 0 and 100
+boundaries, an invalid high byte, failure of either transfer, polling
+every millisecond, time regression, loss of the clock and expiry at
+10 seconds. All 13 jr510_accel_host cases on this branch also passed.
+The A148 trial on the handset still reported no battery device.
+That boot used paired 2fc7aeb51 and did not contain this reader.
