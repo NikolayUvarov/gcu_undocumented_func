@@ -59,3 +59,27 @@ stable direction across the panel, so the last angle is held. Losing
 the sensor for a second lets the picture return to screen alignment.
 See [APP-0214](../wm-aquarium-background.md) and the
 [handset checks](../../issues/100005-MOB-0073-poco-gravity.md).
+
+## A150 touch desktop and wireless update (2026-12-29)
+
+[100005-MOB-0097](../../issues/100005-MOB-0097-poco-desktop.md) uses two distinct source configurations. The paired SD56 release `104ebc306` retained the installed boot contract. The current integration branch includes the later APP whole-screen support. Do not put its executable alone on SD56.
+
+On the same paired POCO C40 without USB, the signed update from B149 to A150 was submitted at 17:32:09 and acknowledged at 17:40:51 Tashkent time. The two locally generated bundles were identical, SHA-256 `1a880b356adc9e376c18aa75427cc24e2b675032d328999bfb0c157f3c7c258e`. The AAVMF test ran the trial once and recovered B149 both after a missing confirmation and after a changed trial executable. Only the successful update was attempted on the handset.
+
+- Private Effector boot ring, SHA-256 `37a702861b66b29921afb5b9f4c35fb29212c4918a16fc755bd1492b99e8cdaf`. Init verified manifest `6f05de18b1f13b7d`, FAT16 copies agreed and were clean. Shell reported wm PID 39 at 10.099 s. The compositor selected that screen. Card 2 became the default at 16.453 s. The agent's heartbeat confirmed the trial at 24.892 s. Record 419 confirmed A with B fallback. The paired observer read three radio files, both old pins (148, 149) and the 141 fallback files. The store retained 150 and 149.
+- A later ring, SHA-256 `c7bc26a889e27724dd6a6b0e5ea69d18291660bc1881c2b62f4691bdab7b9fe2`, contained 5,946 accepted accelerometer samples in 24 complete windows totalling 120,201 ms. The same boot passed Effector health with exit 0 at 17:41. The monitor checks the shell's WM start and the compositor PID because the ring may have no wm process prefix. Startup and sensor counts do not establish visual behaviour.
+- In the host renderer at 45×51 cells the pinned surface remains responsive even at 100 percent fade. Holding an entry pins it without applying it. In the first build the non-reef transparency control reused Water's index and left selection on Complexity after changing the picture. The paired release uses a single fixed index before the scene-specific rows. The later compact footer wording on the integration branch is outside A150.
+
+### Fitting the digital information in B151
+
+The 5b797186b x86 QEMU VGA check reproduced a blank Text surface at 720×1650 with 200% scale. The saved settings contained all five requested fields. At full resolution a 24-character row at four pixels per glyph pixel takes 768 pixels before either margin. The old layout returned no rectangle at all. At 20a7129e3 the digital block fitted the portrait screen but the on-screen keyboard button covered the first characters of the traffic legend. The touch desktop on e3a2ed8c1 reserves the bottom button row in portrait. The digital face uses smaller integer glyph scales only if its full block would overflow. Returning to a larger area uses the configured sizes again.
+
+On e3a2ed8c1 a QEMU VirtIO tablet and VGA at 200% opened Backgrounds, pinned Text by holding it, applied it by touch, changed Icon fade to 50%, closed Settings by touch and switched to Blobs fast and Aquarium + tilt. Screenshots showed the clock, date, processor, memory and network legend clear of both buttons. Serial log SHA-256 at 720×1650 was `e5a98c7c46d3a8d3223af871f33864ae14c9b60705359c8ca778856b951789e1` and at 1648×720 was `5f189ce3be0b5eafa2ec13e79d4ebca494683f6222db1bacec158159d192eef7`. The VGA width follows [the QEMU width note](../../knowledge/30-qemu-vga-widths.md). These are simulated displays. The notch, sensor response and physical touch require a handset check.
+
+### B151 on the handset, 2026-12-29
+
+The paired SD56 build `15d75c7d1` includes the compact status hints, digital layout and bottom button correction. Its signed bundle SHA-256 was `52d9b21be66580e39f256722bb08a89ed3c3d6865008c72f5ab8a0f0f0271992`. As for A150, the two builds matched and both failure cases went back to A150 in AAVMF. There was no deliberate failure on the handset.
+
+The wireless operation was submitted from A150 at 18:11:17 and confirmed B151 at 18:20:27 Tashkent time. The boot log (private Effector ring, SHA-256 `e1dba121a92888d9d81ff5033b092ae459ef207c8b05caf08a335a4f702cc512`) reports the 720×1650 panel, verified manifest `cf159ef84790c3e5`, FAT16 copies clean and equal, wm in front and PID 39 started at 10.270 s. WCN confirmed its keys at 14.491 s, card 2 became the default route at 15.433 s. Record 422 confirmed B with A fallback. Readback passed in 55,304 ms including 141 A150 files. Store versions 151 and 150 remained.
+
+A second ring (SHA-256 `9b05f8dea13a651185c4f05778e6262c1e4f1c157f805c666f345741f5607d79`) contains 5,450 fresh SC7A20 tilt reports over 110,120 ms. The health operation returned 0 on the same boot at 18:21 with USB still absent. The phone's physical appearance has not been verified for this revision.
