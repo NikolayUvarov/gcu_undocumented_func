@@ -1,6 +1,6 @@
 # 100005-MOB-0076 — POCO C40 status on both sides of the front camera
 
-**Type:** phone integration · **Owner:** MOB · **Priority:** P1 · **Status:** portrait observed in B30 (2026-12-17) · **Blocked by:** [100005-KRN-0408](100005-KRN-0408-the-pocos-fuel-gauge-in-init.md) and [PRT](requests-PRT.md#poco-c40-battery-status) for the live battery, [rotation and placement checks](100005-MOB-0077-panel-grid.md) · **Roadmap:** H / 100005 · **Constitution:** MC-3.3, MC-3.11, MC-12.1, MC-12.3
+**Type:** phone integration · **Owner:** MOB · **Priority:** P1 · **Status:** B151 missing charge confirmed (2026-12-29) · **Blocked by:** [100005-KRN-0408](100005-KRN-0408-the-pocos-fuel-gauge-in-init.md) and [PRT](requests-PRT.md#poco-c40-battery-status) for the live battery, [rotation and placement checks](100005-MOB-0077-panel-grid.md) · **Roadmap:** H / 100005 · **Constitution:** MC-3.3, MC-3.11, MC-12.1, MC-12.3
 
 ## Problem
 
