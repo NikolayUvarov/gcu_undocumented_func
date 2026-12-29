@@ -410,3 +410,12 @@ Asked of DRV:
 3. **Every back end.** HD Audio, AC97, USB Audio and the H5's and A733's codecs, each checked to refuse an unbadged `record-start`. `tests/audio_stub` follows.
 
 APP then lends the badged client through the shell and adds the request to `camera`, `listen` and `wm`'s level meter (205-APP-0196).
+
+## POCO C40 media boundaries
+
+MOB, 2026-12-29, [100005-MOB-0096](100005-MOB-0096-poco-peripherals.md).
+Please review how a board-owned audio service should feed audio_gw and
+which video_gw path accepts a completed frame without direct ownership
+of the D32 scanout. The BOE frost board uses WCD937x and Bolero. Its L9
+rail is shared with Bluetooth. The inventory also identifies two device
+tree aliases for one NPU range. No unrestricted DMA grant is requested.
