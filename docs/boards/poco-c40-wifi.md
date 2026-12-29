@@ -2478,3 +2478,45 @@ descriptor numbers on rejoin and ignores an old completion. A teardown
 failure must not falsely advertise a usable radio. On LEG9 92 driver
 cases and 23 station, 27 fullmac, 9 boot ABI and 24 Python cases
 passed. Radio removal and rejoin on the physical AP still need a run.
+
+### A148 after the reader repair, 2026-12-29
+
+On the paired BOE frost and the 16 GB replacement card, the LEG9
+reader comparison in MOB-0079 at a5ae51184 found 514 differing file
+sectors. Restoring just the two static files, without changing the
+loader, settings, slot A148 or slot B147, restored the missing WCN
+handoff on the next cold boot. The observations below are from the
+paired 2fc7aeb51 build. No update was staged during the test.
+
+- The boot log showed 15 platform nodes, the verified A148 manifest
+  d5342a08a06741c8, both BOOT FATs clean and equal, and the earlier LOG
+  dirty flag. VFS checked LOG and accepted it for writing. The store
+  kept 148 and 147 and still reported 5 corrupt records and 9 damaged
+  sectors. The shell started wm at 10.029 s.
+- USB networking was initially down. At 17.271 s WCN confirmed the peer
+  and both keys. At 17.482 s DHCP selected card 2. The agent reported
+  pinned TLS at 31.408 s. Card 0 first became the default at 640.987 s.
+  Thus the agent reached the server before USB networking came up.
+- At 15:24:14 Tashkent LEG9 stopped only the paired relay. VBUS was
+  still present. USB link fell at 694.975 s, card 2 became default
+  at 695.193 s and the agent reported pinned TLS again at 695.399 s.
+  With the relay stopped, three independent Effector log requests
+  returned the following results.
+
+| Tashkent | Ring bytes | Request to return, s |
+| --- | ---: | ---: |
+| 15:24:47 | 66,930 | 16.1 |
+| 15:25:13 | 68,146 | 17.2 |
+| 15:25:34 | 69,116 | 11.6 |
+
+After restarting the relay, link rose at 777.999 s. USB took priority
+at 778.534 s. Pinned TLS followed at 779.885 s. At 15:25:58 another
+request returned 72,547 bytes over USB. All six private logs share one
+boot ID and each extends the previous one. The final ring SHA-256 was
+`f11abd9024ddb11ec736e69af957be36b4f7952513e3e4f07b48c21e343fa227`.
+
+At 440.816 s WCN reported 43 missing acknowledgements among the first
+1,024 data completions. There was no logged station teardown during
+the handovers. That sample is not an application loss rate. The AP
+stayed available. Neither AP rejoin nor a wireless update follows from
+this test. The original cause of the on-card changes remains open.

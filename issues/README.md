@@ -284,7 +284,7 @@ Tracks work in parallel; open tracks can be taken now. Their codes, ranges, owne
 | [100005-MOB-0069](100005-MOB-0069-poco-panel-station.md) | POCO C40 touch and station in one signed slot | `MOB` | P1 | Wi-Fi log and USB recovery observed, same-boot touch and sustained Wi-Fi pending | H / 100005 |
 | [100005-MOB-0065](100005-MOB-0065-poco-station-service.md) | POCO C40 WCN station endpoint and boot order | `MOB` | P1 | A142 DHCP on first join, three returns to USB, physical AP loss open | H / 100005 |
 | [100005-MOB-0064](100005-MOB-0064-poco-enrolled-wcn.md) | POCO C40 optional WCN handoff on an enrolled card | `MOB` | P1 | Reviewed init grants and physical tests | H / 100005 |
-| [100005-MOB-0057](100005-MOB-0057-poco-station.md) | POCO C40 host-managed station behind wlanfm | `MOB` | P1 | A148 WCN inputs mismatch, USB working, AP rejoin open | H / 100005 |
+| [100005-MOB-0057](100005-MOB-0057-poco-station.md) | POCO C40 host-managed station behind wlanfm | `MOB` | P1 | A148 Wi-Fi and USB handover verified after file repair, AP rejoin open | H / 100005 |
 | [100005-MOB-0055](100005-MOB-0055-poco-discovery.md) | POCO C40 check-only discovery through Effector | `MOB` | P1 | Wi-Fi stale catalog refused, UPD refresh and restart checks pending | H / 100005 |
 | [100005-MOB-0048](100005-MOB-0048-poco-effector.md) | POCO C40 Effector startup on a Live volume and confirmation of a signed trial on persistent storage | `MOB` | P1 | A142 confirmed via USB, nine Wi-Fi logs, signed catalog pending | H / 100005 |
 | [100005-MOB-0071](100005-MOB-0071-poco-screen-sleep-and-touch.md) | POCO C40 screen-off aquarium pause, display insets and touch checks | `MOB` | P1 | 28 confirmed, touch navigation and sleep checks pending | H / 100005 |
