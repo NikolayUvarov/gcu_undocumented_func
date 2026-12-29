@@ -959,3 +959,76 @@ fn a_clean_volume_a_read_only_device_and_our_own_change_are_not_left_dirty() {
     v.create(&root, "d.txt", false, STAMP).unwrap();
     assert!(!v.left_dirty(), "our own change, not a last writer's");
 }
+
+#[test]
+fn mmc_disagreement_holds_even_a_clean_volume_and_survives_a_clean_chain_check() {
+    let base = formatted(4400);
+    let second = (1 + u16::from_le_bytes([base[22], base[23]]) as usize) * SECTOR;
+    for (a, b) in [(1, 0), (0, 1), (1, 2)] {
+        let mut data = base.clone();
+        data[SECTOR + 2 * 4180] ^= a;
+        data[second + 2 * 4180] ^= b;
+        let mut v = mounted(&data);
+        assert!(!v.left_dirty());
+        assert_eq!(v.check_mmc_copies(), fat::BootFats::Mismatch(4180));
+        assert!(v.held() && !v.writable());
+        // An unused entry is not a cross-link. A later chain scan cannot clear a mirror hold.
+        assert!(!v.check_at_mount().unwrap().spreads());
+        assert_eq!(v.create(&v.root(), "journal.new", false, STAMP), Err(Error::ReadOnly));
+        v.flush().unwrap();
+        assert_eq!(v.disk.writes, 0);
+        assert!(v.disk.medium == data);
+    }
+}
+
+#[test]
+fn mmc_both_clean_bits_matter_and_other_bits_are_not_masked() {
+    let data = formatted(4400);
+    let second = (1 + u16::from_le_bytes([data[22], data[23]]) as usize) * SECTOR;
+    for (first, other) in [(true, false), (false, true), (true, true)] {
+        let (mut bad, _) = cut_remove(data.clone(), 16);
+        if !first { bad[SECTOR + 3] |= 0x80; }
+        if !other { bad[second + 3] |= 0x80; }
+        let mut v = mounted(&bad);
+        assert_eq!(v.check_mmc_copies(), fat::BootFats::Dirty);
+        assert!(v.check_at_mount().unwrap().spreads());
+        assert!(v.held());
+        assert_eq!(v.disk.writes, 0);
+    }
+    let mut changed = data;
+    changed[second + 3] ^= 0x40;
+    assert_eq!(mounted(&changed).check_mmc_copies(), fat::BootFats::Mismatch(1));
+}
+
+#[test]
+fn mmc_never_accepts_a_short_table_or_incomplete_read() {
+    let data = formatted(4400);
+    let sectors = u16::from_le_bytes([data[22], data[23]]) as usize;
+    for at in [1, sectors, 1 + sectors, 2 * sectors] {
+        let mut v = mounted(&data);
+        v.disk.view.truncate(at * SECTOR);
+        assert_eq!(v.check_mmc_copies(), fat::BootFats::Unreadable);
+        assert!(v.held() && !v.writable());
+        assert_eq!(v.disk.writes, 0);
+    }
+    let mut short = data;
+    short[22] = 1;
+    assert_eq!(mounted(&short).check_mmc_copies(), fat::BootFats::Unreadable);
+}
+
+#[test]
+fn mmc_compares_entries_only_at_the_partition_offset() {
+    let mut data = formatted(4400);
+    let sectors = u16::from_le_bytes([data[22], data[23]]) as usize;
+    data[(1 + 2 * sectors) * SECTOR - 1] ^= 1;
+    let mut disk = vec![0x5a; 63 * SECTOR];
+    disk.extend(data);
+    let mut v = Volume::mount_at(Medium::new(disk), 63).ok().unwrap();
+    assert_eq!(v.check_mmc_copies(), fat::BootFats::Clean);
+    assert!(v.writable());
+    assert_eq!(v.disk.writes, 0);
+    v.create(&v.root(), "journal.new", false, STAMP).unwrap();
+    v.flush().unwrap();
+    assert!(v.disk.medium[..63 * SECTOR].iter().all(|&b| b == 0x5a));
+    assert_eq!(mounted(&formatted(128)).check_mmc_copies(), fat::BootFats::Ordinary);
+}

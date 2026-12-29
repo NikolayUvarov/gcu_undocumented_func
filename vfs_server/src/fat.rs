@@ -54,6 +54,9 @@ impl<S: Sectors> Sectors for &mut S {
 pub enum Error { NotFound, Exists, NotEmpty, Invalid, NoSpace, ReadOnly, Io, Name, NotDirectory, IsDirectory }
 pub type Result<T> = core::result::Result<T, Error>;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BootFats { Ordinary, Clean, Dirty, Mismatch(u32), Unreadable }
+
 /// Position of a 32-byte directory entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct At { pub lba: u32, pub offset: u16 }
@@ -327,6 +330,43 @@ impl<S: Sectors> Volume<S> {
         Ok(())
     }
 
+    // Only the boot volume on MMC, after identity capture and before the first change (100005-MOB-0095).
+    pub fn check_mmc_copies(&mut self) -> BootFats {
+        if self.bits != 16 || self.fats < 2 || !self.writable() { return BootFats::Ordinary; }
+        let result = self.compare_fat16().unwrap_or(BootFats::Unreadable);
+        if matches!(result, BootFats::Mismatch(_) | BootFats::Unreadable) { self.held = true; }
+        result
+    }
+
+    fn compare_fat16(&mut self) -> Option<BootFats> {
+        const RUN: u32 = 16;
+        let bytes = (self.clusters + 2) * 2;
+        let sectors = bytes.div_ceil(SECTOR as u32);
+        if sectors > self.fat_size { return None; }
+        let mut first = vec![0; RUN as usize * SECTOR];
+        let mut other = vec![0; first.len()];
+        let mut dirty = false;
+        for offset in (0..sectors).step_by(RUN as usize) {
+            let len = (sectors - offset).min(RUN) as usize * SECTOR;
+            let used = len.min(bytes as usize - offset as usize * SECTOR);
+            for copy in 0..self.fats {
+                let lba = self.fat_start.checked_add(copy.checked_mul(self.fat_size)?)?.checked_add(offset)?;
+                let buf = if copy == 0 { &mut first } else { &mut other };
+                if lba.checked_add((len / SECTOR) as u32 - 1)? as u64 >= self.disk.sectors() || !self.disk.read_run(lba, &mut buf[..len]) { return None; }
+                if offset == 0 {
+                    // A cut between clean-bit writes requires the full chain check even if the primary says clean.
+                    dirty |= buf[3] & 0x80 == 0;
+                    buf[3] |= 0x80;
+                }
+                if copy != 0 && first[..used] != other[..used] {
+                    let at = first[..used].iter().zip(&other).position(|(a, b)| a != b)?;
+                    return Some(BootFats::Mismatch((offset * SECTOR as u32 + at as u32) / 2));
+                }
+            }
+        }
+        Some(if dirty { BootFats::Dirty } else { BootFats::Clean })
+    }
+
     /// Whether the volume's last writer left it dirty: FAT16/32 on a writable device whose clean bit is clear, before
     /// any change of ours (000-KRN-0215).
     pub fn left_dirty(&mut self) -> bool {
@@ -339,7 +379,7 @@ impl<S: Sectors> Volume<S> {
     /// refused until another system repairs it. Lost clusters alone are never given out, so they hold nothing.
     pub fn check_at_mount(&mut self) -> Result<Report> {
         let report = self.check();
-        self.held = report.as_ref().map_or(true, |r| r.spreads());
+        self.held |= report.as_ref().map_or(true, |r| r.spreads());
         report
     }
 
