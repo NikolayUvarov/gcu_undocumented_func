@@ -51,12 +51,12 @@ pub const BEAMS: (u8, u8) = (0, 100);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Settings { pub motion: Motion, pub speed: u8, pub density: u8, pub brightness: u8, pub fps: u8, pub paused: bool, pub seed: Option<u32>, pub follow: Follow, pub show: Showtimes,
                       pub intelligence: bool, pub brain: Backend, pub brain_rate: u8, pub brain_budget: u16, pub water: bool, pub sand: bool,
-                      pub palette: Palette, pub fish_cap: Option<u8>, pub beams: u8, pub detail: Detail, pub steer: Steering, pub horizon: Horizon }
+                      pub palette: Palette, pub fish_cap: Option<u8>, pub beams: u8, pub detail: Detail, pub steer: Steering, pub always_swim: bool, pub horizon: Horizon }
 
 impl Default for Settings {
     fn default() -> Self { Self { motion: Motion::Aquarium, speed: 5, density: 3, brightness: 90, fps: 10, paused: false, seed: None, follow: Follow::Auto, show: SHOWTIMES, intelligence: false, brain: Backend::Cpu,
                                 brain_rate: brain::RATE, brain_budget: brain::BUDGET_US, water: true, sand: true, palette: Palette::Bright, fish_cap: None, beams: BEAMS.1,
-                                detail: Detail::Normal, steer: Steering::Off, horizon: Horizon::Screen } }
+                                detail: Detail::Normal, steer: Steering::Off, always_swim: true, horizon: Horizon::Screen } }
 }
 
 /// Showcase's times within their bounds.
@@ -105,6 +105,7 @@ impl Aquarium {
         let grid = Grid::new(cols, rows)?;
         let mut a = Aquarium { settings, seed, world, grid, carry: 0, dropped_ms: 0, frames: 0, refused: None, told: (0, None), brain: Brain::default(), model: None, clock: still,
                                told_mind: None, budget, drawn: 0, tilt: None, corner: None, told_tilt: (TiltState::Off, 0), level: tilt::Level::default(), wide: None };
+        a.world.always_swim = settings.always_swim;
         a.world.times = bounded(settings.show);
         a.world.set_cap(settings.fish_cap);
         a.refused = a.world.set_follow(settings.follow).err();
@@ -158,6 +159,7 @@ impl Aquarium {
         (self.world.speed, self.world.density) = (settings.speed.min(SPEED.1), settings.density.clamp(DENSITY.0, DENSITY.1));
         // the shrimp counted again from none when the tilt steers again
         if settings.steer != Steering::Off && self.settings.steer == Steering::Off { self.world.caught = 0; }
+        self.world.always_swim = settings.always_swim;
         self.settings = settings;
         self.world.steer(self.want());
         self.think_or_not();

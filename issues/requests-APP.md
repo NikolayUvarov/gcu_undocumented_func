@@ -567,3 +567,7 @@ The x86 wm group on `a9a6b27dc` passed all 91 menu actions but returned a
 456-byte excess in the kernel heap after close-all. Please coordinate
 with [KRN](requests-KRN.md) on attribution before landing. This was absent
 in eight isolated wm cycles. See the [issue](100005-MOB-0097-poco-desktop.md).
+
+### 2026-12-30 — Review continuous swimming on the POCO desktop
+
+Please review [100005-MOB-0098](100005-MOB-0098-continuous-steering.md) on `codex/100005-MOB-0098-continuous-steering` as a follow-up to the delegated mobile interface work. It adds an opt-out for continuous swimming in the two tilt-controlled modes.

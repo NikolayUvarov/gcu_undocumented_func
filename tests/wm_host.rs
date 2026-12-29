@@ -1133,6 +1133,15 @@ fn the_aquarium_is_configured_drawn_under_the_information_and_freed() {
     }
     // The tilt (100005-APP-0206): off when missing, each base read and written back, a wrong one named.
     assert_eq!(d.steer, aquarium::Steering::Off);
+    assert!(d.always_swim && Config::parse("aquarium-steer = tilt-forward").0.aquarium.always_swim);
+    for (word, on) in [("off", false), ("on", true)] {
+        let (c, problems) = Config::parse(&format!("aquarium-always-swim = {}", word));
+        assert!(problems.is_empty());
+        assert_eq!(c.aquarium.always_swim, on);
+        assert_eq!(Config::parse(&c.format()), (c, Vec::new()));
+    }
+    let (c, problems) = Config::parse("aquarium-always-swim = fast");
+    assert!(c.aquarium.always_swim && problems.len() == 1);
     for steer in aquarium::Steering::ALL {
         let (c, problems) = Config::parse(&format!("aquarium-steer = {}", steer.name()));
         assert!(problems.is_empty(), "{:?}", problems);
@@ -1310,7 +1319,7 @@ fn the_aquarium_is_configured_drawn_under_the_information_and_freed() {
     // The fish's intelligence (000-APP-0174) and the tilt on the motion's page, the colours and the workload on the
     // picture's; each key of its own.
     use settings::{row_count, COLOUR_ROWS, HORIZON_ROW, MIND_ROW, MIND_ROWS, ROWS, STEER_ROW, STEER_ROWS, WATER_ROW, WORK_ROW, WORK_ROWS};
-    assert_eq!((row_count(&travel, PICTURE), row_count(&travel, TIME), row_count(&travel, MOTION), row_count(&Config::default(), MOTION)), (10, 12, 10, 2));
+    assert_eq!((row_count(&travel, PICTURE), row_count(&travel, TIME), row_count(&travel, MOTION), row_count(&Config::default(), MOTION)), (10, 12, 11, 2));
     let rows = s.rows(&travel);
     assert_eq!(rows.len(), ROWS.len() + COLOUR_ROWS.len() + MIND_ROWS.len() + WORK_ROWS.len() + STEER_ROWS.len() + 1);
     assert_eq!(rows[MIND_ROW..WORK_ROW].iter().map(|r| r.0).collect::<Vec<_>>(), MIND_ROWS);
@@ -1341,6 +1350,14 @@ fn the_aquarium_is_configured_drawn_under_the_information_and_freed() {
     s.tilt = false;
     let Outcome::Changed(screen) = s.key(key(KEY_LEFT), &level) else { panic!("horizon back") };
     assert_eq!(screen.aquarium, travel.aquarium);
+    s.key(key(KEY_UP), &travel);
+    assert_eq!((s.row, settings::row_name(&travel, s.row)), (settings::SWIM_ROW, "Always swim"));
+    assert!(s.rows(&travel)[s.row].1.starts_with("[x]"));
+    let Outcome::Changed(stops) = s.key(key(KEY_RIGHT), &travel) else { panic!("scheduled stops") };
+    assert_eq!(stops.aquarium, aquarium::Settings { always_swim: false, ..travel.aquarium });
+    assert!(s.rows(&stops)[s.row].1.starts_with("[ ]"));
+    let Outcome::Changed(swim) = s.key(key(KEY_LEFT), &stops) else { panic!("continuous swimming") };
+    assert_eq!(swim, travel);
     // The tilt (100005-APP-0206): off, then forward and back, the others kept; no sensor said.
     s.key(key(KEY_UP), &travel);
     assert_eq!((s.row, settings::row_name(&travel, s.row)), (STEER_ROW, "Steering"));

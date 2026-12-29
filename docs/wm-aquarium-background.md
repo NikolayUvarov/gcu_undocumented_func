@@ -111,7 +111,13 @@ transport are not runtime prerequisites for this background.
   - **`fish-eye`.** The fish followed swims where the tilt steers it, at its
     cruise. Its climb stays within its own (about 24°), above the sand, below
     the water's top and within 15 units of the reef's path.
-  - **`travel`.** The camera keeps its schedule along the reef. The tilt turns
+  - **Always swim** (`aquarium-always-swim = on | off`, default `on`, 100005-MOB-0098)
+    sits below **Steering** on **Motion**. Once the sensor reports, the fish keeps
+    thrust through turns and the travel camera passes anemones without stops.
+    A stale sample centres the controls. Uncheck to restore normal effort and
+    scheduled stops. Manual pause, camera speed zero, screen sleep and automatic
+    Showcase stops still apply.
+  - **`travel`.** The tilt turns
     it up to 60° either way, which moves it across the reef within 6 units of
     the path, and raises or lowers it.
   - **Eating and the count.** A shrimp the fish's mouth or the camera's eye
