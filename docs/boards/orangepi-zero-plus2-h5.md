@@ -1,6 +1,6 @@
 # Orange Pi Zero Plus 2 (H5): what runs under MIND Core, and how to work with it
 
-**Status:** MIND Core boots, updates itself through Effector and runs its Wi-Fi, screen, sound and IR receiver on this board (2026-12-17). This page gathers what MOB learned on it from 2026-11-29 to 2026-12-13 ([100004-MOB-0082](../../issues-done/100004-MOB-0082-the-boards-knowledge.done)). **Main task:** [100004](../../issues/100004-two-allwinner-boards-before-the-phone.md) · **Profile:** [aarch64-orangepi-zero-plus2](../profile/aarch64-orangepi-zero-plus2/README.md) (its guarantees and their limits) · **First boot step by step:** [allwinner-first-boot.md](allwinner-first-boot.md) · **The Zero 3:** [orangepi-zero3-h618.md](orangepi-zero3-h618.md)
+**Status:** MIND Core boots, updates itself through Effector and runs its Wi-Fi, screen, sound and IR receiver on this board (2026-12-17). This page gathers what MOB learned on it from 2026-11-29 to 2026-12-29 ([100004-MOB-0082](../../issues-done/100004-MOB-0082-the-boards-knowledge.done)). **Main task:** [100004](../../issues/100004-two-allwinner-boards-before-the-phone.md) · **Profile:** [aarch64-orangepi-zero-plus2](../profile/aarch64-orangepi-zero-plus2/README.md) (its guarantees and their limits) · **First boot step by step:** [allwinner-first-boot.md](allwinner-first-boot.md) · **The Zero 3:** [orangepi-zero3-h618.md](orangepi-zero3-h618.md)
 
 **Scope (MC-12.1).** Everything here is one board, the maintainer's, with its expansion board, its card and its firmware. A run is evidence for the build it names. "main" below means a release built from a commit of `main`; a run of a branch or a `fast-test` card says so, and is not evidence for `main`. Chip-level facts (registers, values, sequences) are in [hwdocs/allwinner-h5.md](../../hwdocs/allwinner-h5.md), [hwdocs/allwinner-common-blocks.md](../../hwdocs/allwinner-common-blocks.md), [hwdocs/allwinner-de2-de33-hdmi.md](../../hwdocs/allwinner-de2-de33-hdmi.md) and [hwdocs/bcm43430-ap6212a.md](../../hwdocs/bcm43430-ap6212a.md). How the bench is worked is in [knowledge/24](../../knowledge/24-allwinner-boards-bench-methods.md).
 
@@ -11,7 +11,7 @@
 | Board | Orange Pi Zero Plus 2, silkscreen "Orange Pi2 Rev1.0", with the Orange Pi Zero expansion board on its 13-pin header | [100004-MOB-0002](../../issues-done/100004-MOB-0002-the-first-boot-on-the-h5.done) |
 | SoC | Allwinner H5, 4 × Cortex-A53; TF-A prints `Detected Allwinner H5 SoC (1718)` | the console, 2026-12-13 (MOB-0002) |
 | Memory | 512 MiB DDR3 at 0x40000000 | U-Boot's `bdinfo` (DRAM size 0x20000000) |
-| Firmware on the card | U-Boot 2026.10 (built Oct 05 2026) with TF-A BL31 v2.15.0, at 8 KiB of the card; pinned in `scripts/boards.toml` | the banners, 2026-12-13 |
+| Firmware on the card | U-Boot 2026.10 (built Oct 05 2026) with TF-A BL31 v2.15.0, at 8 KiB of the card. The current pin in `scripts/boards.toml` enables TWI0 and differs from the installed tree | the banners, 2026-12-13 |
 | Card | 32 GB SDHC, MID 0x28, OEM "BE", 62 535 680 sectors; last written 2026-12-02 from `fast-test` 7a0af44dc with `--keep-settings` | MOB-0002; [100004-LNK-0057](../../issues/100004-LNK-0057-a-boards-card-keeps-its-agent.md) |
 | Console | UART0 on the 3-pin header, an FTDI FT232R set to 3.3 V, on LEG9's COM16, 115200 8N1 | MOB-0002, [100004-MOB-0004](../../issues/100004-MOB-0004-effector-to-the-boards-over-their-uart.md) |
 | Network | Wi-Fi only (the AP6212A), joined to the maintainer's access point on channel 8 | [100004-MOB-0022](../../issues/100004-MOB-0022-the-h5s-wi-fi-fast-enough-for-a-release.md) |
@@ -41,7 +41,7 @@
 | Watchdog, reboot | the A31's watchdog at 0x01C20CA0 | armed by the kernel at 16 s, fed by the tick; armed at 0.5 s before PSCI `SYSTEM_RESET` ([100004-PRT-0015](../../issues/100004-PRT-0015-the-allwinner-socs-watchdog.md), [PRT-0020](../../issues-done/100004-PRT-0020-the-watchdog-backs-a-reboot.done)) | main + `watchdog-test`, 2026-12-13: the board restarted 16.0 s after every CPU stopped, then fell back to its confirmed slot; a reboot reached the SPL 0.56 s after `REBOOT VIA PSCI` | a board stopped in U-Boot needs a power cut |
 | LEDs | green power on PL10, red status on PA17 | U-Boot lights both; the kernel flips PA17 every second with its tick ([100004-PRT-0019](../../issues/100004-PRT-0019-the-status-led-blinks-with-the-tick.md)) | the maintainer saw it blink, 2026-11-29 (`fast-test` cards) | the LED seen still when the kernel stops |
 | Device key, entropy | no RNDR | the loader's seed file `MIND/RANDOM`; the device key kept on the card, not sealed (no TPM) | 2026-12-03 (branch): `NO TPM: THE DEVICE KEY IS KEPT ON DISK, NOT SEALED` | — |
-| I2C | TWI0 on header pins 3 and 5, disabled in the tree | `sunxi_i2c` has the H5's profile ([100004-KRN-0366](../../issues/100004-KRN-0366-the-allwinner-boards-i2c-buses-in-init.md)); the firmware that enables `i2c0` (`f7111a26…`) is pinned but not on the card | nothing run | a new card; a sensor on the header ([100004-MOB-0006](../../issues/100004-MOB-0006-i2c-and-the-h5s-sensors.md)) |
+| I2C | TWI0 on header pins 3 and 5, disabled in the tree | `sunxi_i2c` has the H5's profile ([100004-KRN-0366](../../issues/100004-KRN-0366-the-allwinner-boards-i2c-buses-in-init.md)); the firmware that enables `i2c0` (`f7111a26…`) is pinned but not on the card | boot 117 refused the disabled node. [Two firmware trees tested on host](../../hwdocs/gy-521.md#h5-firmware-trees-on-the-host-2026-12-29) | boot with TWI0 enabled and check a sensor on the header ([100004-MOB-0006](../../issues/100004-MOB-0006-i2c-and-the-h5s-sensors.md)) |
 | SPI1, thermal sensor | SPI1 disabled, shares pins with UART3; THS at 0x01C25000 | none | nothing run | [100004-MOB-0035](../../issues/100004-MOB-0035-spi-on-the-boards-and-the-zero-3s-nor-read-only.md); the THS binding ([100004-KRN-0371](../../issues/100004-KRN-0371-the-zero-3s-thermal-sensor-in-init.md)) |
 
 ## What was measured on it
@@ -75,8 +75,8 @@ On `main` 7ffb81e37, 2026-12-13 (`kbench --quick` and `bench --quick` on the con
 - A controlled left/right check of the sound, and a listening run after APP-0165 (DRV-0123).
 - IR keys mapped and delivered; the volume keys (DRV-0124).
 - The eMMC in `init` (KRN-0379); any eMMC write (MOB-0005).
-- A USB device in the expansion board's sockets on `main` (MOB-0019); the micro-USB as OTG or gadget (MOB-0038).
-- Bluetooth; I2C on the header (needs a new card); SPI1; the thermal sensor.
+- Direct OHCI input with both expansion sockets populated on `main` (MOB-0019); the micro-USB as OTG or gadget (MOB-0038).
+- Bluetooth; I2C on the header (needs an enabled TWI0 node); SPI1; the thermal sensor.
 - Wi-Fi on a weak link and under long load; the frame ring (MOB-0022). A cold power-on start of the current Wi-Fi driver is not recorded.
 - Remote power for the bench ([100004-MOB-0009](../../issues/100004-MOB-0009-the-benchs-power-switched-by-agents.md)): a board stopped in U-Boot or on a bad card needs the maintainer.
 
@@ -125,6 +125,8 @@ Boot 117 ran the complete `77b510159` release 202612291559 in slot A.
 U-Boot saw three devices including the root on usb@1c1c000, two on
 usb@1c1d000. The kernel halted both EHCIs and reset their companions.
 MIND saw the same hub and digitizer on EHCI 1 and the modem on EHCI 2.
+A temporary USB driver then [reported five modem interfaces](../../hwdocs/quectel-ec25.md#expansion-hci3-2026-12-29)
+before returning to the release driver. The boot log records no graphics output.
 At 3.386 s the driver selected report 21 with 800×480 logical range.
 TWI0 was disabled in the installed tree. Changing an OS slot does not
 replace U-Boot. See the [boot record](../profile/aarch64-orangepi-zero-plus2/evidence.md#boot-117-on-2026-12-29).
