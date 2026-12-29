@@ -1,6 +1,6 @@
 # 100004-MOB-0006 — The I2C controller (TWI) and sensors on the H5's header
 
-**Type:** driver (the phone's own chip) · **Owner:** `MOB` · **Priority:** P3 · **Status:** in progress (2026-12-13: the bus service and `i2c.wit` 1.0, host tests) · **Blocked by:** [100004-MOB-0002](../issues-done/100004-MOB-0002-the-first-boot-on-the-h5.done); the sensors at hand (the handoff names an MPU-6050 and a QMC5883L; which are wired is the maintainer's) · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md); [100000](100000-a-phone-the-pinephone-first.md), stage 2 (the touchscreen and the sensors are on I2C) · **Constitution:** MC-2.3, MC-12.1
+**Type:** driver (the phone's own chip) · **Owner:** `MOB` · **Priority:** P3 · **Status:** in progress (2026-12-29, GY-521 bench client) · **Blocked by:** enabled TWI0 in the boot tree and [KRN's opt-in grant](requests-KRN.md#h5-gy-521-bench-client) · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md); [100000](100000-a-phone-the-pinephone-first.md), stage 2 (the touchscreen and the sensors are on I2C) · **Constitution:** MC-2.3, MC-12.1
 
 ## Problem
 
@@ -58,9 +58,31 @@ At the maintainer's word of 2026-12-13, modules for the boards' headers (a gyros
   - the scan's probe at each address;
   - each refusal of a `read` badge, touching no register (100004-KRN-0366's condition 2).
 
-init's binding on both boards is [100004-KRN-0366](100004-KRN-0366-the-allwinner-boards-i2c-buses-in-init.md), delegated to MOB. No board has run any of this yet (MC-12.1).
+init's binding on both boards is [100004-KRN-0366](100004-KRN-0366-the-allwinner-boards-i2c-buses-in-init.md), delegated to MOB. At this stage there was no board run (MC-12.1).
 
 ## Progress (2026-12-13): the Zero 3's R_I2C on the board
 
 - **On the Zero 3,** release `202612130721` (`72f0b75d44a7`; [evidence](../docs/profile/aarch64-orangepi-zero3/evidence.md)), `sunxi_i2c` found R_I2C idle as U-Boot left it (STATUS 0xF8, SDA and SCL high), reset it, and served `axp_pmic`'s reads. After a reboot it found the controller idle again.
 - **The H5's header bus** waits for the card. U-Boot's tree now sets TWI0 okay (`tree-enable` gains `i2c0`; the new u-boot-sunxi-with-spl.bin is f7111a26…). The maintainer writes that card. Until then init refuses the H5's bus with one line, and no scan has run.
+
+## Progress (2026-12-29)
+
+The owner has a GY-521. The glass uses its USB adapter and the EC25
+uses USB. Neither is a device on TWI0.
+
+- `gy521/` is a one-shot client for the selected 0x68 configuration.
+  [Register sources and limitations](../hwdocs/gy-521.md).
+  `sunxi_i2c` constrains the dedicated badge to the H5 bus, address and
+  four register operations, including the two power values.
+- Build the client separately in `gy521/` with
+  `cargo build --locked --release --target aarch64-unknown-none-softfloat`.
+  It awaits [a KRN grant](requests-KRN.md#h5-gy-521-bench-client).
+  The default image does not launch it.
+- The cached firmware selected by `scripts/boards.toml`, H5 s9,
+  SHA-256 `f7111a26fdba0656b6597037a980835720fc52217ec131d8aea51ff2c5962a6a`,
+  has TWI0 okay in its build tree. Running the build's `scripts/dtc/dtc -q
+  -I dtb -O dts u-boot.dtb` shows clock 0x3b, reset 0x2e and
+  `status = "okay"` at `i2c@1c2ac00`. An A/B system release does not
+  install that firmware.
+- Still required on hardware: idle header scan, identity, moving samples,
+  power restoration and a denied out-of-scope call. No sensor is attached.
