@@ -184,3 +184,20 @@ The old host-only tables are historical evidence, not current absence claims.
 | 202612130915, 202612130933 | exact `main` 7ffb81e37, kernel built with `watchdog-test` | the trial stopped before init at 09:40:36.849; `U-Boot SPL` again at 09:40:52.893 (16.0 s); `SLOT B NOT CONFIRMED, NO TRIES LEFT`; slot A's release back (PRT-0015) |
 
 The console's capture also holds U-Boot's `gpio: pin PA9 (gpio 9) value is 1` after the two LEDs' lines (MOB-0017), its `usb start` over `usb@1c1a000`, `usb@1c1c000` and `usb@1c1d000` with their OHCIs (MOB-0019), and the kernel's `ENTERED AT EL2` (PRT-0014). What these runs did not show: a USB device in either expansion port, a remote's key reaching a program, sound heard, the picture judged for tearing, the status LED seen still: they need the maintainer at the board.
+
+## H5 clock observations
+
+- **2026-12-13, configuration above**, release 202612130843, main `7ffb81e37`, slot B.
+  Bench archive `boot0110.log`, SHA-256 `ba8a98b153e7f0b66a64a1270cb3736e1b80a714fc2149a51a875f0b7ec0b5f9`.
+  At 0.138 s the RTC reported the previously selected 32768 Hz crystal, at 0.162 s it held
+  08:53:33 UTC and at 38.167 s `timed` set 08:54:12 UTC (+305 ms, four of four agreed,
+  one by NTS). This was a warm start with a valid calendar.
+- **Read out on 2026-12-29**, the same H5, slot B release 202612130947, bench branch
+  `5d56be108`. Boot log prefix (2 MiB), SHA-256
+  `c1f3a685d3546ce533bb0f6d7108a81a19109bacd2ea019990aca11850c3bdee`.
+  The crystal passed the selection check (984 ms). There was no valid calendar.
+  Six DNS timeouts at 84.268–99.286 s left the time service without a usable server.
+  The serial log (SHA-256 `cfa92303a52979c1a7f9e67f5b4c38608d5ee9b5a10b3a59d39db47ee7186344`)
+  still showed that condition at 953381.657 s uptime. The operator set UTC through
+  UART0 at 15:16:05 UTC and Effector was back by 15:16:34 UTC without restarting.
+  This recovery used a trusted local clock. It does not establish unaided cold boot.
