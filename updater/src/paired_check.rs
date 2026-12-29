@@ -1,7 +1,7 @@
-// Bench-only observation of the two pins seen before the B149 update, after confirmation and before trim.
+// Bench-only observation of the two pins seen before the A150 update, after confirmation and before trim.
 use super::*;
 
-const TARGETS: [(u32, u64); 2] = [(125, 147), (126, 148)];
+const TARGETS: [(u32, u64); 2] = [(126, 148), (127, 149)];
 const LIMIT_MS: usize = 90_000;
 
 fn release_files(u: &Updater, root: &Cid, version: u64) -> Result<([u8; 32], Vec<release::File>), Error> {
@@ -53,7 +53,7 @@ fn fallback(u: &Updater, until: usize) -> Result<(), Error> {
     if !boot_signed(&keys, &manifest, &sig) { return Err(Error::Signature); }
     let digest = mind::sha256::digest(&manifest);
     let channel = u.kept(slot, Some(digest), parser.endpoint()).ok_or(Error::Digest)?;
-    if channel.version != 148 { return Err(Error::Digest); }
+    if channel.version != 149 { return Err(Error::Digest); }
     let files = slot_files(&manifest, parser.endpoint())?;
     drop(parser);
     let mut total = 0u64;
