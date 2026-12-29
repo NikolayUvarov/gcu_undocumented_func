@@ -258,6 +258,16 @@ not identify every individual packet. Missing evidence leaves the path
 unverified, even after a successful installation. Never submit again
 just to recover a missing observation.
 
+On a JR510 boot with no USB reset or link transition, the gadget may
+emit no link event. Keep the original ring through at least the first
+minute. The operator also understands the [B149 startup chain](../../docs/boards/poco-c40-station.md#b149-with-usb-unplugged-2026-12-29).
+It requires a verified launch, matching service starts and process IDs,
+the USB-off handoff, ACM startup and card 0 ready. Each completed minute
+must show sends with the link down and zero taken, refused or unanswered
+frames on card 0. Missing evidence, a service restart or a conflicting
+route invalidates this observation. The normal station checks still apply.
+The boot chain cannot establish physical cable removal on its own.
+
 ### Independent POCO receiver record
 
 Use `python3 -B tools/jr510_uboot/poco_power.py RECORD --firmware BUILD --board UNIT`

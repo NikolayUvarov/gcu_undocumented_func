@@ -200,6 +200,52 @@ class Update(unittest.TestCase):
         with self.assertRaises(ValueError):
             ota.check_route(log, "usb")
 
+    def test_unplugged_boot_without_a_link_transition_needs_the_whole_first_minute(self):
+        launch = b"[ 0.020] init(1) [INIT] LAUNCH: MANIFEST 1111111111111111 KEY x VERIFIED, 63 IMAGES CHECKED; SLOT A ON TRIAL"
+        relay = b"[ 0.060] init(1) [INIT] JR510 DWC2 NODE 9 FOR USB ETHERNET, LINK OFF"
+        serial = b"[ 0.070] init(1) [INIT] STARTED usb_serial PID=9"
+        header, _, keys, lease, route, heartbeat = WIFI.splitlines()
+        radio = b"[ 1.124] init(1) [INIT] STARTED wcn_wifi PID=13"
+        stack = b"[ 2.300] init(1) [INIT] STARTED netstack PID=19"
+        card = b"[ 2.340] netstack(19) [NETSTACK] CARD 0 READY, WAITING FOR DHCP"
+        tally = (b"[ 60.001] netstack(19) [NETSTACK] CARD 0 IN THE LAST MINUTE: "
+                 b"0 FRAMES TAKEN, 0 REFUSED, 0 UNANSWERED, 6 WITH THE LINK DOWN, "
+                 b"0 VISITS PASSED OVER (2000 MS IN 5 S), 30 MS CARD IPC, 12 MS INTERFACE")
+        lines = [launch, relay, serial, header, radio, stack, card, keys, lease, route, heartbeat, tally]
+        log = b"\n".join(lines)
+        longer = log + b"\n" + tally.replace(b"60.001", b"120.300")
+        ota.check_route(log, "wifi", trial=True)
+        ota.check_route(longer, "wifi")
+        ota.check_route(longer, "wifi", trial=True)
+        with self.assertRaises(ValueError):
+            ota.check_route(log, "usb")
+        for i in range(len(lines)):
+            with self.subTest(missing=i), self.assertRaises(ValueError):
+                ota.check_route(b"\n".join(lines[:i] + lines[i+1:]), "wifi", trial=True)
+        for old, new in ((b"init(1)", b"init(2)"), (b"PID=9", b"PID=3"), (b"usb_serial(9)", b"shell(9)"),
+                         (b"netstack(19)", b"netstack(2)"), (b"wcn_wifi(13)", b"wcn_wifi(12)"),
+                         (b"60.001", b"59.999"), (b"LINK OFF", b"LINK ON"), (b"6 WITH", b"0 WITH"),
+                         (b"0 FRAMES", b"1 FRAMES"), (b"0 REFUSED", b"1 REFUSED"), (b"0 UNANSWERED", b"1 UNANSWERED"),
+                         (b"DEFAULT ROUTE: CARD 2", b"DEFAULT ROUTE: CARD 0"), (b"MS INTERFACE", b"MS INTER")):
+            with self.subTest(rejected=old), self.assertRaises(ValueError):
+                ota.check_route(longer.replace(old, new, 1), "wifi", trial=True)
+        for event in (b"usb_serial(9) [USB_NET] JR510 ACM ETHERNET V1",
+                      b"usb_serial(9) [USB_NET] LINK true TX=1 RX=0 DROP=0",
+                      b"init(1) [INIT] usb_serial RESTARTED PID=23", b"init(1) [INIT] netstack PID=19 EXITED",
+                      b"netstack(19) [NETSTACK] CARD 0 LINK UP, WAITING FOR DHCP",
+                      b"netstack(19) [NETSTACK] DEFAULT ROUTE: CARD 0",
+                      b"netstack(19) [NETSTACK] DHCP lease ON CARD 0"):
+            for index, at in ((9, b"13.000"), (11, b"30.000")):
+                with self.subTest(event=event, index=index), self.assertRaises(ValueError):
+                    ota.check_route(b"\n".join(lines[:index] + [b"[ " + at + b"] " + event] + lines[index:]), "wifi", trial=True)
+        for bad in (longer.replace(tally + b"\n", b""), longer.replace(b"120.300", b"180.300"),
+                    longer.replace(b"120.300", b"60.300"), longer.replace(b"120.300] netstack(19)", b"120.300] netstack(12)"),
+                    longer.replace(b"120.300] netstack(19)", b"120.300] shell(19)"),
+                    longer.replace(b"60.001", b"61.001").replace(b"120.300", b"61.000"),
+                    log + b"\n[ 62.124] init(1) [INIT] STARTED wcn_wifi PID=23"):
+            with self.assertRaises(ValueError):
+                ota.check_route(bad, "wifi")
+
     def test_wireless_route_expires_before_the_next_default_is_logged(self):
         keys, lease, route = WIFI.splitlines()[2:5]
         for event in (b"netstack(19) [NETSTACK] CARD 2 LEASE OF 192.0.2.2 ENDED AFTER 20 S, ITS LINK UP",

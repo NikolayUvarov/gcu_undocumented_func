@@ -87,6 +87,68 @@ def card_unavailable(event, index):
          b"HAS NO LEASE", b"LEASE OF ", b"LINK UP, OUT OF USE"))
 
 
+ROUTE_LINE = re.compile(rb"\[ *([0-9]+)\.([0-9]+)\] ([a-z_]+)\(([0-9]+)\) \[([A-Z_]+)\] (.*)")
+ROUTE_OWNER = {b"USB_NET": b"usb_serial", b"NETSTACK": b"netstack", b"WCN_WIFI": b"wcn_wifi",
+               b"WLAN": b"wlan", b"INIT": b"init"}
+USB_MINUTE = re.compile(
+    rb"CARD 0 IN THE LAST MINUTE: 0 FRAMES TAKEN, 0 REFUSED, 0 UNANSWERED, [1-9][0-9]{0,19} WITH THE LINK DOWN, "
+    rb"[0-9]+ VISITS PASSED OVER \([0-9]+ MS IN [0-9]+ S\), [0-9]+ MS CARD IPC, [0-9]+ MS INTERFACE")
+
+
+def initial_usb_down(log):
+    """JR510 logs USB transitions. Require independent evidence for a boot that had none."""
+    pids = {b"init": b"1"}
+    launched = off = gadget = ready = False
+    last = minute = 0
+    for line in log.splitlines():
+        msg = ROUTE_LINE.fullmatch(line)
+        if not msg or msg[5] not in ROUTE_OWNER:
+            if b"[USB_NET]" in line or b"[NETSTACK] CARD 0" in line:
+                return False
+            continue
+        if len(msg[1]) > 12 or len(msg[2]) > 3:
+            return False
+        now = int(msg[1]) * 1000 + int(msg[2].ljust(3, b"0"))
+        owner, pid, tag, event = msg[3], msg[4], msg[5], msg[6]
+        if now < last or ROUTE_OWNER[tag] != owner or pids.get(owner) != pid:
+            return False
+        last = now
+        if tag == b"INIT":
+            if event.startswith(b"LAUNCH: MANIFEST "):
+                if launched or not re.fullmatch(rb"LAUNCH: MANIFEST [0-9a-f]{16} .* VERIFIED, .*; SLOT [AB]( ON TRIAL)?", event):
+                    return False
+                launched = True
+            elif event.startswith(b"JR510 DWC2 NODE "):
+                if off or not launched or not re.fullmatch(rb"JR510 DWC2 NODE [0-9]+ FOR USB ETHERNET, LINK OFF", event):
+                    return False
+                off = True
+            elif re.search(rb"\b(usb_serial|netstack|wcn_wifi|wlan)\b", event):
+                start = re.fullmatch(rb"STARTED (usb_serial|netstack|wcn_wifi|wlan) PID=([1-9][0-9]*)", event)
+                if not off or not start or start[1] in pids or start[2] in pids.values():
+                    return False
+                pids[start[1]] = start[2]
+            elif event.startswith(b"TRIAL BOOT CONFIRMED:") and not ready:
+                return False
+        elif tag == b"USB_NET":
+            if gadget or event != b"JR510 ACM ETHERNET V1":
+                return False
+            gadget = True
+        elif tag == b"NETSTACK":
+            if event == b"CARD 0 READY, WAITING FOR DHCP":
+                if ready or not gadget or now >= 60_000:
+                    return False
+                ready = True
+            elif event.startswith(b"CARD 0 IN THE LAST MINUTE:"):
+                if not ready or now // 60_000 != minute + 1 or not USB_MINUTE.fullmatch(event):
+                    return False
+                minute += 1
+            elif event.startswith(b"CARD 0 ") or event.endswith(b" ON CARD 0"):
+                return False
+            elif event.startswith(b"DEFAULT ROUTE: ") and (not ready or event != b"DEFAULT ROUTE: CARD 2"):
+                return False
+    return minute > 0 and minute == last // 60_000
+
+
 def check_route(log, via, trial=False):
     if via is None:
         return
@@ -100,16 +162,15 @@ def check_route(log, via, trial=False):
             return False
         return usb == b"true" if via == "usb" else usb == b"false" and radio and leased
 
-    owners = {b"USB_NET": b"usb_serial", b"NETSTACK": b"netstack", b"WCN_WIFI": b"wcn_wifi",
-              b"WLAN": b"wlan", b"INIT": b"init"}
+    steady = via == "wifi" and b"[USB_NET] LINK " not in log and initial_usb_down(log)
     for line in log.splitlines():
-        msg = re.fullmatch(rb"\[ *[0-9]+\.[0-9]+\] ([a-z_]+)\([0-9]+\) \[([A-Z_]+)\] (.*)", line)
-        if not msg or owners.get(msg[2]) != msg[1]:
+        msg = ROUTE_LINE.fullmatch(line)
+        if not msg or ROUTE_OWNER.get(msg[5]) != msg[3]:
             continue
-        source, event = msg[2], msg[3]
+        source, event = msg[5], msg[6]
         if source == b"USB_NET":
             if event == b"JR510 ACM ETHERNET V1":
-                wired, usb, route = True, None, None
+                wired, usb, route = True, b"false" if steady else None, None
             elif event.startswith(b"LINK "):
                 link = re.fullmatch(rb"LINK (true|false) TX=\d+ RX=\d+ DROP=\d+", event)
                 require(link, "malformed USB link observation")
