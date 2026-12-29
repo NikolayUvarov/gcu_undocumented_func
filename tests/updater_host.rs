@@ -591,3 +591,24 @@ fn only_an_incomplete_pin_after_reuse_reads_the_slot_again() {
     });
     assert_eq!((calls, reads, result), (1, vec![0, 1], Err("manifest mismatch")));
 }
+
+#[path = "../updater/src/paired_slot.rs"]
+mod paired_slot;
+
+#[test]
+fn paired_readback_requires_the_newer_confirmed_record_and_opposite_fallback() {
+    use paired_slot::confirmed_pair;
+    for (active, fallback) in [(b'A', b'B'), (b'B', b'A')] {
+        let old = Some(rec(400, fallback, active, 0, true));
+        let right = Some(rec(401, active, fallback, 0, true));
+        for pair in [[old, right], [right, old]] {
+            assert!(confirmed_pair(pair, active));
+            assert!(!confirmed_pair(pair, fallback));
+        }
+        for (other, tries, confirmed) in [(active, 0, true), (0, 0, true), (fallback, 1, true), (fallback, 0, false)] {
+            assert!(!confirmed_pair([right, Some(rec(402, active, other, tries, confirmed))], active));
+        }
+        assert!(!confirmed_pair([None, None], active));
+    }
+    assert!(!confirmed_pair([Some(rec(1, b'X', b'A', 0, true)), None], b'X'));
+}
