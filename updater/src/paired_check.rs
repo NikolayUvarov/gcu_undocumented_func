@@ -1,7 +1,7 @@
-// Bench-only observation of the two pins seen before the B147 update, after confirmation and before trim.
+// Bench-only observation of the two pins seen before the A148 update, after confirmation and before trim.
 use super::*;
 
-const TARGETS: [(u32, u64); 2] = [(123, 145), (124, 146)];
+const TARGETS: [(u32, u64); 2] = [(124, 146), (125, 147)];
 const LIMIT_MS: usize = 90_000;
 
 fn release_files(u: &Updater, root: &Cid, version: u64) -> Result<([u8; 32], Vec<release::File>), Error> {
@@ -53,7 +53,7 @@ fn fallback(u: &Updater, until: usize) -> Result<(), Error> {
     if !boot_signed(&keys, &manifest, &sig) { return Err(Error::Signature); }
     let digest = mind::sha256::digest(&manifest);
     let channel = u.kept(slot, Some(digest), parser.endpoint()).ok_or(Error::Digest)?;
-    if channel.version != 146 { return Err(Error::Digest); }
+    if channel.version != 147 { return Err(Error::Digest); }
     let files = slot_files(&manifest, parser.endpoint())?;
     drop(parser);
     let mut total = 0u64;
@@ -68,12 +68,37 @@ fn fallback(u: &Updater, until: usize) -> Result<(), Error> {
     Ok(())
 }
 
+// Compare only the three known firmware payloads, never the unit's calibration or owner binding.
+fn radio_files() {
+    let expected = [
+        ("modem.pil", 46440448, b"f8c793bd685c25b318010365d75e4ccfb998d205d8e384db7a27b4d94a14a8f1"),
+        ("wlanmdsp.mbn", 4041588, b"6f2dd651bcc54d91a52bf3bd3efee6609b2658c4593bb8fa0c27c99832cfa6f0"),
+        ("bdwlan.bin", 26328, b"f163dec7ee8e027c6c711663cfb1c8a400103049c7fac6086296349e6ab6f9c1"),
+    ];
+    for (name, bytes, digest) in expected {
+        let path = format!("data/firmware/qcom/jr510/{}", name);
+        let result = match File::open(&path) {
+            Err(_) => "OPEN FAILED",
+            Ok(f) if f.size() != bytes => "LENGTH MISMATCH",
+            Ok(f) => match sha256(&f) {
+                None => "READ FAILED",
+                Some(actual) if Some(actual) == hex::<32>(digest) => "VERIFIED",
+                Some(_) => "DIGEST MISMATCH",
+            },
+        };
+        mind::println!("[POCO BENCH] WCN {} {}", name, result);
+    }
+}
+
 pub fn check(u: &Updater) -> bool {
+    radio_files();
     let started = mind::time::uptime_ms();
     let until = started + LIMIT_MS;
     let records = u.records();
-    let Some((_, active)) = plan::newest(records) else { return false };
-    if !active.confirmed || active.slot != u.slot || active.fallback != b'B' || active.tries != 0 { return false; }
+    if !paired_slot::confirmed_pair(records, u.slot) {
+        mind::println!("[POCO BENCH] EXPECTED A CONFIRMED SLOT WITH THE OTHER AS FALLBACK");
+        return false;
+    }
     for (i, record) in records.iter().enumerate() {
         if let Some(r) = record {
             mind::println!("[POCO BENCH] BOOT{} SEQ {} SLOT {} FALLBACK {} CONFIRMED {} TRIES {}", i, r.sequence, r.slot as char, r.fallback as char, r.confirmed, r.tries);
