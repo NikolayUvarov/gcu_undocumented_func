@@ -212,7 +212,7 @@ else:
             echo "mind-cargo: expected std staticlib archive not found at ${BUILT_ARCHIVE}" >&2
             exit 1
         fi
-        cp "${BUILT_ARCHIVE}" "${OUT_FILE}"
+        cp -f "${BUILT_ARCHIVE}" "${OUT_FILE}"
         LD_LIBRARY_PATH="${RUSTC_SYSROOT}/lib:${LD_LIBRARY_PATH:-}" "${RUST_OBJCOPY}" "${WEAKEN_ARGS[@]}" "${OUT_FILE}"
         exit 0
     fi
@@ -316,7 +316,7 @@ else:
         echo "mind-cargo: expected std binary not found at ${BUILT_BIN}" >&2
         exit 1
     fi
-    cp "${BUILT_BIN}" "${OUT_FILE}"
+    cp -f "${BUILT_BIN}" "${OUT_FILE}"
     python3 -B "${SCRIPT_DIR}/check_elf.py" --quiet --arch "${ARCH}" "${OUT_FILE}"
     exit 0
 fi
@@ -351,7 +351,7 @@ if [[ ! -f "${BUILT_ARCHIVE}" ]]; then
 fi
 
 if [[ "${MODE}" == "staticlib" ]]; then
-    cp "${BUILT_ARCHIVE}" "${OUT_FILE}"
+    cp -f "${BUILT_ARCHIVE}" "${OUT_FILE}"
     LD_LIBRARY_PATH="${RUSTC_SYSROOT}/lib:${LD_LIBRARY_PATH:-}" "${RUST_OBJCOPY}" "${WEAKEN_ARGS[@]}" "${OUT_FILE}"
     exit 0
 fi

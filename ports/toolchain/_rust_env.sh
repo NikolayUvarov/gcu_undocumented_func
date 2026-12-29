@@ -49,7 +49,8 @@ mind_posix_needs_refresh() {
     fi
     local rs
     for rs in "${_MIND_REPO_ROOT}"/ports/posix/src/*.rs \
-              "${_MIND_REPO_ROOT}"/ports/toolchain/targets/*-unknown-mind.json; do
+              "${_MIND_REPO_ROOT}"/ports/toolchain/targets/*-unknown-mind.json \
+              "${_MIND_REPO_ROOT}/ports/toolchain/build_sysroot.sh"; do
         if [[ -f "${rs}" && "${rs}" -nt "${staticlib}" ]]; then
             return 0
         fi
