@@ -1,6 +1,6 @@
 # 100004-MOB-0019 — The Zero Plus 2's expansion board: its two USB ports, HCI2 and HCI3
 
-**Type:** firmware build (`scripts/board_uboot.sh`, `scripts/boards.toml`), driver (`usb_host`, `libmind/src/usb.rs`, for DRV's 100004-DRV-0067) · **Owner:** `MOB` · **Priority:** P1 · **Status:** in progress (2026-12-29, both expansion sockets occupied on a branch) · **Blocked by:** direct OHCI input and complete CI group · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H · **Constitution:** MC-12.1, MC-12.3
+**Type:** firmware build (`scripts/board_uboot.sh`, `scripts/boards.toml`), driver (`usb_host`, `libmind/src/usb.rs`, for DRV's 100004-DRV-0067) · **Owner:** `MOB` · **Priority:** P1 · **Status:** in progress (2026-12-29, both expansion sockets occupied on a branch) · **Blocked by:** receiver criterion and complete CI group · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H · **Constitution:** MC-12.1, MC-12.3
 
 ## Status reconciliation — 2026-12-11
 
@@ -153,6 +153,11 @@ on `77b510159` records U-Boot, the kernel handover, EHCI nodes 11/13/15
 and all three companion controllers. Both sockets are occupied and working
 through EHCI, including a full-speed touchscreen via a hub translator.
 That path does not exercise a directly attached OHCI peripheral.
+
+[Direct input after hub removal](../docs/profile/aarch64-orangepi-zero-plus2/evidence.md#direct-input-and-a-one-boot-twi0-on-2026-12-29)
+then used OHCI 1. Boot 118 reproduced the handover with the USB digitizer
+directly attached and the modem on EHCI 2. The device is a touch adapter,
+so the specific receiver check and the complete CI group remain open.
 
 ## Related
 

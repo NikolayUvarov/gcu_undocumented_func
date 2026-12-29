@@ -229,3 +229,29 @@ modem was plugged in. No cause for that restart was established.
   REVIDR 0x180 and CTR_EL0 0x84448004.
 - The [physical touch sequence](../../boards/orangepi-zero-plus2-h5.md#expansion-hub-and-touchscreen-2026-12-29)
   was recorded in the previous boot with a replacement driver.
+
+## Direct input and a one-boot TWI0 on 2026-12-29
+
+- Boot 117 after restoring the release USB host. UART capture SHA-256
+  `8345f0360eb3b6120f3dd78195495dcf9dc85548e818e8f5343cfe9bf33aacc3`.
+  Removing the hub produced a failed interrupt (4A) and removal of both
+  HID handles. At 1560.298 s EHCI 1 handed the directly plugged full-speed
+  digitizer to OHCI 1. Both HID endpoints were polled at 1560.495 s.
+  A 52-byte report at 1567.071 s and successful press and release
+  at 1567.071 and 1567.151 s establish direct input. The release
+  driver did not log intermediate coordinates.
+- Boot 118, same card, confirmed slot A 202612291559, `77b510159993`.
+  Serial capture SHA-256
+  `8e8553098b7f670fd1a95f6bc4ad3fab744974c60fcf336d70f4fa65fcc31c39`.
+  U-Boot 2026.10 and TF-A v2.15.0. The [RAM-only tree change](../../../hwdocs/gy-521.md#one-boot-with-an-empty-header)
+  enabled TWI0. The installed firmware is unchanged. U-Boot saw two
+  devices including the root on each of usb@1c1c400 and usb@1c1d000.
+  The kernel halted the EHCIs and reset the OHCIs. Of 42 nodes the
+  three EHCI nodes were 11, 13 and 15.
+- Effector boot log SHA-256
+  `3f771b5525b2e36da0d1eab0d3697b1c8c6c247ac0b31736d14e1eaf7dfbcf77`.
+  EHCI 2 found 2c7c:0125 at 1.025 s and OHCI 1 found 222a:0001 at
+  1.160 s. The digitizer was bound at 3.376 s. At 5.146 s the empty
+  header scan finished with no replies. At 36.795 s timed applied
+  −315 ms (four of four servers, two NTS). Effector accepted boot 118
+  and delivered this log. No attached I2C device or display was tested.

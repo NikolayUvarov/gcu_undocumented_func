@@ -35,3 +35,8 @@ driver from enumeration in the installed release on boot 117.
 A USB host replacement and return to the boot image each reacquired the
 digitizer and keyboard. Motion and the visible pointer against the panel
 corners still need a display. Unplug while pressed is host-tested only.
+
+The release driver delivered a press and release on direct OHCI 1 after
+the hub was removed, then identified the panel again on boot 118
+([record](../docs/profile/aarch64-orangepi-zero-plus2/evidence.md#direct-input-and-a-one-boot-twi0-on-2026-12-29)).
+The screen input host model reaches all four corner pixels at 1024×600.
