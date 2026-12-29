@@ -504,8 +504,11 @@ fn checked_if_dirty(volume: &mut Volume<Shared>, boot: bool) {
                 mind::println!("[VFS] FAT16 AT LBA {} IS HELD READ-ONLY: COPY CHECK INCOMPLETE", volume.start());
                 return;
             }
-            fat::BootFats::Clean => return,
-            fat::BootFats::Dirty => {}
+            fat::BootFats::Clean => {
+                mind::println!("[VFS] MMC FAT16 AT LBA {}: COPIES AGREE, CLEAN", volume.start());
+                return;
+            }
+            fat::BootFats::Dirty => mind::println!("[VFS] MMC FAT16 AT LBA {}: CHAINS AGREE, CHECK REQUIRED", volume.start()),
             fat::BootFats::Ordinary => if !volume.left_dirty() { return; },
         }
     } else if !volume.left_dirty() { return; }
