@@ -96,3 +96,42 @@ passed QEMU normal and devicetree on four CPUs. The retained output
 SHA-256 is `b8afe9ed7153228eec75f0798c519daa83dd65025f4abc4e7ab57ad4bab3a4fa`.
 Neither suite emulates the phone's gauge. The complete AArch64 gate
 and physical power checks are still pending.
+
+## Low charge on the running phone, 2026-12-30
+
+The owner reported finding the POCO C40 out of charge. The final cause
+was not logged. This observation does not establish a PMIC cutoff or a
+clean shutdown. B151 lacks a live battery device as documented above.
+The waiting A152 package (SD56 source `23bb5bca5`) changes steering.
+Neither version includes the low-charge decision below.
+
+On LEG9, `43cc8f56a`, rustc 1.101.0-nightly (c36f14571), the following
+host tests ran with `rustc --edition=2021 --test tests/<name>_host.rs`
+and a single test thread. No real gauge or PMIC was accessed.
+
+| Suite | Passed | Result SHA-256 |
+|---|---:|---|
+| jr510_gauge | 13 | `44a17cc25dc742d5bfd7684882e540144595c00a8afb4a1fa128e7f6b9191ce6` |
+| jr510_accel | 14 | `20694bd3dd92a7102a9146834b59191c251a088e578055738c031f1bd31d0cc4` |
+| jr510_nodes | 16 | `1b9a9b9a70a87ef31a063a2894bddc0d644c23bb01fbc14a5256374ec1658736` |
+
+The phone policy model in `jr510_gauge/src/low_charge.rs` starts with
+10% and 5% warnings and a threshold of 3%. These are proposed software
+settings, independent of the hardware cutoff. In the 5 s poll simulation
+a reading of 3% at 0 s and 2% at 5 s started the grace period. Repeating
+the reading from 30 s at 35 s could not trigger shutdown. A new low
+reading at 35 s yielded one request only if power was from the battery
+and the supervisor excluded update writes. Missing data, a read error,
+a gap of 10 s, time regression, power connection and recovery above
+3% cancelled the countdown. Power insertion was exercised at 1 s
+intervals and again at the deadline.
+
+The host model cannot exclude writes or prepare the PMIC itself.
+[KRN-0408](../../issues/100005-KRN-0408-the-pocos-fuel-gauge-in-init.md)
+still needs the dedicated bus and clock. [MOB-0099](../../issues/100005-MOB-0099-poco-low-charge.md)
+also needs a live source independent of USB enumeration, an exclusive
+shutdown path in init and a visible warning. Require explicit liveness
+on every sample, including loss of the reader, and check again while
+holding the write exclusion. Use a controlled elevated threshold for
+hardware tests. A rejected or ambiguous PMIC prepare must never cause
+an automatic retry or reboot.

@@ -33,3 +33,12 @@ init and the updater. Keep the gauge reader unprivileged.
 ## Related
 
 [Battery service](100005-MOB-0076-poco-status.md) · [Shutdown](100005-MOB-0072-poco-power-off.md) · [Gauge notes](../docs/boards/poco-c40-gauge.md)
+
+## Progress — 2026-12-30
+
+The [host decision and tests](../docs/boards/poco-c40-gauge.md#low-charge-on-the-running-phone-2026-12-30)
+are on `43cc8f56a`. Eight new decision cases and 35 reader, controller
+and discovery checks passed. The KRN, PRT, UPD and APP requests were
+announced in `14703ed3e` on internal-dev-messages. The implementation
+has no live inputs, GUI, updater exclusion or shutdown capability yet.
+The installed B151 and pending A152 have no automatic low-charge shutdown.
