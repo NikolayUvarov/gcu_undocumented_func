@@ -30006,16 +30006,17 @@ def sshd_check(args, disk, cpu):
             assert hashlib.sha256(big_back.read_bytes()).digest() == hashlib.sha256(big.read_bytes()).digest(), "8 MiB back whole"
             out = sftp("rm big.bin\n")
             assert out.returncode == 0, out
-            time.sleep(61)
-            sshd_sessions_check(lambda key: ["-i", str(work / key), *common, "-o", "BatchMode=yes"], port, big)
             log = vm.service_logs("sshd", "REFUSED")
             for line in (f"[SSHD] LOGIN AS mind FROM 10.0.2.2:", f"WITH {fingerprint} (files@host): THE FILES", "[SSHD] 10.0.2.2:", " WROTE data/upload.bin",
                          " REMOVED data/d/moved.bin", " WROTE data/big.bin", " REMOVED data/big.bin", "REFUSED: a key not listed", "(console@host): THE CONSOLE", "CONSOLE FROM 10.0.2.2:", ": PS",
-                         ": UPDATE", " WROTE data/Документы/Ёж.bin", " WROTE data/Документы/old.bin", ": LOGGER", "REFUSED: three sessions of this key are open", "REFUSED: four sessions are open", " BYTES WRITTEN"):
+                         ": UPDATE", " WROTE data/Документы/Ёж.bin", " WROTE data/Документы/old.bin", ": LOGGER", " BYTES WRITTEN"):
                 require(log, line)
             shell_log = vm.command("dmesg -s shell", raw=True)
             require_all(shell_log, "Документы", "Документы и ёж", "FOR AN SSH SESSION THE SHELL RAN PS", "FOR AN SSH SESSION THE SHELL REFUSED UPDATE")
             require(vm.command("dmesg -s keystore"), "[KEYSTORE] SIGNED SshHost FOR PID")
+            time.sleep(61)
+            sshd_sessions_check(lambda key: ["-i", str(work / key), *common, "-o", "BatchMode=yes"], port, big)
+            require_all(vm.command("dmesg -s sshd", raw=True), "REFUSED: three sessions of this key are open", "REFUSED: four sessions are open")
             assert "PANIC" not in vm.log, vm.log[-2000:]
         finally:
             vm.close()
@@ -30075,6 +30076,7 @@ def sshd_sessions_check(login, port, big):
             if not any("sftp> ls" in line for line in listed):
                 answers += 1
             assert copy.poll() is None, listed
+            time.sleep(.2)
         assert answers > 0 and all(b"PID" in p for p in printed[:min(answers, 3)]), (answers, listed)
         out = subprocess.run(["scp", *login("files"), "-s", "-P", str(port), str(big), "mind@127.0.0.1:big3.bin"], capture_output=True, text=True, timeout=120)
         assert out.returncode != 0 and "four sessions are open" in out.stderr, out

@@ -7,13 +7,13 @@
 // and a writable scope of the owner's data/. Nothing else: no other files, no keys, no devices (MC-11.4).
 // The keys: data/ssh/authorized_keys, read at each connection; each line names what its key may do (`console`,
 // `files`). SFTP reaches data/ but data/ssh/. Nothing listens until the file lists a key. Up to four sessions at once,
-// three of one key, so that another key always finds one (265-NET-0114), and two connections more that have not logged in
-// yet: one task serves them all in turn. A login within 30 s, then 10 min of silence at most; 10 connections a minute
-// from one address. The console's commands
-// are the shell's, through its client in SLOT_SHELL, which init lends only once the shell takes a remote session's lines
-// on their own rule (requests-APP.md): without it a key's console right is not used. Each login with its key's
-// fingerprint, each refusal, each console command's word, each file written or removed and each session's end is one
-// line in the system log; no session's data is (MC-10.3).
+// three of one key, so that another key always finds one (265-NET-0114), and two connections more that have not logged
+// in yet, the next ones waiting in the listener's queue: one task serves them all in turn. A login within 30 s, then
+// 10 min of silence at most; 10 connections a minute from one address. The console's commands are the shell's, through
+// its client in SLOT_SHELL, which init lends only once the shell takes a remote session's lines on their own rule
+// (requests-APP.md): without it a key's console right is not used. Each login with its key's fingerprint, each refusal,
+// each console command's word, each file written or removed and each session's end is one line in the system log; no
+// session's data is (MC-10.3).
 extern crate alloc;
 use alloc::format;
 use alloc::string::String;
@@ -39,7 +39,7 @@ const IDLE_MS: u64 = 600_000; // the longest a session waits for its client
 const PER_MINUTE: u32 = 10; // connections a minute from one address
 const SESSIONS: usize = 4; // logged in at once
 const OF_ONE_KEY: usize = 3; // of them, with one key
-const LOGINS: usize = 2; // connections at once that have not logged in yet
+const LOGINS: usize = 2; // connections taken at once that have not logged in yet
 const FAREWELL_MS: u64 = 2_000; // the longest a session that ended is kept for what it has to send
 const PAUSE_MAX: usize = 50; // ms between looks while nothing moves
 const AGAIN_MS: usize = 10_000; // between looks for the keys file, and tries to listen
@@ -313,21 +313,21 @@ fn main(_info: &'static BootInfo) {
     let mut pause = 1;
     loop {
         let mut moved = false;
-        match socket::tcp_accept(FLOW, listener) {
+        // Past LOGINS that have not logged in the next ones wait in the listener's queue.
+        let accepted = if live.iter().filter(|l| !l.session.logged_in()).count() < LOGINS { socket::tcp_accept(FLOW, listener) } else { Ok(Err(socket::Error::Again)) };
+        match accepted {
             Ok(Ok(accepted)) => {
                 moved = true;
                 let name = format!("{}:{}", dotted(accepted.address), accepted.port);
-                let refused = if !rate.allow(accepted.address) { Some(format!("MORE THAN {PER_MINUTE} CONNECTIONS A MINUTE FROM ITS ADDRESS")) }
-                    else if live.iter().filter(|l| !l.session.logged_in()).count() >= LOGINS { Some(format!("{LOGINS} CONNECTIONS HAVE YET TO LOG IN")) } else { None };
-                match (refused, Session::new(random)) {
-                    (None, Ok(mut session)) => {
+                match (rate.allow(accepted.address), Session::new(random)) {
+                    (true, Ok(mut session)) => {
                         // The hour after which the keys are exchanged again (265-NET-0112).
                         session.clock(now);
                         let peer = Peer { keys: keyring.read(), name, console, files: Disk { open: Vec::new(), next: 0, written: 0 }, key: None, others: Vec::new() };
                         live.push(Live { socket: accepted.socket, session, peer, since: now(), heard: now(), ended: None });
                     }
-                    (refused, _) => {
-                        mind::println!("[SSHD] {} REFUSED: {}", name, refused.as_deref().unwrap_or("NO SESSION MADE"));
+                    (allowed, _) => {
+                        if allowed { mind::println!("[SSHD] {} REFUSED: NO SESSION MADE", name); } else { mind::println!("[SSHD] {} REFUSED: MORE THAN {} CONNECTIONS A MINUTE FROM ITS ADDRESS", name, PER_MINUTE); }
                         let _ = socket::close(FLOW, accepted.socket);
                     }
                 }

@@ -1,6 +1,6 @@
 # 265-NET-0115 — The old SCP protocol in `sshd` (`scp -O`), for OpenSSH 8.9's default
 
-**Type:** `ssh/` (`server.rs`) · **Owner:** `NET` · **Priority:** P2 · **Status:** in progress (made on 2026-12-30; the QEMU check to run) · **Blocked by:** — · **Main task:** [265](265-remote-terminals.md), [112](112-our-own-ssh-server.md)'s stage 2 · **Constitution:** MC-5.1, MC-10.2, MC-11.4
+**Type:** `ssh/` (`server.rs`) · **Owner:** `NET` · **Priority:** P2 · **Status:** in progress (made on 2026-12-30; every criterion met on x86-64; closes when the round's gate has run it) · **Blocked by:** — · **Main task:** [265](265-remote-terminals.md), [112](112-our-own-ssh-server.md)'s stage 2 · **Constitution:** MC-5.1, MC-10.2, MC-11.4
 
 APP's request of 2026-12-09 (`requests-NET.md`, "Remote terminals", 5); 112's stage 2, which the maintainer now asks for.
 
@@ -19,7 +19,7 @@ APP's request of 2026-12-09 (`requests-NET.md`, "Remote terminals", 5); 112's st
 ## Acceptance criteria
 
 - [x] Host tests with `scp -O` both ways; a path outside the root refused; `-r` refused with a message. (`data/ssh/` is refused by `sshd`'s files, not by `ssh/`: `ssh/tests/keys.rs` has its rule, and the QEMU check the refusal.)
-- [ ] QEMU (`tls` suite): `scp -O` into `data/` and back, equal SHA-256.
+- [x] QEMU (`tls` suite): `scp -O` into `data/` and back, equal SHA-256.
 
 ## Related
 
@@ -41,4 +41,4 @@ APP's request of 2026-12-09 (`requests-NET.md`, "Remote terminals", 5); 112's st
 - `the_old_protocols_lines_are_checked`: lines OpenSSH would not send.
 - The fuzzer runs both directions among its scripts.
 
-**Left:** the QEMU check (in `sshd_check`, the `tls` suite) is written and has not run yet.
+**In QEMU** (x86-64, TCG, 4 CPUs, this container; an image built on 2026-12-30 at 06:40 UTC, before round 262 landed, with the kernel of 000-KRN-0277 and this branch's `sshd`): the `sshd` suite passes, 2026-12-30, 12:30 UTC. Not run yet: aarch64, one CPU, and the whole `tls` suite; the gate runs them.

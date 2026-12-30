@@ -1,6 +1,6 @@
 # 265-NET-0114 — Several sessions at once in `sshd`, and several channels in one
 
-**Type:** `ssh/` (`server.rs`), `sshd` · **Owner:** `NET` · **Priority:** P2 · **Status:** in progress (made on 2026-12-30; the QEMU check to run) · **Blocked by:** — · **Main task:** [265](265-remote-terminals.md) · **Constitution:** MC-5.1, MC-5.2, MC-10.2
+**Type:** `ssh/` (`server.rs`), `sshd` · **Owner:** `NET` · **Priority:** P2 · **Status:** in progress (made on 2026-12-30; every criterion met on x86-64; closes when the round's gate has run it) · **Blocked by:** — · **Main task:** [265](265-remote-terminals.md) · **Constitution:** MC-5.1, MC-5.2, MC-10.2
 
 APP's request of 2026-12-09 (`requests-NET.md`, "Remote terminals", 4).
 
@@ -20,7 +20,7 @@ APP's request of 2026-12-09 (`requests-NET.md`, "Remote terminals", 4).
 ## Acceptance criteria
 
 - [x] Host tests: two channels in one connection, a console and `sftp`, both progressing.
-- [ ] QEMU (`tls` suite): a console open while `scp` copies a file; a fifth session refused and logged.
+- [x] QEMU (`tls` suite): a console open while `scp` copies a file; a fifth session refused and logged.
 
 ## Related
 
@@ -36,7 +36,7 @@ APP's request of 2026-12-09 (`requests-NET.md`, "Remote terminals", 4).
 - **Channels.** What a channel's client sent waits within its window (512 KiB, 2 MiB before) until the channel's own output has gone, so one that does not read holds no other. A step does one piece of each channel's work: a console line, an SFTP request, a part of a copy.
   - A client that sends past its window loses the connection. Many small messages waiting are joined.
   - An SFTP handle is the channel's that opened it, and a channel's end closes its files. Until now a session's files stayed open to its end.
-- **Limits in `sshd`:** 4 sessions, 3 with one key, and 2 connections that have yet to log in. The last is new: one connection that never logged in used to hold the only session for 30 s.
+- **Limits in `sshd`:** 4 sessions, 3 with one key, and 2 connections taken that have yet to log in, the next ones waiting in the listener's queue. The last is new: one connection that never logged in used to hold the only session for 30 s. Refusing the third at once was tried first: of three `ssh` started together one failed, so they wait.
 - **A refusal** past the limits comes after the key's signature was checked, so only its holder learns how many are open.
 
 **Checked on the host** (this cloud container, x86-64 Linux, OpenSSH's client):
@@ -44,4 +44,4 @@ APP's request of 2026-12-09 (`requests-NET.md`, "Remote terminals", 4).
 - `channels_are_bounded_and_keep_to_themselves`: a fifth channel refused, a file of one channel out of the other's reach, data past the window ending the connection.
 - The rest of `ssh/tests` over the stepped session, with the fuzzer at four seeds.
 
-**Left:** the QEMU check (`sshd_sessions_check`, in the `tls` suite) is written and has not run yet.
+**In QEMU** (x86-64, TCG, 4 CPUs, this container; an image built on 2026-12-30 at 06:40 UTC, before round 262 landed, with the kernel of 000-KRN-0277 and this branch's `sshd`): the `sshd` suite passes, 2026-12-30, 12:30 UTC. Not run yet: aarch64, one CPU, and the whole `tls` suite; the gate runs them.
