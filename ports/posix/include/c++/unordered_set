@@ -1,0 +1,235 @@
+#ifndef _MIND_POSIX_CXX_UNORDERED_SET
+#define _MIND_POSIX_CXX_UNORDERED_SET
+
+#include <cstddef>
+#include <functional>
+#include <initializer_list>
+#include <iterator>
+#include <utility>
+#include <vector>
+
+namespace std {
+
+template <class Key, class Hash = hash<Key>, class KeyEqual = equal_to<Key>>
+class unordered_set {
+public:
+    using key_type        = Key;
+    using value_type      = Key;
+    using size_type       = size_t;
+    using difference_type = ptrdiff_t;
+    using hasher          = Hash;
+    using key_equal       = KeyEqual;
+    using reference       = const value_type &;
+    using const_reference = const value_type &;
+    using pointer         = const value_type *;
+    using const_pointer   = const value_type *;
+
+private:
+    struct _Node {
+        size_t hash_val;
+        _Node *bucket_next = nullptr;
+        _Node *order_prev = nullptr;
+        _Node *order_next = nullptr;
+        Key key;
+
+        template <class... Args>
+        explicit _Node(size_t h, Args &&...args) : hash_val(h), key(std::forward<Args>(args)...) {}
+    };
+
+    vector<_Node *> _buckets{};
+    _Node *_head = nullptr;
+    _Node *_tail = nullptr;
+    size_t _size = 0;
+    [[no_unique_address]] Hash _hash{};
+    [[no_unique_address]] KeyEqual _eq{};
+
+    void _link_order(_Node *n) noexcept {
+        n->order_prev = _tail;
+        n->order_next = nullptr;
+        if (_tail) _tail->order_next = n;
+        else _head = n;
+        _tail = n;
+    }
+
+    void _unlink_order(_Node *n) noexcept {
+        if (n->order_prev) n->order_prev->order_next = n->order_next;
+        else _head = n->order_next;
+        if (n->order_next) n->order_next->order_prev = n->order_prev;
+        else _tail = n->order_prev;
+    }
+
+    void _ensure_buckets(size_t want) {
+        if (!_buckets.empty() && want * 4 <= _buckets.size() * 3) return;
+        size_t new_b = _buckets.empty() ? size_t(16) : _buckets.size() * 2;
+        while (want * 4 > new_b * 3) new_b *= 2;
+        rehash(new_b);
+    }
+
+    _Node *_find_node(const Key &k, size_t h) const {
+        if (_buckets.empty()) return nullptr;
+        size_t idx = h & (_buckets.size() - 1);
+        for (_Node *cur = _buckets[idx]; cur != nullptr; cur = cur->bucket_next) {
+            if (cur->hash_val == h && _eq(cur->key, k)) return cur;
+        }
+        return nullptr;
+    }
+
+public:
+    class const_iterator {
+        const _Node *_cur = nullptr;
+        friend class unordered_set;
+        explicit const_iterator(const _Node *p) noexcept : _cur(p) {}
+    public:
+        using iterator_category = forward_iterator_tag;
+        using value_type        = Key;
+        using difference_type   = ptrdiff_t;
+        using pointer           = const Key *;
+        using reference         = const Key &;
+
+        constexpr const_iterator() noexcept = default;
+        reference operator*() const noexcept { return _cur->key; }
+        pointer operator->() const noexcept { return &_cur->key; }
+        const_iterator &operator++() noexcept { _cur = _cur->order_next; return *this; }
+        const_iterator operator++(int) noexcept { auto tmp = *this; _cur = _cur->order_next; return tmp; }
+        friend bool operator==(const const_iterator &a, const const_iterator &b) noexcept { return a._cur == b._cur; }
+        friend bool operator!=(const const_iterator &a, const const_iterator &b) noexcept { return a._cur != b._cur; }
+    };
+    using iterator = const_iterator;
+
+    unordered_set() = default;
+    unordered_set(initializer_list<Key> init) {
+        reserve(init.size());
+        for (const auto &v : init) insert(v);
+    }
+    template <class InputIt>
+    unordered_set(InputIt first, InputIt last) {
+        for (; first != last; ++first) insert(*first);
+    }
+    unordered_set(const unordered_set &other) : _hash(other._hash), _eq(other._eq) {
+        reserve(other._size);
+        for (const auto &v : other) insert(v);
+    }
+    unordered_set(unordered_set &&other) noexcept
+        : _buckets(std::move(other._buckets)),
+          _head(exchange(other._head, nullptr)),
+          _tail(exchange(other._tail, nullptr)),
+          _size(exchange(other._size, 0)),
+          _hash(std::move(other._hash)),
+          _eq(std::move(other._eq)) {}
+
+    unordered_set &operator=(const unordered_set &other) {
+        if (this != &other) {
+            clear();
+            _hash = other._hash;
+            _eq = other._eq;
+            reserve(other._size);
+            for (const auto &v : other) insert(v);
+        }
+        return *this;
+    }
+    unordered_set &operator=(unordered_set &&other) noexcept {
+        if (this != &other) {
+            clear();
+            _buckets = std::move(other._buckets);
+            _head = exchange(other._head, nullptr);
+            _tail = exchange(other._tail, nullptr);
+            _size = exchange(other._size, 0);
+            _hash = std::move(other._hash);
+            _eq = std::move(other._eq);
+        }
+        return *this;
+    }
+    ~unordered_set() { clear(); }
+
+    iterator begin() const noexcept { return const_iterator(_head); }
+    const_iterator cbegin() const noexcept { return const_iterator(_head); }
+    iterator end() const noexcept { return const_iterator(nullptr); }
+    const_iterator cend() const noexcept { return const_iterator(nullptr); }
+
+    [[nodiscard]] bool empty() const noexcept { return _size == 0; }
+    size_type size() const noexcept { return _size; }
+
+    void clear() noexcept {
+        _Node *cur = _head;
+        while (cur) {
+            _Node *next = cur->order_next;
+            delete cur;
+            cur = next;
+        }
+        _head = _tail = nullptr;
+        _size = 0;
+        for (auto &b : _buckets) b = nullptr;
+    }
+
+    void rehash(size_type count) {
+        size_t cap = 16;
+        while (cap < count || _size * 4 > cap * 3) cap *= 2;
+        _buckets.assign(cap, nullptr);
+        for (_Node *cur = _head; cur != nullptr; cur = cur->order_next) {
+            size_t idx = cur->hash_val & (cap - 1);
+            cur->bucket_next = _buckets[idx];
+            _buckets[idx] = cur;
+        }
+    }
+
+    void reserve(size_type count) { _ensure_buckets(count); }
+
+    template <class... Args>
+    pair<iterator, bool> emplace(Args &&...args) {
+        Key candidate(std::forward<Args>(args)...);
+        size_t h = _hash(candidate);
+        if (_Node *existing = _find_node(candidate, h)) {
+            return { const_iterator(existing), false };
+        }
+        _ensure_buckets(_size + 1);
+        auto *node = new _Node(h, std::move(candidate));
+        size_t idx = h & (_buckets.size() - 1);
+        node->bucket_next = _buckets[idx];
+        _buckets[idx] = node;
+        _link_order(node);
+        ++_size;
+        return { const_iterator(node), true };
+    }
+
+    pair<iterator, bool> insert(const Key &v) { return emplace(v); }
+    pair<iterator, bool> insert(Key &&v) { return emplace(std::move(v)); }
+
+    iterator find(const Key &k) const {
+        return const_iterator(_find_node(k, _hash(k)));
+    }
+    size_type count(const Key &k) const { return find(k) != end() ? 1 : 0; }
+    bool contains(const Key &k) const { return find(k) != end(); }
+
+    iterator erase(const_iterator pos) {
+        _Node *target = const_cast<_Node *>(pos._cur);
+        if (!target) return end();
+        _Node *next_order = target->order_next;
+        size_t idx = target->hash_val & (_buckets.size() - 1);
+        _Node **pp = &_buckets[idx];
+        while (*pp && *pp != target) pp = &(*pp)->bucket_next;
+        if (*pp == target) *pp = target->bucket_next;
+        _unlink_order(target);
+        delete target;
+        --_size;
+        return const_iterator(next_order);
+    }
+
+    size_type erase(const Key &k) {
+        auto it = find(k);
+        if (it == end()) return 0;
+        erase(it);
+        return 1;
+    }
+
+    friend bool operator==(const unordered_set &a, const unordered_set &b) {
+        if (a._size != b._size) return false;
+        for (const auto &k : a) {
+            if (!b.contains(k)) return false;
+        }
+        return true;
+    }
+};
+
+} // namespace std
+
+#endif
