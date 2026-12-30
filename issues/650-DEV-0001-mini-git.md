@@ -42,6 +42,22 @@ Stage 1 of [650](650-building-on-the-target.md) requires a small, read-only `no_
   - `mgit clone --depth 1 -b internal-dev-messages https://github.com/NikolayUvarov/gcu_undocumented_func.git data/msgs`: checked out commit `92e717d2df267c242bdfd36029c679faa9975c5c` (tree `08f54c48158b951b01e617325a89d71441aefc51`, 3,101 objects, 3,079 files written and verified), with `mgit verify data/msgs` confirming `MGIT: VERIFIED 92e717d2df267c242bdfd36029c679faa9975c5c (3079 FILES MATCH THEIR GIT BLOB SHA-1)` (`main` at ~132.3 MiB unpacked exceeds `mgit`'s default `48 MiB` `Limits::max_total_bytes` pack bound).
 - Kept open for the physical real-hardware HTTPS clone criterion on an available MIND Core machine (MacBook Pro; Ryzen retired 2026-12-20; QEMU SLIRP evidence is not carried over to physical hardware per MC-12.1).
 
+## Progress (2026-12-29 — MacBook Pro `mind_353abc18de2dbd0e` preflight & `effector485` harness `650-DEV-0021`)
+
+- **Live read-only Effector preflight on `mind_353abc18de2dbd0e` (`mind-core-i7-3615qm`, MacBook Pro A1398, Core i7-3615QM, 8 logical CPUs, `8,146,223,104` B RAM, Broadcom `BCM4331` Wi-Fi `card2` up at `-48..-52 dBm`):**
+  - `health_check` (`20261229050955.409728301_003243`, `2026-12-29T05:10:04Z`): `healthy: up 1371223 s, 39 services running` (continuous boot since `2026-12-13T08:16:21Z`, release `202612130732`, source commit `e1dca78729d1cf18705b77d36b2147ac1ed9b970`, Slot A confirmed on disk, `mgit.elf` staged in the booted image, `link` PID 14 and `usb_serial` PID 13 running).
+  - `collect_logs` `ring` (`20261229051008.093120117_003244`, `2026-12-29T05:10:21Z`): `ring.log` `358,022` bytes (`2048` lines), SHA-256 `3b4a08b16214414730311199a3fda9c5741645d205a067283afbaed77ec1bb45`.
+  - Telemetry volume & memory sizing check (`s1798520983-1371202608`): `ram:` (`ramdisk`) is `8,306,176` B (`7.92 MiB` free) while `boot` (`/`, `data/link/`) has `433,045,504` B (`413.0 MiB` free). On the booted `e1dca78729d1` `mgit.elf` (`Limits::default().max_total_bytes = 48 MiB`, `memory: 96` MiB), `origin/main` at `15bbc5a0f` is `140.29 MiB` unpacked (`38.68 MiB` pack), whereas public branches `-b claude/audit-2026-10-09` (`1,126` files, `7.78 MiB` MIND Core tree) and `-b internal-dev-messages` (`3,457` files, `5.82 MiB`, `3.30 MiB` pack) on `https://github.com/NikolayUvarov/gcu_undocumented_func.git` fit comfortably within `e1dca78729d1`'s `48 MiB` `PackStore` bound in `data/link/mgit_hw` without rebooting or updating the machine.
+- **Cable harness ([650-DEV-0021](../issues-done/650-DEV-0021-hardware-cable-verification-harness.done)):** HTTPS Effector refuses arbitrary `exec` lines by `MC-3.1` design and no local `effector485` daemon is currently running on `LEG9` (`127.0.0.1:8485` unreachable). Added `scripts/hardware/verify_dev_com_cable.py` (verified by `tests/hardware_cable_harness_host.rs`) so `LNK` or the maintainer can run on the host holding the RS-485 cable:
+  ```bash
+  python3 scripts/hardware/verify_dev_com_cable.py \
+    --effector485 http://127.0.0.1:8485 \
+    --mgit-dest auto \
+    --mgit-branch claude/audit-2026-10-09 \
+    --report-out mgit-mbp-evidence.json
+  ```
+  (Reserves and releases the `effector485` lease, runs on Console 2 leaving Console 1's `wm` untouched, answers `mgit`'s `github.com:443` `socket::ask` prompt with `Choice::Once` `o` so `netpolicy.txt` is untouched, verifies every checked-out file's Git blob SHA-1, deletes `data/link/mgit_hw`, and prints the JSON `MC-12.1` report.) Kept open until that physical cable run executes (`MC-12.1`, `MC-12.3`).
+
 ## Related
 
-[650](650-building-on-the-target.md), [000-NET-0048](../issues-done/000-NET-0048-get-a-wget-and-curl-analog.done) (`get`), [000-NET-0049](../issues-done/000-NET-0049-a-flow-grant-asked-at-run-time.done), [350](350-signed-boot-images.md), [265-NET-0111](265-NET-0111-interactive-sessions-in-the-ssh-service.md).
+[650](650-building-on-the-target.md), [650-DEV-0021](../issues-done/650-DEV-0021-hardware-cable-verification-harness.done), [000-NET-0048](../issues-done/000-NET-0048-get-a-wget-and-curl-analog.done) (`get`), [000-NET-0049](../issues-done/000-NET-0049-a-flow-grant-asked-at-run-time.done), [350](350-signed-boot-images.md), [265-NET-0111](265-NET-0111-interactive-sessions-in-the-ssh-service.md).
