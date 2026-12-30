@@ -15711,6 +15711,67 @@ def update_bootkey_suite(args):
           "boot key its key file does not name; slot B boots instead (351-UPD-0029); the file system is consistent", flush=True)
 
 
+def update_proxied_suite(args):
+    """104000-UPD-0059: an update in the proxy-only mode. A raw image with release 5 in slot A; the release server is named
+    mind.test, which only the proxy, unred, can look up and reach. While its rules do not name the server, `update fetch`
+    ends with nothing staged and tls's log says the proxy's 403; once they do, the same command fetches the channel and
+    release 6 through the proxy, the server known by its pin end to end, and the release is applied and confirmed."""
+    if not raw_tools() or not shutil.which("openssl"):
+        print("SKIP: update-proxied suite needs mkfs.fat, fsck.fat, mtools and openssl", flush=True)
+        return
+    temp = Path(tempfile.mkdtemp(prefix="mind-update-proxied-"))
+    arch = args.arch
+    volume, _, server, kept, *_ = update_releases(temp, arch)
+    certificates = temp / "tls"
+    certificates.mkdir()
+    _certificates(certificates)
+    https = serve_httpd.serve(server, certificates / "server.pem", certificates / "server.key")
+    port, dns = https.server_address[1], _dns_server()
+    layout = temp / "layout"
+    boot_slots.layout(volume, layout, floor=json.loads(kept.split(b"\n")[0])["minimum"])
+    (layout / "MIND/A/CHANNEL").write_bytes(kept)
+    (layout / "netpolicy.txt").write_text(f"proxy-only unred tcp 3128\nunred dns\nunred 10.0.2.2 tcp {port} 86400 {256 << 20}\nresolver 10.0.2.2:{dns.getsockname()[1]}\n"
+                                          f"updater 10.0.2.2 tcp {port} 3600 {64 << 20}\n")
+    (layout / "update.txt").write_text(f"source https://mind.test:{port}\npin {_spki_pin(certificates / 'server.pem')}\nchannel stable\nautomatic none\n")
+    rules = lambda *allow: json.dumps({"forwardProxy": {"listen": ":3128", "allow": list(allow), "deny": []}}, separators=(",", ":"))
+    (layout / "data/unred").mkdir(parents=True)
+    (layout / "data/unred/config.json").write_text(rules("other.test"))
+    image = boot_slots.Image.create(temp / "proxied.img", layout)
+    cpu = ["-cpu", "qemu64,+rdrand"] if arch == "x86_64" else []
+    vm = VM(args, str(image.path), raw=True, snapshot=False, reboot=True, rtc="utc", ahci=arch == "x86_64",
+            extra=[*cpu, "-nic", "none", "-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0"])
+    try:
+        require(vm.service_logs("unred", "[UNRED] LISTENING ON TCP 3128"), "[UNRED] LISTENING ON TCP 3128")
+        updater_log(vm, "[UPDATER] SLOT A, VERSION 5", 120)
+        out = vm.command("update fetch", raw=True, timeout=300)
+        assert "STAGED" not in out, out
+        require(updater_log(vm, "[UPDATER] TLS: Denied", 60), "[UPDATER] FETCHING THROUGH THE PROXY 127.0.0.1:3128")
+        require(vm.command("dmesg -s tls", raw=True), "mind.test NOT REACHED THROUGH THE PROXY: HTTP/1.1 403")
+        assert not https.requests, https.requests
+        # The rules changed as the owner changes them: unred reads its file again.
+        require(vm.command(f"write data/unred/config.json {rules(f'mind.test:{port}', f'10.0.2.2:{port}')}", raw=True, timeout=30), "WROTE")
+        require(vm.service_logs("unred", "READ AGAIN: 2 ALLOW"), "READ AGAIN: 2 ALLOW")
+        out = vm.command("update fetch", raw=True, timeout=1500)
+        require(out, "UPDATE: VERSION 6 STAGED IN THE OTHER SLOT")
+        require(vm.command("dmesg -s tls", raw=True), "mind.test VERIFIED BY ITS PINNED KEY THROUGH THE PROXY")
+        vm.collect(); vm.output = ""
+        since = len(vm.log)
+        vm.send("update apply 1\n")
+        require(vm.expect("(Y/N)", timeout=60), "APPLY VERSION 6 (RUNNING 5)?")
+        vm.send_bytes(b"y")
+        trial_confirmed(vm, since, 1500)
+        assert "PANIC" not in vm.log, vm.log[-2000:]
+    finally:
+        vm.close()
+        https.shutdown(); dns.close()
+        (Path(tempfile.gettempdir()) / f"mind-core-update-proxied-{args.cpus}cpu.log").write_text(vm.log)
+    newest = boot_slots.newest(boot_slots.records(image.path))[1]
+    assert (newest["slot"], newest["confirmed"]) == ("B", True), newest
+    print("PASS: update-proxied (104000-UPD-0059): in the proxy-only mode the updater fetched release 6 from mind.test, a name only the proxy "
+          "looked up, through it, and applied it; while the proxy's rules did not name the server, nothing was staged and the log said the 403", flush=True)
+    shutil.rmtree(temp, ignore_errors=True)
+
+
 def update_recovery_suite(args):
     """351-UPD-0030 (MC-9.4, 9.6): a recovery order. A raw image with release 6 in slot A, confirmed, under floor 6, and
     release 5 in slot B; update.txt names the test release server, with `automatic check` every 5 s. An order to go back
@@ -36801,6 +36862,7 @@ def main():
             update_suite(args)
             update_keys_suite(args)
             update_bootkey_suite(args)
+            update_proxied_suite(args)
             update_recovery_suite(args)
             install_suite(args, args.updater_elf)
             update_store_suite(args)
@@ -36831,6 +36893,9 @@ def main():
             continue
         if suite == "updaterecovery":
             update_recovery_suite(args)
+            continue
+        if suite == "updateproxied":
+            update_proxied_suite(args)
             continue
         if suite == "updatebootkey":
             update_bootkey_suite(args)
