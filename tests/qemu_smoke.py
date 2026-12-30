@@ -5193,16 +5193,24 @@ def shared_and_segmented_images_check(vm):
 
     # 3. Fragmented frame pool: chop free RAM above MEMORY_RESERVE into 128 KiB holes, then launch 48 MiB segmented image.
     # A holder touches 140 MiB: holders start until what one leaves untouched cannot hold 48 MiB in one piece, however the
-    # firmware split the memory (000-KRN-0441).
-    frags, untouched = [], None
-    while untouched is None or untouched >= 48 * 1024 * 1024:
-        untouched = frames_free(vm) - 140 * 1024 * 1024
-        out_f = vm.command("run memtest fragment 140 &")
+    # firmware split the memory (000-KRN-0441). A second one fills the first one's holes before it takes anything new; with
+    # little left untouched that would halve the holes to fewer than 48 MiB in all, as on one CPU with 48.1 MiB left. There
+    # a plain holder takes whole blocks of 16 MiB of it instead, which no hole holds.
+    frags, untouched, block = [], None, 16 << 20
+    while untouched is None or untouched >= 48 << 20:
+        if untouched is None or untouched >= 110 << 20:
+            untouched = frames_free(vm) - (140 << 20)
+            line, said = "fragment 140", "FRAGMENT KEPT="
+        else:
+            blocks = -((untouched - (40 << 20)) // -block)
+            untouched -= blocks * block
+            line, said = f"hold {blocks * 16}", "MiB INTACT=true"
+        out_f = vm.command(f"run memtest {line} &")
         m_f = re.search(r"STARTED PID=(\d+)", out_f)
         if not m_f:
             break
         fpid = int(m_f[1])
-        require(vm.program_logs(fpid, "FRAGMENT KEPT="), "HOLES=")
+        require(vm.program_logs(fpid, said), said)
         frags.append(fpid)
     assert frags, "no fragment holder started"
     vm.send("seg48 segmented 48\n")
