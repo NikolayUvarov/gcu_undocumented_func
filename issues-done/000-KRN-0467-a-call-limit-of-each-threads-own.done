@@ -1,6 +1,6 @@
-# 000-KRN-0467 — A call's limit of each thread's own, and lost output said
+# 000-KRN-0467 — A call's limit of each thread's own, and lost output said — done
 
-**Type:** library · **Owner:** `KRN`, made by `LNK` · **Priority:** P2 · **Status:** open (2026-12-30) · **Blocked by:** none · **Roadmap:** A / 000 · **Constitution:** MC-5.2, MC-12.1
+**Type:** library · **Owner:** `KRN`, made by `LNK` · **Priority:** P2 · **Status:** done (2026-12-30) · **Blocked by:** none · **Roadmap:** A / 000 · **Constitution:** MC-5.2, MC-12.1
 
 ## Problem
 
@@ -19,7 +19,7 @@ LNK makes both and lands them with 000-LNK-0069 (KRN's leave of 2026-12-30):
 ## Acceptance criteria
 
 - [x] A host test with two threads fails with the limit shared and passes with each its own (`tests/idl_host.rs`, `a_threads_timeout_and_answer_are_its_own`; the failure seen with every thread given place 0).
-- [ ] A program with one thread behaves as before: the host tests and the QEMU suites on both architectures.
+- [x] A program with one thread behaves as before: the host tests and the QEMU suites on both architectures (2026-12-30, below).
 - [x] A program that lost no output ends no later than before: with nothing lost, the end sends no message (`tests/console_host.rs`).
 
 ## Made, on 000-LNK-0069's branch
@@ -32,3 +32,10 @@ LNK makes both and lands them with 000-LNK-0069 (KRN's leave of 2026-12-30):
 ## Related
 
 000-LNK-0069.
+
+## Resolution
+
+Made by LNK in `libmind/src/sys.rs`, `libmind/src/idl/wire.rs` and `libmind/src/output.rs`, on 000-LNK-0069's branch.
+- **Every host test** passed on 304542542d (LEG9, 2026-12-30): 8647 cases in the root's test files, and every crate's own tests; none skipped.
+- **The suites** above ran on 1b77a453e. What came after it in the code is KRN's list of `link`'s clients for `linkupdate` (000-KRN-0463) and the `link` suite's converter plugged in late (801-LNK-0047); `linkupdate`, `cable` and `link` passed again with them.
+- **A flaw of the new test itself,** mended before this: one side ran on the harness's thread, which has the place every unregistered thread shares, and another test met its limit in 28 of 400 runs. With both sides on places of their own, none of 1500 runs failed.
