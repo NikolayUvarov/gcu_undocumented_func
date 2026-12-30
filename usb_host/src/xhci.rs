@@ -728,7 +728,7 @@ impl Xhci {
         let written = self.take_packets(index, out, since);
         if let Some(t) = self.streams[index].as_mut() {
             let took = mind::time::monotonic_ns().saturating_sub(since);
-            if took > t.take_ns { (t.take_ns, t.take_bytes) = (took, written); }
+            if written > 0 && took > t.take_ns { (t.take_ns, t.take_bytes) = (took, written); }
         }
         written
     }

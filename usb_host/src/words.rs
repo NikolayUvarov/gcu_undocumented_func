@@ -1,30 +1,35 @@
-//! Bytes read out of DMA memory by whole words (205-DRV-0167). Where a controller does not see the caches that memory is
-//! mapped uncached, and each load goes to the bus: a copy to an address of another alignment loads single bytes there on
-//! aarch64, 41 KiB in 4 ms on the A733; words of 8 bytes took 76 KiB there in 3 ms. No system calls:
-//! tests/usb_words_host.rs.
+//! Bytes read out of DMA memory by wide loads (205-DRV-0167). Where a controller does not see the caches that memory is
+//! mapped uncached, and each load goes to the bus on its own. 64 KiB on the A733 took 11 to 19 ms by single bytes, which
+//! is what a copy to an address of another alignment loads on aarch64; 1.3 to 1.8 by words of 8 bytes, 0.7 to 1.0 by
+//! pairs of them, 0.36 to 0.50 by pairs of vector registers. No system calls: tests/usb_words_host.rs.
 
 const HELD: usize = 1024;
-const WIDE: usize = 16;
-#[repr(align(16))]
+const WIDE: usize = 32;
+#[repr(align(32))]
 struct Held([u8; HELD]);
 
-// `part` into `held` by loads of 16 bytes, a pair of registers on aarch64: the most one load takes there without the
-// vector registers. The compiler's memcpy (common/mem_words.rs) loads 8.
-fn load(held: &mut [u8], part: &[u8]) {
-    let whole = if part.as_ptr() as usize % WIDE == 0 { part.len() / WIDE * WIDE } else { 0 };
-    for at in (0..whole).step_by(WIDE) {
-        // Within `part`, on a boundary of 16. Volatile, so the loop does not become a call to memcpy.
-        let word = unsafe { core::ptr::read_volatile(part.as_ptr().add(at) as *const u128) };
-        held[at..at + WIDE].copy_from_slice(&word.to_ne_bytes());
-    }
-    held[whole..part.len()].copy_from_slice(&part[whole..]);
+// 32 bytes at `from` to `to`, both on a boundary of 32. The compiler uses no vector register on this target, so none
+// holds a value of its own; the kernel keeps them a task (250-KRN-0056).
+#[cfg(all(target_arch = "aarch64", not(target_feature = "neon")))]
+unsafe fn wide(from: *const u8, to: *mut u8) {
+    core::arch::asm!(".arch_extension simd", "ldp q0, q1, [{from}]", "stp q0, q1, [{to}]", from = in(reg) from, to = in(reg) to, options(nostack, preserves_flags));
+}
+#[cfg(not(all(target_arch = "aarch64", not(target_feature = "neon"))))]
+unsafe fn wide(from: *const u8, to: *mut u8) { (to as *mut [u128; 2]).write((from as *const [u128; 2]).read_volatile()); }
+
+fn load(held: &mut Held, part: &[u8]) {
+    let whole = if part.as_ptr() as usize % WIDE == 0 { part.len().min(HELD) / WIDE * WIDE } else { 0 };
+    // Within both, on their boundaries.
+    for at in (0..whole).step_by(WIDE) { unsafe { wide(part.as_ptr().add(at), held.0.as_mut_ptr().add(at)); } }
+    held.0[whole..part.len()].copy_from_slice(&part[whole..]);
 }
 
-/// `from` (on a 16-byte boundary, as a DMA buffer is) in pieces, each first loaded into aligned memory of the cache.
+/// `from` in pieces, each first loaded into aligned memory of the cache: on a 32-byte boundary, as every DMA buffer is, or
+/// by narrower loads.
 pub fn pieces(from: &[u8], mut each: impl FnMut(&[u8])) {
     let mut held = Held([0; HELD]);
     for part in from.chunks(HELD) {
-        load(&mut held.0[..part.len()], part);
+        load(&mut held, part);
         each(&held.0[..part.len()]);
     }
 }

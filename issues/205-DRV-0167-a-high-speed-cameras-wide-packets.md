@@ -11,10 +11,18 @@ Two causes in `usb_host/src/xhci.rs`, both for packets beyond one a microframe:
 1. **The ring is too short.** A stream has four pages of buffers. A packet of 512 bytes gives 32 TDs, 4 ms. One of 2400 or 3072 takes a page, so the ring has four TDs, half a millisecond, and `usb_host` looks at it every 2 ms. 9826 packets in 5 s are four at each look: three microframes of four were not asked for.
 2. **The TRB does not name its packets.** xHCI 1.0 and later take the packets of a TD's last burst, less one, in the isochronous TRB (TLBPC, bits 19:16). `usb_host` left 0, one packet, for a TD of three. Linux sets it for every USB 2.0 device on such a controller (`xhci_get_last_burst_packet_count`, `drivers/usb/host/xhci-ring.c`, v6.12, GPL-2.0: read as a reference, no text taken). Whether the A733's controller minds is not known.
 
+Two more, found on the board once the ring was longer (images W2 and X, 2026-12-30):
+
+3. **DMA memory is read slowly.** The A733's DMA regions are mapped uncached, and a copy to an address of another alignment loads single bytes on aarch64. A take of 41 KiB kept `usb_host` for 4 ms, as long as the ring lasts. Measured there, 64 KiB by loads of 1, 8, 16 and 32 bytes: 10.6–18.7, 1.3–1.8, 0.7–1.0 and 0.36–0.50 ms (five rounds, image Y).
+4. **A long take is followed by a whole wait.** The packets that end while a take copies were looked at only after the next wait of 2 ms: 3 ms of a take and 2 of the wait pass the ring's 4.
+
 ## Plan
 
 - `usb_host/src/isoch.rs`, without system calls: the TRB's packets, a stream's TDs and its spill's bound.
 - A wide stream's ring covers 32 microframes (4 ms) when the pool can spare the pages, 12 of them left for others as beside a bulk stream; never fewer TDs than before. Its spill holds 20 ms of full packets, where 64 KiB held 2.7 ms.
+- `usb_host/src/words.rs`: a stream's bytes leave DMA memory by loads of 32 bytes into aligned memory of the cache.
+- A take looks at the ring and refills it by quarters, a ring's TDs at most in one; a request that took over 1 ms is followed by a look before the next wait.
+- The stream's end says its longest take and its largest packet; `video_gw` says the bits its headers had.
 - Streams of narrow packets (a speakerphone, a camera at 512 bytes) keep their ring and spill.
 
 ## Acceptance criteria

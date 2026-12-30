@@ -16,9 +16,21 @@ fn a_copy_is_whole_at_every_alignment_and_length() {
 }
 
 #[test]
+fn a_buffer_off_its_boundary_is_copied_whole_too() {
+    let from: Vec<u8> = (0..4200u32).map(|i| (i * 13 + (i >> 8)) as u8).collect();
+    for start in 0..40 {
+        for length in [0, 31, 32, 33, 1024, 1500, 4096] {
+            let mut out = vec![0u8; length];
+            words::copy(&mut out, &from[start..start + length]);
+            assert_eq!(out, from[start..start + length], "{length} bytes from {start}");
+        }
+    }
+}
+
+#[test]
 fn the_pieces_are_aligned_and_in_order() {
     let from: Vec<u8> = (0..3000u32).map(|i| (i % 251) as u8).collect();
     let mut seen = Vec::new();
-    words::pieces(&from, |piece| { assert_eq!(piece.as_ptr() as usize % 16, 0); seen.extend_from_slice(piece); });
+    words::pieces(&from, |piece| { assert_eq!(piece.as_ptr() as usize % 32, 0); seen.extend_from_slice(piece); });
     assert_eq!(seen, from);
 }
