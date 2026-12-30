@@ -29,9 +29,11 @@ Keep the existing degraded path until a verified replacement succeeds.
 ## Progress on 2026-12-26
 
 [Observations, reproduction and limits](../docs/boards/poco-c40-recovery.md).
-Both open errors are covered at af9da52a2. The paired 186116b02 package
-passed host and emulator checks. Old A142 continued to report the same
-boot after accepting a delayed restart. Physical recovery is pending.
+Both open errors are covered at af9da52a2. Tests at 873303b4a exercise
+the real cache and FAT16 together across twelve combinations of failure
+and ACK state. The paired 074a188af package (B145) passed host and
+emulator checks. A142 still reported the same boot after two accepted
+delayed restarts. Verification on the physical handset remains open.
 
 ## Related
 
