@@ -22240,8 +22240,7 @@ def packages_check(args):
             vm.expect("[WM] READY", timeout=180)
             keys("alt-r", *({" ": "spc", "/": "slash", ".": "dot"}.get(c, c) for c in "fm data/pk/hello.mapp"), "ret")
             vm.logged("[WM] STARTED fm PID", since, timeout=40)
-            shown("hello.mapp")
-            # Each window gets the whole screen: aarch64's 100 columns give one of two 48, too few for fm's names and the question.
+            shown("hello.mapp", "docs")  # in aarch64's 48 columns too (000-APP-0379)
             keys("alt-f")
             shown("hello.mapp", "docs")
             time.sleep(1)
@@ -22249,8 +22248,9 @@ def packages_check(args):
                 since = len(vm.log)
                 keys("ret")
                 shown("RUN IT? (Y/N)")
-                keys("alt-f")
-                shown("run /data/pk/hello.mapp --tui    (ASKED BY PID", "RUN IT? (Y/N)")
+                keys("alt-f")  # the whole screen: the question's line on one row again, while it waits for the answer
+                screen = shown("run /data/pk/hello.mapp --tui    (ASKED BY PID", "THROUGH THE SHELL'S COMMANDS)", "RUN IT? (Y/N)")
+                assert any(canon("(ASKED BY PID") in row and canon("COMMANDS)") in row for row in screen), screen
                 keys(answer)
                 vm.logged(told, since, timeout=40)
                 if answer == "y":
@@ -34149,6 +34149,10 @@ def wm_suite(vm):
         rows = typed(long, "LOGGED")
         assert any(canon("MIND> " + long) in row for row in rows), rows
         assert keys("alt-ret")[2][shell] == quarter
+        # Narrower again, the line goes on in the next row, and nothing of it is lost (000-APP-0379).
+        width = quarter[2] - 2
+        shows(shell, ("MIND> " + long)[:width])
+        shows(shell, ("MIND> " + long)[width:])
         # reboot and poweroff (000-APP-0065) ask there; n keeps the machine running (the answer through wm's keyboard:
         # the shell is busy asking).
         for command, question in (("reboot", "RESTART THE MACHINE? (Y/N)"), ("poweroff", "TURN THE MACHINE OFF? (Y/N)")):

@@ -358,6 +358,22 @@ fn marking() {
     assert!(p.marked.is_empty());
 }
 
+// A full listing in a narrow panel keeps the names (000-APP-0379): the time goes first, then the date. aarch64's 100
+// columns give a window of 48.
+#[test]
+fn a_narrow_panel_keeps_the_names() {
+    let mut disk = Mem::sample();
+    disk.add_file("quick.msh", b"#!msh\nprint(\"hi\")\n");
+    let mut window = vec![0u8; 4096];
+    let mut fm = Fm::new(&mut window, &mut disk);
+    for (cols, there, gone) in [(160, &["Name", "Size", "Date", "Time"][..], &[][..]), (80, &["Name", "Size", "Date", "Time"], &[]), (70, &["Name", "Size", "Date"], &["Time"]), (48, &["Name", "Size"], &["Date", "Time"]), (24, &["Name"], &["Size", "Date", "Time"])] {
+        let screen: Vec<String> = draw(&mut fm, cols, 25).iter().map(|row| row.chars().take(cols / 2).collect()).collect();
+        for title in there { assert!(screen_has(&screen, title), "{cols}: {title}: {screen:#?}"); }
+        for title in gone { assert!(!screen_has(&screen, title), "{cols}: {title}: {screen:#?}"); }
+        assert!(screen_has(&screen, "quick.msh"), "{cols}: {screen:#?}");
+    }
+}
+
 #[test]
 fn navigation_open_run_and_view() {
     let mut disk = Mem::sample();
