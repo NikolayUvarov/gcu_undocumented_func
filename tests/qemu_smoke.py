@@ -7382,8 +7382,9 @@ def storefs_writers_check(vm):
     """311-STO-0032, 0037: storefs's writers and scopes on the platform, through `fsstep`, which the shell starts with a
     writable scope of its file's directory on the store volume `w:` (the store's name `fs/w`), as for every program that
     asks for its file. Two writers: fsstep holds the first 20000 bytes of the pattern unpublished while the shell writes
-    another file of the volume; its close is told Conflict, the name stays at the shell's version and the file as its
-    creation left it, and written again without a hold it reads back whole. A cut: a writer killed between its writes and
+    another file of the volume; its close publishes its file whole and both are there (311-STO-0069). The shell writes that
+    very file meanwhile: its close is told Conflict, the name stays at the shell's version and the file is the shell's; and
+    written again without a hold it reads back whole. A cut: a writer killed between its writes and
     its close leaves the name at the version it had, the file empty, and a later write works. A read-only scope that
     fsstep makes of its directory lists and reads it and is refused a write and a new file; the writable one writes in
     its directory and nowhere else. storefs logs each scope made, and ends an ended task's scope at the next one made."""
@@ -7408,26 +7409,34 @@ def storefs_writers_check(vm):
     whole, empty = f"READ 40000 BYTES SHA-256 {hashlib.sha256(data).hexdigest()}", cid_raw(b"")
     require(vm.command("mkdir w:a"), "OK")
     # Two writers from one version: fsstep made x.bin (one version) and holds 20000 bytes of it; the shell publishes
-    # b.txt meanwhile (its creation and its flush); fsstep's close is refused, and nothing of its data is published.
+    # b.txt meanwhile (its creation and its flush); fsstep's close puts x.bin on the shell's version.
     pid = background("w:a/x.bin 20000 15 20000")
     created = head()
     assert entries("a") == [("FILE", 0, empty, "x.bin")], blocks("tree ls fs/w a")
     require(vm.command("write w:b.txt the other writer"), "WROTE 17 BYTES TO w:b.txt")
     other = head()
     assert other[0] == created[0] + 2, (created, other)
+    require(vm.program_logs(pid, "FSSTEP CLOSE"), "FSSTEP CLOSED 40000 BYTES")
+    assert head()[0] == other[0] + 1, (other, head())
+    require(blocks("tree cat fs/w a/x.bin ram:x.bin"), whole)
+    require(vm.command("cat w:b.txt"), "the other writer")
+    # The same file: the shell writes x.bin while fsstep holds what it wrote to it; fsstep's close is refused, and the
+    # file is the shell's.
+    pid = background("w:a/x.bin 20000 15 20000")
+    require(vm.command("write w:a/x.bin the shell's own"), "WROTE 16 BYTES TO w:a/x.bin")
+    other = head()
     require(vm.program_logs(pid, "FSSTEP CLOSE"), "FSSTEP CLOSE: Conflict")
     assert head() == other, "fsstep published after the conflict"
     require(blocks("history fs/w"), f"fs/w VERSION {other[0]} ROOT {other[1]}")
-    assert entries("a") == [("FILE", 0, empty, "x.bin")], blocks("tree ls fs/w a")
-    require_all(vm.command("ls w:a"), "x.bin", "1 ENTRIES, 1 FILES, 0 BYTES")
-    require(vm.command("cat w:b.txt"), "the other writer")
+    require_all(vm.command("ls w:a"), "x.bin", "1 ENTRIES, 1 FILES, 16 BYTES")
+    require(vm.command("cat w:a/x.bin"), "the shell's own")
     # The writer writes again from the name's current version, through a new scope: published whole.
     require(fsstep("w:a/x.bin 20000 0 20000"), "FSSTEP CLOSED 40000 BYTES")
     require(blocks("tree cat fs/w a/x.bin ram:x.bin"), whole)
     require(vm.command("ls w:a"), "1 ENTRIES, 1 FILES, 40000 BYTES")
-    print("PASS: storefs: two writers on a store volume, a program through its lent scope and the shell; the program's "
-          "close is told Conflict, the name keeps the shell's version and the file as its creation left it; written "
-          "again, it reads back whole (SHA-256) through the store (311-STO-0032)", flush=True)
+    print("PASS: storefs: two writers on a store volume, a program through its lent scope and the shell: each publishes the "
+          "file it wrote and both are whole; of one file both wrote the shell's stays and the program's close is told "
+          "Conflict; written again, it reads back whole (SHA-256) through the store (311-STO-0032, 311-STO-0069)", flush=True)
     # A cut: the writer killed between its writes and its close, its data held. The name stays where the file's creation
     # left it; the next scope made ends the killed task's, its handles closed unpublished, and a write then works.
     pid = background("w:a/y.bin 20000 120 20000")
@@ -7459,7 +7468,7 @@ def storefs_writers_check(vm):
     logs = vm.service_logs("storefs", "(READ-ONLY)")
     made = re.findall(r"\[STOREFS\] SCOPE (0x[0-9a-f]+) FOR w:/a \((WRITABLE|READ-ONLY)\)", logs)
     ended = re.findall(r"\[STOREFS\] SCOPE (0x[0-9a-f]+) ENDED", logs)
-    assert [kind for _, kind in made] == ["WRITABLE"] * 5 + ["READ-ONLY", "WRITABLE"], logs[-3000:]
+    assert [kind for _, kind in made] == ["WRITABLE"] * 6 + ["READ-ONLY", "WRITABLE"], logs[-3000:]
     assert all(badge in ended for badge, _ in made[:-1]) and made[-1][0] not in ended, logs[-3000:]
     print("PASS: storefs scopes: a read-only scope a program made of its lent one lists and reads its directory and is "
           "refused a write and a new file; the writable one writes in its directory and nowhere else, `..` and other "
