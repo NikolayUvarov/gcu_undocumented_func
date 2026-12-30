@@ -1,6 +1,6 @@
 # 205-KRN-0429 — The microphone lent like the camera, and a mark no program can hide
 
-**Type:** kernel, services · **Owner:** `KRN` · **Priority:** P1 · **Status:** in progress (2026-12-30: step 3, the mark, made) · **Blocked by:** steps 1 and 2: DRV's capture badge ([requests-DRV.md](requests-DRV.md#capture-only-with-a-badge-apps-2026-12-21-for-205-app-0196)) · **Roadmap:** H / 205 · **Constitution:** MC-3.1, MC-11.4, MC-12.3, MC-12.4
+**Type:** kernel, services · **Owner:** `KRN` · **Priority:** P1 · **Status:** in progress (2026-12-30: KRN's part made) · **Blocked by:** the mark's heartbeat in [205-DRV-0165](205-DRV-0165-the-microphone-only-with-a-badge.md); APP's word on its programs · **Roadmap:** H / 205 · **Constitution:** MC-3.1, MC-11.4, MC-12.3, MC-12.4
 
 **Asked by:** APP, 2026-12-21, for [205-APP-0196](205-APP-0196-the-recorders-media-path.md) (formerly a section of [requests-KRN.md](requests-KRN.md)).
 

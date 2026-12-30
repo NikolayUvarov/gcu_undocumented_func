@@ -20715,6 +20715,8 @@ def audio_suite(vm, wav):
         require(out, f"LEVELS STUB: VOLUME 100 MUTED false OUTPUT {levels[1]}/6/{int(levels[1]) - 1} SCALED false; GAIN 0 BOOST false OF 80 QDB CAPTURE 16/6/0 SCALED false")
         require(out, "LEVELS STUB: SET-VOLUME RIGHTS, SET-GAIN RIGHTS")
         require(vm.service_logs("audio_gw", "HAS NO LEVELS BADGE"), "[AUDIO] LEVELS: PID ")
+        require(out, "LEVELS STUB: RECORD-START RIGHTS, RECORD-READ RIGHTS, RECORD-STOP RIGHTS")  # 205-DRV-0165
+        require(vm.service_logs("audio_gw", "HAS NO CAPTURE BADGE"), "[AUDIO] CAPTURE: PID ")
     else:
         print("SKIP: the levels through a plain client (000-DRV-0057): no tests/levels_stub build (scripts/x86_fixtures.sh)", flush=True)
     # 000-APP-0076, 000-APP-0077: the shell's volume and mic through its badged client, kept in data/sound.conf; after the

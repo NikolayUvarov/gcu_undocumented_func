@@ -2,12 +2,12 @@
 #![no_main]
 //! Test-only console program (QEMU `audio` suite, 000-DRV-0057): reads the levels through the plain audio client every
 //! program gets from the loader, and tries to set them, which the gateway refuses (only the shell's client is badged
-//! BADGE_LEVELS). Never packaged into the normal OS; the shell's `volume` and `mic` are APP's (000-APP-0076, 0077).
+//! BADGE_LEVELS); and tries the microphone, which it refuses without BADGE_CAPTURE (205-DRV-0165). Never packaged into the normal OS; the shell's `volume` and `mic` are APP's (000-APP-0076, 0077).
 use mind::abi::*;
 use mind::sys::Error;
 
-fn said(result: mind::sys::Result<mind::audio::Levels>) -> &'static str {
-    match result { Ok(_) => "SET", Err(Error::Rights) => "RIGHTS", Err(Error::NotFound) => "NOT-FOUND", Err(Error::Invalid) => "INVALID", Err(_) => "ANOTHER ERROR" }
+fn said<T>(result: mind::sys::Result<T>) -> &'static str {
+    match result { Ok(_) => "DONE", Err(Error::Rights) => "RIGHTS", Err(Error::NotFound) => "NOT-FOUND", Err(Error::Invalid) => "INVALID", Err(_) => "ANOTHER ERROR" }
 }
 
 mind::entry!(main);
@@ -19,5 +19,8 @@ fn main(_info: &'static BootInfo) {
         Err(e) => mind::println!("LEVELS STUB: LEVELS FAILED {:?}", e),
     }
     mind::println!("LEVELS STUB: SET-VOLUME {}, SET-GAIN {}", said(mind::audio::set_volume(50, false)), said(mind::audio::set_gain(50, true)));
+    let mut heard = [0i16; 2048];
+    let start = said(mind::audio::record_start());
+    mind::println!("LEVELS STUB: RECORD-START {}, RECORD-READ {}, RECORD-STOP {}", start, said(mind::audio::record_read(&mut heard)), said(mind::audio::record_stop()));
     mind::process::exit_with(0)
 }
