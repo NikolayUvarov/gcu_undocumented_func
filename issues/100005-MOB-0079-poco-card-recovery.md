@@ -1,6 +1,6 @@
 # 100005-MOB-0079 — Find when the POCO C40 boot volume loses its FAT16 chains
 
-**Type:** hardware investigation · **Owner:** MOB · **Priority:** P1 · **Status:** A155 confirmed over USB and restarted, full write by A155 pending (2026-12-30 UTC) · **Blocked by:** first-write trace, second-card comparison, full staging under DRV-0176, cold start and [UPD](requests-UPD.md#poco-write-retry-interval-and-vfs-quiet-time-mob-2026-12-30) review · **Roadmap:** H / 100005 · **Constitution:** MC-12.1, MC-12.2, MC-12.3
+**Type:** hardware investigation · **Owner:** MOB · **Priority:** P1 · **Status:** A155 confirmed over USB and restarted, full write by A155 pending (2026-12-30 UTC) · **Blocked by:** first-write trace, second-card comparison, full staging under DRV-0176, cold start and [100005-UPD-0070](100005-UPD-0070-a-store-that-went-silent-is-waited-for.md) · **Roadmap:** H / 100005 · **Constitution:** MC-12.1, MC-12.2, MC-12.3
 
 ## Problem
 
