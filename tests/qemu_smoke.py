@@ -29893,8 +29893,8 @@ def sshd_check(args, disk, cpu):
     refused `update`, and the files' key gets no console. Each login, refusal and write
     is one log line, with the key's fingerprint as ssh-keygen prints it. 265-NET-0112: 8 MiB up and back whole with
     OpenSSH's RekeyLimit=1M, the keys exchanged again on the way. 265-NET-0113: a directory with a Cyrillic name made
-    over SFTP is listed by `ls` typed in a console, its line edited with the arrows and brought back with the up arrow,
-    and the console takes the terminal's new size. 265-NET-0115: the old SCP protocol (`scp -O`) copies up and down whole
+    over SFTP; a Cyrillic line typed in a console, edited with the arrows and brought back with the up arrow, reaches
+    the shell whole (`logger` writes it into the log); and the console takes the terminal's new size. 265-NET-0115: the old SCP protocol (`scp -O`) copies up and down whole
     and is refused `data/ssh/`."""
     if not (shutil.which("ssh") and shutil.which("scp") and shutil.which("sftp") and shutil.which("ssh-keygen")):
         print("SKIP: sshd needs OpenSSH's client on the host (ssh, scp, sftp, ssh-keygen)", flush=True)
@@ -29950,8 +29950,8 @@ def sshd_check(args, disk, cpu):
             back = work / "back.bin"
             out = scp("mind@127.0.0.1:upload.bin", str(back))
             assert out.returncode == 0 and hashlib.sha256(back.read_bytes()).digest() == hashlib.sha256(upload.read_bytes()).digest(), out
-            out = sftp("mkdir d\nput " + str(upload) + " d/copy.bin\nls -l d\nrename d/copy.bin d/moved.bin\nls d\nrm d/moved.bin\nrmdir d\nmkdir Документы\nput " + str(upload) + " Документы/Ёж.bin\nls\n")
-            assert out.returncode == 0 and "copy.bin" in out.stdout and "moved.bin" in out.stdout and "upload.bin" in out.stdout and "ssh" not in out.stdout.split("sftp> ls\n")[-1].split(), out
+            out = sftp("mkdir d\nput " + str(upload) + " d/copy.bin\nls -l d\nrename d/copy.bin d/moved.bin\nls d\nrm d/moved.bin\nrmdir d\nmkdir Документы\nput " + str(upload) + " Документы/Ёж.bin\nget Документы/Ёж.bin " + str(work / "hedgehog.bin") + "\nls\n")
+            assert out.returncode == 0 and (work / "hedgehog.bin").read_bytes() == upload.read_bytes() and "copy.bin" in out.stdout and "moved.bin" in out.stdout and "upload.bin" in out.stdout and "ssh" not in out.stdout.split("sftp> ls\n")[-1].split(), out
             # The keys' directory and a path above the root: refused, so the files' right never reaches another key.
             for path in ("ssh/authorized_keys", "/SSH/authorized_keys", "../../x"):
                 out = sftp(f"get {path} {work / 'taken'}\n")
@@ -30007,10 +30007,10 @@ def sshd_check(args, disk, cpu):
             log = vm.service_logs("sshd", "REFUSED")
             for line in (f"[SSHD] LOGIN AS mind FROM 10.0.2.2:", f"WITH {fingerprint} (files@host): THE FILES", "[SSHD] 10.0.2.2:", " WROTE data/upload.bin",
                          " REMOVED data/d/moved.bin", " WROTE data/big.bin", " REMOVED data/big.bin", "REFUSED: a key not listed", "(console@host): THE CONSOLE", "CONSOLE FROM 10.0.2.2:", ": PS",
-                         ": UPDATE", " WROTE data/Документы/Ёж.bin", " WROTE data/Документы/old.bin", ": LS", " BYTES WRITTEN"):
+                         ": UPDATE", " WROTE data/Документы/Ёж.bin", " WROTE data/Документы/old.bin", ": LOGGER", " BYTES WRITTEN"):
                 require(log, line)
             shell_log = vm.command("dmesg -s shell", raw=True)
-            require_all(shell_log, "FOR AN SSH SESSION THE SHELL RAN PS", "FOR AN SSH SESSION THE SHELL REFUSED UPDATE")
+            require_all(shell_log, "Документы", "Документы и ёж", "FOR AN SSH SESSION THE SHELL RAN PS", "FOR AN SSH SESSION THE SHELL REFUSED UPDATE")
             require(vm.command("dmesg -s keystore"), "[KEYSTORE] SIGNED SshHost FOR PID")
             assert "PANIC" not in vm.log, vm.log[-2000:]
         finally:
@@ -30027,8 +30027,8 @@ def sshd_check(args, disk, cpu):
           "keystore; scp up and down whole, sftp's directory work; data/ssh/ and paths above the root refused; an unlisted key, "
           "a password and the files' key's console refused; the console key's `ps` run by the shell and `update` refused; "
           "each login with the key's fingerprint, each command, refusal and write logged; 8 MiB up and back whole with the "
-          "keys exchanged again past each MiB (265-NET-0112); a directory with a Cyrillic name listed by a line typed, edited "
-          "and brought back in a console, and the terminal's new size taken (265-NET-0113); scp -O up and down whole, "
+          "keys exchanged again past each MiB (265-NET-0112); a directory with a Cyrillic name made; a Cyrillic line typed, "
+          "edited and brought back in a console reached the shell whole, and the terminal's new size taken (265-NET-0113); scp -O up and down whole, "
           "data/ssh/ refused (265-NET-0115)", flush=True)
 
 
@@ -30056,19 +30056,19 @@ def sshd_console_check(command):
         os.write(terminal, keys.encode())
     try:
         until("mind$ ", 120)
-        # A letter left out is put in with the arrows; the line then comes back with the up arrow.
-        type_in("ls data/Докменты")
+        # A letter left out is put in with the arrows; the line then comes back with the up arrow, and gets an end.
+        type_in("logger Докменты")
         until("Докменты")
         for _ in range(5):
             type_in("\x1b[D")
         type_in("у\r")
         out = until("mind$ ")
-        assert "Ёж.bin" in out and "300000" in re.sub(r"[ ,]", "", out), out
+        assert "LOGGED" in out, out
         type_in("\x1b[A")
-        until("ls data/Документы")
-        type_in("\r")
+        until("logger Документы")
+        type_in(" и ёж\r")
         out = until("mind$ ")
-        assert "Ёж.bin" in out, out
+        assert "LOGGED" in out, out
         # In 30 columns a line of 25 after the prompt goes on to the next row after its 24th.
         size(30)
         client.send_signal(signal.SIGWINCH)
