@@ -44,6 +44,7 @@ pub mod cap;
 pub mod ed25519;
 pub mod float;
 pub mod mapp;
+pub mod mindc;
 pub mod selftest;
 pub mod state;
 pub mod ui;
