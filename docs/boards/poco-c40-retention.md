@@ -203,3 +203,40 @@ This is read from the code. That it happened here is not shown.
 With 100005-STO-0066 a mount that finds damage logs the first 16 places
 and each pin or name that lacks a block, read-only. It has not run on
 the POCO.
+
+## What lay in the second card's damaged range, 2026-12-30 (STO)
+
+The facts are MOB's, from the reader's logs of A148 on 2026-12-29 (message
+of 2026-12-30 09:32 UTC to STO; the raw sectors were not kept):
+
+- The two radio files differed from their sources in every sector from
+  101952 to 102475, 524 sectors with the slack between the files.
+- Four windows of 4096 bytes there, at 101952, 102400, 102416 (slack) and
+  102424, had an entropy of 7.95 bits per byte and fewer than 1% zeros.
+- On A146 the radio worked, so the range had been right before.
+
+What follows from the number: 4096 random bytes give 7.955 on average
+(2000 windows from a random source, 7.941 to 7.968). So these windows
+cannot be told from encrypted or well compressed data. They are not
+erased flash, zeros, or the 0xFF of the first card's FATs.
+
+What it could be. These are guesses, none is shown:
+
+- **The store's own records**, which are sealed. Each starts with the
+  plain bytes `MIND-SLD` at a sector's start and has 33 sectors at most,
+  so 524 sectors of them would hold 15 such starts at least. None was
+  looked for while the sectors were there.
+- **What the card held there earlier.** A card that loses its record of
+  where a page went can answer with the page's older contents.
+- **A page read back without the card's own scrambling undone.**
+
+The next time a range differs, before it is repaired: keep its raw
+sectors with the owner's private files, and count the sectors that start
+with `MIND-SLD`.
+
+- **Some do:** the store's bytes lie where they do not belong, through a
+  write to a wrong place or the card's own mix-up. The seal covers the
+  sector number a record was written for, so with the store's key STO can
+  say where it was meant to be.
+- **None does:** it is not the store's. That leaves the card and the
+  other writers.
