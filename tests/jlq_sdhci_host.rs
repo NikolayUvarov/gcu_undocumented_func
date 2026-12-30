@@ -600,7 +600,7 @@ fn cmd12_stops_multi_block_writes_and_reads_while_dat_is_inhibited() {
     card::write(&mut host, &card, 120, 2, &data).unwrap();
     card::read(&mut host, &card, 120, 2, &mut out).unwrap();
     assert_eq!(out, data);
-    assert_eq!(indices(&host.bus.seen[start..]), [25, 12, 18, 12]);
+    assert_eq!(indices(&host.bus.seen[start..]), [25, 12, 13, 18, 12]);
     assert_eq!(host.bus.present() & DATA_INHIBIT, 0);
 }
 
