@@ -7,7 +7,7 @@
 // is older. Changes of the power source, of the charge by 5 %, and errors go to the log.
 use core::fmt::Write;
 use mind::abi::{BootInfo, SLOT_DEV0, SLOT_DEV1};
-use mind::battery::{self as sbs, Ec, Smbus, SmbusError, State};
+use mind::battery::{self as sbs, Ec, Smbus, State};
 use mind::dev::Ports;
 use mind::idl::{battery as api, wire};
 use mind::ipc::Endpoint;
@@ -23,9 +23,10 @@ mod low_charge;
 #[path = "../../common/jr510_pmic.rs"]
 mod jr510_pmic;
 mod phone;
+mod smart_sample;
 
 const RECEIVED: usize = 9;
-const PERIOD_MS: u64 = 5000;
+use smart_sample::PERIOD_MS;
 const STEP_PERCENT: u8 = 5; // the log's step of the charge
 
 // The controller's two ports, each its own capability.
@@ -100,6 +101,7 @@ fn main(_info: &'static BootInfo) {
     let ac = ac_bit();
     let (mut name, mut maker, mut chemistry) = ([0u8; 32], [0u8; 32], [0u8; 32]);
     let first = sbs::read(&mut bus, with_charger, ac);
+    let mut read_at = mind::time::uptime_ms() as u64;
     let present = fitted.unwrap_or(first.is_ok()) && first.is_ok();
     if present {
         let n = text(&mut bus, sbs::DEVICE_NAME, &mut name);
@@ -120,12 +122,11 @@ fn main(_info: &'static BootInfo) {
     } else {
         mind::println!("[BATTERY] NO BATTERY: MANAGER {:?}, BATTERY {:?}", fitted, first.err());
     }
-    let mut last: Result<State, SmbusError> = first.map(|r| r.state());
-    let mut read_at = mind::time::uptime_ms() as u64;
+    let mut last = first;
     let mut shown: Option<State> = None;
     loop {
         // What changed since it was last logged.
-        match &last {
+        match &last.map(|r| r.state()) {
             Ok(state) => {
                 let step = |s: &State| s.percent / STEP_PERCENT;
                 if shown.is_none_or(|s| s.on_ac != state.on_ac || s.charging != state.charging || s.full != state.full || step(&s) != step(state)) {
@@ -141,26 +142,21 @@ fn main(_info: &'static BootInfo) {
         let request = Endpoint::SERVICE.recv_timeout(RECEIVED, wait);
         // Due, or a client asked after the period: read again first.
         if present && mind::time::uptime_ms() as u64 >= read_at + PERIOD_MS {
-            last = sbs::read(&mut bus, with_charger, ac).map(|r| r.state());
+            last = sbs::read(&mut bus, with_charger, ac);
             read_at = mind::time::uptime_ms() as u64;
         }
         let Ok(request) = request else { continue };
         if !request.is_call { continue; }
-        let age = mind::time::uptime_ms() as u64 - read_at;
+        let now = mind::time::uptime_ms() as u64;
         let _ = match api::decode(&request, RECEIVED) {
             Err(reason) => wire::reject(reason),
-            Ok((api::Request::Sample, call)) => match (&last, present) {
-                (_, false) => api::reply_sample(call, Err(api::Error::NoBattery)),
-                (Ok(s), true) if age < 2 * PERIOD_MS && s.percent <= 100 => api::reply_sample(call, Ok(&api::SampleData {
-                    sampled_ms: read_at, percent: s.percent, millivolts: s.millivolts,
-                    supply: if s.on_ac { api::Supply::External } else { api::Supply::Battery },
-                    filling: if s.charging { api::Filling::Yes } else { api::Filling::No },
-                })),
-                _ => api::reply_sample(call, Err(api::Error::Unavailable)),
-            },
+            Ok((api::Request::Sample, call)) => {
+                let sample = smart_sample::sample(present, last, read_at, now);
+                api::reply_sample(call, sample.as_ref().map_err(|e| *e))
+            }
             Ok((api::Request::Status, call)) => match (&last, present) {
                 (_, false) => api::reply_status(call, Err(api::Error::NoBattery)),
-                (Ok(state), true) => api::reply_status(call, Ok(&to_idl(state, age))),
+                (Ok(r), true) => api::reply_status(call, Ok(&to_idl(&r.state(), now.saturating_sub(read_at)))),
                 (Err(_), true) => api::reply_status(call, Err(api::Error::Unavailable)),
             },
         };

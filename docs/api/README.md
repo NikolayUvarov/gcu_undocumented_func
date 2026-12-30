@@ -19,6 +19,10 @@ Rebuild the service set together. The call ABI stays unchanged.
 stamp, percent, millivolts, supply and filling. A poll failure
 invalidates it. `status` returns `sample-only` on frost. The reader
 has only I2C6 and a read-only grant for cable presence.
+On Smart Battery machines, `sample` uses ChargerStatus or the adapter
+bit for supply. If neither answers, supply is unknown even if the battery
+reports discharge. An out-of-range percentage or a reading at least 10 s
+old yields `unavailable`. The existing Smart Battery `status` is unchanged.
 [Init 1.18](../../idl/init.wit) reserves 96 entries for the service
 lists, adds the shell's power-off path and accepts `power-off-low-charge`
 only from the supervised second battery instance. Init reads the charge

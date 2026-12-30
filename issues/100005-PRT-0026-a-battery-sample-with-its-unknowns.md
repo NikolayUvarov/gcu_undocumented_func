@@ -1,6 +1,6 @@
 # 100005-PRT-0026 — A battery sample that says what it does not know
 
-**Type:** interface (`idl/battery.wit`), `battery` · **Owner:** `PRT`; MOB makes it, delegated (2026-12-30) · **Priority:** P2 · **Status:** open (2026-12-30) · **Blocked by:** — · **Roadmap:** H / 100002, 100005 · **Constitution:** MC-12.3, MC-12.4
+**Type:** interface (`idl/battery.wit`), `battery` · **Owner:** `PRT`; MOB makes it, delegated (2026-12-30) · **Priority:** P2 · **Status:** candidate, hardware checks pending (2026-12-30) · **Blocked by:** — · **Roadmap:** H / 100002, 100005 · **Constitution:** MC-12.3, MC-12.4
 
 ## Problem
 
@@ -35,3 +35,17 @@ sample: func() -> result<reading, error>;
 - [ ] `scripts/mind_idl.py` regenerates the bindings, and the IDL fuzzer passes.
 - [ ] `wm` shows nothing for `unavailable`, and no charging mark for `unknown`.
 - [ ] On the POCO C40 and the MacBook Pro.
+
+## Integration, 2026-12-30
+
+The reviewed [1.1 binding](../idl/battery.wit) names the record
+`sample-data` and the timestamp `sampled-ms`. The phone returns
+`sample-only` on `status` so a client can distinguish a sample-only
+service from a temporary read failure. The sample API returns
+`unavailable` for failure or expiry. See the [interface notes](../docs/api/README.md#phone-power-on-frost).
+The ACPI service checks the raw reading before converting its
+percentage to the 0 to 100 range for status. The charger and the adapter
+are independent supply evidence. Discharge status alone is insufficient.
+Registration of the three new types was missing from the exhaustive
+test at cd65c0fff. MOB notified ASR in e788c2b8c and added all three.
+Hardware checks are pending.
