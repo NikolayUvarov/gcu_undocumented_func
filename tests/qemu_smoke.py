@@ -30032,9 +30032,8 @@ def sshd_check(args, disk, cpu):
           "a password and the files' key's console refused; the console key's `ps` run by the shell and `update` refused; "
           "each login with the key's fingerprint, each command, refusal and write logged; 8 MiB up and back whole with the "
           "keys exchanged again past each MiB (265-NET-0112); a directory with a Cyrillic name made; a Cyrillic line typed, "
-          "edited and brought back in a console reached the shell whole, and the terminal's new size taken (265-NET-0113); scp -O up and down whole, "
-          "data/ssh/ refused (265-NET-0115); scp -O up and down whole, "
-          "data/ssh/ refused (265-NET-0115); four sessions at once, a console answering while a file was copied, a fourth of one "
+          "edited and brought back in a console reached the shell whole, and the terminal's new size taken (265-NET-0113); "
+          "scp -O up and down whole, data/ssh/ refused (265-NET-0115); four sessions at once, a console answering while a file was copied, a fourth of one "
           "key and a fifth in all refused (265-NET-0114)", flush=True)
 
 
