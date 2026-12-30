@@ -3,10 +3,13 @@
 
 The host tests and the x86 test programs run as CI's steps and ci_local.sh's groups run them, with rustc, cargo and
 python3 replaced by stand-ins that count their calls. Every call is made to fail in turn, a test binary too; each run
-must end nonzero. Nothing is compiled.
+must end nonzero. Nothing is compiled. The runs go side by side, on half the processors (000-KRN-0450): each has a
+place of its own, where its stand-ins count and write.
 """
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import os
+import queue
 import re
 import subprocess
 import sys
@@ -48,27 +51,43 @@ def local_group(name):
     return match[1]
 
 
-def run(command, stubs, fail, out):
+def place(base):
+    """A run's own place: its stand-ins, their count and what they write."""
+    stubs = base / "bin"
+    stubs.mkdir(parents=True)
+    for name, text in (("rustc", STUB), ("cargo", STUB), ("python3", STUB), ("step", STEP)):
+        (stubs / name).write_text(text)
+        (stubs / name).chmod(0o755)
+    return base
+
+
+def run(command, base, fail):
+    stubs = base / "bin"
     (stubs / "count").write_text("0")
-    env = {**os.environ, "PATH": f"{stubs}:{os.environ['PATH']}", "STUB_DIR": str(stubs), "STUB_FAIL": str(fail), "MIND_TEST_OUT": str(out), "MIND_HOST_JOBS": "1"}  # one compile at a time, so the stand-ins count in order
+    env = {**os.environ, "PATH": f"{stubs}:{os.environ['PATH']}", "STUB_DIR": str(stubs), "STUB_FAIL": str(fail), "MIND_TEST_OUT": str(base / "out"), "MIND_HOST_JOBS": "1"}  # one compile at a time, so the stand-ins count in order
     result = subprocess.run(["bash", "-e", "-c", command], cwd=ROOT, env=env, capture_output=True, text=True)
     return result.returncode, int((stubs / "count").read_text())
 
 
 def main():
     failures = []
-    with tempfile.TemporaryDirectory(prefix="mind-gate-test-") as temporary:
-        stubs, out = Path(temporary) / "bin", Path(temporary) / "out"
-        stubs.mkdir()
-        for tool in ("rustc", "cargo", "python3"):
-            (stubs / tool).write_text(STUB)
-            (stubs / tool).chmod(0o755)
-        (stubs / "step").write_text(STEP)
-        (stubs / "step").chmod(0o755)
+    jobs = max(1, (os.cpu_count() or 1) // 2)
+    with tempfile.TemporaryDirectory(prefix="mind-gate-test-") as temporary, ThreadPoolExecutor(jobs) as pool:
+        places = queue.Queue()
+        for job in range(jobs):
+            places.put(place(Path(temporary) / str(job)))
+
+        def once(command, fail):
+            base = places.get()
+            try:
+                return run(command, base, fail)
+            finally:
+                places.put(base)
+
         # The gate's two host groups run host_tests.sh's two parts (000-KRN-0405): each passes, and together they make
         # CI's calls, none lost or twice; failing each call in turn is CI's step's check, which runs both parts.
-        parts = [run(local_group(name), stubs, 0, out) for name in ("host tests", "host tests, crates")]
-        whole = run(github_step("Host tests"), stubs, 0, out)
+        parts = [once(local_group(name), 0) for name in ("host tests", "host tests, crates")]
+        whole = once(github_step("Host tests"), 0)
         if any(status != 0 for status, _ in parts + [whole]) or min(calls for _, calls in parts) < 10 or sum(calls for _, calls in parts) != whole[1]:
             failures.append(f"ci_local's host groups: {parts} against CI's {whole}")
         print(f"{'FAIL' if failures else 'PASS'}: ci_local's two host groups make CI's {whole[1]} calls between them")
@@ -76,12 +95,12 @@ def main():
                    ("CI: Test programs", github_step("Test programs")),
                    ("ci_local: build (x86 test programs)", local_group("build (x86 test programs)"))]
         for label, command in entries:
-            status, calls = run(command, stubs, 0, out)
+            status, calls = once(command, 0)
             if status != 0 or calls < 10:
                 failures.append(f"{label}: {status} with no call failing, {calls} calls")
                 continue
-            for fail in range(1, calls + 1):
-                status, _ = run(command, stubs, fail, out)
+            runs = pool.map(lambda fail: once(command, fail), range(1, calls + 1))
+            for fail, (status, _) in enumerate(runs, 1):
                 if status == 0:
                     failures.append(f"{label}: call {fail} of {calls} failed, the run passed")
             print(f"{'FAIL' if any(f.startswith(label) for f in failures) else 'PASS'}: {label}, each of {calls} calls failing in turn")

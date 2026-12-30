@@ -183,9 +183,12 @@ EHCI1. Serial through the high-speed hub remains a separate DRV request.
 
 ## Network trials (205-DRV-0140)
 
-With no network flags the packager adds no flow grants. Two options add
-bounded entries to the shared volume's `netpolicy.txt`. The trial budget
-for each program is one hour and 64 MiB, shared by its rules.
+Test images require `--effector-config PATH`. Only explicit offline
+recovery uses `--link-only`. The agent gets the [long-running network
+grant](../../docs/effector/README.md) of 31,536,000 seconds and
+10,000,000,000 bytes for its single endpoint per boot. Restarting the
+service cannot renew an exhausted grant. The separate netbench grant
+remains one hour and 64 MiB, shared by its rules.
 
 - `--bench-peer 192.0.2.33:49152` allows only netbench TCP and UDP to
   that peer. Substitute the test server's actual LAN address and port.
@@ -198,8 +201,14 @@ for each program is one hour and 64 MiB, shared by its rules.
   server explicitly using `token none`. The host helper uses the agent's
   Rust parser and keeps the HTTPS endpoint, address, TLS name, pins and
   restart interval. It names this trial `mind-a733-live`, gives the agent
-  one TCP destination and writes an owner policy with `agent off` for a
-  heartbeat-only trial. No remote commands are enabled. No adjacent token,
+  one TCP destination and installs [the test policy](live.policy) with
+  `agent on`. The gateway parser checks the policy before packaging and
+  rejects missing, disabled or additional permissions. Match a new ID
+  on the cable before activation. Check health, the ring log, screenshot
+  and reboot. A saved boot log requires a log volume. On Live, collect
+  `ring` early to see the boot messages. The one-shot is consumed, so reboot returns to
+  Ubuntu. The image omits remote-update. The policy grants no file
+  transfers, service changes, scripts or updates. No adjacent token,
   ID, policy or journal is imported. Do not supply credentials in the URL.
 
 The packager reads the settings back from the final ISO and records their
@@ -207,6 +216,16 @@ hashes with the actual slot A binaries. Use the trusted cable to check UTC
 before TLS on a board without a clock. The Live agent still needs private
 writable state and audit storage from KRN/EFF. Packaging does not establish
 a heartbeat or a durable update. Keep the trial ISO private.
+
+On a repeat test of the same board, preserve its verified owner ID in
+`data/effector/agent_id` on the assigned target only. Before restaging,
+match the physical board, endpoint and prior ID and drain operations.
+Never copy this file from another board or put it in a shared ISO.
+The session journal and audit are volatile even with an owner ID.
+Without that file the next Live boot needs a new enrollment. Verify
+readiness and an actual operation on every boot. See the
+[repeat boot result](../../docs/boards/orangepi4pro-a733-bringup.md#trial-14-with-the-same-agent-on-the-same-board).
+
 
 ### Compare a read-only A733 NVMe trial (205-MOB-0023, 205-PRT-0023)
 

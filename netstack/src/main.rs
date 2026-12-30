@@ -15,13 +15,15 @@ mod name;
 mod policy;
 mod poll;
 mod questions;
+mod repeats;
+mod sends;
 mod turn;
 
 use alloc::boxed::Box;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
-use mind::abi::{BootInfo, SLOT_DEV0, SLOT_DEV1};
+use mind::abi::{BootInfo, CAP_KIND_ENDPOINT, SLOT_DEV0, SLOT_DEV1, SLOT_LOADER};
 use mind::deadline::Deadline;
 use mind::idl::codec::List;
 use mind::idl::{net, socket, wire};
@@ -35,6 +37,7 @@ use smoltcp::socket::{dhcpv4, icmp, tcp, udp};
 use smoltcp::time::Instant;
 use smoltcp::wire::{EthernetAddress, HardwareAddress, IpAddress, IpCidr, IpEndpoint, Ipv4Address, Ipv4Cidr};
 use policy::{Access, Policy};
+use sends::{Fate, Tally};
 use mind::network::{boot_badge, BoundRefusal, BADGE_OPERATOR, SOCKETS_TOTAL, SOCKET_BOUNDS};
 use socket::{Error, Protocol};
 
@@ -88,56 +91,67 @@ impl CardDeadline {
     }
 }
 
-// Frames each card sent and received.
-static SENT: [AtomicU64; CARDS] = [const { AtomicU64::new(0) }; CARDS];
+// Frames handed to each card, by what became of them, and frames received.
+static SENDS: [sends::Counts; CARDS] = [sends::Counts::NEW; CARDS];
 static RECEIVED_FRAMES: [AtomicU64; CARDS] = [const { AtomicU64::new(0) }; CARDS];
-// Frames a card did not take: its ring full, or its call refused or unanswered (801-NET-0093).
-static REFUSED: [AtomicU64; CARDS] = [const { AtomicU64::new(0) }; CARDS];
 
-// For each local TCP port, the segments handed to a card, those with data and those it refused, and the peer's last
-// window field (before its scale) and when (801-NET-0093): a send that stops says which side holds it.
-struct Seen { port: AtomicU32, segments: AtomicU64, data: AtomicU64, refused: AtomicU64, window: AtomicU32, window_ms: AtomicU64 }
+// TCP segments a card was handed again, and the milliseconds their connections had sent nothing before (000-NET-0140).
+static AGAIN: [[AtomicU64; 2]; CARDS] = [const { [const { AtomicU64::new(0) }; 2] }; CARDS];
+
+// For each TCP connection, the segments handed to a card, those with data and those it refused, the peer's last window
+// field (before its scale) and when (801-NET-0093), and what was sent again (000-NET-0140): a send that stops says which
+// side holds it. `flow`: the peer's address and port and ours; 0: free.
+struct Seen { flow: AtomicU64, segments: AtomicU64, data: AtomicU64, refused: AtomicU64, window: AtomicU32, window_ms: AtomicU64, sent: repeats::Sent }
 impl Seen {
-    const NEW: Seen = Seen { port: AtomicU32::new(0), segments: AtomicU64::new(0), data: AtomicU64::new(0), refused: AtomicU64::new(0), window: AtomicU32::new(0), window_ms: AtomicU64::new(0) };
+    const NEW: Seen = Seen { flow: AtomicU64::new(0), segments: AtomicU64::new(0), data: AtomicU64::new(0), refused: AtomicU64::new(0), window: AtomicU32::new(0), window_ms: AtomicU64::new(0), sent: repeats::Sent::NEW };
     fn counts(&self) -> [u64; 3] { [self.segments.load(Ordering::Relaxed), self.data.load(Ordering::Relaxed), self.refused.load(Ordering::Relaxed)] }
 }
-const PORTS_SEEN: usize = 32;
-static SEEN: [Seen; PORTS_SEEN] = [const { Seen::NEW }; PORTS_SEEN];
+const FLOWS_SEEN: usize = 32;
+static SEEN: [Seen; FLOWS_SEEN] = [const { Seen::NEW }; FLOWS_SEEN];
 static SEEN_NEXT: AtomicUsize = AtomicUsize::new(0);
 
-fn seen(port: u16) -> Option<&'static Seen> { SEEN.iter().find(|s| s.port.load(Ordering::Relaxed) == port as u32 + 1) }
+fn flow(peer: [u8; 4], port: u16, ours: u16) -> u64 { (u32::from_be_bytes(peer) as u64) << 32 | (port as u64) << 16 | ours as u64 }
+fn seen(flow: u64) -> Option<&'static Seen> { SEEN.iter().find(|s| flow != 0 && s.flow.load(Ordering::Relaxed) == flow) }
 
-// An IPv4 TCP segment's source and destination ports, window field and payload length.
-fn tcp_of(frame: &[u8]) -> Option<(u16, u16, u16, usize)> {
+// An IPv4 TCP segment: both addresses and ports, the window field, and what of it takes sequence numbers.
+struct Tcp { from: ([u8; 4], u16), to: ([u8; 4], u16), window: u16, segment: repeats::Segment }
+fn tcp_of(frame: &[u8]) -> Option<Tcp> {
     if frame.len() < 34 || frame[12..14] != [0x08, 0x00] || frame[14] >> 4 != 4 || frame[23] != 6 { return None; }
     let ihl = (frame[14] & 0x0F) as usize * 4;
     let total = u16::from_be_bytes([frame[16], frame[17]]) as usize;
     if ihl < 20 || frame.len() < 14 + ihl + 20 { return None; }
     let tcp = &frame[14 + ihl..];
     let header = (tcp[12] >> 4) as usize * 4;
-    Some((u16::from_be_bytes([tcp[0], tcp[1]]), u16::from_be_bytes([tcp[2], tcp[3]]), u16::from_be_bytes([tcp[14], tcp[15]]), total.saturating_sub(ihl + header)))
+    let (address, port) = (|at: usize| [frame[at], frame[at + 1], frame[at + 2], frame[at + 3]], |at: usize| u16::from_be_bytes([tcp[at], tcp[at + 1]]));
+    Some(Tcp { from: (address(26), port(0)), to: (address(30), port(2)), window: port(14),
+               segment: repeats::Segment { sequence: u32::from_be_bytes([tcp[4], tcp[5], tcp[6], tcp[7]]), data: total.saturating_sub(ihl + header) as u32, syn: tcp[13] & 2 != 0, fin: tcp[13] & 1 != 0 } })
 }
 
-// A frame handed to card `index`, taken or not.
-fn note_sent(index: usize, frame: &[u8], taken: bool) -> usize {
-    if taken { SENT[index].fetch_add(1, Ordering::Relaxed); } else { REFUSED[index].fetch_add(1, Ordering::Relaxed); }
-    let Some((port, _, _, data)) = tcp_of(frame) else { return 0 };
-    let entry = seen(port).unwrap_or_else(|| {
-        let entry = &SEEN[SEEN_NEXT.fetch_add(1, Ordering::Relaxed) % PORTS_SEEN];
+// A frame handed to card `index`, and what became of it.
+fn note_sent(index: usize, frame: &[u8], fate: Fate) -> usize {
+    SENDS[index].add(fate);
+    let Some(tcp) = tcp_of(frame) else { return 0 };
+    let (key, data) = (flow(tcp.to.0, tcp.to.1, tcp.from.1), tcp.segment.data as usize);
+    let entry = seen(key).unwrap_or_else(|| {
+        let entry = &SEEN[SEEN_NEXT.fetch_add(1, Ordering::Relaxed) % FLOWS_SEEN];
         for counter in [&entry.segments, &entry.data, &entry.refused, &entry.window_ms] { counter.store(0, Ordering::Relaxed); }
-        entry.port.store(port as u32 + 1, Ordering::Relaxed);
+        entry.sent.reset();
+        entry.flow.store(key, Ordering::Relaxed);
         entry
     });
     entry.segments.fetch_add(1, Ordering::Relaxed);
+    if let Some(waited) = entry.sent.note(tcp.segment, now_ms()) {
+        AGAIN[index][0].fetch_add(1, Ordering::Relaxed); AGAIN[index][1].fetch_add(waited, Ordering::Relaxed);
+    }
     if data > 0 { entry.data.fetch_add(1, Ordering::Relaxed); }
-    if !taken { entry.refused.fetch_add(1, Ordering::Relaxed); return 0; }
+    if fate != Fate::Taken { entry.refused.fetch_add(1, Ordering::Relaxed); return 0; }
     data
 }
 
 // A frame received: the window field a peer gives a port we sent from.
 fn note_received(frame: &[u8]) {
-    let Some((_, port, window, _)) = tcp_of(frame) else { return };
-    if let Some(entry) = seen(port) { entry.window.store(window as u32, Ordering::Relaxed); entry.window_ms.store(now_ms(), Ordering::Relaxed); }
+    let Some(tcp) = tcp_of(frame) else { return };
+    if let Some(entry) = seen(flow(tcp.from.0, tcp.from.1, tcp.to.1)) { entry.window.store(tcp.window as u32, Ordering::Relaxed); entry.window_ms.store(now_ms(), Ordering::Relaxed); }
 }
 // A driver's frames as a smoltcp device: one IDL call per frame.
 // `offload`: the driver completes TCP and UDP checksums (it offers it and OFFLOAD is on). `ring`: the frame ring shared
@@ -145,12 +159,12 @@ fn note_received(frame: &[u8]) {
 // without one, every frame is a call.
 // `retry`: a ring to lend at the next kick, as the last attach had no time left to be sent; `silent`: a call had no
 // answer, said once until the driver answers again (000-NET-0044).
-struct Card { endpoint: Endpoint, index: usize, offers: bool, offload: bool, frame: [u8; FRAME_MAX], ring: Option<Shared>, wake: turn::Wake, kicked: u64, deadline: CardDeadline,
+struct Card { endpoint: Endpoint, index: usize, up: bool, offers: bool, offload: bool, frame: [u8; FRAME_MAX], ring: Option<Shared>, wake: turn::Wake, kicked: u64, deadline: CardDeadline,
               retry: bool, silent: bool }
 // `answered`: the driver said it has the ring (its `attach` or a later kick answered `Ok`).
 struct Shared { _pages: Pages, cap: usize, ring: Ring, answered: bool }
 struct Rx<'a>(&'a [u8]);
-struct Tx<'a> { endpoint: Endpoint, index: usize, offload: bool, ring: Option<Ring>, wake: &'a mut turn::Wake, deadline: CardDeadline }
+struct Tx<'a> { endpoint: Endpoint, index: usize, up: bool, offload: bool, ring: Option<Ring>, wake: &'a mut turn::Wake, deadline: CardDeadline }
 
 impl Card {
     // Lends the driver a fresh frame ring (at start, and after the driver said it holds none: a restart lost the old
@@ -257,7 +271,7 @@ impl smoltcp::phy::TxToken for Tx<'_> {
                 None => (0, 0),
             };
             let taken = ring.send(&frame[..len], start, field);
-            self.wake.queued(note_sent(self.index, &frame[..len], taken));
+            self.wake.queued(note_sent(self.index, &frame[..len], Fate::of(Some(taken), self.up)));
             return result;
         }
         // TCP and UDP checksums are finished here: by the card with offload, else in software (smoltcp leaves them).
@@ -266,8 +280,11 @@ impl smoltcp::phy::TxToken for Tx<'_> {
             Some((start, field, end)) => { complete(&mut frame[..len], start, field, end); None }
             None => None,
         };
-        let sent = offloaded.unwrap_or_else(|| matches!(self.deadline.call(|| net::send(self.endpoint, &frame[..len])), Ok(Ok(()))));
-        note_sent(self.index, &frame[..len], sent);
+        let answer = offloaded.or_else(|| match self.deadline.call(|| net::send(self.endpoint, &frame[..len])) {
+            Err(mind::sys::Error::Other(mind::abi::ERR_TIMEOUT)) => None,
+            answer => Some(matches!(answer, Ok(Ok(())))),
+        });
+        note_sent(self.index, &frame[..len], Fate::of(answer, self.up));
         result
     }
 }
@@ -284,12 +301,12 @@ impl Device for Card {
         };
         RECEIVED_FRAMES[self.index].fetch_add(1, Ordering::Relaxed);
         note_received(&self.frame[..len]);
-        Some((Rx(&self.frame[..len]), Tx { endpoint: self.endpoint, index: self.index, offload: self.offload, ring, wake: &mut self.wake, deadline: self.deadline }))
+        Some((Rx(&self.frame[..len]), Tx { endpoint: self.endpoint, index: self.index, up: self.up, offload: self.offload, ring, wake: &mut self.wake, deadline: self.deadline }))
     }
     fn transmit(&mut self, _: Instant) -> Option<Tx<'_>> {
         self.deadline.remaining(now_ms())?;
         let ring = self.ring.as_ref().map(|shared| shared.ring);
-        Some(Tx { endpoint: self.endpoint, index: self.index, offload: self.offload, ring, wake: &mut self.wake, deadline: self.deadline })
+        Some(Tx { endpoint: self.endpoint, index: self.index, up: self.up, offload: self.offload, ring, wake: &mut self.wake, deadline: self.deadline })
     }
     fn capabilities(&self) -> DeviceCapabilities {
         let mut caps = DeviceCapabilities::default();
@@ -326,7 +343,8 @@ enum Waiting {
     // never answers waits at the head of its own queue alone, not of the card's (000-NET-0039).
     // `with`: a `ping-with` call, answered with the reply's size and whether its data are `pattern` over `size` bytes.
     Ping { call: wire::Call, link: usize, handle: SocketHandle, ident: u16, sequence: u16, sent: u64, deadline: u64, with: bool, size: u16, pattern: Pattern },
-    Resolve { call: wire::Call, link: usize, handle: SocketHandle, id: u16, deadline: u64 },
+    // `query` goes to `server` again each second without an answer, last at `sent` (000-NET-0139).
+    Resolve { call: wire::Call, link: usize, handle: SocketHandle, id: u16, deadline: u64, query: Vec<u8>, server: IpEndpoint, sent: u64 },
     Connect { call: wire::Call, index: usize, deadline: u64 },
 }
 
@@ -334,6 +352,8 @@ enum Waiting {
 struct Link {
     card: Card, iface: Interface, sockets: SocketSet<'static>, dhcp: SocketHandle,
     mac: u64, address: Option<Ipv4Cidr>, gateway: Option<Ipv4Address>, dns: Option<Ipv4Address>, leased: bool, started: u64,
+    // When the lease in use began, and the card's sends then: a lease that ends says what became of them (100005-NET-0132).
+    lease_at: u64, lease_sends: Tally,
     // Whether the card says its link is up, and when that was last asked (550-NET-0023).
     up: bool, checked: u64,
     // Out of use (socket.wit 2.11): no route, no address, nothing sent, DHCP included; its link is still watched.
@@ -369,9 +389,9 @@ fn sockets_in<'a>(links: &'a mut [Option<Link>; CARDS], lo: &'a mut Lo, link: us
 }
 
 struct Stack {
-    links: [Option<Link>; CARDS], tried: [u64; CARDS], turn: turn::Turn<CARDS>,
+    links: [Option<Link>; CARDS], tried: [Option<u64>; CARDS], turn: turn::Turn<CARDS>,
     // The minute of the cards' last counts, and each card's frames taken, refused and visits passed over then (801-NET-0093).
-    minute: u64, counted: [[u64; 5]; CARDS],
+    minute: u64, counted: [(Tally, [u64; 5]); CARDS],
     slots: [Option<Slot>; SOCKETS], generations: [u32; SOCKETS], waiting: Vec<Waiting>, closing: Vec<(usize, SocketHandle, u64)>,
     sequence: u16, next_port: u16,
     // The card the default route goes out through, as last logged.
@@ -401,7 +421,7 @@ impl Link {
         let info = match deadline.call(|| net::info(endpoint)) { Ok(Ok(info)) => info, _ => return None };
         let bytes = info.mac.to_be_bytes();
         let offers = deadline.call(|| net::offloads(endpoint)).is_ok_and(|o| o & 1 != 0);
-        let mut card = Card { endpoint, index, offers, offload: offers && OFFLOAD.load(Ordering::Relaxed), frame: [0; FRAME_MAX], ring: None, wake: turn::Wake::default(), kicked: 0, deadline, retry: false, silent: false };
+        let mut card = Card { endpoint, index, up: info.link, offers, offload: offers && OFFLOAD.load(Ordering::Relaxed), frame: [0; FRAME_MAX], ring: None, wake: turn::Wake::default(), kicked: 0, deadline, retry: false, silent: false };
         card.attach();
         let mut config = Config::new(HardwareAddress::Ethernet(EthernetAddress([bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7]])));
         config.random_seed = mind::time::rdtsc();
@@ -413,7 +433,7 @@ impl Link {
         let ring = match card.ring.as_ref() { Some(shared) if shared.answered => " (FRAME RING)", Some(_) => " (FRAME RING LENT, NO ANSWER YET)", None => "" };
         mind::println!("[NETSTACK] CARD {} READY{}{}, WAITING FOR DHCP", index, ring, if offers { " (CHECKSUM OFFLOAD AVAILABLE)" } else { "" });
         Some(Self { card, iface, sockets, dhcp, mac: info.mac, address: None, gateway: None, dns: None, leased: false, started: now_ms(),
-                    up: info.link, checked: now_ms(), off: false, held: None })
+                    up: info.link, checked: now_ms(), off: false, held: None, lease_at: 0, lease_sends: Tally::default() })
     }
 
     fn configure(&mut self, address: Ipv4Cidr, gateway: Option<Ipv4Address>, dns: Option<Ipv4Address>, leased: bool) {
@@ -445,10 +465,18 @@ impl Link {
             Some(Some((address, router, dns))) => {
                 let back = self.held.take().map(|since| if Some(address) == self.address && router == self.gateway { Back::Same(since) } else { Back::Other(since) });
                 self.configure(address, router, dns, true);
+                (self.lease_at, self.lease_sends) = (now_ms(), SENDS[self.card.index].read());
                 return back;
             }
             // Held: the old address stays until the new lease says whether it is still the card's.
-            Some(None) => if self.held.is_none() { self.address = None; self.leased = false; },
+            Some(None) => if self.held.is_none() {
+                if let Some(cidr) = self.address.filter(|_| self.leased) {
+                    let [a, b, c, d] = text(cidr.address());
+                    mind::println!("[NETSTACK] CARD {} LEASE OF {}.{}.{}.{} ENDED AFTER {} S, ITS LINK {}: NOT RENEWED, OR TAKEN BACK; SINCE IT BEGAN {}", self.card.index, a, b, c, d,
+                                   now_ms().saturating_sub(self.lease_at) / 1000, if self.up { "UP" } else { "DOWN" }, SENDS[self.card.index].read().since(self.lease_sends));
+                }
+                self.address = None; self.leased = false;
+            },
             // QEMU user networking's static setup, for the first card only (another card's network is unknown), if QEMU's.
             None => if self.card.index == 0 && (self.mac >> 24) & 0xFF_FFFF == QEMU_OUI && self.up && self.address.is_none()
                 && now_ms() - self.started > FALLBACK_MS {
@@ -467,13 +495,13 @@ impl Link {
     fn describe(&self) -> socket::Interface {
         socket::Interface { card: self.card.index as u8, address: self.address.map_or(0, |c| u32::from(c.address())), prefix: self.address.map_or(0, |c| c.prefix_len()),
                             gateway: self.gateway.map_or(0, u32::from), dns: self.dns.map_or(0, u32::from), mac: self.mac, dhcp: self.leased,
-                            sent: SENT[self.card.index].load(Ordering::Relaxed), received: RECEIVED_FRAMES[self.card.index].load(Ordering::Relaxed) }
+                            sent: SENDS[self.card.index].taken(), received: RECEIVED_FRAMES[self.card.index].load(Ordering::Relaxed) }
     }
 }
 
 impl Stack {
     fn new() -> Self {
-        Self { links: [const { None }; CARDS], tried: [0; CARDS], turn: turn::Turn::new(), minute: 0, counted: [[0; 5]; CARDS], slots: [None; SOCKETS], generations: [0; SOCKETS], waiting: Vec::new(), closing: Vec::new(),
+        Self { links: [const { None }; CARDS], tried: [None; CARDS], turn: turn::Turn::new(), minute: 0, counted: [(Tally::default(), [0; 5]); CARDS], slots: [None; SOCKETS], generations: [0; SOCKETS], waiting: Vec::new(), closing: Vec::new(),
                sequence: 0, next_port: EPHEMERAL, default: None, off: 0, preferred: None, listeners: [const { None }; SOCKETS], name: name::Name::new(), resolver: None, lo: Lo::new() }
     }
 
@@ -600,6 +628,7 @@ impl Stack {
         };
         if up == link.up { return; }
         link.up = up;
+        link.card.up = up;
         if up {
             if link.off { return mind::println!("[NETSTACK] CARD {} LINK UP, OUT OF USE", index); }
             match (link.held, link.address) {
@@ -653,8 +682,8 @@ impl Stack {
         while let Some(visit) = self.turn.next(now_ms()) {
             let (index, now) = (visit.index, visit.started_ms);
             let deadline = CardDeadline { index, deadline: Deadline::after(now, visit.remaining_ms) };
-            if self.links[index].is_none() && now.saturating_sub(self.tried[index]) >= 1000 {
-                self.tried[index] = now; self.links[index] = Link::new(index, deadline, self.name.options());
+            if self.links[index].is_none() && turn::look(self.tried[index], now) {
+                self.tried[index] = Some(now); self.links[index] = Link::new(index, deadline, self.name.options());
                 if self.off & 1 << index != 0 && self.links[index].is_some() {
                     self.take_out(index);
                     mind::println!("[NETSTACK] CARD {} OUT OF USE FROM ITS START", index);
@@ -710,7 +739,14 @@ impl Stack {
                 while let Ok((data, _)) = socket.recv() {
                     if let Some(answer) = dns::answer(data, id) { return Some(answer.map_err(|missing| if missing { Error::NotFound } else { Error::Invalid })); }
                 }
-                (now >= deadline).then_some(Err(Error::Timeout))
+                if now >= deadline { return Some(Err(Error::Timeout)); }
+                if let Waiting::Resolve { query, server, sent, .. } = &mut self.waiting[index] {
+                    if dns::again(*sent, now) {
+                        *sent = now;
+                        if let Some(sockets) = sockets_in(&mut self.links, &mut self.lo, link) { let _ = sockets.get_mut::<udp::Socket>(handle).send_slice(query, *server); }
+                    }
+                }
+                None
             }
             Waiting::Connect { index: slot, deadline, .. } => {
                 let Some(s) = self.slots[slot] else { return Some(Err(Error::Closed)) };
@@ -937,8 +973,9 @@ impl Stack {
     }
 
     // A send that stops (801-NET-0093): bytes queued and none acknowledged for STALL_MS. Named once, with the segments
-    // handed to the card for its port since the last acknowledged byte, those it refused, and the peer's last window
-    // field; and again when bytes are acknowledged. Once a minute each card's frames refused and visits passed over.
+    // handed to the card for it since the last acknowledged byte, those it refused, those sent again and when, and the
+    // peer's last window field; and again when bytes are acknowledged. Once a minute each card's frames refused, its
+    // segments sent again and what they waited (000-NET-0140), and the visits passed over.
     fn watch_sends(&mut self, now: u64) {
         for index in 0..SOCKETS {
             let Some(mut slot) = self.slots[index] else { continue };
@@ -947,10 +984,20 @@ impl Stack {
             let socket = sockets.get::<tcp::Socket>(slot.handle);
             let queued = socket.send_queue() as u64;
             let acked = slot.sent.saturating_sub(queued);
-            let entry = socket.local_endpoint().and_then(|e| seen(e.port));
+            let entry = match (socket.local_endpoint(), socket.remote_endpoint()) {
+                (Some(ours), Some(peer)) => { let IpAddress::Ipv4(address) = peer.addr; seen(flow(address.octets(), peer.port, ours.port)) }
+                _ => None,
+            };
+            let again = entry.map(|e| e.sent.read()).filter(|r| r.again > 0);
             let counts = entry.map_or([0; 3], Seen::counts);
             if acked != slot.acked || queued == 0 || slot.acked_ms == 0 {
-                if slot.quiet { mind::println!("[NETSTACK] TCP SOCKET {}: BYTES ACKNOWLEDGED AGAIN AFTER {} MS", index + 1, now - slot.acked_ms); }
+                if slot.quiet {
+                    match again {
+                        Some(again) => mind::println!("[NETSTACK] TCP SOCKET {}: BYTES ACKNOWLEDGED AGAIN AFTER {} MS; SEGMENTS {}", index + 1, now - slot.acked_ms, again),
+                        None => mind::println!("[NETSTACK] TCP SOCKET {}: BYTES ACKNOWLEDGED AGAIN AFTER {} MS", index + 1, now - slot.acked_ms),
+                    }
+                }
+                if let Some(entry) = entry { entry.sent.clear(); }
                 (slot.acked, slot.acked_ms, slot.quiet, slot.since) = (acked, now, false, counts);
             } else if !slot.quiet && now - slot.acked_ms >= STALL_MS {
                 let peer = socket.remote_endpoint().map(|e| alloc::format!("{}", e)).unwrap_or_else(|| alloc::string::String::from("?"));
@@ -958,8 +1005,11 @@ impl Stack {
                     Some((field, at)) if at != 0 => alloc::format!("{} ({} MS AGO)", field, now.saturating_sub(at)),
                     _ => alloc::string::String::from("NONE SEEN"),
                 };
-                mind::println!("[NETSTACK] TCP SOCKET {} TO {}: NOTHING ACKNOWLEDGED FOR {} MS WITH {} BYTES QUEUED ({}): SINCE THE LAST, {} SEGMENTS HANDED TO THE CARD, {} WITH DATA, {} OF THEM REFUSED; THE PEER'S LAST WINDOW FIELD {}",
-                               index + 1, peer, now - slot.acked_ms, queued, socket.state(), counts[0].saturating_sub(slot.since[0]), counts[1].saturating_sub(slot.since[1]), counts[2].saturating_sub(slot.since[2]), window);
+                // Two lines or three: a record of logd's keeps 200 bytes, and one line lost its end there (000-NET-0140).
+                mind::println!("[NETSTACK] TCP SOCKET {} TO {}: NOTHING ACKNOWLEDGED FOR {} MS WITH {} BYTES QUEUED ({})", index + 1, peer, now - slot.acked_ms, queued, socket.state());
+                mind::println!("[NETSTACK] TCP SOCKET {}: SINCE THE LAST BYTE ACKNOWLEDGED, {} SEGMENTS HANDED TO THE CARD, {} WITH DATA, {} REFUSED; THE PEER'S LAST WINDOW FIELD {}",
+                               index + 1, counts[0].saturating_sub(slot.since[0]), counts[1].saturating_sub(slot.since[1]), counts[2].saturating_sub(slot.since[2]), window);
+                if let Some(again) = again { mind::println!("[NETSTACK] TCP SOCKET {}: SEGMENTS {}", index + 1, again); }
                 slot.quiet = true;
             }
             self.slots[index] = Some(slot);
@@ -968,14 +1018,15 @@ impl Stack {
         self.minute = now / 60_000;
         for card in 0..CARDS {
             if self.links[card].is_none() { continue; }
-            let counts = [SENT[card].load(Ordering::Relaxed), REFUSED[card].load(Ordering::Relaxed), self.turn.passed[card],
-                          self.turn.charged_ms[card], IPC_MS[card].load(Ordering::Relaxed)];
-            let [sent, refused, passed, charged, ipc] = [0, 1, 2, 3, 4].map(|i| counts[i].saturating_sub(self.counted[card][i]));
-            self.counted[card] = counts;
-            if sent > 0 || refused > 0 || passed > 0 {
-                mind::println!("[NETSTACK] CARD {} IN THE LAST MINUTE: {} FRAMES TAKEN, {} REFUSED OR UNANSWERED, {} VISITS PASSED OVER ({} MS IN {} S), {} MS CARD IPC, {} MS INTERFACE",
-                               card, sent, refused, passed, turn::CARD_MS, turn::WINDOW_MS / 1000, ipc, charged.saturating_sub(ipc));
+            let (sends, counts) = (SENDS[card].read(), [self.turn.passed[card], self.turn.charged_ms[card], IPC_MS[card].load(Ordering::Relaxed), AGAIN[card][0].load(Ordering::Relaxed), AGAIN[card][1].load(Ordering::Relaxed)]);
+            let (minute, [passed, charged, ipc, again, waited]) = (sends.since(self.counted[card].0), [0, 1, 2, 3, 4].map(|i| counts[i].saturating_sub(self.counted[card].1[i])));
+            self.counted[card] = (sends, counts);
+            if minute.any() || passed > 0 {
+                mind::println!("[NETSTACK] CARD {} IN THE LAST MINUTE: {}, {} VISITS PASSED OVER ({} MS IN {} S), {} MS CARD IPC, {} MS INTERFACE",
+                               card, minute, passed, turn::CARD_MS, turn::WINDOW_MS / 1000, ipc, charged.saturating_sub(ipc));
             }
+            // A line of its own: a record of logd's keeps 200 bytes, and the one above is near that.
+            if again > 0 { mind::println!("[NETSTACK] CARD {} IN THE LAST MINUTE: {} TCP SEGMENTS SENT AGAIN, AFTER {} MS WITH NOTHING SENT", card, again, waited); }
         }
     }
 
@@ -1033,7 +1084,7 @@ impl Stack {
 
     fn configured_resolver(&self) -> (u32, u16) { self.resolver.unwrap_or((self.dns(), 53)) }
 
-    fn resolve(&mut self, name: &str, server: u32, port: u16, timeout: u32) -> Result<(usize, SocketHandle, u16, u64), Error> {
+    fn resolve(&mut self, name: &str, server: u32, port: u16, timeout: u32) -> Result<(usize, SocketHandle, u16, u64, Vec<u8>, IpEndpoint), Error> {
         let primary = self.route(0).ok_or(Error::NoNetwork)?;
         let (server, port) = if server != 0 {
             (server, if port == 0 { 53 } else { port })
@@ -1050,8 +1101,9 @@ impl Stack {
         let mut socket = Self::udp_socket();
         let local = self.port();
         socket.bind(local).map_err(|_| Error::Limit)?;
-        socket.send_slice(&query[..len], IpEndpoint::new(ip(server), port)).map_err(|_| Error::Again)?;
-        Ok((link, self.sockets(link).add(socket), id, now_ms() + timeout.clamp(100, 30_000) as u64))
+        let server = IpEndpoint::new(ip(server), port);
+        socket.send_slice(&query[..len], server).map_err(|_| Error::Again)?;
+        Ok((link, self.sockets(link).add(socket), id, now_ms() + timeout.clamp(100, 30_000) as u64, query[..len].to_vec(), server))
     }
 
     // The default interface's configuration (idl/socket.wit `config`).
@@ -1112,7 +1164,7 @@ impl Stack {
                 result.map(drop)
             }
             socket::Request::Resolve { name, server, port, timeout_ms } => match self.resolve(name.as_str(), server, port, timeout_ms) {
-                Ok((link, handle, id, deadline)) => self.wait(call, |call| Waiting::Resolve { call, link, handle, id, deadline }),
+                Ok((link, handle, id, deadline, query, server)) => self.wait(call, |call| Waiting::Resolve { call, link, handle, id, deadline, query, server, sent: now_ms() }),
                 Err(error) => socket::reply_resolve(call, Err(error)),
             },
             socket::Request::UdpOpen { port } => {
@@ -1319,7 +1371,7 @@ fn main(_info: &'static BootInfo) {
             // A grant's question and its answer (socket.wit 2.8): asked by the grant, read and answered by the broker.
             socket::Request::Ask { host, port, why } => {
                 let result = match policy::access(badge) {
-                    Access::Grant(grant) => policy.check_caller(grant, owner.0, true, now)
+                    Access::Grant(grant) => policy.check_caller_with(grant, owner.0, true, now, lookup_program)
                         .and_then(|()| questions.ask(grant, host.as_str(), port, why.as_str()).map_err(refusal)),
                     _ => Err(Error::Denied),
                 };
@@ -1332,7 +1384,7 @@ fn main(_info: &'static BootInfo) {
                     questions::State::Refused => socket::Ruling { state: socket::QuestionState::Refused, address: 0 },
                 };
                 let result = match policy::access(badge) {
-                    Access::Grant(grant) => policy.check_caller(grant, owner.0, true, now).and_then(|()| questions.asked(grant, id).map(ruling).map_err(refusal)),
+                    Access::Grant(grant) => policy.check_caller_with(grant, owner.0, true, now, lookup_program).and_then(|()| questions.asked(grant, id).map(ruling).map_err(refusal)),
                     _ => Err(Error::NotFound),
                 };
                 let _ = socket::reply_asked(call, result.as_ref().map_err(|e| *e)); continue;
@@ -1350,7 +1402,7 @@ fn main(_info: &'static BootInfo) {
             // A grant's own rules (socket.wit 2.10): a service the policy gives its servers learns them (111-NET-0057).
             socket::Request::GrantRules => {
                 let result = match policy::access(badge) {
-                    Access::Grant(grant) => policy.check_caller(grant, owner.0, true, now).and_then(|()| policy.rules(grant, now)),
+                    Access::Grant(grant) => policy.check_caller_with(grant, owner.0, true, now, lookup_program).and_then(|()| policy.rules(grant, now)),
                     _ => Err(Error::Denied),
                 };
                 let _ = socket::reply_grant_rules(call, result); continue;
@@ -1366,7 +1418,7 @@ fn main(_info: &'static BootInfo) {
             }
             socket::Request::GrantNames => {
                 let result = match policy::access(badge) {
-                    Access::Grant(grant) => policy.check_caller(grant, owner.0, true, now).and_then(|()| policy.names(grant, now)),
+                    Access::Grant(grant) => policy.check_caller_with(grant, owner.0, true, now, lookup_program).and_then(|()| policy.names(grant, now)),
                     _ => Err(Error::Denied),
                 };
                 let _ = socket::reply_grant_names(call, result); continue;
@@ -1378,12 +1430,12 @@ fn main(_info: &'static BootInfo) {
             }
             socket::Request::GrantProxy => {
                 let result = match policy::access(badge) {
-                    Access::Grant(grant) => policy.check_caller(grant, owner.0, true, now).and_then(|()| policy.proxy(grant, now)),
+                    Access::Grant(grant) => policy.check_caller_with(grant, owner.0, true, now, lookup_program).and_then(|()| policy.proxy(grant, now)),
                     _ => Err(Error::Denied),
                 };
                 let _ = socket::reply_grant_proxy(call, result.as_ref().map_err(|e| *e)); continue;
             }
-            // The policy's resolver and a grant's task binding (socket.wit 2.16, 264-NET-0117).
+            // The policy's resolver and a grant's task/program binding (socket.wit 2.16–2.17, 264-NET-0117, 264-LBD-0003).
             socket::Request::PolicyResolver { address, port } => {
                 let result = if matches!(policy::access(badge), Access::Policy) { stack.set_resolver(address, port) } else { Err(Error::Denied) };
                 let _ = socket::reply_policy_resolver(call, result); continue;
@@ -1394,9 +1446,20 @@ fn main(_info: &'static BootInfo) {
                 } else { Err(Error::Denied) };
                 let _ = socket::reply_policy_bind(call, result); continue;
             }
+            socket::Request::PolicyProgram { badge: grant, program } => {
+                let result = if matches!(policy::access(badge), Access::Policy) { policy.bind_program(grant, program.as_str()) } else { Err(Error::Denied) };
+                let _ = socket::reply_policy_program(call, result); continue;
+            }
             socket::Request::GrantOwner => {
                 let result = match policy::access(badge) { Access::Grant(grant) => policy.owner(grant, now), _ => Err(Error::Denied) };
                 let _ = socket::reply_grant_owner(call, result); continue;
+            }
+            socket::Request::GrantAdmit { pid } => {
+                let result = match policy::access(badge) {
+                    Access::Grant(grant) => policy.admit(grant, pid, now, lookup_program),
+                    _ => Err(Error::Denied),
+                };
+                let _ = socket::reply_grant_admit(call, result); continue;
             }
             socket::Request::Decide { id, address, allowed, once } => {
                 let result = if !matches!(policy::access(badge), Access::Policy) { Err(Error::Denied) } else {
@@ -1424,7 +1487,7 @@ fn main(_info: &'static BootInfo) {
                                           | socket::Request::Withdraw { .. } | socket::Request::Withdrawn) { Ok(()) } else { Err(Error::Denied) },
             Access::Grant(_) if matches!(decoded, socket::Request::Prefer { .. } | socket::Request::Withdraw { .. } | socket::Request::Offload { .. }) => Err(Error::Denied),
             Access::Nothing => Err(Error::Denied),
-            Access::Grant(grant) => policy.check_caller(grant, owner.0, direct, now).and_then(|()| match &decoded {
+            Access::Grant(grant) => policy.check_caller_with(grant, owner.0, direct, now, lookup_program).and_then(|()| match &decoded {
                 socket::Request::Config | socket::Request::Interfaces | socket::Request::Cards | socket::Request::Withdrawn => Ok(()),
                 socket::Request::Ping { address, .. } | socket::Request::PingWith { address, .. } => policy.allows(grant, Protocol::Icmp, *address, 0, now),
                 socket::Request::Resolve { server, port, .. } => policy.allows_resolve(grant, *server, *port, configured, now),
@@ -1496,8 +1559,16 @@ fn refuse(request: socket::Request, call: wire::Call, error: Error) -> mind::sys
         socket::Request::GrantProxy => socket::reply_grant_proxy(call, Err(error)),
         socket::Request::PolicyResolver { .. } => socket::reply_policy_resolver(call, Err(error)),
         socket::Request::PolicyBind { .. } => socket::reply_policy_bind(call, Err(error)),
+        socket::Request::PolicyProgram { .. } => socket::reply_policy_program(call, Err(error)),
         socket::Request::GrantOwner => socket::reply_grant_owner(call, Err(error)),
+        socket::Request::GrantAdmit { .. } => socket::reply_grant_admit(call, Err(error)),
     }
+}
+
+// The verified `<package>/<helper>` or boot-disk identity `loader` started `pid` as (`loader.wit` 1.13, `socket.wit` 2.17).
+fn lookup_program(pid: u64) -> Option<mind::idl::codec::Text<64>> {
+    if mind::dev::cap_info(SLOT_LOADER).0 != CAP_KIND_ENDPOINT { return None; }
+    wire::with_timeout(800, || mind::idl::loader::program_of(Endpoint::LOADER, pid)).ok()?.ok()
 }
 
 // What a question's bookkeeping refused, as socket.wit names it (2.8).

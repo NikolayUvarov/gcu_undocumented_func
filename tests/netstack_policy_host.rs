@@ -104,3 +104,40 @@ fn package_helper_grant_binds_to_its_task_and_refuses_sibling_tasks() {
     assert_eq!(p.check_caller(4, 99, true, 15), Err(Error::Denied));
     assert_eq!(p.check_caller(4, 50, true, 15), Ok(()));
 }
+
+#[test]
+fn package_helper_program_binding_refuses_hub_and_siblings_without_poisoning_latch() {
+    use mind::idl::codec::Text;
+    let mut p = Policy::default();
+    p.set(9, &[Rule { address: 0, port: 443, protocol: Protocol::Tcp }], 600, 1_000_000, 0).unwrap();
+    assert_eq!(p.bind_program(9, "www"), Err(Error::Invalid));
+    assert_eq!(p.bind_program(9, "ladybird/requestserver.elf"), Err(Error::Invalid));
+    assert_eq!(p.bind_program(9, "ladybird/requestserver"), Ok(()));
+    assert_eq!(p.owner(9, 10), Ok(u64::MAX));
+
+    let lookup = |pid: u64| match pid {
+        70 => Text::new("ladybird/ladybird"),
+        71 => Text::new("ladybird/requestserver"),
+        72 => Text::new("ladybird/webcontent"),
+        _ => None,
+    };
+
+    // Hub (PID 70) and WebContent (PID 72) are refused even BEFORE RequestServer (PID 71) runs, and do not poison the latch!
+    assert_eq!(p.check_caller_with(9, 70, true, 10, lookup), Err(Error::Denied));
+    assert_eq!(p.admit(9, 70, 10, lookup), Err(Error::Denied));
+    assert_eq!(p.check_caller_with(9, 72, true, 10, lookup), Err(Error::Denied));
+    assert_eq!(p.admit(9, 72, 10, lookup), Err(Error::Denied));
+    // Non-direct service calls (`tls`) before `admit` are also refused.
+    assert_eq!(p.check_caller_with(9, 19, false, 10, lookup), Err(Error::Denied));
+    assert_eq!(p.owner(9, 10), Ok(u64::MAX));
+
+    // RequestServer (PID 71) calls `admit` (via `tls::attach`) or direct `netstack` -> latches permanently to PID 71!
+    assert_eq!(p.admit(9, 71, 15, lookup), Ok(()));
+    assert_eq!(p.owner(9, 15), Ok(71));
+    assert_eq!(p.check_caller_with(9, 71, true, 20, |_| None), Ok(()));
+    assert_eq!(p.check_caller_with(9, 19, false, 20, |_| None), Ok(()));
+    assert_eq!(p.check_caller_with(9, 70, true, 20, lookup), Err(Error::Denied));
+    assert_eq!(p.check_caller_with(9, 72, true, 20, lookup), Err(Error::Denied));
+    assert_eq!(p.admit(9, 70, 20, lookup), Err(Error::Denied));
+    assert_eq!(p.admit(9, 72, 20, lookup), Err(Error::Denied));
+}

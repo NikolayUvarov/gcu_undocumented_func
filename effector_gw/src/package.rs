@@ -1,24 +1,27 @@
-//! Signed application packages through the gateway (750-EFF-0008, contract 1.5 `mind-package-1`): the Effector archive's
-//! `manifest.json` entry for this machine, the MIND package in that entry's directory (750-UPD-0019's MANIFEST and
-//! MANIFEST.SIG), and its install under `data/apps/<name>/<version>/` with `current` switched last, in one rename. The
-//! signature and the version are checked by `Verify` (`apppkg` in the service), the files by their SHA-256 here, all
-//! before `current` changes: any failure leaves the previous version in place. No system calls: host-tested in
+//! Signed application packages through the gateway (750-EFF-0008, 264-UPD-0058, contract 1.5 `mind-package-1`): the
+//! Effector archive's `manifest.json` entry for this machine, the MIND package in that entry's directory
+//! (`MIND-APP-MANIFEST 2` and `MANIFEST.SIG`), and its streamed install under `apps:` or `data/apps/<name>/<version>/`
+//! with `current` switched last, in one rename. Neither the archive nor any payload file is held whole in memory:
+//! `StreamArchive` reads only the central directory, and each file is streamed in bounded chunks through SHA-256 and
+//! `Apps` before `current` changes, so any failure leaves the previous version in place. Host-tested in
 //! tests/effector_package_host.rs.
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use crate::json::Reader;
 use crate::sha256::Sha256;
-use crate::zip::{Archive, Limits};
+use crate::zip::{self, Limits, Source, StreamArchive};
 
-/// The largest archive the gateway takes: it is held in memory while it is read (a 16 MiB heap).
-pub const ARCHIVE_MAX: u64 = 8 << 20;
+/// The largest archive the gateway takes (streamed from `.incoming.zip`, never held whole in RAM: 264-UPD-0058).
+pub const ARCHIVE_MAX: u64 = 512 << 20;
 /// `manifest.json` at most, as contract 1.5 bounds it.
 pub const JSON_MAX: usize = 64 * 1024;
-/// MANIFEST at most (`apppkg::MANIFEST_MAX`).
-pub const MANIFEST_MAX: usize = 64 * 1024;
-/// The archive's bounds: entries, a name, an entry and all of them uncompressed, and the ratio.
-pub const LIMITS: Limits = Limits { entries: 300, name: 200, entry: 8 << 20, total: 32 << 20, ratio: 200 };
+/// MANIFEST at most (`apppkg::MANIFEST_MAX`, format 2: 512 KiB).
+pub const MANIFEST_MAX: usize = 512 * 1024;
+/// The archive's bounds: verified application package limits (264-UPD-0058).
+pub const LIMITS: Limits = Limits::PACKAGE;
+/// Write buffer chunk size while streaming an extracted file to `Apps`.
+pub const WRITE_CHUNK: usize = 16 * 1024;
 
 /// Why a package is refused: contract 1.5's codes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -150,12 +153,18 @@ pub trait Verify {
     fn verify(&mut self, manifest: &[u8], signature: &[u8; 64], installed: Option<Installed>) -> Result<Checked, Refused>;
 }
 
-/// The gateway's writable scope of `data/apps/`: paths are below it, `/`-separated.
+/// The gateway's writable scope of `apps:` or `data/apps/`: paths are below it, `/`-separated.
 pub trait Apps {
     /// A file's bytes, at most `max`; None if there is none.
     fn read(&mut self, path: &str, max: usize) -> Result<Option<Vec<u8>>, Code>;
-    /// A file written whole and flushed, its directories made as needed.
+    /// A small file written whole and flushed, its directories made as needed.
     fn write(&mut self, path: &str, data: &[u8]) -> Result<(), Code>;
+    /// Creates or truncates `path` (making its directories) for streamed `append_file` chunks (264-UPD-0058).
+    fn begin_file(&mut self, path: &str) -> Result<(), Code> { self.write(path, &[]) }
+    /// Appends `data` at `offset` of a file opened with `begin_file`.
+    fn append_file(&mut self, path: &str, offset: u64, data: &[u8]) -> Result<(), Code>;
+    /// Flushes and closes a file opened with `begin_file`.
+    fn finish_file(&mut self, _path: &str) -> Result<(), Code> { Ok(()) }
     /// A file or directory renamed; an existing file at `to` is replaced.
     fn rename(&mut self, from: &str, to: &str) -> Result<(), Code>;
     /// A file, or a directory with all it holds; nothing there is no error.
@@ -184,13 +193,67 @@ pub fn hex(bytes: &[u8]) -> String { bytes.iter().map(|b| format!("{:02x}", b)).
 
 fn sha(data: &[u8]) -> [u8; 32] { let mut h = Sha256::new(); h.update(data); h.finish() }
 
-// An entry of the archive read whole, at most `max` bytes.
-fn entry(archive: &Archive<'_>, name: &str, max: usize) -> Result<Vec<u8>, Refused> {
+fn zip_code(e: zip::Error) -> Code { match e { zip::Error::Io => Code::Io, _ => Code::Format } }
+
+// A bounded metadata entry (`manifest.json`, `MANIFEST`, `MANIFEST.SIG`) read whole, at most `max` bytes.
+fn metadata_entry(archive: &StreamArchive, source: &mut dyn Source, name: &str, max: usize) -> Result<Vec<u8>, Refused> {
     let e = archive.find(name).ok_or_else(|| refused(Code::Format, format!("{} is not in the archive", name)))?;
     if e.size > max as u64 { return Err(refused(Code::Format, format!("{} is larger than {} bytes", name, max))); }
     let mut out = Vec::with_capacity(e.size as usize);
-    archive.read(&e, &mut |b| { out.extend_from_slice(b); true }).map_err(|err| refused(Code::Format, format!("{}: {:?}", name, err)))?;
+    archive.read(source, &e, &mut |b| { out.extend_from_slice(b); true })
+        .map_err(|err| refused(zip_code(err), format!("{}: {:?}", name, err)))?;
     Ok(out)
+}
+
+// Streams one payload file from `archive` into `dest` on `apps` in `WRITE_CHUNK` pieces, checking size and SHA-256.
+fn stream_file(archive: &StreamArchive, source: &mut dyn Source, entry_name: &str, expected: &File, dest: &str, apps: &mut dyn Apps) -> Result<(), Refused> {
+    let e = archive.find(entry_name).ok_or_else(|| refused(Code::Format, format!("{} is not in the archive", entry_name)))?;
+    if e.size != expected.size {
+        return Err(refused(Code::Digest, format!("{} differs from its MANIFEST line", expected.path)));
+    }
+    apps.begin_file(dest).map_err(|c| refused(c, format!("{} not written", expected.path)))?;
+    let mut digest = Sha256::new();
+    let mut written = 0u64;
+    let mut buf = Vec::with_capacity(WRITE_CHUNK);
+    let mut write_err: Option<Code> = None;
+    let read_res = archive.read(source, &e, &mut |piece| {
+        digest.update(piece);
+        let mut pos = 0;
+        while pos < piece.len() {
+            let take = (WRITE_CHUNK - buf.len()).min(piece.len() - pos);
+            buf.extend_from_slice(&piece[pos..pos + take]);
+            pos += take;
+            if buf.len() == WRITE_CHUNK {
+                if let Err(c) = apps.append_file(dest, written, &buf) {
+                    write_err = Some(c);
+                    return false;
+                }
+                written += buf.len() as u64;
+                buf.clear();
+            }
+        }
+        true
+    });
+    if write_err.is_none() && read_res.is_ok() && !buf.is_empty() {
+        if let Err(c) = apps.append_file(dest, written, &buf) {
+            write_err = Some(c);
+        } else {
+            written += buf.len() as u64;
+        }
+        buf.clear();
+    }
+    let finish_res = apps.finish_file(dest);
+    if let Some(c) = write_err {
+        return Err(refused(c, format!("{} not written", expected.path)));
+    }
+    if let Err(err) = read_res {
+        return Err(refused(zip_code(err), format!("{}: {:?}", entry_name, err)));
+    }
+    finish_res.map_err(|c| refused(c, format!("{} not flushed", expected.path)))?;
+    if written != expected.size || digest.finish() != expected.sha256 {
+        return Err(refused(Code::Digest, format!("{} differs from its MANIFEST line", expected.path)));
+    }
+    Ok(())
 }
 
 // The installed version of `name`: `current`'s version and that version's MANIFEST.
@@ -204,15 +267,21 @@ fn installed(apps: &mut dyn Apps, name: &str) -> Result<Option<Installed>, Refus
     Ok(Some(Installed { version, manifest: sha(&manifest) }))
 }
 
-/// Does `operation` with the archive: the entry for this `arch`, the package checked, then written beside the installed
-/// version and switched to in one rename of `current` (install, reinstall), or the application removed, `current`
-/// first (deinstall). The previous version stays after an install.
+/// Does `operation` with a byte slice archive (delegates to `run_stream`).
 pub fn run(archive: &[u8], operation: Operation, arch: &str, verify: &mut dyn Verify, apps: &mut dyn Apps) -> Result<Report, Refused> {
-    let archive = Archive::open(archive, LIMITS).map_err(|e| refused(Code::Format, format!("the ZIP: {:?}", e)))?;
-    let json = entry(&archive, "manifest.json", JSON_MAX)?;
+    let mut slice = archive;
+    run_stream(&mut slice, operation, arch, verify, apps)
+}
+
+/// Does `operation` with a streamed archive `source` (264-UPD-0058): reads only the central directory and small
+/// metadata files into memory, verifies MANIFEST and MANIFEST.SIG, then streams each payload file through SHA-256 and
+/// `apps` into `<name>/.new-<version>/` before switching `current` in one rename. The previous version stays.
+pub fn run_stream(source: &mut dyn Source, operation: Operation, arch: &str, verify: &mut dyn Verify, apps: &mut dyn Apps) -> Result<Report, Refused> {
+    let archive = StreamArchive::open(source, LIMITS).map_err(|e| refused(zip_code(e), format!("the ZIP: {:?}", e)))?;
+    let json = metadata_entry(&archive, source, "manifest.json", JSON_MAX)?;
     let dir = select(&json, operation, arch)?;
-    let manifest = entry(&archive, &format!("{}/MANIFEST", dir), MANIFEST_MAX)?;
-    let signature: [u8; 64] = entry(&archive, &format!("{}/MANIFEST.SIG", dir), 64)?.try_into()
+    let manifest = metadata_entry(&archive, source, &format!("{}/MANIFEST", dir), MANIFEST_MAX)?;
+    let signature: [u8; 64] = metadata_entry(&archive, source, &format!("{}/MANIFEST.SIG", dir), 64)?.try_into()
         .map_err(|_| refused(Code::Format, "MANIFEST.SIG is not 64 bytes"))?;
     let name = verify.name(&manifest)?;
     let before = installed(apps, &name)?;
@@ -228,14 +297,12 @@ pub fn run(archive: &[u8], operation: Operation, arch: &str, verify: &mut dyn Ve
         return Ok(report);
     }
     let checked = verify.verify(&manifest, &signature, before)?;
-    // Each file read from the archive and checked against its MANIFEST line before it is written.
+    // Each file streamed from the archive and checked against its MANIFEST line before `current` is touched.
     let (staging, home) = (format!("{}/.new-{}", name, checked.version), format!("{}/{}", name, checked.version));
     apps.remove(&staging).map_err(|c| refused(c, "the staging directory not cleared"))?;
     let written = (|| {
         for f in &checked.files {
-            let data = entry(&archive, &format!("{}/{}", dir, f.path), f.size as usize)?;
-            if data.len() as u64 != f.size || sha(&data) != f.sha256 { return Err(refused(Code::Digest, format!("{} differs from its MANIFEST line", f.path))); }
-            apps.write(&format!("{}/{}", staging, f.path), &data).map_err(|c| refused(c, format!("{} not written", f.path)))?;
+            stream_file(&archive, source, &format!("{}/{}", dir, f.path), f, &format!("{}/{}", staging, f.path), apps)?;
         }
         apps.write(&format!("{}/MANIFEST", staging), &manifest).map_err(|c| refused(c, "MANIFEST not written"))?;
         apps.write(&format!("{}/MANIFEST.SIG", staging), &signature).map_err(|c| refused(c, "MANIFEST.SIG not written"))?;

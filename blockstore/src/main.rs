@@ -41,7 +41,7 @@ use mind::idl::codec::{List, Text};
 use mind::idl::wire;
 use mind::ipc::{self, Endpoint};
 use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use store::{slots_for, Crypto, Device, Entry, Extent, Head, Keeper, Mounted, Pin, Store, Update, BLOCK_MAX, BUFFER, COMMIT_MAX, DOMAINS, KEY_KEPT, LAYOUT, SECTOR, VOLUME};
+use store::{slots_for, Crypto, Device, Entry, Extent, Head, Holder, Keeper, Mounted, Pin, Store, Update, BLOCK_MAX, BUFFER, COMMIT_MAX, DOMAINS, KEY_KEPT, LAYOUT, SECTOR, VOLUME};
 
 const RECEIVED: usize = 9;
 /// The block client init grants.
@@ -494,6 +494,46 @@ fn found_on(side: Side, lba: u64, block: Option<Cid>) {
     }
 }
 
+// The most versions a mount names as not whole.
+const TOLD_VERSIONS: usize = 8;
+// Why one is not: the first block its walk lacks, or none if it is no object the store can walk.
+struct Lacks(Option<Cid>);
+impl core::fmt::Display for Lacks {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result { match self.0 { Some(cid) => write!(f, "LACKS BLOCK {}", cid), None => f.write_str("CANNOT BE WALKED") } }
+}
+
+// Where a mount found damage, and which pins and names' versions lack a block for it (100005-STO-0066); nothing of a store
+// without damage. A domain's names are not logged.
+fn damage_told<D: Device>(side: Side, store: &mut Store<'static, D>) {
+    let s = store.stats();
+    if s.corrupt == 0 && s.damaged == 0 { return; }
+    for d in store.places() {
+        match (d.record, d.blank) {
+            (true, 0) => mind::println!("[BLOCKSTORE] DAMAGE ON {} AT SECTOR {}: A RECORD OF {} SECTORS NOT WHOLE, NONE BLANK AT ITS END", medium(side), d.lba, d.sectors),
+            (true, blank) => mind::println!("[BLOCKSTORE] DAMAGE ON {} AT SECTOR {}: A RECORD OF {} SECTORS NOT WHOLE, ITS LAST {} BLANK: ITS WRITE DID NOT REACH THEM", medium(side), d.lba, d.sectors, blank),
+            (false, _) => mind::println!("[BLOCKSTORE] DAMAGE ON {} AT SECTOR {}: {} SECTORS NEITHER BLANK NOR A RECORD'S", medium(side), d.lba, d.sectors),
+        }
+    }
+    if store.places().len() == store::PLACES { mind::println!("[BLOCKSTORE] DAMAGE ON {}: ITS FIRST {} PLACES NAMED", medium(side), store::PLACES); }
+    let mut told = 0;
+    let found = store.incomplete(&mut |holder, block| {
+        told += 1;
+        if told > TOLD_VERSIONS { return; }
+        let why = Lacks(block);
+        match holder {
+            Holder::Pin { id, domain: VOLUME } => mind::println!("[BLOCKSTORE] NOT WHOLE ON {}: PIN {} {}", medium(side), id, why),
+            Holder::Pin { id, domain } => mind::println!("[BLOCKSTORE] NOT WHOLE ON {}: PIN {} OF DOMAIN {} {}", medium(side), id, domain, why),
+            Holder::Name { name, len, version, domain: VOLUME } => mind::println!("[BLOCKSTORE] NOT WHOLE ON {}: {} VERSION {} {}", medium(side), text(&name[..*len]), version, why),
+            Holder::Name { version, domain, .. } => mind::println!("[BLOCKSTORE] NOT WHOLE ON {}: VERSION {} OF A NAME OF DOMAIN {} {}", medium(side), version, domain, why),
+        }
+    });
+    match found {
+        Ok(0) => mind::println!("[BLOCKSTORE] EVERY PIN AND NAMED VERSION ON {} HAS ITS BLOCKS", medium(side)),
+        Ok(n) => mind::println!("[BLOCKSTORE] {} PINS AND NAMED VERSIONS ON {} LACK A BLOCK: NO COLLECTION FREES ANYTHING THERE UNTIL IT IS PUT AGAIN OR THEY ARE LET GO", n, medium(side)),
+        Err(e) => mind::println!("[BLOCKSTORE] {}'S PINS AND NAMES NOT WALKED: {:?}", medium(side), e),
+    }
+}
+
 // A whole pass of the copy's medium ended: between requests, or asked for by `pid`.
 fn copy_scrubbed(found: store::Scrubbed, pid: Option<u64>) {
     let (records, corrupt, damaged) = (found.records, found.corrupt, found.damaged);
@@ -541,6 +581,7 @@ fn mount_copy(main: Option<&mut Store<'static, Medium>>, ram: bool, secrets: &mu
                     if kept { "KEPT BY KEYSTORE, NOT ON THE MEDIUM" } else { "IN ITS SUPERBLOCK" }),
                 None => {}
             }
+            damage_told(Side::Copy, &mut copy);
             let s = copy.stats();
             mind::println!("[BLOCKSTORE] COPY READY BLOCKS={} NAMES={} SECTORS={}/{} CORRUPT={} DAMAGED={} SEALED, {}",
                 s.blocks, s.names, s.used, s.sectors, s.corrupt, s.damaged, if kept { "KEY KEPT BY KEYSTORE" } else { "KEY IN THE CLEAR" });
@@ -610,6 +651,7 @@ fn ready(mounted: Result<Store<'static, Medium>, store::Error>, ram: bool, lent:
                 Some(false) => mind::println!("[BLOCKSTORE] VOLUME KEY MADE WITHOUT {}: DERIVED FROM THE MEDIUM AND THE TIME, {}", mind::random::source(), place),
                 None => {}
             }
+            damage_told(Side::Store, &mut store);
             // A key in the superblock opens the records for whoever reads the medium; a kept one needs keystore too.
             mind::println!("[BLOCKSTORE] READY BLOCKS={} NAMES={} SECTORS={}/{} CORRUPT={} DAMAGED={} DURABILITY={} SEALED, {}",
                 s.blocks, s.names, s.used, s.sectors, s.corrupt, s.damaged, mind::blockstore::class(durability as u8),

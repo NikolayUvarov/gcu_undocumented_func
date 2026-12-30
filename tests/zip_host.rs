@@ -4,7 +4,7 @@
 extern crate alloc;
 #[path = "../libmind/src/inflate.rs"] mod inflate;
 #[path = "../libmind/src/zip.rs"] mod zip;
-use zip::{Archive, Error, Limits};
+use zip::{Archive, Error, Limits, Source, StreamArchive, STREAM_CHUNK};
 
 fn data(name: &str) -> Vec<u8> { std::fs::read(format!("tests/data/zip/{name}")).unwrap() }
 
@@ -150,4 +150,102 @@ fn mutated_archives_never_panic() {
         }
     }
     assert!(opened > 0 && read > 0, "the fuzzer reached the readers ({opened} opened, {read} read)");
+}
+
+struct BoundedSource<'a> {
+    data: &'a [u8],
+    max_read: usize,
+    fail_at: Option<u64>,
+}
+
+impl Source for BoundedSource<'_> {
+    fn len(&self) -> u64 { self.data.len() as u64 }
+    fn read_at(&mut self, offset: u64, out: &mut [u8]) -> Result<(), Error> {
+        if self.fail_at.is_some_and(|at| offset >= at) { return Err(Error::Io); }
+        self.max_read = self.max_read.max(out.len());
+        let mut slice = self.data;
+        slice.read_at(offset, out)
+    }
+}
+
+#[test]
+fn package_limits_and_stream_archive_handle_many_entries_and_bounded_reads() {
+    // Default limits stay small; Limits::PACKAGE raises them for verified large application packages (264-UPD-0058).
+    let def = Limits::default();
+    assert_eq!((def.entries, def.entry, def.total), (256, 64 << 20, 256 << 20));
+    let pkg = Limits::PACKAGE;
+    assert!(pkg.entries >= 4096 && pkg.entry == 256 << 20 && pkg.total == 512 << 20);
+
+    // StreamArchive matches Archive byte-for-byte on deflated and stored entries while keeping single reads bounded.
+    for name in ["zip-deflate.zip", "7z-deflate.zip", "stored.zip"] {
+        let raw = data(name);
+        let mem = Archive::open(&raw, def).unwrap();
+        let mut src = BoundedSource { data: &raw, max_read: 0, fail_at: None };
+        let stream = StreamArchive::open(&mut src, def).unwrap();
+        assert_eq!(stream.len(), mem.len());
+        let entries: Vec<_> = stream.entries().map(|e| (e.name.to_owned(), e.method, e.crc32, e.compressed, e.size)).collect();
+        for (ename, _, _, _, _) in entries {
+            let expected = read_all(&mem, &ename).unwrap();
+            let entry = stream.find(&ename).unwrap();
+            let mut got = Vec::new();
+            stream.read(&mut src, &entry, &mut |chunk| { got.extend_from_slice(chunk); true }).unwrap();
+            assert_eq!(got, expected, "{name}:{ename}");
+        }
+        assert!(src.max_read <= 22 + 0xFFFF, "max_read={}", src.max_read);
+    }
+
+    // Build a synthetic archive with 1000 entries and a 200 KiB stored entry: refused by Limits::default(), accepted by
+    // Limits::PACKAGE, and streamed in <= STREAM_CHUNK pieces after opening.
+    let big_payload: Vec<u8> = (0..(200 * 1024)).map(|i| ((i * 31 + 7) & 0xff) as u8).collect();
+    let mut zip_bytes = Vec::new();
+    let mut cd = Vec::new();
+    for idx in 0..1000usize {
+        let name = format!("pkg/f{idx:04}.bin");
+        let body: &[u8] = if idx == 500 { &big_payload } else { b"small" };
+        let crc = zip::crc32_update(0, body);
+        let local = zip_bytes.len() as u32;
+        zip_bytes.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+        zip_bytes.extend_from_slice(&[20, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        zip_bytes.extend_from_slice(&crc.to_le_bytes());
+        zip_bytes.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        zip_bytes.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        zip_bytes.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        zip_bytes.extend_from_slice(&0u16.to_le_bytes());
+        zip_bytes.extend_from_slice(name.as_bytes());
+        zip_bytes.extend_from_slice(body);
+
+        cd.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+        cd.extend_from_slice(&[20, 0, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        cd.extend_from_slice(&crc.to_le_bytes());
+        cd.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        cd.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        cd.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        cd.extend_from_slice(&[0; 12]);
+        cd.extend_from_slice(&local.to_le_bytes());
+        cd.extend_from_slice(name.as_bytes());
+    }
+    let (cd_start, cd_len) = (zip_bytes.len() as u32, cd.len() as u32);
+    zip_bytes.extend_from_slice(&cd);
+    zip_bytes.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+    zip_bytes.extend_from_slice(&[0; 4]);
+    zip_bytes.extend_from_slice(&1000u16.to_le_bytes());
+    zip_bytes.extend_from_slice(&1000u16.to_le_bytes());
+    zip_bytes.extend_from_slice(&cd_len.to_le_bytes());
+    zip_bytes.extend_from_slice(&cd_start.to_le_bytes());
+    zip_bytes.extend_from_slice(&0u16.to_le_bytes());
+
+    let mut slice: &[u8] = &zip_bytes;
+    assert_eq!(StreamArchive::open(&mut slice, Limits::default()).err(), Some(Error::Limit));
+    let mut src = BoundedSource { data: &zip_bytes, max_read: 0, fail_at: None };
+    let stream = StreamArchive::open(&mut src, Limits::PACKAGE).unwrap();
+    src.max_read = 0; // measure entry extraction read size alone
+    let entry = stream.find("pkg/f0500.bin").unwrap();
+    let mut out = Vec::new();
+    stream.read(&mut src, &entry, &mut |chunk| { out.extend_from_slice(chunk); true }).unwrap();
+    assert_eq!(out, big_payload);
+    assert_eq!(src.max_read, STREAM_CHUNK);
+
+    // An I/O failure mid-entry propagates as Error::Io rather than panicking or silently truncating.
+    let mut failing = BoundedSource { data: &zip_bytes, max_read: 0, fail_at: Some(4096) };
+    assert_eq!(stream.read(&mut failing, &entry, &mut |_| true), Err(Error::Io));
 }

@@ -60,7 +60,9 @@ pub const EHCI: [(usize, usize); 4] = [(3, 8), (7, 9), (15, 16), (17, 18)];
 /// `usb_host`'s further xHCI controllers after the first (213-DRV-0048: the Ryzen 9 5900HX machine's second): the slots
 /// of each one's register window (BAR0) and DMA region, of the first's size; init grants them as it does the EHCI ones.
 pub const XHCI: [(usize, usize); 1] = [(10, 11)];
-pub const EHCI_DMA_BYTES: usize = 128 * 1024 + 8 * 1024 + 768 * 1024;
+// The queues and TDs, the iTDs, then the isochronous data: 2304 KiB hold 64 frames (64 ms) of a 3x1024-byte stream
+// beside the companion OHCI's loan (205-DRV-0157: with 768 KiB, 16 frames fell behind 850 times in 10 s on the A733).
+pub const EHCI_DMA_BYTES: usize = 128 * 1024 + 8 * 1024 + 2304 * 1024;
 /// `usb_host`'s OHCI controllers on their own (100004-DRV-0067: a PCI OHCI, class 0C:03:10): the slots of each one's
 /// register window (BAR0) and DMA region, and the region's size. An Allwinner SoC's OHCI comes in its EHCI's page and
 /// region instead; init fills these slots for a PCI OHCI (100004-KRN-0308).

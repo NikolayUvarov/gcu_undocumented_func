@@ -1,6 +1,6 @@
 # 205-APP-0196 — The recorder's media path: what MIND Core has for JPEG, H.264, H.265, AAC and MP4, and the first path that works
 
-**Type:** tools (`libmind/`) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** open (2026-12-16) · **Blocked by:** the microphone's grant and mark: requests to DRV and KRN of 2026-12-21 · **Asked by:** the maintainer, through MOB (`requests-APP.md`, "A733 native recorder integration checks", 2026-12-14, third point) · **Roadmap:** G, H / 205 · **Constitution:** MC-11.3, MC-11.5, MC-12.1, MC-12.3
+**Type:** tools (`libmind/`) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** open (2026-12-16) · **Blocked by:** the microphone's grant and mark: [205-KRN-0429](205-KRN-0429-the-microphone-lent-like-the-camera-and-its-mark.md), whose step 2 waits for DRV's capture badge (`requests-DRV.md`, 2026-12-21) · **Asked by:** the maintainer, through MOB (`requests-APP.md`, "A733 native recorder integration checks", 2026-12-14, third point) · **Roadmap:** G, H / 205 · **Constitution:** MC-11.3, MC-11.5, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -69,6 +69,11 @@ A native recorder cannot assume a Linux FFmpeg process. It needs to know, format
 - **The check measures the device.** `camera`'s summary now says the time its drift was measured over (`DRIFT … MS OVER … MS`, `camera/src/sound.rs`). The suite keeps what ALSA gave QEMU and measures its pace on the host's clock (`device_pace`). `camera_sound_check` asks that the drift be `(pace - 1)` times that time, within the same 500 ms. With `-audiodev none` the pace is 1, which is the old check.
 - **Host tests:** `tests/camera_host.rs`, 12 of 12 pass.
 - **QEMU** (TCG, x86-64, 4 CPUs, this container, two busy loops beside it): the `cameras` suite passed. The host measured the tone at 1.437 of real time. `camera` said +1179.5 ms over 3044.4 ms, where 1330.4 ms was expected. These are QEMU's figures (MC-12.1).
+
+**2026-12-24, the check failed in KRN's container on every run** (their message of 04:09 UTC: the pace 1.43, the drift under 70 ms, 6 to 10 overflows):
+- **The check was wrong, not `camera`.** After an overflow `camera` puts back what the clock lacks, so the drift begins anew there. The check asked for the drift of the whole recording, and for some sound lost beside every overflow. A device ahead of the clock may lose nothing by it.
+- **Mended:** with overflows the drift may be from none to all of what the pace gives, within the same 500 ms; without them all of it, as before ([knowledge/13](../knowledge/13-checking-recordings-in-qemu.md), section 2a).
+- **QEMU** (TCG, x86-64, 4 CPUs, this session's container): the `cameras` suite passed with 3 overflows and 0.0 ms lost, which the old check would have refused. KRN's container has not run it yet.
 
 **2026-12-21, step 4, H.264, H.265, AAC and MP4 written down** in [knowledge/28](../knowledge/28-video-and-sound-codecs-for-the-recorder.md). Nothing was built; these are sources read on that day, not checks.
 

@@ -52,7 +52,7 @@ pub const VOLUME_MAX: usize = 16;
 /// The volumes vfs_server holds, never storefs's: a files client asks vfs_server first, and storefs for a volume
 /// vfs_server answers `not-found` (the kernel track's way (b), 2026-10-30). So these, and the boot disk's empty name, are
 /// NotFound here.
-pub const VFS_VOLUMES: [&str; 3] = ["ram", "log", "models"];
+pub const VFS_VOLUMES: [&str; 4] = ["ram", "log", "models", "apps"];
 /// `open`'s mode bits, as `vfs.wit` has them: write, create, truncate, refuse an existing file.
 pub const WRITE: u8 = 1;
 pub const CREATE: u8 = 2;
@@ -168,9 +168,10 @@ impl View {
 }
 
 // A handle: its client, its tree, a directory's or a file's (`file`), whether it may write, and its path from the
-// tree's root.
+// tree's root. `uses` counts the slot's handles: a number is its slot in the low byte and that count above it, so one
+// closed behind its client's back names nothing once the slot is given again (311-STO-0067). It goes round after 2^24.
 #[derive(Clone, Copy)]
-struct Handle { used: bool, pid: u64, badge: u16, tree: usize, directory: bool, writable: bool, file: usize, len: usize, path: [u8; PATH] }
+struct Handle { used: bool, uses: u32, pid: u64, badge: u16, tree: usize, directory: bool, writable: bool, file: usize, len: usize, path: [u8; PATH] }
 impl Handle { fn path(&self) -> &[u8] { &self.path[..self.len] } }
 
 // A file open in a tree, its handles' (none: free): the object it was read as (`base`, read below `stored` bytes alone),
@@ -213,7 +214,7 @@ impl Fs {
     pub const fn new() -> Self {
         const TREE: Worktree = Worktree::new();
         const VIEW: View = View { users: 0, pid: 0, badge: 0, len: 0, volume: [0; VOLUME_MAX] };
-        const HANDLE: Handle = Handle { used: false, pid: 0, badge: 0, tree: 0, directory: false, writable: false, file: 0, len: 0, path: [0; PATH] };
+        const HANDLE: Handle = Handle { used: false, uses: 0, pid: 0, badge: 0, tree: 0, directory: false, writable: false, file: 0, len: 0, path: [0; PATH] };
         const FILE: File = File { users: 0, tree: 0, base: [0; cid::BYTES], stored: 0, size: 0, changed: false, stale: false, read: 0, current: 0 };
         const SLOT: Slot = Slot { used: false, file: 0, index: 0 };
         const SCOPE: Scope = Scope { used: false, badge: 0, cap: 0, maker: Client { pid: 0, badge: 0 }, taken: false, user: 0, made: 0, writable: false, len: 0, volume: [0; VOLUME_MAX], depth: 0, path: [0; PATH] };
@@ -343,8 +344,7 @@ impl Fs {
             }
         }
         if made { self.commit(store, t)?; }
-        self.add(h, client, t, true, may, 0, &out[..len]);
-        Ok(h as u32)
+        Ok(self.add(h, client, t, true, may, 0, &out[..len]))
     }
 
     /// A file below directory `dir`, by `mode` (WRITE, CREATE, TRUNCATE and NEW): the handles of one file in a tree share
@@ -390,8 +390,7 @@ impl Fs {
             (file.base, file.stored, file.size, file.changed) = (base.to_bytes(), 0, 0, false);
         }
         if shared.is_none() { self.files[f] = File { users: 0, tree: t, base: base.to_bytes(), stored: size, size, changed: false, stale: false, read: 0, current: 0 }; }
-        self.add(h, client, t, false, mode & WRITE != 0, f, path);
-        Ok(h as u32)
+        Ok(self.add(h, client, t, false, mode & WRITE != 0, f, path))
     }
 
     /// Up to `out.len()` bytes of a file from `offset`, as written through its handles; fewer at its end.
@@ -611,8 +610,7 @@ impl Fs {
         // A directory: the root's block, and each on the way to it, read and checked against its CID.
         if self.trees[t].lookup(store, text(path)?)?.kind != Kind::Directory { return Err(Error::NotDirectory); }
         self.views[t] = view;
-        self.add(h, client, t, true, may, 0, path);
-        Ok(h as u32)
+        Ok(self.add(h, client, t, true, may, 0, path))
     }
 
     // The scope whose badge is `badge`.
@@ -629,7 +627,8 @@ impl Fs {
 
     // Handle `id` if it is `client`'s.
     fn handle(&self, client: Client, id: u32) -> Result<usize, Error> {
-        match self.handles.get(id as usize) { Some(h) if h.used && h.pid == client.pid && h.badge == client.badge => Ok(id as usize), _ => Err(Error::Invalid) }
+        let slot = (id & 0xFF) as usize;
+        match self.handles.get(slot) { Some(h) if h.used && h.uses == id >> 8 && h.pid == client.pid && h.badge == client.badge => Ok(slot), _ => Err(Error::Invalid) }
     }
 
     // Handle `id` of `client` once its tree followed the name: one the move closed is Invalid.
@@ -663,13 +662,17 @@ impl Fs {
         self.handles.iter().find(|h| h.used && h.tree == t && !h.directory && !self.files[h.file].stale && h.path() == path).map(|h| h.file)
     }
 
+    // Takes free slot `h` for a handle; its number.
     #[allow(clippy::too_many_arguments)]
-    fn add(&mut self, h: usize, client: Client, tree: usize, directory: bool, writable: bool, file: usize, path: &[u8]) {
+    fn add(&mut self, h: usize, client: Client, tree: usize, directory: bool, writable: bool, file: usize, path: &[u8]) -> u32 {
         let handle = &mut self.handles[h];
+        handle.uses = (handle.uses + 1) & (u32::MAX >> 8);
+        let id = handle.uses << 8 | h as u32;
         (handle.used, handle.pid, handle.badge, handle.tree, handle.directory, handle.writable, handle.file, handle.len) = (true, client.pid, client.badge, tree, directory, writable, file, path.len());
         handle.path[..path.len()].copy_from_slice(path);
         self.views[tree].users += 1;
         if !directory { self.files[file].users += 1; }
+        id
     }
 
     // Closes handle `h` without publishing.

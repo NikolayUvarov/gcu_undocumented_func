@@ -1,0 +1,206 @@
+#ifndef _MIND_POSIX_CXX_MUTEX
+#define _MIND_POSIX_CXX_MUTEX
+
+#include <atomic>
+#include <cstdlib>
+#include <pthread.h>
+#include <utility>
+
+namespace std {
+
+struct defer_lock_t { explicit defer_lock_t() = default; };
+struct try_to_lock_t { explicit try_to_lock_t() = default; };
+struct adopt_lock_t { explicit adopt_lock_t() = default; };
+
+inline constexpr defer_lock_t defer_lock{};
+inline constexpr try_to_lock_t try_to_lock{};
+inline constexpr adopt_lock_t adopt_lock{};
+
+class mutex {
+public:
+    using native_handle_type = pthread_mutex_t*;
+
+    constexpr mutex() noexcept : _m PTHREAD_MUTEX_INITIALIZER {}
+    ~mutex() { pthread_mutex_destroy(&_m); }
+
+    mutex(const mutex&) = delete;
+    mutex& operator=(const mutex&) = delete;
+
+    void lock() {
+        if (pthread_mutex_lock(&_m) != 0) std::abort();
+    }
+
+    bool try_lock() noexcept {
+        return pthread_mutex_trylock(&_m) == 0;
+    }
+
+    void unlock() noexcept {
+        pthread_mutex_unlock(&_m);
+    }
+
+    native_handle_type native_handle() noexcept { return &_m; }
+
+private:
+    pthread_mutex_t _m;
+};
+
+class recursive_mutex {
+public:
+    using native_handle_type = pthread_mutex_t*;
+
+    recursive_mutex() noexcept : _m{ PTHREAD_MUTEX_RECURSIVE, 0U, 0U, 0U } {}
+    ~recursive_mutex() { pthread_mutex_destroy(&_m); }
+
+    recursive_mutex(const recursive_mutex&) = delete;
+    recursive_mutex& operator=(const recursive_mutex&) = delete;
+
+    void lock() {
+        if (pthread_mutex_lock(&_m) != 0) std::abort();
+    }
+
+    bool try_lock() noexcept {
+        return pthread_mutex_trylock(&_m) == 0;
+    }
+
+    void unlock() noexcept {
+        pthread_mutex_unlock(&_m);
+    }
+
+    native_handle_type native_handle() noexcept { return &_m; }
+
+private:
+    pthread_mutex_t _m;
+};
+
+template <class Mutex>
+class lock_guard {
+public:
+    using mutex_type = Mutex;
+
+    explicit lock_guard(mutex_type& m) : _pm(m) { _pm.lock(); }
+    lock_guard(mutex_type& m, adopt_lock_t) noexcept : _pm(m) {}
+    ~lock_guard() { _pm.unlock(); }
+
+    lock_guard(const lock_guard&) = delete;
+    lock_guard& operator=(const lock_guard&) = delete;
+
+private:
+    mutex_type& _pm;
+};
+
+template <class Mutex>
+class unique_lock {
+public:
+    using mutex_type = Mutex;
+
+    unique_lock() noexcept : _pm(nullptr), _owns(false) {}
+    explicit unique_lock(mutex_type& m) : _pm(&m), _owns(true) { _pm->lock(); }
+    unique_lock(mutex_type& m, defer_lock_t) noexcept : _pm(&m), _owns(false) {}
+    unique_lock(mutex_type& m, try_to_lock_t) : _pm(&m), _owns(_pm->try_lock()) {}
+    unique_lock(mutex_type& m, adopt_lock_t) noexcept : _pm(&m), _owns(true) {}
+
+    unique_lock(unique_lock&& u) noexcept : _pm(u._pm), _owns(u._owns) {
+        u._pm = nullptr;
+        u._owns = false;
+    }
+
+    unique_lock& operator=(unique_lock&& u) noexcept {
+        if (this != &u) {
+            if (_owns && _pm) _pm->unlock();
+            _pm = u._pm;
+            _owns = u._owns;
+            u._pm = nullptr;
+            u._owns = false;
+        }
+        return *this;
+    }
+
+    ~unique_lock() {
+        if (_owns && _pm) _pm->unlock();
+    }
+
+    unique_lock(const unique_lock&) = delete;
+    unique_lock& operator=(const unique_lock&) = delete;
+
+    void lock() {
+        if (!_pm || _owns) std::abort();
+        _pm->lock();
+        _owns = true;
+    }
+
+    bool try_lock() {
+        if (!_pm || _owns) std::abort();
+        _owns = _pm->try_lock();
+        return _owns;
+    }
+
+    void unlock() {
+        if (!_pm || !_owns) std::abort();
+        _pm->unlock();
+        _owns = false;
+    }
+
+    mutex_type* release() noexcept {
+        mutex_type* p = _pm;
+        _pm = nullptr;
+        _owns = false;
+        return p;
+    }
+
+    bool owns_lock() const noexcept { return _owns; }
+    explicit operator bool() const noexcept { return _owns; }
+    mutex_type* mutex() const noexcept { return _pm; }
+
+private:
+    mutex_type* _pm;
+    bool _owns;
+};
+
+template <class... MutexTypes>
+class scoped_lock;
+
+template <>
+class scoped_lock<> {
+public:
+    explicit scoped_lock() = default;
+    ~scoped_lock() = default;
+    scoped_lock(const scoped_lock&) = delete;
+    scoped_lock& operator=(const scoped_lock&) = delete;
+};
+
+template <class Mutex>
+class scoped_lock<Mutex> {
+public:
+    using mutex_type = Mutex;
+    explicit scoped_lock(Mutex& m) : _m(m) { _m.lock(); }
+    explicit scoped_lock(adopt_lock_t, Mutex& m) noexcept : _m(m) {}
+    ~scoped_lock() { _m.unlock(); }
+    scoped_lock(const scoped_lock&) = delete;
+    scoped_lock& operator=(const scoped_lock&) = delete;
+private:
+    Mutex& _m;
+};
+
+struct once_flag {
+    constexpr once_flag() noexcept : _state(0) {}
+    once_flag(const once_flag&) = delete;
+    once_flag& operator=(const once_flag&) = delete;
+    pthread_once_t _state;
+};
+
+template <class Callable, class... Args>
+void call_once(once_flag& flag, Callable&& func, Args&&... args) {
+    static mutex _once_mtx;
+    if (__atomic_load_n(&flag._state, __ATOMIC_ACQUIRE) == 3) {
+        return;
+    }
+    lock_guard<mutex> g(_once_mtx);
+    if (__atomic_load_n(&flag._state, __ATOMIC_RELAXED) != 3) {
+        std::forward<Callable>(func)(std::forward<Args>(args)...);
+        __atomic_store_n(&flag._state, 3, __ATOMIC_RELEASE);
+    }
+}
+
+} // namespace std
+
+#endif /* _MIND_POSIX_CXX_MUTEX */

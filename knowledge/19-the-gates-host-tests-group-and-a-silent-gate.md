@@ -1,6 +1,6 @@
 # 19 — The gate's host tests group at its time limit, and a gate that went silent after a container restart
 
-**Revision:** 2026-12-16, `main` 3c557d409. **Track:** `KRN` (the landing queue's integrator). **Why:** round 244 did not land, for two reasons that were not the candidate's code. First its gate went silent. Then its `host tests` group ran out of time with no test failing. Both are recorded so that the next integrator neither waits on a silent gate nor takes a group at its limit for a regression.
+**Revision:** 2026-12-25, `main` 855ed7e3c; first written 2026-12-16 at 3c557d409. **Track:** `KRN` (the landing queue's integrator). **Why:** round 244 did not land, for two reasons that were not the candidate's code. First its gate went silent. Then its `host tests` group ran out of time with no test failing. Both are recorded so that the next integrator neither waits on a silent gate nor takes a group at its limit for a regression.
 
 **Configuration:**
 - **Gates.** `scripts/land.py gate --preset pool`, run from the integrator's cloud container through Effector.
@@ -31,6 +31,11 @@ Its time on its lane in each gate, from the gate logs:
 - `host_tests.sh --part files` and `--part crates` are two gate groups.
 - The loop's test files compile side by side (`MIND_HOST_JOBS`, 8 by default) and still run one after another.
 - Measured once on the integrator's container: the loop's 277 files compiled in 83 s with 4 jobs, and ran in 315 s. This was not measured on x32, so the gate's own time will show what the split gives there.
+
+**It grew back** (2026-12-25, 000-KRN-0450). After the split "host tests" took 2778 s in r252, 2452 in r254, 2359 in r255, 2837 in r257c and 2542 in r258, then 3151 s on x32-2 for a branch with one more host test.
+- **The cause was not the tests.** `tests/gate_test.py` makes each call of `host_tests.sh` fail in turn. With *n* calls that is *n*²/2 stand-in calls: 767 calls make about 294,000. They ran one after another, and x32's load was 1.3 on 32 processors.
+- **The fix:** the runs go side by side on half the processors, each with a place of its own. The same group on the same lane took 618 s an hour later.
+- **How to see it:** a group that is long while the machine's load is near 1 waits on work that is not spread. `ps` on the machine shows which test it is in.
 
 **What to do next time.** When a group fails at exactly its limit with no failing test, look at its times in the last gates before rerunning it. A steady climb means the group needs splitting, not a rerun.
 

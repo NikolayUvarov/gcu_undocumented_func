@@ -12,7 +12,11 @@
 /// which gives its first piece; `json-text` gives a string's pieces and its whole length. 5.2 (261-NET-0119, 255-COM-0008):
 /// `http-response-extra` extracts `Content-Type` charset and `Set-Cookie` lines, and `html` / `html-load` run the WHATWG
 /// HTML5 tokenizer and tree builder in `parse` so `www` holds cookies without parsing raw HTML in its own process (MC-11.11).
-package mind:parse@5.2.0;
+/// 5.3 (261-NET-0119, 261-COM-0005, 261-COM-0011): `--session`-only RFC 5322 / MIME message & decoded-part calls
+/// (`mime-load`, `mime-session`, `mime-parts`, `mime-part-bytes`) and IMAP4rev2 server response / literal framing calls
+/// (`imap-feed`, `imap-next`, `imap-body-bytes`, `imap-search-page`) so `mail` parses no untrusted IMAP, MIME or HTML
+/// in its authority-holding process (MC-11.11).
+package mind:parse@5.3.0;
 
 interface parse {
     /// Why a request failed: `malformed`, the bytes are not of the form asked for.
@@ -156,4 +160,65 @@ interface parse {
     html-session-attrs: func(start: u32) -> result<html-attr-page, error>;
     /// UTF-8 piece from byte `offset` of node or attribute `index` of the tree built by `html-load` (`--session` only).
     html-session-piece: func(is-attr: bool, index: u32, offset: u32) -> result<html-piece, error>;
+
+    /// 5.3 (261-NET-0119): RFC 5322 / MIME electronic mail message and decoded-part parsing inside a dedicated `--session`
+    /// parser (MC-11.11). `mime-load` feeds raw RFC 5322 message bytes (`clear` starts a new message; `more` false parses
+    /// unfolded headers, RFC 2047 encoded-words, RFC 2231 parameter continuations, and nested `multipart/*` /
+    /// `message/rfc822` parts up to 384 KiB and returns the leaf part count). `mime-part-bytes` returns decoded part
+    /// bytes (`quoted-printable` / `base64` + charset-to-UTF-8 / `format=flowed` for text parts, or raw decoded binary
+    /// bytes for attachments) in 4000-byte chunks.
+    record mime-address { name: string<80>, email: string<128> }
+    enum mime-part-kind { text-plain, text-html, attachment }
+    record mime-envelope {
+        from: list<mime-address, 2>, to: list<mime-address, 4>, cc: list<mime-address, 4>, reply-to: list<mime-address, 2>,
+        subject: string<256>, date: string<64>, message-id: string<160>, in-reply-to: string<160>,
+        references: list<string<160>, 4>, parts: u16,
+    }
+    record mime-part {
+        kind: mime-part-kind, flowed: bool, delsp: bool, media-type: string<96>, charset: string<32>,
+        disposition: string<24>, filename: string<128>, content-id: string<96>, decoded-len: u32,
+    }
+    record mime-part-page { parts: u16, page: list<mime-part, 4> }
+
+    /// Feeds a chunk of an RFC 5322 / MIME message into the dedicated `--session` parser (`--session` only).
+    mime-load: func(clear: bool, more: bool, chunk: bytes<60000>) -> result<u32, error>;
+    /// Decoded RFC 5322 envelope headers and total leaf part count of the message loaded by `mime-load` (`--session` only).
+    mime-session: func() -> result<mime-envelope, error>;
+    /// Up to 4 leaf MIME part descriptors from `start` (`--session` only).
+    mime-parts: func(start: u16) -> result<mime-part-page, error>;
+    /// Up to 4000 decoded bytes from byte `offset` of leaf MIME part `part` (`--session` only).
+    mime-part-bytes: func(part: u16, offset: u32) -> result<bytes<4000>, error>;
+
+    /// 5.3 (261-NET-0119): streaming IMAP4rev2 server response and synchronizing-literal (`{N}\r\n`) framing inside a
+    /// dedicated `--session` parser (MC-11.11). `imap-feed` appends raw server bytes (`clear` resets the stream buffer
+    /// on a new connection); `imap-next` returns `need-more` until a complete logical response is buffered, or the parsed
+    /// response record; `imap-body-bytes` streams any `FETCH` body literal in 4000-byte chunks, and `imap-search-page`
+    /// reads `SEARCH` / `ESEARCH` UIDs past the first 32.
+    enum imap-kind {
+        need-more, continuation, tagged, status, capability, exists, recent, expunge,
+        flags, list, mailbox-status, search, fetch, other,
+    }
+    enum imap-status { ok, no, bad, bye, preauth }
+    record imap-event {
+        kind: imap-kind, tag: string<32>, status: imap-status, has-code: bool, code: string<128>, text: string<256>,
+        has-delimiter: bool, delimiter: string<8>, mailbox: string<128>, items: list<string<48>, 16>,
+        seq: u32, has-uid: bool, uid: u32, has-messages: bool, messages: u32, has-unseen: bool, unseen: u32,
+        has-uidnext: bool, uidnext: u32, has-uidvalidity: bool, uidvalidity: u32,
+        has-rfc822-size: bool, rfc822-size: u64, has-body: bool, body-len: u32,
+        search-total: u16, search-uids: list<u32, 32>,
+        has-envelope: bool, env-date: string<64>, env-subject: string<256>,
+        env-from: list<mime-address, 2>, env-sender: list<mime-address, 1>, env-reply-to: list<mime-address, 1>,
+        env-to: list<mime-address, 3>, env-cc: list<mime-address, 2>, env-bcc: list<mime-address, 1>,
+        env-in-reply-to: string<160>, env-message-id: string<160>,
+    }
+    record imap-uid-page { total: u16, uids: list<u32, 128> }
+
+    /// Appends raw IMAP server wire bytes into the dedicated `--session` stream framer (`--session` only).
+    imap-feed: func(clear: bool, chunk: bytes<60000>) -> result<u32, error>;
+    /// Parses the next complete logical IMAP4rev2 response, or returns `kind = need-more` (`--session` only).
+    imap-next: func() -> result<imap-event, error>;
+    /// Up to 4000 bytes from byte `offset` of the most recent `FETCH` body literal (`--session` only).
+    imap-body-bytes: func(offset: u32) -> result<bytes<4000>, error>;
+    /// Up to 128 `SEARCH` / `ESEARCH` UIDs from `start` of the most recent `search` event (`--session` only).
+    imap-search-page: func(start: u16) -> result<imap-uid-page, error>;
 }

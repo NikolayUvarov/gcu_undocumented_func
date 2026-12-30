@@ -9,6 +9,8 @@
 - **From the launcher:** Programs › Tests and performance › panelgrid.
 - **From the shell's window in `wm`:** `panelgrid`, or `panelgrid start --screen NAME` to start a session at once.
 - From the serial console without `wm` it refuses: it shows itself only in `wm`'s windows.
+- **Through the shell, always.** panelgrid asks for Effector's bench lines (`more::BENCH`, the second word of its requests, 100005-KRN-0416), which only the shell can lend. So `wm` starts it in the shell's window, from the launcher, the Run line and `wm panelgrid …` alike (`shell.wit` 1.14 `start-program`), as it starts a program that asks for the network.
+  - If the shell's window runs a program, `wm` starts panelgrid itself, without the bench lines, and its log says so.
 
 Its console is a text window of its own. A line typed there, the program's arguments, and the lines of its text input (`<` or `|` in the shell) are commands, each answered in one line there and in its log (`logs <pid>`). Esc on an empty line ends the program.
 
@@ -65,9 +67,20 @@ The line names the session, the frame, the desk's generation, the size the frame
 - **One frame at a time.** A new frame waits up to 2 s for the last one to be handed on. Past that it is drawn anyway, and the console says so.
 - **Labels and markers.** The label in the middle (screen, raster, generation, pattern, session and frame) is excluded from measurements. The corner markers and rulers of 100005-MOB-0078 item 3 are MOB's, in its generator, which takes the place of these pattern bodies once it is on `main`.
 
+## Effector's bench lines
+
+An approved Effector session can drive panelgrid ([100005-EFF-0049](../../issues/100005-EFF-0049-panelgrids-controls-through-effector.md); [the protocol](../effector/protocol.md), "panelgrid's controls").
+- **The client.** The shell lends panelgrid a copy of its bench client of `effector_gw` in `SLOT_BENCH` (48), badged `BADGE_BENCH` ([100005-KRN-0415](../../issues/100005-KRN-0415-the-shells-bench-client-of-the-effector-gateway.md)). It asks the user nothing: the gateway hands a line on only under the owner's `bench on`, audited.
+  - The serial line says it: `[SHELL] PANELGRID PID n ASKS IN ITS SECOND WORD 0x1: BENCH CLIENT LENT`, or why not (`NOT LENT FOR --HELP`, `NOT IN THE SCRIPT'S WORDS`, `NO BENCH CLIENT HERE`, `NO GRANT LEFT FOR IT`).
+- **The lines.** panelgrid asks the gateway for a line every 100 ms (`bench-take`; every 2 s while the gateway does not answer).
+  - Each line runs as one typed at its console.
+  - Its one-line answer goes back with `bench-answer`: printable ASCII, at most 256 bytes. `OK …` is exit 0 for the server, `REFUSED: …` exit 1.
+  - The console says each line and its answer, and whether the gateway answers.
+- **Started without the shell's copy,** it takes commands from its console alone and says so as it starts.
+
 ## Not done
 
-- **Effector's bench lines.** 100005-EFF-0049 needs a `BADGE_BENCH` client lent to panelgrid: the shell's own, from `init` ([100005-KRN-0415](../../issues/100005-KRN-0415-the-shells-bench-client-of-the-effector-gateway.md), `SLOT_BENCH`, ABI 49), then the shell's lending of a copy when panelgrid's launch asks for it (APP).
+- **The round trip through Effector** (`exec` of `panelgrid <line>` under `bench on`) is EFF's QEMU check (100005-EFF-0049's second criterion), run on this branch.
 - **The phone's way out** from MOB's Power-key menu, and the end on sleep.
 
 ## Evidence

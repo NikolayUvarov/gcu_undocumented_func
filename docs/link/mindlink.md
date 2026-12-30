@@ -112,6 +112,14 @@ The cable is physical access to the machine (801-LNK-0044, the maintainer's deci
   3. it stops the NPU again (178-KRN-0341).
 
   Without the word, no boot touches the NPU. That read was seen once on that board, after a warm reboot with the firmware's clocks.
+
+  `npu-job` gives the NPU to the service `a733_npu` instead (178-KRN-0341 part B):
+
+  1. `init` powers the NPU, releases its resets and starts its clocks, by the same checked list;
+  2. it lends `a733_npu` the NPU's registers, its interrupt (SPI 65) and a 64 KiB memory pool below 4 GiB;
+  3. it stops the NPU again before the service restarts, and quarantines it if the stop does not take.
+
+  `npu-identity` steps aside when `npu-job` is set. The NPU runs with its own MMU off, so `a733_npu` can make it reach any memory: with this word the service is in the trusted computing base for memory. The word is off by default.
 - **What it does is what `init` grants it** (MC-2.3):
   - always files in `data/link/`, the log, and programs, from `data/link/` and built-in ones by name. On a live boot, whose boot volume is read-only, `init` places that directory in `ram:link/` and says so with the word `files=ram:link` (205-KRN-0346). `link` then serves and starts programs from there, and says the files are gone at the next boot: in its log, `[LINK] SERVING ram:link/ (IN MEMORY: GONE AT THE NEXT BOOT) …`, and in its hello's note (205-LNK-0058);
   - the shell's lines with the shell's client;

@@ -1,6 +1,6 @@
 # 100005-APP-0213 — panelgrid on one screen's whole raster, started from the console and the launcher, and the desk given back
 
-**Type:** tools (`wm/`, a new program) · **Owner:** tools track (`APP`) · **Priority:** P1 · **Status:** open (2026-12-16) · **Blocked by:** nothing for `wm` and the program (KRN's answer is 100005-KRN-0413, made on this branch and accepted by KRN on 2026-12-17); Effector's bench lines wait for the shell's `BADGE_BENCH` client of `effector_gw`, [100005-KRN-0415](100005-KRN-0415-the-shells-bench-client-of-the-effector-gateway.md) · **Asked by:** the mobile track (`MOB`) for the maintainer, 2026-12-16 ([requests-APP.md](requests-APP.md), "Standalone panelgrid and display handoff"; `ALL/2026-12-16T2009Z-MOB-panelgrid-standalone-bench-program.md` on `internal-dev-messages`) · **Roadmap:** H / 100005, G · **Constitution:** MC-3.11, MC-6.3, MC-12.1, MC-12.3, MC-12.4
+**Type:** tools (`wm/`, a new program) · **Owner:** tools track (`APP`) · **Priority:** P1 · **Status:** open (2026-12-16) · **Blocked by:** nothing: KRN's answer is 100005-KRN-0413, accepted on 2026-12-17; the shell's `BADGE_BENCH` client ([100005-KRN-0415](100005-KRN-0415-the-shells-bench-client-of-the-effector-gateway.md)) and the second request word ([100005-KRN-0416](100005-KRN-0416-a-second-word-of-program-requests.md)) are on `main` (rounds 250 and 251) · **Asked by:** the mobile track (`MOB`) for the maintainer, 2026-12-16 ([requests-APP.md](requests-APP.md), "Standalone panelgrid and display handoff"; `ALL/2026-12-16T2009Z-MOB-panelgrid-standalone-bench-program.md` on `internal-dev-messages`) · **Roadmap:** H / 100005, G · **Constitution:** MC-3.11, MC-6.3, MC-12.1, MC-12.3, MC-12.4
 
 ## Problem
 
@@ -163,3 +163,47 @@ Not done:
 - **Effector's bench lines** (100005-EFF-0049, on `main`): after 100005-KRN-0415 and KRN's answer on the request word, the shell lends panelgrid the copy, and panelgrid polls `bench-take` and answers with `bench-answer`.
 - **MOB's generator** in place of `pattern.rs`'s pages, once it is on `main`.
 - **The POCO and a second panel:** MOB's and the maintainer's.
+
+2026-12-20: Effector's bench lines, after 100005-KRN-0415 (round 250) and 100005-KRN-0416 (round 251).
+
+**The shell** (`shell/src/main.rs`, `start_with`):
+- It asks `inspect-more-requests` (`loader.wit` 1.13), the second word's first caller.
+- For `more::BENCH` it lends a copy of its `SLOT_BENCH` client in the program's `SLOT_BENCH`, after the grants a program needs to start, and asks nothing. The gateway hands a line on only under the owner's `bench on`.
+- A script names it `bench` (msh's words; `docs/msh.md`).
+- A program that asks in the second word is said on the serial line: `[SHELL] PANELGRID PID n ASKS IN ITS SECOND WORD 0x1: BENCH CLIENT LENT`, or why it was not lent: `NOT LENT FOR --HELP`, `NOT IN THE SCRIPT'S WORDS`, `NO BENCH CLIENT HERE` or `NO GRANT LEFT FOR IT`.
+- The shell's serial note takes 128 bytes, not 96, so such a line fits.
+
+**wm** (`wm/src/main.rs`, `through_shell`):
+- A program asking `more::BENCH` starts in the shell's window, as one asking for the network does (`shell.wit` 1.14 `start-program`), from the menu, the Run line and `wm`'s own command line (`wm panelgrid start --screen boot,`).
+- If the shell does not start a program that asks only for the bench lines, `wm` starts it itself without them, and its log says so.
+
+**panelgrid** (`panelgrid/src/main.rs`):
+- `mind::request!(REQUEST_WINDOW, more: more::BENCH)`.
+- Holding the client, it asks `bench-take` every 100 ms, or every 2 s while the gateway does not answer. It runs each line as its console's and answers with `bench-answer`: printable ASCII, at most 256 bytes.
+- Its console says whether the client is held, whether the gateway answers, each line, and each answer.
+
+**QEMU x86-64** (TCG, 4 CPUs, this cloud container), `wm_suite`:
+- From the Run line and the launcher, panelgrid started through the shell's window: `[WM] THROUGH THE SHELL: panelgrid: started in the shell's window, which lends it Effector's bench lines`.
+  - The shell said `PANELGRID PID n ASKS IN ITS SECOND WORD 0x1: BENCH CLIENT LENT`.
+  - panelgrid said it held the client in slot 48 and asked the gateway, which no mode runs there, so it did not answer (`Peer`).
+  - The pattern checks passed as before.
+- From the shell's window (`panelgrid start --screen boot`), the shell lent the client to the panelgrid it started.
+- **panelgrid alone holds it.**
+  - Of the boot disk's programs, read from their `.mind_request` notes on the host, only `panelgrid.elf` asks `more::BENCH`.
+  - Through the whole check, the shell lent the client to no other program.
+- **The owner's list:** `wm panelgrid start --screen boot,` started it in the shell's window, which lent the client, and the screen was given at once. `wm` then held two windows: the shell's window and panelgrid's console.
+- With these changes the `wm` suite passed whole, 24 checks, rc 0.
+- **Found by the first runs, fixed:**
+  - The shell's line went to its log through `mind::println!`, not to the serial line. It now uses the shell's serial note.
+  - The check required `wm`'s notice at once, though it may come after the shell's line. It now waits for it.
+  - `open_shell` waited for a window titled exactly `"shell"`, while the route's own window held that title (Ctrl+Alt+F5 then opens `"shell 2"`). It now waits for any shell window.
+  - The route's shell window covered the desktop cells the settings check reads. The panelgrid check now closes the shell windows it opened.
+- **The `shell` suite** (x86-64, 4 CPUs, this container, the image of b710440c5): 24 checks, rc 0. The shell's start path now asks the second word for every program it starts.
+- **The `net` suite** on the same image: 49 checks, rc 0.
+
+Not done:
+- **The round trip through Effector** (`exec` of `panelgrid <line>` under `bench on`): EFF's QEMU check, 100005-EFF-0049's second criterion, on this branch.
+- **The phone's way out and the end on sleep**: MOB's Power-key menu and panel sleep are to call `Wm::end_whole`.
+- **MOB's generator** in place of `pattern.rs`'s pages, once it is on `main`.
+- **The POCO and a second panel**: MOB's and the maintainer's.
+

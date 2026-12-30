@@ -1,6 +1,6 @@
 # 100005-MOB-0076 — POCO C40 status on both sides of the front camera
 
-**Type:** phone integration · **Owner:** MOB · **Priority:** P1 · **Status:** portrait observed in B30 (2026-12-17) · **Blocked by:** [100005-KRN-0408](100005-KRN-0408-the-pocos-fuel-gauge-in-init.md) and [PRT](requests-PRT.md#poco-c40-battery-status) for the live battery, [rotation and placement checks](100005-MOB-0077-panel-grid.md) · **Roadmap:** H / 100005 · **Constitution:** MC-3.3, MC-3.11, MC-12.1, MC-12.3
+**Type:** phone integration · **Owner:** MOB · **Priority:** P1 · **Status:** B151 missing charge confirmed (2026-12-29) · **Blocked by:** [100005-KRN-0408](100005-KRN-0408-the-pocos-fuel-gauge-in-init.md) and [100005-PRT-0026](100005-PRT-0026-a-battery-sample-with-its-unknowns.md) for the live battery, [rotation and placement checks](100005-MOB-0077-panel-grid.md) · **Roadmap:** H / 100005 · **Constitution:** MC-3.3, MC-3.11, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -84,3 +84,10 @@ The compositor dot remained visible. The clock advanced between shots.
 This checks the current portrait layout only. The log said
 `battery NOT STARTED: NO DEVICE`, and no percentage appeared. Keep the
 SH366101 grant, runtime service and checks of all scales and rotations open.
+
+## B151 missing percentage, 2026-12-29
+
+The [saved B151 ring](../docs/boards/poco-c40-gauge.md#missing-charge-on-b151-2026-12-29)
+confirms that init found no device for the battery service. The desktop
+does not have a live percentage. The off-mode charge screen still has
+a separate reader in the paired loader.

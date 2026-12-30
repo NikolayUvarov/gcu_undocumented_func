@@ -29,6 +29,18 @@ DRV added an explicit read-only mode for the first instance in [205-DRV-0137](20
 3. The x86 and aarch64 NVMe groups stay green in the gate.
 4. MOB's first native run on the board identifies and reads the disk with no refused command. A refused write in the log, if one was tried, counts as the policy working. Its evidence is the board's own (MC-12.1); QEMU's runs are not.
 
+## Progress on 2026-12-13
+
+DRV-0137 landed in 22a6170c8. On the A733 root compatible `arm,sun60iw2p1`,
+`init` now selects the primary instance’s `read-only` argument before the
+first start and keeps it in the restart plan. The exact `nvme-write` boot
+word omits the argument. Neither mode offers this disk to the VFS or the
+block store. Even on a Live boot, the word cannot grant a whole disk.
+A bounded partition grant remains separate work.
+
+`tests/fdt_host.rs` feeds both choices to the driver's own argument parser
+and checks lending decisions, instance 1 and the QEMU device trees.
+
 ## Host checks and hardware status, 2026-12-13
 
 The driver argument landed at `22a6170c8`. MOB implemented the init
@@ -46,6 +58,30 @@ withheld the grant before init could start the NVMe driver. There is
 no native Identify result, driver mode log or disk read. Criteria 1
 and 4 still require the board. Compare [the full first MiB](../docs/boards/orangepi4pro-a733-bringup.md#next-native-read)
 after a reviewed handoff.
+
+## First native read, 2026-12-16
+
+The same board run as 205-KRN-0375's, with the loader's stop of 205-PRT-0023:
+
+```text
+0.487 [INIT] nvme: READ-ONLY, NO CLIENT FOR VFS_SERVER OR BLOCKSTORE
+0.517 [NVME] READ-ONLY BY init's WORD: read-only (205-DRV-0137): ONLY IDENTIFY, THE I/O QUEUES' BRING-UP AND READS REACH ITS CONTROLLER; NO WRITE OR FLUSH
+0.579 [NVME] CONTROLLER: VENDOR 10EC, MODEL HYV128X3(XT), FIRMWARE VC400618
+0.659 [NVME] NAMESPACE 1: 250069680 SECTORS, WRITE CACHE, READ-ONLY
+0.748 [NVME] SECTORS 0 TO 2047 READ: SHA-256 ac4598289bc367b13882e4f1b69c502c8c5a3368fb47ef1f4e7940ee7a76b597; SECTOR 0 ENDS 55AA, SECTOR 1 A GPT HEADER
+0.797 [NVME] PARTITION 1: SECTORS 2048 TO 1050623, ITS FIRST 2048 READ: SHA-256 04e9e30b2d349b2396a97761f0d11e98ab668cba011905d150ac3445a890df5c
+```
+
+- **Criterion 1 is met on the board:** init passed the word, and the driver said so.
+- **Criterion 4 is met:** identified and read with no refused command.
+- **The model, firmware and size match Linux's.** Linux read sectors 0–2047 just before arming and after the return, and both times the hash was the same `ac459828…`.
+- **Partition 1 (the EFI partition) matches byte for byte.** Linux read the same MiB while the partition was mounted, and its hash `9871d862…` differs from MIND's in one byte: offset 0x41, the FAT32 boot sector's state. Linux sets it to 1 while the volume is mounted, and MIND read it while it was unmounted. With that byte cleared, Linux's copy hashes to `04e9e30b…`, which is MIND's.
+- **Partitions 2 and 3 were not hashed,** because of a loop bug in the driver's new partition hashing, fixed in 9263f9543 on `claude/205-PRT-0023-a733-nvme-stop`.
+- No write, flush or other command changed the disk. The partition table's hash was unchanged after the run.
+
+Evidence for this board and build (MC-12.1).
+
+**Landed in round 258** (`main` e586c2da8828, 2026-12-25; gate `r258` of 71a9ab02d138, all 57 groups). It is the merge of `claude/205-KRN-0375-retained-pcie-on-main` (c75af0585) with the kernel's other tasks. **Left:** the runs on the A733.
 
 ## Related
 

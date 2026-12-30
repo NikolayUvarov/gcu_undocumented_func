@@ -1,8 +1,12 @@
 //! Host tests of the picture decoders for `wm`'s background (000-APP-0050): DEFLATE and zlib (libmind/src/inflate.rs),
-//! PNG (png.rs) and baseline JPEG (jpegdec.rs), on files Pillow wrote (tests/data/images/make.py) of known procedural
-//! pictures: lossless ones exactly, JPEG within an error bound, and damaged or cut files refused without a panic.
+//! PNG (png.rs), BMP (bmp.rs, 267-APP-0281), baseline JPEG and the eighth of a progressive one (jpegdec.rs,
+//! 268-APP-0265), on files Pillow wrote
+//! (tests/data/images/make.py) of known procedural pictures: lossless ones exactly, JPEG within an error bound, and
+//! damaged or cut files refused without a panic.
 #![allow(dead_code)]
 extern crate alloc;
+#[path = "../libmind/src/bmp.rs"]
+mod bmp;
 #[path = "../libmind/src/inflate.rs"]
 mod inflate;
 #[path = "../libmind/src/png.rs"]
@@ -141,11 +145,65 @@ fn baseline_jpeg_pictures_decode_close_to_the_original() {
     let (bw, bh, _) = jpeg("big.jpg").unwrap();
     assert_eq!((bw, bh), (160, 96));
     assert_eq!(jpegdec::size(&file("big.jpg")), Some((160, 96)));
-    assert_eq!(jpeg("progressive.jpg").err(), Some("a progressive or lossless JPEG"));
+    assert_eq!(jpeg("progressive.jpg").err(), Some("a progressive JPEG"));
     // Flat halves on block edges (the wm suite's pictures): the colours themselves.
     let halves = |i: usize| if i % 64 < 32 { 0xC08040 } else { 0x4080C0 };
     assert_eq!(error(&jpeg("halves.jpg").unwrap().2, halves).1, 0);
     assert_eq!(error(&png("halves.png", 0).unwrap().2, halves).1, 0);
+}
+
+fn preview(data: &[u8]) -> Result<(usize, usize, Vec<u32>), &'static str> {
+    let mut pixels = Vec::new();
+    let (w, h) = jpegdec::preview(data, 4096, &mut |y, row| { assert_eq!(y * row.len(), pixels.len(), "rows in order"); pixels.extend_from_slice(row); })?;
+    Ok((w, h, pixels))
+}
+
+#[test]
+fn a_progressive_jpeg_gives_an_eighth_of_its_size() {
+    // 268-APP-0265, against libjpeg's own scaling of each file by 1/8. It reads all the bits of the means and this decoder
+    // all but the last, so each sample is within half a step of the first coefficient; of 4:2:0 colour libjpeg takes
+    // twice the detail, from more of the coefficients, and only the lightness is as near.
+    for (name, mean, largest) in [("eighthgrey.jpg", 0.6, 1), ("eighth444.jpg", 1.5, 3), ("eighth420.jpg", 8.0, 20)] {
+        let (w, h, pixels) = preview(&file(name)).unwrap();
+        assert_eq!((w, h, jpegdec::size(&file(name))), (26, 12, Some((203, 90))), "{name}");
+        let reference = file(&format!("{name}.eighth"));
+        assert_eq!(reference.len(), pixels.len() * 3);
+        let wanted = |i: usize| (reference[i * 3] as u32) << 16 | (reference[i * 3 + 1] as u32) << 8 | reference[i * 3 + 2] as u32;
+        let (e, max) = error(&pixels, wanted);
+        assert!(e <= mean && max <= largest, "{name}: mean {e:.2}, largest {max}");
+        let light = pixels.iter().enumerate().map(|(i, &p)| grey(p).abs_diff(grey(wanted(i)))).max().unwrap();
+        assert!(light <= 2, "{name}: {light} in lightness");
+        assert_eq!(jpeg(name).err(), Some(jpegdec::PROGRESSIVE));
+    }
+    // The means alone, a scan for each component, against what make.py wrote in it: 4:2:0, steps of two from the middle
+    // grey. libjpeg smooths such a file, whose other coefficients are not known, so it is no reference here.
+    let (w, h, pixels) = preview(&file("eighthsplit.jpg")).unwrap();
+    assert_eq!((w, h), (26, 12));
+    for (i, &p) in pixels.iter().enumerate() {
+        let (x, y) = ((i % 26) as i32, (i / 26) as i32);
+        let sample = |mean: i32| (128 + 2 * mean).clamp(0, 255) as f64;
+        let (l, cb, cr) = (sample((x * 5 - y * 9).rem_euclid(50) - 25), sample(x / 2 * 3 - 20) - 128.0, sample(25 - y / 2 * 7) - 128.0);
+        for (shift, want) in [(16, l + 1.402 * cr), (8, l - 0.344_136 * cb - 0.714_136 * cr), (0, l + 1.772 * cb)] {
+            assert!(((p >> shift & 255) as f64 - want.clamp(0.0, 255.0)).abs() <= 0.51, "{x} {y} {shift}: {p:06x}, {want}");
+        }
+    }
+    assert_eq!(preview(&file("progressive.jpg")).map(|(w, h, _)| (w, h)), Ok((5, 3)));
+    // What is no progressive JPEG, one too large, and one cut before its means are whole; what comes after them is not read.
+    assert_eq!((preview(&file("plain.jpg")).err(), preview(&file("rgb.png")).err()), (Some("a JPEG that is not progressive"), Some("not a JPEG")));
+    assert_eq!(jpegdec::preview(&file("eighth420.jpg"), 202, &mut |_, _| {}).err(), Some("too large a JPEG"));
+    for name in ["eighth420.jpg", "eighth444.jpg", "eighthgrey.jpg", "eighthsplit.jpg"] {
+        let (data, whole) = (file(name), preview(&file(name)).unwrap());
+        let least = (0..=data.len()).find(|&cut| preview(&data[..cut]).is_ok()).unwrap();
+        for cut in least..data.len() { assert!(preview(&data[..cut]).unwrap() == whole, "{name}: {cut}"); }
+        assert!(name == "eighthsplit.jpg" || least < data.len() / 2, "{name}: {least} of {}", data.len());
+        // Every byte changed in turn: refused or not, never a panic.
+        for i in 0..data.len().min(least + 40) { for value in [0, 0xFF, data[i] ^ 0x11] {
+            let mut changed = data.clone();
+            changed[i] = value;
+            let _ = preview(&changed);
+            let _ = jpegdec::decode(&changed, 4096, &mut |_, _| {});
+        } }
+    }
 }
 
 #[test]
@@ -371,4 +429,49 @@ fn mutated_frames_never_panic() {
         }
     }
     assert!(decodes > 0 && refused > 0, "the fuzzer reached both outcomes ({decodes} decoded, {refused} refused)");
+}
+
+fn bitmap(data: &[u8], limit: usize) -> Result<(usize, usize, Vec<u32>), &'static str> {
+    let mut pixels = Vec::new();
+    let (w, h) = bmp::decode(data, limit, &mut |y, row| { assert_eq!(y * row.len(), pixels.len(), "rows in order"); pixels.extend_from_slice(row); })?;
+    Ok((w, h, pixels))
+}
+
+/// Every kind of BMP read (267-APP-0281) gives the pixels Pillow reads from it.
+#[test]
+fn bmp_pictures_decode_exactly() {
+    for name in ["bmp1", "bmp4", "bmp8", "bmp8grey", "bmp24", "bmp24down", "bmp32", "bmp555", "bmp565"] {
+        let data = file(&format!("{name}.bmp"));
+        let want: Vec<u32> = file(&format!("{name}.bmp.rgb")).chunks(3).map(|p| (p[0] as u32) << 16 | (p[1] as u32) << 8 | p[2] as u32).collect();
+        assert_eq!(bmp::size(&data), Some((13, 7)), "{name}");
+        assert_eq!(bitmap(&data, 4096).unwrap(), (13, 7, want), "{name}");
+        assert_eq!(bitmap(&data, 12).err(), Some("too large a BMP, or an empty one"), "{name}");
+        // Cut anywhere it is refused.
+        for cut in 0..data.len() { assert!(bitmap(&data[..cut], 4096).is_err(), "{name} cut at {cut}"); }
+    }
+    // One of run lengths, one of a size of nothing, an OS/2 header.
+    let plain = file("bmp8.bmp");
+    let with = |at: usize, bytes: &[u8]| { let mut data = plain.clone(); data[at..at + bytes.len()].copy_from_slice(bytes); bitmap(&data, 4096).err() };
+    assert_eq!(with(30, &[1]), Some("a compressed BMP"));
+    assert_eq!(with(28, &[7]), Some("a BMP of an unknown kind"));
+    assert_eq!(with(18, &[0; 4]), Some("too large a BMP, or an empty one"));
+    assert_eq!(with(18, &[0xFF; 4]), Some("too large a BMP, or an empty one"));
+    assert_eq!(with(14, &[12]), Some("not a BMP that can be read"));
+    assert_eq!(with(10, &[0xFF; 4]), Some("a BMP cut short"));
+    assert_eq!(with(14, &[0xFF; 4]), None, "a header so long leaves the colours out");
+}
+
+/// Damaged BMPs never panic, and what decodes keeps its size (seeded; evidence of the inputs made alone, MC-12.2).
+#[test]
+fn mutated_bmps_never_panic() {
+    let mut state = 267_0281u64;
+    let mut next = move || { state ^= state << 13; state ^= state >> 7; state ^= state << 17; state };
+    let originals: Vec<Vec<u8>> = ["bmp1", "bmp4", "bmp8", "bmp24", "bmp24down", "bmp32", "bmp565"].iter().map(|name| file(&format!("{name}.bmp"))).collect();
+    let (mut decodes, mut refused) = (0, 0);
+    for i in 0..20_000 {
+        let mut data = originals[i % originals.len()].clone();
+        for _ in 0..1 + next() % 4 { let at = next() as usize % if next() % 4 == 0 { data.len() } else { 66 }; data[at] = if next() % 2 == 0 { next() as u8 } else { data[at] ^ 1 << (next() % 8) }; }
+        match bitmap(&data, 256) { Ok((w, h, pixels)) => { assert_eq!(pixels.len(), w * h); decodes += 1; } Err(_) => refused += 1 }
+    }
+    assert!(decodes > 1000 && refused > 1000, "{decodes} decoded, {refused} refused");
 }

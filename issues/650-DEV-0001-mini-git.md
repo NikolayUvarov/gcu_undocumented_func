@@ -1,6 +1,6 @@
 # 650-DEV-0001 — `mgit`: a read-only Smart HTTPS git client on MIND Core
 
-**Type:** user tool (`mgit/`) · **Owner:** `DEV` (`agy/DEV-target`) · **Priority:** P1 · **Status:** in progress (2026-12-11) · **Blocked by:** — (SSH transport later, after [265-NET-0111](265-NET-0111-interactive-sessions-in-the-ssh-service.md); real-hardware GitHub run on an available machine; Ryzen retired 2026-12-20) · **Main task:** [650](650-building-on-the-target.md), stage 1 · **Constitution:** MC-3.1, MC-3.4, MC-9.1, MC-9.2, MC-11.5, MC-12.1, MC-12.3
+**Type:** user tool (`mgit/`) · **Owner:** `DEV` (`agy/DEV-target`) · **Priority:** P1 · **Status:** in progress (2026-12-29) · **Blocked by:** RS-485 cable run on `mind-core-i7-3615qm` via `effector485` (`LNK`, harness [650-DEV-0021](../issues-done/650-DEV-0021-hardware-cable-verification-harness.done); Ryzen retired 2026-12-20; SSH transport done in [650-DEV-0008](../issues-done/650-DEV-0008-mgit-ssh-and-sha1dc.done)) · **Main task:** [650](650-building-on-the-target.md), stage 1 · **Constitution:** MC-3.1, MC-3.4, MC-9.1, MC-9.2, MC-11.5, MC-11.6, MC-11.9, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -36,9 +36,28 @@ Stage 1 of [650](650-building-on-the-target.md) requires a small, read-only `no_
 
 - Implemented `mgit/` (`args.rs`, `sha1.rs`, `pkt.rs`, `protocol.rs`, `pack.rs`, `object.rs`, `checkout.rs`, `main.rs`) and registered `"mgit:mgit:mgit.elf"` in `02_build.sh` (shared with `scripts/build_aarch64.sh`).
 - Before sending any HTTP request or parsing any untrusted bytes, `mgit` confines its VFS authority via `Dir::scope` to the target directory and drops `SLOT_FILE`, `SLOT_VFS` and `SLOT_STOREFS` (MC-3.1, MC-3.4), and prints the explicit SHA-1 provenance notice (MC-12.3).
-- Verified on the host (`tests/mini_git_host.rs`: 6/6 pass, including deterministic 64 KiB `cp_size == 0` `OFS_DELTA`/`REF_DELTA` chains and live interoperability with host `git pack-objects` and `git upload-pack --stateless-rpc` v1 and v2) and in QEMU `x86_64` (`tests/qemu_smoke.py --suites mgit` against `tests/git_smart_stub.py`: PASS in 25 s).
-- Kept open for the real-hardware HTTPS clone criterion against the public repository (MC-12.1).
+- Verified on the host (`tests/mini_git_host.rs`: 8/8 pass, including `sha1dc` SHAttered collision detection, deterministic 64 KiB `cp_size == 0` `OFS_DELTA`/`REF_DELTA` chains and live interoperability with host `git pack-objects` and `git upload-pack --stateless-rpc` v1 and v2) and in QEMU `x86_64` and `aarch64` (`tests/qemu_smoke.py --suites mgit` against `tests/git_smart_stub.py` over both Smart HTTPS and pinned Smart SSH `mind:ssh@1.1.0`, [650-DEV-0008](../issues-done/650-DEV-0008-mgit-ssh-and-sha1dc.done)).
+- Verified live HTTPS Smart-Git interoperability against `github.com` over QEMU `x86_64` SLIRP user networking (2026-12-20, 4 CPUs, OVMF, VirtIO-net `-netdev user`, `third_party/roots/cacert.pem` as `tlsroots.pem`, `browse mgit public tcp 443 600 67108864`):
+  - `mgit clone --depth 1 https://github.com/octocat/Hello-World.git ram:hello` (protocol v1 and `--v2`): checked out commit `7fd1a60b01f91b314f59955a4e4d4e80d8edf11d` (tree `b4eecafa9be2f2006ce1b709d6857b07069b4608`, 3 objects, 1 file `README` blob `980a0d5f19a64b4b30a87d4206aade58726b60e3`, SHA-256 `03ba204e50d126e4674c005e04d82e84c21366780af1f43bd54a37816b6ab340`), verified by `mgit verify ram:hello`.
+  - `mgit clone --depth 1 -b internal-dev-messages https://github.com/NikolayUvarov/gcu_undocumented_func.git data/msgs`: checked out commit `92e717d2df267c242bdfd36029c679faa9975c5c` (tree `08f54c48158b951b01e617325a89d71441aefc51`, 3,101 objects, 3,079 files written and verified), with `mgit verify data/msgs` confirming `MGIT: VERIFIED 92e717d2df267c242bdfd36029c679faa9975c5c (3079 FILES MATCH THEIR GIT BLOB SHA-1)` (`main` at ~132.3 MiB unpacked exceeds `mgit`'s default `48 MiB` `Limits::max_total_bytes` pack bound).
+- Kept open for the physical real-hardware HTTPS clone criterion on an available MIND Core machine (MacBook Pro; Ryzen retired 2026-12-20; QEMU SLIRP evidence is not carried over to physical hardware per MC-12.1).
+
+## Progress (2026-12-29 — MacBook Pro `mind_353abc18de2dbd0e` preflight & `effector485` harness `650-DEV-0021`)
+
+- **Live read-only Effector preflight on `mind_353abc18de2dbd0e` (`mind-core-i7-3615qm`, MacBook Pro A1398, Core i7-3615QM, 8 logical CPUs, `8,146,223,104` B RAM, Broadcom `BCM4331` Wi-Fi `card2` up at `-48..-52 dBm`):**
+  - `health_check` (`20261229050955.409728301_003243`, `2026-12-29T05:10:04Z`): `healthy: up 1371223 s, 39 services running` (continuous boot since `2026-12-13T08:16:21Z`, release `202612130732`, source commit `e1dca78729d1cf18705b77d36b2147ac1ed9b970`, Slot A confirmed on disk, `mgit.elf` staged in the booted image, `link` PID 14 and `usb_serial` PID 13 running).
+  - `collect_logs` `ring` (`20261229051008.093120117_003244`, `2026-12-29T05:10:21Z`): `ring.log` `358,022` bytes (`2048` lines), SHA-256 `3b4a08b16214414730311199a3fda9c5741645d205a067283afbaed77ec1bb45`.
+  - Telemetry volume & memory sizing check (`s1798520983-1371202608`): `ram:` (`ramdisk`) is `8,306,176` B (`7.92 MiB` free) while `boot` (`/`, `data/link/`) has `433,045,504` B (`413.0 MiB` free). On the booted `e1dca78729d1` `mgit.elf` (`Limits::default().max_total_bytes = 48 MiB`, `memory: 96` MiB), `origin/main` at `15bbc5a0f` is `140.29 MiB` unpacked (`38.68 MiB` pack), whereas public branches `-b claude/audit-2026-10-09` (`1,126` files, `7.78 MiB` MIND Core tree) and `-b internal-dev-messages` (`3,457` files, `5.82 MiB`, `3.30 MiB` pack) on `https://github.com/NikolayUvarov/gcu_undocumented_func.git` fit comfortably within `e1dca78729d1`'s `48 MiB` `PackStore` bound in `data/link/mgit_hw` without rebooting or updating the machine.
+- **Cable harness ([650-DEV-0021](../issues-done/650-DEV-0021-hardware-cable-verification-harness.done)):** HTTPS Effector refuses arbitrary `exec` lines by `MC-3.1` design and no local `effector485` daemon is currently running on `LEG9` (`127.0.0.1:8485` unreachable). Added `scripts/hardware/verify_dev_com_cable.py` (verified by `tests/hardware_cable_harness_host.rs`) so `LNK` or the maintainer can run on the host holding the RS-485 cable:
+  ```bash
+  python3 scripts/hardware/verify_dev_com_cable.py \
+    --effector485 http://127.0.0.1:8485 \
+    --mgit-dest auto \
+    --mgit-branch claude/audit-2026-10-09 \
+    --report-out mgit-mbp-evidence.json
+  ```
+  (Reserves and releases the `effector485` lease, runs on Console 2 leaving Console 1's `wm` untouched, answers `mgit`'s `github.com:443` `socket::ask` prompt with `Choice::Once` `o` so `netpolicy.txt` is untouched, verifies every checked-out file's Git blob SHA-1, deletes `data/link/mgit_hw`, and prints the JSON `MC-12.1` report.) Kept open until that physical cable run executes (`MC-12.1`, `MC-12.3`).
 
 ## Related
 
-[650](650-building-on-the-target.md), [000-NET-0048](../issues-done/000-NET-0048-get-a-wget-and-curl-analog.done) (`get`), [000-NET-0049](../issues-done/000-NET-0049-a-flow-grant-asked-at-run-time.done), [350](350-signed-boot-images.md), [265-NET-0111](265-NET-0111-interactive-sessions-in-the-ssh-service.md).
+[650](650-building-on-the-target.md), [650-DEV-0021](../issues-done/650-DEV-0021-hardware-cable-verification-harness.done), [000-NET-0048](../issues-done/000-NET-0048-get-a-wget-and-curl-analog.done) (`get`), [000-NET-0049](../issues-done/000-NET-0049-a-flow-grant-asked-at-run-time.done), [350](350-signed-boot-images.md), [265-NET-0111](265-NET-0111-interactive-sessions-in-the-ssh-service.md).

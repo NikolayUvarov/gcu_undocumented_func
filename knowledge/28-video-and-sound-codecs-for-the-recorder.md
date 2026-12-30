@@ -9,6 +9,8 @@ What each format would take in MIND Core, its licence and patent position, and w
 ## 1. What MIND Core has (origin/main `ee9655118`)
 
 - **JPEG:** `libmind/src/jpeg.rs` (242 lines) encodes it, `libmind/src/jpegdec.rs` (323 lines) decodes it.
+  - **Its speed since [267-APP-0284](../issues-done/267-APP-0284-jpegs-decoded-faster.done) (2026-12-24):** one frame of ffmpeg's `testsrc2` with noise, 4:2:0, takes 2.6 ms at 640 × 480 (33 KB), 7 ms at 1280 × 720 (81 KB) and 16 ms at 1920 × 1080 (152 KB). Before it took 5, 16 and 34 ms.
+  - **Where measured:** medians of 12 frames on the host, one core of a 2.1 GHz Xeon in this session's container, `opt-level = 3` without vector code, as programs for x86-64 have none. Repeated runs differ by a fifth. Not measured on an A733 or in the system.
 - **AVI:** `libmind/src/avi.rs` (209 lines) writes Motion JPEG with a 16-bit PCM stream, and rebuilds the index of a cut file.
 - **`camera`:** records Motion JPEG and PCM into AVI segments with a list, finds a picture by time, exports and repairs. Checked in x86-64 QEMU and on the host with FFmpeg ([knowledge/13](13-checking-recordings-in-qemu.md)).
 - **Missing:** no H.264, H.265, AAC or MP4 in software, and no hardware codec path.
