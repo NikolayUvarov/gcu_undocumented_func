@@ -244,10 +244,10 @@ impl<B: Bus, C: Clock, P: Platform<B>> Sdhci<B, C, P> {
         result
     }
 
-    // The command, then CMD12 (R1b) after several blocks.
+    // The command, then CMD12 (R1b) after several blocks, whose status is word 1.
     fn run(&mut self, command: &Command, data: Data) -> Result<[u32; 4], Fault> {
-        let response = self.exchange(command, data)?;
-        if command.auto_stop { self.exchange(&Command::new(12, 0, Response::Busy), Data::None)?; }
+        let mut response = self.exchange(command, data)?;
+        if command.auto_stop { response[1] = self.exchange(&Command::new(12, 0, Response::Busy), Data::None)?[0]; }
         Ok(response)
     }
 
