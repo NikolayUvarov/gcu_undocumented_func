@@ -8657,6 +8657,42 @@ def link_fetch_check(vm, link, port, web_port, body, back):
         link(port, "rm", name, ok=None)
 
 
+def link_busy_shell_check(vm, link, port, mindlink):
+    """000-LNK-0069: while the shell runs a line from the cable that takes 24 seconds, the cable is served: the
+    runs, files each way and a program with its output, each answered at its first try. A second line waits for the first
+    one's end, a third is refused, and a line is not stopped."""
+    common = [str(mindlink), "--tries", "10", "--timeout", "2000", "--payload", "256", port]
+    def give(line):  # the master leaves once the line is taken; its run goes on: the runs of that word still running
+        master = subprocess.Popen([*common, "sh", *line.split()], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(1.5)
+        master.kill()
+        master.wait()
+        return re.findall(rf"^(\d+)\t0\trunning\tsh: {line.split()[0]}$", link(port, "runs"), re.M)
+    began = time.monotonic()
+    [pinging] = give("ping -c 25 -i 1 -w 0.5 10.0.2.77")  # nobody there: 24 s at least
+    once = lambda *command, ok=True: _once(mindlink, port, command, ok)
+    require(once("ls"), "sent.bin")
+    require(once("stat", "sent.bin"), "65536")
+    require(once("run", "memtest"), "USAGE: MEMTEST ALLOC")
+    require(once("stop", pinging, ok=False), "does not serve this")
+    [waiting] = give("ps")
+    require(once("sh", "free", ok=False), "busy")
+    runs = once("runs")
+    served = time.monotonic() - began
+    assert f"{pinging}\t0\trunning\t" in runs and f"{waiting}\t0\trunning\t" in runs, (served, runs)
+    # The first line's own output and end, then the second's.
+    require(link(port, "out", pinging, "-f"), "PING: 25 SENT, 0 RECEIVED")
+    assert time.monotonic() - began >= 24, "the line took its time"
+    require(link(port, "out", waiting, "-f"), "link")
+    print(f"PASS: link: the cable served for {served:.1f} s while the shell ran a line; the next line waited, a third was refused", flush=True)
+
+
+def _once(mindlink, port, command, ok):
+    r = subprocess.run([str(mindlink), "--tries", "1", "--timeout", "4000", "--payload", "256", port, *command], capture_output=True, text=True, timeout=60)
+    assert (r.returncode == 0) == ok, (command, r.returncode, r.stdout + r.stderr)
+    return r.stdout + r.stderr
+
+
 def link_suite(args):
     """800-LNK-0003, 800-KRN-0128: MIND Core's end of MIND Link through QEMU's emulated FT232 (`-device usb-serial` on a
     pseudo-terminal), with `link.conf` at the root, against the host's `mindlink`: a file each way checked by SHA-256,
@@ -8876,6 +8912,7 @@ def link_suite(args):
             ip = link(port, "sh", "ip", timeout=200)
             assert re.search(r"^CARD \d", ip, re.M), ip
             require(link(port, "sh", "ps"), "link")
+            link_busy_shell_check(vm, link, port, mindlink)
             # 000-APP-0123: the machine's name, set from the link's client in developer mode at once, as the shell's other
             # changes are, and logged; the console reads it back, and the file goes again.
             require(link(port, "sh", "hostname", "DEXP-LINK"), "THE MACHINE'S NAME: dexp-link, KEPT IN data/machine/name")

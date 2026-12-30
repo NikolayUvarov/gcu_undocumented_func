@@ -16,6 +16,7 @@ mod conf;
 mod names;
 mod refusal;
 
+use core::sync::atomic::{AtomicBool, Ordering};
 use linkproto::app::{FileService, Files, RunOutput, COMMAND_MAX, EXIT_UNKNOWN, NOTE_VOLATILE, RUN_ENDED, RUN_FAULTED, RUN_RUNNING, RUN_STOPPED};
 use linkproto::endpoint::{channel, code, kind};
 use linkproto::{Line, Service, Slave};
@@ -125,9 +126,13 @@ fn remove_tree(top: &str) -> Result<(), u8> {
 /// SLOT_CONSOLE, `mind::output`'s 15-byte messages) and the last KEEP bytes of each are kept for OUTPUT. Their exit
 /// notices arrive there too, through the loader's watch (`notices`, a receiving copy; 800-KRN-0138), and the loader
 /// ends them on STOP. With a loader that cannot, the end is seen by `alive` and its reason stays unknown.
-/// A COMMAND's line waits in `pending` for the shell until its answer is out (800-LNK-0015).
+/// A COMMAND's line waits in `pending` until its answer is out and the shell is done with the one before (800-LNK-0015);
+/// `asked` is the run whose line the shell has, on a thread of its own, so that the cable is served meanwhile (000-LNK-0069).
 struct Programs { inbox: Option<Endpoint>, output: usize, notices: usize, reboot_at: u64, next: u32, runs: [Run; RUNS], checked: u64,
-                  pending: Option<(u32, [u8; COMMAND_MAX], usize)> }
+                  pending: Option<(u32, [u8; COMMAND_MAX], usize)>, asked: Option<(u32, mind::thread::JoinHandle<ShellAnswer>)> }
+type ShellAnswer = mind::Result<Result<usize, shell::Error>>;
+/// Whether the shell's thread has its answer, and COMMAND_OUT with it: that thread only writes these, `take_answer` reads them.
+static ANSWERED: AtomicBool = AtomicBool::new(false);
 
 /// Whether init granted link an endpoint in `slot` (the developer mode's clients, 800-LNK-0012).
 fn holds(slot: usize) -> bool { mind::dev::cap_info(slot).0 == CAP_KIND_ENDPOINT }
@@ -207,11 +212,11 @@ impl Run {
 }
 
 impl Programs {
-    /// Output taken from the inbox, and the ends of programs seen; whether one still runs.
+    /// Output taken from the inbox, the shell's answer, and the ends of programs seen; whether one still runs.
     fn pump(&mut self) -> bool {
-        let Some(inbox) = self.inbox else { return false };
+        self.take_answer();
         let mut chunk = [0u8; mind::output::CHUNK];
-        while let Ok(m) = inbox.recv_timeout(0, 1) {
+        while let Some(Ok(m)) = self.inbox.as_ref().map(|inbox| inbox.recv_timeout(0, 1)) {
             // A program's exit notice: it printed all it did before, since each piece waits for link to take it.
             if let Some(e) = m.exit {
                 let Some(run) = self.runs.iter_mut().find(|r| r.id != 0 && r.pid == e.pid) else { continue };
@@ -229,7 +234,8 @@ impl Programs {
         let now = mind::time::uptime_ms() as u64;
         if now >= self.checked + 200 {
             self.checked = now;
-            for run in self.runs.iter_mut().filter(|r| r.id != 0 && r.state == RUN_RUNNING && !mind::process::alive(r.pid)) {
+            // A COMMAND's run has no program (PID 0): the shell's answer ends it.
+            for run in self.runs.iter_mut().filter(|r| r.id != 0 && r.pid != 0 && r.state == RUN_RUNNING && !mind::process::alive(r.pid)) {
                 // A watched program's notice may still be on its way.
                 if run.watched && run.gone == 0 { run.gone = now; continue; }
                 if run.watched && now < run.gone + NOTICE_WAIT_MS { continue; }
@@ -354,12 +360,34 @@ impl Programs {
         Ok(id)
     }
 
-    /// The line waiting for the shell, run now: its answer is the run's output with exit 0, a refusal exit 1.
-    fn run_pending(&mut self) {
+    /// The line waiting for the shell, given to it now unless it still has one: on a thread, since the shell may take
+    /// COMMAND_WAIT_MS and the cable is served meanwhile (000-LNK-0069).
+    fn ask_shell(&mut self) {
+        if self.asked.is_some() { return; }
         let Some((id, line, len)) = self.pending.take() else { return };
-        let line = core::str::from_utf8(&line[..len]).unwrap_or("");
-        let out: &'static mut [u8; COMMAND_OUTPUT] = unsafe { &mut *core::ptr::addr_of_mut!(COMMAND_OUT) };
-        let answer = mind::idl::wire::with_timeout(COMMAND_WAIT_MS, || shell::run(Endpoint(SLOT_SHELL), line, &mut out[..]));
+        ANSWERED.store(false, Ordering::Relaxed);
+        let thread = mind::thread::spawn(move || {
+            let line = core::str::from_utf8(&line[..len]).unwrap_or("");
+            let out: &'static mut [u8; COMMAND_OUTPUT] = unsafe { &mut *core::ptr::addr_of_mut!(COMMAND_OUT) };
+            let answer = mind::idl::wire::with_timeout(COMMAND_WAIT_MS, || shell::run(Endpoint(SLOT_SHELL), line, &mut out[..]));
+            ANSWERED.store(true, Ordering::Release);
+            answer
+        });
+        match thread {
+            Ok(answer) => self.asked = Some((id, answer)),
+            Err(e) => {
+                mind::println!("[LINK] COMMAND {}: NO THREAD TO ASK THE SHELL ON: {:?}", id, e);
+                if let Ok(run) = self.find(id) { run.print(b"the link has no thread to ask the shell on\n"); run.end(RUN_ENDED, 1); }
+            }
+        }
+    }
+
+    /// The shell's answer, once it is there: the run's output with exit 0, a refusal exit 1.
+    fn take_answer(&mut self) {
+        if !ANSWERED.load(Ordering::Acquire) { return; }
+        let Some((id, thread)) = self.asked.take() else { return };
+        let answer = thread.join();
+        let out: &'static [u8; COMMAND_OUTPUT] = unsafe { &*core::ptr::addr_of!(COMMAND_OUT) };
         let Ok(run) = self.find(id) else { return };
         match answer {
             Ok(Ok(n)) => { run.print(&out[..n]); run.end(RUN_ENDED, 0); }
@@ -450,6 +478,8 @@ impl Programs {
         self.pump();
         let run = self.find(id)?;
         if run.state != RUN_RUNNING { return Ok(()); }
+        // A COMMAND's line is the shell's to finish: it takes no word to stop one.
+        if run.pid == 0 { return Err(code::UNSUPPORTED); }
         match loader::stop(Endpoint::LOADER, run.pid) {
             Ok(Ok(())) => { mind::println!("[LINK] RUN {}: STOP ASKED BY THE MASTER", run.id); run.end(RUN_STOPPED, EXIT_UNKNOWN); Ok(()) }
             // It ended meanwhile.
@@ -460,7 +490,7 @@ impl Programs {
     }
 }
 
-static mut PROGRAMS: Programs = Programs { inbox: None, output: 0, notices: 0, reboot_at: 0, next: 1, runs: [NO_RUN; RUNS], checked: 0, pending: None };
+static mut PROGRAMS: Programs = Programs { inbox: None, output: 0, notices: 0, reboot_at: 0, next: 1, runs: [NO_RUN; RUNS], checked: 0, pending: None, asked: None };
 fn programs() -> &'static mut Programs { unsafe { &mut *core::ptr::addr_of_mut!(PROGRAMS) } }
 
 /// The files of data/link/ and the system log. A put's data is gathered and written 16 KiB at a time, a get's read 16
@@ -904,8 +934,8 @@ fn main(_info: &'static BootInfo) {
         mark.tick(slave.stats.requests, changing);
         // A REBOOT is carried out once its answer has gone; the line has had time to turn round.
         let p = programs();
-        // So is a COMMAND's line, whose output the master then reads.
-        p.run_pending();
+        // So is a COMMAND's line given to the shell, whose output the master then reads.
+        p.ask_shell();
         if p.reboot_at != 0 && mind::time::uptime_ms() as u64 >= p.reboot_at {
             p.reboot_at = 0;
             match lifecycle::reboot(Endpoint(SLOT_LIFECYCLE)) {

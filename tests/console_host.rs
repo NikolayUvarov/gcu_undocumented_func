@@ -53,6 +53,37 @@ fn output_messages() {
 }
 
 #[test]
+fn output_not_taken_is_said_where_it_is_missing() {
+    // 000-LNK-0069: a launcher that takes nothing for a while loses bytes, and is told how many before the next it takes.
+    let lost = output::Lost::new();
+    let taken = std::cell::RefCell::new(String::new());
+    let all = |bytes: &[u8]| { taken.borrow_mut().push_str(std::str::from_utf8(bytes).unwrap()); bytes.len() };
+    lost.send(b"one\n", all);
+    lost.send(b"", all);
+    assert_eq!(*taken.borrow(), "one\n", "nothing lost, nothing said");
+    // Four of the ten bytes got through; the next piece and its mark did not at all.
+    lost.send(b"0123456789", |bytes| { all(&bytes[..4]); 4 });
+    lost.send(b"gone\n", |_| 0);
+    // The mark comes before the piece that is taken, once.
+    lost.send(b"two\n", all);
+    lost.send(b"three\n", all);
+    assert_eq!(*taken.borrow(), "one\n0123\n[11 BYTES OF OUTPUT LOST HERE: NOT TAKEN]\ntwo\nthree\n");
+    // At a program's end an empty piece carries the mark; what the mark itself loses stays counted.
+    taken.borrow_mut().clear();
+    lost.send(b"last words\n", |_| 0);
+    lost.send(b"", |bytes| { all(&bytes[..10]); 10 });
+    lost.send(b"", all);
+    lost.send(b"", all);
+    assert_eq!(*taken.borrow(), "\n[11 BYTES\n[11 BYTES OF OUTPUT LOST HERE: NOT TAKEN]\n");
+    // The longest count fits its line.
+    let huge = output::Lost::new();
+    huge.count(usize::MAX);
+    taken.borrow_mut().clear();
+    huge.send(b"", all);
+    assert_eq!(*taken.borrow(), format!("\n[{} BYTES OF OUTPUT LOST HERE: NOT TAKEN]\n", usize::MAX));
+}
+
+#[test]
 fn what_programs_print() {
     let mut screen = Screen::new();
     // Cut anywhere, a Cyrillic character included; the unfinished line shows last.

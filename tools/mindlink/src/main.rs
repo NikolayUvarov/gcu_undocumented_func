@@ -323,8 +323,8 @@ fn replace(c: &mut Client<port::Port>, unit: &str, file: &Path, name: Option<&st
 }
 
 /// One line for the other end's shell: its output; a refusal or failure exits 1 (800-LNK-0015).
-/// MIND Core's `link` answers nothing while its shell runs the line (a `ping` waits), so a silent other end is waited
-/// for, up to two minutes, before the line counts as lost.
+/// MIND Core's `link` from before 000-LNK-0069 answers nothing while its shell runs the line, and the cable is the way
+/// to its update: a silent other end is waited for, up to two minutes, before the line counts as lost.
 fn sh(c: &mut Client<port::Port>, line: &str) -> Result<(), Error> {
     let run = c.command(line)?;
     let started = std::time::Instant::now();

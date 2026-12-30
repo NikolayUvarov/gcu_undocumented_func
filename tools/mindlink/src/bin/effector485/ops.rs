@@ -229,8 +229,8 @@ pub struct Link { pub agent: String, pub address: u8, pub port: String, pub onli
 pub struct State { pub ops: Vec<Op>, next: u64, file: PathBuf, pub links: Vec<Link>, dirty: bool, pub changes: Arc<AtomicU64>, pub leases: Vec<Lease>,
                    pub consoles: Vec<crate::console::Console>, pub hello_held: Option<&'static str> }
 
-/// Why a machine that is online answers nothing for now (000-LNK-0066).
-const BUSY: &str = "its shell runs a line, and it answers nothing until the line ends";
+/// Why a machine that is online is given nothing but reads for now (000-LNK-0066, 000-LNK-0069).
+const BUSY: &str = "its shell runs a line: until it ends only reads are asked of the machine";
 
 /// The console of the bytes outside frames on a cable of several machines.
 pub const LINE: &str = "line";

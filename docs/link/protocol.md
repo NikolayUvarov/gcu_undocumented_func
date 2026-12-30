@@ -269,7 +269,9 @@ The slave starts a program from its directory for the master, keeps its output a
   - `mindlink serve --run` runs the line with `sh -c`.
   - MIND Core's `link` logs the whole line, as `[LINK] COMMAND <run>: <line>`. The one exception is the secret `tpm seal` takes, which is never logged.
   - MIND Core's `link` passes it to the shell's `run` (`idl/shell.wit`) through the client of the shell `init` grants it (800-KRN-0148), and answers DENIED without one.
-- **STOP** is refused with UNSUPPORTED where the slave cannot end a program. MIND Core's `link` asks the loader, which ends only the programs it started for `link` (800-KRN-0138).
+  - The slave answers the line's other requests while the shell works (000-LNK-0069). MIND Core's `link` gives the shell one line at a time, for 60 s at most: a second line waits as a run of its own, a third is refused with BUSY. REBOOT does not wait for the shell.
+- **STOP** is refused with UNSUPPORTED where the slave cannot end a program. MIND Core's `link` asks the loader, which ends only the programs it started for `link` (800-KRN-0138). A COMMAND's run it cannot stop either: the shell takes no word to end a line.
+- **Output a slave could not take from its program in time** is missing from the run's output. On MIND Core the program says so in its place, before the next piece that is taken: `[N BYTES OF OUTPUT LOST HERE: NOT TAKEN]` (000-LNK-0069).
 
 ### Input (channel 4)
 
