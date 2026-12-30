@@ -1,6 +1,6 @@
 # 100005-KRN-0413 — One screen's whole raster for a pixel window (`window.wit` 2.2)
 
-**Type:** libmind (window), the window broker, interface · **Owner:** `KRN`; APP makes it (libmind's `window.rs`, the broker's size check in `windows/`, `wm`), KRN reviews · **Priority:** P1 · **Status:** open (2026-12-16) · **Blocked by:** — · **Roadmap:** H / 100005 · **Constitution:** MC-3.11, MC-6.3, MC-12.4
+**Type:** libmind (window), the window broker, interface · **Owner:** `KRN`; APP makes it (libmind's `window.rs`, the broker's size check in `windows/`, `wm`), KRN reviews · **Priority:** P1 · **Status:** in progress (made by APP; in `main` since 2026-12-17; what is left is under Progress) · **Blocked by:** — · **Roadmap:** H / 100005 · **Constitution:** MC-3.11, MC-6.3, MC-12.4
 
 ## Problem
 
@@ -50,7 +50,7 @@ KRN's decisions of 2026-12-16:
 
 ## Related
 
-- [100005-APP-0213](100005-APP-0213-panelgrid-on-one-screens-whole-raster.md), [100005-MOB-0078](100005-MOB-0078-panelgrid-tool.md), [100005-KRN-0412](100005-KRN-0412-a-window-that-says-it-wants-text.md), [205-KRN-0394](205-KRN-0394-a-pointers-pixel-in-a-pixel-window.md) (`window.wit` 2.0), [100005-KRN-0409](100005-KRN-0409-the-compositors-marks-clear-of-a-rounded-corner.md).
+- [100005-APP-0213](100005-APP-0213-panelgrid-on-one-screens-whole-raster.md), [100005-MOB-0078](100005-MOB-0078-panelgrid-tool.md), [100005-KRN-0412](100005-KRN-0412-a-window-that-says-it-wants-text.md), [205-KRN-0394](../issues-done/205-KRN-0394-a-pointers-pixel-in-a-pixel-window.done) (`window.wit` 2.0), [100005-KRN-0409](100005-KRN-0409-the-compositors-marks-clear-of-a-rounded-corner.md).
 
 ## Progress
 

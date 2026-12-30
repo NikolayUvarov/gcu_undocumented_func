@@ -1,6 +1,5 @@
-# 100005-KRN-0382 — A key code for a device's menu key: `KEY_MENU`
-
-**Type:** system-call ABI (key codes), `libmind` · **Owner:** `KRN` · **Priority:** P2 · **Status:** in progress · **Blocked by:** — · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-12.4, MC-12.7
+# 100005-KRN-0382 — A key code for a device's menu key: `KEY_MENU` — done
+**Type:** system-call ABI (key codes), `libmind` · **Owner:** `KRN` · **Priority:** P2 · **Status:** done (2026-12-30) · **Blocked by:** — · **Roadmap:** H / [100005](../issues/100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-12.4, MC-12.7
 
 ## Problem
 
@@ -16,7 +15,7 @@ MOB's request of 2026-12-13 (`KRN/2026-12-13T1425Z-MOB-a-menu-key-code-for-the-p
    - It carries no character and no modifiers.
    - It is routed as the other keys are, not as attention.
 2. **`libmind::keys`** names it `Code::Menu`.
-3. **ABI 47**, the same step as [100004-KRN-0378](100004-KRN-0378-the-h5s-uart1-a-second-console-channel.md), made on that task's branch (KRN, 2026-12-13): one transition for both.
+3. **ABI 47**, the same step as [100004-KRN-0378](../issues/100004-KRN-0378-the-h5s-uart1-a-second-console-channel.md), made on that task's branch (KRN, 2026-12-13): one transition for both.
 4. **`pmic_keys`** sends a press and a release of it at 2 s of Power held. That is MOB's change, after this lands.
 
 ## Acceptance criteria
@@ -31,7 +30,11 @@ MOB's request of 2026-12-13 (`KRN/2026-12-13T1425Z-MOB-a-menu-key-code-for-the-p
 
 2026-12-13, KRN: made on `claude/100004-KRN-0378-uart1-second-console`, in ABI 47 with 100004-KRN-0378; it closes once that branch lands.
 
+## Resolution
+
+In `main` since round 243 (2026-12-16), with 100004-KRN-0378 as planned. Both criteria were met before it landed; the issue was left open by oversight and is closed on 2026-12-30.
+
 ## Related
 
-- [100004-KRN-0322](../issues-done/100004-KRN-0322-volume-key-codes.done): the volume keys, ABI 44.
+- [100004-KRN-0322](100004-KRN-0322-volume-key-codes.done): the volume keys, ABI 44.
 - 100005-DRV-0144: `pmic_keys`.

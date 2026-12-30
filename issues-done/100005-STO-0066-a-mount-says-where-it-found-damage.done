@@ -39,12 +39,13 @@
 
 | Damage | Range (absolute sectors) | Starts at a multiple of 32 |
 |---|---|---|
-| The FATs of the first card, 2026-12-26 | 64–95, 288–319, 352–383 (all `0xFF` but one sector) | yes, all three, each 32 sectors long |
+| The FATs of the first card, 2026-12-26 | 64–95, 288–319, 352–383 (the last is all `0xFF` but one sector) | yes, all three, each 32 sectors long |
 | Two radio files on the second card, 2026-12-29 | from 101952 to 102475 at least; the end is not known, as the last file ends there | yes |
 
 - 32 sectors are 16 KiB. The boot volume starts at sector 63 and its clusters of 16 sectors at 600, so no cluster starts at a multiple of 32, or of 16. The radio files' damage starts in the middle of one.
 - The range 288–319 holds the end of the first table and the start of the second.
-- So the damage follows the card's own addresses, not the file system's. That is what a card's lost internal pages would look like. `0xFF`, in the first card's ranges, is what erased flash reads as; the second card's range held something else ([what lay there](../docs/boards/poco-c40-retention.md#what-lay-in-the-second-cards-damaged-range-2026-12-30-sto)). A program writing to a wrong address would have to hit such a boundary each time.
+- So the damage follows the card's own addresses, not the file system's. That is what a card's lost internal pages would look like. `0xFF`, in the last of the first card's ranges, is what erased flash reads as; the second card's range held something else ([what lay there](../docs/boards/poco-c40-retention.md#what-lay-in-the-second-cards-damaged-range-2026-12-30-sto)). A program writing to a wrong address would have to hit such a boundary each time.
+- Since then (2026-12-30, later): three more such units on the second card, and `vfs_server` had read garbage as good and written it back into both FATs ([the record](../docs/boards/poco-c40-retention.md#the-fats-after-a152-read-wrong-before-they-were-written-wrong-2026-12-30-sto)).
 - This is an inference from four ranges on two cards. It is not shown, and it does not say what makes a card lose them. No write of ours to those files is known.
 - **It can be checked on the store.** Its partition starts at sector 1163264, a multiple of 128, so the sector numbers in the new mount lines keep the card's alignment. Damage that starts or ends at multiples of 32 would be the same kind; damage at the records' own edges would be writes of the store's that were lost.
 

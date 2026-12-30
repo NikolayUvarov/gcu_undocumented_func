@@ -6,7 +6,7 @@ What [205-APP-0194](../issues-done/205-APP-0194-a-pixel-window-for-the-recorder.
 
 - **Seen.** Before `window.wit` 2.0, a pixel window got the pointer as `wm`'s cell under it, not as a pixel of its content. It could not know the cell's size, so a click's marker was in the right place only at a scale of 100 %.
   - Source: `pixwin`'s marker in the `wm` suite, 2026-12-16, at scales other than 100 %.
-- **Answer.** [205-KRN-0394](../issues/205-KRN-0394-a-pointers-pixel-in-a-pixel-window.md) gives a pixel window its events in pixels of its content: `window.wit` 2.0, the header's `O_LAYOUT`, and a pointer word of 12 bits per axis. `wm` turns the pointer's pixel on the screen into the content's pixel. APP made it, KRN reviewed it.
+- **Answer.** [205-KRN-0394](../issues-done/205-KRN-0394-a-pointers-pixel-in-a-pixel-window.done) gives a pixel window its events in pixels of its content: `window.wit` 2.0, the header's `O_LAYOUT`, and a pointer word of 12 bits per axis. `wm` turns the pointer's pixel on the screen into the content's pixel. APP made it, KRN reviewed it.
 
 ## A bounded refresh and a pause
 

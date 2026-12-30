@@ -1,13 +1,13 @@
 # 100004-KRN-0366 — The Allwinner boards' I2C buses in init: `sunxi_i2c` bound on the Zero 3's R_I2C and the H5's TWI0, and `axp_pmic` as its read-only client
 
-**Type:** `init`, the loader's handoff · **Owner:** `KRN`; MOB may make it on its own branch under this number (delegated 2026-12-13) · **Priority:** P2 · **Status:** in progress (2026-12-13: made by MOB on `claude/100004-MOB-0006-sunxi-i2c`, host tests) · **Blocked by:** the bus service and its interface (100004-MOB-0006, `sunxi_i2c` and `idl/i2c.wit` 1.0); the PMIC client (100004-MOB-0007) · **Roadmap:** H / [100004](100004-two-allwinner-boards-before-the-phone.md) · **Constitution:** MC-1.5, MC-2.3, MC-3.1, MC-12.1, MC-12.3, MC-12.4
+**Type:** `init`, the loader's handoff · **Owner:** `KRN`; MOB may make it on its own branch under this number (delegated 2026-12-13) · **Priority:** P2 · **Status:** in progress (made by MOB; in `main` since 2026-12-13; the boards' runs left) · **Blocked by:** the bus service and its interface (100004-MOB-0006, `sunxi_i2c` and `idl/i2c.wit` 1.0); the PMIC client (100004-MOB-0007) · **Roadmap:** H / [100004](100004-two-allwinner-boards-before-the-phone.md) · **Constitution:** MC-1.5, MC-2.3, MC-3.1, MC-12.1, MC-12.3, MC-12.4
 
 ## Problem
 
 MOB's request of 2026-12-13 (`KRN/2026-12-13T0600Z-MOB-the-boards-i2c-buses-in-init-delegation-request.md` on `internal-dev-messages`), for [100004-MOB-0006](100004-MOB-0006-i2c-and-the-h5s-sensors.md) and [100004-MOB-0007](100004-MOB-0007-the-axp313a-pmic.md).
 
 - A gyroscope, a screen and a modem arrive for the two Allwinner boards' headers. Their drivers need a working I2C bus first.
-- MOB writes one ring-3 service for the Allwinner TWI, `sunxi_i2c`, serving `idl/i2c.wit` 1.0. The A733's R_TWI2 ([205-KRN-0360](205-KRN-0360-a733s-r-twi2-in-init.md)) is meant to use the same service.
+- MOB writes one ring-3 service for the Allwinner TWI, `sunxi_i2c`, serving `idl/i2c.wit` 1.0. The A733's R_TWI2 ([205-KRN-0360](../issues-done/205-KRN-0360-a733s-r-twi2-in-init.done)) is meant to use the same service.
 - Its first client is the Zero 3's AXP313A PMIC, `axp_pmic`, read-only, serving `pmic.wit` 1.1.
 - init starts neither of them today, and lends no TWI controller.
 
@@ -105,7 +105,7 @@ MOB, boots 117 and 118 of 2026-12-29 on release 202612291559 (77b510159993): wit
 ## Related
 
 - [100004-MOB-0006](100004-MOB-0006-i2c-and-the-h5s-sensors.md): the bus service and `idl/i2c.wit` 1.0. [100004-MOB-0007](100004-MOB-0007-the-axp313a-pmic.md): the AXP313A client.
-- [205-KRN-0360](205-KRN-0360-a733s-r-twi2-in-init.md): the A733's R_TWI2, on the same service.
+- [205-KRN-0360](../issues-done/205-KRN-0360-a733s-r-twi2-in-init.done): the A733's R_TWI2, on the same service.
 - [100005-KRN-0361](100005-KRN-0361-the-jr510s-devices-in-init.md) and 205-KRN-0360: the same kind of delegation.
 - [104000-KRN-0359](../issues-done/104000-KRN-0359-the-proxy-as-a-boot-service.done): the other boot image waiting for a handoff number.
 

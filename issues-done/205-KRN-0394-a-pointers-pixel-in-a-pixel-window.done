@@ -1,10 +1,9 @@
-# 205-KRN-0394 — A pointer's pixel in a pixel window: a pixel window's events are in pixels of its content
-
-**Type:** libmind (window), interface · **Owner:** `KRN`; APP makes it (libmind's `window.rs`, `wm`, `pixwin`), KRN reviews · **Priority:** P2 · **Status:** open · **Blocked by:** — · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-12.3, MC-12.4, MC-12.7
+# 205-KRN-0394 — A pointer's pixel in a pixel window: a pixel window's events are in pixels of its content — done
+**Type:** libmind (window), interface · **Owner:** `KRN`; APP makes it (libmind's `window.rs`, `wm`, `pixwin`), KRN reviews · **Priority:** P2 · **Status:** done (2026-12-30) · **Blocked by:** — · **Roadmap:** H / [205](../issues/205-aarch64-boards.md) · **Constitution:** MC-12.3, MC-12.4, MC-12.7
 
 ## Problem
 
-APP's request (`issues/requests-KRN.md`, 2026-12-16, for [205-APP-0194](../issues-done/205-APP-0194-a-pixel-window-for-the-recorder.done)).
+APP's request (`issues/requests-KRN.md`, 2026-12-16, for [205-APP-0194](205-APP-0194-a-pixel-window-for-the-recorder.done)).
 - `mind::window::pointer_at` gives a window's pointer event as a cell of its content, and `wm` gives a cell for pixel windows too (`wm/src/desk.rs`, `to_window`).
 - A pixel window does not know the size of `wm`'s cell: 8 × 16 at 100 %, larger at other scales. Even if it did, a cell is too coarse for a tap on a picture.
 - `pixwin` puts its marker at the cell's middle for 8 × 16 cells, and says so.
@@ -55,6 +54,10 @@ APP makes the change in `libmind/src/window.rs` under this number. KRN reviews t
     - KRN's one addition: the comment above `POINTER_ABSOLUTE` in `common/abi.rs` now names a pixel of a pixel window beside a text window's cell. It is a comment only, so `ABI_VERSION` stays.
   - **Left:** landing. KRN closes the issue on `main` after it lands.
 
+## Resolution
+
+In `main` since round 250 (`main` 5b5eded3d18a, 2026-12-17), with APP's branch. The criteria were met before it landed: the version and its transition in `window.wit` and `docs/api`, and `wm_suite`'s check at 100 % and 150 % on x86-64. For aarch64 KRN accepted the builds and the host tests, since `wm`'s code and the pointer's word are the same on both. The issue was left open by oversight and is closed on 2026-12-30.
+
 ## Related
 
-[205-APP-0194](../issues-done/205-APP-0194-a-pixel-window-for-the-recorder.done), 000-APP-0061 (`wm`'s scale).
+[205-APP-0194](205-APP-0194-a-pixel-window-for-the-recorder.done), 000-APP-0061 (`wm`'s scale).
