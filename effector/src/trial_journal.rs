@@ -13,17 +13,21 @@ impl Name {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
-    ReadOld, OpenNew, WriteNew, ShortWrite, FlushNew, ReadNew, CheckNew,
+    ReadOld, OpenNew, WriteNew, WriteEmpty, ShortWrite, FlushNew, ReadNew, CheckNew,
     RemoveOld, Promote, ReadFinal, CheckFinal,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error { Io, Bounds, Journal(session::Error), Held, Replace(Step, mind::fs::Error) }
 
+// Reuse never creates or truncates. Only the first recovery may report WriteEmpty.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WriteMode { Ordinary, Recover, Reuse }
+
 /// Missing is only NotFound; write_new must write the whole bounded file and flush before returning success.
 pub trait Files {
     fn read(&mut self, name: Name, max: usize) -> Result<Option<Vec<u8>>, Error>;
-    fn write_new(&mut self, bytes: &[u8]) -> Result<(), Error>;
+    fn write_new(&mut self, bytes: &[u8], mode: WriteMode) -> Result<(), Error>;
     fn remove_journal(&mut self) -> Result<(), Error>;
     fn promote(&mut self) -> Result<(), Error>;
 }
@@ -127,15 +131,23 @@ impl Gate {
         use mind::fs::Error::{Io, NotFound};
         if self.held || initial_pid == 0 || initial_pid != pid { return Ok(false); }
         // An absent parent can return NotFound even with MODE_CREATE. Never create a missing history.
-        if !matches!(self.failure, Some(Error::Replace(Step::OpenNew, Io | NotFound))) { return Ok(false); }
         let Some(slot) = session.replacement_slot() else { return Ok(false); };
+        let mode = match self.failure {
+            Some(Error::Replace(Step::OpenNew, Io | NotFound)) => WriteMode::Recover,
+            Some(Error::Replace(Step::WriteEmpty, Io)) if self.source == Some(Name::Journal) => {
+                // Spend the one extra attempt even if the history can no longer be read.
+                self.failure = Some(Error::Replace(Step::WriteNew, Io));
+                WriteMode::Reuse
+            }
+            _ => return Ok(false),
+        };
         let old = required(files, Name::Journal, Step::ReadOld)?;
         if old.len() > MAX_BYTES || !old.ends_with(b"\n") { return Err(Error::Bounds); }
         let (records, done) = decode(&old, session.agent_id())?;
         if !session.previous_journal().eq(records.into_iter().zip(done)) { return Err(Error::Journal(session::Error::Conflict)); }
         drop(old);
         let bytes = Self::encode(session)?;
-        if let Err(e) = self.replace(files, &bytes, true) {
+        if let Err(e) = self.replace(files, &bytes, mode) {
             self.failure = Some(e);
             return Err(e);
         }
@@ -154,11 +166,12 @@ impl Gate {
     }
 
     fn compact(&mut self, files: &mut impl Files, session: &Session) -> Result<(), Error> {
-        self.replace(files, &Self::encode(session)?, false)
+        self.replace(files, &Self::encode(session)?, WriteMode::Ordinary)
     }
 
-    fn replace(&mut self, files: &mut impl Files, bytes: &[u8], verify: bool) -> Result<(), Error> {
-        files.write_new(bytes)?;
+    fn replace(&mut self, files: &mut impl Files, bytes: &[u8], mode: WriteMode) -> Result<(), Error> {
+        let verify = mode != WriteMode::Ordinary;
+        files.write_new(bytes, mode)?;
         if verify && required(files, Name::New, Step::ReadNew)? != bytes {
             return Err(Error::Replace(Step::CheckNew, mind::fs::Error::Conflict));
         }

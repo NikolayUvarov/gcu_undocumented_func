@@ -1711,11 +1711,25 @@ impl trial_journal::Files for JournalFiles<'_> {
         }
         Ok(Some(bytes))
     }
-    fn write_new(&mut self, bytes: &[u8]) -> Result<(), trial_journal::Error> {
-        use trial_journal::{Error::Replace, Name, Step};
-        let mut file = File::open_mode(&self.path(Name::New), MODE_WRITE | MODE_CREATE | fs::MODE_TRUNCATE)
-            .map_err(|e| Replace(Step::OpenNew, e))?;
-        let n = file.write_at(0, bytes).map_err(|e| Replace(Step::WriteNew, e))?;
+    fn write_new(&mut self, bytes: &[u8], mode: trial_journal::WriteMode) -> Result<(), trial_journal::Error> {
+        use trial_journal::{Error::Replace, Name, Step, WriteMode};
+        let path = self.path(Name::New);
+        let mut file = if mode == WriteMode::Reuse {
+            let f = File::open_mode(&path, MODE_WRITE).map_err(|e| Replace(Step::ReadNew, e))?;
+            if f.size() != 0 { return Err(Replace(Step::CheckNew, fs::Error::Conflict)); }
+            f.flush().map_err(|e| Replace(Step::FlushNew, e))?;
+            if f.metadata().map_err(|e| Replace(Step::ReadNew, e))?.size != 0 {
+                return Err(Replace(Step::CheckNew, fs::Error::Conflict));
+            }
+            f
+        } else {
+            File::open_mode(&path, MODE_WRITE | MODE_CREATE | fs::MODE_TRUNCATE).map_err(|e| Replace(Step::OpenNew, e))?
+        };
+        // File::size is stale after a failed multi-chunk write. Stat the live VFS handle.
+        let n = file.write_at(0, bytes).map_err(|e| {
+            let empty = mode == WriteMode::Recover && e == fs::Error::Io && file.metadata().is_ok_and(|m| m.size == 0);
+            Replace(if empty { Step::WriteEmpty } else { Step::WriteNew }, e)
+        })?;
         if n != bytes.len() { return Err(Replace(Step::ShortWrite, fs::Error::Io)); }
         file.flush().map_err(|e| Replace(Step::FlushNew, e))
     }
@@ -1997,7 +2011,7 @@ fn main(info: &'static BootInfo) {
         if let workers::Event::Stop(reason) = agent.pool.poll() { agent.stop_now(Some(reason)); }
         if workers::stop_marked().is_some() { agent.stop_now(None); }
         // A journal not written (801-EFF-0032). With vfs_server started again since this start, the agent's file clients
-        // expire. On the same VFS only a failed runtime open can retry after one quiet interval.
+        // expire. On the same VFS allow one more quiet interval if recovery left an empty temporary file.
         if session.journal_failed() && now() >= agent.vfs_checked_at {
             agent.vfs_checked_at = now().saturating_add(10_000);
             let pid = vfs_pid();
@@ -2011,7 +2025,9 @@ fn main(info: &'static BootInfo) {
                     agent.journal_problem, pid);
             } else if agent.restart_at.is_none() && agent.reboot_after.is_none() && stopped_at.is_none() {
                 let mut files = JournalFiles { dir: &agent.dir };
-                match agent.journal_gate.recover_open(&mut files, &mut session, agent.vfs_pid, pid) {
+                let recovered = agent.journal_gate.recover_open(&mut files, &mut session, agent.vfs_pid, pid);
+                agent.vfs_checked_at = now().saturating_add(10_000);
+                match recovered {
                     Ok(true) => {
                         agent.degraded = false;
                         agent.vfs_checked_at = 0;
