@@ -18,6 +18,10 @@ pub const SPIN_NS: u64 = 2_000_000;
 pub const COMMAND_NS: u64 = 10_000_000_000;
 pub const PROBE_NS: u64 = 5_000_000_000;
 pub const FLUSH_NS: u64 = 30_000_000_000;
+/// The device control register's bits: no interrupts, and the software reset; and how long the reset is held, and the
+/// status then left alone, at least (5 us and 2 ms by ATA/ATAPI-6, 9.2).
+pub const NIEN: u8 = 0x02; pub const SRST: u8 = 0x04;
+pub const RESET_HOLD_NS: u64 = 2_000_000;
 
 /// The channel's ports (the command block and the control port) and a clock.
 pub trait Bus {
@@ -52,7 +56,7 @@ pub struct Ide<B: Bus> { pub bus: B, pub sectors: u64, pub identify: [u16; 256] 
 impl<B: Bus> Ide<B> {
     /// The primary master, by IDENTIFY: its LBA28 sectors; None without a drive, or with ATAPI or SATA's signature.
     pub fn probe(bus: B) -> Option<Self> {
-        bus.out8(CONTROL, 0x02); // nIEN: no interrupts
+        bus.out8(CONTROL, NIEN);
         bus.out8(DRIVE, 0xA0);
         if matches!(bus.in8(COMMAND), 0xFF | 0x00) { return None; } // a floating bus, or no drive
         for port in [COUNT, LBA0, LBA1, LBA2] { bus.out8(port, 0); }
@@ -84,6 +88,20 @@ impl<B: Bus> Ide<B> {
         if self.idle(deadline_ns)? & ERR != 0 { Err(Fault::Error) } else { Ok(()) }
     }
 
+    // A request that ended without its end: the drive may still offer its data, or take a command only once it has, and the
+    // next command's data would be this one's (000-DRV-0174). A software reset ends it before another is sent.
+    fn ended(&self, result: Result<(), Fault>) -> Result<(), Fault> {
+        if matches!(result, Err(Fault::Busy | Fault::NoData)) {
+            for value in [NIEN | SRST, NIEN] {
+                self.bus.out8(CONTROL, value);
+                let start = self.bus.now_ns();
+                while self.bus.now_ns().saturating_sub(start) < RESET_HOLD_NS { self.bus.sleep(); }
+            }
+            let _ = self.idle(COMMAND_NS); // one still busy is waited for again by the next command
+        }
+        result
+    }
+
     // A sector's data ready (DRQ), or the drive's error.
     fn data(&self) -> Result<(), Fault> {
         self.pause();
@@ -113,6 +131,10 @@ impl<B: Bus> Ide<B> {
     /// READ SECTORS: each sector a DRQ block.
     pub fn read(&self, lba: u64, count: usize, out: &mut [u8]) -> Result<(), Fault> {
         self.check(lba, count, out.len())?;
+        self.ended(self.read_sectors(lba, count, out))
+    }
+
+    fn read_sectors(&self, lba: u64, count: usize, out: &mut [u8]) -> Result<(), Fault> {
         self.command(lba, count, 0x20)?;
         let mut words = [0u16; 256];
         for sector in out.chunks_exact_mut(512).take(count) {
@@ -126,6 +148,10 @@ impl<B: Bus> Ide<B> {
     /// WRITE SECTORS: each sector a DRQ block; the drive is done when BSY clears after the last one.
     pub fn write(&self, lba: u64, count: usize, data: &[u8]) -> Result<(), Fault> {
         self.check(lba, count, data.len())?;
+        self.ended(self.write_sectors(lba, count, data))
+    }
+
+    fn write_sectors(&self, lba: u64, count: usize, data: &[u8]) -> Result<(), Fault> {
         self.command(lba, count, 0x30)?;
         let mut words = [0u16; 256];
         for sector in data.chunks_exact(512).take(count) {
@@ -141,9 +167,10 @@ impl<B: Bus> Ide<B> {
 
     /// `command`, FLUSH CACHE or FLUSH CACHE EXT: neither takes an address or a count.
     pub fn flush(&self, command: u8) -> Result<(), Fault> {
-        self.idle(COMMAND_NS)?;
-        self.bus.out8(DRIVE, 0xE0);
-        self.bus.out8(COMMAND, command);
-        self.finished(FLUSH_NS)
+        self.ended(self.idle(COMMAND_NS).and_then(|_| {
+            self.bus.out8(DRIVE, 0xE0);
+            self.bus.out8(COMMAND, command);
+            self.finished(FLUSH_NS)
+        }))
     }
 }

@@ -2,6 +2,7 @@
 //! the write right; a partitioned disk's windows, 307-KRN-0229), writes a pattern to 8 sectors near the end of each one
 //! that holds no file system as sealed read-only memory, flushes, reads them back and reports; on each, a write past its
 //! end is refused. The harness then checks the disk image on the host. Never packaged into the normal OS.
+//! A device or window whose first sector says MINDLATE is read by turns instead, while the host holds one read back (000-DRV-0174).
 //! The calls of idl/block.wit 2.0 are encoded by hand (word calls: method | major << 8 | fields << 16).
 #![no_std]
 #![no_main]
@@ -66,6 +67,31 @@ fn pattern(kind: usize, s: usize, out: &mut [u8]) {
     out[header.len() + 2] = b'0' + s as u8;
 }
 
+// 000-DRV-0174: every sector but the first holds its own number. Eight are read at a time while the host holds one read back past
+// the driver's deadline, then lets it go: counted until 64 reads were answered done after the first that failed, or for 180 s.
+unsafe fn late(mb: *mut SyscallMailbox, slot: usize, kind: usize, sectors: usize, buffer: usize) {
+    print(mb, b"[BLOCKTEST] LATE: READING\n");
+    let (mut right, mut wrong, mut failed, mut after, mut turn) = (0, 0, 0, 0, 0);
+    let start = call(mb, SYSCALL_UPTIME, 0, 0);
+    while after < 64 && call(mb, SYSCALL_UPTIME, 0, 0) - start < 180_000 {
+        let lba = 8 + turn * 8 % (sectors - 16);
+        turn += 1;
+        // Volatile: the driver writes the buffer, which the compiler does not see.
+        for s in 0..8 { ((buffer + s * BLOCK_SECTOR) as *mut u64).write_volatile(0); }
+        let read = ipc(mb, slot, [READ | 8 << 16, lba], 0, false);
+        if !ok(read) {
+            failed += 1;
+            if failed == 1 { print(mb, b"[BLOCKTEST] LATE: A READ FAILED\n"); }
+            continue;
+        }
+        if (0..8).all(|s| ((buffer + s * BLOCK_SECTOR) as *const u64).read_volatile() == (lba + s) as u64) { right += 1; } else { wrong += 1; }
+        if failed != 0 { after += 1; }
+    }
+    let mut line = Line { bytes: [0; 200], len: 0 };
+    line.text(b"[BLOCKTEST] LATE: KIND=").number(kind).text(b" ").number(failed).text(b" FAILED, ").number(right).text(b" RIGHT, ").number(wrong).text(b" OF ANOTHER SECTOR, ").number(after).text(b" DONE AFTER THE FIRST FAILURE\n");
+    print(mb, &line.bytes[..line.len]);
+}
+
 #[no_mangle]
 #[link_section = ".text._start"]
 pub extern "sysv64" fn _start(_: &BootInfo, mb: *mut SyscallMailbox) {
@@ -97,6 +123,7 @@ pub extern "sysv64" fn _start(_: &BootInfo, mb: *mut SyscallMailbox) {
                 print(mb, &line.bytes[..line.len]);
                 continue;
             }
+            if data[..8] == *b"MINDLATE" { late(mb, slot, kind, sectors, buffer); continue; }
             // Each kind writes its own 8 sectors at the end of the disk (outside the test image's file system).
             let lba = sectors - 8 * kind;
             let mut pattern_data = [0u8; 8 * BLOCK_SECTOR];

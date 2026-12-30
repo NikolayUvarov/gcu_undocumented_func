@@ -29,7 +29,7 @@ The store reports `flushed` only when a device said its flush was done, and the 
 ## Acceptance criteria
 
 - [x] **QEMU, for each driver:** a flush reaches the device, and a device without a cache says so (x86, 2026-11-28; see Progress).
-- [ ] **The real machines' logs** name what their disks did: the MacBook Pro's USB stick, the Ryzen's NVMe, the DEXP's stick.
+- [ ] **The real machines' logs** name what their disks did: the MacBook Pro's USB stick (2026-12-30, below), the Ryzen's boot stick (2026-11-28, below; its NVMe is read-only), the DEXP's stick (left).
 
 ## Progress (2026-11-28)
 
@@ -59,7 +59,7 @@ Not shown here: what a real disk does (criterion 2), and aarch64 in QEMU, where 
 
 **Left for criterion 2:** a release with this on the MacBook Pro, the Ryzen and the DEXP, and the `FLUSH: ` line each disk's driver says at its first flush: whether the Mac's and the DEXP's sticks give a caching page and take SYNCHRONIZE CACHE, and whether the Ryzen's NVMe has its cache on. A stick that refuses the command answers every flush failed, as it did before this task.
 
-**Seen while doing it, not changed:** `nvme` waits about 2 s for any command, a flush too, where `ahci` and `ata` give a flush 30 s. A real controller with much in its cache could take longer; its flush would then be answered failed, and the queue's next completion would be out of step.
+**Seen while doing it, mended by [000-DRV-0174](000-DRV-0174-a-late-answer-is-never-the-next-commands.md) (2026-12-30):** `nvme` waited about 2 s for any command, a flush too, where `ahci` and `ata` gave a flush 30 s. A real controller with much in its cache could take longer; its flush would then be answered failed, and the queue's next completion would be out of step.
 
 **`block.wit` (plan point 4): a proposal, not made.** For the store's class a flush answered done means the same with or without a cache: the sectors are on the medium either way, a write-through device putting them there before it answers the write. So `flushed` stays right for a device with no cache, and the store needs no new answer for it. What the store cannot tell apart today is a device that refuses every flush (a USB stick that answers SYNCHRONIZE CACHE with ILLEGAL REQUEST; Linux sends such a stick none, taking it as write-through) from one that failed: both are `io`, so on such a stick every publication fails, as before this task. If STO wants such a medium usable with a weaker class (written, not flushed), one minor version of `block.wit` (2.1) could carry both: `flush` answering whether there was a cache to empty, and an error apart from `io` for a flush the device does not take. That is STO's to decide with DRV.
 
@@ -101,6 +101,15 @@ the Ryzen's line for this criterion is its boot stick's. The MacBook Pro's stick
 The recovery's tries gave up (`THE DEVICE IS GONE`) 1.9 s after the missed READ, and usb_host enumerated the stick again
 0.8 s later. Run alone again, the group passed. The race is between `recovery::reclaim`'s tries and the enumeration. It
 is noted here for 000-DRV-0058, whose case it is.
+
+## On the MacBook Pro, 2026-12-30
+
+The Mac (`mind-core-i7-3615qm`, release 202612130732, `main` e1dca7872, ABI 46, up since about 09:04 UTC). Its boot log, collected through the Effector server at 18:30 UTC (1 318 559 bytes, SHA-256 `af82e50b26211fc0adbd798ae489d0786776d9aa3eb8446d382d7465dfa0f780`):
+- `[USB] STORAGE: FLUSH: SYNCHRONIZE CACHE(10) SENT (ITS CACHE NOT ASKED), THE DEVICE SAID DONE` at 2.095 s: its boot stick takes the command;
+- `[BLOCKSTORE] READY … DURABILITY=FLUSHED` at 17.775 s: the store has partition 3 of the same stick;
+- no `FLUSH: ` line from `ahci`: no write goes to the internal SSD.
+
+Left of criterion 2: the DEXP's stick (the DEXP is not connected).
 
 ## Related
 

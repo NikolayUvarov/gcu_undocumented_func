@@ -14873,6 +14873,7 @@ def block_suite(args, block_elf):
     print("PASS: block write: ATA, AHCI and USB drivers each give the test's vfs_server windows of the disk's two partitions and no client of the whole disk; "
           "it writes, flushes and reads back in the blank one, is refused past each window's end; the raw image holds the sectors; the file system is intact", flush=True)
     flush_check(args, block_elf)
+    late_answer_check(args, block_elf)
 
 
 # QEMU's trace events that show a flush, and a write, reach an emulated device (307-DRV-0055): IDE and AHCI commands, the
@@ -14986,6 +14987,77 @@ def flush_check(args, block_elf):
           f"caches on, each device got its flush (QEMU's trace from the kernel's start: {on}) and each driver said once it was done; caches off, "
           f"none reached a device ({off}) and each driver said once it had no cache to empty, the flush answered done; every flush failed by the host, "
           f"each driver answered it failed, never done, and said so once; the images hold the sectors (QEMU's emulated devices only)", flush=True)
+
+
+# How QEMU's trace shows a read of each driver's disk (late_answer_check). Not ahci: QEMU 8.2.2 ends with SIGSEGV when a port
+# is stopped in the middle of a held-back READ DMA EXT, which is what AHCI asks for (6.2.2). Not usb_storage: its command has
+# 30 s, and is tried again.
+# With each, the bytes QEMU reads at a time: IDE's PIO a sector.
+LATE_READS = {"ata": (r"ide_bus_exec_cmd .*; cmd 0x20\b", 512), "virtio_blk": (r"virtio_blk_handle_read ", 4096), "nvme": (r"pci_nvme_read ", 4096)}
+LATE_HELD = 14  # s a read is held back: past every driver's deadline for one, 10 s
+
+
+def late_answer_check(args, block_elf, names=tuple(LATE_READS)):
+    """000-DRV-0174: a read the host holds back past its driver's deadline (QEMU's throttling of that disk's reads, set and
+    lifted through QMP) is answered failed, and its answer, which comes later, is never taken for a later command's: every
+    read answered done after it holds the sectors that were asked for. The test's vfs_server reads a disk of each block
+    driver by turns, one disk after another; each sector holds its own number. QEMU's devices, not a machine's."""
+    import copy
+    one = copy.copy(args)
+    one.disk = "default"
+    first, count = 2048, (16 << 11) - 2048
+    with tempfile.TemporaryDirectory(prefix="smoke-late-", dir=ROOT / IMAGE) as temp:
+        temp = Path(temp)
+        boot, _, _ = raw_fat_image(temp, {"vfs_server.elf": block_elf})
+        trace, extra = temp / "trace", []
+        for name in names:
+            _, drive, devices, _ = FLUSH_DRIVERS[name]
+            with (temp / f"{name}.img").open("wb") as f:
+                mbr = bytearray(512)
+                mbr[446:462] = struct.pack("<B3sB3sII", 0, b"\xfe\xff\xff", 0x0C, b"\xfe\xff\xff", first, count)
+                mbr[510:512] = b"\x55\xaa"
+                f.write(mbr)
+                f.seek(first * 512)
+                f.write(b"MINDLATE".ljust(512, b"\0") + b"".join(struct.pack("<Q", s) * 64 for s in range(1, count)))
+            extra += ["-drive", f"format=raw,file={temp / name}.img,if=none,id={drive}", *devices]
+        # The prompt comes when the stand-in, in vfs_server's place, has read every disk: the reads are watched in QEMU's trace till then.
+        vm = VM(one, str(boot), raw=True, snapshot=False, prompt=False, drive=",if=none,id=fboot",
+                extra=["-nic", "none", "-D", str(trace), "-device", "ide-hd,drive=fboot,bus=ide.1,unit=0,bootindex=0", *extra])
+
+        def reads(name, bps):
+            vm.qmp("block_set_io_throttle", device=FLUSH_DRIVERS[name][1], bps=0, bps_rd=bps, bps_wr=0, iops=0, iops_rd=0, iops_wr=0)
+
+        try:
+            vm.expect("MIND CORE KERNEL: INIT STARTED", timeout=90)
+            for event in ("ide_bus_exec_cmd", "virtio_blk_handle_read", "pci_nvme_read"):
+                vm.qmp("trace-event-set-state", name=event, enable=True)
+            left, deadline = set(names), time.monotonic() + 60
+            while left:
+                seen = trace.read_text(errors="replace")
+                name = next((n for n in left if len(re.findall(LATE_READS[n][0], seen)) >= 200), None)
+                if name is None:
+                    assert time.monotonic() < deadline, (left, vm.output[-1500:])
+                    time.sleep(.05)
+                    continue
+                # One read in LATE_HELD: a rate, not a stop, as QEMU's IDE waits for the read it holds when it is reset.
+                reads(name, LATE_READS[name][1] // LATE_HELD)
+                time.sleep(LATE_HELD)
+                reads(name, 0)
+                left.remove(name)
+                deadline = time.monotonic() + 60
+            vm.expect("MIND> ", timeout=200)
+            output = vm.service_logs("vfs_server", "[BLOCKTEST] DONE")
+            logs = {name: vm.service_logs(name) for name in names}
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / f"mind-core-late-{args.cpus}cpu.log").write_text(vm.log)
+        lines = re.findall(r"^\[BLOCKTEST\] LATE: KIND=(\d+) (\d+) FAILED, (\d+) RIGHT, (\d+) OF ANOTHER SECTOR, (\d+) DONE AFTER THE FIRST FAILURE$", output, re.M)
+        found = {next(name for name in names if FLUSH_DRIVERS[name][0] == int(kind)): tuple(map(int, rest)) for kind, *rest in lines}
+        assert sorted(found) == sorted(names), output[-2000:]
+        for name, (failed, right, wrong, after) in found.items():
+            assert failed >= 1 and wrong == 0 and after == 64, (name, found, logs[name][-1500:])
+    print(f"PASS: a late answer (000-DRV-0174): a read the host held back for {LATE_HELD} s was answered failed by {', '.join(names)}, and the 64 reads done after it "
+          f"each held the sectors asked for (failed, right, of another sector, after the first failure: {found}; QEMU's devices)", flush=True)
 
 
 def updater_suite(args, updater_elf):
