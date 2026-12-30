@@ -83,6 +83,8 @@ mod docx;
 mod editing;
 #[path = "../write/src/files.rs"]
 mod files;
+#[path = "../write/src/headings.rs"]
+mod headings;
 #[path = "../write/src/hypertext.rs"]
 mod hypertext;
 #[path = "../write/src/inline.rs"]

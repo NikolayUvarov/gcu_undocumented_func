@@ -1,6 +1,7 @@
 //! Documents made of dice, and what the host tests of `write` ask of documents (tests/write_host.rs, write_odt_host.rs, write_docx_host.rs).
 use crate::doc::*;
 use crate::ends::{End, ENDS};
+use crate::headings::{Rule, Rules, Short, FIGURES, GAPS, WAYS};
 use crate::paper::{Paper, NAMED};
 use crate::stops::{self, Stop, Stops};
 use crate::styles::{allowed, Font, Line, Says, Styles};
@@ -220,7 +221,25 @@ pub fn looked(seed: u64) -> Styles {
             }
         }
     }
+    styles.numbers = numbered(seed);
     styles.sound().unwrap()
+}
+/// How the headings are numbered, by dice of their own: so the documents of all seeds stay what they were otherwise.
+pub fn numbered(seed: u64) -> Rules {
+    let mut dice = Dice(seed.wrapping_mul(0xD6E8_FEB8_6659_FD93) | 1);
+    let mut rules: Rules = [None; 6];
+    match dice.roll(5) {
+        0 => WAYS[dice.roll(WAYS.len())].rules(),
+        1 | 2 => {
+            for level in 0..rules.len() {
+                let mut text = String::new();
+                for _ in 0..dice.roll(4) { text += &match dice.roll(6) { 0 => String::from(["Part ", "§ ", "a: ", " #", "100%", "\"", "&amp;", "Глава "][dice.roll(8)]), 1 => ["(", ")", ".", "-"][dice.roll(4)].into(), _ => format!("%{}.", 1 + dice.roll(level + 1)) }; }
+                if dice.roll(4) > 0 { rules[level] = Some(Rule { text: Short::of(&text).unwrap(), form: FIGURES[dice.roll(FIGURES.len())].0, start: [1, 1, 1, 0, 4, 27][dice.roll(6)], gap: GAPS[dice.roll(3)].0, through: dice.roll(6) == 0 }); }
+            }
+            rules
+        }
+        _ => rules,
+    }
 }
 pub fn any(seed: u64) -> Document {
     let mut dice = Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
@@ -228,11 +247,13 @@ pub fn any(seed: u64) -> Document {
     let mut document = Document { own, recording: seed % 5 == 0, ..Document::default() };
     if own && seed % 7 == 0 { document.paper = sheet(seed); }
     if own && seed % 6 == 1 { document.styles = looked(seed); }
+    if own && seed % 6 == 5 { document.styles.numbers = numbered(seed); }
     let notes: Vec<Id> = (0..dice.roll(3)).map(|nth| document.thing(Thing::Note(format!("n{nth}")))).collect();
     grown(&mut dice, &mut document, &[], own, &notes, 0);
     for &note in &notes { grown(&mut dice, &mut document, &[Frame::Note(note)], own, &notes, 1); }
     if own && seed % 5 == 3 { ended(&mut Dice(seed.wrapping_mul(0x8EBC_6AF0_9C88_C6E3) | 1), &mut document); }
     if own { for paragraph in &mut document.paragraphs { match dice.roll(12) { 0 => paragraph.align = Align::Both, 1 => paragraph.page = true, _ => {} } } }
+    if own { for (nth, paragraph) in document.paragraphs.iter_mut().enumerate() { if (seed + nth as u64) % 9 == 4 { paragraph.own = allowed(paragraph, Says { number: Some(false), ..paragraph.own }); } } }
     // Links that lead to headings.
     let heads: Vec<String> = document.paragraphs.iter().filter(|p| matches!(p.kind, Kind::Heading(_))).map(|p| slug(&p.text().replace(OBJECT, ""))).collect();
     if !heads.is_empty() { for thing in &mut document.things { if let Thing::Link { to, .. } = thing { if to == "#sec|t" && dice.roll(3) > 0 { *to = format!("#{}", dice.one(&heads)); } } } }

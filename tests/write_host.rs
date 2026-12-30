@@ -7,6 +7,8 @@
 extern crate alloc;
 extern crate self as mind;
 
+#[path = "../libmind/src/numbers.rs"]
+mod numbers;
 #[path = "../libmind/src/path.rs"]
 mod path;
 #[path = "../libmind/src/bmp.rs"]
@@ -75,6 +77,8 @@ mod doc;
 mod pictures;
 #[path = "../write/src/editing.rs"]
 mod editing;
+#[path = "../write/src/headings.rs"]
+mod headings;
 #[path = "../write/src/hypertext.rs"]
 mod hypertext;
 #[path = "../write/src/inline.rs"]

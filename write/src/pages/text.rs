@@ -65,7 +65,7 @@ pub struct Stand { pub x: i32, pub wide: i32, pub left: i32, pub right: i32, pub
 
 /// A paragraph's characters, which are not all of those in the document: `at` says at which byte of its text each stands.
 #[derive(Clone)]
-pub struct Text { /** It stands in the head or the foot of pages. */ end: bool, /** The places of the numbers that only the pages tell, where they were not known. */ pub counts: Vec<(usize, Told)>, /** It is a line of the list of contents whose title is `paragraph`: that of this heading. */ pub head: Option<usize>, /** How its lines stand. */ align: Align, pub paragraph: usize, /** The bytes of its text. */ pub bytes: usize, pub style: Style, pub fixed: bool, pub chars: Vec<char>, pub at: Vec<u32>, /** Characters with something unseen before them, and the byte that begins at. */ pub begins: Vec<(usize, u32)>, after: u32, dresses: Vec<(usize, Dress)>, /** Some of its words have letters or a size of their own. */ varied: bool, pub pictures: Vec<Shown>, /** Those among its characters, each as it is on its line. */ pub tabs: Vec<Tab>, /** The notes named, and by which character. */ pub notes: Vec<(usize, Id)>, pub lines: Vec<Line>, pub stand: Stand, /** What pictures at the text's edges take of the room of its lines. */ pub notches: Vec<Notch>, /** The glyphs its lines were made of. */ sets: Vec<Set> }
+pub struct Text { /** It stands in the head or the foot of pages. */ end: bool, /** The places of the numbers that only the pages tell, where they were not known. */ pub counts: Vec<(usize, Told)>, /** So many characters are the number of a heading, which is none of its text. */ pub lead: usize, /** It is a line of the list of contents whose title is `paragraph`: that of this heading. */ pub head: Option<usize>, /** How its lines stand. */ align: Align, pub paragraph: usize, /** The bytes of its text. */ pub bytes: usize, pub style: Style, pub fixed: bool, pub chars: Vec<char>, pub at: Vec<u32>, /** Characters with something unseen before them, and the byte that begins at. */ pub begins: Vec<(usize, u32)>, after: u32, dresses: Vec<(usize, Dress)>, /** Some of its words have letters or a size of their own. */ varied: bool, pub pictures: Vec<Shown>, /** Those among its characters, each as it is on its line. */ pub tabs: Vec<Tab>, /** The notes named, and by which character. */ pub notes: Vec<(usize, Id)>, pub lines: Vec<Line>, pub stand: Stand, /** What pictures at the text's edges take of the room of its lines. */ pub notches: Vec<Notch>, /** The glyphs its lines were made of. */ sets: Vec<Set> }
 
 impl Text {
     /// `room`: how wide it may be, which a picture is made to fit in.
@@ -89,7 +89,17 @@ impl Text {
     pub fn made(set: &Setting, nth: usize, paragraph: &Paragraph, small: bool, room: i32) -> Self {
         let style = Style::of(&set.document.styles, paragraph, small);
         let count = paragraph.text().len();
-        let mut text = Self { end: crate::ends::of(paragraph).is_some(), counts: Vec::new(), head: None, align: Align::Own, paragraph: nth, bytes: count, style, fixed: paragraph.kind == Kind::Code, chars: Vec::with_capacity(count), at: Vec::with_capacity(count), begins: Vec::new(), after: 0, dresses: Vec::new(), varied: false, pictures: Vec::new(), tabs: Vec::new(), notes: Vec::new(), lines: Vec::new(), stand: Stand::default(), notches: Vec::new(), sets: Vec::new() };
+        let mut text = Self { end: crate::ends::of(paragraph).is_some(), counts: Vec::new(), lead: 0, head: None, align: Align::Own, paragraph: nth, bytes: count, style, fixed: paragraph.kind == Kind::Code, chars: Vec::with_capacity(count), at: Vec::with_capacity(count), begins: Vec::new(), after: 0, dresses: Vec::new(), varied: false, pictures: Vec::new(), tabs: Vec::new(), notes: Vec::new(), lines: Vec::new(), stand: Stand::default(), notches: Vec::new(), sets: Vec::new() };
+        // It looks as the kind does, whatever the first words do.
+        if let Some(number) = set.numbers.head(nth) {
+            for c in number.chars().chain(crate::headings::gap(set.document, paragraph).sign().chars()) {
+                if c == '\t' { text.tabs.push(Tab { at: text.chars.len(), wide: 0, lead: Lead::None, side: Side::Left, over: false, told: None }); }
+                text.chars.push(if c == '\t' { TAB } else { c });
+                text.at.push(0);
+            }
+            text.lead = text.chars.len();
+            text.dresses.push((text.lead, text.dress_of(Look::default())));
+        }
         let mut tags = 0;
         for (range, mut look) in paragraph.rich.spans() {
             look.marks |= tags;
@@ -183,6 +193,9 @@ impl Text {
     }
     /// The most characters that are measured at once.
     fn long(&self) -> usize { LONG.min(LARGE / self.dresses.iter().map(|(_, dress)| dress.way.size).max().unwrap_or(1).max(1) as usize) }
+
+    /// The character that a byte of the text is: of the first one that behind the number.
+    pub fn nth(&self, byte: usize) -> usize { self.at.partition_point(|&at| (at as usize) < byte).max(self.lead) }
 
     // Before a character of the byte `at`.
     fn hole(&mut self, at: u32) { if at > self.after { self.begins.push((self.chars.len(), self.after)); self.after = at; } }

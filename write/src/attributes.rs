@@ -59,7 +59,7 @@ pub fn read(text: &str) -> Option<(Attributes, usize)> {
             "width" => found.width = value.strip_suffix('%')?.parse().ok().filter(|width| (1..=100).contains(width))?,
             "down" => found.down = value.parse().ok().filter(|&rows| rows > 0)?,
             "above" | "below" | "line" | "left" | "right" | "first" if value != "body" => found.own.takes(word)?,
-            "bold" | "italic" | "new-page" if value == "no" => found.own.takes(word)?,
+            "bold" | "italic" | "new-page" | "number" if value == "no" => found.own.takes(word)?,
             "tabs" => found.stops = crate::stops::read(value)?,
             "columns" => {
                 let (all, part) = match value.strip_suffix('%') { Some(all) => (all, true), None => (value.strip_suffix("mm")?, false) };
@@ -98,7 +98,7 @@ pub struct Mark { pub ends: bool, pub id: String, pub author: String, pub date: 
 const FAR: usize = 4096;
 
 /// The braces a text begins with, and the bytes they take: `say` is told of each word there, and of its value if it has one.
-fn told(text: &str, mut say: impl FnMut(&str, Option<String>) -> Option<()>) -> Option<usize> {
+pub(crate) fn told(text: &str, mut say: impl FnMut(&str, Option<String>) -> Option<()>) -> Option<usize> {
     let mut at = text.strip_prefix("{").map(|_| 1)?;
     loop {
         at += text[at..].len() - text[at..].trim_start_matches([' ', '\t', '\n', '\r']).len();
@@ -124,7 +124,7 @@ fn told(text: &str, mut say: impl FnMut(&str, Option<String>) -> Option<()>) -> 
     }
 }
 /// Names and what they are, as they are written in braces; what is empty is left out.
-fn telling(out: &mut String, all: &[(&str, &String)]) {
+pub(crate) fn telling(out: &mut String, all: &[(&str, &String)]) {
     for (name, value) in all {
         if value.is_empty() { continue; }
         out.push(' ');

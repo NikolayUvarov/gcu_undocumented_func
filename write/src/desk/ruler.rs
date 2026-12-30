@@ -211,9 +211,8 @@ impl Desk {
             let columns = cell.and_then(|(depth, _)| { let first = editor.table(cursor.paragraph, depth).start; leaf.borders.iter().map(|border| &border.columns).find(|columns| (columns.first, columns.depth) == (first, depth)).cloned() });
             let zero = stand.filter(|_| cell.is_some()).map_or(sheet.left, |stand| stand.x);
             let table = cell.and_then(|(_, cell)| set.document.spread(cell.spread)).map_or(Align::Own, |spread| spread.align);
-            let align = [own.align, cell.map_or(Align::Own, |(_, cell)| cell.align), set.document.styles.manner(own).align].into_iter().find(|align| *align != Align::Own).unwrap_or(Align::Own);
             let tabs = stand.filter(|_| stops::takes(own)).map(|stand| Tabs { x: stand.x, wide: stand.wide, stops: stops::of(own).to_vec(), step: set.document.styles.step });
-            Some(Marks { zero, stand: stand.filter(|_| aside(own)), first: leads(set.document, own, align), tabs, columns, table, ..bare.clone() })
+            Some(Marks { zero, stand: stand.filter(|_| aside(own)), first: leads(set.document, own), tabs, columns, table, ..bare.clone() })
         }).unwrap_or(bare)
     }
 

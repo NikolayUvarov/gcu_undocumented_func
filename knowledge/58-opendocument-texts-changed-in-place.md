@@ -168,6 +168,41 @@ Measured with LibreOffice 24.2.7 on small files of Liberation Serif at 12 points
   the list's template (above).
 - **A frame needs its size there.** One file of dice, a table with a picture at the left and one at the right edge in one cell and both without `svg:width` and `svg:height` (the pictures were not to be found), LibreOffice never finished laying out. With sizes it opens at once. `write` has the size of every picture that is there.
 
+## Numbers of headings
+
+2026-12-30, [000-APP-0376](../issues-done/000-APP-0376-numbers-of-headings.done). All that is said of LibreOffice is 24.2.7.2 on Linux, its text export (`--convert-to "txt:Text (encoded):UTF8"`) and its PDF, of some 1100 files made for this. ODF 1.3, part 3, 16.36, 16.37 and 19.500 say less.
+
+- **Test with whole packages.** A flat file (`.fodt`) without `office:master-styles` is finished otherwise when LibreOffice opens it: there a named style with `style:list-style-name=""` still had numbers, and the level was that of the style. Both are not so in a file with master styles, as all files of programs are. Two wrong rules came of that.
+- **Files met:** 96 of 362 have headings. Four of these number them by the outline: two with `style:list-level-label-alignment`, two in the older way. One has `loext:num-list-format`. In 21 files the outline gives its levels hanging indents though it shows no number. One file has `text:restart-numbering`.
+
+**Which paragraph has a number of the outline:**
+
+- A style is of the outline if its own `style:list-style-name` is `Outline`; or if it has none and is the first style of the file with that `style:default-outline-level` whose list is none or `Outline`.
+- A paragraph whose automatic style says any list, the empty one too, has no number of the outline.
+- Else its named style counts. Is that of the outline, `text:h` and `text:p` are both counted. If it says another list or the empty one, neither is.
+- If it says nothing: a list said by any style behind it, `Outline` too, means no number. So a style made from Heading 1 has none. If none of them says a list, `text:h` is counted and `text:p` is not.
+- The level is `text:outline-level` of the `text:h`; of a `text:p` it is that of its style.
+- `text:is-list-header="true"` is not counted, and does not begin the levels below anew. A heading in a table's cell counts, and so does an empty one.
+- A heading in a `text:list` has the number of its item. LibreOffice writes headings so whose style is of another list than the outline.
+
+**What the number is:**
+
+- A level that no heading has had yet counts as its first number, and stays so: `1.1`, `1.2`, then a heading of level 1 is `2.`.
+- `style:num-format=""` counts, and shows prefix and suffix alone. In the levels below its number goes with what stands behind it up to the next number.
+- `loext:num-list-format` comes before prefix, suffix and `text:display-levels`. A level named twice in it is replaced once: `%2%x%2%.%1%` gives `1x%2%.1`.
+- `loext:is-legal="true"` makes common figures of all numbers in the text of this level, but for those with a zero before them, which stay.
+- After Z come `AA, AB`, and with `style:num-letter-sync="true"` `AA, BB`. After the 29th Russian letter come `Аа, Аб`.
+- Names of `style:num-format` that ODF does not have: `01, 02, 03, ...`; `А, Б, .., Аа, Аб, ... (ru)` and the same in small letters; `1st`; `First`; `One`; `*, †, ‡, §, **, ††, ...`. Word's numbers between dashes become `1`.
+
+**Where the lines stand** (`fo:margin-left` and `fo:text-indent` of the level):
+
+- For a style that is of the outline they come before what the styles behind it say, but not before what it says itself or the paragraph's automatic style does. For a heading whose styles say no list they come before all but the automatic style. A paragraph without a number has none of them.
+- They hold where the level shows no number too. LibreOffice writes `style:list-style-name=""` into the styles of headings for that case, so that they do not.
+- In the older way (`text:space-before`, `text:min-label-width`) both are added to what the styles say, and the first line is set out by the width.
+- A level without properties has nothing between the number and the words.
+
+**How far `write` agrees:** of 1211 headings in 147 files (from the 362, and from 55 that LibreOffice made of `.docx` files with numbered headings) 1083 have the same number in LibreOffice's text. Of the others nearly all are items of a list, and the rest begin anew, are in recorded changes, or have figures as `One`. In 170 files with other rules written by `write`, 1788 headings have LibreOffice's numbers, and 145 differ for the same reasons.
+
 ## Pandoc
 
 - It reads `☐ ` and `☒ ` at an item's beginning as boxes, and writes them so, but not `☑ `.

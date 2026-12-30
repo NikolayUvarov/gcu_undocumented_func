@@ -101,6 +101,8 @@ mod editing;
 mod files;
 #[path = "../write/src/web/mod.rs"]
 mod web;
+#[path = "../write/src/headings.rs"]
+mod headings;
 #[path = "../write/src/hypertext.rs"]
 mod hypertext;
 #[path = "../write/src/inline.rs"]
@@ -177,7 +179,7 @@ fn words_of(document: &Document, load: printed::Load) -> String {
         out.extend(text.chars.iter().filter(|&&c| c != OBJECT));
         out.push('\n');
         // The lines of a list of contents, each with a page's number.
-        if let Some(levels) = contents::levels(&document.paragraphs[nth]) { for head in set.contents.heads.iter().filter(|head| head.level <= levels) { out.push_str(&format!("{}{}\n", head.words, COUNTS[0])); } }
+        if let Some(levels) = contents::levels(&document.paragraphs[nth]) { for head in set.contents.heads.iter().filter(|head| head.level <= levels) { out.push_str(&format!("{}{}\n", head.line(), COUNTS[0])); } }
     }
     out
 }

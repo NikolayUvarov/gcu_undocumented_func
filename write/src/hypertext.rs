@@ -3,6 +3,7 @@ use crate::attributes::{self, Attributes};
 use crate::changes::clean;
 use crate::contents::{self, Contents};
 use crate::doc::*;
+use crate::headings::Gap;
 use crate::layers::{steps, Layer, Step};
 use crate::paper::{millimetres as tenths, numbers, Paper};
 use crate::stops;
@@ -48,10 +49,10 @@ fn tag(mark: u8) -> &'static str { match mark { STRONG => "strong", EMPHASIS => 
 pub fn title(title: &str) -> String { if title.is_empty() { String::new() } else { format!(" title=\"{}\"", escaped(title)) } }
 
 /// Writes a document; `tags`: with the tags of HTML it was read with.
-pub struct Html<'a> { document: &'a Document, tags: bool, /** Where a picture beside the document is. */ leads: Option<Leads<'a>>, out: String, /** The footnotes in the order they are first named. */ notes: Vec<Id>, /** The headings that something leads to, and the names of their places. */ heads: BTreeMap<usize, String>, /** What a list of contents is made of. */ contents: Contents, /** What the page has not. */ left: Left }
+pub struct Html<'a> { document: &'a Document, tags: bool, /** Where a picture beside the document is. */ leads: Option<Leads<'a>>, out: String, /** The footnotes in the order they are first named. */ notes: Vec<Id>, /** The numbers of the headings. */ numbers: BTreeMap<usize, String>, /** The headings that something leads to, and the names of their places. */ heads: BTreeMap<usize, String>, /** What a list of contents is made of. */ contents: Contents, /** What the page has not. */ left: Left }
 
 impl<'a> Html<'a> {
-    pub fn new(document: &'a Document, tags: bool) -> Self { Self { document, tags, leads: None, out: String::new(), notes: Vec::new(), heads: BTreeMap::new(), contents: Contents::default(), left: Left::new() } }
+    pub fn new(document: &'a Document, tags: bool) -> Self { Self { document, tags, leads: None, out: String::new(), notes: Vec::new(), numbers: crate::headings::numbers(document), heads: BTreeMap::new(), contents: Contents::default(), left: Left::new() } }
 
     fn words(&mut self, rich: &Rich) {
         let document = self.document;
@@ -193,6 +194,7 @@ impl<'a> Html<'a> {
         if let Some(place) = self.heads.get(&nth) { style.insert_str(0, &format!(" id=\"{}\"", escaped(place))); }
         self.out.push_str(&format!("<{name}{style}>"));
         if paragraph.text().is_empty() && !matches!(paragraph.kind, Kind::Heading(_)) { self.out.push_str("&nbsp;"); }
+        if let Some(number) = self.numbers.get(&nth) { self.out.push_str(&format!("<span {HEAD}=\"\">{}{}</span>", escaped(number), if crate::headings::gap(self.document, paragraph) == Gap::Tab { "\u{2003}" } else { crate::headings::gap(self.document, paragraph).sign() })); }
         self.words(&paragraph.rich);
         self.out.push_str(&format!("</{}>\n", if name.starts_with('p') { "p" } else { name }));
         if let Some(levels) = contents::levels(paragraph).filter(|_| self.contents.any()) { self.listed(levels); }
@@ -204,7 +206,7 @@ impl<'a> Html<'a> {
             let aside = i32::from(head.level - 1) * contents::STEP;
             let style = if aside > 0 { format!(" style=\"margin-left:{}mm\"", millimetres(aside as i16)) } else { String::new() };
             let place = self.heads.get(&head.paragraph).map_or("", String::as_str);
-            self.out.push_str(&format!("<p{style}><a href=\"{}\">{}</a></p>\n", address(&format!("#{place}")), escaped(&head.words)));
+            self.out.push_str(&format!("<p{style}><a href=\"{}\">{}</a></p>\n", address(&format!("#{place}")), escaped(&head.line())));
         }
         self.out.push_str("</nav>\n");
     }
@@ -286,7 +288,7 @@ pub fn styles(page: &str) -> Styles {
     for line in page.split("<body>").next().unwrap_or("").split(LOOKS).skip(1) {
         let Some((name, words)) = line.split('>').next().and_then(|line| line.strip_suffix("\" /")).and_then(|line| line.split_once("\" content=\"")) else { continue };
         let was = styles;
-        if styles.takes(name, words).is_none() { styles = was; }
+        if styles.takes(name, &plainly(words)).is_none() { styles = was; }
     }
     styles
 }
@@ -294,6 +296,10 @@ pub fn styles(page: &str) -> Styles {
 pub const STANDS: &str = "data-write";
 /// The series that a number in a caption is of.
 pub const NUMBER: &str = "data-number";
+/// What stands around the number of a heading, which is made anew.
+pub const HEAD: &str = "data-heading";
+/// What `escaped` was made of.
+fn plainly(text: &str) -> String { let mut out = String::with_capacity(text.len()); mind::xml::unescape(text, &mut out); out }
 /// Those words read; none if one of them is not known.
 pub fn standing(words: &str) -> Option<Attributes> {
     let mut all = Attributes::default();
@@ -394,7 +400,7 @@ pub fn page(document: &Document, name: &str, leads: Leads) -> Page {
     let listed = if contents.any() { let manner = document.styles.of(HEADING); format!("p.contents{{{};{}}}nav p{{margin-top:0;margin-bottom:3pt;text-indent:0}}", letters(&manner), block(&manner)) } else { String::new() };
     let Page { mut text, mut left } = Html { leads: Some(leads), heads: heads(document, &contents), contents, ..Html::new(document, false) }.whole();
     left.append(&mut lacks);
-    text.insert_str(0, &format!("<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\" />\n<meta name=\"generator\" content=\"{GENERATOR}\" />\n<title>{}</title>\n{}{SHEET}{}{}{}</style>\n</head>\n<body>\n", escaped(title.trim()), document.styles.said().iter().map(|(name, words)| format!("{LOOKS}{name}\" content=\"{words}\" />\n")).collect::<String>(), if document.paper == Paper::default() { String::new() } else { format!("{PAPER}{};margin:{}}}", document.paper.size("mm ") + "mm", document.paper.sides("mm ") + "mm") }, if document.styles == Styles::default() { String::from(STYLE) } else { sheet(&document.styles) }, if text.contains(TAB) { format!("body{{tab-size:{}mm}}", tenths(document.styles.step)) } else { String::new() } + &listed));
+    text.insert_str(0, &format!("<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\" />\n<meta name=\"generator\" content=\"{GENERATOR}\" />\n<title>{}</title>\n{}{SHEET}{}{}{}</style>\n</head>\n<body>\n", escaped(title.trim()), document.styles.said().iter().map(|(name, words)| format!("{LOOKS}{name}\" content=\"{}\" />\n", escaped(words))).collect::<String>(), if document.paper == Paper::default() { String::new() } else { format!("{PAPER}{};margin:{}}}", document.paper.size("mm ") + "mm", document.paper.sides("mm ") + "mm") }, if document.styles == Styles::default() { String::from(STYLE) } else { sheet(&document.styles) }, if text.contains(TAB) { format!("body{{tab-size:{}mm}}", tenths(document.styles.step)) } else { String::new() } + &listed));
     text.push_str("</body>\n</html>\n");
     Page { text, left }
 }

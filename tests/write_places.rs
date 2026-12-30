@@ -6,7 +6,7 @@ use crate::pages::flow::What;
 use crate::pages::POINT;
 use crate::styles::{Line, Says};
 
-const PLAIN: Says = Says { font: None, size: None, bold: None, italic: None, colour: None, align: None, above: None, below: None, line: None, left: None, right: None, first: None, page: None };
+const PLAIN: Says = Says { font: None, size: None, bold: None, italic: None, colour: None, align: None, above: None, below: None, line: None, left: None, right: None, first: None, page: None, number: None };
 
 /// Opens the dialog and types into some of its fields; a space ticks the last one.
 fn stood(s: &mut Screen, answers: &[(usize, &str)]) -> Outcome {
@@ -127,6 +127,21 @@ fn it_is_no_change_that_is_recorded() {
 /// Where each line of a document stands: its page, its top, its height, its left edge, and its paragraph.
 fn lines(document: &Document) -> Vec<(usize, i32, i32, i32, usize)> {
     paged(document).iter().enumerate().flat_map(|(page, pieces)| pieces.iter().filter_map(move |(y, piece)| match &piece.what { What::Line { text, nth, x } => Some((page, *y, piece.high, x + text.lines[*nth].x, text.paragraph)), _ => None })).collect()
+}
+
+/// In the middle and at the right a first line has less room, or more, by how far it is set in, as in other programs.
+#[test]
+fn a_first_line_is_set_in_wherever_its_words_stand() {
+    // Words at the right end where they did; those in the middle go half as far.
+    for (align, half) in [(Align::Centre, true), (Align::Right, false)] {
+        let at = |own: Says| { let mut document = blocks::read("one two").unwrap(); document.paragraphs[0].align = align; document.paragraphs[0].own = own; lines(&document)[0].3 };
+        let was = at(PLAIN);
+        for (left, first) in [(0, 100), (200, 0), (200, -100)] {
+            let moved = if half { ((left + first) * 72 * POINT / 254) / 2 } else { 0 };
+            let now = at(Says { left: Some(left as i16), first: Some(first as i16), ..PLAIN }) - was;
+            assert!((now - moved).abs() <= 1, "{align:?} {left} {first}: {now}, not {moved}");
+        }
+    }
 }
 
 #[test]

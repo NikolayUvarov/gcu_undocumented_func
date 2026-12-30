@@ -306,7 +306,7 @@ impl<'a, 'f> Drawing<'a, 'f> {
         let Some(one) = self.set.contents.heads.get(head) else { return Ok(()) };
         let number = self.file.number();
         let parent = if again { String::new() } else { format!("/StructParent {}", self.tree.leads_entry(paragraph, head, to.number, number, &mut self.file)) };
-        self.file.object(number, &format!("<</Type/Annot/Subtype/Link/F 4/Rect[{} {} {} {}]/Border[0 0 0]/Contents{}/Dest(p{}){parent}>>", points(left), points(to.high - foot), points(right), points(to.high - top), words(&one.words), one.paragraph))?;
+        self.file.object(number, &format!("<</Type/Annot/Subtype/Link/F 4/Rect[{} {} {} {}]/Border[0 0 0]/Contents{}/Dest(p{}){parent}>>", points(left), points(to.high - foot), points(right), points(to.high - top), words(&one.line()), one.paragraph))?;
         to.notes.push(number);
         Ok(())
     }

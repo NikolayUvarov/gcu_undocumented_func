@@ -66,6 +66,15 @@ The rules are those of `.odt` files:
 - **What the text says of a caption** ("see Figure 3", a field `REF`) stays as it is. If the number it names has become another one, `write` says so at the save.
 - A number in a note, a head or a foot is written as digits.
 
+**Numbers of headings** (000-APP-0376). Word numbers headings by a list (in `word/numbering.xml`) that the styles of the headings name, or that the headings name themselves. `write` reads it as the rules that a document has for its levels ([format.md](format.md), section 2).
+
+- **The list is that of most headings of a level,** by the styles or by the headings themselves. A heading of another list is shown without a number, which it keeps in the file.
+- **What is read of a level:** its text (`w:lvlText`), figures (`w:numFmt`), beginning, what stands behind the number (`w:suff`), whether it goes on over the levels above (`w:lvlRestart`), and its indents, where the style says none of its own.
+- **What no rule can say is not shown, and stays in the file:** a list that begins anew at a heading (`w:startOverride`), or a text that names a level below its own. So do the letters and the colour of the number itself (`w:rPr` of the level).
+- **A file stays as it is** while the rules are those it was read with. A new heading gets the list its fellows have.
+- **With other rules** the file gets a list of its own for them, named by the styles `heading 1`…`heading 6`. What headings say of the old list goes, and their indents stay as they were. A heading without a number says `w:numId w:val="0"`; so does the title of a list of contents, whose style is made from that of a heading.
+- In the lines of a list of contents the numbers are words before the heading's, as Word has them.
+
 **Lists of contents** (258-APP-0367). In the document a list is its title and how far down it goes ([format.md](format.md), section 2); the file has its lines too, as they were made last.
 
 - **Which ones are lists here:** a field that has the headings of the whole text from the first level on, by their styles or their outline levels (`\o`, `\u`), with or without a control and a title. It may have links, no numbers in the web view,

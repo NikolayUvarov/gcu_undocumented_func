@@ -133,6 +133,22 @@ pub fn turned(paragraph: &str, page: bool) -> String {
     format!("<w:p>{}{rest}</w:p>", around("w:pPr", &joined(&all)))
 }
 
+/// What a paragraph says of itself but of its end and its section.
+fn kind(says: &str) -> String { children(inside(says)).into_iter().filter(|(name, _)| !matches!(*name, "w:sectPr" | "w:rPr")).map(|(_, whole)| whole).collect() }
+/// What each paragraph says of itself in something kept, but for those in frames of drawings.
+pub fn kinds(file: &str) -> Vec<String> {
+    let (mut all, mut reader) = (Vec::new(), Reader::new(file.as_bytes()));
+    while let Some(event) = reader.next() {
+        let Event::Start(tag) = event else { continue };
+        match tag.name {
+            b"w:pPr" if !tag.empty => { let from = reader.start; past(&mut reader, b"w:pPr"); all.push(kind(&file[from..reader.at()])); }
+            b"w:txbxContent" | b"mc:Fallback" if !tag.empty => past(&mut reader, tag.name),
+            _ => {}
+        }
+    }
+    all
+}
+
 /// The number each of some places has before its words, as the text says it of the paragraph the place is in.
 pub fn numbers(text: &str, styles: &Styles, mut numbers: Numbers, wanted: &BTreeSet<&str>) -> BTreeMap<String, String> {
     let mut out: BTreeMap<String, Option<String>> = BTreeMap::new();
@@ -146,7 +162,7 @@ pub fn numbers(text: &str, styles: &Styles, mut numbers: Numbers, wanted: &BTree
             b"w:pPr" if !tag.empty => {
                 let from = reader.start;
                 past(&mut reader, b"w:pPr");
-                let raw: String = children(inside(&text[from..reader.at()])).into_iter().filter(|(name, _)| !matches!(*name, "w:sectPr" | "w:rPr")).map(|(_, whole)| whole).collect();
+                let raw = kind(&text[from..reader.at()]);
                 let place = match dresses.get(&raw) { Some(known) => *known, None => { let place = styles.dress(&raw, &numbers).place; dresses.insert(raw, place); place } };
                 now = place.and_then(|(list, level)| numbers.next(list, level)).and_then(|mark| if let Mark::Text(text) = mark { Some(text) } else { None }).filter(|text| !text.trim().is_empty());
             }
@@ -211,8 +227,8 @@ impl Making<'_> {
         let mut begins = Some(head);
         for line in lines.iter().filter(|line| line.level <= levels) {
             let row = rows.entry(line.level).or_insert_with(|| Row { own: format!("<w:pStyle w:val=\"{}\"/>", escaped(&style(line.level))), ..any.clone() });
-            // A number of the list comes before one that is written.
-            let counted = self.before.get(&line.place).filter(|_| !line.place.is_empty());
+            // A number that only the file has comes before one that is written.
+            let counted = self.before.get(&line.place).filter(|_| !line.place.is_empty() && (line.typed || line.number.is_empty()));
             let number = counted.or(Some(&line.number)).filter(|number| !number.is_empty());
             let own = self.stood(&row.own, number.map(|number| number.chars().count()), edge);
             out.extend(["<w:p>", &around("w:pPr", &own)]);

@@ -103,6 +103,7 @@ pub fn fitted_beside(document: &Document, to: Format, taken: &BTreeSet<String>, 
     for (nth, thing) in other.things.iter_mut().enumerate() { if let Thing::Image { width, align, .. } = thing { let own = (core::mem::take(width), core::mem::take(align)); let own = (own.0, if own.1.edge() { own.1 } else { Align::Own }); if own != (0, Align::Own) { told.stands.insert(nth as Id + 1, own); } } }
     // Only the file they were read from can say that words were moved.
     if to != Format::Docx || !ours { for thing in &mut other.things { if let Thing::Change(change) = thing { for hand in [&mut change.came, &mut change.gone].into_iter().flatten() { hand.moved = false; } } } }
+    unnumbered(&mut other, &mut told.left);
     let said = remarks(document, &mut other, &mut told, taken);
     // What the file itself has without its end stays so while nobody changes it.
     let along = |pair: &[Option<(usize, usize)>]| matches!(pair, [Some(a), Some(b)] if a < b);
@@ -158,6 +159,16 @@ pub fn fitted_beside(document: &Document, to: Format, taken: &BTreeSet<String>, 
     other.paragraphs = paragraphs;
     if to == Format::Odt { for range in core::iter::once(0..count).chain(stretches.values().cloned()).chain(ends.iter().cloned()) { crate::odt::changes::fits(&mut other, range, &kept, &mut told.left); } crate::odt::changes::settle(&mut other); }
     Fitted { document: other, told: said, to, left: told.left, intact, body: count, notes: stretches, ends, lists, stands: told.stands }
+}
+
+/// A heading in a list has none but the list's signs there.
+fn unnumbered(other: &mut Document, left: &mut Left) {
+    for at in 0..other.paragraphs.len() {
+        let here = &other.paragraphs[at];
+        if here.own.number.is_some() || !here.within.iter().any(|frame| matches!(frame, Frame::Item(_))) || !crate::headings::ranked(here).is_some_and(|level| other.styles.numbers[level].is_some()) { continue; }
+        if crate::headings::stands(other, here) { leave(left, "numbers of headings in lists"); }
+        other.paragraphs[at].own.number = Some(false);
+    }
 }
 
 /// The comments become marks among the words, as the kind of file has them; what it is to say of each.

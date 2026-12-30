@@ -57,12 +57,22 @@ The two attributes of `loext` are LibreOffice's own. A comment's bytes stay unle
 **Numbers of captions** (258-APP-0372) follow the rules of those in `.docx` files ([docx.md](docx.md), section 2). A series is counted here if each of its numbers adds one to the one before it, is written in usual digits and stands in the text, not in a frame.
 A number keeps the name it is referred to by (`text:ref-name`). What refers to it is `text:sequence-ref`, which stays as it is.
 
+**Numbers of headings** (000-APP-0376). The file says them once, in `text:outline-style`, with a level for each. `write` reads these as the rules that a document has for its levels ([format.md](format.md), section 2).
+
+- **What is read of a level:** its text (`style:num-prefix`, `style:num-suffix` and `text:display-levels`, or LibreOffice's `loext:num-list-format`, which comes first), figures, beginning, what stands behind the number, and its indents. LibreOffice's names for figures that ODF has none for are known: `01, 02, 03, ...`, `А, Б, .., Аа, Аб, ... (ru)`, `1st`, `*, †, ‡, §, **, ††, ...`.
+- **Which headings have a number** is what LibreOffice makes of the styles: one whose style says `style:list-style-name=""` or names another list has none, nor one whose style is made from another that is of a list. `text:is-list-header` takes it from a single heading.
+- **What no rule can say is not shown, and stays in the file:** a heading that begins its level anew (`text:restart-numbering`), numbers of two sorts in one text (`loext:is-legal` over levels with other figures), figures such as `One` and `First`. So does the look of the number itself.
+- **A heading in a list** (`text:list`) is an item of it, with the number of that list.
+- **With other rules** the outline is written anew. Styles of headings that said they are of no list are given the outline then, and a heading that is to have no number says so in a style of its own. All headings stand where they stood.
+- **ODF has no words for two things:** a count that goes on over the levels above, and a level named twice in one text. `write` says at the save that these are not kept.
+- After the 29th letter LibreOffice writes Russian numbers `Аа, Аб`, and `write` `АА, ББ`, as in `.docx` files.
+
 **Lists of contents** (258-APP-0367) follow the rules of those in `.docx` files ([docx.md](docx.md), section 2): the lines are the file's own while its headings, its paper and the list's depth are as they were read, and else all are made anew, with the pages `write` lays the text out on.
 
 - **Which ones are lists here:** those that are made of the headings of the whole text by their levels. One of a chapter, of other styles (`text:use-index-source-styles`) or of marks in the text stays a thing shown as grey words, and so does one with changes, comments, notes or pictures in its lines.
 - **A line is made as the list says** (`text:table-of-content-entry-template`): the link, the number of the heading, its words, words that stand in every line, the tab with what leads to it, and the page, in this order or any other, with the styles named there. Its paragraph has the style of the lines the list had on that level.
-- **The numbers of the headings** are worked out as LibreOffice does it: by `text:outline-style`, or by the list a heading is in. They are in the lines and nowhere else in `write`: the pages do not show them.
-- What a heading says of its number (`text:restart-numbering`, `text:start-value`, `text:is-list-header`) stays with it when it is changed.
+- **The numbers of the headings** in the lines are worked out as LibreOffice does it: by `text:outline-style`, or by the list a heading is in.
+- What a heading says of its number (`text:restart-numbering`, `text:start-value`) stays with it when it is changed, as long as the file's outline is.
 - **A new list** gets the styles `Contents Heading` and `Contents 1`…`Contents 6`, if the file has none, and leads to bookmarks at the headings.
 
 **Items that are there for the level alone** (258-APP-0349). An item that begins with a list has no sign in LibreOffice and is not

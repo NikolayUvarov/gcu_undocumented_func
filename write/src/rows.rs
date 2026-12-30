@@ -5,6 +5,7 @@ use crate::changes::{Hands, HUES};
 use crate::containers::{begins, List, Numbers};
 use crate::contents;
 use crate::doc::*;
+use crate::headings::{self, Gap};
 use crate::settled::parts;
 use crate::styles::sort;
 use alloc::format;
@@ -118,11 +119,24 @@ impl Sheet<'_> {
         Some(if change.gone.is_some() { Style::new(inks.away, inks.gone) } else { Style::new(inks.hues[self.hands.hue(change, inks.hues.len())], inks.came) })
     }
 
+    // The colour of a paragraph's kind, where nothing else gives its words one.
+    fn ink(&self, paragraph: &Paragraph) -> Option<u32> {
+        let base = self.base(paragraph);
+        if paragraph.raw() && paragraph.kind != Kind::Code { None } else { self.document.styles.of(sort(paragraph)).colour }.map(|[r, g, b]| readable(u32::from_be_bytes([0, r, g, b]), base.bg, base.fg))
+    }
+    // The number before a heading's words, which is none of its text.
+    fn number(&self, nth: usize) -> Vec<Glyph> {
+        let (paragraph, Some(number)) = (&self.document.paragraphs[nth], self.numbers.head(nth)) else { return Vec::new() };
+        let mut style = self.base(paragraph);
+        style.fg = self.ink(paragraph).unwrap_or(style.fg);
+        let gap = match headings::gap(self.document, paragraph) { Gap::Space => " ", Gap::Tab => "  ", Gap::Nothing => "" };
+        number.chars().chain(gap.chars()).map(|ch| Glyph { ch, style, at: 0 }).collect()
+    }
+
     // A paragraph's characters, `\n` where a line ends.
     fn glyphs(&self, paragraph: &Paragraph) -> Vec<Glyph> {
         let (inks, base) = (self.inks, self.base(paragraph));
-        // The colour of its kind, where nothing else gives its words one.
-        let own = if paragraph.raw() && paragraph.kind != Kind::Code { None } else { self.document.styles.of(sort(paragraph)).colour }.map(|[r, g, b]| readable(u32::from_be_bytes([0, r, g, b]), base.bg, base.fg));
+        let own = self.ink(paragraph);
         let mut all = Vec::with_capacity(paragraph.text().len());
         for (range, look) in paragraph.rich.spans() {
             let mut style = self.style(base, look);
@@ -175,7 +189,9 @@ impl Sheet<'_> {
     // A paragraph's text on rows of so many cells.
     fn text(&self, nth: usize, width: usize) -> Vec<Row> {
         let (paragraph, width) = (&self.document.paragraphs[nth], width.max(1));
-        let glyphs = self.glyphs(paragraph);
+        let mut glyphs = self.number(nth);
+        let signs = glyphs.len();
+        glyphs.extend(self.glyphs(paragraph));
         let length = paragraph.text().len();
         // The characters of each row, and its bytes: from, to, and where the cursor stands at its end.
         let mut lines: Vec<(Range<usize>, usize, usize, usize)> = Vec::new();
@@ -197,6 +213,7 @@ impl Sheet<'_> {
             if glyph.ch == ' ' || (glyph.ch == '-' && at > from) || matches!(glyph.ch, '–' | '—' | '/') { space = Some(at + 1); }
         }
         lines.push((from..glyphs.len(), byte, length, length));
+        for sign in &mut glyphs[..signs] { sign.at = NOWHERE; }
         lines.into_iter().map(|(range, from, to, end)| {
             let mut cells: Vec<Glyph> = glyphs[range].to_vec();
             // Spaces over the edge are not seen.
@@ -318,7 +335,8 @@ impl Sheet<'_> {
         for head in contents::heads(self.document).iter().filter(|head| head.level <= levels) {
             any = true;
             let aside = (2 * usize::from(head.level)).min(width / 2);
-            let mut rest = head.words.as_str();
+            let words = head.line();
+            let mut rest = words.as_str();
             while !rest.is_empty() {
                 // As many words as there is room for; of one that is longer, as much of it.
                 let room = rest.char_indices().nth(width - aside).map_or(rest.len(), |(at, _)| at);
@@ -427,7 +445,7 @@ impl Sheet<'_> {
         if let Some(Frame::Cell(cell)) = paragraph.within[depth..].iter().find(|frame| matches!(frame, Frame::Cell(_))) { return (room, 12, 2 * usize::from(cell.column + cell.across) + 1); }
         let lead = self.lead(nth, depth..paragraph.within.len()).0.len();
         let (mut line, mut word, mut lines, mut words) = (0, 0, 0, 0);
-        for glyph in self.glyphs(paragraph) {
+        for glyph in self.number(nth).into_iter().chain(self.glyphs(paragraph)) {
             if glyph.ch == '\n' { (line, word) = (0, 0); continue; }
             line += 1;
             word = if glyph.ch == ' ' { 0 } else { word + 1 };

@@ -8,6 +8,7 @@ mod ends;
 mod layouts;
 mod looks;
 pub mod package;
+mod ranks;
 mod reading;
 pub mod remarks;
 mod spread;

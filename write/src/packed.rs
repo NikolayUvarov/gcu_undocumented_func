@@ -3,6 +3,7 @@
 use crate::doc::*;
 use crate::editing::Place;
 use crate::ends::ENDS;
+use crate::headings::{Rule, Short, FIGURES, GAPS};
 use crate::paper::Paper;
 use crate::stops::{self, Stop, Stops, LEADS, SIDES};
 use crate::styles::{Font, Line, Says, Styles, FONTS, SIZES, SORTS};
@@ -11,7 +12,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 /// The edition of this form; a record of another one is not read.
-pub const FORM: u32 = 16;
+pub const FORM: u32 = 17;
 
 pub(crate) fn number(out: &mut Vec<u8>, mut n: u64) { while n > 127 { out.push(n as u8 | 128); n >>= 7; } out.push(n as u8); }
 pub(crate) fn text(out: &mut Vec<u8>, text: &str) { number(out, text.len() as u64); out.extend_from_slice(text.as_bytes()); }
@@ -21,11 +22,20 @@ fn aligned(n: u8) -> Option<Align> { [Align::Own, Align::Left, Align::Centre, Al
 
 pub(crate) fn papered(out: &mut Vec<u8>, paper: &Paper) { for n in [paper.wide, paper.high].into_iter().chain(paper.margins).chain(paper.ends) { number(out, u64::from(n)); } }
 /// What each kind says: the fields there are, and then what they say.
-pub(crate) fn styled(out: &mut Vec<u8>, styles: &Styles) { for says in &styles.all { spoken(out, says); } number(out, styles.step.into()); }
+pub(crate) fn styled(out: &mut Vec<u8>, styles: &Styles) {
+    for says in &styles.all { spoken(out, says); }
+    for rule in &styles.numbers {
+        let Some(rule) = rule else { out.push(0); continue };
+        out.extend([1 + rule.gap as u8 + if rule.through { 3 } else { 0 }, FIGURES.iter().position(|(form, ..)| *form == rule.form).unwrap_or(0) as u8]);
+        number(out, rule.start.into());
+        text(out, rule.text.text());
+    }
+    number(out, styles.step.into());
+}
 fn spoken(out: &mut Vec<u8>, says: &Says) {
     let signed = |n: i16| (i32::from(n) + 32_768) as u32;
     let line = says.line.map(|line| match line { Line::Part(n) => u32::from(n) * 3, Line::Least(n) => u32::from(n) * 3 + 1, Line::Exact(n) => u32::from(n) * 3 + 2 });
-    let all: [Option<u32>; 13] = [says.font.map(|font| font as u32), says.size.map(u32::from), says.bold.map(u32::from), says.italic.map(u32::from), says.colour.map(|[r, g, b]| u32::from_be_bytes([0, r, g, b])), says.align.map(|one| u32::from(align(one))), says.above.map(u32::from), says.below.map(u32::from), line, says.left.map(signed), says.right.map(signed), says.first.map(signed), says.page.map(u32::from)];
+    let all: [Option<u32>; 14] = [says.font.map(|font| font as u32), says.size.map(u32::from), says.bold.map(u32::from), says.italic.map(u32::from), says.colour.map(|[r, g, b]| u32::from_be_bytes([0, r, g, b])), says.align.map(|one| u32::from(align(one))), says.above.map(u32::from), says.below.map(u32::from), line, says.left.map(signed), says.right.map(signed), says.first.map(signed), says.page.map(u32::from), says.number.map(u32::from)];
     number(out, all.iter().enumerate().fold(0, |there, (nth, one)| there | u64::from(one.is_some()) << nth));
     for one in all.into_iter().flatten() { number(out, u64::from(one)); }
 }
@@ -122,6 +132,10 @@ impl<'a> Reader<'a> {
     pub fn styles(&mut self) -> Option<Styles> {
         let mut styles = Styles::default();
         for says in styles.all.iter_mut().take(SORTS.len()) { *says = self.says()?; }
+        for rule in &mut styles.numbers {
+            let Some(flags) = self.byte().filter(|flags| *flags < 7)?.checked_sub(1) else { continue };
+            *rule = Some(Rule { gap: GAPS[usize::from(flags % 3)].0, through: flags >= 3, form: FIGURES.get(usize::from(self.byte()?))?.0, start: self.small()?, text: Short::of(&self.text()?)? });
+        }
         styles.step = self.small()?;
         styles.sound()
     }
@@ -132,15 +146,15 @@ impl<'a> Reader<'a> {
         stops::sound(all.clone()).filter(|sound| **sound == all)
     }
     fn says(&mut self) -> Option<Says> {
-        let there = self.number().filter(|there| there >> 13 == 0)?;
-        let mut all = [None; 13];
+        let there = self.number().filter(|there| there >> 14 == 0)?;
+        let mut all = [None; 14];
         for (nth, one) in all.iter_mut().enumerate() { if there >> nth & 1 > 0 { *one = Some(self.small::<u32>()?); } }
         fn put<T>(one: Option<u32>, made: impl Fn(u32) -> Option<T>) -> Option<Option<T>> { Some(match one { Some(n) => Some(made(n)?), None => None }) }
         let (yes, short) = (|n: u32| (n < 2).then_some(n == 1), |n: u32| u16::try_from(n).ok());
         let signed = |n: u32| i16::try_from(i64::from(n) - 32_768).ok();
         let line = |n: u32| { let high = short(n / 3)?; Some([Line::Part(high), Line::Least(high), Line::Exact(high)][n as usize % 3]) };
-        let [font, size, bold, italic, colour, align, above, below, high, left, right, first, page] = all;
-        Some(Says { font: put(font, |n| FONTS.get(n as usize).map(|(font, ..)| *font as Font))?, size: put(size, short)?, bold: put(bold, yes)?, italic: put(italic, yes)?, colour: put(colour, |n| match n.to_be_bytes() { [0, r, g, b] => Some([r, g, b]), _ => None })?, align: put(align, |n| aligned(u8::try_from(n).ok()?))?, above: put(above, short)?, below: put(below, short)?, line: put(high, line)?, left: put(left, signed)?, right: put(right, signed)?, first: put(first, signed)?, page: put(page, yes)? })
+        let [font, size, bold, italic, colour, align, above, below, high, left, right, first, page, numbered] = all;
+        Some(Says { font: put(font, |n| FONTS.get(n as usize).map(|(font, ..)| *font as Font))?, size: put(size, short)?, bold: put(bold, yes)?, italic: put(italic, yes)?, colour: put(colour, |n| match n.to_be_bytes() { [0, r, g, b] => Some([r, g, b]), _ => None })?, align: put(align, |n| aligned(u8::try_from(n).ok()?))?, above: put(above, short)?, below: put(below, short)?, line: put(high, line)?, left: put(left, signed)?, right: put(right, signed)?, first: put(first, signed)?, page: put(page, yes)?, number: put(numbered, yes)? })
     }
     pub fn text(&mut self) -> Option<String> {
         let len = self.count(1)?;

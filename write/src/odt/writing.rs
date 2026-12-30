@@ -8,7 +8,8 @@ use super::package::packed;
 use super::ends::{defined, homed, homely, parts, unsigned, Plan, SIGN};
 use super::layouts::{laid, EDGES};
 use super::looks::{self, restyled, FONTS};
-use super::styles::{bare, NUMBERS, inches, standard, Dress, Family, Level, Parts, Styles, CLOSE};
+use super::ranks::{self, outlined, sayable, Ranks};
+use super::styles::{bare, NUMBERS, inches, standard, Counts, Dress, Family, Level, Parts, Styles, CLOSE, LISTED};
 use crate::office::own::Stood;
 use super::remarks::gather;
 use super::changes::{fits, folded, linked, named as names_in, regions, settle, stands_there, Folded, Taken};
@@ -19,6 +20,8 @@ use crate::contents::Paged;
 use crate::doc::*;
 use crate::office::xml::{added, attributes, escape, escaped, find, first, put, spaced, text as written, usual, value, Attributes};
 use crate::office::captions::had;
+use crate::headings::{plain, ranked, LEVELS};
+use crate::office::ranks::UNCOUNTED;
 use crate::office::{fitted_beside, heads, spoken, Fitted, Has, Says, Written, BOXES, LARGEST, LONG, REFERRED, UNSTYLED};
 use crate::office::looks::{same, used, Book, Look as Shown, Names, Puts, Stands};
 use crate::office::own::{led, single, Ground, Grounds, Lacks, Place};
@@ -51,6 +54,11 @@ const TRIES: usize = 6;
 
 /// `load`: gives the pictures beside the document, which go into the file; `pages`: on which page each heading is.
 pub fn write(document: &Document, when: Option<((u32, u32, u32), u32)>, load: Load, pages: Paged) -> Result<Written, &'static str> {
+    // The outline of the file counts the headings as long as it says what the document does, else a new one.
+    let anew = document.source.format != Format::Odt || document.source.package.is_empty() || plain(&document.styles.numbers) != plain(&document.source.styles.numbers);
+    crate::office::ranks::twice(anew, |anew| counting(document, when, load, pages, anew))
+}
+fn counting(document: &Document, when: Option<((u32, u32, u32), u32)>, load: Load, pages: Paged, anew: bool) -> Result<Written, &'static str> {
     let ours = document.source.format == Format::Odt && !document.source.package.is_empty();
     let old = if ours { Some(Files::open(&document.source.package, LARGEST, "the file it was read from is damaged")?) } else { None };
     let (content, mut named) = match &old {
@@ -75,8 +83,19 @@ pub fn write(document: &Document, when: Option<((u32, u32, u32), u32)>, load: Lo
     // How the kinds look is said in their styles, before anything else is made of those.
     let known = |named: &str, puts: &Puts| { let mut styles = Styles::default(); styles.read(named, false); styles.held(content); styles.offer(blank::STYLES, puts); styles.set(&settings) };
     if looks::step(&named) != document.styles.step { named = looks::stepped(&named, document.styles.step); }
+    let (rules, whole) = sayable(&plain(&document.styles.numbers));
+    let ranks = Ranks { rules, anew };
+    if anew && (ours || ranks.rules.iter().any(Option::is_some)) { named = outlined(&named, &ranks.rules); }
     let mut styles = known(&named, &Puts::new());
     let names = if ours { document.source.named.clone() } else { standard() };
+    // The styles of headings that are to have numbers, and those of the levels of a new outline.
+    let mut lifted: BTreeSet<String> = (0..LEVELS).filter(|&level| ranks.anew && ranks.rules[level].is_some()).map(|level| names[HEADING + level].clone()).collect();
+    for paragraph in &fitted.document.paragraphs {
+        let (Some(level), face) = (ranked(paragraph), match fitted.document.get(paragraph.face) { Some(Thing::Style(face)) => bare(face), _ => "" }) else { continue };
+        if ranks.of(paragraph, face, &styles) == Some(true) { lifted.insert(if styles.dress(face).kind == paragraph.kind { styles.of(face).0 } else { names[HEADING + level].clone() }); }
+    }
+    lifted.retain(|name| styles.named(Family::Paragraph, name) && styles.counts(name) == Counts::None);
+    if !lifted.is_empty() { named = ranks::lifted(&named, &lifted); styles = known(&named, &Puts::new()); styles.lifted = lifted.clone(); }
     let book = styles.book();
     let mut used = used(document, |face| styles.of(bare(face)));
     for name in ["Standard", "Table_20_Contents", "Table_20_Heading", "Footnote", "Endnote", "Header_20_and_20_Footer", "Header", "Footer", "Frame_20_contents"] { used.entry(name.into()).or_insert(Stands::Aside); }
@@ -87,22 +106,33 @@ pub fn write(document: &Document, when: Option<((u32, u32, u32), u32)>, load: Lo
         for name in names.iter().filter(|name| puts.contains_key(*name)) { styles.needs(Family::Paragraph, name, &mut needed); }
         named = restyled(&with(&spaced(named, &SPACES), &styles, &needed), &puts);
         styles = known(&named, &puts);
+        styles.lifted = lifted;
     }
     // As the file has the kinds now: what a paragraph says beside them is said there.
     let book = styles.book();
-    let (letters, table) = (book.typefaces(&names), book.table(&names));
+    let (letters, table) = (book.typefaces(&names), crate::styles::Styles { numbers: ranks.rules, ..book.table(&names) });
     fitted.document.styles = table;
+    for paragraph in &mut fitted.document.paragraphs { if table.number(sort(paragraph)).is_none() { paragraph.own.number = None; } }
     let mut own = (!fitted.told.is_empty()).then(|| fitted.wanted());
     // What was taken out stands beside the text there.
     let changed = any(&fitted.document);
     let mut groups = groups(&fitted, ours);
+    // A block whose heading is to be counted otherwise does not stay as it is.
+    let stays = |p: &Paragraph| ranks.has(p, match fitted.document.get(p.face) { Some(Thing::Style(face)) => face, _ => "" }, &styles);
+    let other: Vec<usize> = (0..groups.len()).filter(|&at| groups[at].way == Way::Raw && !fitted.document.paragraphs[groups[at].range.clone()].iter().all(stays)).collect();
+    if !other.is_empty() {
+        let blocks: BTreeSet<usize> = other.iter().map(|&at| groups[at].block).collect();
+        for at in other { groups[at].way = Way::Kept; }
+        opened(document, &mut fitted, &mut groups, &blocks, changed);
+        if own.is_some() { own = Some(fitted.wanted()); }
+    }
     let mut tries = 0;
-    let (text, styled, missing, lost) = loop {
+    let (text, styled, missing, counted, lost) = loop {
         let wanted = own.as_ref().unwrap_or(&fitted.document);
         let folded = changed.then(|| folded(&fitted, &groups, content));
         let (of, all, taken) = match &folded { Some(Folded { of, groups, regions, .. }) => (of, &groups[..], &regions[..]), None => (&fitted, &groups[..], &[][..]) };
         let mut writer = Writer::new(document, of, &styles, (&names, &letters, &table, &book), &has, sizes);
-        writer.sheet = &named;
+        (writer.sheet, writer.ranks) = (&named, ranks);
         if let Some(folded) = &folded { (writer.beside, writer.taken, writer.was) = (folded.lists.clone(), true, Some((&fitted.document, folded))); writer.there = stands_there(&fitted.document, &fitted.document.paragraphs); }
         // A text nobody changed is the file's own as a whole.
         let same = groups.iter().filter(|group| group.way == Way::Raw).map(|group| group.block).eq(document.source.blocks.iter().enumerate().filter(|(_, block)| block.paragraphs > 0).map(|(nth, _)| nth)) && groups.iter().all(|group| group.way == Way::Raw) && !groups.is_empty() && document.recording == document.source.recording;
@@ -130,18 +160,20 @@ pub fn write(document: &Document, when: Option<((u32, u32, u32), u32)>, load: Lo
             // What only the file needs is none of the document's.
             again.paragraphs.retain(|p| !crate::ends::of(p).is_some_and(|end| made[end.nth()]));
             gather(&mut again);
-            again.styles = table;
+            again.styles = crate::styles::Styles { numbers: Default::default(), ..table };
             let mut now = known(&styled, &Puts::new());
             now.held(&again.source.text);
+            ranks::read(&mut again, &now, Some(ranks.rules.map(|rule| rule.is_some())));
             let there = stands_there(&again, &again.paragraphs);
-            single(&mut again, &there, (&book, &names), |face| now.stood(bare(face)), |face, words| now.words(bare(face), words));
+            single(&mut again, &there, (&book, &names), |face| now.stood(face), |face, words| now.words(bare(face), words));
             again
         });
         // What cannot even be read is written anew whole.
         let differs = match &again { Ok(again) => wanted.differs(again), Err(_) => Some(usize::MAX) };
+        let counted = again.as_ref().is_ok_and(|again| again.styles.numbers == ranks.rules);
         let text = again.map(|again| { let mut text = again.source.text; text.truncate(super::ends::parts(&text).main.end); text });
-        let Some(at) = differs else { break (text?, styled, missing, None) };
-        if groups.iter().all(|group| group.way == Way::Strict) { break (text?, styled, missing, Some(at)); }
+        let Some(at) = differs else { break (text?, styled, missing, counted, None) };
+        if groups.iter().all(|group| group.way == Way::Strict) { break (text?, styled, missing, counted, Some(at)); }
         tries += 1;
         // A note's paragraph is of the block that refers to it.
         let at = fitted.notes.iter().find(|(_, range)| range.contains(&at)).and_then(|(id, _)| fitted.document.paragraphs[..fitted.body].iter().position(|p| p.rich.runs.iter().any(|run| run.look.object == *id))).unwrap_or(at);
@@ -152,11 +184,7 @@ pub fn write(document: &Document, when: Option<((u32, u32, u32), u32)>, load: Lo
                 group.way = if raw { Way::Kept } else { Way::Strict };
                 // So are those that what was done goes on from or to.
                 if raw && changed {
-                    let mut intact = core::mem::take(&mut fitted.intact);
-                    intact.remove(&block);
-                    linked(&document.source.blocks, core::iter::once(&(0..fitted.body)).chain(&fitted.ends).flat_map(|range| &fitted.document.paragraphs[range.clone()]), &mut intact);
-                    for group in groups.iter_mut().filter(|group| group.way == Way::Raw && !intact.contains(&group.block)) { group.way = Way::Kept; }
-                    again_fits(&mut fitted, intact);
+                    opened(document, &mut fitted, &mut groups, &[block].into(), true);
                     if own.is_some() { own = Some(fitted.wanted()); }
                 }
             }
@@ -167,6 +195,7 @@ pub fn write(document: &Document, when: Option<((u32, u32, u32), u32)>, load: Lo
         }
     };
     let mut left = fitted.left;
+    if !counted || !whole { leave(&mut left, UNCOUNTED); }
     if text.len() > LARGEST { leave(&mut left, LONG); }
     // In a new file nobody looks for that.
     if let Some(what) = missing.filter(|what| ours || *what != EDGES) { leave(&mut left, what); }
@@ -186,6 +215,15 @@ pub fn write(document: &Document, when: Option<((u32, u32, u32), u32)>, load: Lo
     Ok(Written { bytes, left, lost, album: pictures.album, outside: pictures.outside, gone: pictures.lost })
 }
 
+// These blocks do not stay as they are, nor do those that what was done in them goes on to.
+fn opened(document: &Document, fitted: &mut Fitted, groups: &mut [Group], blocks: &BTreeSet<usize>, changed: bool) {
+    if !changed { return; }
+    let mut intact = core::mem::take(&mut fitted.intact);
+    intact.retain(|block| !blocks.contains(block));
+    linked(&document.source.blocks, core::iter::once(&(0..fitted.body)).chain(&fitted.ends).flat_map(|range| &fitted.document.paragraphs[range.clone()]), &mut intact);
+    for group in groups.iter_mut().filter(|group| group.way == Way::Raw && !intact.contains(&group.block)) { group.way = Way::Kept; }
+    again_fits(fitted, intact);
+}
 // What was done is made to fit the file once more, now that no other blocks than these stay as they are.
 fn again_fits(fitted: &mut Fitted, intact: BTreeSet<usize>) {
     let kept = |p: &Paragraph| p.origin.is_some_and(|origin| intact.contains(&origin.block()));
@@ -222,7 +260,7 @@ fn with(old: &str, styles: &Styles, needed: &BTreeSet<(Family, String)>) -> Stri
 
 /// What is wanted of a paragraph's style.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-struct Want { kind: u8, quote: bool, head: Option<bool>, align: Align, page: bool, ends: Option<bool>, /** Some of its words are not in letters of one width; some say no letters, or no size. */ words: bool, letters: bool, sizes: bool, within: In, /** Where it stands there, and what it says itself. */ stand: Place, own: Stand, /** Where its tabs go, if that matters, and how much further those are there. */ stops: Option<(Stops, i16)> }
+struct Want { kind: u8, /** Whether it is counted with the headings, if that is to be said. */ count: Option<bool>, quote: bool, head: Option<bool>, align: Align, page: bool, ends: Option<bool>, /** Some of its words are not in letters of one width; some say no letters, or no size. */ words: bool, letters: bool, sizes: bool, within: In, /** Where it stands there, and what it says itself. */ stand: Place, own: Stand, /** Where its tabs go, if that matters, and how much further those are there. */ stops: Option<(Stops, i16)> }
 /// What it stands in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum In { Body, Cell, Note, Head, Foot }
@@ -232,7 +270,7 @@ impl In { fn of(frame: Option<&Frame>) -> In { match frame { Some(Frame::Cell(_)
 fn goes(want: &Want, stood: &Stood) -> bool { want.stops.as_ref().is_none_or(|(stops, by)| stops::sound(stops::shifted(&stood.stops, -by)) == *stops) }
 
 /// What is wanted of the title of a list of contents, among the kinds.
-const LISTED: u8 = 10;
+const LISTING: u8 = 10;
 /// And of a caption.
 const SAID: u8 = 11;
 // The name of a list of contents among those of elements.
@@ -296,6 +334,7 @@ struct Writer<'a> {
     ids: BTreeSet<String>,
     /// The file's styles with names; where lines of lists of contents are to come once all else is written, and of which paragraphs.
     sheet: &'a str,
+    ranks: Ranks,
     listing: Vec<(usize, usize)>,
 }
 
@@ -314,7 +353,7 @@ pub fn told(raw: &str) -> Attributes {
 
 impl<'a> Writer<'a> {
     fn new(document: &'a Document, of: &'a Fitted, styles: &'a Styles, (names, letters, table, book): (&'a Names, &'a [String; 3], &'a crate::styles::Styles, &'a Book), has: Has<'a>, sizes: Sizes<'a>) -> Self {
-        Self { point: stops::sign(&document.paragraphs), names, letters, table, book, shown: BTreeMap::new(), grounds: BTreeMap::new(), source: &document.source, recording: document.recording, others: None, ours: document.source.format == Format::Odt, called: BTreeSet::new(), known: BTreeSet::new(), calls: 0, of, styles, has, sizes, way: Way::Kept, out: String::new(), gap: true, made: BTreeMap::new(), lists: BTreeMap::new(), more: String::new(), bases: BTreeMap::new(), needed: BTreeSet::new(), paragraphs: BTreeMap::new(), words: BTreeMap::new(), dresses: BTreeMap::new(), tables: 1, taken: false, was: None, there: stands_there(&of.document, &of.document.paragraphs), away: false, beside: BTreeMap::new(), told: BTreeSet::new(), begun: BTreeSet::new(), head: false, ids: BTreeSet::new(), sheet: "", listing: Vec::new() }
+        Self { point: stops::sign(&document.paragraphs), names, letters, table, book, shown: BTreeMap::new(), grounds: BTreeMap::new(), source: &document.source, recording: document.recording, others: None, ours: document.source.format == Format::Odt, called: BTreeSet::new(), known: BTreeSet::new(), calls: 0, of, styles, has, sizes, way: Way::Kept, out: String::new(), gap: true, made: BTreeMap::new(), lists: BTreeMap::new(), more: String::new(), bases: BTreeMap::new(), needed: BTreeSet::new(), paragraphs: BTreeMap::new(), words: BTreeMap::new(), dresses: BTreeMap::new(), tables: 1, taken: false, was: None, there: stands_there(&of.document, &of.document.paragraphs), away: false, beside: BTreeMap::new(), told: BTreeSet::new(), begun: BTreeSet::new(), head: false, ids: BTreeSet::new(), sheet: "", ranks: Ranks::default(), listing: Vec::new() }
     }
     fn paragraph(&self, at: usize) -> &'a Paragraph { &self.of.document.paragraphs[at] }
     // Whether a style is known only in the part of the file that is not being written.
@@ -471,7 +510,7 @@ impl<'a> Writer<'a> {
         let quote = matches!(here.within.get(depth), Some(Frame::Quote(_)));
         // What its list says of the room after it.
         let around = depth.checked_sub(1).and_then(|depth| here.within.get(depth));
-        let mut want = Want { kind: match here.kind { Kind::Title => 7, Kind::Heading(level) => level, Kind::Code => 8, Kind::Rule => 9, Kind::Caption => SAID, Kind::Contents(_) => LISTED, _ => 0 }, quote, head: None, align: usual::aligned(here), page: here.page, ends: None, words: false, letters: false, sizes: false, within: place, stand: Place::default(), own: here.own, stops: None };
+        let mut want = Want { kind: match here.kind { Kind::Title => 7, Kind::Heading(level) => level, Kind::Code => 8, Kind::Rule => 9, Kind::Caption => SAID, Kind::Contents(_) => LISTING, _ => 0 }, count: None, quote, head: None, align: usual::aligned(here), page: here.page, ends: None, words: false, letters: false, sizes: false, within: place, stand: Place::default(), own: here.own, stops: None };
         // Where it stands is seen where nothing is put aside.
         let (all, nth) = self.whole(at, false);
         (want.stand, want.own) = (Place::of(self.table, all, &self.there, nth), allowed(&all[nth], here.own));
@@ -479,6 +518,7 @@ impl<'a> Writer<'a> {
         let says = |which: &dyn Fn(&Look) -> bool| all[nth].rich.runs.iter().any(|run| run.look.object == 0 && which(&run.look));
         (want.words, want.letters, want.sizes) = (says(&|look| look.marks & CODE == 0), says(&|look| look.marks & CODE == 0 && look.font.is_none()), says(&|look| look.size.is_none()));
         let face = self.face(here.face, Family::Paragraph);
+        want.count = self.ranks.of(here, &face, self.styles);
         if let Some(Frame::Cell(cell)) = around {
             // The first paragraph of a cell says that it is a head.
             let first = at == 0 || shared(&self.paragraph(at - 1).within, &here.within) < depth;
@@ -514,6 +554,7 @@ impl<'a> Writer<'a> {
         let around = depth.checked_sub(1).and_then(|depth| here.within.get(depth));
         let (want, face) = self.wanted(at, depth, place);
         if here.kind == Kind::Code { self.program(here, want, &face, next, depth); return; }
+        let count = want.count;
         let (style, says) = self.style(&face, want);
         let ground = self.ground(at, &style);
         let heading = if let Kind::Heading(level) = here.kind { Some(level) } else { None };
@@ -522,7 +563,9 @@ impl<'a> Writer<'a> {
         if let Some((_, more)) = self.of.document.get(here.face).and_then(|thing| if let Thing::Style(face) = thing { face.split_once(' ') } else { None }).filter(|_| heading.is_some()) {
             self.out.pop();
             let first = self.begun.insert(here.face);
-            for one in more.split(' ').filter(|one| first || one.contains(NUMBERS[0])) { self.out.extend([" ", one]); }
+            // One that is counted says no more that it is not, and one of a new outline goes on.
+            let says = |one: &str| match count { None => first || one.contains(NUMBERS[0]), Some(true) => first && !self.ranks.anew && !one.contains(NUMBERS[0]), Some(false) => false };
+            for one in more.split(' ').filter(|one| says(one)) { self.out.extend([" ", one]); }
             self.out.push('>');
         }
         self.gap = true;
@@ -609,10 +652,13 @@ impl<'a> Writer<'a> {
         if listing.is_empty() { return; }
         let of = self.of;
         let mut text = core::mem::take(&mut self.out);
-        let mut signs = contents::Signs::new();
-        for part in [self.sheet, content, &self.more] { contents::signs(part, &mut signs); }
+        let mut signs = ranks::Signs::new();
+        for part in [self.sheet, content, &self.more] { ranks::signs(part, &mut signs); }
         let wanted: BTreeSet<&str> = of.lists.lines.iter().map(|line| line.place.as_str()).filter(|place| !place.is_empty()).collect();
-        let numbers = contents::numbers(&text, &signs, self.styles, &wanted);
+        // Of the styles made here those say that who are of no list.
+        let made: BTreeMap<&str, &str> = self.made.iter().filter(|((family, _), _)| *family == Family::Paragraph).map(|((_, says), name)| (name.as_str(), says.as_str())).collect();
+        let list = |name: &str| { let own = attributes(&first(&format!("<x{}/>", made.get(name)?.split('>').next()?.trim_end_matches('/')))?); Some(if value(&own, LISTED).is_some() { Counts::None } else { self.styles.counts(value(&own, "style:parent-style-name").unwrap_or("")) }) };
+        let numbers = contents::numbers(&text, &signs, (self.styles, &list), &wanted);
         for (to, at) in listing.into_iter().rev() {
             let (here, list) = (self.paragraph(at), self.listing(at));
             let Kind::Contents(levels) = here.kind else { continue };
@@ -634,7 +680,8 @@ impl<'a> Writer<'a> {
             let from = self.out.len();
             self.open(&style, None);
             self.gap = true;
-            let (mut linked, number) = (false, numbers.get(&line.place).map_or("", String::as_str));
+            // A number that is counted here is that one, if nothing leads to its heading.
+            let (mut linked, number) = (false, numbers.get(&line.place).map_or(if line.typed { "" } else { &line.number }, String::as_str));
             for piece in &made.pieces {
                 let named = |name: &str| if name.is_empty() { String::new() } else { format!(" text:style-name=\"{}\"", escaped(name)) };
                 let (name, words) = match piece {
@@ -648,7 +695,7 @@ impl<'a> Writer<'a> {
                     Piece::Unlink => { if core::mem::take(&mut linked) { self.out.push_str("</text:a>"); } continue; }
                     Piece::Tab(..) => { self.out.push_str("<text:tab/>"); self.gap = true; continue; }
                     Piece::Number(name) => (name, if number.is_empty() || number.ends_with(' ') { number.into() } else { format!("{number} ") }),
-                    Piece::Words(name) => (name, if line.number.is_empty() { line.words.clone() } else { format!("{} {}", line.number, line.words) }),
+                    Piece::Words(name) => (name, if line.number.is_empty() || !line.typed { line.words.clone() } else { format!("{} {}", line.number, line.words) }),
                     Piece::Page(name) => (name, if line.page > 0 { format!("{}", line.page) } else { String::new() }),
                     Piece::Said(name, words) => (name, words.clone()),
                 };
@@ -877,7 +924,7 @@ impl<'a> Writer<'a> {
         let (heading, code) = ((1..=6).contains(&want.kind), want.kind == 8);
         let kind = match dress.kind { Kind::Title => 7, Kind::Heading(level) => level, Kind::Code => 8, Kind::Rule => 9, Kind::Caption => SAID, _ => 0 };
         // The title of a list of contents may be of any style.
-        let same = !face.is_empty() && want.kind == LISTED || !face.is_empty() && kind == want.kind && (heading || dress.quote == want.quote) && want.head.is_none_or(|head| head == dress.head);
+        let same = !face.is_empty() && want.kind == LISTING || !face.is_empty() && kind == want.kind && (heading || dress.quote == want.quote) && want.head.is_none_or(|head| head == dress.head);
         let stood = self.styles.stood(face);
         let lacks = self.lacks(&want, &stood);
         let ends = !code || dress.ends == want.ends.unwrap_or(dress.ends);
@@ -887,11 +934,12 @@ impl<'a> Writer<'a> {
         // That a page begins there is said of it alone, or by its style with a name.
         let turns = want.stand.page.is_some();
         let paged = if turns { dress.page && !want.page } else { dress.page != want.page };
-        if same && !fixed && !sized && lacks == Lacks::default() && !paged && ends && goes(&want, &stood) && !self.foreign(face) { return (face.into(), dress.says); }
+        let listed = want.count.is_none_or(|want| want == ranks::has_numbers(heading, self.styles.counts(face)));
+        if same && listed && !fixed && !sized && lacks == Lacks::default() && !paged && ends && goes(&want, &stood) && !self.foreign(face) { return (face.into(), dress.says); }
         let base = if same { String::new() } else {
             match want.kind {
                 7 => self.sheet(TITLE), SAID => self.sheet(CAPTION), 8 => self.sheet(CODES), 9 => "Horizontal_20_Line".into(), level @ 1..=6 => self.sheet(HEADING + usize::from(level) - 1),
-                LISTED => "Contents_20_Heading".into(),
+                LISTING => "Contents_20_Heading".into(),
                 _ if want.quote => self.sheet(QUOTE),
                 _ if want.head == Some(true) => "Table_20_Heading".into(),
                 _ => match want.within { In::Cell => "Table_20_Contents".into(), In::Note => "Footnote".into(), In::Head => "Header".into(), In::Foot => "Footer".into(), In::Body => self.sheet(BODY) },
@@ -911,6 +959,7 @@ impl<'a> Writer<'a> {
             drop(&mut parts.block, &["fo:break-before", "style:page-number"]);
             if want.page && !turns { put(&mut parts.block, "fo:break-before", "page"); }
         }
+        ranks::listed(&mut parts.own, want.count, heading, self.styles);
         self.stand(&mut parts, &want);
         // Its tabs go where those of its style do, or there are stops of its own.
         if !goes(&want, &self.styles.stands(&parts)) { looks::unled(&mut parts.inside); }

@@ -289,7 +289,7 @@ pub fn single(document: &mut Document, there: &[bool], (book, names): (&Book, &N
         for run in &paragraph.rich.runs { said.push(if run.look.object != 0 { Said::default() } else { *words.entry((face, run.look.face)).or_insert_with(|| says(&raw(document, face), &raw(document, run.look.face))) }); }
         let without = |mark: u8| ground.kind.marks & mark != 0 && paragraph.rich.spans().zip(&said).any(|((range, look), said)| look.object == 0 && !ground.on(said, mark) && (look.marks & CODE != 0 || !paragraph.rich.text[range].trim().is_empty()));
         let ground = Ground { lacks: marks(without(STRONG), without(EMPHASIS)), ..ground };
-        (own.bold, own.italic) = ((ground.lacks & STRONG != 0).then_some(false), (ground.lacks & EMPHASIS != 0).then_some(false));
+        (own.bold, own.italic, own.number) = ((ground.lacks & STRONG != 0).then_some(false), (ground.lacks & EMPHASIS != 0).then_some(false), document.paragraphs[at].own.number);
         let begins = place.page.map(|kind| (kind, Place::begins(style, stood)));
         let paragraph = &mut document.paragraphs[at];
         match begins { Some((false, true)) => paragraph.page = true, Some((true, false)) => own.page = Some(false), _ => {} }

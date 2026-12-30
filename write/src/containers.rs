@@ -19,13 +19,13 @@ impl List {
     pub fn of(item: &Item) -> Self { if item.ticked.is_some() { List::Boxes } else if item.from.is_some() { List::Numbers } else { List::Bullets } }
 }
 
-/// The numbers of the items, which take the whole document to be known.
+/// The numbers of the items and of the headings, which take the whole document to be known.
 #[derive(Default)]
-pub struct Numbers { items: BTreeMap<Id, u32>, /** The largest one of each list. */ lists: BTreeMap<Id, u32> }
+pub struct Numbers { items: BTreeMap<Id, u32>, /** The largest one of each list. */ lists: BTreeMap<Id, u32>, /** By their paragraphs. */ heads: BTreeMap<usize, String> }
 
 impl Numbers {
     pub fn new(document: &Document) -> Self {
-        let mut numbers = Self::default();
+        let mut numbers = Self { heads: crate::headings::numbers(document), ..Self::default() };
         let mut before: &[Frame] = &[];
         for paragraph in &document.paragraphs {
             for frame in &paragraph.within[shared(before, &paragraph.within)..] {
@@ -38,6 +38,13 @@ impl Numbers {
         numbers
     }
     pub fn of(&self, item: Id) -> Option<u32> { self.items.get(&item).copied() }
+    /// What is written before the words of a heading.
+    pub fn head(&self, paragraph: usize) -> Option<&str> { self.heads.get(&paragraph).map(String::as_str) }
+    /// The first heading whose number is another one there.
+    pub fn apart(&self, other: &Self) -> Option<usize> {
+        let first = self.heads.iter().zip(&other.heads).find(|(a, b)| a != b).map(|(a, b)| *a.0.min(b.0));
+        first.or_else(|| self.heads.keys().nth(other.heads.len()).or_else(|| other.heads.keys().nth(self.heads.len())).copied())
+    }
     /// The lists of these numbers that are of other widths there.
     pub fn otherwise(&self, other: &Self) -> Vec<Id> { self.lists.keys().copied().filter(|&list| self.widest(list) != other.widest(list)).collect() }
     /// The figures of a list's largest number.

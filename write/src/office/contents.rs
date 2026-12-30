@@ -11,10 +11,10 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use mind::package::{owned, said};
 
-/// A line of a list. `number`: what is written before the heading's words, with a tab after it; `page`: 0 if that is not known;
+/// A line of a list. `number`: what is written before the heading's words, with a tab after it, and whether that is a part of these; `page`: 0 if that is not known;
 /// `place`: the name of the heading's place in the file, or nothing.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Line { pub level: u8, pub number: String, pub words: String, pub page: usize, pub place: String }
+pub struct Line { pub level: u8, pub number: String, pub typed: bool, pub words: String, pub page: usize, pub place: String }
 
 /// What is known of the lists of a document that is written: the lines, if there is a list that needs them, and for each level
 /// whether the headings down to it are those the file was read with.
@@ -46,9 +46,11 @@ pub fn listed(document: &Document, other: &mut Document, to: Format, left: &mut 
     let pages = all.follow(&Contents { places: Vec::new(), heads: heads(document) }, &paged(document));
     let mut names = Names::of(document, other, to);
     for (nth, head) in all.heads.into_iter().enumerate().filter(|(_, head)| head.level <= deepest) {
-        let (number, words) = typed(&other.paragraphs[head.paragraph].rich.text, &head.words).map_or((String::new(), head.words.clone()), |(number, words)| (number.into(), words.into()));
+        // A number that is counted stands there as one that somebody typed.
+        let typed = typed(&other.paragraphs[head.paragraph].rich.text, &head.words).filter(|_| head.number.is_empty());
+        let (typed, (number, words)) = (typed.is_some(), typed.map_or((String::from(head.number.trim()), head.words.clone()), |(number, words)| (number.into(), words.into())));
         let place = names.place(other, head.paragraph);
-        lists.lines.push(Line { level: head.level, number, words, page: pages.get(nth).copied().unwrap_or(0), place });
+        lists.lines.push(Line { level: head.level, number, typed, words, page: pages.get(nth).copied().unwrap_or(0), place });
     }
     lists
 }

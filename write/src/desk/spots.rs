@@ -162,11 +162,11 @@ impl Spot {
     /// Where the cursor stands at a byte of the paragraph.
     pub fn caret(&self, at: usize, fonts: &mut Fonts) -> Caret {
         let Some((text, line, _)) = self.own() else { return Caret { x: self.x, top: self.y, bottom: self.y + self.high } };
-        let nth = text.at.partition_point(|&byte| (byte as usize) < at);
+        let nth = text.nth(at);
         let (_, sets) = text.glyphs(line, fonts);
         let x = self.far(text, line, &sets, nth, fonts);
         // As high as the letter before it, or the one after.
-        let dress = text.dress(nth.saturating_sub(1).max(line.from).min(line.to.max(line.from + 1) - 1));
+        let dress = text.dress(if nth == text.lead { nth } else { nth - 1 }.max(line.from).min(line.to.max(line.from + 1) - 1));
         let (up, down) = lead(dress.way.size);
         let stands = self.y + line.up - dress.up;
         Caret { x: self.x + line.x + x, top: stands - up * 8 / 10, bottom: stands + down * 8 / 10 }
@@ -179,11 +179,12 @@ impl Spot {
         // Of several spaces at the line's end all but the last have places on it.
         let spaces = if last || !line.spaced { 0 } else { text.chars[line.to..].iter().take_while(|&&ch| ch == ' ').count() };
         let x = x - self.x - line.x;
-        // The words of a picture that is not there are one place.
-        let own = |at: usize| at == line.from || !mark(text.chars[at]) && text.at[at] != text.at[at - 1];
-        let near = (line.from..line.to + spaces.max(1)).filter(|&at| at == line.to || own(at)).min_by_key(|&at| (self.far(text, line, &sets, at, fonts) - x).abs()).unwrap_or(line.from);
+        // The words of a picture that is not there are one place; the number of a heading has none.
+        let from = line.from.max(text.lead).min(line.to);
+        let own = |at: usize| at == from || !mark(text.chars[at]) && text.at[at] != text.at[at - 1];
+        let near = (from..line.to + spaces.max(1)).filter(|&at| at == line.to || own(at)).min_by_key(|&at| (self.far(text, line, &sets, at, fonts) - x).abs()).unwrap_or(from);
         let (first, next) = self.bytes();
-        let at = if near == line.from { first } else { Self::byte(text, near) };
+        let at = if near == from { first } else { Self::byte(text, near) };
         if near == line.to || at >= next { self.last() } else { Place { paragraph: self.paragraph, at } }
     }
 
@@ -196,7 +197,7 @@ impl Spot {
         let end = if self.paragraph == to.paragraph { to.at } else { usize::MAX };
         if start >= next || end < first { return None; }
         let (_, sets) = text.glyphs(line, fonts);
-        let nth = |at: usize| text.at.partition_point(|&byte| (byte as usize) < at);
+        let nth = |at: usize| text.nth(at);
         let left = self.far(text, line, &sets, nth(start), fonts);
         // The end of a paragraph is seen to be selected too.
         let right = if end >= next { self.far(text, line, &sets, line.to, fonts) + if last { 4 * POINT } else { 0 } } else { self.far(text, line, &sets, nth(end), fonts) };
@@ -217,7 +218,7 @@ impl Spot {
         let (text, line, _) = self.own()?;
         let place = |at: usize| Place { paragraph: self.paragraph, at };
         let (from, to) = self.selected(place(word.start), place(word.end), fonts)?;
-        let nth = text.at.partition_point(|&byte| (byte as usize) < word.start).clamp(line.from, line.to.max(line.from + 1) - 1);
+        let nth = text.nth(word.start).clamp(line.from, line.to.max(line.from + 1) - 1);
         let dress = text.dress(nth);
         Some(Under { from, to, y: self.y + line.up - dress.up, size: dress.way.size })
     }

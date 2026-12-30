@@ -35,6 +35,14 @@ pub const NUMBERS: [&str; 3] = ["is-list-header", "restart-numbering", "start-va
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Dress { pub kind: Kind, pub quote: bool, /** The head of a table's column. */ pub head: bool, pub align: Align, pub page: bool, /** The last line of a program's text. */ pub ends: bool, /** Room is left after it, or before it. */ pub apart: bool, pub says: Says }
 
+/// Which paragraphs with a style have the numbers of headings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Counts { None, /** Those that are headings. */ Headings, All }
+/// What a style says of the list its paragraphs are of.
+pub const LISTED: &str = "style:list-style-name";
+/// The one of headings.
+const OUTLINE: &str = "Outline";
+
 /// A level of a list.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Level { pub numbered: bool, pub start: u32 }
@@ -57,6 +65,12 @@ pub struct Styles {
     /// What is so in all paragraphs.
     ground: Option<Own>,
     stops: Option<Vec<Stop>>,
+    /// How the headings are counted, level by level.
+    pub outline: Vec<super::ranks::Sign>,
+    /// The style that has the numbers of a level without saying so: the first one with a name that is for it.
+    first: BTreeMap<usize, String>,
+    /// Those that have been given the numbers of headings, and had none in the file.
+    pub lifted: BTreeSet<String>,
     /// The stops of tabs are counted from the edge of the text, and not from where a paragraph's lines begin.
     pub edge: bool,
 }
@@ -83,6 +97,7 @@ impl Styles {
     pub fn held(&mut self, text: &str) { let parts = super::ends::parts(text); self.read(&text[parts.main], true); self.read(&text[parts.own], true); }
     /// The styles in a document of the package; `auto`: the ones without names of their own.
     pub fn read(&mut self, xml: &str, auto: bool) {
+        if !auto { if let Some(at) = xml.find("<text:outline-style") { let mut all = Default::default(); super::ranks::signs(&xml[at..], &mut all); self.outline = all.remove("").unwrap_or_default(); } }
         let mut reader = Reader::new(xml.as_bytes());
         // The kind of styles that is being read, and the lists' style.
         let (mut region, mut list): (Option<bool>, Option<String>) = (None, None);
@@ -102,6 +117,7 @@ impl Styles {
                         let parts = parts(&mut reader, xml, &tag);
                         let family = match value(&parts.own, "style:family") { Some("paragraph") => Family::Paragraph, Some("text") => Family::Text, Some("table") => Family::Table, Some("table-column") => Family::Column, Some("graphic") => Family::Frame, _ => continue };
                         let Some(name) = value(&parts.own, "style:name").map(String::from) else { continue };
+                        if let Some(level) = level(&parts).filter(|_| !auto && family == Family::Paragraph && value(&parts.own, LISTED).is_none_or(|list| list == OUTLINE)) { self.first.entry(level).or_insert_with(|| name.clone()); }
                         let style = Style { says: self.says(&parts), parts };
                         (if auto { &mut self.auto } else { &mut self.named }).insert((family, name), style);
                     }
@@ -232,25 +248,81 @@ impl Styles {
     fn sort(&self, name: &str) -> Option<usize> { let Dress { kind, quote, .. } = self.dress(name); match kind { Kind::Body => Some(if quote { QUOTE } else { BODY }), Kind::Title => Some(TITLE), Kind::Caption => Some(CAPTION), Kind::Heading(level) => Some(HEADING + usize::from(level) - 1), Kind::Code => Some(CODES), _ => None } }
     // With the sort of its font.
     fn known(&self, mut own: Own) -> Own { own.says.font = own.typeface.as_ref().and_then(|typeface| self.font(&super::writing::told(typeface))); own }
-    /// What a paragraph with this style is in the file.
-    pub fn stood(&self, name: &str) -> Stood { self.stands(&self.parts(Family::Paragraph, name)) }
-    /// The style of the list whose numbers paragraphs of a style have, if it says one: nothing for those that have none.
-    pub fn numbered(&self, name: &str) -> Option<String> { self.chain(Family::Paragraph, name).take_while(|(.., named)| !named).find_map(|(_, style, _)| value(&style.parts.own, "style:list-style-name").map(String::from)) }
+    /// What a paragraph with this style is in the file; `face`: with what it says of its number behind that.
+    pub fn stood(&self, face: &str) -> Stood {
+        let mut stood = self.stands(&self.parts(Family::Paragraph, bare(face)));
+        // The first line of one that shows no number is as the others.
+        if face.contains(" text:is-list-header=\"true\"") && self.leveling(&stood.name).is_some() && stood.own.says.first.unwrap_or(self.begins(&stood.name, true)[1]) != 0 { stood.own.says.first = Some(0); }
+        stood
+    }
+    /// The level of headings, from 0, whose numbers paragraphs of a style have, if it or one it is made from is of one.
+    pub fn rank(&self, name: &str) -> Option<usize> {
+        for (name, style, _) in self.chain(Family::Paragraph, name).filter(|(.., named)| *named) {
+            let level = leveled(name, style);
+            if level.is_some() || value(&style.parts.own, LISTED).is_some() { return level; }
+        }
+        None
+    }
+    // The list a style with a name is of itself.
+    fn listing<'a>(&'a self, name: &str, style: &'a Style) -> Option<&'a str> { value(&style.parts.own, LISTED).or_else(|| level(&style.parts).filter(|level| self.first.get(level).is_none_or(|first| first == name)).map(|_| OUTLINE)) }
+    /// Whether paragraphs of a style have the numbers of headings, as LibreOffice has it: what the style behind one with a name is
+    /// of keeps those from it, and what a style of the document alone says does so too.
+    pub fn counts(&self, name: &str) -> Counts {
+        let mut named = self.chain(Family::Paragraph, name);
+        let mut first = None;
+        for (name, style, is) in named.by_ref() {
+            if !is { if value(&style.parts.own, LISTED).is_some() { return Counts::None; } continue; }
+            first = Some(self.listing(name, style));
+            break;
+        }
+        match first { Some(Some(OUTLINE)) => Counts::All, Some(Some(_)) => Counts::None, _ => if named.any(|(name, style, _)| self.listing(name, style).is_some()) { Counts::None } else { Counts::Headings } }
+    }
+    // Where the level of a style with a name has the lines of its paragraphs, if they have numbers.
+    fn leveling(&self, name: &str) -> Option<(Counts, &super::ranks::Sign)> { let counts = self.counts(name); if counts == Counts::None { return None; } Some((counts, self.outline.get(self.rank(name)?)?)) }
+    // Where a style with a name has its lines and the first of them, with what its level of headings says of that or without: that
+    // stands before what is behind the style, and before what the style says if only headings have the numbers.
+    fn begins(&self, name: &str, listed: bool) -> [i16; 2] {
+        let (mut own, mut behind, mut nth) = ([None; 2], [None; 2], 0);
+        for (_, style, _) in self.chain(Family::Paragraph, name) {
+            let says = looks::own(&style.parts).says;
+            let of = if nth == 0 { &mut own } else { &mut behind };
+            *of = [of[0].or(says.left), of[1].or(says.first)];
+            nth += 1;
+        }
+        core::array::from_fn(|at| match self.leveling(name).filter(|_| listed) {
+            Some((Counts::All, by)) if by.aligned => own[at].unwrap_or(by.begins[at]),
+            Some((_, by)) if by.aligned => by.begins[at],
+            Some((_, by)) => own[at].unwrap_or(behind[at].unwrap_or_default().saturating_add(by.begins[at])),
+            None => own[at].or(behind[at]).unwrap_or_default(),
+        })
+    }
     pub fn counted(&self) -> Counted { if self.edge { Counted::Text(0) } else { Counted::Lines } }
     /// The same of a style of the document alone, by its parts.
     pub fn stands(&self, parts: &Parts) -> Stood {
         let parent = value(&parts.own, "style:parent-style-name").unwrap_or("");
         let close = value(&parts.block, CLOSE).or_else(|| self.chain(Family::Paragraph, parent).find_map(|(_, style, _)| value(&style.parts.block, CLOSE)));
         let stops = looks::stops(parts).or_else(|| self.chain(Family::Paragraph, parent).find_map(|(_, style, _)| looks::stops(&style.parts))).or_else(|| self.stops.clone()).unwrap_or_default();
-        Stood { counted: self.counted(), name: self.of(parent).0, own: self.known(looks::own(parts)), close: close == Some("true"), stops }
+        let mut own = self.known(looks::own(parts));
+        // Without the number of its level it has nothing of that.
+        if value(&parts.own, LISTED).is_some() && self.leveling(parent).is_some() {
+            let (is, shown) = (self.begins(parent, false), self.begins(parent, true));
+            (own.says.left, own.says.first) = (own.says.left.or(Some(is[0]).filter(|is| *is != shown[0])), own.says.first.or(Some(is[1]).filter(|is| *is != shown[1])));
+        }
+        Stood { counted: self.counted(), name: self.of(parent).0, own, close: close == Some("true"), stops }
     }
     /// What is said of words by the styles they stand in, and by the paragraph's.
     pub fn words(&self, paragraph: &str, names: &str) -> Says { names.split(' ').filter(|name| !name.is_empty()).fold(self.dress(paragraph).says, |says, name| says.with(self.look(name))) }
     /// How they make the kinds of paragraphs look.
     pub fn book(&self) -> Book {
         let known = |own: Own| self.known(own);
+        // What a level of headings says of its lines is said by its style, if that says nothing of them.
+        let own = |name: &str, style: &Style| {
+            let mut own = known(looks::own(&style.parts));
+            if self.chain(Family::Paragraph, name).any(|(name, ..)| self.leveling(name).is_some()) { let [left, first] = self.begins(name, true); (own.says.left, own.says.first) = (Some(left), Some(first)); }
+            own
+        };
         let all = self.spare.iter().map(|(key, (style, _))| (key, style)).chain(&self.named).filter(|((family, _), _)| *family == Family::Paragraph);
-        let all = all.map(|((_, name), style)| (name.clone(), One { base: value(&style.parts.own, "style:parent-style-name").unwrap_or("").into(), own: known(looks::own(&style.parts)), sort: self.sort(name) })).collect();
+        let all = all.map(|((_, name), style)| (name.clone(), One { base: value(&style.parts.own, "style:parent-style-name").unwrap_or("").into(), own: own(name, style), sort: self.sort(name) })).collect();
         let base = known(ground());
         let said = self.ground.clone().map(known).unwrap_or_default();
         Book { all, ground: Own { says: said.says.over(base.says), part: None, typeface: said.typeface.or(base.typeface) }, letters: looks::LETTERS, lines: true }
@@ -325,6 +397,11 @@ impl Styles {
             || style.parts.block.iter().any(|(name, value)| matches!(name.as_str(), "fo:border" | "fo:border-top" | "fo:border-bottom" | "fo:border-left" | "fo:border-right" | "fo:background-color") && value != "none" && value != "transparent"))
     }
 }
+
+// The level of headings that a style says it is for.
+fn level(parts: &Parts) -> Option<usize> { value(&parts.own, "style:default-outline-level").and_then(|level| level.parse::<usize>().ok()).filter(|level| (1..=32).contains(level)).map(|level| level - 1) }
+// The level of headings that a style is for.
+fn leveled(name: &str, style: &Style) -> Option<usize> { match value(&style.parts.own, "style:default-outline-level") { Some(level) => level.parse().ok(), None => meant(name).strip_prefix("heading ").and_then(|level| level.parse::<usize>().ok()) }.filter(|level| (1..=32).contains(level)).map(|level| level - 1) }
 
 /// The style of each kind, as LibreOffice names them.
 pub fn standard() -> Names { core::array::from_fn(|sort| match sort { BODY => "Text_20_body".into(), TITLE => "Title".into(), CAPTION => "Caption".into(), QUOTE => "Quotations".into(), CODES => "Preformatted_20_Text".into(), sort => format!("Heading_20_{}", sort + 1 - HEADING) }) }

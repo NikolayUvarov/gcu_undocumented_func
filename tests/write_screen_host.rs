@@ -130,6 +130,8 @@ mod files;
 mod web;
 #[path = "../write/src/find.rs"]
 mod find;
+#[path = "../write/src/headings.rs"]
+mod headings;
 #[path = "../write/src/hypertext.rs"]
 mod hypertext;
 #[path = "../write/src/inline.rs"]
@@ -198,6 +200,8 @@ mod ended;
 mod listed;
 #[path = "write_captions.rs"]
 mod captioned;
+#[path = "write_headings.rs"]
+mod numbered;
 #[path = "write_random.rs"]
 mod random;
 #[path = "../write/src/tables.rs"]

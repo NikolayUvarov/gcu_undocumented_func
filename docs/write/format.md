@@ -63,6 +63,7 @@ plain text, so a file of somebody else's is never read otherwise than its author
 | A head or a foot of the pages | a note of a certain name: `[^page-head]: The report` (below) |
 | The page's number, and how many pages there are | `[#]{.page-number}`, `[#]{.page-count}` |
 | How a kind of paragraphs looks | `write-heading-1: size=24pt color=#c00000`, a line of its own among the first lines |
+| How the headings of a level are numbered | `number="Chapter %1."` in the same line (below); `{number=no}` before a heading that has none |
 
 ```markdown
 ::: table
@@ -168,6 +169,35 @@ write-heading-1: size=24pt color=#c00000 new-page=yes
 - **A line of 100 %** is what Word and LibreOffice mean by it: 1.146 of the letters' size for PT Serif and PT Mono, 1.15 for Arimo.
 - In `.docx` and `.odt` files the same is said by their styles ([docx.md](docx.md), section 2), and a page of HTML says it in its style sheet.
 - A line with a kind, a word or a value that `write` does not know makes the file one of another program, as above.
+
+**The numbers of headings** (000-APP-0376) are more words of the lines `write-heading-1:` to `write-heading-6:`.
+
+```markdown
+---
+write: 2
+write-heading-1: size=20pt number="Chapter %1." gap=tab
+write-heading-2: number="%1.%2" from=3
+---
+
+# The river
+
+{number=no}
+# About the author
+```
+
+| Word | Values | Without it |
+|---|---|---|
+| `number` | the text before the words, up to 63 bytes. `%1` stands for the number of the first level, `%2` for that of the second, and so on | the level is not counted |
+| `figures` | how this level's number is written: `decimal`, `zero` (01), `roman`, `lower-roman`, `letters`, `lower-letters`, `russian`, `lower-russian`, `ordinal` (1st), `dashes` (- 1 -), `signs` (*, †), `none` | `decimal` |
+| `from` | the first number, 0 to 65535 | 1 |
+| `gap` | what stands between the number and the words: `space`, `tab`, `nothing` | `space` |
+| `goes-on` | `yes`: the count goes on over the headings of the levels above | `no`: it begins anew after each of those |
+
+- **The numbers are not in the text of the file.** They are made wherever the document is shown, so none is ever old. Another program shows the headings without them.
+- `number=""` counts a level and shows nothing. A level names its own number and those of the levels above, not of those below it.
+- **`{number=no}`** before a heading: this one has no number, and those after it are counted as if it were not there.
+- **Not counted** are headings in notes, in heads and feet, and those that a recorded change takes out as a whole.
+- The number looks as the headings of its level do, whatever the first words say of themselves. It is not in the plain text that is copied out of `write`.
 
 **How far a tab goes** that no stop is said for (258-APP-0361) is a line of the same sort for the whole document: `write-tabs: every=20mm`, 1 to 200 mm. In a new
 document it is 12.5 mm, which is not written.

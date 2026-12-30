@@ -52,6 +52,7 @@ makes such files and does not open them: `read` does. A PDF file is always a cop
 | pictures | a JPEG as its file is, with the turn its camera wrote down; a PNG as it is packed, or packed anew if it has alpha; a BMP packed anew |
 | links | an address on the network, or a place in the document. One that would run a program (`javascript:` and the like) stays words |
 | the list of headings | each under the one before it of a higher level, with its place |
+| the number of a heading | words of the heading, on the page, in the tree and in the list of headings (000-APP-0376) |
 | a list of contents | each of its lines leads to its heading, and is an entry of the list (`TOC`, `TOCI`, `Reference`, `Link`); its dots are no part of the text |
 | a caption | a `Caption`, with its number among its words |
 | what each part is | a tree of headings, paragraphs, lists, tables, quotes, code, notes and pictures with their words (tagged PDF, ISO 32000-1, 14.8), in the document's order. The heads and feet of pages, a table's head on its later pages, page numbers and lines are marked as no part of the text |
