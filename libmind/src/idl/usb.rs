@@ -8,13 +8,15 @@
 //! 1.3 (800-LNK-0002): `mind::usb::BADGE_SERIAL` names `usb_serial`, which claims the vendor-specific interface of a
 //! USB-serial converter by its vendor and product ID (`mind::usb::SERIAL_DEVICES`), and may send vendor requests to
 //! that device as a whole: such a converter has no other interface. `reports` and `reports-up-to` also take a bulk IN
-//! endpoint of up to 64-byte packets (on xHCI, and on OHCI since 100004-DRV-0067), which is then polled a packet at a
-//! time, as an interrupt one is: a converter's received bytes wait in `usb_host` for the client. The wire is unchanged.
+//! endpoint of up to 64-byte packets (on xHCI, on OHCI since 100004-DRV-0067, on EHCI since 700-DRV-0178), which is
+//! then polled a packet at a time, as an interrupt one is: a converter's received bytes wait in `usb_host` for the
+//! client. The wire is unchanged.
 //!
 //! 1.4 (700-DRV-0043): `mind::usb::BADGE_BLUETOOTH` names `bt_hci`, which claims a Bluetooth controller's HCI
-//! interfaces (class 0xE0, subclass 1, protocol 1). Its `control` may also send the HCI's commands, which go to the
-//! device as a whole as class requests (request type 0x20, request 0); its bulk IN endpoint is polled by `reports`, as
-//! a converter's is. The wire is unchanged.
+//! interface: class 0xE0, or 0xFF on Apple's controllers (700-DRV-0178), subclass 1, protocol 1, with an interrupt IN
+//! endpoint. Its `control` may also send the HCI's commands, which go to the device as a whole as class requests
+//! (request type 0x20, request 0); its bulk IN endpoint is polled by `reports`, as a converter's is. The wire is
+//! unchanged.
 //!
 //! 1.5 (000-DRV-0073): `mind::usb::BADGE_AUDIO` names `audio_gw`, which claims audio class interfaces (class 1). On
 //! xHCI a selected setting's isochronous endpoints stream both ways: `isochronous` takes an IN endpoint's packets, as on
