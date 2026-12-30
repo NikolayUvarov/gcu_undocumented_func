@@ -7,6 +7,9 @@
 // window manager, opened with Ctrl+Alt+F5 or from the manager's menu (211-APP-0040, 211-APP-0045, 211-APP-0044).
 extern crate alloc;
 
+// Relink when the requested stack size changes.
+const _: &[u8] = include_bytes!("../linker.ld");
+
 mod bmp;
 mod clients;
 mod clipctl;
