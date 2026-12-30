@@ -11,6 +11,7 @@ import base64
 import calendar
 import cmath
 import codecs
+import collections
 import datetime
 import hashlib
 import io
@@ -722,6 +723,24 @@ def task_rows(vm):
     return {int(m[0]) - BASE: m[1:] for m in re.findall(
         r"^(-?\d+) ([\w-]+) (READY|RUNNING|SLEEPING|EXITED|IPC_WAIT|IRQ_WAIT) (BG|FG) (\d+) (\d+) (\d+) (\d+)(?: CONSOLE=\d)?$", output, re.M)
         if m[1] not in SERVICES}
+
+
+def all_tasks(vm):
+    """The names of `ps`, services and workers too, each as often as it is there (000-APP-0365)."""
+    return collections.Counter(re.findall(r"^-?\d+ (\S+) [A-Z_]+ [BF]G ", vm.command("ps"), re.M))
+
+
+def heap_back(vm, baseline, before):
+    """The kernel's heap is `baseline` again; if not, the message says what else is on: `before` is all_tasks at the
+    baseline. task_rows leaves out the services, so a program of such a name that stayed is seen only here
+    (000-APP-0365, MOB's question about 456 bytes)."""
+    for _ in range(20):
+        used = heap_used(vm)
+        if used == baseline:
+            return
+        time.sleep(.2)
+    now = all_tasks(vm)
+    raise AssertionError(f"The kernel's heap: {baseline} bytes before, {used} now; tasks more: {dict(now - before)}, fewer: {dict(before - now)}; {vm.command('stat memory')}")
 
 
 def task_rows_reaped(vm, seconds=5):
@@ -31631,6 +31650,7 @@ def wm_suite(vm):
     require(vm.command("wintest show W 1"), "W DONE AFTER")
     time.sleep(1.2)  # the broker frees a window within 500 ms of its program's end
     baseline = heap_used(vm)
+    tasks_before = all_tasks(vm)
     windows_re = re.compile(r'\[WM\] WINDOW (\d+) PID (\d+) (TEXT|PIXELS) (\d+)X(\d+) "[^"]*" AT (\d+),(\d+) (\d+)X(\d+)')
     seen = []  # everything wm logged, PIDs as the suites number them
     read = [len(vm.log)]  # how far into the log: lines printed while in the QEMU monitor count too
@@ -33875,11 +33895,7 @@ def wm_suite(vm):
     require(wait("RESUMED.", lines=0).replace("\n", ""), "CLOSE ALL: 3 WINDOWS")
     time.sleep(1); vm.collect(); vm.output = ""
     assert task_rows_reaped(vm) == {}, task_rows(vm)
-    for _ in range(20):
-        if heap_used(vm) == baseline:
-            break
-        time.sleep(.2)
-    assert heap_used(vm) == baseline
+    heap_back(vm, baseline, tasks_before)
     print("PASS: wm: fm, clock and top in windows (text frames and content, the clock's pixels, drawn again at its frame's size); keys to the window in front only; "
           "halves, quarters, maximize, Alt+M and snapping, a title dragged with the mouse, clicks, a double click and the wheel "
           "in fm's window, [⇕] and a snapped title dragged off the edge give the frame back; record -w records the clock's window "
