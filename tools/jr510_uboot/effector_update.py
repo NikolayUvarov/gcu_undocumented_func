@@ -429,31 +429,50 @@ def source_ring(client, boot):
         diagnose(client, boot, failure)
 
 
-def check_source(client, boot, version, slot, via, boot_ring):
+def check_timestamp(raw, *rings):
+    # The handset can remember a newer counter than this boot log shows.
+    pattern = (rb"^\[ *[0-9]+\.[0-9]+\] updater\([0-9]+\) \[UPDATER\] TIMESTAMP VERSION ([0-9]{1,20}) "
+               rb"OF CHANNEL stable FROM system/updater/timestamp, TAKEN BEFORE$")
+    held = max((int(v) for log in rings for v in re.findall(pattern, log, re.M)), default=0)
+    if not held or raw is None:
+        return
+    with zipfile.ZipFile(io.BytesIO(raw)) as bundle:
+        signed, why = release.split_signed(bundle.read("timestamps/stable"))
+        require(signed, why)
+        stamp, why = release.timestamp_from(signed[0], "stable")
+        require(stamp, why)
+    require(stamp["version"] >= held,
+            f"stable timestamp {stamp['version']} below handset {held}, publish from the previous signed timestamp")
+
+
+def check_source(client, boot, version, slot, via, boot_ring, raw=None):
     if boot_ring is not None:
         require(via == "usb" and boot_ring, "a saved boot ring requires USB")
         item = client.call("operations?" + urllib.parse.urlencode({"id": boot_ring}))
         early = client.ring_bytes(item, boot_ring)
-        check_usb_continuity(early, source_ring(client, boot), boot, slot, version)
+        live = source_ring(client, boot)
+        check_usb_continuity(early, live, boot, slot, version)
+        check_timestamp(raw, early, live)
     else:
         before = source_ring(client, boot)
         if via == "usb" and b"[INIT] LAUNCH: MANIFEST" not in before and b"[INIT] JR510" not in before:
             raise ValueError("initial slot messages missing, supply --boot-ring from this confirmed boot")
         check_route(before, via)
         require(current(before, version) == slot, "the phone no longer runs the expected slot")
+        check_timestamp(raw, before)
     if via is not None:
         require(client.ready() == boot, "boot changed while reading logs")
 
 
-def preflight(client, version, slot, via, boot_ring=None):
+def preflight(client, version, slot, via, boot_ring=None, raw=None):
     boot = client.ready()
     if via is not None:
         require(isinstance(boot, str) and boot, "no boot ID for the requested route")
-    check_source(client, boot, version, slot, via, boot_ring)
+    check_source(client, boot, version, slot, via, boot_ring, raw)
     return boot
 
 
-def after_upload(client, boot, version, slot, via, boot_ring=None):
+def after_upload(client, boot, version, slot, via, boot_ring=None, raw=None):
     # A long upload can span a missed radio heartbeat. Only retry the read.
     until = time.monotonic() + 75
     delayed = False
@@ -471,12 +490,12 @@ def after_upload(client, boot, version, slot, via, boot_ring=None):
     if delayed:
         require(time.monotonic() < until, "phone readiness timeout")
     if via is not None:
-        check_source(client, boot, version, slot, via, boot_ring)
+        check_source(client, boot, version, slot, via, boot_ring, raw)
 
 
 def submit(client, raw, version, slot, digest, via=None, boot_ring=None):
     client.submission = None
-    boot = preflight(client, version, slot, via, boot_ring)
+    boot = preflight(client, version, slot, via, boot_ring, raw)
     query = urllib.parse.urlencode({"name": f"mind-poco-c40-{version}.zip", "sha256": digest})
     # Effector already subtracts its reserve, outstanding writes and per-file overhead.
     space = client.call("artifacts?limit=1")
@@ -493,7 +512,7 @@ def submit(client, raw, version, slot, digest, via=None, boot_ring=None):
         raise ValueError("Effector refused the upload (HTTP 507), check available storage again") from None
     require(art["size"] == len(raw) and art["sha256"] == digest and not art["metadata"]["truncated"],
             "uploaded bytes differ")
-    after_upload(client, boot, version, slot, via, boot_ring)
+    after_upload(client, boot, version, slot, via, boot_ring, raw)
     job = dict(agent_id=client.agent, kind="update_agent", artifact_id=art["id"], version=version,
                queue_ttl_seconds=90, timeout_seconds=2000, reason="100005-MOB-0081 POCO signed slot update",
                idempotency_key="poco-" + hashlib.sha256((client.agent + ":" + digest).encode()).hexdigest())
