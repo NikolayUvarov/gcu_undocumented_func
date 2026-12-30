@@ -17,6 +17,8 @@ mod ring;
 mod redirect;
 #[path = "../shell/src/clients.rs"]
 mod clients;
+#[path = "../shell/src/mapp.rs"]
+mod mapp;
 #[path = "../shell/src/domainrun.rs"]
 mod domainrun;
 #[path = "../shell/src/start.rs"]
@@ -167,10 +169,47 @@ fn a_client_gets_the_observing_commands_at_once_and_asks_for_the_others() {
     // file (fm's Enter, 000-APP-0067).
     for line in ["kill 7", "reboot", "reboot -f", "poweroff", "shutdown -f", "stop", "budget 7 5 10", "netrevoke fetch", "netpolicy add allow x", "date set 2026-10-10 12:00",
                  "logs 7", "stat caps 7", "pmap 7", "caps 3", "logger hello", "ping ya.ru", "nslookup ya.ru", "fetch ya.ru /", "https ya.ru",
-                 "msh /diag/quick.msh", "msh ram:x.msh"] { assert_eq!(taken(line), Taken::Asked, "{}", line); }
+                 "msh /diag/quick.msh", "msh ram:x.msh", "run /data/a.mapp", "run ram:A.MAPP --tui"] { assert_eq!(taken(line), Taken::Asked, "{}", line); }
     // The screen's own commands, code typed for msh, programs and statements are refused.
-    for line in ["fg 1", "boot", "keymap ru", "screenshot", "voice on", "msh -c \"print(1)\"", "msh --check x.msh", "msh x.msh a", "msh", "run fm", "fm", "caps", "let x = 1", "clear", "", "kill7", "date 1",
+    for line in ["fg 1", "boot", "keymap ru", "screenshot", "voice on", "msh -c \"print(1)\"", "msh --check x.msh", "msh x.msh a", "msh", "run fm", "run", "run a.elf --tui", "run a.mapp --dir d=data:rw", "run a.mapp --tui b", "run -d 3 a.mapp", "run --tui a.mapp", "run fm a.mapp", "fm", "caps", "let x = 1", "clear", "", "kill7", "date 1",
                  "mode", "mode maintenance on"] { assert_eq!(taken(line), Taken::Refused, "{:?}", line); }
+}
+
+// 105000-APP-0370: a portable package's line for `mindvm`, and what it is lent for it.
+#[test]
+fn a_package_is_lent_what_its_line_names() {
+    use mapp::{from_program, launch, named, Launch};
+    for word in ["a.mapp", "data/x/A.MAPP", "ram:b.mapp"] { assert!(named(word.as_bytes()), "{}", word); }
+    for word in [".mapp", "data/.mapp", "a.mapp/", "mapp", "a.elf", "", "a.mappx"] { assert!(!named(word.as_bytes()), "{:?}", word); }
+    // As the shell makes a path full in `data/work`.
+    let full = |word: &str| if word.contains(':') || word.starts_with('/') { String::from(word) } else { format!("data/work/{}", word) };
+    let of = |path: &str, words: &str| launch(path, words, full);
+    let plain = |args: &str, path: &str| Launch { args: args.into(), path: path.into(), alone: true, store: false };
+    // Nothing named: the package's directory to read, and the package as a name in it.
+    assert_eq!(of("data/work/a.mapp", ""), plain("run a.mapp", "data/work/a.mapp"));
+    assert_eq!(of("a.mapp", "--tui  --fuel 9"), plain("run a.mapp --tui --fuel 9", "a.mapp"));
+    assert_eq!(of("ram:a.mapp", ""), plain("run ram:a.mapp", "ram:a.mapp"));
+    assert_eq!(of("ram:x/y/a.mapp", "--tui"), plain("run ram:a.mapp --tui", "ram:x/y/a.mapp"));
+    // The package's own words after `--` name nothing, whatever they look like.
+    assert_eq!(of("ram:a.mapp", "one -- --dir d=data:rw --store s --ppm x"), plain("run ram:a.mapp one -- --dir d=data:rw --store s --ppm x", "ram:a.mapp"));
+    // The value of an option is no option.
+    assert_eq!(of("ram:a.mapp", "--pubkey --dir --build-key --store"), plain("run ram:a.mapp --pubkey --dir --build-key --store", "ram:a.mapp"));
+    // Directories and files named, made full from the current one: the user's files, and the block store only for `--store`.
+    let got = of("data/work/a.mapp", "--dir docs=docs:ro --dir out=ram:out:rw --dir all=/data --ppm p.ppm --tui");
+    assert_eq!(got, Launch { alone: false, ..plain("run data/work/a.mapp --dir docs=data/work/docs:ro --dir out=ram:out:rw --dir all=/data --ppm data/work/p.ppm --tui", "data/work/a.mapp") });
+    assert_eq!(of("a.mapp", "--aot --aot-cache c.maot"), Launch { alone: false, ..plain("run a.mapp --aot --aot-cache data/work/c.maot", "a.mapp") });
+    assert_eq!(of("a.mapp", "--store one --tui"), Launch { store: true, ..plain("run a.mapp --store one --tui", "a.mapp") });
+    // What is wrong with a line `mindvm` says; it goes there as typed.
+    assert_eq!(of("a.mapp", "--dir docs").args, "run a.mapp --dir docs");
+    assert_eq!(of("a.mapp", "--dir docs=").args, "run a.mapp --dir docs=");
+    assert_eq!(of("a.mapp", "--dir docs=:rw").args, "run a.mapp --dir docs=:rw");
+    assert_eq!(of("a.mapp", "--dir").args, "run a.mapp --dir");
+    assert_eq!(of("a.mapp", "--store").args, "run a.mapp --store");
+    assert_eq!(of("a.mapp", "").lent(), "RUNS IN MINDVM WITH ITS OWN DIRECTORY TO READ, NO BLOCK STORE AND NO NETWORK");
+    assert_eq!(of("a.mapp", "--store s --dir d=d").lent(), "RUNS IN MINDVM WITH THE USER'S FILES FOR WHAT THE LINE NAMES, THE BLOCK STORE AND NO NETWORK");
+    // What fm may ask for: a package by its file, drawn as text or not.
+    for args in ["/a.mapp", "ram:a.mapp --tui", " a.mapp  --tui "] { assert!(from_program(args), "{}", args); }
+    for args in ["", "a", "-a.mapp", "a.mapp --tui x", "a.mapp x", "a.mapp --dir d=data:rw", "mindvm a.mapp"] { assert!(!from_program(args), "{:?}", args); }
 }
 
 #[test]

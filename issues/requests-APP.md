@@ -553,7 +553,7 @@ Taken into [100005-APP-0198](100005-APP-0198-the-screens-safe-areas.md) on 2026-
 
 ## Direct `.mapp` launch convenience in `shell` and `wm`, and `MindApp` (`.ma`) syntax support in `edit`
 
-Numbered on 2026-12-30 as [105000-APP-0370](105000-APP-0370-mapp-packages-started-and-ma-coloured.md).
+Numbered on 2026-12-30 as [105000-APP-0370](../issues-done/105000-APP-0370-mapp-packages-started-and-ma-coloured.done).
 
 ## POCO C40 low charge
 

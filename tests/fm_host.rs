@@ -169,6 +169,11 @@ impl Disk for Mem {
         self.scripts.push(path.into());
         Ok("hi\n".into())
     }
+    fn package(&mut self, path: &str) -> Result<(), String> {
+        if !self.shell { return Err(format!("Type run /{} --tui in the shell", path)); }
+        self.scripts.push(format!("run {}", path));
+        Ok(())
+    }
     fn run(&mut self, path: &str, args: &str) -> Result<Started, String> {
         if path.eq_ignore_ascii_case("nothing") { return Err("NotFound".into()); }
         self.runs.push(path.into()); self.args.push(args.into());
@@ -391,6 +396,18 @@ fn navigation_open_run_and_view() {
     disk.shell = false;
     fm.key(code(KEY_ENTER), &mut disk);
     assert!(!fm.viewing() && fm.notice.as_deref() == Some("Type msh /quick.msh in the shell"), "{:?}", fm.notice);
+    disk.shell = true;
+    // A portable package (105000-APP-0370): the shell starts it in its window; without the shell's commands Enter says how.
+    disk.scripts.clear();
+    disk.add_file("game.MAPP", b"MIND-APP\0");
+    fm.key(ctrl('r'), &mut disk);
+    fm.panels[0].arrange(Some("game.MAPP"));
+    fm.key(code(KEY_ENTER), &mut disk);
+    assert!(!fm.viewing() && disk.scripts == ["run game.MAPP"], "{:?}", disk.scripts);
+    assert_eq!(fm.notice.as_deref(), Some("game.MAPP runs in the shell's window"));
+    disk.shell = false;
+    fm.key(code(KEY_ENTER), &mut disk);
+    assert!(!fm.viewing() && fm.notice.as_deref() == Some("Type run /game.MAPP --tui in the shell"), "{:?}", fm.notice);
     disk.shell = true;
     // A sound and a playlist are play's (268-APP-0259), a name with spaces as it is.
     disk.runs.clear();
