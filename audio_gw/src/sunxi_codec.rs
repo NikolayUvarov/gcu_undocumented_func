@@ -4,6 +4,7 @@
 // stream's position is its channel's current address. Its FIFOs hold 1.3 ms (TX) and 0.33 ms (RX) at 48 kHz, too
 // little for a ring 3 process polled every few milliseconds to feed. Its clocks, resets and analog part (in the PRCM's
 // page, which cannot be lent) are init's, by the writes listed here. Free of libmind, for tests/sunxi_codec_host.rs.
+// The rings and channels serve any pair of FIFOs on such an engine (Front): the A733's I2S4 is sunxi_i2s.rs.
 
 use crate::kept::{Follower, Kept};
 use crate::levels;
@@ -54,6 +55,70 @@ fn tx_free(status: u32) -> u32 { status >> 8 & 0x7FFF }
 fn rx_waiting(status: u32) -> u32 { status >> 8 & 0x3F }
 const TX_ASKS: u32 = 64;
 const RX_ASKS: u32 = 8;
+
+/// A stream's direction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Way { Play, Capture }
+
+/// The FIFOs the DMA engine feeds and empties, by their own registers.
+pub trait Front {
+    /// The channel's configuration word and the FIFO's address, as the DMA engine takes them.
+    fn wiring(&self, way: Way) -> (u32, u32);
+    /// Frames a second.
+    fn rate(&self) -> u32;
+    fn captures(&self) -> bool;
+    /// Both FIFOs set and flushed, neither asking; the playback side takes samples from here on. False: the registers do
+    /// not keep what is written.
+    fn open(&mut self) -> bool;
+    /// The FIFO asks the DMA engine for its samples, or no longer does.
+    fn ask(&mut self, way: Way, on: bool);
+    /// The FIFO emptied while it does not ask.
+    fn flush(&mut self, way: Way);
+    /// The playback FIFO's free words or the capture one's waiting ones, and whether it asks at that.
+    fn level(&mut self, way: Way) -> (u32, bool);
+}
+
+/// The H3/H5 codec's digital part as such a pair, at `base` as the DMA engine sees it.
+pub struct Digital<B: Bus> { bus: B, base: u32, rate: Rate, dac: u32, adc: u32 }
+
+impl<B: Bus> Digital<B> {
+    fn new(bus: B, base: u32, rate: Rate) -> Self {
+        Self { bus, base, rate, dac: rate.code << 29 | FIFO_MODE_LOW | TX_TRIGGER, adc: rate.code << 29 | RX_MODE_LOW | RX_TRIGGER }
+    }
+}
+
+impl<B: Bus> Front for Digital<B> {
+    fn wiring(&self, way: Way) -> (u32, u32) {
+        match way {
+            Way::Play => (sunxi_dma::config(TO_DAC[0], TO_DAC[1]), self.base + DAC_TXDATA as u32),
+            Way::Capture => (sunxi_dma::config(FROM_ADC[0], FROM_ADC[1]), self.base + ADC_RXDATA as u32),
+        }
+    }
+    fn rate(&self) -> u32 { self.rate.hz }
+    fn captures(&self) -> bool { self.rate.capture }
+    fn open(&mut self) -> bool {
+        self.bus.write(DAC_FIFOC, self.dac | FLUSH);
+        if self.bus.read(DAC_FIFOC) & !FLUSH != self.dac { return false; }
+        self.bus.write(DAC_DPC, EN_DAC);
+        if self.rate.capture { self.bus.write(ADC_FIFOC, self.adc | FLUSH); }
+        true
+    }
+    fn ask(&mut self, way: Way, on: bool) {
+        match (way, on) {
+            (Way::Play, on) => self.bus.write(DAC_FIFOC, if on { self.dac | DAC_DRQ } else { self.dac }),
+            (Way::Capture, on) => self.bus.write(ADC_FIFOC, if on { self.adc | EN_AD | ADC_DRQ } else { self.adc }),
+        }
+    }
+    fn flush(&mut self, way: Way) {
+        match way { Way::Play => self.bus.write(DAC_FIFOC, self.dac | FLUSH), Way::Capture => self.bus.write(ADC_FIFOC, self.adc | FLUSH) }
+    }
+    fn level(&mut self, way: Way) -> (u32, bool) {
+        match way {
+            Way::Play => { let free = tx_free(self.bus.read(DAC_FIFOS)); (free, free >= TX_ASKS) }
+            Way::Capture => { let waiting = rx_waiting(self.bus.read(ADC_FIFOS)); (waiting, waiting >= RX_ASKS) }
+        }
+    }
+}
 
 /// A rate: PLL_AUDIO_CTRL_REG's fields (fs = the PLL's 1X output / 512 at code 0) and the DAC_FS and ADFS code.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -204,9 +269,8 @@ fn observe() {
     unsafe { core::arch::asm!("dmb oshld", options(nostack, preserves_flags)) }
 }
 
-pub struct Codec<B: Bus, M: Memory, C: Clock> {
-    codec: B, dma: B, memory: M, clock: C, physical: u32, pub rate: Rate,
-    dac: u32, adc: u32,
+pub struct Codec<F: Front, B: Bus, M: Memory, C: Clock> {
+    front: F, dma: B, memory: M, clock: C, physical: u32,
     // Playback: the next buffer to fill, the buffers queued and not yet played, the buffer the channel is in, the
     // buffers of silence played since the last data.
     head: usize, queued: usize, played: usize, silent: usize, started: bool, tail: Tail,
@@ -217,35 +281,39 @@ pub struct Codec<B: Bus, M: Memory, C: Clock> {
     pub out_factor: u32, pub in_factor: u32,
 }
 
-impl<B: Bus, M: Memory, C: Clock> Codec<B, M, C> {
-    /// The codec at `codec` (`fifo_base` its registers' physical address), the DMA engine at `dma`, the region `memory`
-    /// at `physical`, run at `hz`. Both channels stopped, their lists written, the FIFOs set and flushed, the DAC on.
-    pub fn start(codec: B, dma: B, mut memory: M, physical: u64, fifo_base: u32, clock: C, hz: u32, kept: Kept) -> Result<Self, Fault> {
-        let rate = rate(hz).ok_or(Fault::Rate(hz))?;
+impl<B: Bus, M: Memory, C: Clock> Codec<Digital<B>, B, M, C> {
+    /// The H3/H5 codec at `codec` (`fifo_base` its registers' physical address) run at `hz`; the rest as `over` says.
+    pub fn start(codec: B, dma: B, memory: M, physical: u64, fifo_base: u32, clock: C, hz: u32, kept: Kept) -> Result<Self, Fault> {
+        Self::over(Digital::new(codec, fifo_base, rate(hz).ok_or(Fault::Rate(hz))?), dma, memory, physical, clock, kept)
+    }
+}
+
+impl<F: Front, B: Bus, M: Memory, C: Clock> Codec<F, B, M, C> {
+    /// The FIFOs of `front`, the DMA engine at `dma`, the region `memory` at `physical`: both channels stopped, their
+    /// lists written, the FIFOs set and flushed.
+    pub fn over(front: F, dma: B, mut memory: M, physical: u64, clock: C, kept: Kept) -> Result<Self, Fault> {
         let length = memory.bytes().len();
         if length < DMA_BYTES { return Err(Fault::Region(length)); }
         if physical + DMA_BYTES as u64 > 1 << 32 { return Err(Fault::High(physical)); }
         let physical = physical as u32;
-        let dac = rate.code << 29 | FIFO_MODE_LOW | TX_TRIGGER;
-        let adc = rate.code << 29 | RX_MODE_LOW | RX_TRIGGER;
-        let mut c = Self { codec, dma, memory, clock, physical, rate, dac, adc, head: 0, queued: 0, played: 0, silent: 0, started: false, tail: Tail::default(),
+        let mut c = Self { front, dma, memory, clock, physical, head: 0, queued: 0, played: 0, silent: 0, started: false, tail: Tail::default(),
                            capture: false, follower: Follower::default(), kept, watch: [(0, 0, false); 2], stall: None,
                            out_factor: 1 << 15, in_factor: 1 << 15 };
         // Channels a gateway that ended left running are stopped before their region is written.
         for channel in [PLAYBACK, CAPTURE] { if !channel.stop(&mut c.dma) { return Err(Fault::Busy(channel.0)); } }
         let region = c.memory.bytes();
         region[..DMA_BYTES].fill(0);
-        Channel::ring(region, PLAY_LIST, physical + PLAY_LIST as u32, sunxi_dma::config(TO_DAC[0], TO_DAC[1]), physical, BUFFER_BYTES as u32, BUFFERS, fifo_base + DAC_TXDATA as u32, true);
-        Channel::ring(region, CAPTURE_LIST, physical + CAPTURE_LIST as u32, sunxi_dma::config(FROM_ADC[0], FROM_ADC[1]), physical + CAPTURE_AT as u32, BUFFER_BYTES as u32, CAPTURE_BUFFERS, fifo_base + ADC_RXDATA as u32, false);
+        let ((play, to), (capture, from)) = (c.front.wiring(Way::Play), c.front.wiring(Way::Capture));
+        Channel::ring(region, PLAY_LIST, physical + PLAY_LIST as u32, play, physical, BUFFER_BYTES as u32, BUFFERS, to, true);
+        Channel::ring(region, CAPTURE_LIST, physical + CAPTURE_LIST as u32, capture, physical + CAPTURE_AT as u32, BUFFER_BYTES as u32, CAPTURE_BUFFERS, from, false);
         if !PLAYBACK.aim(&mut c.dma, physical + PLAY_LIST as u32) { return Err(Fault::DmaUnclocked); }
         let gate = c.dma.read(sunxi_dma::AUTO_GATE);
         c.dma.write(sunxi_dma::AUTO_GATE, gate | sunxi_dma::MCLK_ALWAYS);
-        c.codec.write(DAC_FIFOC, dac | FLUSH);
-        if c.codec.read(DAC_FIFOC) & !FLUSH != dac { return Err(Fault::CodecUnclocked); }
-        c.codec.write(DAC_DPC, EN_DAC);
-        if rate.capture { c.codec.write(ADC_FIFOC, adc | FLUSH); }
+        if !c.front.open() { return Err(Fault::CodecUnclocked); }
         Ok(c)
     }
+
+    pub fn rate(&self) -> u32 { self.front.rate() }
 
     /// Whether the DMA engine runs the channels' transfers non-secure, as TF-A's sunxi_security_setup sets them.
     pub fn non_secure(&mut self) -> bool { PLAYBACK.non_secure(&mut self.dma) && CAPTURE.non_secure(&mut self.dma) }
@@ -277,8 +345,8 @@ impl<B: Bus, M: Memory, C: Clock> Codec<B, M, C> {
         if self.started {
             let address = PLAYBACK.source(&mut self.dma);
             if self.watch(0, address) {
-                let free = tx_free(self.codec.read(DAC_FIFOS));
-                self.stall = Some(if free < TX_ASKS { Stall::Dac { free } } else { Stall::PlaybackDma { busy: PLAYBACK.busy(&mut self.dma), free } });
+                let (free, asks) = self.front.level(Way::Play);
+                self.stall = Some(if !asks { Stall::Dac { free } } else { Stall::PlaybackDma { busy: PLAYBACK.busy(&mut self.dma), free } });
             }
             if let Some(now) = self.position(address, 0, BUFFERS) {
                 while self.played != now {
@@ -295,13 +363,13 @@ impl<B: Bus, M: Memory, C: Clock> Codec<B, M, C> {
         if self.capture {
             let address = CAPTURE.destination(&mut self.dma);
             if self.watch(1, address) {
-                let waiting = rx_waiting(self.codec.read(ADC_FIFOS));
-                self.stall = Some(if waiting < RX_ASKS { Stall::Adc { waiting } } else { Stall::CaptureDma { busy: CAPTURE.busy(&mut self.dma), waiting } });
+                let (waiting, asks) = self.front.level(Way::Capture);
+                self.stall = Some(if !asks { Stall::Adc { waiting } } else { Stall::CaptureDma { busy: CAPTURE.busy(&mut self.dma), waiting } });
             }
             if let Some(now) = self.position(address, CAPTURE_AT, CAPTURE_BUFFERS) {
                 observe();
                 let ring = &self.memory.bytes()[CAPTURE_AT..CAPTURE_AT + CAPTURE_BUFFERS * BUFFER_BYTES];
-                let ring_ms = (CAPTURE_BUFFERS * BUFFER_BYTES / 4 * 1000) as u64 / self.rate.hz as u64;
+                let ring_ms = (CAPTURE_BUFFERS * BUFFER_BYTES / 4 * 1000) as u64 / self.front.rate() as u64;
                 self.follower.follow(ring, now, self.clock.now_ms(), ring_ms, &mut self.kept);
             }
         }
@@ -318,9 +386,9 @@ impl<B: Bus, M: Memory, C: Clock> Codec<B, M, C> {
 
     // The playback channel stopped, its FIFO flushed, the ring cleared: the next buffer starts it at the first again.
     fn halt(&mut self) {
-        self.codec.write(DAC_FIFOC, self.dac);
+        self.front.ask(Way::Play, false);
         PLAYBACK.stop(&mut self.dma);
-        self.codec.write(DAC_FIFOC, self.dac | FLUSH);
+        self.front.flush(Way::Play);
         self.memory.bytes()[..CAPTURE_AT].fill(0);
         (self.head, self.queued, self.played, self.silent, self.started, self.tail) = (0, 0, 0, 0, false, Tail::default());
     }
@@ -339,7 +407,7 @@ impl<B: Bus, M: Memory, C: Clock> Codec<B, M, C> {
             publish();
             PLAYBACK.start(&mut self.dma, self.physical + PLAY_LIST as u32);
             self.settle(PLAYBACK, 0, BUFFERS);
-            self.codec.write(DAC_FIFOC, self.dac | DAC_DRQ);
+            self.front.ask(Way::Play, true);
             self.started = true;
             self.watch[0] = (0, self.clock.now_ms(), false);
         }
@@ -371,7 +439,7 @@ impl<B: Bus, M: Memory, C: Clock> Codec<B, M, C> {
 
     /// Queues `ms` of a sine of `hz` (`sine` gives a sample for a phase of 64 a period); the frames queued.
     pub fn tone(&mut self, hz: usize, ms: usize, sine: fn(u32) -> i16) -> usize {
-        let rate = self.rate.hz as usize;
+        let rate = self.front.rate() as usize;
         let frames = rate * ms.min(5000) / 1000;
         let step = (hz.clamp(20, 20_000) as u32) * 64 * 256 / rate as u32;
         let (mut phase, mut done) = (0u32, 0);
@@ -395,13 +463,13 @@ impl<B: Bus, M: Memory, C: Clock> Codec<B, M, C> {
     pub fn reset(&mut self) { if self.started { self.halt(); } }
 
     pub fn record_start(&mut self) -> bool {
-        if !self.rate.capture { return false; }
+        if !self.front.captures() { return false; }
         if self.capture { return true; }
-        self.codec.write(ADC_FIFOC, self.adc | FLUSH);
+        self.front.flush(Way::Capture);
         publish();
         CAPTURE.start(&mut self.dma, self.physical + CAPTURE_LIST as u32);
         self.settle(CAPTURE, CAPTURE_AT, CAPTURE_BUFFERS);
-        self.codec.write(ADC_FIFOC, self.adc | EN_AD | ADC_DRQ);
+        self.front.ask(Way::Capture, true);
         let now = self.clock.now_ms();
         self.kept.start(now);
         self.follower.start(now);
@@ -413,7 +481,7 @@ impl<B: Bus, M: Memory, C: Clock> Codec<B, M, C> {
     pub fn record_stop(&mut self) {
         self.kept.clear();
         if !self.capture { return; }
-        self.codec.write(ADC_FIFOC, self.adc);
+        self.front.ask(Way::Capture, false);
         CAPTURE.stop(&mut self.dma);
         self.capture = false;
     }

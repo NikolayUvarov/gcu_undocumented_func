@@ -1,6 +1,7 @@
 // The Allwinner H3/H5 DMA engine (allwinner,sun8i-h3-dma; H5 manual 4.11) as audio_gw uses it (100004-DRV-0123): one
 // channel a stream, over a list of descriptors closed in a circle, so it runs until it is stopped; the stream's position
-// is the channel's current address. Free of libmind, for the host tests (tests/sunxi_codec_host.rs).
+// is the channel's current address. The A733's engine (allwinner,dma-v106) takes the same descriptors and registers; only
+// its configuration word differs. Free of libmind, for the host tests (tests/sunxi_codec_host.rs, a733_i2s_host.rs).
 
 /// 32-bit registers by byte offset from the start of a block.
 pub trait Bus {
@@ -41,6 +42,12 @@ fn width_code(width: u32) -> u32 { match width { 1 => 0, 2 => 1, 4 => 2, _ => 3 
 /// The configuration word (DMA_CFG_REG's layout): the source in bits 10:0, the destination in bits 26:16.
 pub fn config(source: Side, destination: Side) -> u32 {
     let side = |s: Side| (s.drq & 0x1F) | (s.io as u32) << 5 | burst_code(s.burst) << 6 | width_code(s.width) << 9;
+    side(source) | side(destination) << 16
+}
+
+/// The same word on the A733's engine (allwinner,dma-v106): six bits of DRQ and the IO mode in bit 8, else as above.
+pub fn config_v106(source: Side, destination: Side) -> u32 {
+    let side = |s: Side| (s.drq & 0x3F) | burst_code(s.burst) << 6 | (s.io as u32) << 8 | width_code(s.width) << 9;
     side(source) | side(destination) << 16
 }
 
