@@ -36025,6 +36025,33 @@ def devicetree_suite(args, disk):
     console_channel_check(args, disk, machine)
     headless_board_check(args, disk, machine)
     dma_uncached_check(args, disk, machine)
+    node_keep_check(args, machine)
+
+
+def node_keep_check(args, machine):
+    """100004-KRN-0464: one node's registers kept past READY. An init built to keep the first of virt's empty VirtIO nodes
+    (`node-keep-test`): with the platform privilege NODE_UPDATE answers for any node; once init gave it up, for the kept one
+    alone, and a node past the last is no capability. The plain init keeps none on this board, which its log then says
+    nothing of."""
+    fixture = ROOT / IMAGE / "fixture-init-node-keep.elf"
+    if not fixture.exists():
+        print("SKIP: a node kept past READY (100004-KRN-0464): no such init here (scripts/build_aarch64.sh --fixtures)", flush=True)
+        return
+    with tempfile.TemporaryDirectory(prefix="smoke-node-keep-", dir=ROOT / IMAGE) as temp:
+        image, _, _ = raw_fat_image(Path(temp), replace={"init.elf": str(fixture)})
+        vm = VM(argparse.Namespace(**{**vars(args), "machine": machine, "uboot": None}), image.relative_to(ROOT).as_posix(), raw=True, snapshot=False)
+        try:
+            log = vm.command("dmesg -s init", raw=True, timeout=60)
+            # 0x74726976 is every VirtIO transport's magic; 19 is CAP_KIND_NODE.
+            before = re.search(r"\[INIT\] NODE TEST: NODES (\d+) AND (\d+), BEFORE: Ok\(74726976\) Ok\(74726976\), KEPT Ok\(19\), PAST THE LAST Err\(NotFound\)", log)
+            assert before and before[1] != before[2], log[-3000:]
+            require(log, "[INIT] PLATFORM PRIVILEGE DROPPED")
+            require(log, "[INIT] NODE TEST: AFTER: Ok(74726976) Err(Rights)")
+            assert "KEPT PAST READY FOR RESTARTS" not in log, log[-3000:]
+            print("PASS: one node's registers kept past READY (100004-KRN-0464): NODE_UPDATE answers for the node init kept and "
+                  "refuses its neighbour once the platform privilege is given up; a node past the last gives no capability", flush=True)
+        finally:
+            vm.close()
 
 
 def fdt_with_node(blob, name, props, children=()):

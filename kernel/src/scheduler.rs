@@ -65,7 +65,7 @@ struct Orphan { region: Region, owner: Option<(usize, u64)> }
 struct Flushing { _region: Option<Region>, _held: Option<crate::user_heap::Held>, bytes: usize, owner: Option<(usize, u64)> }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Capability { Endpoint(usize, u8, u16), Memory(usize, usize, u8), Dma(usize, usize), Mmio(usize, usize), IoPorts(u16, u16), Interrupt(u8), Input, Display, Spawn, Reply(usize, u64, u64), Platform, Control, Restart, Observe, Escrow(u8), Firmware, Text(usize, u64), Console(u8) }
+pub enum Capability { Endpoint(usize, u8, u16), Memory(usize, usize, u8), Dma(usize, usize), Mmio(usize, usize), IoPorts(u16, u16), Interrupt(u8), Input, Display, Spawn, Reply(usize, u64, u64), Platform, Control, Restart, Observe, Escrow(u8), Firmware, Text(usize, u64), Console(u8), Node(usize) }
 
 // Task name (for ps and spawn requests); application images are not indexed by a kernel table.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1231,6 +1231,7 @@ impl Scheduler {
                 Self::copy_out(unsafe { core::slice::from_raw_parts(at as *const u8, word(4) as usize) })
             }
             PLATFORM_NODES => Self::copy_out(crate::platform_nodes::table().as_bytes()),
+            PLATFORM_NODE => crate::platform_nodes::table().get(a).map(|_| Capability::Node(a)).ok_or(ERR_NOT_FOUND),
             PLATFORM_NODE_IRQ => {
                 let line = platform::node_line(crate::platform_nodes::table().line(a, b).ok_or(ERR_NOT_FOUND)?).ok_or(ERR_NOT_FOUND)?;
                 if self.console.is_some() && platform::console_line() == Some(line as usize) { return Err(ERR_BUSY); }
@@ -2455,7 +2456,7 @@ impl Scheduler {
                     }
                 }
             }
-            SYSCALL_NODE_UPDATE => if !self.holds(leader, Capability::Platform) { Err(ERR_RIGHTS) } else { self.node_update(request.arg1, request.arg2, request.msg[0] as u32, request.msg[1] as u32) },
+            SYSCALL_NODE_UPDATE => if !self.holds(leader, Capability::Platform) && !self.holds(leader, Capability::Node(request.arg1)) { Err(ERR_RIGHTS) } else { self.node_update(request.arg1, request.arg2, request.msg[0] as u32, request.msg[1] as u32) },
             SYSCALL_BOOT_CONFIRM => if self.holds(leader, Capability::Platform) { Ok(crate::trial::confirm() as usize) } else { Err(ERR_RIGHTS) },
             SYSCALL_FIRMWARE_VARIABLE => if !matches!(self.cap(leader, request.arg1), Some(Capability::Firmware)) { Err(ERR_RIGHTS) } else { self.firmware_variable(leader, ptr, &request) },
             SYSCALL_MEMORY_RESERVE => {
@@ -2725,7 +2726,7 @@ impl Scheduler {
                     Some(Capability::Restart) => (CAP_KIND_RESTART, 0, 0),
                     Some(Capability::Observe) => (CAP_KIND_OBSERVE, 0, 0),
                     Some(Capability::Firmware) => (CAP_KIND_FIRMWARE, 0, 0),
-                    Some(Capability::Console(index)) => (CAP_KIND_CONSOLE, index as usize, 0),
+                    Some(Capability::Console(index)) => (CAP_KIND_CONSOLE, index as usize, 0), Some(Capability::Node(index)) => (CAP_KIND_NODE, index, 0),
                     Some(Capability::Text(_, pid)) => (CAP_KIND_TEXT, pid as usize, 0),
                     Some(Capability::Escrow(kind)) => (CAP_KIND_ESCROW, kind as usize, 0),
                 };

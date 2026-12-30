@@ -88,6 +88,13 @@ The scopes `init` makes for a service's start are made anew at each start. Each 
 ## Where initial distribution ends
 
 The initial distribution ends when `init` logs `[INIT] PLATFORM PRIVILEGE DROPPED` and `[INIT] READY` (after starting `shell`). Before that, `init` keeps 32 MiB of the frame pool for the system band (`MEMORY_RESERVE`, `[INIT] RECOVERY RESERVE 32 MiB`, issue 169: applications cannot take the memory a service restart needs, MC-6.5), mints a **restart** privilege (it can only spawn boot images and services) and drops the platform privilege (slot 2). From then on:
+
+**What `init` keeps for a restart on the Allwinner boards** (100004-KRN-0464). A device that is a node of the tree is stopped and opened by masked writes to its clocks, resets and pins. For these nodes alone `init` asks for a capability before it gives the platform privilege up (`PLATFORM_NODE`), and with it `NODE_UPDATE` writes that node and no other:
+- the clock unit, the pin controller and the system controller for the H616's `sun8i_emac`;
+- the clock unit and the codec's analog part for the H5's codec (`audio_gw`);
+- the clock unit and the system controller for the H616's `sunxi_display`.
+
+Only the nodes of a service that was started or prepared are kept, and `init` names them in its log (`KEPT PAST READY FOR RESTARTS, THE REGISTERS OF: …`). A clock unit's registers reach every device of its board, so this authority is wide; it is narrower than the platform privilege, which could mint any device's capability. No other board has it.
 - `init` restarts services only from the capabilities it handed out at the first start, which it keeps (copies go to each instance);
 - on x86, where the FADT names a fixed-feature power button, `init` keeps the PM1 event blocks' ports and the SCI's line, which it took before the drop and bound to its own endpoint (000-KRN-0216). A press makes it stop the services and write the volumes, as for the updater's restart, and turn the machine off through `REBOOT`; the kernel clears the run's mark there, so the next boot is no safe start;
 - the privileges among them (input, display, spawn, process control, observe) are in escrow (`PRIVILEGE_ESCROW`, issue 170): `init` cannot use them, a service it starts gets the privilege itself; `init` holds no process control and stops services and applications as their ancestor (`TASK_KILL`);

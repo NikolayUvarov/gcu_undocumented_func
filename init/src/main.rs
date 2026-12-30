@@ -60,6 +60,7 @@ mod a733_cpu_clock;
 #[allow(dead_code)]
 mod proxy_mode;
 mod hardware;
+mod node_restart;
 mod reports;
 mod legacy;
 mod nvme_policy;
@@ -955,6 +956,28 @@ impl Init {
         }
         let video0 = ccu::pll_video_khz(node_update(ccu_node, ccu::PLL_VIDEO0, 0, 0)?);
         ccu::tcon_tv_khz(node_update(ccu_node, ccu::TCON_TV0_CLK, 0, 0)?, video0).ok_or(Error::NotFound)
+    }
+
+    // The registers a restart of a started or prepared service writes, asked for while init holds the platform privilege and
+    // kept (100004-KRN-0464): before, `sun8i_emac`, the H5's codec and the H616's screen could not start again after READY.
+    fn keep_restart_nodes(&self) {
+        use node_restart::Unit;
+        let mut kept: [Option<usize>; 4] = [None; 4];
+        let mut said = mind::util::FixedBuf::<96>::new();
+        for name in ["sun8i_emac", "audio_gw", "sunxi_display"] {
+            let opened = match name { "audio_gw" => self.nodes.codec.is_some(), "sunxi_display" => self.nodes.h616_display.iter().all(Option::is_some), _ => true };
+            if !opened || self.plans[service_index(name)].is_none() { continue; }
+            for &unit in node_restart::units(name) {
+                let node = match unit { Unit::Ccu => self.nodes.ccu, Unit::Syscon => self.nodes.syscon, Unit::Pins => self.nodes.pins, Unit::CodecAnalog => self.nodes.codec_analog };
+                let (Some(node), at) = (node, unit as usize) else { continue };
+                if kept[at].is_some() { continue; }
+                match platform::cap(PLATFORM_NODE, node, 0) {
+                    Ok(_) => { kept[at] = Some(node); let _ = core::fmt::Write::write_fmt(&mut said, format_args!(" {:?}", unit)); }
+                    Err(error) => mind::println!("[INIT] {}: {:?} NOT KEPT ({:?}): IT DOES NOT START AGAIN AFTER READY", name, unit, error),
+                }
+            }
+        }
+        if kept.iter().any(Option::is_some) { mind::println!("[INIT] KEPT PAST READY FOR RESTARTS, THE REGISTERS OF:{} (MC-3.12)", said.as_str()); }
     }
 
     // The H5's CIR in DRV's order (100004-KRN-0317): its reset, bus and module clocks in the R_PRCM, PL11's function and
@@ -4008,12 +4031,15 @@ fn boot(info: &'static BootInfo) {
         mind::println!("[INIT] TRIAL BOOT NOT CONFIRMED: {}", why);
     }
     init.npu_identity();
+    init.keep_restart_nodes();
+    #[cfg(feature = "node-keep-test")] let kept = hardware::keep_a_node();
     // The power button (000-KRN-0216): its ports and the SCI taken while the platform privilege allows it.
     let button = power_button();
     match platform::cap(PLATFORM_PRIVILEGE, CAP_KIND_RESTART, 0) {
         Ok(_) => { let _ = ipc::drop_cap(SLOT_DEV0); mind::println!("[INIT] PLATFORM PRIVILEGE DROPPED"); }
         Err(error) => mind::println!("[INIT] KEEPS PLATFORM PRIVILEGE: {:?}", error),
     }
+    #[cfg(feature = "node-keep-test")] hardware::kept_node_test(kept);
     mind::println!("[INIT] READY");
     let ready = mind::time::uptime_ms();
     (init.trial.ready, init.ready) = (ready, Some(ready));
