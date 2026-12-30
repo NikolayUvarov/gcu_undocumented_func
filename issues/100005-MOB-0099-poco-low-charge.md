@@ -49,3 +49,10 @@ low-charge path. Init checks a live reading and the source again before
 PMIC preparation. Unknown supply with valid charge still counts.
 The decision runs without wm. Check the visible warnings, cable
 transitions, failed reads and storage on the handset before closure.
+
+## Review 501a0450f, 2026-12-30
+
+Separate the automatic PMIC attempt from manual requests. A failed
+confirmation before PMIC access starts a fresh observation window.
+The supervisor logs the grace interval. Verify the three visible
+warnings and USB supply changes on the handset before closure.

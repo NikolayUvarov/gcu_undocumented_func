@@ -473,3 +473,27 @@ fn init_rechecks_charge_age_order_and_cable_before_preparing_shutdown() {
     assert!(!critical(40000, 40000, 35000, 1, 3450, false));
     assert!(!critical(40000, 35000, 40001, 1, 3450, false));
 }
+
+#[test]
+fn the_operator_can_ask_again_after_a_held_button_or_an_automatic_attempt() {
+    let mut attempted = false;
+    for automatic in [false, false, true, false, false] {
+        assert!(power::begin_prepare(automatic, &mut attempted));
+    }
+    assert!(attempted);
+    assert!(!power::begin_prepare(true, &mut attempted));
+    assert!(power::begin_prepare(false, &mut attempted));
+}
+
+#[test]
+fn a_failed_recheck_does_not_spend_the_automatic_attempt() {
+    let mut attempted = false;
+    for (sample, external) in [(0, false), (10000, true)] {
+        assert!(!(power::critical(10000, 10000, sample, 2, 3800, external)
+            && power::begin_prepare(true, &mut attempted)));
+    }
+    assert!(!attempted);
+    assert!(power::critical(50000, 50000, 50000, 2, 3800, false));
+    assert!(power::begin_prepare(true, &mut attempted));
+    assert!(!power::begin_prepare(true, &mut attempted));
+}

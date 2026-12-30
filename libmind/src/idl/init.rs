@@ -36,8 +36,8 @@ impl Wire for Error {
 
 /// A boot service: its PID (0 if it does not run), how often init started it, whether it runs or is quarantined
 /// (it failed too often; `run` lifts that), what it holds, and whether it runs an image from data/link/ in place of
-/// its verified boot image (1.6, `replace`). `holds` is cut to 32 bytes since 1.16, so 80 services take the stack
-/// 64 did at 1.15: a client decodes the list on its stack (the shell's `reboot`, 100004-KRN-0315).
+/// its verified boot image (1.6, `replace`). `holds` is cut to 32 bytes since 1.16, clients decode up to 96 entries
+/// on their stack as of 1.18 (the shell's `reboot`, 100004-KRN-0315).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Service { pub name: Text<16>, pub pid: u64, pub starts: u32, pub running: bool, pub quarantined: bool, pub holds: Text<32>, pub replaced: bool }
 impl Wire for Service {
@@ -203,7 +203,7 @@ pub fn run(endpoint: Endpoint, name: &str) -> Result<u64> {
 }
 
 /// The boot services and their further instances in boot order (1.1; up to 32 since issue 205, 64 since 1.2: a
-/// third VirtIO disk made 33, 251-KRN-0031; 80 since 1.16: handoff 45's 58 images and 7 instances made 65,
+/// third VirtIO disk made 33, 251-KRN-0031; 80 at 1.16, 96 at 1.18 for the POCO supervisor,
 /// 100004-KRN-0315).
 pub fn list(endpoint: Endpoint) -> Result<core::result::Result<List<Service, 96>, Error>> {
     let mut buffer = wire::Wiped(Pages::new(8192).ok_or(SysError::NoMemory)?);
@@ -347,7 +347,7 @@ pub fn link_console(endpoint: Endpoint) -> Result<core::result::Result<bool, Err
     Ok(Ok(wire::field(&reply, 0, 16, 1) != 0))
 }
 
-/// Up to 80 since 1.16, as `list` (100004-KRN-0315).
+/// Up to 96 since 1.18, as `list` (100004-KRN-0315).
 pub fn boot_plan(endpoint: Endpoint) -> Result<core::result::Result<List<Planned, 96>, Error>> {
     let mut buffer = wire::Wiped(Pages::new(8192).ok_or(SysError::NoMemory)?);
     let length = {
@@ -446,6 +446,7 @@ pub fn power_off(endpoint: Endpoint, force: bool) -> Result<core::result::Result
 }
 
 /// Only the low-charge supervisor may request this. Init independently checks the sample and supply.
+/// On failed start a new observation window. Stopped means init has already tried the PMIC for low charge.
 pub fn power_off_low_charge(endpoint: Endpoint, sampled_ms: u64) -> Result<core::result::Result<(), Error>> {
     let words = [19 | MAJOR << 8, ((sampled_ms) as usize) << 0];
     let reply = wire::call(endpoint, words, None)?;

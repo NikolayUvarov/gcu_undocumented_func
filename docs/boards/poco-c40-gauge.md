@@ -162,3 +162,15 @@ SPMI PMIC (19) and wm (97). The C clock fixture
 `34656e52e65a049c1710b2ba2b855ccd69f6d8bf40a25047107ddb60a30a256e`.
 The generated IDL check passed. These runs do not establish the actual
 cable bit, gauge or power-off timing on the handset.
+
+### Refused power-off, 2026-12-30
+
+Review 501a0450f identified two latches in 2cb431f87. A refused
+preparation could block the operator for the rest of the boot. A
+failed recheck could silence the supervisor for as long. Now only
+init reserves a single **automatic** attempt at the PMIC call. A
+refused recheck restarts observation with two new readings and
+another grace period. An operator can ask again after a refusal.
+The supply log gives the PON status byte on source changes. This byte
+also exposes Power and Volume Down. Check bit 2 with USB as a device,
+with no cable, and as an OTG host sourcing VBUS.
