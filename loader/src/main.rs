@@ -176,13 +176,18 @@ fn with_manifest<R>(path: &str, app: &Installed, f: impl FnOnce(&apppkg::Manifes
     let manifest = apppkg::verify_prefixed(&signed.as_slice()[..length], &signature, &trusted[..count], APP_ARCH, u64::MAX, None, false).map_err(|e| {
         let mut why = FixedBuf::<96>::new();
         match e {
-            apppkg::Error::Version1 => { let _ = write!(why, "MANIFEST REFUSED ({})", e); }
+            apppkg::Error::Replaced(_) => { let _ = write!(why, "MANIFEST REFUSED ({})", e); }
             other => { let _ = write!(why, "MANIFEST REFUSED ({:?})", other); }
         }
         refused(path, why.as_str())
     })?;
     if manifest.name != app.name.as_str() || manifest.version != app.version { return Err(refused(path, "MANIFEST OF ANOTHER NAME OR VERSION")); }
     f(&manifest)
+}
+
+// Whether a program's note asks for something its file line does not list, in either word (205-UPD-0069), or more memory.
+fn asks_more(line: &apppkg::File, flags: u32, more: u32, memory: u32) -> bool {
+    flags & !line.requests != 0 || more & !line.more != 0 || memory as u64 > line.memory
 }
 
 // The check before an installed program runs: its MANIFEST signed by a key the owner's policy trusts for its name, of
@@ -192,9 +197,7 @@ fn check_installed(path: &str, app: &Installed, image: &[u8], flags: u32, memory
     with_manifest(path, app, |manifest| {
         let line = manifest.files().find(|f| f.path == app.file.as_str()).ok_or_else(|| refused(path, "NOT IN ITS MANIFEST"))?;
         if !line.matches(image) { return Err(refused(path, "NOT AS ITS MANIFEST LISTS IT")); }
-        if flags & !line.requests != 0 || memory as u64 > line.memory { return Err(refused(path, "ASKS FOR MORE THAN ITS MANIFEST LINE")); }
-        // A manifest line carries the first word alone, so an application asks nothing of the second (100005-KRN-0416).
-        if more != 0 { return Err(refused(path, "ASKS IN THE SECOND WORD, WHICH ITS MANIFEST CANNOT CARRY")); }
+        if asks_more(&line, flags, more, memory) { return Err(refused(path, "ASKS FOR MORE THAN ITS MANIFEST LINE")); }
         Ok((manifest.helper_count() > 0, line.sha256))
     })
 }
@@ -395,8 +398,7 @@ fn load_package_helper(owner: u64, cfg: &HelperLaunch, args: &[u8], extra: &[(u8
         if !manifest.has_helper(cfg.app.file.as_str()) { return Err(refused(full.as_str(), "NOT NAMED AS A HELPER IN ITS MANIFEST")); }
         let line = manifest.files().find(|f| f.path == cfg.app.file.as_str()).ok_or_else(|| refused(full.as_str(), "NOT IN ITS MANIFEST"))?;
         if !line.matches(&image.as_slice()[..size]) { return Err(refused(full.as_str(), "NOT AS ITS MANIFEST LISTS IT")); }
-        if flags & !line.requests != 0 || elf_memory as u64 > line.memory { return Err(refused(full.as_str(), "ASKS FOR MORE THAN ITS MANIFEST LINE")); }
-        if more != 0 { return Err(refused(full.as_str(), "ASKS IN THE SECOND WORD, WHICH ITS MANIFEST CANNOT CARRY")); }
+        if asks_more(&line, flags, more, elf_memory) { return Err(refused(full.as_str(), "ASKS FOR MORE THAN ITS MANIFEST LINE")); }
         Ok(line.sha256)
     })?;
     let cap = image.share()?;

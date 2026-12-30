@@ -5162,7 +5162,7 @@ def ended_waits_check(vm):
 
 def package_helpers_check(vm):
     """264-KRN-0358: (1) a non-package boot-disk program calling `loader::begin_helper` is refused with `Rights`; (2) a
-    signed `MIND-APP-MANIFEST 2` package (`pkghelp`) starts its named helper (`worker.elf`), passes an endpoint and
+    signed `MIND-APP-MANIFEST 3` package (`pkghelp`) starts its named helper (`worker.elf`), passes an endpoint and
     read-only memory lease, is refused unlisted/traversal helpers and capabilities it does not hold, charges the
     helper's memory and CPU budget to the caller's own quota, and receives its exit code (42) on a watched endpoint
     without `SLOT_CONTROL`; (3) killing the caller automatically terminates its live charged helper and returns all
@@ -9588,17 +9588,19 @@ def installed_apps_check(args):
     the owner's policy trusting that key for some names. The version `current` names runs, by its short path and its
     versioned one; the loader refuses, logging why, a program with one byte changed, a MANIFEST changed after it was
     signed, a name the policy has no key line for, one whose line names another application, a program that asks for
-    more than its file line says, one that asks in the second word, which a file line cannot carry, one with the older
-    `MINDREQ1` note (100005-KRN-0416), and a version `current` does not name. The names are one letter and the program `m`;
+    more than its file line says in either word of its note, one with the older `MINDREQ1` note (100005-KRN-0416), an
+    earlier manifest format by its name, and a version `current` does not name. The names are one letter and the program `m`;
     `memtest`'s runs by paths longer than a program's name, which the shell's `run` takes up to 63 bytes (750-APP-0109),
-    and a longer one the shell refuses. Not shown: an install by the gateway."""
+    and a longer one the shell refuses. One whose line lists a flag of the second word runs with it: `more::WORKER`, a
+    worker of its own (205-UPD-0069). Not shown: an install by the gateway."""
     import app_package
     arch = "aarch64" if args.arch == "aarch64" else "x86_64"
     program = (ROOT / IMAGE / "memtest.elf").read_bytes()
     public = sign_manifest.public_key(app_package.TEST_SEED)
     # a: trusted, two versions (with helper w); b: one byte changed; c: MANIFEST changed; d: no key line; e: the line names z;
-    # f: more requests; g: a flag of the second word (more::BENCH); h: the older note, MINDREQ1 (100005-KRN-0416);
-    # i: obsolete MIND-APP-MANIFEST 1 refused by name before key lookup (264-UPD-0058; KEYS_MAX = 8).
+    # f: more requests than its line, m in the first word and s in the second; g: more::WORKER, which its line lists
+    # (205-UPD-0069); h: the older note, MINDREQ1 (100005-KRN-0416); i, j: the earlier formats 1 and 2, refused by name
+    # before the key lookup (KEYS_MAX = 8).
     lines = "".join(f"package-key {n} {public.hex()}\n" for n in ("a", "b", "c", "f", "g", "h", "z", "memtest"))
     extra = {"data/effector/policy": f"effector-policy 1\nagent off\n{lines}".encode()}
     with tempfile.TemporaryDirectory(prefix="smoke-apps-", dir=ROOT / IMAGE) as temp:
@@ -9609,7 +9611,7 @@ def installed_apps_check(args):
             if change in ("more", "old"):
                 at = data.index(b"MINDREQ2")
                 if change == "more":
-                    data[at + 16:at + 20] = (1).to_bytes(4, "little")  # more::BENCH
+                    data[at + 16:at + 20] = (4).to_bytes(4, "little")  # more::WORKER
                 else:
                     data[at:at + 8] = b"MINDREQ1"
             (where / "m").write_bytes(bytes(data))
@@ -9617,16 +9619,21 @@ def installed_apps_check(args):
             if name == "a":
                 (where / "w").write_bytes(program)
                 helpers = ("w",)
+            if change == "requests":
+                second = bytearray(program)
+                at = second.index(b"MINDREQ2") + 16
+                second[at:at + 4] = (4).to_bytes(4, "little")
+                (where / "s").write_bytes(second)
             text = app_package.manifest(where, name, version, arch, 0, public, helpers=helpers)
             prefix = app_package.PREFIX
-            if change == "v1":
-                text = text.replace(b"MIND-APP-MANIFEST 2\n", b"MIND-APP-MANIFEST 1\n", 1)
-                prefix = b"MIND application package 1\0"
-            if change == "requests":  # one request fewer on its line than the program makes, signed so
-                flags, memory = sign_manifest.requests(program)
-                line = f"{flags:08x} {memory}\n".encode()
-                assert flags & 0x20 and text.count(line) == 1, (flags, text)
-                text = text.replace(line, f"{flags & ~0x20:08x} {memory}\n".encode())
+            if change in ("v1", "v2"):
+                text = text.replace(b"MIND-APP-MANIFEST 3\n", f"MIND-APP-MANIFEST {change[1]}\n".encode(), 1)
+                prefix = f"MIND application package {change[1]}\0".encode()
+            if change == "requests":  # one request fewer on each line than its program makes, signed so
+                flags, more, memory = sign_manifest.request_words(program)
+                for asked, listed in ((f"{flags:08x} {more:08x} {memory}\n", f"{flags & ~0x20:08x} {more:08x} {memory}\n"), (f"{flags:08x} {more | 4:08x} {memory}\n", f"{flags:08x} {more:08x} {memory}\n")):
+                    assert flags & 0x20 and not more & 4 and text.count(asked.encode()) == 1, (flags, more, text)
+                    text = text.replace(asked.encode(), listed.encode())
             (where / "MANIFEST").write_bytes(text)
             (where / "MANIFEST.SIG").write_bytes(sign_manifest.sign(app_package.TEST_SEED, prefix + text))
             if change == "byte":
@@ -9638,7 +9645,7 @@ def installed_apps_check(args):
                 extra[f"data/apps/{name}/{version}/{path.name}"] = path.read_bytes()
             extra[f"data/apps/{name}/current"] = f"{version}\n".encode()
         package("a", 1); package("a", 2); package("memtest", 1)
-        for name, change in (("b", "byte"), ("c", "manifest"), ("d", None), ("e", None), ("f", "requests"), ("g", "more"), ("h", "old"), ("i", "v1")):
+        for name, change in (("b", "byte"), ("c", "manifest"), ("d", None), ("e", None), ("f", "requests"), ("g", "more"), ("h", "old"), ("i", "v1"), ("j", "v2")):
             package(name, 1, change)
         image, _, _ = raw_fat_image(Path(temp), extra=extra)
         vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False)
@@ -9650,9 +9657,13 @@ def installed_apps_check(args):
             refusals = {"data/apps/a/1/m": "NOT THE CURRENT VERSION", "data/apps/b/m": "NOT AS ITS MANIFEST LISTS IT",
                         "data/apps/c/m": "MANIFEST REFUSED (Signature)", "data/apps/d/m": "MANIFEST REFUSED (Untrusted)",
                         "data/apps/e/m": "MANIFEST REFUSED (Untrusted)", "data/apps/f/m": "ASKS FOR MORE THAN ITS MANIFEST LINE",
-                        "data/apps/g/m": "ASKS IN THE SECOND WORD, WHICH ITS MANIFEST CANNOT CARRY",
+                        "data/apps/f/s": "ASKS FOR MORE THAN ITS MANIFEST LINE",
                         "data/apps/h/m": "A MINDREQ1 NOTE: BUILT BEFORE MINDREQ2, BUILD IT AGAIN",
-                        "data/apps/i/m": "MANIFEST REFUSED (MIND-APP-MANIFEST 1"}
+                        "data/apps/i/m": "MANIFEST REFUSED (MIND-APP-MANIFEST 1", "data/apps/j/m": "MANIFEST REFUSED (MIND-APP-MANIFEST 2"}
+            started = re.search(r"STARTED PID=(\d+)", vm.command("run data/apps/g/m workers 2 &"))
+            assert started, vm.command("dmesg -s loader", raw=True)[-1500:]
+            workers = vm.program_logs(int(started[1]), "[MEMTEST] WORKERS ", tries=60)
+            require_all(workers, "[MEMTEST] WORKER 2 REFUSED Other", "[MEMTEST] WORKERS 1 STARTED, 1 COUNTED 200000 EACH")
             for path in refusals:
                 output = vm.command(f"run {path} naps 300 &")
                 assert "STARTED PID=" not in output, (path, output)
@@ -9668,8 +9679,9 @@ def installed_apps_check(args):
             (Path(tempfile.gettempdir()) / f"mind-core-apps-{args.cpus}cpu.log").write_text(vm.log)
     print("PASS: installed applications (750-KRN-0169): the version data/apps/<name>/current names runs under a key the "
           "owner's policy trusts for its name; one byte of the program changed, its MANIFEST changed after signing, no key "
-          "line for the name, a line naming another application, more requests than its file line, a flag of the second "
-          "word or the older MINDREQ1 note (100005-KRN-0416), another version: not run, the loader's log saying why; the shell's `run` takes an installed application's path up to 63 bytes (750-APP-0109)", flush=True)
+          "line for the name, a line naming another application, more requests than its file line in either word, the older "
+          "MINDREQ1 note (100005-KRN-0416), manifest formats 1 and 2, another version: not run, the loader's log saying why; one "
+          "whose line lists more::WORKER started one worker and was refused a second (205-UPD-0069); the shell's `run` takes an installed application's path up to 63 bytes (750-APP-0109)", flush=True)
 
 
 def services_config_check(args):
@@ -26467,7 +26479,7 @@ def effector_suite(args, disk):
 
 def effector_large_package_check(args):
     """264-UPD-0058: a signed application package larger than 16 MiB (exceeding effector_gw's 16 MiB heap quota), with
-    MIND-APP-MANIFEST 2 and a `helper` line, is streamed through the Effector gateway onto a dedicated `MIND APPS` FAT32
+    MIND-APP-MANIFEST 3 and a `helper` line, is streamed through the Effector gateway onto a dedicated `MIND APPS` FAT32
     data volume (`apps:`) without reading the archive or payload whole into memory, and runs from `apps:` and `data/apps/`;
     a format 1 (`MIND-APP-MANIFEST 1`) archive is refused explicitly naming `MIND-APP-MANIFEST 1`."""
     sys.path.insert(0, str(ROOT / "tests"))
@@ -26510,7 +26522,7 @@ def effector_large_package_check(args):
             f"effector-policy 1\nagent on\nmax-bytes 67108864\npackages on\npackage-key bigapp {public.hex()}\n"
         )
 
-        # Build an 18 MiB (> 16 MiB gateway heap) stored archive with MIND-APP-MANIFEST 2 and `helper worker.elf`.
+        # Build an 18 MiB (> 16 MiB gateway heap) stored archive with MIND-APP-MANIFEST 3 and `helper worker.elf`.
         pkg_dir = temp / "bigpkg"
         pkg_dir.mkdir()
         (pkg_dir / "m.elf").write_bytes(program)
@@ -26586,7 +26598,7 @@ def effector_large_package_check(args):
             until_line(f"EFFECTOR: ACK {cmd_v1} ", 60)
             require(vm.command("dmesg -s effector_gw", raw=True), "MIND-APP-MANIFEST 1")
 
-            # 2) Streamed install of the >18 MiB MIND-APP-MANIFEST 2 package onto apps: without reading it whole.
+            # 2) Streamed install of the >18 MiB MIND-APP-MANIFEST 3 package onto apps: without reading it whole.
             server.publish(archive_bytes, package_id="bigapp-1.zip", bundle=True)
             cmd = server.queue(agent, "deploy", f"mind-package-1:install:bigapp-1.zip:{len(archive_bytes)}:{hashlib.sha256(archive_bytes).hexdigest()}")
             out = until_line(f"EFFECTOR: DEPLOY {cmd} install bigapp-1.zip: ", 300)
@@ -26601,7 +26613,7 @@ def effector_large_package_check(args):
                 assert started, (run_path, vm.command("dmesg -s loader", raw=True)[-1500:])
                 require(vm.program_logs(int(started[1]), "NAPS", tries=60), "[MEMTEST] NAPS")
             assert "PANIC" not in vm.log, vm.log[-2000:]
-            print(f"PASS: large application package (264-UPD-0058): {len(archive_bytes) >> 20} MiB MIND-APP-MANIFEST 2 archive "
+            print(f"PASS: large application package (264-UPD-0058): {len(archive_bytes) >> 20} MiB MIND-APP-MANIFEST 3 archive "
                   "(with helper worker.elf) streamed through effector_gw (16 MiB heap) onto apps: (MIND APPS FAT32 volume), "
                   "verified and run from apps: and data/apps/; MIND-APP-MANIFEST 1 refused naming it", flush=True)
         finally:

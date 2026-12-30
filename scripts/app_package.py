@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Builds, signs and checks a signed application package (750-UPD-0019, 264-UPD-0058).
+"""Builds, signs and checks a signed application package (750-UPD-0019, 264-UPD-0058, 205-UPD-0069).
 
-A package is a directory: the application's files, MANIFEST (format 2: `MIND-APP-MANIFEST 2`, checked by the device's
-`apppkg`, with format 1 refused explicitly per MC-12.4) and MANIFEST.SIG, an Ed25519 signature over
-"MIND application package 2\\0" and MANIFEST's bytes, so it never passes as a boot manifest's or a channel's. The key's
+A package is a directory: the application's files, MANIFEST (format 3: `MIND-APP-MANIFEST 3`, checked by the device's
+`apppkg`, with formats 1 and 2 refused by name, MC-12.4) and MANIFEST.SIG, an Ed25519 signature over
+"MIND application package 3\\0" and MANIFEST's bytes, so it never passes as a boot manifest's or a channel's. The key's
 role is "application": it signs nothing else. Optional `helper <path>` lines after `file` lines name the package's own
 helper programs that 264-KRN-0358 may start; they describe and grant nothing (MC-3.11).
 
@@ -32,16 +32,15 @@ import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from sign_manifest import REQUEST_MAGIC, public_key, requests, sign, verify  # noqa: E402
+from sign_manifest import REQUEST_MAGIC, public_key, request_words, sign, verify  # noqa: E402
 
-FORMAT_LINE = "MIND-APP-MANIFEST 2"
-OBSOLETE_FORMAT_V1 = "MIND-APP-MANIFEST 1"
-PREFIX = b"MIND application package 2\0"
+FORMAT_LINE = "MIND-APP-MANIFEST 3"
+REPLACED = ("MIND-APP-MANIFEST 1", "MIND-APP-MANIFEST 2")
+PREFIX = b"MIND application package 3\0"
 TEST_SEED = hashlib.sha256(b"MIND Core test application key: public, never for a real package").digest()
 MANIFEST_MAX, FILES_MAX, HELPERS_MAX, NAME_MAX, PATH_MAX = 512 * 1024, 4096, 64, 32, 128
 ARCHES = ("x86_64", "aarch64")
 MACHINES = {62: "x86_64", 183: "aarch64"}  # an ELF header's e_machine
-NOTE = b"\5\0\0\0\x14\0\0\0\1\0\0\0MIND\0\0\0\0" + REQUEST_MAGIC  # a request note's head; two words, the memory between them, follow
 ENTRY = b"ABI MISMATCH: PROGRAM"  # what libmind's entry says of another ABI: in every program built with it, asking for something or not
 AGENT_ARCH = {"x86_64": "x64", "aarch64": "arm64"}  # as an Effector agent names them, and so the archive's manifest.json
 NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
@@ -75,10 +74,10 @@ def _file_digest_and_requests(file_path):
             if len(head) < 4096:
                 head.extend(chunk[:4096 - len(head)])
     if head[:4] == b"\x7fELF":
-        flags, memory = requests(file_path.read_bytes())
+        flags, more, memory = request_words(file_path.read_bytes())
     else:
-        flags, memory = 0, 0
-    return size, digest.hexdigest(), flags, memory
+        flags, more, memory = 0, 0, 0
+    return size, digest.hexdigest(), flags, more, memory
 
 
 def program_fault(data, arch):
@@ -98,9 +97,6 @@ def program_fault(data, arch):
         return "built before MINDREQ2, build it again"
     if REQUEST_MAGIC not in data and ENTRY not in data:
         return "not a MIND program: neither libmind's entry (mind::entry!) nor a request note (mind::request!)"
-    note = data.find(NOTE)
-    if note >= 0 and any(data[note + 36:note + 40]):
-        return "it asks in the request note's second word (`more:`), which a package's MANIFEST cannot carry"
     return None
 
 
@@ -140,8 +136,8 @@ def manifest(directory, name, version, arch, system, public, helpers=()):
     for path in paths:
         if not path_ok(path):
             raise ValueError(f"{path}: a path of a-z, 0-9, '.', '_', '-' and '/', at most {PATH_MAX} bytes")
-        size, digest_hex, flags, memory = _file_digest_and_requests(directory / path)
-        lines.append(f"file {path} {size} {digest_hex} {flags:08x} {memory}")
+        size, digest_hex, flags, more, memory = _file_digest_and_requests(directory / path)
+        lines.append(f"file {path} {size} {digest_hex} {flags:08x} {more:08x} {memory}")
     helper_list = sorted(helpers)
     if len(helper_list) > HELPERS_MAX or len(set(helper_list)) != len(helper_list):
         raise ValueError(f"at most {HELPERS_MAX} distinct helpers")
@@ -177,8 +173,8 @@ def check(directory, public, arch=None, system=None):
     if lines[-1] != "" or any(not line or any(not 0x20 <= ord(c) < 0x7F for c in line) for line in lines[:-1]):
         return "MALFORMED: not lines of printable ASCII, each ended by LF"
     lines = lines[:-1]
-    if lines and lines[0] == OBSOLETE_FORMAT_V1:
-        return "UNSUPPORTED VERSION: MIND-APP-MANIFEST 1 (MIND-APP-MANIFEST 2 is required, MC-12.4)"
+    if lines and lines[0] in REPLACED:
+        return f"UNSUPPORTED VERSION: {lines[0]} ({FORMAT_LINE} is required, MC-12.4)"
     header = [FORMAT_LINE, "key ", "name ", "version ", "arch ", "system "]
     if len(lines) < 7 or lines[0] != FORMAT_LINE or any(not lines[i].startswith(header[i]) for i in range(1, 6)):
         return "MALFORMED: the header"
@@ -208,13 +204,13 @@ def check(directory, public, arch=None, system=None):
     file_paths = set()
     for line in file_lines:
         words = line.split(" ")
-        if len(words) != 6 or words[0] != "file" or not path_ok(words[1]) or not DECIMAL.fullmatch(words[2]) or not re.fullmatch(r"[0-9a-f]{64}", words[3]) \
-                or not re.fullmatch(r"[0-9a-f]{8}", words[4]) or not DECIMAL.fullmatch(words[5]) or (previous is not None and previous >= words[1]):
+        if len(words) != 7 or words[0] != "file" or not path_ok(words[1]) or not DECIMAL.fullmatch(words[2]) or not re.fullmatch(r"[0-9a-f]{64}", words[3]) \
+                or not re.fullmatch(r"[0-9a-f]{8} [0-9a-f]{8}", " ".join(words[4:6])) or not DECIMAL.fullmatch(words[6]) or (previous is not None and previous >= words[1]):
             return f"MALFORMED: {line[:60]}"
         previous = words[1]
         file_paths.add(words[1])
         try:
-            size, digest_hex, _, _ = _file_digest_and_requests(directory / words[1])
+            size, digest_hex, *_ = _file_digest_and_requests(directory / words[1])
         except OSError:
             return f"MISSING: {words[1]}"
         if size != int(words[2]) or digest_hex != words[3]:

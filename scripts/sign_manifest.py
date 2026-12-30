@@ -155,9 +155,16 @@ def shipped(volume):
 
 
 def requests(data):
-    """What a program's ELF64 PT_NOTE `.mind_request` asks for (flags, MiB); 0, 0 for anything else (262-KRN-0356, 100005-KRN-0416)."""
+    """The first word and the MiB of `request_words`: what a boot manifest's line carries."""
+    flags, _, memory = request_words(data)
+    return flags, memory
+
+
+def request_words(data):
+    """What a program's ELF64 PT_NOTE `.mind_request` asks for (its two words, MiB); zeros for anything else (262-KRN-0356, 100005-KRN-0416)."""
+    word = lambda note, at: int.from_bytes(note[at:at + 4], "little")
     if data[:7] != b"\x7fELF\x02\x01\x01" or len(data) < 64:
-        return 0, 0
+        return 0, 0, 0
     phoff = int.from_bytes(data[0x20:0x28], "little")
     phentsize = int.from_bytes(data[0x36:0x38], "little")
     phnum = int.from_bytes(data[0x38:0x3A], "little")
@@ -183,11 +190,11 @@ def requests(data):
                 owner = data[noff + cur + 12:noff + cur + 12 + namesz]
                 if owner == b"MIND\0":
                     if ntype != 1 or descsz != 20:
-                        return 0, 0
+                        return 0, 0, 0
                     desc = data[noff + cur + 12 + npad:noff + cur + 12 + npad + 20]
                     if desc[:8] != REQUEST_MAGIC:
-                        return 0, 0
-                    return int.from_bytes(desc[8:12], "little"), int.from_bytes(desc[12:16], "little")
+                        return 0, 0, 0
+                    return word(desc, 8), word(desc, 16), word(desc, 12)
                 cur += step
     if len(data) <= 8 * 1024 * 1024:
         shoff = int.from_bytes(data[0x28:0x30], "little")
@@ -206,11 +213,11 @@ def requests(data):
                 soff, ssz = int.from_bytes(s[0x18:0x20], "little"), int.from_bytes(s[0x20:0x28], "little")
                 sec = data[soff:soff + ssz]
                 if len(sec) == 40 and sec[:17] == b"\x05\x00\x00\x00\x14\x00\x00\x00\x01\x00\x00\x00MIND\0" and sec[20:28] == REQUEST_MAGIC:
-                    return int.from_bytes(sec[28:32], "little"), int.from_bytes(sec[32:36], "little")
+                    return word(sec, 28), word(sec, 36), word(sec, 32)
                 if len(sec) == 20 and sec[:8] == REQUEST_MAGIC:
-                    return int.from_bytes(sec[8:12], "little"), int.from_bytes(sec[12:16], "little")
-                return 0, 0
-    return 0, 0
+                    return word(sec, 8), word(sec, 16), word(sec, 12)
+                return 0, 0, 0
+    return 0, 0, 0
 
 
 def build_inputs():

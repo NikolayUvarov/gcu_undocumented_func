@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tests of the signing tool for application packages (scripts/app_package.py, 750-UPD-0019, 264-UPD-0058): it builds
-apppkg/tests/fixture's MANIFEST (format 2) and MANIFEST.SIG again byte for byte (the device's check, `apppkg`, verifies
-that fixture in its own tests); its checker refuses version 1 with its name, a helper naming a file not in the package,
+apppkg/tests/fixture's MANIFEST (format 3) and MANIFEST.SIG again byte for byte (the device's check, `apppkg`, verifies
+that fixture in its own tests); its checker refuses formats 1 and 2 with their names, a helper naming a file not in the package,
 a changed file, a changed manifest, another key, a signature without the package prefix, another architecture and a
 release too old. The tool signs no package whose programs the device would not run (205-UPD-0068)."""
 import json
@@ -40,7 +40,7 @@ class AppPackage(unittest.TestCase):
             self.assertEqual((pkg / "MANIFEST.SIG").read_bytes(), (FIXTURE / "MANIFEST.SIG").read_bytes())
             self.assertIsNone(ap.check(pkg, PUBLIC, "x86_64", 7))
 
-    def test_version_1_is_refused_with_its_name_and_helpers_are_checked(self):
+    def test_an_earlier_format_is_refused_with_its_name_and_helpers_are_checked(self):
         with tempfile.TemporaryDirectory() as where:
             pkg = self.copy(where)
             (pkg / "bin/worker.elf").write_bytes(b"helper")
@@ -58,12 +58,12 @@ class AppPackage(unittest.TestCase):
             (pkg / "MANIFEST.SIG").write_bytes(sm.sign(ap.TEST_SEED, ap.PREFIX + forged))
             self.assertEqual(ap.check(pkg, PUBLIC), "MISSING HELPER: bin/zzz.elf")
 
-            # Format 1 is refused with its name.
-            v1 = text.replace(b"MIND-APP-MANIFEST 2\n", b"MIND-APP-MANIFEST 1\n", 1)
-            (pkg / "MANIFEST").write_bytes(v1)
-            (pkg / "MANIFEST.SIG").write_bytes(sm.sign(ap.TEST_SEED, b"MIND application package 1\0" + v1))
-            reason = ap.check(pkg, PUBLIC)
-            self.assertIn("MIND-APP-MANIFEST 1", reason)
+            # An earlier format is refused with its name.
+            for old in (b"1", b"2"):
+                before = text.replace(b"MIND-APP-MANIFEST 3\n", b"MIND-APP-MANIFEST " + old + b"\n", 1)
+                (pkg / "MANIFEST").write_bytes(before)
+                (pkg / "MANIFEST.SIG").write_bytes(sm.sign(ap.TEST_SEED, b"MIND application package " + old + b"\0" + before))
+                self.assertEqual(ap.check(pkg, PUBLIC), f"UNSUPPORTED VERSION: MIND-APP-MANIFEST {old.decode()} (MIND-APP-MANIFEST 3 is required, MC-12.4)")
 
     def test_the_checker_refuses_what_the_device_refuses(self):
         with tempfile.TemporaryDirectory() as where:
@@ -107,8 +107,6 @@ class AppPackage(unittest.TestCase):
                  ({"m": linux}, [], "aarch64", "m: a program for another system, which asks for /lib/ld-linux-aarch64.so.1"),
                  ({"m": self.elf(183, note=b"")}, [], "aarch64", "m: not a MIND program: neither"),
                  ({"m": self.elf(183, note=b"ABI MISMATCH: PROGRAM")}, [], "aarch64", None),  # it asks for nothing, as `ping`
-                 ({"m": self.elf(183, note=ap.NOTE + bytes(8) + b"\1\0\0\0")}, [], "aarch64", "m: it asks in the request note's second word"),
-                 ({"m": self.elf(183, note=ap.NOTE + b"\1\0\0\0" * 2 + bytes(4))}, [], "aarch64", None),
                  ({"m": self.elf(183, note=b"MINDREQ1")}, [], "aarch64", "m: built before MINDREQ2, build it again"),
                  ({"m": self.elf(183, bits=1)}, [], "aarch64", "m: not a 64-bit little-endian program"),
                  ({"m": self.elf(40)}, [], "aarch64", "m: built for machine 40"),
@@ -132,6 +130,17 @@ class AppPackage(unittest.TestCase):
                     self.assertIn(f"NOT SIGNED: {reason}", run.stderr)
                     self.assertFalse((Path(where) / "MANIFEST").exists() or (Path(where) / "MANIFEST.SIG").exists())
 
+
+    def test_a_programs_two_request_words_and_its_memory_are_on_its_line(self):
+        words = [bytes((n, 0, 0, 0)) for n in (0x21, 160, 4)]  # the note's order: the first word, the MiB, the second word
+        note = b"\5\0\0\0\x14\0\0\0\1\0\0\0MIND\0\0\0\0" + ap.REQUEST_MAGIC + b"".join(words)
+        header = bytearray(self.elf(183, note=b"")[:120])
+        header[64], header[96:104] = 4, len(note).to_bytes(8, "little")  # its one segment is the note
+        with tempfile.TemporaryDirectory() as where:
+            (Path(where) / "m").write_bytes(bytes(header) + note)
+            line = ap.build(where, "hello", 3, "aarch64", 0, ap.TEST_SEED).decode().splitlines()[6]
+            self.assertEqual(line.split(" ")[4:], ["00000021", "00000004", "160"])
+            self.assertIsNone(ap.check(where, PUBLIC, "aarch64", 0))
 
     def test_the_archive_for_deploy_holds_whole_packages_of_one_version_under_one_key(self):
         with tempfile.TemporaryDirectory() as where:

@@ -60,7 +60,7 @@ python3 mind/scripts/app_package.py build package recorder 1 $ARCH 0
 python3 mind/scripts/app_package.py zip recorder-1.zip package
 ```
 
-- **`build`** writes `MANIFEST` and `MANIFEST.SIG` into the directory. It signs nothing the machine would not run: a program for another architecture, a program for Linux, one without MIND's entry, one that asks for more than a package can carry. A file of that kind that you only carry along is named with `--data PATH`.
+- **`build`** writes `MANIFEST` and `MANIFEST.SIG` into the directory. It signs nothing the machine would not run: a program for another architecture, a program for Linux, or one without MIND's entry. A file of that kind that you only carry along is named with `--data PATH`.
 - **`zip`** makes the archive for the Effector server. Give it one directory for each architecture.
 - **File names** are lower-case: `a-z`, `0-9`, `.`, `_`, `-` and `/`.
 
@@ -126,7 +126,6 @@ The tool, the gateway and the loader each say why. The loader's reasons are in `
 | You see | What it means |
 |---|---|
 | `NOT SIGNED: … asks for /lib/ld-linux-aarch64.so.1` | A Linux program. Build it for `aarch64-unknown-none-softfloat` with `libmind`. |
-| `NOT SIGNED: … second word` | It asks for something a package cannot carry yet, such as a worker (`more::WORKER`). |
 | `refused denied` | The owner's policy has no `packages on`, or no `package-key` for the name. |
 | `refused signature` | Signed with another key than the policy trusts for the name. |
 | `refused digest` | The archive or a file in it changed after it was signed. |

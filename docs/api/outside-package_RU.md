@@ -60,7 +60,7 @@ python3 mind/scripts/app_package.py build package recorder 1 $ARCH 0
 python3 mind/scripts/app_package.py zip recorder-1.zip package
 ```
 
-- **`build`** пишет в каталог `MANIFEST` и `MANIFEST.SIG`. Инструмент не подпишет то, что машина не запустит: программу для другой архитектуры, программу для Linux, программу без входа MIND или ту, что просит больше, чем вмещает пакет. Если такой файл просто едет вместе с вашими, назовите его: `--data PATH`.
+- **`build`** пишет в каталог `MANIFEST` и `MANIFEST.SIG`. Инструмент не подпишет то, что машина не запустит: программу для другой архитектуры, программу для Linux или программу без входа MIND. Если такой файл просто едет вместе с вашими, назовите его: `--data PATH`.
 - **`zip`** делает архив для сервера Effector. Дайте ему по каталогу на каждую архитектуру.
 - **Имена файлов** строчные: `a-z`, `0-9`, `.`, `_`, `-` и `/`.
 
@@ -126,7 +126,6 @@ run data/apps/recorder/recorder.elf 5          в консоли: Esc или Ctr
 | Вы видите | Что это значит |
 |---|---|
 | `NOT SIGNED: … asks for /lib/ld-linux-aarch64.so.1` | Программа для Linux. Соберите её для `aarch64-unknown-none-softfloat` с `libmind`. |
-| `NOT SIGNED: … second word` | Она просит то, чего пакет пока не вмещает, например работника (`more::WORKER`). |
 | `refused denied` | В политике владельца нет `packages on` или нет `package-key` для этого имени. |
 | `refused signature` | Подписано не тем ключом, которому политика верит для этого имени. |
 | `refused digest` | Архив или файл в нём изменился после подписи. |
