@@ -1,6 +1,6 @@
 # 205-KRN-0376 — A device read that survives an abort (aarch64)
 
-**Type:** kernel (aarch64), exceptions · **Owner:** `KRN` · **Priority:** P1 · **Status:** in progress (2026-12-13: made on `claude/205-KRN-0376-a-contained-device-read`) · **Blocked by:** — · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-2.3, MC-12.1
+**Type:** kernel (aarch64), exceptions · **Owner:** `KRN` · **Priority:** P1 · **Status:** in progress (in `main` since 2026-12-13; a board's SError path left) · **Blocked by:** — · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-2.3, MC-12.1
 
 ## Problem
 

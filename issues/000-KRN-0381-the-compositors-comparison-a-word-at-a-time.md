@@ -1,6 +1,6 @@
 # 000-KRN-0381 — The compositor compares a held task's screen a wide word at a time
 
-**Type:** `compositor` · **Owner:** `KRN` · **Priority:** P2 · **Status:** in progress (2026-12-13: made on `claude/000-KRN-0381-compare-a-word-at-a-time`) · **Blocked by:** — · **Main task:** — (for 000-APP-0188) · **Constitution:** MC-5.5, MC-12.1
+**Type:** `compositor` · **Owner:** `KRN` · **Priority:** P2 · **Status:** in progress (in `main` since 2026-12-16; the reef suite's time before and after, and the A733's run left) · **Blocked by:** — · **Main task:** — (for 000-APP-0188) · **Constitution:** MC-5.5, MC-12.1
 
 ## Problem
 

@@ -1,6 +1,6 @@
-# 205-DRV-0167 — A high-speed camera's wide packets on an xHCI: a ring that lasts, and the packets named
+# 205-DRV-0167 — A high-speed camera's wide packets on an xHCI: a ring that lasts, and the packets named — done
 
-**Type:** driver (`usb_host`) · **Owner:** `DRV` · **Priority:** P2 · **Status:** in work (2026-12-30) · **Blocked by:** — · **Roadmap:** H / 205 · **Constitution:** MC-11.4, MC-12.1, MC-12.3
+**Type:** driver (`usb_host`) · **Owner:** `DRV` · **Priority:** P2 · **Status:** done (2026-12-30) · **Blocked by:** — · **Roadmap:** H / 205 · **Constitution:** MC-11.4, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -28,10 +28,18 @@ Two more, found on the board once the ring was longer (images W2 and X, 2026-12-
 ## Acceptance criteria
 
 - [x] Host tests: the packets named for one, two and three a TD and before xHCI 1.0; the TDs of wide and narrow streams, and with a pool that has little left; the spill's bound (`tests/usb_isoch_host.rs`).
-- [ ] The x86 suites `usb`, `usbaudio`, `usbload`, `cameras`.
-- [ ] The aarch64 build.
-- [ ] The A733: 26E0:6203 at 640x480 YUY2 gives frames at the asked rate, its ring dry at most as often as the 512-byte stream's.
+- [x] The x86 suites `usb`, `usbaudio`, `usbload`, `cameras`: PASS on LEG9 at c992dcd3c.
+- [x] The aarch64 build (LEG9, c992dcd3c).
+- [x] The A733: 26E0:6203 at 640x480 YUY2 gives frames at the asked rate, its ring dry at most as often as the 512-byte stream's. Image Y (injected image `e43dc716…`, log `dd66dfec…`): 73 good and 0 broken at 10 a second, 193 and 0 at 30, the ring never dry. The camera gives about 24 a second where 30 are asked, under Ubuntu as well.
+
+## Resolution
+
+All four causes are answered in `usb_host` (`isoch.rs`, `words.rs`, `spill.rs`, `xhci.rs`, `main.rs`). A wide stream has a ring of 4 ms and a spill of 20 ms, names its packets, leaves DMA memory by loads of 32 bytes, and is looked at inside each long take. What was measured on the board is in [a733-usb.md](../hwdocs/a733-usb.md).
+
+Image Y ran 8ff933956. c992dcd3c, after it, holds what image Y's measurement of loads led to (`words.rs` loads 32 bytes), and has run in QEMU only; the image of 205-DRV-0169 carries it to the board. The image also held 205-DRV-0166's follower: an owner and a follower of the camera at 640x480 and 30 a second gave 340 good frames and 1 broken.
+
+Not known: whether the A733's controller minded the missing packet count (cause 2), as it was corrected together with the ring.
 
 ## Related
 
-[205-DRV-0157](205-DRV-0157-the-a733s-usb-cameras-and-microphone.md), [158-DRV-0082](158-DRV-0082-a-stream-for-each-camera.md), 000-DRV-0073 and 000-DRV-0094 (the ring's frames and its spill), 205-DRV-0166 (a second reader, whose board check found this)
+[205-DRV-0157](../issues/205-DRV-0157-the-a733s-usb-cameras-and-microphone.md), [158-DRV-0082](../issues/158-DRV-0082-a-stream-for-each-camera.md), 000-DRV-0073 and 000-DRV-0094 (the ring's frames and its spill), 205-DRV-0166 (a second reader, whose board check found this)

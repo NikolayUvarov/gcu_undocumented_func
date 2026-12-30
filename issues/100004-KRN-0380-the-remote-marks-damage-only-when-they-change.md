@@ -1,6 +1,6 @@
 # 100004-KRN-0380 — The compositor adds the remote marks' box to a frame only when a mark changes
 
-**Type:** `compositor` · **Owner:** `KRN` · **Priority:** P3 · **Status:** in progress (2026-12-13: made on `claude/100004-KRN-0380-marks-damage-on-change`) · **Blocked by:** — · **Roadmap:** H / [100004](100004-two-allwinner-boards-before-the-phone.md) · **Constitution:** MC-5.5, MC-12.1
+**Type:** `compositor` · **Owner:** `KRN` · **Priority:** P3 · **Status:** in progress (in `main` since 2026-12-16; the check in QEMU and the H5's run left) · **Blocked by:** — · **Roadmap:** H / [100004](100004-two-allwinner-boards-before-the-phone.md) · **Constitution:** MC-5.5, MC-12.1
 
 ## Problem
 
