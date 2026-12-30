@@ -17,7 +17,7 @@
 // whose part each screen then shows 1:1, the first included, between that task's frames (1.7, 177-KRN-0274, desk.rs).
 use mind::abi::{pixel_to_device, BootInfo, CAP_KIND_DMA, ERR_TIMEOUT, PIXEL_BGR, PIXEL_BITMASK, PIXEL_RGB, SLOT_MEM};
 use mind::dev::{compositor_pull, compositor_pull_frame, compositor_release, Frame};
-use mind::display::{microphone_center, microphone_or_not, microphone_pixel, placed, remote_center, remote_of, remote_pixel, sampled, screen_name, screen_of, shown, taps_of, Remote, BADGE_FLIP, DRIVER_SCREENS, SLOT_FLIP};
+use mind::display::{allowed, microphone_center, microphone_pixel, placed, remote_center, remote_of, remote_pixel, sampled, screen_name, screen_of, shown, taps_of, Asks, Remote, BADGE_FLIP, DRIVER_SCREENS, SLOT_FLIP};
 use mind::idl::display::{self, Align, DeskError, Error, Fit, Mirror, Mode, PixelFormat, RemoteState, Request, Side};
 use mind::idl::wire;
 use mind::ipc::Endpoint;
@@ -275,6 +275,9 @@ fn mirror(info: &BootInfo, request: Request, call: wire::Call, badge: u16, sende
     }
     let _ = display::reply_mirror_fit(call, Ok(()));
 }
+
+// What a request asks for, as far as its caller's badge narrows it.
+fn asks(request: &Request) -> Asks { match request { Request::Microphone => Asks::Microphone, Request::Remote { .. } => Asks::Remote, _ => Asks::Other } }
 
 // What a request lit: the capture dot, the camera's or the microphone's mark, or a remote mark.
 enum Lit { Capture, Camera, Microphone, Remote(Remote, RemoteState) }
@@ -750,10 +753,11 @@ fn main(info: &'static BootInfo) {
         // Wait for the next frame, answering requests meanwhile (without a service endpoint: just wait).
         match Endpoint::SERVICE.recv_timeout(RECEIVED_CAP, if frame == Frame::Busy { 1 } else { FRAME_MS }) {
             Ok(request) => match display::decode(&request, RECEIVED_CAP) {
-                // The audio gateway's client lights the microphone mark and nothing else; no other lights it (205-KRN-0429).
-                Ok((decoded, call)) if !microphone_or_not(request.badge, matches!(decoded, Request::Microphone)) => {
+                // A client that lights a mark alone: the audio gateway's its microphone, link's the link's; no other client
+                // lights the microphone (205-KRN-0429).
+                Ok((decoded, call)) if !allowed(request.badge, asks(&decoded)) => {
                     tell(&mut microphone_lines, format_args!("[COMPOSITOR] REFUSED: PID {} (BADGE {}) {} (MC-3.1)", request.sender, request.badge,
-                         if matches!(decoded, Request::Microphone) { "HAS NO MICROPHONE MARK" } else { "MAY ONLY LIGHT THE MICROPHONE MARK" }));
+                         if matches!(decoded, Request::Microphone) { "HAS NO MICROPHONE MARK" } else { "MAY ONLY LIGHT ITS OWN MARK" }));
                     if matches!(decoded, Request::Microphone) { let _ = display::reply_microphone(call, Err(Error::Denied)); } else { drop(call); let _ = wire::reject(wire::Reject::Invalid); }
                 }
                 Ok((decoded @ (Request::OfferBuffers { .. } | Request::NextFrame { .. }), call)) =>

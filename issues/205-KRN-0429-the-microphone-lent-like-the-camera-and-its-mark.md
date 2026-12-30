@@ -32,6 +32,7 @@ The camera has both safeguards: its client is lent only to a program that asks f
 
 **2026-12-30: the mark (step 3).** `display.wit` 1.8 has `microphone: func() -> result<_, error>`, last in the interface, as a call's number is its place:
 - **Who may call it:** only the client badged `BADGE_MICROPHONE` (6), which `init` gives `audio_gw` in `SLOT_DISPLAY` while a compositor runs. Any other client gets `denied`, so a lit mark means what it says (stricter than `camera`, which every client may light). The badged client is refused every other call: a service that parses what USB devices send does not see the screen (MC-3.1).
+- **`link`'s client too:** the profile said it lights the link's mark and nothing else, but the compositor served it the screen's copy. It is refused every call but `remote` now. The Effector gateway's client keeps `capture`, which its screenshots need.
 - **What is seen:** an orange microphone at `width - 120` pixels, left of the Effector's mark, for 1.5 s after the last call, on every screen, over a lent desk and in a flipping driver's buffers, as the camera's. On the framebuffer only, so no capture holds it.
 - **What is said:** `MICROPHONE MARK ON: PID n` and `OFF` in the compositor's log, and a refusal with its badge, in a budget of lines of their own.
 

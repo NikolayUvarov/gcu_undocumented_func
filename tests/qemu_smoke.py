@@ -9573,7 +9573,7 @@ def microphone_mark_check(vm):
     assert len(lit) >= 2 and len(unlit) >= 2 and turns >= 2, (len(lit), len(unlit), turns, vm.service_logs("compositor")[-1500:])
     marks = vm.command("dmesg -s compositor", raw=True)
     for line in (r"\[COMPOSITOR\] MICROPHONE MARK ON: PID \d+", r"\[COMPOSITOR\] MICROPHONE MARK OFF",
-                 r"\[COMPOSITOR\] REFUSED: PID \d+ \(BADGE 6\) MAY ONLY LIGHT THE MICROPHONE MARK \(MC-3\.1\)",
+                 r"\[COMPOSITOR\] REFUSED: PID \d+ \(BADGE 6\) MAY ONLY LIGHT ITS OWN MARK \(MC-3\.1\)",
                  r"\[COMPOSITOR\] REFUSED: PID \d+ \(BADGE 2\) HAS NO MICROPHONE MARK \(MC-3\.1\)"):
         assert re.search(line, marks), (line, marks[-2500:])
 

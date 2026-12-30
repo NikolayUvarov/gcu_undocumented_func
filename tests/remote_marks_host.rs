@@ -25,12 +25,14 @@ fn the_marks_keep_fixed_places_left_of_the_camera_mark() {
     assert_eq!(remote_center(Remote::Effector, 50, r).0, 0);
 }
 
-// 205-KRN-0429: the audio gateway's client lights the microphone mark and does nothing else; no other client lights it.
+// 205-KRN-0429: the audio gateway's client lights the microphone mark and link's its remote mark, neither anything else, such
+// as the screen's copy; no other client lights the microphone.
 #[test]
-fn only_the_audio_gateway_lights_the_microphone_and_it_does_nothing_else() {
+fn a_marks_client_lights_its_mark_alone_and_no_other_client_the_microphone() {
     for badge in (0..8).chain([u16::MAX]) {
-        assert_eq!(microphone_or_not(badge, true), badge == BADGE_MICROPHONE, "microphone from badge {badge}");
-        assert_eq!(microphone_or_not(badge, false), badge != BADGE_MICROPHONE, "another call from badge {badge}");
+        assert_eq!(allowed(badge, Asks::Microphone), badge == BADGE_MICROPHONE, "microphone from badge {badge}");
+        assert_eq!(allowed(badge, Asks::Remote), badge != BADGE_MICROPHONE, "remote from badge {badge}, which its mark then decides");
+        assert_eq!(allowed(badge, Asks::Other), badge != BADGE_MICROPHONE && badge != BADGE_REMOTE_LINK, "another call from badge {badge}");
     }
     for other in [BADGE_REMOTE_LINK, BADGE_REMOTE_EFFECTOR, BADGE_SCREEN, BADGE_THIRD_SCREEN, BADGE_FLIP] { assert_ne!(BADGE_MICROPHONE, other); }
 }
