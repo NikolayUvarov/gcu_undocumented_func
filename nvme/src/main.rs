@@ -303,10 +303,10 @@ impl Driver for Nvme {
 mind::entry!(main);
 fn main(_info: &'static BootInfo) {
     let args = mind::process::args_str();
-    // Test build only (read-only-word, the nvme2 suite): stands in for init on the A733 (205-KRN-0350), which gives the first instance the word.
-    #[cfg(feature = "read-only-word")]
-    let args = if args.trim().is_empty() { guard::READ_ONLY } else { args };
     let (instance, mode) = (guard::instance(args), guard::mode(args));
+    // Test build only (read-only-word, the nvme2 suite): stands in for init on the A733 (205-KRN-0350), which gives the first instance the word beside `pci=`.
+    #[cfg(feature = "read-only-word")]
+    let mode = if instance == Some(0) { Mode::Word } else { mode };
     let (tag, writes) = (Tag(instance), mode.writes());
     match instance {
         _ if mode == Mode::Word => mind::println!("{} READ-ONLY BY init's WORD: {} (205-DRV-0137): ONLY IDENTIFY, THE I/O QUEUES' BRING-UP AND READS REACH ITS CONTROLLER; NO WRITE OR FLUSH", tag, guard::READ_ONLY),
