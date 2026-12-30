@@ -49,8 +49,27 @@ mind_posix_needs_refresh() {
     fi
     local rs
     for rs in "${_MIND_REPO_ROOT}"/ports/posix/src/*.rs \
-              "${_MIND_REPO_ROOT}"/ports/toolchain/targets/*-unknown-mind.json; do
+              "${_MIND_REPO_ROOT}"/ports/toolchain/targets/*-unknown-mind.json \
+              "${_MIND_REPO_ROOT}/ports/toolchain/build_sysroot.sh"; do
         if [[ -f "${rs}" && "${rs}" -nt "${staticlib}" ]]; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+mind_libunwind_needs_refresh() {
+    if [[ "${_MIND_IN_BUILD_SYSROOT:-0}" == "1" ]]; then
+        return 1
+    fi
+    local unwind_lib="$1"
+    if [[ ! -f "${unwind_lib}" ]]; then
+        return 0
+    fi
+    local src
+    for src in "${_MIND_REPO_ROOT}"/ports/libunwind/src/*.rs \
+               "${_MIND_REPO_ROOT}"/ports/libunwind/include/*.h; do
+        if [[ -f "${src}" && "${src}" -nt "${unwind_lib}" ]]; then
             return 0
         fi
     done

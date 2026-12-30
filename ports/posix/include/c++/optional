@@ -2,6 +2,7 @@
 #define _MIND_POSIX_CXX_OPTIONAL
 
 #include <cstdlib>
+#include <exception>
 #include <functional>
 #include <memory>
 #include <new>
@@ -9,6 +10,21 @@
 #include <utility>
 
 namespace std {
+
+class bad_optional_access : public exception {
+public:
+    constexpr bad_optional_access() noexcept = default;
+    ~bad_optional_access() noexcept override = default;
+    const char *what() const noexcept override { return "std::bad_optional_access"; }
+};
+
+[[noreturn]] inline void __throw_bad_optional_access() {
+#if defined(__EXCEPTIONS) || defined(__cpp_exceptions)
+    throw bad_optional_access{};
+#else
+    ::abort();
+#endif
+}
 
 struct nullopt_t {
     explicit constexpr nullopt_t(int) {}
@@ -123,15 +139,15 @@ public:
     T &&operator*() && noexcept { return std::move(*_ptr()); }
 
     T &value() & {
-        if (!_engaged) ::abort();
+        if (!_engaged) __throw_bad_optional_access();
         return *_ptr();
     }
     const T &value() const & {
-        if (!_engaged) ::abort();
+        if (!_engaged) __throw_bad_optional_access();
         return *_ptr();
     }
     T &&value() && {
-        if (!_engaged) ::abort();
+        if (!_engaged) __throw_bad_optional_access();
         return std::move(*_ptr());
     }
 

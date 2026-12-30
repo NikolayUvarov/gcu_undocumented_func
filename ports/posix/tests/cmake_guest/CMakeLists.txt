@@ -345,6 +345,9 @@ add_library(guest_skia_check STATIC skia_check.cpp)
 target_compile_options(guest_skia_check PRIVATE -O2 -Wall -Wextra)
 target_link_libraries(guest_skia_check PUBLIC unofficial::skia::skia)
 
+add_library(guest_eh_rtti STATIC eh_rtti_check.cpp)
+target_compile_options(guest_eh_rtti PRIVATE -O2 -Wall -Wextra -fexceptions -frtti)
+
 mind_add_executable(cmkguest main.cpp)
 target_compile_options(cmkguest PRIVATE -O2 -Wall -Wextra)
-target_link_libraries(cmkguest PRIVATE guest_cxx23_fs guest_c11_wide guest_zlib_check guest_png_sqlite guest_codecs_font guest_icu_hb guest_fc_unwind_audio guest_openssl_curl_woff2 guest_skia_check)
+target_link_libraries(cmkguest PRIVATE guest_cxx23_fs guest_c11_wide guest_zlib_check guest_png_sqlite guest_codecs_font guest_icu_hb guest_fc_unwind_audio guest_openssl_curl_woff2 guest_skia_check guest_eh_rtti)

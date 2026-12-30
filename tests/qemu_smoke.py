@@ -24718,6 +24718,11 @@ def posix_check(args, disk):
          str(ROOT / "ports/posix/tests/cxx23_smoke.cpp"), "-o", str(disk / "cxx23.elf")],
         check=True,
     )
+    subprocess.run(
+        [str(ROOT / "ports/toolchain/mind-cxx"), "--arch", args.arch, "-O2", "-fexceptions", "-frtti",
+         str(ROOT / "ports/posix/tests/eh_rtti_smoke.cpp"), "-o", str(disk / "ehrtti.elf")],
+        check=True,
+    )
     with tempfile.TemporaryDirectory(prefix="mind-posix-guest-") as guest_tmp:
         guest_a = Path(guest_tmp) / f"librust_ffi_guest_{args.arch}.a"
         subprocess.run(
@@ -24960,6 +24965,7 @@ def posix_check(args, disk):
         baseline = heap_used(vm)
         require(vm.command("help psmoke"), "C11/POSIX end-to-end test over libmind_posix")
         require(vm.command("help cxx23"), "C++23 runtime & POSIX check over libmind_posix")
+        require(vm.command("help ehrtti"), "DWARF C++23 exceptions & Itanium RTTI verification")
         require(vm.command("help mixffi"), "C++23 STL + Rust mind_std staticlib mixed FFI test")
         require(vm.command("help rstd"), "standalone Rust mind_std POSIX verification program")
         require(vm.command("help cmkguest"), "CMake+Ninja C11 + ZLIB/PNG/SQLite3 + C++23 chrono/streams/filesystem check")
@@ -24983,6 +24989,16 @@ def posix_check(args, disk):
             "CXX23_TCP PASS",
             "CXX23_SMOKE PASS",
             "CXX23_GLOBAL_DTOR magic=c0de2023 PASS",
+        )
+
+        eh_out = vm.command("ehrtti", timeout=90)
+        require_all(
+            eh_out,
+            "EH_MULTIFRAME_LIFO_UNCAUGHT PASS",
+            "EH_POLYMORPHIC_RETHROW PASS",
+            "EH_RTTI_DYNAMIC_CAST_TYPEID PASS",
+            "EH_MT_4THREADS_240THROWS PASS",
+            "EH_RTTI_SMOKE PASS",
         )
 
         require(vm.command("bigcxx", timeout=60), "BIG_CXX23_12MIB PASS")
@@ -25022,6 +25038,7 @@ def posix_check(args, disk):
             "CMAKE_HTTPS_CURL_WOFF2 PASS",
             "CMAKE_CXX23_STREAMS_FS PASS",
             "CMAKE_SKIA_POSIX_EXT PASS",
+            "CMAKE_EH_RTTI PASS",
             "CMAKE_GUEST_SMOKE PASS",
         )
 
