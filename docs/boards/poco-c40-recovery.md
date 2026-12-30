@@ -267,3 +267,80 @@ kept sending heartbeats over the next 12 seconds. Serial SHA-256
 `b620e0fb8ccc62d8587d00b5bf005b231286f25a3c6d37fee7788016f124cc5e`.
 The regression in tests/qemu_smoke.py combines these cases. Neither
 VM simulated the POCO controller or established why the FATs diverged.
+
+### Failure paths, 2026-12-30
+
+At 066901c96 the combined `effector_recovery_reboot_check` on the same
+four-CPU x86-64 setup saw boot 1, then 2, then 3. After `svc stop ata`,
+log collection and a malformed reboot failed with `journal`. A fresh
+native reboot produced boot 3. Removing the policy from the disposable
+VM then gave an explicit refusal and 12 more seconds of heartbeats on
+boot 3. Serial SHA-256
+`348637ac376ca63f163b580fd94a1f293f0910e791c0ca49434532b95766f4c7`.
+
+An additional local run inserted two requests after disk loss on
+boot 2. The first was an hour past expiry. For the second the fixture
+returned HTTP 500 for the acceptance ACK. Neither restarted the guest.
+After 12 seconds the same agent still served a health request. A fresh
+request then succeeded and the final policy refusal was delivered.
+Serial SHA-256
+`6c64bc796fa374e396e545befc85093fe8d3f155bda0f6c1c783880afa1f3f4c`.
+The first run reached the two early refusals but timed out on the
+last denial. An attempted KVM run failed to reach the shell. The
+successful repeat used TCG with the same test deadlines.
+
+The x86 `effector` group at 7b91d0bf0 emitted 22 passes before the
+large package case timed out. Repeating `--cpus 4 --suites effector-packages`
+alone with the same build and 066901c96 test driver passed the 18 MiB
+case. Serial SHA-256
+`74d9e516be7c4df5c93108f85ac045bfb15c12ce861a898aebb47e15c215d66d`.
+This was a focused retry. No complete gate is claimed.
+
+In a temporary checkout of config-server b3f6e88, Go 1.26,
+`GOPROXY=off go test -count=1 -run '^TestReboot' -v .` passed admission,
+return and a local lifecycle refusal case. After an accepted request
+failed on the same boot there was no pending reboot. The failure survived
+a queue reload and a later manual boot. Test output SHA-256
+`99ad3a2cdd329cd1bc1a2ae17930f2dc6a6212d42ff8ac0675f64ea93e342650`.
+The server checkout was discarded. No live service was changed.
+
+### AArch64 guest, 2026-12-30
+
+Effector reserved an acc1 queue for MOB and built 066901c96 with
+`scripts/ci_local.sh --only aarch64 --group '=build (aarch64)'`.
+The focused `effector_recovery_reboot_check` ran with QEMU 8.2.2,
+four CPUs, AAVMF and virtio-blk. Boot 1 became boot 2 normally.
+After `svc stop virtio_blk` the fresh native reboot reached boot 3.
+Init's policy refusal then reached the fixture on that same boot.
+Serial SHA-256
+`8d0bd498d010b19a1ea760a657cf0a3dd359ae70e6ef4e2086423afe8fbbc74c`.
+The disposable workspace was removed after the run. Only the guest
+restarted. This does not exercise the JR510 storage driver.
+
+### Handset branch and production, 2026-12-30
+
+The enrolled SD56 source is separate from the production request.
+All three results below use host tests on LEG9. Each digest covers
+that run's check log.
+
+| Revision | Scope | Result | SHA-256 |
+| --- | --- | --- | --- |
+| 6cfb018a2 | Agent, gateway, power and PMIC preparation | 211 in 17 suites | `7c4def0764749bb699b8827aaab3a37c12ed7a970ee320b1d0db757d638dda15` |
+| 8733bb08e | SD status, stop and inhibit handling | 152 in five suites | `477450ff9f13e710140aaee1cc04e69f830269c2ae230b3a378e55ade5eabd5f` |
+| 2d1f39087 | FAT, cache and installation | 60 in six suites | `c527f4f5e537300c8c6cbd37aa54c9d25d5cabb924b2c0b9cb68450366de4241` |
+
+The SD56 driver now expects CMD25, CMD12, CMD13, CMD18, CMD12 when
+a multi-block read follows a multi-block write. The FAT16/32 test
+device returned success with a bad first sector, including the boot
+203 prefix `c675ff7f54fe37cd`. The bench code reads the first sector
+of every copy before rewriting that sector. Entry 0 must contain the
+media byte and the set reserved bits. The FAT32 high nibble is preserved.
+An invalid head blocks the write, including dirty and clean marks.
+The failure survives flush_open and settle.
+
+A valid entry 0 can accompany wrong data. This check has no coverage
+for other sectors or FAT12. Use the wider KRN-0465 implementation
+(6ea680077) alone when moving to the production VFS. No check here
+determines whether a card, controller, transfer or memory caused the
+wrong bytes on boot 203. The repaired A152 has none of these new
+guards. Installing a new slot still uses the currently running driver.
