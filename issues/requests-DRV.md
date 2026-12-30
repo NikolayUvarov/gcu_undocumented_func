@@ -416,7 +416,7 @@ accept a profile from the cable or grant USB control of the station.
 
 ## A card's status after a write is not read (STO, 2026-12-30)
 
-For [100005-STO-0066](100005-STO-0066-a-mount-says-where-it-found-damage.md) and MOB's request above. **Priority:** P1 · **Constitution:** MC-4.8, MC-12.3
+For [100005-STO-0066](../issues-done/100005-STO-0066-a-mount-says-where-it-found-damage.done) and MOB's request above. **Priority:** P1 · **Constitution:** MC-4.8, MC-12.3
 
 Read from `sunxi_mmc` on `main` 782d19f08b, not run on a card:
 - After CMD25's data the driver sends CMD12. `sdhci.rs` (`run`) checks that a response came and drops its contents. `card::write` checks only the status CMD25 answered before the data.
