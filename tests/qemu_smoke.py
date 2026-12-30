@@ -5149,15 +5149,27 @@ def shared_and_segmented_images_check(vm):
 
 def ended_waits_check(vm):
     """000-KRN-0443: a thread's wait to receive ends with ERR_INVALID when the capability it was made with is revoked or
-    dropped, and its send with ERR_PEER once nobody can receive it."""
+    dropped, and its send with ERR_PEER once nobody can receive it. 000-KRN-0461, what the wait must not do meanwhile: take
+    a message sent after the revocation, or, the endpoint's number given to another program's new endpoint, take a message
+    of that program's or pass it one with a badge of the waiter's choice."""
     base_heap = heap_used(vm)
-    for mode, error in (("revoke", "Invalid"), ("recv", "Invalid"), ("send", "Peer")):
-        vm.send(f"memtest waits {mode}\n")
-        out = vm.expect("MIND> ", timeout=60, after=f"memtest waits {mode}\n")
-        require(out, f"[MEMTEST] WAITS {mode} GONE=true ENDED=Some({error}) IN TIME=true")
+    vm.send("memtest waits revoke\n")
+    out = vm.expect("MIND> ", timeout=60, after="memtest waits revoke\n")
+    require_all(out, "[MEMTEST] WAITS revoke GONE=true TAKEN=false", "[MEMTEST] WAITS revoke ENDED=Some(Invalid) IN TIME=true")
+    for mode, error in (("recv", "Invalid"), ("send", "Peer")):
+        pid = int(re.search(r"STARTED PID=(\d+)", vm.command(f"run memtest waits {mode} &"))[1])
+        log = vm.program_logs(pid, f"WAITS {mode} GONE=")
+        vm.send("memtest waits-peer\n")
+        out = vm.expect("MIND> ", timeout=60, after="memtest waits-peer\n")
+        require(out, "[MEMTEST] WAITS PEER ENDPOINTS=4 RECEIVED=0 TAKEN=0")
+        ended = f"[MEMTEST] WAITS {mode} ENDED="
+        if ended not in log:
+            log += vm.program_logs(pid, ended)
+        require_all(log, f"[MEMTEST] WAITS {mode} GONE=true TAKEN=false", f"{ended}Some({error}) IN TIME=true")
     task_rows_reaped(vm)
     assert heap_used(vm) == base_heap
-    print("PASS: a wait ends with the capability it was made with (000-KRN-0443)", flush=True)
+    print("PASS: a wait ends with the capability it was made with (000-KRN-0443): it takes no message sent after the revocation, and "
+          "none of the program whose endpoint has the number next, nor passes it one (000-KRN-0461)", flush=True)
 
 
 def package_helpers_check(vm):
