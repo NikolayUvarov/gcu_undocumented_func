@@ -1,6 +1,6 @@
 # 205-DRV-0141 — the A733's AIC8800-family Wi-Fi over SDIO
 
-**Type:** driver (a new Wi-Fi driver) · **Owner:** `DRV`, delegated to MOB for the board work and its code (the maintainer's Orange Pi assignment, 2026-12-09; Codex's session until 2026-12-14, the Claude session since 2026-12-16); DRV reviews what touches a shared interface or driver · **Priority:** P2, after USB and Ethernet · **Status:** in progress (2026-12-23: NET's three conditions on wlanfm 1.1 met on the branch, host-tested; 2026-12-19: joined the maintainer's WPA2 network in MIND on the board, DHCP, a ping of the gateway and Effector over Wi-Fi, five bench boots under 205-KRN-0400; both bands from files kept on the board, evening of 2026-12-19; recovery after the access point goes away seen on 2026-12-20) · **Blocked by:** nothing; NET accepted wlanfm 1.1 for both radios on 2026-12-16 and KRN init's part ([205-KRN-0400](205-KRN-0400-init-gives-wlan-the-a733s-aic8800-as-its-fullmac-radio.md)) on 2026-12-20, each with conditions, met below · **Main task:** [205](205-aarch64-boards.md) · **Roadmap:** D, H · **Constitution:** MC-1.5, MC-5.1, MC-11.9, MC-12.1, MC-12.3
+**Type:** driver (a new Wi-Fi driver) · **Owner:** `DRV`, delegated to MOB for the board work and its code (the maintainer's Orange Pi assignment, 2026-12-09; Codex's session until 2026-12-14, the Claude session since 2026-12-16); DRV reviews what touches a shared interface or driver · **Priority:** P2, after USB and Ethernet · **Status:** in progress (2026-12-23: NET's three conditions on wlanfm 1.1 met on the branch, host-tested; 2026-12-19: joined the maintainer's WPA2 network in MIND on the board, DHCP, a ping of the gateway and Effector over Wi-Fi, five bench boots under 205-KRN-0400; both bands from files kept on the board, evening of 2026-12-19; recovery after the access point goes away seen on 2026-12-20) · **Blocked by:** nothing; NET accepted wlanfm 1.1 for both radios on 2026-12-16 and KRN init's part ([205-KRN-0400](../issues-done/205-KRN-0400-init-gives-wlan-the-a733s-aic8800-as-its-fullmac-radio.done)) on 2026-12-20, each with conditions, met below · **Main task:** [205](205-aarch64-boards.md) · **Roadmap:** D, H · **Constitution:** MC-1.5, MC-5.1, MC-11.9, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -497,6 +497,13 @@ named what this branch still lacked in section 3 of `MOB/2026-12-20T1525Z-KRN-NE
 - another and the same BSS indicated while joined, and another during the exchange.
 
 **Not seen on the board:** the changed driver has not run there, and this firmware has not been seen to roam.
+
+## The A733 on `main`, 2026-12-30
+
+The round, its images and its limits: [the board's record](../docs/boards/orangepi4pro-a733-bringup.md#the-round-of-2026-12-30-main-on-the-board).
+
+- The driver in `main` starts, scans and joins both bands. At 2.4 GHz it held the link for 17 minutes with 205 of 205 gateway pings over Wi-Fi and three group rekeys (image T).
+- At 5 GHz the access point sat on channel 52, a radar channel, where the driver only listens for one dwell of about 115 ms a scan. It was heard in every other scan, held the join for 28 s and then left the air. Whether a second dwell on the listen-only channels would hear such a network each time was not tried.
 
 ## Related
 
