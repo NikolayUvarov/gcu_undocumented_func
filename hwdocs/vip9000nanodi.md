@@ -8,7 +8,7 @@ Records: issues 178-KRN-0341, 178-DRV-0154, 178-DRV-0155, 178-MOB-0024.
 **Scope of every fact below** unless it says otherwise:
 
 - Orange Pi 4 Pro (Allwinner A733), MIND booted by a warm reboot from Ubuntu with the firmware's clocks;
-- the NPU polled (SPI 65 is not lent by the kernel in these builds), its MMU off, physical addresses below 4 GiB;
+- the NPU polled (SPI 65 is not lent by the kernel in these builds), its MMU off (on since 2026-12-30, with the same results: below), physical addresses below 4 GiB;
 - bench images of `claude/205-MOB-0023-a733-npu-bench-1216`, logs taken over the effector485 cable, 2026-12-16 (boots 12–15: MIND's ring through Effector's `collect_logs`; the cable received nothing, and since 2026-12-17 it is off the board).
 
 These are observations on one board, not proofs (MC-12.1, 12.2).
@@ -54,6 +54,19 @@ These are observations on one board, not proofs (MC-12.1, 12.2).
   - pooling field 2 (boot 7).
 
 - **The interrupt, SPI 65** (2026-12-19, boot 17, ring `3048c6d7…`; 178-KRN-0341 part B, 205-KRN-0398): lent through the A733's wakeupgen bridge, it fires at the job's end event. Waiting on it, submit to event for the first job was least 41 µs, median 186 µs and most 2535 µs (20 jobs). Polling every 1 ms gave least 1013 µs and median 1014 µs.
+
+## Its MMU (2026-12-30, image AC, rings `76df2e48…` and `7eead57d…`; 178-DRV-0154)
+
+Formats from vipcore (`memory/vip_drv_mmu.c`, `vip_drv_hardware.c`, `vip_drv_debug.c` at linux-orangepi 3de7a14a, MIT), each used on the board as written here; the hwdb row has `mmu_pd_mode` 1 and 32-bit device addresses.
+
+- **Directory:** 256 words in a 4 KiB-aligned page, one for each 16 MiB: the table's physical address, bit 0 present, bits 2–3 the page size (0: 4 KiB; vipcore also has 64 KiB, 1 MiB and 16 MiB, not tried).
+- **Table:** 4096 words (16 KiB) of 4 KiB pages: the page's physical address, bits 4–11 its bits 32–39 (not tried), bit 2 writable, bit 1 a fault when refused, bit 0 present. An absent entry is 2 in both.
+- **On:** +0x3b4 = (directory >> 12) << 4 | 1, then +0x388 = 0x21. Read back: 0x21. A soft reset turns it off.
+- **Flush of the translations,** run once after each switch on: 0x08010061 0xffffff7f, 0x08010e02 0x30000701, 0x48000000 0x30000701, END. It raises no event; the core is idle after it.
+- **All device addresses go through it:** the command stream, descriptors, coefficients, inputs and outputs. The on-chip SRAM offsets in a descriptor do not: no page was mapped for them, and the jobs that use them ran.
+- **No read past what a job names was seen:** the pages before the pool and after the job's part were absent, and none of the check's jobs faulted. vipcore puts a dummy page on each side of a mapping; these jobs did not need one.
+- **A refused access** raises bit 30 of the acknowledge register; +0x384 says why, four bits a unit (1 no table, 2 no page, 3 a write to a page only read; vipcore's names), +0x380 where. Seen: 2 for a read and for a write of an absent page, 3 for a write to a read-only page, each with the first address of the region the job named. Nothing was written. The soft reset takes the core out of it.
+- **Cost:** about 8 µs a job (median 29–30 µs from submit to event in four runs, against 21–22 µs in four of the five runs without it and 46 µs in one).
 
 ## The NN descriptor as this core reads it (Mesa's `etna_nn_params`, 34 words)
 

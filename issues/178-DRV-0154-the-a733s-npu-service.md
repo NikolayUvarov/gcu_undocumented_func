@@ -1,6 +1,6 @@
 # 178-DRV-0154 — the A733's NPU service: front end, page-descriptor MMU, one job, timeout and reset
 
-**Type:** driver (a new ring-3 service) · **Owner:** `DRV` (the A733's Claude session) · **Priority:** P1 · **Status:** in progress (2026-12-30: jobs by interrupt, the timeout's reset and restarts shown on the board from `main`'s service; the MMU tables' model test is open) · **Blocked by:** — · **Main task:** [178](178-models-on-every-accelerator.md) step 6 · **Roadmap:** A, G, H · **Constitution:** MC-1.5, MC-5.1, MC-6.1, MC-12.1, MC-12.3
+**Type:** driver (a new ring-3 service) · **Owner:** `DRV` (the A733's Claude session) · **Priority:** P1 · **Status:** in progress (2026-12-30: every criterion met on the branch, the NPU behind its own page tables shown on the board; the whole aarch64 build and the suites are left) · **Blocked by:** — · **Main task:** [178](178-models-on-every-accelerator.md) step 6 · **Roadmap:** A, G, H · **Constitution:** MC-1.5, MC-5.1, MC-6.1, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -22,7 +22,7 @@
 
 ## Acceptance criteria
 
-- [ ] The model tests above pass. The aarch64 build passes.
+- [ ] The model tests above pass (2026-12-30: all of plan item 4's, the MMU tables among them). The aarch64 build passes (`a733_npu` and `init` so far).
 - [x] On the board (MC-12.1): a job completes by interrupt, a forced timeout resets the core, and the next job completes. No late result is accepted (the board's runs of 2026-12-30, below; a late event is refused in the model test, and none came on the board).
 - [ ] Nothing is claimed for another board or configuration.
 
@@ -875,3 +875,36 @@ The service as it is in `main` since 13f6ae31f, on two images of the day (U: `ma
 - **By interrupt:** submit to event with the line, 20 jobs each: least 20–21 µs, median 21–46 µs, most 43–145 µs. Polled at 1 ms: median 1015–1054 µs.
 - **The timeout:** a stream that never ends was reset after 20.8 ms, and the job after it gave identical outputs.
 - **int16 affine:** 3072 of 3072 exact against the simulation; at most 0.00250 (8-bit weights) and 0.00010 (16-bit) from float64, the bound 0.01.
+
+## The NPU behind its own page tables, 2026-12-30
+
+Plan item 4's last case, and more than a model: the service now runs every job with the core's MMU on.
+
+**What it does** (`a733_npu/src/mmu.rs`, `fe.rs`):
+- The service writes the core's page tables into its pool, past the job's 64 KiB: a directory of 256 sections of 16 MiB, then tables of 4096 pages of 4 KiB. `init`'s pool for `a733_npu` grows from 64 to 104 KiB for them (0x1a000).
+- A page the core may reach is at its physical address. The first 16 KiB (commands, descriptors, coefficients) are only read; the next 48 KiB (inputs, outputs, the guard) are written too; the page with the flush stream is only read. **Every other entry is absent and marked a fault, the tables' own pages among them.**
+- The core's `init` writes the directory's page into the page descriptor register (+0x3b4), turns the MMU on (+0x388 = 0x21), runs vipcore's flush of the translations and requires the core idle. A soft reset turns the MMU off, so `init` follows each.
+- **No job starts with the MMU off:** the submit reads +0x388 and refuses (`Unconfined`). A core that does not take the tables, or tables that cannot describe the pool, leave the service `unavailable`.
+- A fault keeps its status (+0x384) and address (+0x380), read before the reset.
+
+**Sources:** vipcore's `memory/vip_drv_mmu.c` (SHA-256 `4f6cd970…`), `vip_drv_mmu.h` (`970d1cc4…`), `vip_drv_hardware.c` (`c02d81df…`) and `vip_drv_debug.c` (`825db748…`) at linux-orangepi 3de7a14a, taken under MIT. Linux's etnaviv (v6.12, GPL-2.0) was read, not copied, for one fact that vipcore leaves open: an absent directory entry is written 2 (a fault), where vipcore leaves 0.
+
+**Model tests:**
+- `tests/a733_npu_mmu_host.rs` (4 tests) walks every entry of the directory and of each table: what is reached is the pages given, at their own addresses and with their rights, and nothing else, for the board's pool and for pools whose job part or tables cross a section. Pools off a page, above 4 GiB, or that would give the core the tables are refused with nothing written.
+- The model core (`tests/a733_npu_model.rs`) translates every byte it reads or writes by those tables, so the board check and the client's jobs run through them there too.
+- `tests/a733_npu_fe_host.rs`: `init`'s exact register sequence, no submit with the MMU off, the fault's status and address.
+
+**On the board** (Orange Pi 4 Pro, image AC, bench fc7b06fc9 = this branch at 0f24e9bca with bench-only lines; a warm reboot from Ubuntu, the firmware's clocks, 15:10–15:13 UTC; rings `76df2e48…` and `7eead57d…`):
+- **Four whole checks** (the first start, a restart when idle, a restart in the middle of a check, a kill in the middle of a check), each `TEST COMPLETE: FIRST JOB PASS, SHAPES 13/13, CONFINED 3/3, TIMEOUT RESET true, AFTER THE RESET true`. The shapes, addition, fully connected, bands and int16 jobs gave the same exact results as with the MMU off.
+- **Three jobs aimed past the core's pages, each stopped by the MMU** in all four checks, with an interrupt, 316–355 µs from the submit to the end of the reset, and nothing changed outside the job's own output region:
+
+  | The job | Status | Address |
+  |---|---|---|
+  | Output in the page tables (+0x12000) | 2, no page | 0xef312000 |
+  | Output over a page only read (+0x3000) | 3, a write violation | 0xef303000 |
+  | Input in the page tables (+0x12000) | 2, no page | 0xef312000 |
+
+- **Its cost:** submit to event with the line, 20 jobs each: median 29–30 µs, least 29 µs; without the MMU (images U and V of the same day) median 21–46 µs, least 20–21 µs. About 8 µs a job of this size.
+- The pool, the capabilities and the free memory were the same after each restart. The board was back in Ubuntu and restored (p3, GPT and EFI files as before) at 15:14 UTC.
+
+**What it does not give.** `a733_npu` holds the core's registers and writes the tables, so it could turn the MMU off or give the core any page: the service stays in the TCB for memory. The tables bound what the core does with a job that is wrong, not what the service may do. Nothing is claimed for another board, or for an attack through the NPU.
