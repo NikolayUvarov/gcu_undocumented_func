@@ -41,7 +41,7 @@
   - `get https://…` and `download` reach their server;
   - a wrong pin is still refused;
   - the proxy refusing the host gives the client `denied`;
-  - `effector` connects directly.
+  - `effector` connects directly: the `effector` suite with the mode on is [104000-EFF-0041](104000-EFF-0041-the-agent-stays-direct-in-the-proxy-only-mode.md)'s criterion, checked there.
 - [ ] **With the mode off,** the suites pass as on `main` before this task.
 - [ ] **The documentation** says what goes through the proxy and what the proxy sees: the name and the port, not what TLS carries.
 

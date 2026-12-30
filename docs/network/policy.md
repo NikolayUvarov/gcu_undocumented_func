@@ -115,7 +115,7 @@ One line makes every program but a named proxy and the Effector agent reach the 
 - **The grant says where the proxy is.** `grant-proxy` (`idl/socket.wit` 2.15) gives 127.0.0.1 and PORT to a grant through the proxy, and none to any other: outside the mode, to the proxy's own and to `effector`'s. The broker registers it with the grant's rules (`policy-proxy`), so no other file names the proxy.
 - **How the clients get there** (104000-NET-0123):
   - **Names:** `resolve` answers address 0 to a grant that has a proxy, with nothing sent (`socket.wit` 2.18): the proxy looks the name up.
-  - **TLS:** `tls` asks the flow lent to it for its proxy, sends it `CONNECT name:port` and runs the handshake through the tunnel, within the call's timeout (`tls.wit` 2.2). A client over `tls` needs no change. What is checked of the server is checked end to end: its chain, its name, its pins.
+  - **TLS:** `tls` asks the flow lent to it for its proxy, sends it `CONNECT name:port` and runs the handshake through the tunnel, within the call's timeout (`tls.wit` 2.2). A client over `tls` needs no change. The updater is one; it says once a check `[UPDATER] FETCHING THROUGH THE PROXY 127.0.0.1:PORT` (104000-UPD-0059). What is checked of the server is checked end to end: its chain, its name, its pins.
   - **Plain HTTP:** a client connects where `mind::proxy::way` says, and `mind::http` then names the whole URL in its request. `download` does; the others are asked of their tracks.
   - **A refusal** by the proxy is `denied`, with the proxy's status line in `tls`'s log: `mind.test NOT REACHED THROUGH THE PROXY: HTTP/1.1 403 Forbidden`. A connection that went through says `VERIFIED THROUGH THE PROXY`.
   - **What the proxy sees:** of a TLS connection the server's name and port, how many bytes go each way and when, not what TLS carries. Of a plain request, all of it.
@@ -130,7 +130,7 @@ One line makes every program but a named proxy and the Effector agent reach the 
   - host tests of the rule (`tests/netpolicy_mode_host.rs`): each kind of line with the mode on and off, the proxy's and `effector`'s lines, a second line, a listening line on the proxy's port, the grants turning it on ends, and who may ask;
   - in QEMU, x86 and aarch64, 4 CPUs, the `net` suite's `proxy_only_check`: the mode, and what it refuses;
   - host tests of the way through the proxy: `tests/tls_tunnel_host.rs` (the `CONNECT` request, and answers whole, a byte at a time, cut short, refused, too long and none of HTTP's), `tests/http_host.rs` (`the_request_to_a_proxy`);
-  - in QEMU, the `tls` suite's `proxied_clients_check`, with `unred` as the proxy.
+  - in QEMU, with `unred` as the proxy: the `tls` suite's `proxied_clients_check`, and an update fetched through it and refused by it (`updateproxied`, in the `updater` suite).
 - Not on a machine (MC-12.1).
 
 ### The time servers
