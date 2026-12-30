@@ -537,3 +537,11 @@ Numbered on 2026-12-30 as [105000-APP-0370](../issues-done/105000-APP-0370-mapp-
 ## POCO C40 low charge
 
 Numbered on 2026-12-30 as [100005-APP-0369](100005-APP-0369-low-charge-shown-in-wm.md). `wm` warns at 10, 5 and 3 % and shows no countdown, as it is not told of the turning off. Kept as a heading because [100005-MOB-0099](100005-MOB-0099-poco-low-charge.md) links to it.
+Preserve the camera cutout and compositor marks. No shutdown authority in wm.
+
+## 2026-12-31 — MOB, native launcher and touch keys
+
+Please review [100005-MOB-0101](100005-MOB-0101-poco-touch.md), prepared on
+a separate branch at the maintainer's request. Check the intersection of
+the keyboard and window damage, focus, menu navigation, and opt-in image
+hints. SD56 slot and pin checks are for the test handset only.
