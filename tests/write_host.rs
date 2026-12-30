@@ -97,6 +97,8 @@ mod random;
 mod settled;
 #[path = "../write/src/tables.rs"]
 mod tables;
+#[path = "../write/src/walls.rs"]
+mod walls;
 #[path = "../write/src/writing.rs"]
 mod writing;
 

@@ -50,6 +50,7 @@ pub enum Thing {
     /** The place of a comment that no words have. */ Spot(Id),
     /** What was done to words, or to a paragraph's end, and is not settled yet. */ Change(Change),
     /** How a table is spread out. */ Spread(Spread),
+    /** How a cell looks that is not as `write` shows it otherwise. */ Walls(crate::walls::Walls),
     /** The page's number, or how many pages there are. */ Count(Count),
     /** The number that the next one of a series of captions has, by the word they have (`series`). */ Nth { of: String, is: u32 },
     /** What is said of the paragraph with a name; `is`: what that is now, nothing for a page (`refers`). */ Refer { to: String, by: By, is: String },
@@ -136,7 +137,7 @@ pub struct Item { pub list: Id, pub item: Id, /** The number of the list's first
 
 /// A cell of a table; `down` and `across`: how many rows and columns it takes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Cell { pub table: Id, pub row: u32, pub column: u16, pub down: u16, pub across: u16, pub head: bool, pub align: Align, /** What its file says of its row and of itself: a `Thing::Style`. */ pub face: Id, /** How its table is spread out, the same in all cells: a `Thing::Spread`, or as its words need. */ pub spread: Id }
+pub struct Cell { pub table: Id, pub row: u32, pub column: u16, pub down: u16, pub across: u16, pub head: bool, pub align: Align, /** What its file says of its row and of itself: a `Thing::Style`. */ pub face: Id, /** How its table is spread out, the same in all cells: a `Thing::Spread`, or as its words need. */ pub spread: Id, /** How it looks: a `Thing::Walls`, or as usual. */ pub walls: Id }
 
 /// A container.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -358,6 +359,8 @@ impl Document {
     pub fn change(&self, id: Id) -> Option<&Change> { match self.get(id) { Some(Thing::Change(change)) if id != 0 => Some(change), _ => None } }
     /// How a table is spread out whose cells have this number.
     pub fn spread(&self, id: Id) -> Option<&Spread> { match self.get(id) { Some(Thing::Spread(spread)) if id != 0 => Some(spread), _ => None } }
+    /// How a cell looks that has this number.
+    pub fn walls(&self, id: Id) -> crate::walls::Walls { match self.get(id) { Some(Thing::Walls(walls)) if id != 0 => *walls, _ => crate::walls::Walls::default() } }
     /// The number for a table that is spread out so.
     pub fn spreads(&mut self, spread: Spread) -> Id {
         if spread == Spread::default() { return 0; }
@@ -441,7 +444,7 @@ impl Document {
             (Frame::Note(a), Frame::Note(b)) => self.get(a) == other.get(b),
             (Frame::End(a), Frame::End(b)) => a == b,
             (Frame::Item(a), Frame::Item(b)) => pairs.met(a.list, b.list) && pairs.met(a.item, b.item) && (a.from, a.loose, a.ticked) == (b.from, b.loose, b.ticked),
-            (Frame::Cell(a), Frame::Cell(b)) => pairs.met(a.table, b.table) && Cell { table: 0, face: 0, spread: 0, align: Align::Own, ..a } == Cell { table: 0, face: 0, spread: 0, align: Align::Own, ..b } && (a.spread == 0 && b.spread == 0 || self.spread(a.spread).unwrap_or(&Spread::default()).near(other.spread(b.spread).unwrap_or(&Spread::default()))),
+            (Frame::Cell(a), Frame::Cell(b)) => pairs.met(a.table, b.table) && Cell { table: 0, face: 0, spread: 0, walls: 0, align: Align::Own, ..a } == Cell { table: 0, face: 0, spread: 0, walls: 0, align: Align::Own, ..b } && (a.walls == 0 && b.walls == 0 || self.walls(a.walls) == other.walls(b.walls)) && (a.spread == 0 && b.spread == 0 || self.spread(a.spread).unwrap_or(&Spread::default()).near(other.spread(b.spread).unwrap_or(&Spread::default()))),
             _ => false,
         });
         // Whether a kind's words are bold counts if one of the two says that its own are not.

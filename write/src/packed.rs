@@ -7,12 +7,13 @@ use crate::headings::{Rule, Short, FIGURES, GAPS};
 use crate::paper::Paper;
 use crate::stops::{self, Stop, Stops, LEADS, SIDES};
 use crate::styles::{Font, Line, Says, Styles, FONTS, SIZES, SORTS};
+use crate::walls::{self, Drawn, Ground, High, Stand, Stroke, Walls};
 use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 
 /// The edition of this form; a record of another one is not read.
-pub const FORM: u32 = 18;
+pub const FORM: u32 = 19;
 
 pub(crate) fn number(out: &mut Vec<u8>, mut n: u64) { while n > 127 { out.push(n as u8 | 128); n >>= 7; } out.push(n as u8); }
 pub(crate) fn text(out: &mut Vec<u8>, text: &str) { number(out, text.len() as u64); out.extend_from_slice(text.as_bytes()); }
@@ -59,6 +60,15 @@ pub fn pack(document: &Document, cursor: Place) -> Vec<u8> {
             Thing::Spot(id) => { out.push(10); number(&mut out, u64::from(*id)); }
             Thing::Change(change) => { out.push(11); for hand in [&change.came, &change.gone] { match hand { Some(hand) => { out.push(1 + u8::from(hand.moved)); text(&mut out, &hand.who); text(&mut out, &hand.when); } None => out.push(0) } } }
             Thing::Spread(spread) => { out.extend([12, align(spread.align) | u8::from(spread.part) << 3]); number(&mut out, (i64::from(spread.indent) + 32_768) as u64); number(&mut out, spread.columns.len() as u64); for wide in &spread.columns { number(&mut out, u64::from(*wide)); } }
+            Thing::Walls(walls) => {
+                out.push(16);
+                for line in walls.lines { out.extend([line.thick, line.drawn as u8]); out.extend(line.ink); }
+                match walls.ground { Ground::Own => out.push(0), Ground::Bare => out.push(1), Ground::Ink(ink) => { out.push(2); out.extend(ink); } }
+                out.push(walls.stand as u8);
+                let (sort, high) = match walls.high { High::Own => (0, 0), High::Least(high) => (1, high), High::Exact(high) => (2, high) };
+                out.push(sort);
+                for n in [high].into_iter().chain(walls.room) { number(&mut out, u64::from(n)); }
+            }
             Thing::Count(count) => out.extend([13, *count as u8]),
             Thing::Nth { of, is } => { out.push(14); text(&mut out, of); number(&mut out, u64::from(*is)); }
             Thing::Refer { to, by, is } => { out.extend([15, *by as u8]); text(&mut out, to); text(&mut out, is); }
@@ -99,7 +109,7 @@ pub fn pack(document: &Document, cursor: Place) -> Vec<u8> {
                 }
                 Frame::Cell(cell) => {
                     out.extend([3, align(cell.align) | u8::from(cell.head) << 3]);
-                    for n in [cell.table, cell.row, u32::from(cell.column), u32::from(cell.down), u32::from(cell.across), cell.face, cell.spread] { number(&mut out, u64::from(n)); }
+                    for n in [cell.table, cell.row, u32::from(cell.column), u32::from(cell.down), u32::from(cell.across), cell.face, cell.spread, cell.walls] { number(&mut out, u64::from(n)); }
                 }
             }
         }
@@ -188,6 +198,17 @@ pub fn unpack(bytes: &[u8]) -> Option<(Document, Place)> {
             10 => Thing::Spot(from.small()?),
             14 => Thing::Nth { of: crate::series::named(&from.text()?)?, is: from.small()? },
             15 => { let by = crate::refers::WAYS.get(usize::from(from.byte()?))?.0; Thing::Refer { to: from.text().filter(|name| crate::refers::sound(name))?, by, is: from.text()? } }
+            16 => {
+                let ink = |from: &mut Reader| Some([from.byte()?, from.byte()?, from.byte()?]);
+                let mut lines = [walls::USUAL; 4];
+                for line in &mut lines { *line = Stroke { thick: from.byte()?, drawn: *[Drawn::Solid, Drawn::Dotted, Drawn::Dashed, Drawn::Double].get(usize::from(from.byte()?))?, ink: ink(&mut from)? }; }
+                let ground = match from.byte()? { 0 => Ground::Own, 1 => Ground::Bare, 2 => Ground::Ink(ink(&mut from)?), _ => return None };
+                let stand = *[Stand::Top, Stand::Middle, Stand::Bottom].get(usize::from(from.byte()?))?;
+                let (sort, high) = (from.byte()?, from.small()?);
+                let high = match sort { 0 => High::Own, 1 => High::Least(high), 2 => High::Exact(high), _ => return None };
+                let walls = Walls { lines, ground, stand, high, room: [from.small()?, from.small()?, from.small()?, from.small()?] };
+                Thing::Walls(Some(walls).filter(|walls| walls.sound() == *walls)?)
+            }
             13 => Thing::Count(match from.byte()? { 0 => Count::Page, 1 => Count::Pages, _ => return None }),
             11 => { let mut hand = || Some(match from.byte()? { 0 => None, one @ 1..=2 => Some(Hand { who: from.text()?, when: from.text()?, moved: one == 2 }), _ => return None }); Thing::Change(Change { came: hand()?, gone: hand()? }) }
             12 => { let flags = from.byte()?; let (align, part, indent) = (aligned(flags & 7)?, flags & 8 != 0, i16::try_from(from.small::<i32>()? - 32_768).ok()?); let count = from.count(1)?; Thing::Spread(Spread { columns: (0..count).map(|_| from.small()).collect::<Option<Vec<u16>>>()?, part, align, indent }.sound()?) }
@@ -203,6 +224,7 @@ pub fn unpack(bytes: &[u8]) -> Option<(Document, Place)> {
     let thing = |id: Id| (id as usize).checked_sub(1).and_then(|at| things.get(at));
     let style = |id: Id| (id == 0 || matches!(thing(id), Some(Thing::Style(_)))).then_some(id);
     let spread = |id: Id| (id == 0 || matches!(thing(id), Some(Thing::Spread(_)))).then_some(id);
+    let walls = |id: Id| (id == 0 || matches!(thing(id), Some(Thing::Walls(_)))).then_some(id);
     let change = |id: Id| matches!(thing(id), Some(Thing::Change(_))).then_some(id);
     let count = from.count(5)?;
     let mut paragraphs = Vec::with_capacity(count);
@@ -229,7 +251,7 @@ pub fn unpack(bytes: &[u8]) -> Option<(Document, Place)> {
                     let (list, item) = (from.small()?, from.small()?);
                     Frame::Item(Item { list, item, from: if flags & 1 != 0 { Some(from.small()?) } else { None }, loose: flags & 2 != 0, ticked: match flags >> 2 { 0 => None, 1 => Some(false), 2 => Some(true), _ => return None } })
                 }
-                3 => { let flags = from.byte()?; Frame::Cell(Cell { table: from.small()?, row: from.small()?, column: from.small()?, down: from.small()?, across: from.small()?, face: style(from.small()?)?, spread: spread(from.small()?)?, head: flags & 8 != 0, align: aligned(flags & 7)? }) }
+                3 => { let flags = from.byte()?; Frame::Cell(Cell { table: from.small()?, row: from.small()?, column: from.small()?, down: from.small()?, across: from.small()?, face: style(from.small()?)?, spread: spread(from.small()?)?, walls: walls(from.small()?)?, head: flags & 8 != 0, align: aligned(flags & 7)? }) }
                 _ => return None,
             });
         }

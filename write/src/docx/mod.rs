@@ -2,6 +2,7 @@
 //! system calls: tested on the host by tests/write_docx_host.rs.
 mod blank;
 pub mod captions;
+mod cells;
 mod contents;
 pub mod ends;
 mod fields;

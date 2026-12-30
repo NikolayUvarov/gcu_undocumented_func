@@ -1,6 +1,6 @@
 //! The cells of a web page's table in their rows and columns (258-APP-0353): what spans more than there is, rows and columns
 //! in which nothing begins, and places without a cell. No system calls: tested on the host by tests/write_web_host.rs.
-use crate::doc::Align;
+use crate::doc::{Align, Id};
 use alloc::vec::Vec;
 
 /// The most columns of a table; one with more is none, as is one with far more places than cells.
@@ -12,7 +12,7 @@ pub enum Part { Head, Body, Foot }
 
 /// A cell as the page has it; `strong`: a `<th>`.
 #[derive(Clone, Copy, Debug)]
-pub struct Spot { pub row: u32, pub column: u16, pub down: u16, pub across: u16, pub strong: bool, pub head: bool, pub align: Align }
+pub struct Spot { pub row: u32, pub column: u16, pub down: u16, pub across: u16, pub strong: bool, pub head: bool, pub align: Align, /** How it looks. */ pub walls: Id }
 
 #[derive(Default)]
 pub struct Grid { /** The cells in their order. */ pub spots: Vec<Spot>, rows: u32, column: usize, /** Until which row each column is taken. */ until: Vec<u32>, parts: Vec<(u32, Part)>, /** It is no table that could be shown. */ broken: bool }
@@ -21,16 +21,16 @@ impl Grid {
     pub fn part(&mut self, part: Part) { self.parts.push((self.rows, part)); }
     pub fn row(&mut self) { self.rows += 1; self.column = 0; }
     /// One more cell of the row; `down` 0: to the end of its part.
-    pub fn cell(&mut self, down: u16, across: u16, strong: bool, align: Align) {
+    pub fn cell(&mut self, down: u16, across: u16, strong: bool, align: Align, walls: Id) {
         if self.rows == 0 { self.row(); }
         let row = self.rows - 1;
         while self.until.get(self.column).is_some_and(|&until| until > row) { self.column += 1; }
         let end = self.column + usize::from(across.max(1));
-        if end > COLUMNS { self.broken = true; self.spots.push(Spot { row, column: 0, down: 1, across: 1, strong, head: false, align }); return; }
+        if end > COLUMNS { self.broken = true; self.spots.push(Spot { row, column: 0, down: 1, across: 1, strong, head: false, align, walls }); return; }
         let down = if down == 0 { u16::MAX } else { down };
         if self.until.len() < end { self.until.resize(end, 0); }
         for until in &mut self.until[self.column..end] { *until = (*until).max(row.saturating_add(u32::from(down))); }
-        self.spots.push(Spot { row, column: self.column as u16, down, across: across.max(1), strong, head: false, align });
+        self.spots.push(Spot { row, column: self.column as u16, down, across: across.max(1), strong, head: false, align, walls });
         self.column = end;
     }
 
@@ -94,7 +94,7 @@ impl Grid {
         for spot in self.spots.iter().filter(|spot| !exact && !spot.head) { let one = &mut stand[usize::from(spot.column)]; *one = Some(if one.is_none_or(|align| align == spot.align) { spot.align } else { Align::Own }); }
         let stands = |column: usize| stand[column].unwrap_or(Align::Own);
         for spot in self.spots.iter_mut().filter(|spot| spot.head && spot.across == 1 && spot.align == Align::Own) { spot.align = stands(usize::from(spot.column)); }
-        let more = taken.iter().enumerate().filter(|(_, taken)| !**taken).map(|(at, _)| { let row = (at / columns) as u32; Spot { row, column: (at % columns) as u16, down: 1, across: 1, strong: false, head: row < high, align: stands(at % columns) } }).collect();
+        let more = taken.iter().enumerate().filter(|(_, taken)| !**taken).map(|(at, _)| { let row = (at / columns) as u32; Spot { row, column: (at % columns) as u16, down: 1, across: 1, strong: false, head: row < high, align: stands(at % columns), walls: 0 } }).collect();
         Some((self.spots, more))
     }
 }

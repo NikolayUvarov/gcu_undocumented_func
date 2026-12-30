@@ -108,10 +108,14 @@ mod ended;
 mod contents_there;
 #[path = "write_docx_headings.rs"]
 mod counted;
+#[path = "write_docx_walls.rs"]
+mod walled;
 #[path = "../write/src/settled.rs"]
 mod settled;
 #[path = "../write/src/tables.rs"]
 mod tables;
+#[path = "../write/src/walls.rs"]
+mod walls;
 #[path = "../write/src/wire.rs"]
 mod wire;
 #[path = "../write/src/writing.rs"]
@@ -173,11 +177,11 @@ fn a_file_of_libreoffice_is_read() {
         "Body Left page false [item 1 of 2 from Some(1) loose true ticked None] \"one\"",
         "Body Left page false [item 1 of 2 from Some(1) loose true ticked None, item 3 of 4 from None loose true ticked None] \"within one\"",
         "Body Left page false [item 5 of 2 from Some(1) loose true ticked None] \"two\"",
-        "Body Own line=100% page false [cell 0:0 of 6 1x2 head false Left columns=42.3,28.2,56.4mm indent=-0.1mm] \"across two\"",
-        "Body Own line=100% page false [cell 0:2 of 6 2x1 head false Left columns=42.3,28.2,56.4mm indent=-0.1mm] \"down two\"",
-        "Body Own line=100% page false [cell 1:0 of 6 1x1 head false Left columns=42.3,28.2,56.4mm indent=-0.1mm] \"a\"",
-        "Body Own line=100% page false [cell 1:1 of 6 1x1 head false Left columns=42.3,28.2,56.4mm indent=-0.1mm] \"b\"",
-        "Body Own line=100% page false [cell 1:1 of 6 1x1 head false Left columns=42.3,28.2,56.4mm indent=-0.1mm] \"c\"",
+        "Body Own line=100% page false [cell 0:0 of 6 1x2 head false Left columns=42.3,28.2,56.4mm indent=-0.1mm lines=0.5pt,#000000 background=#eeeeee room=1.3,1.3,1.3,1.3mm] \"across two\"",
+        "Body Own line=100% page false [cell 0:2 of 6 2x1 head false Left columns=42.3,28.2,56.4mm indent=-0.1mm lines=0.5pt,#000000 background=#eeeeee room=1.3,1.3,1.3,1.3mm] \"down two\"",
+        "Body Own line=100% page false [cell 1:0 of 6 1x1 head false Left columns=42.3,28.2,56.4mm indent=-0.1mm lines=0.5pt,#000000 background=#eeeeee room=1.3,1.3,1.3,1.3mm] \"a\"",
+        "Body Own line=100% page false [cell 1:1 of 6 1x1 head false Left columns=42.3,28.2,56.4mm indent=-0.1mm lines=0.5pt,#000000 background=#eeeeee room=1.3,1.3,1.3,1.3mm] \"b\"",
+        "Body Own line=100% page false [cell 1:1 of 6 1x1 head false Left columns=42.3,28.2,56.4mm indent=-0.1mm lines=0.5pt,#000000 background=#eeeeee room=1.3,1.3,1.3,1.3mm] \"c\"",
         "Heading(1) Left left=0mm first=0mm page true [] \"The second part\"",
         "Body Left above=0pt below=14.15pt left=5.1mm right=10mm first=0mm page false [quote 7] \"Said by somebody.\"",
         "Code Own page false [] \"fn main() {\\n    x;\\n}\"",
@@ -409,7 +413,7 @@ fn the_file_says_whether_changes_are_recorded() {
 
 #[test]
 fn rows_say_what_was_done_to_them() {
-    let cell = |row: u32, column: u16| Frame::Cell(Cell { table: 1, row, column, down: 1, across: 1, head: false, align: Align::Own, face: 0, spread: 0 });
+    let cell = |row: u32, column: u16| Frame::Cell(Cell { table: 1, row, column, down: 1, across: 1, head: false, align: Align::Own, face: 0, spread: 0, walls: 0 });
     let mut document = Document { last: 1, ..Document::default() };
     let hand = |who: &str| Some(Hand { who: who.into(), when: "2026-12-26T10:00:00".into(), moved: false });
     let ids = [Change { came: hand("Ann"), gone: None }, Change { came: None, gone: hand("Bob") }, Change { came: hand("Ann"), gone: hand("Bob") }].map(|change| document.thing(Thing::Change(change)));
@@ -858,7 +862,7 @@ fn words_of_files() {
     }
 }
 
-/// MIND_FILE, MIND_TO: a text or a file that is written as a .docx one.
+/// MIND_FILE, MIND_TO: a text or a file that is written as a .docx one, or as an .odt one.
 #[test]
 #[ignore]
 fn turned() {
@@ -866,6 +870,8 @@ fn turned() {
     let bytes = std::fs::read(&path).unwrap();
     let mut document = match path.rsplit('.').next().unwrap() { "docx" => opened(&bytes).unwrap(), "odt" => odt::read(&bytes).unwrap(), _ => blocks::read(core::str::from_utf8(&bytes).unwrap()).unwrap() };
     if std::env::var("MIND_ANEW").is_ok() { for paragraph in &mut document.paragraphs { paragraph.origin = None; } }
+    let to = std::env::var("MIND_TO").unwrap();
+    if to.ends_with(".odt") { return std::fs::write(to, odt::write(&document, None, NONE, NOWHERE).unwrap().bytes).unwrap(); }
     let written = made(&document);
     println!("left {:?}\nlost {:?}", written.left, written.lost);
     if written.lost.is_some() {

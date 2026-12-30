@@ -11,6 +11,7 @@ use crate::settled::{apart, parts, settled, siblings, simple, Sibling, Sort};
 use crate::paper::Paper;
 use crate::stops;
 use crate::styles::{allowed, Says};
+use crate::walls::{Told, Walls};
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -264,8 +265,11 @@ impl<'a> Writer<'a> {
 
     fn table(&mut self, range: Range<usize>, depth: usize) {
         let of = self.of;
-        let cell = |at: usize| match of.paragraphs[at].within.get(depth) { Some(Frame::Cell(cell)) => *cell, _ => Cell { table: 0, row: 0, column: 0, down: 1, across: 1, head: false, align: Align::Own, face: 0, spread: 0 } };
+        let cell = |at: usize| match of.paragraphs[at].within.get(depth) { Some(Frame::Cell(cell)) => *cell, _ => Cell { table: 0, row: 0, column: 0, down: 1, across: 1, head: false, align: Align::Own, face: 0, spread: 0, walls: 0 } };
         let mut said = of.spread(cell(range.start).spread).map_or(Attributes::default(), Attributes::of_table);
+        // How most cells look is said once.
+        let usual = of.walls(crate::walls::most(range.clone().map(|at| cell(at).walls)));
+        said.walls = Told::between(&Walls::default(), &usual);
         if simple(of, &of.paragraphs, range.clone(), depth) {
             said.page = of.paragraphs[range.start].page;
             let braces = attributes::written(&said);
@@ -285,9 +289,13 @@ impl<'a> Writer<'a> {
         let (mut row, mut last) = (None, 0);
         for part in parts(&of.paragraphs, range, depth) {
             let this = cell(part.start);
+            let again = row == Some(this.row);
             // Rows whose every cell is taken by those above have none of their own.
             while row.is_none_or(|row| row < this.row) { row = Some(row.map_or(0, |row| row + 1)); self.line(if this.head && row == Some(this.row) { "::: row head" } else { "::: row" }); }
-            let words = attributes::written(&Attributes { align: this.align, down: this.down, across: this.across, ..Attributes::default() });
+            let mut walls = Told::between(&usual, &of.walls(this.walls));
+            // How high a row is its first cell says.
+            if again { walls.high = None; }
+            let words = attributes::written(&Attributes { align: this.align, down: this.down, across: this.across, walls, ..Attributes::default() });
             self.line(format!("::: cell {words}").trim_end());
             self.blocks(part, depth + 1, true, None, 0);
             last = last.max(this.row + u32::from(this.down) - 1);

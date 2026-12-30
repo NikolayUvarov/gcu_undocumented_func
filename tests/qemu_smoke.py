@@ -13714,6 +13714,97 @@ def write_widths_check(args):
     print("PASS: the columns of a table in write get widths and the table its place by a dialog (Alt+T): the pages show them, and they stay in a text's braces, in .docx and .odt files, which are opened with them and changed again, in a web page and in a PDF file", flush=True)
 
 
+def write_walls_check(args):
+    """000-APP-0378: how the cells of a table in `write` look, by a dialog: their lines, the ground behind them, where their words
+    stand, how high a row is. The pages show it, and it stays in every kind of file: in a text's braces, in `.docx` and `.odt`
+    files, which are opened with it and changed again, in a web page and in a PDF file."""
+    if not raw_tools():
+        print("SKIP: write's check of the lines of tables needs mkfs.fat and mtools", flush=True)
+        return
+    with tempfile.TemporaryDirectory(prefix="smoke-write-walls-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/a.md": b"One.\n\n| a | b |\n|---|---|\n| c | d |\n\nTwo.\n"})
+        down, right, first, last, copy, over = b"\x1b[B", b"\x1b[C", b"\x1b[H", b"\x1b[F", b"\x1b[14;2~", b"\x7f" * 40
+        dialog = b"\x1b[20~" + right * 5 + down * 15 + b"\r"
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        seen = Painted(vm)
+        def looks(answers, wanted):
+            seen.asked(dialog, "DIALOG=FORM")
+            seen.asked(answers + b"\r", wanted)
+        def dots():
+            # The part of the page the table is in, a row of colours after another.
+            time.sleep(.5)
+            return [[row[x:x + 3] for x in range(0, len(row), 3)] for row in seen.rows(260, 60, 760, 300)]
+        def of(rows, colour):
+            return [(y, [x for x, dot in enumerate(row) if dot == colour]) for y, row in enumerate(rows) if colour in row]
+        def done():
+            vm.send_bytes(b"\x1b[21~")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+            time.sleep(.1); vm.collect(); vm.output = ""
+        head = "cell A1 of 2 by 2, line-above=none line-right=none line-below=1.5pt,#c00000 line-left=none background=#deebf7 stands=middle height=exactly-12mm "
+        grey, blue, red = b"\x80" * 3, b"\xde\xeb\xf7", b"\xc0\x00\x00"
+        try:
+            seen.asked(b"write data/a.md\n", "PARAGRAPH=1/6 ", timeout=40)
+            seen.asked(b"\x10", "VIEW=PAGES ZOOM=100 PAGE=1/1")
+            seen.asked(down, "PARAGRAPH=2/6 AT=0/1 KIND=Text, cell A1 of 2 by 2 ")
+            assert len(of(dots(), grey)) > 20, "a new table has grey lines"
+            # The whole table has no line; then its first row one below, a ground, its words in the middle, and 12 mm.
+            looks(down + right + down + last, "cell A1 of 2 by 2, lines=none UNDO=1/0 CHANGED VIEW=PAGES")
+            looks(first + right + down + right * 5 + down + first + right * 2 + down + first + right * 2 + down + first + right * 7 + down + right + down + b"exactly 12", head + "UNDO=2/0 ")
+            rows = dots()
+            vm.keep("write-walls", vm.screenshot())
+            # An inch has 96 dots.
+            ground, line = of(rows, blue), of(rows, red)
+            assert not of(rows, grey), "no line of the table is left"
+            assert abs(len(ground) - 12 / 25.4 * 96) <= 3, f"a row of 12 mm: {len(ground)} dots"
+            assert 1 <= len(line) <= 3 and ground[-1][0] - 2 <= line[0][0] and abs(len(line[0][1]) - (ground[5][1][-1] - ground[5][1][0] + 1)) <= 3, f"a line below it: {[(y, len(all)) for y, all in line]}, the ground {ground[5][1][0]}..{ground[5][1][-1]}"
+            seen.asked(b"\x1bOS", "SAID=Saved ")
+            for name in ("a.html", "a.pdf"):
+                seen.asked(copy, "DIALOG=SAVEAS")
+                seen.asked(over + name.encode() + b"\r", f"SAID=A copy in {name}: ", timeout=60)
+            done()
+            for kind in ("docx", "odt"):
+                seen.asked(b"write data/a.md\n", "PARAGRAPH=1/6 ", timeout=40)
+                seen.asked(copy, "DIALOG=SAVEAS")
+                seen.asked(over + f"a.{kind}\r".encode(), f"FILE=data/a.{kind} SAID=Saved ", timeout=60)
+                done()
+                # The file says it itself. Its other cells get lines around them, and one row is as high as its words again.
+                seen.asked(f"write data/a.{kind}\n".encode(), "PARAGRAPH=1/6 ", timeout=40)
+                seen.asked(down, head)
+                looks(first + right + down * 6 + over, head.replace(" height=exactly-12mm", "") + "UNDO=1/0 ")
+                seen.asked(down, "PARAGRAPH=4/6 ")
+                looks(first + right + down + right * 2 + down + first + right * 4 + down + first, "cell A2 of 2 by 2, line-above=0.75pt,double,#000000 line-right=none line-below=0.75pt,double,#000000 line-left=0.75pt,double,#000000 UNDO=2/0 ")
+                seen.asked(copy, "DIALOG=SAVEAS")
+                seen.asked(over + f"b.{kind}\r".encode(), f"FILE=data/b.{kind} SAID=Saved ", timeout=60)
+                done()
+                seen.asked(f"write data/b.{kind}\n".encode(), "PARAGRAPH=1/6 ", timeout=40)
+                seen.asked(copy, "DIALOG=SAVEAS")
+                seen.asked(over + f"{kind}.md\r".encode(), f"FILE=data/{kind}.md SAID=Saved ", timeout=60)
+                done()
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-walls.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        raw = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        text = raw("a.md").decode()
+        assert text.startswith("---\nwrite: 2\n---\n\nOne.\n\n::: table lines=none\n") and "line-below=1.5pt,#c00000 background=#deebf7 stands=middle height=exactly-12mm\n" in text, text
+        said = {kind: raw(f"{kind}.md").decode() for kind in ("docx", "odt")}
+        cells = {kind: re.findall(r"^::: (?:table|row|cell).*$", text, re.M) for kind, text in said.items()}
+        assert cells["docx"] == cells["odt"] and "0.75pt,double,#000000" in said["odt"] and "height" not in said["odt"], cells
+        page = raw("a.html").decode()
+        assert "background:#deebf7" in page and "height:12mm" in page and "border-bottom:1.5pt solid #c00000" in page, page[-2500:]
+        assert raw("a.pdf").startswith(b"%PDF-"), raw("a.pdf")[:40]
+        part = lambda name, inner: zipfile.ZipFile(io.BytesIO(raw(name))).read(inner).decode()
+        document, content = part("a.docx", "word/document.xml"), part("a.odt", "content.xml")
+        for there in ('<w:bottom w:val="single" w:sz="12" w:space="0" w:color="C00000"/>', '<w:shd w:val="clear" w:color="auto" w:fill="DEEBF7"/>', '<w:vAlign w:val="center"/>', '<w:trHeight w:val="680" w:hRule="exact"/>'):
+            assert there in document, (there, document)
+        for there in ('fo:border-bottom="1.5pt solid #c00000"', 'fo:background-color="#deebf7"', 'style:vertical-align="middle"', 'style:row-height="12mm"'):
+            assert there in content, (there, content)
+        document, content = part("b.docx", "word/document.xml"), part("b.odt", "content.xml")
+        assert "<w:trHeight " not in document and '<w:left w:val="double" w:sz="6" w:space="0" w:color="000000"/>' in document, document
+        assert 'fo:border-left="2.25pt double #000000" style:border-line-width-left="0.75pt 0.75pt 0.75pt"' in content, content
+    print("PASS: the cells of a table in write get lines, grounds, a height and a place of their words by a dialog: the pages show them, and they stay in a text's braces, in .docx and .odt files, which are opened with them and changed again, in a web page and in a PDF", flush=True)
+
+
 def write_aside_check(args):
     """258-APP-0371: a picture in `write` is put at the left or the right edge of the text by its dialog, and the words stand
     beside it on the pages. It stays there in every kind of file: in a text's braces, in `.docx` and `.odt` files, which are
@@ -39794,6 +39885,7 @@ def main():
             write_letters_check(args)
             write_room_check(args)
             write_widths_check(args)
+            write_walls_check(args)
             write_aside_check(args)
             write_ruler_check(args)
             write_stops_check(args)

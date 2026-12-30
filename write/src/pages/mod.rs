@@ -51,6 +51,10 @@ impl Sheet {
 }
 
 pub const INK: u32 = 0;
+/// How bright a colour is, 0 to 255.
+pub fn bright(colour: u32) -> u32 { ((colour >> 16 & 255) * 299 + (colour >> 8 & 255) * 587 + (colour & 255) * 114) / 1000 }
+/// The colour of words on the ground of a cell: those that say none are white where it is dark.
+pub fn readable(ink: u32, ground: Option<u32>) -> u32 { if ink == INK && ground.is_some_and(|ground| { let [_, r, g, b] = ground.to_be_bytes(); crate::walls::dark([r, g, b]) }) { 0xFF_FFFF } else { ink } }
 pub const LINK: u32 = 0x05_63C1;
 /// Behind a program's text and a table's head, and the bar beside a quote and the lines of a table.
 pub const SHADE: u32 = 0xF2_F2F2;

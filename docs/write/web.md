@@ -71,6 +71,8 @@ A page's design, scripts and forms have no place in a document. So a page is rea
   Tab stops (258-APP-0361) are in the same words, `data-write="tabs=80mm:center,160mm:right:dots"`. Browsers have no such thing: they show a tab as far as the next multiple of eight letters.
   And so with the widths of a table's columns and where it stands (258-APP-0359): a browser has them from the `style` of the `table` and of a `col` for
   each column, `write` from `data-write="align=center columns=30,50.8mm"`. Tables of other programs' pages have columns as wide as their words need.
+  How cells look (000-APP-0378) is in the `style` of each that differs from the page's style sheet, and for `write` in `data-write="line-below=1pt,#000000 stands=middle"`. Tables of other
+  programs' pages get the usual lines, whatever their style sheets say.
 
 ## 4. Encodings
 

@@ -178,6 +178,19 @@ From the 1986 files, of which 1949 could be asked (2026-12-27, [258-APP-0356](..
   which LibreOffice counts and `write` does not; or have a field, a frame or no words, so that they could not be found in that text.
 - **A first line's indent counts in the middle and at the right too** (`w:jc` `center`, `right` with `w:firstLine` or `w:hanging`), measured in LibreOffice's PDF of a file with each case. Words in the middle move by half of it.
 
+## Lines, grounds and heights of tables
+
+2026-12-30, [000-APP-0378](../issues/000-APP-0378-lines-and-grounds-of-tables.md). ECMA-376-1, 17.4 and 17.7.6. From 1973 files; 470 of them have 774 tables.
+
+- **Who says the lines:** the table itself for 304 tables (181 files), its style for 298 (228), its cells for 264 (148); one table may have them from several. For 233 (142 files) neither the table nor its style says any, and 114 (71) have none at all, so Word shows them without lines.
+- **Which lines:** `single` 22 304 times, `nil` 2958, `none` 723, `dashSmallGap` 584, `dotted` 89, `double` 82. Nearly all are half a point thick (`w:sz="4"`), then 2, 8, 6 and 12 eighths.
+- **Grounds** of cells are in 229 tables (126 files), of the table in 29 (16). **Room in the cells** is mostly 0 above and below and 1.9 mm (108 twips) beside the words. Words in the middle or at the bottom: 180 tables (102 files).
+- **Heights of rows:** 1660 without a rule, which means the least, 306 `atLeast`, 333 `exact`.
+- **Styles with parts** (`w:tblStylePr`) are used by 33 tables in 27 files: 26 files have lines there, 25 letters, 19 grounds. The styles met most are `TableGrid` and `TableNormal`.
+- **Which part a row or a cell has Word writes down itself** (`w:cnfStyle`). In all 285 rows and 277 cells that say it, it is what comes out if **every row of a repeated head** (`w:tblHeader`) is the first row, and the bands begin after the last of them. The standard (17.7.6) speaks of the first row only.
+- **LibreOffice 24.2.7.2** shows five files with many such tables as `write` does: lines, grounds, heights, places of words.
+- **The first words of a row's cells stand equally low** in LibreOffice, below the largest room above that one of the cells asks for, whatever the others say.
+
 ## References in the text
 
 2026-12-30, [000-APP-0377](../issues-done/000-APP-0377-references-in-the-text.done). The fields are those of ECMA-376-1, 17.16.5.45 (`PAGEREF`) and 17.16.5.51 (`REF`).

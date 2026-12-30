@@ -192,6 +192,8 @@ mod restyled;
 mod places;
 #[path = "write_widths.rs"]
 mod widths;
+#[path = "write_walls.rs"]
+mod walled;
 #[path = "write_ruler.rs"]
 mod ruled;
 #[path = "write_stops.rs"]
@@ -212,6 +214,10 @@ mod random;
 mod tables;
 #[path = "../write/src/view.rs"]
 mod view;
+#[path = "../write/src/walling.rs"]
+mod walling;
+#[path = "../write/src/walls.rs"]
+mod walls;
 #[path = "../write/src/wire.rs"]
 mod wire;
 #[path = "../write/src/writing.rs"]

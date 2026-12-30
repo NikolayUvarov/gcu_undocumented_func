@@ -312,6 +312,34 @@ Item&#9;in the middle&#9;12.50&#9;7
   out of the text; to 200 mm.
 - `page-break` in the same braces begins a page with the table.
 
+**How the cells of a table look** (000-APP-0378): their lines, the ground behind them, where their words stand, how high their rows are and the room around the words. What nothing is said
+of has grey lines of half a point, shade behind the head's cells, its words above, and room of 1.1 mm above and below them and 1.9 mm beside them.
+
+```markdown
+::: table lines=none
+::: row head
+::: cell line-below=1.5pt,#c00000 background=#deebf7 stands=middle height=exactly-12mm
+Item
+::: cell line-below=1.5pt,#c00000 background=#deebf7 stands=middle
+Price
+::: row
+::: cell
+Tea
+::: cell
+2.50
+:::
+```
+
+- **After `::: table`** stands what most of its cells have, and after `::: cell` only what one has otherwise. A `|` table has the words in the braces before it, where all of its cells look the same; else it is written with `:::`.
+- **`lines=`** is all four lines of a cell, and `line-above=`, `line-right=`, `line-below=` and `line-left=` are one each: `none`, or how thick (`0.125pt` to `12pt`, in steps of an eighth), how drawn (`dashed`, `dotted`, `double`; nothing
+  is a whole line) and the colour. A `double` line is two so thick, with as much room between them.
+- **Two cells share the line between them.** If they say different ones, both get the heavier: the thicker, then the darker.
+- **`background=`** is a colour, `none`, or `head`, the shade of a head. Words that say no colour are white on a dark ground.
+- **`stands=`** is where words stand in a cell that is higher than they need: `top`, `middle`, `bottom`.
+- **`height=`** is said at the first cell of a row: `10mm` is the least, and with `exactly-10mm` the row grows only for words that would not be seen. 0.1 to 560 mm.
+- **`room=`** is the room above the words, at their right, below and at their left: `room=1.1,1.9,1.1,1.9mm`, each to 50 mm.
+- **A row that has fewer cells than the longest one** gets empty ones at its end.
+
 **A copy of a `.docx` or `.odt` file as Markdown or as a web page** gets kinds that look as most of its words and paragraphs do. Other programs say the letters and the size
 of each stretch of words again, and the room and the indents of each paragraph; if more than half of a kind's words or paragraphs say something, it becomes the kind's, and only
 the others say their own. What is seen is the same. Notes and code follow their kind and are not counted. Paragraphs in lists, tables and notes would

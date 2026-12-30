@@ -161,6 +161,9 @@ pub struct Styles {
     letters: Letters,
     /// How a paragraph looks of which no style says anything.
     ground: Own,
+    /// The styles of tables: what each is based on, and what it says; and the one of tables that name none.
+    tables: BTreeMap<String, (String, String)>,
+    table: String,
     /// Styles the file has not, as it gets them if they are needed.
     pub offers: BTreeMap<(Family, String), String>,
 }
@@ -236,6 +239,11 @@ impl Styles {
     fn style(&mut self, tag: &Tag, whole: &str) {
         let family = match said(tag, "type") { Some("character") => Family::Words, Some("table" | "numbering") => Family::Other, _ => Family::Paragraph };
         let id = owned(tag, "styleId");
+        if said(tag, "type") == Some("table") {
+            if matches!(said(tag, "default"), Some("1" | "true" | "on")) { self.table = id.clone(); }
+            let based = children(whole).into_iter().find(|(name, _)| *name == "w:basedOn").and_then(|(_, whole)| first(whole)).map_or(String::new(), |tag| owned(&tag, "val"));
+            self.tables.entry(id.clone()).or_insert((based, whole.into()));
+        }
         let (mut style, mut block, mut words) = (Style::default(), "", "");
         for (name, whole) in children(whole) {
             let val = || first(whole).map_or(String::new(), |tag| owned(&tag, "val"));
@@ -279,6 +287,8 @@ impl Styles {
     }
 
     fn get(&self, family: Family, id: &str) -> Option<&Style> { self.all.get(&(family, String::from(id))) }
+    /// What a style of tables is based on, and what it says: the usual one, if there is none of the name.
+    pub fn table(&self, id: &str) -> Option<(&str, &str)> { self.tables.get(id).or_else(|| self.tables.get(&self.table)).map(|(based, raw)| (based.as_str(), raw.as_str())) }
     pub fn has(&self, family: Family, id: &str) -> bool { self.get(family, id).is_some() }
     /// The style of a name.
     pub fn named(&self, family: Family, name: &str) -> Option<&str> { self.names.get(&(family, name.to_lowercase())).map(String::as_str) }

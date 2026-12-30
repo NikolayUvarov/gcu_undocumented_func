@@ -2,7 +2,7 @@
 //! written anew with the styles they have there. What was written is read again and compared; a block that says something
 //! else then is written with less of the file's own.
 use super::blank::{self, SPACES};
-use super::{captions, refers};
+use super::{captions, cells as walled, refers};
 use super::contents::{self, Piece};
 use super::package::packed;
 use super::ends::{defined, homed, homely, parts, unsigned, Plan, SIGN};
@@ -32,6 +32,7 @@ use crate::styles::Says as Stand;
 use crate::tables::guessed;
 use crate::usual;
 use crate::pictures::{Heads, Load, Pictures, Sizes, ROOMLESS};
+use crate::walls::Walls;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::rc::Rc;
@@ -799,7 +800,7 @@ impl<'a> Writer<'a> {
 
     fn table(&mut self, range: Range<usize>, depth: usize) {
         let of = self.of;
-        let cell = |at: usize| match of.document.paragraphs[at].within[depth] { Frame::Cell(cell) => cell, _ => Cell { table: 0, row: 0, column: 0, down: 1, across: 1, head: false, align: Align::Own, face: 0, spread: 0 } };
+        let cell = |at: usize| match of.document.paragraphs[at].within[depth] { Frame::Cell(cell) => cell, _ => Cell { table: 0, row: 0, column: 0, down: 1, across: 1, head: false, align: Align::Own, face: 0, spread: 0, walls: 0 } };
         let mut cells: Vec<(Cell, Range<usize>)> = Vec::new();
         for at in range.clone() { let here = cell(at); match cells.last_mut() { Some((last, of)) if (last.row, last.column) == (here.row, here.column) => of.end = at + 1, _ => cells.push((here, at..at + 1)) } }
         let (rows, columns) = cells.iter().fold((0, 0), |(rows, columns), (cell, _)| (rows.max(cell.row + u32::from(cell.down)), columns.max(cell.column + cell.across)));
@@ -844,29 +845,54 @@ impl<'a> Writer<'a> {
         // How the cells of a column were before, for new ones.
         let mut faces = alloc::vec![0; usize::from(columns)];
         let usual = cells.iter().map(|(cell, _)| cell.face).find(|&face| face != 0).unwrap_or(0);
+        let mut row_faces: Vec<Id> = alloc::vec![0; rows as usize];
+        for (cell, _) in cells.iter().rev() { if cell.face != 0 { row_faces[cell.row as usize] = cell.face; } }
+        let faces: Vec<Id> = cells.iter().map(|(cell, _)| {
+            let column = &mut faces[usize::from(cell.column)];
+            *column = if cell.face != 0 { cell.face } else if *column != 0 { *column } else { usual };
+            *column
+        }).collect();
+        // What the file says of rows and cells, without the styles that this part of it has not.
+        let mut told_of: BTreeMap<Id, (String, String)> = BTreeMap::from([(0, Default::default())]);
+        for &face in faces.iter().chain(&row_faces) {
+            told_of.entry(face).or_insert_with(|| {
+                let (row, own) = match of.document.get(face) { Some(Thing::Style(both)) => both.split_once('\n').unwrap_or((both, "")), _ => ("", "") };
+                let of = |raw: &str| { let mut own = told(raw); self.home(&mut own); written(&own) };
+                (of(row), of(own))
+            });
+        }
+        let mut of_columns = if count == columns_of { spread::columns(ahead, count) } else { Vec::new() };
+        for own in &mut of_columns { self.home(own); }
+        let ones: Vec<walled::One> = cells.iter().zip(&faces).map(|((cell, _), face)| walled::One { cell: *cell, row: &told_of[&row_faces[cell.row as usize]].0, own: &told_of[face].1, there: true }).collect();
+        let looks = walled::given(self.styles, value(&own, "table:style-name").unwrap_or(""), &of_columns, &ones);
+        let mut looked: BTreeMap<(String, Walls, Walls, bool), String> = BTreeMap::new();
         let mut nth = 0;
         for row in 0..rows {
             if heads > 0 && row == heads { self.out.push_str("</table:table-header-rows>"); }
             let end = nth + cells[nth..].iter().take_while(|(cell, _)| cell.row == row).count();
-            let face = |face: Id| match of.document.get(face) { Some(Thing::Style(both)) => both.split_once('\n').unwrap_or((both, "")), _ => ("", "") };
-            let first = cells[nth..end].iter().map(|(cell, _)| cell.face).find(|&face| face != 0).unwrap_or(0);
-            let mut own = told(face(first).0);
-            self.home(&mut own);
+            let mut own = told(&told_of[&row_faces[row as usize]].0);
+            let its = own.clone();
+            if let Some(high) = cells[nth..end].first().map(|(cell, _)| of.document.walls(cell.walls).high).filter(|high| *high != looks[nth].high) {
+                let style = self.make(Family::Row, walled::tall(self.styles, value(&own, "table:style-name").unwrap_or(""), high));
+                put(&mut own, "table:style-name", &style);
+            }
             let _ = write!(self.out, "<table:table-row{}>", written(&own));
             let mut column = 0usize;
             loop {
                 let next = cells[nth..end].first().map_or(usize::from(columns), |(cell, _)| usize::from(cell.column));
                 while column < next { self.out.push_str("<table:covered-table-cell/>"); column += 1; }
                 let Some((cell, inside)) = cells[nth..end].first().cloned() else { break };
+                let mut own = told(&told_of[&faces[nth]].1);
+                let (is, want) = (looks[nth], Walls { high: looks[nth].high, ..of.document.walls(cell.walls) });
                 nth += 1;
-                let of = if cell.face != 0 { cell.face } else if faces[column] != 0 { faces[column] } else { usual };
-                faces[column] = of;
-                let mut own = told(face(of).1);
-                let count = own.len();
-                self.home(&mut own);
                 // What a changed cell was worth is not what it says now.
                 if inside.clone().any(|at| self.paragraph(at).origin.is_none()) { own.retain(|(name, _)| !name.contains("value") && name != "table:formula" && name != "office:currency"); }
-                if of == 0 || own.len() < count { put(&mut own, "table:style-name", &self.framed()); }
+                if is != want {
+                    let name = walled::styled(&own, &its, of_columns.get(column));
+                    let key = (name, is, want, cell.head);
+                    let style = match looked.get(&key) { Some(style) => style.clone(), None => { let style = self.make(Family::Cell, walled::dressed(self.styles, &key.0, &is, &want, cell.head)); looked.insert(key, style.clone()); style } };
+                    put(&mut own, "table:style-name", &style);
+                }
                 if cell.across > 1 { put(&mut own, "table:number-columns-spanned", &cell.across.to_string()); }
                 if cell.down > 1 { put(&mut own, "table:number-rows-spanned", &cell.down.to_string()); }
                 let _ = write!(self.out, "<table:table-cell{}>", written(&own));
@@ -884,15 +910,6 @@ impl<'a> Writer<'a> {
     }
     fn table_name(&mut self) -> String {
         loop { let name = format!("Table{}", self.tables); if !self.source.text.contains(&format!("table:name=\"{name}\"")) { return name; } self.tables += 1; }
-    }
-    // The style of new cells, with lines around them.
-    fn framed(&mut self) -> String {
-        let key = (Family::Table, String::from("cell"));
-        if let Some(name) = self.made.get(&key) { return name.clone(); }
-        let name = self.signed("WCell".into());
-        let _ = write!(self.more, "<style:style style:name=\"{name}\" style:family=\"table-cell\"><style:table-cell-properties fo:padding=\"0.0382in\" fo:border=\"0.5pt solid #808080\"/></style:style>");
-        self.made.insert(key, name.clone());
-        name
     }
 
     // --- Styles ---
@@ -1027,7 +1044,7 @@ impl<'a> Writer<'a> {
         drop(&mut parts.own, &["style:name", "style:family"]);
         self.home(&mut parts.own);
         drop(&mut parts.words, &["officeooo:rsid", "officeooo:paragraph-rsid"]);
-        let (group, block, prefix) = match family { Family::Paragraph => ("paragraph", "paragraph", "WP"), Family::Text => ("text", "text", "WT"), Family::Table => ("table", "table", "WTable"), Family::Column => ("table-column", "table-column", "WColumn"), Family::Frame => ("graphic", "graphic", "WFrame") };
+        let (group, block, prefix) = match family { Family::Paragraph => ("paragraph", "paragraph", "WP"), Family::Text => ("text", "text", "WT"), Family::Table => ("table", "table", "WTable"), Family::Column => ("table-column", "table-column", "WColumn"), Family::Row => ("table-row", "table-row", "WRow"), Family::Cell => ("table-cell", "table-cell", "WCell"), Family::Frame => ("graphic", "graphic", "WFrame") };
         let mut body = String::new();
         let mut element = |name: &str, own: &Attributes, inside: &str| if !own.is_empty() || !inside.is_empty() { let _ = write!(body, "<style:{name}-properties{}", written(own)); if inside.is_empty() { body.push_str("/>"); } else { let _ = write!(body, ">{inside}</style:{name}-properties>"); } };
         if family != Family::Text { element(block, &parts.block, &parts.inside); }

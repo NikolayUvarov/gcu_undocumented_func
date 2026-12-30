@@ -203,6 +203,17 @@ Measured with LibreOffice 24.2.7 on small files of Liberation Serif at 12 points
 
 **How far `write` agrees:** of 1211 headings in 147 files (from the 362, and from 55 that LibreOffice made of `.docx` files with numbered headings) 1083 have the same number in LibreOffice's text. Of the others nearly all are items of a list, and the rest begin anew, are in recorded changes, or have figures as `One`. In 170 files with other rules written by `write`, 1788 headings have LibreOffice's numbers, and 145 differ for the same reasons.
 
+## Lines, grounds and heights of tables
+
+2026-12-30, [000-APP-0378](../issues/000-APP-0378-lines-and-grounds-of-tables.md). OpenDocument 1.3, part 3, 17.18 (cells) and 17.17 (rows). From the 362 files.
+
+- **All of it is in the automatic styles of the cells.** None of the files names a style for cells without one (`table:default-cell-style-name`), has cell styles with names of their own, or says how a double line is parted (`style:border-line-width`). One table has a ground of its own.
+- **Lines** are `none` or `solid` with a width in points, centimetres or inches. **Heights** are `style:min-row-height` in 38 styles of rows and `style:row-height` in 5.
+- **28 files say the widths of columns only as parts** (`style:rel-column-width="26962*"`), 42 tables, 13 of which say no width of the table either. LibreOffice lays them out by those parts, over the whole text if the table says no width.
+- **LibreOffice 24.2.7.2** shows nine files with many such tables as `write` does. The sides that two cells share are said by both in the files it writes.
+- **`style:use-window-font-color="true"` in the default style of paragraphs** is what makes words without a colour white on a dark ground in LibreOffice. Without it they are black there, as `write`'s own files showed. LibreOffice takes some grounds of middling brightness for dark (`#00c864`), on which `write` leaves words black.
+- **Written by `write`:** a sample with every kind of line, ground, height and place of words, written as `.odt` and as `.docx`, looks the same in LibreOffice's PDF of both and in `write`'s own.
+
 ## References in the text
 
 2026-12-30, [000-APP-0377](../issues-done/000-APP-0377-references-in-the-text.done). OpenDocument 1.3, part 3, 7.7.5 (`text:reference-ref`), 7.7.6 (`text:bookmark-ref`), 7.7.8 (`text:sequence-ref`).

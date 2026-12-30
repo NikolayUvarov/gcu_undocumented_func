@@ -30,6 +30,12 @@ How the program is used is in [docs/tools](../tools/README.md), section 4.23. Ho
 - **A table is as wide as its columns say** (258-APP-0359): "Widths, where it stands" in the menu Table, or Alt+T. It stands at the left, in the middle or
   at the right of the text, or so far in or out. In a `.docx` or `.odt` file that is what the file says. It may stand out of the text into the
   margins, to 5 mm from the paper's edge; one that would be wider has all its columns made less wide. A table that says no widths has columns as wide as their words need.
+- **The cells of a table** have the lines, the ground, the room and the height that are said of them (000-APP-0378): "Lines and grounds" in the menu Table. How they are drawn:
+  - A line lies with its middle on the edge between two cells. Where lines meet, the heavier goes over the lighter one. Of a table or a row that is parted between two pages each part has its lines above and below.
+  - The first words of all cells of a row stand equally low, below the largest room that one of them asks for, as in Word and LibreOffice.
+  - A row with a height of its own goes over leaf as a whole if it finds no room. One that is higher than a page is as high as the page.
+  - A table's head stays with the rows after it, unless it takes more than half of a page.
+  - Words without a colour are white on a dark ground.
 - **Tabs** lead to the stops of their paragraph (258-APP-0361), and the words behind one begin, end or have their middle or the point of a number there. "Tab stops" in the menu Paragraph sets them, or the
   ruler (section 5). What a stop says is drawn in the room before it: dots, dashes or a line. How the words are set:
   - After the last stop a tab goes to the next multiple of the document's distance, 12.5 mm in a new one. Where the first line stands out of the others, the place where those begin is a stop as well, as ECMA-376 has it (17.3.1.38).
@@ -161,4 +167,5 @@ A long document has thousands of pages, and a key may change where each of them 
   `write_contents_check`: a list of contents from the menu, its numbers, Ctrl and a press on a line, a heading typed in, and the list in the file, a PDF and a web page. `write_contents_files_check`: a list in `.docx` and `.odt` files, its numbers and links there, opened again and made anew with the headings.
   `write_captions_check`: captions from the menu below a picture and above a table, one more before them, and the numbers in the files.
   `write_references_check`: a heading's number and page and a figure's number put into the text, a heading made before them, F11, and what a PDF, a web page and `.docx` and `.odt` files have of it, with a heading changed there.
+  `write_walls_check`: a table's lines taken away by the dialog, a row with a line, a ground and a height, dot by dot on the page, and what a web page and `.docx` and `.odt` files have of it, opened again and changed there.
   `write_numbers_check`: headings numbered from the menu, a heading made before others and one without a number, on the pages and in the text; a PDF, and `.docx` and `.odt` files that are opened and counted otherwise.
