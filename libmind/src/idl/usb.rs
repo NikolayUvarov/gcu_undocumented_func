@@ -116,7 +116,8 @@ pub fn reports_up_to(endpoint: Endpoint, handle: u32, address: u8, longest: u16)
 /// description (`mind::usb::Interface`: that setting's endpoints, an isochronous one's packet as the descriptor's
 /// wMaxPacketSize) at the buffer's start. The setting's isochronous IN endpoint starts streaming into a queue of
 /// usb_host's (on EHCI; xHCI refuses such a setting for now); setting 0 stops it. Errors as for `control`; invalid,
-/// no such setting or one that cannot stream.
+/// no such setting or one that cannot stream. An EHCI controller streams two at once, one of them of at most 512
+/// bytes a frame: a camera and a microphone (205-DRV-0170); invalid, both are taken.
 pub fn select(endpoint: Endpoint, handle: u32, alternate: u8) -> Result<()> {
     let words = [8 | MAJOR << 8 | ((handle) as usize) << 16 | ((alternate) as usize) << 48, 0];
     let reply = wire::call(endpoint, words, None)?;

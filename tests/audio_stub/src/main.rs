@@ -5,12 +5,14 @@
 //! HZ, or silence for 0, its stream kept open all along; the capture is read as it comes. Neither call waits on the
 //! other: a full playback queue or an empty capture just passes the turn. At the end it says the capture's buffers,
 //! frames and overflows and the frames played, and after 3 s the hardware tests' marker line. Never packaged into the
-//! normal OS.
+//! normal OS. `capture` opens the capture alone (205-DRV-0170), for a device that only records: it says the frames, the
+//! time of the first and each channel's loudest sample, and keeps no sound.
 //! Usage: audiostub duplex SECONDS [HZ]   (HZ 0: silence; default 440)
+//!        audiostub capture SECONDS
 use mind::abi::*;
 
 const RATE: usize = 48_000;
-const USAGE: &str = "usage: audiostub duplex SECONDS [HZ]";
+const USAGE: &str = "usage: audiostub duplex SECONDS [HZ] | capture SECONDS";
 const CHUNK_FRAMES: usize = 480; // 10 ms of stereo a turn
 const AMPLITUDE: i32 = 8000;
 
@@ -71,11 +73,37 @@ fn duplex(seconds: u32, hz: u32) -> Counts {
     counts
 }
 
+// The capture alone for `seconds`, said in one line.
+fn capture(seconds: u32) {
+    if let Err(e) = mind::audio::record_start() { fail(format_args!("NO CAPTURE ({:?})", e)) }
+    let mut captured = [0i16; 8192];
+    let (mut frames, mut buffers, mut overflows, mut first_ms, mut peak) = (0u64, 0u64, 0u64, None, [0u16; 2]);
+    let started = mind::time::monotonic_ns();
+    let since = || (mind::time::monotonic_ns() - started) / 1_000_000;
+    while since() < seconds as u64 * 1000 {
+        match mind::audio::record_read(&mut captured) {
+            Ok((n, overflow)) => {
+                overflows += overflow as u64;
+                if n == 0 { let _ = mind::time::sleep(5); continue; }
+                if first_ms.is_none() { first_ms = Some(since()); }
+                (buffers, frames) = (buffers + 1, frames + n as u64 / 2);
+                for frame in captured[..n].chunks_exact(2) { for (most, &v) in peak.iter_mut().zip(frame) { *most = (*most).max(v.unsigned_abs()); } }
+            }
+            Err(e) => fail(format_args!("CAPTURE FAILED AFTER {} FRAMES: {:?}", frames, e)),
+        }
+    }
+    let ms = since();
+    let _ = mind::audio::record_stop();
+    mind::println!("AUDIO STUB: CAPTURE {} FRAMES IN {} MS, {} BUFFERS, THE FIRST AFTER {:?} MS; PEAK LEFT {} RIGHT {} OF 32767; {} OVERFLOWS",
+        frames, ms, buffers, first_ms, peak[0], peak[1], overflows);
+}
+
 mind::entry!(main);
 fn main(_info: &'static BootInfo) {
     let mut words = mind::process::args_str().split_whitespace();
-    if words.next() != Some("duplex") { fail(format_args!("{}", USAGE)) }
+    let alone = match words.next() { Some("duplex") => false, Some("capture") => true, _ => fail(format_args!("{}", USAGE)) };
     let Some(seconds) = words.next().and_then(|w| w.parse::<u32>().ok()).filter(|&s| s > 0) else { fail(format_args!("{}", USAGE)) };
+    if alone { capture(seconds); mind::process::exit_with(0) }
     let hz = match words.next() { None => 440, Some(w) => w.parse::<u32>().ok().filter(|&h| h < RATE as u32 / 2).unwrap_or_else(|| fail(format_args!("{}", USAGE))) };
     match mind::audio::info() {
         Ok(info) if info.present => {}

@@ -684,7 +684,7 @@ impl Host {
             device.interfaces[iface].owner = 0;
             let info = device.interfaces[iface].info;
             for endpoint in info.endpoints() { if let Some(qh) = bus.pipe_of(index, endpoint.address) { bus.hc.forget(qh); } }
-            if bus.streaming == Some((index, iface)) { bus.stop_stream(); let _ = bus.control(index, 0x01, 11, 0, info.number as u16, 0); }
+            if bus.stop_stream(index, iface) { let _ = bus.control(index, 0x01, 11, 0, info.number as u16, 0); }
             return Ok(());
         }
         if let Some((o, _)) = ohci_device(handle) {
@@ -740,7 +740,7 @@ impl Host {
                     for endpoint in device.interfaces[iface].info.endpoints() { if let Some(qh) = bus.pipe_of(index, endpoint.address) { bus.hc.forget(qh); } }
                     if let Some(d) = bus.devices[index].as_mut() { d.interfaces[iface].owner = 0; }
                     // A stream of the client's earlier instance stops, and its device goes back to setting 0.
-                    if bus.streaming == Some((index, iface)) { bus.stop_stream(); let _ = bus.control(index, 0x01, 11, 0, device.interfaces[iface].info.number as u16, 0); }
+                    if bus.stop_stream(index, iface) { let _ = bus.control(index, 0x01, 11, 0, device.interfaces[iface].info.number as u16, 0); }
                 }
             }
         }
@@ -1113,19 +1113,19 @@ impl Host {
         let mut info = device.interfaces[iface].info;
         let (config, total) = bus.config(index).ok_or(Error::Other(ERR_TIMEOUT))?;
         let (endpoints, count) = setting(&config[..total], info.number, alternate).ok_or(Error::Invalid)?;
-        // The interface's stream stops before its setting changes; one stream a controller.
-        if bus.streaming == Some((index, iface)) { bus.stop_stream(); }
+        // The interface's stream stops before its setting changes.
+        bus.stop_stream(index, iface);
         let stream = endpoints[..count as usize].iter().copied().find(|e| e.is_isochronous() && e.is_in());
         let address = bus.address_of(index);
         if let Some(e) = stream {
-            let why = if bus.streaming.is_some() { Some("ANOTHER STREAM RUNS ON THIS CONTROLLER") } else if info.speed != 3 { Some("NOT A HIGH-SPEED DEVICE (SPLIT ISOCHRONOUS IS NOT DONE)") } else { None };
+            let why = if bus.streams.iter().all(Option::is_some) { Some("TWO STREAMS RUN ON THIS CONTROLLER") } else if info.speed != 3 { Some("NOT A HIGH-SPEED DEVICE (SPLIT ISOCHRONOUS IS NOT DONE)") } else { None };
             if let Some(why) = why { mind::println!("[USB] EHCI {} DEVICE {} ENDPOINT {:02X}: NO STREAM: {}", b, address, e.address, why); return Err(Error::Invalid); }
         }
         bus.control(index, 0x01, 11, alternate as u16, info.number as u16, 0).map_err(|code| if code == 0 { Error::Other(ERR_TIMEOUT) } else { Error::Invalid })?;
         if let Some(e) = stream {
             match bus.hc.start_iso(address, e.address & 0xF, e.packet, e.interval) {
                 Ok(frames) => {
-                    (bus.streaming, bus.streamed) = (Some((index, iface)), false);
+                    if let Some(free) = bus.streams.iter_mut().find(|s| s.is_none()) { *free = Some(ehci::Stream { index, iface, endpoint: e.address, told: false }); }
                     mind::println!("[USB] EHCI {} DEVICE {} INTERFACE {} SETTING {}: ENDPOINT {:02X} STREAMS ({} BYTES A MICROFRAME EVERY {}, {} FRAMES OF ITDS)",
                         b, address, info.number, alternate, e.address, (e.packet & 0x7FF) as u32 * ((e.packet >> 11 & 3) as u32 + 1), 1u32 << (e.interval.clamp(1, 4) - 1), frames);
                 }
@@ -1318,13 +1318,13 @@ impl Host {
             }
             return Ok(written as u32);
         }
-        if bus.streaming != Some((index, iface)) || bus.hc.iso_of().is_none_or(|(_, e)| e != address & 0xF) || address & 0x80 == 0 { return Err(Error::Invalid); }
+        let at = bus.stream_of(index, iface).filter(|&at| bus.streams[at].is_some_and(|s| s.endpoint == address)).ok_or(Error::Invalid)?;
         let buffer = buffers.get_mut(badge as usize).and_then(Option::as_mut).ok_or(Error::NotFound)?.as_mut_slice();
         let (offset, length) = (offset as usize, length as usize);
         if offset.checked_add(length).is_none_or(|end| end > buffer.len()) { return Err(Error::Invalid); }
-        let written = bus.hc.take_iso(&mut buffer[offset..offset + length]).ok_or(Error::Invalid)?;
-        if written > 0 && !bus.streamed {
-            bus.streamed = true;
+        let written = bus.hc.take_iso(bus.address_of(index), address & 0xF, &mut buffer[offset..offset + length]).ok_or(Error::Invalid)?;
+        if let Some(stream) = bus.streams[at].as_mut().filter(|s| written > 0 && !s.told) {
+            stream.told = true;
             mind::println!("[USB] EHCI {} DEVICE {} ENDPOINT {:02X}: FIRST PACKETS ({} BYTES WITH THEIR LENGTHS)", b, bus.address_of(index), address, written);
         }
         Ok(written as u32)
@@ -1626,7 +1626,7 @@ fn main(_info: &'static BootInfo) {
     host.scanned = mind::time::uptime_ms() as u64;
     let mut looked = 0;
     loop {
-        let streaming = host.ehci.iter().flatten().any(|bus| bus.streaming.is_some() || bus.hc.polling()) || host.roots.iter().flatten().any(|r| r.xhci.streaming());
+        let streaming = host.ehci.iter().flatten().any(|bus| bus.streaming() || bus.hc.polling()) || host.roots.iter().flatten().any(|r| r.xhci.streaming());
         // A deferred bulk transfer is looked at every millisecond (000-DRV-0101).
         let wait = if host.pending_bulks() { 1 } else if streaming { STREAM_MS } else { SCAN_MS as u32 };
         // A request that took long is not followed by the wait's 2 ms as well: a wide stream's ring lasts 4 (205-DRV-0167).

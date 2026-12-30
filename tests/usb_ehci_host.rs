@@ -129,11 +129,11 @@ struct Control { setup: [u8; 8], answer: Option<Vec<u8>>, sent: usize, received:
 
 /// A device: descriptors, address and configuration, each endpoint's data toggle (true: DATA1), what its interrupt
 /// endpoint reports, what its bulk IN endpoint has (`bulk_in`, or a camera's payloads, each ended by a short packet) and
-/// its bulk OUT one got, and the endpoints it stalls.
+/// its bulk OUT one got, what its isochronous ones give an interval, and the endpoints it stalls.
 struct Device {
     speed: Speed, descriptor: Vec<u8>, config: Vec<u8>, packets: HashMap<u8, usize>,
     address: u8, configured: u8, control: Option<Control>, toggles: HashMap<u8, bool>,
-    reports: VecDeque<Vec<u8>>, bulk_in: VecDeque<u8>, payloads: VecDeque<Vec<u8>>, bulk_out: Vec<u8>, stalled: HashSet<u8>,
+    reports: VecDeque<Vec<u8>>, bulk_in: VecDeque<u8>, payloads: VecDeque<Vec<u8>>, samples: HashMap<u8, VecDeque<Vec<u8>>>, bulk_out: Vec<u8>, stalled: HashSet<u8>,
     requests: Vec<[u8; 8]>, resets: u32, wrong: Vec<String>,
     hub: Vec<HubPort>, // a hub's downstream ports; none for any other device
 }
@@ -167,7 +167,7 @@ impl Device {
         let total = config.len() as u16;
         config[2..4].copy_from_slice(&total.to_le_bytes());
         Self { speed, descriptor, config, packets, address: 0, configured: 0, control: None, toggles: HashMap::new(), reports: VecDeque::new(),
-            bulk_in: VecDeque::new(), payloads: VecDeque::new(), bulk_out: Vec::new(), stalled: HashSet::new(), requests: Vec::new(), resets: 0, wrong: Vec::new(), hub: Vec::new() }
+            bulk_in: VecDeque::new(), payloads: VecDeque::new(), samples: HashMap::new(), bulk_out: Vec::new(), stalled: HashSet::new(), requests: Vec::new(), resets: 0, wrong: Vec::new(), hub: Vec::new() }
     }
     // A HID boot keyboard as QEMU's usb-kbd describes itself; a mass storage stick as its usb-storage does.
     fn keyboard(speed: Speed) -> Self { Self::new(speed, 0x0627, 0x0001, [3, 1, 1], &[(0x81, 3, 8, 7)]) }
@@ -476,7 +476,7 @@ impl Model {
             if seen.contains(&at) { self.wrong.push(format!("frame {}: its periodic list loops at {:#X}", frame, at)); return; }
             seen.push(at);
             match (link >> 1) & 3 {
-                0 => {} // an iTD: tests/iso_ring_host.rs runs those
+                0 => self.isochronous(at),
                 1 => {
                     if self.rd(at + 8) & 0xFF == 0 { self.wrong.push(format!("queue head {:#X} on the periodic schedule with no S-mask", at)); }
                     if self.rd(at + 4) >> 28 != 0 { self.wrong.push(format!("queue head {:#X} on the periodic schedule with a NAK reload", at)); }
@@ -533,6 +533,26 @@ impl Model {
                 self.wr(qh + 12, td);
             }
             if !self.transaction(qh, characteristics, periodic) || periodic { return; }
+        }
+    }
+    // An iTD's turn in a frame (4.7): each active transaction's bytes from the device into its page and offset, their
+    // count in the transaction's length, the active bit clear.
+    fn isochronous(&mut self, at: u32) {
+        let pages: Vec<u32> = (0..7).map(|p| self.rd(at + 0x24 + p * 4)).collect();
+        let (address, endpoint, input, most) = ((pages[0] & 0x7F) as u8, (pages[0] >> 8 & 0xF) as u8, pages[1] & 1 << 11 != 0, ((pages[1] & 0x7FF) * (pages[2] & 3)) as usize);
+        for t in 0..8 {
+            let word = self.rd(at + 4 + t * 4);
+            if word & 1 << 31 == 0 { continue; }
+            if !input { self.wrong.push(format!("iTD {:#X}: an OUT transaction", at)); }
+            let (length, mut page, mut offset) = ((word >> 16 & 0xFFF) as usize, (word >> 12 & 7) as usize, (word & 0xFFF) as usize);
+            if length > most { self.wrong.push(format!("iTD {:#X}: {} bytes asked where {} fit", at, length, most)); }
+            let data = self.device_at(address).and_then(|d| d.samples.get_mut(&(endpoint | 0x80)).and_then(VecDeque::pop_front)).unwrap_or_default();
+            for &b in &data {
+                if pages[page] & !0xFFF == 0 { self.wrong.push(format!("iTD {:#X}: page {} is not there", at, page)); break; }
+                *self.byte((pages[page] & !0xFFF) + offset as u32) = b;
+                advance(&mut page, &mut offset, 1);
+            }
+            self.wr(at + 4 + t * 4, word & 0x0000_7FFF | (data.len() as u32) << 16);
         }
     }
     // The device at `address` on an enabled root port EHCI holds or behind a hub there, and the translator reaching it.
@@ -938,6 +958,66 @@ fn a_polled_camera_that_stalls_runs_again_once_its_halt_is_cleared() {
     assert_eq!(joined(&taken(&mut bus, input)), vec![payload(5, 5000)]);
 }
 
+// 205-DRV-0170: the packets a stream has, as `isochronous` gives them, none in error.
+fn packets(bus: &mut ehci::Bus, address: u8, endpoint: u8) -> Vec<Vec<u8>> {
+    let mut out = vec![0; 60 * 1024];
+    let mut got = Vec::new();
+    loop {
+        let n = bus.hc.take_iso(address, endpoint, &mut out).expect("the stream runs");
+        if n == 0 { return got; }
+        let mut at = 0;
+        while at < n {
+            let head = u16::from_le_bytes([out[at], out[at + 1]]) as usize;
+            assert!(head & 0x8000 == 0, "a packet in error");
+            got.push(out[at + 2..at + 2 + head].to_vec());
+            at += 2 + head;
+        }
+    }
+}
+
+#[test]
+fn a_microphone_streams_beside_a_camera_whichever_starts_first() {
+    // The A733's capture stick: a camera's 3x1024 bytes every microframe and a microphone's 192 bytes a millisecond.
+    for microphone_first in [false, true] {
+        let mut bus = bus(1, 1);
+        assert!(bus.hc.lend_tail(160 * 1024).is_some());
+        plug(1, Device::stick(Speed::High));
+        bus.scan();
+        let (camera, microphone) = ((3, 0x0400 | (2 << 11), 1), (2, 256, 4));
+        let start = |bus: &mut ehci::Bus, s: (u8, u16, u8)| assert_eq!(bus.hc.start_iso(1, s.0, s.1, s.2), Ok(64));
+        let give = |from: usize, frames: usize| on_port(1, |d| for f in from..from + frames {
+            for t in 0..8 { d.samples.entry(0x83).or_default().push_back(payload(f * 8 + t, if t == 7 { 700 } else { 3072 })); }
+            d.samples.entry(0x82).or_default().push_back(payload(f, 192));
+        });
+        start(&mut bus, if microphone_first { microphone } else { camera });
+        run(7);
+        start(&mut bus, if microphone_first { camera } else { microphone });
+        assert_eq!(bus.hc.start_iso(1, 4, 1024, 1), Err("TWO STREAMS RUN ON THIS CONTROLLER, OR A CAMERA'S"));
+        // A hub's or a keyboard's queue heads stay on every frame behind both.
+        assert!(with(|m| (0..1024).all(|f| m.periodic_heads(f).is_empty() == m.periodic_heads(0).is_empty())));
+        run(4); packets(&mut bus, 1, 3); packets(&mut bus, 1, 2);
+        give(0, 300);
+        let (mut video, mut sound) = (Vec::new(), Vec::new());
+        for _ in 0..80 { run(5); video.extend(packets(&mut bus, 1, 3)); sound.extend(packets(&mut bus, 1, 2)); }
+        assert_eq!((video.len(), sound.len()), (2400, 300), "microphone first: {}", microphone_first);
+        assert!(video.iter().enumerate().all(|(n, p)| *p == payload(n, if n % 8 == 7 { 700 } else { 3072 })), "the camera's packets");
+        assert!(sound.iter().enumerate().all(|(n, p)| *p == payload(n, 192)), "the microphone's packets");
+        // Either ends without the other: the one left goes on whole.
+        let (ends, left) = if microphone_first { (3, 2) } else { (2, 3) };
+        let s = bus.hc.stop_iso(1, ends).unwrap();
+        assert_eq!((s.errors, s.dropped, s.late), (0, 0, 0));
+        assert!(bus.hc.take_iso(1, ends, &mut [0; 8]).is_none() && bus.hc.stop_iso(1, ends).is_none());
+        on_port(1, |d| d.samples.clear());
+        give(1000, 100);
+        let mut got = Vec::new();
+        for _ in 0..30 { run(5); got.extend(packets(&mut bus, 1, left)); }
+        assert_eq!(got.len(), if left == 3 { 800 } else { 100 });
+        let s = bus.hc.stop_iso(1, left).unwrap();
+        assert_eq!((s.errors, s.dropped, s.late), (0, 0, 0));
+        nothing_wrong();
+    }
+}
+
 #[test]
 fn two_polled_cameras_and_a_wide_stream_share_the_region() {
     // As on the A733's second EHCI, the companion's loan taken: a stream of 3x1024 bytes a microframe keeps its 64 frames
@@ -951,8 +1031,9 @@ fn two_polled_cameras_and_a_wide_stream_share_the_region() {
         assert_eq!((bus.hc.start_polled(first), bus.hc.start_polled(second)), (Ok(64), Ok(64)), "round {}", round);
         if round % 2 == 1 { assert_eq!(bus.hc.start_iso(2, 3, wide, 1), Ok(64), "round {}", round); }
         assert_eq!(bus.hc.start_polled(63), Err("TWO ENDPOINTS ARE POLLED ALREADY"));
+        assert_eq!(bus.hc.start_iso(2, 4, 256, 4), Ok(64), "a microphone beside them, round {}", round);
         assert_eq!(bus.hc.lend_tail(4096), None);
-        assert!(bus.hc.stop_iso().is_some());
+        assert!(bus.hc.stop_iso(2, 3).is_some() && bus.hc.stop_iso(2, 4).is_some());
         bus.hc.forget(first); // its client gone
         assert!(bus.hc.stop_polled(second).is_some() && !bus.hc.polling());
     }
@@ -1028,7 +1109,7 @@ fn a_high_bandwidth_stream_keeps_64_frames_beside_the_companion() {
     assert!(bus.hc.lend_tail(160 * 1024).is_some());
     let packet = 0x0400 | (2 << 11); // 1024 bytes, three transactions a microframe
     assert_eq!(bus.hc.start_iso(2, 3, packet, 1), Ok(64));
-    assert!(bus.hc.stop_iso().is_some());
+    assert!(bus.hc.stop_iso(2, 3).is_some());
 }
 
 #[test]

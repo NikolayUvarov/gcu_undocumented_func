@@ -59,7 +59,8 @@ interface usb {
     /// description (`mind::usb::Interface`: that setting's endpoints, an isochronous one's packet as the descriptor's
     /// wMaxPacketSize) at the buffer's start. The setting's isochronous IN endpoint starts streaming into a queue of
     /// usb_host's (on EHCI; xHCI refuses such a setting for now); setting 0 stops it. Errors as for `control`; invalid,
-    /// no such setting or one that cannot stream.
+    /// no such setting or one that cannot stream. An EHCI controller streams two at once, one of them of at most 512
+    /// bytes a frame: a camera and a microphone (205-DRV-0170); invalid, both are taken.
     select: func(handle: u32, alternate: u8) -> result<_, error-code>;
     /// 1.2 (158): the packets the selected setting's isochronous IN endpoint `address` received since the last call,
     /// written at `offset` in the buffer, at most `length` bytes: each as two length bytes, low first (bit 15 set when
