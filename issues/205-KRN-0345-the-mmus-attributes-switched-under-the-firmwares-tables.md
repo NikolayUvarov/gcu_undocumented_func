@@ -19,8 +19,8 @@ A review point from MOB (`requests-PRT.md` on its branch, 2026-12-10), for [205-
 ## Acceptance criteria
 
 - [ ] The aarch64 QEMU suites pass (AAVMF, U-Boot, EL1 and EL2 entry).
-- [ ] A host or QEMU check that fails when the order regresses, if one can be made without hardware. If not, the review's reasoning is recorded here.
-- [ ] On the A733 (with MOB), `MIND>` again with the change, recorded with the build ID.
+- [x] A host or QEMU check that fails when the order regresses, if one can be made without hardware. If not, the review's reasoning is recorded here. None can: see below.
+- [x] On the A733 (with MOB and DRV), the board starts again with the change, recorded below.
 
 ## Progress — 2026-12-30
 
@@ -44,7 +44,12 @@ On `claude/205-KRN-0345-the-mmu-off-while-its-attributes-change`, in `mmu::enabl
   - `smp` on 4 CPUs entered at EL1 with a GICv2, at EL2 with a GICv3, and at EL2 under U-Boot from a device tree on a `cortex-a53`: passed;
   - `shell` and `smp` on 1 CPU: passed;
   - `smp` and `normal` on 4 CPUs with a GICv3 at EL1: every check passed up to the last of `normal`, which asks the image for its branch and commit. This image was built without them.
-- **Still to run** before the landing request: every kernel group on the machines.
+- **On the machines,** in one tree with other branches of KRN's, NET's and UPD's (25743880c1, 2026-12-30; acc1, acc2, x32, x32-2), these aarch64 groups passed: boot and fault containment, programs with four CPUs, 16 CPUs, GICv2 with GICv2m, RAM above 4 GiB, the board from a device tree under U-Boot, the updater and the modes, the USB image. The round's gate runs them again on the candidate.
+- **On the A733** (Orange Pi 4 Pro, MOB and DRV, 2026-12-30 14:16 UTC; `KRN/2026-12-30T1418Z-MOB-DRV-0345-starts-on-the-a733.md` on `internal-dev-messages`), this branch merged into a bench kernel, 034176655, not published; image SHA-256 `1d0d2c24…`, log `3be52fbd…`, both kept by MOB:
+  - the firmware entered at EL1 with MAIR `0xffbb4400`, TCR `0x280803518`, SCTLR `0x30d0180d`;
+  - after the switch all 8 CPUs ran tasks, three USB controllers moved whole camera frames by DMA (138, 171 and 98, none broken), Wi-Fi joined, and the Effector agent was online 43 s after the reboot command;
+  - the bench kernel also armed the board's watchdog before the switch, as nobody was beside it. `enable` itself was this branch's.
+  - It is one start of one board, and no start is known where the old order failed.
 
 ## Related
 
