@@ -1,4 +1,4 @@
-// Bench-only observation of the two pins seen before the B153 update, after confirmation and before trim.
+// Bench-only observation of the two pins seen before the B154 update, after confirmation and before trim.
 use super::*;
 
 const TARGETS: [(u32, u64); 2] = [(129, 151), (130, 152)];

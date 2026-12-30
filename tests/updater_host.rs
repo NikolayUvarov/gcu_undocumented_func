@@ -596,6 +596,18 @@ fn only_an_incomplete_pin_after_reuse_reads_the_slot_again() {
 mod paired_slot;
 
 #[test]
+fn paired_readback_selects_the_retry_after_a_failed_delivery() {
+    use paired_slot::expected_trial;
+    assert!(expected_trial(b'B', 154));
+    for v in [0, 151, 152, 153, 155, u64::MAX] {
+        assert!(!expected_trial(b'B', v));
+    }
+    for slot in [b'A', b'X', 0] {
+        assert!(!expected_trial(slot, 154));
+    }
+}
+
+#[test]
 fn paired_readback_requires_the_newer_confirmed_record_and_opposite_fallback() {
     use paired_slot::confirmed_pair;
     for (active, fallback) in [(b'A', b'B'), (b'B', b'A')] {
