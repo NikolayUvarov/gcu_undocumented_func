@@ -1,6 +1,6 @@
 # 205-DRV-0164 — A capture waits for its reader on HD Audio and the H5's codec too
 
-**Type:** driver · **Owner:** `DRV` · **Priority:** P2 · **Status:** in work (2026-12-30) · **Blocked by:** — · **Roadmap:** H / 205 · **Constitution:** MC-6.1, MC-11.4, MC-12.1
+**Type:** driver · **Owner:** `DRV` · **Priority:** P2 · **Status:** in work (2026-12-30: made and tested in QEMU; the H5's codec and a real HD Audio machine are open) · **Blocked by:** — · **Roadmap:** H / 205 · **Constitution:** MC-6.1, MC-11.4, MC-12.1
 
 **Asked by:** APP (2026-12-16, for [205-APP-0196](205-APP-0196-the-recorders-media-path.md), and again on 2026-12-24 for `rec`)
 
@@ -25,10 +25,17 @@ Reading the code for this showed three more things:
 
 ## Acceptance criteria
 
-- [ ] Host tests: a reader late by 5 s loses nothing, on the codec's model too; a later one and a gateway late by a ring are told; an ended capture leaves nothing.
-- [ ] The x86 suites `audio`, `listen`, `hda`, `usbaudio` and `cameras` pass, and the `cameras` recording at 320 × 240 with sound has no overflow.
-- [ ] The aarch64 build, and its suite with sound.
+- [x] Host tests: a reader late by 5 s loses nothing, on the codec's model too; a later one and a gateway late by a ring are told; an ended capture leaves nothing.
+- [x] The x86 suites `audio`, `listen`, `hda`, `usbaudio` and `cameras` pass, and the `cameras` recording at 320 × 240 with sound has no overflow.
+- [x] The aarch64 build. (This line asked for "its suite with sound" as well. There is none: QEMU's aarch64 machine has no sound card in our suites. The H5's codec is shown by its host model alone until its board runs it.)
 - [ ] The H5's codec on its board, and HD Audio on a real machine.
+
+## Evidence, 2026-12-30 (064c17d70)
+
+- **Host tests:** `audio_kept` 7, `sunxi_codec` 26, `audio_levels` 6, `audio_btsink` 3, `hda_codec` 10, all passed.
+- **QEMU x86-64, 4 CPUs,** with no builds beside them: `audio` (with `rec`, its list, FLAC and Opus), `tts`, `listen`, `hda`, `usbaudio`, `usbload` and `cameras` passed. `camera -a` at 320x240 kept 144,000 samples of 3 s with 0 overflows, and its segmented recording 0. The same segmented recording without this change, the same day on 205-DRV-0166's branch, had 2.
+- **A run before it failed** in `rec`'s Opus check while builds loaded the machine: the log said Opus, and half a second later the screen still said FLAC.
+- **aarch64:** built.
 
 ## Related
 
