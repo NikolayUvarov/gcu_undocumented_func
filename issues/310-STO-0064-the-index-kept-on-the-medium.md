@@ -86,7 +86,9 @@ Built on `claude/relaxed-meitner-5bmhpz`, not merged into `fast-test` and not in
   - The mount's time, the same configuration: at 1 GiB 548 ms from the index against 29.7 s by a full pass, at 4 GiB 607 ms against 101 s; both from the index read 2310 sectors in 19 calls. The table is in `docs/storage` (The kept index).
 - **2026-12-30: `main` of round 262 merged,** with 100005-STO-0066. A mount from the index says of the damage what a full pass says: the index holds the damaged places beside its counts, and the records after it are placed as a pass places them.
 - **A fault found and fixed then:** `write_root` flushed before it wrote the root, not after. On a drive with a write cache a power cut could keep the erases that followed and lose the root that says none, so the next mount trusted a stale index: on the host a pin let go came back. The test medium took each write at once and could not show it. It has a cache now (`cut_cache`), and `a_cut_at_any_write_while_an_index_is_kept_or_read_loses_nothing_acknowledged` fails without the fix. The layout is not on `main`, so no store had it.
-- **Host tests then:** `tests/blockstore_host.rs` 125 passed, and the eleven others that build `store.rs`. QEMU is to run again on the merged tree.
+- **The whole store on such a drive:** `a_power_cut_of_a_drive_with_a_cache_leaves_what_was_acknowledged_and_nothing_half_done` cuts random operations 1200 times. It found nothing more, the write path that `main` has included.
+- **`mbuildd`'s test says 4:** `tools/mbuildd/tests/mbuildd_server.rs:131` fails with layout 5. Asked of DEV (`requests-DEV.md`, 2026-12-30).
+- **Host tests then:** `tests/blockstore_host.rs` 126 passed, and the eleven others that build `store.rs`. QEMU is to run again on the merged tree.
 - **Left:** the "previous release" suite, whose release 6 meets the store release 5 wrote, of layout 4, and which UPD's guard will change; then the landing request.
 
 ## Acceptance criteria (when it is built)

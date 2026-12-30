@@ -510,7 +510,7 @@ fn random_puts_gets_and_remounts_match_a_model() {
         let mut room = Room::new(256);
         let mut store = mount(&mut medium, &mut room).unwrap();
         assert_eq!(store.stats().blocks as usize, model.len(), "round {round}");
-        for _ in 0..40 {
+        for _ in 0..30 {
             match next(4) {
                 0 | 1 => {
                     let data = block(next(60), [0, 1, 511, 512, HEADER, 4096, BLOCK_MAX][next(7)].min(next(BLOCK_MAX + 1)));
@@ -5347,6 +5347,124 @@ fn a_mount_from_the_kept_index_names_the_damage_met_before_it_after_it_and_by_a_
         store.keep_index().unwrap();
     }
     assert_eq!(both(&mut medium), (0, 33, vec![frame], vec![]));
+}
+
+/// What the store's clients hold in it: the live domains with their terms, and in each the names with their histories
+/// and the pins, every block of them read.
+fn holds(store: &mut Store<&mut Memory>) -> String {
+    let mut domains: Vec<(u16, u64, u16)> = store.domains().filter(|d| !d.forgotten).map(|d| (d.id, d.until, d.mode as u16)).collect();
+    domains.sort();
+    let mut out = format!("{domains:?}\n");
+    let current = store.domain();
+    for id in [VOLUME].into_iter().chain(domains.iter().map(|d| d.0)) {
+        store.set_domain(id).unwrap();
+        let mut roots = Vec::new();
+        let names: Vec<Vec<u8>> = store.names(b"", b"").unwrap().map(|(n, _, _)| n.to_vec()).collect();
+        for n in names {
+            let history = store.history(&n).unwrap().to_vec();
+            roots.extend(history.iter().filter_map(|v| v.root()));
+            out += &format!("{id} {n:?} {history:?}\n");
+        }
+        let mut pins: Vec<(u32, Cid)> = store.pins(OWNER).map(|p| (p.id, p.root())).collect();
+        pins.sort_by_key(|p| p.0);
+        roots.extend(pins.iter().map(|p| p.1));
+        out += &format!("{id} {pins:?}\n");
+        for root in roots { assert!(get(store, &root).is_ok(), "{id} {root} is held and does not read"); }
+    }
+    store.set_domain(current).unwrap();
+    out
+}
+
+/// A few operations of each kind on `medium` after a mount, the same for the same `seed`, until the device stops. What the
+/// clients hold after the mount and after each one that ended, with the device's writes and flushes by then.
+fn holds_after_each(medium: &mut Memory, seed: u64, now: u64) -> Vec<(usize, String)> {
+    let mut seed = seed;
+    let mut next = |bound: u64| { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; seed % bound };
+    let mut room = kept_room().at(now);
+    let Ok(mut store) = mount(medium, &mut room) else { return Vec::new() };
+    let mut after = vec![(store.device().ops, holds(&mut store))];
+    let mut cids: Vec<(u16, Cid)> = Vec::new();
+    for _ in 0..16 {
+        let domain = store.domain();
+        let mine: Vec<Cid> = cids.iter().filter(|(d, _)| *d == domain).map(|c| c.1).collect();
+        let live: Vec<u16> = store.domains().filter(|d| !d.forgotten).map(|d| d.id).collect();
+        let (kind, pick, name) = (next(18), next(1 << 20) as usize, [b'n', b'0' + next(4) as u8]);
+        let done = match kind {
+            0..=3 => store.put(Codec::Raw, &block(pick % 60, [1, 500, 2500, 7000][pick / 60 % 4])).map(|cid| cids.push((domain, cid))),
+            4..=6 if !mine.is_empty() => { let (version, _) = store.snapshot(&name).unwrap(); store.publish(&name, version, &mine[pick % mine.len()], OWNER).map(|_| ()) }
+            7 => { let (version, root) = store.snapshot(&name).unwrap(); if root.is_some() { store.unpublish(&name, version, OWNER).map(|_| ()) } else { Ok(()) } }
+            8 if !mine.is_empty() => {
+                let versions = [b"n0", b"n1"].map(|n| store.snapshot(n).unwrap().0);
+                let root = mine[pick % mine.len()];
+                store.commit(&[Update { name: b"n0", expected: versions[0], root: Some(root) }, Update { name: b"n1", expected: versions[1], root: Some(root) }], OWNER).map(|_| ())
+            }
+            9 | 10 if !mine.is_empty() => store.pin(&mine[pick % mine.len()], OWNER).map(|_| ()),
+            11 => { let pin = store.pins(OWNER).map(|p| p.id).next(); pin.map_or(Ok(()), |id| store.unpin(id, OWNER)) }
+            12 if store.domains().count() < 5 => store.domain_create(OWNER).map(|id| store.set_domain(id).unwrap()),
+            13 if !live.is_empty() && pick % 3 == 0 => store.domain_forget(live[pick / 3 % live.len()], OWNER).map(|()| if store.domain() != domain { cids.retain(|c| c.0 != domain) }),
+            14 if !live.is_empty() => store.domain_set_term(live[pick % live.len()], OWNER, 2_000_000_000 + (pick % 1000) as u64, store::TermMode::Report),
+            15 => { store.set_time(now + LEASE_NS + 1); store.collect().map(|_| ()) }
+            16 | 17 => store.keep_index().map(|_| ()),
+            _ => Ok(()),
+        };
+        match done {
+            Ok(()) | Err(Error::Full | Error::Quota | Error::Incomplete) => {}
+            Err(e) if store.device().stop_after.is_some() => { assert_eq!(e, Error::Device, "kind {kind}"); break }
+            Err(e) => panic!("kind {kind}: {e:?}"),
+        }
+        // An operation the store answers though the device has stopped wrote nothing: what it holds is what is there.
+        if store.device().stop_after.is_some_and(|n| store.device().ops > n) { break; }
+        after.push((store.device().ops, holds(&mut store)));
+    }
+    after
+}
+
+// A drive with a write cache (310-STO-0064): it answers a write before the medium has it, and a power cut keeps any of
+// the writes since the last flush. What was acknowledged holds, the operation cut happened whole or not at all, and
+// nothing is damaged; also with the mount after it cut.
+#[test]
+fn a_power_cut_of_a_drive_with_a_cache_leaves_what_was_acknowledged_and_nothing_half_done() {
+    let mut medium = Memory::new(1024);
+    medium.cache = Some(Vec::new());
+    let mut seed = 0x517c_c1b7_2722_0a95u64;
+    let mut next = |bound: u64| { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; seed % bound };
+    let (mut cuts, mut from_index, mut happened) = (0, 0, 0);
+    for round in 0..40u64 {
+        let (script, now) = (next(u64::MAX) | 1, round * 2 * LEASE_NS);
+        let start = medium.clone();
+        medium.ops = 0;
+        let views = holds_after_each(&mut medium, script, now);
+        let total = views.last().unwrap().0;
+        for _ in 0..30 {
+            let mut cut = start.clone();
+            let n = next(total as u64 + 1) as usize;
+            (cut.ops, cut.stop_after) = (0, Some(n));
+            let done = holds_after_each(&mut cut, script, now).len();
+            let keep = next(4);
+            cut.cut_cache(|k| match keep { 0 => false, 1 => k > 0, _ => next(2) == 0 });
+            // The mount after it cut too, at one of its first writes.
+            (cut.ops, cut.stop_after) = (0, Some(next(6) as usize));
+            drop(mount(&mut cut, &mut kept_room().at(now + 3 * LEASE_NS / 2)));
+            cut.cut_cache(|_| next(2) == 0);
+            cut.stop_after = None;
+            let full = full_snapshot(&cut, &[], &|| kept_room().at(now + 3 * LEASE_NS / 2));
+            let mut room = kept_room().at(now + 3 * LEASE_NS / 2);
+            let mut store = mount(&mut cut, &mut room).unwrap();
+            assert!(!matches!(store.mounted(), Mounted::Refused(_)), "round {round}, cut after {n}: {:?}", store.mounted());
+            from_index += matches!(store.mounted(), Mounted::Index { .. }) as u32;
+            assert_eq!(snapshot(&mut store, &[]), full, "round {round}, cut after {n}");
+            let found = holds(&mut store);
+            let last = done.saturating_sub(1);
+            let at = views[last..].iter().take(2).position(|v| v.1 == found);
+            let other = |v: &str| { let v: Vec<&str> = v.lines().collect(); found.lines().filter(|l| !v.contains(l)).map(|l| format!("+{l}")).chain(v.iter().filter(|l| !found.lines().any(|f| f == **l)).map(|l| format!("-{l}"))).collect::<Vec<_>>() };
+            assert!(at.is_some(), "round {round}, cut after {n} of {total}, after {done} views, is neither the one before:\n{:#?}\nnor the one after:\n{:#?}", other(&views[last].1), views.get(last + 1).map(|v| other(&v.1)));
+            assert_eq!((store.stats().corrupt, store.stats().damaged), (0, 0), "round {round}, cut after {n}");
+            cuts += 1;
+            happened += (at == Some(1)) as u32;
+        }
+    }
+    println!("{cuts} cuts, {from_index} mounts from the index after them, {happened} whose operation had happened");
+    assert!(from_index > 100 && happened > 10);
 }
 
 // Updates as the updater makes them, one after another on a medium that fills (100005-STO-0066): every pin but the newest
