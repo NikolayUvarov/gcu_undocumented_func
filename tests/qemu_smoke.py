@@ -24217,6 +24217,301 @@ def mbuild_check(args, disk):
     )
 
 
+def mrc_check(args, disk):
+    """650-DEV-0022 (stage 4 first milestone of main task 650): shared `#![no_std]` deterministic native Rust-subset
+    compiler & static-PIE ELF64 linker (`mrc` on target + `tools/mrc` on host). Boots MIND Core completely offline
+    (`-nic none`, `SLOT_NETWORK` empty, zero `mbuildd`):
+      1. Verifies `mrc` capability posture (`SLOT_NETWORK EMPTY`), `help mrc`, and malformed-source diagnostic refusal.
+      2. Writes `ram:src/libmind.rs` via `mrc dump-libmind` and compiles `libmind.rs` + multi-file application sources
+         (`data/stage4/app.rs` + `data/stage4/math.rs`) offline inside MIND Core for both the native guest architecture
+         (`ram:out/app.elf`) and the cross architecture (`ram:out/cross.elf`).
+      3. Verifies both target-built `.elf` images match the host `tools/mrc` builds byte-for-byte (exact byte count and
+         64-hex SHA-256 digest, `0` byte difference, MC-9.1) and pass `mrc inspect` (`W^X` segments + `MINDREQ2` note).
+      4. Executes `ram:out/app.elf` live through MIND Core's real `shell` and `loader`, verifying `ABI_VERSION == 57`,
+         CLI argument passing, multi-file recursion/structs/signed arithmetic, `mind:vfs@2` file read/write (`ram:in.txt`
+         -> `ram:out.txt`), positive `uptime_ms`, exit status `0`, and zero faults."""
+    arch = args.arch
+    other_arch = "aarch64" if arch == "x86_64" else "x86_64"
+    out_base = Path(os.environ.get("MIND_TEST_OUT", tempfile.gettempdir()))
+    mrc_host_target = out_base / "mind-mrc-host-target"
+    build_env = {**os.environ, "CARGO_BUILD_JOBS": os.environ.get("CARGO_BUILD_JOBS", "6")}
+    subprocess.run(
+        [
+            "cargo",
+            "build",
+            "--quiet",
+            "--release",
+            "--manifest-path",
+            str(ROOT / "tools/mrc/Cargo.toml"),
+            "--target-dir",
+            str(mrc_host_target),
+        ],
+        check=True,
+        env=build_env,
+    )
+    mrc_host_bin = str(mrc_host_target / "release" / "mrc")
+
+    stage4_dir = disk / "data" / "stage4"
+    stage4_dir.mkdir(parents=True, exist_ok=True)
+    math_rs = stage4_dir / "math.rs"
+    app_rs = stage4_dir / "app.rs"
+    bad_rs = stage4_dir / "bad.rs"
+
+    math_rs.write_text(
+        "pub const SEED: u64 = 1000;\n"
+        "\n"
+        "pub struct Acc {\n"
+        "    pub total: u64,\n"
+        "    pub steps: u32,\n"
+        "    pub tag: u8,\n"
+        "}\n"
+        "\n"
+        "pub fn fib(n: u64) -> u64 {\n"
+        "    if n <= 1 {\n"
+        "        return n;\n"
+        "    }\n"
+        "    return fib(n - 1) + fib(n - 2);\n"
+        "}\n"
+        "\n"
+        "pub fn add_step(acc: &mut Acc, delta: u64) {\n"
+        "    acc.total += delta;\n"
+        "    acc.steps += 1;\n"
+        "}\n"
+        "\n"
+        "pub fn signed_quot(a: i64, b: i64) -> i64 {\n"
+        "    return a / b;\n"
+        "}\n"
+    )
+
+    app_rs.write_text(
+        "#![no_std]\n"
+        "#![no_main]\n"
+        "\n"
+        "mod math;\n"
+        "use mind::abi;\n"
+        "use mind::console;\n"
+        "use mind::sys;\n"
+        "use mind::vfs;\n"
+        "\n"
+        "mind::request!(abi::REQUEST_CONSOLE | abi::REQUEST_FILES, memory: 16);\n"
+        'mind::about!("stage4-target-app -- built natively offline on MIND Core by mrc (650-DEV-0022)");\n'
+        "\n"
+        "pub fn main() -> u64 {\n"
+        "    if abi::ABI_VERSION != 57 {\n"
+        "        return 91;\n"
+        "    }\n"
+        "    let mut arg_buf: [u8; 64] = [0u8; 64];\n"
+        "    let alen: usize = sys::copy_args(&mut arg_buf);\n"
+        "    let arg_slice: &[u8] = &arg_buf[0..alen];\n"
+        "\n"
+        "    let mut acc: math::Acc = math::Acc {\n"
+        "        total: math::SEED,\n"
+        "        steps: 0,\n"
+        "        tag: b'S',\n"
+        "    };\n"
+        "    let f12: u64 = math::fib(12);\n"
+        "    math::add_step(&mut acc, f12);\n"
+        "    math::add_step(&mut acc, 193);\n"
+        "    let sq: i64 = math::signed_quot(-57, 3);\n"
+        "\n"
+        "    let mut in_buf: [u8; 64] = [0u8; 64];\n"
+        "    let got: i64 = vfs::read_file(b\"ram\", b\"in.txt\", &mut in_buf);\n"
+        "    if got != 24 {\n"
+        "        console::print(\"BAD_VFS_READ=\");\n"
+        "        console::println_i64(got);\n"
+        "        return 92;\n"
+        "    }\n"
+        "    let payload: &[u8] = &in_buf[0..24];\n"
+        "    if payload != b\"mind-stage4-vfs-payload\\n\" {\n"
+        "        console::println(\"BAD_VFS_CONTENT\");\n"
+        "        return 93;\n"
+        "    }\n"
+        "    let wrote: i64 = vfs::write_file(b\"ram\", b\"out.txt\", b\"STAGE4-VFS-OK:24:144\\n\");\n"
+        "    if wrote != 21 {\n"
+        "        console::print(\"BAD_VFS_WRITE=\");\n"
+        "        console::println_i64(wrote);\n"
+        "        return 94;\n"
+        "    }\n"
+        "\n"
+        "    let up: u64 = sys::uptime_ms();\n"
+        "    console::print(\"STAGE4-APP: ABI=\");\n"
+        "    console::print_u64(sys::boot_abi_version());\n"
+        "    console::print(\" ARG=\");\n"
+        "    console::print_bytes(arg_slice);\n"
+        "    console::print(\" FIB12=\");\n"
+        "    console::print_u64(f12);\n"
+        "    console::print(\" ACC=\");\n"
+        "    console::print_u64(acc.total);\n"
+        "    console::print(\" SQUOT=\");\n"
+        "    console::print_i64(sq);\n"
+        "    console::print(\" VFS_IN=\");\n"
+        "    console::println_i64(got);\n"
+        "    console::print(\"STAGE4-APP: UPTIME_MS=\");\n"
+        "    console::println_u64(up);\n"
+        "    console::println(\"STAGE4-TARGET-APP PASS\");\n"
+        "    return 0;\n"
+        "}\n"
+    )
+
+    bad_rs.write_text("pub fn main() {\n    let broken: u64 = true;\n}\n")
+
+    temp = Path(tempfile.mkdtemp(prefix="mind-mrc-host-"))
+    try:
+        host_lib = temp / "libmind.rs"
+        host_app = temp / f"host-app-{arch}.elf"
+        host_cross = temp / f"host-app-{other_arch}.elf"
+        subprocess.run([mrc_host_bin, "dump-libmind", "-o", str(host_lib)], check=True, capture_output=True, text=True)
+        subprocess.run(
+            [
+                mrc_host_bin,
+                "build",
+                "--arch",
+                arch,
+                "--lib",
+                str(host_lib),
+                str(app_rs),
+                str(math_rs),
+                "-o",
+                str(host_app),
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        subprocess.run(
+            [
+                mrc_host_bin,
+                "build",
+                "--arch",
+                other_arch,
+                "--lib",
+                str(host_lib),
+                str(app_rs),
+                str(math_rs),
+                "-o",
+                str(host_cross),
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        if arch == "aarch64":
+            subprocess.run(["python3", str(ROOT / "scripts/check_a53.py"), str(host_app)], check=True)
+        else:
+            subprocess.run(["python3", str(ROOT / "scripts/check_a53.py"), str(host_cross)], check=True)
+
+        host_lib_sha = hashlib.sha256(host_lib.read_bytes()).hexdigest()
+        host_app_bytes = len(host_app.read_bytes())
+        host_app_sha = hashlib.sha256(host_app.read_bytes()).hexdigest()
+        host_cross_bytes = len(host_cross.read_bytes())
+        host_cross_sha = hashlib.sha256(host_cross.read_bytes()).hexdigest()
+
+        vm = VM(
+            args,
+            disk.relative_to(ROOT).as_posix(),
+            ahci=arch == "x86_64",
+            rtc="utc",
+            extra=["-nic", "none"],
+        )
+        try:
+            baseline = heap_used(vm)
+
+            def mrc_run(arguments, timeout=120):
+                cmd = f"mrc {arguments}".strip()
+                out = vm.command(f'msh -c "{cmd} or {{ print(error) }}"', timeout=timeout)
+                code = re.search(r"mrc exited with (\d+)", out)
+                return (int(code[1]) if code else 0), out
+
+            # 1. Zero-arg offline capability posture & help check.
+            c_st, st_out = mrc_run("")
+            assert c_st == 0, (c_st, st_out)
+            require_all(st_out, f"MRC: READY ABI=57 DEFAULT_ARCH={arch} OFFLINE=true (SLOT_NETWORK EMPTY)", "MRC: COMMANDS:")
+            require_all(vm.command("help mrc"), "650-DEV-0022", "dump-libmind")
+
+            # 2. Malformed source diagnostic refusal on the target.
+            c_bad, bad_out = mrc_run("build data/stage4/bad.rs -o ram:bad.elf")
+            assert c_bad != 0, (c_bad, bad_out)
+            require_all(bad_out, "data/stage4/bad.rs:2:", "type mismatch: expected `u64`, found `bool`")
+
+            # 3. Extract `libmind.rs` onto target VFS and verify SHA-256 against host `libmind.rs`.
+            c_lib, lib_out = mrc_run("dump-libmind -o ram:src/libmind.rs")
+            assert c_lib == 0, (c_lib, lib_out)
+            require(vm.command("sha256 < ram:src/libmind.rs", timeout=60), host_lib_sha)
+
+            # 4. Compile `libmind.rs` + `app.rs` + `math.rs` offline on target (native arch + cross arch).
+            c_b1, b1_out = mrc_run(
+                "build --lib ram:src/libmind.rs data/stage4/app.rs data/stage4/math.rs -o ram:out/app.elf"
+            )
+            assert c_b1 == 0, (c_b1, b1_out)
+            require_all(
+                b1_out,
+                f"MRC: BUILT ram:out/app.elf ARCH={arch} BYTES={host_app_bytes}",
+                f"SHA256={host_app_sha}",
+            )
+            require(vm.command("sha256 < ram:out/app.elf", timeout=60), host_app_sha)
+
+            c_b2, b2_out = mrc_run(
+                f"build --arch {other_arch} --lib ram:src/libmind.rs data/stage4/app.rs data/stage4/math.rs -o ram:out/cross.elf"
+            )
+            assert c_b2 == 0, (c_b2, b2_out)
+            require_all(
+                b2_out,
+                f"MRC: BUILT ram:out/cross.elf ARCH={other_arch} BYTES={host_cross_bytes}",
+                f"SHA256={host_cross_sha}",
+            )
+            require(vm.command("sha256 < ram:out/cross.elf", timeout=60), host_cross_sha)
+
+            # 5. Inspect target-built ELF64 W^X segments and PT_NOTE MINDREQ2 on target.
+            c_in, in_out = mrc_run("inspect ram:out/app.elf")
+            assert c_in == 0, (c_in, in_out)
+            require_all(
+                in_out,
+                "MRC: MINDREQ2 FLAGS=0x00000021 MEMORY_MIB=16 MORE=0x00000000 STACK=262144",
+                "PT_LOAD R--",
+                "PT_LOAD R-X",
+                "PT_LOAD RW-",
+                "PT_NOTE R--",
+                "PT_GNU_STACK RW-",
+            )
+
+            # 6. Execute the target-built `.elf` LIVE inside MIND Core via `shell` and `loader`!
+            help_app = vm.command("run ram:out/app.elf --help", timeout=30)
+            require(help_app, "stage4-target-app -- built natively offline on MIND Core by mrc (650-DEV-0022)")
+
+            vm.command("write ram:in.txt mind-stage4-vfs-payload")
+            app_run = vm.command('msh -c "run ram:out/app.elf stage4-live or { print(error) }"', timeout=60)
+            assert "exited with" not in app_run, app_run
+            require_all(
+                app_run,
+                "STAGE4-APP: ABI=57 ARG=stage4-live FIB12=144 ACC=1337 SQUOT=-19 VFS_IN=24",
+                "STAGE4-TARGET-APP PASS",
+            )
+            up_match = re.search(r"STAGE4-APP: UPTIME_MS=(\d+)", app_run)
+            assert up_match and int(up_match[1]) > 0, app_run
+
+            # Verify the VFS file written by the target-compiled binary!
+            require(vm.command("cat ram:out.txt", timeout=30), "STAGE4-VFS-OK:24:144")
+
+            faults_out = vm.command("faults")
+            assert "FAULT PID=" not in faults_out, faults_out
+            assert "PANIC" not in vm.log, vm.log[-2000:]
+            after_heap = heap_used(vm)
+            assert after_heap <= baseline + 65536, (baseline, after_heap)
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / f"mind-core-mrc-{arch}-{args.cpus}cpu.log").write_text(vm.log)
+    finally:
+        shutil.rmtree(temp, ignore_errors=True)
+
+    print(
+        f"PASS: mrc (650-DEV-0022, stage 4 first milestone of 650, {arch}): offline on-target `libmind.rs` + multi-file "
+        f"Rust compilation -> `{arch}` ({host_app_bytes} B, SHA-256 {host_app_sha}) & `{other_arch}` ({host_cross_bytes} B, "
+        f"SHA-256 {host_cross_sha}) matched host `tools/mrc` byte-for-byte (0 B diff, MC-9.1), and target-built `app.elf` "
+        f"executed live on MIND Core (`ABI=57`, `mind:vfs@2` read/write, exit 0, 0 faults)",
+        flush=True,
+    )
+
+
 def _spki_pin(certificate):
     """The SHA-256 of a certificate's SubjectPublicKeyInfo (DER), in hex: what `download --pin` takes."""
     key = subprocess.run(["openssl", "x509", "-in", str(certificate), "-pubkey", "-noout"], check=True, capture_output=True).stdout
@@ -36353,6 +36648,9 @@ def main():
                 continue
             if suite == "mbuild":  # 650-DEV-0014: on-target mgit edit -> mbuildd build -> 351 self-update trial boot
                 mbuild_check(args, disk)
+                continue
+            if suite == "mrc":  # 650-DEV-0022: Stage 4 offline on-target native compiler & byte-for-byte ELF64 check
+                mrc_check(args, disk)
                 continue
             if suite == "mgit":  # 650-DEV-0001: Smart HTTPS git clone, incremental fetch, blob SHA-1 check and tamper refusals
                 mgit_check(args, disk)
