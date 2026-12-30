@@ -460,6 +460,43 @@ fn a_flush_of_a_directory_publishes_every_file_written_under_it_at_once() {
     });
 }
 
+/// 311-STO-0067: a removal closes the handles of what it removes and the client is not told. The number it still holds
+/// names nothing, also once its slot is given to another file.
+#[test]
+fn a_number_whose_file_was_removed_names_no_other_file() {
+    run(|| {
+        let mut medium = Memory::new();
+        let mut room = Room::new();
+        let mut store = mount(&mut medium, &mut room);
+        let mut fs = Box::new(Fs::new());
+        let s = &mut store;
+        let r = fs.root(s, USER, "home", writable).unwrap();
+        // The same removal by the client itself and by another program, whose version the tree follows.
+        let other = fs.root(s, OTHER, "home", writable).unwrap();
+        for (by, dir) in [(USER, r), (OTHER, other)] {
+            let old = fs.open(s, USER, r, "old", WRITE | CREATE).unwrap();
+            fs.remove(s, by, dir, "old").unwrap();
+            assert_eq!(listed(&mut fs, s, USER, r), []);
+            let next = fs.open(s, USER, r, "next", WRITE | CREATE).unwrap();
+            assert_eq!(old & 0xFF, next & 0xFF, "the lowest free slot is given");
+            write_all(&mut fs, s, USER, next, 0, b"next's");
+            assert_eq!(fs.write(s, USER, old, 0, b"old's"), Err(Error::Invalid));
+            assert_eq!(fs.read(s, USER, old, 0, &mut [0; 8]), Err(Error::Invalid));
+            assert_eq!(fs.truncate(s, USER, old, 0), Err(Error::Invalid));
+            assert_eq!((fs.stat(s, USER, old), fs.flush(s, USER, old), fs.close(s, USER, old)), (Err(Error::Invalid), Err(Error::Invalid), Err(Error::Invalid)));
+            assert_eq!(read_all(&mut fs, s, USER, next), b"next's");
+            fs.close(s, USER, next).unwrap();
+            fs.remove(s, USER, r, "next").unwrap();
+        }
+        // A number closed by its own client, and numbers no handle was given.
+        let f = fs.open(s, USER, r, "f", CREATE).unwrap();
+        fs.close(s, USER, f).unwrap();
+        let g = fs.open(s, USER, r, "f", 0).unwrap();
+        for id in [f, g & 0xFF, g + 1, g | 0xFF, g + 0x100, u32::MAX] { assert_eq!(fs.stat(s, USER, id), Err(Error::Invalid), "{id:#x}"); }
+        assert!(fs.stat(s, USER, g).is_ok());
+    });
+}
+
 #[test]
 fn a_tree_that_holds_nothing_unpublished_follows_the_name() {
     run(|| {

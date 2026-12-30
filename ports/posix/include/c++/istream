@@ -1,0 +1,283 @@
+#ifndef _MIND_POSIX_CXX_ISTREAM
+#define _MIND_POSIX_CXX_ISTREAM
+
+#include <cctype>
+#include <charconv>
+#include <ios>
+#include <limits>
+#include <ostream>
+#include <string>
+
+namespace std {
+
+class istream : virtual public ios {
+    streamsize _gcount = 0;
+
+    void _skip_ws() {
+        if (!(_flags & skipws) || !_sb) return;
+        while (true) {
+            int ch = _sb->sgetc();
+            if (ch == EOF) {
+                setstate(eofbit);
+                break;
+            }
+            if (!std::isspace(ch)) break;
+            _sb->sbumpc();
+        }
+    }
+
+    bool _read_token(string &tok) {
+        tok.clear();
+        if (fail() || !_sb) {
+            setstate(failbit);
+            return false;
+        }
+        _skip_ws();
+        if (fail()) return false;
+        size_t max_w = _width > 0 ? static_cast<size_t>(_width) : numeric_limits<size_t>::max();
+        _width = 0;
+        while (tok.size() < max_w) {
+            int ch = _sb->sgetc();
+            if (ch == EOF) {
+                setstate(eofbit);
+                break;
+            }
+            if (std::isspace(ch)) break;
+            tok.push_back(static_cast<char>(_sb->sbumpc()));
+        }
+        if (tok.empty()) {
+            setstate(failbit);
+            return false;
+        }
+        return true;
+    }
+
+    template <class IntT>
+    istream &_extract_int(IntT &out) {
+        string tok;
+        if (!_read_token(tok)) return *this;
+        int base = 10;
+        if ((_flags & basefield) == hex) base = 16;
+        else if ((_flags & basefield) == oct) base = 8;
+
+        const char *first = tok.data();
+        const char *last = first + tok.size();
+        const char *p = first;
+        if (*p == '+') ++p;
+        if (base == 16 && (last - p) >= 2 && p[0] == '0' && (p[1] == 'x' || p[1] == 'X')) {
+            p += 2;
+        }
+        IntT parsed{};
+        auto res = std::from_chars(p == first ? first : (*first == '-' ? first : p), last, parsed, base);
+        if (res.ec != errc{}) {
+            setstate(failbit);
+            return *this;
+        }
+        out = parsed;
+        return *this;
+    }
+
+    istream &_extract_float(double &out) {
+        string tok;
+        if (!_read_token(tok)) return *this;
+        const char *p = tok.data();
+        if (*p == '+') ++p;
+        double parsed = 0.0;
+        auto res = std::from_chars(p, tok.data() + tok.size(), parsed);
+        if (res.ec != errc{}) {
+            setstate(failbit);
+            return *this;
+        }
+        out = parsed;
+        return *this;
+    }
+
+public:
+    istream() noexcept = default;
+    explicit istream(streambuf *sb) noexcept { init(sb); }
+    ~istream() override = default;
+
+    streamsize gcount() const noexcept { return _gcount; }
+
+    int get() {
+        _gcount = 0;
+        if (fail() || !_sb) {
+            setstate(failbit);
+            return EOF;
+        }
+        int ch = _sb->sbumpc();
+        if (ch == EOF) {
+            setstate(eofbit | failbit);
+            return EOF;
+        }
+        _gcount = 1;
+        return ch;
+    }
+
+    istream &get(char &ch) {
+        int c = get();
+        if (c != EOF) ch = static_cast<char>(c);
+        return *this;
+    }
+
+    int peek() {
+        _gcount = 0;
+        if (fail() || !_sb) return EOF;
+        int ch = _sb->sgetc();
+        if (ch == EOF) setstate(eofbit);
+        return ch;
+    }
+
+    istream &unget() {
+        _gcount = 0;
+        if (!_sb || _sb->sungetc() == EOF) setstate(badbit);
+        else clear(_state & ~eofbit);
+        return *this;
+    }
+
+    istream &read(char *s, streamsize n) {
+        _gcount = 0;
+        if (fail() || !_sb) {
+            setstate(failbit);
+            return *this;
+        }
+        if (n <= 0) return *this;
+        _gcount = _sb->sgetn(s, n);
+        if (_gcount < n) setstate(eofbit | failbit);
+        return *this;
+    }
+
+    istream &ignore(streamsize count = 1, int delim = EOF) {
+        _gcount = 0;
+        if (fail() || !_sb) return *this;
+        while (_gcount < count) {
+            int ch = _sb->sbumpc();
+            if (ch == EOF) {
+                setstate(eofbit);
+                break;
+            }
+            ++_gcount;
+            if (delim != EOF && ch == delim) break;
+        }
+        return *this;
+    }
+
+    streampos tellg() {
+        if (fail() || !_sb) return -1;
+        return _sb->pubseekoff(0, cur, in);
+    }
+
+    istream &seekg(streampos pos) {
+        clear(_state & ~eofbit);
+        if (!fail() && (!_sb || _sb->pubseekpos(pos, in) == -1)) setstate(failbit);
+        return *this;
+    }
+
+    istream &seekg(streamoff off, seekdir dir) {
+        clear(_state & ~eofbit);
+        if (!fail() && (!_sb || _sb->pubseekoff(off, dir, in) == -1)) setstate(failbit);
+        return *this;
+    }
+
+    istream &operator>>(istream &(*pf)(istream &)) { return pf(*this); }
+    istream &operator>>(ios_base &(*pf)(ios_base &)) { pf(*this); return *this; }
+
+    istream &operator>>(char &ch) {
+        if (fail() || !_sb) { setstate(failbit); return *this; }
+        _skip_ws();
+        int c = _sb ? _sb->sbumpc() : EOF;
+        if (c == EOF) setstate(eofbit | failbit);
+        else ch = static_cast<char>(c);
+        return *this;
+    }
+
+    istream &operator>>(bool &v) {
+        if (_flags & boolalpha) {
+            string tok;
+            if (!_read_token(tok)) return *this;
+            if (tok == "true" || tok == "1") v = true;
+            else if (tok == "false" || tok == "0") v = false;
+            else setstate(failbit);
+        } else {
+            int iv = 0;
+            _extract_int(iv);
+            if (!fail()) {
+                if (iv == 0) v = false;
+                else if (iv == 1) v = true;
+                else setstate(failbit);
+            }
+        }
+        return *this;
+    }
+
+    istream &operator>>(short &v) { return _extract_int(v); }
+    istream &operator>>(unsigned short &v) { return _extract_int(v); }
+    istream &operator>>(int &v) { return _extract_int(v); }
+    istream &operator>>(unsigned int &v) { return _extract_int(v); }
+    istream &operator>>(long &v) { return _extract_int(v); }
+    istream &operator>>(unsigned long &v) { return _extract_int(v); }
+    istream &operator>>(long long &v) { return _extract_int(v); }
+    istream &operator>>(unsigned long long &v) { return _extract_int(v); }
+
+    istream &operator>>(float &v) {
+        double d = 0.0;
+        _extract_float(d);
+        if (!fail()) v = static_cast<float>(d);
+        return *this;
+    }
+    istream &operator>>(double &v) { return _extract_float(v); }
+
+    istream &operator>>(string &s) {
+        _read_token(s);
+        return *this;
+    }
+
+    friend istream &ws(istream &is);
+};
+
+inline istream &ws(istream &is) {
+    if (!is.fail() && is.rdbuf()) {
+        while (true) {
+            int ch = is.rdbuf()->sgetc();
+            if (ch == EOF) {
+                is.setstate(ios_base::eofbit);
+                break;
+            }
+            if (!std::isspace(ch)) break;
+            is.rdbuf()->sbumpc();
+        }
+    }
+    return is;
+}
+
+inline istream &getline(istream &is, string &str, char delim = '\n') {
+    str.clear();
+    if (is.fail() || !is.rdbuf()) {
+        is.setstate(ios_base::failbit);
+        return is;
+    }
+    bool any = false;
+    while (true) {
+        int ch = is.rdbuf()->sbumpc();
+        if (ch == EOF) {
+            is.setstate(ios_base::eofbit);
+            if (!any) is.setstate(ios_base::failbit);
+            break;
+        }
+        any = true;
+        if (static_cast<char>(ch) == delim) break;
+        str.push_back(static_cast<char>(ch));
+    }
+    return is;
+}
+
+class iostream : public istream, public ostream {
+public:
+    iostream() noexcept = default;
+    explicit iostream(streambuf *sb) noexcept { init(sb); }
+    ~iostream() override = default;
+};
+
+} // namespace std
+
+#endif /* _MIND_POSIX_CXX_ISTREAM */

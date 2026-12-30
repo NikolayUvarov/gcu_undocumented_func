@@ -18,6 +18,7 @@ import socketserver
 import ssl
 import sys
 import threading
+import time
 import urllib.parse
 from pathlib import Path
 
@@ -67,6 +68,7 @@ def parse_multipart_simple(body: bytes, content_type: str):
 class MastodonState:
     def __init__(self, state_path: str, https_port: int, canary_port: int, seed_token: str, max_chars: int):
         self.lock = threading.Lock()
+        self.sse_cond = threading.Condition(self.lock)
         self.state_path = Path(state_path)
         self.https_port = https_port
         self.canary_port = canary_port
@@ -81,6 +83,7 @@ class MastodonState:
         self.tokens = {seed_token: "1"} if seed_token else {}
         self.idempotency_cache = {}  # (token, idem_key) -> status_dict
         self.sse_queues = []
+        self.sse_registrations = 0
 
         self.accounts = {
             "1": {
@@ -269,6 +272,26 @@ class MastodonState:
             self.requests.append({"method": method, "path": path, "idempotency_key": idem_key})
             self._persist_locked()
 
+    def wait_for_stream_listener(
+        self, min_count: int = 1, min_registrations: int = 0, timeout: float = 20.0
+    ) -> dict:
+        deadline = time.monotonic() + timeout
+        with self.sse_cond:
+            while len(self.sse_queues) < min_count or self.sse_registrations < min_registrations:
+                rem = deadline - time.monotonic()
+                if rem <= 0:
+                    return {
+                        "ok": False,
+                        "active_listeners": len(self.sse_queues),
+                        "total_registrations": self.sse_registrations,
+                    }
+                self.sse_cond.wait(timeout=rem)
+            return {
+                "ok": True,
+                "active_listeners": len(self.sse_queues),
+                "total_registrations": self.sse_registrations,
+            }
+
     def broadcast_sse_locked(self, event_name: str, data_str: str):
         frame = f"event: {event_name}\ndata: {data_str}\n\n".encode("utf-8")
         for q in list(self.sse_queues):
@@ -282,6 +305,8 @@ class MastodonState:
             "canary_hits": self.canary_hits,
             "idempotency_dedup_hits": self.idempotency_dedup_hits,
             "revoked_count": len(self.revoked_tokens),
+            "active_sse_listeners": len(self.sse_queues),
+            "sse_registrations": self.sse_registrations,
             "status_ids": [s["id"] for s in self.statuses],
             "media_ids": sorted(self.media.keys()),
             "requests": self.requests[-80:],
@@ -343,6 +368,17 @@ def make_handler(state: MastodonState):
             path = parsed.path
             qs = dict(urllib.parse.parse_qsl(parsed.query))
             state.record_request("GET", self.path, "")
+
+            # Host test helper: block until at least `min_count` `/api/v1/streaming` SSE listeners are registered.
+            if path == "/__test/wait_sse_listener":
+                min_count = max(1, int(qs.get("min_count", "1")))
+                min_regs = max(0, int(qs.get("min_registrations", "0")))
+                timeout_s = max(0.05, min(120.0, float(qs.get("timeout", "20.0"))))
+                res = state.wait_for_stream_listener(
+                    min_count=min_count, min_registrations=min_regs, timeout=timeout_s
+                )
+                self._send_json(200 if res["ok"] else 504, res)
+                return
 
             # Host test helper: simulate user clicking "Authorize" in an OOB browser for PKCE!
             if path == "/__test/authorize":
@@ -408,8 +444,6 @@ def make_handler(state: MastodonState):
                 if not tok:
                     return
                 q = queue.Queue(maxsize=32)
-                with state.lock:
-                    state.sse_queues.append(q)
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream; charset=utf-8")
                 self.send_header("Cache-Control", "no-cache")
@@ -418,6 +452,11 @@ def make_handler(state: MastodonState):
                 try:
                     self.wfile.write(b":thump\r\n\r\n")
                     self.wfile.flush()
+                    with state.sse_cond:
+                        state.sse_queues.append(q)
+                        state.sse_registrations += 1
+                        state._persist_locked()
+                        state.sse_cond.notify_all()
                     while True:
                         try:
                             frame = q.get(timeout=2.0)
@@ -429,9 +468,11 @@ def make_handler(state: MastodonState):
                 except (BrokenPipeError, ConnectionResetError, ssl.SSLError, OSError):
                     pass
                 finally:
-                    with state.lock:
+                    with state.sse_cond:
                         if q in state.sse_queues:
                             state.sse_queues.remove(q)
+                            state._persist_locked()
+                            state.sse_cond.notify_all()
                 return
 
             tok = self._require_auth()

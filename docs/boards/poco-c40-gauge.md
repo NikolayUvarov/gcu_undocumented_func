@@ -1,0 +1,137 @@
+# POCO C40 charge sample boundary
+
+[100005-KRN-0408](../../issues/100005-KRN-0408-the-pocos-fuel-gauge-in-init.md),
+frost BOE, 2026-12-29. On LEG9 the merged owner tree, SHA-256
+`e137e82e56123116b1b76ce6bebc45bd86a11187da643d1d756d50b7acc0f6d9`,
+with overlays 6, 14, 17, gave these results with fdtget -tx.
+
+| Node | Property | Hex cells |
+|---|---|---|
+| /soc@0/i2c@30706000 | reg | 30706000 1000 |
+| /soc@0/i2c@30706000 | interrupts | 0 36 4 |
+| /soc@0/i2c@30706000 | clock-frequency | 186a0 |
+| /soc@0/i2c@30706000 | clocks | f5 f6 |
+| /soc@0/i2c@30706000/SH366101@55 | reg | 55 |
+
+The paired loader's gauge.h in tools/jr510_uboot/files/board/jlq/jr510
+at c6586df5c uses only SMBus word 04 for voltage, then 1c for charge,
+low byte first. Voltage outside 2000 to 5000 mV or charge above 100
+invalidates the reading. Its boot-time clock setup is unsuitable for
+granting the shared clock page to a runtime client.
+
+The host model uses the existing DesignWare I2C interface with a
+synthetic bus. A failed attempt also consumes the five-second polling
+interval. A stopped reader or a failed transfer must yield unknown.
+The ten-second expiry limits old client data even when a fresh call is
+missed. A clock regression invalidates the local reading. The consumer
+receives only percentage and monotonic sample time. The reader infers
+no charging state, power source, time remaining or battery current.
+
+Run `rustc --edition=2021 --test tests/jr510_gauge_host.rs -o /tmp/gauge-host`
+and run the resulting test executable. The hardware requires an exclusive
+I2C6 grant, gate ownership, permission for the fixed words and a service
+that reports loss of its reader. No reader starts on the handset from
+this change.
+
+On LEG9 at 82e22c5cf, the five reader cases passed with the repository
+Rust toolchain. The cases exercise the exact bus words, the 0 and 100
+boundaries, an invalid high byte, failure of either transfer, polling
+every millisecond, time regression, loss of the clock and expiry at
+10 seconds. All 13 jr510_accel_host cases on this branch also passed.
+The A148 trial on the handset still reported no battery device.
+That boot used paired 2fc7aeb51 and did not contain this reader.
+
+## Missing charge on B151, 2026-12-29
+
+The owner reported no charge beside the cutout. The [B151 image](https://github.com/NikolayUvarov/gcu_undocumented_func/commit/15d75c7d18a45d4c364f65234b966afbf0be9faf)
+has the percentage field. Its phone layout omits absent, invalid and
+stale readings. The archived trial ring with manifest `cf159ef84790c3e5`
+(SHA-256 `e1dba121a92888d9d81ff5033b092ae459ef207c8b05caf08a335a4f702cc512`)
+records `[INIT] battery NOT STARTED: NO DEVICE` at 0.648 s. At 4.123 s
+the SC7A20 was detected on I2C5. That bus supplies motion only.
+The later ring had already rolled over. Reading the saved ring for this
+release avoided a phone restart. The paired init uses battery_place()
+with an ACPI embedded controller. The external-power screen reads
+SH366101 before boot and restores the clock bits on exit.
+
+The new init check is passive. The proposed flat handoff on frost
+identifies /i2c@30706000 as `jlq,jr510-i2c6`, one 4096-byte page, a
+100000 Hz bus and a GIC SPI with cells <0 54 4>. The second cell in
+the original fdtget -tx output was hexadecimal 36. The check compares
+the tree and kernel table and refuses a second node or shared resources.
+It maps no registers and makes no changes to existing boot media. The
+paired loader deployed with B151 supplies no such handoff.
+
+A future reader needs the clock owner's narrow enable call and the
+partial battery reading agreed with PRT. Do not send the shared
+top_crg page to the reader. Do not display the boot percentage in wm.
+
+## Host checks, 2026-12-29
+
+On LEG9 at `84153f48b` both init targets built. The 16 JR510 node,
+24 FDT and five gauge tests passed. At `3adf1eae4` all 14 accelerometer
+and controller tests passed. The new controller case runs the reader
+through DwI2c on a model. The data commands for each word were the
+register number, 0x500 and 0x300. A NACK on the second word invalidated
+the reading. The next successful poll at the five-second boundary
+returned a genuine 0%. The 19.2 MHz input is a test value only.
+
+DTC 1.7.2-g52f07dcc compiled the branch's jr510-frost.dts with the
+[unselected fragment](../../tools/jr510_uboot/files/board/jlq/jr510/gauge.dtsi)
+appended. The ordinary tree and the tree with the disabled node each
+yielded three platform nodes and no gauge. Changing only the new node
+to okay in the host fixture yielded four nodes and candidate index 3.
+The disabled and enabled DTB hashes were respectively
+`0d3e91536eda7ee41a8b55a66d797bd9c31170dc4a773b209cef1b377f34e487`
+and `9264307cfe0d62d1b397cba0c4b64eda16a3e5a45540419e1335ee9ebe061973`.
+Neither tree was installed. The fragment is not part of any automatic boot profile.
+
+Separately, all nine tests in tests/poco_touch_wm_host.rs passed on
+paired `15d75c7d1`. Synthetic 100% charge fits beside CPU 100% for four
+turns, three scales and two corner radii in the layout model. The
+absent-sample case leaves the field empty. This is not a camera check.
+
+Effector on x32-128 built `84153f48b` for AArch64 with fixtures and
+passed QEMU normal and devicetree on four CPUs. The retained output
+SHA-256 is `b8afe9ed7153228eec75f0798c519daa83dd65025f4abc4e7ab57ad4bab3a4fa`.
+Neither suite emulates the phone's gauge. The complete AArch64 gate
+and physical power checks are still pending.
+
+## Low charge on the running phone, 2026-12-30
+
+The owner reported finding the POCO C40 out of charge. The final cause
+was not logged. This observation does not establish a PMIC cutoff or a
+clean shutdown. B151 lacks a live battery device as documented above.
+The waiting A152 package (SD56 source `23bb5bca5`) changes steering.
+Neither version includes the low-charge decision below.
+
+On LEG9, `43cc8f56a`, rustc 1.101.0-nightly (c36f14571), the following
+host tests ran with `rustc --edition=2021 --test tests/<name>_host.rs`
+and a single test thread. No real gauge or PMIC was accessed.
+
+| Suite | Passed | Result SHA-256 |
+|---|---:|---|
+| jr510_gauge | 13 | `44a17cc25dc742d5bfd7684882e540144595c00a8afb4a1fa128e7f6b9191ce6` |
+| jr510_accel | 14 | `20694bd3dd92a7102a9146834b59191c251a088e578055738c031f1bd31d0cc4` |
+| jr510_nodes | 16 | `1b9a9b9a70a87ef31a063a2894bddc0d644c23bb01fbc14a5256374ec1658736` |
+
+The phone policy model in `jr510_gauge/src/low_charge.rs` starts with
+10% and 5% warnings and a threshold of 3%. These are proposed software
+settings, independent of the hardware cutoff. In the 5 s poll simulation
+a reading of 3% at 0 s and 2% at 5 s started the grace period. Repeating
+the reading from 30 s at 35 s could not trigger shutdown. A new low
+reading at 35 s yielded one request only if power was from the battery
+and the supervisor excluded update writes. Missing data, a read error,
+a gap of 10 s, time regression, power connection and recovery above
+3% cancelled the countdown. Power insertion was exercised at 1 s
+intervals and again at the deadline.
+
+The host model cannot exclude writes or prepare the PMIC itself.
+[KRN-0408](../../issues/100005-KRN-0408-the-pocos-fuel-gauge-in-init.md)
+still needs the dedicated bus and clock. [MOB-0099](../../issues/100005-MOB-0099-poco-low-charge.md)
+also needs a live source independent of USB enumeration, an exclusive
+shutdown path in init and a visible warning. Require explicit liveness
+on every sample, including loss of the reader, and check again while
+holding the write exclusion. Use a controlled elevated threshold for
+hardware tests. A rejected or ambiguous PMIC prepare must never cause
+an automatic retry or reboot.

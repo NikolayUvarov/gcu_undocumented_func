@@ -1,6 +1,6 @@
 # 100001 — Telephony: the modem as another computer; SMS and calls from the console
 
-**Type:** main task (a service and tools) · **Owner:** `MOB` track (later) · **Priority:** P2 · **Status:** an intention · **Blocked by:** [100000](100000-a-phone-the-pinephone-first.md) stage 2 (USB, and the PMIC's and the modem's power lines) · **Roadmap:** track H; track D (an external party through an adapter) · **Constitution:** MC-3.1, MC-10.3, MC-11.3, MC-11.4, MC-11.5, MC-11.11, MC-12.1, MC-12.3
+**Type:** main task (a service and tools) · **Owner:** `MOB` track (later) · **Priority:** P2 · **Status:** an intention · **Blocked by:** [100000](100000-a-phone-the-pinephone-first.md) stage 2 (USB, and the PMIC's and the modem's power lines) and the [USB command interface request](requests-DRV.md#ec25-command-interface-on-h5) · **Roadmap:** track H; track D (an external party through an adapter) · **Constitution:** MC-3.1, MC-10.3, MC-11.3, MC-11.4, MC-11.5, MC-11.11, MC-12.1, MC-12.3
 
 **Recorded by:** the kernel session, 2026-10-25, with main task 100000, at the maintainer's request.
 
@@ -12,6 +12,14 @@
   - Voice goes over a PCM link to the A64's codec.
   - Data goes over QMI, MBIM or PPP.
 - **Nothing in MIND Core sends a text message or makes a call.**
+
+## Bench prerequisite on 2026-12-29
+
+The [H5 EC25 in a USB enclosure](../hwdocs/quectel-ec25.md) enumerated
+and exposed five functions. [100004-DRV-0161](../issues-done/100004-DRV-0161-h5-quectel-usb.done)
+identified a candidate command interface. This is a separate test device.
+It does not establish any result on the PinePhone, including its power
+sequence or modem. No AT transaction or telephony service has run.
 
 ## Plan
 

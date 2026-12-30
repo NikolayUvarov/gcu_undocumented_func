@@ -1,6 +1,6 @@
 # 205-KRN-0400 — `init` gives `wlan` the A733's `aic8800` as its FullMAC radio
 
-**Type:** init (aarch64) · **Owner:** `KRN`; MOB makes it, delegated (2026-12-16) · **Priority:** P2 · **Status:** in progress (2026-12-23: KRN's and NET's review of 2026-12-20 accepted it with conditions, met on `claude/205-KRN-0400-aic8800-wlan` and host-tested; joined on the board 2026-12-19 on an earlier build) · **Blocked by:** 178-KRN-0341's part B (this branch stands on it); 205-DRV-0141 (`aic8800` as a wlanfm 1.1 server; not in main, lands with this) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-2.3, MC-3.1, MC-12.1, MC-12.3
+**Type:** init (aarch64) · **Owner:** `KRN`; MOB makes it, delegated (2026-12-16) · **Priority:** P2 · **Status:** in progress (2026-12-30: in `main` since 13f6ae31f, 2026-12-24, with 178-KRN-0341's part B and 205-DRV-0141; joined on the board 2026-12-19 on an earlier build, not yet run there from `main`) · **Blocked by:** a run on the board, which its maintainer keeps for other work until he says otherwise · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-2.3, MC-3.1, MC-12.1, MC-12.3
 
 ## Problem
 

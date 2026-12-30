@@ -39,9 +39,9 @@ def test_a_failed_poll_is_said_and_the_operation_followed():
     with tempfile.NamedTemporaryFile("w") as key:
         os.environ["EFFECTOR_KEY_FILE"] = key.name
         effector = land.Effector()
-    replies = iter([{"id": "op1", "status": "queued"}, OSError("proxy gone"), SystemExit("Effector GET: HTTP 401"),
+    replies = iter([{"operations": []}, {"id": "op1", "status": "queued"}, OSError("proxy gone"), SystemExit("Effector GET: HTTP 401"),
                     {"id": "op1", "status": "completed", "result": {"exit_code": 0, "stdout": "ok"}}])
-    def call(method, path, body=None):
+    def call(method, path, body=None, attempts=8):
         reply = next(replies)
         if isinstance(reply, BaseException):
             raise reply
@@ -53,6 +53,36 @@ def test_a_failed_poll_is_said_and_the_operation_followed():
     assert (status, code, text) == ("completed", 0, "ok"), (status, code, text)
     lines = out.getvalue().splitlines()
     assert len(lines) == 2 and "proxy gone" in lines[0] and "HTTP 401" in lines[1], lines
+
+
+def test_an_operation_sent_before_is_read_by_its_id():
+    # 000-KRN-0455: round 261's gate, started again, had each repeat of a finished operation refused with HTTP 500.
+    class Refused(land.Effector):
+        def __init__(self, listed, after=()):
+            self.listed, self.after, self.posts, self.ops = list(listed), list(after), 0, {o["id"]: o for o in [*listed, *after]}
+        def call(self, method, path, body=None, headers=None, attempts=8):
+            if method == "POST":
+                self.posts += 1; self.listed += self.after
+                raise SystemExit("Effector POST /api/v1/operations: HTTP 500")
+            if "?id=" in path:
+                return self.ops[path.split("?id=")[1]]
+            assert "agent_id=a&" in path, path
+            return {"operations": [{k: v for k, v in o.items() if k != "result"} for o in self.listed]}
+    def op(oid, key, command):
+        return {"id": oid, "idempotency_key": key, "parameters": {"command": command}, "status": "completed", "result": {"exit_code": 0, "stdout": oid}}
+    machine, out = {"agent": "a", "run_as": None}, __import__("io").StringIO()
+    others = [op("other-key", "k2", "true"), op("other-command", "k", "false")]
+    with contextlib.redirect_stdout(out), unittest_sleep():
+        effector = Refused([*others, op("mine", "k", "true")])
+        assert effector.run(machine, "true", 60, "landing gate t: a group", "k") == ("completed", 0, "mine") and effector.posts == 0
+        # Its first attempt was taken and the answer lost: the refused repeats end in the operation itself.
+        effector = Refused(others, after=[op("lost-answer", "k", "true")])
+        assert effector.run(machine, "true", 60, "landing gate t: a group", "k") == ("completed", 0, "lost-answer") and effector.posts == 1
+        # Nothing sent under this key with this command: the refusal stands, and the gate counts the group as not run.
+        effector = Refused(others)
+        gate = land.Gate("a" * 40, "t", effector, pathlib.Path(os.devnull), exact=True)
+        assert gate.submit(machine, "true", 60, "landing gate t: a group", "k") == ("error", None, "Effector POST /api/v1/operations: HTTP 500")
+    assert out.getvalue().count("was sent before: followed") == 2, out.getvalue()
 
 
 @contextlib.contextmanager
@@ -226,6 +256,14 @@ def test_a_pool_gives_a_failed_builds_groups_to_another_lane():
         third.pool(["acc2", "pcu"], list(queue), part_of, {}, taken_path)
         passed = {r["group"] for r in third.results if r["state"] == "PASS" and not r["group"].startswith("build")}
         assert passed == {g for _, g in queue}, third.results
+        assert "acc1" not in json.loads(taken_path.read_text()), taken_path.read_text()
+        # Started again with acc1 on, but without its tree: its groups go back to the queue in the pool (000-KRN-0455).
+        taken_path.write_text(json.dumps(taken))
+        fourth = land.Gate("a" * 40, "t", Effector(wait=False), pathlib.Path(os.devnull), exact=True)
+        fourth.trees.update({"acc2", "pcu"}); fourth.tree = lambda name: __import__("time").sleep(.3) or False  # the others have found the queue empty by then
+        fourth.pool(["acc1", "acc2", "pcu"], list(queue), part_of, {}, taken_path)
+        passed = {r["group"]: r["lane"] for r in fourth.results if r["state"] == "PASS" and not r["group"].startswith("build")}
+        assert set(passed) == {g for _, g in queue} and "acc1" not in passed.values(), fourth.results
         assert "acc1" not in json.loads(taken_path.read_text()), taken_path.read_text()
 
 

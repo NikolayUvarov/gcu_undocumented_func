@@ -1,0 +1,83 @@
+#ifndef _MIND_POSIX_CXX_SHARED_MUTEX
+#define _MIND_POSIX_CXX_SHARED_MUTEX
+
+#include <cstdlib>
+#include <mutex>
+#include <pthread.h>
+
+namespace std {
+
+class shared_mutex {
+public:
+    using native_handle_type = pthread_rwlock_t*;
+
+    shared_mutex() noexcept : _rw PTHREAD_RWLOCK_INITIALIZER {}
+    ~shared_mutex() { pthread_rwlock_destroy(&_rw); }
+
+    shared_mutex(const shared_mutex&) = delete;
+    shared_mutex& operator=(const shared_mutex&) = delete;
+
+    void lock() {
+        if (pthread_rwlock_wrlock(&_rw) != 0) std::abort();
+    }
+    bool try_lock() { return pthread_rwlock_trywrlock(&_rw) == 0; }
+    void unlock() { pthread_rwlock_unlock(&_rw); }
+
+    void lock_shared() {
+        if (pthread_rwlock_rdlock(&_rw) != 0) std::abort();
+    }
+    bool try_lock_shared() { return pthread_rwlock_tryrdlock(&_rw) == 0; }
+    void unlock_shared() { pthread_rwlock_unlock(&_rw); }
+
+    native_handle_type native_handle() noexcept { return &_rw; }
+
+private:
+    pthread_rwlock_t _rw;
+};
+
+template <class Mutex>
+class shared_lock {
+public:
+    using mutex_type = Mutex;
+
+    shared_lock() noexcept : _pm(nullptr), _owns(false) {}
+    explicit shared_lock(mutex_type& m) : _pm(&m), _owns(true) { _pm->lock_shared(); }
+    shared_lock(mutex_type& m, defer_lock_t) noexcept : _pm(&m), _owns(false) {}
+    shared_lock(mutex_type& m, try_to_lock_t) : _pm(&m), _owns(_pm->try_lock_shared()) {}
+    shared_lock(mutex_type& m, adopt_lock_t) noexcept : _pm(&m), _owns(true) {}
+
+    shared_lock(shared_lock&& u) noexcept : _pm(u._pm), _owns(u._owns) {
+        u._pm = nullptr;
+        u._owns = false;
+    }
+
+    ~shared_lock() {
+        if (_owns && _pm) _pm->unlock_shared();
+    }
+
+    shared_lock(const shared_lock&) = delete;
+    shared_lock& operator=(const shared_lock&) = delete;
+
+    void lock() {
+        if (!_pm || _owns) std::abort();
+        _pm->lock_shared();
+        _owns = true;
+    }
+
+    void unlock() {
+        if (!_pm || !_owns) std::abort();
+        _pm->unlock_shared();
+        _owns = false;
+    }
+
+    bool owns_lock() const noexcept { return _owns; }
+    explicit operator bool() const noexcept { return _owns; }
+
+private:
+    mutex_type* _pm;
+    bool _owns;
+};
+
+} // namespace std
+
+#endif /* _MIND_POSIX_CXX_SHARED_MUTEX */

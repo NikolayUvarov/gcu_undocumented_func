@@ -48,6 +48,6 @@ entries for 140 and 128 were still present. A later B141 boot checked both trees
 matched the two original roots and verified the signed lists on B141
 before trim. Both boot records were read separately and the fallback
 slot passed direct readback. UPD-0064 fixes the repeated refusal.
-The [STO request](../issues/requests-STO.md#poco-store-at-the-128-to-129-boundary-mob-2026-12-25)
+The STO request, now [100005-STO-0066](100005-STO-0066-a-mount-says-where-it-found-damage.done),
 remains open to explain the original damage. No physical rollback was
 forced, and no contents were inferred from a pin listing alone.
