@@ -21627,10 +21627,10 @@ def voice_control(vm):
     assert f"{len(DIALOGUE)} UTTERANCES FROM voice.wav" in log, log
     require(vm.command("voice on"), "ERROR: VOICE CONTROL IS ALREADY ON")
     require(vm.command("voice"), f"VOICE CONTROL ON PID={pid}")
-    # Least authority: the line to the shell (SLOT_INIT), the read-only file, audio and tts clients; no clock, no loader.
+    # Least authority: the line to the shell (SLOT_INIT), the read-only file, audio, tts and microphone clients (49, 205-KRN-0429); no clock, no loader.
     caps = vm.command(f"caps {pid}")
     endpoints = sorted(int(slot) for slot in re.findall(r"^SLOT=(\d+) GEN=\d+ endpoint ", caps, re.M))
-    assert endpoints == [1, 3, 4, 6], caps
+    assert endpoints == [1, 3, 4, 6, 49], caps
     assert not re.search(r"^SLOT=\d+ GEN=\d+ (?!endpoint|memory)", caps, re.M), caps
 
     def turn(until, key=False):
