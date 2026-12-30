@@ -29230,6 +29230,10 @@ def proxied_clients_check(args, disk):
     threading.Thread(target=plain.serve_forever, daemon=True).start()
     dns = _dns_server()
     ports = {name: server.server_address[1] for name, server in (("good", good), ("rogue", rogue), ("plain", plain))}
+    # A server that takes the connection and never speaks: the tunnel opens and the handshake waits to its bound.
+    silent = socket.socket()
+    silent.bind(("127.0.0.1", 0)); silent.listen(4)
+    ports["silent"] = silent.getsockname()[1]
     closed = free_port()
     policy.write_text("proxy-only unred tcp 3128\nunred dns\n" + "".join(f"unred 10.0.2.2 tcp {port}\n" for port in [*ports.values(), closed])
                       + f"resolver 10.0.2.2:{dns.getsockname()[1]}\nget 10.0.2.2 tcp {ports['good']}\ndownload 10.0.2.2 tcp {ports['good']}\n")
@@ -29251,6 +29255,10 @@ def proxied_clients_check(args, disk):
         require(vm.command(f"get https://mind.test:{ports['good']}/tunnelled", timeout=60), "hello from the host: /tunnelled to nobody")
         refused = vm.command(f"get https://mind.test:{ports['rogue']}/", timeout=60)
         assert "hello from the host" not in refused, refused
+        began = time.monotonic()
+        waited = vm.command(f"get https://mind.test:{ports['silent']}/", timeout=120)
+        waited_s = time.monotonic() - began
+        require(waited, "GET: mind.test: NO ANSWER")
         out = vm.command(f"download data/pinned.txt https://mind.test:{ports['good']}/pinned --pin {pin}", timeout=60)
         require(out, "DOWNLOAD: ")
         require(vm.command("cat data/pinned.txt"), "hello from the host: /pinned to nobody")
@@ -29262,7 +29270,7 @@ def proxied_clients_check(args, disk):
         assert asked == [("/big.bin?x=1", f"mind.test:{ports['plain']}")], asked
         log = vm.command("dmesg -s tls", raw=True)
         for line in ("mind.test VERIFIED THROUGH THE PROXY, SUITE", "mind.test VERIFIED BY ITS PINNED KEY THROUGH THE PROXY, SUITE", "mind.test REFUSED: CERTIFICATE UnknownIssuer",
-                     "mind.test REFUSED: NOT THE PINNED KEY", "mind.test NOT REACHED THROUGH THE PROXY: HTTP/1.1 403"):
+                     "mind.test REFUSED: NOT THE PINNED KEY", "mind.test FAILED: Timeout", "mind.test NOT REACHED THROUGH THE PROXY: HTTP/1.1 403"):
             require(log, line)
         proxied = vm.command("dmesg -s unred", raw=True)
         for port in ports.values():
@@ -29273,10 +29281,11 @@ def proxied_clients_check(args, disk):
         for path, before in kept.items():
             path.unlink(missing_ok=True) if before is None else path.write_bytes(before)
         shutil.rmtree(conf.parent, ignore_errors=True)
-        good.shutdown(); rogue.shutdown(); plain.shutdown(); dns.close()
+        good.shutdown(); rogue.shutdown(); plain.shutdown(); silent.close(); dns.close()
         (Path(tempfile.gettempdir()) / f"mind-core-proxied-{args.cpus}cpu.log").write_text(vm.log)
     print("PASS: the clients through the proxy (104000-NET-0123): in the proxy-only mode get and download reached mind.test, a name the proxy "
-          "looked up, over TLS through its tunnel, the server verified end to end: one of an untrusted CA and one with another key refused; a port the "
+          "looked up, over TLS through its tunnel, the server verified end to end: one of an untrusted CA and one with another key refused, one that never speaks given up "
+          f"after {waited_s:.0f} s; a port the "
           "proxy does not allow denied with its 403 in the log; a plain download asked of it by its whole URL, its bytes as sent", flush=True)
 
 
