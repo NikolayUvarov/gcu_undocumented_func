@@ -2,7 +2,7 @@
 
 **Type:** libmind (the block protocol's server side, `libmind/src/block_protocol.rs`, `block.rs`; `idl/block.wit` 2.0) · **Owner:** `KRN` (libmind's core) · **Priority:** P2 · **Status:** done (2026-11-10) · **Blocked by:** — · **Main task:** — · **Roadmap:** track A · **Constitution:** MC-6.4, MC-6.6, MC-12.4
 
-DRV's request of 2026-11-09 (`KRN/2026-11-09T2324Z-DRV-a-request-a-drivers-io-failure-reaches-the-client-as-io-not-peer.md` on `internal-dev-messages`), for its [000-DRV-0064](../issues/000-DRV-0064-ata-and-ahci-waits-with-a-deadline.md)'s second criterion.
+DRV's request of 2026-11-09 (`KRN/2026-11-09T2324Z-DRV-a-request-a-drivers-io-failure-reaches-the-client-as-io-not-peer.md` on `internal-dev-messages`), for its [000-DRV-0064](000-DRV-0064-ata-and-ahci-waits-with-a-deadline.done)'s second criterion.
 
 ## Problem
 
@@ -72,6 +72,6 @@ So a drive that fails or does not answer looks like a restart:
 
 ## Related
 
-- [000-DRV-0064](../issues/000-DRV-0064-ata-and-ahci-waits-with-a-deadline.md): `ata` and `ahci` wait to deadlines; its second criterion needs this.
+- [000-DRV-0064](000-DRV-0064-ata-and-ahci-waits-with-a-deadline.done): `ata` and `ahci` wait to deadlines; its second criterion needs this.
 - [000-DRV-0058](../issues/000-DRV-0058-usb-storage-reports-a-device-that-came-back.md): `Driver::returned()`, beside it in `block_protocol`.
 - [307-DRV-0054](../issues/307-DRV-0054-a-block-client-bounded-to-a-window.md): the windows, which this builds on (block.wit 1.2).

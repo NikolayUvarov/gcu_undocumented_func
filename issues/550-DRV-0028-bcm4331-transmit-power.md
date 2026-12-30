@@ -181,4 +181,4 @@ The next run, to find where OFDM frames are lost:
 
 ## Related
 
-[550-DRV-0026](../issues-done/550-DRV-0026-bcm4331-transmits.done), [550-DRV-0027](550-DRV-0027-bcm4331-frame-service.md), `bcm_wifi/`.
+[550-DRV-0026](../issues-done/550-DRV-0026-bcm4331-transmits.done), [550-DRV-0027](../issues-done/550-DRV-0027-bcm4331-frame-service.done), `bcm_wifi/`.

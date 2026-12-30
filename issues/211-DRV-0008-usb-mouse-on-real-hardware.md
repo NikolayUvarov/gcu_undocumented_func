@@ -62,4 +62,4 @@ A second device there, 1A81:1006 (a low-speed keyboard and mouse), fails its req
 
 ## Related
 
-[211-DRV-0003](../issues-done/211-DRV-0003-usb-host-on-real-hardware.done), [211-DRV-0004](211-DRV-0004-ehci.md), issue 164.
+[211-DRV-0003](../issues-done/211-DRV-0003-usb-host-on-real-hardware.done), [211-DRV-0004](../issues-done/211-DRV-0004-ehci.done), issue 164.

@@ -139,4 +139,4 @@ Evidence for this machine only (MC-12.1).
 
 ## Related
 
-[550-DRV-0028](550-DRV-0028-bcm4331-transmit-power.md), [550-DRV-0027](550-DRV-0027-bcm4331-frame-service.md), requests-NET.md (the station's rates; the stack's wait), `bcm_wifi/`.
+[550-DRV-0028](550-DRV-0028-bcm4331-transmit-power.md), [550-DRV-0027](../issues-done/550-DRV-0027-bcm4331-frame-service.done), requests-NET.md (the station's rates; the stack's wait), `bcm_wifi/`.

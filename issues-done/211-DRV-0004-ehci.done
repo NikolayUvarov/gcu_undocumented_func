@@ -1,6 +1,6 @@
-# 211-DRV-0004 — An EHCI driver, for an Intel Mac's internal keyboard and trackpad
+# 211-DRV-0004 — An EHCI driver, for an Intel Mac's internal keyboard and trackpad — done
 
-**Type:** driver · **Owner:** `DRV` (open) · **Priority:** P2 · **Status:** open (proposed; waits for the maintainer's go-ahead) · **Blocked by:** — · **Main task:** [211](211-intel-pc-from-a-sata-ssd.md) · **Constitution:** MC-12.1
+**Type:** driver · **Owner:** `DRV` (open) · **Priority:** P2 · **Status:** done (2026-12-31) · **Blocked by:** — · **Main task:** [211](../issues/211-intel-pc-from-a-sata-ssd.md) · **Constitution:** MC-12.1
 
 ## Problem
 
@@ -25,4 +25,10 @@ The MacBook Pro's internal keyboard types in the shell. The trackpad moves the p
 
 ## Related
 
-[211-DRV-0003](../issues-done/211-DRV-0003-usb-host-on-real-hardware.done), issue 164, [211-PRT-0004](211-PRT-0004-first-run-on-an-intel-pc.md).
+[211-DRV-0003](211-DRV-0003-usb-host-on-real-hardware.done), issue 164, [211-PRT-0004](../issues/211-PRT-0004-first-run-on-an-intel-pc.md).
+
+## Resolution
+
+EHCI became a second controller of `usb_host` (`usb_host/src/ehci.rs`), not a driver of its own, so the class drivers did not change. The `ehci` suite runs in the gate.
+
+On the MacBook Pro, from [211-DRV-0016](211-DRV-0016-hid-interfaces-not-ours-claimed-once.done) on: the internal keyboard, `05AC:0263` behind a high-speed hub, types in the shell, and its trackpad moves the pointer in `wm`. The multi-touch gestures are [211-DRV-0018](../issues/211-DRV-0018-macbook-trackpad-gestures.md)'s, the pointer's delay [211-DRV-0017](../issues/211-DRV-0017-usb-input-delayed-by-hub-polling.md)'s.

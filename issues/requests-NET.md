@@ -63,7 +63,7 @@ Please add regression coverage for first delivery after neighbor resolution, unc
 
 ## A733 recorder LAN and IP cameras (2026-12-14)
 
-Roadmap D/H, MC-12.1 and MC-12.3. Coordinate with [205-DRV-0140](205-DRV-0140-the-a733s-gmac-for-native-effector.md), [205-DRV-0141](205-DRV-0141-the-a733s-aic8800-wi-fi.md) and 205-MOB-0028. Start on an isolated test network. The hardware demo is reserved.
+Roadmap D/H, MC-12.1 and MC-12.3. Coordinate with [205-DRV-0140](205-DRV-0140-the-a733s-gmac-for-native-effector.md), [205-DRV-0141](../issues-done/205-DRV-0141-the-a733s-aic8800-wi-fi.done) and 205-MOB-0028. Start on an isolated test network. The hardware demo is reserved.
 
 1. Provide an example with minimal network grants for a LAN HTTP listener, simultaneous control requests, a long-lived MJPEG stream and WebSocket upgrade for telemetry and PCM. Verify bind/listen/accept, LAN reconnect after address renewal, backpressure from a slow reader and bounded cleanup. A DHCP lease alone does not demonstrate inbound service. Document the policy and any missing SDK facilities.
 2. Check a manually configured test RTSP endpoint over TCP first. Then verify UDP multicast send/receive and interface choice for ONVIF WS-Discovery on a controlled LAN. Exercise an authenticated test stream, wrong credentials, reconnect and cancellation without disclosing secrets. The recorder implements ONVIF, Hikvision channel mapping, RTSP, authentication handling and stream admission. Return an explicit unsupported result for unavailable multicast.
