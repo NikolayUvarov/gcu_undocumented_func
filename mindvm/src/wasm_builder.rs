@@ -122,6 +122,18 @@ impl CodeEmitter {
         self
     }
 
+    pub fn global_get(&mut self, idx: u32) -> &mut Self {
+        self.buf.push(0x23);
+        push_leb_u32(&mut self.buf, idx);
+        self
+    }
+
+    pub fn global_set(&mut self, idx: u32) -> &mut Self {
+        self.buf.push(0x24);
+        push_leb_u32(&mut self.buf, idx);
+        self
+    }
+
     pub fn i32_load(&mut self, offset: u32) -> &mut Self {
         self.mem_op(0x28, 2, offset)
     }
@@ -218,8 +230,20 @@ impl CodeEmitter {
     pub fn i32_gt_s(&mut self) -> &mut Self {
         self.raw(0x4a)
     }
+    pub fn i32_gt_u(&mut self) -> &mut Self {
+        self.raw(0x4b)
+    }
+    pub fn i32_le_s(&mut self) -> &mut Self {
+        self.raw(0x4c)
+    }
+    pub fn i32_le_u(&mut self) -> &mut Self {
+        self.raw(0x4d)
+    }
     pub fn i32_ge_s(&mut self) -> &mut Self {
         self.raw(0x4e)
+    }
+    pub fn i32_ge_u(&mut self) -> &mut Self {
+        self.raw(0x4f)
     }
     pub fn i32_add(&mut self) -> &mut Self {
         self.raw(0x6a)
@@ -230,9 +254,51 @@ impl CodeEmitter {
     pub fn i32_mul(&mut self) -> &mut Self {
         self.raw(0x6c)
     }
+    pub fn i32_div_s(&mut self) -> &mut Self {
+        self.raw(0x6d)
+    }
+    pub fn i32_rem_s(&mut self) -> &mut Self {
+        self.raw(0x6f)
+    }
+    pub fn i32_and(&mut self) -> &mut Self {
+        self.raw(0x71)
+    }
+    pub fn i32_or(&mut self) -> &mut Self {
+        self.raw(0x72)
+    }
+    pub fn i32_xor(&mut self) -> &mut Self {
+        self.raw(0x73)
+    }
+    pub fn i32_shl(&mut self) -> &mut Self {
+        self.raw(0x74)
+    }
+    pub fn i32_shr_s(&mut self) -> &mut Self {
+        self.raw(0x75)
+    }
+    pub fn i32_shr_u(&mut self) -> &mut Self {
+        self.raw(0x76)
+    }
 
+    pub fn i64_eqz(&mut self) -> &mut Self {
+        self.raw(0x50)
+    }
+    pub fn i64_eq(&mut self) -> &mut Self {
+        self.raw(0x51)
+    }
+    pub fn i64_ne(&mut self) -> &mut Self {
+        self.raw(0x52)
+    }
     pub fn i64_lt_s(&mut self) -> &mut Self {
         self.raw(0x53)
+    }
+    pub fn i64_gt_s(&mut self) -> &mut Self {
+        self.raw(0x55)
+    }
+    pub fn i64_le_s(&mut self) -> &mut Self {
+        self.raw(0x57)
+    }
+    pub fn i64_ge_s(&mut self) -> &mut Self {
+        self.raw(0x59)
     }
     pub fn i64_add(&mut self) -> &mut Self {
         self.raw(0x7c)
@@ -243,27 +309,93 @@ impl CodeEmitter {
     pub fn i64_mul(&mut self) -> &mut Self {
         self.raw(0x7e)
     }
+    pub fn i64_div_s(&mut self) -> &mut Self {
+        self.raw(0x7f)
+    }
+    pub fn i64_rem_s(&mut self) -> &mut Self {
+        self.raw(0x81)
+    }
+    pub fn i64_and(&mut self) -> &mut Self {
+        self.raw(0x83)
+    }
     pub fn i64_or(&mut self) -> &mut Self {
         self.raw(0x84)
+    }
+    pub fn i64_xor(&mut self) -> &mut Self {
+        self.raw(0x85)
     }
     pub fn i64_shl(&mut self) -> &mut Self {
         self.raw(0x86)
     }
+    pub fn i64_shr_s(&mut self) -> &mut Self {
+        self.raw(0x87)
+    }
+    pub fn i64_shr_u(&mut self) -> &mut Self {
+        self.raw(0x88)
+    }
     pub fn i32_wrap_i64(&mut self) -> &mut Self {
         self.raw(0xa7)
+    }
+    pub fn i64_extend_i32_s(&mut self) -> &mut Self {
+        self.raw(0xac)
     }
     pub fn i64_extend_i32_u(&mut self) -> &mut Self {
         self.raw(0xad)
     }
 
+    pub fn f32_eq(&mut self) -> &mut Self {
+        self.raw(0x5b)
+    }
+    pub fn f32_ne(&mut self) -> &mut Self {
+        self.raw(0x5c)
+    }
+    pub fn f32_lt(&mut self) -> &mut Self {
+        self.raw(0x5d)
+    }
+    pub fn f32_gt(&mut self) -> &mut Self {
+        self.raw(0x5e)
+    }
+    pub fn f32_le(&mut self) -> &mut Self {
+        self.raw(0x5f)
+    }
+    pub fn f32_ge(&mut self) -> &mut Self {
+        self.raw(0x60)
+    }
+    pub fn f32_neg(&mut self) -> &mut Self {
+        self.raw(0x8c)
+    }
     pub fn f32_add(&mut self) -> &mut Self {
         self.raw(0x92)
+    }
+    pub fn f32_sub(&mut self) -> &mut Self {
+        self.raw(0x93)
+    }
+    pub fn f32_mul(&mut self) -> &mut Self {
+        self.raw(0x94)
     }
     pub fn f32_div(&mut self) -> &mut Self {
         self.raw(0x95)
     }
     pub fn f32_sqrt(&mut self) -> &mut Self {
         self.raw(0x91)
+    }
+    pub fn i32_trunc_f32_s(&mut self) -> &mut Self {
+        self.raw(0xa8)
+    }
+    pub fn i64_trunc_f32_s(&mut self) -> &mut Self {
+        self.raw(0xae)
+    }
+    pub fn f32_convert_i32_s(&mut self) -> &mut Self {
+        self.raw(0xb2)
+    }
+    pub fn f32_convert_i64_s(&mut self) -> &mut Self {
+        self.raw(0xb4)
+    }
+    pub fn f32_demote_f64(&mut self) -> &mut Self {
+        self.raw(0xb6)
+    }
+    pub fn f64_promote_f32(&mut self) -> &mut Self {
+        self.raw(0xbb)
     }
     pub fn i32_reinterpret_f32(&mut self) -> &mut Self {
         self.raw(0xbc)
@@ -272,8 +404,29 @@ impl CodeEmitter {
         self.raw(0xbe)
     }
 
+    pub fn f64_eq(&mut self) -> &mut Self {
+        self.raw(0x61)
+    }
+    pub fn f64_ne(&mut self) -> &mut Self {
+        self.raw(0x62)
+    }
+    pub fn f64_lt(&mut self) -> &mut Self {
+        self.raw(0x63)
+    }
+    pub fn f64_gt(&mut self) -> &mut Self {
+        self.raw(0x64)
+    }
+    pub fn f64_le(&mut self) -> &mut Self {
+        self.raw(0x65)
+    }
+    pub fn f64_ge(&mut self) -> &mut Self {
+        self.raw(0x66)
+    }
     pub fn f64_abs(&mut self) -> &mut Self {
         self.raw(0x99)
+    }
+    pub fn f64_neg(&mut self) -> &mut Self {
+        self.raw(0x9a)
     }
     pub fn f64_ceil(&mut self) -> &mut Self {
         self.raw(0x9b)
@@ -308,8 +461,14 @@ impl CodeEmitter {
     pub fn i32_trunc_f64_s(&mut self) -> &mut Self {
         self.raw(0xaa)
     }
+    pub fn i64_trunc_f64_s(&mut self) -> &mut Self {
+        self.raw(0xb0)
+    }
     pub fn f64_convert_i32_s(&mut self) -> &mut Self {
         self.raw(0xb7)
+    }
+    pub fn f64_convert_i64_s(&mut self) -> &mut Self {
+        self.raw(0xb9)
     }
     pub fn i64_reinterpret_f64(&mut self) -> &mut Self {
         self.raw(0xbd)
@@ -327,6 +486,7 @@ pub struct WasmModuleBuilder {
     imports: Vec<(String, String, u32)>,
     funcs: Vec<(u32, Vec<ValType>, Vec<u8>)>,
     memory: Option<MemoryLimits>,
+    globals: Vec<(ValType, bool, u64)>,
     exports: Vec<(String, ExportKind, u32)>,
     data: Vec<(u32, Vec<u8>)>,
 }
@@ -344,9 +504,21 @@ impl WasmModuleBuilder {
                 min_pages: 1,
                 max_pages: Some(16),
             }),
+            globals: Vec::new(),
             exports: Vec::new(),
             data: Vec::new(),
         }
+    }
+
+    pub fn with_required_needs(mut self, needs: Vec<String>) -> Self {
+        self.required_needs = needs;
+        self
+    }
+
+    pub fn add_global(&mut self, vt: ValType, mutable: bool, init_bits: u64) -> u32 {
+        let idx = self.globals.len() as u32;
+        self.globals.push((vt, mutable, init_bits));
+        idx
     }
 
     pub fn without_component_meta(mut self) -> Self {
@@ -483,6 +655,36 @@ impl WasmModuleBuilder {
                 }
             }
             write_wasm_sec(&mut wasm, 5, &s);
+        }
+
+        // Section 6: Globals
+        if !self.globals.is_empty() {
+            let mut s = Vec::new();
+            push_leb_u32(&mut s, self.globals.len() as u32);
+            for &(vt, mutable, bits) in &self.globals {
+                s.push(vt.to_byte());
+                s.push(if mutable { 1 } else { 0 });
+                match vt {
+                    ValType::I32 => {
+                        s.push(0x41);
+                        push_leb_i32(&mut s, bits as i32);
+                    }
+                    ValType::I64 => {
+                        s.push(0x42);
+                        push_leb_i64(&mut s, bits as i64);
+                    }
+                    ValType::F32 => {
+                        s.push(0x43);
+                        s.extend_from_slice(&(bits as u32).to_le_bytes());
+                    }
+                    ValType::F64 => {
+                        s.push(0x44);
+                        s.extend_from_slice(&bits.to_le_bytes());
+                    }
+                }
+                s.push(0x0b);
+            }
+            write_wasm_sec(&mut wasm, 6, &s);
         }
 
         // Section 7: Exports (include `"memory"` when memory is present)
