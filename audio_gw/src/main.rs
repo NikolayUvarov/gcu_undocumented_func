@@ -9,7 +9,7 @@
 use mind::abi::*;
 use mind::dev::{Irq, Ports};
 use mind::idl::wire::{self, Call};
-use mind::idl::audio;
+use mind::idl::{audio, display};
 use mind::ipc::Endpoint;
 use mind::sys::Error;
 use mind::mem::{self, Mapping};
@@ -18,11 +18,14 @@ mod btsink;
 mod codec;
 mod dry;
 mod hda;
+mod kept;
 mod levels;
 mod sunxi_codec;
 mod sunxi_dma;
+mod tail;
 mod usbaudio;
 
+use kept::{Kept, KEPT_BYTES};
 use levels::Amp;
 
 const RECEIVED_CAP: usize = 9;
@@ -31,10 +34,11 @@ const BUFFER_BYTES: usize = 4096;
 // Capture ring: 16 buffers of 4 KiB and a descriptor list, after the playback ring in the DMA region.
 const CAPTURE_BUFFERS: usize = 16;
 const CAPTURE_BASE: usize = (BUFFERS + 1) * BUFFER_BYTES;
-// AC'97's capture as the gateway keeps it for its reader (000-DRV-0066): 256 buffers, 5461 ms, beside the DMA ring's 341.
-// 64 still overflowed once in 10 runs on a host three times oversubscribed, where the guest ran behind QEMU's sound.
-const KEPT_BUFFERS: usize = 256;
-static mut KEPT: [u8; KEPT_BUFFERS * BUFFER_BYTES] = [0; KEPT_BUFFERS * BUFFER_BYTES];
+// The device's capture as the gateway keeps it for its reader, beside the DMA ring's 341 ms (kept.rs). One device records
+// at a time; a USB device keeps its own.
+static mut KEPT: [u8; KEPT_BYTES] = [0; KEPT_BYTES];
+// The copy for the device being opened; one that does not open gives it up.
+fn kept_copy() -> Kept { Kept::new(unsafe { &mut *core::ptr::addr_of_mut!(KEPT) }) }
 // Mixer registers (NAM) and the bus master PCM OUT channel (NABM).
 const RESET: u16 = 0x00; const MASTER: u16 = 0x02; const PCM_OUT: u16 = 0x18; const EXT_ID: u16 = 0x28; const EXT_CTRL: u16 = 0x2A; const FRONT_RATE: u16 = 0x2C;
 const MIC: u16 = 0x0E; const RECORD_SELECT: u16 = 0x1A; const RECORD_GAIN: u16 = 0x1C; const ADC_RATE: u16 = 0x32;
@@ -62,16 +66,15 @@ impl Regs {
     fn out32(&self, at: u16, value: u32) { self.ports.out32(self.base + at, value) }
 }
 
-// `kept_head`, `kept`: the next buffer written in KEPT and how many it holds; `lost`: an overflow not yet reported;
-// `looked_ms`, `asked_ms`: when the gateway last emptied the DMA ring and when its reader last asked, for the log.
+// `kept`: the capture as kept for its reader; `looked_ms`: when the gateway last emptied the DMA ring.
 struct Ac97 { mixer: Regs, bus: Regs, ring: Mapping, physical: u32, head: usize, started: bool, interrupts: usize, capture: bool, tail: usize, master: Amp,
-              kept_head: usize, kept: usize, lost: bool, looked_ms: u64, asked_ms: u64 }
+              kept: Kept, looked_ms: u64 }
 
 // AC'97's record gain: 16 settings of 1.5 dB from 0 dB (register 0x1C).
 const AC97_RECORD: Amp = Amp { steps: 16, step_qdb: 6, zero: 0 };
 
 impl Ac97 {
-    fn init() -> Option<Self> {
+    fn init(kept: Kept) -> Option<Self> {
         let ring = Mapping::new(SLOT_MEM).ok()?;
         let physical = mem::dma_physical(SLOT_MEM).ok()? as u32;
         let (mixer, bus) = (Regs::open(SLOT_DEV0)?, Regs::open(SLOT_DEV1)?);
@@ -89,7 +92,7 @@ impl Ac97 {
         mixer.out16(MIC, 0x0008); mixer.out16(RECORD_SELECT, 0x0000); mixer.out16(RECORD_GAIN, 0x0000);
         if ring.len() < CAPTURE_BASE + (CAPTURE_BUFFERS + 1) * BUFFER_BYTES { mind::println!("[AUDIO] DMA REGION TOO SMALL FOR CAPTURE"); }
         let mut device = Self { mixer, bus, ring, physical, head: 0, started: false, interrupts: 0, capture: false, tail: 0, master,
-                                kept_head: 0, kept: 0, lost: false, looked_ms: 0, asked_ms: 0 };
+                                kept, looked_ms: 0 };
         device.reset();
         Some(device)
     }
@@ -154,7 +157,8 @@ impl Ac97 {
         if !self.can_capture() { return false; }
         if self.capture { return true; }
         let now = mind::time::uptime_ms() as u64;
-        (self.kept_head, self.kept, self.lost, self.looked_ms, self.asked_ms) = (0, 0, false, now, now);
+        self.kept.start(now);
+        self.looked_ms = now;
         self.start_ring();
         true
     }
@@ -175,7 +179,7 @@ impl Ac97 {
         self.bus.out8(PI_CR, CR_RUN);
         self.capture = true;
     }
-    fn record_stop(&mut self) { self.bus.out8(PI_CR, 0); self.bus.out8(PI_CR, CR_RESET); self.capture = false; }
+    fn record_stop(&mut self) { self.bus.out8(PI_CR, 0); self.bus.out8(PI_CR, CR_RESET); self.capture = false; self.kept.clear(); }
     // Takes the completed capture buffers into the gateway's copy, as many as it has room for. A DMA ring that filled is
     // an overflow: what it held is taken, the log says whose wait it was, and the ring starts over.
     fn drain(&mut self) {
@@ -184,17 +188,10 @@ impl Ac97 {
         let halted = self.bus.in16(PI_SR) & SR_DCH != 0;
         let civ = self.bus.in8(PI_CIV) as usize % CAPTURE_BUFFERS;
         let ready = if halted { CAPTURE_BUFFERS } else { (civ + CAPTURE_BUFFERS - self.tail) % CAPTURE_BUFFERS };
-        let take = ready.min(KEPT_BUFFERS - self.kept);
-        let kept = unsafe { &mut *core::ptr::addr_of_mut!(KEPT) };
-        for i in 0..take {
-            let (from, to) = (CAPTURE_BASE + ((self.tail + i) % CAPTURE_BUFFERS) * BUFFER_BYTES, ((self.kept_head + i) % KEPT_BUFFERS) * BUFFER_BYTES);
-            kept[to..to + BUFFER_BYTES].copy_from_slice(&self.ring.as_slice()[from..from + BUFFER_BYTES]);
-        }
-        (self.tail, self.kept_head, self.kept) = ((self.tail + take) % CAPTURE_BUFFERS, (self.kept_head + take) % KEPT_BUFFERS, self.kept + take);
+        let take = self.kept.take(&self.ring.as_slice()[CAPTURE_BASE..CAPTURE_BASE + CAPTURE_BUFFERS * BUFFER_BYTES], self.tail, ready);
+        self.tail = (self.tail + take) % CAPTURE_BUFFERS;
         if halted {
-            mind::println!("[AUDIO] CAPTURE OVERFLOW: THE DMA RING ({} MS) FILLED; THE GATEWAY LAST TOOK FROM IT {} MS AGO, ITS READER LAST ASKED {} MS AGO, {} OF {} BUFFERS KEPT",
-                           CAPTURE_BUFFERS * BUFFER_BYTES * 1000 / (AUDIO_RATE * 4), now - self.looked_ms, now - self.asked_ms, self.kept, KEPT_BUFFERS);
-            self.lost = true;
+            self.kept.overflow((CAPTURE_BUFFERS * BUFFER_BYTES * 1000 / (AUDIO_RATE * 4)) as u64, now - self.looked_ms, now);
             self.bus.out16(PI_SR, SR_CLEAR | SR_DCH); self.capture = false; self.start_ring();
         } else {
             self.bus.out8(PI_LVI, ((self.tail + CAPTURE_BUFFERS - 1) % CAPTURE_BUFFERS) as u8);
@@ -203,17 +200,8 @@ impl Ac97 {
     }
     // The kept capture into `out`, whole buffers, oldest first; returns (bytes, an overflow since the last read).
     fn record_read(&mut self, out: &mut [u8]) -> (usize, bool) {
-        if !self.capture && self.kept == 0 { return (0, core::mem::take(&mut self.lost)); }
         self.drain();
-        self.asked_ms = mind::time::uptime_ms() as u64;
-        let take = self.kept.min(out.len() / BUFFER_BYTES);
-        let (first, kept) = ((self.kept_head + KEPT_BUFFERS - self.kept) % KEPT_BUFFERS, unsafe { &*core::ptr::addr_of!(KEPT) });
-        for i in 0..take {
-            let at = ((first + i) % KEPT_BUFFERS) * BUFFER_BYTES;
-            out[i * BUFFER_BYTES..(i + 1) * BUFFER_BYTES].copy_from_slice(&kept[at..at + BUFFER_BYTES]);
-        }
-        self.kept -= take;
-        (take * BUFFER_BYTES, core::mem::take(&mut self.lost))
+        self.kept.read(out, mind::time::uptime_ms() as u64)
     }
     // Clears the write-1-to-clear flags until none is left: a buffer that completes between the read and the write
     // would otherwise keep the line asserted, and on an edge-triggered line no interrupt would come again.
@@ -233,6 +221,7 @@ impl Ac97 {
 // output, the boost for the capture); `scaled`: no amplifier, the gateway scales the samples.
 #[derive(Clone, Copy)]
 struct Side { amp: Amp, setting: u8, switch: bool, scaled: bool }
+#[derive(Clone, Copy)]
 struct Levels { output: Side, capture: Side, boost_qdb: u16 }
 
 impl Levels {
@@ -287,7 +276,7 @@ fn open_sunxi(reg: Option<usize>) -> Option<Sunxi> {
     let dma = Block { mmio: mind::dev::Mmio::map(SLOT_DEV1).ok()?, at: 0 };
     let region = Mapping::new(SLOT_MEM).ok()?;
     let physical = mem::dma_physical(SLOT_MEM).ok()? as u64;
-    match sunxi_codec::Codec::start(codec, dma, Region(region), physical, base, Uptime, AUDIO_RATE as u32) {
+    match sunxi_codec::Codec::start(codec, dma, Region(region), physical, base, Uptime, AUDIO_RATE as u32, kept_copy()) {
         Ok(mut d) => {
             if !d.non_secure() { mind::println!("[AUDIO] SUNXI CODEC: DMA CHANNELS {} AND {} ARE SECURE (DMA_SEC_REG), NOT AS TF-A LEAVES THEM: THEIR TRANSFERS MAY FAIL", sunxi_codec::PLAYBACK.0, sunxi_codec::CAPTURE.0); }
             Some(d)
@@ -328,11 +317,11 @@ impl Device {
     // analog one beside its GPU's HDMI audio) is driven when the first has no output path; both share the DMA region.
     fn open() -> Option<(Self, usize)> {
         if let Some(reg) = sunxi_args(mind::process::args_str()) { return open_sunxi(reg).map(|d| (Device::Sunxi(d), SLOT_IRQ)); }
-        if mind::dev::cap_info(SLOT_DEV0).0 != CAP_KIND_MMIO { return Ac97::init().map(|d| (Device::Ac97(d), SLOT_IRQ)); }
-        if let Some(d) = hda::Hda::init(SLOT_DEV0, SLOT_MEM) { return Some((Device::Hda(d), SLOT_IRQ)); }
+        if mind::dev::cap_info(SLOT_DEV0).0 != CAP_KIND_MMIO { return Ac97::init(kept_copy()).map(|d| (Device::Ac97(d), SLOT_IRQ)); }
+        if let Some(d) = hda::Hda::init(SLOT_DEV0, SLOT_MEM, kept_copy()) { return Some((Device::Hda(d), SLOT_IRQ)); }
         if mind::dev::cap_info(SLOT_DEV1).0 != CAP_KIND_MMIO { return None; }
         mind::println!("[AUDIO] HDA: THE FIRST FUNCTION IS NOT USED; TRYING THE SECOND");
-        let d = hda::Hda::init(SLOT_DEV1, SLOT_MEM)?;
+        let d = hda::Hda::init(SLOT_DEV1, SLOT_MEM, kept_copy())?;
         mind::println!("[AUDIO] HDA: DRIVING THE SECOND FUNCTION");
         Some((Device::Hda(d), SECOND_IRQ))
     }
@@ -340,11 +329,16 @@ impl Device {
     // A stream the loop looks at every POLL_MS: HDA's while it plays or records, AC'97's capture (000-DRV-0066), a USB
     // device's streams (every usbaudio::PUMP_MS).
     fn active(&self) -> bool { match self { Device::Hda(d) => d.active(), Device::Ac97(d) => d.capture, Device::Usb(d) => d.active(), Device::Sunxi(d) => d.active() } }
-    // The codec's streams looked at, and a stall said (100004-DRV-0123).
+    // The streams looked at: a capture's completed buffers kept for its reader, an overflow and a stall said.
     fn drain(&mut self) {
         match self {
-            Device::Ac97(d) => d.drain(), Device::Usb(d) => d.pump(), Device::Hda(_) => {}
+            Device::Ac97(d) => d.drain(), Device::Usb(d) => d.pump(), Device::Hda(d) => d.update(),
             Device::Sunxi(d) => { d.update(); if let Some(stall) = d.stall() { say_stall(stall); } }
+        }
+        let overflow = match self { Device::Ac97(d) => d.kept.untold(), Device::Hda(d) => d.kept.untold(), Device::Sunxi(d) => d.kept.untold(), Device::Usb(_) => None };
+        if let Some(o) = overflow {
+            mind::println!("[AUDIO] CAPTURE OVERFLOW: THE DMA RING ({} MS) FILLED; THE GATEWAY LAST TOOK FROM IT {} MS AGO, ITS READER LAST ASKED {} MS AGO, {} OF {} BUFFERS KEPT",
+                           o.ring_ms, o.looked_ms, o.asked_ms, o.kept, o.room);
         }
     }
     fn play(&mut self, pcm: &[u8]) -> usize { match self { Device::Ac97(d) => d.play(pcm), Device::Hda(d) => d.play(pcm), Device::Usb(d) => d.play(pcm), Device::Sunxi(d) => d.play(pcm) } }
@@ -411,15 +405,48 @@ const WAITERS: usize = 8;
 const POLL_MS: u32 = 20;
 // A headphone jack is looked at this often (551-DRV-0056).
 const JACK_MS: u64 = 1000;
+const OWNER_MS: u32 = 500; // an open capture's owner is looked at this often: one that ended keeps no microphone
+// The microphone mark's heartbeat while a capture is open: the compositor keeps the mark 1.5 s (205-KRN-0429).
+const MARK_MS: u64 = 500;
+// A compositor that does not answer holds the sound no longer than this: the capture's DMA ring lasts 341 ms.
+const MARK_CALL_MS: u32 = 100;
+
+// The device in use, and the codec that stepped aside for a USB device (000-DRV-0073). A USB device that only records,
+// as a capture stick, takes the capture alone: the codec keeps the output (205-DRV-0170).
+#[derive(Default)]
+struct Places { device: Option<Device>, internal: Option<Device> }
+impl Places {
+    // The device in use only records.
+    fn records_only(&self) -> bool { matches!(&self.device, Some(Device::Usb(u)) if !u.plays()) }
+    // Where the output goes: none where nothing plays.
+    fn output(&mut self) -> Option<&mut Device> { if self.records_only() { self.internal.as_mut() } else { self.device.as_mut() } }
+    // The devices with work: the one in use, and the codec while the output is still its.
+    fn working(&mut self) -> impl Iterator<Item = &mut Device> {
+        let codec = self.records_only();
+        self.device.iter_mut().chain(self.internal.iter_mut().filter(move |_| codec))
+    }
+    fn active(&self) -> bool { self.device.as_ref().is_some_and(Device::active) || self.records_only() && self.internal.as_ref().is_some_and(Device::active) }
+    // The levels of the device in use, `codec` the codec's as set: its again once the USB device went, its output's while
+    // that device only records.
+    fn levels(&self, codec: &Option<Levels>) -> Option<Levels> {
+        match &self.device {
+            Some(d @ Device::Usb(_)) => {
+                let own = d.levels();
+                Some(match codec { Some(c) if self.records_only() => Levels { output: c.output, ..own }, _ => own })
+            }
+            _ => *codec,
+        }
+    }
+}
 
 // The output's free buffers: the Bluetooth sink's while it holds the output (700-DRV-0110), else the device's.
-fn free_of(device: &mut Option<Device>, sink: &Option<btsink::Sink>) -> usize {
-    match sink { Some(s) => s.free(BUFFERS), None => device.as_mut().map_or(BUFFERS - 1, |d| d.free()) }
+fn free_of(places: &mut Places, sink: &Option<btsink::Sink>) -> usize {
+    match sink { Some(s) => s.free(BUFFERS), None => places.output().map_or(BUFFERS - 1, |d| d.free()) }
 }
 
 // Answers deferred `wait` calls whose space is now free (or all of them on stop).
-fn release(device: &mut Option<Device>, sink: &Option<btsink::Sink>, waiters: &mut [Option<(Call, u8)>; WAITERS], all: bool) {
-    let free = free_of(device, sink);
+fn release(places: &mut Places, sink: &Option<btsink::Sink>, waiters: &mut [Option<(Call, u8)>; WAITERS], all: bool) {
+    let free = free_of(places, sink);
     for waiter in waiters.iter_mut() {
         if waiter.as_ref().is_some_and(|(_, want)| all || free >= *want as usize) { let (call, _) = waiter.take().unwrap(); let _ = audio::reply_wait(call, Ok(free as u32)); }
     }
@@ -446,13 +473,24 @@ impl Session {
     }
 }
 
+// A task that ended owns nothing: its capture ends with it.
+fn left_behind(owner: &mut Option<u64>, device: &mut Option<Device>, session: &Session, overflows: u32) {
+    let Some(pid) = owner.filter(|&pid| !mind::process::alive(pid)) else { return };
+    *owner = None;
+    if let Some(d) = device.as_mut() { d.record_stop(); }
+    mind::println!("[AUDIO] PID {} ENDED: ITS CAPTURE IS CLOSED", pid);
+    session.stopped(overflows);
+}
+
 fn main(_info: &'static BootInfo) {
-    let (mut device, irq) = match Device::open() { Some((d, line)) => (Some(d), Irq(line)), None => (None, Irq(SLOT_IRQ)) };
+    let (device, irq) = match Device::open() { Some((d, line)) => (Some(d), Irq(line)), None => (None, Irq(SLOT_IRQ)) };
     let mut waiters: [Option<(Call, u8)>; WAITERS] = [const { None }; WAITERS];
     let mut overflows = 0u32;
     let mut owner: Option<u64> = None; // the task that owns the microphone capture
     let mut session = Session::default(); // what the current capture gave, for the log
+    let mut mark_due = 0u64; // the microphone mark's next call while a capture is open
     let mut set = device.as_ref().map(Device::levels); // the levels as set (1.2)
+    let mut codec = set; // the codec's, kept while a USB device is in its place
     if let Some(l) = &set { l.say("AT START"); }
     match &device {
         Some(Device::Ac97(_)) => { let _ = irq.bind(Endpoint::SERVICE); mind::println!("[AUDIO] AC97 READY: {} HZ STEREO S16, {} DMA BUFFERS", AUDIO_RATE, BUFFERS); }
@@ -465,107 +503,115 @@ fn main(_info: &'static BootInfo) {
                                                  sunxi_codec::COMPATIBLE, d.rate.hz, sunxi_codec::PLAYBACK.0, sunxi_codec::CAPTURE.0, sunxi_codec::BUFFERS, sunxi_codec::CAPTURE_BUFFERS),
         None => mind::println!("[AUDIO] NO AUDIO DEVICE (HDA OR AC97); GATEWAY ANSWERS WITHOUT OUTPUT"),
     }
-    // A USB audio device takes the codec's place while it is plugged in (000-DRV-0073); the codec waits in `internal`.
+    let watching = device.as_ref().is_some_and(Device::watches);
+    // A USB audio device takes the codec's place while it is plugged in (000-DRV-0073).
+    let mut places = Places { device, internal: None };
     let mut usb = usbaudio::Usb::open();
     // The Bluetooth sink while it holds the output (700-DRV-0110): the output goes to it, the capture stays the device's.
     let mut sink: Option<btsink::Sink> = None;
-    let mut internal: Option<Device> = None;
     if usb.is_some() { mind::println!("[AUDIO] USB AUDIO CLIENT: LOOKING FOR A DEVICE EVERY {} MS", usbaudio::LOOK_MS); }
-    let watching = device.as_ref().is_some_and(Device::watches);
     let mut jack_due = mind::time::uptime_ms() as u64 + JACK_MS;
     loop {
         let now = mind::time::uptime_ms() as u64;
+        // Within OWNER_MS even when no other program calls (1.4).
+        left_behind(&mut owner, &mut places.device, &session, overflows);
+        // Lit before the next request is served, so before a program reads any sound. No compositor: no slot, no wait.
+        if owner.is_none() { mark_due = 0; }
+        else if now >= mark_due {
+            let _ = wire::with_timeout(MARK_CALL_MS, || display::microphone(Endpoint(SLOT_DISPLAY)));
+            mark_due = now + MARK_MS;
+        }
         // A sink no longer read (bt_hci gone or stopped): the machine's own output again.
         if sink.as_ref().is_some_and(|s| s.silent(now)) {
             sink = None;
             mind::println!("[AUDIO] THE BLUETOOTH SINK WAS NOT READ FOR {} MS: THE MACHINE'S OWN OUTPUT AGAIN", btsink::SILENT_MS);
-            release(&mut device, &sink, &mut waiters, true);
+            release(&mut places, &sink, &mut waiters, true);
         }
-        if watching && now >= jack_due { if let Some(d) = device.as_mut() { d.watch_jack(); } jack_due = now + JACK_MS; }
+        if watching && now >= jack_due { for d in places.working() { d.watch_jack(); } jack_due = now + JACK_MS; }
         // The USB device plugged in: the codec steps aside, its clients' waits answered; gone: the codec comes back.
         // A USB device set up after the one in use takes its place, and gives it back when it goes (000-DRV-0080).
-        let another = if let Some(Device::Usb(u)) = device.as_mut() { u.check() } else { false };
-        if usb.as_mut().is_some_and(|u| u.look()) {
-            if let Some(d) = device.as_mut() { d.record_stop(); d.reset(); }
-            internal = device.take();
-            device = usb.take().map(Device::Usb);
+        // What the codec plays goes on under a device that only records.
+        let another = if let Some(Device::Usb(u)) = places.device.as_mut() { u.check() } else { false };
+        let plugged = !another && usb.as_mut().is_some_and(|u| u.look());
+        if plugged {
+            if let Some(d) = places.device.as_mut() { d.record_stop(); }
+            places.internal = places.device.take();
+            places.device = usb.take().map(Device::Usb);
+        }
+        let went = matches!(&places.device, Some(Device::Usb(u)) if !u.attached());
+        if went {
+            if let Some(Device::Usb(u)) = places.device.take() { usb = Some(u); }
+            places.device = places.internal.take();
+        }
+        if plugged || another || went {
+            if !went && !places.records_only() { if let Some(d) = places.internal.as_mut() { d.reset(); } }
             owner = None;
-            set = device.as_ref().map(Device::levels);
-            if let Some(l) = &set { l.say("USB DEVICE"); }
-            release(&mut device, &sink, &mut waiters, true);
-        } else if another {
-            owner = None;
-            set = device.as_ref().map(Device::levels);
-            if let Some(l) = &set { l.say("USB DEVICE"); }
-            release(&mut device, &sink, &mut waiters, true);
-        } else if let Some(Device::Usb(u)) = device.as_ref().filter(|d| matches!(d, Device::Usb(u) if !u.attached())) {
-            let _ = u;
-            if let Some(Device::Usb(u)) = device.take() { usb = Some(u); }
-            device = internal.take();
-            owner = None;
-            set = device.as_ref().map(Device::levels);
-            if let Some(l) = &set { l.say("THE CODEC AGAIN"); }
-            release(&mut device, &sink, &mut waiters, true);
+            if another { if let Some(d) = places.device.as_mut() { d.record_stop(); } }
+            set = places.levels(&codec);
+            if let Some(l) = &set { l.say(if went { "THE CODEC AGAIN" } else { "USB DEVICE" }); }
+            release(&mut places, &sink, &mut waiters, true);
         }
         // A running HDA stream is looked at while it runs, so the buffers it played are cleared before it loops.
-        let waiting = waiters.iter().any(Option::is_some) || device.as_ref().is_some_and(Device::active) || sink.is_some();
-        let usb_streams = matches!(&device, Some(Device::Usb(u)) if u.active());
+        let waiting = waiters.iter().any(Option::is_some) || places.active() || sink.is_some();
+        let usb_streams = matches!(&places.device, Some(Device::Usb(u)) if u.active());
         let timeout = if usb_streams { usbaudio::PUMP_MS } else if waiting { POLL_MS } else if watching { jack_due.saturating_sub(now).clamp(1, JACK_MS) as u32 } else { 0 };
         // A USB device not plugged in yet is looked for now and then, and one plugged in is asked whether it is still there.
-        let looking = usb.is_some() || matches!(&device, Some(Device::Usb(_)));
+        let looking = usb.is_some() || matches!(&places.device, Some(Device::Usb(_)));
         let timeout = if looking && (timeout == 0 || timeout as u64 > usbaudio::LOOK_MS) { usbaudio::LOOK_MS as u32 } else { timeout };
+        // An open capture's owner is looked at now and then.
+        let timeout = if owner.is_some() && (timeout == 0 || timeout > OWNER_MS) { OWNER_MS } else { timeout };
         let request = match Endpoint::SERVICE.recv_timeout(RECEIVED_CAP, timeout) {
             Ok(request) => request,
             Err(Error::Other(ERR_TIMEOUT)) => {
                 // No interrupt for a while: do what it would have done, and unmask the line again.
-                if let Some(device) = device.as_mut() { device.clear_status(); device.drain(); }
+                for d in places.working() { d.clear_status(); d.drain(); }
                 let _ = irq.ack();
-                release(&mut device, &sink, &mut waiters, false);
+                release(&mut places, &sink, &mut waiters, false);
                 continue;
             }
             Err(_) => continue,
         };
-        if let Some(device) = device.as_mut() { device.drain(); }
+        for d in places.working() { d.drain(); }
         if request.irq.is_some() {
-            if let Some(device) = device.as_mut() {
-                let count = device.interrupt();
+            for d in places.working() {
+                let count = d.interrupt();
                 if count % 64 == 1 { mind::println!("[AUDIO] IRQ COUNT {}", count); }
             }
             let _ = irq.ack();
-            release(&mut device, &sink, &mut waiters, false); // buffers finished playing: wake waiting clients
+            release(&mut places, &sink, &mut waiters, false); // buffers finished playing: wake waiting clients
             continue;
         }
         // idl/audio.wit. PCM and capture travel in the client's lent buffer, mapped only for the call.
         let (sender, badge) = (request.sender, request.badge);
-        // The capture has one owner (1.1); a task that ended owns nothing.
-        if owner.is_some_and(|pid| pid != sender && !mind::process::alive(pid)) { owner = None; }
+        // The capture has one owner (1.1).
+        left_behind(&mut owner, &mut places.device, &session, overflows);
         let foreign = owner.is_some_and(|pid| pid != sender);
         let (request, call) = match audio::decode(&request, RECEIVED_CAP) { Ok(decoded) => decoded, Err(reason) => { if request.is_call { let _ = wire::reject(reason); } continue; } };
         let lent = |slot: usize| Mapping::new(slot).map_err(|_| Error::Invalid);
         // The Bluetooth sink (1.3): taken and given back by bt_hci's badged client alone, read by it; while it holds the
         // output, playing, tones, stopping and waiting are its.
         match request {
-            audio::Request::Sink { .. } | audio::Request::SinkRead { .. } if badge != mind::audio::BADGE_SINK => {
+            audio::Request::Sink { .. } | audio::Request::SinkRead { .. } if badge & mind::audio::BADGE_SINK == 0 => {
                 mind::println!("[AUDIO] SINK: PID {} HAS NO SINK BADGE: REFUSED", sender);
                 let _ = match request { audio::Request::Sink { .. } => audio::reply_sink(call, Err(Error::Rights)), _ => audio::reply_sink_read(call, Err(Error::Rights)) };
                 continue;
             }
             audio::Request::Sink { on: true } => {
                 if sink.as_ref().is_none_or(|s| s.reader != sender) {
-                    if let Some(d) = device.as_mut() { d.reset(); }
+                    if let Some(d) = places.output() { d.reset(); }
                     let mut taken = btsink::Sink::new(sender, now, BUFFER_BYTES);
                     // The output's level as set, in dB, on the samples.
                     if let Some(l) = &set { taken.out_factor = levels::factor_q15(levels::qdb(l.output.setting, l.output.amp), l.output.switch); }
                     sink = Some(taken);
                     mind::println!("[AUDIO] THE OUTPUT GOES TO THE BLUETOOTH SINK (PID {})", sender);
-                    release(&mut device, &sink, &mut waiters, true);
+                    release(&mut places, &sink, &mut waiters, true);
                 }
                 let _ = audio::reply_sink(call, Ok(AUDIO_RATE as u32));
                 continue;
             }
             audio::Request::Sink { on: false } => {
                 if sink.take().is_some() { mind::println!("[AUDIO] THE BLUETOOTH SINK GAVE THE OUTPUT BACK: THE MACHINE'S OWN AGAIN"); }
-                release(&mut device, &sink, &mut waiters, true);
+                release(&mut places, &sink, &mut waiters, true);
                 let _ = audio::reply_sink(call, Ok(AUDIO_RATE as u32));
                 continue;
             }
@@ -575,10 +621,19 @@ fn main(_info: &'static BootInfo) {
                     Some(s) => lent(buffer).map(|mut out| { let len = (capacity as usize).min(out.len()); s.read(&mut out.as_mut_slice()[..len], now) as u32 }),
                 };
                 let _ = audio::reply_sink_read(call, result);
-                release(&mut device, &sink, &mut waiters, false);
+                release(&mut places, &sink, &mut waiters, false);
                 continue;
             }
             _ => {}
+        }
+        // The microphone is only for a client with the capture badge (1.4), whatever the device is and whether there is one.
+        if badge & mind::audio::BADGE_CAPTURE == 0 && matches!(request, audio::Request::RecordStart | audio::Request::RecordStop | audio::Request::RecordRead { .. }) {
+            let _ = match request {
+                audio::Request::RecordStart => { mind::println!("[AUDIO] CAPTURE: PID {} HAS NO CAPTURE BADGE: REFUSED", sender); audio::reply_record_start(call, Err(Error::Rights)) }
+                audio::Request::RecordStop => audio::reply_record_stop(call, Err(Error::Rights)),
+                _ => audio::reply_record_read(call, Err(Error::Rights)),
+            };
+            continue;
         }
         let output = matches!(request, audio::Request::Device | audio::Request::Play { .. } | audio::Request::Tone { .. } | audio::Request::Stop | audio::Request::Wait { .. });
         if let (Some(s), true) = (sink.as_mut(), output) {
@@ -586,7 +641,7 @@ fn main(_info: &'static BootInfo) {
                 audio::Request::Device => audio::reply_device(call, Some(AUDIO_RATE as u32)),
                 audio::Request::Play { bytes, pcm } => audio::reply_play(call, lent(pcm).map(|data| { let len = (bytes as usize).min(data.len()); s.play(&data.as_slice()[..len]) as u32 })),
                 audio::Request::Tone { hz, ms } => audio::reply_tone(call, Ok(s.tone(hz as usize, ms as usize, AUDIO_RATE, sine) as u32)),
-                audio::Request::Stop => { s.reset(); let replied = audio::reply_stop(call, Ok(())); release(&mut device, &sink, &mut waiters, true); replied }
+                audio::Request::Stop => { s.reset(); let replied = audio::reply_stop(call, Ok(())); release(&mut places, &sink, &mut waiters, true); replied }
                 audio::Request::Wait { buffers } => {
                     let want = (buffers as usize).clamp(1, BUFFERS - 1) as u8;
                     let free = s.free(BUFFERS);
@@ -603,12 +658,13 @@ fn main(_info: &'static BootInfo) {
             };
             continue;
         }
-        let _ = match (request, device.as_mut()) {
+        let d = if output || matches!(request, audio::Request::SetVolume { .. }) { places.output() } else { places.device.as_mut() };
+        let _ = match (request, d) {
             (audio::Request::Device, d) => audio::reply_device(call, d.is_some().then_some(AUDIO_RATE as u32)),
             (audio::Request::Overflows, _) => audio::reply_overflows(call, overflows),
             (audio::Request::Levels, _) => audio::reply_levels(call, set.as_ref().map(Levels::answer).as_ref().ok_or(Error::NotFound)),
             // Only the shell's client sets the levels (000-KRN-0118); every other gets `rights`, and the log says who.
-            (audio::Request::SetVolume { .. }, _) | (audio::Request::SetGain { .. }, _) if badge != mind::audio::BADGE_LEVELS => {
+            (audio::Request::SetVolume { .. }, _) | (audio::Request::SetGain { .. }, _) if badge & mind::audio::BADGE_LEVELS == 0 => {
                 mind::println!("[AUDIO] LEVELS: PID {} HAS NO LEVELS BADGE: REFUSED", sender);
                 match request { audio::Request::SetVolume { .. } => audio::reply_set_volume(call, Err(Error::Rights)), _ => audio::reply_set_gain(call, Err(Error::Rights)) }
             }
@@ -622,6 +678,7 @@ fn main(_info: &'static BootInfo) {
                 l.output.setting = levels::setting(percent, l.output.amp);
                 l.output.switch = muted;
                 d.set_volume(&l.output);
+                if !matches!(d, Device::Usb(_)) { if let Some(c) = codec.as_mut() { c.output = l.output; } }
                 if let Some(s) = sink.as_mut() { s.out_factor = levels::factor_q15(levels::qdb(l.output.setting, l.output.amp), l.output.switch); }
                 l.say("SET");
                 audio::reply_set_volume(call, Ok(&l.answer()))
@@ -631,6 +688,7 @@ fn main(_info: &'static BootInfo) {
                 l.capture.setting = levels::setting(percent, l.capture.amp);
                 l.capture.switch = boost && l.boost_qdb > 0;
                 d.set_gain(&l.capture);
+                if !matches!(d, Device::Usb(_)) { codec = Some(*l); }
                 l.say("SET");
                 audio::reply_set_gain(call, Ok(&l.answer()))
             }
@@ -653,7 +711,7 @@ fn main(_info: &'static BootInfo) {
             (audio::Request::Play { .. }, None) => audio::reply_play(call, Err(Error::NotFound)),
             (audio::Request::RecordRead { .. }, None) => audio::reply_record_read(call, Err(Error::NotFound)),
             (audio::Request::Tone { hz, ms }, Some(d)) => audio::reply_tone(call, Ok(d.tone(hz as usize, ms as usize) as u32)),
-            (audio::Request::Stop, Some(d)) => { d.reset(); let replied = audio::reply_stop(call, Ok(())); release(&mut device, &sink, &mut waiters, true); replied }
+            (audio::Request::Stop, Some(d)) => { d.reset(); let replied = audio::reply_stop(call, Ok(())); release(&mut places, &sink, &mut waiters, true); replied }
             (audio::Request::RecordStart, Some(_)) if foreign => audio::reply_record_start(call, Err(Error::Other(ERR_BUSY))),
             (audio::Request::RecordStop, Some(_)) if foreign => audio::reply_record_stop(call, Err(Error::Other(ERR_BUSY))),
             (audio::Request::RecordRead { .. }, Some(_)) if foreign => audio::reply_record_read(call, Err(Error::Other(ERR_BUSY))),

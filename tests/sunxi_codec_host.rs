@@ -11,6 +11,8 @@
 mod abi;
 #[path = "../common/fdt.rs"]
 mod fdt;
+#[path = "../audio_gw/src/kept.rs"]
+mod kept;
 #[path = "../audio_gw/src/levels.rs"]
 mod levels;
 #[path = "../common/nodes.rs"]
@@ -19,6 +21,8 @@ mod nodes;
 mod sunxi_codec;
 #[path = "../audio_gw/src/sunxi_dma.rs"]
 mod sunxi_dma;
+#[path = "../audio_gw/src/tail.rs"]
+mod tail;
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -411,7 +415,8 @@ impl Bench {
     fn start_at(&self, hz: u32, physical: u64, bytes: usize) -> Result<Driver, Fault> {
         let m = &self.model;
         let memory = m.borrow().memory;
-        Codec::start(Port(m.clone(), Block::Codec), Port(m.clone(), Block::Dma), Region(memory, bytes), physical, hw::CODEC, Clock(m.clone()), hz)
+        let kept = kept::Kept::new(Box::leak(vec![0u8; kept::KEPT_BYTES].into_boxed_slice()));
+        Codec::start(Port(m.clone(), Block::Codec), Port(m.clone(), Block::Dma), Region(memory, bytes), physical, hw::CODEC, Clock(m.clone()), hz, kept)
     }
     fn start(&self, hz: u32) -> Driver { self.start_at(hz, hw::REGION, DMA_BYTES).expect("the codec starts") }
     fn advance(&self, ns: u64) { self.model.borrow_mut().advance(ns); }
@@ -561,6 +566,33 @@ fn playback_at_44_1_khz() {
 }
 
 #[test]
+fn pieces_shorter_than_a_buffer_are_heard_without_a_gap() {
+    for piece in [480, 1000, 1500] {
+        let b = bench();
+        b.open(48_000, &[]);
+        let mut c = b.start(48_000);
+        let pcm = pcm(96_000, 3);
+        let mut fed = 0;
+        // At most three pieces and two buffers ahead, a look every 10 ms.
+        for tick in 0..300 {
+            while fed < pcm.len() && fed < tick * 1920 + 3 * piece * 4 + 2 * BUFFER_BYTES {
+                let n = c.play(&pcm[fed..(fed + piece * 4).min(pcm.len())]);
+                if n == 0 { break; }
+                fed += n;
+            }
+            b.advance(10_000_000);
+            c.update();
+        }
+        let m = b.model.borrow();
+        let (data, after) = heard(&m.line_out, 96_000);
+        assert!(data == frames(&pcm), "{piece} frames a piece");
+        assert!(after.iter().all(|&f| f == (0, 0)));
+        assert_eq!(m.underruns, 0);
+        assert!(m.faults.is_empty(), "{:?}", m.faults);
+    }
+}
+
+#[test]
 fn a_gateway_that_looks_every_quarter_second_keeps_the_ring_fed() {
     let b = bench();
     b.open(48_000, &[]);
@@ -678,19 +710,62 @@ fn the_capture_gain_scales_the_samples() {
 }
 
 #[test]
-fn a_capture_not_read_overflows_and_says_so() {
+fn a_reader_late_by_five_seconds_loses_nothing() {
     let b = bench();
     b.open(48_000, &[]);
     let mut c = b.start(48_000);
     let start = mic_now(&b);
     assert!(c.record_start());
     let mut g = Gateway::new(Vec::new());
-    g.run(&b, &mut c, 600, 20, false); // the gateway looks, its reader does not
-    g.run(&b, &mut c, 20, 20, true);
-    assert!(g.lost, "a ring of 341 ms filled");
-    let first = check_capture(&g.captured);
-    assert!(first > start, "the oldest buffers dropped");
+    g.run(&b, &mut c, 5_000, 20, false); // the gateway looks, its reader does not
+    for _ in 0..20 { g.run(&b, &mut c, 20, 20, true); }
+    assert!(!g.lost && c.kept.untold().is_none());
+    assert_eq!(check_capture(&g.captured), start, "from the ADC's first frame, whole and in order");
+    assert!(g.captured.len() >= 53 * 4 * 4800, "5.3 of the 5.4 s");
     assert!(b.model.borrow().faults.is_empty());
+}
+
+#[test]
+fn a_capture_not_read_for_longer_overflows_and_says_so() {
+    let b = bench();
+    b.open(48_000, &[]);
+    let mut c = b.start(48_000);
+    let start = mic_now(&b);
+    assert!(c.record_start());
+    let mut g = Gateway::new(Vec::new());
+    g.run(&b, &mut c, 6_000, 20, false);
+    let told = c.kept.untold().expect("the overflow is told");
+    assert_eq!((told.ring_ms, told.kept, told.room), (341, 256, 256));
+    let mut out = vec![0u8; kept::KEPT_BYTES];
+    assert_eq!(c.record_read(&mut out), (kept::KEPT_BYTES, true));
+    assert_eq!(check_capture(&out), start, "the oldest 5461 ms are whole");
+    assert!(b.model.borrow().faults.is_empty());
+}
+
+#[test]
+fn a_gateway_late_by_a_ring_says_so() {
+    let b = bench();
+    b.open(48_000, &[]);
+    let mut c = b.start(48_000);
+    assert!(c.record_start());
+    let mut g = Gateway::new(Vec::new());
+    g.run(&b, &mut c, 100, 20, true);
+    b.advance(360_000_000);
+    g.run(&b, &mut c, 20, 20, true);
+    assert!(g.lost && c.kept.untold().is_some());
+}
+
+#[test]
+fn a_stopped_capture_leaves_nothing_to_read() {
+    let b = bench();
+    b.open(48_000, &[]);
+    let mut c = b.start(48_000);
+    assert!(c.record_start());
+    let mut g = Gateway::new(Vec::new());
+    g.run(&b, &mut c, 1_000, 20, false);
+    c.record_stop();
+    let mut out = vec![0u8; kept::KEPT_BYTES];
+    assert_eq!(c.record_read(&mut out), (0, false));
 }
 
 #[test]

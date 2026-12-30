@@ -1045,6 +1045,11 @@ impl Shell {
         let bench_asked = mind::process::more::BENCH.in_word(more);
         let bench_refused = if !bench_asked { None } else if help { Some("NOT LENT FOR --HELP") } else if !granted("bench") { Some("NOT IN THE SCRIPT'S WORDS") }
                             else if mind::dev::cap_info(SLOT_BENCH).0 == 0 { Some("NO BENCH CLIENT HERE") } else { None };
+        // The microphone (more::MICROPHONE, 205-KRN-0429): audio_gw's client that captures sound. As for the camera, starting
+        // the program is the user's request and a script must have declared it; the compositor's mark shows an open capture.
+        let microphone_asked = mind::process::more::MICROPHONE.in_word(more);
+        let microphone_refused = if !microphone_asked { None } else if help { Some("NOT LENT FOR --HELP") } else if !granted("microphone") { Some("NOT IN THE SCRIPT'S WORDS") }
+                                 else if mind::dev::cap_info(SLOT_MICROPHONE).0 == 0 { Some("NO MICROPHONE CLIENT HERE") } else { None };
         // The clipboard's client (000-APP-0032), lent below: as decided before any question takes `self`.
         let clip_wanted = requests & mind::process::REQUEST_CLIPBOARD != 0 && granted("clipboard");
         // The camera for a program that asks for it: starting it is the user's request, so nothing more is asked (the
@@ -1098,7 +1103,8 @@ impl Shell {
                       (needs.lifecycle, SLOT_LIFECYCLE, SLOT_INIT), (window, SLOT_WINDOW, SLOT_WINDOWS), (window_manager, SLOT_WINDOW, SLOT_WINDOW_MANAGER),
                       (display, SLOT_DISPLAY, SLOT_DISPLAY), (gpio, SLOT_GPIO, SLOT_GPIO), (camera, SLOT_CAMERA, SLOT_CAMERA), (blockstore && domain.is_none(), SLOT_BLOCKSTORE, SLOT_BLOCKSTORE),
                       (blockstore_read && domain.is_none(), SLOT_BLOCKSTORE, SLOT_BLOCKSTORE_READ), (firmware, SLOT_FIRMWARE, SLOT_FIRMWARE), (parse, SLOT_PARSE, SLOT_PARSE),
-                      (wifi, SLOT_WIFI, SLOT_WIFI), (recover, SLOT_RECOVER, SLOT_RECOVER), (update_read, SLOT_UPDATE_READ, SLOT_UPDATE_READ)];
+                      (wifi, SLOT_WIFI, SLOT_WIFI), (recover, SLOT_RECOVER, SLOT_RECOVER), (update_read, SLOT_UPDATE_READ, SLOT_UPDATE_READ),
+                      (microphone_asked && microphone_refused.is_none(), SLOT_MICROPHONE, SLOT_MICROPHONE)];
         let lent = wanted.iter().filter(|w| w.0).map(|&(_, slot, cap)| (slot, cap)).chain(extra.iter().copied())
             .try_for_each(|(slot, cap)| match lend(slot, cap) { Ok(Ok(())) => Ok(()), Err(error) | Ok(Err(error)) => Err(error) });
         if scoped { let _ = mind::ipc::drop_cap(SCOPE_RECEIVE); } // the loader holds its copy now
@@ -1202,8 +1208,9 @@ impl Shell {
         if let Some(badge) = network { net::bind(badge, pid); }
         // A worker of its own it has from the loader (more::WORKER, 000-KRN-0448): nothing is lent for it.
         if more & !mind::process::more::WORKER.0 != 0 {
-            let said = if bench_asked { bench_refused.unwrap_or("BENCH CLIENT LENT") } else { "NOTHING KNOWN HERE" };
-            self.note(format_args!("{} PID {} ASKS IN ITS SECOND WORD {:#x}: {}", name.to_ascii_uppercase(), pid, more, said));
+            let microphone = if microphone_asked { microphone_refused.unwrap_or("MICROPHONE LENT") } else { "" };
+            let said = if bench_asked { bench_refused.unwrap_or("BENCH CLIENT LENT") } else if microphone_asked { "" } else { "NOTHING KNOWN HERE" };
+            self.note(format_args!("{} PID {} ASKS IN ITS SECOND WORD {:#x}: {}{}{}", name.to_ascii_uppercase(), pid, more, said, if said.is_empty() || microphone.is_empty() { "" } else { ", " }, microphone));
         }
         // A window manager with the shell's commands: its Settings set the clock at once (000-APP-0060). PIDs are never
         // reused, so an ended one names no other program.

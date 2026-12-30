@@ -5,7 +5,9 @@
 // little for a ring 3 process polled every few milliseconds to feed. Its clocks, resets and analog part (in the PRCM's
 // page, which cannot be lent) are init's, by the writes listed here. Free of libmind, for tests/sunxi_codec_host.rs.
 
+use crate::kept::{Follower, Kept};
 use crate::levels;
+use crate::tail::Tail;
 use crate::sunxi_dma::{self, Bus, Channel, Side, DESCRIPTOR_BYTES};
 
 /// The node's first compatible string, as init passes it.
@@ -139,7 +141,7 @@ pub mod init {
 
 /// The rings, as HD Audio's in hda.rs: 32 buffers of 4 KiB to play (683 ms at 48 kHz), 16 to capture (341 ms).
 pub const BUFFERS: usize = 32;
-pub const BUFFER_BYTES: usize = 4096;
+pub use crate::kept::BUFFER_BYTES;
 pub const CAPTURE_BUFFERS: usize = 16;
 // The DMA region: the playback ring, the capture ring, then both descriptor lists in one page.
 const CAPTURE_AT: usize = BUFFERS * BUFFER_BYTES;
@@ -207,9 +209,9 @@ pub struct Codec<B: Bus, M: Memory, C: Clock> {
     dac: u32, adc: u32,
     // Playback: the next buffer to fill, the buffers queued and not yet played, the buffer the channel is in, the
     // buffers of silence played since the last data.
-    head: usize, queued: usize, played: usize, silent: usize, started: bool,
-    // Capture: the next buffer to read, buffers ready, the channel's buffer at the last look; an overflow not yet told.
-    capture: bool, tail: usize, ready: usize, captured: usize, lost: bool,
+    head: usize, queued: usize, played: usize, silent: usize, started: bool, tail: Tail,
+    // Capture: the gateway's place in the ring, and what it keeps for its reader (kept.rs).
+    capture: bool, follower: Follower, pub kept: Kept,
     // Each stream's channel address at the last look, since when it is there; whether a stall was said.
     watch: [(u32, u64, bool); 2], stall: Option<Stall>,
     pub out_factor: u32, pub in_factor: u32,
@@ -218,7 +220,7 @@ pub struct Codec<B: Bus, M: Memory, C: Clock> {
 impl<B: Bus, M: Memory, C: Clock> Codec<B, M, C> {
     /// The codec at `codec` (`fifo_base` its registers' physical address), the DMA engine at `dma`, the region `memory`
     /// at `physical`, run at `hz`. Both channels stopped, their lists written, the FIFOs set and flushed, the DAC on.
-    pub fn start(codec: B, dma: B, mut memory: M, physical: u64, fifo_base: u32, clock: C, hz: u32) -> Result<Self, Fault> {
+    pub fn start(codec: B, dma: B, mut memory: M, physical: u64, fifo_base: u32, clock: C, hz: u32, kept: Kept) -> Result<Self, Fault> {
         let rate = rate(hz).ok_or(Fault::Rate(hz))?;
         let length = memory.bytes().len();
         if length < DMA_BYTES { return Err(Fault::Region(length)); }
@@ -226,8 +228,8 @@ impl<B: Bus, M: Memory, C: Clock> Codec<B, M, C> {
         let physical = physical as u32;
         let dac = rate.code << 29 | FIFO_MODE_LOW | TX_TRIGGER;
         let adc = rate.code << 29 | RX_MODE_LOW | RX_TRIGGER;
-        let mut c = Self { codec, dma, memory, clock, physical, rate, dac, adc, head: 0, queued: 0, played: 0, silent: 0, started: false,
-                           capture: false, tail: 0, ready: 0, captured: 0, lost: false, watch: [(0, 0, false); 2], stall: None,
+        let mut c = Self { codec, dma, memory, clock, physical, rate, dac, adc, head: 0, queued: 0, played: 0, silent: 0, started: false, tail: Tail::default(),
+                           capture: false, follower: Follower::default(), kept, watch: [(0, 0, false); 2], stall: None,
                            out_factor: 1 << 15, in_factor: 1 << 15 };
         // Channels a gateway that ended left running are stopped before their region is written.
         for channel in [PLAYBACK, CAPTURE] { if !channel.stop(&mut c.dma) { return Err(Fault::Busy(channel.0)); } }
@@ -270,7 +272,7 @@ impl<B: Bus, M: Memory, C: Clock> Codec<B, M, C> {
     }
 
     /// The streams' positions: played buffers cleared, so a ring the writer left plays silence, and after a whole ring
-    /// of it the channel stops; captured buffers counted, the oldest dropped when the ring fills.
+    /// of it the channel stops; captured buffers kept for the reader.
     pub fn update(&mut self) {
         if self.started {
             let address = PLAYBACK.source(&mut self.dma);
@@ -282,6 +284,7 @@ impl<B: Bus, M: Memory, C: Clock> Codec<B, M, C> {
                 while self.played != now {
                     let at = self.played * BUFFER_BYTES;
                     self.memory.bytes()[at..at + BUFFER_BYTES].fill(0);
+                    self.tail.played(self.played);
                     if self.queued > 0 { self.queued -= 1; self.silent = 0; } else { self.silent += 1; }
                     self.played = (self.played + 1) % BUFFERS;
                 }
@@ -296,10 +299,10 @@ impl<B: Bus, M: Memory, C: Clock> Codec<B, M, C> {
                 self.stall = Some(if waiting < RX_ASKS { Stall::Adc { waiting } } else { Stall::CaptureDma { busy: CAPTURE.busy(&mut self.dma), waiting } });
             }
             if let Some(now) = self.position(address, CAPTURE_AT, CAPTURE_BUFFERS) {
-                let advanced = (now + CAPTURE_BUFFERS - self.captured) % CAPTURE_BUFFERS;
-                self.captured = now;
-                self.ready += advanced;
-                if self.ready >= CAPTURE_BUFFERS - 1 { self.ready = CAPTURE_BUFFERS - 2; self.tail = (now + 2) % CAPTURE_BUFFERS; self.lost = true; }
+                observe();
+                let ring = &self.memory.bytes()[CAPTURE_AT..CAPTURE_AT + CAPTURE_BUFFERS * BUFFER_BYTES];
+                let ring_ms = (CAPTURE_BUFFERS * BUFFER_BYTES / 4 * 1000) as u64 / self.rate.hz as u64;
+                self.follower.follow(ring, now, self.clock.now_ms(), ring_ms, &mut self.kept);
             }
         }
     }
@@ -319,7 +322,7 @@ impl<B: Bus, M: Memory, C: Clock> Codec<B, M, C> {
         PLAYBACK.stop(&mut self.dma);
         self.codec.write(DAC_FIFOC, self.dac | FLUSH);
         self.memory.bytes()[..CAPTURE_AT].fill(0);
-        (self.head, self.queued, self.played, self.silent, self.started) = (0, 0, 0, 0, false);
+        (self.head, self.queued, self.played, self.silent, self.started, self.tail) = (0, 0, 0, 0, false, Tail::default());
     }
 
     fn submit(&mut self, fill: impl FnOnce(&mut [u8]) -> usize) {
@@ -328,6 +331,7 @@ impl<B: Bus, M: Memory, C: Clock> Codec<B, M, C> {
         let bytes = fill(&mut region[at..at + BUFFER_BYTES]);
         levels::scale_bytes(&mut region[at..at + bytes], self.out_factor);
         region[at + bytes..at + BUFFER_BYTES].fill(0);
+        self.tail.queued(self.head, bytes);
         self.head = (self.head + 1) % BUFFERS;
         self.queued += 1;
         self.silent = 0;
@@ -344,7 +348,20 @@ impl<B: Bus, M: Memory, C: Clock> Codec<B, M, C> {
     /// Queues whole frames of 16-bit stereo; the bytes taken.
     pub fn play(&mut self, pcm: &[u8]) -> usize {
         let mut done = 0;
-        while done + 4 <= pcm.len() && self.free() > 0 {
+        while done + 4 <= pcm.len() {
+            let free = self.free();
+            // A short piece goes on where the one before it ended.
+            let at = PLAYBACK.source(&mut self.dma).wrapping_sub(self.physical) as usize;
+            let place = if at < BUFFERS * BUFFER_BYTES { self.tail.take(BUFFERS, at, (pcm.len() - done) & !3) } else { None };
+            if let Some(place) = place {
+                let (take, factor) = (place.len(), self.out_factor);
+                let into = &mut self.memory.bytes()[place];
+                into.copy_from_slice(&pcm[done..done + take]);
+                levels::scale_bytes(into, factor);
+                done += take;
+                continue;
+            }
+            if free == 0 { break; }
             let take = (pcm.len() - done).min(BUFFER_BYTES) & !3;
             self.submit(|buffer| { buffer[..take].copy_from_slice(&pcm[done..done + take]); take });
             done += take;
@@ -385,12 +402,16 @@ impl<B: Bus, M: Memory, C: Clock> Codec<B, M, C> {
         CAPTURE.start(&mut self.dma, self.physical + CAPTURE_LIST as u32);
         self.settle(CAPTURE, CAPTURE_AT, CAPTURE_BUFFERS);
         self.codec.write(ADC_FIFOC, self.adc | EN_AD | ADC_DRQ);
-        (self.tail, self.ready, self.captured, self.lost, self.capture) = (0, 0, 0, false, true);
-        self.watch[1] = (0, self.clock.now_ms(), false);
+        let now = self.clock.now_ms();
+        self.kept.start(now);
+        self.follower.start(now);
+        self.capture = true;
+        self.watch[1] = (0, now, false);
         true
     }
 
     pub fn record_stop(&mut self) {
+        self.kept.clear();
         if !self.capture { return; }
         self.codec.write(ADC_FIFOC, self.adc);
         CAPTURE.stop(&mut self.dma);
@@ -399,18 +420,9 @@ impl<B: Bus, M: Memory, C: Clock> Codec<B, M, C> {
 
     /// Whole captured buffers into `out`, oldest first; (bytes, an overflow since the last read).
     pub fn record_read(&mut self, out: &mut [u8]) -> (usize, bool) {
-        if !self.capture { return (0, false); }
         self.update();
-        observe();
-        let take = self.ready.min(out.len() / BUFFER_BYTES);
-        let region = self.memory.bytes();
-        for i in 0..take {
-            let at = CAPTURE_AT + ((self.tail + i) % CAPTURE_BUFFERS) * BUFFER_BYTES;
-            out[i * BUFFER_BYTES..(i + 1) * BUFFER_BYTES].copy_from_slice(&region[at..at + BUFFER_BYTES]);
-        }
-        self.tail = (self.tail + take) % CAPTURE_BUFFERS;
-        self.ready -= take;
-        levels::scale_bytes(&mut out[..take * BUFFER_BYTES], self.in_factor);
-        (take * BUFFER_BYTES, core::mem::take(&mut self.lost))
+        let (bytes, lost) = self.kept.read(out, self.clock.now_ms());
+        levels::scale_bytes(&mut out[..bytes], self.in_factor);
+        (bytes, lost)
     }
 }

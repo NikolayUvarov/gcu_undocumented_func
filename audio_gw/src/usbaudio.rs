@@ -1,10 +1,10 @@
 // A USB Audio Class 1 device through usb_host (000-DRV-0073): a speaker, microphone or speakerphone such as the
 // STM-Speaker. While one is plugged in it takes the gateway's place of the HD Audio codec; the codec comes back when it
-// goes. Playback goes through the gateway's own queue as packets of a millisecond each, as many frames as the device's
+// goes. One that only records leaves the output with the codec (205-DRV-0170). Playback goes through the gateway's own queue as packets of a millisecond each, as many frames as the device's
 // feedback asks for; capture comes as packets and is kept in whole buffers, as the DMA ring's.
 use mind::abi::CAP_KIND_ENDPOINT;
 use mind::ipc::Endpoint;
-use mind::uac::{self, Pacer, Setting, FRAME};
+use mind::uac::{self, Framer, Pacer, Setting, FRAME};
 use mind::usb::{Host, Interface};
 
 use crate::levels;
@@ -39,7 +39,7 @@ pub struct Usb {
     // Playback: the queue's oldest byte and length; the stream selected; when it last had something to play.
     head: usize, queued: usize, playing: bool, pacer: Pacer, fed_ms: u64, sent: u64, silent: u64, started_ms: u64, fast: bool, told: bool,
     // Capture: the kept bytes (whole frames), an overflow not yet reported.
-    capturing: bool, kept_head: usize, kept: usize, lost: bool,
+    capturing: bool, kept_head: usize, kept: usize, lost: bool, framer: Framer, realigned: u32,
     pub out_factor: u32, pub in_factor: u32,
 }
 
@@ -49,10 +49,12 @@ impl Usb {
         if mind::dev::cap_info(SLOT_USB).0 != CAP_KIND_ENDPOINT { return None; }
         let host = Host::new(Endpoint(SLOT_USB)).ok()?;
         Some(Self { host, attached: None, looked: 0, spares: [const { None }; SPARES], head: 0, queued: 0, playing: false, pacer: Pacer::new(1), fed_ms: 0, sent: 0, silent: 0, started_ms: 0, fast: false, told: false,
-                    capturing: false, kept_head: 0, kept: 0, lost: false, out_factor: 1 << 15, in_factor: 1 << 15 })
+                    capturing: false, kept_head: 0, kept: 0, lost: false, framer: Framer::new(), realigned: 0, out_factor: 1 << 15, in_factor: 1 << 15 })
     }
 
     pub fn attached(&self) -> bool { self.attached.is_some() }
+    /// The device in use has a playback stream; one that only records leaves the output with the codec.
+    pub fn plays(&self) -> bool { self.attached.as_ref().is_some_and(|a| a.playback.is_some()) }
 
     /// With no stream running, every LOOK_MS: the device in use is asked for its device descriptor (one that went
     /// answers no more), and usb_host for a device set up since. True when another device is in use now: one set up
@@ -94,7 +96,12 @@ impl Usb {
                 c.0 = 0;
             }
             let Some(found) = self.read(&mine[..n]) else { continue };
-            if let Some(before) = self.attached.replace(found) { self.wait(before); }
+            // One that only records does not take the place of one that plays and records.
+            if found.playback.is_none() && self.attached.as_ref().is_some_and(|a| a.playback.is_some() && a.capture.is_some()) {
+                self.wait(found, "IT ONLY RECORDS, AND THE DEVICE IN USE PLAYS AND RECORDS");
+                continue;
+            }
+            if let Some(before) = self.attached.replace(found) { self.wait(before, "A DEVICE SET UP AFTER IT IS USED"); }
             changed = true;
         }
         // The counts of packets played are the last stream's: they are not another device's.
@@ -110,7 +117,7 @@ impl Usb {
             let total = u16::from_le_bytes([self.host.buffer()[2], self.host.buffer()[3]]).clamp(9, mind::usb::CONTROL_MAX as u16);
             self.host.control(first.0, 0x80, 6, 0x0200, 0, total).ok()
         });
-        let function = read.and_then(|got| uac::parse(&self.host.buffer()[..got]));
+        let function = read.and_then(|got| uac::parse(&self.host.buffer()[..got], (first.1.vendor, first.1.product)));
         let Some(function) = function else {
             mind::println!("[AUDIO] USB {:04X}:{:04X}: NO 16-BIT 48 KHZ SETTING TO USE", first.1.vendor, first.1.product);
             return None;
@@ -130,15 +137,17 @@ impl Usb {
 
     // The device a later one took the place of waits, its interfaces ours. With no room the earliest waiting is
     // forgotten, its interfaces still claimed: it is not taken again until it is plugged in again.
-    fn wait(&mut self, before: Attached) {
-        mind::println!("[AUDIO] USB {:04X}:{:04X} WAITS: A DEVICE SET UP AFTER IT IS USED", before.name[0], before.name[1]);
+    fn wait(&mut self, before: Attached, why: &str) {
+        mind::println!("[AUDIO] USB {:04X}:{:04X} WAITS: {}", before.name[0], before.name[1], why);
         if self.spares.iter().all(Option::is_some) { self.spares.rotate_left(1); self.spares[SPARES - 1] = None; }
         if let Some(room) = self.spares.iter_mut().find(|s| s.is_none()) { *room = Some(before); }
     }
 
-    // The device in use went: the latest of those that wait takes its place, if it still answers. True when one did.
+    // The device in use went: the latest of those that wait takes its place, if it still answers, one that plays before
+    // one that only records. True when one did.
     fn fall_back(&mut self) -> bool {
-        for at in (0..SPARES).rev() {
+        for (plays, at) in [true, false].into_iter().flat_map(|plays| (0..SPARES).rev().map(move |at| (plays, at))) {
+            if self.spares[at].as_ref().is_none_or(|a| a.playback.is_some() != plays) { continue; }
             let Some(a) = self.spares[at].take() else { continue };
             if self.host.control(a.handles[0], 0x80, 6, 0x0100, 0, 18).is_ok() {
                 mind::println!("[AUDIO] USB {:04X}:{:04X} AGAIN: THE DEVICE SET UP AFTER IT WENT", a.name[0], a.name[1]);
@@ -276,12 +285,15 @@ impl Usb {
                     let mut wire = [0u8; 1024];
                     while at + 2 <= written {
                         let buffer = self.host.buffer();
-                        let length = (u16::from_le_bytes([buffer[at], buffer[at + 1]]) & 0x7FFF) as usize;
+                        let head = u16::from_le_bytes([buffer[at], buffer[at + 1]]);
+                        // Packets lost of a stream cut anywhere: where its frames begin is not known any more.
+                        if s.split && head & 0x8000 != 0 { self.realign(handle, s); break; }
+                        let length = (head & 0x7FFF) as usize;
                         if at + 2 + length > written { break; }
                         let n = length.min(wire.len());
                         wire[..n].copy_from_slice(&buffer[at + 2..at + 2 + n]);
                         at += 2 + length;
-                        self.keep(&wire[..n], s.channels);
+                        self.keep(&wire[..n], s);
                     }
                 }
                 Err(e) => self.gone(e),
@@ -352,9 +364,9 @@ impl Usb {
     }
 
     // A capture packet into the kept ring as the gateway's stereo frames; a full ring drops the oldest buffer.
-    fn keep(&mut self, wire: &[u8], channels: u8) {
-        let mut stereo = [0u8; 512 * FRAME / 2];
-        let n = uac::from_wire(wire, channels, &mut stereo);
+    fn keep(&mut self, wire: &[u8], s: Setting) {
+        let mut stereo = [0u8; 512 * FRAME / 2 + FRAME];
+        let n = if s.split { self.framer.whole(wire, &mut stereo) } else { uac::from_wire(wire, s.channels, &mut stereo) };
         levels::scale_bytes(&mut stereo[..n], self.in_factor);
         let kept = Self::kept_area();
         for &b in &stereo[..n] {
@@ -364,17 +376,28 @@ impl Usb {
         }
     }
 
+    // A `split` capture that lost packets begins again: only a stream's start says where its frames begin. Without this
+    // the left and right channels could change places until the capture's end (205-DRV-0170).
+    fn realign(&mut self, handle: u32, s: Setting) {
+        let begun = self.host.select(handle, 0).and_then(|_| self.host.select(handle, s.alternate));
+        if let Err(e) = begun { mind::println!("[AUDIO] USB CAPTURE: PACKETS LOST, AND ITS STREAM DID NOT BEGIN AGAIN ({:?})", e); self.gone(e); return; }
+        if s.rated { self.rate(handle, s.endpoint); }
+        (self.framer, self.lost, self.realigned) = (Framer::new(), true, self.realigned + 1);
+        if self.realigned == 1 { mind::println!("[AUDIO] USB CAPTURE: PACKETS LOST: ITS STREAM BEGAN AGAIN, SO THAT ITS FRAMES STAY WHOLE"); }
+    }
     pub fn record_start(&mut self) -> bool {
         let Some((handle, s)) = self.attached.as_ref().and_then(|a| a.capture) else { return false };
         if self.capturing { return true; }
         match self.host.select(handle, s.alternate) {
-            Ok(_) => { if s.rated { self.rate(handle, s.endpoint); } (self.capturing, self.kept, self.kept_head, self.lost) = (true, 0, 0, false); true }
+            Ok(_) => { if s.rated { self.rate(handle, s.endpoint); } (self.capturing, self.kept, self.kept_head, self.lost, self.framer, self.realigned) = (true, 0, 0, false, Framer::new(), 0); true }
             Err(e) => { mind::println!("[AUDIO] USB CAPTURE SETTING {} REFUSED ({:?})", s.alternate, e); if matches!(e, mind::Error::NotFound | mind::Error::Peer) { self.gone(e); } else { self.refused(e); } false }
         }
     }
     pub fn record_stop(&mut self) {
+        (self.kept, self.lost) = (0, false); // what is left goes to no later reader
         if !self.capturing { return; }
         self.capturing = false;
+        if self.realigned > 1 { mind::println!("[AUDIO] USB CAPTURE: ITS STREAM BEGAN AGAIN {} TIMES AFTER LOST PACKETS", self.realigned); }
         if let Some((handle, _)) = self.attached.as_ref().and_then(|a| a.capture) { let _ = self.host.select(handle, 0); }
     }
     /// Whole buffers of the kept capture into `out`; (bytes, an overflow since the last read).

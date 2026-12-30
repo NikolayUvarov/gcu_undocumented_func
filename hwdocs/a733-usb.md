@@ -39,6 +39,58 @@ in `~/mind-wt/a733-notes/`, named by their SHA-256 prefix: the 2nd bench boot `6
 - **EHCI 1, 534D:2109**: see the capture stick's note. Its stream needs the 64-frame isochronous ring that `usb_host`
   sizes since bdfdd117b.
 
+## The cameras of 2026-12-30, and what the DWC3's wide streams needed (205-DRV-0167, 205-DRV-0168)
+
+Logs are private, on LEG9 in `~/.local/share/mind-bench/a733-round1230/`: image W2 `cb7c9b68…`, X `ece24e48…`, Y `dd66dfec…`.
+
+| Port | Device | Stream |
+|---|---|---|
+| DWC3 port 1 | 26E0:6203 "USB 2.0 Camera", UVC 1.00 | isochronous 0x81, YUY2 and MJPEG; YUY2 640x480 and 1280x720 take setting 6, 3x1024 bytes a microframe, 320x240 setting 5, 2400 bytes |
+| EHCI 0 port 1 | 0471:A6CD "GDZS-DC004-EFVT-IR", UVC 1.00 | bulk 0x81, payloads of up to 65536 bytes |
+| EHCI 1, behind the hub | 534D:2109 "USB Video" | isochronous 0x83 ([ms2109-hdmi-capture.md](ms2109-hdmi-capture.md)) |
+| EHCI 1, behind the hub | 0471:A6CA "GDZS-DC004-EFVT-V", UVC 1.00 | bulk 0x81, payloads of up to 65536 bytes |
+
+- **DMA memory is read slowly.** The kernel maps a driver's DMA region uncached here. 64 KiB of it, read by loads of one
+  size each, five rounds 20 ms apart (image Y):
+
+  | Bytes a load | 1 | 8 | 16 (`ldp x`) | 32 (`ldp q`) | 64 (`ld1`, four registers) |
+  |---|---|---|---|---|---|
+  | ms | 10.6–18.7 | 1.26–1.82 | 0.68–0.98 | 0.35–0.50 | 1.27–1.85 |
+
+  The strict-alignment target copies byte by byte where the two addresses differ in alignment, so a take of 41 KiB took
+  4 ms. `usb_host/src/words.rs` reads by 32 bytes into aligned memory.
+- **A ring of 4 ms, looked at while it is copied.** With four TDs (half a millisecond) 26E0:6203 gave no frame at 640x480.
+  With 32 TDs, wide loads and a look inside each long take (image Y), YUY2 frames good / broken: 640x480 at 10 73 / 0, at
+  30 193 / 0 (119 MB, 0 packets missed, the ring never dry), 1280x720 at 10 75 / 0, 320x240 at 10 56 / 0, 640x480 at 30
+  again 191 / 1. Under Ubuntu on the same port the camera gives 24.5 a second where 30 are asked, and 9.5 where 10 are.
+- **26E0:6203 hangs when it is told to stop amid its own packets.** SET_INTERFACE 0 sent while the endpoints still ran
+  ended with completion 4 after about 40 ms at the 320x240 setting (images W2 and X), and the camera answered no request
+  after it; plugging it in anew or a power cycle brings it back. With the endpoints dropped first, as Linux does, six
+  closes of six ended well (image Y): endpoints 1.3–4.2 ms, SET_INTERFACE 40–110 ms.
+
+### The two bulk cameras need their endpoint kept polled (205-DRV-0169)
+
+- **Read by one waiting transfer after another,** 0471:A6CD and 0471:A6CA mark nearly every frame with the payload
+  header's error bit: IR 0 good / 142 broken, V 0 / 165 (image X). What such a camera cannot send at once it drops.
+- **With transfers always waiting on the endpoint** (a ring of page-sized qTDs on EHCI, image Z, log `733b77ff…`), at
+  640x480 YUY2, good / broken: IR 290 / 0 in 10 s, V 98 / 0 in 6 s, V beside the capture stick on the same controller
+  131 / 0 with the stick at 159 / 0. All four cameras of the table at once: 26E0:6203 192 / 1, IR 577 / 1, the stick
+  199 / 1, V 165 / 0. No transfer ended in error.
+- **V gives 16.4 to 16.7 frames a second, whatever is asked,** under MIND and under Ubuntu alike (167 in 10.05 s with 25
+  asked). The room was dark; that its exposure sets the pace is a guess.
+- **V's first stream after a restart of the board began with nine broken pieces,** before the first whole frame. Ubuntu
+  was reading the camera when it restarted, so they are most likely the rest of that stream. The port's reset does not
+  empty the camera.
+
+### Two isochronous streams on one EHCI (205-DRV-0170)
+
+On EHCI 1 the capture stick's sound (256 bytes a millisecond) ran beside its own video (3072 bytes a microframe) and
+beside V's bulk stream too, whichever started first (image AB, log `6a3b3d9a…`): the sound without an error or a
+packet dropped, the video 158 good / 1 broken in 16 s, 98 / 1 in 10 s and 198 / 1 in 20 s, against 79 / 0 in 8 s alone.
+The one broken frame is the stream's first, 4 KB longer than a frame; the stick sent such a one without the sound too
+(image Z). V gave 330 / 5: the five are pieces before its first whole frame, as on image Z, this being its first stream
+after Ubuntu's.
+
 ## Open (205-DRV-0138's leftovers)
 
 - A key report from the maintainer's Logitech receiver behind the hub (needs his hands).

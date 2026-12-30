@@ -26,6 +26,8 @@
 //! (`mind::usb::BULK_STREAM_BYTES`) queued on it, and `isochronous` gives them in order, so a client reads several
 //! devices that stream at once (two bulk cameras) without waiting on one while the other's buffer overflows. The calls
 //! of 1.5 are unchanged; a 1.5 host rejects the new call.
+//! 1.7 (205-DRV-0169): `bulk-stream` is answered on EHCI as well, for two endpoints of a controller at once. The calls
+//! and their wire are those of 1.6, whose host answers invalid there.
 #![allow(clippy::all, unused_imports, unused_mut, unused_variables)]
 use crate::abi::*;
 use crate::ipc::{Endpoint, Received};
@@ -35,7 +37,7 @@ use super::codec::{self, List, Reader, Text, Wire, Writer};
 use super::wire::{self, Call, Reject};
 
 pub const PACKAGE: &str = "mind:usb";
-pub const VERSION: (u8, u8, u8) = (1, 6, 0);
+pub const VERSION: (u8, u8, u8) = (1, 7, 0);
 const MAJOR: usize = 1;
 
 /// Lends the client's transfer buffer (at least `mind::usb::BUFFER` bytes) to this host driver instance. A restarted
@@ -116,7 +118,8 @@ pub fn reports_up_to(endpoint: Endpoint, handle: u32, address: u8, longest: u16)
 /// description (`mind::usb::Interface`: that setting's endpoints, an isochronous one's packet as the descriptor's
 /// wMaxPacketSize) at the buffer's start. The setting's isochronous IN endpoint starts streaming into a queue of
 /// usb_host's (on EHCI; xHCI refuses such a setting for now); setting 0 stops it. Errors as for `control`; invalid,
-/// no such setting or one that cannot stream.
+/// no such setting or one that cannot stream. An EHCI controller streams two at once, one of them of at most 512
+/// bytes a frame: a camera and a microphone (205-DRV-0170); invalid, both are taken.
 pub fn select(endpoint: Endpoint, handle: u32, alternate: u8) -> Result<()> {
     let words = [8 | MAJOR << 8 | ((handle) as usize) << 16 | ((alternate) as usize) << 48, 0];
     let reply = wire::call(endpoint, words, None)?;
@@ -126,7 +129,8 @@ pub fn select(endpoint: Endpoint, handle: u32, alternate: u8) -> Result<()> {
 
 /// 1.2 (158): the packets the selected setting's isochronous IN endpoint `address` received since the last call,
 /// written at `offset` in the buffer, at most `length` bytes: each as two length bytes, low first (bit 15 set when
-/// the controller reported an error for it), and the packet; empty packets are left out. Returns the bytes written.
+/// the controller reported an error for it, or packets before it were lost: missed, damaged and empty, or dropped),
+/// and the packet; empty packets are left out. Returns the bytes written.
 /// Packets that do not fit wait for the next call; while usb_host's queue is full, new ones are dropped (and counted).
 /// 1.6: or the transfers of a bulk IN endpoint that `bulk-stream` keeps polled, each as one such packet: an empty
 /// one too, since it ends a payload; bit 15 for one that ended in error, after which the endpoint is reset and
@@ -154,7 +158,7 @@ pub fn isochronous_out(endpoint: Endpoint, handle: u32, address: u8, offset: u32
 
 /// 1.6 (158-DRV-0082): with `on`, keeps the claimed interface's bulk IN endpoint `address` polled, its transfers
 /// taken by `isochronous`, and `bulk` refused on it meanwhile; without, stops it and gives what was queued back to
-/// the controller. Errors as for `control`; invalid, no such endpoint, or EHCI or OHCI (which keep no such stream);
+/// the controller. Errors as for `control`; invalid, no such endpoint, or OHCI or DWC2 (which keep no such stream);
 /// no-memory, no room for the transfers on this controller.
 pub fn bulk_stream(endpoint: Endpoint, handle: u32, address: u8, on: bool) -> Result<()> {
     let words = [11 | MAJOR << 8 | ((handle) as usize) << 16 | ((address) as usize) << 48 | ((on) as usize) << 56, 0];
