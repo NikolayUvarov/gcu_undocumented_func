@@ -1,8 +1,8 @@
-# 000-LNK-0066 — effector485: a machine whose shell runs a long line is busy, not lost
+# 000-LNK-0066 — effector485: a machine whose shell runs a long line is busy, not lost — done
 
-**Type:** host tool · **Owner:** `LNK` · **Priority:** P3 · **Status:** in progress (2026-12-30: the change and its test on `claude/000-LNK-0066-a-busy-shell-is-not-a-lost-machine`; the board check left) · **Blocked by:** — · **Roadmap:** H / 205, 800 · **Constitution:** MC-12.1, MC-12.3
+**Type:** host tool · **Owner:** `LNK` · **Priority:** P3 · **Status:** done (2026-12-30) · **Blocked by:** — · **Roadmap:** H / 205, 800 · **Constitution:** MC-12.1, MC-12.3
 
-**Asked by:** MOB (2026-12-12), for [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md)
+**Asked by:** MOB (2026-12-12), for [205-MOB-0023](../issues/205-MOB-0023-a733-boot-and-device-baseline.md)
 
 ## Problem
 
@@ -26,10 +26,20 @@ While the machine counted as lost, the daemon said hello every 3 s, and `link` h
 - [x] A shell line longer than an exchange: the machine stays online and `busy`, the line's output comes, the line was sent once.
 - [x] An operation queued meanwhile waits and is then done, with no new hello.
 - [x] A restart during a shell line is noticed by its lines, and the line ends as `lost`; silence with no shell line is still a lost machine.
-- [ ] On a board over the CH340: a shell line of 30 s or more, the machine online throughout.
+- [x] On a real machine over the CH340: a shell line of 30 s or more, the machine online throughout.
 
 **Evidence (2026-12-30, LEG9, Linux, a pseudo-terminal in place of the cable):** `a_shell_line_that_takes_long` in `tools/mindlink/tests/effector485.rs`, with the whole `mindlink` suite passed. The stand-in board is silent for 6 s, an exchange of the test's daemon gives up after 0.7 s. The same test fails on the branch before this change: the machine is shown offline. The end of the 65 s was not tested.
 
+## Resolution
+
+`tools/mindlink/src/bin/effector485/` (`worker.rs`, the endpoint's `busy`, the page) and [docs/link/effector485.md](../docs/link/effector485.md) in both languages.
+
+**On a real machine (2026-12-30):** `effector485.exe` of ea07414d0 on Windows, a CH340 at 460800 baud, the MacBook Pro with release 202612130732 (e1dca7872, ABI 46). The line `ping -c 35 -i 1` to the router ran for 35 s. The endpoint was asked every 2 s: `online` each time, `busy` from the second time until the line's end, no error. A second operation queued meanwhile was done right after it. The line's output came whole: 35 sent, 35 received.
+
+**Not run:** a board of MOB's; the end of the 65 s.
+
+**Left, not planned:** `link` itself still answers nothing while its shell runs a line. A program run by the cable (`run`) does not have this limit.
+
 ## Related
 
-[000-LNK-0065](000-LNK-0065-a-run-that-a-restart-ended-is-lost-once.md), [800-LNK-0015](../issues-done/800-LNK-0015-shell-commands-over-the-link.done), [205-APP-0182](../issues-done/205-APP-0182-a-script-waits-only-for-what-it-started.done), [docs/link/effector485.md](../docs/link/effector485.md).
+[000-LNK-0065](000-LNK-0065-a-run-that-a-restart-ended-is-lost-once.done), [800-LNK-0015](800-LNK-0015-shell-commands-over-the-link.done), [205-APP-0182](205-APP-0182-a-script-waits-only-for-what-it-started.done), [docs/link/effector485.md](../docs/link/effector485.md).

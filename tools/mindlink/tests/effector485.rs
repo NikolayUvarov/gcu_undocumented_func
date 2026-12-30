@@ -712,8 +712,8 @@ fn no_hello_while_the_line_prints() {
 
 /// A stand-in board for 100004-LNK-0052 on a pseudo-terminal, its console UART the link's line. Its `link` answers HELLO,
 /// naming its boot, POLL, with its uptime or empty as a slave from before the additions of 2026-11-29, and REBOOT; it
-/// refuses MKDIR with READ_ONLY. It starts programs of four names, numbered from 1 in each boot as MIND Core's `link`
-/// does (000-LNK-0065): `quick` prints its boot and ends, `sleeper` runs until stopped, `guarded` and `unstoppable` run
+/// refuses MKDIR with READ_ONLY. It starts programs of four names, numbered from 1 in each boot, the worst case
+/// for a stale STOP (000-LNK-0065; MIND Core's `link` starts elsewhere at each boot): `quick` prints its boot and ends, `sleeper` runs until stopped, `guarded` and `unstoppable` run
 /// for 3 s and refuse STOP with DENIED and UNSUPPORTED. A line for its shell, `wait <ms>`, holds it silent for that long
 /// once its answer is out, as MIND Core's `link` waits for the shell (000-LNK-0066). A quick restart prints nothing and answers again at once; another restart, asked or its own, prints a firmware's lines with their pauses: the
 /// kernel's, the SPL's, U-Boot's countdown, which `stop` typed in it stops at a prompt that takes `boot`, and the loader's
