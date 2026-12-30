@@ -1,4 +1,4 @@
-// Bench-only observation of the two pins seen before the A155 update, after confirmation and before trim.
+// Bench-only observation of the two pins seen before the B156 update, after confirmation and before trim.
 use super::*;
 
 const LIMIT_MS: usize = 90_000;

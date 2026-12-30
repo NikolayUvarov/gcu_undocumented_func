@@ -637,6 +637,18 @@ fn programs(with_console: bool) -> Vec<(String, Kind)> {
 fn labels(items: &[Item]) -> Vec<String> { items.iter().map(|i| i.label.clone()).collect() }
 
 #[test]
+fn image_program_hints_cannot_add_a_service_or_an_ambiguous_entry() {
+    let found = menu::image_programs("console=w,wm=m,clock=c").unwrap();
+    assert_eq!(found, vec![(String::from("console"), Kind::Window), (String::from("wm"), Kind::Manager), (String::from("clock"), Kind::Console)]);
+    let items = menu::catalogue(&found);
+    let commands: Vec<_> = items.iter().flat_map(|i| &i.children).filter_map(|c| c.command.as_deref()).collect();
+    assert!(commands.contains(&"console clock") && !commands.contains(&"wm"));
+    for bad in ["", "init=c", "kernel=w", "../app=w", "a=b", "a=c,a=w", "=c", "x=c,", "name longer than sixteen=w"] {
+        assert!(menu::image_programs(bad).is_none(), "{}", bad);
+    }
+}
+
+#[test]
 fn the_programs_by_category() {
     // Console programs need `console` to run in a window; window managers never go in the menu.
     let menu = catalogue(&programs(false));
@@ -4545,23 +4557,28 @@ fn key_middle(k: &keyboard::Keyboard, panel: Rect, cap: keyboard::Cap) -> (usize
 #[test]
 fn the_on_screen_keyboards_keys() {
     use keyboard::{panel, Cap, Keyboard, Layer, Outcome, ROWS};
-    // The POCO's panel upright and turned, at 100 %, 150 % and 200 %: the keys above the status line, a target of
-    // 72 pixels high each where half the room between the bars holds four of them, else a share of that half.
-    for (screen, scale, at, row) in [((720, 1650), 100, 82, 5), ((720, 1650), 150, 55, 3), ((720, 1650), 200, 38, 3),
-                                     ((1650, 720), 100, 24, 5), ((1650, 720), 150, 17, 3), ((1650, 720), 200, 13, 2)] {
+    // Five rows above the status line, capped at half the usable height on a phone.
+    for (screen, scale, at, height) in [((720, 1650), 100, 77, 25), ((720, 1650), 150, 52, 15), ((720, 1650), 200, 35, 15),
+                                        ((1650, 720), 100, 23, 21), ((1650, 720), 150, 15, 14), ((1650, 720), 200, 11, 10)] {
         let cell = scale::cell(scale);
         let (cols, rows) = scale::cells(scale, screen);
         let first = Rect::new(0, 0, cols, rows);
         let p = panel(first, cell);
-        assert_eq!((p.x, p.y, p.w, p.h), (0, at, cols, row * ROWS), "{:?} at {} %", screen, scale);
+        assert_eq!((p.x, p.y, p.w, p.h), (0, at, cols, height), "{:?} at {} %", screen, scale);
         assert_eq!(p.bottom() + 1, rows, "the status line stays under the keys");
-        assert!(p.h <= (rows - 2) / 2 && (row * cell.1 >= launcher::TARGET_PX || row == (rows - 2) / 2 / ROWS), "{:?} at {} %: {} px", screen, scale, row * cell.1);
+        assert!(p.h <= (rows - 2) / 2 && (p.h * cell.1 >= ROWS * launcher::TARGET_PX || p.h == (rows - 2) / 2));
         // Every cell of the panel is one key's, in each layer; a key's face is inside its place, a letter at least 7 cells
         // of 8 pixels wide on the narrowest screen at 100 %.
         for layer in [Layer::Latin, Layer::Cyrillic, Layer::Digits, Layer::Signs] {
             let mut k = Keyboard::new();
             k.layer = layer;
             let slots = k.slots(p);
+            assert_eq!(slots.iter().filter(|s| s.hit.x == p.x).count(), 5);
+            for (cap, code, ch) in [(Cap::Esc, KEY_ESC, 27), (Cap::Tab, KEY_TAB, 9)] {
+                let (x, y) = key_middle(&k, p, cap);
+                k.press(p, x, y, 0);
+                assert_eq!(k.release(p, x, y, 90), Outcome::Type(event(code, ch, 0)));
+            }
             for y in p.y..p.bottom() { for x in p.x..p.right() { assert_eq!(slots.iter().filter(|s| s.hit.contains(x, y)).count(), 1, "{:?} {:?} at {},{}", screen, layer, x, y); } }
             for s in &slots { assert!(s.face.x >= s.hit.x && s.face.right() <= s.hit.right() && s.face.y == s.hit.y && s.face.bottom() <= s.hit.bottom() && s.face.w > 0 && s.face.h > 0, "{:?}", s); }
             if (screen, scale) == ((720, 1650), 100) { assert!(slots.iter().filter(|s| matches!(s.cap, Cap::Char(_))).all(|s| s.face.w >= 7), "{:?}", layer); }
@@ -4639,12 +4656,12 @@ fn the_on_screen_keyboard_opened_and_hidden_by_touch() {
     assert_eq!((icon.x, icon.y, icon.w, icon.h), (launcher.right() + 1, launcher.y, launcher.w, launcher.h));
     assert_eq!(tap(&mut wm, icon.x + 1, icon.y + 1), Action::Redraw);
     let panel = wm.keyboard_panel().expect("shown");
-    assert_eq!((panel.y, panel.h), (82, 20));
+    assert_eq!((panel.y, panel.h), (77, 25));
     assert!(wm.status().contains(" KEYBOARD=EN") && wm.status().starts_with("MODE=NORMAL"), "{}", wm.status());
     assert_eq!(wm.desk.focus(), Some(1));
     // The windows keep above the keys: the one filling the area fills what is left, the low one moves up.
-    assert_eq!(rect(&wm.desk, 1), (0, 1, 90, 81));
-    assert_eq!(rect(&wm.desk, 2), (10, 52, 40, 30));
+    assert_eq!(rect(&wm.desk, 1), (0, 1, 90, 76));
+    assert_eq!(rect(&wm.desk, 2), (10, 47, 40, 30));
     let mut changed = wm.desk.take_changed();
     changed.sort();
     assert_eq!(changed, vec![1, 2]);
@@ -4730,17 +4747,17 @@ fn the_on_screen_keyboard_turned_and_left() {
     wm.pointer(x, y, 1, 0);
     wm.relayout(screens::layout((206, 45), &[]), 100);
     let panel = wm.keyboard_panel().expect("still shown");
-    assert_eq!((panel.y, panel.w, panel.h), (24, 206, 20));
-    assert_eq!(rect(&wm.desk, 1), (0, 1, 206, 23));
+    assert_eq!((panel.y, panel.w, panel.h), (23, 206, 21));
+    assert_eq!(rect(&wm.desk, 1), (0, 1, 206, 22));
     assert_eq!(wm.pointer(x, y, 0, 0), Action::Redraw);
     // At 200 % turned the keys take half the room between the bars, the window the rest.
     wm.relayout(screens::layout((103, 22), &[]), 200);
     let panel = wm.keyboard_panel().unwrap();
-    assert_eq!((panel.y, panel.h), (13, 8));
-    assert_eq!(rect(&wm.desk, 1), (0, 1, 103, 12));
+    assert_eq!((panel.y, panel.h), (11, 10));
+    assert_eq!(rect(&wm.desk, 1), (0, 1, 103, 10));
     // Back upright at 200 %; then touch mode turned off hides the keys and gives the window its area.
     wm.relayout(screens::layout((45, 51), &[]), 200);
-    assert_eq!((wm.keyboard_panel().unwrap().y, rect(&wm.desk, 1)), (38, (0, 1, 45, 37)));
+    assert_eq!((wm.keyboard_panel().unwrap().y, rect(&wm.desk, 1)), (35, (0, 1, 45, 34)));
     wm.touch = false;
     wm.sync_keyboard();
     assert!(wm.keyboard_panel().is_none() && !wm.keyboard.open);
@@ -4754,7 +4771,7 @@ fn the_on_screen_keyboard_turned_and_left() {
     wm.touch = true;
     wm.desk.toggle_full(1);
     wm.show_keyboard(false);
-    assert_eq!(wm.desk.content(1), Rect::new(0, 0, 45, 38));
+    assert_eq!(wm.desk.content(1), Rect::new(0, 0, 45, 35));
 }
 
 #[test]
