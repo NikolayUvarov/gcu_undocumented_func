@@ -1,6 +1,6 @@
 # 100005-MOB-0079 — Find when the POCO C40 boot volume loses its FAT16 chains
 
-**Type:** hardware investigation · **Owner:** MOB · **Priority:** P1 · **Status:** card recovered, five host faults isolated, physical cause open (2026-12-26) · **Blocked by:** second-card comparison and [DRV review](requests-DRV.md#poco-c40-boot-volume-after-staging) · **Roadmap:** H / 100005 · **Constitution:** MC-12.1, MC-12.2, MC-12.3
+**Type:** hardware investigation · **Owner:** MOB · **Priority:** P1 · **Status:** CMD25 timeout isolated, physical cause open (2026-12-30) · **Blocked by:** second-card comparison and [DRV](requests-DRV.md#jr510-completion-timeout-after-a-multiblock-write-mob-2026-12-30) and [UPD](requests-UPD.md#poco-write-retry-interval-and-vfs-quiet-time-mob-2026-12-30) review · **Roadmap:** H / 100005 · **Constitution:** MC-12.1, MC-12.2, MC-12.3
 
 ## Problem
 
@@ -89,6 +89,15 @@ of five injected failures, a fresh mount recovered all 64 previous records
 and acknowledgements. Only a failed second dirty mark left the FATs
 different, by one bit. This leaves the earlier 22,918 differences
 unexplained. The second card and cold restart checks are still open.
+
+## Boot 206 on A152, 2026-12-30
+
+[Reader and controller evidence](../docs/boards/poco-c40-cmd25.md).
+A complete B154 bundle arrived over Wi-Fi. A CMD25 timeout interrupted
+file installation. Both FATs remained valid. The reader completed
+the inactive slot with the confirmed fallback intact. Check the
+cold start and the next native update separately. This result does
+not explain the earlier unequal FATs.
 
 ## Related
 

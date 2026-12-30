@@ -5,3 +5,13 @@
 The update track numbers its own tasks (`NNN-UPD-MMMM`), so requests from other tracks wait here. The update track turns each into a task and removes it from this file. The file is kept while empty because other issues link to it; a new request goes below this line.
 
 Taken (2026-10-30): the updater refusing every call that lends a buffer, for 351-APP-0029, went into [751-UPD-0032](751-UPD-0032-install-a-developers-release-from-the-gateway.md), whose install calls needed the same. The updater receives into slot 9 since 6a7ca80d on the kernel session's branch.
+
+## POCO write retry interval and VFS quiet time (MOB, 2026-12-30)
+
+For [100005-MOB-0079](100005-MOB-0079-poco-card-recovery.md) review
+[boot 206](../docs/boards/poco-c40-cmd25.md). The 200, 500 and 1,000 ms
+pauses expired well inside the ten seconds VFS suppressed I/O.
+Distinguish a suppressed request from a write of uncertain extent.
+Consider bounded resumption after the same medium is revalidated
+and the staged prefix verified. Preserve the old confirmed boot
+record. Cover changed media, partial writes and persistent timeouts.
