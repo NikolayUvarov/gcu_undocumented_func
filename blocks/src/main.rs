@@ -282,6 +282,8 @@ fn recovery(mut words: core::str::SplitWhitespace) {
             answer("RECOVERY-KEEP", blockstore::recovery_keep(store(), none));
             answer("RECOVER", blockstore::recover(store(), none));
             answer("RECOVERY-FORGET", blockstore::recovery_forget(store()));
+            // Layout 0 is no store's: with the right too, nothing is emptied (310-STO-0068).
+            answer("RENEW", blockstore::renew(store(), 0, false));
         }
         _ => mind::println!("blocks: recovery | recovery try"),
     }

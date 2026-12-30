@@ -44,6 +44,8 @@ pub const BUFFER: usize = RECORD_SECTORS * SECTOR;
 pub const LAYOUT: u16 = 5;
 /// The first sector a record may start at: sector 0 holds the superblock, 1 and 2 the kept index's roots (310-STO-0064).
 pub const FIRST: u64 = 3;
+// The run `renew` reads and blanks: 16 KiB, at a multiple of it in the medium's own addresses.
+const RENEW: u64 = 32;
 const SUPER_MAGIC: &[u8; 8] = b"MIND-STO";
 // The superblock: magic, layout, sector size (u16), the key's source, zero, the SHA-256 of these 16 bytes; the volume
 // key; a check (32 zero bytes sealed under it, as nonce, ciphertext and tag); and the SHA-256 of the 140 bytes before.
@@ -181,6 +183,8 @@ pub trait Keeper {
     fn put(&mut self, id: &[u8; 8], key: &[u8; 32]) -> bool;
     /// The key kept under `id`, if one is.
     fn get(&mut self, id: &[u8; 8]) -> Option<[u8; 32]>;
+    /// Forgets the key kept under `id`; false when it kept none, or could not (310-STO-0068).
+    fn forget(&mut self, id: &[u8; 8]) -> bool;
 }
 
 /// HMAC-SHA-256 (RFC 2104) of the concatenated `parts` under a key of 32 bytes.
@@ -940,8 +944,51 @@ fn check_superblock(s: &[u8]) -> Result<(), Error> {
 }
 
 /// The id a superblock's key is kept under by its keeper, if it is kept so.
-#[cfg(test)]
-pub fn kept_id(s: &[u8]) -> Option<[u8; 8]> { (s[..8] == *SUPER_MAGIC && s[12] == KEY_KEPT).then(|| s[48..56].try_into().unwrap()) }
+pub fn kept_id(s: &[u8]) -> Option<[u8; 8]> {
+    (s[..8] == *SUPER_MAGIC && s[12] == KEY_KEPT && s[140..SUPER] == sha256::digest(&s[..140])).then(|| s[48..56].try_into().unwrap())
+}
+
+/// What `renew` did: how many sectors it blanked, and the id the old store's volume key is kept under, if it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Renewed { pub blanked: u64, pub key: Option<[u8; 8]> }
+
+/// Empties a store of the other layout `layout` on `dev` for this build, all it holds destroyed (310-STO-0068): what is not
+/// blank after its superblock is blanked and flushed, then this layout's superblock without a key takes its place, and a
+/// mount makes the key. Stopped before that, the medium is still a store of `layout`, refused by it, and this may be asked
+/// again. `told` hears how far it is, a sector number. Nothing is written for a store of this layout (`Invalid`), of
+/// another one than `layout` (`Layout`), or for what is no store (`Foreign`).
+pub fn renew<D: Device>(dev: &mut D, layout: u16, buffer: &mut [u8; BUFFER], told: &mut dyn FnMut(u64)) -> Result<Renewed, Error> {
+    if dev.sectors() <= FIRST { return Err(Error::Foreign); }
+    if !dev.read(0, &mut buffer[..SECTOR]) { return Err(Error::Device); }
+    match check_superblock(&buffer[..SECTOR]) {
+        Err(Error::Layout(found)) if found == layout => {}
+        Ok(()) => return Err(Error::Invalid),
+        Err(e) => return Err(e),
+    }
+    if !dev.writable() { return Err(Error::ReadOnly); }
+    let (key, sectors) = (kept_id(&buffer[..SECTOR]), dev.sectors());
+    let (mut lba, mut blanked) = (1, 0);
+    while lba < sectors {
+        // Four runs are read, then those not blank written: a write ends what a device holds of a read ahead.
+        let (mut used, mut count) = ([(0, 0); 4], 0);
+        let end = (lba / (4 * RENEW) + 1).saturating_mul(4 * RENEW).min(sectors);
+        while lba < end {
+            let n = (RENEW - lba % RENEW).min(end - lba);
+            let run = &mut buffer[..n as usize * SECTOR];
+            if !dev.read(lba, run) { return Err(Error::Device); }
+            if !zeros(run) { used[count] = (lba, n); count += 1; }
+            lba += n;
+        }
+        if count > 0 { buffer.fill(0); }
+        for &(at, n) in &used[..count] {
+            if !dev.write(at, &buffer[..n as usize * SECTOR]) { return Err(Error::Device); }
+            blanked += n;
+        }
+        told(lba);
+    }
+    if !flushed(dev) || !dev.write(0, &superblock(None, None)) || !flushed(dev) { return Err(Error::Device); }
+    Ok(Renewed { blanked, key })
+}
 
 /// Gives `keeper` the volume key of the store on `dev` under its superblock's id, from the first recovery record that
 /// `recovery` opens (308-STO-0028), so a medium whose keeper lacks it mounts. Nothing is written to the medium. A key

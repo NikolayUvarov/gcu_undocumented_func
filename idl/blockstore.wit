@@ -19,14 +19,16 @@
 /// An owner may lend a client of its domain with fewer rights than its own, one that only reads (312-STO-0049, 2.8).
 /// A memory domain has a term and a mode: past it, the store forgets it, releases it or only reports it (312-STO-0050, 2.9).
 /// On a drive that refuses every flush, a write reaches only `written` (307-STO-0055, 2.10).
-package mind:blockstore@2.10.0;
+/// A medium that holds a store of another layout, which this build refuses, is emptied for a new one at a person's word
+/// (310-STO-0068, 2.11).
+package mind:blockstore@2.11.0;
 
 interface blockstore {
     /// Why a request failed. `rights`: the badge of the client's capability does not allow the request
     /// (`mind::blockstore`: put, collect and scrub need BADGE_PUT; get, has, resolve, history, snapshot and names
     /// BADGE_GET; publish, unpublish, commit, pin and unpin BADGE_PUBLISH; stat, pins, usage and scrubbed any;
     /// recovery-new, recovery-keep, recovery-forget and recover BADGE_RECOVER, never through a domain's client;
-    /// recoveries any or BADGE_RECOVER; copy BADGE_PUBLISH, never through a domain's client, and copy-stat any (2.5);
+    /// renew as recover (2.11); recoveries any or BADGE_RECOVER; copy BADGE_PUBLISH, never through a domain's client, and copy-stat any (2.5);
     /// copy-names BADGE_GET and rebuild BADGE_PUBLISH, neither through a domain's client (2.6)).
     /// `invalid`: a `dag-cbor` block that is not a node of `mind::dag` (301-STO-0002), a name that is not 1 to 64 bytes
     /// of `A-Z a-z 0-9 . _ / -`, a root whose tree is out of shape. `conflict`: the name's current version is not the
@@ -250,6 +252,16 @@ interface blockstore {
     /// mounted already; a key in the superblock), key (it opens no record, or no keeper kept the key: nothing is kept),
     /// device, and what the mount answers (2.4).
     recover: func(key: string<39>) -> result<_, error>;
+    /// Empties the medium of a store of layout `layout`, one this build does not read, and mounts a new store there
+    /// (310-STO-0068, 2.11). **What the old store held is destroyed.** With `copy`, the second medium's copy of that
+    /// layout instead. Returns how many sectors it blanked: only runs of 16 KiB that are not blank are written, after the
+    /// whole medium is read; the caller, and every other client, waits for it. The old store's superblock goes last,
+    /// after a flush, so a power cut before leaves the medium refused by its layout as it was, and this may be asked
+    /// again. A volume key `keystore` kept for the old store is then deleted there. Never called by this system itself.
+    /// Errors, nothing written: invalid (a store is mounted there, or it is of this build's layout), conflict (a store of
+    /// yet another layout than the one named), no-copy (no second medium), and what a mount answers for any other medium;
+    /// read-only. Device: a read, a write or a flush failed, and what the old store held may be partly gone.
+    renew: func(layout: u16, copy: bool) -> result<u64, error>;
 
     /// Turns the copy of `name` on the second medium on or off (309-STO-0040, 2.5). A name has a copy while that
     /// medium's store holds it with a root. On: the name's current version is copied, the blocks the copy lacks and then

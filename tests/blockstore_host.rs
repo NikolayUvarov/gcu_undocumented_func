@@ -572,11 +572,13 @@ fn rights_come_from_the_badge() {
         // no other right gives it; how many there are is any client's (308-STO-0028).
         let recover = badge & BADGE_RECOVER != 0;
         assert_eq!([allowed(badge, RecoveryNew), allowed(badge, RecoveryKeep), allowed(badge, RecoveryForget), allowed(badge, Recover)], [recover; 4], "badge {badge:#x}");
+        // Emptying a store of another layout destroys it: the same right, and no other gives it (310-STO-0068).
+        assert_eq!(allowed(badge, Renew), recover, "badge {badge:#x}");
         assert_eq!(allowed(badge, Recoveries), stat || recover, "badge {badge:#x}");
     }
     // An owner's bits change no right, for every request (351-STO-0006).
     let every = [Put, Get, Has, Stat, Publish, Resolve, Collect, Unpublish, History, Pin, Unpin, Pins, Usage, Commit, Snapshot, Names, DomainCreate, DomainClient,
-        DomainForget, Domains, Scrub, Scrubbed, RecoveryNew, RecoveryKeep, RecoveryForget, Recoveries, Recover, Copy, CopyStat, CopyNames, Rebuild];
+        DomainForget, Domains, Scrub, Scrubbed, RecoveryNew, RecoveryKeep, RecoveryForget, Recoveries, Recover, Copy, CopyStat, CopyNames, Rebuild, Renew];
     for owner in (0..16u16).map(|o| o << 4) {
         assert_eq!(owner & !rights::OWNER_BITS, 0);
         for granted in 0..16u16 {
@@ -2717,6 +2719,7 @@ struct Vault { keys: HashMap<[u8; 8], [u8; 32]>, refuse: bool }
 impl Keeper for Vault {
     fn put(&mut self, id: &[u8; 8], key: &[u8; 32]) -> bool { if !self.refuse { self.keys.insert(*id, *key); } !self.refuse }
     fn get(&mut self, id: &[u8; 8]) -> Option<[u8; 32]> { self.keys.get(id).copied() }
+    fn forget(&mut self, id: &[u8; 8]) -> bool { self.keys.remove(id).is_some() }
 }
 
 fn mount_kept<'a>(medium: &'a mut Memory, room: &'a mut Room, crypto: &'a dyn Crypto, vault: Option<&'a mut Vault>) -> Result<Store<'a, &'a mut Memory>, Error> {
@@ -5564,4 +5567,152 @@ fn updates_cut_at_a_write_leave_one_unfinished_record_at_most_and_the_acknowledg
     let (collections, runs, unfinished, indexed) = updates(512, true);
     println!("{collections} collections, up to {runs} blank runs, {unfinished} records unfinished by 20 cuts, {indexed} mounts from the index");
     assert!(collections >= 20 && unfinished > 0 && indexed > 0);
+}
+
+// A store of layout 4 as this build meets one: a store with blocks and a pinned object, its superblock saying 4 (310-STO-0068).
+fn of_layout_4(sectors: usize, vault: Option<&mut Vault>) -> Memory {
+    let mut medium = Memory::new(sectors);
+    {
+        let mut room = Room::new(64);
+        let mut store = mount_kept(&mut medium, &mut room, &SEALER, vault).unwrap();
+        for k in 0..6u8 { store.put(Codec::Raw, &vec![k + 1; 5000]).unwrap(); }
+        let root = store.put(Codec::Raw, b"kept").unwrap();
+        store.publish(b"a/name", 0, &root, 1).unwrap();
+    }
+    medium.data[8] = 4;
+    let check = sha256::digest(&medium.data[..16]);
+    medium.data[16..48].copy_from_slice(&check);
+    let check = sha256::digest(&medium.data[..140]);
+    medium.data[140..172].copy_from_slice(&check);
+    medium
+}
+
+fn renew_on(medium: &mut Memory, layout: u16) -> Result<store::Renewed, Error> {
+    let mut buffer = Box::new([0; BUFFER]);
+    store::renew(&mut &mut *medium, layout, &mut buffer, &mut |_| {})
+}
+
+// The medium mounts as a new store that holds nothing and finds nothing damaged, and keeps what is put in it.
+fn is_a_new_store(medium: &mut Memory, vault: Option<&mut Vault>) {
+    let mut room = Room::new(64);
+    let mut store = mount_kept(medium, &mut room, &SEALER, vault).unwrap();
+    assert_eq!(store.made(), Some(true), "its volume key is a new one");
+    let s = store.stats();
+    assert_eq!((s.blocks, s.names, s.used, s.corrupt, s.damaged), (0, 0, FIRST, 0, 0));
+    let cid = store.put(Codec::Raw, b"first of the new store").unwrap();
+    let mut out = vec![0; BLOCK_MAX];
+    assert_eq!(store.get(&cid, &mut out), Ok(22));
+}
+
+#[test]
+fn a_store_of_another_layout_is_emptied_and_mounts_as_a_new_one() {
+    for kept in [false, true] {
+        let mut vault = Vault::default();
+        let mut medium = of_layout_4(300, kept.then_some(&mut vault));
+        let old = medium.data.clone();
+        assert_eq!(mount(&mut medium, &mut Room::new(64)).err(), Some(Error::Layout(4)));
+        let id = store::kept_id(&medium.data[..SECTOR]);
+        assert_eq!(id.is_some(), kept);
+
+        let mut last = 0;
+        let mut buffer = Box::new([0; BUFFER]);
+        let done = store::renew(&mut &mut medium, 4, &mut buffer, &mut |at| { assert!(at > last); last = at; }).unwrap();
+        assert_eq!((last, done.key), (300, id));
+        // Only runs of 16 KiB that held something were written, each once; the superblock last.
+        let runs: Vec<_> = (0..300usize).step_by(32).map(|at| (at.max(1), (at + 32).min(300))).filter(|&(a, b)| old[a * SECTOR..b * SECTOR].iter().any(|&x| x != 0)).collect();
+        assert_eq!(done.blanked, runs.iter().map(|(a, b)| (b - a) as u64).sum::<u64>());
+        assert!(runs.len() < 10 && medium.writes[1..].iter().zip(&of_layout_4(300, None).writes[1..]).all(|(now, before)| now - before <= 1), "blank runs stay unwritten, the others are written once");
+        assert!(medium.data[SECTOR..].iter().all(|&b| b == 0) && medium.data[..SECTOR] == superblock(None, None));
+        // Its key is this keeper's to forget, and the new store's is another.
+        if let Some(id) = done.key { assert!(vault.forget(&id) && !vault.forget(&id)); }
+        is_a_new_store(&mut medium, kept.then_some(&mut vault));
+        assert_eq!(store::kept_id(&medium.data[..SECTOR]).is_some(), kept);
+        assert_ne!(medium.data[48..80], old[48..80]);
+    }
+}
+
+#[test]
+fn nothing_but_a_store_of_the_layout_named_is_emptied() {
+    let four = of_layout_4(300, None);
+    let mut five = Memory::new(300);
+    { let mut room = Room::new(64); let mut store = mount(&mut five, &mut room).unwrap(); store.put(Codec::Raw, b"of this layout").unwrap(); }
+    let mut ext4 = Memory::new(300);
+    ext4.data[1024 + 56..1024 + 58].copy_from_slice(&[0x53, 0xef]);
+    let mut damaged = four.clone();
+    damaged.flip(0, 30);
+    let mut locked = four.clone();
+    locked.writable = false;
+    // A store of this layout whose volume key no keeper here holds: `recover`'s, not this one's.
+    let mut elsewhere = Memory::new(300);
+    { let (mut room, mut vault) = (Room::new(64), Vault::default()); drop(mount_kept(&mut elsewhere, &mut room, &SEALER, Some(&mut vault)).unwrap()); }
+    for (what, medium, layout, expected) in [
+        ("another layout than the one named", &four, 3, Error::Layout(4)), ("this build's layout named", &four, LAYOUT, Error::Layout(4)),
+        ("a store of this layout", &five, 4, Error::Invalid), ("a store of this layout, named", &five, LAYOUT, Error::Invalid),
+        ("a key kept elsewhere", &elsewhere, 4, Error::Invalid), ("a blank medium", &Memory::new(300), 4, Error::Foreign),
+        ("another file system", &ext4, 4, Error::Foreign), ("a damaged superblock", &damaged, 4, Error::Foreign), ("a locked medium", &locked, 4, Error::ReadOnly),
+    ] {
+        let mut medium = medium.clone();
+        let (before, writes, flushes) = (medium.data.clone(), medium.writes.clone(), medium.flushes);
+        assert_eq!(renew_on(&mut medium, layout), Err(expected), "{what}");
+        assert!(medium.data == before && medium.writes == writes && medium.flushes == flushes, "{what}: nothing is written");
+    }
+}
+
+// Stopped at any write or flush, with any part of the last write on the medium, or on a drive with a cache any of the
+// writes since the last flush: the old store, refused by its layout and emptied when asked again, or the new one whole.
+#[test]
+fn an_emptying_cut_anywhere_leaves_the_old_store_or_the_new_one_whole() {
+    let whole = of_layout_4(300, None);
+    let mut finished = whole.clone();
+    finished.ops = 0;
+    renew_on(&mut finished, 4).unwrap();
+    let stops = finished.ops;
+    let (mut old, mut new, mut seed) = (0, 0, 0x9e37_79b9_7f4a_7c15u64);
+    for stop in 0..=stops {
+        for torn in [0, 1, 7, 31, 32] {
+            for cached in [false, true] {
+                let mut medium = whole.clone();
+                (medium.ops, medium.stop_after, medium.torn) = (0, Some(stop), torn);
+                medium.cache = cached.then(Vec::new);
+                let done = renew_on(&mut medium, 4).is_ok();
+                assert_eq!(done, stop == stops);
+                medium.cut_cache(|_| { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; seed & 1 == 0 });
+                (medium.stop_after, medium.cache) = (None, None);
+                match mount(&mut medium.clone(), &mut Room::new(64)).err() {
+                    // Once answered it is done: the old store's key is deleted then.
+                    Some(e) => { assert!(!done, "answered, and undone by a cut"); assert_eq!(e, Error::Layout(4), "stop {stop} torn {torn} cached {cached}"); old += 1; renew_on(&mut medium, 4).unwrap(); }
+                    None => new += 1,
+                }
+                is_a_new_store(&mut medium, None);
+            }
+        }
+    }
+    assert!(old > 20 && new > 5, "{old} {new}");
+}
+
+#[test]
+fn a_full_store_and_one_on_a_drive_that_refuses_flushes_are_emptied_and_not_on_one_that_fails() {
+    let whole = of_layout_4(300, None);
+    let mut medium = whole.clone();
+    (medium.fail_flush, medium.refuse_flush) = (true, true);
+    renew_on(&mut medium, 4).unwrap();
+    is_a_new_store(&mut medium, None);
+    // A full medium, to its last sectors, wherever they end.
+    for sectors in [256, 257, 267, 288, 300] {
+        let mut medium = of_layout_4(sectors, None);
+        medium.data[SECTOR..].iter_mut().enumerate().for_each(|(k, b)| *b = (k % 251) as u8 + 1);
+        assert_eq!(renew_on(&mut medium, 4).map(|r| r.blanked), Ok(sectors as u64 - 1));
+        is_a_new_store(&mut medium, None);
+    }
+    // A drive that fails a flush, a read or a write says so, and the medium is still the old store's.
+    let mut flush = whole.clone();
+    flush.fail_flush = true;
+    let (mut read, mut write) = (whole.clone(), whole.clone());
+    (read.reads, read.fail_read_at) = (0, Some(3));
+    (write.written, write.fail_write_at) = (0, Some(2));
+    for (what, mut medium) in [("flush", flush), ("read", read), ("write", write)] {
+        assert_eq!(renew_on(&mut medium, 4), Err(Error::Device), "{what}");
+        (medium.fail_flush, medium.fail_read_at, medium.fail_write_at) = (false, None, None);
+        assert_eq!(mount(&mut medium, &mut Room::new(64)).err(), Some(Error::Layout(4)), "{what}");
+    }
 }

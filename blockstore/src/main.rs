@@ -11,7 +11,8 @@
 // A memory domain's calls come through a client the store mints for it, and work under the domain's own key (308-STO-0023).
 // Between requests it scrubs the medium, a step at a time, a pass a day; a client may ask for a whole pass (309-STO-0025).
 // A client badged BADGE_RECOVER makes, keeps and forgets recovery keys, and opens with one a medium whose volume key no
-// keeper of this machine holds, which is then mounted (308-STO-0028); no key is ever logged.
+// keeper of this machine holds, which is then mounted (308-STO-0028); no key is ever logged. At its word a medium that
+// holds a store of another layout is emptied for a new one (310-STO-0068).
 // A block client of a second medium in slot 4, when init grants one beside a disk of the store's own, holds the copy of
 // chosen names, a store of its own that each of their changes reaches after the store; a block one medium finds damaged
 // is repaired from the other, and the names behind on the copy are brought in step between requests (309-STO-0040).
@@ -77,6 +78,8 @@ const SCRUB_AFTER_INDEX_NS: u64 = 600 * 1_000_000_000;
 // this many sectors (1 MiB) (310-STO-0064).
 const KEEP_EVERY_NS: u64 = 60 * 1_000_000_000;
 const KEEP_AFTER_SECTORS: u64 = 2048;
+// How often a medium being emptied says how far it is (310-STO-0068).
+const EMPTYING_SAID_NS: u64 = 30 * 1_000_000_000;
 
 static mut HEADS: [Head; NAMES] = [Head::EMPTY; NAMES];
 static mut RUNS: [Extent; HOLES] = [Extent::EMPTY; HOLES];
@@ -214,6 +217,7 @@ impl Keeper for Secrets {
         self.1 = matches!(got, Ok(Err(mind::idl::keystore::Error::NoKey)));
         matches!(got, Ok(Ok(32))).then_some(key)
     }
+    fn forget(&mut self, id: &[u8; 8]) -> bool { matches!(mind::idl::keystore::secret_delete(self.0, secret_name(id).as_str()), Ok(Ok(true))) }
 }
 
 // The name a volume key is kept under: `volume-` and its id in hex.
@@ -593,7 +597,7 @@ fn mount_copy(main: Option<&mut Store<'static, Medium>>, ram: bool, secrets: &mu
         // A blank medium, or one without a key yet, is formatted only beside a store that mounted.
         Err(store::Error::ReadOnly) if !beside => { mind::println!("[BLOCKSTORE] NO COPY YET: ITS MEDIUM HOLDS NO STORE TO READ, AND NONE IS MADE BESIDE A STORE NOT MOUNTED"); None }
         Err(store::Error::Kept(id)) => { mind::println!("[BLOCKSTORE] NO COPY: NOT MOUNTED: ITS VOLUME KEY IS KEPT BY KEYSTORE AS {}, WHICH KEEPS NONE UNDER IT", secret_name(&id)); None }
-        Err(store::Error::Layout(found)) => { mind::println!("[BLOCKSTORE] NO COPY: NOT MOUNTED: A STORE OF LAYOUT {}; THIS BUILD READS LAYOUT {}", found, LAYOUT); None }
+        Err(store::Error::Layout(found)) => { mind::println!("[BLOCKSTORE] NO COPY: NOT MOUNTED: A STORE OF LAYOUT {}; THIS BUILD READS LAYOUT {}; recovery renew {} --copy EMPTIES IT FOR A NEW ONE", found, LAYOUT, found); None }
         Err(e) => { mind::println!("[BLOCKSTORE] NO COPY: NOT MOUNTED: {:?}", e); None }
     }
 }
@@ -669,7 +673,7 @@ fn ready(mounted: Result<Store<'static, Medium>, store::Error>, ram: bool, lent:
             Err(Error::Key)
         }
         Err(store::Error::Layout(found)) => {
-            mind::println!("[BLOCKSTORE] NOT MOUNTED: A STORE OF LAYOUT {}; THIS BUILD READS LAYOUT {} AND CONVERTS NONE", found, LAYOUT);
+            mind::println!("[BLOCKSTORE] NOT MOUNTED: A STORE OF LAYOUT {}; THIS BUILD READS LAYOUT {} AND CONVERTS NONE; recovery renew {} EMPTIES IT FOR A NEW ONE", found, LAYOUT, found);
             Err(Error::Device)
         }
         Err(e) => { mind::println!("[BLOCKSTORE] NOT MOUNTED: {:?}", e); Err(error(e)) }
@@ -699,6 +703,52 @@ fn recover(key: &str, index: &mut Option<*mut [Entry]>, secrets: &mut Secrets, l
     found?;
     let (mounted, ram) = mount(index, secrets, lent);
     Ok(ready(mounted, ram, lent, false))
+}
+
+// Beside a store mounted at a request (308-STO-0028, 310-STO-0068): a copy read while there was none is kept in step from
+// now on, its names compared as a mount compares them (309-STO-0041); without one, the copy's medium is mounted.
+fn join_copy(store: &mut Result<Store<'static, Medium>, Error>, copies: &mut Option<Copies<'static, Medium>>, ram: bool, secrets: &mut Secrets, lent: bool, index: &mut Option<*mut [Entry]>) {
+    match (store.as_mut(), copies.as_mut()) {
+        (Ok(s), Some(c)) => {
+            c.attach(s, &mut told);
+            mind::println!("[BLOCKSTORE] COPY MOUNTED: {} NAMES WITH A COPY, {} BEHIND", c.stats().names, c.behind());
+        }
+        (Ok(s), None) => *copies = mount_copy(Some(s), ram, secrets, lent, index),
+        (Err(_), _) => {}
+    }
+}
+
+// Empties the medium of a store of another layout at a person's word (310-STO-0068), the store's or the copy's. Called only
+// while no store is mounted on it, whose buffers are free then.
+fn empty(side: Side, layout: u16, secrets: &mut Secrets, pid: u64) -> Result<u64, Error> {
+    let client = Client::open(Endpoint(match side { Side::Store => BLOCK, Side::Copy => COPY })).map_err(|_| Error::Device)?;
+    let (buffer, ahead, written) = unsafe {
+        match side {
+            Side::Store => (&mut *core::ptr::addr_of_mut!(RECORD), &mut *core::ptr::addr_of_mut!(READ_AHEAD), &STORE_WRITTEN),
+            Side::Copy => (&mut *core::ptr::addr_of_mut!(COPY_RECORD), &mut *core::ptr::addr_of_mut!(COPY_READ_AHEAD), &COPY_WRITTEN),
+        }
+    };
+    let (sectors, started) = (client.sectors(), mind::time::monotonic_ns());
+    let mut said = started;
+    let done = store::renew(&mut Medium::new(client, ahead, written), layout, buffer, &mut |at| {
+        let now = mind::time::monotonic_ns();
+        if now.saturating_sub(said) < EMPTYING_SAID_NS { return; }
+        said = now;
+        mind::println!("[BLOCKSTORE] {} IS BEING EMPTIED: {} OF {} SECTORS", medium(side), at, sectors);
+    });
+    match done {
+        Ok(done) => {
+            mind::println!("[BLOCKSTORE] {} EMPTIED FOR PID {}: IT HELD A STORE OF LAYOUT {}; {} OF {} SECTORS BLANKED IN {} MS", medium(side), pid, layout, done.blanked, sectors,
+                mind::time::monotonic_ns().saturating_sub(started) / 1_000_000);
+            // Only now: until the old superblock is gone, a release of its layout could still open that store.
+            if let Some(id) = done.key {
+                mind::println!("[BLOCKSTORE] ITS VOLUME KEY {} {}", secret_name(&id), if secrets.forget(&id) { "DELETED FROM KEYSTORE" } else { "NOT DELETED: KEYSTORE KEEPS NONE UNDER IT, OR DID NOT ANSWER" });
+            }
+            Ok(done.blanked)
+        }
+        Err(store::Error::Layout(found)) => { mind::println!("[BLOCKSTORE] {} NOT EMPTIED FOR PID {}: IT HOLDS A STORE OF LAYOUT {}, NOT {}", medium(side), pid, found, layout); Err(Error::Conflict) }
+        Err(e) => { mind::println!("[BLOCKSTORE] {} NOT EMPTIED FOR PID {}: {:?}", medium(side), pid, e); Err(error(e)) }
+    }
 }
 
 mind::entry!(main);
@@ -869,6 +919,7 @@ fn main(_info: &'static BootInfo) {
             Ok((Request::RecoveryKeep { .. }, call)) if refused(Operation::RecoveryKeep) || through_domain(Operation::RecoveryKeep) => blockstore::reply_recovery_keep(call, Err(Error::Rights)),
             Ok((Request::RecoveryForget, call)) if refused(Operation::RecoveryForget) || through_domain(Operation::RecoveryForget) => blockstore::reply_recovery_forget(call, Err(Error::Rights)),
             Ok((Request::Recoveries, call)) if refused(Operation::Recoveries) => blockstore::reply_recoveries(call, Err(Error::Rights)),
+            Ok((Request::Renew { .. }, call)) if refused(Operation::Renew) || through_domain(Operation::Renew) => blockstore::reply_renew(call, Err(Error::Rights)),
             Ok((Request::Recover { .. }, call)) if refused(Operation::Recover) || through_domain(Operation::Recover) => blockstore::reply_recover(call, Err(Error::Rights)),
             // The copy holds the volume's names alone: a domain's records are sealed under its key (309-STO-0040).
             Ok((Request::Copy { .. }, call)) if refused(Operation::Copy) || through_domain(Operation::Copy) => blockstore::reply_copy(call, Err(Error::Rights)),
@@ -1166,19 +1217,10 @@ fn main(_info: &'static BootInfo) {
                                 Err(e) => mind::println!("[BLOCKSTORE] RECOVERED BY PID {}: THE VOLUME KEY KEPT BY KEYSTORE, BUT NOT MOUNTED: {:?}", pid, e),
                             }
                             store = mounted;
-                            // A medium recovered keeps its key off it, so it is no RAM disk. A copy read beside none is
-                            // kept in step from now on, its names compared as a mount compares them (309-STO-0041).
-                            match (store.as_mut(), copies.as_mut()) {
-                                (Ok(s), Some(c)) => {
-                                    c.attach(s, &mut told);
-                                    mind::println!("[BLOCKSTORE] COPY MOUNTED: {} NAMES WITH A COPY, {} BEHIND", c.stats().names, c.behind());
-                                }
-                                (Ok(s), None) => copies = mount_copy(Some(s), false, &mut secrets, lent, &mut copy_index),
-                                (Err(_), _) => {}
-                            }
+                            join_copy(&mut store, &mut copies, ram, &mut secrets, lent, &mut copy_index);
                             if store.is_ok() {
                                 scrubs.next = first_scrub(store.as_mut().ok(), copies.as_mut(), mind::time::monotonic_ns());
-                                (keeping, copy_keeping) = (Keeping::new(true, Side::Store), Keeping::new(true, Side::Copy));
+                                (keeping, copy_keeping) = (Keeping::new(!ram, Side::Store), Keeping::new(true, Side::Copy));
                             }
                             answer
                         }
@@ -1188,6 +1230,28 @@ fn main(_info: &'static BootInfo) {
                 };
                 wipe_text(&mut key);
                 blockstore::reply_recover(call, done)
+            }
+            Ok((Request::Renew { layout, copy }, call)) => {
+                // Only a medium nothing is mounted on; what it must hold is looked at there (310-STO-0068).
+                let side = if copy { Side::Copy } else { Side::Store };
+                let done = match side {
+                    Side::Store if store.is_ok() => Err(Error::Invalid),
+                    Side::Copy if copies.is_some() => Err(Error::Invalid),
+                    Side::Copy if mind::dev::cap_info(COPY).0 != CAP_KIND_ENDPOINT => Err(Error::NoCopy),
+                    side => empty(side, layout, &mut secrets, pid),
+                };
+                let done = done.and_then(|blanked| {
+                    if side == Side::Store {
+                        let (mounted, _) = mount(&mut index, &mut secrets, lent);
+                        store = ready(mounted, ram, lent, false);
+                        keeping = Keeping::new(!ram, Side::Store);
+                    }
+                    join_copy(&mut store, &mut copies, ram, &mut secrets, lent, &mut copy_index);
+                    copy_keeping = Keeping::new(true, Side::Copy);
+                    if store.is_ok() { scrubs.next = first_scrub(store.as_mut().ok(), copies.as_mut(), mind::time::monotonic_ns()); }
+                    match (side, store.as_ref()) { (Side::Store, Err(e)) => Err(*e), _ => Ok(blanked) }
+                });
+                blockstore::reply_renew(call, done)
             }
             Ok((Request::Copy { name, on }, call)) => {
                 let done = store.as_mut().map_err(|e| *e).and_then(|s| {

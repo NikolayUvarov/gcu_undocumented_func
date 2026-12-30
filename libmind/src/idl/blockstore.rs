@@ -20,6 +20,8 @@
 //! An owner may lend a client of its domain with fewer rights than its own, one that only reads (312-STO-0049, 2.8).
 //! A memory domain has a term and a mode: past it, the store forgets it, releases it or only reports it (312-STO-0050, 2.9).
 //! On a drive that refuses every flush, a write reaches only `written` (307-STO-0055, 2.10).
+//! A medium that holds a store of another layout, which this build refuses, is emptied for a new one at a person's word
+//! (310-STO-0068, 2.11).
 #![allow(clippy::all, unused_imports, unused_mut, unused_variables)]
 use crate::abi::*;
 use crate::ipc::{Endpoint, Received};
@@ -29,14 +31,14 @@ use super::codec::{self, List, Reader, Text, Wire, Writer};
 use super::wire::{self, Call, Reject};
 
 pub const PACKAGE: &str = "mind:blockstore";
-pub const VERSION: (u8, u8, u8) = (2, 10, 0);
+pub const VERSION: (u8, u8, u8) = (2, 11, 0);
 const MAJOR: usize = 2;
 
 /// Why a request failed. `rights`: the badge of the client's capability does not allow the request
 /// (`mind::blockstore`: put, collect and scrub need BADGE_PUT; get, has, resolve, history, snapshot and names
 /// BADGE_GET; publish, unpublish, commit, pin and unpin BADGE_PUBLISH; stat, pins, usage and scrubbed any;
 /// recovery-new, recovery-keep, recovery-forget and recover BADGE_RECOVER, never through a domain's client;
-/// recoveries any or BADGE_RECOVER; copy BADGE_PUBLISH, never through a domain's client, and copy-stat any (2.5);
+/// renew as recover (2.11); recoveries any or BADGE_RECOVER; copy BADGE_PUBLISH, never through a domain's client, and copy-stat any (2.5);
 /// copy-names BADGE_GET and rebuild BADGE_PUBLISH, neither through a domain's client (2.6)).
 /// `invalid`: a `dag-cbor` block that is not a node of `mind::dag` (301-STO-0002), a name that is not 1 to 64 bytes
 /// of `A-Z a-z 0-9 . _ / -`, a root whose tree is out of shape. `conflict`: the name's current version is not the
@@ -788,6 +790,23 @@ pub fn recover(endpoint: Endpoint, key: &str) -> Result<core::result::Result<(),
     Ok(Ok(()))
 }
 
+/// Empties the medium of a store of layout `layout`, one this build does not read, and mounts a new store there
+/// (310-STO-0068, 2.11). **What the old store held is destroyed.** With `copy`, the second medium's copy of that
+/// layout instead. Returns how many sectors it blanked: only runs of 16 KiB that are not blank are written, after the
+/// whole medium is read; the caller, and every other client, waits for it. The old store's superblock goes last,
+/// after a flush, so a power cut before leaves the medium refused by its layout as it was, and this may be asked
+/// again. A volume key `keystore` kept for the old store is then deleted there. Never called by this system itself.
+/// Errors, nothing written: invalid (a store is mounted there, or it is of this build's layout), conflict (a store of
+/// yet another layout than the one named), no-copy (no second medium), and what a mount answers for any other medium;
+/// read-only. Device: a read, a write or a flush failed, and what the old store held may be partly gone.
+pub fn renew(endpoint: Endpoint, layout: u16, copy: bool) -> Result<core::result::Result<u64, Error>> {
+    let words = [33 | MAJOR << 8 | ((layout) as usize) << 16 | ((copy) as usize) << 32, 0];
+    let reply = wire::call(endpoint, words, None)?;
+    if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
+    let _ = wire::check_reply(&reply, [0x0, 0xffffffffffffffff], false)?;
+    Ok(Ok(wire::field(&reply, 1, 0, 64) as u64))
+}
+
 /// Turns the copy of `name` on the second medium on or off (309-STO-0040, 2.5). A name has a copy while that
 /// medium's store holds it with a root. On: the name's current version is copied, the blocks the copy lacks and then
 /// its name, moved by the copy's own compare-and-swap (its versions are its own), and `copied` replied; a name the
@@ -804,7 +823,7 @@ pub fn copy(endpoint: Endpoint, name: &str, on: bool) -> Result<core::result::Re
         on.encode(&mut w).ok_or(SysError::Invalid)?;
         w.len()
     };
-    let reply = wire::call_buffer(endpoint, 33 | MAJOR << 8, &buffer, length)?;
+    let reply = wire::call_buffer(endpoint, 34 | MAJOR << 8, &buffer, length)?;
     if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
     let length = wire::buffer_reply(&reply, 1, false, false)?;
     let length = length.ok_or(SysError::Invalid)?;
@@ -819,7 +838,7 @@ pub fn copy_stat(endpoint: Endpoint) -> Result<core::result::Result<CopyStats, E
         let mut w = Writer::new(buffer.as_mut_slice());
         w.len()
     };
-    let reply = wire::call_buffer(endpoint, 34 | MAJOR << 8, &buffer, length)?;
+    let reply = wire::call_buffer(endpoint, 35 | MAJOR << 8, &buffer, length)?;
     if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
     let length = wire::buffer_reply(&reply, 36, false, false)?;
     let length = length.ok_or(SysError::Invalid)?;
@@ -838,7 +857,7 @@ pub fn copy_names(endpoint: Endpoint, after: &str) -> Result<core::result::Resul
         codec::encode_str::<64>(after, &mut w).ok_or(SysError::Invalid)?;
         w.len()
     };
-    let reply = wire::call_buffer(endpoint, 35 | MAJOR << 8, &buffer, length)?;
+    let reply = wire::call_buffer(endpoint, 36 | MAJOR << 8, &buffer, length)?;
     if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
     let length = wire::buffer_reply(&reply, 1810, false, false)?;
     let length = length.ok_or(SysError::Invalid)?;
@@ -869,7 +888,7 @@ pub fn rebuild(endpoint: Endpoint, name: &str, check: bool) -> Result<core::resu
         check.encode(&mut w).ok_or(SysError::Invalid)?;
         w.len()
     };
-    let reply = wire::call_buffer(endpoint, 36 | MAJOR << 8, &buffer, length)?;
+    let reply = wire::call_buffer(endpoint, 37 | MAJOR << 8, &buffer, length)?;
     if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
     let length = wire::buffer_reply(&reply, 60, false, false)?;
     let length = length.ok_or(SysError::Invalid)?;
@@ -914,6 +933,7 @@ pub enum Request<'a> {
     RecoveryForget,
     Recoveries,
     Recover { key: Text<39> },
+    Renew { layout: u16, copy: bool },
     Copy { name: Text<64>, on: bool },
     CopyStat,
     CopyNames { after: Text<64> },
@@ -1147,6 +1167,10 @@ pub fn decode<'a>(request: &Received, cap: usize, scratch: &'a mut [u8; REQUEST_
             Ok((Request::Recover { key }, call))
         }
         33 => {
+            wire::body(request, cap, [0x1ffff0000, 0x0], CAP_KIND_NONE, false)?;
+            Ok((Request::Renew { layout: wire::field(&words, 0, 16, 16) as u16, copy: wire::field(&words, 0, 32, 1) != 0 }, Call::words(request, cap)))
+        }
+        34 => {
             let (call, length) = wire::take_buffer(request, cap, 1, &mut *scratch)?;
             let copy: &'a [u8; REQUEST_MAX] = scratch;
             let mut r = Reader::new(&copy[..length]);
@@ -1155,14 +1179,14 @@ pub fn decode<'a>(request: &Received, cap: usize, scratch: &'a mut [u8; REQUEST_
             if !r.done() { return Err(Reject::Invalid); }
             Ok((Request::Copy { name, on }, call))
         }
-        34 => {
+        35 => {
             let (call, length) = wire::take_buffer(request, cap, 36, &mut *scratch)?;
             let copy: &'a [u8; REQUEST_MAX] = scratch;
             let mut r = Reader::new(&copy[..length]);
             if !r.done() { return Err(Reject::Invalid); }
             Ok((Request::CopyStat, call))
         }
-        35 => {
+        36 => {
             let (call, length) = wire::take_buffer(request, cap, 1810, &mut *scratch)?;
             let copy: &'a [u8; REQUEST_MAX] = scratch;
             let mut r = Reader::new(&copy[..length]);
@@ -1170,7 +1194,7 @@ pub fn decode<'a>(request: &Received, cap: usize, scratch: &'a mut [u8; REQUEST_
             if !r.done() { return Err(Reject::Invalid); }
             Ok((Request::CopyNames { after }, call))
         }
-        36 => {
+        37 => {
             let (call, length) = wire::take_buffer(request, cap, 60, &mut *scratch)?;
             let copy: &'a [u8; REQUEST_MAX] = scratch;
             let mut r = Reader::new(&copy[..length]);
@@ -1312,6 +1336,10 @@ pub fn reply_recoveries(call: Call, value: core::result::Result<u32, Error>) -> 
 pub fn reply_recover(call: Call, value: core::result::Result<(), Error>) -> Result<()> {
     let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
     wire::reply_buffer(call, |_| Some(()))
+}
+pub fn reply_renew(call: Call, value: core::result::Result<u64, Error>) -> Result<()> {
+    let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
+    wire::finish(call, [0, ((value) as usize) << 0])
 }
 pub fn reply_copy(call: Call, value: core::result::Result<Durability, Error>) -> Result<()> {
     let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };

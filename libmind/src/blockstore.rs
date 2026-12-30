@@ -17,7 +17,7 @@ pub const BADGE_PUT: u16 = 2;
 pub const BADGE_PUBLISH: u16 = 4;
 /// May make, keep and forget recovery keys of the volume key, and open a medium with one (`recovery-new`,
 /// `recovery-keep`, `recovery-forget`, `recover`, blockstore.wit 2.4): a right of its own, as a recovery key opens the
-/// whole medium on any machine (308-STO-0028).
+/// whole medium on any machine (308-STO-0028). And may empty a store of another layout (`renew`, 2.11, 310-STO-0068).
 pub const BADGE_RECOVER: u16 = 8;
 /// The first badge of a domain's client; below it, the badges `init` and the shell give.
 pub const FIRST_DOMAIN_CLIENT: u16 = 0x100;
@@ -32,7 +32,7 @@ pub const OWNER_UPDATER: u16 = 0x10;
 /// A request to the store, as its rights see it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Operation { Put, Get, Has, Stat, Publish, Resolve, Collect, Unpublish, History, Pin, Unpin, Pins, Usage, Commit, Snapshot, Names, DomainCreate, DomainClient, DomainForget, Domains, Scrub, Scrubbed,
-    RecoveryNew, RecoveryKeep, RecoveryForget, Recoveries, Recover, Copy, CopyStat, CopyNames, Rebuild }
+    RecoveryNew, RecoveryKeep, RecoveryForget, Recoveries, Recover, Copy, CopyStat, CopyNames, Rebuild, Renew }
 
 /// Whether a client whose capability carries `badge` may make `operation`; bits of later rights are ignored.
 pub fn allowed(badge: u16, operation: Operation) -> bool {
@@ -52,7 +52,9 @@ pub fn allowed(badge: u16, operation: Operation) -> bool {
         Operation::Stat | Operation::Pins | Operation::Usage | Operation::DomainClient | Operation::Domains | Operation::Scrubbed
             | Operation::CopyStat => badge & (BADGE_GET | BADGE_PUT | BADGE_PUBLISH) != 0,
         // A recovery key opens the medium anywhere: only its own right makes, keeps, forgets or uses one (308-STO-0028).
-        Operation::RecoveryNew | Operation::RecoveryKeep | Operation::RecoveryForget | Operation::Recover => badge & BADGE_RECOVER != 0,
+        Operation::RecoveryNew | Operation::RecoveryKeep | Operation::RecoveryForget | Operation::Recover
+            // Emptying a store of another layout destroys all it holds (310-STO-0068).
+            | Operation::Renew => badge & BADGE_RECOVER != 0,
         // How many there are is any client's, and the recovering one's.
         Operation::Recoveries => badge & (BADGE_GET | BADGE_PUT | BADGE_PUBLISH | BADGE_RECOVER) != 0,
     }
