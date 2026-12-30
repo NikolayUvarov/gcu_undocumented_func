@@ -1,6 +1,6 @@
 # 205-KRN-0449 — A restart of the A733's NVMe driver loses the SSD until the machine restarts
 
-**Type:** init, `nvme` · **Owner:** `KRN`; MOB / Codex may make it under KRN's review · **Priority:** P2 · **Status:** open (2026-12-25) · **Blocked by:** `nvme`'s part (DRV, [requests-DRV.md](requests-DRV.md)); the board runs of [205-KRN-0375](205-KRN-0375-the-a733s-pcie-configuration-reads.md) · **Roadmap:** H / 205 · **Constitution:** MC-6.3, MC-3.5
+**Type:** init, `nvme` · **Owner:** `KRN`; MOB / Codex may make it under KRN's review · **Priority:** P2 · **Status:** in progress (2026-12-30): made and tested in QEMU, the A733's run is left · **Blocked by:** the A733's run (DRV or MOB) · **Roadmap:** H / 205 · **Constitution:** MC-6.3, MC-3.5
 
 **Found by:** KRN, reviewing 205-KRN-0375 (2026-12-16); numbered as agreed when that landed
 
@@ -42,6 +42,15 @@ Why this one:
 - [ ] On the A733, `nvme` restarted by `svc` and after a kill serves the SSD again, without a restart of the machine.
 - [ ] A controller that does not stop in its time stays refused, and the log says so.
 - [ ] No DMA memory of the old driver is given out before the controller stopped.
+
+## Progress (2026-12-30)
+
+- **`nvme`'s part** is DRV's, [205-DRV-0163](205-DRV-0163-nvme-stops-its-controller-before-it-masters.md) (06d866f25). This branch, `claude/205-KRN-0449-nvme-gets-its-registers-alone`, stands on it.
+- **init's part:** `nvme` and `nvme#1` get BAR 0 as `PLATFORM_DEVICE_BAR_IDLE`, their last word is `pci=<index>`, and a restart asks for the registers alone, as for the Realtek cards.
+- **The check,** suite `nvmeagain` (QEMU 8.2.2, TCG, 4 CPUs, this session's container, a real FAT volume): passed on x86-64 and aarch64. `nvme` is restarted twice by `svc` and once by `init` after a kill, and a file of the boot volume is read and written after each. QEMU's trace gives the order at every start: mastering off, controller stopped, mastering on, ready.
+- **It fails with the init before this change** (x86-64): the controller masters first and is stopped after that.
+- **The firmware differs:** OVMF leaves the controller running with its own queues, AAVMF leaves it stopped. So the first start gains by the change as well.
+- **Not known still:** whether a real SSD clears RDY while it may not master. A controller that does not is named in the log and serves no disk. That is why the A733's run comes before the landing request.
 
 ## Related
 
