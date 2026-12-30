@@ -4,8 +4,18 @@
  */
 
 #include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <typeinfo>
+
+/* Force .tdata alignment >= .tbss alignment (64B) so PT_TLS p_vaddr % p_align == 0 for libmind Variant-II TLS. */
+extern "C" {
+__attribute__((used, aligned(64))) thread_local std::uint64_t __mind_tdata_align_anchor = 0x4d494e44544c5331ULL;
+}
+__attribute__((used, constructor)) static void __mind_keep_tdata_align_anchor()
+{
+    asm volatile("" : : "r"(&__mind_tdata_align_anchor) : "memory");
+}
 
 namespace __cxxabiv1 {
 
@@ -238,4 +248,291 @@ extern "C" __attribute__((weak, visibility("default"))) int __popcountdi2(unsign
     x = x - ((x >> 1) & 0x5555555555555555ULL);
     x = (x & 0x3333333333333333ULL) + ((x >> 2) & 0x3333333333333333ULL);
     return static_cast<int>((((x + (x >> 4)) & 0x0F0F0F0F0F0F0F0FULL) * 0x0101010101010101ULL) >> 56);
+}
+
+#include <fcntl.h>
+#include <math.h>
+#include <new>
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+static void mind_format_shm_path(char* out, size_t cap, char const* name)
+{
+    if (!name) {
+        out[0] = '\0';
+        return;
+    }
+    while (*name == '/')
+        ++name;
+    char clean[96] {};
+    size_t j = 0;
+    for (size_t i = 0; name[i] != '\0' && j + 1 < sizeof(clean); ++i) {
+        char const c = name[i];
+        clean[j++] = (c == '/') ? '_' : c;
+    }
+    clean[j] = '\0';
+    snprintf(out, cap, "/tmp/.mind_shm_%s", clean);
+}
+
+extern "C" __attribute__((weak, visibility("default"))) int shm_open(char const* name, int oflag, mode_t mode)
+{
+    (void)mkdir("/tmp", 0777);
+    char path[128] {};
+    mind_format_shm_path(path, sizeof(path), name);
+    return open(path, oflag | O_CLOEXEC, mode);
+}
+
+extern "C" __attribute__((weak, visibility("default"))) int shm_unlink(char const* name)
+{
+    char path[128] {};
+    mind_format_shm_path(path, sizeof(path), name);
+    return unlink(path);
+}
+
+__attribute__((weak, visibility("default"))) void* operator new(std::size_t size, std::nothrow_t const&) noexcept
+{
+    return ::operator new(size);
+}
+__attribute__((weak, visibility("default"))) void* operator new[](std::size_t size, std::nothrow_t const&) noexcept
+{
+    return ::operator new[](size);
+}
+__attribute__((weak, visibility("default"))) void* operator new(std::size_t size, std::align_val_t alignment, std::nothrow_t const&) noexcept
+{
+    return ::operator new(size, alignment);
+}
+__attribute__((weak, visibility("default"))) void* operator new[](std::size_t size, std::align_val_t alignment, std::nothrow_t const&) noexcept
+{
+    return ::operator new[](size, alignment);
+}
+__attribute__((weak, visibility("default"))) void operator delete(void* ptr, std::nothrow_t const&) noexcept
+{
+    ::operator delete(ptr);
+}
+__attribute__((weak, visibility("default"))) void operator delete[](void* ptr, std::nothrow_t const&) noexcept
+{
+    ::operator delete[](ptr);
+}
+__attribute__((weak, visibility("default"))) void operator delete(void* ptr, std::align_val_t alignment, std::nothrow_t const&) noexcept
+{
+    ::operator delete(ptr, alignment);
+}
+__attribute__((weak, visibility("default"))) void operator delete[](void* ptr, std::align_val_t alignment, std::nothrow_t const&) noexcept
+{
+    ::operator delete[](ptr, alignment);
+}
+
+extern "C" __attribute__((weak, visibility("default"))) int pthread_sigmask(int how, sigset_t const* set, sigset_t* oldset)
+{
+    return sigprocmask(how, set, oldset) == 0 ? 0 : 22;
+}
+
+extern "C" float __wrap_truncf(float x);
+extern "C" float __wrap_floorf(float x);
+extern "C" float __wrap_ceilf(float x);
+extern "C" float __wrap_roundf(float x);
+extern "C" float __wrap_rintf(float x);
+extern "C" float __wrap_nearbyintf(float x);
+
+extern "C" __attribute__((weak, visibility("default"))) long lround(double x) { return static_cast<long>(round(x)); }
+extern "C" __attribute__((weak, visibility("default"))) long lroundf(float x) { return static_cast<long>(__wrap_roundf(x)); }
+extern "C" __attribute__((weak, visibility("default"))) long long llround(double x) { return static_cast<long long>(round(x)); }
+extern "C" __attribute__((weak, visibility("default"))) long long llroundf(float x) { return static_cast<long long>(__wrap_roundf(x)); }
+extern "C" __attribute__((weak, visibility("default"))) long lrint(double x) { return static_cast<long>(rint(x)); }
+extern "C" __attribute__((weak, visibility("default"))) long lrintf(float x) { return static_cast<long>(__wrap_rintf(x)); }
+extern "C" __attribute__((weak, visibility("default"))) long long llrint(double x) { return static_cast<long long>(rint(x)); }
+extern "C" __attribute__((weak, visibility("default"))) long long llrintf(float x) { return static_cast<long long>(__wrap_rintf(x)); }
+extern "C" __attribute__((weak, visibility("default"))) double fdim(double x, double y) { return x > y ? x - y : 0.0; }
+extern "C" __attribute__((weak, visibility("default"))) float fdimf(float x, float y) { return x > y ? x - y : 0.0f; }
+extern "C" __attribute__((weak, visibility("default"))) double nan(char const*) { return __builtin_nan(""); }
+extern "C" __attribute__((weak, visibility("default"))) float nanf(char const*) { return __builtin_nanf(""); }
+
+extern "C" __attribute__((weak, visibility("default"))) double modf(double x, double* iptr)
+{
+    if (__builtin_isnan(x)) {
+        if (iptr)
+            *iptr = x;
+        return x;
+    }
+    if (__builtin_isinf(x)) {
+        if (iptr)
+            *iptr = x;
+        return copysign(0.0, x);
+    }
+    double const ip = trunc(x);
+    if (iptr)
+        *iptr = ip;
+    return copysign(x - ip, x);
+}
+
+extern "C" __attribute__((weak, visibility("default"))) float modff(float x, float* iptr)
+{
+    if (__builtin_isnan(x)) {
+        if (iptr)
+            *iptr = x;
+        return x;
+    }
+    if (__builtin_isinf(x)) {
+        if (iptr)
+            *iptr = x;
+        return copysignf(0.0f, x);
+    }
+    float const ip = __wrap_truncf(x);
+    if (iptr)
+        *iptr = ip;
+    return copysignf(x - ip, x);
+}
+
+extern "C" __attribute__((weak, visibility("default"))) double remainder(double x, double y)
+{
+    if (y == 0.0 || __builtin_isnan(x) || __builtin_isnan(y) || __builtin_isinf(x))
+        return __builtin_nan("");
+    double const q = rint(x / y);
+    return x - q * y;
+}
+
+extern "C" __attribute__((weak, visibility("default"))) float remainderf(float x, float y)
+{
+    if (y == 0.0f || __builtin_isnan(x) || __builtin_isnan(y) || __builtin_isinf(x))
+        return __builtin_nanf("");
+    float const q = __wrap_rintf(x / y);
+    return x - q * y;
+}
+
+extern "C" __attribute__((weak, visibility("default"))) double nextafter(double x, double y)
+{
+    if (__builtin_isnan(x) || __builtin_isnan(y))
+        return x + y;
+    if (x == y)
+        return y;
+    if (x == 0.0) {
+        uint64_t const bits = (y > 0.0) ? 1ULL : 0x8000000000000001ULL;
+        double out = 0.0;
+        std::memcpy(&out, &bits, sizeof(out));
+        return out;
+    }
+    uint64_t bits = 0;
+    std::memcpy(&bits, &x, sizeof(bits));
+    if ((x > 0.0) == (y > x))
+        ++bits;
+    else
+        --bits;
+    double out = 0.0;
+    std::memcpy(&out, &bits, sizeof(out));
+    return out;
+}
+
+extern "C" __attribute__((weak, visibility("default"))) float nextafterf(float x, float y)
+{
+    if (__builtin_isnan(x) || __builtin_isnan(y))
+        return x + y;
+    if (x == y)
+        return y;
+    if (x == 0.0f) {
+        uint32_t const bits = (y > 0.0f) ? 1U : 0x80000001U;
+        float out = 0.0f;
+        std::memcpy(&out, &bits, sizeof(out));
+        return out;
+    }
+    uint32_t bits = 0;
+    std::memcpy(&bits, &x, sizeof(bits));
+    if ((x > 0.0f) == (y > x))
+        ++bits;
+    else
+        --bits;
+    float out = 0.0f;
+    std::memcpy(&out, &bits, sizeof(out));
+    return out;
+}
+
+namespace {
+
+inline float mind_ieee_truncf(float x) noexcept
+{
+    std::uint32_t bits = 0;
+    std::memcpy(&bits, &x, sizeof(bits));
+    int const exp = static_cast<int>((bits >> 23) & 0xFFu) - 127;
+    if (exp < 0) {
+        std::uint32_t const zero = bits & 0x80000000u;
+        float out = 0.0f;
+        std::memcpy(&out, &zero, sizeof(out));
+        return out;
+    }
+    if (exp >= 23)
+        return x;
+    std::uint32_t const masked = bits & ~((1u << (23 - exp)) - 1u);
+    float out = 0.0f;
+    std::memcpy(&out, &masked, sizeof(out));
+    return out;
+}
+
+inline bool mind_ieee_is_nan_or_inf(float x) noexcept
+{
+    std::uint32_t bits = 0;
+    std::memcpy(&bits, &x, sizeof(bits));
+    return ((bits >> 23) & 0xFFu) == 0xFFu;
+}
+
+} // namespace
+
+/* Linker --wrap IEEE-754 f32 rounding overrides avoiding LLVM shrinkDoubleFPToFloat self-recursion on SSE2 x86_64. */
+extern "C" __attribute__((used, visibility("default"))) float __wrap_truncf(float x)
+{
+    return mind_ieee_truncf(x);
+}
+
+extern "C" __attribute__((used, visibility("default"))) float __wrap_floorf(float x)
+{
+    if (mind_ieee_is_nan_or_inf(x))
+        return x;
+    float const t = mind_ieee_truncf(x);
+    return (x < t) ? (t - 1.0f) : t;
+}
+
+extern "C" __attribute__((used, visibility("default"))) float __wrap_ceilf(float x)
+{
+    if (mind_ieee_is_nan_or_inf(x))
+        return x;
+    float const t = mind_ieee_truncf(x);
+    return (x > t) ? (t + 1.0f) : t;
+}
+
+extern "C" __attribute__((used, visibility("default"))) float __wrap_roundf(float x)
+{
+    if (mind_ieee_is_nan_or_inf(x))
+        return x;
+    float const t = mind_ieee_truncf(x);
+    float const rem = x - t;
+    if (rem >= 0.5f)
+        return t + 1.0f;
+    if (rem <= -0.5f)
+        return t - 1.0f;
+    return t;
+}
+
+extern "C" __attribute__((used, visibility("default"))) float __wrap_rintf(float x)
+{
+    if (mind_ieee_is_nan_or_inf(x))
+        return x;
+    float const t = mind_ieee_truncf(x);
+    float const rem = x - t;
+    float const step = (x < 0.0f) ? -1.0f : 1.0f;
+    float const abs_rem = (rem < 0.0f) ? -rem : rem;
+    if (abs_rem > 0.5f)
+        return t + step;
+    if (abs_rem < 0.5f)
+        return t;
+    float const even_t = mind_ieee_truncf(t * 0.5f) * 2.0f;
+    float even_diff = t - even_t;
+    if (even_diff < 0.0f)
+        even_diff = -even_diff;
+    return (even_diff < 0.25f) ? t : (t + step);
+}
+
+extern "C" __attribute__((used, visibility("default"))) float __wrap_nearbyintf(float x)
+{
+    return __wrap_rintf(x);
 }

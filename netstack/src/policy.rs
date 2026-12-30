@@ -9,13 +9,14 @@
 #[cfg(test)]
 use crate::mind;
 use alloc::vec::Vec;
+use mind::idl::codec::Text;
 use mind::idl::socket::{self, Error, ListenRule, Named, Protocol, Proxy, Rule};
 use mind::network::{BADGE_GRANT_LAST, BADGE_OPERATOR, BADGE_POLICY};
 
 pub const GRANTS: usize = 64;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Bound { Unbound, First, Pid(u64) }
+enum Bound { Unbound, First, Pid(u64), Program(Text<64>) }
 
 pub struct Grant { pub badge: u16, rules: Vec<Rule>, expires: u64, budget: u64, pub sent: u64, pub received: u64, pub ended: bool, hosts: Vec<u32>, once: Vec<Rule>,
                   listen: Vec<ListenRule>, names: Vec<Named>, proxy: Proxy, bound: Bound }
@@ -80,13 +81,30 @@ impl Policy {
         grant.bound = if pid == 0 { Bound::First } else { Bound::Pid(pid) };
         Ok(displaced)
     }
-    /// The PID grant `badge` is bound to (`0`: unbound; socket.wit 2.16 `grant-owner`).
+    /// Ties grant `badge` to verified `<package>/<helper>` identity `program` (socket.wit 2.17, 264-LBD-0003): only a
+    /// live caller whose `loader::program-of(pid)` matches `program` latches its PID; any other task is refused `Denied`.
+    pub fn bind_program(&mut self, badge: u16, program: &str) -> Result<(), Error> {
+        if !program.contains('/') || !mind::network::browse_target_ok(program) { return Err(Error::Invalid); }
+        let text = Text::new(program).ok_or(Error::Invalid)?;
+        let grant = self.grants.iter_mut().find(|g| g.badge == badge).ok_or(Error::NotFound)?;
+        grant.bound = Bound::Program(text);
+        Ok(())
+    }
+    /// The PID grant `badge` is bound to (`0`: unbound; `u64::MAX`: waiting on `policy-program`; socket.wit 2.16–2.17).
     pub fn owner(&self, badge: u16, now: u64) -> Result<u64, Error> {
         let grant = self.live(badge, now)?;
-        Ok(match grant.bound { Bound::Pid(pid) => pid, Bound::Unbound | Bound::First => 0 })
+        Ok(match grant.bound { Bound::Pid(pid) => pid, Bound::Program(_) => u64::MAX, Bound::Unbound | Bound::First => 0 })
     }
     /// Checks that `sender` may use grant `badge` directly (`direct`: false for calls a service like `tls` makes on a lent flow).
     pub fn check_caller(&mut self, badge: u16, sender: u64, direct: bool, now: u64) -> Result<(), Error> {
+        self.check_caller_with(badge, sender, direct, now, |_| None)
+    }
+    /// Checks `sender` with `program_of` resolving `loader::program-of(pid)` when grant `badge` is armed by `bind_program`
+    /// (socket.wit 2.17, 264-LBD-0003, MC-3.1, MC-3.8).
+    pub fn check_caller_with<F>(&mut self, badge: u16, sender: u64, direct: bool, now: u64, mut program_of: F) -> Result<(), Error>
+    where
+        F: FnMut(u64) -> Option<Text<64>>,
+    {
         self.live(badge, now)?;
         let Some(grant) = self.grants.iter_mut().find(|g| g.badge == badge) else { return Err(Error::Denied) };
         match grant.bound {
@@ -94,7 +112,24 @@ impl Policy {
             Bound::First => { if direct { grant.bound = Bound::Pid(sender); } Ok(()) }
             Bound::Pid(pid) if !direct || pid == sender => Ok(()),
             Bound::Pid(_) => Err(Error::Denied),
+            Bound::Program(expected) => {
+                if !direct || sender == 0 { return Err(Error::Denied); }
+                if program_of(sender).is_some_and(|actual| actual.as_str().eq_ignore_ascii_case(expected.as_str())) {
+                    grant.bound = Bound::Pid(sender);
+                    Ok(())
+                } else {
+                    Err(Error::Denied)
+                }
+            }
         }
+    }
+    /// Admits and latches `pid` as the direct owner of grant `badge` (socket.wit 2.17 `grant-admit`, called by `tls::attach`).
+    pub fn admit<F>(&mut self, badge: u16, pid: u64, now: u64, program_of: F) -> Result<(), Error>
+    where
+        F: FnMut(u64) -> Option<Text<64>>,
+    {
+        if pid == 0 { return Err(Error::Denied); }
+        self.check_caller_with(badge, pid, true, now, program_of)
     }
     /// A connection grant `badge` may make: one that only its browsing rule allows is logged for its first new host.
     pub fn audit(&mut self, badge: u16, address: u32, port: u16) {
