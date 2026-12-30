@@ -855,11 +855,16 @@ impl Init {
                 }
             }
         }
-        // The NPU stopped by its clocks, resets and domain before its pool is cleared or lent again (178-KRN-0341 part B).
-        if unit_name(index) == "a733_npu" && self.npu_power(false).is_err() {
-            self.quarantined[index] = true;
-            mind::println!("[INIT] A733 NPU NOT STOPPED: POOL RETAINED, NO RESTART");
-            return Err(Error::Other(ERR_BUSY));
+        // The NPU's core reset through its retained page before its pool is cleared or lent again (178-KRN-0341): the clocks,
+        // resets and domain need the platform privilege, which init gave up at READY, so they stay as the first start left them.
+        if unit_name(index) == "a733_npu" {
+            let page = self.plans[index].as_ref().and_then(|p| p.grants.list[..p.grants.count].iter().find(|g| g.child as usize == SLOT_DEV0)).map(|g| g.own as usize);
+            if !page.is_some_and(hardware::halt_a733_npu) {
+                self.quarantined[index] = true;
+                mind::println!("[INIT] A733 NPU NOT STOPPED: POOL RETAINED, NO RESTART");
+                return Err(Error::Other(ERR_BUSY));
+            }
+            mind::println!("[INIT] A733 NPU DMA STOPPED THROUGH ITS RETAINED PAGE, ITS CLOCKS AND DOMAIN LEFT ON");
         }
         if unit_name(index) == "a733_gmac" {
             let bar = self.plans[index].as_ref().and_then(|p| p.grants.list[..p.grants.count].iter().find(|g| g.child as usize == SLOT_DEV0)).map(|g| g.own as usize);

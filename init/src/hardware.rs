@@ -480,6 +480,10 @@ pub fn halt_a733_gmac(slot: usize) -> bool {
     Mapping::new(slot).is_ok_and(|map| crate::a733_gmac::halt(&mut UsbRegisters(map)))
 }
 
+pub fn halt_a733_npu(slot: usize) -> bool {
+    Mapping::new(slot).is_ok_and(|map| crate::a733_npu::halt(&mut UsbRegisters(map)))
+}
+
 /// The POCO C40's DWC2 halted by its core soft reset (100005-DRV-0151): before it is lent, and when usb_host stops.
 pub fn halt_dwc2(slot: usize) -> bool {
     use crate::dwc3_platform::Registers;
