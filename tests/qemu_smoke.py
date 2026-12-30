@@ -11071,8 +11071,10 @@ def lent_desk_shot_check(args, temp):
         while vm.screenshot().split(b"\n", 3)[3][dot:dot + 3] != bytes((0xE0, 0x20, 0x20)):
             assert time.monotonic() < deadline, "no capture dot after Ctrl+Alt+F6"
             time.sleep(.2)
+        # In the log: wm may be gone before serial() drops what came meanwhile.
+        since = len(vm.log)
         vm.hmp("sendkey alt-q"); vm.serial(enter=False)
-        vm.expect("RESUMED.", timeout=180)
+        vm.logged("RESUMED.", since, timeout=180)
         log = ""
         for _ in range(60):
             log = vm.command("dmesg -s shell", raw=True, timeout=180)
