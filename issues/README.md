@@ -300,7 +300,7 @@ Tracks work in parallel; open tracks can be taken now. Their codes, ranges, owne
 | [100005-MOB-0099](100005-MOB-0099-poco-low-charge.md) | POCO C40 low-charge warnings and controlled shutdown | `MOB` | P1 | SD56 reader and supervisor built, clock handoff and handset checks pending | H / 100002, 100005 |
 | [100005-MOB-0077](100005-MOB-0077-panel-grid.md) | Full-screen pixel grids for the physical camera cutout and corners | `MOB` | P1 | B30 confirmed, ten pages measured, placement pending | H / 100005 |
 | [100005-MOB-0078](100005-MOB-0078-panelgrid-tool.md) | Standalone panelgrid, live commands and camera measurements on phones and monitors | `MOB` | P1 | APP-0213, KRN-0413 and EFF-0049, integration pending | H / 100005, G |
-| [100005-MOB-0079](100005-MOB-0079-poco-card-recovery.md) | POCO C40 FAT16 divergence after staging | `MOB` | P1 | CMD25 timeout on A152, reader verified B154, cause open | H / 100005 |
+| [100005-MOB-0079](100005-MOB-0079-poco-card-recovery.md) | POCO C40 FAT16 divergence after staging | `MOB` | P1 | Busy card at timeout on A152, reader verified B154, DRV-0176 handset run pending | H / 100005 |
 | [100005-MOB-0095](100005-MOB-0095-poco-fat-mirrors.md) | Compare FAT16 copies before writing the MMC boot volume | `MOB` | P1 | KRN review and disposable-card check pending | H / 100005, 211 |
 | [100005-MOB-0096](100005-MOB-0096-poco-peripherals.md) | POCO C40 camera, audio and accelerator resources | `MOB` | P2 | Board 0x0d inventoried, DRV review and physical checks pending | H / 100005 |
 | [100005-MOB-0080](100005-MOB-0080-poco-wallpaper-area.md) | Keep POCO wallpaper information above the status line | `MOB` | P1 | 31 confirmed then superseded, APP review and layout check pending | H / 100005 |
