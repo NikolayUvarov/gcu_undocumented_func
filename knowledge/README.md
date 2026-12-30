@@ -77,6 +77,7 @@ What the project has learned: verified findings about the code, the hardware and
 | [59-docx-files-changed-in-place.md](59-docx-files-changed-in-place.md) | DOCX files opened, changed and saved without spoiling what somebody else wrote (`write`): what 1986 test documents have in them, the order of elements and the names a writer has to keep, comments and their answers, recorded changes, sections, their sheets and the heads and feet of their pages, how styles make a text look, what LibreOffice and pandoc do with what is written, time and memory |
 | [60-pdf-files-written.md](60-pdf-files-written.md) | PDF files made (`write`): a part of a font as a font of its own, glyphs that stand for several texts, what hyphens at line ends become in other programs, JPEG and PNG pictures put in as they are, notes and high table rows on pages, time and memory; 4360 files checked with qpdf, poppler, MuPDF and PDFium |
 | [61-web-pages-as-documents.md](61-web-pages-as-documents.md) | Web pages read as documents (`write`): tags nobody ended, how pandoc, GitHub, LibreOffice, Word, Google Docs and Wikipedia write notes and lists, which styles matter, what `latin1` means, hostile pages; 4926 pages compared with lxml |
+| [62-an-sd-cards-status-after-a-write.md](62-an-sd-cards-status-after-a-write.md) | What Linux and U-Boot check once a card has programmed a write, and what our driver does not: an error the card reports only then |
 
 A new topic file takes the next number and gets a row here in the same commit.
 

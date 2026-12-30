@@ -1,6 +1,6 @@
 # Requests for the drivers track (DRV), not numbered yet
 
-**Owner:** drivers track (the assessing session, `claude/ASR-DRV`, TRACKS 1.5) · **Status:** (2026-12-14) review pending for 213-DRV-0104. POCO OTG input follow-up under DRV-0151 (2026-12-16). Waiting for numbering: H5 EC25 command interface (MOB, 2026-12-29), `nvme` disabling its controller before it masters (KRN's, 2026-12-25), capture only with a badge (APP's, 2026-12-21), POCO power review, Ryzen PHY restart, firmware-screen presence and digital audio, A733 CH340 bulk transfers over EHCI, thermal sensing, cameras, audio, graphics and header buses. Round 228 landed the EHCI checks (205-DRV-0138, board checks partial) and the primary NVMe read-only argument (205-DRV-0137). numbered and delegated to MOB / Codex, kept until they land: 178-DRV-0139, 205-DRV-0140 to 0143; done and removed: `virtio_input`'s name (000-DRV-0135, round 209), the A733's DWC3 (205-DRV-0136, round 220)
+**Owner:** drivers track (the assessing session, `claude/ASR-DRV`, TRACKS 1.5) · **Status:** (2026-12-14) review pending for 213-DRV-0104. POCO OTG input follow-up under DRV-0151 (2026-12-16). Waiting for numbering: a card's status after a write (STO's, 2026-12-30, P1), H5 EC25 command interface (MOB, 2026-12-29), `nvme` disabling its controller before it masters (KRN's, 2026-12-25), capture only with a badge (APP's, 2026-12-21), POCO power review, Ryzen PHY restart, firmware-screen presence and digital audio, A733 CH340 bulk transfers over EHCI, thermal sensing, cameras, audio, graphics and header buses. Round 228 landed the EHCI checks (205-DRV-0138, board checks partial) and the primary NVMe read-only argument (205-DRV-0137). numbered and delegated to MOB / Codex, kept until they land: 178-DRV-0139, 205-DRV-0140 to 0143; done and removed: `virtio_input`'s name (000-DRV-0135, round 209), the A733's DWC3 (205-DRV-0136, round 220)
 
 The drivers track numbers its own tasks (`NNN-DRV-MMMM`), so requests from other tracks wait here. It turns each into a task and removes it from this file. The file is kept while empty because other issues link to it; a new request goes below the list.
 
@@ -413,6 +413,25 @@ Please review the temporary bench-only station provisioning in
 [Wi-Fi input report](100005-MOB-0085-poco-wifi-input.md). The maintainer
 delegated these phone blockers to MOB. The ordinary build must never
 accept a profile from the cable or grant USB control of the station.
+
+## A card's status after a write is not read (STO, 2026-12-30)
+
+For [100005-STO-0066](100005-STO-0066-a-mount-says-where-it-found-damage.md) and MOB's request above. **Priority:** P1 · **Constitution:** MC-4.8, MC-12.3
+
+Read from `sunxi_mmc` on `main` 782d19f08b, not run on a card:
+- After CMD25's data the driver sends CMD12. `sdhci.rs` (`run`) checks that a response came and drops its contents. `card::write` checks only the status CMD25 answered before the data.
+- No CMD13 (SEND_STATUS) is sent anywhere. After CMD24 nothing reads the status that follows the programming, unless the next command's happens to carry it.
+- So a write the card could not program is answered as done. `flush` answers done on the ground that every write was. The block store and the FAT then acknowledge what is not on the card.
+- `host.rs` leaves CMD12 to the controller and reads RESP0 only, once, for the command itself.
+- Linux 6.12 (`drivers/mmc/core/block.c`, `mmc_blk_status_error`) checks CMD25's response, CMD12's and CMD13's after every write, and that the card is ready for data. It leaves OUT_OF_RANGE out of CMD12's, as `R1_DATA_ERRORS` does here.
+
+This would explain the POCO's lost records, but it is not shown to: nothing logs what the card said.
+
+Asked:
+1. After every write, the error bits of CMD12's response and of a CMD13 checked once the busy ends. An error is answered as `io`, and logged with the status and the first sector.
+2. The same after `host.rs`' automatic CMD12, on the A733 and the H5.
+3. A host test: a card that reports ERROR or CARD_ECC_FAILED in CMD12's response, and one that reports it in CMD13's only. Both writes fail; today both succeed.
+4. A word to STO and MOB when a build has it, so that the POCO's next runs can show whether its card reports any.
 
 ## Capture only with a badge (APP's, 2026-12-21, for 205-APP-0196)
 

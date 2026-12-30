@@ -307,6 +307,18 @@ pub struct Collected { pub blocks: u32, pub names: u32, pub sectors: u64, pub fr
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Scrubbed { pub records: u32, pub corrupt: u32, pub damaged: u64 }
 
+/// A place a mount found damaged (100005-STO-0066): a record not taken (`record`), of `sectors`, the last `blank` of them
+/// blank, or `sectors` in a row that are neither blank nor any record's. A put writes a record into blank sectors, so
+/// blank ones at its end are those its write did not reach.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Damage { pub lba: u64, pub sectors: u32, pub blank: u32, pub record: bool }
+/// The places a mount remembers: the first it met.
+pub const PLACES: usize = 16;
+
+/// What retains an object: a pin, or a name's version.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Holder { Pin { id: u32, domain: u16 }, Name { name: [u8; NAME_MAX], len: usize, version: u64, domain: u16 } }
+
 /// A slot of the index, a hash table with open addressing (251-STO-0013): when the block's lease began, where its
 /// record starts (a sector below 2^32), its length, whether the slot is used and whether the last collection found the
 /// block retained, the CID's binary form and the block's domain. 56 bytes; all zeros is an empty slot.
@@ -613,6 +625,9 @@ pub struct Store<'a, D: Device> {
     bytes: u64,
     corrupt: u32,
     damaged: u64,
+    // Where the last mount's scan found them, the first PLACES, and how many of those.
+    places: [Damage; PLACES],
+    placed: usize,
     crypto: &'a dyn Crypto,
     keys: Keys,
     // Whether this mount made the volume key, and from random bytes; and, for a key kept off the medium, its id and the
@@ -843,7 +858,7 @@ impl<'a, D: Device> Store<'a, D> {
         index.fill(Entry::EMPTY);
         let mut store = Store {
             dev, index, count: 0, heads, names: 0, pins, pinned: 0, next_pin: 1, quota, reserve: None, holes, runs: 0, buffer,
-            scratch: Some(scratch), now, end: 1, bytes: 0, corrupt: 0, damaged: 0, crypto, keys: Keys::new(&key), made, kept,
+            scratch: Some(scratch), now, end: 1, bytes: 0, corrupt: 0, damaged: 0, places: [Damage::default(); PLACES], placed: 0, crypto, keys: Keys::new(&key), made, kept,
             recoveries: [0; RECOVERIES], remembered: 0, recovered: 0, domain: VOLUME, domains: [None; DOMAINS],
             deferred: [(0, 0, 0); DEFERRED], waiting: 0, calendar: None, stale_terms: [0; STALE_TERMS], stale: 0, term_floor: VOLUME,
             scrub_at: 0, scrubbing: Scrubbed::default(), unread: None,
@@ -879,7 +894,7 @@ impl<'a, D: Device> Store<'a, D> {
         let mut freed = Collected::default();
         let (mut lba, mut run) = (1u64, None::<u64>);
         (self.runs, self.end, self.damaged) = (0, 1, 0);
-        if sweep { self.corrupt = 0; }
+        if sweep { self.corrupt = 0; } else { self.placed = 0; }
         for d in self.domains.iter_mut().flatten() { d.records = 0; }
         while lba < sectors {
             let window = (sectors - lba).min(RECORD_SECTORS as u64) as usize;
@@ -892,11 +907,14 @@ impl<'a, D: Device> Store<'a, D> {
                 if let Some(n) = parse_frame(sector).filter(|&n| here + n as u64 <= sectors) {
                     // The record is read again whole to be opened, so the next window starts after it.
                     let domain = u16::from_le_bytes([sector[10], sector[11]]);
+                    let before = self.corrupt;
                     next = here + self.record(here, n as u64, domain, sweep, &mut run, &mut freed)?;
+                    if !sweep && self.corrupt != before { self.place_record(here, n)?; }
                     break;
                 }
                 if !zeros(sector) {
                     self.damaged += 1;
+                    if !sweep { self.place_sector(here); }
                     self.occupied(&mut run, here, 1);
                 } else {
                     run.get_or_insert(here);
@@ -942,7 +960,9 @@ impl<'a, D: Device> Store<'a, D> {
             let waiting = core::mem::replace(&mut self.waiting, usize::MAX);
             for k in 0..waiting {
                 let (lba, n, domain) = self.deferred[k];
+                let before = self.corrupt;
                 self.record(lba, n, domain, false, &mut None, &mut Collected::default())?;
+                if self.corrupt != before { self.place_record(lba, n as usize)?; }
             }
         }
         self.waiting = 0;
@@ -967,6 +987,57 @@ impl<'a, D: Device> Store<'a, D> {
             if self.dev.writable() { self.erase(self.stale_terms[k], 1)?; self.release(self.stale_terms[k], 1); }
         }
         Ok(())
+    }
+
+    // Remembers a record the mount did not take, read again as it lies: how many of its last sectors are blank.
+    fn place_record(&mut self, lba: u64, n: usize) -> Result<(), Error> {
+        if self.placed == PLACES { return Ok(()); }
+        if !self.dev.read(lba, &mut self.buffer[..n * SECTOR]) { return Err(Error::Device); }
+        let blank = self.buffer[..n * SECTOR].chunks(SECTOR).rev().take_while(|s| zeros(s)).count() as u32;
+        self.places[self.placed] = Damage { lba, sectors: n as u32, blank, record: true };
+        self.placed += 1;
+        Ok(())
+    }
+
+    // Remembers a sector neither blank nor a record's, with the one before it if that was one too.
+    fn place_sector(&mut self, lba: u64) {
+        if let Some(last) = self.places[..self.placed].last_mut().filter(|d| !d.record && d.lba + d.sectors as u64 == lba) { last.sectors += 1; return; }
+        if self.placed == PLACES { return; }
+        self.places[self.placed] = Damage { lba, sectors: 1, blank: 0, record: false };
+        self.placed += 1;
+    }
+
+    /// Where the mount found damage: the first PLACES of the records and sectors its counts hold.
+    pub fn places(&self) -> &[Damage] { &self.places[..self.placed] }
+
+    /// Walks every object a pin or a name's kept version retains and tells `found` of each that is not whole, with the
+    /// first block its walk lacks or cannot read, for the log of a mount that found damage (100005-STO-0066): until that
+    /// block is put again no collection frees anything. Reads the objects' nodes, not their contents; returns how many.
+    pub fn incomplete(&mut self, found: &mut dyn FnMut(&Holder, Option<Cid>)) -> Result<usize, Error> {
+        let (current, mut count) = (self.domain, 0);
+        let mut told = |s: &mut Self, holder: Holder, root: Cid, domain: u16| -> Result<(), Error> {
+            s.domain = domain;
+            let mut lacks = None;
+            let walked = s.walk(&root, |s, cid| if s.contains(cid) { Ok(()) } else { lacks = Some(*cid); Err(dag::Error::NotFound) });
+            s.domain = current;
+            match walked {
+                Ok(_) => Ok(()),
+                Err(Error::Device) => Err(Error::Device),
+                Err(_) => { count += 1; found(&holder, lacks.or(s.unread)); Ok(()) }
+            }
+        };
+        for i in 0..self.pinned {
+            let pin = self.pins[i];
+            told(self, Holder::Pin { id: pin.id, domain: pin.domain }, pin.root(), pin.domain)?;
+        }
+        for i in 0..self.names {
+            let head = self.heads[i];
+            for v in head.retains() {
+                let holder = Holder::Name { name: head.name, len: head.len as usize, version: v.version, domain: head.domain };
+                told(self, holder, v.root().unwrap(), head.domain)?;
+            }
+        }
+        Ok(count)
     }
 
     // A key record or tombstone found at `lba`.
