@@ -320,8 +320,7 @@ impl Gateway {
         Ok(self.open(o, size, false, Out::Bytes(png), sha))
     }
 
-    /// A restart of the machine (`reboot on`), `delay_ms` (at most 600000) after the answer, so the session keeps and sends
-    /// its result first. Returns the delay; the caller answers, waits it, then calls `restart`.
+    // With no delay the server already took the ACK. Return init's decision to the session.
     pub fn reboot(&mut self, m: &mut dyn Machine, badge: Badge, o: &Origin<'_>, delay_ms: u32) -> Result<u32, Fail> {
         let request = alloc::format!("reboot in {} ms", delay_ms);
         if delay_ms > 600_000 { let _ = self.audited(m, Some(o), &request, "bounds", "refused"); return Err(Fail::Bounds); }
@@ -329,9 +328,11 @@ impl Gateway {
             // MC-10.6's mode for an audit that cannot be written, stated before it is needed (801-EFF-0032): every audited
             // request is refused but the restart, which recovers the machine; its line is in the system log alone, as
             // `Machine::audit` writes it there before the file. `init` decides it again under the owner's policy.
-            Err(Fail::Audit) if self.refusal(m, badge, o, Some(Ask::Reboot)).is_none() => Ok(delay_ms),
-            r => r.map(|()| delay_ms),
+            Err(Fail::Audit) if self.refusal(m, badge, o, Some(Ask::Reboot)).is_none() => (),
+            r => r?,
         }
+        if delay_ms == 0 { self.restart(m, o.command)?; }
+        Ok(delay_ms)
     }
 
     /// Whether `reboot` would be admitted now by the policy (`reboot on`), for the session's heartbeat (750-EFF-0044):

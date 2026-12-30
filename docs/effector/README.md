@@ -285,6 +285,7 @@ every request (MC-10.6).
     `expired`, and size/range mismatch as `digest`, instead of the old generic `upload`. This does not send heartbeats during the synchronous transfer or establish
     radio stability. The command's queue expiry and its execution budget remain separate as in `Origin`.
 
+- **Native `reboot`** waits for the server to acknowledge this boot ID before asking the gateway for an immediate restart. The gateway returns the decision from `init`. A running heartbeat with a different boot ID completes the operation. See [the protocol](protocol.md) for the single in-memory attempt after a journal failure and [POCO 203](../boards/poco-c40-recovery.md#boot-203-in-the-reader) for the limits.
 - **`exec` of `reboot`** (`reboot on`): the gateway admits it, answers, and 10 s later asks `init`, which checks the policy
   again (750-KRN-0154); meanwhile the session keeps and sends its answer, or sends it after the restart.
   - **With the boot disk gone** (801-KRN-0251): when the file cannot be read now, the policy `init` last read whole and parsed decides the reboot and the gateway's `service` requests, and `init` logs `THE OWNER'S POLICY CANNOT BE READ NOW: THE ONE READ AT <s> S DECIDES`. A file that reads but is absent or unparsable still allows nothing.

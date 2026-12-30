@@ -413,3 +413,13 @@ fn a_lan_session_in_the_poll_the_offer_and_the_events() {
         r#"{{"command_id":"s-1","direct_events":[{{"seq":1,"op":"exec","command":"health","status":"completed","exit_code":0,"at":"2026-12-19T12:00:00Z"}},{{"seq":2,"op":"put","path":"data/inbox/a.bin","size":5,"sha256":"{key}","status":"failed","exit_code":1,"error":"denied","at":"2026-12-19T12:00:01Z"}}]}}"#));
 }
 
+
+#[test]
+fn only_the_exact_accepted_result_for_this_boot_can_arm_a_restart() {
+    let json = r#"{"status":"accepted","boot_id":"mind-boot-203"}"#;
+    assert!(restart_ack_matches(json, "mind-boot-203"));
+    assert!(!restart_ack_matches(json, "mind-boot-204"));
+    assert!(!restart_ack_matches(r#"{"status":"failed","error":"io"}"#, "mind-boot-203"));
+    assert!(!restart_ack_matches(r#"{"status":"accepted","boot_id":""}"#, ""));
+    assert!(!restart_ack_matches(&format!("{json}junk"), "mind-boot-203"));
+}

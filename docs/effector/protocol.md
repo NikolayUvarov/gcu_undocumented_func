@@ -74,8 +74,9 @@ Everything 1.1 did stays.
 - **When the journal or the audit cannot be written (801-EFF-0032; MC-6.6, MC-10.6).** This mode is stated here before it is needed.
   - **If `vfs_server` was started again since the agent's start** (its PID in `init`'s list differs), the file clients answer no more. The agent ends, or the gateway for its audit, and `init` starts it with new ones.
   - **With the same `vfs_server`,** storage may be unavailable. Both services and the heartbeats continue:
-    - every command is answered at once, `failed` with `journal`, neither journaled nor run, so a delivery after the restart runs it once;
-    - `reboot` alone, under the owner's `reboot on`, is answered `completed` and asked of `init`. Its record is the system log's line and the server's ACK; a second delivery only restarts the machine again;
+    - ordinary commands fail with `journal` without running. The restricted `exec_v1 health` gives the failing journal step.
+    - a fresh native `reboot` can use an in-memory ACK under the same owner checks as below. The session must be registered and idle, outside a trial or update, with no pending answer. Neither a retained ID nor one being evicted can start recovery. Check expiry again after the ACK. At most one such call to the gateway per agent process, with no durable replay guarantee across a process restart.
+    - `exec_v1 reboot` under `reboot on` still acknowledges scheduling only. Check the next boot ID independently. The session refuses a concurrent request or one after the native recovery attempt.
     - the gateway refuses every audited request but that restart, whose audit line is in the system log alone;
     - the answer the journal failed to keep is still sent.
   - **A temporary failure opening the replacement (100005-MOB-0092).** After a runtime rewrite fails at `OpenNew, Io` or `OpenNew, NotFound`, the agent waits one VFS check interval (10 seconds) and retries on the same known VFS PID. The old file must still contain exactly the prior records and ACK states. The agent saves the in-memory result with its current ACK state, verifies both the flushed temporary file and the promoted file, then resumes admission. No action is executed by this retry. Other replacement failures, startup maintenance and trial holds keep their existing rules.
@@ -330,9 +331,9 @@ The Effector server's task 114 (`server/agent_protocol.md`, "Перезагру�
   - Elsewhere it is `mind-boot-N`, after `init`'s number of this boot's log (`log:bootN.log`).
   - With neither, none is sent, and the server refuses the operation as unsupported.
 - **A poll's `reboot`** (`program_name` and `new_hostport` empty):
-  - **Refused:** when the program field is set, the boot has no ID, or the policy does not allow it now, the answer is `{"status":"denied","error":"reboot not allowed by the owner"}`.
-  - **Admitted:** the agent journals and sends `{"status":"accepted","boot_id":OLD}`.
-    - Only once that ACK is taken (HTTP 200) is the gateway asked. The gateway admits the restart again under the policy, audits it, and asks `init` 2 s later.
+  - **Refused:** when the program or payload is set, the boot has no ID, or the policy does not allow it now, the answer is `{"status":"denied","error":"reboot not allowed by the owner"}`.
+  - **Admitted:** the agent sends `{"status":"accepted","boot_id":OLD}` after journaling it, with the in-memory exception described above. An ACK of a missing or different result never triggers a restart.
+    - Only once that ACK is taken (HTTP 200) is the gateway asked. The gateway checks policy again and audits the request. With zero delay it asks `init` before replying, so a refusal reaches the agent.
     - A refused restart is sent as `{"status":"failed","error":"orderly restart refused: …"}`.
     - No `completed` follows. The server completes the operation when a running heartbeat of the same agent, or of its `expect_agent_id`, names a new boot ID.
 - **The older trigger stays:** `exec_v1` with the command `reboot`, under the same `reboot on`.

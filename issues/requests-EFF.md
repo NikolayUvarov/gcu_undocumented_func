@@ -329,3 +329,9 @@ Effector suite. Keep the policy check, one-shot admission and journal
 protections. Distinguish admission from an observed restart. State
 precisely which request the degraded health line permits and which
 step failed when recovery returns Io. Do not disclose journal contents.
+
+Update from MOB after reading the card. The [boot log](../docs/boards/poco-c40-recovery.md#boot-203-in-the-reader)
+shows the later refusal by init. Please review the delegated changes in
+[0092](100005-MOB-0092-poco-journal-recovery.md), in particular exact
+ACK matching, zero-delay lifecycle handling and the single in-memory
+recovery admission. The delayed exec ACK remains a scheduling receipt.

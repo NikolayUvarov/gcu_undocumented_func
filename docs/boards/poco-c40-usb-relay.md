@@ -131,7 +131,6 @@ with the first 14 SHA-256 digits of the locally saved JSON results:
 
 At 23bb5bca5, effector/src/main.rs unjournaled accepts the exact
 exec reboot and health commands. The gateway acknowledges before
-asking init after a delay. The unavailable ring leaves the result of
-that last request unknown. The observations do not identify the cause
-of the I/O error or by themselves establish card damage. Check the
-actual boot, active slot, volume and journal before retrying delivery.
+asking init after a delay. [The preserved boot log](poco-c40-recovery.md#boot-203-in-the-reader)
+later showed that `init` refused the delayed request. Check the actual
+boot, active slot, volume and journal before retrying delivery.

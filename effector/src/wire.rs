@@ -134,6 +134,12 @@ pub fn reboot_result<'b>(buf: &'b mut [u8], status: &str, boot_id: &str, error: 
     Ok(w.finish()?)
 }
 
+// An ACK for anything but this exact accepted answer cannot trigger a native restart.
+pub fn restart_ack_matches(json: &str, boot_id: &str) -> bool {
+    let mut buf = [0u8; 256];
+    boot_id_valid(boot_id) && reboot_result(&mut buf, "accepted", boot_id, "").is_ok_and(|v| v == json.as_bytes())
+}
+
 /// A trial the updater refused and fell back from (801-UPD-0037): the refused version and the updater's line, kept
 /// until a trial is confirmed. Sent as `update: {state: "rolled_back", build_number, result}`, the field the server
 /// keeps for its other agents' updates (`UpdateStatus`).
