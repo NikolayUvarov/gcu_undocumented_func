@@ -2757,7 +2757,8 @@ def kbench_check(vm):
     rows = bench_rows(output, [name for names in KBENCH_ROWS.values() for name in names])
     count = sum(map(len, KBENCH_ROWS.values()))
     require(output, f"kbench: {count} measurements, 0 failed")
-    assert rows["uptime (empty call)"][0] < 10_000, rows
+    # By its smallest time: a pause of the host only adds to a call, so the smallest is what it costs (000-KRN-0460).
+    assert rows["uptime (empty call)"][1] < 10_000, rows
     assert rows["call and reply"][0] < 1_000_000, rows
     # A sleep is never shorter than asked and at most a tick longer, give or take QEMU's timing (000-KRN-0065).
     assert "shorter than asked" not in output, output[-3000:]
