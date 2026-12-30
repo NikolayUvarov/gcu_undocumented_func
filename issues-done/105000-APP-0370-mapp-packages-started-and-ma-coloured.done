@@ -48,7 +48,7 @@ A `.mapp` package runs as `mindvm run PATH.mapp …`, and only for somebody who 
 
 **Not run:** the whole suites on this commit; AArch64 in QEMU; a real machine.
 
-**Added on the same day:** `packages_check` gives its endless package `--fuel`. `mindvm` takes the smaller of the manifest's fuel and the line's, which is 5 000 000 steps where none is said: under KVM on `x32` they were over before the test came to `kill`.
+**Added on the same day:** `packages_check` gives its endless package `--fuel`. `mindvm` takes the smaller of the manifest's fuel and the line's, which is 5 000 000 steps where none is said: under KVM on `x32` they were over before the test came to `kill`. The part in `wm` gives `fm` and the shell's window the whole screen first: on aarch64's 100 columns one of two windows has 48, where `fm` shows no names and the question's line is cut, as KRN found on `acc-2`. The check passes at 160 and at 100 columns on x86-64 (TCG).
 
 **Known limits:**
 
