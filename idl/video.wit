@@ -12,7 +12,11 @@
 ///
 /// 1.2 (158-DRV-0084): the gateway decodes Motion JPEG, so a camera's MJPEG modes within the sizes and rates it takes
 /// are offered too, and `open` may stream one. Nothing changes on the wire: a 1.1 program works with a 1.2 gateway.
-package mind:video@1.2.0;
+///
+/// 1.3 (205-DRV-0166): `follow` reads a stream that another program owns, without opening the camera again, so a
+/// recorder and its preview may be two programs. The other calls are unchanged on the wire; a 1.2 gateway refuses
+/// `follow` (the call is rejected as invalid).
+package mind:video@1.3.0;
 
 interface video {
     enum error { not-found, busy, invalid, not-open, no-memory }
@@ -33,6 +37,8 @@ interface video {
     /// camera's `modes`, 65535 for a test pattern drawn at a size none of its modes has, and its facts), and whether
     /// its frames are scaled to another size, the one asked for.
     record opened { camera: u8, index: u16, mode: mode, scaled: bool }
+    /// 1.3: a stream followed: the size of its frames and their rate, as its owner opened it, and the mode behind them.
+    record followed { width: u16, height: u16, rate: u8, opened: opened }
 
     /// The cameras, in the order `open` numbers them.
     cameras: func() -> list<camera, 4>;
@@ -43,16 +49,22 @@ interface video {
     /// listed mode that does not open says why: busy, another task owns the camera; not-found, the camera is gone (or
     /// the number is past the list); invalid, the gateway does not offer that size or rate now.
     open: func(camera: u8, width: u16, height: u16, rate: u8) -> result<_, error>;
-    /// The next frame of the caller's stream into the lent buffer (at most `capacity` bytes); waits until it is due.
-    /// Returns its sequence number.
+    /// The next frame of the caller's stream, or of the one it follows, into the lent buffer (at most `capacity` bytes);
+    /// waits until it is due. Returns its sequence number. 1.3: a frame another reader of the stream had made already is
+    /// given at once, so all of them see the same frames under the same numbers, each passing over what it was late for.
     read: func(capacity: u32, pixels: borrow<memory>) -> result<u32, error>;
     /// The frame `read` copied last.
     frame: func() -> result<frame, error>;
-    /// Closes the caller's stream.
+    /// Closes the caller's stream, and with it every following of it: a follower's next `read` answers not-open. A
+    /// follower's own `close` ends only its following (1.3).
     close: func() -> result<_, error>;
     /// 1.1: camera `camera`'s modes, at most 256, in the order its descriptors give them: each frame size of each format
     /// at each of its intervals (of a continuous range, its shortest and its longest). Not-found for a camera past the list.
     modes: func(camera: u8) -> result<list<mode, 256>, error>;
-    /// 1.1: the caller's stream as `open` set it up; not-open without one.
+    /// 1.1: the caller's stream as `open` set it up, or the one it follows (1.3); not-open without one.
     opened: func() -> result<opened, error>;
+    /// 1.3: follows camera `camera`'s stream, which another task owns: `read`, `frame`, `opened` and `close` are then
+    /// the caller's own on it. A caller's earlier stream or following ends first. Not-open while no task streams that
+    /// camera, not-found past the list, invalid for a stream of the caller's own, busy with 3 followers already.
+    follow: func(camera: u8) -> result<followed, error>;
 }

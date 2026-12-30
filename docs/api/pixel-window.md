@@ -76,5 +76,5 @@ These are QEMU and host results, on the configurations those runs name (MC-12.1)
 
 ## What it does not do yet
 
-- **The camera path is not checked in QEMU.** The camera path is the same `video.wit` reading that `camera` does, and `camera` is checked against the gateway's synthetic source. Whether a second client can read the same camera without opening it again is [205-APP-0195](../../issues/205-APP-0195-the-native-recorders-integration-checks.md)'s question.
+- **The camera path is not checked in QEMU.** The camera path is the same `video.wit` reading that `camera` does, and `camera` is checked against the gateway's synthetic source. A second client reads the same camera without opening it again through `video.wit` 1.3 `follow` ([205-DRV-0166](../../issues/205-DRV-0166-a-second-reader-of-one-camera.md)); the check with two programs is [205-APP-0195](../../issues/205-APP-0195-the-native-recorders-integration-checks.md)'s.
 - **No damage rectangles.** Every refresh redraws the whole view and says so (`Surface::changed(None)`). A port that moves only a small part of the picture can name the rectangle instead.
