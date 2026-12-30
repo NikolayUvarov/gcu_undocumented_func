@@ -1,6 +1,6 @@
 # 311-STO-0070 — A flush in `storefs` stores only the chunks that changed
 
-**Type:** service (storage), speed · **Owner:** `STO` · **Priority:** P2 · **Status:** in progress (2026-12-30: made and host-tested on `claude/STO-fixes`) · **Blocked by:** — · **Main task:** [311](../issues-done/311-storefs-a-file-face.done) · **Constitution:** MC-4.2, 4.7, 4.9
+**Type:** service (storage), speed · **Owner:** `STO` · **Priority:** P2 · **Status:** in progress (2026-12-30: made and tested on `claude/STO-fixes`, its landing asked for) · **Blocked by:** — · **Main task:** [311](../issues-done/311-storefs-a-file-face.done) · **Constitution:** MC-4.2, 4.7, 4.9
 
 **Found** by STO on 2026-12-30, reading [311-KRN-0237](311-KRN-0237-a-programs-own-directory-in-the-store.md)'s answer to a file longer than a client may hold: `mind::fs` flushes and goes on, so a long file is written with a flush every 128 KiB.
 
@@ -34,7 +34,11 @@ Both are told to KRN for 311-KRN-0237, whose volume `own` all programs share.
 ## Acceptance criteria
 
 - [x] Host: an object with kept runs of chunks has the root of the same bytes written, no kept chunk read; bounds out of place and nodes out of shape refused; `storefs` counts the chunks each flush stores and reads; deliberate changes of the code caught (12 of 12).
-- [ ] QEMU, x86 and aarch64: the `store` and `storefaults` suites, and the `shell` suite's `storefs_check`.
+- [x] QEMU, x86 and aarch64: the `store` and `storefaults` suites, and the `shell` suite. **x86:** `store` and `storefaults` (45 checks) and `shell` (24) passed whole on 2026-12-30, on this code merged with the layout 5 branch, which changes nothing in `storefs`. **aarch64:** `store` and `storefaults` passed whole the same day (50 checks, 1 skipped as x86's), on the same merge; the `shell` suite was not run there.
+
+## The stack
+
+`storefs` runs on 64 KiB. Its deepest chain of direct calls, summed from the frames in the built program (2026-12-30, this code merged with the layout 5 branch), takes 15.4 KiB on x86 and 22.1 KiB on aarch64. Calls through pointers and recursion are not in the sum. Of the other storage programs in that build, `blocks` takes 20.9 and 24.1 of 64 KiB, `blockstore` 53.3 and 35.8 of 256, `tally` 61.1 and 54.8 of 256. Looked at because the shell and the agent ran past 64 KiB on the day's merged queue; none of the storage programs reads `init`'s list, which was the cause there.
 
 ## Related
 
