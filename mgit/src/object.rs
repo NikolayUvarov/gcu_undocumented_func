@@ -4,7 +4,7 @@
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
-use crate::sha1::{git_hash, ObjectId, ObjectKind, DIGEST};
+use crate::sha1::{git_hash_checked, CollisionInfo, ObjectId, ObjectKind, DIGEST};
 
 /// Mode constants in Git tree entries (octal).
 pub const MODE_DIR: u32 = 0o040000;
@@ -25,6 +25,7 @@ pub enum Error {
     DuplicateEntry(String),
     MalformedLoose,
     HashMismatch { expected: ObjectId, actual: ObjectId },
+    Sha1Collision(CollisionInfo),
 }
 
 /// Parsed Git commit header fields needed for checkout and history inspection.
@@ -185,7 +186,7 @@ pub fn decode_loose(raw: &[u8], expected: ObjectId) -> Result<(ObjectKind, &[u8]
     if body.len() != len {
         return Err(Error::MalformedLoose);
     }
-    let actual = git_hash(kind, body);
+    let actual = git_hash_checked(kind, body).map_err(Error::Sha1Collision)?;
     if actual != expected {
         return Err(Error::HashMismatch { expected, actual });
     }

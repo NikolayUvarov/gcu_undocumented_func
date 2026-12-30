@@ -38,3 +38,26 @@ the preceding result. Its SHA-256 is
 See the [test branch observations](https://github.com/NikolayUvarov/gcu_undocumented_func/blob/de96b1d9f25e104d716d80843d5e8e49d6f2825b/docs/boards/poco-c40-wifi.md#b141-and-a142-on-sd56-paired-tls-handovers-2026-12-25-utc).
 This test did not interrupt the AP or physically remove the cable.
 A wireless update of B119 does not establish that path on A142.
+
+## A142 source checks and agent journal failure, 2026-12-26 UTC
+
+The host operator at 057fd1fda replayed B119's Wi-Fi trial, the USB
+trial boots of B141 and A142 and all 24 before, wireless and restored
+snapshots of their four relay pauses. Each snapshot passed for its
+observed route and failed for the opposite one. These are replays.
+
+| UTC | Same handset, A142, relay running |
+|---|---|
+| 09:46:59 | Effector returned a 353,005 byte ring spanning 23703.781–53014.669 s. Boot ID present, initial slot and route data gone. SHA-256 `b6abb8e78f1ebefe7295697b66b8ae3d3c2cf10349d27b1b6075703d561b5a33`. |
+| 09:52:10 and 09:52:37 | Two preflight ring requests failed with `io`, then `journal`. Neither produced an artifact. The endpoint was online and ready. |
+| 09:53:42 | A separate `health_check` returned unhealthy, exit 1, `journal`, step `REWRITE: Replace(OpenNew, Io)`. The SHA-256 of the result as sorted compact JSON with ASCII escapes was `27a98562d3c135cccad560c45b3d7be3550144ca1daed4c856d86b035df4c845`. |
+| 09:55:46 | Owner-enabled `exec reboot` completed. The boot ID changed. The typed reboot was not tested during this failure. |
+| 09:57:37 | Health succeeded. A fresh USB preflight for A to 143 accepted confirmed A142, remote update and card 0. Both radio keys and a card 2 address were logged. No upload or install. Ring through 67.571 s, SHA-256 `3c77c28513e8447995c594515aec2854ba9ca88eb701c7bdffa84b4b52211783`. |
+
+In the paired agent at 709ef2324, `JournalFiles::write_new` in
+`effector/src/main.rs` opens `journal.new` before removing the old journal.
+This identifies the failed operation. The cause of the I/O error is unknown.
+The separate block store reported 3,826 blocks, 261,446 of 262,144 sectors,
+CORRUPT=5 and DAMAGED=9. The last two counters match the previous
+[observations](poco-c40-retention.md). No scrub or pin removal was performed.
+Reported to EFF and STO as 06163d102 and 3e26eb601 on internal-dev-messages.

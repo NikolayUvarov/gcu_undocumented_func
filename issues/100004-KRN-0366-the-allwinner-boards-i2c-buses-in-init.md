@@ -98,6 +98,10 @@ MOB asked these in `KRN/2026-12-13T0743Z-MOB-i2c-on-the-board-fast-test-and-the-
   - power off from the shell works with the service running.
 - [ ] On the H5, after a U-Boot with `i2c0` enabled: the service starts on TWI0, and its scan of the empty header is logged. A compile or Linux's driver is not evidence for any of these (MC-12.1).
 
+## Progress (2026-12-30): the H5's part
+
+MOB, boots 117 and 118 of 2026-12-29 on release 202612291559 (77b510159993): with TWI0 `disabled` in the tree `init` refused it in one line. With a tree in RAM that enables only `i2c0`, `sunxi_i2c` found both lines high, set 100 kHz from 24 MHz, and scanned 0x08 to 0x77 in 13,770 us on an empty header: no device answered. Wi-Fi and Effector came back. The board's installed tree still has the node `disabled`. Evidence: [hwdocs/gy-521.md](../hwdocs/gy-521.md) and the board's profile, `docs/profile/aarch64-orangepi-zero-plus2/evidence.md`.
+
 ## Related
 
 - [100004-MOB-0006](100004-MOB-0006-i2c-and-the-h5s-sensors.md): the bus service and `idl/i2c.wit` 1.0. [100004-MOB-0007](100004-MOB-0007-the-axp313a-pmic.md): the AXP313A client.

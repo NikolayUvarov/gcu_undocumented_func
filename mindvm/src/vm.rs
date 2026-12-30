@@ -848,7 +848,7 @@ impl VmInstance {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn invoke_host_import<FS: HostFsBackend, NET: HostNetBackend, ST: checkpoint::Store>(
+    pub(crate) fn invoke_host_import<FS: HostFsBackend, NET: HostNetBackend, ST: checkpoint::Store>(
         &mut self,
         op: HostImportOp,
         args: &[u64],

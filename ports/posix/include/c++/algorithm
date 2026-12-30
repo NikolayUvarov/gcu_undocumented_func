@@ -1,0 +1,327 @@
+#ifndef _MIND_POSIX_CXX_ALGORITHM
+#define _MIND_POSIX_CXX_ALGORITHM
+
+#include <cstddef>
+#include <functional>
+#include <initializer_list>
+#include <iterator>
+#include <utility>
+
+namespace std {
+
+template <class T>
+constexpr const T &min(const T &a, const T &b) { return (b < a) ? b : a; }
+
+template <class T, class Compare>
+constexpr const T &min(const T &a, const T &b, Compare comp) { return comp(b, a) ? b : a; }
+
+template <class T>
+constexpr T min(initializer_list<T> ilist) {
+    auto it = ilist.begin();
+    T best = *it++;
+    for (; it != ilist.end(); ++it) {
+        if (*it < best) best = *it;
+    }
+    return best;
+}
+
+template <class T>
+constexpr const T &max(const T &a, const T &b) { return (a < b) ? b : a; }
+
+template <class T, class Compare>
+constexpr const T &max(const T &a, const T &b, Compare comp) { return comp(a, b) ? b : a; }
+
+template <class T>
+constexpr T max(initializer_list<T> ilist) {
+    auto it = ilist.begin();
+    T best = *it++;
+    for (; it != ilist.end(); ++it) {
+        if (best < *it) best = *it;
+    }
+    return best;
+}
+
+template <class T>
+constexpr const T &clamp(const T &v, const T &lo, const T &hi) {
+    return (v < lo) ? lo : ((hi < v) ? hi : v);
+}
+
+template <class ForwardIt, class T>
+constexpr void fill(ForwardIt first, ForwardIt last, const T &value) {
+    for (; first != last; ++first) *first = value;
+}
+
+template <class OutputIt, class Size, class T>
+constexpr OutputIt fill_n(OutputIt first, Size count, const T &value) {
+    for (Size i = 0; i < count; ++i) *first++ = value;
+    return first;
+}
+
+template <class InputIt, class OutputIt>
+constexpr OutputIt copy(InputIt first, InputIt last, OutputIt d_first) {
+    for (; first != last; ++first) *d_first++ = *first;
+    return d_first;
+}
+
+template <class InputIt, class OutputIt, class UnaryPred>
+constexpr OutputIt copy_if(InputIt first, InputIt last, OutputIt d_first, UnaryPred pred) {
+    for (; first != last; ++first) {
+        if (pred(*first)) *d_first++ = *first;
+    }
+    return d_first;
+}
+
+template <class InputIt, class OutputIt>
+constexpr OutputIt move(InputIt first, InputIt last, OutputIt d_first) {
+    for (; first != last; ++first) *d_first++ = std::move(*first);
+    return d_first;
+}
+
+template <class InputIt, class OutputIt, class UnaryOp>
+constexpr OutputIt transform(InputIt first, InputIt last, OutputIt d_first, UnaryOp op) {
+    for (; first != last; ++first) *d_first++ = op(*first);
+    return d_first;
+}
+
+template <class InputIt, class T>
+constexpr InputIt find(InputIt first, InputIt last, const T &value) {
+    for (; first != last; ++first) {
+        if (*first == value) return first;
+    }
+    return last;
+}
+
+template <class InputIt, class UnaryPred>
+constexpr InputIt find_if(InputIt first, InputIt last, UnaryPred p) {
+    for (; first != last; ++first) {
+        if (p(*first)) return first;
+    }
+    return last;
+}
+
+template <class InputIt, class UnaryPred>
+constexpr InputIt find_if_not(InputIt first, InputIt last, UnaryPred q) {
+    for (; first != last; ++first) {
+        if (!q(*first)) return first;
+    }
+    return last;
+}
+
+template <class InputIt, class T>
+constexpr typename iterator_traits<InputIt>::difference_type count(InputIt first, InputIt last, const T &value) {
+    typename iterator_traits<InputIt>::difference_type ret = 0;
+    for (; first != last; ++first) {
+        if (*first == value) ++ret;
+    }
+    return ret;
+}
+
+template <class InputIt, class UnaryPred>
+constexpr typename iterator_traits<InputIt>::difference_type count_if(InputIt first, InputIt last, UnaryPred p) {
+    typename iterator_traits<InputIt>::difference_type ret = 0;
+    for (; first != last; ++first) {
+        if (p(*first)) ++ret;
+    }
+    return ret;
+}
+
+template <class InputIt, class UnaryPred>
+constexpr bool all_of(InputIt first, InputIt last, UnaryPred p) {
+    return find_if_not(first, last, p) == last;
+}
+
+template <class InputIt, class UnaryPred>
+constexpr bool any_of(InputIt first, InputIt last, UnaryPred p) {
+    return find_if(first, last, p) != last;
+}
+
+template <class InputIt, class UnaryPred>
+constexpr bool none_of(InputIt first, InputIt last, UnaryPred p) {
+    return find_if(first, last, p) == last;
+}
+
+template <class InputIt, class UnaryFunc>
+constexpr UnaryFunc for_each(InputIt first, InputIt last, UnaryFunc f) {
+    for (; first != last; ++first) f(*first);
+    return f;
+}
+
+template <class InputIt1, class InputIt2>
+constexpr bool equal(InputIt1 first1, InputIt1 last1, InputIt2 first2) {
+    for (; first1 != last1; ++first1, ++first2) {
+        if (!(*first1 == *first2)) return false;
+    }
+    return true;
+}
+
+template <class InputIt1, class InputIt2>
+constexpr bool equal(InputIt1 first1, InputIt1 last1, InputIt2 first2, InputIt2 last2) {
+    for (; first1 != last1 && first2 != last2; ++first1, ++first2) {
+        if (!(*first1 == *first2)) return false;
+    }
+    return first1 == last1 && first2 == last2;
+}
+
+template <class InputIt1, class InputIt2>
+constexpr bool lexicographical_compare(InputIt1 first1, InputIt1 last1, InputIt2 first2, InputIt2 last2) {
+    for (; first1 != last1 && first2 != last2; ++first1, ++first2) {
+        if (*first1 < *first2) return true;
+        if (*first2 < *first1) return false;
+    }
+    return (first1 == last1) && (first2 != last2);
+}
+
+template <class BidirIt>
+constexpr void reverse(BidirIt first, BidirIt last) {
+    while (first != last && first != --last) {
+        std::swap(*first++, *last);
+    }
+}
+
+template <class ForwardIt, class T>
+constexpr ForwardIt remove(ForwardIt first, ForwardIt last, const T &value) {
+    first = std::find(first, last, value);
+    if (first != last) {
+        for (ForwardIt i = first; ++i != last;) {
+            if (!(*i == value)) *first++ = std::move(*i);
+        }
+    }
+    return first;
+}
+
+template <class ForwardIt, class UnaryPred>
+constexpr ForwardIt remove_if(ForwardIt first, ForwardIt last, UnaryPred p) {
+    first = std::find_if(first, last, p);
+    if (first != last) {
+        for (ForwardIt i = first; ++i != last;) {
+            if (!p(*i)) *first++ = std::move(*i);
+        }
+    }
+    return first;
+}
+
+template <class ForwardIt>
+constexpr ForwardIt unique(ForwardIt first, ForwardIt last) {
+    if (first == last) return last;
+    ForwardIt result = first;
+    while (++first != last) {
+        if (!(*result == *first) && ++result != first) {
+            *result = std::move(*first);
+        }
+    }
+    return ++result;
+}
+
+template <class ForwardIt, class T, class Compare = less<>>
+constexpr ForwardIt lower_bound(ForwardIt first, ForwardIt last, const T &value, Compare comp = Compare{}) {
+    auto count = std::distance(first, last);
+    while (count > 0) {
+        auto step = count / 2;
+        ForwardIt it = std::next(first, step);
+        if (comp(*it, value)) {
+            first = ++it;
+            count -= step + 1;
+        } else {
+            count = step;
+        }
+    }
+    return first;
+}
+
+template <class ForwardIt, class T, class Compare = less<>>
+constexpr ForwardIt upper_bound(ForwardIt first, ForwardIt last, const T &value, Compare comp = Compare{}) {
+    auto count = std::distance(first, last);
+    while (count > 0) {
+        auto step = count / 2;
+        ForwardIt it = std::next(first, step);
+        if (!comp(value, *it)) {
+            first = ++it;
+            count -= step + 1;
+        } else {
+            count = step;
+        }
+    }
+    return first;
+}
+
+template <class ForwardIt, class T, class Compare = less<>>
+constexpr bool binary_search(ForwardIt first, ForwardIt last, const T &value, Compare comp = Compare{}) {
+    first = std::lower_bound(first, last, value, comp);
+    return (first != last) && !comp(value, *first);
+}
+
+/* Deterministic O(N log N) in-place heapsort (zero recursion stack risk on freestanding stacks). */
+template <class RandomIt, class Compare = less<>>
+constexpr void sort(RandomIt first, RandomIt last, Compare comp = Compare{}) {
+    auto n = last - first;
+    if (n < 2) return;
+    auto sift_down = [&](decltype(n) root, decltype(n) end) {
+        for (;;) {
+            auto left = 2 * root + 1;
+            if (left >= end) break;
+            auto best = root;
+            if (comp(first[best], first[left])) best = left;
+            auto right = left + 1;
+            if (right < end && comp(first[best], first[right])) best = right;
+            if (best == root) break;
+            std::swap(first[root], first[best]);
+            root = best;
+        }
+    };
+    for (auto start = n / 2; start > 0; --start) {
+        sift_down(start - 1, n);
+    }
+    for (auto end = n - 1; end > 0; --end) {
+        std::swap(first[0], first[end]);
+        sift_down(0, end);
+    }
+}
+
+template <class RandomIt, class Compare = less<>>
+constexpr void stable_sort(RandomIt first, RandomIt last, Compare comp = Compare{}) {
+    auto n = last - first;
+    for (decltype(n) i = 1; i < n; ++i) {
+        auto key = std::move(first[i]);
+        auto j = i;
+        while (j > 0 && comp(key, first[j - 1])) {
+            first[j] = std::move(first[j - 1]);
+            --j;
+        }
+        first[j] = std::move(key);
+    }
+}
+
+namespace ranges {
+template <class R, class Compare = less<>>
+constexpr void sort(R &&r, Compare comp = Compare{}) {
+    std::sort(std::begin(r), std::end(r), comp);
+}
+template <class R, class T>
+constexpr auto find(R &&r, const T &value) {
+    return std::find(std::begin(r), std::end(r), value);
+}
+template <class R, class Pred>
+constexpr auto find_if(R &&r, Pred p) {
+    return std::find_if(std::begin(r), std::end(r), p);
+}
+template <class R, class Pred>
+constexpr bool any_of(R &&r, Pred p) {
+    return std::any_of(std::begin(r), std::end(r), p);
+}
+template <class R, class Pred>
+constexpr bool all_of(R &&r, Pred p) {
+    return std::all_of(std::begin(r), std::end(r), p);
+}
+template <class R, class Pred>
+constexpr bool none_of(R &&r, Pred p) {
+    return std::none_of(std::begin(r), std::end(r), p);
+}
+template <class R, class Func>
+constexpr Func for_each(R &&r, Func f) {
+    return std::for_each(std::begin(r), std::end(r), f);
+}
+} // namespace ranges
+
+} // namespace std
+
+#endif

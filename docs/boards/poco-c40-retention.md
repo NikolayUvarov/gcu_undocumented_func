@@ -169,3 +169,37 @@ The cause of the earlier record loss remains unknown.
   `4b13dfc00d589d7201ca4bdb1d98928d2cecbccf58932a94deee2334273ed0ee`
 - Private trial ring SHA-256
   `f0cd10e40f65279bf2862c0426c709eacc33a8a1d9d34e2e35a746bf130fc6c8`
+
+## A reuse near the medium's end on a fixture, 2026-12-30 (STO)
+
+`tests/blockstore_host.rs` for
+[100005-STO-0066](../../issues-done/100005-STO-0066-a-mount-says-where-it-found-damage.done),
+on a memory medium of 210 sectors that keeps a sector whole or not at
+all. Two releases of 40,000 bytes are pinned, the first is let go, and
+a third takes the room a collection makes.
+
+| What happens | What the next mount finds |
+|---|---|
+| The machine stops at any of 38 writes and flushes, the interrupted write torn at five places (190 stops) | One record not whole at most, no damaged sector, every acknowledged pin whole |
+| One of its 18 writes is lost after 0, 1, 2, 14, 31 or 32 sectors, though the medium answered that it was done (108 cases) | One place at most: a record not whole (13 cases) or sectors of no record (8). In 3 cases no place at all, though the acknowledged pin's release lacks a block. In 1 the pin itself was refused |
+
+The same with the updater's own trees on a medium in pieces: 6144
+sectors, 60 updates one after another with 40 files each, two thirds of
+them new every time, up to 89 blank runs between records, 24 to 30
+collections. No mount found damage and both pinned releases read back
+byte for byte. With 20 updates cut at a write, one record not whole at
+most. A fragmented directory graph alone does not give 5 / 9 either.
+
+So A128 to B129, which went from 0 / 0 to 5 / 9, is not what one stop
+leaves. It is several writes answered as done and not kept, or a medium
+that changed what it held. The fixture does not tell which, and it is
+not the card.
+
+The card's driver would not notice the first: after a write it reads no
+status in which the card reports a failed program
+([knowledge/62](../../knowledge/62-an-sd-cards-status-after-a-write.md)).
+This is read from the code. That it happened here is not shown.
+
+With 100005-STO-0066 a mount that finds damage logs the first 16 places
+and each pin or name that lacks a block, read-only. It has not run on
+the POCO.

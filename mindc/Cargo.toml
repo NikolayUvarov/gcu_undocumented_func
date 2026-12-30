@@ -1,0 +1,18 @@
+[package]
+name = "mindc"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/NikolayUvarov/gcu_undocumented_func"
+
+[[bin]]
+name = "mindc"
+path = "src/main.rs"
+
+[dependencies]
+libmind = { path = "../libmind", features = ["alloc"] }
+mindvm = { path = "../mindvm", default-features = true }
+
+[profile.release]
+panic = "abort"
+opt-level = 3

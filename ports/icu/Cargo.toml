@@ -1,0 +1,13 @@
+[package]
+name = "mind_icu"
+version = "75.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+
+[lib]
+name = "icuuc"
+crate-type = ["staticlib"]
+
+[profile.release]
+panic = "abort"
+opt-level = 2
