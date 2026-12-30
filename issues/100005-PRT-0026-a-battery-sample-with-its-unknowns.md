@@ -32,7 +32,7 @@ sample: func() -> result<reading, error>;
 ## Acceptance criteria
 
 - [ ] Host tests for both services: an unknown supply, a failed read, a reading grown old, the same identity on repeated calls and a new one after the next read.
-- [ ] `scripts/mind_idl.py` regenerates the bindings, and the IDL fuzzer passes.
+- [x] `scripts/mind_idl.py` regenerates the bindings, and the IDL fuzzer passes.
 - [ ] `wm` shows nothing for `unavailable`, and no charging mark for `unknown`.
 - [ ] On the POCO C40 and the MacBook Pro.
 
@@ -49,3 +49,8 @@ are independent supply evidence. Discharge status alone is insufficient.
 Registration of the three new types was missing from the exhaustive
 test at cd65c0fff. MOB notified ASR in e788c2b8c and added all three.
 Hardware checks are pending.
+
+[Host checks and remaining hardware checks](../docs/boards/poco-c40-gauge.md#reruns-and-production-changes-2026-12-30).
+
+ASR accepted the three added type registrations in 32cb49fab. The
+default fuzzer, including the new types, passed at 01c9b2daf.
