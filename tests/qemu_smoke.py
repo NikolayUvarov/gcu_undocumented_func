@@ -21944,11 +21944,16 @@ def packages_check(args):
             vm.expect("[WM] READY", timeout=180)
             keys("alt-r", *({" ": "spc", "/": "slash", ".": "dot"}.get(c, c) for c in "fm data/pk/hello.mapp"), "ret")
             vm.logged("[WM] STARTED fm PID", since, timeout=40)
+            shown("hello.mapp")
+            # Each window gets the whole screen: aarch64's 100 columns give one of two 48, too few for fm's names and the question.
+            keys("alt-f")
             shown("hello.mapp", "docs")
             time.sleep(1)
             for answer, told in (("n", 'THE SHELL DECLINED "run /data/pk/hello.mapp --tui"'), ("y", 'THE SHELL RAN "run /data/pk/hello.mapp --tui"')):
                 since = len(vm.log)
                 keys("ret")
+                shown("RUN IT? (Y/N)")
+                keys("alt-f")
                 shown("run /data/pk/hello.mapp --tui    (ASKED BY PID", "RUN IT? (Y/N)")
                 keys(answer)
                 vm.logged(told, since, timeout=40)
