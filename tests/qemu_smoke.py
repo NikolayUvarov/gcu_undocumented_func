@@ -9536,6 +9536,48 @@ def modes_lifecycle_check(args):
           "reboots keep the development mode, and a safe start with the maintenance mode on starts both", flush=True)
 
 
+MICROPHONE_MARK = bytes((0xF0, 0x80, 0x20))
+
+
+def microphone_mark_check(vm):
+    """205-KRN-0429: tests/gateway_stub in audio_gw's place too. The compositor's client that init gives audio_gw lights the
+    microphone mark for 8 s, leaves it for 5 s, and so on, and is refused the screen's copy, its size and the other
+    marks. While the viewer in front draws page after page over the whole screen, the mark stays while it is lit, on
+    the framebuffer (QEMU's screendump), and is gone while it is not."""
+    log = vm.service_logs("audio_gw", "[MICROPHONE-STUB] MARK LIT")
+    require(log, "[MICROPHONE-STUB] CAPTURE REFUSED, CAMERA REFUSED, REMOTE REFUSED, MODE REFUSED")
+    require(log, "[MICROPHONE-STUB] MARK LIT 16 OF 16")
+    vm.send("view docs/notes.txt\n")
+    vm.expect("[VIEW] TOP 0x0")
+    lit, unlit, turns, last, deadline = set(), set(), 0, None, time.monotonic() + 120
+    down = True
+    while (len(lit) < 3 or len(unlit) < 3 or turns < 2) and time.monotonic() < deadline:
+        vm.send_bytes(b"\x1b[6~" if down else b"\x1b[5~")
+        down = not down
+        time.sleep(.3)
+        _, size, _, screen = vm.screenshot().split(b"\n", 3)
+        vm.serial(enter=False)
+        width = int(size.split()[0])
+        at = lambda dx, dy: screen[((18 + dy) * width + width - 120 + dx) * 3:][:3]
+        # The capsule, its cradle, the stand and the foot; the gap between capsule and cradle is the program's.
+        shape = [at(*p) == MICROPHONE_MARK for p in ((0, 0), (0, -6), (4, 0), (-4, 0), (0, 5), (3, 6))]
+        assert at(3, 0) != MICROPHONE_MARK and all(shape) in (True, any(shape)), (shape, at(3, 0))
+        page = hash(screen[width * 3 * 32:])
+        (lit if all(shape) else unlit).add(page)
+        turns += last is not None and last != all(shape)
+        last = all(shape)
+    vm.send_bytes(b"\x1b")
+    vm.expect("EXITED. SHELL RESUMED.")
+    time.sleep(.2); vm.collect(); vm.output = ""
+    # Pages of the viewer that differ from each other, so the program drew under the mark while it was lit.
+    assert len(lit) >= 2 and len(unlit) >= 2 and turns >= 2, (len(lit), len(unlit), turns, vm.service_logs("compositor")[-1500:])
+    marks = vm.command("dmesg -s compositor", raw=True)
+    for line in (r"\[COMPOSITOR\] MICROPHONE MARK ON: PID \d+", r"\[COMPOSITOR\] MICROPHONE MARK OFF",
+                 r"\[COMPOSITOR\] REFUSED: PID \d+ \(BADGE 6\) MAY ONLY LIGHT THE MICROPHONE MARK \(MC-3\.1\)",
+                 r"\[COMPOSITOR\] REFUSED: PID \d+ \(BADGE 2\) HAS NO MICROPHONE MARK \(MC-3\.1\)"):
+        assert re.search(line, marks), (line, marks[-2500:])
+
+
 def gateway_stub_check(args):
     """750-KRN-0121, 0120: tests/gateway_stub in effector_gw's place, in the development mode, under GATEWAY_POLICY. init's
     client badged BADGE_NAMED restarts sysmon, which the policy names, and nothing else: not a stop or a run of it, not
@@ -9546,7 +9588,11 @@ def gateway_stub_check(args):
     development mode with the scope's files kept."""
     with tempfile.TemporaryDirectory(prefix="smoke-gateway-", dir=ROOT / IMAGE) as temp:
         extra = {"data/mode.conf": b"development\n", "data/effector/policy": GATEWAY_POLICY, "data/inbox/reboot-now": b"1\n"}
-        image, _, _ = raw_fat_image(Path(temp), replace={"effector_gw.elf": args.gateway_elf}, extra=extra)
+        # audio_gw's place too where that service starts: not on aarch64's virt, which has no sound device (205-KRN-0429).
+        places = ["effector_gw.elf"] + (["audio_gw.elf"] if args.arch == "x86_64" else [])
+        if args.arch == "x86_64":
+            extra["docs/notes.txt"] = NOTES.encode()
+        image, _, _ = raw_fat_image(Path(temp), replace={place: args.gateway_elf for place in places}, extra=extra)
         vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, extra=["-cpu", "max" if args.arch == "aarch64" else "qemu64,+rdrand"])
         try:
             def stub(line, timeout=60):
@@ -9562,6 +9608,7 @@ def gateway_stub_check(args):
             stub("[GATEWAY-STUB] SCOPE START 1: KEPT OK, WRITE OK, RENAME OK, READ BACK OK, OUTSIDE REFUSED, RENAME OUT REFUSED")
             stub("[GATEWAY-STUB] APPS SCOPE: WRITE OK, READ BACK OK, REMOVE OK, OUTSIDE REFUSED")  # 750-KRN-0169
             stub("[GATEWAY-STUB] REBOOT DENIED")  # the policy has no `reboot on` (750-KRN-0154)
+            stub("[GATEWAY-STUB] MICROPHONE MARK DENIED")  # only audio_gw's client lights it (205-KRN-0429)
             stub("[GATEWAY-STUB] LINK CONSOLE OFF")  # no link-console in data/mode.conf (800-KRN-0155)
             refusals = vm.command("dmesg -s init", raw=True, timeout=60)
             for line in (r"RESTART REFUSED: PID \d+ \(BADGE 6\) MAY NOT RESTART logd: NOT IN THE OWNER'S POLICY \(MC-3\.4\)",
@@ -9600,6 +9647,8 @@ def gateway_stub_check(args):
             for line in ("[COMPOSITOR] REMOTE MARK Effector: Changing", "[COMPOSITOR] REMOTE MARK Effector: Reading",
                          "[COMPOSITOR] REMOTE MARK Effector: Unconnected", "[COMPOSITOR] REMOTE MARK Effector: OFF"):
                 require(marks, line)
+            if args.arch == "x86_64":
+                microphone_mark_check(vm)
             files = vm.command("dmesg -s vfs_server", raw=True)
             scopes = re.findall(r"\[VFS\] SCOPE (0x[0-9a-f]+) FOR :/inbox \(WRITABLE\)", files)
             assert len(scopes) >= 2 and scopes[0] != scopes[-1], files[-2000:]
@@ -9655,7 +9704,9 @@ def gateway_stub_check(args):
           "its scope of data/apps/ writes and reads back there and refuses a name outside, the owner's policy too (750-KRN-0169); "
           "its reboot is refused without `reboot on` and served with it, the machine coming back in the same mode; init "
           "answers whether the link's console is on, which needs `dev` in link.conf, and keeps the word when a mode is set (800-KRN-0155); "
-          "the gateway lights the Effector agent's mark red, yellow and grey, and it goes 3 s after the last call (800-KRN-0156)", flush=True)
+          "the gateway lights the Effector agent's mark red, yellow and grey, and it goes 3 s after the last call (800-KRN-0156)"
+          + ("; the client init gives audio_gw lights the microphone mark, which stays over a program that draws page after page, goes "
+             "1.5 s after the last call, and gets nothing else of the compositor; no other client lights it (205-KRN-0429)" if args.arch == "x86_64" else ""), flush=True)
 
 
 def installed_apps_check(args):

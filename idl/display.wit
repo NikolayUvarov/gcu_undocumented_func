@@ -4,12 +4,13 @@
 /// a display driver offers it a second screen, which it mirrors the first screen into (1.3, 213-KRN-0272), kept in shape or
 /// stretched as the shell chooses (1.4, 213-KRN-0273), and a third screen through a second client (1.5, 213-KRN-0285);
 /// a driver that scans the first screen from buffers it flips at vertical blank takes its frames (1.6, 100004-KRN-0323);
-/// the screens stand side by side on one desk, which the task in front may draw across all of them (1.7, 177-KRN-0274).
-package mind:display@1.7.0;
+/// the screens stand side by side on one desk, which the task in front may draw across all of them (1.7, 177-KRN-0274);
+/// the audio gateway lights the microphone mark while a program captures sound (1.8, 205-KRN-0429).
+package mind:display@1.8.0;
 
 interface display {
     /// Why a capture failed: no task has a screen in front yet, or there is no memory for the copy; `denied`: a
-    /// `remote` from a client with no mark of its own (1.2), or a driver screen from a client not badged
+    /// `remote` or a `microphone` from a client with no such mark of its own (1.2, 1.8), or a driver screen from a client not badged
     /// `BADGE_SCREEN` (1.3) or `BADGE_THIRD_SCREEN` (1.5), or a fit from a client with a badge (1.4); `bad-screen`: a second screen whose shape the lent
     /// pixels do not hold, or whose format or size the compositor does not draw (1.3). `no-screen` also answers `mirror`
     /// while no second screen is offered (1.4).
@@ -126,4 +127,11 @@ interface display {
     desk-drawn: func(x: u16, y: u16, width: u16, height: u16) -> result<_, desk-error>;
     /// The lent desk is let go: the screens mirror the first again, and the compositor unmaps it before it answers.
     desk-gone: func() -> result<_, desk-error>;
+
+    /// A capture of sound is open: the compositor shows the microphone mark for 1.5 s after the last call, on every screen
+    /// and over a lent desk (1.8, 205-KRN-0429). The audio gateway, badged `BADGE_MICROPHONE` by init (`mind::display`),
+    /// calls it while any capture is open, as the video gateway calls `camera`; nothing turns the mark off sooner. Other
+    /// clients get `denied`, so a lit mark means what it says; and the audio gateway's client is refused every other call,
+    /// so it does not see the screen (MC-3.1).
+    microphone: func() -> result<_, error>;
 }

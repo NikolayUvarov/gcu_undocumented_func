@@ -14,7 +14,7 @@ Every program holds `audio_gw`'s client, the loader's standard grant in `SLOT_AU
 2. **The audio badges are bits.** The shell needs two rights in one slot: the levels' (1) and the capture's (4). `audio_gw` now tests the bit, not the whole badge.
 3. **One check for every back end.** It is made before the request reaches a device, so HD Audio, AC'97, USB Audio and the H5's and A733's codecs cannot differ.
 4. **An owner that ended keeps no microphone.** Its capture is closed within 500 ms. Before, `audio_gw` looked at the owner only when another program called it, so a killed recorder's capture could run on.
-5. **The mark's heartbeat:** `display.wit` 1.8 `microphone` every 500 ms while a capture has an owner, once KRN has the call.
+5. **The mark's heartbeat:** `display.wit` 1.8 `microphone` while a capture has an owner: before the next request is served, so before a program reads any sound, then every 500 ms. A compositor that does not answer holds the gateway for 100 ms at most, less than the 341 ms of the capture's DMA ring. Without a compositor the slot is empty, and nothing waits.
 
 ## Acceptance criteria
 
@@ -26,7 +26,7 @@ Every program holds `audio_gw`'s client, the loader's standard grant in `SLOT_AU
 
 ## Progress
 
-**2026-12-30.** Points 1 to 4 are written. Not landed alone: without 205-KRN-0429's grants every recorder would be refused.
+**2026-12-30.** Points 1 to 5 are written, over KRN's mark (ecd908f48). The `audio` suite reads the compositor's lines about the mark once KRN's grants let a program record. Not landed alone: without 205-KRN-0429's grants every recorder would be refused.
 
 ## Related
 
