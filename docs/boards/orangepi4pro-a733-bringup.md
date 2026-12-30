@@ -1147,13 +1147,20 @@ This is the procedure the A733 sessions used on 2026-12-16, under the maintainer
 
 ### The round of 2026-12-30: `main` on the board
 
-Four Live boots, each a one-shot from Ubuntu, on trial (`--trial`, slot A, one try), with four time servers and the Live policy. No cable: the logs are MIND's ring through Effector's `collect_logs`. They hold the site's network names, so they stay private on LEG9 (`~/.local/share/mind-bench/a733-round1230/`). The firmware is the board's own chain above. Everything here is evidence for this board and these builds only (MC-12.1).
+Eleven Live boots, each a one-shot from Ubuntu, on trial (`--trial`, slot A, one try), with four time servers and the Live policy. Ten left a log; W's boot ended before its log was read, so it is evidence of nothing, and W2 is the same build with a pause at the end. No cable: the logs are MIND's ring through Effector's `collect_logs`. They hold the site's network names, so they stay private on LEG9 (`~/.local/share/mind-bench/a733-round1230/`). The firmware is the board's own chain above. Everything here is evidence for this board and these builds only (MC-12.1).
 
 | Image | Bench tree | What it adds to `main` 87ea347ca | Went (UTC) | Ring's SHA-256 |
 |---|---|---|---|---|
 | M | `b8db2e7d1` | 100005-DRV-0162, 205-DRV-0163 | 09:57 | `230dedbc994883842d8d0bf3266b7e232246bb09a78773f776657c4c0d9a4418` |
 | S | `28f6e304e` | M, `init`'s part of 205-KRN-0449; bench only: a run mark put by the loader, one foreign address asked by `rtc` | 10:26 | `b9c2090ed5e3db3ac95732f1cd1b171460ef309592fdc3cd202debf5f1c6ec28` |
 | T | `28f6e304e` | S's build; bench only: R_TWI2 marked `fail` in the loader's copy of the tree; `default card 2` in `netpolicy.txt` | 10:55 | `3884633715c8eb20ae445c40c6d18fc1cba4358e7fa6287f4e8f8c74eb6706c6` |
+| U | `98337e3b2` | the NPU's service from `main`; bench only: its whole check at each start | 11:22 | `fd94ac5c94f9471941b917b62a052330fc8e67da965a1bc06cf79c17768bf1f2` |
+| V | `c02abeaa9` | U, 178-KRN-0341's restart; `video_gw` of 205-DRV-0166, `audio_gw` of 205-DRV-0164 | 12:30 | `bb8bd33a142745feec4ba3a0ef24682511d994d8ca5d8d977d2c22e07cb3e5b0` |
+| W2 | V's tree | `usb_host` of 205-DRV-0167 at 80340c8bb | 13:14 | `cb7c9b6802bdf50aceffb933ff40cb6813f17ed48af6445b075a7a15b209c9dc` |
+| X | `c8a2f6f53` | W2, 205-DRV-0168's first form | 13:37 | `ece24e481b2c07e46846d0bd4f65d1c40c81a4a4bf8373acd39e6b54326d9eb7` |
+| Y | `55e9ad0c2` | 205-DRV-0167 and 0168 at 8ff933956; bench only: the speed of loads from DMA memory | 13:47 | `dd66dfec14d08db30ff39f965400fe16bb7d85c8c871bb47a665527316f859c3` |
+| Z | `60e6e1046` | 205-DRV-0167 and 0168 as requested for landing, 205-DRV-0169 at e838dbe21 | 14:02 | `733b77ffe6be159de1b9f2ef598edfb0996792b2ae1d8ddfda845def9b41c596` |
+| AA | `034176655` | Z, 205-KRN-0345's kernel behind a watchdog armed before the switch | 14:16 | `3be52fbd2aeb9a8f82d7b2e1ab267f7c42bf9d1c578efd903181b5ef89333a75` |
 
 **What was seen:**
 - **The trial and its return.** Each trial was confirmed by the server's acceptance of the agent: 3 s after READY on M and S, 17 s on T, whose clock had first to come from NTP before TLS could start. And each script's own `reboot` brought Ubuntu back. After each boot p3, its tail, the partition table and the EFI files were as recorded.
@@ -1168,4 +1175,19 @@ Four Live boots, each a one-shot from Ubuntu, on trial (`--trial`, slot A, one t
   - On T all the pings went over Wi-Fi: 205 of 205 answered, one every 5 s from 65 s to 1101 s of uptime, while card 2's sent count grew by one or a little more for each. The rekeys at 247.6, 547.6 and 847.6 s were each answered and the new key installed. No `LINK DOWN`; `wlan` took 224 to 301 frames a full minute and dropped none.
   - The five pings right after the join took 13.6 to 114 ms.
 - **A trap.** With two cards on one network, MIND's stack sends through the wired one unless `netpolicy.txt` says `default card 2`. So the pings of M and S say nothing of Wi-Fi's data path; T was made for that.
-- **Temperatures.** 31 to 33 °C idle by the five sensors.
+- **The NPU's service restarted (U, V).** On U every restart was refused (`A733 NPU NOT STOPPED: Io(Rights)`), as `init` no longer held the right to stop the NPU's clock. With 178-KRN-0341's change (V) two restarts and a `kill`, one of each in the middle of a check, were followed by the whole check passing: the first job, 13 shapes of 13, the timeout's reset and a job after it.
+- **Four cameras (Y, Z).** Each at 640x480 YUY2, counts alone, no picture kept. 205-DRV-0167, 0168 and 0169 have the full tables.
+
+  | Camera | Controller | Alone: good / broken | All four at once: good / broken |
+  |---|---|---|---|
+  | 26E0:6203, isochronous | DWC3's xHCI | 193 / 0 in 8 s (Y) | 192 / 1 in 20 s, asked 10 a second |
+  | 0471:A6CD (IR), bulk | EHCI 0 | 290 / 0 in 10 s (Z) | 577 / 1 in 20 s |
+  | 534D:2109, isochronous | EHCI 1, behind the hub | 139 / 0 in 14 s (Y), one program following | 199 / 1 in 20 s, asked 10 a second |
+  | 0471:A6CA (V), bulk | EHCI 1, behind the hub | 98 / 0 in 6 s (Z) | 165 / 0 in 10 s |
+
+  - Before those changes 26E0:6203 gave no frame at 640x480 (V), and the two bulk cameras' frames were nearly all broken (W2, X).
+  - A second program followed the first one's stream on 26E0:6203 and on the capture stick (Y, 205-DRV-0166).
+- **No microphone in MIND.** The board's only USB microphone is the capture stick's, on EHCI 1, where `usb_host` keeps one isochronous stream at a time and `audio_gw` is not started (`NOT STARTED: NO DEVICE`). So a video with sound (`camera -t 10 -a`, V) ended at once with 0 frames.
+- **The kernel's switch of the memory attributes (AA).** The firmware enters at EL1 with MAIR `0xffbb4400`, TCR `0x280803518`, SCTLR `0x30d0180d`. With translation off while MAIR and TCR change (205-KRN-0345) the board started as before: 45 tasks over 8 CPUs, whole frames from three cameras. One start.
+- **A kernel whose start may hang needs a way back armed first.** The kernel arms the board's watchdog only after its own page tables. For AA the bench kernel armed it before them, after asking the firmware's tables for its page with `AT S1E1W`: a write to an unmapped address would have hung in the firmware's handler.
+- **Temperatures.** 31 to 33 °C idle by the five sensors (M, S, T).
