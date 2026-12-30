@@ -41,7 +41,19 @@ impl Files for Disk {
         }
         Ok(if name == Name::Journal { self.journal.clone() } else { self.new.clone() })
     }
-    fn write_new(&mut self, bytes: &[u8]) -> Result<(), Error> {
+    fn write_new(&mut self, bytes: &[u8], mode: trial_journal::WriteMode) -> Result<(), Error> {
+        use trial_journal::WriteMode;
+        if mode == WriteMode::Reuse {
+            self.operations.push("reopen");
+            if self.new.as_deref() != Some(&[]) { return Err(Error::Replace(Step::CheckNew, fs::Error::Conflict)); }
+            self.operations.push("flush-empty");
+            if self.fault == Some("flush-empty") { return Err(replace_fault("flush")); }
+        }
+        if self.fault == Some("empty") {
+            self.new = Some(Vec::new());
+            let step = if mode == WriteMode::Recover { Step::WriteEmpty } else { Step::WriteNew };
+            return Err(Error::Replace(step, fs::Error::Io));
+        }
         self.operations.push("write-new");
         if let Some(fault @ ("open" | "open-io" | "open-missing")) = self.fault { return Err(replace_fault(fault)); }
         self.new = Some(bytes.to_vec());
@@ -510,4 +522,65 @@ fn a152_identifies_recovery_reads_and_mismatches_without_replaying_an_action() {
         assert_eq!(s.journal_failed(), !retry);
         if !retry { assert!(disk.operations.is_empty()); }
     }
+}
+
+fn empty_after_open() -> (Disk, Gate, Box<Session>, session::Store) {
+    let (mut disk, mut gate, mut s, store) = failed_open();
+    disk.fault = Some("empty");
+    assert_eq!(gate.recover_open(&mut disk, &mut s, 8, 8), Err(Error::Replace(Step::WriteEmpty, fs::Error::Io)));
+    assert!(s.journal_failed() && !gate.writable());
+    disk.fault = None;
+    disk.operations.clear();
+    (disk, gate, s, store)
+}
+
+#[test]
+fn boot_206_empty_recovery_keeps_ack_state_and_does_not_rerun() {
+    for ack in [None, Some(Outcome::Accepted), Some(Outcome::Permanent), Some(Outcome::Retry)] {
+        let (mut disk, mut gate, mut s, store) = empty_after_open();
+        if let Some(outcome) = ack {
+            let a = s.next_ack(time(2)).unwrap().unwrap();
+            s.ack_done(a, outcome, 3, 0).unwrap();
+        }
+        for (old, pid) in [(0, 8), (8, 0), (8, 9)] {
+            assert_eq!(gate.recover_open(&mut disk, &mut s, old, pid), Ok(false));
+        }
+        assert!(disk.operations.is_empty());
+        assert_eq!(gate.recover_open(&mut disk, &mut s, 8, 8), Ok(true));
+        assert_eq!(disk.operations, ["read-journal", "reopen", "flush-empty", "write-new", "read-new", "remove-journal", "promote", "read-journal"]);
+        assert_eq!(disk.journal, Some(encoded(&s)));
+        assert_eq!(s.answered(store.record.id), matches!(ack, Some(Outcome::Accepted | Outcome::Permanent)));
+        assert!(gate.writable() && !s.journal_failed());
+        let cmd = Command { expires_unix: Some(300), ..command("run-once") };
+        assert_eq!(s.dispatch(cmd, time(30_000), |_| panic!("replayed")), Ok(Accepted::Replay));
+    }
+}
+
+#[test]
+fn boot_206_no_second_attempt_after_another_fault_or_change() {
+    for cause in ["empty", "missing", "partial", "history", "read", "flush-empty", "write-io", "flush", "read-new", "bad-new"] {
+        let (mut disk, mut gate, mut s, _) = empty_after_open();
+        match cause {
+            "missing" => disk.new = None,
+            "partial" => disk.new = Some(vec![7]),
+            "history" => disk.journal = saved(3, true).journal,
+            other => disk.fault = Some(other),
+        }
+        let prior = disk.journal.clone();
+        let scratch = disk.new.clone();
+        assert!(gate.recover_open(&mut disk, &mut s, 8, 8).is_err(), "{cause}");
+        if matches!(cause, "missing" | "partial" | "history" | "read" | "flush-empty") {
+            assert!(!disk.operations.contains(&"write-new"));
+            assert_eq!(disk.new, scratch);
+        }
+        assert_eq!(disk.journal, prior);
+        disk.operations.clear();
+        disk.fault = None;
+        assert_eq!(gate.recover_open(&mut disk, &mut s, 8, 8), Ok(false));
+        assert!(disk.operations.is_empty() && s.journal_failed() && !gate.writable());
+    }
+    let (mut disk, mut gate, mut s, _) = empty_after_open();
+    s.stop(4);
+    assert_eq!(gate.recover_open(&mut disk, &mut s, 8, 8), Ok(false));
+    assert!(disk.operations.is_empty());
 }

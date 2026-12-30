@@ -29,6 +29,7 @@ struct Trace {
     writes: Vec<(u64, Vec<u8>)>,
     flushes: usize,
     fail_write: Option<u64>,
+    fail_journal_data: bool,
     slow: bool,
     fail_flush: bool,
     changed: bool,
@@ -52,7 +53,7 @@ mod block {
         }
         pub fn write(&mut self, at: u64, data: &[u8]) -> Result<usize> {
             let mut trace = self.0.borrow_mut();
-            if trace.fail_write == Some(at) {
+            if trace.fail_write == Some(at) || (trace.fail_journal_data && data.starts_with(b"effector-journal")) {
                 if trace.slow { crate::time::sleep(1_100); }
                 return Err(Error::Peer);
             }
