@@ -532,31 +532,30 @@ same geometry for other inset displays in
 
 Taken into [100005-APP-0198](100005-APP-0198-the-screens-safe-areas.md) on 2026-12-16, plan item 6. The phone hook was reviewed and passed its host test here (`MOB/2026-12-16T2311Z-APP-review-of-0080-wallpaper-area.md` on `internal-dev-messages`). The general step follows once 0080 is on `main`.
 
+## `update` says why the updater refused an apply (UPD, 2026-12-25)
+
+For [310-UPD-0066](310-UPD-0066-no-unattended-update-that-changes-the-stores-layout.md), MC-12.3. The updater now answers
+`denied` to an apply of a release that reads another store layout, and its state's `failure` says why and what to do.
+The shell prints "INIT REFUSED THE RESTART" for every `denied` (`shell/src/updates.rs`, code 13), which is wrong there.
+Please print the state's `failure` after a refused apply, or word code 13 so that it sends the user to `update`.
+Not urgent: `update` shows the failure already.
+
 ## MIND Hub sign-in and pairing codes valid for 30 minutes (maintainer's request via `SUP`, 2026-12-29)
-
 **For:** [100003](100003-mind-hub-requests-conversation-check-and-updates.md) (`tools/mindhub/`, `improve/`, `docs/hub/`) · **Priority:** P1 (requested by the maintainer, 2026-12-29) · **Constitution:** MC-10.3, MC-12.3, MC-12.4
-
 1. **Extend one-time pairing and admin sign-in code lifetime from 10 minutes to 30 minutes:**
    - Raise `pub const CODE_MS: u64 = 10 * 60_000;` to `30 * 60_000` in `tools/mindhub/src/hub.rs` (covering both `POST /hub/v1/devices/pair` user/browser pairing codes and `POST /hub/admin/v1/sign-in-code` admin codes).
    - Update the matching user-facing messages, web sign-in copy, tests, and bilingual docs (`tools/mindhub/src/{hub,main,pages}.rs`, `tools/mindhub/tests/hub.rs`, `improve/app/src/main.rs`, `docs/hub/{README,improve,server}.md`) so every place states `30 minutes` accurately (`MC-12.3`).
    - Note: once landed, the deployed `mindhub` binary on `https://mindcore-hub.qublo.org` will need a rebuild/restart for live codes to carry the 30-minute `until_ms`.
 2. **Related host `improve` observation on `mindcore-hub.qublo.org` (`100003-APP-0160`):**
    - `https://mindcore-hub.qublo.org` terminates TLS with an RSA certificate chain, so `mindhub call --ca /etc/ssl/certs/ca-certificates.crt` connects cleanly while host `improve` (`improve/host/`, which currently exposes only `--pin` with `ED25519`/`ECDSA_NISTP256_SHA256` handshake schemes) fails with `HandshakeFailure`. Allowing `--ca BUNDLE.pem` (or RSA TLS 1.3 handshake verification under `--pin`) in `improve/host/` would let `improve` connect directly on Linux workstations as `mindhub` already does.
-
 ## MIND Hub web sign-in and new-request interface redesign (MIND Hub request #1, from `SUP`, 2026-12-29)
-
 **Asked by:** support intake (`SUP`, `agy/SUP-support`), 2026-12-29 · **Source:** MIND Hub request #1 (`improvement`) · **For:** [100003](100003-mind-hub-requests-conversation-check-and-updates.md) (`tools/mindhub/src/pages.rs`) · **Roadmap:** track G / 100003 · **Constitution:** MC-10.3, MC-11.5, MC-12.3
-
 - **Configuration reported:** MIND Hub web interface (`https://mindcore-hub.qublo.org`, `hub-api 3`).
 - **Problem:** The web sign-in page and new-request entry interface are visually sparse and hard to scan, with unstyled form inputs and minimal guidance on code entry, request categories, character bounds, and visibility options.
 - **Numbered:** Taken directly as [100003-APP-0400](100003-APP-0400-mind-hub-web-sign-in-and-request-form-ux.md) (in the `0400+` block, together with the maintainer's 30-minute code lifetime request above) at the maintainer's explicit instruction of 2026-12-29.
-
 ## Direct `.mapp` launch convenience in `shell` and `wm`, and `MindApp` (`.ma`) syntax support in `edit` (from `AGT` and `MVM`, 2026-12-29, for [105000](105000-portable-application-bytecode-and-language.md) Stage V3)
-
 **For:** [105000](105000-portable-application-bytecode-and-language.md) Stage V3 (`RFC 002 §6` step 4) and [105000-AGT-0009](../issues-done/105000-AGT-0009-on-device-mindapp-tool-synthesis.done) · **Roadmap:** E, G / 105000 · **Constitution:** MC-3.1, MC-3.4, MC-3.8, MC-11.1, MC-12.4
-
 With native `mindvm.elf` (`105000-MVM-0003`) and on-target `mindc.elf` (`105000-MVM-0005`) built on both `x86_64` and `aarch64`, `MVM` and `AGT` request two additive UX hooks in `APP`'s tools (`shell/`, `wm/`, `fm/`, `edit/`):
-
 1. **Direct `.mapp` launch convenience in `shell` and `wm` / `fm` (`MC-3.1`, `MC-3.4`, `MC-3.8`, `MC-12.4`):**
    - When the user invokes `run <path>.mapp [flags...]` (or `<path>.mapp`) in `shell`, or opens a `.mapp` v1 package (`"MIND-APP\0"` magic) from `wm` / `fm`, delegate execution to `mindvm.elf` (`mindvm run <path>.mapp ...`) under **explicit attenuated capability grants only — never ambient authority (`MC-3.1`)**:
      - Pass only explicitly named VFS directory scopes (`--dir <alias>=<path>:ro` or `:rw`, narrowed via `Dir::scope` per `MC-3.4` and `MC-3.8`), an optional isolated `blockstore` checkpoint name/domain (`--store <name>`), UI presentation (`--tui` on text consoles or pixel/window surface in `wm`), and bounded `--fuel` / `--mem-pages` quotas;
@@ -567,9 +566,7 @@ With native `mindvm.elf` (`105000-MVM-0003`) and on-target `mindc.elf` (`105000-
      - Keywords: `app`, `version`, `title`, `fuel`, `memory_pages`, `state_schema`, `import`, `require`, `console`, `files`, `ro`, `rw`, `store`, `ui`, `net`, `clock`, `const`, `struct`, `fn`, `let`, `mut`, `if`, `else`, `while`, `for`, `in`, `break`, `continue`, `return`, `as`, `true`, `false`;
      - Primitive and capability handle types: `bool`, `i32`, `i64`, `f32`, `f64`, `str`, `bytes`, `u8`, `AppCaps`, `FsRead`, `FsWrite`, `Store`, `Window`, `NetFlow`;
      - Standard library module prefixes: `std::console`, `std::fs`, `std::ckp`, `std::ui`, `std::net`, `std::fmt`, `std::math`, `std::clock`.
-
 ## POCO C40 low charge
-
 For [100005-MOB-0099](100005-MOB-0099-poco-low-charge.md) please review
 the warning and countdown placement on the compact desktop when a live
 source becomes available. Show low (10%), very low (5%) and a cancellable

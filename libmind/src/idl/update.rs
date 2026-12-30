@@ -97,12 +97,14 @@ impl Wire for KeptRelease {
 
 /// What a version of the channel would stage (2.2): its version, minimum and expiry, and the files and bytes its
 /// manifest lists for a slot, which `fetch-version` transfers at most (less what it finds on the volume as listed).
+/// `changes-store`: its programs read another layout of the block store than the running ones, so what the store keeps
+/// would be lost; the first `apply-version` of the shell is then refused, and one within ten minutes taken (310-UPD-0066).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Plan { pub version: u64, pub minimum: u64, pub expires: Text<20>, pub files: u32, pub bytes: u64 }
+pub struct Plan { pub version: u64, pub minimum: u64, pub expires: Text<20>, pub files: u32, pub bytes: u64, pub changes_store: bool }
 impl Wire for Plan {
-    const MAX: usize = <u64 as Wire>::MAX + <u64 as Wire>::MAX + <Text<20> as Wire>::MAX + <u32 as Wire>::MAX + <u64 as Wire>::MAX;
-    fn encode(&self, w: &mut Writer) -> Option<()> { self.version.encode(w)?; self.minimum.encode(w)?; self.expires.encode(w)?; self.files.encode(w)?; self.bytes.encode(w)?; Some(()) }
-    fn decode(r: &mut Reader) -> Option<Self> { Some(Self { version: Wire::decode(r)?, minimum: Wire::decode(r)?, expires: Wire::decode(r)?, files: Wire::decode(r)?, bytes: Wire::decode(r)? }) }
+    const MAX: usize = <u64 as Wire>::MAX + <u64 as Wire>::MAX + <Text<20> as Wire>::MAX + <u32 as Wire>::MAX + <u64 as Wire>::MAX + <bool as Wire>::MAX;
+    fn encode(&self, w: &mut Writer) -> Option<()> { self.version.encode(w)?; self.minimum.encode(w)?; self.expires.encode(w)?; self.files.encode(w)?; self.bytes.encode(w)?; self.changes_store.encode(w)?; Some(()) }
+    fn decode(r: &mut Reader) -> Option<Self> { Some(Self { version: Wire::decode(r)?, minimum: Wire::decode(r)?, expires: Wire::decode(r)?, files: Wire::decode(r)?, bytes: Wire::decode(r)?, changes_store: Wire::decode(r)? }) }
 }
 
 /// The version `apply-version` boots on trial and its tries, 1 to 9 (2.2).
@@ -263,7 +265,7 @@ pub fn plan(endpoint: Endpoint, version: u64) -> Result<core::result::Result<Pla
     };
     let reply = wire::call_buffer(endpoint, 11 | MAJOR << 8, &buffer, length)?;
     if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
-    let length = wire::buffer_reply(&reply, 50, false, false)?;
+    let length = wire::buffer_reply(&reply, 51, false, false)?;
     let length = length.ok_or(SysError::Invalid)?;
     Ok(Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <Plan as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? }))
 }
@@ -386,7 +388,7 @@ pub fn decode<'a>(request: &Received, cap: usize, scratch: &'a mut [u8; REQUEST_
             Ok((Request::InstallCommit { handle: wire::field(&words, 0, 16, 32) as u32 }, Call::words(request, cap)))
         }
         11 => {
-            let (call, length) = wire::take_buffer(request, cap, 50, &mut *scratch)?;
+            let (call, length) = wire::take_buffer(request, cap, 51, &mut *scratch)?;
             let copy: &'a [u8; REQUEST_MAX] = scratch;
             let mut r = Reader::new(&copy[..length]);
             let version = <u64 as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
