@@ -89,6 +89,8 @@ Built on `claude/relaxed-meitner-5bmhpz`, not merged into `fast-test` and not in
 - **The whole store on such a drive:** `a_power_cut_of_a_drive_with_a_cache_leaves_what_was_acknowledged_and_nothing_half_done` cuts random operations 1200 times. It found nothing more, the write path that `main` has included.
 - **`mbuildd`'s test says 4:** `tools/mbuildd/tests/mbuildd_server.rs:131` fails with layout 5. Asked of DEV (`requests-DEV.md`, 2026-12-30).
 - **Host tests then:** `tests/blockstore_host.rs` 126 passed, and the eleven others that build `store.rs`. QEMU is to run again on the merged tree.
+- **The "previous release" suite** has the change of layout now: not applied unattended, applied at a person's second word, confirmed with the old store left as it was, and a rollback that gives release 5 its store back. **Written, not run yet:** it needs 310-UPD-0066 in the release before.
+- **A store of layout 4 cannot be written again on its own machine:** [310-STO-0068](310-STO-0068-a-store-of-another-layout-written-again-on-its-machine.md), proposed.
 - **Left:** the "previous release" suite, whose release 6 meets the store release 5 wrote, of layout 4, and which UPD's guard will change; then the landing request.
 
 ## Acceptance criteria (when it is built)

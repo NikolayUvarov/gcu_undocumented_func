@@ -7851,9 +7851,9 @@ def chacha20(key, nonce, counter, data):
     return bytes(out)
 
 
-def store_layout():
+def store_layout(tree=ROOT):
     """The block store's layout version, read from blockstore/src/store.rs as make_usb_image.py reads it."""
-    return int(re.search(r"pub const LAYOUT: u16 = (\d+);", (ROOT / "blockstore/src/store.rs").read_text())[1])
+    return int(re.search(r"pub const LAYOUT: u16 = (\d+);", (tree / "blockstore/src/store.rs").read_text())[1])
 
 
 def store_first():
@@ -16162,7 +16162,10 @@ def previous_suite(args):
     staged and published by its own tools, and written as a maintainer writes a disk (make_usb_image.py --slots: slot A
     confirmed, its channel and key file kept), with update.txt naming the cable's directory. This tree's build is signed
     as version 6 and published by this tree's release tool into the same server, and put in data/link/rel/ as the cable
-    puts it. The previous release's own updater must take it into slot B, boot it on trial and confirm it."""
+    puts it. The previous release's own updater must take it into slot B, boot it on trial and confirm it.
+    If this tree's store has another layout (310-STO-0064), that updater stages release 6 and does not apply it by itself
+    (310-UPD-0066); a person's second `update apply` does. Release 6 then runs with the store left as it was, not
+    mounted, and a rollback gives release 5 its store back, its releases in it."""
     prev = Path(args.previous_tree or "")
     if not args.previous_tree or not (prev / "scripts/make_usb_image.py").is_file():
         raise AssertionError("the previous suite needs --previous-tree, a built tree of the release before (scripts/previous_release.sh)")
@@ -16199,7 +16202,29 @@ def previous_suite(args):
         print(f"PREVIOUS: release 5 from {prev.name}, release 6 from this tree, {len(files)} files put in data/link/{link_update.DIR}/", flush=True)
         cpu = ["-cpu", "qemu64,+rdrand"] if arch == "x86_64" else []
         vm = VM(args, str(image.path), raw=True, snapshot=False, reboot=True, rtc="utc", ahci=arch == "x86_64", prompt=False, extra=[*cpu, "-nic", "none"])
+        before, after = store_layout(prev), store_layout()
+
+        def updater_said(line, timeout):
+            # A line of the updater's, read with dmesg while the shell holds the serial line.
+            deadline = time.monotonic() + timeout
+            while line not in (log := vm.command("dmesg -s updater", raw=True, timeout=120)):
+                assert time.monotonic() < deadline, (line, log[-3000:])
+                time.sleep(2)
+            return log
         try:
+            if before != after:
+                change = f"[UPDATER] RELEASE 6 READS STORE LAYOUT {after}, THE RUNNING ONE {before}: NOT APPLIED "
+                vm.expect("MIND> ", timeout=600)
+                updater_said(change + "UNATTENDED", 1800)
+                for refused in (True, False):
+                    vm.collect(); vm.output = ""
+                    vm.send("update apply 3\n")
+                    require(vm.expect("(Y/N)", timeout=120), "APPLY VERSION 6 (RUNNING 5)?")
+                    assert "SLOT B LOADED" not in vm.log, vm.log[-2000:]
+                    vm.send_bytes(b"y")
+                    if refused:
+                        vm.expect("MIND> ", timeout=600)
+                        updater_said(change + "AT FIRST", 60)
             vm.expect("BOOT: SLOT B LOADED ON TRIAL", timeout=1800)
             vm.expect("MIND CORE KERNEL: THE TRIAL BOOT IS CONFIRMED", timeout=600)
             vm.expect("MIND> ", timeout=300)
@@ -16208,6 +16233,8 @@ def previous_suite(args):
             assert "PANIC" not in vm.log, vm.log[-2000:]
             # 310-STO-0056: what release 6's mount of the store holding release 5 cost, read once, never waited for.
             store = vm.service_logs("blockstore")
+            if before != after:
+                require(store, f"[BLOCKSTORE] NOT MOUNTED: A STORE OF LAYOUT {before}; THIS BUILD READS LAYOUT {after} AND CONVERTS NONE")
             cost = re.search(r"THE MOUNT READ (\d+) SECTORS IN (\d+) CALLS TO THE DRIVER: (\d+) MS", store)
             print(f"TIME: release 6's mount of the store holding release 5: {cost[3]} ms, {cost[1]} sectors in {cost[2]} calls to the driver"
                   if cost else "TIME: release 6's mount of the store holding release 5 had not ended when the check read its log", flush=True)
@@ -16218,6 +16245,28 @@ def previous_suite(args):
         newest = boot_slots.newest(records)[1]
         assert newest["slot"] == "B" and newest["confirmed"], records
         assert image.read("MIND/B/MANIFEST") == manifest6, "slot B holds release 6's manifest"
+        if before != after:
+            vm = VM(args, str(image.path), raw=True, snapshot=False, reboot=True, rtc="utc", ahci=arch == "x86_64", prompt=False, extra=[*cpu, "-nic", "none"])
+            try:
+                vm.expect("MIND> ", timeout=900)
+                vm.collect(); vm.output = ""
+                since = len(vm.log)
+                vm.send("update rollback\n")
+                vm.expect("(Y/N)", timeout=120)
+                vm.send_bytes(b"y")
+                trial_confirmed(vm, since, 900, slot="A")
+                vm.send("\n")
+                vm.expect("MIND> ", timeout=60)
+                require(updater_said("[UPDATER] STORE KEEPS VERSIONS ", 600), "[UPDATER] SLOT A ON TRIAL, VERSION 5")
+                require(store := vm.command("dmesg -s blockstore", raw=True), "[BLOCKSTORE] READY BLOCKS=")
+                assert "NOT MOUNTED" not in store, store
+                assert "PANIC" not in vm.log, vm.log[-2000:]
+            finally:
+                vm.close()
+                (Path(tempfile.gettempdir()) / f"mind-core-previous-rollback-{args.cpus}cpu.log").write_text(vm.log)
+            print(f"PASS: previous: release 6 reads the store in layout {after}, release 5 in {before}: not applied unattended, applied at a "
+                  "person's second word, run and confirmed with that store left as it was; a rollback gave release 5 its store back "
+                  "(310-UPD-0066, 310-STO-0064)", flush=True)
         print(f"PASS: previous: the release before ({prev.name}), written as a disk is written, took this tree's release 6 "
               "from data/link/rel/ through its own updater into slot B, booted it on trial and confirmed it (801-UPD-0038)", flush=True)
     finally:
