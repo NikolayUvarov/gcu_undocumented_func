@@ -273,6 +273,11 @@ pub fn work(state: Shared, index: usize, bus: Arc<Bus>, o: Options) {
     }
 }
 
+/// Ends a run the other end does not know: what became of its program is not known.
+fn forgotten(state: &Shared, id: &str) {
+    with(state, id, |op| { op.fail("the other end no longer knows this run (it restarted, or forgot the run)"); op.status = "lost".into(); });
+}
+
 /// A started program's new output, and its end; a cancel or the time limit stops it.
 fn follow(c: &mut Client<BusLine>, state: &Shared, id: &str) -> Result<(), Error> {
     let Some((run, cursor, cancel, late)) = with(state, id, |op| (op.run.unwrap(), op.cursor, op.cancel.is_some(), op.deadline.is_some_and(|d| now() >= d))) else { return Ok(()) };
@@ -280,10 +285,16 @@ fn follow(c: &mut Client<BusLine>, state: &Shared, id: &str) -> Result<(), Error
         let why = if cancel { "cancel" } else { "timeout" };
         match c.stop(run) {
             Ok(()) => { with(state, id, |op| { op.result.set("stopped_by", s(why)); op.cancel = None; op.deadline = None; }); }
-            Err(Error::Refused(code::UNSUPPORTED)) => {
-                let note = "the other end cannot stop programs yet (MIND Core: 800-KRN-0132, point 3): it may still run";
+            // The run is of a boot that is over: asking to stop it again never ends it (000-LNK-0065).
+            Err(Error::Refused(code::NOT_FOUND)) => { forgotten(state, id); return Ok(()); }
+            // Any other refusal is an answer too: noted once, not asked again at each turn.
+            Err(e @ Error::Refused(refusal)) => {
+                let note = match refusal {
+                    code::UNSUPPORTED => "the other end cannot stop programs yet (MIND Core: 800-KRN-0132, point 3): it may still run".to_string(),
+                    _ => format!("stopping it was {}: it may still run", explain(e)),
+                };
                 with(state, id, |op| {
-                    if late { op.result.set("error", s(note)); op.finish("timeout"); } else { op.result.set("cancel_error", s(note)); op.cancel = None; }
+                    if late { op.result.set("error", s(&note)); op.finish("timeout"); } else { op.result.set("cancel_error", s(&note)); op.cancel = None; }
                 });
                 if late { return Ok(()); }
             }
@@ -295,10 +306,7 @@ fn follow(c: &mut Client<BusLine>, state: &Shared, id: &str) -> Result<(), Error
     for _ in 0..16 {
         let o = match c.output(run, cursor, &mut buf) {
             Ok(o) => o,
-            Err(Error::Refused(code::NOT_FOUND)) => {
-                with(state, id, |op| { op.fail("the other end no longer knows this run (it restarted, or forgot the run)"); op.status = "lost".into(); });
-                return Ok(());
-            }
+            Err(Error::Refused(code::NOT_FOUND)) => { forgotten(state, id); return Ok(()); }
             Err(e) => return Err(e),
         };
         with(state, id, |op| {
