@@ -237,7 +237,8 @@ pub fn fits(document: &mut Document, range: Range<usize>, kept: &dyn Fn(&Paragra
         let Some(change) = document.change(p.end).filter(|_| !kept(p)) else { continue };
         let next = document.paragraphs[..range.end].get(nth + 1);
         let mut new = change.clone();
-        if new.gone.is_some() && !next.is_some_and(|next| together(p, next) && !solid(next)) { new.gone = None; leave(left, if next.is_some_and(|next| shared(&p.within, &next.within) >= caged(p)) { ENDS } else { TOLD }); }
+        let listed = |p: &Paragraph| matches!(p.kind, Kind::Contents(_));
+        if new.gone.is_some() && !next.is_some_and(|next| together(p, next) && !solid(next) && !listed(p) && !listed(next)) { new.gone = None; leave(left, if next.is_some_and(|next| shared(&p.within, &next.within) >= caged(p)) { ENDS } else { TOLD }); }
         let goes = next.is_some_and(|next| shared(&p.within, &next.within) >= caged(p)) || p.within.iter().any(|frame| matches!(frame, Frame::Cell(cell) if tables.contains_key(&cell.table)));
         if new.came.is_some() && !goes { new.came = None; if change.gone.is_none() && caged(p) > 0 { leave(left, TOLD); } }
         if solid(p) { new = Change::default(); }
@@ -458,7 +459,7 @@ pub fn folded(fitted: &Fitted, groups: &[Group], text: &str) -> Folded {
     let words = regions.iter().filter(|one| one.range.len() == 1).map(|one| one.range.start).collect::<BTreeSet<usize>>();
     let parts = parts.into_iter().map(|(at, parts)| (at, parts.into_iter().map(|(end, nth)| (end, away.iter().find(|(at, of)| Some(*of) == nth && !words.contains(at)).map(|(at, _)| *at))).collect())).collect();
     let was = of_text.iter().map(|(&at, &nth)| (at, nth)).chain(away).collect();
-    let of = Fitted { document, told: Vec::new(), to: fitted.to, left: Left::new(), intact: fitted.intact.clone(), body, notes, ends, widths: fitted.widths.clone() };
+    let of = Fitted { document, told: Vec::new(), to: fitted.to, left: Left::new(), intact: fitted.intact.clone(), body, notes, ends, lists: fitted.lists.clone(), widths: fitted.widths.clone() };
     let mut groups = super::writing::groups(&of, true);
     for group in &mut groups { group.way = ways[group.range.clone()].iter().copied().max().unwrap_or(Way::Kept); }
     Folded { of, groups, regions, lists, was, words, parts }

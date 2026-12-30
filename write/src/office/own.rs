@@ -273,7 +273,8 @@ pub fn single(document: &mut Document, there: &[bool], (book, names): (&Book, &N
     let mut deepest = 0;
     for at in 0..document.paragraphs.len() {
         let paragraph = &document.paragraphs[at];
-        if paragraph.raw() || matches!(paragraph.kind, Kind::Rule | Kind::Kept) { continue; }
+        // A list of contents without a title has no paragraph that says something.
+        if paragraph.raw() || matches!(paragraph.kind, Kind::Rule | Kind::Kept) || matches!(paragraph.kind, Kind::Contents(_)) && paragraph.rich.text.is_empty() { continue; }
         let quote = matches!(paragraph.within.last(), Some(Frame::Quote(_)));
         let face = paragraph.face;
         let (stood, style) = faces.entry((face, quote)).or_insert_with(|| { let stood = stood(&raw(document, face)); let shown = book.shown(&stood.name, quote); (stood, shown) });

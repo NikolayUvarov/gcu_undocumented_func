@@ -28,6 +28,7 @@ pub fn put(read: &Result<Read, String>) -> Vec<u8> {
     for apart in source.apart { number(&mut out, apart.into()); }
     styled(&mut out, &source.styles);
     for name in &source.named { text(&mut out, name); }
+    for sum in source.heads { out.extend(sum.to_le_bytes()); }
     text(&mut out, &source.text);
     let range = |out: &mut Vec<u8>, range: &Range<usize>| { number(out, range.start as u64); number(out, range.len() as u64); };
     number(&mut out, source.beside.len() as u64);
@@ -77,6 +78,8 @@ fn document(from: &mut Reader) -> Option<Read> {
     let charset = match from.byte()? { 0 => None, nth => Some(*ALL.get(usize::from(nth) - 1)?) };
     let (paper, apart, styles, mut named) = (from.paper()?, [from.small()?, from.small()?], from.styles()?, <[String; SORTS.len()]>::default());
     for name in &mut named { *name = from.text()?; }
+    let mut heads = crate::contents::Sums::default();
+    for sum in &mut heads { let (bytes, rest) = from.bytes.split_first_chunk()?; (*sum, from.bytes) = (u64::from_le_bytes(*bytes), rest); }
     let text = from.text()?;
     let range = |from: &mut Reader| -> Option<Range<usize>> {
         let (start, len): (usize, usize) = (from.small()?, from.small()?);
@@ -136,6 +139,6 @@ fn document(from: &mut Reader) -> Option<Read> {
     let style = |id: Id| id == 0 || matches!(document.get(id), Some(Thing::Style(_)));
     if marks.iter().any(|mark| !there.get(&(mark.origin.block(), mark.origin.nth())).is_some_and(|p| p.text().is_char_boundary(mark.at)) || !document.comments.contains_key(&mark.comment) || !matches!(document.get(mark.look.object), Some(Thing::Kept(_))) || !style(mark.look.face) || mark.look.link != 0 && document.get(mark.look.link).is_none()) { return None; }
     if fragile.iter().any(|(block, _)| *block >= blocks.len()) { return None; }
-    document.source = Source { format, page, dressed, own, recording, paper, apart, styles, named, album, beside, ahead, fragile, text, blocks, definitions, marks, stood, ..Source::default() };
+    document.source = Source { format, page, dressed, own, recording, paper, apart, styles, named, heads, album, beside, ahead, fragile, text, blocks, definitions, marks, stood, ..Source::default() };
     Some((document, charset))
 }

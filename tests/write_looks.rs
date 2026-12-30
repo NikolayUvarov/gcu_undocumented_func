@@ -7,7 +7,7 @@ use crate::styles::{Font, Line, Styles, BODY, CODE, HEADING, SORTS};
 
 pub const NONE: &dyn Fn(&str, usize) -> Option<Vec<u8>> = &|_, _| None;
 pub const KINDS: [Format; 2] = [Format::Docx, Format::Odt];
-pub fn made(document: &Document, format: Format) -> Written { if format == Format::Odt { odt::write(document, None, NONE).unwrap() } else { docx::write(document, None, NONE).unwrap() } }
+pub fn made(document: &Document, format: Format) -> Written { if format == Format::Odt { odt::write(document, None, NONE, NOWHERE).unwrap() } else { docx::write(document, None, NONE, NOWHERE).unwrap() } }
 pub fn opened(bytes: &[u8], format: Format) -> Document { let mut document = if format == Format::Odt { odt::read(bytes).unwrap() } else { docx::read(bytes).unwrap() }; document.source.package = bytes.to_vec(); document }
 pub fn part(bytes: &[u8], name: &str) -> String { String::from_utf8(package::Files::open(bytes, 1 << 26, "broken").unwrap().read(name).unwrap().unwrap()).unwrap() }
 pub fn with(bytes: &[u8], parts: &[(&str, &str)]) -> Vec<u8> {
@@ -258,7 +258,7 @@ fn files_change_in_their_styles_too() {
         all += 1;
         if std::env::var("MIND_SHOW").is_ok() { println!("{path}\n  styles {:?}\n{}", document.source.named, words(&document.styles)); }
         let done = std::panic::catch_unwind(|| {
-            let write = |document: &Document| if format == Format::Odt { odt::write(document, None, NONE) } else { docx::write(document, None, NONE) };
+            let write = |document: &Document| if format == Format::Odt { odt::write(document, None, NONE, NOWHERE) } else { docx::write(document, None, NONE, NOWHERE) };
             let left = match write(&document) { Ok(left) => left, Err(why) => return Err(why.to_string()) };
             if told(&left) { return Err("its own looks are not as they were read".into()); }
             let mut other = document.clone();

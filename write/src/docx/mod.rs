@@ -1,6 +1,7 @@
 //! Office Open XML texts, `.docx` (258-APP-0342): read, and written so that what nobody changed stays as the file has it. No
 //! system calls: tested on the host by tests/write_docx_host.rs.
 mod blank;
+mod contents;
 pub mod ends;
 mod fields;
 mod looks;
@@ -56,5 +57,6 @@ pub fn read(bytes: &[u8]) -> Result<Document, &'static str> {
     single(&mut document, &[], (&book, &names), |raw| styles.stood(raw, &numbers), |_, raw| styles.words(raw));
     document.recording = texts.recording();
     document.source.recording = document.recording;
+    document.source.heads = crate::contents::read(&document);
     Ok(document)
 }

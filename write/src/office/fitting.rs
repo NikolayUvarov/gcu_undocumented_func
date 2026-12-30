@@ -1,10 +1,12 @@
 //! A document as an `.odt` or a `.docx` file can hold it, and what of it such a file has no place for. What is as its own file
 //! has it stays so; the numbers of notes and of quotes side by side may change there too.
+use super::contents::{listed, marked as placed, untitled, Lists};
 use super::own::settled;
-use super::xml::{closing, escaped, first};
+use super::xml::{closing, first};
 use super::{boxed, narrowed, spaced, spoken, stands, unlooked};
 use crate::comments::{self, date, gathered, marked, storied, tidy, Told};
 use crate::containers::mended;
+use crate::contents::Paged;
 use crate::doc::*;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
@@ -13,7 +15,7 @@ use alloc::vec::Vec;
 use mind::package::{owned, said};
 
 /// `document`: with its comments as marks among the words, and `told`: what the file says of them.
-pub struct Fitted { pub document: Document, pub told: Vec<Told>, pub to: Format, pub left: Left, /** The blocks of its file that are as they were. */ pub intact: BTreeSet<usize>, /** Where the notes begin, and the paragraphs of each by the number of its thing. */ pub body: usize, pub notes: BTreeMap<Id, core::ops::Range<usize>>, /** The paragraphs of the heads and feet of pages after them, in the order of `ENDS`. */ pub ends: [core::ops::Range<usize>; 6], /** How wide pictures are to be, in hundredths of the text's width, where the file says only how large they are. */ pub widths: BTreeMap<Id, u8> }
+pub struct Fitted { pub document: Document, pub told: Vec<Told>, pub to: Format, pub left: Left, /** The blocks of its file that are as they were. */ pub intact: BTreeSet<usize>, /** Where the notes begin, and the paragraphs of each by the number of its thing. */ pub body: usize, pub notes: BTreeMap<Id, core::ops::Range<usize>>, /** The paragraphs of the heads and feet of pages after them, in the order of `ENDS`. */ pub ends: [core::ops::Range<usize>; 6], /** What the lists of contents have. */ pub lists: Lists, /** How wide pictures are to be, in hundredths of the text's width, where the file says only how large they are. */ pub widths: BTreeMap<Id, u8> }
 
 /// Whether XML can say a character.
 fn sayable(c: char) -> bool { !matches!(c, '\0'..='\x08' | '\x0B' | '\x0C' | '\x0E'..='\x1F' | '\u{FFFE}' | '\u{FFFF}') }
@@ -81,10 +83,10 @@ struct Tells<'a> { to: Format, /** The document came from such a file. */ ours: 
 impl Tells<'_> { fn once(&mut self, what: &'static str, id: Id) { if self.met.insert((what, id)) { leave(&mut self.left, what); } } }
 
 /// `to`: the kind of file.
-pub fn fitted(document: &Document, to: Format) -> Fitted { fitted_beside(document, to, &BTreeSet::new(), &BTreeMap::new(), &|_| {}) }
+pub fn fitted(document: &Document, to: Format) -> Fitted { fitted_beside(document, to, &BTreeSet::new(), &BTreeMap::new(), &|_| {}, (&|_| None, &|_| Vec::new())) }
 /// `taken`: the names of all comments the file has; `names`: those of the pictures it gets, by the things they are; `more`: puts
-/// in what such a file needs beside.
-pub fn fitted_beside(document: &Document, to: Format, taken: &BTreeSet<String>, names: &BTreeMap<Id, String>, more: &dyn Fn(&mut Document)) -> Fitted {
+/// in what such a file needs beside; `lists`: down to which level a list of contents of the file has the headings, and the pages.
+pub fn fitted_beside(document: &Document, to: Format, taken: &BTreeSet<String>, names: &BTreeMap<Id, String>, more: &dyn Fn(&mut Document), lists: (&dyn Fn(&str) -> Option<u8>, Paged)) -> Fitted {
     let ours = document.source.format == to;
     let mut told = Tells { to, ours, names: Some(names), ..Tells::default() };
     let mut other = Document { paragraphs: document.paragraphs.clone(), things: document.things.clone(), last: document.last, containers: document.containers.clone(), originals: document.originals.clone(), comments: document.comments.clone(), recording: document.recording, paper: document.paper, styles: document.styles, ..Document::default() };
@@ -93,7 +95,9 @@ pub fn fitted_beside(document: &Document, to: Format, taken: &BTreeSet<String>, 
     if !ours {
         other = other.loosened(false);
         for paragraph in &mut other.paragraphs { paragraph.origin = None; }
+        places(&mut other, to);
     }
+    let lists = listed(document, &mut other, to, &mut told.left, lists.0, lists.1);
     // A picture's width is told beside it: what is read of a file's text alone has none.
     for (nth, thing) in other.things.iter_mut().enumerate() { if let Thing::Image { width, .. } = thing { let width = core::mem::take(width); if width > 0 { told.widths.insert(nth as Id + 1, width); } } }
     // Only the file they were read from can say that words were moved.
@@ -114,7 +118,6 @@ pub fn fitted_beside(document: &Document, to: Format, taken: &BTreeSet<String>, 
     if to == Format::Odt { crate::odt::changes::linked(&document.source.blocks, other.paragraphs.iter().filter(|p| noted(p).is_none()), &mut intact); }
     let kept = |p: &Paragraph| p.origin.is_some_and(|origin| intact.contains(&origin.block()));
     if to == Format::Odt { sections(&mut other, &mut told); }
-    if !ours { places(&mut other, to); }
     // The notes stand by themselves, after all else, and the heads and feet after them.
     let (mut body, mut notes): (Vec<Paragraph>, BTreeMap<Id, Vec<Paragraph>>) = (Vec::new(), BTreeMap::new());
     let mut ends: [Vec<Paragraph>; 6] = Default::default();
@@ -127,7 +130,7 @@ pub fn fitted_beside(document: &Document, to: Format, taken: &BTreeSet<String>, 
     }
     let mut paragraphs = Vec::with_capacity(body.len());
     for mut paragraph in body {
-        if !kept(&paragraph) && !worded(&mut other, &mut paragraph, &mut told) { continue; }
+        if !kept(&paragraph) { if !worded(&mut other, &mut paragraph, &mut told) { continue; } untitled(&other, &mut paragraph); }
         paragraph.own.size = paragraph.own.size.map(|size| sized(size, &mut told));
         paragraphs.push(paragraph);
     }
@@ -153,7 +156,7 @@ pub fn fitted_beside(document: &Document, to: Format, taken: &BTreeSet<String>, 
     if to == Format::Docx { settled(&other.styles, &mut paragraphs, &[], &|all, depth, apart| spaced(all, depth, apart)); }
     other.paragraphs = paragraphs;
     if to == Format::Odt { for range in core::iter::once(0..count).chain(stretches.values().cloned()).chain(ends.iter().cloned()) { crate::odt::changes::fits(&mut other, range, &kept, &mut told.left); } crate::odt::changes::settle(&mut other); }
-    Fitted { document: other, told: said, to, left: told.left, intact, body: count, notes: stretches, ends, widths: told.widths }
+    Fitted { document: other, told: said, to, left: told.left, intact, body: count, notes: stretches, ends, lists, widths: told.widths }
 }
 
 /// The comments become marks among the words, as the kind of file has them; what it is to say of each.
@@ -323,22 +326,10 @@ fn places(document: &mut Document, to: Format) {
         let name = slug(&document.paragraphs[at].text().replace(OBJECT, ""));
         if !wanted.contains(&name) || !met.insert(name.clone()) { continue; }
         most = most.saturating_add(1);
-        let files = match to {
-            Format::Docx => {
-                let place = named(&name);
-                // The links to it say the name it has there.
-                if place != name { for thing in &mut document.things { if let Thing::Link { to, .. } = thing { if to.strip_prefix('#') == Some(&name) { *to = format!("#{place}"); } } } }
-                alloc::vec![format!("<w:bookmarkStart w:id=\"{most}\" w:name=\"{}\"/>", escaped(&place)), format!("<w:bookmarkEnd w:id=\"{most}\"/>")]
-            }
-            _ => alloc::vec![format!("<text:bookmark text:name=\"{}\"/>", escaped(&name))],
-        };
-        let mut rich = Rich::default();
-        for file in files {
-            let object = document.thing(Thing::Kept(Kept { what: "place".into(), words: String::new(), file, stands: Stands::Mark }));
-            rich.push(OBJECT.encode_utf8(&mut [0; 4]), Look { object, ..Look::default() });
-        }
-        rich.append(&document.paragraphs[at].rich);
-        document.paragraphs[at].rich = rich;
+        let place = if to == Format::Docx { named(&name) } else { name.clone() };
+        // The links to it say the name it has there.
+        if place != name { for thing in &mut document.things { if let Thing::Link { to, .. } = thing { if to.strip_prefix('#') == Some(&name) { *to = format!("#{place}"); } } } }
+        placed(document, at, &place, most, to);
     }
 }
 

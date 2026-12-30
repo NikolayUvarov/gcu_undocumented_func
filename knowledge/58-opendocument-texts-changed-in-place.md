@@ -148,6 +148,15 @@ Measured with LibreOffice 24.2.7 on small files of Liberation Serif at 12 points
   - **Rare in real files:** 139 tabs in 26 of 362 files, 47 paragraphs with tabs and stops of their own. All 23 stops there are at the right, 19 with dots.
   - 922 paragraphs in 241 files were given other stops, and none was lost when the files were read again.
 
+**Lists of contents** (2026-12-30, [258-APP-0367](../issues-done/258-APP-0367-lists-of-contents-of-office-files.done)):
+
+- **Rare in this sample:** 8 of 362 files have a `text:table-of-content`, one in each; none has a list of figures or an index. 7 say `text:outline-level="10"`, one 2.
+- **How a line is made** is said by a `text:table-of-content-entry-template` for each level (OpenDocument 1.3, part 3, 8.12): the parts of a line one after another. LibreOffice writes the lines by it when the list is made anew, and only then: when a file is opened they are shown as they are in it.
+- **Lines made anew by `write`** have the same words as those of the file in 46 of 49. The other three are in `lpod-python_001`, made by an old OpenOffice.org, with no blank behind the number and with numbers that the headings no longer have.
+- **LibreOffice 24.2.7 makes the same lines** out of these files, and out of a new list of `write`'s, but for the numbers of the pages. A title of the list that was typed over by hand (`docutils_004`) it replaces by the one in `text:index-title-template`. So a title that is changed has to be changed there too.
+- **A number of a heading is counted, not written:** by `text:outline-style`, unless the heading is in a list of another style. `text:is-list-header`, `text:restart-numbering` and `text:start-value` of a `text:h` are what the heading says of itself. If they are lost, all numbers after it are others.
+- **Within recorded deletions** a list of contents has no place: `text:deletion` holds paragraphs, so of a list that was taken out only the title's words are there.
+
 ## Pandoc
 
 - It reads `☐ ` and `☒ ` at an item's beginning as boxes, and writes them so, but not `☑ `.

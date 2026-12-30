@@ -1,5 +1,6 @@
 //! The file a document is in (258-APP-0339, 258-APP-0341, 258-APP-0342): what can be opened, in what encoding, and what a file of another
 //! kind does not hold. No system calls: tested on the host by tests/write_screen_host.rs.
+use crate::contents::Paged;
 use crate::doc::*;
 use crate::editing::{weight, ROOM};
 use crate::pictures::{Album, Load, Part, Pictures, ROOMLESS};
@@ -109,12 +110,12 @@ pub fn in_words(left: &Left) -> Vec<String> { left.iter().map(|(what, count)| if
 #[derive(Default)]
 pub struct Written { pub bytes: Vec<u8>, /** What the file has not of it. */ pub left: Left, /** The first paragraph that would be read otherwise. */ pub lost: Option<usize>, /** The pictures it has in it that its document came without. */ pub album: Album, /** How many stay beside it. */ pub outside: usize, /** Pictures that get files beside it. */ pub beside: Vec<Part> }
 
-/// `load`: gives the pictures beside the document.
-pub fn written(document: &Document, format: Format, when: When, load: Load) -> Result<Written, &'static str> {
+/// `load`: gives the pictures beside the document; `pages`: on which page each heading is.
+pub fn written(document: &Document, format: Format, when: When, load: Load, pages: Paged) -> Result<Written, &'static str> {
     room(document)?;
     match format {
         Format::Odt | Format::Docx => {
-            let office::Written { bytes, mut left, lost, album, outside, gone } = if format == Format::Odt { odt::write(document, when, load)? } else { docx::write(document, when, load)? };
+            let office::Written { bytes, mut left, lost, album, outside, gone } = if format == Format::Odt { odt::write(document, when, load, pages)? } else { docx::write(document, when, load, pages)? };
             // What came out of another file that is not at hand.
             if document.source.format != format { left.extend(unsaid(document)); }
             if gone > 0 { left.push((String::from(GONE), gone)); }

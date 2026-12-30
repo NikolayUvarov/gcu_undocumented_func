@@ -20,7 +20,7 @@ const DEEP: usize = 64;
 pub struct Place { pub at: Range<usize>, pub run: usize, pub face: Range<usize>, pub around: usize, pub paragraph: usize, pub first: bool }
 
 #[derive(Clone, Debug, Default)]
-pub struct Field { pub begins: Place, pub gives: Option<Place>, pub ends: Option<Place>, /** What it says it is. */ pub says: String, /** What it gives is more than words. */ pub rich: bool, alone: bool }
+pub struct Field { pub begins: Place, pub gives: Option<Place>, pub ends: Option<Place>, /** What it says it is. */ pub says: String, /** What it gives is more than words. */ pub rich: bool, /** Nothing stands before it in its paragraph. */ pub alone: bool }
 
 impl Field {
     /// Whether two places of it are in one paragraph and one element there.

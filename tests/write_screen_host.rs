@@ -213,6 +213,9 @@ use keys::{event, Key};
 use screen::{File, Outcome, Screen};
 use tui::{Cell as Shown, Grid, CLASSIC};
 
+/// No pages are known.
+const NOWHERE: &dyn Fn(&Document) -> Vec<usize> = &|_| Vec::new();
+
 fn open(text: &str) -> Screen {
     let mut screen = Screen::new(Document::default());
     screen.root = "ram:".into();
@@ -1702,7 +1705,7 @@ fn any_keys_on_any_screen() {
                 for _ in 0..dice.roll(3) { s.works(); }
             } else if s.view.follow && !s.waits() && !s.menu.open && !s.status().contains("DIALOG=") && size.1 > 4 && size.0 > 12 && cursor.is_none() { tell("the cursor is not seen", &mut s); }
             if writing::write(&s.editor.document).lost.is_some() { tell("something is lost", &mut s); }
-            if step % each == 0 { for format in [Format::Odt, Format::Docx] { if let Some(nth) = files::written(&s.editor.document, format, None, &|_, _| None).unwrap().lost { tell(&format!("paragraph {nth} is lost in an {format:?} file"), &mut s); } } }
+            if step % each == 0 { for format in [Format::Odt, Format::Docx] { if let Some(nth) = files::written(&s.editor.document, format, None, &|_, _| None, NOWHERE).unwrap().lost { tell(&format!("paragraph {nth} is lost in an {format:?} file"), &mut s); } } }
         }
         while s.editor.undo(false) {}
         draw(&mut s, size.0, size.1);

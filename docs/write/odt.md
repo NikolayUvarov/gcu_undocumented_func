@@ -23,9 +23,8 @@ An `.odt` file says far more than `write` can show. So the file is not turned in
 - **What would no longer be true goes:** the picture of the first page, signatures, the counts of words and pages. `meta.xml` gets
   the date and the program's name.
 
-**What `write` does not edit is kept as a thing in the text:** a field, a frame, a formula, a table of contents. It holds the file's own words of XML and is shown as grey words. It is moved, copied and deleted as one
+**What `write` does not edit is kept as a thing in the text:** a field, a frame, a formula, a list of figures, a list of contents that is more than those below. It holds the file's own words of XML and is shown as grey words. It is moved, copied and deleted as one
 character, or as one paragraph where it stands between paragraphs, like the two ends of a section.
-A list of contents that was made in `write` (258-APP-0366) has no place in such a file yet: its title stays as a paragraph, and `write` says so before it saves.
 
 ## 2. What a document is there
 
@@ -43,6 +42,7 @@ A list of contents that was made in `write` (258-APP-0366) has no place in such 
 | a table's head | `table:table-header-rows` |
 | a link's title | `office:name`: LibreOffice keeps no other |
 | a picture | `draw:frame` in the line, with its width and height, around a `draw:image` that leads to `Pictures/` (section 3) |
+| a list of contents | `text:table-of-content`, with its title in `text:index-title` and a `text:p` for each heading after it |
 | a comment | `office:annotation` with a name, and `office:annotation-end` with the same one after the words; without an end it is on the place |
 | an answer | an annotation with `loext:parent-name`, on the same words |
 | a settled comment | `loext:resolved="true"` |
@@ -50,6 +50,14 @@ A list of contents that was made in `write` (258-APP-0366) has no place in such 
 | words that were taken out | `text:change` where they were; they themselves stand in the region, with the ends of paragraphs among them |
 
 The two attributes of `loext` are LibreOffice's own. A comment's bytes stay unless it was changed (258-APP-0346).
+
+**Lists of contents** (258-APP-0367) follow the rules of those in `.docx` files ([docx.md](docx.md), section 2): the lines are the file's own while its headings, its paper and the list's depth are as they were read, and else all are made anew, with the pages `write` lays the text out on.
+
+- **Which ones are lists here:** those that are made of the headings of the whole text by their levels. One of a chapter, of other styles (`text:use-index-source-styles`) or of marks in the text stays a thing shown as grey words, and so does one with changes, comments, notes or pictures in its lines.
+- **A line is made as the list says** (`text:table-of-content-entry-template`): the link, the number of the heading, its words, words that stand in every line, the tab with what leads to it, and the page, in this order or any other, with the styles named there. Its paragraph has the style of the lines the list had on that level.
+- **The numbers of the headings** are worked out as LibreOffice does it: by `text:outline-style`, or by the list a heading is in. They are in the lines and nowhere else in `write`: the pages do not show them.
+- What a heading says of its number (`text:restart-numbering`, `text:start-value`, `text:is-list-header`) stays with it when it is changed.
+- **A new list** gets the styles `Contents Heading` and `Contents 1`…`Contents 6`, if the file has none, and leads to bookmarks at the headings.
 
 **Items that are there for the level alone** (258-APP-0349). An item that begins with a list has no sign in LibreOffice and is not
 counted, so `write` does not show it either: what is in it belongs to the item before it, or stands in the inner list alone.

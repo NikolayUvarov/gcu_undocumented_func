@@ -145,6 +145,17 @@ From the 1986 files, of which 1949 could be asked (2026-12-27, [258-APP-0356](..
   or behind words of another font.
 - **Checked:** 2742 paragraphs in 1020 files were given other stops, and none was lost when the files were read again. The two files with a damaged part are not saved.
 
+**Lists of contents** (2026-12-30, [258-APP-0367](../issues-done/258-APP-0367-lists-of-contents-of-office-files.done)), from 1986 `.docx` files, 46 of them with such a field (`TOC`, ECMA-376-1, 17.16.5.68):
+
+- **What a field says:** of 51 fields 45 name the styles of headings (`\o`; 38 of them levels 1 to 3), 47 have links (`\h`), 44 no numbers in the web view (`\z`), 36 the outline levels (`\u`), 6 other styles (`\t`), 4 captions (`\c`). One is a `w:fldSimple`.
+- **Where it stands:** 33 are in a control with `w:docPartGallery w:val="Table of Contents"`, in 31 files, which has the title before the field. The title is mostly of a style `TOC Heading`, which is no heading. Without a control the title is a paragraph like any other.
+- **The end of the field** (`w:fldChar w:fldCharType="end"`) mostly stands in a paragraph of its own behind the last line, which is seen as an empty one. Some fields end in the last line. A section may end in that paragraph (`w:sectPr`).
+- **A line** is a paragraph of the style `toc N` with a stop at the right in itself, a `w:hyperlink` to a bookmark at the heading, `_Toc` and nine digits (eight in some; `__RefHeading___Toc…` in files by LibreOffice), and a field `PAGEREF` around the number. The number of a numbered heading is written before the words with a tab of its own.
+- **Old lines are common.** Made anew from the headings as they are, 233 of 273 lines in 26 lists are the same but for the page. The others are the files' own: headings that were changed, added or taken out after the list was made last.
+- **LibreOffice 24.2.7** opens the lists `write` makes as its own indexes with the title, the levels and the lines. Made anew there (`update()` over UNO), all lines have the same words but for three things: a tab within a heading is a blank then; the empty paragraph
+  behind the lines is gone; and in two files (`1167.docx`, `1442.docx`) it reads a heading's number or a heading otherwise.
+- **`w:dirty` of a field and `w:updateFields` in the settings** (17.16.18, 17.15.1.90) tell the next program to make the lines anew when it opens the file. `write` writes neither, for its lines are not old. A guess, not tried: Word asks the user before it does that.
+
 ## What LibreOffice does with a file
 
 - **Its text of a file written anew** is that of the original in 1926 of 1969. In 24 of the others only spaces differ. For 6 there was no text to compare with. The remaining 13:

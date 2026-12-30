@@ -42,7 +42,7 @@ How the program is used is in [docs/tools](../tools/README.md), section 4.23. Ho
     empty to begin with, those of even pages a copy of what all have.
   - One that is higher than its margin takes room from the text: of its own page only, if that is the first one or an even one. It is at the most two fifths of the paper
     high, and the text keeps an inch. What goes beyond is not seen.
-- **A list of contents** (258-APP-0366) has a line below its title for each heading of the text down to a level: its words, dots, and the number of its page at the right edge of the text.
+- **A list of contents** (258-APP-0366, 0367 for those of `.docx` and `.odt` files) has a line below its title for each heading of the text down to a level: its words, dots, and the number of its page at the right edge of the text.
   "List of contents" in the menu Insert puts one before the paragraph of the cursor, or changes how far down the one at the cursor goes.
   - The lines of the next level stand 3.9 mm farther in. Words that come within 10 mm of the edge go on in a line below; the number stands in the last one.
   - The numbers are those of the pages as they are now, whether a page shows its number or not. While pages are still being made (section 2) the lines they are not known for have dots: `…`.
@@ -122,7 +122,7 @@ A long document has thousands of pages, and a key may change where each of them 
 - **A ruler at the side:** the margins above and below, and how high a row is, are numbers in a dialog or come from the words.
 - **An endless sheet** without pages. The text view is one.
 - Pictures beside the text, sheets of two sizes in one document: the pages have none of them.
-- **Lists of figures,** and lists of contents that a `.docx` or `.odt` file has stay in the file, and are not on the pages.
+- **Lists of figures,** and lists of contents that have something else than the headings of the text ([docx.md](docx.md), section 2), stay in a `.docx` or `.odt` file as they are, and are not on the pages.
 
 ## 7. How it is checked
 
@@ -138,4 +138,4 @@ A long document has thousands of pages, and a key may change where each of them 
 - **In QEMU,** `write_desk_check` of the suite `edit`: the pages in a window of `wm` and on the console, their colours, a menu over them,
   a press, a picture made larger, a long document counted. `write_ruler_check`: an indent, a first line, a margin and two lines of a table moved, and the file that comes of it. `write_stops_check`: stops from the dialog and from the ruler,
   the words and the dots at them, one moved and one drawn off, and the file that comes of it.
-  `write_contents_check`: a list of contents from the menu, its numbers, Ctrl and a press on a line, a heading typed in, and the list in the file, a PDF and a web page.
+  `write_contents_check`: a list of contents from the menu, its numbers, Ctrl and a press on a line, a heading typed in, and the list in the file, a PDF and a web page. `write_contents_files_check`: a list in `.docx` and `.odt` files, its numbers and links there, opened again and made anew with the headings.

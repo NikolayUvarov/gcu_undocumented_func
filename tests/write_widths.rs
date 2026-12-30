@@ -219,7 +219,7 @@ fn files_take_other_widths() {
         let Ok(Ok(mut document)) = std::panic::catch_unwind(|| read(&bytes)) else { continue };
         document.source.package = bytes.clone();
         let done = std::panic::catch_unwind(|| {
-            let write = |document: &Document| if format == Format::Odt { crate::odt::write(document, None, &|_, _| None) } else { crate::docx::write(document, None, &|_, _| None) };
+            let write = |document: &Document| if format == Format::Odt { crate::odt::write(document, None, &|_, _| None, NOWHERE) } else { crate::docx::write(document, None, &|_, _| None, NOWHERE) };
             let left = write(&document).map_err(String::from)?;
             let (mut editor, mut dice, mut count) = (Editor::new(document.clone()), random::Dice(nth as u64 * 2 + 1), 0);
             let mut nth_paragraph = 0;

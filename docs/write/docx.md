@@ -22,8 +22,7 @@ The rules are those of `.odt` files:
 - **All other parts stay as they are:** the styles, with at most the missing ones added and those changed whose look was chosen anew; the lists, with new ones added; pictures,
   settings, themes. Of the heads and feet of pages a part changes only if something in it was changed.
 - **What `write` does not edit is kept as a thing in the text** and shown as grey words: fields, frames, shapes, charts,
-  formulas, controls, breaks of pages and columns within a paragraph, the ends of sections, tables of contents.
-  A list of contents that was made in `write` (258-APP-0366) has no place in such a file yet: its title stays as a paragraph, and `write` says so before it saves.
+  formulas, controls, breaks of pages and columns within a paragraph, the ends of sections, lists of figures, and lists of contents that are more than those below.
 
 **What goes, whatever was changed:**
 
@@ -49,10 +48,22 @@ The rules are those of `.odt` files:
 | a link's title | `w:tooltip` |
 | a picture | `w:drawing` that leads to a part of the file, in `word/media/`: which ones and how large, as in `.odt` files ([odt.md](odt.md), section 3). One that is not there is a link to its address |
 | a note | a footnote; an endnote stays one |
+| a list of contents | a field `TOC \o "1-3" \h \z \u`, whose result has a paragraph for each heading, in a control (`w:sdt`) with the title before it |
 | a comment | `w:comment` in `comments.xml`, with `w:commentRangeStart`, `w:commentRangeEnd` and `w:commentReference` in the text |
 | an answer, a settled comment | `w15:paraIdParent` and `w15:done` in `commentsExtended.xml`, which names a comment by the `w14:paraId` of its last paragraph |
 | words that were put in or taken out | `w:ins` and `w:del` around them, one within the other for words that were put in and taken out again; `w:moveTo` and `w:moveFrom` for words that were moved |
 | the end of a paragraph that was put in or taken out | the same, empty, in the `w:rPr` of its `w:pPr` |
+
+**Lists of contents** (258-APP-0367). In the document a list is its title and how far down it goes ([format.md](format.md), section 2); the file has its lines too, as they were made last.
+
+- **Which ones are lists here:** a field that has the headings of the whole text from the first level on, by their styles or their outline levels (`\o`, `\u`), with or without a control and a title. It may have links, no numbers in the web view,
+  and tabs and line ends of the headings (`\h`, `\z`, `\w`, `\x`). One of other styles, of a part of the text, of captions or of entries, or without numbers (`\t`, `\b`, `\c`, `\f` where the text has such entries, `\n`, `\s`) stays a thing
+  shown as grey words. So does one with recorded changes, comments or notes in its lines, a break of the page in its title, or paragraphs in its control that are neither the title nor lines.
+- **The lines stay as they are in the file** as long as the words, levels and order of its headings and the paper are those the file was read with, and the list goes as far down as it did. Then the numbers of the pages stay the file's own too. On the pages of `write` a list always has the numbers of these pages.
+- **Otherwise all of its lines are made anew,** whoever made the file. Each has what stands before its heading, a number of the headings' list or one that was typed there with a tab after it; the heading's words; and the page. It leads to a bookmark at the heading,
+  the one that is there or a new one (`_Toc100000001`…), and has `PAGEREF` around the number, so that Word and LibreOffice can renew it. A heading in a cell without a bookmark gets none, as its table would be written anew for that; its line has the number and no link.
+- **How the lines look** is taken from those the list had, for each level; a level that had none gets the style `toc 1`…`toc 6`, which is added if the file has none. The title stays its own paragraph, with its style.
+- **The pages are those `write` lays the text out on,** with all changes accepted. Another program may set the text on others. It shows the numbers of the file until the list is renewed there; `write` does not ask for that when the file is opened.
 
 **Comments** (258-APP-0346):
 

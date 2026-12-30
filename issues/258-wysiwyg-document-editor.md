@@ -88,6 +88,7 @@
 | [258-APP-0363](../issues-done/258-APP-0363-heads-and-feet-of-docx-files.done) | those of `.docx` files, shown and changed | done (2026-12-30) |
 | [258-APP-0364](../issues-done/258-APP-0364-heads-and-feet-of-odt-files.done) | those of `.odt` files, shown and changed | done (2026-12-30) |
 | [258-APP-0366](../issues-done/258-APP-0366-a-list-of-contents.done) | a list of contents made from the headings, on the pages, in Markdown, PDF and web pages | done (2026-12-30) |
+| [258-APP-0367](../issues-done/258-APP-0367-lists-of-contents-of-office-files.done) | the lists of contents of `.docx` and `.odt` files: on the pages, changed, and made anew in the file | done (2026-12-30) |
 
 ## Acceptance criteria
 

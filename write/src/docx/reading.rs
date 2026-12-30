@@ -1,5 +1,6 @@
 //! A `.docx` file's text read (258-APP-0342). What a document here has no place for is kept as the file has it, or is told of
 //! the block it stands in: that block stays as it is while nobody changes it.
+use super::contents;
 use super::fields::{stretch, Fields, Place};
 use super::package::{Stretches, PARTS};
 use super::styles::{inside, Dress, Words};
@@ -37,9 +38,10 @@ pub fn parsed(content: String, parts: &Stretches, around: &Around) -> Result<Doc
     let mut reader = Reader {
         xml: Xml::within(content.as_bytes(), parts[0].start, parts[0].end), text: &content, around, part: 0, end: parts[0].end, damaged: 0, document: Document::default(), within: Vec::new(), rich: Rich::default(),
         fields: fields::find(&content, parts[0].clone()), numbers: around.numbers.clone(), lists: Vec::new(), dresses: BTreeMap::new(), looks: BTreeMap::new(), linked: Vec::new(), notes: Vec::new(), changes: Changes::default(),
-        page: None, code: false, coded: false, sign: None, fragile: Vec::new(), odd: 0, strange: false, floats: 0, spaces: false, waiting: Vec::new(), there: [noted(&content, parts[1].clone()), noted(&content, parts[2].clone())], met: BTreeSet::new(),
+        page: None, code: false, coded: false, sign: None, fragile: Vec::new(), odd: 0, strange: false, floats: 0, spaces: false, waiting: Vec::new(), codes: false, listing: None, there: [noted(&content, parts[1].clone()), noted(&content, parts[2].clone())], met: BTreeSet::new(),
         columns: section::columns(&content[parts[0].clone()]),
     };
+    reader.codes = reader.fields.all.values().any(|field| field.name().eq_ignore_ascii_case("TC"));
     reader.whole()?;
     reader.foot(parts)?;
     reader.ends(parts)?;
@@ -122,6 +124,10 @@ struct Reader<'a> {
     columns: bool,
     /// Marks of comments that stood between paragraphs, for the next one.
     waiting: Vec<Id>,
+    /// The text has entries of its own for lists of contents.
+    codes: bool,
+    /// The next paragraph is the title of a list of contents that has the headings down to this level.
+    listing: Option<u8>,
 }
 
 fn number<T: core::str::FromStr>(tag: &Tag, name: &str) -> Option<T> { said(tag, name)?.trim().parse().ok() }
@@ -324,6 +330,7 @@ impl<'a> Reader<'a> {
         let (raw, at) = (&self.text[whole.clone()], self.xml.at());
         let begins = opening(raw);
         let gallery = begins.and_then(|to| raw[..to].split_once("<w:docPartGallery").map(|(_, rest)| rest.split('>').next().unwrap_or("").contains("Table of Contents"))).unwrap_or(false);
+        if gallery && self.contents(from, raw)? { return Ok(false); }
         match begins.filter(|_| !gallery) {
             Some(to) => { let words = title(&raw[..to]); self.alone("control", words, raw[..to].into()); self.jump(from + to); Ok(true) }
             None => { let words = short(raw); self.alone(if gallery { "contents" } else { "control" }, words, raw.into()); self.jump(at); Ok(false) }
@@ -368,7 +375,9 @@ impl<'a> Reader<'a> {
         match tag.name {
             b"w:p" => {
                 let Some(&(to, what)) = self.fields.stretches.get(&from) else { return self.paragraph(tag, deep) };
-                self.alone(what, short(&self.text[from..to]), self.text[from..to].into());
+                let raw = &self.text[from..to];
+                if what == "contents" && self.contents(from, raw)? { return Ok(()); }
+                self.alone(what, short(raw), raw.into());
                 self.jump(to);
                 return Ok(());
             }
@@ -381,6 +390,32 @@ impl<'a> Reader<'a> {
         let raw = &self.text[bytes];
         self.alone(if formula { "formula" } else { "something else" }, short(raw), raw.into());
         Ok(())
+    }
+
+    // A list of contents is a paragraph with its title, which has what the file has of all of it; false: none is known there.
+    fn contents(&mut self, from: usize, raw: &'a str) -> Done<bool> {
+        let Some(list) = contents::known(raw, self.codes).filter(|_| self.part == 0 && self.within.is_empty()) else { return Ok(false) };
+        self.lists.clear();
+        self.code = false;
+        match list.title {
+            Some(title) => {
+                self.jump(from + title.as_ptr() as usize - raw.as_ptr() as usize);
+                let Event::Start(tag) = self.next()? else { return Err(DAMAGED) };
+                self.listing = Some(list.levels);
+                self.paragraph(tag, 0)?;
+            }
+            None => {
+                let own = contents::own(list.first());
+                let page = self.page.take().is_some() || self.around.styles.dress(own, &self.around.numbers).page;
+                self.document.paragraphs.push(Paragraph { kind: Kind::Contents(list.levels), page, ..Paragraph::default() });
+            }
+        }
+        let own = self.document.paragraphs.last().and_then(|p| match self.document.get(p.face) { Some(Thing::Style(raw)) => Some(raw.clone()), _ => None }).unwrap_or_default();
+        let face = self.document.thing(Thing::Style(own));
+        self.document.originals.insert(face, raw.into());
+        if let Some(last) = self.document.paragraphs.last_mut() { last.face = face; }
+        self.jump(from + raw.len());
+        Ok(true)
     }
 
     fn dress(&mut self, raw: &str) -> (Id, Dress) {
@@ -424,6 +459,7 @@ impl<'a> Reader<'a> {
         let end = self.changes.id(&mut self.document, end);
         let (face, dress) = self.dress(&raw);
         self.odd += usize::from(core::mem::take(&mut self.strange) || dress.odd);
+        let listing = self.listing.take();
         let mut kind = dress.kind;
         // A page that ends with it begins with the next one.
         let mut ends = None;
@@ -432,7 +468,7 @@ impl<'a> Reader<'a> {
         if kind == Kind::Rule && !rich.text.is_empty() { kind = Kind::Body; }
         if kind == Kind::Body && rich.text.is_empty() && dress.ruled && dress.list.is_none() { kind = Kind::Rule; }
         let mut within = self.within.clone();
-        self.listed(&dress, kind, &mut within);
+        if let Some(levels) = listing { kind = Kind::Contents(levels); } else { self.listed(&dress, kind, &mut within); }
         let mut page = self.page.take().is_some() || dress.page;
         if self.within.is_empty() && !page && ends.is_none() { if let Some(at) = beginning(&self.document, &rich) { (rich, page) = (without(&rich, at), true); } }
         let align = if matches!(kind, Kind::Code | Kind::Rule) { Align::Own } else if matches!(self.within.first(), Some(Frame::End(_))) { dress.framed } else { dress.align };
@@ -985,7 +1021,7 @@ pub fn noted(text: &str, part: Range<usize>) -> BTreeMap<&str, Range<usize>> {
 }
 
 /// Where the contents of a control begin.
-fn opening(raw: &str) -> Option<usize> {
+pub fn opening(raw: &str) -> Option<usize> {
     let mut reader = Xml::new(raw.as_bytes());
     let Some(Event::Start(whole)) = reader.next() else { return None };
     if whole.empty { return None; }

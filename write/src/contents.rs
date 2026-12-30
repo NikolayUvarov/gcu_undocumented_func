@@ -69,11 +69,26 @@ impl Contents {
     }
 }
 
-/// For a file that has no place for such lists yet: their titles stay as paragraphs.
+/// Finds the page that each heading of a document begins on, from 1; nothing if that is not known.
+pub type Paged<'a> = &'a dyn Fn(&Document) -> Vec<usize>;
+
+/// The headings down to each level as one number: a list of a file is old once that is another one.
+pub type Sums = [u64; 6];
+pub fn sums(heads: &[Head]) -> Sums {
+    let mut all = [0xcbf2_9ce4_8422_2325u64; 6];
+    for head in heads {
+        for sum in &mut all[usize::from(head.level) - 1..] { for b in head.words.bytes().chain([0, head.level]) { *sum = (*sum ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3); } }
+    }
+    all
+}
+/// What the headings of a document that was just read are, if it has a list.
+pub fn read(document: &Document) -> Sums { if document.paragraphs.iter().any(|p| levels(p).is_some()) { sums(&heads(document)) } else { Sums::default() } }
+
+/// For a file whose tables, notes, heads and feet have no such lists: their titles stay as paragraphs.
 pub fn without(paragraphs: &mut [Paragraph], left: &mut Left) {
-    for paragraph in paragraphs.iter_mut().filter(|p| matches!(p.kind, Kind::Contents(_))) {
+    for paragraph in paragraphs.iter_mut().filter(|p| matches!(p.kind, Kind::Contents(_)) && levels(p).is_none()) {
         (paragraph.kind, paragraph.origin) = (Kind::Body, None);
-        leave(left, "lists of contents, of which the titles stay");
+        leave(left, "lists of contents where there can be none, of which the titles stay");
     }
 }
 

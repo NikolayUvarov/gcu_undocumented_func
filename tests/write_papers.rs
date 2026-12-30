@@ -353,7 +353,7 @@ fn any_paper_goes_through_every_file() {
         let text = writing::write(&document).text;
         assert_eq!(blocks::read(&text).unwrap().paper, paper, "seed {seed}: {}", text.lines().take(12).collect::<Vec<_>>().join("\n"));
         for format in [Format::Odt, Format::Docx] {
-            let written = files::written(&document, format, None, &|_, _| None).unwrap();
+            let written = files::written(&document, format, None, &|_, _| None, NOWHERE).unwrap();
             let again = files::read_named(&written.bytes, files::Named::of(files::end(format))).unwrap().0;
             assert_eq!(meant(again.paper, paper, format, &document), paper, "seed {seed} {format:?}");
             // And from there on another one.
@@ -363,7 +363,7 @@ fn any_paper_goes_through_every_file() {
             let mut editor = editing::Editor::new(again);
             let docx = format == Format::Docx;
             editor.turned(next, &|kept| if docx && kept.what == "section" { crate::docx::section::papered(&kept.file, &paper, &next) } else { None }).unwrap();
-            let written = files::written(&editor.document, format, None, &|_, _| None).unwrap();
+            let written = files::written(&editor.document, format, None, &|_, _| None, NOWHERE).unwrap();
             let last = files::read_named(&written.bytes, files::Named::of(files::end(format))).unwrap().0;
             assert_eq!(meant(last.paper, next, format, &editor.document), next, "seed {seed} {format:?} from {paper:?}");
             let fitted = crate::office::fitted(&editor.document, format);
@@ -400,7 +400,7 @@ fn files_are_turned() {
         let (was, format) = (document.paper, document.source.format);
         let mut editor = editing::Editor::new(document);
         editor.turned(now, &|kept| if format == Format::Docx && kept.what == "section" { crate::docx::section::papered(&kept.file, &was, &now) } else { None }).unwrap();
-        let written = match files::written(&editor.document, format, None, &|_, _| None) { Ok(written) => written, Err(why) => { println!("{path}: {why}"); continue } };
+        let written = match files::written(&editor.document, format, None, &|_, _| None, NOWHERE) { Ok(written) => written, Err(why) => { println!("{path}: {why}"); continue } };
         let last = files::read_named(&written.bytes, named).unwrap().0;
         let mut wanted = crate::office::fitted(&editor.document, format).wanted();
         for thing in &mut wanted.things { if let Thing::Image { width, .. } = thing { *width = 0; } }
