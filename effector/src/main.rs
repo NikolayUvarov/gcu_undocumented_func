@@ -12,6 +12,9 @@
 // Heads and JSON bodies are read by the parser service (MC-11.11); the token is never printed. One line per event.
 extern crate alloc;
 
+// Relink when the requested stack size changes.
+const _: &[u8] = include_bytes!("../linker.ld");
+
 use alloc::{boxed::Box, rc::Rc, string::String, vec::Vec};
 use core::cell::Cell;
 mod workers;
@@ -373,6 +376,8 @@ fn failure(e: gateway::Error) -> session::Failure {
 }
 
 /// vfs_server's PID as init lists it; 0 when init does not say.
+// Release the service list before dispatching a command.
+#[inline(never)]
 fn vfs_pid() -> u64 {
     match init::list(Endpoint(SLOT_LIFECYCLE)) {
         Ok(Ok(list)) => list.as_slice().iter().find(|s| s.name.as_str() == "vfs_server" && s.running).map_or(0, |s| s.pid),
