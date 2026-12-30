@@ -1,6 +1,6 @@
 # 100005-MOB-0045 — The POCO C40's own Wi-Fi on MIND's side: RPM votes, SMEM/GLINK/SMP2P, QRTR, the modem's AP services, WLFW and the host driver's path (100005-MOB-0041 W4–W8), written ahead on the host
 
-**Type:** porting, driver · **Owner:** `MOB` (JR510 Wi-Fi, Antigravity and Codex) · **Priority:** P1 · **Status:** in progress (2026-12-25, paired B119 wireless install and A142 handovers verified) · **Blocked by:** KRN integration review, [NET review](requests-NET.md#poco-c40-wcn3990-station-boundary-mob-2026-12-14) and physical cable removal and reconnection · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-12.1, MC-12.2, MC-12.3
+**Type:** porting, driver · **Owner:** `MOB` (JR510 Wi-Fi, Antigravity and Codex) · **Priority:** P1 · **Status:** in progress (2026-12-29, A148 cable removal and B149 wireless install observed) · **Blocked by:** KRN integration review, [NET review](requests-NET.md#poco-c40-wcn3990-station-boundary-mob-2026-12-14) and physical cable reconnection · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-12.1, MC-12.2, MC-12.3
 
 ## Problem
 
@@ -395,7 +395,7 @@ bundle using `--preflight`. An explicit path is checked again between upload
 and submission, even with uninterrupted heartbeats. After a card withdrawal,
 lease expiry or reconnect the previous route cannot authorize installation.
 The [paired observations](../docs/boards/poco-c40-station.md) remain limited
-to the named builds. Physical removal and AP loss still need separate trials.
+to the named builds. That run left physical removal and AP loss open.
 
 The [A142 preflight](../docs/boards/poco-c40-station.md#a142-source-checks-and-agent-journal-failure-2026-12-26-utc)
 found a journal failure while the phone still answered heartbeats.
@@ -404,6 +404,15 @@ the same slot. The operator now diagnoses a refused source collection
 with at most one same-boot health check and never retries the update.
 The operator distinguishes the two observed open errors and the new
 recovery gate's history conflict without reproducing remote status text.
+
+### Wireless boot without a USB link event, 2026-12-29
+
+[Paired B149](../docs/boards/poco-c40-station.md#b149-with-usb-unplugged-2026-12-29)
+started without a change in USB link state. Check the full startup and
+per-minute card 0 evidence when the explicit event is absent. Reject
+a partial trace, mismatched service instances and conflicting counters.
+The accepted heartbeat and current route still require the original
+station and lease checks. Reconnection and AP loss remain separate.
 
 ## Acceptance criteria
 
@@ -426,3 +435,10 @@ recovery gate's history conflict without reproducing remote status text.
 - 100005-MOB-0042 (branch `claude/100005-MOB-0042-poco-c40-tee`): the TEE and the modem's start.
 - [100005-MOB-0030](100005-MOB-0030-poco-c40-pmic-service.md): `spmi_pmic`, the pattern for the phone's services.
 - `bcm_fmac`, `wlan/src/fullmac.rs`, `idl/wlanfm.wit`: the station's path for a radio that keeps its own MAC.
+
+## A152 recovery diagnostics, 2026-12-30
+
+The host preflight distinguishes the five named read and comparison
+steps from the agent's 0092 follow-up. Only fixed names are returned.
+The A152 health result from boot 203 lacks that detail. Do not infer a
+specific card failure or issue a second installation from the error.
