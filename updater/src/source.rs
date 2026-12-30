@@ -46,11 +46,11 @@ pub struct Bundle { file: File, entries: Vec<(String, u64, u64)> }
 impl Bundle {
     /// The bundle at `path`, its directory and every local header read and checked (`bundle`): else `malformed`.
     pub fn open(path: &str) -> Result<Self, Error> {
-        let file = File::open(path).map_err(|_| Error::Write)?;
+        let file = waited(path, "OPENING", || File::open(path))?;
         let len = file.size() as u64;
         let read = |at: u64, size: usize| -> Result<Vec<u8>, Error> {
             let mut data = alloc::vec![0u8; size];
-            if file.read_at(at as usize, &mut data) != Ok(size) { return Err(Error::Malformed); }
+            if read_at(&file, at as usize, &mut data, path)? != size { return Err(Error::Malformed); }
             Ok(data)
         };
         let tail_len = (len as usize).min(bundle::TAIL_MAX);
@@ -202,7 +202,8 @@ impl Sink for Output<'_> {
         self.flush()?;
         if total != self.size { return Err(http::Error::Sink); }
         // The server sends the whole file again: what was there goes.
-        if (self.file.size() as u64) > start && self.file.truncate(start as usize).is_err() { self.failed = true; return Err(http::Error::Sink); }
+        let cut = (self.file.size() as u64) > start;
+        if cut && wire::with_timeout(0, || waited(self.path, "SHORTENING", || self.file.truncate(start as usize))).is_err() { self.failed = true; return Err(http::Error::Sink); }
         self.at = start;
         Ok(())
     }
@@ -272,7 +273,7 @@ impl Source {
                 let (start, size) = bundle.find(path)?;
                 if size > limit as u64 { return Err(Error::Digest); }
                 let mut data = alloc::vec![0u8; size as usize];
-                if bundle.file.read_at(start as usize, &mut data) != Ok(data.len()) { return Err(Error::Write); }
+                if read_at(&bundle.file, start as usize, &mut data, path)? != data.len() { return Err(Error::Write); }
                 Ok(data)
             }
             Source::Store(root) => {
@@ -295,7 +296,7 @@ impl Source {
     /// fetched after it. Returns the bytes fetched.
     pub fn file(&self, path: &str, file: &mut File, size: u64, parser: &mut Parser) -> Result<u64, Error> {
         let have = file.size() as u64;
-        if have > size { file.truncate(0).map_err(|_| Error::Write)?; return self.file(path, file, size, parser); }
+        if have > size { waited(path, "SHORTENING", || file.truncate(0))?; return self.file(path, file, size, parser); }
         if have == size { return Ok(0); }
         if have > 0 { mind::println!("[UPDATER] {}: RESUMING AT {} OF {}", path, have, size); }
         match self {
@@ -343,7 +344,7 @@ pub fn copy(from: &File, file: &mut File, at: usize, size: usize, path: &str) ->
 fn copy_from(from: &File, base: usize, file: &mut File, mut at: usize, size: usize, path: &str) -> Result<(), Error> {
     let mut buffer = alloc::vec![0u8; STAGE];
     while at < size {
-        let got = from.read_at(base + at, &mut buffer[..STAGE.min(size - at)]).map_err(|_| Error::Network)?;
+        let got = read_at(from, base + at, &mut buffer[..STAGE.min(size - at)], path).map_err(|_| Error::Network)?;
         if got == 0 { return Err(Error::Network); }
         if !write_at(file, at, &buffer[..got], path) { return Err(Error::Write); }
         at += got;
@@ -351,31 +352,70 @@ fn copy_from(from: &File, base: usize, file: &mut File, mut at: usize, size: usi
     Ok(())
 }
 
-/// `bytes` written whole into `file` at `at`; a write the store refuses is done again after each pause of
-/// plan::WRITE_AGAIN_MS, every try logged with `path` and its offset (801-UPD-0051). Whether it was written.
-pub fn write_at(file: &mut File, at: usize, bytes: &[u8], path: &str) -> bool {
-    let tries = plan::WRITE_AGAIN_MS.len() + 1;
-    let write = || match file.write_at(at, bytes) { Ok(n) if n == bytes.len() => Ok(()), Ok(n) => Err(format!("{} WRITTEN", n)), Err(e) => Err(format!("{:?}", e)) };
-    let result = plan::tried(write, |refused, next, pause| {
-        mind::println!("[UPDATER] {}: {} BYTES AT {} REFUSED ({}): WRITTEN AGAIN IN {} MS, TRY {} OF {}", path, bytes.len(), at, refused, pause, next, tries);
+// A step's refusal: why, for the log, and whether the drive did not answer.
+struct Refused { why: String, silent: bool }
+
+impl From<fs::Error> for Refused { fn from(e: fs::Error) -> Self { Self { why: format!("{:?}", e), silent: e == fs::Error::Io } } }
+
+// `step` of staging, `what` of `path`, done again after a refusal (plan::AGAIN_MS): past the file service's silence for a
+// drive that did not answer, `quick` times for any other refusal. Each refusal is logged with how long it took: one given
+// at once was not sent to the drive.
+fn patient<T>(path: &str, what: core::fmt::Arguments, quick: usize, mut step: impl FnMut() -> Result<T, Refused>) -> Option<T> {
+    let pauses = |refused: &Refused| plan::pauses(refused.silent, quick);
+    let took = core::cell::Cell::new(0);
+    let timed = || { let start = now(); let result = step(); took.set(now() - start); result };
+    let result = plan::tried(timed, pauses, |refused, next, pause| {
+        mind::println!("[UPDATER] {}: {} REFUSED ({}) AFTER {} MS: DONE AGAIN IN {} MS, TRY {} OF {}", path, what, refused.why, took.get(), pause, next, pauses(refused) + 1);
         mind::time::sleep(pause as usize);
     });
     match result {
-        Ok(()) => true,
-        Err(refused) => { mind::println!("[UPDATER] {}: {} BYTES AT {} REFUSED {} TIMES ({})", path, bytes.len(), at, tries, refused); false }
+        Ok(done) => Some(done),
+        Err(refused) => {
+            let tries = pauses(&refused) + 1;
+            if tries > 1 { mind::println!("[UPDATER] {}: {} REFUSED {} TIMES ({})", path, what, tries, refused.why); }
+            None
+        }
     }
 }
 
-/// The SHA-256 of a file as it is on the disk.
-pub fn sha256(file: &File) -> Option<[u8; 32]> {
+/// `bytes` written whole into `file` at `at`; a write the store refuses is done again, each try logged with `path` and its
+/// offset (801-UPD-0051). Whether it was written.
+pub fn write_at(file: &mut File, at: usize, bytes: &[u8], path: &str) -> bool {
+    patient(path, format_args!("{} BYTES AT {}", bytes.len(), at), plan::WRITE_AGAIN, || match file.write_at(at, bytes) {
+        Ok(n) if n == bytes.len() => Ok(()),
+        Ok(n) => Err(Refused { why: format!("{} WRITTEN", n), silent: false }),
+        Err(e) => Err(e.into()),
+    }).is_some()
+}
+
+/// `step` of staging that only a silent drive is asked again for (100005-UPD-0070): opening, shortening, removing, flushing.
+pub fn waited<T>(path: &str, what: &str, mut step: impl FnMut() -> fs::Result<T>) -> Result<T, Error> {
+    patient(path, format_args!("{}", what), 0, || step().map_err(Refused::from)).ok_or(Error::Write)
+}
+
+/// The file at `path`, none when there is none; `write` when the volume cannot say, which is not its absence.
+pub fn opened(path: &str) -> Result<Option<File>, Error> {
+    waited(path, "OPENING", || match File::open(path) { Ok(file) => Ok(Some(file)), Err(fs::Error::NotFound) => Ok(None), Err(e) => Err(e) })
+}
+
+/// Bytes of `file` from `at` on, as `waited`.
+pub fn read_at(file: &File, at: usize, out: &mut [u8], path: &str) -> Result<usize, Error> {
+    patient(path, format_args!("READING AT {}", at), 0, || file.read_at(at, out).map_err(Refused::from)).ok_or(Error::Write)
+}
+
+/// The SHA-256 of a file as it is on the disk; `write` when it cannot be read, which is not a difference.
+pub fn sha256(file: &File, path: &str) -> Result<[u8; 32], Error> {
     let mut hash = mind::sha256::Sha256::new();
     let mut buffer = alloc::vec![0u8; fs::CHUNK];
     let mut offset = 0;
     while offset < file.size() {
-        let got = file.read_at(offset, &mut buffer).ok()?;
-        if got == 0 { return None; }
+        let got = read_at(file, offset, &mut buffer, path)?;
+        if got == 0 { return Err(Error::Write); }
         hash.update(&buffer[..got]);
         offset += got;
     }
-    Some(hash.finish())
+    Ok(hash.finish())
 }
+
+/// Whether `file` is of `size` bytes with SHA-256 `digest`.
+pub fn as_listed(file: &File, size: u64, digest: &[u8; 32], path: &str) -> Result<bool, Error> { Ok(file.size() as u64 == size && sha256(file, path)? == *digest) }

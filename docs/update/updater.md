@@ -67,15 +67,22 @@ The public keys built in are the root set's alone: `$MIND_ROOT_KEYS` (`threshold
 
 The other slot is not written while the running slot is on trial and not yet confirmed on the disk: it is then the fallback. A request runs to its end before the next one is read.
 
-**A write the store refuses** (801-UPD-0051). The updater writes it again at the same offset with the same bytes. It tries three more times, after 200, 500 and 1000 ms, and only then refuses the install or the fetch.
+**A write the store refuses** (801-UPD-0051). The updater writes it again at the same offset with the same bytes: three more times, after 200, 500 and 1000 ms. Then it refuses the install or the fetch.
 - This covers every write of staging: a bundle's chunk (`install-write`), a file fetched over HTTPS, a file from a directory, a bundle or the block store, an application copied from the volume, and the slot's metadata files.
-- Each refusal goes into the log with the file, the offset and the reason (`… BYTES AT <offset> REFUSED (<why>): WRITTEN AGAIN IN <ms> MS, TRY <k> OF 4`), and a write refused every time with `… REFUSED 4 TIMES`.
 - A chunk written twice cannot pass wrong: the bundle is still checked by size and SHA-256 at commit, and every slot file by the manifest.
-- The boot records are not covered: each is read back after it is written.
+
+**A drive that went silent** (100005-UPD-0070). `vfs_server` does not ask a drive that did not answer for 10 s: requests fail at once with `Io`. After such an answer the updater tries two more times, 11 s apart, six tries in all.
+- This covers every step that reaches the disk: opening, shortening, removing, listing, writing, flushing and reading back, for the slot, a bundle and the boot records. Another refusal than `Io` ends such a step at once; a write has its three more tries.
+- `vfs_server` compares the medium before it asks a drive again. Another medium closes the volumes, and every later try fails with nothing written.
+- A drive that never answers ends the step after 23.7 s of pauses and the driver's own limits. The slot is then not staged, and the confirmed one stays.
+- A file that cannot be read back is refused with `write` and kept, so that the next fetch goes on from it. It is not taken for one that differs from the manifest.
+- A boot record that cannot be read is not taken for an empty one, since the next record would go over it and it may be the confirmed one: `apply`, `rollback` and a fetch are refused with `write`.
+
+**In the log** each refusal names the file, the step, the reason and how long it took (`… BYTES AT <offset> REFUSED (<why>) AFTER <ms> MS: DONE AGAIN IN <ms> MS, TRY <k> OF <n>`), and the last one says `… REFUSED <n> TIMES`. A refusal after 0 or 1 ms was not sent to the drive.
 
 **Confirming a trial.** On a trial boot the kernel restarts the machine at its deadline unless `init` confirmed the boot (351-KRN-0014). Where the Effector agent runs with a server configured, `init` lifts the kernel's deadline the same way but holds the trial until the server accepts the agent's heartbeat, within 10 min of its READY (801-KRN-0242).
 - **It asks `init`.** Every second the updater asks `init` how the boot went (`init.wit` 1.13 `boot`, 000-KRN-0102; 351-UPD-0021). `init` answers at once: confirmed, refused, or still deciding.
-  - Confirmed: the updater writes the record that confirms the running slot at once, the same slot and fallback, confirmed (`[UPDATER] SLOT … CONFIRMED ON THE DISK: INIT CONFIRMED THE TRIAL BOOT`). It removes `system/updater/refused` if a trial was refused before.
+  - Confirmed: the updater writes the record that confirms the running slot at once, the same slot and fallback, confirmed (`[UPDATER] SLOT … CONFIRMED ON THE DISK: INIT CONFIRMED THE TRIAL BOOT`). It removes `system/updater/refused` if a trial was refused before. A record the disk refuses is tried again every 12 s until it is there, said once (`[UPDATER] SLOT … NOT CONFIRMED ON THE DISK YET`, 100005-UPD-0070); meanwhile the slot stays on trial and the other one its fallback.
   - Deciding: it asks again (`[UPDATER] INIT HOLDS THE TRIAL BOOT FOR THE EFFECTOR SERVER'S WORD`).
   - Refused (801-UPD-0037):
     1. It keeps the reason in `system/updater/refused`: the refused version and slot, the fallback, `init`'s reason and this boot's log on `log:`.

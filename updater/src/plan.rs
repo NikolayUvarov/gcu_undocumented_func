@@ -173,18 +173,29 @@ pub fn layout_allows(running: Option<u16>, staged: Option<u16>, asker: Asker, as
         || asker == Asker::Person && asked.is_some_and(|(v, at)| v == version && now.saturating_sub(at) <= ASK_AGAIN_MS)
 }
 
-/// Pauses in ms before each new try of a write the store refused (801-UPD-0051): a drive's USB bridge refused one for a
-/// while on the Ryzen, and its driver's own tries take about 180 ms.
-pub const WRITE_AGAIN_MS: [u32; 3] = [200, 500, 1000];
+/// Pauses in ms before each new try of a step the store refused. The first WRITE_AGAIN of them are for any refused write
+/// (801-UPD-0051): a drive's USB bridge refused one for a while on the Ryzen, and its driver's own tries take about 180 ms.
+/// Those after are for a drive that did not answer: vfs_server does not ask it for 10 s (disk.rs QUIET_MS), so each is
+/// longer than that, and two, as a card may be silent twice (100005-UPD-0070).
+pub const AGAIN_MS: [u32; 5] = [200, 500, 1000, 11_000, 11_000];
+pub const WRITE_AGAIN: usize = 3;
 
-/// `write` done, and while it is refused done again after each pause of WRITE_AGAIN_MS (801-UPD-0051); `again` hears each
-/// refusal, the try that follows it (2 to 4) and the pause before it. The last refusal is what comes back.
-pub fn tried<E>(mut write: impl FnMut() -> Result<(), E>, mut again: impl FnMut(&E, usize, u32)) -> Result<(), E> {
-    let mut result = write();
-    for (index, &pause) in WRITE_AGAIN_MS.iter().enumerate() {
+/// Between two tries of a trial's confirmation that could not be written: longer than that silence too.
+pub const CONFIRM_AGAIN_MS: usize = 12_000;
+
+/// How many pauses of AGAIN_MS a refusal is worth: all of them when the drive did not answer, else `quick`.
+pub fn pauses(silent: bool, quick: usize) -> usize { if silent { AGAIN_MS.len() } else { quick } }
+
+/// `step` done, and while it is refused done again after each pause of AGAIN_MS, as many of them as `pauses` allows that
+/// refusal; `again` hears each refusal, the try that follows it (2 to 6) and the pause before it. The last refusal is what
+/// comes back.
+pub fn tried<T, E>(mut step: impl FnMut() -> Result<T, E>, pauses: impl Fn(&E) -> usize, mut again: impl FnMut(&E, usize, u32)) -> Result<T, E> {
+    let mut result = step();
+    for (index, &pause) in AGAIN_MS.iter().enumerate() {
         let Err(refused) = &result else { break };
+        if index >= pauses(refused) { break; }
         again(refused, index + 2, pause);
-        result = write();
+        result = step();
     }
     result
 }
