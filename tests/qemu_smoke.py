@@ -24109,15 +24109,33 @@ def wifi_join_check(vm):
     print("PASS: a failed --remember left the earlier key usable on automatic join after restart", flush=True)
     # The restarted station is a new card: its lease comes before the echo (000-NET-0053: gate 68 pinged at once, NoNetwork).
     leased_and_pinged()
-    # The network lost: the access point sends a deauthentication and is away for 25 s. The station's own rejoin finds no
-    # answer; the automatic join tries until it hears the network again, each try one line.
+    # 550-NET-0101: a client's join that gets no answer puts its access point last for the automatic tries, as a try of
+    # theirs does. The access point goes away as the station leaves it, so the join finds it in the last scan alone.
+    vm.command("ping 10.0.4.96", timeout=30)
+    run("wifi leave", 30, "[WIFI] LEFT")
+    require(vm.service_logs("wlansim", "GOES AWAY FOR 20 S"), "[WLANSIM] THE ACCESS POINT GOES AWAY FOR 20 S: THE STATION LEFT")
+    run("wifi join MIND-TEST", 60, "the access point does not answer")
+    require(wlan_until("TRIED LAST", 30), "[WLAN] AUTO-JOIN: THE ACCESS POINT 02:00:00:57:4C:A0 ON CHANNEL 6 TRIED LAST FOR 10 MIN (A CLIENT'S JOIN GOT NO ANSWER)")
+    time.sleep(20)  # it says it is back only once the station asks something of it
+    run("wifi join MIND-TEST", 90, "[WIFI] JOINED MIND-TEST 02:00:00:57:4C:A0 CHANNEL 6")
+    leased_and_pinged()
+    print("PASS: a client's join of an access point that went away got no answer, and the access point goes last in the tries "
+          "after it (550-NET-0101); back again, the same join joined it", flush=True)
+    # The network lost: the access point sends a deauthentication and is away for 150 s. The station's own rejoin finds no
+    # answer; the automatic join tries until it hears the network again, each try one line. The network was joined this
+    # boot, so every wait is 10 s, past the first two minutes too (550-NET-0126).
     vm.command("ping 10.0.4.98", timeout=30)
-    require(vm.service_logs("wlansim", "GOES AWAY"), "[WLANSIM] THE ACCESS POINT GOES AWAY FOR 25 S")
-    lost = wlan_until("[WLAN] AUTO-JOIN MIND-TEST: JOINED", 150)
+    require(vm.service_logs("wlansim", "GOES AWAY"), "[WLANSIM] THE ACCESS POINT GOES AWAY FOR 150 S")
+    lost = wlan_until("[WLAN] AUTO-JOIN MIND-TEST: JOINED", 400)
     require(lost, "[WLAN] Joining: LOST")
-    failed = re.findall(r"\[WLAN\] AUTO-JOIN[^\n]*\(TRY (\d+)\), AGAIN IN 10 S", lost)
+    failed = re.findall(r"\[WLAN\] AUTO-JOIN[^\n]*\(TRY (\d+)\), AGAIN IN (\d+) S", lost)
     rejoined = re.search(r"\[WLAN\] AUTO-JOIN MIND-TEST: JOINED \(TRY (\d+)\)", lost)
-    assert failed and [int(n) for n in failed] == list(range(1, len(failed) + 1)) and int(rejoined[1]) == len(failed) + 1, lost[-3000:]
+    assert failed and [int(n) for n, _ in failed] == list(range(1, len(failed) + 1)) and int(rejoined[1]) == len(failed) + 1, lost[-3000:]
+    assert {wait for _, wait in failed} == {"10"}, failed
+    moment = lambda service, line: float(re.findall(r"\[ *([\d.]+)\][^\n]*" + re.escape(line), vm.command(f"dmesg -s {service}", raw=True).replace("\r", ""))[-1])
+    back = moment("wlansim", "[WLANSIM] THE ACCESS POINT GOES AWAY FOR 150 S") + 150
+    print(f"PASS: the access point away for 150 s (550-NET-0126): {len(failed)} tries, each 10 s after the one before ended, the last "
+          f"ones past two minutes; joined {moment('wlan', f'AUTO-JOIN MIND-TEST: JOINED (TRY {rejoined[1]})') - back:.1f} s after it was back", flush=True)
     run("wifi status", 30, "[WIFI] STATUS JOINED MIND-TEST")
     run("wifi leave", 30, "[WIFI] LEFT")
     # After wifi leave the station joins nothing by itself: past two tries' waits it is still off.
@@ -24769,9 +24787,9 @@ def net_suite(args, disk):
     rdrand = ["-cpu", "qemu64,+rdrand"] if args.arch == "x86_64" and args.wlansim_elf else []
     if args.wlansim_elf:
         # wifi_join_check pings the station's gateway: a rule beside the policy the download checks left (550-NET-0018);
-        # the shell's ping of 10.0.4.98 sends the access point away (550-NET-0041).
+        # the shell's ping of 10.0.4.98 sends the access point away (550-NET-0041), of 10.0.4.96 once the station leaves.
         with open(disk / "netpolicy.txt", "a") as policy:
-            policy.write("wifiping 10.0.4.1 icmp\nconsole 10.0.4.98 icmp\n")
+            policy.write("wifiping 10.0.4.1 icmp\nconsole 10.0.4.98 icmp\nconsole 10.0.4.96 icmp\n")
     vm = VM(args, disk.relative_to(ROOT).as_posix(), extra=["-nic", "user,model=e1000"] if args.arch == "aarch64" else rdrand)
     try:
         assert "virtio_net" not in vm.services()
