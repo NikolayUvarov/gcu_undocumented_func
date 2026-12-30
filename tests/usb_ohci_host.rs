@@ -767,9 +767,17 @@ fn lost_packets_are_tried_again() {
     bus.hc.data(100).fill(7);
     assert_eq!(bus.hc.bulk(bulk_out, false, 100), Ok(100));
     assert_eq!(on_port(1, |d| d.bulk_out.len()), 100);
+    bus.hc.data(64).fill(7);
+    assert_eq!(bus.hc.bulk(bulk_out, false, 64), Ok(64)); // one packet, so that the next is DATA1
     // Three: the controller retires the TD with the CRC error and halts the ED, and the driver says a transaction error.
     with(|m| m.lose = 3);
     assert_eq!(bus.hc.bulk(bulk_out, false, 100), Err(4));
+    nothing_wrong();
+    // The device was told of nothing and keeps its toggle (DATA1 here): the next transfer begins with it (000-DRV-0175).
+    assert!(on_port(1, |d| { d.bulk_out.clear(); d.toggle(0x02) }));
+    bus.hc.data(100).fill(8);
+    assert_eq!(bus.hc.bulk(bulk_out, false, 100), Ok(100));
+    assert!(on_port(1, |d| d.bulk_out.clone()) == [8; 100], "a packet taken for a repeat");
     nothing_wrong();
     // A lost report on an interrupt endpoint: its TD stays queued with an error count, and the report still comes.
     let mut keyboard = bus_with(1, Device::keyboard(Speed::Full));

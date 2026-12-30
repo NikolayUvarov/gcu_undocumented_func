@@ -85,6 +85,7 @@ const ITD_ACTIVE: u32 = 1 << 31; const ITD_ERRORS: u32 = 7 << 28;
 const ACTIVE: u32 = 0x80; const HALTED: u32 = 0x40; const BUFFER_ERROR: u32 = 0x20; const BABBLE: u32 = 0x10; const XACT: u32 = 0x08; const MISSED: u32 = 0x04;
 const PID_OUT: u32 = 0; const PID_IN: u32 = 1 << 8; const PID_SETUP: u32 = 2 << 8; const CERR: u32 = 3 << 10; const IOC: u32 = 1 << 15; const TOGGLE: u32 = 1 << 31;
 const T: u32 = 1; const TYPE_QH: u32 = 2;
+const STALL: u32 = 6; // as xHCI names a stall
 
 const RING: usize = 8; const QUEUE: usize = 8; const MAX_INTERRUPTS: usize = 16;
 pub const MAX_DEVICES: usize = 16; const MAX_PIPES: usize = 6; const MAX_DEPTH: u8 = 5;
@@ -363,22 +364,28 @@ impl Ehci {
             if let Some(&td) = tds.iter().find(|&&td| self.token(td) & HALTED != 0) { halted = self.token(td); return true; }
             tds.iter().all(|&td| self.token(td) & ACTIVE == 0)
         });
+        // An error halts the queue when its tries are used up (CERR 0); a halt with tries left is a stall, whatever an
+        // earlier try that was repeated left in the status (EHCI 1.0, table 3-16).
         let code = if !done { Some(0) } else if halted == 0 { None }
-                   else if halted & BABBLE != 0 { Some(3) } else if halted & (XACT | MISSED) != 0 { Some(4) } else if halted & BUFFER_ERROR != 0 { Some(2) } else { Some(6) };
+                   else if halted & BABBLE != 0 { Some(3) } else if halted & CERR != 0 { Some(STALL) }
+                   else if halted & (XACT | MISSED) != 0 { Some(4) } else if halted & BUFFER_ERROR != 0 { Some(2) } else { Some(STALL) };
         self.last = code.unwrap_or(1);
         let residue = data.iter().map(|&td| (self.token(td) >> 16) & 0x7FFF).sum();
-        if code.is_some() { self.reset(qh, tds); }
+        if let Some(code) = code { self.reset(qh, tds, code == STALL); }
         for &td in tds { self.td_free(td); }
         match code { None => Ok(residue), Some(code) => Err(code) }
     }
 
-    // After a halt or no answer: the queue head is taken out, emptied (data toggle 0) and put back.
-    fn reset(&mut self, qh: usize, tds: &[usize]) {
+    // After a halt or no answer: the queue head is taken out, emptied and put back. Its data toggle starts again from
+    // DATA0 after a stall alone, whose halt the caller clears on the device too; after anything else the device was told
+    // of nothing and keeps its own, and a packet with the other one is taken for a repeat and dropped (000-DRV-0175).
+    fn reset(&mut self, qh: usize, tds: &[usize], stalled: bool) {
         let periodic = self.in_chain(qh);
         self.unlink(qh, periodic);
         for &td in tds { self.dma.write32(td_at(td) + 8, 0); }
         let at = qh_at(qh);
-        self.dma.write32(at + 12, 0); self.dma.write32(at + 16, T); self.dma.write32(at + 20, T); self.dma.write32(at + 24, 0);
+        let toggle = if stalled { 0 } else { self.dma.read32(at + 24) & TOGGLE };
+        self.dma.write32(at + 12, 0); self.dma.write32(at + 16, T); self.dma.write32(at + 20, T); self.dma.write32(at + 24, toggle);
         let list = if periodic { self.chain } else { self.head };
         self.dma.write32(at, self.dma.read32(qh_at(list)));
         barrier();

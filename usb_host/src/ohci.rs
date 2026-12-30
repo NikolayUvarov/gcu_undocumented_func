@@ -73,7 +73,8 @@ struct Interrupt { ed: usize, tds: [usize; RING], next: usize, length: u32, buff
 
 // A condition code (4.3.3) as xHCI names the error (main.rs's codes): stall 6, babble 3, a buffer's over- or underrun
 // 2, a short packet without rounding 13, any other transmission error 4.
-fn code_of(cc: u32) -> u32 { match cc { 4 => 6, 8 => 3, 0xC | 0xD => 2, 9 => 13, _ => 4 } }
+const STALL: u32 = 6; // as xHCI names a stall
+fn code_of(cc: u32) -> u32 { match cc { 4 => STALL, 8 => 3, 0xC | 0xD => 2, 9 => 13, _ => 4 } }
 
 fn ed_at(i: usize) -> usize { EDS + i * ED }
 fn td_at(i: usize) -> usize { TDS + i * TD }
@@ -292,8 +293,10 @@ impl Ohci {
                 barrier();
                 self.wr(at, word);
             }
-            // Halted: what is left goes, and the toggle starts again from DATA0, as the device's does after its halt is cleared.
-            Some(_) => self.wr(at + 8, tail),
+            // Stalled: what is left goes, and the toggle starts again from DATA0, as the device's does after its halt is cleared.
+            Some(STALL) => self.wr(at + 8, tail),
+            // Halted by another error: the device was told of nothing and keeps its toggle, and so does the ED (000-DRV-0175).
+            Some(_) => self.wr(at + 8, tail | head & CARRY),
             None => {}
         }
         barrier();

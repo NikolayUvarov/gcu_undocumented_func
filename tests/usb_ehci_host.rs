@@ -111,7 +111,7 @@ fn run(ms: u64) { with(|m| for _ in 0..ms { m.frame() }) }
 
 // Descriptor words (EHCI 1.0, 3.5 and 3.6) and the operational registers' offsets from CAPLENGTH.
 const T: u32 = 1;
-const ACTIVE: u32 = 0x80; const HALTED: u32 = 0x40; const BABBLE: u32 = 0x10; const XACT: u32 = 0x08; const TOGGLE: u32 = 1 << 31;
+const ACTIVE: u32 = 0x80; const HALTED: u32 = 0x40; const BABBLE: u32 = 0x10; const XACT: u32 = 0x08; const TOGGLE: u32 = 1 << 31; const CERR: u32 = 3 << 10;
 const CAPLENGTH: usize = 0x20;
 const USBCMD: usize = 0x00; const USBSTS: usize = 0x04; const USBINTR: usize = 0x08; const FRINDEX: usize = 0x0C;
 const SEGMENT: usize = 0x10; const PERIODIC: usize = 0x14; const ASYNC: usize = 0x18; const CONFIGFLAG: usize = 0x40; const PORTSC: usize = 0x44;
@@ -130,7 +130,7 @@ struct Control { setup: [u8; 8], answer: Option<Vec<u8>>, sent: usize, received:
 struct Device {
     speed: Speed, descriptor: Vec<u8>, config: Vec<u8>, packets: HashMap<u8, usize>,
     address: u8, configured: u8, control: Option<Control>, toggles: HashMap<u8, bool>,
-    reports: VecDeque<Vec<u8>>, bulk_in: VecDeque<u8>, bulk_out: Vec<u8>, stalled: HashSet<u8>,
+    reports: VecDeque<Vec<u8>>, bulk_in: VecDeque<u8>, bulk_out: Vec<u8>, stalled: HashSet<u8>, nak_out: Option<usize>, // after so many bulk OUT packets, NAKs
     requests: Vec<[u8; 8]>, resets: u32, wrong: Vec<String>,
     hub: Vec<HubPort>, // a hub's downstream ports; none for any other device
 }
@@ -164,7 +164,7 @@ impl Device {
         let total = config.len() as u16;
         config[2..4].copy_from_slice(&total.to_le_bytes());
         Self { speed, descriptor, config, packets, address: 0, configured: 0, control: None, toggles: HashMap::new(), reports: VecDeque::new(),
-            bulk_in: VecDeque::new(), bulk_out: Vec::new(), stalled: HashSet::new(), requests: Vec::new(), resets: 0, wrong: Vec::new(), hub: Vec::new() }
+            bulk_in: VecDeque::new(), bulk_out: Vec::new(), stalled: HashSet::new(), nak_out: None, requests: Vec::new(), resets: 0, wrong: Vec::new(), hub: Vec::new() }
     }
     // A HID boot keyboard as QEMU's usb-kbd describes itself; a mass storage stick as its usb-storage does.
     fn keyboard(speed: Speed) -> Self { Self::new(speed, 0x0627, 0x0001, [3, 1, 1], &[(0x81, 3, 8, 7)]) }
@@ -270,6 +270,7 @@ impl Device {
             return Out::Ack;
         }
         if self.stalled.contains(&endpoint) { return Out::Stall; }
+        match self.nak_out.as_mut() { Some(0) => return Out::Nak, Some(left) => *left -= 1, None => {} }
         if data.len() > self.packets.get(&endpoint).copied().unwrap_or(0) { self.wrong.push(format!("endpoint {:02X}: a packet of {} bytes", endpoint, data.len())); }
         self.bulk_out.extend_from_slice(data);
         self.flip(endpoint);
@@ -295,6 +296,8 @@ struct Model {
     now: u64, doorbells: u32, wrong: Vec<String>,
     // CAPLENGTH and HCIVERSION, HCCPARAMS, what all reads with clocks off, the window; register writes, split transactions.
     first: u32, hcc: u32, absent: Option<u32>, window: usize, writes: u32, splits: u32,
+    // After so many packets, a qTD's three tries are lost on the wire, once; the next halt comes after one lost try.
+    lose: Option<u32>, noise: bool,
 }
 
 // The device at `address`, this one or one behind its enabled hub ports, with the translator that reaches it.
@@ -322,7 +325,7 @@ impl Model {
         // Until CONFIGFLAG is set every port is the companions' (2.3.9).
         let model = Self { mem: at, len, base, ports: (0..ports).map(|_| Port { companion: true, ..Port::default() }).collect(), companions, ppc, wide,
             cmd: 0x0008_0000, sts: 1 << 12, intr: 0, frindex: 0, segment: 0, periodic: 0, async_list: 0, configured: false, now: 0, doorbells: 0, wrong: Vec::new(),
-            first: 0x0100_0000 | CAPLENGTH as u32, hcc: wide as u32, absent: None, window: 4096, writes: 0, splits: 0 };
+            first: 0x0100_0000 | CAPLENGTH as u32, hcc: wide as u32, absent: None, window: 4096, writes: 0, splits: 0, lose: None, noise: false };
         (model, dev::Dma { at, len, physical: base })
     }
     fn running(&self) -> bool { self.cmd & 1 != 0 }
@@ -568,7 +571,7 @@ impl Model {
         let mut finished = true;
         let Some((device_speed, tt)) = self.located(address).map(|(d, tt)| (d.speed, tt)) else {
             // No device answers: three transaction errors, then the halt (CERR).
-            self.finish(qh, td, token & !ACTIVE | HALTED | XACT);
+            self.finish(qh, td, token & !(ACTIVE | CERR) | HALTED | XACT);
             return true;
         };
         let eps = match device_speed { Speed::Full => 0, Speed::Low => 1, Speed::High => 2 };
@@ -591,6 +594,7 @@ impl Model {
                 total = 0; toggle = true;
             }
             1 => loop {
+                if self.lost(endpoint) { halt = HALTED | XACT; break; }
                 let answer = self.device_at(address).unwrap().input(endpoint, packet);
                 match answer {
                     In::Nak => { finished = false; break; }
@@ -605,6 +609,7 @@ impl Model {
                 }
             },
             0 => loop {
+                if self.lost(endpoint) { halt = HALTED | XACT; break; }
                 let n = total.min(packet);
                 let data: Vec<u8> = (0..n).map(|k| { let mut p = page; let mut o = offset; position(&mut p, &mut o, k); *self.byte(pages[p] + o as u32) }).collect();
                 match self.device_at(address).unwrap().output(endpoint, &data, toggle) {
@@ -619,8 +624,15 @@ impl Model {
         let pointer = self.rd(qh + 28) & !0xFFF | offset as u32;
         self.wr(qh + 28, pointer);
         if !finished && halt == 0 { self.wr(qh + 24, token); return false; }
-        self.finish(qh, td, token & !ACTIVE | halt);
+        if halt != 0 && core::mem::take(&mut self.noise) { token = token & !CERR | 2 << 10 | XACT; }
+        // The tries used up by errors: CERR 0. A stall leaves them (table 3-16).
+        self.finish(qh, td, token & !(ACTIVE | if halt & XACT != 0 { CERR } else { 0 }) | halt);
         true
+    }
+    // Whether this packet's three tries are all lost (4.15.1.1): the qTD halts, its toggle and length as they were.
+    fn lost(&mut self, endpoint: u8) -> bool {
+        if endpoint == 0 { return false; }
+        match self.lose { Some(0) => { self.lose = None; true } Some(n) => { self.lose = Some(n - 1); false } None => false }
     }
     // The qTD's end written back to the overlay and to the qTD; its IOC raises USBINT.
     fn finish(&mut self, qh: u32, td: u32, token: u32) {
@@ -787,12 +799,74 @@ fn a_stick_moves_bulk_data_with_its_toggles_in_step() {
     on_port(2, |d| d.bulk_in.extend(std::iter::repeat(9u8).take(600)));
     assert_eq!(bus.hc.bulk(bulk_in, true, 1024), Ok(600));
     nothing_wrong();
+    // A stall after a try that was lost and repeated: the status still names the lost one, the tries left say a stall.
+    on_port(2, |d| { d.stalled.insert(0x81); });
+    with(|m| m.noise = true);
+    assert_eq!(bus.hc.bulk(bulk_in, true, 512), Err(6));
+    assert_eq!(bus.control(index, 0x02, 1, 0, 0x81, 0), Ok(0));
+    on_port(2, |d| d.bulk_in.extend(std::iter::repeat(9u8).take(600)));
+    assert_eq!(bus.hc.bulk(bulk_in, true, 1024), Ok(600));
+    nothing_wrong();
     // A device that only NAKs: no answer in the wait's time (code 0), the queue head emptied and usable again.
     assert_eq!(bus.hc.bulk(bulk_in, true, 512), Err(0));
     assert_eq!(on_port(2, |d| d.toggle(0x81)), false);
     on_port(2, |d| d.bulk_in.extend(std::iter::repeat(3u8).take(512)));
     assert_eq!(bus.hc.bulk(bulk_in, true, 512), Ok(512));
     nothing_wrong();
+}
+
+/// A stick set up on a root port, and its bulk IN and OUT pipes.
+fn a_stick() -> (ehci::Bus, usize, usize) {
+    let mut bus = bus(2, 0);
+    plug(2, Device::stick(Speed::High));
+    bus.scan();
+    let index = index_of(&bus, 1);
+    let pipes = (bus.pipe_of(index, 0x81).unwrap(), bus.pipe_of(index, 0x02).unwrap());
+    (bus, pipes.0, pipes.1)
+}
+
+#[test]
+fn a_transfer_without_an_answer_leaves_the_toggles_in_step() {
+    // 000-DRV-0175: `packets` go through, then the device only NAKs; the next transfer begins with the toggle the
+    // device expects, whichever it is, IN and OUT.
+    for packets in 0..4usize {
+        let (mut bus, bulk_in, bulk_out) = a_stick();
+        on_port(2, |d| d.bulk_in.extend(std::iter::repeat(3u8).take(packets * 512)));
+        assert_eq!(bus.hc.bulk(bulk_in, true, 2048), Err(0));
+        assert_eq!(on_port(2, |d| d.toggle(0x81)), packets % 2 == 1);
+        on_port(2, |d| d.bulk_in.extend(std::iter::repeat(4u8).take(1024)));
+        assert_eq!(bus.hc.bulk(bulk_in, true, 1024), Ok(1024));
+        assert!(bus.hc.data(1024).iter().all(|&b| b == 4));
+        nothing_wrong();
+        on_port(2, |d| d.nak_out = Some(packets));
+        bus.hc.data(2048).fill(5);
+        assert_eq!(bus.hc.bulk(bulk_out, false, 2048), Err(0));
+        on_port(2, |d| { d.nak_out = None; assert_eq!(d.bulk_out.len(), packets * 512); d.bulk_out.clear(); });
+        bus.hc.data(1024).fill(6);
+        assert_eq!(bus.hc.bulk(bulk_out, false, 1024), Ok(1024));
+        assert!(on_port(2, |d| core::mem::take(&mut d.bulk_out)) == [6; 1024], "a packet taken for a repeat");
+        nothing_wrong();
+    }
+}
+
+#[test]
+fn a_packet_lost_three_times_leaves_the_toggles_in_step() {
+    // The queue head halts with a transaction error; the device keeps its toggle, for it was not told of anything.
+    for packets in 0..4u32 {
+        let (mut bus, bulk_in, bulk_out) = a_stick();
+        on_port(2, |d| d.bulk_in.extend(std::iter::repeat(3u8).take(2048)));
+        with(|m| m.lose = Some(packets));
+        assert_eq!(bus.hc.bulk(bulk_in, true, 2048), Err(4));
+        assert_eq!(bus.hc.bulk(bulk_in, true, 2048 - packets as usize * 512), Ok(2048 - packets as usize * 512));
+        with(|m| m.lose = Some(packets));
+        bus.hc.data(2048).fill(5);
+        assert_eq!(bus.hc.bulk(bulk_out, false, 2048), Err(4));
+        on_port(2, |d| d.bulk_out.clear());
+        bus.hc.data(1024).fill(6);
+        assert_eq!(bus.hc.bulk(bulk_out, false, 1024), Ok(1024));
+        assert!(on_port(2, |d| core::mem::take(&mut d.bulk_out)) == [6; 1024], "a packet taken for a repeat");
+        nothing_wrong();
+    }
 }
 
 #[test]
