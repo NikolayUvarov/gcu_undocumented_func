@@ -127,6 +127,7 @@ The cable is physical access to the machine (801-LNK-0044, the maintainer's deci
   - keys with the input capability;
   - `firmware/` with the scope of `data/firmware/`;
   - the network, the Wi-Fi station and the system monitor, lent to the programs it starts, with the policy broker's, the station's and the monitor's clients.
+  - for a program that fetches, as `get` (000-LNK-0067): the parser, and TLS with the program's own flow, never as the device, once `init` gives `link` those clients. A program that asks for the user's files gets `link`'s own directory and nothing beside it: `mindlink PORT run get -o FILE https://…` saves `data/link/FILE` (on a live boot, `-o ram:FILE`). What `link` cannot lend it logs by name before a flow is asked for.
 
   A request whose client `init` did not grant is refused DENIED, and the log names the client missing (`[LINK] REBOOT REFUSED: INIT GAVE LINK NO LIFECYCLE CLIENT`). Once started, `link` logs what it holds: `[LINK] NO WORD IN link.conf LIMITS THE CABLE (801-LNK-0044); FROM INIT: …`.
 - **Files on a volume it cannot write** (100004-LNK-0053): where `init` could not make `data/link/`, as on a read-only card, and so granted `link` no client for it, a read there is NOT_FOUND and a change READ_ONLY, the protocol's code since its additions of 2026-11-29. So is a change on a read-only volume. The log says why: `[LINK] A CHANGE TO data/link/ REFUSED: THE VOLUME IS READ-ONLY`, or `… NO data/link/ FROM INIT, …`. A name the volume does not allow is still DENIED, and IO is left for a disk that fails.

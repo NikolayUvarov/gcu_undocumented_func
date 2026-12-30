@@ -8552,6 +8552,36 @@ def live_link_check(vm, args, temp):
           "ram:link/ and back; after a reboot ram:link/ is empty", flush=True)
 
 
+def link_fetch_check(vm, link, port, web_port, body, back):
+    """000-LNK-0067: a program started over the cable gets the parser, TLS over its own flow and a client confined to link's
+    directory: `get` saves a file over HTTPS there, whole; a file it replaces is not answered for by its old digest; a
+    path outside, an address the policy does not name and plain HTTP nobody allowed are refused, and nothing is left."""
+    url = f"https://10.0.2.2:{web_port}/fetched.bin"
+    digest = hashlib.sha256(body).hexdigest()
+    old = back.with_name("old.bin")
+    old.write_bytes(bytes(len(body)))  # the same size as what comes: only the digest tells them apart
+    link(port, "put", str(old), "got.bin")
+    require(link(port, "stat", "got.bin"), hashlib.sha256(old.read_bytes()).hexdigest())
+    require(link(port, "run", "get", "-o", "got.bin", url), f"GET: {len(body)} BYTES IN got.bin")
+    require(link(port, "stat", "got.bin"), digest)
+    require(link(port, "get", "got.bin", str(back)), "got got.bin")
+    assert back.read_bytes() == body, "the fetched file came over the link changed"
+    logged = vm.command("dmesg -s link", raw=True)
+    assert re.search(r"\[LINK\] RUN \d+: STARTED get AS PID \d+, LENT PARSE FILES NETWORK TLS\r?$", logged, re.M), logged[-2000:]
+    for bad in ("../escape.bin", "ram:escape.bin", "/data/escape.bin"):
+        assert "BYTES IN" not in link(port, "run", "get", "-o", bad, url, ok=False), bad
+    assert "BYTES IN" not in link(port, "run", "get", "-o", "no.bin", f"https://10.0.2.3:{web_port}/fetched.bin", ok=False)
+    require(link(port, "run", "get", "-o", "no.bin", url.replace("https", "http"), ok=False), "PLAIN HTTP, NOT ENCRYPTED")
+    assert "escape.bin" not in vm.command("ls data", raw=True) + vm.command("ls ram:", raw=True)
+    # Each program's scope ended with it: at the next request for one, vfs_server gives them up.
+    require(link(port, "run", "get", "-I", url), "200")
+    scopes = re.findall(r"\[VFS\] SCOPE (0x[0-9a-f]+) (?:FOR \S*/link \(WRITABLE\)|(ENDED))", vm.command("dmesg -s vfs_server", raw=True))
+    ended = {badge for badge, end in scopes if end}
+    assert len({badge for badge, end in scopes if not end} - ended) <= 2, scopes  # link's own, and the last program's
+    for name in ("got.bin", "no.bin"):
+        link(port, "rm", name, ok=None)
+
+
 def link_suite(args):
     """800-LNK-0003, 800-KRN-0128: MIND Core's end of MIND Link through QEMU's emulated FT232 (`-device usb-serial` on a
     pseudo-terminal), with `link.conf` at the root, against the host's `mindlink`: a file each way checked by SHA-256,
@@ -8581,10 +8611,23 @@ def link_suite(args):
         return out
 
     with tempfile.TemporaryDirectory(prefix="smoke-link-", dir=ROOT / IMAGE) as temp:
-        # `dev`, for init's grants (800-KRN-0139), with a policy that lets netcheck ping the gateway; no `run` (801-LNK-0044).
-        image, _, _ = raw_fat_image(Path(temp), extra={"link.conf": b"baud=115200 dev\n", "netpolicy.txt": b"netcheck 10.0.2.2 icmp\n"})
-        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True,
-                extra=("-device", "qemu-xhci,id=linkxhci", "-chardev", "pty,id=link", "-device", "usb-serial,bus=linkxhci.0,chardev=link",
+        # `dev`, for init's grants (800-KRN-0139), with a policy that lets netcheck ping the gateway and get fetch from the
+        # test's HTTPS server (000-LNK-0067); no `run` (801-LNK-0044).
+        web = Path(temp) / "web"
+        certificates = Path(temp) / "certificates"
+        for directory in (web, certificates):
+            directory.mkdir()
+        fetched = os.urandom(100_000)
+        (web / "fetched.bin").write_bytes(fetched)
+        _certificates(certificates)
+        _roots_with_test_ca(certificates, web)
+        server = serve_release.serve(web, certificates / "server.pem", certificates / "server.key")
+        web_port = server.server_address[1]
+        image, _, _ = raw_fat_image(Path(temp), extra={"link.conf": b"baud=115200 dev\n", "tlsroots.pem": (web / "tlsroots.pem").read_bytes(),
+                                                       "netpolicy.txt": f"netcheck 10.0.2.2 icmp\nget 10.0.2.2 tcp {web_port} 600 {1 << 20}\n".encode()})
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, rtc="utc",  # UTC: the certificates start at the host's time
+                extra=(*(["-cpu", "qemu64,+rdrand"] if args.arch == "x86_64" else []),  # TLS takes random bytes from RDRAND only
+                       "-device", "qemu-xhci,id=linkxhci", "-chardev", "pty,id=link", "-device", "usb-serial,bus=linkxhci.0,chardev=link",
                        # A network card, for the developer mode's netcheck (800-LNK-0012).
                        "-nic", "none", "-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0"))
         try:
@@ -8637,7 +8680,8 @@ def link_suite(args):
             # scope of data/firmware/ in slot 7 (800-KRN-0173), and the input privilege in slot 8 (800-KRN-0191).
             base = [(2, pids["usb_serial"]), (3, pids["vfs_server"]), (5, pids["loader"]), (12, pids["logd"]), (15, pids["compositor"])]
             developer = {(10, pids.get("sysmon")), (11, 1), (19, pids.get("netpolicy")), (33, pids.get("wlan", 0)),  # 0: no station runs
-                         (30, pids.get("shell")), (7, pids["vfs_server"])}
+                         (30, pids.get("shell")), (7, pids["vfs_server"]),
+                         (28, pids.get("parse")), (20, pids.get("tls"))}  # for a program that fetches (000-LNK-0067)
             assert re.search(r"^SLOT=8 GEN=0 KIND=6 ", caps, re.M), caps  # CAP_KIND_INPUT: keys and the pointer from the cable
             assert count == len(held) + 1 and count - 1 - len(granted) <= 3 and len(own) <= 1, caps
             assert [g for g in granted if g in base] == base and all(g in developer for g in granted if g not in base), (granted, developer, caps)
@@ -8740,6 +8784,10 @@ def link_suite(args):
                     if power == "NETWORK":
                         # 800-KRN-0142: the broker made netcheck's grant for a launch-only client.
                         assert re.search(r"\[NETPOLICY\] GRANT \d+ TO netcheck: .*, ASKED BY A LAUNCH-ONLY CLIENT", vm.command("dmesg -s netpolicy", raw=True)), "launch-only"
+            if {"NETWORK", "PARSE", "TLS"} <= set(powers):
+                link_fetch_check(vm, link, port, web_port, fetched, Path(temp) / "fetched.bin")
+            else:
+                print("SKIP: link: get over the link needs init's parser and TLS clients for link (000-LNK-0067)", flush=True)
             # 800-LNK-0015: the shell's lines over the link, through the client init grants with dev (800-KRN-0148), which
             # the shell takes (800-APP-0102).
             ip = link(port, "sh", "ip", timeout=200)
@@ -8846,6 +8894,8 @@ def link_suite(args):
                 require(link(port, "reboot", ok=False), "not allowed")
         finally:
             vm.close()
+            server.shutdown()
+            server.server_close()
     # 800-LNK-0026: with `address=5` link answers only frames to its address, so it can share an RS-485 line. No `baud=`:
     # 460800 bit/s (801-LNK-0044); no `dev`, and init grants the cable's clients all the same (801-KRN-0247).
     with tempfile.TemporaryDirectory(prefix="smoke-link-address-", dir=ROOT / IMAGE) as temp:
