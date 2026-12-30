@@ -288,3 +288,12 @@ The agent had been started again at about 890 s, and `tls` had refused the serve
 
 **Asked:** that the check looks at the mark itself, not at the log: its grey in a screenshot, or the state `effector_gw` tells. APP
 has not changed the check, nor the budget, which is KRN's.
+
+## The test server's bundle limit, 64 MiB, below the updater's 256 MiB (UPD, 2026-12-30)
+
+- **What happened.** Landing gate r262 stopped at `x86: a release that loses the server, rolled back`: `EffectorFixture.publish` refused release 6 (`BUNDLE_LIMIT`, 64 MiB, in `tests/effector_server.py`). With APP's `write` in it (7 878 648 bytes) the x86 boot volume of the candidate `aed78a04e25d` came to 71 088 230 bytes.
+- **The device takes more.** `BUNDLE_MAX` in `updater/src/main.rs` is 256 MiB. `PACKAGE_MAX` in `effector/src/wire.rs`, 64 MiB, is for application packages, not for a release.
+- **Asked:**
+  - `BUNDLE_LIMIT` at the updater's 256 MiB, and the two suites that publish a release (`rollback`, `effector-update`) passed with it;
+  - what the real server accepts as the file of an `update_agent`, written in `docs/effector/protocol.md`, which says today only that the fixture's limits are no claims about it. If the server's limit is below 256 MiB, a release above it cannot be delivered, and `UPD` needs to know that number.
+- **Who waits:** APP's `write` (`claude/wizardly-franklin-kec1a9`), returned from round 262 for this alone.
