@@ -7,6 +7,7 @@ extern crate alloc;
 // quota, and frees everything; `memtest hold <MiB>` keeps them until killed. `memtest share <MiB>` fills a block, seals it (a read-only memory object), maps it and
 // starts a second memtest that maps the same object; both check the contents. `memtest fill` takes all the heap it can
 // get, in ever smaller blocks down to 64 KiB, and keeps it until killed (issue 169: the recovery reserve stops it).
+// `memtest print <n>` prints n numbered lines without a pause (000-KRN-0277: far more than the console's 4 KiB).
 // `memtest big <MiB>` takes them in blocks of up to 1 GiB, each as one ALLOC (262-KRN-0160), checks that every page
 // came zeroed, writes and reads back a word in each page, and says whether each whole GiB lies on a GiB boundary; with
 // hold it keeps them until killed.
@@ -815,6 +816,7 @@ fn main(_info: &'static BootInfo) {
     let (command, mib) = (words.next().unwrap_or(""), words.next().and_then(|s| s.parse::<usize>().ok()).unwrap_or(16));
     match command {
         "alloc" => alloc(mib, false),
+        "print" => for n in 0..mib { mind::println!("LINE {:04} ..............................", n); },
         "big" => big(mib, words.next() == Some("hold")),
         "hold" => alloc(mib, true),
         "share" => share(mib),

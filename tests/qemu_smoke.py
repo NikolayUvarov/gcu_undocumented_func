@@ -11,6 +11,7 @@ import base64
 import calendar
 import cmath
 import codecs
+import ctypes
 import datetime
 import hashlib
 import io
@@ -8339,6 +8340,7 @@ def services_suite(vm):
     assert "FAULT PID=" not in vm.command("faults")
     dmesg_check(vm)
     console_flow_check(vm)
+    held_cpu_check(vm)
     lifecycle_check(vm)
     # help <name>: the program's text read from its file, the shell's own lines, or a service; nothing is started.
     output = vm.command("help fm")
@@ -8467,6 +8469,59 @@ def console_flow_check(vm):
     output = vm.command("cat lines.txt", raw=True)
     lines = re.findall(r"^LINE (\d{3}) [.]+$", output, re.M)
     assert lines == [f"{n:03}" for n in range(300)], (len(lines), output[:400], output[-400:])
+
+
+class HeldCpu:
+    """One virtual CPU of a TCG machine held back, as an overloaded host does it: QEMU's thread for that CPU stopped through
+    ptrace, the others and the guest's clock running on. Linux only, and only where a parent may trace its child."""
+    SEIZE, INTERRUPT, DETACH, ALL = 0x4206, 0x4207, 17, 0x40000000
+
+    def __init__(self, vm, cpu):
+        self.thread = next(c["thread-id"] for c in vm.qmp("query-cpus-fast") if c["cpu-index"] == cpu)
+        self.libc = ctypes.CDLL(None, use_errno=True)
+        self.libc.ptrace.argtypes = [ctypes.c_long, ctypes.c_long, ctypes.c_void_p, ctypes.c_void_p]
+
+    def ptrace(self, request):
+        if self.libc.ptrace(request, self.thread, None, None) != 0:
+            raise OSError(ctypes.get_errno(), f"ptrace {request:#x} of QEMU's thread {self.thread}")
+
+    def __enter__(self):
+        self.ptrace(self.SEIZE)
+        self.ptrace(self.INTERRUPT)
+        os.waitpid(self.thread, self.ALL)
+
+    def __exit__(self, *_):
+        self.ptrace(self.DETACH)
+
+
+def held_cpu_check(vm, lines=1500):
+    """000-KRN-0277: a host that holds one of the machine's CPUs back for longer than a second, as an overloaded one does, while
+    a program prints far more than the console's 4 KiB. The console's reader, or a service it waits for, is on one of them:
+    it is slow then, not gone, and no line is lost. Before the fix 1166 to 1401 of the 1500 were, whenever it was that CPU."""
+    try:
+        with HeldCpu(vm, 0):
+            pass
+    except (AttributeError, OSError) as error:
+        print(f"SKIP: a CPU held back while a program prints (000-KRN-0277): no thread of QEMU's can be stopped here ({error})", flush=True)
+        return
+    lost = []
+    for cpu in range(vm.args.cpus):
+        start, stops, began = len(vm.log), 0, time.monotonic()
+        held = HeldCpu(vm, cpu)
+        vm.send(f"memtest print {lines}\n")
+        time.sleep(.15)
+        while "MIND> " not in vm.log[start:] and time.monotonic() - began < 120:
+            if stops < 3:
+                with held:
+                    time.sleep(1.2)
+                stops += 1
+            time.sleep(.05)
+            vm.collect()
+        text = ANSI.sub("", vm.log[start:]).replace("\r", "")
+        assert "MIND> " in text, text[-1000:]
+        lost.append(lines - len(set(re.findall(r"LINE (\d{4}) [.]{30}\n", text))))
+        time.sleep(.2); vm.collect(); vm.output = ""
+    assert not any(lost), f"of {lines} lines a program printed while CPU 0, 1, … was held back, the console lost {lost}"
 
 
 def dmesg_check(vm):

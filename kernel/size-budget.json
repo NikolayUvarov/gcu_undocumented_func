@@ -1,5 +1,5 @@
 {
-  "budget": 10179,
+  "budget": 10185,
   "unit": "lines of Rust in kernel/src, without blank lines and comments, every architecture (scripts/kernel_budget.py)",
   "measured": {
     "date": "2026-10-21",
@@ -210,6 +210,11 @@
       "date": "2026-12-30",
       "to": 10179,
       "why": "100004-KRN-0464 (1 common line). A capability to one platform node's registers is minted and checked where NODE_UPDATE writes them, in the kernel; it lets init give up the platform privilege and still restart the drivers of these nodes. 10179 lines after recount, no spare room added (MC-1.2)."
+    },
+    {
+      "date": "2026-12-30",
+      "to": 10185,
+      "why": "000-KRN-0277 (6 common lines). Whether a CPU of the machine is held back by its host shows only in the ticks the kernel's CPUs take and in which of them has a task to run; no program sees either. The console's back-pressure, which is the kernel's, needs it to tell a slow reader from one that is gone. 10185 lines after recount, no spare room added (MC-1.2)."
     }
   ]
 }

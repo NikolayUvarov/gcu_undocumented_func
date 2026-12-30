@@ -74,6 +74,7 @@ What the project has learned: verified findings about the code, the hardware and
 | [56-spelling-dictionaries.md](56-spelling-dictionaries.md) | Spelling of Russian and English (`mind::spell`): Hunspell's dictionaries written out as automata of 0.8 and 0.4 MB, decisions and suggestions compared with Hunspell on 317 000 words and 15 900 mistakes, and what of a technical text is worth looking at |
 | [57-markdown-read-and-written-back.md](57-markdown-read-and-written-back.md) | Markdown read, changed and written back with nothing lost (`write`): all of CommonMark's 652 examples, this repository's texts against pandoc, what random documents found that the examples do not have, and where time grows faster than the text |
 | [62-an-sd-cards-status-after-a-write.md](62-an-sd-cards-status-after-a-write.md) | What Linux and U-Boot check once a card has programmed a write, and what our driver does not: an error the card reports only then |
+| [64-one-virtual-cpu-held-back.md](64-one-virtual-cpu-held-back.md) | How to make on purpose what an overloaded host does to a guest: one virtual CPU's thread stopped through `ptrace` while the others and the clock run on; what it showed that stopping the whole QEMU did not |
 
 A new topic file takes the next number and gets a row here in the same commit.
 
