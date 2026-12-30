@@ -1,6 +1,6 @@
 # 100005-KRN-0408 — The POCO C40's fuel gauge in `init`
 
-**Type:** init (aarch64) · **Owner:** `KRN`; MOB makes it, delegated (2026-12-16) · **Priority:** P2 · **Status:** open (2026-12-16) · **Blocked by:** — · **Roadmap:** H / 100005 · **Constitution:** MC-3.1, MC-3.3, MC-12.1, MC-12.3
+**Type:** init (aarch64) · **Owner:** `KRN`; MOB makes it, delegated (2026-12-16) · **Priority:** P2 · **Status:** I2C6 discovery and gauge transfer model tested (2026-12-29) · **Blocked by:** I2C6 clock owner and [PRT service](requests-PRT.md#poco-c40-battery-status) · **Roadmap:** H / 100005 · **Constitution:** MC-3.1, MC-3.3, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -28,7 +28,29 @@ KRN's decisions of 2026-12-16:
 2. QEMU: `init` builds for aarch64, and the aarch64 groups pass unchanged.
 3. On the POCO C40 (MC-12.1, MOB's bench): the charge read while charging and on battery, and gone from the status when the reader is stopped.
 
+## Reader boundary, 2026-12-29
+
+The board-only reader requests fixed SH366101 words through the
+existing DesignWare bus interface. See [the board notes](../docs/boards/poco-c40-gauge.md).
+All five gauge cases and 13 accelerometer cases passed on LEG9.
+No change to init, active grants, power control or the service ABI.
+A client still needs a bounded call and a liveness signal so it can
+drop cached values immediately when the reader stops.
+
 ## Related
 
 - [100005-MOB-0076](100005-MOB-0076-poco-status.md), PRT's and APP's requests (POCO C40 battery status; POCO status beside the camera).
 - [100005-KRN-0409](100005-KRN-0409-the-compositors-marks-clear-of-a-rounded-corner.md): the marks beside that status.
+
+## B151 field report, 2026-12-29
+
+The archived ring confirms the battery service lacked a device at
+0.648 s. Init can now check the proposed I2C6 handoff without accessing
+the hardware. The paired loader has no runtime gauge node. Clock ownership,
+a service for partial readings and physical validation remain open.
+See [the configuration and evidence](../docs/boards/poco-c40-gauge.md#missing-charge-on-b151-2026-12-29).
+
+The [host and QEMU runs](../docs/boards/poco-c40-gauge.md#host-checks-2026-12-29)
+cover a disabled and an enabled fixture, rejection of invalid resources,
+the two words on the model and the return from a failed poll. Two
+four-CPU AArch64 suites passed. The complete gate is outstanding.
