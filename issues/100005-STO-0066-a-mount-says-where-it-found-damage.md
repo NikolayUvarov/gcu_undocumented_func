@@ -32,7 +32,7 @@
 - A write of several sectors is CMD25, its data, then CMD12. `sdhci.rs` (`run`) checks that CMD12 got a response and drops its contents, and `card::write` checks only the status CMD25 answered before the data. No CMD13 (SEND_STATUS) is sent anywhere in the driver.
 - So an error the card reports only at the end of a write (ECC, controller, general error) is answered as done, and the store acknowledges the block.
 - Linux 6.12 (`drivers/mmc/core/block.c`, `mmc_blk_status_error`; GPL-2.0, read for the facts) fails a request when CMD25's response, CMD12's response or the status CMD13 returns after it has an error bit, and a write also when the card is not ready for data.
-- Whether the POCO's card ever reported one is not known: nothing logs it.
+- Whether the POCO's card ever reported one is not known: nothing logs it. What Linux and U-Boot check, with the sources: [knowledge/58](../knowledge/58-an-sd-cards-status-after-a-write.md).
 
 **In the store**, the collection's order is as intended, by reading: the block leaves the index, then its record is erased, and only then is its room given to a put.
 
