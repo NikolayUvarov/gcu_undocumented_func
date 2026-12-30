@@ -1,6 +1,6 @@
 # 205-DRV-0157 — the A733's USB cameras and microphone on its EHCIs
 
-**Type:** driver qualification (`usb_host`, `video_gw`) · **Owner:** `DRV` (the Claude session's) · **Priority:** P1 (the recorder request) · **Status:** in progress (2026-12-30: four cameras stream at once; open: a replug, a microphone) · **Blocked by:** — (the replug needs the maintainer's hands) · **Main task:** [205](205-aarch64-boards.md) · **Roadmap:** H / 205 · **Constitution:** MC-11.4, MC-12.1, MC-12.3
+**Type:** driver qualification (`usb_host`, `video_gw`) · **Owner:** `DRV` (the Claude session's) · **Priority:** P1 (the recorder request) · **Status:** in progress (2026-12-30: four cameras stream at once, the capture stick's sound beside them; open: a replug, a microphone that hears something) · **Blocked by:** — (the replug needs the maintainer's hands) · **Main task:** [205](205-aarch64-boards.md) · **Roadmap:** H / 205 · **Constitution:** MC-11.4, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -173,6 +173,7 @@ The C615 is no longer attached. The board now has 26E0:6203 on the DWC3, GDZS-DC
 - **After them** all four stream at 640x480 YUY2 together: 192, 577, 199 and 165 good frames, 3 broken in all.
 - **A still** (V, `camera -s`, 26E0:6203 at 320x240): one good frame, `ram:cam0.bmp` of 230454 bytes, 54 more than 320x240 at three bytes a pixel. It stayed on the board and was not looked at. The stills of 2026-12-16 above were.
 - **A video with sound** (V) ended at once: the stick's microphone is on EHCI 1, where `usb_host` keeps one isochronous stream at a time, and `audio_gw` is not started on this board.
+- **The capture stick's sound** then ran on image AB with 205-DRV-0170's change, not in `main` yet: 48000 frames a second and no error for 10 s alone, and beside the stick's own video and camera V. The board's HDMI carried no sound, so it recorded silence. `init` started `audio_gw` by a bench-only rule; asked of KRN.
 
 ## Plan
 
@@ -186,7 +187,7 @@ The C615 is no longer attached. The board now has 26E0:6203 on the DWC3, GDZS-DC
 
 - [x] On this board (MC-12.1), one camera stream with its frames and drops counted, and a still that decodes. Streams: images Y and Z, 2026-12-30. The still: 2026-12-16, 0BDA:3035, 74.9% non-black.
 - [ ] Unplug and replug of a streaming camera, after which the stream comes back, or is refused with a reason.
-- [ ] The C615's microphone captured once, alone. The C615 is not attached now (2026-12-30); the capture stick's microphone can stand in for it once EHCI keeps two streams.
+- [ ] The C615's microphone captured once, alone. The C615 is not attached now (2026-12-30); the capture stick's sound was captured alone and beside its video on image AB, silence as nothing plays there. A microphone that hears something is still to be shown.
 
 ## Related
 
