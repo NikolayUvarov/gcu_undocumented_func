@@ -102,7 +102,7 @@ and physical power checks are still pending.
 The owner reported finding the POCO C40 out of charge. The final cause
 was not logged. This observation does not establish a PMIC cutoff or a
 clean shutdown. B151 lacks a live battery device as documented above.
-The waiting A152 package (SD56 source `23bb5bca5`) changes steering.
+The confirmed A152 package (SD56 source `23bb5bca5`) changes steering.
 Neither version includes the low-charge decision below.
 
 On LEG9, `43cc8f56a`, rustc 1.101.0-nightly (c36f14571), the following
@@ -126,12 +126,36 @@ a gap of 10 s, time regression, power connection and recovery above
 3% cancelled the countdown. Power insertion was exercised at 1 s
 intervals and again at the deadline.
 
-The host model cannot exclude writes or prepare the PMIC itself.
-[KRN-0408](../../issues/100005-KRN-0408-the-pocos-fuel-gauge-in-init.md)
-still needs the dedicated bus and clock. [MOB-0099](../../issues/100005-MOB-0099-poco-low-charge.md)
-also needs a live source independent of USB enumeration, an exclusive
-shutdown path in init and a visible warning. Require explicit liveness
-on every sample, including loss of the reader, and check again while
-holding the write exclusion. Use a controlled elevated threshold for
-hardware tests. A rejected or ambiguous PMIC prepare must never cause
-an automatic retry or reboot.
+These results describe the original host model only. The paired
+policy below follows the later KRN and UPD decision in 75e319fd2.
+
+## A152 and the SD56 meter candidate, 2026-12-30
+
+On the repaired card A152 had no live reader at 0.509 s on boot 205.
+See the [reboot evidence](poco-c40-recovery.md#a152-handset-reboot-2026-12-30).
+Off-mode charge does not tell wm the current percentage. The meter
+also needs the paired loader to leave both I2C6 clocks on. A change
+to a microSD slot alone cannot set the loader handoff.
+
+In the SD56 candidate, `battery/src/phone.rs` runs the reader and
+supervisor separately. A valid sample of at most 3% must be repeated
+before a 30 s grace period. A new low sample at or after the deadline
+is required. Missing readings and detected external power cancel the
+countdown. An unknown supply with valid low readings counts as battery
+power. Init checks the caller and reads the gauge again before PMIC
+prepare. The machine may abandon an unfinished inactive slot. See
+[KRN-0459](../../issues/100005-KRN-0459-a-phone-turned-off-on-low-charge.md)
+for the production write settlement requirements.
+
+At `6cfb018a2` the LEG9 single-threaded host tests passed for
+`jr510_gauge` (14) and `spmi_pmic` (25). Their output SHA-256 values
+were `9a3eef86565cff6c075ed4cc96d79a2bf6b21499485e7befafd324fe15e615d9`
+and `02723b84667043a95b45704df48ba564d63183c53d46a286006b3771e2749f6e`.
+These sources are unchanged in the paired `2cf355a25f` build. The
+paired loader checks covered 160 clock handoff cases. None of these
+tests measures actual current, PMIC behaviour or battery rundown.
+Use a raised test threshold with the charger at hand. Check source
+transitions, cancellation and a subsequent clean mount.
+A refused or ambiguous PMIC prepare must never cause an automatic
+retry or reboot. See [MOB-0099](../../issues/100005-MOB-0099-poco-low-charge.md)
+and [KRN-0408](../../issues/100005-KRN-0408-the-pocos-fuel-gauge-in-init.md).
