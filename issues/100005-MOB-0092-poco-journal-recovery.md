@@ -100,3 +100,16 @@ covered 187 host cases, two new boot IDs including one after loss of
 the disk driver, and a lifecycle denial with the same boot continuing.
 Review requested in 618fe1d23. A152 lacks the new recovery code.
 Keep the hardware criterion open.
+
+### Failure paths, 2026-12-30
+
+[Focused tests](../docs/boards/poco-c40-recovery.md#failure-paths-2026-12-30)
+at 066901c96 covered loss of the journal, expiry, an HTTP 500 on ACK,
+a fresh accepted reboot, and a late policy refusal. A local server
+fixture preserved the refusal across queue reload and later manual boot.
+The [four-CPU AArch64 run](../docs/boards/poco-c40-recovery.md#aarch64-guest-2026-12-30)
+confirmed boot IDs 1, 2, 3 and the same-boot refusal after removing
+the guest policy. The [handset pairing](../docs/boards/poco-c40-recovery.md#handset-branch-and-production-2026-12-30)
+uses DRV-0162 and a narrower, bench-only FAT check. KRN-0465 owns
+production validation. A fresh boot and a measured return on the
+phone are outstanding.
