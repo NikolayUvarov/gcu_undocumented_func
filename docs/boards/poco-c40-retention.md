@@ -190,7 +190,7 @@ not the card.
 
 The card's driver would not notice the first: after a write it reads no
 status in which the card reports a failed program
-([knowledge/58](../../knowledge/58-an-sd-cards-status-after-a-write.md)).
+([knowledge/62](../../knowledge/62-an-sd-cards-status-after-a-write.md)).
 This is read from the code. That it happened here is not shown.
 
 With 100005-STO-0066 a mount that finds damage logs the first 16 places
