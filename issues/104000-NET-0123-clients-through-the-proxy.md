@@ -1,6 +1,6 @@
 # 104000-NET-0123 — The clients through the proxy in the proxy-only mode: `tls`'s client role, `libmind` `http`, `download`
 
-**Type:** `tls`, `libmind`, `download` · **Owner:** `NET` · **Priority:** P1 · **Status:** open (2026-12-12) · **Blocked by:** [104000-NET-0121](../issues-done/104000-NET-0121-the-proxy-only-mode-in-netpolicy.done) (done), [104000-NET-0122](104000-NET-0122-loopback-in-netstack.md) · **Roadmap:** [104000](104000-unredirector-on-mind-core-and-the-proxy-only-mode.md), D · **Constitution:** MC-3.4, MC-11.3, MC-11.11, MC-12.3, MC-12.4
+**Type:** `tls`, `libmind`, `download` · **Owner:** `NET` · **Priority:** P1 · **Status:** in progress (2026-12-30) · **Blocked by:** — · **Roadmap:** [104000](104000-unredirector-on-mind-core-and-the-proxy-only-mode.md), D · **Constitution:** MC-3.4, MC-11.3, MC-11.11, MC-12.3, MC-12.4
 
 **Asked by:** the maintainer, 2026-12-12, recorded by `EFF` in `requests-NET.md` (part 3 of "The proxy-only mode") · **Recorded:** 2026-12-12, numbered by the kernel session, which keeps the network track
 
@@ -44,6 +44,19 @@
   - `effector` connects directly.
 - [ ] **With the mode off,** the suites pass as on `main` before this task.
 - [ ] **The documentation** says what goes through the proxy and what the proxy sees: the name and the port, not what TLS carries.
+
+## Progress — 2026-12-30
+
+Made on `claude/104000-NET-0123-clients-through-the-proxy`:
+
+- **`tls` 2.2:** `start` and its kin ask the lent flow for its proxy, connect to it and send `CONNECT name:port`; `connected` takes the proxy's answer as it takes TCP, waiting for nothing. `tls/src/tunnel.rs` builds the request and reads the answer. The name is always the client's, since `tls.wit` requires one.
+- **`netstack`, `socket.wit` 2.18:**
+  - `resolve` answers address 0 to a grant with a proxy. Eleven programs have the same resolve step of their own, and this one rule serves them all. It replaces plan item 2's change in each helper.
+  - `grant-proxy` answers a service on a flow lent to it.
+- **`libmind`:** `mind::proxy::way` says where a client connects for a URL, and `mind::http` writes the absolute form for a `Url` marked `proxied`.
+- **`download`** uses both; its resume is unchanged. SFTP does not go through the proxy.
+- **Asked of the clients' tracks,** for plain HTTP alone, since their HTTPS needs nothing: `get` and `webcheck` ([requests-APP.md](requests-APP.md)), `www` ([requests-COM.md](requests-COM.md)), `mgit` ([requests-DEV.md](requests-DEV.md)).
+- **Tests:** `tests/tls_tunnel_host.rs`, `the_request_to_a_proxy` in `tests/http_host.rs`, `a_grant_says_where_its_proxy_is_on_a_lent_flow_too` in `tests/netstack_policy_host.rs`; `proxied_clients_check` in the `tls` suite, with `unred` itself as the proxy (104000-PRX-0001 is in `main`).
 
 ## Related
 

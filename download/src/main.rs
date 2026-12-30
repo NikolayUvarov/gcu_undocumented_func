@@ -117,9 +117,9 @@ impl Transport for Link {
 // What a connection attempt came to: a link, a failure worth another try, or one that asking again will not change.
 enum Connected { Link(Link), Retry, Fatal(tls::Error) }
 
-fn connect(url: &Url, address: u32, pin: Option<&[u8; 32]>) -> Connected {
+fn connect(url: &Url, (address, port): (u32, u16), pin: Option<&[u8; 32]>) -> Connected {
     if !url.https {
-        let connected = socket::tcp_connect(STACK, address, url.port, 10_000);
+        let connected = socket::tcp_connect(STACK, address, port, 10_000);
         if timed_out(&connected) { mind::println!("DOWNLOAD: CONNECT: NO ANSWER FROM THE STACK IN {} S", CALL_MS / 1000); return Connected::Retry; }
         return match connected {
             Ok(Ok(socket)) => Connected::Link(Link::Tcp(Tcp { socket })),
@@ -137,8 +137,8 @@ fn connect(url: &Url, address: u32, pin: Option<&[u8; 32]>) -> Connected {
     };
     let link = Tls { session };
     let connected = match pin {
-        Some(pin) => tls::connect_pinned(TLS, session, url.host, address, url.port, pin, 10_000),
-        None => tls::connect(TLS, session, url.host, address, url.port, false, 10_000),
+        Some(pin) => tls::connect_pinned(TLS, session, url.host, address, port, pin, 10_000),
+        None => tls::connect(TLS, session, url.host, address, port, false, 10_000),
     };
     if timed_out(&connected) { mind::println!("DOWNLOAD: CONNECT: NO ANSWER FROM THE TLS SERVICE IN {} S", CALL_MS / 1000); return Connected::Retry; }
     match connected {
@@ -432,7 +432,7 @@ fn main(_info: &'static BootInfo) {
         let Some(sftp_url) = SftpUrl::parse(url) else { fail(format_args!("NOT AN sftp://USER@HOST[:PORT]/PATH URL: {}", url)) };
         return sftp(path, &sftp_url, pin.as_ref(), tries, expected);
     }
-    let Ok(url) = Url::parse(url) else { fail(format_args!("NOT AN http://, https:// OR sftp:// URL: {}", url)) };
+    let Ok(mut url) = Url::parse(url) else { fail(format_args!("NOT AN http://, https:// OR sftp:// URL: {}", url)) };
     if pin.is_some() && !url.https { fail(format_args!("--pin IS FOR https:// AND sftp:// URLS")); }
     if url.https && mind::dev::cap_info(SLOT_TLS).0 != CAP_KIND_ENDPOINT { fail(format_args!("HTTPS NEEDS A TLS CLIENT, AND NONE WAS LENT")); }
     if mind::dev::cap_info(SLOT_NETWORK).0 != CAP_KIND_ENDPOINT { fail(format_args!("NO NETWORK GRANT")); }
@@ -445,6 +445,8 @@ fn main(_info: &'static BootInfo) {
     };
     let mut output = open_output(path);
     let address = resolve(url.host);
+    let way = mind::proxy::way(STACK, &mut url, address); // to the server, or to the grant's proxy (104000-NET-0123)
+    if url.proxied { mind::println!("DOWNLOAD: THROUGH THE PROXY"); }
     let started = now();
     let mut connections = 0;
     let got = loop {
@@ -454,7 +456,7 @@ fn main(_info: &'static BootInfo) {
         let restarts = parser.restarts();
         // Every call of this attempt is bounded (CALL_MS), the closing of its connection too.
         let result = wire::with_timeout(CALL_MS, || {
-            let mut link = match connect(&url, address, pin.as_ref()) {
+            let mut link = match connect(&url, way, pin.as_ref()) {
                 Connected::Link(link) => link,
                 Connected::Retry => return None,
                 // A server that is not the one trusted, or a TLS service that cannot serve: asking again changes nothing.

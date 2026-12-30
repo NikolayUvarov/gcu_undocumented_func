@@ -30156,6 +30156,83 @@ def tls_lost_frames_check(args, disk, cpu, certificates):
         (Path(tempfile.gettempdir()) / f"mind-core-tls-lost-{args.cpus}cpu.log").write_text(vm.log)
 
 
+def proxied_clients_check(args, disk):
+    """104000-NET-0123: in the proxy-only mode the clients reach their servers through the proxy, unred on 127.0.0.1:3128.
+    `resolve` gives them address 0 and the proxy looks the name up; `get` and `download` over TLS run their handshake with
+    the server through a CONNECT tunnel, so a server of an untrusted CA and a wrong pin are refused as ever; a host the
+    proxy does not allow is denied, its status line in tls's log; a plain download is asked of the proxy whole and named by
+    its URL. Nothing of theirs reaches the servers but from the proxy."""
+    certificates = Path(tempfile.mkdtemp(prefix="mind-proxied-"))
+    _certificates(certificates)
+    roots_file, policy = disk / "tlsroots.pem", disk / "netpolicy.txt"
+    kept = {path: path.read_bytes() if path.exists() else None for path in (roots_file, policy)}
+    _roots_with_test_ca(certificates, disk)
+    good, _ = _https_server(certificates, "server")
+    rogue, _ = _https_server(certificates, "rogue")
+    data, asked = bytes(range(256)) * 700, []
+
+    class Plain(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            asked.append((self.path, self.headers.get("Host")))
+            self.send_response(200); self.send_header("Content-Length", str(len(data))); self.end_headers(); self.wfile.write(data)
+
+        def log_message(self, *_):
+            pass
+
+    plain = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Plain)
+    threading.Thread(target=plain.serve_forever, daemon=True).start()
+    dns = _dns_server()
+    ports = {name: server.server_address[1] for name, server in (("good", good), ("rogue", rogue), ("plain", plain))}
+    closed = free_port()
+    policy.write_text("proxy-only unred tcp 3128\nunred dns\n" + "".join(f"unred 10.0.2.2 tcp {port}\n" for port in [*ports.values(), closed])
+                      + f"resolver 10.0.2.2:{dns.getsockname()[1]}\nget 10.0.2.2 tcp {ports['good']}\ndownload 10.0.2.2 tcp {ports['good']}\n")
+    conf = disk / "data" / "unred" / "config.json"
+    conf.parent.mkdir(parents=True, exist_ok=True)
+    conf.write_text(json.dumps({"forwardProxy": {"listen": ":3128", "allow": [f"{host}:{port}" for port in ports.values() for host in ("mind.test", "10.0.2.2")],
+                                                 "deny": [], "connections": 3, "idleSeconds": 30}}))
+    key = subprocess.run(["openssl", "x509", "-in", "server.pem", "-pubkey", "-noout"], cwd=certificates, check=True, capture_output=True).stdout
+    pin = hashlib.sha256(subprocess.run(["openssl", "pkey", "-pubin", "-outform", "DER"], input=key, check=True, capture_output=True).stdout).hexdigest()
+    entropy = "max" if args.arch == "aarch64" else "qemu64,+rdrand"
+    vm = VM(args, disk.relative_to(ROOT).as_posix(), rtc="utc", extra=["-nic", "none", "-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0", "-cpu", entropy])
+    try:
+        require(vm.service_logs("netstack", "[NETSTACK] DHCP"), "[NETSTACK] DHCP 10.0.2.15/24")
+        for _ in range(60):
+            if "unred" in vm.services():
+                break
+            time.sleep(1)
+        require(vm.service_logs("unred", "[UNRED] LISTENING ON TCP 3128"), "[UNRED] LISTENING ON TCP 3128")
+        require(vm.command(f"get https://mind.test:{ports['good']}/tunnelled", timeout=60), "hello from the host: /tunnelled to nobody")
+        refused = vm.command(f"get https://mind.test:{ports['rogue']}/", timeout=60)
+        assert "hello from the host" not in refused, refused
+        out = vm.command(f"download data/pinned.txt https://mind.test:{ports['good']}/pinned --pin {pin}", timeout=60)
+        require(out, "DOWNLOAD: ")
+        require(vm.command("cat data/pinned.txt"), "hello from the host: /pinned to nobody")
+        require(vm.command(f"download data/wrong.txt https://mind.test:{ports['good']}/wrong --pin {'0' * 64}", timeout=60), "DOWNLOAD: TLS: Certificate")
+        require(vm.command(f"download data/denied.txt https://mind.test:{closed}/denied --tries 2", timeout=60), "DOWNLOAD: TLS: Denied")
+        out = vm.command(f"download data/plain.bin http://mind.test:{ports['plain']}/big.bin?x=1 --sha256 {hashlib.sha256(data).hexdigest()}", timeout=60)
+        require(out, "DOWNLOAD: THROUGH THE PROXY")
+        require(vm.command("sha256 data/plain.bin"), hashlib.sha256(data).hexdigest())
+        assert asked == [("/big.bin?x=1", f"mind.test:{ports['plain']}")], asked
+        log = vm.command("dmesg -s tls", raw=True)
+        for line in ("mind.test VERIFIED THROUGH THE PROXY, SUITE", "mind.test VERIFIED BY ITS PINNED KEY THROUGH THE PROXY, SUITE", "mind.test REFUSED: CERTIFICATE UnknownIssuer",
+                     "mind.test REFUSED: NOT THE PINNED KEY", "mind.test NOT REACHED THROUGH THE PROXY: HTTP/1.1 403"):
+            require(log, line)
+        proxied = vm.command("dmesg -s unred", raw=True)
+        for port in ports.values():
+            require(proxied, f"mind.test:{port}")
+        assert "PANIC" not in vm.log, vm.log[-2000:]
+    finally:
+        vm.close()
+        for path, before in kept.items():
+            path.unlink(missing_ok=True) if before is None else path.write_bytes(before)
+        shutil.rmtree(conf.parent, ignore_errors=True)
+        good.shutdown(); rogue.shutdown(); plain.shutdown(); dns.close()
+        (Path(tempfile.gettempdir()) / f"mind-core-proxied-{args.cpus}cpu.log").write_text(vm.log)
+    print("PASS: the clients through the proxy (104000-NET-0123): in the proxy-only mode get and download reached mind.test, a name the proxy "
+          "looked up, over TLS through its tunnel, the server verified end to end: one of an untrusted CA and one with another key refused; a port the "
+          "proxy does not allow denied with its 403 in the log; a plain download asked of it by its whole URL, its bytes as sent", flush=True)
+
+
 def tls_suite(args, disk):
     # TLS service and key service (issue 103): HTTPS with the server certificate verified against tlsroots.pem, wrong
     # name and untrusted CA refused, the device certificate (key in the key service only) for a server that asks for
@@ -38107,6 +38184,7 @@ def main():
                 continue
             if suite == "tls":
                 tls_suite(args, disk)
+                proxied_clients_check(args, disk)
                 continue
             if suite == "nts":  # the tls suite's NTS check alone (111-NET-0075)
                 certificates = Path(tempfile.mkdtemp(prefix="mind-tls-"))
