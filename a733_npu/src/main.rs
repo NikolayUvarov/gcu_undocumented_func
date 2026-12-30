@@ -15,6 +15,8 @@ mod job;
 mod large;
 mod mmu;
 mod serve;
+#[path = "../../usb_host/src/words.rs"]
+mod words;
 use mind::idl::npu as idl;
 
 const RECEIVED_CAP: usize = 9;

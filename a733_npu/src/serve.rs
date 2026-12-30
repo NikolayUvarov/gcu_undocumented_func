@@ -2,7 +2,7 @@
 // by its sizes, and one run kept at a time. It serves one badge, and each job and run answers only the badge that made it
 // (KRN's review of 2026-12-16). A client's bytes are read once, into memory of the service's own. Generic over the
 // device: a host model runs it too.
-use crate::{fe, first, job, large, mmu};
+use crate::{fe, first, job, large, mmu, words};
 
 pub const MAX_LAYERS: usize = job::MAX_OPS;
 /// A job's weights and biases: the service's own copy, which the client cannot change while the job is built.
@@ -229,7 +229,11 @@ impl<'a> Service<'a> {
         if done != run || by != badge { return Err(Error::NotFound); }
         if offset >= r.bytes as usize { return Err(Error::Malformed); }
         let n = (r.bytes as usize - offset).min(out.len());
-        unsafe { core::ptr::copy_nonoverlapping(pool.add(plan.outputs[plan.count - 1] + offset), out.as_mut_ptr(), n); }
+        // The pool is uncached: up to a boundary of 32, then by wide loads (words.rs, 205-DRV-0167).
+        let from = unsafe { core::slice::from_raw_parts(pool.add(plan.outputs[plan.count - 1] + offset), n) };
+        let head = from.as_ptr().align_offset(32).min(n);
+        out[..head].copy_from_slice(&from[..head]);
+        words::copy(&mut out[head..n], &from[head..]);
         Ok(n)
     }
 }

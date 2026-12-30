@@ -9,6 +9,8 @@ mod job { include!("../a733_npu/src/job.rs"); }
 mod first { include!("../a733_npu/src/first.rs"); }
 mod large { include!("../a733_npu/src/large.rs"); }
 mod serve { include!("../a733_npu/src/serve.rs"); }
+#[path = "../usb_host/src/words.rs"]
+mod words;
 use std::collections::HashMap;
 
 include!("a733_npu_model.rs");
@@ -86,6 +88,25 @@ impl Bench {
         let mut out = vec![0u8; sizes.output as usize];
         assert_eq!(self.read(run, 0, &mut out), Ok(out.len()));
         out
+    }
+}
+
+// The output is copied by loads of 32 bytes on their boundary, and by narrower ones before and after (178-DRV-0173).
+#[test]
+fn an_output_is_read_from_any_offset_and_no_further_than_asked() {
+    let mut b = bench(&[&FOUR]);
+    let want = b.run(&FOUR);
+    assert_eq!(want, simulated(&FOUR));
+    let run = b.submit(&image(&FOUR[0])).unwrap();
+    b.wait(run, 100).unwrap();
+    let mut out = vec![0u8; want.len() + 64];
+    for offset in (0..70).chain(1000..1070).chain(want.len() - 70..want.len()) {
+        for asked in [1, 31, 32, 33, 63, 64, 65, 1023, 1024, 1025, want.len()] {
+            out.fill(0xA5);
+            let n = asked.min(want.len() - offset);
+            assert_eq!(b.read(run, offset, &mut out[..asked]), Ok(n), "{asked} bytes from {offset}");
+            assert!(out[..n] == want[offset..offset + n] && out[n..].iter().all(|&v| v == 0xA5), "{asked} bytes from {offset}");
+        }
     }
 }
 
