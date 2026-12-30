@@ -137,8 +137,15 @@ must follow the recovery. A refusal after upload leaves the artifact on
 the server. No update request follows that refusal.
 
 If the source ring fails with `io` or `journal`, the tool requests one
-health check on the same idle boot. It can name the failed journal step
-without copying the agent's status text. For example,
+health check on the same idle boot. The same check runs once after a
+matching `update_agent` failure with either code when this client saw
+the job queued on that boot. A resumed job has no such context. The
+tool keeps the original failure and never resends the update. For
+`RECOVERY/WriteNew/Io`, check the card and preserve both journal files
+before trying to change slots.
+
+The tool names the failed step without copying the agent's status
+text. For example,
 `REWRITE/OpenNew/NotFound` and `REWRITE/OpenNew/Io` differ in the
 reported error. `RECOVERY/Journal(Conflict)` means that the previous
 history did not match. Preserve both histories and inspect locally.
