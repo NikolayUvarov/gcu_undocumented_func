@@ -91,3 +91,15 @@ even if the last sampled link was down.
 This evidence applies to the unbroken boot log and the reported default
 route. It cannot identify every packet or detect a cable that never
 established a data link. The access point stayed available.
+
+## Recovery stage on the USB bench, 2026-12-30
+
+[A152](poco-c40-usb-relay.md#journal-failure-on-a152-2026-12-30)
+returned RECOVERY/Io. The A152 model at 23bb5bca5 produced this
+result on a failed read of the previous history, an inconsistent
+temporary file and an inconsistent promoted file. USB status alone
+cannot distinguish these. On a build with the 0092 diagnostics,
+ReadOld, ReadNew and ReadFinal mean an unavailable file, and CheckNew
+and CheckFinal mean returned data differed. A comparison error
+requires investigation before a retry. The preflight prints only the
+known step and error category from a health check on the same boot.
