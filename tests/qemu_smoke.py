@@ -21218,6 +21218,7 @@ def usbaudio_suite(args):
           f"with 0 errors on the stream's last line ({in_close[1] if in_close else 0} TDs ended in the close); a second one plugged in beside it played in its place ({heard[1]:.2f} s) and gave it back; "
           f"unplugged, the codec again", flush=True)
     audiostub_check(args)
+    capture_stick_check(args)
 
 
 def audiostub_check(args):
@@ -21250,6 +21251,64 @@ def audiostub_check(args):
         finally:
             vm.close()
     print(f"PASS: audiostub duplex: no capture on QEMU's usb-audio, said; {ended[2]} frames of a 440 Hz tone played in {ended[1]} ms, and the marker line (000-DRV-0093)", flush=True)
+
+
+def capture_stick_check(args):
+    """205-DRV-0170: an MS2109 capture stick (tests/usbredir_stub.py, over QEMU's usb-redir) beside the codec, on an xHCI
+    and on an EHCI. It describes one channel at 96 kHz and sends two at 48: the capture has its left and right samples
+    whole though packets cut the frames. It only records, so the output stays the codec's: a tone plays there while the
+    stick records, and the volume set is the codec's still. Unplugged, the capture is the codec's again."""
+    if not args.audio_elf or not raw_tools():
+        print("SKIP: the capture stick: tests/audio_stub is not built (scripts/x86_fixtures.sh), or no mkfs.fat, fsck.fat and mtools", flush=True)
+        return
+    import usbredir_stub
+    said = []
+    for name, controller in (("xHCI", "qemu-xhci"), ("EHCI", "usb-ehci")):
+        with tempfile.TemporaryDirectory(prefix="smoke-stick-", dir=ROOT / IMAGE) as temp, tempfile.TemporaryDirectory(prefix="mind-stick-") as short:
+            image, _, _ = raw_fat_image(Path(temp), extra={"audiostub.elf": Path(args.audio_elf).read_bytes()})
+            wav, path = Path(temp) / "codec.wav", Path(short) / "usb.sock"
+            stick = usbredir_stub.CaptureStick(path)
+            stick.start()
+            vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, audio=wav, audio_card="HDA",
+                    extra=["-device", f"{controller},id=stickhost", "-chardev", f"socket,id=stick,path={path}",
+                           "-device", "usb-redir,chardev=stick,bus=stickhost.0,id=stick"])
+            try:
+                log = ""
+                for _ in range(20):
+                    log += vm.service_logs("audio_gw", "ATTACHED")
+                    if "LEVELS USB DEVICE" in log:
+                        break
+                require(log, "[AUDIO] USB 534D:2109 ATTACHED: PLAYBACK NO")
+                require(log, "CAPTURE YES (INTERFACE 3, 2 CHANNELS, ENDPOINT 82, 256 BYTES)")
+                # The output's range is the codec's, not the gateway's own scaling of a USB device's samples.
+                levels = re.search(r"\[AUDIO\] LEVELS USB DEVICE: VOLUME 100 % \(0\.00 DB OF \d+ SETTINGS(, SCALED)?\)", log)
+                assert levels and not levels[1], log
+                out = vm.command("audiostub capture 3", timeout=40)
+                alone = re.search(r"AUDIO STUB: CAPTURE (\d+) FRAMES IN (\d+) MS, \d+ BUFFERS, THE FIRST AFTER Some\((\d+)\) MS; PEAK LEFT (\d+) RIGHT (\d+) OF 32767; (\d+) OVERFLOWS", out)
+                assert alone, out
+                assert (int(alone[4]), int(alone[5])) == (usbredir_stub.LEFT, -usbredir_stub.RIGHT), f"the frames are not whole: {out}"
+                assert int(alone[1]) >= int(alone[2]) * 48 * 7 // 10 and alone[6] == "0", out
+                out = vm.command("audiostub duplex 3 440", timeout=40)
+                both = re.search(r"AUDIO STUB: ENDED AT \d+ MS OF UPTIME \((\d+) MS\): CAPTURE OPEN: \d+ BUFFERS, (\d+) FRAMES, 0 OVERFLOWS; PLAYBACK (\d+) FRAMES AT 440 HZ", out)
+                assert both and int(both[2]) >= int(both[1]) * 48 * 7 // 10 and int(both[3]) >= 3 * 48_000 * 8 // 10, out
+                assert stick.streams >= 2, (stick.streams, stick.error)
+                stick.unplug()
+                log = ""
+                for _ in range(20):
+                    log += vm.service_logs("audio_gw", "THE CODEC AGAIN")
+                    if "THE CODEC AGAIN" in log:
+                        break
+                require(log, "[AUDIO] USB 534D:2109 GONE")
+                require(log, "[AUDIO] LEVELS THE CODEC AGAIN")
+            finally:
+                vm.close()
+                stick.close()
+            with wave.open(str(wav), "rb") as sound:
+                rate, channels, frames = sound.getframerate(), sound.getnchannels(), sound.readframes(sound.getnframes())
+            loud = sum(1 for (sample,) in struct.iter_unpack("<h", frames[: len(frames) & ~1]) if abs(sample) > 1000)
+            assert loud >= rate * channels, f"the codec heard {loud} loud samples of {len(frames) // 2}: the tone did not reach it"
+            said.append(f"{name}: {alone[1]} frames in {alone[2]} ms alone, {both[2]} in {both[1]} ms while the codec played {loud / channels / rate:.2f} s of tone")
+    print(f"PASS: a capture stick that only records (205-DRV-0170), on {'; on '.join(said)}; its left and right samples whole, and unplugged, the codec again", flush=True)
 
 
 def usbload_suite(args):
