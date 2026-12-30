@@ -1981,9 +1981,9 @@ fn main(info: &'static BootInfo) {
         if !manager.wm.desk.take_changed().is_empty() { relayout = true; }
         // The battery for the top bar and the background (211-APP-0070).
         if has_battery && now >= next_battery && !(phone && sleep.held()) {
-            next_battery = now + BATTERY_MS;
+            next_battery = now + if phone && manager.wm.battery.is_some_and(|b| b.percent <= 10) { 1000 } else { BATTERY_MS };
             let read = if phone {
-                mind::idl::wire::with_timeout(30, || battery(None, true))
+                mind::idl::wire::with_timeout(220, || battery(None, true))
             } else { battery(manager.wm.battery, false) };
             if read != manager.wm.battery {
                 manager.wm.battery = read;
@@ -2230,7 +2230,7 @@ fn main(info: &'static BootInfo) {
                 let lives = &manager.lives;
                 let mut cell = |id: u32, x: usize, y: usize| lives.iter().find(|l| l.id == id).and_then(|l| l.surface.cell(x, y));
                 let (mut owner, cursor) = manager.wm.draw(&mut grid, &DARK, &mut cell, focused_cursor);
-                if let Some(strip) = strip { strip.draw(&mut grid, phone_info); }
+                if let Some(strip) = strip { strip.draw_supply(&mut grid, phone_info, manager.wm.battery.is_some_and(|b| b.on_ac)); }
                 if use_keyboard {
                     keyboard.draw(&mut grid, &mut owner, cursor, phone_keys::Target::of(&manager.wm));
                 }

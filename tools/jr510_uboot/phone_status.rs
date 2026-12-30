@@ -114,7 +114,7 @@ impl Strip {
         Some(Self { first, second, side })
     }
 
-    pub fn draw(&self, grid: &mut Grid, s: Status) {
+    pub fn draw_supply(&self, grid: &mut Grid, s: Status, plugged: bool) {
         let time = s.minute.filter(|&m| m < 1440).map(|m| format!("{:02}:{:02}", m / 60, m % 60));
         let network = s.link.map(|link| match link {
             Link::Wired => ("USB", LIVE),
@@ -124,7 +124,14 @@ impl Strip {
         });
         let cpu = percent(s.cpu);
         let battery = percent(s.battery).map(|p| format!("▮{p}"));
-        let power = if s.battery.is_some_and(|p| p <= 15) { LOW } else { TEXT };
+        // Only the supervisor knows the deadline. Show the action without guessing a countdown.
+        let alert = match (plugged, s.battery) {
+            (false, Some(0..=3)) => Some("PLUG!"),
+            (false, Some(4..=5)) => Some("LOW!"),
+            (false, Some(6..=10)) => Some("LOW"),
+            _ => None,
+        };
+        let power = if plugged { LIVE } else if alert.is_some() { LOW } else { TEXT };
         let (a, b) = (self.first, self.second);
         if self.side {
             if let Some(t) = time { grid.text_centered(a, a.y, &t, TEXT); }
@@ -132,7 +139,10 @@ impl Strip {
                 grid.text_centered(a, a.y + 1, "USB", LIVE);
                 grid.text_centered(a, a.y + 2, "Wi-Fi", LIVE);
             } else if let Some((link, style)) = network { grid.text_centered(a, a.y + 1, link, style); }
-            if let Some(p) = cpu {
+            if let Some(message) = alert {
+                grid.text_centered(b, b.y, message, LOW);
+                grid.text_centered(b, b.y + 1, "POWER", LOW);
+            } else if let Some(p) = cpu {
                 grid.text_centered(b, b.y, "CPU", MUTED);
                 grid.text_centered(b, b.y + 1, &p, TEXT);
             }
@@ -140,7 +150,8 @@ impl Strip {
         } else {
             if let Some(t) = time { grid.text(a.x, a.y, &t, TEXT); }
             if let Some((link, style)) = network { grid.text_right(a.right(), a.y, link, style); }
-            if let Some(p) = cpu { grid.text(b.x, b.y, &format!("CPU {p}"), MUTED); }
+            if let Some(message) = alert { grid.text(b.x, b.y, message, LOW); }
+            else if let Some(p) = cpu { grid.text(b.x, b.y, &format!("CPU {p}"), MUTED); }
             if let Some(p) = battery { grid.text_right(b.right(), b.y, &p, power); }
         }
     }

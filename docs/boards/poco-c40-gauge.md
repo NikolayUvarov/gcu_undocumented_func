@@ -174,3 +174,14 @@ another grace period. An operator can ask again after a refusal.
 The supply log gives the PON status byte on source changes. This byte
 also exposes Power and Volume Down. Check bit 2 with USB as a device,
 with no cable, and as an OTG host sourcing VBUS.
+
+### Paired SD56 bench
+
+The frost loader at 28484865a reproduced the saved boot image byte
+for byte on LEG9. Adding only the clock handoff to the accelerometer
+profile gives unbound SHA-256
+`720ac2f8852c5dd715be4232e3609b52d3fea4c02f03f4b8c45d2e9d60e5c6fc`.
+The DTB built by tools/jr510_uboot/build.sh has I2C6 disabled before
+fixup (DTC, 0x30706000/4096, SPI 54, 100000 Hz). The phone build
+reuses the enrolled SD56 layout. Updating a card slot alone leaves
+the previous loader in place and does not enable the meter.
