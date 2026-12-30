@@ -1,0 +1,6 @@
+#ifndef _MIND_POSIX_CXX_CFLOAT
+#define _MIND_POSIX_CXX_CFLOAT
+
+#include <float.h>
+
+#endif

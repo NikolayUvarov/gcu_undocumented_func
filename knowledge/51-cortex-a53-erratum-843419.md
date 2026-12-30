@@ -1,6 +1,6 @@
 # The Cortex-A53 erratum 843419, and how our programs are linked around it
 
-Learned in [000-KRN-0454](../issues/000-KRN-0454-the-cortex-a53-erratum-843419.md), 2026-12-25.
+Learned in [000-KRN-0454](../issues-done/000-KRN-0454-the-cortex-a53-erratum-843419.done), 2026-12-25.
 
 ## What it is
 

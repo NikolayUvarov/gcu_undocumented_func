@@ -349,12 +349,12 @@ impl Service {
         let boot = tls_badge == 0 || tls_badge == BADGE_TLS_LISTEN
             || (boot_badge(flow_badge) && matches!(wire::with_timeout(100, || socket::withdrawn(Endpoint(flow))), Ok(Ok(_))));
         self.admit(pid, boot)?;
-        // A flow grant bound to another task (socket.wit 2.16, 264-NET-0117) may not be attached here (MC-3.1, MC-3.8).
-        if let Ok(Ok(owner)) = wire::with_timeout(100, || socket::grant_owner(Endpoint(flow))) {
-            if owner != 0 && owner != pid {
-                mind::println!("[TLS] PID {}: ATTACH REFUSED: THE FLOW GRANT BELONGS TO PID {} (MC-3.1)", pid, owner);
-                return Err(Error::Denied);
-            }
+        // A badged policy grant bound to another task or `<package>/<helper>` is refused and fails closed (MC-3.1, MC-3.8).
+        if (1..=mind::network::BADGE_GRANT_LAST).contains(&flow_badge)
+            && !matches!(wire::with_timeout(1_500, || socket::grant_admit(Endpoint(flow), pid)), Ok(Ok(_)))
+        {
+            mind::println!("[TLS] PID {}: ATTACH REFUSED: THE FLOW GRANT BELONGS TO ANOTHER TASK OR HELPER (MC-3.1)", pid);
+            return Err(Error::Denied);
         }
         // A child of the lent capability: the client's revocation removes it too.
         let flow = ipc::mint(flow, u8::MAX, 0, 0).map_err(|_| Error::Limit)?;

@@ -533,11 +533,31 @@ class Effector:
         except (Exception, SystemExit):
             pass  # it expires by itself
 
+    def sent(self, machine, command, key):
+        """The operation sent to `machine` before under `key` with this very command, or None. A gate started again reads its
+        results so: Effector may refuse to repeat an operation's key (HTTP 500, 000-KRN-0455)."""
+        try:
+            reply = self.call("GET", f"/api/v1/operations?agent_id={machine['agent']}&limit=300", attempts=3)
+        except (Exception, SystemExit):
+            return None
+        ops = reply.get("operations", []) if isinstance(reply, dict) else reply
+        return next(({"id": op["id"]} for op in ops if op.get("idempotency_key") == key and
+                     (op.get("parameters") or {}).get("command") == command), None)
+
     def run(self, machine, command, timeout, reason, key, queue_ttl=6 * 3600, lease=None):
         body = {"agent_id": machine["agent"], "kind": "exec", "command": command, "timeout_seconds": timeout, "reason": reason,
                 "idempotency_key": key, "queue_ttl_seconds": queue_ttl, **({"run_as": machine["run_as"]} if machine["run_as"] else {})}
-        op = self.call("POST", "/api/v1/operations", body, **({"headers": self.lease_headers(lease)} if lease else {}))
+        op = before = self.sent(machine, command, key)
+        if op is None:
+            try:
+                op = self.call("POST", "/api/v1/operations", body, **({"headers": self.lease_headers(lease)} if lease else {}))
+            except (Exception, SystemExit):  # sent all the same when the answer to an earlier attempt was lost
+                op = before = self.sent(machine, command, key)
+                if op is None:
+                    raise
         oid = op.get("id") or op.get("operation_id")
+        if before:
+            print(f"{time.strftime('%H:%M:%S')} effector: operation {oid} ({reason[-60:]}) was sent before: followed", flush=True)
         while op.get("status") not in self.FINAL:
             time.sleep(5)
             try:
@@ -564,6 +584,7 @@ class Gate:
         self.held = threading.Condition(self.lock)
         self.hold, self.red, self.busy, self.failed, self.done, self.ready, self.reruns = False, None, 0, [], False, {}, 0
         self.rerun_lane = None
+        self.treeless = set()  # the pool's lanes that took groups in an earlier run and have no tree yet (000-KRN-0455)
 
     def lane(self, name):
         machine, _, n = name.partition("-")
@@ -745,6 +766,7 @@ class Gate:
         # A lane of an earlier gate that is not in this one (its machine off) gives its groups back (000-KRN-0418, r249b).
         taken = {lane: groups for lane, groups in taken.items() if lane in lanes}
         queue = [e for e in queue if not any(e[1] in groups for groups in taken.values())]
+        self.treeless = {lane for lane in lanes if taken.get(lane) and lane not in self.trees}
         for machine in {lane.split("-")[0] for lane in lanes}:
             shared = [lane for lane in lanes if lane.split("-")[0] == machine]
             if len(shared) > 1:
@@ -848,9 +870,19 @@ class Gate:
 
     def pool_lane_work(self, name, queue, part_of, seconds, taken, taken_path):
         machine = name.split("-")[0]
-        if name not in self.trees and not self.tree(name):
+        standing = False
+        try:
+            standing = name in self.trees or self.tree(name)
+        finally:
+            with self.held:
+                if not standing:  # what it took in an earlier run of this gate goes back to the others (000-KRN-0455)
+                    queue.extend((part_of[group], group) for group in taken.pop(name, []))
+                    taken_path.write_text(json.dumps(taken, indent=1))
+                self.treeless.discard(name)
+                self.held.notify_all()
+        if not standing:
             self.built_first(name, wait=False)
-            return  # its groups stay in the queue for the others
+            return
         mine, ready, broken, n = list(taken.get(name, [])), self.ready.setdefault(name, set()), set(), 1
         if machine in self.building:
             # A machine with two lanes: each builds every image it may read first, and none runs a suite there until the
@@ -870,10 +902,13 @@ class Gate:
                 group = mine.pop(0)
                 part = part_of[group]
             else:
-                with self.lock:
+                with self.held:
                     entry = pick(queue, name, ready, seconds, broken)
                     if entry is None:
-                        return
+                        if not self.treeless:
+                            return
+                        self.held.wait_for(lambda: not self.treeless or self.red)  # one of them may give its groups back
+                        continue
                     queue.remove(entry)
                     part, group = entry
                     taken.setdefault(name, []).append(group)
