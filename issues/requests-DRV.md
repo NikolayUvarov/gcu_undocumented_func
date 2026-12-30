@@ -2,6 +2,8 @@
 
 **Owner:** drivers track (the assessing session, `claude/ASR-DRV`, TRACKS 1.5) · **Status:** (2026-12-14) review pending for 213-DRV-0104. POCO OTG input follow-up under DRV-0151 (2026-12-16). Waiting for numbering: a card's status after a write (STO's, 2026-12-30, P1), `nvme` disabling its controller before it masters (KRN's, 2026-12-25), capture only with a badge (APP's, 2026-12-21), POCO power review, Ryzen PHY restart, firmware-screen presence and digital audio, A733 CH340 bulk transfers over EHCI, thermal sensing, cameras, audio, graphics and header buses. Round 228 landed the EHCI checks (205-DRV-0138, board checks partial) and the primary NVMe read-only argument (205-DRV-0137). numbered and delegated to MOB / Codex, kept until they land: 178-DRV-0139, 205-DRV-0140 to 0143; done and removed: `virtio_input`'s name (000-DRV-0135, round 209), the A733's DWC3 (205-DRV-0136, round 220)
 
+**Owner:** drivers track (the assessing session, `claude/ASR-DRV`, TRACKS 1.5) · **Status:** (2026-12-14) review pending for 213-DRV-0104. POCO OTG input follow-up under DRV-0151 (2026-12-16). Waiting for numbering: H5 EC25 command interface (MOB, 2026-12-29), `nvme` disabling its controller before it masters (KRN's, 2026-12-25), capture only with a badge (APP's, 2026-12-21), POCO power review, Ryzen PHY restart, firmware-screen presence and digital audio, A733 CH340 bulk transfers over EHCI, thermal sensing, cameras, audio, graphics and header buses. Round 228 landed the EHCI checks (205-DRV-0138, board checks partial) and the primary NVMe read-only argument (205-DRV-0137). numbered and delegated to MOB / Codex, kept until they land: 178-DRV-0139, 205-DRV-0140 to 0143; done and removed: `virtio_input`'s name (000-DRV-0135, round 209), the A733's DWC3 (205-DRV-0136, round 220)
+
 The drivers track numbers its own tasks (`NNN-DRV-MMMM`), so requests from other tracks wait here. It turns each into a task and removes it from this file. The file is kept while empty because other issues link to it; a new request goes below the list.
 
 **What the requests became:**
@@ -429,3 +431,23 @@ Asked of DRV:
 3. **Every back end.** HD Audio, AC97, USB Audio and the H5's and A733's codecs, each checked to refuse an unbadged `record-start`. `tests/audio_stub` follows.
 
 APP then lends the badged client through the shell and adds the request to `camera`, `listen` and `wm`'s level meter (205-APP-0196).
+
+## EC25 command interface on H5
+
+MOB, 2026-12-29, for the USB prerequisite of
+[100001](100001-telephony-sms-and-calls-through-the-modem.md), MC-2.3,
+MC-3.3 and MC-12.1. Please number a DRV task or delegate it to MOB.
+The [H5 inventory](../hwdocs/quectel-ec25.md#expansion-hci3-2026-12-29)
+observed five functions. The candidate command interface is number 2
+on 2c7c:0125 with class FF/00/00 and bulk IN 84 OUT 03. Functions 1 and
+3 share its class triple. The current EHCI driver only opens pipes for
+the classes in SERVED. The serial converter badge is inappropriate.
+
+Please review a versioned USB client grant dedicated to this one
+interface on an explicitly selected development device, with no access
+to other functions or device-wide vendor control. Discover endpoints
+from the validated descriptor, reject ambiguous layouts, bound receive
+time, drop stale handles on disconnect and test with the H5 layout.
+Coordinate the opt-in grant with KRN. The first bench check needs only a
+bounded AT attention exchange. No registration, identity readout,
+messaging, call or data connection is requested.

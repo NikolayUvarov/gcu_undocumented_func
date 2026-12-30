@@ -1,6 +1,6 @@
-# 100004-MOB-0021 — The boards' RTC keeps time to within a usual crystal's error
+# 100004-MOB-0021 — The boards' RTC keeps time to within a usual crystal's error — done
 
-**Type:** driver (`rtc`'s Allwinner part) · **Owner:** `MOB` · **Priority:** P1 · **Status:** open (2026-11-30: `rtc` selects the most accurate source, host-tested; on the Zero 3 the calibrated RC, `timed`'s corrections from about +9 s a minute to a constant -750 ms; the H5 not run) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H · **Constitution:** MC-9.5, MC-12.1, MC-12.3
+**Type:** driver (`rtc`'s Allwinner part) · **Owner:** `MOB` · **Priority:** P1 · **Status:** done (2026-12-29) · **Blocked by:** — · **Main task:** [100004](../issues/100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H · **Constitution:** MC-9.5, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -47,7 +47,7 @@ The H5's RTC also counts its RC at power-on: neither U-Boot v2026.10 nor TF-A v2
 - [x] The sources of the H616's and the H5's 32 kHz written down with their registers, from the manuals and the boards' trees (below).
 - [x] `rtc` selects the most accurate source, logs it and why, and keeps the time across the change; host-tested (below).
 - [x] On the Zero 3, `timed`'s corrections a minute after the change are within a usual crystal's error (±50 ppm, 3 ms a minute) apart from a constant phase (below).
-- [ ] On the H5, `rtc`'s line says which source it took, and `timed`'s corrections follow it.
+- [x] On the H5, `rtc`'s line says which source it took, and `timed`'s corrections follow it.
 - [x] The boards' profiles say what was shown.
 
 ## Progress (2026-11-30)
@@ -213,9 +213,23 @@ The card is `fast-test` e8898914f, written by the maintainer. `rtc` was replaced
 2847.860 rtc: [RTC] allwinner,sun50i-h5-rtc: ITS 32 KHZ FROM THE 32768 HZ CRYSTAL, SELECTED NOW: A SECOND OF ITS COUNTER TOOK 1000 MS OF THE SYSTEM'S
 ```
 - **The crystal is on the board and runs.** The status agreed and one second timed at 1000 ms, so the open question above is answered.
-- **Not shown yet:** `timed`'s corrections on the H5. The board has no network until the Wi-Fi joins (100004-MOB-0015, 100004-NET-0103), so the criterion stays open for that half.
-- **The H5 is left on the replaced `rtc`** until its next reboot.
+- **Still missing on 2026-11-30:** `timed`'s corrections on the H5. The board has no network until the Wi-Fi joins (100004-MOB-0015, 100004-NET-0103), so that run did not cover the correction.
+- **The H5 was left on the replaced `rtc`** until its next reboot.
 
 ## Related
 
-- [100004-MOB-0016](100004-MOB-0016-the-boards-clock-so-their-updates-apply.md): the RTC's driver, the mark in GP_DATA_REG7, and `timed` on a clock that reads none.
+- [100004-MOB-0016](../issues/100004-MOB-0016-the-boards-clock-so-their-updates-apply.md): the RTC's driver, the mark in GP_DATA_REG7, and `timed` on a clock that reads none.
+
+## Resolution
+
+The Zero 3's calibrated RC and the H5's crystal both have board observations.
+On the H5, release 202612130843 (main `7ffb81e37`, slot B), `rtc` reported the
+32768 Hz crystal at 0.138 s. At 38.167 s `timed` corrected the clock by +305 ms,
+with four agreeing servers, one authenticated by NTS. See the [log and
+scope](../docs/profile/aarch64-orangepi-zero-plus2/evidence.md#h5-clock-observations).
+That single correction measures offset. The separate 55-minute series of
+2026-12-03 is the [rate observation](../hwdocs/allwinner-h5.md#rtc).
+
+This closes source selection and the observed corrections. Setting an empty
+clock over the network and retaining it through a restart are separate checks
+in [100004-MOB-0016](../issues/100004-MOB-0016-the-boards-clock-so-their-updates-apply.md).
