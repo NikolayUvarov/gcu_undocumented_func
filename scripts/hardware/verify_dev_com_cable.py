@@ -56,6 +56,99 @@ def normalize_base_url(raw: str) -> str:
     return s
 
 
+def is_windows_effector485(endpoint: dict[str, Any], path_mode: str) -> bool:
+    if path_mode == "windows":
+        return True
+    if path_mode == "native":
+        return False
+    port = str(endpoint.get("port") or "")
+    return os.name == "posix" and bool(re.match(r"^COM\d+$", port.strip(), re.I))
+
+
+def to_daemon_file_path(local_path: pathlib.Path, windows_daemon: bool) -> str:
+    if not windows_daemon:
+        return str(local_path)
+    posix_str = local_path.resolve().as_posix()
+    m = re.match(r"^/mnt/([a-zA-Z])/(.*)$", posix_str)
+    if not m:
+        raise HarnessError(
+            f"Windows effector485 daemon cannot access non-/mnt/<drive> path {posix_str!r}; "
+            "pass --stage-dir /mnt/c/..."
+        )
+    drive = m.group(1).upper()
+    rest = m.group(2).replace("/", "\\")
+    return f"{drive}:\\{rest}"
+
+
+def create_host_stage_dir(stage_dir: str | None, windows_daemon: bool) -> pathlib.Path:
+    if stage_dir:
+        parent = pathlib.Path(stage_dir)
+        parent.mkdir(parents=True, exist_ok=True)
+        created = pathlib.Path(tempfile.mkdtemp(prefix="mind-cable-stage-", dir=str(parent)))
+        _ = to_daemon_file_path(created, windows_daemon)
+        return created
+    if windows_daemon:
+        candidates: list[pathlib.Path] = [
+            pathlib.Path("/mnt/c/common_virtual/Culture/mindlink/tmp-dev"),
+        ]
+        users_dir = pathlib.Path("/mnt/c/Users")
+        if users_dir.is_dir():
+            for child in sorted(users_dir.iterdir()):
+                tmp_cand = child / "AppData" / "Local" / "Temp"
+                if tmp_cand.is_dir():
+                    candidates.append(tmp_cand)
+        candidates.append(pathlib.Path("/mnt/c/Windows/Temp"))
+        for cand in candidates:
+            try:
+                if cand.is_dir() and os.access(cand, os.W_OK | os.X_OK):
+                    return pathlib.Path(
+                        tempfile.mkdtemp(prefix="mind-cable-stage-", dir=str(cand))
+                    )
+            except OSError:
+                continue
+        raise HarnessError(
+            "Windows effector485 daemon detected (COM port), but no writable /mnt/c temp "
+            "directory was found; pass --stage-dir /mnt/c/..."
+        )
+    return pathlib.Path(tempfile.mkdtemp(prefix="mind-cable-stage-"))
+
+
+def drain_target_log(
+    client: "Effector485Client",
+    start_cursor: int = 0,
+    max_pages: int = 16,
+    page_bytes: int = 65536,
+) -> tuple[str, str, int]:
+    """Reads target log up to the live tail so flow-question polling never lags behind old ring pages."""
+    cursor = start_cursor
+    first_chunk = ""
+    pages: list[str] = []
+    for idx in range(max_pages):
+        op = client.submit_and_wait(
+            "log",
+            f"boot-log-{idx}",
+            "DEV 650-DEV-0021: read target log to live tail",
+            {"from": cursor, "max_bytes": page_bytes},
+            allow_failure=True,
+        )
+        chunk = str(op.get("full_stdout") or "")
+        if idx == 0:
+            first_chunk = chunk
+        if chunk:
+            pages.append(chunk)
+        res = op.get("result") or {}
+        nxt = res.get("next")
+        if not isinstance(nxt, int) or nxt <= cursor or not chunk:
+            if isinstance(nxt, int) and nxt > cursor:
+                cursor = nxt
+            elif idx == 0 and cursor == 0:
+                cursor = len(chunk)
+            break
+        cursor = nxt
+    combined = (pages[0] if pages else "") + (pages[-1] if len(pages) > 1 else "")
+    return first_chunk, combined, cursor
+
+
 class HarnessError(RuntimeError):
     pass
 
@@ -319,19 +412,48 @@ def parse_ram_free_bytes(free_stdout: str) -> int | None:
     return None
 
 
+def has_netpolicy_grant_for(netpolicy_stdout: str | None, program: str) -> bool:
+    if not netpolicy_stdout:
+        return True
+    prog_low = program.lower()
+    for raw_line in netpolicy_stdout.splitlines():
+        line = raw_line.split("#", 1)[0].strip()
+        if not line:
+            continue
+        words = line.split()
+        if not words:
+            continue
+        first = words[0].lower()
+        if first == prog_low:
+            return True
+        if first in ("browse", "listen") and len(words) >= 2 and words[1].lower() == prog_low:
+            return True
+    return False
+
+
 class CableTargetRunner:
     """Runs target commands over effector485 cleanly on MIND Core or mindlink serve."""
 
-    def __init__(self, client: Effector485Client, hello_text: str, log_cursor: int) -> None:
+    def __init__(
+        self,
+        client: Effector485Client,
+        hello_text: str,
+        log_cursor: int,
+        windows_daemon: bool = False,
+        stage_dir: str | None = None,
+    ) -> None:
         self.client = client
         self.hello_text = hello_text.strip()
         self.target_kind = (
             "mindcore" if "mind core link" in hello_text.lower() else "mindlink_serve"
         )
         self.log_cursor = log_cursor
+        self._windows_daemon = windows_daemon
         self._console2_active = False
         self._step_counter = 0
-        self._host_tmp = pathlib.Path(tempfile.mkdtemp(prefix="mind-cable-stage-"))
+        self._script_counter = 0
+        self._answered_qids: set[str] = set()
+        self._host_tmp = create_host_stage_dir(stage_dir, windows_daemon)
         self.transcripts: list[dict[str, Any]] = []
 
     def setup_workspace(self) -> None:
@@ -397,28 +519,79 @@ class CableTargetRunner:
         self._step_counter += 1
         local.write_bytes(payload)
         remote_name = f"{WORK_SUBDIR}/{rel_under_work.lstrip('/')}"
+        daemon_file = to_daemon_file_path(local, self._windows_daemon)
         self.client.submit_and_wait(
             "put",
             tag,
             f"DEV 650-DEV-0021: stage {remote_name}",
-            {"file": str(local), "name": remote_name, "force": True},
+            {"file": daemon_file, "name": remote_name, "force": True},
         )
         return self.link_path_for_target(rel_under_work)
 
-    def get_bytes(self, rel_under_work: str, tag: str, allow_failure: bool = False) -> bytes | None:
-        local = self._host_tmp / f"get_{self._step_counter}_{pathlib.Path(rel_under_work).name}"
-        self._step_counter += 1
-        remote_name = f"{WORK_SUBDIR}/{rel_under_work.lstrip('/')}"
-        op = self.client.submit_and_wait(
-            "get",
-            tag,
-            f"DEV 650-DEV-0021: fetch {remote_name}",
-            {"name": remote_name, "file": str(local)},
-            allow_failure=allow_failure,
+    def _unstick_stale_link_get_handle(self) -> None:
+        """Recovers from unpatched link Store::open stale VFS handle reuse (KIND 14 CODE 2) with 0 handle leaks."""
+        if self.target_kind != "mindcore" or not self._console2_active:
+            return
+        self.put_bytes("u_prime.tmp", b"ok\n", "put-unstick-prime")
+        self.put_bytes("u_hold.msh", b"sleep(2500)\n", "put-unstick-hold")
+        self.client.submit_and_wait(
+            "type",
+            "type-unstick-hold",
+            "DEV 650-DEV-0021: hold temporary VFS slot on Console 2 to advance link Store::open handle",
+            {
+                "text": f"msh data/link/{WORK_SUBDIR}/u_hold.msh > data/link/{WORK_SUBDIR}/u_hold.out",
+                "pace_ms": 15,
+            },
         )
-        if op.get("status") != "completed" or not local.exists():
+        self.client.submit_and_wait(
+            "key",
+            "ret-unstick-hold",
+            "DEV 650-DEV-0021: execute temporary VFS slot hold",
+            {"names": "ret", "pace_ms": 20},
+        )
+        time.sleep(0.45)
+        local = self._host_tmp / f"get_{self._step_counter}_u_prime.tmp"
+        self._step_counter += 1
+        self.client.submit_and_wait(
+            "get",
+            "get-unstick-prime",
+            "DEV 650-DEV-0021: prime link Store::open onto live VFS handle",
+            {
+                "name": f"{WORK_SUBDIR}/u_prime.tmp",
+                "file": to_daemon_file_path(local, self._windows_daemon),
+            },
+            allow_failure=True,
+        )
+        time.sleep(2.4)
+
+    def get_bytes(self, rel_under_work: str, tag: str, allow_failure: bool = False) -> bytes | None:
+        remote_name = f"{WORK_SUBDIR}/{rel_under_work.lstrip('/')}"
+        for attempt in range(2):
+            local = self._host_tmp / f"get_{self._step_counter}_{pathlib.Path(rel_under_work).name}"
+            self._step_counter += 1
+            daemon_file = to_daemon_file_path(local, self._windows_daemon)
+            op = self.client.submit_and_wait(
+                "get",
+                tag if attempt == 0 else f"{tag}-retry",
+                f"DEV 650-DEV-0021: fetch {remote_name}",
+                {"name": remote_name, "file": daemon_file},
+                allow_failure=True if (allow_failure or attempt == 0) else False,
+            )
+            if op.get("status") == "completed" and local.exists():
+                return local.read_bytes()
+            err_txt = str(
+                op.get("error")
+                or (op.get("result") or {}).get("error")
+                or op.get("full_stdout")
+                or ""
+            )
+            if attempt == 0 and self.target_kind == "mindcore" and "code 2" in err_txt.lower():
+                self._unstick_stale_link_get_handle()
+                continue
+            if not allow_failure:
+                raise HarnessError(f"get {remote_name} ({tag}) failed: {err_txt}")
             return None
-        return local.read_bytes()
+        return None
 
     def delete_work_file(self, rel_under_work: str, tag: str) -> None:
         remote_name = f"{WORK_SUBDIR}/{rel_under_work.lstrip('/')}"
@@ -454,17 +627,26 @@ class CableTargetRunner:
         self, allow_once: list[tuple[str, str, int | None]]
     ) -> list[str]:
         answered: list[str] = []
-        op = self.client.submit_and_wait(
-            "log",
-            "poll-flow-log",
-            "DEV 650-DEV-0021: inspect log for runtime flow questions",
-            {"from": self.log_cursor, "max_bytes": 32768},
-            allow_failure=True,
-        )
-        res = op.get("result") or {}
-        if isinstance(res.get("next"), int):
-            self.log_cursor = res["next"]
-        chunk = str(op.get("full_stdout") or "")
+        chunks: list[str] = []
+        for _ in range(8):
+            op = self.client.submit_and_wait(
+                "log",
+                "poll-flow-log",
+                "DEV 650-DEV-0021: inspect log for runtime flow questions",
+                {"from": self.log_cursor, "max_bytes": 32768},
+                allow_failure=True,
+            )
+            res = op.get("result") or {}
+            nxt = res.get("next")
+            piece = str(op.get("full_stdout") or "")
+            if piece:
+                chunks.append(piece)
+            if not isinstance(nxt, int) or nxt <= self.log_cursor or not piece:
+                if isinstance(nxt, int) and nxt > self.log_cursor:
+                    self.log_cursor = nxt
+                break
+            self.log_cursor = nxt
+        chunk = "".join(chunks)
         if not chunk or not allow_once:
             return answered
         pattern = re.compile(
@@ -473,6 +655,8 @@ class CableTargetRunner:
         )
         for m in pattern.finditer(chunk):
             qid, prog, host, port_s = m.group(1), m.group(2), m.group(3), int(m.group(4))
+            if qid in self._answered_qids:
+                continue
             permitted = False
             for want_prog, want_host, want_port in allow_once:
                 prog_ok = prog.lower() == want_prog.lower()
@@ -486,7 +670,8 @@ class CableTargetRunner:
                     permitted = True
                     break
             if permitted:
-                time.sleep(0.35)
+                self._answered_qids.add(qid)
+                time.sleep(0.55)
                 self.client.submit_and_wait(
                     "key",
                     f"flow-once-{qid}",
@@ -528,13 +713,14 @@ class CableTargetRunner:
             exit_code = (op.get("result") or {}).get("exit_code")
             ok = op.get("status") == "completed" and exit_code in (0, None)
         else:
+            self._script_counter += 1
+            script_rel = f"s{self._script_counter:03d}.msh"
+            out_rel = f"s{self._script_counter:03d}.out"
             msh_body = (
                 "requires: console files network tls parse blockstore\n"
                 f'{command_line} or {{ print("__HARNESS_ERR__ " + error) }}\n'
                 'print("__HARNESS_DONE__")\n'
             )
-            script_rel = f"{step}.msh"
-            out_rel = f"{step}.out"
             self.delete_work_file(out_rel, f"rm-{step}-out")
             self.put_bytes(script_rel, msh_body.encode("utf-8"), f"put-{step}-msh")
             console_line = (
@@ -565,8 +751,25 @@ class CableTargetRunner:
                         raw_out = text
                         done = True
                         break
+                    msh_err = next(
+                        (ln for ln in text.splitlines() if ln.startswith("MSH: ")),
+                        None,
+                    )
+                    if msh_err is not None:
+                        raw_out = f"{text.rstrip()}\n__HARNESS_ERR__ {msh_err}\n__HARNESS_DONE__\n"
+                        done = True
+                        break
+            if not done:
+                self.client.submit_and_wait(
+                    "key",
+                    f"abort-{step}",
+                    f"DEV 650-DEV-0021: cancel timed-out {step} on Console 2",
+                    {"names": "ctrl-c", "pace_ms": 20},
+                    allow_failure=True,
+                )
             self.delete_work_file(script_rel, f"clean-{step}-msh")
-            self.delete_work_file(out_rel, f"clean-{step}-out")
+            # NOTE: keep `out_rel` until `cleanup_workspace()` (`rmdir _hw`) so unpatched `link`
+            # (`link/src/main.rs` `Store::open`) never sees its last-read VFS handle slot freed mid-run.
             if not done:
                 raise HarnessError(f"target command {step!r} timed out after {timeout_s}s")
             err_lines = [
@@ -614,28 +817,42 @@ class CableTargetRunner:
 
         if target_dir.startswith("data/link/"):
             rel = target_dir[len("data/link/") :].strip("/")
-            self.client.submit_and_wait(
+            op = self.client.submit_and_wait(
                 "rmdir",
                 tag,
                 f"DEV 650-DEV-0021: recursive rmdir of {target_dir}",
                 {"name": rel, "recursive": True},
+                allow_failure=True,
             )
+            if op.get("status") != "completed":
+                err = str(
+                    op.get("error")
+                    or (op.get("result") or {}).get("error")
+                    or op.get("full_stdout")
+                    or ""
+                )
+                if "code 1" not in err.lower() and "no such file" not in err.lower():
+                    raise HarnessError(f"rmdir {target_dir} failed: {err}")
             return
 
+        clean_target = target_dir.rstrip("/")
         wipe_msh = (
             "requires: console files\n"
             "fn wipe(p) {\n"
-            "  for e in files(p)? {\n"
+            "  let entries = files(p) or { return nil }\n"
+            "  for e in entries {\n"
             '    let child = p + "/" + e.name\n'
-            "    if e.dir { wipe(child)? } else { rm(child)? }\n"
+            "    if e.dir { wipe(child) } else { rm {child} }\n"
             "  }\n"
-            "  rm(p)?\n"
+            "  rm {p}\n"
             "}\n"
-            f'wipe("{target_dir}") or {{ print("__HARNESS_ERR__ " + error) }}\n'
+            f'wipe("{clean_target}") or {{ print("__HARNESS_ERR__ " + error) }}\n'
             'print("__HARNESS_DONE__")\n'
         )
-        script_rel = f"{tag}.msh"
-        out_rel = f"{tag}.out"
+        self._script_counter += 1
+        script_rel = f"w{self._script_counter:03d}.msh"
+        out_rel = f"w{self._script_counter:03d}.out"
+        self.delete_work_file(out_rel, f"rm-{tag}-out")
         self.put_bytes(script_rel, wipe_msh.encode("utf-8"), f"put-{tag}")
         self.client.submit_and_wait(
             "type",
@@ -657,12 +874,28 @@ class CableTargetRunner:
         while time.monotonic() < deadline:
             time.sleep(0.35)
             got = self.get_bytes(out_rel, f"poll-{tag}", allow_failure=True)
-            if got is not None and b"__HARNESS_DONE__" in got:
-                done_text = got.decode("utf-8", "replace")
-                break
+            if got is not None:
+                txt = got.decode("utf-8", "replace")
+                if "__HARNESS_DONE__" in txt or any(
+                    ln.startswith("MSH: ") for ln in txt.splitlines()
+                ):
+                    done_text = txt
+                    break
+        if done_text is None:
+            self.client.submit_and_wait(
+                "key",
+                f"abort-{tag}",
+                f"DEV 650-DEV-0021: cancel timed-out wipe {target_dir}",
+                {"names": "ctrl-c", "pace_ms": 20},
+                allow_failure=True,
+            )
         self.delete_work_file(script_rel, f"clean-{tag}-msh")
-        self.delete_work_file(out_rel, f"clean-{tag}-out")
-        if done_text is None or "__HARNESS_ERR__" in done_text:
+        # Keep `out_rel` until `cleanup_workspace()` (`rmdir _hw`) to avoid `link` `Store::open` handle reuse.
+        if (
+            done_text is None
+            or "__HARNESS_ERR__" in done_text
+            or any(ln.startswith("MSH: ") for ln in done_text.splitlines())
+        ):
             raise HarnessError(f"failed to wipe {target_dir}: {done_text!r}")
 
 
@@ -794,8 +1027,7 @@ def run_mgit_verification(
     if dest == "auto":
         if (
             runner.target_kind == "mindcore"
-            and ram_free_bytes is not None
-            and ram_free_bytes <= 16 * 1024 * 1024
+            and (ram_free_bytes is None or ram_free_bytes <= 16 * 1024 * 1024)
             and "gcu_undocumented_func" in args.mgit_url
         ):
             dest = "data/link/mgit_hw"
@@ -816,36 +1048,92 @@ def run_mgit_verification(
     clone_cmd = f"{args.mgit_cmd} clone --depth 1 {branch_flag}{args.mgit_url} {dest}"
     verify_cmd = f"{args.mgit_cmd} verify {dest}"
 
+    primary_exc: BaseException | None = None
+    cleanup_error: str | None = None
+    clone_ok = False
+    clone_out = ""
+    verify_out = ""
+    checked_commit = ""
+    verified_files = 0
     try:
-        _, clone_out = runner.run_program(
+        clone_ok, clone_out = runner.run_program(
             "mgit-clone",
             clone_cmd,
             timeout_s=300.0,
             allow_once_grants=allow_once,
             extra_env=extra_env,
+            allow_error=True,
         )
-        if "CHECKED OUT" not in clone_out.upper():
-            raise HarnessError(f"mgit clone lacked CHECKED OUT confirmation: {clone_out}")
+        if clone_ok:
+            if "CHECKED OUT" not in clone_out.upper():
+                raise HarnessError(f"mgit clone lacked CHECKED OUT confirmation: {clone_out}")
 
-        _, verify_out = runner.run_program(
-            "mgit-verify",
-            verify_cmd,
-            timeout_s=180.0,
-            extra_env=extra_env,
-        )
-        m_ver = re.search(
-            r"VERIFIED\s+([0-9a-f]{40})\s+\((\d+)\s+FILES\s+MATCH\s+THEIR\s+GIT\s+BLOB\s+SHA-1\)",
-            verify_out,
-            re.I,
-        )
-        if not m_ver:
-            raise HarnessError(
-                f"mgit verify output lacked VERIFIED <commit> (<N> FILES MATCH...): {verify_out}"
+            _, verify_out = runner.run_program(
+                "mgit-verify",
+                verify_cmd,
+                timeout_s=180.0,
+                extra_env=extra_env,
             )
-        checked_commit = m_ver.group(1).lower()
-        verified_files = int(m_ver.group(2))
+            m_ver = re.search(
+                r"VERIFIED\s+([0-9a-f]{40})\s+\((\d+)\s+FILES\s+MATCH\s+THEIR\s+GIT\s+BLOB\s+SHA-1\)",
+                verify_out,
+                re.I,
+            )
+            if not m_ver:
+                raise HarnessError(
+                    f"mgit verify output lacked VERIFIED <commit> (<N> FILES MATCH...): {verify_out}"
+                )
+            checked_commit = m_ver.group(1).lower()
+            verified_files = int(m_ver.group(2))
+    except BaseException as exc:
+        primary_exc = exc
     finally:
-        runner.remove_target_tree(dest, "mgit-cleanup")
+        try:
+            runner.remove_target_tree(dest, "mgit-cleanup")
+        except Exception as clean_exc:
+            cleanup_error = str(clean_exc)
+
+    if primary_exc is not None:
+        if cleanup_error:
+            raise HarnessError(
+                f"{primary_exc} (cleanup also reported: {cleanup_error})"
+            ) from primary_exc
+        raise primary_exc
+
+    if not clone_ok:
+        upper_out = clone_out.upper()
+        if any(
+            tok in upper_out
+            for tok in (
+                "NOPOLICY",
+                "NO NETWORK GRANT",
+                "MC-11.6",
+                "REFUSED BY THE NETWORK POLICY",
+                "NOT IN ITS GRANT, AND NOT ASKED",
+            )
+        ):
+            res_blocked: dict[str, Any] = {
+                "issue": "650-DEV-0001",
+                "status": "blocked_by_netpolicy_mc_11_6",
+                "url": args.mgit_url,
+                "branch": args.mgit_branch,
+                "destination": dest,
+                "clone_stdout_sha256": sha256_text(clone_out),
+                "cleaned_up": cleanup_error is None,
+                "detail": (
+                    "target netpolicy has no line for mgit (netpolicy prepare returned NoPolicy, "
+                    "so shell lent no SLOT_NETWORK grant and runtime socket::ask could not run; "
+                    "MC-11.6); persistent netpolicy.txt left unmodified per safety rule"
+                ),
+            }
+            if cleanup_error:
+                res_blocked["cleanup_error"] = cleanup_error
+            return res_blocked
+        suffix = f" (cleanup also reported: {cleanup_error})" if cleanup_error else ""
+        raise HarnessError(f"step 'mgit-clone' failed: {clone_out.strip()}{suffix}")
+
+    if cleanup_error:
+        raise HarnessError(f"mgit cleanup of {dest} failed: {cleanup_error}")
 
     return {
         "issue": "650-DEV-0001",
@@ -864,6 +1152,7 @@ def run_mgit_verification(
 def run_msg_verification(
     runner: CableTargetRunner,
     args: argparse.Namespace,
+    netpolicy_stdout: str | None = None,
 ) -> dict[str, Any]:
     bind_spec = args.msgd_bind
     public_ip = args.msgd_public_ip
@@ -876,6 +1165,26 @@ def run_msg_verification(
 
     if not bind_spec:
         raise HarnessError("msg verification requires --msgd-bind (or --msgd-host)")
+
+    if runner.target_kind == "mindcore" and not has_netpolicy_grant_for(
+        netpolicy_stdout, "msg"
+    ):
+        _, help_out = runner.run_program(
+            "msg-help",
+            f"{args.msg_cmd} --help",
+            timeout_s=60.0,
+        )
+        return {
+            "issue": "950-COM-0003",
+            "status": "blocked_by_netpolicy_mc_11_6",
+            "help_stdout_sha256": sha256_text(help_out),
+            "mmp2_e2ee_binary_present": "MMP/2" in help_out.upper(),
+            "detail": (
+                "target netpolicy has no line for msg (MC-11.6), so msg register was skipped "
+                "before minting keystore account keys; persistent netpolicy.txt left unmodified "
+                "per safety rule"
+            ),
+        }
 
     bind_host, _, bind_port_s = bind_spec.rpartition(":")
     if not bind_host or not bind_port_s:
@@ -1018,7 +1327,6 @@ def run_msg_verification(
             f"{args.msg_cmd} --account hwtest2 save-file hwtest1 {file_seq} {saved_target}",
         )
         saved_bytes = runner.get_bytes(saved_rel, "get-saved-e2ee-bin")
-        runner.delete_work_file(saved_rel, "del-saved-e2ee-bin")
         if saved_bytes is None:
             raise HarnessError("failed to retrieve saved E2EE attachment from target")
         saved_sha = sha256_bytes(saved_bytes)
@@ -1156,6 +1464,17 @@ def build_arg_parser() -> argparse.ArgumentParser:
         default=20,
         help="effector485 reservation term in minutes (1..60, renewed automatically)",
     )
+    p.add_argument(
+        "--stage-dir",
+        default=os.environ.get("EFFECTOR485_STAGE_DIR"),
+        help="Optional host directory for put/get file staging (use /mnt/c/... from WSL2)",
+    )
+    p.add_argument(
+        "--effector485-paths",
+        choices=["auto", "native", "windows"],
+        default="auto",
+        help="File path format sent to effector485 put/get (default: auto-detect Windows COM port)",
+    )
 
     p.add_argument("--skip-mgit", action="store_true", help="Skip 650-DEV-0001 mgit check")
     p.add_argument(
@@ -1170,8 +1489,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     p.add_argument(
         "--mgit-dest",
-        default="ram:mgit_hw",
-        help="Target checkout directory (default: ram:mgit_hw, or 'auto')",
+        default="auto",
+        help="Target checkout directory (default: 'auto' -> data/link/mgit_hw on MIND Core)",
     )
     p.add_argument("--mgit-cmd", default="mgit", help="Target mgit command")
     p.add_argument(
@@ -1255,20 +1574,20 @@ def main(argv: list[str] | None = None) -> int:
         )
         hello_text = str(hello_op.get("full_stdout") or "").strip()
 
-        log_op = client.submit_and_wait(
-            "log",
-            "boot-log",
-            "DEV 650-DEV-0021: read target log for booted release commit",
-            {"from": 0, "max_bytes": 65536},
-            allow_failure=True,
-        )
-        boot_log_text = str(log_op.get("full_stdout") or "")
-        log_cursor = int((log_op.get("result") or {}).get("next") or len(boot_log_text))
-        boot_id = extract_boot_identity(boot_log_text)
+        boot_log_head, boot_log_combined, log_cursor = drain_target_log(client)
+        boot_id = extract_boot_identity(boot_log_combined)
+        windows_daemon = is_windows_effector485(endpoint, args.effector485_paths)
 
-        runner = CableTargetRunner(client, hello_text, log_cursor)
+        runner = CableTargetRunner(
+            client,
+            hello_text,
+            log_cursor,
+            windows_daemon=windows_daemon,
+            stage_dir=args.stage_dir,
+        )
         diagnostics: dict[str, Any] = {}
         ram_free_bytes: int | None = None
+        netpol_out: str | None = None
         if runner.target_kind == "mindcore":
             free_out = runner.shell_diagnostic("free", "diag-free")
             ip_out = runner.shell_diagnostic("ip", "diag-ip")
@@ -1288,7 +1607,7 @@ def main(argv: list[str] | None = None) -> int:
             checks["mgit"] = run_mgit_verification(runner, args, ram_free_bytes)
 
         if args.msgd_bind or args.msgd_host:
-            checks["msg"] = run_msg_verification(runner, args)
+            checks["msg"] = run_msg_verification(runner, args, netpol_out)
 
         if args.mast_instance and args.mast_token_file:
             checks["mast"] = run_mast_verification(runner, args)
@@ -1314,8 +1633,8 @@ def main(argv: list[str] | None = None) -> int:
                 else "mindlink_serve",
                 "hello": hello_text,
                 "hello_sha256": sha256_text(hello_text),
-                "boot_log_head_bytes": len(boot_log_text.encode("utf-8", "replace")),
-                "boot_log_head_sha256": sha256_text(boot_log_text),
+                "boot_log_head_bytes": len(boot_log_head.encode("utf-8", "replace")),
+                "boot_log_head_sha256": sha256_text(boot_log_head),
                 "build_line": boot_id["build_line"],
                 "release_version": boot_id["release_version"],
                 "boot_commit": boot_id["boot_commit"],

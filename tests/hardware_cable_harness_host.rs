@@ -1214,7 +1214,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         elif kind == "shell":
             line = body["line"]
             if line == "free":
-                out = "MEMORY: 8146223104 TOTAL, 7988809784 FREE\nRAM: 8306176 TOTAL, 8306176 FREE\n"
+                out = (
+                    "MEMORY: 7768 MIB, 150 MIB IN USE, 7618 MIB FREE (THE FRAME POOL PROGRAMS RUN IN)\n"
+                    "  FRAMES=8146223104 FRAMES_FREE=7988801592\n"
+                )
             elif line == "ip":
                 out = "IP 192.168.1.42/24 GATEWAY 192.168.1.1 DNS 192.168.1.1 (DHCP)\n"
             elif line == "netpolicy":
@@ -1346,4 +1349,252 @@ srv.serve_forever()
     assert!(mock_state.contains("\"ctrl-alt-f2\""));
     assert!(mock_state.contains("\"ctrl-alt-f1\""));
     assert!(mock_state.contains("\"remaining_files\": []"));
+}
+
+#[test]
+fn verify_mindcore_nopolicy_refusal_ram_wipe_and_wsl_windows_path_mapping() {
+    let root = repo_root();
+    let scratch = ScratchDir::new("mindcore-nopolicy");
+    let mock_py = scratch.path().join("mock_nopolicy_e485.py");
+    let state_json = scratch.path().join("nopolicy_events.json");
+    let report_json = scratch.path().join("nopolicy_report.json");
+
+    // Verify WSL2 -> Windows path helper unit behavior directly first.
+    let unit_out = Command::new("python3")
+        .args([
+            "-c",
+            "import importlib.util, pathlib; \
+             spec = importlib.util.spec_from_file_location('h', 'scripts/hardware/verify_dev_com_cable.py'); \
+             h = importlib.util.module_from_spec(spec); spec.loader.exec_module(h); \
+             assert h.is_windows_effector485({'port': 'COM17'}, 'auto') == (h.os.name == 'posix'); \
+             assert not h.is_windows_effector485({'port': '/dev/ttyUSB0'}, 'auto'); \
+             p = h.to_daemon_file_path(pathlib.Path('/mnt/c/Users/test/stage/f.msh'), True) if pathlib.Path('/mnt/c').exists() else 'C:\\\\Users\\\\test\\\\stage\\\\f.msh'; \
+             assert p.startswith('C:\\\\') and p.endswith('\\\\f.msh'), p",
+        ])
+        .current_dir(&root)
+        .output()
+        .expect("run python path mapping unit test");
+    assert!(
+        unit_out.status.success(),
+        "path mapping check failed: {}",
+        String::from_utf8_lossy(&unit_out.stderr)
+    );
+
+    fs::write(
+        &mock_py,
+        r#"#!/usr/bin/env python3
+import http.server, json, pathlib, sys, urllib.parse
+
+state_out = pathlib.Path(sys.argv[1])
+files = {}
+ops = {}
+op_seq = 0
+lease = None
+seen_wipe_msh = ""
+# Simulate unpatched link Store::open stale VFS handle slot reuse (KIND 14 CODE 2) on first get!
+stale_link_get_trap = True
+shell_holding_slot = False
+# Multi-page (> 64 KiB) log ring starting at high cursor to verify drain_target_log.
+big_log = ("[1459000.000] bcm_wifi: [BCM] 10 S RECEIVED OK\n" * 1900) + (
+    "[0.287] init: [INIT] BUILD: BRANCH codex/205-MOB-0023-ryzen-mac-1213, COMMIT e1dca78729d1\n"
+)
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def _reply(self, code, obj):
+        raw = json.dumps(obj).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def do_GET(self):
+        parsed = urllib.parse.urlparse(self.path)
+        qs = urllib.parse.parse_qs(parsed.query)
+        if parsed.path == "/api/v1/endpoints":
+            self._reply(200, [{
+                "agent_id": "link",
+                "port": "/dev/ttyUSB0",
+                "online": True,
+                "mode": "link",
+                "name": "MIND Core link, protocol 1",
+                "reservation": lease,
+                "queued": 0,
+                "running": 0,
+            }])
+        elif parsed.path == "/api/v1/operations":
+            oid = qs["id"][0]
+            self._reply(200, ops[oid])
+        elif parsed.path == "/api/v1/operations/output":
+            oid = qs["id"][0]
+            frm = int(qs.get("from", ["0"])[0])
+            txt = ops[oid]["_out"]
+            piece = txt[frm:]
+            self._reply(200, {"text": piece, "from": frm, "next": len(txt), "status": ops[oid]["status"]})
+        else:
+            self._reply(404, {"error": "not found"})
+
+    def do_POST(self):
+        global op_seq, lease, seen_wipe_msh, stale_link_get_trap, shell_holding_slot
+        ln = int(self.headers.get("Content-Length", "0"))
+        body = json.loads(self.rfile.read(ln) or b"{}")
+        if self.path == "/api/v1/terminal-reservations":
+            lease = {"session_id": "R-nopol123", "owner": body["owner"], "duration_minutes": body["duration_minutes"], "expires_at": 1999999999}
+            self._reply(201, {"reservation": lease, "pin": "pin456"})
+            return
+        op_seq += 1
+        oid = f"e485-np-{op_seq}"
+        kind = body["kind"]
+        out = ""
+        res = {"exit_code": 0}
+        if kind == "hello":
+            out = "MIND Core link, protocol 1, payload up to 1024\n"
+        elif kind == "log":
+            frm = int(body.get("from", 0))
+            max_b = int(body.get("max_bytes", 65536))
+            out = big_log[frm:frm + max_b]
+            res["next"] = min(len(big_log), frm + max_b)
+        elif kind == "shell":
+            line = body["line"]
+            if line == "free":
+                out = "MEMORY: 7768 MIB, 150 MIB IN USE, 7618 MIB FREE\n  FRAMES=8146223104 FRAMES_FREE=7988801592\n"
+            elif line == "ip":
+                out = "IP 192.168.2.100/24 GATEWAY 192.168.2.1 DNS 8.8.8.8 (DHCP)\n"
+            elif line == "netpolicy":
+                out = "netcheck 192.168.2.1 icmp\neffector 37.140.216.52 tcp 443 31536000 10000000000\n"
+        elif kind == "put":
+            files[body["name"]] = pathlib.Path(body["file"]).read_bytes()
+        elif kind == "get":
+            nm = body["name"]
+            if nm not in files:
+                ops[oid] = {"id": oid, "kind": kind, "status": "failed", "error": "not found", "result": {}, "_out": ""}
+                self._reply(201, ops[oid])
+                return
+            if stale_link_get_trap and not shell_holding_slot:
+                ops[oid] = {"id": oid, "kind": kind, "status": "failed", "error": "refused: not allowed (code 2)", "result": {}, "_out": ""}
+                self._reply(201, ops[oid])
+                return
+            if shell_holding_slot:
+                stale_link_get_trap = False
+                shell_holding_slot = False
+            pathlib.Path(body["file"]).write_bytes(files[nm])
+        elif kind == "delete":
+            files.pop(body["name"], None)
+        elif kind == "rmdir":
+            prefix = body["name"].rstrip("/") + "/"
+            found = any(k == body["name"] or k.startswith(prefix) for k in files)
+            for k in list(files):
+                if k == body["name"] or k.startswith(prefix):
+                    files.pop(k, None)
+            if not found and body["name"] != "_hw":
+                ops[oid] = {"id": oid, "kind": kind, "status": "failed", "error": "refused: no such file, directory or run (code 1)", "result": {}, "_out": ""}
+                self._reply(201, ops[oid])
+                return
+        elif kind == "type":
+            Handler.last_typed = body["text"]
+        elif kind == "key" and body["names"] == "ret":
+            typed = getattr(Handler, "last_typed", "")
+            out_name = typed.split("> data/link/", 1)[1].strip()
+            msh_name = typed.split("msh data/link/", 1)[1].split(" >", 1)[0].strip()
+            msh_src = files[msh_name].decode()
+            if "sleep(" in msh_src:
+                shell_holding_slot = True
+                files[out_name] = b""
+            elif "mgit clone" in msh_src:
+                # Exact 227-byte output seen on MacBook Pro when mgit has no netpolicy line.
+                files[out_name] = (
+                    b"MGIT: OBJECT IDS ARE GIT SHA-1 (WHAT WAS FETCHED, NOT WHO WROTE IT; PROVENANCE NEEDS A SIGNED MANIFEST, MC-12.3)\n"
+                    b"NETWORK FOR mgit: NoPolicy\n"
+                    b"MGIT: github.com: NO NETWORK GRANT\n"
+                    b"__HARNESS_ERR__ mgit exited with 6\n"
+                    b"__HARNESS_DONE__\n"
+                )
+            elif "msg --help" in msh_src:
+                files[out_name] = (
+                    b"msg - MIND Core micro-messenger client (mmp/2 E2EE over TLS 1.3, MC-12.3, MC-12.4)\n"
+                    b"__HARNESS_DONE__\n"
+                )
+            elif "wipe(" in msh_src:
+                seen_wipe_msh = msh_src
+                # Must use shell command `rm {child}` / `rm {p}`, never `rm(child)` function call!
+                if "rm(" in msh_src:
+                    files[out_name] = b"MSH: data/link/_hw/w002.msh: line 7, column 3: no function rm\n"
+                else:
+                    files[out_name] = b"__HARNESS_DONE__\n"
+        ops[oid] = {"id": oid, "kind": kind, "status": "completed", "result": res, "_out": out}
+        self._reply(201, ops[oid])
+
+    def do_DELETE(self):
+        global lease
+        lease = None
+        state_out.write_text(json.dumps({
+            "seen_wipe_msh": seen_wipe_msh,
+            "remaining_files": sorted(files.keys()),
+        }))
+        self._reply(200, {"status": "released"})
+
+srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+print(f"MOCK_PORT={srv.server_address[1]}", flush=True)
+srv.serve_forever()
+"#,
+    )
+    .unwrap();
+
+    let mut mock_child = Command::new("python3")
+        .args([mock_py.to_str().unwrap(), state_json.to_str().unwrap()])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn nopolicy mock");
+    let mut port_line = String::new();
+    BufReader::new(mock_child.stdout.take().unwrap())
+        .read_line(&mut port_line)
+        .unwrap();
+    let _mock_guard = KillChild(mock_child);
+    let port: u16 = port_line
+        .trim()
+        .strip_prefix("MOCK_PORT=")
+        .expect("MOCK_PORT")
+        .parse()
+        .unwrap();
+
+    // Explicitly exercise `ram:mgit_hw` wipe path + stale link handle unstick + msg precheck + NoPolicy structured report.
+    let out = Command::new("python3")
+        .args([
+            root.join("scripts/hardware/verify_dev_com_cable.py").to_str().unwrap(),
+            "--effector485",
+            &format!("http://127.0.0.1:{port}"),
+            "--mgit-dest",
+            "ram:mgit_hw",
+            "--mgit-branch",
+            "claude/audit-2026-10-09",
+            "--msgd-host",
+            "192.168.2.222:8443",
+            "--report-out",
+            report_json.to_str().unwrap(),
+        ])
+        .env("NO_PROXY", "127.0.0.1,localhost")
+        .output()
+        .expect("run verify_dev_com_cable.py against nopolicy mock");
+
+    assert!(
+        out.status.success(),
+        "nopolicy mock run failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+
+    let report = fs::read_to_string(&report_json).unwrap();
+    assert!(report.contains("\"boot_commit\": \"e1dca78729d1\""));
+    assert!(report.contains("\"status\": \"blocked_by_netpolicy_mc_11_6\""));
+    assert!(report.contains("\"mmp2_e2ee_binary_present\": true"));
+    assert!(report.contains("\"cleaned_up\": true"));
+    assert!(report.contains("\"lease_released\": true"));
+
+    let st = fs::read_to_string(&state_json).unwrap();
+    assert!(st.contains("rm {child}") && !st.contains("rm("), "bad wipe msh: {st}");
+    assert!(st.contains("\"remaining_files\": []"));
 }

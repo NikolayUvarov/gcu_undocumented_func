@@ -122,6 +122,8 @@ In full-screen `mind::tui` mode (`msg` invoked with no subcommand inside `wm` or
 - Type `/send <path> [caption]` in the compose bar and press `Enter` to encrypt and upload a file (`<= 256 KiB`) within `msg`'s granted scope;
 - Press `d` on a conversation containing an attachment to download, verify (`SHA-256` + `ChaCha20-Poly1305`), and save it into `msg`'s `SLOT_OWN` directory under `downloads/<seq>_<sanitized_name>`.
 
+For automated bare-metal verification over `effector485` (`scripts/hardware/verify_dev_com_cable.py`, `650-DEV-0021` / `650-DEV-0023`), the target machine's `netpolicy.txt` must already hold a `msg <HOST_LAN_IP> tcp <PORT>` grant (`MC-11.6`); when no `msg` policy line is present, the harness runs `msg --help` read-only and reports `blocked_by_netpolicy_mc_11_6` without minting `keystore` keys or altering `netpolicy.txt`.
+
 ## 5. Explicit `mmp/2` transition and version refusal (MC-12.4)
 
 Both `tools/msgd` and native `msgd.elf` serve `/mmp/2/*` alone, require `"version": "mmp/2"` in every JSON message, and use `MMP2`/`IDX2` store headers. Superseded `/mmp/1/*` requests, `"version": "mmp/1"` payloads, and `MMP1` store files are refused explicitly by name (`"mmp/1 is superseded by mmp/2 (MC-12.4)"`) rather than silently translated (`AGENTS.md` §3; `MC-12.4`).
