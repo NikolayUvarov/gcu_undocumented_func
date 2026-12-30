@@ -8769,7 +8769,7 @@ def link_suite(args):
             assert count == len(held) + 1 and count - 1 - len(granted) <= 3 and len(own) <= 1, caps
             assert [g for g in granted if g in base] == base and all(g in developer for g in granted if g not in base), (granted, developer, caps)
             assert (7, pids["vfs_server"]) in granted, caps
-            require(vm.command("dmesg -s init", raw=True), "[INIT] link: THE CABLE'S CLIENTS (801-LNK-0044): SYSMON, LAUNCH-ONLY NETWORK POLICY, WI-FI, REBOOT AND SHELL CLIENTS; INPUT; data/firmware/ TO WRITE")
+            require(vm.command("dmesg -s init", raw=True), "[INIT] link: THE CABLE'S CLIENTS (801-LNK-0044): SYSMON, LAUNCH-ONLY NETWORK POLICY, WI-FI, PARSER, TLS, REBOOT AND SHELL CLIENTS; INPUT; data/firmware/ TO WRITE")
             assert re.search(r"\bfirmware\b", vm.command("ls data", raw=True)), "init made data/firmware/"
             # 800-KRN-0148: link's slot 30 is a client badged BADGE_SHELL_LINK (1) of the endpoint the shell serves in slot 37.
             commands = re.search(r"^SLOT=37 GEN=0 KIND=1 .*EP=(\d+)", vm.command(f"stat caps {pids['shell']}", raw=True), re.M)
@@ -9003,7 +9003,7 @@ def link_suite(args):
             # 801-KRN-0247: no word on the disk narrows the cable: init grants link its clients without `dev`, and says so.
             powers = re.search(r"\[LINK\] NO WORD IN link.conf LIMITS THE CABLE \(801-LNK-0044\); FROM INIT:([A-Z ]*)", logged)[1].split()
             assert {"REBOOT", "SHELL", "INPUT", "FIRMWARE"} <= set(powers), powers
-            require(vm.command("dmesg -s init", raw=True), "[INIT] link: THE CABLE'S CLIENTS (801-LNK-0044): SYSMON, LAUNCH-ONLY NETWORK POLICY, WI-FI, REBOOT AND SHELL CLIENTS; INPUT; data/firmware/ TO WRITE")
+            require(vm.command("dmesg -s init", raw=True), "[INIT] link: THE CABLE'S CLIENTS (801-LNK-0044): SYSMON, LAUNCH-ONLY NETWORK POLICY, WI-FI, PARSER, TLS, REBOOT AND SHELL CLIENTS; INPUT; data/firmware/ TO WRITE")
             # 800-LNK-0015: a shell line through the shell's client.
             require(link(port, "--address", "5", "sh", "ps"), "link")
             # 800-KRN-0191: the input privilege, and keys that reach the focused program.
@@ -9050,7 +9050,7 @@ def link_suite(args):
             cut_twice(vm, "qmp")
             log = vm.command("dmesg -s init", raw=True)
             require(log, "[INIT] SAFE START: THE LAST RUN DID NOT END AS ASKED")
-            require(log, "[INIT] link: THE CABLE'S CLIENTS (801-LNK-0044): SYSMON, LAUNCH-ONLY NETWORK POLICY, WI-FI, REBOOT AND SHELL CLIENTS; NO INPUT IN A SAFE START; ")
+            require(log, "[INIT] link: THE CABLE'S CLIENTS (801-LNK-0044): SYSMON, LAUNCH-ONLY NETWORK POLICY, WI-FI, PARSER, TLS, REBOOT AND SHELL CLIENTS; NO INPUT IN A SAFE START; ")
             caps = vm.command(f"stat caps {vm.services()['link']}", raw=True)
             assert "KIND=6 " not in caps, caps
         finally:
