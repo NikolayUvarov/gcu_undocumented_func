@@ -21,6 +21,7 @@ mod ohci;
 mod pending;
 mod revive;
 mod spill;
+mod words;
 mod xhci;
 
 use classes::{speed_name, Iface, CLASS_HUB, MAX_INTERFACES, SERVED};

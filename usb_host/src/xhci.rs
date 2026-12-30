@@ -6,6 +6,7 @@ use crate::close::{self, Counted};
 use crate::isoch;
 use crate::revive;
 use crate::spill::Spill;
+use crate::words;
 use mind::dev::{Dma, Mmio};
 
 pub const TRB: usize = 16;
@@ -102,6 +103,8 @@ pub struct Stream {
     // said (uptime ms, ns), those two then, and the transfer usb_host waited for (000-DRV-0094); the time with no TD on
     // the ring in all and at most, and the times said.
     end_ns: u64, call_ns: u64, dry_seen: Option<Dry>, empty_ns: u64, longest_ns: u64, said: u32,
+    // The client's longest take, and its bytes (205-DRV-0167): no TD goes back on the ring meanwhile but by its quarters.
+    take_ns: u64, take_bytes: usize,
     // Its close begun, the device told (000-DRV-0081): the TDs that ended in error since, and the last one's code.
     closing: bool, in_close: u32, close_code: u32,
 }
@@ -548,7 +551,7 @@ impl Xhci {
         let now = mind::time::uptime_ms() as u64;
         self.streams[at] = Some(Stream { slot, dci, interface, input, bulk: false, halted: false, ring, packet: bytes, single: (packet & 0x7FF) as usize, size, pages, tds, state: [Td::Free; STREAM_TDS], next: 0, oldest: 0,
             missed: 0, dry: 0, damaged: 0, moved: 0, reported: false, ended_ms: now, codes: 0, said_ms: 0, uframe: None, step, spill: input.then(|| Spill::new(isoch::spill(bytes, step as usize, ISO_SPILL_BYTES))),
-            end_ns: mind::time::monotonic_ns(), call_ns: mind::time::monotonic_ns(), dry_seen: None, empty_ns: 0, longest_ns: 0, said: 0, closing: false, in_close: 0, close_code: 0 });
+            end_ns: mind::time::monotonic_ns(), call_ns: mind::time::monotonic_ns(), dry_seen: None, empty_ns: 0, longest_ns: 0, said: 0, take_ns: 0, take_bytes: 0, closing: false, in_close: 0, close_code: 0 });
         Some(ring)
     }
     /// A bulk IN stream on endpoint `dci` of `slot` (158-DRV-0082), on `ring`, the endpoint's own, which its context
@@ -564,7 +567,7 @@ impl Xhci {
         let now = mind::time::uptime_ms() as u64;
         self.streams[at] = Some(Stream { slot, dci, interface, input: true, bulk: true, halted: false, ring, packet: PAGE, single: PAGE, size: PAGE, pages, tds, state: [Td::Free; STREAM_TDS],
             next: 0, oldest: 0, missed: 0, dry: 0, damaged: 0, moved: 0, reported: false, ended_ms: now, codes: 0, said_ms: 0, uframe: None, step: 1, spill: Some(Spill::new(SPILL_BYTES)),
-            end_ns: mind::time::monotonic_ns(), call_ns: mind::time::monotonic_ns(), dry_seen: None, empty_ns: 0, longest_ns: 0, said: 0, closing: false, in_close: 0, close_code: 0 });
+            end_ns: mind::time::monotonic_ns(), call_ns: mind::time::monotonic_ns(), dry_seen: None, empty_ns: 0, longest_ns: 0, said: 0, take_ns: 0, take_bytes: 0, closing: false, in_close: 0, close_code: 0 });
         self.take_stream(at, &mut []);
         Some(tds)
     }
@@ -619,6 +622,7 @@ impl Xhci {
             let spilled = Spilled(t.spill.as_ref());
             mind::println!("[USB] {}SLOT {} ENDPOINT {}: STREAM ENDED: {} {}, {} MISSED, {} TIMES DRY ({} MS WITHOUT A TD, AT MOST {}), {} WITH ERRORS{}", Tag(self.number), t.slot, t.dci,
                 t.moved, if t.input { "BYTES" } else { "PACKETS SENT" }, t.missed, t.dry, Ms(t.empty_ns), Ms(t.longest_ns), t.damaged, spilled);
+            if t.take_bytes > 0 { mind::println!("[USB] {}SLOT {} ENDPOINT {}: ITS LONGEST TAKE {} MS FOR {} BYTES", Tag(self.number), t.slot, t.dci, Ms(t.take_ns), t.take_bytes); }
             // The TDs that ended in error once the device was told to close are said apart (000-DRV-0081).
             if t.in_close > 0 { mind::println!("[USB] {}SLOT {} ENDPOINT {}: {} TDS ENDED IN ITS CLOSE, THE DEVICE TOLD (COMPLETION {}) (000-DRV-0081)", Tag(self.number), t.slot, t.dci, t.in_close, t.close_code); }
             if !bulk { self.release(ring); }
@@ -717,8 +721,18 @@ impl Xhci {
     /// IN stream `index`: its packets in order into `out` (two length bytes each, bit 15 for an error, then the packet;
     /// empty ones left out), as far as they fit; their TDs and every other free one go on the ring again. The bytes written.
     pub fn take_stream(&mut self, index: usize, out: &mut [u8]) -> usize {
-        let mut written = 0;
-        if let Some(t) = self.streams[index].as_mut() { t.call_ns = mind::time::monotonic_ns(); }
+        let since = mind::time::monotonic_ns();
+        let written = self.take_packets(index, out, since);
+        if let Some(t) = self.streams[index].as_mut() {
+            let took = mind::time::monotonic_ns().saturating_sub(since);
+            if took > t.take_ns { (t.take_ns, t.take_bytes) = (took, written); }
+        }
+        written
+    }
+
+    fn take_packets(&mut self, index: usize, out: &mut [u8], since: u64) -> usize {
+        let (mut written, mut freed) = (0, 0);
+        if let Some(t) = self.streams[index].as_mut() { t.call_ns = since; }
         // A bulk stream's spill holds its oldest transfers: they come first, and the TDs' only once it is empty.
         if let Some(spill) = self.streams[index].as_mut().and_then(|t| t.spill.as_mut()) {
             written = spill.take(out);
@@ -734,12 +748,15 @@ impl Xhci {
                 let head = length as u16 | if damaged { 0x8000 } else { 0 };
                 out[written..written + 2].copy_from_slice(&head.to_le_bytes());
                 let buffer = t.buffer(t.oldest);
-                out[written + 2..written + 2 + length].copy_from_slice(self.dma.bytes(buffer, length));
+                words::copy(&mut out[written + 2..written + 2 + length], self.dma.bytes(buffer, length));
                 written += 2 + length;
             }
             let Some(t) = self.streams[index].as_mut() else { return written };
             t.state[t.oldest] = Td::Free;
             t.oldest = (t.oldest + 1) % t.tds;
+            freed += 1;
+            // A long take gives the ring its TDs back as it goes: a wide stream's ring lasts 4 ms.
+            if freed * 4 >= t.tds { self.refill(index); freed = 0; }
         }
         self.refill(index);
         written
