@@ -39,7 +39,7 @@ Why this one:
 
 ## Acceptance criteria
 
-- [ ] On the A733, `nvme` restarted by `svc` and after a kill serves the SSD again, without a restart of the machine.
+- [x] On the A733, `nvme` restarted by `svc` and after a kill serves the SSD again, without a restart of the machine (DRV's run below: read-only, no client of the disk).
 - [ ] A controller that does not stop in its time stays refused, and the log says so.
 - [ ] No DMA memory of the old driver is given out before the controller stopped.
 
@@ -50,7 +50,17 @@ Why this one:
 - **The check,** suite `nvmeagain` (QEMU 8.2.2, TCG, 4 CPUs, this session's container, a real FAT volume): passed on x86-64 and aarch64. `nvme` is restarted twice by `svc` and once by `init` after a kill, and a file of the boot volume is read and written after each. QEMU's trace gives the order at every start: mastering off, controller stopped, mastering on, ready.
 - **It fails with the init before this change** (x86-64): the controller masters first and is stopped after that.
 - **The firmware differs:** OVMF leaves the controller running with its own queues, AAVMF leaves it stopped. So the first start gains by the change as well.
-- **Not known still:** whether a real SSD clears RDY while it may not master. A controller that does not is named in the log and serves no disk. That is why the A733's run comes before the landing request.
+- **On the A733** (DRV's run of 2026-12-30: Orange Pi 4 Pro, a Live image of 87ea347ca with 205-DRV-0163 and 1fac1a960, `nvme` read-only by init's word). After each start the next `nvme` named the controller and its namespace of 250069680 sectors and read the same four hashes: sectors 0 to 2047, equal to what Ubuntu reads of the same disk before and after, and the first 2048 sectors of its three partitions.
+
+| Step | At | Sectors 0 to 2047 read |
+|---|---|---|
+| the first start | 0.518 s | 0.714 s |
+| `svc restart nvme` | 1230.022 s | 1230.127 s |
+| `svc restart nvme` | 1260.054 s | 1260.159 s |
+| `kill` of its PID | 1290.075 s | 1290.184 s |
+
+  With the init before this change, one `svc restart nvme` ends in `QUIESCE FAILED …; DMA RETAINED, NO RESTART`, as reported. So this SSD clears RDY while it may not master.
+- **Not shown:** a disk with clients on the board (`vfs_server` and `blockstore` held no client of this `nvme`); a controller that does not stop, which neither QEMU's nor this SSD's was. `nvme` names it in the log and serves no disk; no run has seen that line.
 
 ## Related
 
