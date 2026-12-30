@@ -209,7 +209,7 @@ for HEAP READY after a further run of app2. An additional ARM64 run of
 the services suite stopped at the unconditional ps2_kbd lookup in
 tests/qemu_smoke.py. This suite is not in the ARM64 CI group.
 
-The production follow-up eb9d1c199 built for x86 and passed 23 host
+The production follow-up eb9d1c199 built for x86 and ARM64 and passed 23 host
 PMIC tests, including the two held keys, lost reply, preserved wake
 mask and readback failures. These are distinct from B153. The host
 simulation of power insertion uses a one-second supervisor cadence and
@@ -219,3 +219,87 @@ again at 35,600 if a request has reached init. None of 6,404 cases
 reached PMIC preparation. This covers a supply change detected by the
 last check. It does not cover attachment after that check or a missing
 external-power signal.
+
+### Reruns and production changes, 2026-12-30
+
+On the 4074913d4 fixtures on LEG9, all of the four-CPU ARM64
+program group ran across separate QEMU invocations. These were
+normal, shell (including PSCI power-off), bench, SMP, busy, USB,
+EHCI, OHCI, devicetree, efivar, nnd and ladybird_kernel. There were
+three timing failures, including the x86 four-CPU heap case above.
+
+- Both heap and ARM64 USB reached their wait limits. On the second
+  heap run the saved console included HEAP READY for PID 30. On USB
+  it included the file manager ready line. That cannot establish
+  readiness before those waits ended.
+- ARM64 bench counted 36 and then 58 of 166 programs with unread
+  request words after 60 seconds. The last separate run completed
+  check (70 passed, 59 skipped, zero failed) and diag/quick.msh
+  (20 steps, zero failed). The separate heap and USB reruns passed
+  as well. No timeouts or assertions changed. Host load differed
+  across runs. Its role has not been isolated.
+
+SHA-256 of the successful test outputs in that order (bench, heap, USB)
+
+    6d95b45f6f03243251bc8d7f986b558867b54777aa9d1cb991af4e1f88855a4a
+    fdc21437148190a114822f036ed6fe1ded9e306270878b0af360cb8455870842
+    f9d561c5fe2c769e2a8d4cc9bc5b64155d5d97c2a2ddda4aab23a46084d97dc9
+
+At 01c9b2daf, after main through ea751dfde, the battery program built
+for both targets. The IDL check matched 40 interfaces. All cases in
+idl_host (15), idl_fuzz_host (3, default seed and iterations),
+battery_host (9) and jr510_gauge_host (15) passed. The fuzzer had
+refused cd65c0fff because its table lacked the three new battery types.
+The new ACPI tests exercise the case where only BatteryStatus reports
+discharge and a value above 100 would have been clamped by the old
+status conversion. These are simulated inputs, with no MacBook test.
+
+The firmware for B153 remains the earlier SD56 pair. The compact strip
+in that build replaces the CPU text with LOW, LOW! or PLUG! at 10, 5
+and 3 percent while supply is not external. The countdown is in the
+supervisor log. The desktop has no authoritative timer (APP review
+25b6d8a1e). At 15:17 Tashkent the USB endpoint was still on A152,
+boot 203, RECOVERY/Io. No B153 update or low-charge test on the phone
+has been confirmed.
+
+### Calling init with a low sample
+
+A LEG9 host harness extracted the unmodified PowerOffLowCharge match
+arm, battery badge constant, still_critical and init/src/power.rs at
+01c9b2daf and the paired 3f893ee4d. It simulated the IPC replies,
+liveness, PMIC attempt and final power action. The two versions use
+different down signatures. The test checked both flags on SD56.
+
+For each version 17 service states, 11 badges, 5 sender IDs and 5
+timestamps made 4,675 cases. A missing or dead service, a missing
+meter, a foreign or dead caller, a stale sample, a failed call, external
+power and a reading above the threshold never reached preparation.
+A valid reading with an unknown supply could still reach preparation.
+This tests the decision and the returned error. It cannot exercise
+kernel delivery of a badge or a real PMIC. Local harness SHA-256
+`91d92fdc3f64e00684aa914e4b621f8f808c18376e0cf874086c5fd6fb8dfd22`,
+result SHA-256
+`148021febc8e108bbd2394b7f0141a389263f1c07c382c0ca2543f666208e393`.
+
+### Service admission on ARM64 virt, 2026-12-30
+
+On LEG9 at 01c9b2daf, `ARCH=aarch64 ./02_build.sh --fixtures` signed
+200 files with the test key. The four-CPU virt test used AAVMF and
+the existing VM and lifecycle_check from tests/qemu_smoke.py.
+There was no battery reader or PS/2 keyboard. Calling lifecycle_check
+immediately on a fresh VM failed its final log assertion. It expected
+PID -25 because it subtracts the startup service count from the initial
+RTC PID 3. The actual log said STOPPED rtc PID=3. As in services_suite,
+first kill the RTC and check the supervised restart, so the instance
+has a post-startup PID. On a fresh VM it went from 3 to 29. The
+unchanged lifecycle_check then passed, and poweroff -f reached PSCI
+SYSTEM_OFF and QEMU exited. Result SHA-256
+`fa4dc83839999c44f09cb699597f073bb47fe736ae6703c82a30dc088ffc5bf5`.
+This separate run does not cover the x86 device assumptions in
+services_suite or a physical PMIC.
+
+On the same build `python3 -B tests/aarch64_smoke.py` passed with
+22 PASS lines, including slot fallback, damaged records, an incompatible
+handoff and service fault containment. The four failing RTC fixtures
+each reached quarantine. These are virtual disks and devices.
+Test log SHA-256 `5cba366e93dfbc45279968a2fd0fa8cbcdfd0f63aef7be6854f079d29d8570af`.
