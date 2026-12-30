@@ -1,13 +1,13 @@
 //! Lists of contents in an OpenDocument text (258-APP-0367): an element that says how its lines are made of the headings, and has
 //! its title and those lines as they were made last (OpenDocument 1.3, part 3, 8.3 and 8.12). Only a list that is made from the
 //! headings of the whole text by their levels is one here; any other stays as it is.
-use super::styles::{Family, Styles};
+use super::ranks::{again, has_numbers, Count, Sign, Signs};
+use super::styles::{Counts, Family, Styles};
 use crate::office::xml::{attributes, children, escaped, find, first, inside, past, put, text as written, value};
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
-use mind::numbers::Form;
 use mind::package::{owned, said};
 use mind::xml::{local, Event, Reader, Tag};
 
@@ -167,54 +167,8 @@ pub fn rows(list: &List, made: &BTreeMap<u8, Made>, styles: &Styles) -> BTreeMap
     rows
 }
 
-/// How the numbers of a level are written.
-#[derive(Clone, Debug, Default)]
-pub struct Sign { form: Option<Form>, before: String, after: String, shown: usize, start: u32 }
-/// Those of the lists' styles, by their names; without one those of the headings.
-pub type Signs = BTreeMap<String, Vec<Sign>>;
-
-/// Adds the ones a part of the file has.
-pub fn signs(xml: &str, all: &mut Signs) {
-    let (mut reader, mut name) = (Reader::new(xml.as_bytes()), None);
-    while let Some(event) = reader.next() {
-        let Event::Start(tag) = event else { continue };
-        match local(tag.name) {
-            b"list-style" | b"outline-style" => { let of = if local(tag.name) == b"list-style" { owned(&tag, "name") } else { String::new() }; all.insert(of.clone(), Vec::new()); name = Some(of); }
-            b"outline-level-style" | b"list-level-style-number" | b"list-level-style-bullet" | b"list-level-style-image" => {
-                let Some(levels) = name.as_ref().and_then(|name| all.get_mut(name)) else { continue };
-                let number = |name: &str| said(&tag, name).and_then(|value| value.parse::<u32>().ok());
-                let nth = number("level").unwrap_or(1).clamp(1, 32) as usize;
-                if levels.len() < nth { levels.resize(nth, Sign::default()); }
-                let form = match said(&tag, "num-format") { None | Some("") => None, Some("i") => Some(Form::LowerRoman), Some("I") => Some(Form::Roman), Some("a") => Some(Form::LowerLetter), Some("A") => Some(Form::Letter), _ => Some(Form::Decimal) };
-                levels[nth - 1] = Sign { form, before: owned(&tag, "num-prefix"), after: owned(&tag, "num-suffix"), shown: number("display-levels").unwrap_or(1).max(1) as usize, start: number("start-value").unwrap_or(1) };
-            }
-            b"body" | b"master-styles" => return,
-            _ => {}
-        }
-    }
-}
-
-/// The numbers of a text or a list so far, level by level.
-#[derive(Clone, Default)]
-struct Count { now: Vec<Option<u32>> }
-impl Count {
-    fn next(&mut self, level: usize, start: Option<u32>, signs: &[Sign]) {
-        if self.now.len() <= level { self.now.resize(level + 1, None); }
-        self.now.truncate(level + 1);
-        let first = signs.get(level).map_or(1, |sign| sign.start);
-        self.now[level] = Some(start.unwrap_or_else(|| self.now[level].map_or(first, |now| now.saturating_add(1))));
-    }
-    // How it is written on that level.
-    fn said(&self, level: usize, signs: &[Sign]) -> Option<String> {
-        let own = signs.get(level)?;
-        own.form?;
-        let numbers: Vec<String> = (level + 1 - own.shown.min(level + 1)..=level).filter_map(|nth| Some(signs.get(nth)?.form?.write(self.now.get(nth).copied().flatten().unwrap_or(signs[nth].start)))).collect();
-        Some([own.before.as_str(), &numbers.join("."), &own.after].concat())
-    }
-}
-
 /// The numbers that headings with these places have in a text, by the places.
-pub fn numbers(text: &str, signs: &Signs, styles: &Styles, wanted: &BTreeSet<&str>) -> BTreeMap<String, String> {
+pub fn numbers(text: &str, signs: &Signs, (styles, made): (&Styles, &dyn Fn(&str) -> Option<Counts>), wanted: &BTreeSet<&str>) -> BTreeMap<String, String> {
     const NONE: &[Sign] = &[];
     let of = |name: &str| signs.get(name).map_or(NONE, Vec::as_slice);
     let number = |tag: &Tag, name: &str| said(tag, name).and_then(|value| value.parse::<u32>().ok());
@@ -241,17 +195,13 @@ pub fn numbers(text: &str, signs: &Signs, styles: &Styles, wanted: &BTreeSet<&st
                 fresh = if name.is_empty() { None } else { count.next(lists.len() - 1, number(&tag, "start-value"), of(name)); count.said(lists.len() - 1, of(name)) };
             },
             b"list-header" => fresh = None,
-            b"p" => now = fresh.take(),
-            b"h" => {
-                let own = styles.numbered(&owned(&tag, "style-name"));
+            name @ (b"h" | b"p") => {
+                let style = owned(&tag, "style-name");
+                let level = if name == b"h" { number(&tag, "outline-level").unwrap_or(1).clamp(1, 32) as usize - 1 } else { styles.rank(&style).unwrap_or(0) };
                 now = match lists.last().filter(|name| !name.is_empty()) {
                     Some(_) => fresh.take(),
-                    None if said(&tag, "is-list-header") == Some("true") || own.as_deref() == Some("") => None,
-                    None => {
-                        let level = number(&tag, "outline-level").unwrap_or(1).clamp(1, 32) as usize - 1;
-                        headings.next(level, number(&tag, "start-value").or_else(|| (said(&tag, "restart-numbering") == Some("true")).then(|| of("").get(level).map_or(1, |sign| sign.start))), of(""));
-                        headings.said(level, of(""))
-                    }
+                    None if said(&tag, "is-list-header") == Some("true") || !has_numbers(name == b"h", made(&style).unwrap_or_else(|| styles.counts(&style))) => None,
+                    None => { headings.next(level, again(&tag).map(|anew| anew.number(level, of(""))), of("")); headings.said(level, of("")) }
                 };
             }
             // Where there are two of a name, the first is led to.

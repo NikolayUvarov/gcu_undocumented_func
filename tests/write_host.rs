@@ -7,6 +7,8 @@
 extern crate alloc;
 extern crate self as mind;
 
+#[path = "../libmind/src/numbers.rs"]
+mod numbers;
 #[path = "../libmind/src/path.rs"]
 mod path;
 #[path = "../libmind/src/bmp.rs"]
@@ -75,6 +77,8 @@ mod doc;
 mod pictures;
 #[path = "../write/src/editing.rs"]
 mod editing;
+#[path = "../write/src/headings.rs"]
+mod headings;
 #[path = "../write/src/hypertext.rs"]
 mod hypertext;
 #[path = "../write/src/inline.rs"]
@@ -714,11 +718,12 @@ fn hostile_texts_are_read_in_a_time_that_grows_with_them() {
     let mut slow = Vec::new();
     for (name, text) in &texts {
         let (small, large) = (text(count), text(count * 4));
-        let a = took(&small);
-        let b = took(&large);
+        let (mut a, mut b) = (took(&small), took(&large));
+        // Four times the text takes four times as long; sixteen would be a square. Other work on the machine disturbs one run, not each of four.
+        let square = |a: f64, b: f64| b > a * 10.0 && b > 0.2;
+        for _ in 0..3 { if square(a.1, b.1) { (a.1, b.1) = (a.1.min(took(&small).1), b.1.min(took(&large).1)); } }
         if std::env::var("MIND_SIZE").is_ok() { println!("{name:24} read {:8.1} {:8.1} ms, all {:8.1} {:8.1} ms, lost {:?} {:?}, page {}", a.0 * 1e3, b.0 * 1e3, a.1 * 1e3, b.1 * 1e3, a.2, b.2, b.3); }
-        // Four times the text takes four times as long; sixteen would be a square.
-        if b.1 > a.1 * 10.0 && b.1 > 0.2 { slow.push(format!("{name}: {:.3} s, then {:.3} s", a.1, b.1)); }
+        if square(a.1, b.1) { slow.push(format!("{name}: {:.3} s, then {:.3} s", a.1, b.1)); }
     }
     assert!(slow.is_empty(), "{slow:?}");
 }

@@ -19,6 +19,9 @@ How the program is used is in [docs/tools](../tools/README.md), section 4.23. Ho
   them, for the body, the title, six headings, quotes and code. In the menu Paragraph, "How each kind looks" changes one of
   them, and all pages are set anew ([format.md](format.md), section 2). Of a `.docx` or `.odt` file it is what the styles of its text and
   headings say (258-APP-0356, [docx.md](docx.md), section 2).
+- **Headings are numbered** (000-APP-0376) as the document says ([format.md](format.md), section 2). "Numbers of headings" in the menu Paragraph gives all levels a way of counting, says how the level of the cursor is counted, or takes the number from one heading.
+  - A number is no text: the cursor stands behind it at the beginning of the words, and a press on it puts the cursor there. It changes at once when a heading before it is made, moved or taken out, also on pages far from there.
+  - The lines of a list of contents, the headings in F5, a PDF and a copy as a web page have the numbers too.
 - **Words with letters or a size of their own** (258-APP-0357) stand on one line with the others. The line is as high as the largest of
   them need; spaces alone make it no higher, as in Word and LibreOffice. The number of a list's item looks as the first words of it, and is smaller
   if it would not have the room.
@@ -127,7 +130,7 @@ A long document has thousands of pages, and a key may change where each of them 
   so the table stays as wide. The outer ones make it wider or narrower; the left one also moves where it begins, one of a table in the middle moves both sides, and a table at the right has none at the right.
   A table that said no widths says those it was seen with from then on.
 - **The limits:** 25.4 mm of text between the margins, 10 mm between the indents, 4 mm or 2 % for a column, and no table farther out than 5 mm from the paper's edge. A first line begins no farther in than half of what the others are wide.
-- What begins with a picture, or stands in the middle or at the right, has no first line of its own. Lists, notes and code have no indents ([258-APP-0358](../../issues-done/258-APP-0358-looks-of-single-paragraphs.done)). The signs are not there then.
+- What begins with a picture has no first line of its own. In the middle and at the right the first line's indent counts too: words in the middle move by half of it. Lists, notes and code have no indents ([258-APP-0358](../../issues-done/258-APP-0358-looks-of-single-paragraphs.done)). The signs are not there then.
 
 ## 6. What it does not have
 
@@ -155,3 +158,4 @@ A long document has thousands of pages, and a key may change where each of them 
   the words and the dots at them, one moved and one drawn off, and the file that comes of it.
   `write_contents_check`: a list of contents from the menu, its numbers, Ctrl and a press on a line, a heading typed in, and the list in the file, a PDF and a web page. `write_contents_files_check`: a list in `.docx` and `.odt` files, its numbers and links there, opened again and made anew with the headings.
   `write_captions_check`: captions from the menu below a picture and above a table, one more before them, and the numbers in the files.
+  `write_numbers_check`: headings numbered from the menu, a heading made before others and one without a number, on the pages and in the text; a PDF, and `.docx` and `.odt` files that are opened and counted otherwise.

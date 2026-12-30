@@ -14151,6 +14151,108 @@ def write_contents_check(args):
     print("PASS: a list of contents in write: made of the headings with their pages, led from by a press with Ctrl, changed as they are and by its form; in the file by its title, in a PDF and a web page with its lines", flush=True)
 
 
+def write_numbers_check(args):
+    """000-APP-0376: headings of `write` numbered: the menu's form gives all levels a way of counting, a heading made before others
+    makes their numbers others at once, and one of them may have none. The pages and the text show the numbers, which are not in the
+    words; `.docx` and `.odt` files have them as lists of their own, where one level is then counted otherwise; a PDF has them drawn."""
+    if not raw_tools():
+        print("SKIP: write's check of numbered headings needs mkfs.fat and mtools", flush=True)
+        return
+    with tempfile.TemporaryDirectory(prefix="smoke-write-numbers-", dir=ROOT / IMAGE) as temp:
+        front = b"---\nwrite: 2 paper=148x120 margins=20\n"
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/a.md": front + b"---\n\n# One\n\na\n\n## Inside\n\nb\n\n# Two\n\nc\n"})
+        down, right, menu, first = b"\x1b[B", b"\x1b[C", b"\x1b[20~", b"\x1b[H"
+        home, end, form = b"\x1b[1;5H", b"\x1b[1;5F", menu + right * 4 + down * 19 + b"\r"
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        seen = Painted(vm)
+        mm = lambda n: n / 25.4 * 96
+        def across():
+            # The first and the last dot with ink in the first line of the page, the cursor being elsewhere.
+            wide = round(mm(108))
+            part = seen.rows(round((1272 - mm(148)) / 2 + mm(20)), round(42 + mm(20)), wide, round(mm(6)))
+            dark = [at for at in range(wide) if any(row[at * 3] < 128 for row in part)]
+            return dark[0], dark[-1]
+        def lines(words):
+            # The headings as the text view has them; the cursor is elsewhere.
+            rows = [re.sub(r"^H\d +", "", row.strip()) for row in screen_text(vm)]
+            vm.serial(enter=False)
+            return [row for row in rows if row.endswith(words)]
+        def quits(sent, program):
+            vm.send_bytes(sent)
+            require(vm.expect("EXITED. SHELL RESUMED."), f"[{program}] DONE")
+            time.sleep(.1); vm.collect(); vm.output = ""
+        def pressed(key, line):
+            since = len(vm.log)
+            vm.hmp(f"sendkey {key}")
+            vm.logged(line, since, timeout=20)
+        def saved(name):
+            seen.asked(b"\x1b[14;2~", "DIALOG=SAVEAS")
+            seen.asked(b"\x7f" * 40 + name + b"\r", "SAID=", timeout=60)
+        try:
+            seen.asked(b"write data/a.md\n", "[WRITE] READY ")
+            seen.asked(b"\x10", "VIEW=PAGES ZOOM=100 PAGE=1/1")
+            seen.asked(end, "PARAGRAPH=6/6 ")
+            before = across()
+            seen.asked(home, "PARAGRAPH=1/6 AT=0/3 KIND=Heading 1 ")
+            seen.asked(form, "DIALOG=FORM")
+            assert any("Below: level 1, now without numbers" in line for line in screen_text(vm)), "the form of the numbers of headings"
+            vm.serial(enter=False)
+            seen.asked(right * 2 + b"\r", "KIND=Heading 1 NUMBER=1 UNDO=1/0")
+            seen.asked(end, "PARAGRAPH=6/6 ")
+            after = across()
+            assert abs(after[0] - before[0]) < 4 and after[1] > before[1] + 8, (before, after)
+            # What is made a heading takes a number of those after it.
+            seen.asked(b"\x1b[A" + first, "PARAGRAPH=5/6 AT=0/3 KIND=Heading 1 NUMBER=2 ")
+            seen.asked(home + down + first, "PARAGRAPH=2/6 AT=0/1 ")
+            pressed("ctrl-1", "PARAGRAPH=2/6 AT=0/1 KIND=Heading 1 NUMBER=2 ")
+            seen.asked(end, "PARAGRAPH=6/6 ")
+            vm.keep("write-numbers", vm.screenshot())
+            seen.asked(b"\x10", "[WRITE] PARAGRAPH=6/6 ")
+            words = ("One", " a", "Inside", "Two")
+            assert lines(words) == ["1 One", "2 a", "2.1 Inside", "3 Two"], lines(words)
+            # One of them without.
+            seen.asked(home + down + first, "PARAGRAPH=2/6 AT=0/1 ")
+            seen.asked(form, "DIALOG=FORM")
+            seen.asked(down * 6 + b" \r", "KIND=Heading 1, without a number UNDO=")
+            seen.asked(end, "PARAGRAPH=6/6 ")
+            assert lines(words) == ["1 One", "1.1 Inside", "2 Two"], lines(words)
+            seen.asked(b"\x1bOS", "SAID=Saved ")
+            for name in (b"a.pdf", b"a.odt", b"a.docx"):
+                saved(name)
+            quits(b"\x1b[21~", "WRITE")
+            seen.asked(b"read data/a.pdf\n", " BYTES, PDF, 1 PAGES, ", timeout=40)
+            vm.logged("[READ] PAGE 1: ", 0, timeout=40)
+            time.sleep(1)
+            seen.asked(b"/1.1 Inside\r", "[READ] FOUND ON PAGE 1:")
+            quits(b"q", "READ")
+            # The files are counted by the same rules, and one level otherwise.
+            for name in (b"docx", b"odt"):
+                seen.asked(b"write data/a." + name + b"\n", "PARAGRAPH=1/6 AT=0/3 KIND=Heading 1 NUMBER=1 ", timeout=40)
+                seen.asked(home + down + first, "PARAGRAPH=2/6 AT=0/1 KIND=Heading 1, without a number ")
+                seen.asked(down, "PARAGRAPH=3/6 AT=0/6 KIND=Heading 2 NUMBER=1.1 ")
+                seen.asked(home, "PARAGRAPH=1/6 ")
+                seen.asked(form, "DIALOG=FORM")
+                seen.asked(down + b"\x7f" * 8 + b"Chapter %1." + down + right * 2 + b"\r", "KIND=Heading 1 NUMBER=Chapter I. ")
+                saved(b"b." + name)
+                quits(b"\x1b[21~", "WRITE")
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-numbers.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        read = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        part = lambda name, of: zipfile.ZipFile(io.BytesIO(read(name))).read(of).decode()
+        text = read("a.md")
+        assert text.startswith(front + b'write-heading-1: number="%1"\nwrite-heading-2: number="%1.%2"\n') and text.endswith(b"---\n\n# One\n\n{number=no}\n# a\n\n## Inside\n\nb\n\n# Two\n\nc\n"), text
+        # Nothing of the numbers is among the words of the files.
+        for name, own in (("a.docx", "word/document.xml"), ("b.docx", "word/document.xml"), ("a.odt", "content.xml"), ("b.odt", "content.xml")):
+            assert re.search(r">\s*(\d|Chapter)", re.sub(r"<(w:instrText|dc:date|meta:[a-z-]+)[^>]*>[^<]*", "<", part(name, own))) is None, (name, part(name, own))
+        lists = part("b.docx", "word/numbering.xml")
+        assert '<w:numFmt w:val="upperRoman"/><w:pStyle w:val="Heading1"/>' in lists and 'w:lvlText w:val="Chapter %1."' in lists and 'w:lvlText w:val="%1.%2"' in lists, lists
+        outline = part("b.odt", "styles.xml").split("<text:outline-style", 1)[1].split("</text:outline-style>")[0]
+        assert 'style:num-prefix="Chapter " style:num-suffix="." style:num-format="I"' in outline and 'text:level="2" text:display-levels="2" style:num-format="1"' in outline, outline
+    print("PASS: headings of write numbered: by the menu's form, anew when one is made before them, and one without a number; on the pages, in the text and in a PDF; in .docx and .odt files as lists of their own, one level counted otherwise there", flush=True)
+
+
 def write_captions_check(args):
     """258-APP-0372: captions in `write`: the menu puts one below a picture on the pages and one above a table, each with its own
     count; one more before them makes the later number another one at once. The numbers are in the `.docx`, `.odt` and web
@@ -39577,6 +39679,7 @@ def main():
             write_ends_check(args)
             write_contents_check(args)
             write_captions_check(args)
+            write_numbers_check(args)
             write_contents_files_check(args)
             write_docx_ends_check(args)
             write_odt_ends_check(args)

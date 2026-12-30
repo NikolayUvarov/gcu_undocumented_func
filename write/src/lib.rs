@@ -23,6 +23,7 @@ pub mod editing;
 pub mod ends;
 pub mod files;
 pub mod find;
+pub mod headings;
 pub mod hypertext;
 pub mod inline;
 pub mod kept;

@@ -10,7 +10,7 @@
 
 In the order of how much they are missed. Each gets a number of its own when it is taken.
 
-1. **The numbers of headings** ("2.3 Results") that a file's styles give: on the pages, in the text, in a list of contents, in PDF and web pages; and switched on for a document of ours.
+1. **The numbers of headings** ("2.3 Results") that a file's styles give: on the pages, in the text, in a list of contents, in PDF and web pages; and switched on for a document of ours. **Done** (2026-12-30): [000-APP-0376](../issues-done/000-APP-0376-numbers-of-headings.done).
 2. **References in the text:** "see Figure 3" that follows the caption's number, a heading's number or its page.
 3. **Lists of figures and tables,** made from the captions as a list of contents is from the headings.
 4. **Grounds and lines** of paragraphs and cells, and the height of a table's rows.

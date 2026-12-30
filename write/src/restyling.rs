@@ -1,12 +1,13 @@
 //! The dialog that says how the paragraphs of a kind look (258-APP-0355): what it asks, and what an answer makes of the
 //! styles. What was not touched stays as it is, as the body has it or not. And the one of single paragraphs (258-APP-0358):
 //! the room around them, their lines, and how far they are set in. And the one of a table (258-APP-0359): the widths of its
-//! columns, and where it stands.
-use crate::doc::{Align, Paragraph, Spread, COLUMN, PART};
+//! columns, and where it stands. And the one of the numbers of headings (000-APP-0376).
+use crate::doc::{Align, Kind, Paragraph, Spread, COLUMN, PART};
+use crate::headings::{self, Rule, Short, FIGURES, GAPS, LEVELS, WAYS};
 use crate::paper::{millimetres as tenths, number, numbers};
 use crate::screen::{colours, COLOURS};
 use crate::stops::{self, Stops};
-use crate::styles::{from_line, from_millimetres, from_points, line, millimetres, points, sort, Says, Styles, BODY, FONTS, SORTS};
+use crate::styles::{allowed, from_line, from_millimetres, from_points, line, millimetres, points, sort, Says, Styles, BODY, FONTS, HEADING, SORTS};
 use crate::usual::{aside, roomy, stands, Stand};
 use alloc::format;
 use alloc::string::String;
@@ -72,7 +73,49 @@ pub fn answered(form: &Form, was: &Styles, sort: usize) -> Result<Styles, &'stat
 /// All kinds, each with its look in words; those that are not as in a new document are marked.
 pub fn list(styles: &Styles, name: impl Fn([u8; 3]) -> String) -> Vec<String> {
     let changed: Vec<usize> = styles.changed().collect();
-    SORTS.iter().enumerate().map(|(sort, (kind, _))| format!("{} {kind:<10} {}", if changed.contains(&sort) { '•' } else { ' ' }, styles.of(sort).told(&name))).collect()
+    SORTS.iter().enumerate().map(|(sort, (kind, _))| format!("{} {kind:<10} {}", if changed.contains(&sort) { '•' } else { ' ' }, styles.of(sort).told(&name)) + &numbered_as(styles, sort)).collect()
+}
+
+// How the headings of a kind are numbered.
+fn numbered_as(styles: &Styles, sort: usize) -> String {
+    let told = sort.checked_sub(HEADING).filter(|level| *level < LEVELS).map_or(String::new(), |level| headings::told(&styles.numbers, level));
+    if told.is_empty() { told } else { format!(", numbers {told}") }
+}
+/// The level whose numbers are asked of at a paragraph, from 0.
+fn level(here: &Paragraph) -> usize { if let Kind::Heading(level) = here.kind { usize::from(level.clamp(1, LEVELS as u8)) - 1 } else { 0 } }
+/// What is asked of the numbers of headings: of those of all levels, of those of the level the cursor is at, and of the heading there.
+pub fn numbering(styles: &Styles, here: &Paragraph) -> Form {
+    let level = level(here);
+    let (rule, told) = (styles.numbers[level].unwrap_or_default(), headings::told(&styles.numbers, level));
+    let names = |all: &mut dyn Iterator<Item = &'static str>| all.map(String::from).collect::<Vec<_>>();
+    let form = Form::new("Numbers of headings").note(format!("Below: level {}, now {}", level + 1, if told.is_empty() { "without numbers" } else { &told }))
+        .pick("All levels", names(&mut ["As they are", "Without numbers"].into_iter().chain(WAYS.iter().map(|way| way.name))), 0)
+        .text("This level, as Chapter %1. or %1.%2 (%1: the number of level 1)", rule.text.text())
+        .pick("Its figures", names(&mut FIGURES.iter().map(|(_, name, _)| *name)), FIGURES.iter().position(|(form, ..)| *form == rule.form).unwrap_or(0))
+        .text("Its first number:", &format!("{}", rule.start))
+        .pick("Behind the number", names(&mut GAPS.iter().map(|(_, name, ..)| *name)), rule.gap as usize)
+        .tick("It goes on over the headings above it", rule.through);
+    if allowed(here, NUMBERLESS).number.is_some() { form.tick("This heading has no number", here.own.number.is_some()) } else { form }
+}
+const NUMBERLESS: Says = Says { number: Some(false), font: None, size: None, bold: None, italic: None, colour: None, align: None, above: None, below: None, line: None, left: None, right: None, first: None, page: None };
+/// What was answered of them: the styles, and what the headings chosen say from now on; or what is wrong with it.
+pub fn numbered(form: &Form, was: &Styles, here: &Paragraph) -> Result<(Styles, Stand), String> {
+    let (mut styles, level, bare) = (*was, level(here), self::numbering(was, here));
+    match form.picked(0) { 0 => {} 1 => styles.numbers = [None; LEVELS], way => styles.numbers = WAYS[(way - 2).min(WAYS.len() - 1)].rules() }
+    let (picked, typed) = (|at: usize| Some(form.picked(at)).filter(|&to| to != bare.picked(at)), |at: usize| Some(form.typed(at)).filter(|text| *text != bare.typed(at)));
+    // Without a text of its own a level has no numbers: the rest is said of those it has.
+    if let Some(text) = typed(1) {
+        let text = Short::of(text).ok_or_else(|| format!("no more than {} letters", Short::MOST))?;
+        styles.numbers[level] = Some(Rule { text, ..styles.numbers[level].unwrap_or_default() }).filter(|_| !text.text().is_empty());
+    }
+    if let Some(rule) = &mut styles.numbers[level] {
+        if let Some(at) = picked(2) { rule.form = FIGURES[at].0; }
+        if let Some(text) = typed(3) { rule.start = text.trim().parse().map_err(|_| "the first number is one from 0 to 65535")?; }
+        if let Some(at) = picked(4) { rule.gap = GAPS[at].0; }
+        if form.ticked(5) != bare.ticked(5) { rule.through = form.ticked(5); }
+    }
+    if let Some(level) = headings::astray(&styles.numbers) { return Err(format!("level {0} can have the numbers up to %{0} only", level + 1)); }
+    Ok((styles, Stand { number: (form.ticked(6) != bare.ticked(6)).then(|| form.ticked(6).then_some(false)), ..Stand::default() }))
 }
 
 /// What is asked of single paragraphs, and how the first of them that can say so stands now (258-APP-0358).

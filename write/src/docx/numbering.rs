@@ -1,4 +1,6 @@
 //! The lists of a `.docx` file: its `numbering.xml` read, and what it gets for new ones.
+use crate::headings::{Gap, Rule, Rules};
+use crate::office::xml::escaped;
 use alloc::format;
 use alloc::string::String;
 use mind::numbers::{Form, Level, List, Numbers, Scheme, LEVELS};
@@ -34,7 +36,12 @@ pub fn read(xml: &str) -> Numbers {
                             b"w:lvlRestart" => level.restart = of("val"),
                             b"w:pStyle" => level.style = owned(&tag, "val"),
                             b"w:isLgl" => level.legal = !matches!(said(&tag, "val"), Some("0" | "false" | "off")),
-                            b"w:ind" => level.left = said(&tag, "left").or(said(&tag, "start")).and_then(|left| left.trim().parse().ok()),
+                            b"w:suff" => level.gap = match said(&tag, "val") { Some("space") => Some(' '), Some("nothing") => None, _ => Some('\t') },
+                            b"w:ind" => {
+                                let number = |name: &str| said(&tag, name).and_then(|n| n.trim().parse::<i32>().ok());
+                                level.left = number("left").or(number("start"));
+                                level.first = number("hanging").map(i32::saturating_neg).or(number("firstLine"));
+                            }
                             _ => {}
                         }
                     },
@@ -50,6 +57,26 @@ pub fn read(xml: &str) -> Numbers {
     }
     out
 }
+
+/// The scheme of the headings by their rules, and the list that has it; `styles`: those of each level.
+pub fn headed([scheme, list]: [u32; 2], rules: &Rules, styles: &[String]) -> [String; 2] {
+    let mut out = format!("<w:abstractNum w:abstractNumId=\"{scheme}\"><w:multiLevelType w:val=\"multilevel\"/>");
+    for level in 0..LEVELS {
+        let rule = rules.get(level).copied().flatten();
+        let own = rule.unwrap_or(Rule { form: Form::Nothing, gap: Gap::Nothing, ..Rule::default() });
+        let form = NAMES.iter().find(|(form, _)| *form == own.form).map_or("none", |(_, name)| *name);
+        let restart = if own.through && level > 0 { "<w:lvlRestart w:val=\"0\"/>" } else { "" };
+        let style = styles.get(level).filter(|style| rule.is_some() && !style.is_empty()).map_or(String::new(), |style| format!("<w:pStyle w:val=\"{}\"/>", escaped(style)));
+        let gap = match own.gap { Gap::Tab => "tab", Gap::Space => "space", Gap::Nothing => "nothing" };
+        out += &format!("<w:lvl w:ilvl=\"{level}\"><w:start w:val=\"{}\"/><w:numFmt w:val=\"{form}\"/>{restart}{style}<w:suff w:val=\"{gap}\"/><w:lvlText w:val=\"{}\"/><w:lvlJc w:val=\"left\"/></w:lvl>", own.start, escaped(own.text.text()));
+    }
+    [out + "</w:abstractNum>", format!("<w:num w:numId=\"{list}\"><w:abstractNumId w:val=\"{scheme}\"/></w:num>")]
+}
+/// The names of the ways to write a number (ECMA-376-1, 17.18.59).
+const NAMES: [(Form, &str); 12] = [
+    (Form::Decimal, "decimal"), (Form::Zero, "decimalZero"), (Form::Roman, "upperRoman"), (Form::LowerRoman, "lowerRoman"), (Form::Letter, "upperLetter"), (Form::LowerLetter, "lowerLetter"),
+    (Form::Russian, "russianUpper"), (Form::LowerRussian, "russianLower"), (Form::Ordinal, "ordinal"), (Form::Dashes, "numberInDash"), (Form::Signs, "chicago"), (Form::Nothing, "none"),
+];
 
 /// How far the words of each level of a new list stand from those of the one around it.
 pub const STEP: i32 = 720;

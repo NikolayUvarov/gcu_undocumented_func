@@ -1,7 +1,7 @@
 //! An OpenDocument text read (258-APP-0341). What a document here has no place for is kept as the file has it, or is told of
 //! the block it stands in: that block stays as it is while nobody changes it.
 use super::blank::SPACES;
-use super::styles::{bare, Dress, Family, Styles, NUMBERS};
+use super::styles::{Counts, bare, Dress, Family, Styles, NUMBERS};
 use super::changes::{named, regions, rooms, solid, stands_there, ticked, Region};
 use super::{captions, contents};
 use super::ends::{self, joined, parts, Shown};
@@ -55,9 +55,10 @@ pub fn read(bytes: &[u8]) -> Result<Document, &'static str> {
     document.source.named = crate::office::looks::named(&document, |face| styles.of(bare(face)), super::styles::standard());
     let (book, names) = (styles.book(), document.source.named.clone());
     document.styles = Looks { step: super::looks::step(&named), ..book.table(&names) };
+    super::ranks::read(&mut document, &styles, None);
     document.source.styles = document.styles;
     let there = stands_there(&document, &document.paragraphs);
-    single(&mut document, &there, (&book, &names), |face| styles.stood(bare(face)), |face, words| styles.words(bare(face), words));
+    single(&mut document, &there, (&book, &names), |face| styles.stood(face), |face, words| styles.words(bare(face), words));
     let paper = document.paper;
     document.widened(&files, paper.text(), &|raw| (stated(raw), edge(raw, &styles, &paper)));
     document.source.heads = crate::contents::read(&document);
@@ -429,6 +430,9 @@ impl<'a> Reader<'a> {
         if local(tag.name) == b"h" {
             let more: String = NUMBERS.iter().filter_map(|name| said(&tag, name).filter(|value| value.bytes().all(|b| b.is_ascii_alphanumeric())).map(|value| format!(" text:{name}=\"{value}\""))).collect();
             if !more.is_empty() { face = self.document.thing(Thing::Style(name.clone() + &more)); }
+        } else if matches!(dress.kind, Kind::Heading(_)) && self.styles.counts(&name) == Counts::Headings {
+            // It is one here, and has no number there.
+            face = self.document.thing(Thing::Style(format!("{name} text:{}=\"true\"", NUMBERS[0])));
         }
         self.odd += usize::from(self.styles.more(Family::Paragraph, &name));
         // A note in it has words of its own.

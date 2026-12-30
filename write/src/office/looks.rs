@@ -40,9 +40,9 @@ pub enum Stands { Aside, Listed, Text }
 /// By the styles' names.
 pub type Used = BTreeMap<String, Stands>;
 
-/// What is to be said in a style: that, and the font of that sort.
+/// What is to be said in a style: that, and the font of that sort; `place`: the list its headings are of, and the level, or none.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Put { pub says: Says, pub typeface: String }
+pub struct Put { pub says: Says, pub typeface: String, pub place: Option<Option<(u32, usize)>> }
 /// By the styles' names.
 pub type Puts = BTreeMap<String, Put>;
 
@@ -74,7 +74,7 @@ macro_rules! each { ($does:ident) => { $does!(font); $does!(size); $does!(bold);
 /// All of how a kind looks, as a style says it.
 fn whole(manner: &Manner, sort: usize) -> Says {
     let Manner { font, size, bold, italic, colour, align, above, below, line, left, right, first, page } = *manner;
-    Says { font: Some(font), size: Some(size), bold: Some(bold), italic: Some(italic), colour: Some(colour.unwrap_or([0; 3])), align: Some(align), above: Some(above), below: Some(below), line: Some(line), left: Some(left + if sort == QUOTE { QUOTED } else { 0 }), right: Some(right), first: Some(first), page: Some(page) }
+    Says { font: Some(font), size: Some(size), bold: Some(bold), italic: Some(italic), colour: Some(colour.unwrap_or([0; 3])), align: Some(align), above: Some(above), below: Some(below), line: Some(line), left: Some(left + if sort == QUOTE { QUOTED } else { 0 }), right: Some(right), first: Some(first), page: Some(page), number: None }
 }
 
 /// What is said, as far as a text here can be set so. `quote`: of a quote, whose words stand in already.
@@ -121,7 +121,7 @@ impl Book {
         let ink = |says: &Says| says.colour.filter(|ink| *ink != [0; 3]);
         let base = Says { colour: ink(&bounded(BODY)), ..body };
         let text = self.typeface(&names[BODY]);
-        let mut styles = Styles { all: [base; SORTS.len()], step: new.step };
+        let mut styles = Styles { all: [base; SORTS.len()], ..new };
         for sort in 1..SORTS.len() {
             let mut says = bounded(sort);
             macro_rules! kept { ($what:ident) => { if new.all[sort].$what.is_none() && says.$what == base.$what { says.$what = None; } } }

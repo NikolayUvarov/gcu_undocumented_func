@@ -84,6 +84,8 @@ mod editing;
 mod files;
 #[path = "../write/src/web/mod.rs"]
 mod web;
+#[path = "../write/src/headings.rs"]
+mod headings;
 #[path = "../write/src/hypertext.rs"]
 mod hypertext;
 #[path = "../write/src/inline.rs"]
@@ -102,6 +104,8 @@ mod random;
 mod ended;
 #[path = "write_odt_contents.rs"]
 mod contents_there;
+#[path = "write_odt_headings.rs"]
+mod counted;
 #[path = "../write/src/settled.rs"]
 mod settled;
 #[path = "../write/src/tables.rs"]

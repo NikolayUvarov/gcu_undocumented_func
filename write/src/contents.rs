@@ -14,10 +14,15 @@ pub const STEP: i32 = 39;
 pub const APART: i32 = 100;
 pub const BELOW: i32 = 60;
 
-/// A heading of the text: where it is, its level and its words on one line.
+/// A heading of the text: where it is, its level, its number and its words on one line.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Head { pub paragraph: usize, pub level: u8, pub words: String }
-impl Head { /** Whether a list has the same line for both. */ pub fn like(&self, other: &Head) -> bool { self.level == other.level && self.words == other.words } }
+pub struct Head { pub paragraph: usize, pub level: u8, pub number: String, pub words: String }
+impl Head {
+    /// Whether a list has the same line for both.
+    pub fn like(&self, other: &Head) -> bool { self.level == other.level && self.number == other.number && self.words == other.words }
+    /// The words of its line.
+    pub fn line(&self) -> String { crate::headings::before(&self.number, &self.words) }
+}
 
 /// Down to which level the list of a paragraph has the headings; where none can stand it has no list.
 pub fn levels(paragraph: &Paragraph) -> Option<u8> { match paragraph.kind { Kind::Contents(levels) if allowed(&paragraph.within) => Some(levels.clamp(1, 6)), _ => None } }
@@ -36,10 +41,11 @@ fn words(document: &Document, paragraph: &Paragraph) -> String {
 
 /// The headings of a document that a list can have.
 pub fn heads(document: &Document) -> Vec<Head> {
+    let mut numbers = crate::headings::numbers(document);
     document.paragraphs.iter().enumerate().filter_map(|(nth, p)| {
         let Kind::Heading(level) = p.kind else { return None };
         if p.within.iter().any(|frame| matches!(frame, Frame::Note(_) | Frame::End(_))) { return None; }
-        Some(Head { paragraph: nth, level: level.clamp(1, 6), words: words(document, p) }).filter(|head| !head.words.is_empty())
+        Some(Head { paragraph: nth, level: level.clamp(1, 6), number: numbers.remove(&nth).unwrap_or_default(), words: words(document, p) }).filter(|head| !head.words.is_empty())
     }).collect()
 }
 
@@ -78,7 +84,7 @@ pub type Sums = [u64; 6];
 pub fn sums(heads: &[Head]) -> Sums {
     let mut all = [0xcbf2_9ce4_8422_2325u64; 6];
     for head in heads {
-        for sum in &mut all[usize::from(head.level) - 1..] { for b in head.words.bytes().chain([0, head.level]) { *sum = (*sum ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3); } }
+        for sum in &mut all[usize::from(head.level) - 1..] { for b in head.line().bytes().chain([0, head.level]) { *sum = (*sum ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3); } }
     }
     all
 }

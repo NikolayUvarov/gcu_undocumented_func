@@ -29,6 +29,7 @@ pub fn put(read: &Result<Read, String>) -> Vec<u8> {
     styled(&mut out, &source.styles);
     for name in &source.named { text(&mut out, name); }
     for sum in source.heads { out.extend(sum.to_le_bytes()); }
+    for place in source.places { let (list, level) = place.map_or((0, 0), |(list, level)| (list, level + 1)); number(&mut out, list.into()); out.push(level as u8); }
     text(&mut out, &source.text);
     let range = |out: &mut Vec<u8>, range: &Range<usize>| { number(out, range.start as u64); number(out, range.len() as u64); };
     number(&mut out, source.beside.len() as u64);
@@ -80,6 +81,8 @@ fn document(from: &mut Reader) -> Option<Read> {
     for name in &mut named { *name = from.text()?; }
     let mut heads = crate::contents::Sums::default();
     for sum in &mut heads { let (bytes, rest) = from.bytes.split_first_chunk()?; (*sum, from.bytes) = (u64::from_le_bytes(*bytes), rest); }
+    let mut places = crate::headings::Places::default();
+    for place in &mut places { let (list, level) = (from.small()?, usize::from(from.byte().filter(|level| usize::from(*level) <= mind::numbers::LEVELS)?)); *place = level.checked_sub(1).map(|level| (list, level)); }
     let text = from.text()?;
     let range = |from: &mut Reader| -> Option<Range<usize>> {
         let (start, len): (usize, usize) = (from.small()?, from.small()?);
@@ -139,6 +142,6 @@ fn document(from: &mut Reader) -> Option<Read> {
     let style = |id: Id| id == 0 || matches!(document.get(id), Some(Thing::Style(_)));
     if marks.iter().any(|mark| !there.get(&(mark.origin.block(), mark.origin.nth())).is_some_and(|p| p.text().is_char_boundary(mark.at)) || !document.comments.contains_key(&mark.comment) || !matches!(document.get(mark.look.object), Some(Thing::Kept(_))) || !style(mark.look.face) || mark.look.link != 0 && document.get(mark.look.link).is_none()) { return None; }
     if fragile.iter().any(|(block, _)| *block >= blocks.len()) { return None; }
-    document.source = Source { format, page, dressed, own, recording, paper, apart, styles, named, heads, album, beside, ahead, fragile, text, blocks, definitions, marks, stood, ..Source::default() };
+    document.source = Source { format, page, dressed, own, recording, paper, apart, styles, named, heads, places, album, beside, ahead, fragile, text, blocks, definitions, marks, stood, ..Source::default() };
     Some((document, charset))
 }

@@ -103,6 +103,8 @@ mod editing;
 mod files;
 #[path = "../write/src/web/mod.rs"]
 mod web;
+#[path = "../write/src/headings.rs"]
+mod headings;
 #[path = "../write/src/hypertext.rs"]
 mod hypertext;
 #[path = "../write/src/inline.rs"]

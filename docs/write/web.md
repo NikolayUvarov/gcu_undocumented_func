@@ -21,6 +21,8 @@ A page's design, scripts and forms have no place in a document. So a page is rea
 
 - **A copy as a web page** has no pages, so it is without the document's heads and feet and the numbers of pages (258-APP-0362). `write` says so before it makes one.
 
+- **The number of a heading** (000-APP-0376) is `<span data-heading="">1.2 </span>` before its words. `write` leaves it when it reads the page: how headings are counted is in the `meta` of their kind (section 3). In pages of other programs a number is among the words, and stays there.
+
 - **A caption** (258-APP-0372) is `<p class="caption">`, and a number in it `<span data-number="Figure">1</span>`. In pages of other programs `<figcaption>`, a table's `<caption>` and WordPress's `wp-caption-text` are captions, with the numbers they have as words.
 
 - **A list of contents** (258-APP-0366) is a `nav` with a link to each heading, without numbers of pages. A heading has an `id` made of its words as soon as a link or a list leads to it (`part-two`), and

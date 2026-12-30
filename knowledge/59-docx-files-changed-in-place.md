@@ -166,6 +166,18 @@ From the 1986 files, of which 1949 could be asked (2026-12-27, [258-APP-0356](..
 - **4 files refer to a caption** by a bookmark around its words and a field `REF`.
 - **LibreOffice 24.2.7** opens such fields as `text:sequence`. It takes `figure` for its own series `Figure`, so large and small letters are one series there too. Opening a file does not count anew: a wrong number stays until the fields are updated.
 
+## Numbers of headings
+
+2026-12-30, [000-APP-0376](../issues-done/000-APP-0376-numbers-of-headings.done), of 1971 files that `write` reads (of 1986).
+
+- **Files met:** 168 have headings, and 55 of these number some. In 45 of 49 looked at more closely one list numbers all levels. 20 say it in the headings themselves and not, or not only, in the styles. Nine have headings with and without a number.
+- **Texts of levels:** mostly `%1`, `%1.%2` and `%1.`, then an empty text with `w:numFmt w:val="none"`; also `Chapter %1.`, `Problem %1.`, `第 %1 章`, letters, Roman figures, ordinals and bullets. Behind the number stand a tab (52 levels), nothing (21) or a space (12). One file has `w:isLgl`.
+- **A list counts all of its paragraphs,** headings or not. So the numbers of headings are only known when the whole list has been counted.
+- **The style of a list of contents' title** (`TOC Heading`) is made from Heading 1 and would take its number. Word gives it `w:numId w:val="0"`.
+- **LibreOffice 24.2.7.2** has the same numbers in its text of these 55 files as `write` for 210 of 276 headings. The other 66 stand in 16 files: they are of a list of their own, which `write` shows without a number; have figures as `First` and `One`, or `w:isLgl`; come after a heading that a recorded change takes out,
+  which LibreOffice counts and `write` does not; or have a field, a frame or no words, so that they could not be found in that text.
+- **A first line's indent counts in the middle and at the right too** (`w:jc` `center`, `right` with `w:firstLine` or `w:hanging`), measured in LibreOffice's PDF of a file with each case. Words in the middle move by half of it.
+
 ## What LibreOffice does with a file
 
 - **Its text of a file written anew** is that of the original in 1926 of 1969. In 24 of the others only spaces differ. For 6 there was no text to compare with. The remaining 13:

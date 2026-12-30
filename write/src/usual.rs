@@ -60,13 +60,13 @@ pub fn unsaid(styles: &Styles, paragraph: &Paragraph) -> Says {
     Says { above: room(kind.above), below: room(kind.below), line: Some(kind.line), left: aside(kind.left), right: aside(kind.right), first: aside(kind.first), ..Says::default() }
 }
 /// How it stands with what it says itself.
-pub fn stands(styles: &Styles, paragraph: &Paragraph) -> Says { let own = allowed(paragraph, paragraph.own); Says { size: None, bold: None, italic: None, page: None, ..own.over(unsaid(styles, paragraph)) } }
+pub fn stands(styles: &Styles, paragraph: &Paragraph) -> Says { let own = allowed(paragraph, paragraph.own); Says { size: None, bold: None, italic: None, page: None, number: None, ..own.over(unsaid(styles, paragraph)) } }
 /// What a paragraph says itself, without what is so anyway.
 pub fn own(styles: &Styles, paragraph: &Paragraph) -> Says {
     if paragraph.own == Says::default() { return paragraph.own; }
     let (own, usual, kind) = (allowed(paragraph, paragraph.own), unsaid(styles, paragraph), styles.of(sort(paragraph)));
     macro_rules! beside { ($what:ident) => { own.$what.filter(|_| own.$what != usual.$what) } }
-    Says { above: beside!(above), below: beside!(below), line: beside!(line), left: beside!(left), right: beside!(right), first: beside!(first), size: own.size.filter(|own| *own != size(styles, paragraph)), bold: own.bold.filter(|_| kind.bold), italic: own.italic.filter(|_| kind.italic), page: own.page.filter(|_| kind.page), ..Says::default() }
+    Says { above: beside!(above), below: beside!(below), line: beside!(line), left: beside!(left), right: beside!(right), first: beside!(first), size: own.size.filter(|own| *own != size(styles, paragraph)), bold: own.bold.filter(|_| kind.bold), italic: own.italic.filter(|_| kind.italic), page: own.page.filter(|_| kind.page), number: own.number.filter(|_| styles.number(sort(paragraph)).is_some()), ..Says::default() }
 }
 
 /// Whether a paragraph can say what room it has and how high its lines are; how far it is set in.
@@ -75,7 +75,7 @@ pub fn aside(paragraph: &Paragraph) -> bool { allowed(paragraph, Says { left: So
 
 /// What the user changes of single paragraphs; of what is `Some(None)` nothing is said any more, and with `all` of nothing.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Stand { pub all: bool, pub above: Option<Option<u16>>, pub below: Option<Option<u16>>, pub line: Option<Option<Line>>, pub left: Option<Option<i16>>, pub right: Option<Option<i16>>, pub first: Option<Option<i16>> }
+pub struct Stand { pub all: bool, pub above: Option<Option<u16>>, pub below: Option<Option<u16>>, pub line: Option<Option<Line>>, pub left: Option<Option<i16>>, pub right: Option<Option<i16>>, pub first: Option<Option<i16>>, /** A heading has no number, or has it as its level does (000-APP-0376). */ pub number: Option<Option<bool>> }
 
 /// How far it is from one stop to the next, in tenths of a millimetre.
 const STOP: i16 = 125;
@@ -90,9 +90,10 @@ impl Stand {
     /// A paragraph says so from now on, and nothing that its kind has anyway.
     pub fn put(&self, styles: &Styles, paragraph: &mut Paragraph) {
         let (usual, says) = (unsaid(styles, paragraph), paragraph.own);
-        let mut own = if self.all { Says { size: says.size, bold: says.bold, italic: says.italic, ..Says::default() } } else { says };
+        let mut own = if self.all { Says { size: says.size, bold: says.bold, italic: says.italic, number: says.number, ..Says::default() } } else { says };
         macro_rules! put { ($($field:ident $usual:expr),+) => { $(if let Some(said) = self.$field { own.$field = said.filter(|said| Some(*said) != $usual); })+ } }
         put!(above usual.above.or(Some(0)), below usual.below.or(Some(0)), line usual.line, left usual.left, right usual.right, first usual.first);
+        if let Some(number) = self.number { own.number = number; }
         paragraph.own = allowed(paragraph, own);
     }
 }
@@ -105,6 +106,7 @@ pub fn in_words(styles: &Styles, paragraph: &Paragraph) -> String {
     if let Some(high) = own.line { words += &format!(", line {}", line(high)); }
     if (own.left, own.right, own.first) != (None, None, None) { words += &format!(", in {}", [says.left, says.right, says.first].map(|n| millimetres(n.unwrap_or(0))).join(", ")); }
     if own.page.is_some() { words += ", begins no page"; }
+    if own.number.is_some() { words += ", without a number"; }
     let stops = stops::of(paragraph);
     if !stops.is_empty() { words += &format!(", stops {}", stops::told(stops)); }
     words
@@ -146,7 +148,7 @@ pub fn plainer(styles: &Styles, paragraphs: &mut [Paragraph]) -> usize {
     for paragraph in paragraphs.iter_mut().filter(|p| p.stops.is_some() && !p.text().contains('\t')) { paragraph.stops = None; }
     for paragraph in paragraphs.iter_mut().filter(|p| p.own != Says::default() && p.within.iter().any(|frame| !matches!(frame, Frame::Quote(_)))) {
         bare(styles, paragraph);
-        let own = Says { bold: paragraph.own.bold, italic: paragraph.own.italic, page: paragraph.own.page, ..Says::default() };
+        let own = Says { bold: paragraph.own.bold, italic: paragraph.own.italic, page: paragraph.own.page, number: paragraph.own.number, ..Says::default() };
         // No room in a list that has none is what there is.
         let nothing = |room: Option<u16>| room.is_none_or(|room| room == 0 && around(paragraph) == Around::Close);
         count += usize::from(Says { above: None, below: None, ..paragraph.own } != own || !nothing(paragraph.own.above) || !nothing(paragraph.own.below));
@@ -201,7 +203,7 @@ fn placed(was: &Styles, paragraphs: &mut [Paragraph]) -> Styles {
     let looks: [[i32; 6]; SORTS.len()] = core::array::from_fn(|nth| numbers(&now.of(nth)));
     for paragraph in paragraphs.iter_mut().filter(|p| text(p)) {
         let (own, look) = (numbers(&was.manner(paragraph)), looks[sort(paragraph)]);
-        paragraph.own = Says { size: paragraph.own.size, bold: paragraph.own.bold, italic: paragraph.own.italic, page: paragraph.own.page, ..told(core::array::from_fn(|which| Some(own[which]).filter(|n| *n != look[which]))) };
+        paragraph.own = Says { size: paragraph.own.size, bold: paragraph.own.bold, italic: paragraph.own.italic, page: paragraph.own.page, number: paragraph.own.number, ..told(core::array::from_fn(|which| Some(own[which]).filter(|n| *n != look[which]))) };
     }
     now
 }

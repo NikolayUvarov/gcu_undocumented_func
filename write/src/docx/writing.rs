@@ -6,20 +6,23 @@ use super::ends::{Plan, Shown as Which};
 use super::package::{packed, program, spaces, Leads, Stretches, Texts, PARTS};
 use super::reading::{deleted, edge, image, noted, parsed, sides, stated, styled, EMUS};
 use super::styles::{called, inside, marker, Dress, Family, Styles};
+use super::ranks::{self, Rank, Ranks};
 use super::{numbering, remarks, section, spread, Around};
 use crate::comments::{gathered, COMMENT};
 use crate::contents::Paged;
 use crate::doc::*;
 use crate::ends::{copy, ENDS};
+use crate::headings::{plain, LEVELS};
 use crate::office::xml::{added, children, closing, escape, escaped, find, first, ordered, spaced};
 use crate::office::{among, fitted_beside, heads, spoken, uncolumned, Fitted, Written, BOXES, LARGEST, LONG, REFERRED, UNSTYLED};
+use crate::office::ranks::{twice, UNCOUNTED};
 use crate::office::captions::{had, Series};
-use crate::office::looks::{same, used, Book, Look as Shown, Names, Puts, Stands};
+use crate::office::looks::{same, used, Book, Look as Shown, Names, Put, Puts, Stands};
 use crate::office::own::{led, single, Ground, Grounds, Lacks, Place};
 use crate::stops::{self, Stops};
 use crate::paper::Paper;
 use crate::tables::guessed;
-use crate::styles::{allowed, sort, Says, BODY, CAPTION, CODE as CODES, HEADING, QUOTE, TITLE};
+use crate::styles::{allowed, sort, Says, Styles as Looks, BODY, CAPTION, CODE as CODES, HEADING, QUOTE, TITLE};
 use crate::usual;
 use crate::pictures::{Heads, Load, Pictures, Sizes, ROOMLESS};
 use alloc::collections::{BTreeMap, BTreeSet};
@@ -79,6 +82,8 @@ struct Want {
     /// Room is to be left after it.
     room: bool,
     list: Option<(u32, usize)>,
+    /// What it says of the list that counts it as a heading.
+    rank: Rank,
     /// Where its words begin, if it goes on under an item; and where they may not, if it does not.
     under: Option<i32>, apart: Vec<i32>,
     /// The words of the list before it that it is not in: an item further in would be of that one.
@@ -96,6 +101,12 @@ struct Framed { own: String, name: String, shown: Rc<Shown> }
 
 /// `load`: gives the pictures beside the document, which go into the file; `pages`: on which page each heading is.
 pub fn write(document: &Document, when: Option<((u32, u32, u32), u32)>, load: Load, pages: Paged) -> Result<Written, &'static str> {
+    // The headings are counted by the lists of the file as long as these say what the document does, else by one of their own.
+    let anew = document.source.format != Format::Docx || document.source.package.is_empty() || plain(&document.styles.numbers) != plain(&document.source.styles.numbers);
+    twice(anew, |anew| written(document, when, load, pages, anew))
+}
+
+fn written(document: &Document, when: Option<((u32, u32, u32), u32)>, load: Load, pages: Paged, anew: bool) -> Result<Written, &'static str> {
     let ours = document.source.format == Format::Docx && !document.source.package.is_empty() && document.source.ahead.len() == 1 + PARTS;
     let old = if ours { Some(Files::open(&document.source.package, LARGEST, "the file it was read from is damaged")?) } else { None };
     let mut texts = match &old { Some(old) => Texts::beside(old, &document.source.text, &document.source.ahead[2..])?, None => Texts::blank() };
@@ -115,7 +126,32 @@ pub fn write(document: &Document, when: Option<((u32, u32, u32), u32)>, load: Lo
     let text = if ours { document.source.text.as_str() } else { "" };
     let mut styles = Styles::with(&texts.styles, blank::STYLES, text, &Puts::new(), &texts.letters);
     let names = if ours { document.source.named.clone() } else { styles.standard() };
-    let mut book = styles.book();
+    // With what is said in some of them, which the file gets if it has them not.
+    let said = |texts: &Texts, styles: &Styles, puts: &Puts| {
+        let more: String = core::iter::once(&styles.usual).chain(names.iter().filter(|name| puts.contains_key(*name) && **name != styles.usual)).filter_map(|name| styles.offers.get(&(Family::Paragraph, name.clone()))).map(String::as_str).collect();
+        looks::restyled(&added(sheet(&texts.styles), "w:styles", "", &more), puts)
+    };
+    // The list of the headings, if they get one of their own; their styles are of it.
+    let rules = plain(&document.styles.numbers);
+    let (mut numbers, mut lists, mut ranks) = (around.numbers.clone(), [String::new(), String::new()], Ranks { places: if anew { Default::default() } else { document.source.places }, anew });
+    if anew {
+        if rules.iter().any(Option::is_some) {
+            let [scheme, list] = [numbers.schemes.iter().map(|scheme| scheme.id).max(), numbers.lists.iter().map(|list| list.id).max()].map(|last| last.map_or(1, |last| last.saturating_add(1)));
+            lists = numbering::headed([scheme, list], &rules, &names[HEADING..HEADING + LEVELS]);
+            let new = numbering::read(&lists.concat());
+            numbers.schemes.extend(new.schemes);
+            numbers.lists.extend(new.lists);
+            ranks.places = core::array::from_fn(|level| rules[level].map(|_| (list, level)));
+        }
+        let mut puts: Puts = (0..LEVELS).filter_map(|level| { let name = &names[HEADING + level]; let is = ranks.places[level]; (!name.is_empty() && is != ranks::styled(&styles, &numbers, name)).then(|| (name.clone(), Put { place: Some(is), ..Put::default() })) }).collect();
+        // The title of a list of contents is no heading, whatever its style is made of.
+        if let Some(name) = styles.named(Family::Paragraph, "toc heading").filter(|name| lists[0] != "" && styles.made(name, &names[HEADING..HEADING + LEVELS])) { puts.entry(name.into()).or_insert(Put { place: Some(None), ..Put::default() }); }
+        if !puts.is_empty() {
+            texts.styles = said(&texts, &styles, &puts);
+            styles = Styles::with(&texts.styles, blank::STYLES, text, &puts, &texts.letters);
+        }
+    }
+    let mut book = styles.book(&numbers);
     let mut used = used(document, |raw| styles.of(raw));
     let others = ["footnote text", "endnote text", "annotation text", "header", "footer"].map(|name| (name, Stands::Aside));
     for (name, stands) in others.into_iter().chain([("list paragraph", Stands::Listed)]) { if let Some(name) = styles.named(Family::Paragraph, name) { used.entry(name.into()).or_insert(stands); } }
@@ -123,14 +159,14 @@ pub fn write(document: &Document, when: Option<((u32, u32, u32), u32)>, load: Lo
     let was = book.table(&names);
     let puts = book.plan(&names, &used, &was, &document.styles);
     if !puts.is_empty() {
-        let more: String = core::iter::once(&styles.usual).chain(names.iter().filter(|name| puts.contains_key(*name) && **name != styles.usual)).filter_map(|name| styles.offers.get(&(Family::Paragraph, name.clone()))).map(String::as_str).collect();
-        texts.styles = looks::restyled(&added(sheet(&texts.styles), "w:styles", "", &more), &puts);
+        texts.styles = said(&texts, &styles, &puts);
         styles = Styles::with(&texts.styles, blank::STYLES, text, &puts, &texts.letters);
-        book = styles.book();
+        book = styles.book(&numbers);
     }
     // As the file has the kinds now: what a paragraph says beside them is said there.
-    let table = book.table(&names);
+    let table = Looks { numbers: rules, ..book.table(&names) };
     fitted.document.styles = table;
+    for paragraph in &mut fitted.document.paragraphs { if table.number(sort(paragraph)).is_none() { paragraph.own.number = None; } }
     let letters = book.typefaces(&names);
     // The comments, and the document as it is to be read again.
     let sheets = [(Family::Paragraph, "annotation text"), (Family::Words, "annotation reference")].map(|(family, name)| (family, styles.named(family, name).map_or(String::new(), String::from)));
@@ -140,11 +176,19 @@ pub fn write(document: &Document, when: Option<((u32, u32, u32), u32)>, load: Lo
     let own = (!fitted.told.is_empty()).then(|| fitted.wanted());
     let wanted = own.as_ref().unwrap_or(&fitted.document);
     let mut groups = groups(&fitted, ours);
+    // A block whose heading is to be counted otherwise does not stay as it is.
+    if anew {
+        let of = &fitted.document;
+        for group in groups.iter_mut().filter(|group| group.way == Way::Raw && matches!(group.of, Story::Body)) {
+            let stays = |p: &Paragraph| ranks.of(p).has(&numbers, styles.dress(match of.get(p.face) { Some(Thing::Style(raw)) => raw, _ => "" }, &numbers).place);
+            if !of.paragraphs[group.range.clone()].iter().all(stays) { group.way = Way::Kept; }
+        }
+    }
     // The lists whose numbers are said anew.
     let mut fresh: BTreeSet<Id> = BTreeSet::new();
     let (mut tries, mut before) = (0, None);
-    let (content, mut parts, mut leads, styled, numbered, shifted, lost) = loop {
-        let mut writer = Writer { document, texts: &texts, series: &series, of: &fitted, styles: &styles, numbers: around.numbers.clone(), leads: leads.clone(), sizes, put: &pictures, fresh: &fresh, marks: &marks, names: &names, letters: &letters, table: &table, book: &book, moved: BTreeMap::new(), known: BTreeMap::new(), grounds: BTreeMap::new(), part: 0, way: Way::Kept, beside: around.out, out: String::new(), needed: sheets.clone(), schemes: BTreeMap::new(), bullets: BTreeMap::new(), nums: BTreeMap::new(), scheme: String::new(), num: String::new(), lefts: BTreeMap::new(), noted: BTreeMap::new(), taken: BTreeSet::new(), frames: BTreeMap::new(), looks: BTreeMap::new(), pictures: 0, turns: 0, listing: Vec::new() };
+    let (content, mut parts, mut leads, styled, numbered, shifted, counted, lost) = loop {
+        let mut writer = Writer { document, texts: &texts, series: &series, of: &fitted, styles: &styles, ranks, numbers: numbers.clone(), leads: leads.clone(), sizes, put: &pictures, fresh: &fresh, marks: &marks, names: &names, letters: &letters, table: &table, book: &book, moved: BTreeMap::new(), known: BTreeMap::new(), grounds: BTreeMap::new(), part: 0, way: Way::Kept, beside: around.out, out: String::new(), needed: sheets.clone(), schemes: BTreeMap::new(), bullets: BTreeMap::new(), nums: BTreeMap::new(), scheme: lists[0].clone(), num: lists[1].clone(), lefts: BTreeMap::new(), noted: BTreeMap::new(), taken: BTreeSet::new(), frames: BTreeMap::new(), looks: BTreeMap::new(), pictures: 0, turns: 0, listing: Vec::new() };
         // A text nobody changed is the file's own as a whole.
         let same = ours && document.paper == document.source.paper && groups.iter().all(|group| group.way == Way::Raw) && {
             // Notes stand in the document in the order of their signs.
@@ -159,7 +203,8 @@ pub fn write(document: &Document, when: Option<((u32, u32, u32), u32)>, load: Lo
         let columns = section::columns(&content[parts[0].clone()]);
         let again = parsed(content, &parts, &now).map(|mut again| {
             gathered(&mut again, remarks::told(&remarks), |_, kept| remarks::sign(kept));
-            again.styles = table;
+            again.styles = Looks { numbers: Default::default(), ..table };
+            ranks::read(&mut again, &now.styles, &now.numbers, &names, rules.map(|rule| rule.is_some()));
             single(&mut again, &[], (&book, &names), |raw| now.styles.stood(raw, &now.numbers), |_, raw| now.styles.words(raw));
             again
         });
@@ -169,9 +214,10 @@ pub fn write(document: &Document, when: Option<((u32, u32, u32), u32)>, load: Lo
         let other_one = (ends || !moved.is_empty()).then(|| { let mut one = wanted.clone(); for (at, left) in &moved { one.paragraphs[*at].own.left = Some(*left); } if ends { uncolumned(&mut one); } one });
         let wanted = other_one.as_ref().unwrap_or(wanted);
         let unlike = match &again { Ok(again) => wanted.unlike(again), Err(_) => alloc::vec![usize::MAX] };
+        let counted = again.as_ref().is_ok_and(|again| again.styles.numbers == rules);
         let content = again.map(|again| again.source.text);
-        let Some(&at) = unlike.first() else { break (content?, parts, leads, styled, numbered, !moved.is_empty(), None) };
-        if tries > TRIES + 1 { break (content?, parts, leads, styled, numbered, !moved.is_empty(), Some(at)); }
+        let Some(&at) = unlike.first() else { break (content?, parts, leads, styled, numbered, !moved.is_empty(), counted, None) };
+        if tries > TRIES + 1 { break (content?, parts, leads, styled, numbered, !moved.is_empty(), counted, Some(at)); }
         tries += 1;
         let mut better = false;
         if tries <= TRIES { for at in unlike { better |= other(&fitted, &mut groups, &mut fresh, at); } }
@@ -189,6 +235,7 @@ pub fn write(document: &Document, when: Option<((u32, u32, u32), u32)>, load: Lo
         for paragraph in &fitted.document.paragraphs { fresh.extend(paragraph.within.iter().filter_map(|frame| if let Frame::Item(item) = frame { Some(item.list) } else { None })); }
     };
     let mut left = fitted.left;
+    if !counted { leave(&mut left, UNCOUNTED); }
     if shifted { leave(&mut left, "indents as wide as those of the list before them, now a millimetre wider"); }
     if texts.all.iter().any(|name| program(name)) { leave(&mut left, "programs of its own"); }
     if parts.iter().any(|part| part.len() > LARGEST) { leave(&mut left, LONG); }
@@ -201,7 +248,7 @@ pub fn write(document: &Document, when: Option<((u32, u32, u32), u32)>, load: Lo
     if ours && captions::outdated(&document.source.text, &content) { leave(&mut left, REFERRED); }
     // Where that paragraph is in the document itself, which has its notes elsewhere.
     let lost = lost.map(|at| { let words = fitted.document.paragraphs.get(at).map_or("", |p| p.text()); document.paragraphs.iter().position(|p| p.text() == words).unwrap_or(0) });
-    let is = if puts.is_empty() { was } else { Styles::with(&styled, blank::STYLES, text, &Puts::new(), &texts.letters).book().table(&names) };
+    let is = if puts.is_empty() { was } else { Styles::with(&styled, blank::STYLES, text, &Puts::new(), &texts.letters).book(&numbering::read(&numbered)).table(&names) };
     if !same(&is, &document.styles) { leave(&mut left, UNSTYLED); }
     let (content, even, gone) = ends.told(content, &mut parts, &texts, &mut leads);
     let settings = texts.told(document.recording, document.styles.step, even);
@@ -288,6 +335,8 @@ struct Writer<'a> {
     series: &'a Series,
     of: &'a Fitted,
     styles: &'a Styles,
+    /// How its headings are counted.
+    ranks: Ranks,
     /// The file's lists, and those that were added.
     numbers: Numbers,
     leads: Leads,
@@ -575,14 +624,14 @@ impl<'a> Writer<'a> {
         let open = before.map_or(Vec::new(), items);
         let begins = mine.last().is_some_and(|item| !open.iter().any(|other| other.item == item.item));
         let code = here.kind == Kind::Code;
-        let mut want = Want { kind: here.kind, quote, align: usual::aligned(here), page: here.page, stand: Place::of(self.table, &of.document.paragraphs, &[], at), own: allowed(here, here.own), room: false, list: None, under: None, apart: Vec::new(), beside: None, empty: here.rich.text.is_empty(), within: place };
+        let mut want = Want { kind: here.kind, quote, align: usual::aligned(here), page: here.page, stand: Place::of(self.table, &of.document.paragraphs, &[], at), own: allowed(here, here.own), room: false, list: None, rank: Rank::Kept, under: None, apart: Vec::new(), beside: None, empty: here.rich.text.is_empty(), within: place };
         // Another program's text beside it says where this one ends.
         if let Some(next) = of.document.paragraphs.get(at + 1).filter(|_| code) { if next.kind == Kind::Code && !next.page && next.within.len() == here.within.len() && shared(&next.within, &here.within) == here.within.len() { want.room = true; } }
         let face = self.face(here.face);
         if let Some(item) = mine.last() {
             let level = mine.len() - 1;
             if begins { want.beside = open.iter().filter(|other| !mine.iter().any(|item| item.list == other.list)).filter_map(|item| self.lefts.get(&item.item).copied()).min(); want.list = Some(self.list(item, level)); } else { want.under = Some(self.lefts.get(&item.item).copied().unwrap_or(0)); }
-        } else { want.apart = open.iter().filter_map(|item| self.lefts.get(&item.item).copied()).collect(); }
+        } else { want.apart = open.iter().filter_map(|item| self.lefts.get(&item.item).copied()).collect(); want.rank = self.ranks.of(here); }
         let framed = self.framed(face, &want, here.face == 0 || self.way == Way::Strict);
         if !want.apart.is_empty() && want.list.is_none() {
             let left = |of: Says| of.over(usual::unsaid(self.table, here)).left;
@@ -732,6 +781,11 @@ impl<'a> Writer<'a> {
                 if now.list.is_some() || now.counted && want.under.is_some() { put(own, "w:numPr", &PARAGRAPH, "<w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"0\"/></w:numPr>".into()); }
             }
             _ => {}
+        }
+        if want.rank != Rank::Kept {
+            let has = |writer: &Self, own: &Said| want.rank.has(&writer.numbers, dress(writer, own).place);
+            if !has(self, own) { drop(own, &["w:numPr"]); }
+            if !has(self, own) { looks::placed(own, if let Rank::At(place) = want.rank { Some(place) } else { None }); }
         }
         // Where its words begin.
         now = dress(self, own);

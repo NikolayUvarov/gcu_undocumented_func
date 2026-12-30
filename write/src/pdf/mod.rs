@@ -81,7 +81,8 @@ impl<'a> Paper<'a> {
         let mut set = Setting::new(document, Sheet::of(&document.paper), &size).roomed(&mut fonts);
         let load = |from: &str| document.source.picture(from, usize::MAX).or_else(|| (self.load)(from, usize::MAX));
         let places = places(document);
-        let heads: Vec<(u8, String, usize)> = document.paragraphs.iter().enumerate().filter(|(_, p)| crate::ends::of(p).is_none()).filter_map(|(nth, p)| match p.kind { Kind::Heading(level) => Some((level, crate::clip::words(document, p).replace('\n', " "), nth)), _ => None }).filter(|head| !head.1.trim().is_empty()).collect();
+        let number = |nth: usize, words: String| match set.numbers.head(nth) { Some(number) if !words.trim().is_empty() => crate::headings::before(number, &words), _ => words };
+        let heads: Vec<(u8, String, usize)> = document.paragraphs.iter().enumerate().filter(|(_, p)| crate::ends::of(p).is_none()).filter_map(|(nth, p)| match p.kind { Kind::Heading(level) => Some((level, number(nth, crate::clip::words(document, p).replace('\n', " ")), nth)), _ => None }).filter(|head| !head.1.trim().is_empty()).collect();
         let wanted: BTreeSet<usize> = places.values().copied().chain(heads.iter().map(|head| head.2)).collect();
         // How many pages there are is said on the first one only when all were made once before, and so is on which of them a heading is.
         let mut pages = None;

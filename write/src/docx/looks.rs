@@ -16,7 +16,7 @@ use mind::xml::{local, Event, Reader, Tag};
 /// The fonts of a new file for each sort of letters: every system has them, or others of the same widths.
 pub const FONTS: [&str; 3] = ["Times New Roman", "Arial", "Courier New"];
 /// What is so where the file says nothing (ECMA-376-1, 17.7.5).
-pub fn ground() -> Own { Own { says: Says { font: Some(Font::Serif), size: Some(200), bold: Some(false), italic: Some(false), colour: Some([0; 3]), align: Some(Align::Left), above: Some(0), below: Some(0), line: Some(Line::Part(100)), left: Some(0), right: Some(0), first: Some(0), page: Some(false) }, part: None, typeface: Some(FONTS[0].into()) } }
+pub fn ground() -> Own { Own { says: Says { font: Some(Font::Serif), size: Some(200), bold: Some(false), italic: Some(false), colour: Some([0; 3]), align: Some(Align::Left), above: Some(0), below: Some(0), line: Some(Line::Part(100)), left: Some(0), right: Some(0), first: Some(0), page: Some(false), number: None }, part: None, typeface: Some(FONTS[0].into()) } }
 /// The room that a program chooses itself (`w:beforeAutospacing`), as Word does.
 const ITSELF: u16 = 280;
 
@@ -157,6 +157,7 @@ fn styled(whole: &str, more: &Put) -> String {
     let of = |style: &Said, name: &str| told(style.iter().find(|(other, _)| other == name).map_or("", |(_, whole)| inside(whole)));
     let (mut block, mut words) = (of(&style, "w:pPr"), of(&style, "w:rPr"));
     said_of(&mut block, says);
+    if let Some(place) = more.place { placed(&mut block, place); }
     if let Some(bold) = says.bold { for name in ["w:b", "w:bCs"] { switch(&mut words, &WORDS, name, bold); } }
     if let Some(italic) = says.italic { for name in ["w:i", "w:iCs"] { switch(&mut words, &WORDS, name, italic); } }
     if says.font.is_some() {
@@ -171,6 +172,9 @@ fn styled(whole: &str, more: &Put) -> String {
 }
 
 fn switch(of: &mut Said, order: &[&str], name: &str, on: bool) { put(of, name, order, format!("<{name}{}/>", if on { "" } else { " w:val=\"0\"" })); }
+
+/// The list a paragraph is of, and the level; or that it is of none.
+pub fn placed(block: &mut Said, place: Option<(u32, usize)>) { let (list, level) = place.unwrap_or_default(); put(block, "w:numPr", &PARAGRAPH, format!("<w:numPr><w:ilvl w:val=\"{level}\"/><w:numId w:val=\"{list}\"/></w:numPr>")); }
 
 /// Room, lines, indents and sides said in a `w:pPr`, and whether it begins a page.
 pub fn said_of(block: &mut Said, says: &Says) {

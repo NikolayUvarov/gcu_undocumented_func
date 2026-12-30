@@ -5,6 +5,7 @@ pub mod contents;
 mod fitting;
 pub mod looks;
 pub mod own;
+pub mod ranks;
 pub mod xml;
 
 pub use fitting::{beginning, ending, fitted, fitted_beside, heads, uncolumned, without, Fitted};

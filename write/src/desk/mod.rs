@@ -181,6 +181,8 @@ impl Desk {
         // A list whose numbers have more figures now is set anew from its beginning.
         let wider = self.known.numbers.otherwise(&known.numbers);
         if !wider.is_empty() { first = document.paragraphs[..first].iter().position(|p| p.within.iter().any(|frame| matches!(frame, Frame::Item(item) if wider.contains(&item.list)))).unwrap_or(first); }
+        // So is the text from the first heading on that has another number.
+        if let Some(head) = self.known.numbers.apart(&known.numbers) { first = first.min(head); }
         // A list of contents is made anew if its headings are others now; what is seen of the text stays where it is.
         let lists = if !known.contents.any() { None } else if !self.known.contents.any() { Some(0) } else { known.contents.places.first().copied().filter(|_| !known.contents.same(&self.known.contents)) };
         let listed = lists.filter(|&list| list < first);

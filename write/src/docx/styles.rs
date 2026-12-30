@@ -148,7 +148,7 @@ pub struct Dress {
 pub enum Family { Paragraph, Words, Other }
 
 #[derive(Clone, Default)]
-struct Style { name: String, based: String, set: Set, words: Words, own: Own, tabs: Tabs, kind: Kind, quote: bool, /** What its words look like, with those it is based on. */ look: Says, hidden: Option<bool>, link: bool }
+struct Style { name: String, based: String, set: Set, /** It says itself which list it is of, or which level of one. */ counts: bool, words: Words, own: Own, tabs: Tabs, kind: Kind, quote: bool, /** What its words look like, with those it is based on. */ look: Says, hidden: Option<bool>, link: bool }
 
 #[derive(Default)]
 pub struct Styles {
@@ -239,7 +239,7 @@ impl Styles {
         let (mut style, mut block, mut words) = (Style::default(), "", "");
         for (name, whole) in children(whole) {
             let val = || first(whole).map_or(String::new(), |tag| owned(&tag, "val"));
-            match name { "w:name" => style.name = val().to_lowercase(), "w:basedOn" => style.based = val(), "w:pPr" => { block = inside(whole); style.set = Set::of(block).0; } "w:rPr" => { words = inside(whole); style.words = Words::of(words, &self.letters); } _ => {} }
+            match name { "w:name" => style.name = val().to_lowercase(), "w:basedOn" => style.based = val(), "w:pPr" => { block = inside(whole); style.set = Set::of(block).0; style.counts = (style.set.list, style.set.level) != (None, None); } "w:rPr" => { words = inside(whole); style.words = Words::of(words, &self.letters); } _ => {} }
         }
         if family == Family::Paragraph { style.own = looks::own(block, words); looks::stops(block, &mut style.tabs); }
         if family == Family::Paragraph && matches!(said(tag, "default"), Some("1" | "true" | "on")) { self.usual = id.clone(); }
@@ -320,7 +320,47 @@ impl Styles {
         let (set, _) = Set::of(raw);
         let (name, _) = self.of(raw);
         let words = children(raw).into_iter().find(|(name, _)| *name == "w:rPr").map_or("", |(_, whole)| inside(whole));
-        Stood { own: looks::own(raw, words), close: set.close.or(self.get(Family::Paragraph, &name).and_then(|style| style.set.close)).unwrap_or(false), stops: { let mut tabs = self.tabs(&name); looks::stops(raw, &mut tabs); looks::stand(&tabs) }, counted: Counted::Text(looks::tenths(self.dress(raw, numbers).left as f32)), name }
+        let mut own = looks::own(raw, words);
+        let dress = self.dress(raw, numbers);
+        if matches!(dress.kind, Kind::Heading(_)) && (set.list, set.level) != (None, None) {
+            // What its own list says of where it begins is over what its style says; without a list nothing is left of that.
+            let by = level(dress.place, numbers);
+            let (style, shown) = (self.indents(&name), self.begins(&name, numbers));
+            let [left, first] = core::array::from_fn(|nth| Some(if set.list.is_some() { by[nth].or(style[nth]) } else { style[nth].or(by[nth]) }).filter(|is| *is != shown[nth]).map(Option::unwrap_or_default));
+            (own.says.left, own.says.first) = (own.says.left.or(left), own.says.first.or(first));
+        }
+        Stood { own, close: set.close.or(self.get(Family::Paragraph, &name).and_then(|style| style.set.close)).unwrap_or(false), stops: { let mut tabs = self.tabs(&name); looks::stops(raw, &mut tabs); looks::stand(&tabs) }, counted: Counted::Text(looks::tenths(dress.left as f32)), name }
+    }
+    // How far in a style says its lines stand, and how much further the first one, with those it is based on.
+    fn indents(&self, name: &str) -> [Option<i16>; 2] {
+        let mut next = self.get(Family::Paragraph, name);
+        let chain = core::iter::from_fn(|| { let style = next?; next = self.get(Family::Paragraph, &style.based).filter(|_| !style.based.is_empty()); Some(style.own.says) }).take(BASED);
+        chain.fold([None; 2], |[left, first], says| [left.or(says.left), first.or(says.first)])
+    }
+    // What the list says of it that a style of headings names itself: nothing if it is of none.
+    fn listed(&self, name: &str, style: &Style, numbers: &Numbers) -> Option<[Option<i16>; 2]> {
+        if !style.counts || !matches!(style.kind, Kind::Heading(_)) { return None; }
+        let list = style.set.list?;
+        Some(level((list > 0).then(|| (list, style.set.level.or_else(|| numbers.level_of(list, name)).unwrap_or(0))), numbers))
+    }
+    // How far in a style has its lines, with what those lists say: that is over what the styles say that it is based on.
+    fn begins(&self, name: &str, numbers: &Numbers) -> [Option<i16>; 2] {
+        let (mut next, mut out, mut open) = (Some(String::from(name)), [None; 2], true);
+        for _ in 0..BASED {
+            let Some((name, style)) = next.take().and_then(|name| { let style = self.get(Family::Paragraph, &name)?; Some((name, style)) }) else { break };
+            let by = self.listed(&name, style, numbers).filter(|_| open);
+            // One that is of no list has nothing of the lists behind it.
+            open &= by.is_none() || style.set.list != Some(0);
+            let [left, first] = by.unwrap_or_default();
+            out = [out[0].or(style.own.says.left).or(left), out[1].or(style.own.says.first).or(first)];
+            next = Some(style.based.clone()).filter(|based| !based.is_empty());
+        }
+        out
+    }
+    /// Whether a style is made of one of these.
+    pub fn made(&self, name: &str, of: &[String]) -> bool {
+        let mut next = self.get(Family::Paragraph, name);
+        core::iter::from_fn(|| { let style = next?; next = self.get(Family::Paragraph, &style.based).filter(|_| !style.based.is_empty()); Some(&style.based) }).take(BASED).any(|based| !based.is_empty() && of.contains(based))
     }
     /// The stops of a style, with those it is based on.
     pub fn tabs(&self, name: &str) -> Tabs {
@@ -333,9 +373,17 @@ impl Styles {
         core::array::from_fn(|sort| match sort { BODY => self.usual.clone(), sort => self.named(Family::Paragraph, &called(sort)).unwrap_or("").into() })
     }
     /// How they make the kinds of paragraphs look.
-    pub fn book(&self) -> Book {
+    pub fn book(&self, numbers: &Numbers) -> Book {
         let known = |own: &Own| { let mut own = own.clone(); own.says.font = own.typeface.as_ref().map(|font| self.letters.of(font)); own };
-        let all = self.all.iter().filter(|((family, _), _)| *family == Family::Paragraph).map(|((_, id), style)| (id.clone(), One { base: style.based.clone(), own: known(&style.own), sort: sort(style) })).collect();
+        let listed = |id: &str, style: &Style| {
+            let mut own = known(&style.own);
+            if let Some([left, first]) = self.listed(id, style, numbers) {
+                let [left, first] = if style.set.list == Some(0) { self.begins(id, numbers).map(|n| Some(n.unwrap_or(0))) } else { [left, first] };
+                (own.says.left, own.says.first) = (own.says.left.or(left), own.says.first.or(first));
+            }
+            own
+        };
+        let all = self.all.iter().filter(|((family, _), _)| *family == Family::Paragraph).map(|((_, id), style)| (id.clone(), One { base: style.based.clone(), own: listed(id, style), sort: sort(style) })).collect();
         Book { all, ground: known(&self.ground), letters: looks::FONTS, lines: false }
     }
 
@@ -355,6 +403,9 @@ impl Styles {
 fn sort(style: &Style) -> Option<usize> { match (style.kind, style.quote) { (Kind::Body, true) => Some(QUOTE), (Kind::Body, _) => Some(BODY), (Kind::Title, _) => Some(TITLE), (Kind::Caption, _) => Some(CAPTION), (Kind::Heading(level), _) => Some(HEADING + usize::from(level) - 1), (Kind::Code, _) => Some(CODES), _ => None } }
 /// The name of the style of a kind, in the files of every language.
 pub fn called(sort: usize) -> String { match sort { TITLE => "title".into(), CAPTION => "caption".into(), QUOTE => "quote".into(), CODES => "html preformatted".into(), BODY => String::new(), sort => format!("heading {}", sort + 1 - HEADING) } }
+
+// How far in a level of a list has its lines, and how much further the first one.
+fn level(place: Option<(u32, usize)>, numbers: &Numbers) -> [Option<i16>; 2] { place.and_then(|(list, level)| numbers.level(list, level)).map_or([None; 2], |level| [level.left, level.first].map(|n| n.map(|n| looks::tenths(n as f32)))) }
 
 /// Whether a level puts a sign before its paragraphs, and whether that is a number.
 pub fn signed(level: &Level) -> bool { !level.text.trim().is_empty() }

@@ -8,7 +8,7 @@ use super::tags::{spoken, value, Name, Tag, Token, Tokens};
 use crate::doc::*;
 use crate::editing::{weight, ROOM};
 use crate::attributes::{spread, Attributes};
-use crate::hypertext::{harmless, standing, NUMBER, STANDS};
+use crate::hypertext::{harmless, standing, HEAD, NUMBER, STANDS};
 use crate::office;
 use crate::pictures::{self, Wide};
 use crate::stops::Stops;
@@ -690,8 +690,8 @@ impl<'a> Walk<'a> {
             _ => {}
         }
         it.white = says.white;
-        // The lines of a list of contents are made from the headings.
-        it.hidden = number.is_some() || self.exact && name == "nav" || matches!(role, Role::Hidden(_)) || says.hidden == Some(true) || tag.has("hidden") && says.hidden != Some(false) || name == "dialog" && !tag.has("open") || tag.is("class", &["sr-only", "visually-hidden", "visuallyhidden", "screen-reader-text"]);
+        // The lines of a list of contents are made from the headings, and so are their numbers.
+        it.hidden = number.is_some() || self.exact && name == "span" && tag.has(HEAD) || self.exact && name == "nav" || matches!(role, Role::Hidden(_)) || says.hidden == Some(true) || tag.has("hidden") && says.hidden != Some(false) || name == "dialog" && !tag.has("open") || tag.is("class", &["sr-only", "visually-hidden", "visuallyhidden", "screen-reader-text"]);
         if name == "a" { if let Some(to) = tag.get("href") { if let Some(to) = self.address(&to).filter(|to| harmless(to)) {
             let id = self.document.thing(Thing::Link { to, title: tag.get("title").map(words_of).unwrap_or_default() });
             if tag.is("role", &["doc-noteref"]) || tag.is("epub:type", &["noteref"]) || tag.is("class", &["footnote-ref", "footnote-reference", "noteref"]) || tag.has("data-footnote-ref") { self.leading.insert(id); }

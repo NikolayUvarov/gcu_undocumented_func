@@ -137,17 +137,17 @@ fn within(set: &Setting, nth: usize, place: &Place, most: usize) -> Inner {
 /// What of a paragraph's kind is not on paper.
 pub fn unseen(paragraph: &Paragraph) -> bool { matches!(paragraph.kind, Kind::Html | Kind::Matter | Kind::Kept) }
 
-/// Whether a paragraph's first line can begin elsewhere than the others: neither a picture among its words nor what is in the middle does.
-pub fn leads(document: &Document, paragraph: &Paragraph, align: Align) -> bool {
+/// Whether a paragraph's first line can begin elsewhere than the others: a picture among its words does not.
+pub fn leads(document: &Document, paragraph: &Paragraph) -> bool {
     let picture = paragraph.rich.runs.first().is_some_and(|run| matches!(document.get(run.look.object), Some(Thing::Image { align, .. }) if !align.edge()));
-    !picture && paragraph.kind != Kind::Code && !matches!(align, Align::Centre | Align::Right)
+    !picture && paragraph.kind != Kind::Code
 }
 
 /// How far a paragraph is set in: from the left, the right, and its first line.
-fn set_in(set: &Setting, paragraph: &Paragraph, align: Align) -> [i32; 3] {
+fn set_in(set: &Setting, paragraph: &Paragraph) -> [i32; 3] {
     let stands = usual::stands(&set.document.styles, paragraph);
     let [left, right, first] = [stands.left, stands.right, stands.first].map(|tenths| long(tenths.unwrap_or(0).into()));
-    [left, right, if leads(set.document, paragraph, align) { first.max(-left) } else { 0 }]
+    [left, right, if leads(set.document, paragraph) { first.max(-left) } else { 0 }]
 }
 
 impl Flow {
@@ -320,7 +320,7 @@ impl Flow {
             return;
         }
         let align = [paragraph.align, self.place.align].into_iter().find(|align| *align != Align::Own).unwrap_or(style.align);
-        let [left, right, first] = set_in(set, paragraph, align);
+        let [left, right, first] = set_in(set, paragraph);
         // Set in farther than there is room for, it has the last of that.
         let left = left.min((wide - 12 * POINT).max(0));
         let room = Stand { x, wide, left, right, first };
@@ -360,7 +360,7 @@ impl Flow {
         let Inner { x, wide, sides, .. } = { let inner = inner(set, nth, &self.place); self.space(set, nth, 0, &inner); inner };
         self.before = Some((nth, twips(contents::BELOW), false));
         let one = &set.contents.heads[head];
-        let line = Paragraph { rich: Rich::plain(&one.words), ..body };
+        let line = Paragraph { rich: Rich::plain(&one.line()), ..body };
         let left = long(i32::from(one.level - 1) * contents::STEP).min((wide - 12 * POINT).max(0));
         // In a narrow place the words have half of it at the least.
         let right = long(contents::APART).min((wide - left) / 2);
@@ -400,7 +400,7 @@ pub fn widths(set: &Setting, place: &Place, fonts: &mut Fonts) -> (i32, i32) {
             at += 1;
             if unseen(paragraph) { continue; }
             let text = Text::new(set, at - 1, place.small, inner.wide);
-            let [left, right, first] = set_in(set, paragraph, paragraph.align);
+            let [left, right, first] = set_in(set, paragraph);
             let own = text.widths(set, [left, first.max(-left)], fonts);
             let more = left + right + first.max(0);
             if paragraph.kind == Kind::Code { (own.0.min(own.1) + 2 * PAD, own.1 + 2 * PAD) } else { (own.0 + more, own.1 + more) }
