@@ -2,7 +2,7 @@
 
 **Type:** defect, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-26) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-11.5, MC-12.1
 
-Part of [258](../issues/258-wysiwyg-document-editor.md); a known limit of [258-APP-0350](258-APP-0350-pictures-go-into-the-files.done).
+Part of [258](258-wysiwyg-document-editor.done); a known limit of [258-APP-0350](258-APP-0350-pictures-go-into-the-files.done).
 
 ## Problem
 
@@ -48,4 +48,4 @@ Part of [258](../issues/258-wysiwyg-document-editor.md); a known limit of [258-A
 
 ## Related
 
-- [258](../issues/258-wysiwyg-document-editor.md), [258-APP-0350](258-APP-0350-pictures-go-into-the-files.done), [258-APP-0351](258-APP-0351-pictures-go-along.done)
+- [258](258-wysiwyg-document-editor.done), [258-APP-0350](258-APP-0350-pictures-go-into-the-files.done), [258-APP-0351](258-APP-0351-pictures-go-along.done)

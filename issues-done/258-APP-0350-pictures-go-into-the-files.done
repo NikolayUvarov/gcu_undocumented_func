@@ -2,7 +2,7 @@
 
 **Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-26) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-11.5, MC-12.1
 
-Part of [258](../issues/258-wysiwyg-document-editor.md); found missing while its plan was compared with what is there (2026-12-26).
+Part of [258](258-wysiwyg-document-editor.done); found missing while its plan was compared with what is there (2026-12-26).
 
 ## Problem
 
@@ -56,4 +56,4 @@ A picture beside a document is written into an `.odt` or `.docx` file as the add
 
 ## Related
 
-- [258](../issues/258-wysiwyg-document-editor.md), [258-APP-0341](258-APP-0341-opendocument-texts-both-ways.done), [258-APP-0342](258-APP-0342-word-texts-both-ways.done)
+- [258](258-wysiwyg-document-editor.done), [258-APP-0341](258-APP-0341-opendocument-texts-both-ways.done), [258-APP-0342](258-APP-0342-word-texts-both-ways.done)

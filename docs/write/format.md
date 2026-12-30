@@ -1,6 +1,6 @@
 # The documents of `write` and their file
 
-Design page of the document editor ([258](../../issues/258-wysiwyg-document-editor.md)), written with its first part
+Design page of the document editor ([258](../../issues-done/258-wysiwyg-document-editor.done)), written with its first part
 ([258-APP-0338](../../issues-done/258-APP-0338-a-document-and-its-file.done)). It says how a document is held, what its file
 looks like, and why. What is said here is what `write/src` does and `tests/write_host.rs` checks on the host. How the program is
 used is in [docs/tools](../tools/README.md), section 4.23.

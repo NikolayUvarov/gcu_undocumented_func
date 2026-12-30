@@ -1,6 +1,6 @@
 # OpenDocument texts in `write`
 
-Design page of `.odt` files in the document editor ([258](../../issues/258-wysiwyg-document-editor.md)), written with
+Design page of `.odt` files in the document editor ([258](../../issues-done/258-wysiwyg-document-editor.done)), written with
 [258-APP-0341](../../issues-done/258-APP-0341-opendocument-texts-both-ways.done). It says how a file of another program's is read,
 changed and saved without spoiling it, and what `write` does with what it does not know. What is said here is what `write/src/odt`
 does and `tests/write_odt_host.rs` checks on the host. How the program is used is in [docs/tools](../tools/README.md),

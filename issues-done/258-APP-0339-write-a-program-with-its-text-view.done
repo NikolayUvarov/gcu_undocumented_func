@@ -2,7 +2,7 @@
 
 **Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2026-12-25) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-3.1, MC-11.5, MC-12.1, MC-12.3
 
-The second part of [258](../issues/258-wysiwyg-document-editor.md): the program `write`, on the documents and the file of [258-APP-0338](258-APP-0338-a-document-and-its-file.done).
+The second part of [258](258-wysiwyg-document-editor.done): the program `write`, on the documents and the file of [258-APP-0338](258-APP-0338-a-document-and-its-file.done).
 
 ## Problem
 
@@ -59,4 +59,4 @@ The second part of [258](../issues/258-wysiwyg-document-editor.md): the program 
 
 ## Related
 
-- [258](../issues/258-wysiwyg-document-editor.md), [258-APP-0338](258-APP-0338-a-document-and-its-file.done), [257](257-full-text-editor.done), [259-APP-0289](259-APP-0289-the-screen-of-a-spreadsheet.done)
+- [258](258-wysiwyg-document-editor.done), [258-APP-0338](258-APP-0338-a-document-and-its-file.done), [257](257-full-text-editor.done), [259-APP-0289](259-APP-0289-the-screen-of-a-spreadsheet.done)

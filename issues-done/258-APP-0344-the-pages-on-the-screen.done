@@ -2,7 +2,7 @@
 
 **Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2026-12-26) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-3.4, MC-11.3, MC-11.5, MC-11.11, MC-12.1, MC-12.3
 
-The seventh part of [258](../issues/258-wysiwyg-document-editor.md), after [258-APP-0343](258-APP-0343-pdf-with-the-fonts-in-it.done): its stage 3, the graphical view.
+The seventh part of [258](258-wysiwyg-document-editor.done), after [258-APP-0343](258-APP-0343-pdf-with-the-fonts-in-it.done): its stage 3, the graphical view.
 
 ## Problem
 
@@ -63,4 +63,4 @@ The seventh part of [258](../issues/258-wysiwyg-document-editor.md), after [258-
 
 ## Related
 
-- [258](../issues/258-wysiwyg-document-editor.md), [258-APP-0339](258-APP-0339-write-a-program-with-its-text-view.done), [258-APP-0343](258-APP-0343-pdf-with-the-fonts-in-it.done), [205-APP-0194](205-APP-0194-a-pixel-window-for-the-recorder.done), [267-APP-0281](267-APP-0281-gallery-shows-the-pictures-on-the-disk.done)
+- [258](258-wysiwyg-document-editor.done), [258-APP-0339](258-APP-0339-write-a-program-with-its-text-view.done), [258-APP-0343](258-APP-0343-pdf-with-the-fonts-in-it.done), [205-APP-0194](205-APP-0194-a-pixel-window-for-the-recorder.done), [267-APP-0281](267-APP-0281-gallery-shows-the-pictures-on-the-disk.done)

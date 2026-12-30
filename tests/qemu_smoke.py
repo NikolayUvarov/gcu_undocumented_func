@@ -15904,15 +15904,21 @@ def write_desk_check(args):
     """258-APP-0344: a document in `write` as its pages: in a window of `wm`, which begins with them, and on the screen, where
     Ctrl+P shows them. They are typed in; a press puts the cursor into the text or takes a picture, whose handle makes it
     larger; they are drawn larger and smaller; a menu over them leaves them as they were; those of a long document are counted
-    while nothing else is done, and its end is there at once."""
+    while nothing else is done, and its end is there at once. A page with one of each thing is the picture kept of it, dot by
+    dot (258-APP-0374)."""
     if not raw_tools():
         print("SKIP: write's check of its pages needs mkfs.fat and mtools", flush=True)
         return
     photo, picture = ((ROOT / "tests/data/images" / name).read_bytes() for name in ("exif.jpg", "rgba.png"))
+    everything, expected = ((ROOT / "tests/data/write" / name).read_bytes() for name in ("page.md", "page.png"))
+    expected = _decode_and_verify_png_rgba(expected, 1272, 736)[0]
+    del expected[3::4]
+    # write is lent the directory of its document alone, so the picture lies beside it here.
+    everything = everything.replace(b"../images/rgba.png", b"rgba.png")
     sheet, ground = b"\xff\xff\xff", b"\xc9\xcc\xd1"
     colours = lambda rows: {row[at:at + 3] for row in rows for at in range(0, len(row), 3)}
     with tempfile.TemporaryDirectory(prefix="smoke-write-desk-", dir=ROOT / IMAGE) as temp:
-        image, start, sectors = raw_fat_image(Path(temp), extra={"data/ours.md": WRITE_LETTER, "data/pic.png": picture, "data/photo.jpg": photo, "data/long.md": write_book(30)})
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/ours.md": WRITE_LETTER, "data/pic.png": picture, "data/photo.jpg": photo, "data/long.md": write_book(30), "data/write/page.md": everything, "data/write/rgba.png": picture})
         vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
         seen = Painted(vm)
         def press(keys, line=None, timeout=30):
@@ -16021,6 +16027,16 @@ def write_desk_check(args):
             # The next time they are seen at once.
             seen.asked(b"write data/ours.md\n", "VIEW=PAGES ZOOM=100 PAGE=1/2")
             vm.send_bytes(b"\x1b[21~")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+            time.sleep(.1); vm.collect(); vm.output = ""
+            # A page with one of each thing there is, as tests/write_desk_host.rs drew it: every dot. The arrow is above it.
+            vm.tablet_at(4, 2)
+            seen.asked(b"write data/write/page.md\n", "VIEW=PAGES ZOOM=100 PAGE=1/1")
+            time.sleep(.5)
+            vm.keep("write-desk-page", vm.screenshot())
+            others = [(at % 1272, at // 1272) for at, dot in enumerate(zip(*[iter(b"".join(page()))] * 3)) if bytes(dot) != expected[at * 3:at * 3 + 3]]
+            assert not others, f"{len(others)} dots are not as in tests/data/write/page.png: x {min(others)[0]} to {max(others)[0]}, y {min(y for _, y in others)} to {max(y for _, y in others)}"
+            vm.send_bytes(b"\x1b[21~")
             vm.expect("EXITED. SHELL RESUMED.")
         finally:
             vm.close()
@@ -16029,7 +16045,7 @@ def write_desk_check(args):
         text = subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", "::/data/ours.md"], env=MTOOLS_ENV, check=True, capture_output=True).stdout.decode()
         width = re.search(r"\(pic\.png\)\{width=(\d+)%\}", text)
         assert width and 25 <= int(width[1]) <= 28, text
-    print(f"PASS: write's pages (258-APP-0344): a letter as its sheets in a window of wm and on the screen, typed in; the picture made {width[1]} % of the text's width by its handle; {count[1]} pages of a long one counted, its end seen in {at_end:.1f} s", flush=True)
+    print(f"PASS: write's pages (258-APP-0344): a letter as its sheets in a window of wm and on the screen, typed in; the picture made {width[1]} % of the text's width by its handle; {count[1]} pages of a long one counted; a page with one of each thing as its picture, dot by dot; the end of the long one seen in {at_end:.1f} s", flush=True)
 
 
 def write_spelling_check(args):

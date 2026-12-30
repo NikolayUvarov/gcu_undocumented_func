@@ -4,7 +4,7 @@
 
 ## Problem
 
-The plan of [258](../issues/258-wysiwyg-document-editor.md) has images with captions. `write` has no captions:
+The plan of [258](258-wysiwyg-document-editor.done) has images with captions. `write` has no captions:
 
 - "Figure 3" is typed by hand, and is wrong as soon as a figure is put before it.
 - The number in a caption of a `.docx` file is a field, which `write` keeps as grey words. It stays as it is when captions are put in or taken out.
@@ -63,4 +63,4 @@ What the rules are is in [docs/write/format.md](../docs/write/format.md), [docs/
 
 ## Related
 
-[258](../issues/258-wysiwyg-document-editor.md) · [258-APP-0355](258-APP-0355-how-each-kind-looks.done) (kinds of paragraphs) · [258-APP-0366](258-APP-0366-a-list-of-contents.done) (what is made of the text where it is shown)
+[258](258-wysiwyg-document-editor.done) · [258-APP-0355](258-APP-0355-how-each-kind-looks.done) (kinds of paragraphs) · [258-APP-0366](258-APP-0366-a-list-of-contents.done) (what is made of the text where it is shown)

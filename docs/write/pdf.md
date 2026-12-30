@@ -1,6 +1,6 @@
 # PDF files of `write`
 
-Design page of how the document editor ([258](../../issues/258-wysiwyg-document-editor.md)) makes a PDF file, written with
+Design page of how the document editor ([258](../../issues-done/258-wysiwyg-document-editor.done)) makes a PDF file, written with
 [258-APP-0343](../../issues-done/258-APP-0343-pdf-with-the-fonts-in-it.done). It says how a document becomes pages, what is in the
 file and what is not. What is said here is what `write/src/pages` and `write/src/pdf` do and `tests/write_pdf_host.rs` checks on the
 host. How the program is used is in [docs/tools](../tools/README.md), section 4.23.

@@ -2,7 +2,7 @@
 
 **Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2026-12-27) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-4.1, MC-11.3, MC-11.5, MC-12.1
 
-Part of [258](../issues/258-wysiwyg-document-editor.md): its plan has indents, the height of lines and room between paragraphs. [258-APP-0355](258-APP-0355-how-each-kind-looks.done) gave them to whole kinds, [258-APP-0357](258-APP-0357-letters-and-sizes-of-words.done) gave words looks of their own.
+Part of [258](258-wysiwyg-document-editor.done): its plan has indents, the height of lines and room between paragraphs. [258-APP-0355](258-APP-0355-how-each-kind-looks.done) gave them to whole kinds, [258-APP-0357](258-APP-0357-letters-and-sizes-of-words.done) gave words looks of their own.
 
 ## Problem
 

@@ -2,7 +2,7 @@
 
 **Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2026-12-25) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-3.1, MC-5.1, MC-12.1, MC-12.3
 
-The third part of [258](../issues/258-wysiwyg-document-editor.md), after the program itself ([258-APP-0339](258-APP-0339-write-a-program-with-its-text-view.done)).
+The third part of [258](258-wysiwyg-document-editor.done), after the program itself ([258-APP-0339](258-APP-0339-write-a-program-with-its-text-view.done)).
 
 ## Problem
 
@@ -55,4 +55,4 @@ The third part of [258](../issues/258-wysiwyg-document-editor.md), after the pro
 
 ## Related
 
-- [258](../issues/258-wysiwyg-document-editor.md), [258-APP-0339](258-APP-0339-write-a-program-with-its-text-view.done), [257-APP-0311](257-APP-0311-texts-not-saved-come-back.done)
+- [258](258-wysiwyg-document-editor.done), [258-APP-0339](258-APP-0339-write-a-program-with-its-text-view.done), [257-APP-0311](257-APP-0311-texts-not-saved-come-back.done)

@@ -356,7 +356,8 @@ impl Text {
                     let [up, down] = self.tall(range.start + from..range.start + cut.end);
                     let up = up.max(high);
                     // One that is wider than its room beside pictures goes below them, and a high one has the room of all its height.
-                    let wider = whole < all && until < i32::MAX && used > room;
+                    // Spread words may stand closer by a third of each space.
+                    let wider = whole < all && until < i32::MAX && (used - room) as i64 > if both { gaps * m.space as i64 / 3 } else { 0 };
                     let higher = up + down > tall && !self.notches.is_empty() && { let own = beside(&self.notches, y + gap, up + down, all); (own.0, own.1, own.2) != (y + gap, over, whole) };
                     if wider || higher {
                         if nth == 0 { if wider { lower = until - y; } else { tall = up + down; } }

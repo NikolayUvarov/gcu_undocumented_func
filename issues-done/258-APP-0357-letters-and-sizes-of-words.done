@@ -2,7 +2,7 @@
 
 **Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2026-12-27) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-4.1, MC-11.3, MC-11.5, MC-12.1
 
-Part of [258](../issues/258-wysiwyg-document-editor.md): its plan has fonts and sizes of characters. [258-APP-0355](258-APP-0355-how-each-kind-looks.done) and [258-APP-0356](258-APP-0356-styles-of-office-files.done) gave them to whole kinds of paragraphs.
+Part of [258](258-wysiwyg-document-editor.done): its plan has fonts and sizes of characters. [258-APP-0355](258-APP-0355-how-each-kind-looks.done) and [258-APP-0356](258-APP-0356-styles-of-office-files.done) gave them to whole kinds of paragraphs.
 
 ## Problem
 
@@ -66,5 +66,5 @@ What paragraphs say of their room, lines and indents is the next part, [258-APP-
 
 ## Related
 
-- [258](../issues/258-wysiwyg-document-editor.md), [258-APP-0355](258-APP-0355-how-each-kind-looks.done), [258-APP-0356](258-APP-0356-styles-of-office-files.done), [258-APP-0358](258-APP-0358-looks-of-single-paragraphs.done)
+- [258](258-wysiwyg-document-editor.done), [258-APP-0355](258-APP-0355-how-each-kind-looks.done), [258-APP-0356](258-APP-0356-styles-of-office-files.done), [258-APP-0358](258-APP-0358-looks-of-single-paragraphs.done)
 - [docs/write/format.md](../docs/write/format.md), [docs/write/docx.md](../docs/write/docx.md), [docs/write/odt.md](../docs/write/odt.md), [docs/write/pages.md](../docs/write/pages.md)

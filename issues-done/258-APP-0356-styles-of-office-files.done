@@ -2,7 +2,7 @@
 
 **Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2026-12-27) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-4.1, MC-11.3, MC-11.5, MC-12.1
 
-Part of [258](../issues/258-wysiwyg-document-editor.md): its plan has named styles, with which a document's look changes in one place. [258-APP-0355](258-APP-0355-how-each-kind-looks.done) made the table of ten kinds; office files had no part in it.
+Part of [258](258-wysiwyg-document-editor.done): its plan has named styles, with which a document's look changes in one place. [258-APP-0355](258-APP-0355-how-each-kind-looks.done) made the table of ten kinds; office files had no part in it.
 
 ## Problem
 
@@ -69,5 +69,5 @@ The looks that single paragraphs and words have of their own are the next part, 
 
 ## Related
 
-- [258](../issues/258-wysiwyg-document-editor.md), [258-APP-0341](258-APP-0341-opendocument-texts-both-ways.done), [258-APP-0342](258-APP-0342-word-texts-both-ways.done), [258-APP-0355](258-APP-0355-how-each-kind-looks.done)
+- [258](258-wysiwyg-document-editor.done), [258-APP-0341](258-APP-0341-opendocument-texts-both-ways.done), [258-APP-0342](258-APP-0342-word-texts-both-ways.done), [258-APP-0355](258-APP-0355-how-each-kind-looks.done)
 - [docs/write/docx.md](../docs/write/docx.md), [docs/write/odt.md](../docs/write/odt.md), [docs/write/format.md](../docs/write/format.md)

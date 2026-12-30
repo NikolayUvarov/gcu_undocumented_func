@@ -2,7 +2,7 @@
 
 **Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2026-12-26) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-3.4, MC-11.3, MC-11.11, MC-12.1, MC-12.3
 
-The eighth part of [258](../issues/258-wysiwyg-document-editor.md), after [258-APP-0344](258-APP-0344-the-pages-on-the-screen.done): words of a document that no dictionary has, as [257-APP-0321](257-APP-0321-spelling-of-russian-and-english.done) marks them in `edit`.
+The eighth part of [258](258-wysiwyg-document-editor.done), after [258-APP-0344](258-APP-0344-the-pages-on-the-screen.done): words of a document that no dictionary has, as [257-APP-0321](257-APP-0321-spelling-of-russian-and-english.done) marks them in `edit`.
 
 ## Problem
 
@@ -59,4 +59,4 @@ The eighth part of [258](../issues/258-wysiwyg-document-editor.md), after [258-A
 
 ## Related
 
-- [258](../issues/258-wysiwyg-document-editor.md), [257-APP-0321](257-APP-0321-spelling-of-russian-and-english.done), [258-APP-0344](258-APP-0344-the-pages-on-the-screen.done), [knowledge/56](../knowledge/56-spelling-dictionaries.md)
+- [258](258-wysiwyg-document-editor.done), [257-APP-0321](257-APP-0321-spelling-of-russian-and-english.done), [258-APP-0344](258-APP-0344-the-pages-on-the-screen.done), [knowledge/56](../knowledge/56-spelling-dictionaries.md)

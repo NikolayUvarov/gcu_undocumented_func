@@ -2,7 +2,7 @@
 
 **Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2026-12-26) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-3.4, MC-11.3, MC-11.5, MC-12.1, MC-12.3
 
-The sixth part of [258](../issues/258-wysiwyg-document-editor.md), after [258-APP-0342](258-APP-0342-word-texts-both-ways.done).
+The sixth part of [258](258-wysiwyg-document-editor.done), after [258-APP-0342](258-APP-0342-word-texts-both-ways.done).
 
 ## Problem
 
@@ -61,4 +61,4 @@ The sixth part of [258](../issues/258-wysiwyg-document-editor.md), after [258-AP
 
 ## Related
 
-- [258](../issues/258-wysiwyg-document-editor.md), [256-APP-0324](256-APP-0324-scalable-fonts-in-libmind.done), [266-APP-0325](266-APP-0325-read-sets-its-pages-in-fonts.done), [266-APP-0332](266-APP-0332-the-text-of-pdf-pages.done)
+- [258](258-wysiwyg-document-editor.done), [256-APP-0324](256-APP-0324-scalable-fonts-in-libmind.done), [266-APP-0325](266-APP-0325-read-sets-its-pages-in-fonts.done), [266-APP-0332](266-APP-0332-the-text-of-pdf-pages.done)

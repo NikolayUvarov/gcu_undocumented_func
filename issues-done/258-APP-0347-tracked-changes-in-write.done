@@ -2,7 +2,7 @@
 
 **Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2026-12-26) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-4.1, MC-11.3, MC-11.5, MC-11.11, MC-12.1, MC-12.3
 
-The tenth part of [258](../issues/258-wysiwyg-document-editor.md), after [258-APP-0346](258-APP-0346-comments-in-write.done): "Tracked changes, accepted or rejected" in its section 4. Recording what is typed here is a task of its own, [258-APP-0348](258-APP-0348-changes-recorded-while-editing.done).
+The tenth part of [258](258-wysiwyg-document-editor.done), after [258-APP-0346](258-APP-0346-comments-in-write.done): "Tracked changes, accepted or rejected" in its section 4. Recording what is typed here is a task of its own, [258-APP-0348](258-APP-0348-changes-recorded-while-editing.done).
 
 ## Problem
 
@@ -64,4 +64,4 @@ The tenth part of [258](../issues/258-wysiwyg-document-editor.md), after [258-AP
 
 ## Related
 
-- [258](../issues/258-wysiwyg-document-editor.md), [258-APP-0341](258-APP-0341-opendocument-texts-both-ways.done), [258-APP-0342](258-APP-0342-word-texts-both-ways.done), [258-APP-0346](258-APP-0346-comments-in-write.done), [258-APP-0348](258-APP-0348-changes-recorded-while-editing.done), [258-APP-0349](258-APP-0349-inner-lists-of-odt-files-that-go-on.done)
+- [258](258-wysiwyg-document-editor.done), [258-APP-0341](258-APP-0341-opendocument-texts-both-ways.done), [258-APP-0342](258-APP-0342-word-texts-both-ways.done), [258-APP-0346](258-APP-0346-comments-in-write.done), [258-APP-0348](258-APP-0348-changes-recorded-while-editing.done), [258-APP-0349](258-APP-0349-inner-lists-of-odt-files-that-go-on.done)

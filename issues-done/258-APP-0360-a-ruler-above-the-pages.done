@@ -2,7 +2,7 @@
 
 **Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2026-12-27) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-4.1, MC-12.1
 
-Part of [258](../issues/258-wysiwyg-document-editor.md): its plan has rulers for indents and tab stops. When the pages came ([258-APP-0344](258-APP-0344-the-pages-on-the-screen.done)) there were no indents to move. Now paragraphs have them ([258-APP-0358](258-APP-0358-looks-of-single-paragraphs.done)), the paper its margins ([258-APP-0354](258-APP-0354-the-documents-own-paper.done)) and tables their columns ([258-APP-0359](258-APP-0359-widths-of-table-columns.done)).
+Part of [258](258-wysiwyg-document-editor.done): its plan has rulers for indents and tab stops. When the pages came ([258-APP-0344](258-APP-0344-the-pages-on-the-screen.done)) there were no indents to move. Now paragraphs have them ([258-APP-0358](258-APP-0358-looks-of-single-paragraphs.done)), the paper its margins ([258-APP-0354](258-APP-0354-the-documents-own-paper.done)) and tables their columns ([258-APP-0359](258-APP-0359-widths-of-table-columns.done)).
 
 ## Problem
 
