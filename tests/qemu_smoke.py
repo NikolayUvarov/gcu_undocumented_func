@@ -32675,7 +32675,8 @@ def wm_suite(vm):
     _, fitted = camera_window(lambda: run_line("camera -z 320x240 -r 10", "STARTED camera"), fit=True)
     print(f"PASS: wm fit to content (211-APP-0046): camera's picture scaled to the left half ({fitted[0]} of the bars' points), "
           f"Alt+0 back to 320 × 240 where it stood, and the test pattern there pixel for pixel (frame {fitted[1]})", flush=True)
-    assert re.findall(r"\[WM\] STARTED camera PID \d+ WITH ([^\n]*)", "".join(seen))[-1].split(",")[-1] == "camera", "wm lends the camera"
+    lent = re.findall(r"\[WM\] STARTED camera PID \d+ WITH ([^\n]*)", "".join(seen))[-1]
+    assert lent.split(",")[-2:] == ["camera", "microphone"], ("wm lends the camera and, for `-a`, the microphone (205-KRN-0429)", lent)
 
     def asking_window():
         # 000-KRN-0447: a program that takes the closes of its window itself stays after the first, its window open and
