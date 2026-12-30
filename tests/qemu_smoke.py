@@ -11,7 +11,6 @@ import base64
 import calendar
 import cmath
 import codecs
-import ctypes
 import datetime
 import hashlib
 import io
@@ -8478,12 +8477,13 @@ class HeldCpu:
 
     def __init__(self, vm, cpu):
         self.thread = next(c["thread-id"] for c in vm.qmp("query-cpus-fast") if c["cpu-index"] == cpu)
-        self.libc = ctypes.CDLL(None, use_errno=True)
+        import ctypes
+        self.errno, self.libc = ctypes.get_errno, ctypes.CDLL(None, use_errno=True)
         self.libc.ptrace.argtypes = [ctypes.c_long, ctypes.c_long, ctypes.c_void_p, ctypes.c_void_p]
 
     def ptrace(self, request):
         if self.libc.ptrace(request, self.thread, None, None) != 0:
-            raise OSError(ctypes.get_errno(), f"ptrace {request:#x} of QEMU's thread {self.thread}")
+            raise OSError(self.errno(), f"ptrace {request:#x} of QEMU's thread {self.thread}")
 
     def __enter__(self):
         self.ptrace(self.SEIZE)
