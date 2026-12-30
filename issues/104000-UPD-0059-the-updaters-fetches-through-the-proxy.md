@@ -37,10 +37,11 @@
 Made with 104000-NET-0123, on its branch:
 
 - **The lookup** needs no exception in the updater: in the mode `resolve` answers address 0 (`socket.wit` 2.18), and `tls` goes by the name.
-- **The log line** is said once a check, before the channel is asked for.
+- **The log line** is said once a check, before its first file, the key file, is asked for.
 - **`update_proxied_suite`** (`--suites updateproxied`, and in `updater`): the release server is `mind.test`, a name only the proxy can look up.
   - While the proxy's rules do not name it, `update fetch` stages nothing, and `tls`'s log has the 403.
   - Once they do, release 6 is fetched through the proxy, applied and confirmed.
+- **In QEMU (x86_64, 4 CPUs, TCG, in this session's container):** `--suites updateproxied` passes. aarch64 to run.
 
 ## Related
 
