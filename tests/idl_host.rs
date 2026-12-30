@@ -220,7 +220,11 @@ fn word_calls_with_enums_options_and_system_errors() {
 #[test]
 fn a_threads_timeout_and_answer_are_its_own() {
     // 000-LNK-0069: `link` asks the shell with a limit of a minute on one thread and serves its cable on the other.
+    // Both are registered: the first thread's place is every other test's in this process, which this limit would reach.
     let endpoint = serve(server);
+    let here = 0usize;
+    let at = std::ptr::addr_of!(here) as usize;
+    let first = sys::register_stack(at - 64 * 1024, at + 4096, 16 as *mut abi::SyscallMailbox).unwrap();
     ipc::WAITED.with(|w| w.borrow_mut().clear());
     assert_eq!(sample::ping(endpoint, 1, false), Ok(1));
     assert_eq!(wire::replied_by(), 1);
@@ -239,10 +243,11 @@ fn a_threads_timeout_and_answer_are_its_own() {
             assert_eq!(wire::replied_by(), 1);
             sys::unregister_stack(place);
         }).join().unwrap();
-        assert_eq!(sys::thread_index(), 0);
+        assert_eq!(sys::thread_index(), first + 1);
         assert_eq!(sample::ping(endpoint, 1, false), Ok(1));
     });
     assert_eq!(ipc::WAITED.with(|w| w.borrow().clone()), [0, 60_000], "nor this one's lost to the other's");
+    sys::unregister_stack(first);
 }
 
 #[test]
