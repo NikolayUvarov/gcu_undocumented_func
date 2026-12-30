@@ -1,6 +1,6 @@
 # 100004-MOB-0006 — The I2C controller (TWI) and sensors on the H5's header
 
-**Type:** driver (the phone's own chip) · **Owner:** `MOB` · **Priority:** P3 · **Status:** in progress (2026-12-29, GY-521 bench client) · **Blocked by:** a connected GY-521 and [KRN's opt-in grant](requests-KRN.md#h5-gy-521-bench-client) · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md); [100000](100000-a-phone-the-pinephone-first.md), stage 2 (the touchscreen and the sensors are on I2C) · **Constitution:** MC-2.3, MC-12.1
+**Type:** driver (the phone's own chip) · **Owner:** `MOB` · **Priority:** P3 · **Status:** in progress (2026-12-29, GY-521 bench client) · **Blocked by:** a connected GY-521 and [100004-KRN-0458](100004-KRN-0458-one-start-of-the-gy-521-client.md) · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md); [100000](100000-a-phone-the-pinephone-first.md), stage 2 (the touchscreen and the sensors are on I2C) · **Constitution:** MC-2.3, MC-12.1
 
 ## Problem
 
@@ -76,7 +76,7 @@ uses USB. Neither is a device on TWI0.
   four register operations, including the two power values.
 - Build the client separately in `gy521/` with
   `cargo build --locked --release --target aarch64-unknown-none-softfloat`.
-  It awaits [a KRN grant](requests-KRN.md#h5-gy-521-bench-client).
+  It awaits [100004-KRN-0458](100004-KRN-0458-one-start-of-the-gy-521-client.md).
   The default image does not launch it.
 - The cached firmware selected by `scripts/boards.toml`, H5 s9,
   SHA-256 `f7111a26fdba0656b6597037a980835720fc52217ec131d8aea51ff2c5962a6a`,

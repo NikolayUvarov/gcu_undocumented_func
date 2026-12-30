@@ -1,0 +1,207 @@
+#ifndef _MIND_POSIX_CXX_DEQUE
+#define _MIND_POSIX_CXX_DEQUE
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdlib>
+#include <initializer_list>
+#include <iterator>
+#include <memory>
+#include <type_traits>
+#include <utility>
+
+namespace std {
+
+template <class T, class Allocator = allocator<T>>
+class deque {
+    T *_buf = nullptr;
+    size_t _cap = 0; // always power of two when > 0
+    size_t _head = 0;
+    size_t _size = 0;
+    [[no_unique_address]] Allocator _alloc{};
+
+    size_t _phys(size_t logical) const noexcept {
+        return (_head + logical) & (_cap - 1);
+    }
+
+    void _grow() {
+        size_t new_cap = (_cap == 0) ? size_t(8) : (_cap * 2);
+        T *fresh = _alloc.allocate(new_cap);
+        for (size_t i = 0; i < _size; ++i) {
+            std::construct_at(fresh + i, std::move((*this)[i]));
+            std::destroy_at(addressof((*this)[i]));
+        }
+        if (_buf) _alloc.deallocate(_buf, _cap);
+        _buf = fresh;
+        _cap = new_cap;
+        _head = 0;
+    }
+public:
+    using value_type      = T;
+    using allocator_type  = Allocator;
+    using size_type       = size_t;
+    using difference_type = ptrdiff_t;
+    using reference       = T &;
+    using const_reference = const T &;
+    using pointer         = T *;
+    using const_pointer   = const T *;
+
+    template <bool IsConst>
+    class _Iter {
+        using DeqPtr = conditional_t<IsConst, const deque *, deque *>;
+        DeqPtr _dq = nullptr;
+        size_t _idx = 0;
+        friend class deque;
+        _Iter(DeqPtr dq, size_t idx) noexcept : _dq(dq), _idx(idx) {}
+    public:
+        using iterator_category = random_access_iterator_tag;
+        using value_type        = T;
+        using difference_type   = ptrdiff_t;
+        using pointer           = conditional_t<IsConst, const T *, T *>;
+        using reference         = conditional_t<IsConst, const T &, T &>;
+
+        constexpr _Iter() noexcept = default;
+        template <bool B = IsConst, enable_if_t<B, int> = 0>
+        _Iter(const _Iter<false> &other) noexcept : _dq(other._dq), _idx(other._idx) {}
+
+        reference operator*() const noexcept { return (*_dq)[_idx]; }
+        pointer operator->() const noexcept { return &(*_dq)[_idx]; }
+        reference operator[](difference_type n) const noexcept { return (*_dq)[static_cast<size_t>(static_cast<difference_type>(_idx) + n)]; }
+
+        _Iter &operator++() noexcept { ++_idx; return *this; }
+        _Iter operator++(int) noexcept { auto tmp = *this; ++_idx; return tmp; }
+        _Iter &operator--() noexcept { --_idx; return *this; }
+        _Iter operator--(int) noexcept { auto tmp = *this; --_idx; return tmp; }
+
+        _Iter &operator+=(difference_type n) noexcept { _idx = static_cast<size_t>(static_cast<difference_type>(_idx) + n); return *this; }
+        _Iter &operator-=(difference_type n) noexcept { _idx = static_cast<size_t>(static_cast<difference_type>(_idx) - n); return *this; }
+        friend _Iter operator+(_Iter it, difference_type n) noexcept { it += n; return it; }
+        friend _Iter operator-(_Iter it, difference_type n) noexcept { it -= n; return it; }
+        friend difference_type operator-(const _Iter &a, const _Iter &b) noexcept {
+            return static_cast<difference_type>(a._idx) - static_cast<difference_type>(b._idx);
+        }
+
+        friend bool operator==(const _Iter &a, const _Iter &b) noexcept { return a._idx == b._idx && a._dq == b._dq; }
+        friend bool operator!=(const _Iter &a, const _Iter &b) noexcept { return !(a == b); }
+        friend bool operator<(const _Iter &a, const _Iter &b) noexcept { return a._idx < b._idx; }
+    };
+
+    using iterator               = _Iter<false>;
+    using const_iterator         = _Iter<true>;
+    using reverse_iterator       = std::reverse_iterator<iterator>;
+    using const_reverse_iterator = std::reverse_iterator<const_iterator>;
+
+    deque() = default;
+    deque(initializer_list<T> init) {
+        for (const auto &v : init) push_back(v);
+    }
+    deque(const deque &other) {
+        for (const auto &v : other) push_back(v);
+    }
+    deque(deque &&other) noexcept
+        : _buf(exchange(other._buf, nullptr)),
+          _cap(exchange(other._cap, 0)),
+          _head(exchange(other._head, 0)),
+          _size(exchange(other._size, 0)),
+          _alloc(std::move(other._alloc)) {}
+
+    deque &operator=(const deque &other) {
+        if (this != &other) {
+            clear();
+            for (const auto &v : other) push_back(v);
+        }
+        return *this;
+    }
+    deque &operator=(deque &&other) noexcept {
+        if (this != &other) {
+            clear();
+            if (_buf) _alloc.deallocate(_buf, _cap);
+            _buf = exchange(other._buf, nullptr);
+            _cap = exchange(other._cap, 0);
+            _head = exchange(other._head, 0);
+            _size = exchange(other._size, 0);
+        }
+        return *this;
+    }
+    ~deque() {
+        clear();
+        if (_buf) _alloc.deallocate(_buf, _cap);
+    }
+
+    iterator begin() noexcept { return iterator(this, 0); }
+    const_iterator begin() const noexcept { return const_iterator(this, 0); }
+    iterator end() noexcept { return iterator(this, _size); }
+    const_iterator end() const noexcept { return const_iterator(this, _size); }
+    reverse_iterator rbegin() noexcept { return reverse_iterator(end()); }
+    reverse_iterator rend() noexcept { return reverse_iterator(begin()); }
+
+    [[nodiscard]] bool empty() const noexcept { return _size == 0; }
+    size_type size() const noexcept { return _size; }
+
+    reference operator[](size_type pos) noexcept { return _buf[_phys(pos)]; }
+    const_reference operator[](size_type pos) const noexcept { return _buf[_phys(pos)]; }
+    reference at(size_type pos) {
+        if (pos >= _size) ::abort();
+        return (*this)[pos];
+    }
+    const_reference at(size_type pos) const {
+        if (pos >= _size) ::abort();
+        return (*this)[pos];
+    }
+    reference front() noexcept { return (*this)[0]; }
+    const_reference front() const noexcept { return (*this)[0]; }
+    reference back() noexcept { return (*this)[_size - 1]; }
+    const_reference back() const noexcept { return (*this)[_size - 1]; }
+
+    void clear() noexcept {
+        for (size_t i = 0; i < _size; ++i) std::destroy_at(addressof((*this)[i]));
+        _head = 0;
+        _size = 0;
+    }
+
+    template <class... Args>
+    reference emplace_back(Args &&...args) {
+        if (_size == _cap) _grow();
+        size_t p = _phys(_size);
+        std::construct_at(_buf + p, std::forward<Args>(args)...);
+        ++_size;
+        return _buf[p];
+    }
+
+    template <class... Args>
+    reference emplace_front(Args &&...args) {
+        if (_size == _cap) _grow();
+        _head = (_head + _cap - 1) & (_cap - 1);
+        std::construct_at(_buf + _head, std::forward<Args>(args)...);
+        ++_size;
+        return _buf[_head];
+    }
+
+    void push_back(const T &v) { emplace_back(v); }
+    void push_back(T &&v) { emplace_back(std::move(v)); }
+    void push_front(const T &v) { emplace_front(v); }
+    void push_front(T &&v) { emplace_front(std::move(v)); }
+
+    void pop_back() noexcept {
+        if (_size > 0) {
+            --_size;
+            std::destroy_at(_buf + _phys(_size));
+        }
+    }
+
+    void pop_front() noexcept {
+        if (_size > 0) {
+            std::destroy_at(_buf + _head);
+            _head = (_head + 1) & (_cap - 1);
+            --_size;
+        }
+    }
+
+    friend bool operator==(const deque &a, const deque &b) {
+        return a._size == b._size && std::equal(a.begin(), a.end(), b.begin());
+    }
+};
+
+} // namespace std
+
+#endif

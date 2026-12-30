@@ -427,7 +427,7 @@ macro_rules! types {
 }
 types! {
     audio: Range Levels;
-    battery: Error Status;
+    battery: Error Status Supply Filling SampleData;
     clipboard: Error Part;
     block: Flushing;
     blockstore: Error Codec Durability Stats Head Collected Kept Pinned Usage Update Named Published PinTaken Committed Domain Scrubbed CopyStats Standing CopyName Walked Rebuilt TermMode Term;

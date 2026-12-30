@@ -1,0 +1,24 @@
+[package]
+name = "ladybird-mind-ui"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+
+[[bin]]
+name = "ladybird"
+path = "src/main.rs"
+
+[[bin]]
+name = "standalone_webcontent"
+path = "src/bin/standalone_webcontent.rs"
+
+[[bin]]
+name = "standalone_imagedecoder"
+path = "src/bin/standalone_imagedecoder.rs"
+
+[dependencies]
+libmind = { path = "../../../libmind", features = ["alloc"] }
+
+[profile.release]
+panic = "abort"
+opt-level = 3

@@ -106,6 +106,8 @@ mod ipc {
 }
 
 mod idl {
+    #[path = "../../libmind/src/idl/battery.rs"]
+    pub mod battery;
     #[path = "../../libmind/src/idl/codec.rs"]
     pub mod codec;
     #[path = "../../libmind/src/idl/wire.rs"]
@@ -510,4 +512,53 @@ fn loader_2_1_encodes_and_decodes_more_requests_package_helper_sessions_cpu_limi
     assert_eq!(loader::program_of(endpoint, 99), Ok(Err(loader::Error::NotFound)));
     assert_eq!(loader::linux(endpoint, 77, true), Ok(Ok(())));
     assert_eq!(loader::linux(endpoint, 78, false), Ok(Err(loader::Error::NotFound)));
+}
+
+#[path = "../libmind/src/battery.rs"]
+mod sbs;
+use idl::battery as api;
+#[path = "../battery/src/smart_sample.rs"]
+mod smart_sample;
+
+#[test]
+fn smart_sample_does_not_turn_the_gauges_discharge_bit_into_a_supply_sensor() {
+    use api::Supply::*;
+    let read = |r| smart_sample::sample(true, Ok(r), 1000, 1200).unwrap();
+    let mut r = sbs::Reading { percent: 45, current: 1400, ..Default::default() };
+    assert!(r.state().on_ac);
+    assert_eq!(read(r).supply, Unknown);
+    assert_eq!(read(r).filling, api::Filling::Yes);
+    r.status = 0x40;
+    assert!(!r.state().on_ac);
+    assert_eq!(read(r).supply, Unknown);
+    assert_eq!(read(r).filling, api::Filling::No);
+    r.ac = Some(true);
+    assert_eq!(read(r).supply, External);
+    r.charger = Some(0x10);
+    assert_eq!(read(r).supply, Battery);
+    r.ac = Some(false);
+    r.charger = Some(0x8010);
+    assert_eq!(read(r).supply, External);
+    r.charger = None;
+    assert_eq!(read(r).supply, Battery);
+}
+
+#[test]
+fn smart_sample_uses_the_poll_time_and_rejects_invalid_raw_charge() {
+    use api::Error::*;
+    let r = sbs::Reading { percent: 100, millivolts: 12200, ..Default::default() };
+    let sample = smart_sample::sample;
+    let first = sample(true, Ok(r), 100, 100).unwrap();
+    assert_eq!((first.sampled_ms, first.millivolts, first.percent), (100, 12200, 100));
+    assert_eq!(sample(true, Ok(r), 100, 10099), Ok(first));
+    assert_eq!(sample(true, Ok(r), 100, 10100), Err(Unavailable));
+    assert_eq!(sample(true, Ok(r), 100, 99), Err(Unavailable));
+    assert_eq!(sample(true, Ok(r), 5100, 5100).unwrap().sampled_ms, 5100);
+    assert_eq!(sample(false, Ok(r), 0, 0), Err(NoBattery));
+    assert_eq!(sample(true, Err(sbs::SmbusError::Controller), 0, 0), Err(Unavailable));
+    for percent in [101, 256, u16::MAX] {
+        let bad = sbs::Reading { percent, ..r };
+        assert_eq!(bad.state().percent, 100);
+        assert_eq!(sample(true, Ok(bad), 0, 0), Err(Unavailable));
+    }
 }
