@@ -1,6 +1,6 @@
 # Web pages in `write`
 
-Design page of web pages as documents ([258](../../issues/258-wysiwyg-document-editor.md)), written with
+Design page of web pages as documents ([258](../../issues-done/258-wysiwyg-document-editor.done)), written with
 [258-APP-0353](../../issues-done/258-APP-0353-web-pages-opened.done). It says what of a page becomes the document and what does
 not. What is said here is what `write/src/web` does and `tests/write_web_host.rs` checks on the host. How the program is used is in
 [docs/tools](../tools/README.md), section 4.23; how a document is held in memory is in [format.md](format.md), section 3.

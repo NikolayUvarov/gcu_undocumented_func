@@ -1,6 +1,6 @@
 # The document of `write` seen as its pages
 
-Design page of the graphical view of the document editor ([258](../../issues/258-wysiwyg-document-editor.md)), written with
+Design page of the graphical view of the document editor ([258](../../issues-done/258-wysiwyg-document-editor.done)), written with
 [258-APP-0344](../../issues-done/258-APP-0344-the-pages-on-the-screen.done). What is said here is what `write/src/desk`,
 `write/src/paged.rs` and `write/src/glass.rs` do and `tests/write_desk_host.rs` and `tests/write_screen_host.rs` check on the host.
 How the program is used is in [docs/tools](../tools/README.md), section 4.23. How a document becomes pages is in
@@ -88,6 +88,7 @@ A long document has thousands of pages, and a key may change where each of them 
 ## 4. Pictures
 
 - They are read from beside the document or out of its file, made as small as they are seen, and kept, 8 million dots in all.
+  - Beside it is the document's directory and what is below it: the shell lends `write` nothing else (MC-3.4). For a picture in the directory above (`../pic.png`) its words are shown.
 - A press selects one. Its corners then make it larger or smaller; its height follows. The line below says how much of the
   text's width it has, and that is what the document keeps, in whole percents. It is one step to undo. A key pressed meanwhile gives it up.
 - `write` reads the pictures itself, not its worker (MC-11.11), as it does for a PDF: see [pdf.md](pdf.md), section 3.
@@ -98,6 +99,7 @@ A long document has thousands of pages, and a key may change where each of them 
   - It stands at the top of the paragraph it is in, wherever in its words the picture is, and at the edge of what that paragraph stands in: of an item, a quote, a cell.
   - The lines of this paragraph and of those after it are shorter down to its bottom, 9 points from it. The next line below it has all the room again.
   - Where less than 72 points are left beside it, the words go below it. So does a line that is wider than its room, as one with a large picture among its words.
+    Justified words may stand closer than written, by a third of each space, before they count as wider ([258-APP-0374](../../issues-done/258-APP-0374-a-page-compared-with-its-picture.done)).
   - Several stand one below the other at an edge, or at both edges with the words between them. All that stand beside one another are on one page.
   - Tables, code, lines across, lists of contents and the end of a page come below it, and so does what follows a cell or a note.
   - Of a list beside it, the signs of the items that are deeper than the picture go to the side with their words. The others stay where they are.
@@ -145,10 +147,11 @@ A long document has thousands of pages, and a key may change where each of them 
   - what is drawn after any step is what is drawn at once, dot by dot;
   - what is moved on the ruler or on a page is afterwards where it was shown, and undone the document is as before (`tests/write_ruler.rs`);
   - no word, picture or line of a table lies over a picture at an edge, in any document (`nothing_lies_over_a_picture_at_an_edge`);
+  - a page with one of each thing there is, `tests/data/write/page.md`, is its picture `page.png` dot by dot (`a_page_is_as_its_picture`; where a change is meant, `page_drawn_anew` makes the picture again, and it is looked at);
   - words behind tabs stand at the stops they are led to, in any paragraph with any stops (`tests/write_stops.rs`);
   - and the whole screen with keys, the mouse and the wheel at any size.
 - **In QEMU,** `write_desk_check` of the suite `edit`: the pages in a window of `wm` and on the console, their colours, a menu over them,
-  a press, a picture made larger, a long document counted. `write_ruler_check`: an indent, a first line, a margin and two lines of a table moved, and the file that comes of it. `write_stops_check`: stops from the dialog and from the ruler,
+  a press, a picture made larger, a long document counted, and the page of `page.md` as its picture, dot by dot. `write_ruler_check`: an indent, a first line, a margin and two lines of a table moved, and the file that comes of it. `write_stops_check`: stops from the dialog and from the ruler,
   the words and the dots at them, one moved and one drawn off, and the file that comes of it.
   `write_contents_check`: a list of contents from the menu, its numbers, Ctrl and a press on a line, a heading typed in, and the list in the file, a PDF and a web page. `write_contents_files_check`: a list in `.docx` and `.odt` files, its numbers and links there, opened again and made anew with the headings.
   `write_captions_check`: captions from the menu below a picture and above a table, one more before them, and the numbers in the files.

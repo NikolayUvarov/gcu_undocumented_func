@@ -2,7 +2,7 @@
 
 **Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2026-12-26) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-4.1, MC-11.3, MC-11.5, MC-12.1
 
-Part of [258](../issues/258-wysiwyg-document-editor.md): its plan has a document's page with its size and margins.
+Part of [258](258-wysiwyg-document-editor.done): its plan has a document's page with its size and margins.
 
 ## Problem
 
@@ -67,5 +67,5 @@ Every document of `write` was on A4 with the same margins, on the screen's pages
 
 ## Related
 
-- [258](../issues/258-wysiwyg-document-editor.md), [258-APP-0343](258-APP-0343-pdf-with-the-fonts-in-it.done), [258-APP-0344](258-APP-0344-the-pages-on-the-screen.done), [258-APP-0352](258-APP-0352-pictures-as-large-as-their-file-says.done)
+- [258](258-wysiwyg-document-editor.done), [258-APP-0343](258-APP-0343-pdf-with-the-fonts-in-it.done), [258-APP-0344](258-APP-0344-the-pages-on-the-screen.done), [258-APP-0352](258-APP-0352-pictures-as-large-as-their-file-says.done)
 - [knowledge/58](../knowledge/58-opendocument-texts-changed-in-place.md), [knowledge/59](../knowledge/59-docx-files-changed-in-place.md)

@@ -198,6 +198,50 @@ fn shown() {
     saved(&var("MIND_TO").unwrap(), &dots, size.0);
 }
 
+/// A page with one of each thing there is, on the desk that `write` has on a screen of 1280 by 800; its picture is beside it in the
+/// tree, and `write_desk_check` compares the screen with that too (258-APP-0374).
+fn page_of_everything() -> Vec<u32> {
+    let dir = "tests/data/write";
+    let editor = Editor::new(files::read(&std::fs::read(format!("{dir}/page.md")).unwrap()).unwrap().0);
+    let mut desk = Desk::new(&editor, read, dir.into());
+    desk.fit(&editor, PAGE);
+    while desk.works(&editor).is_some() {}
+    let dots = marked(&mut desk, &editor, PAGE, DAY, Some(&mut spelling::Spelling::default()));
+    assert_eq!((desk.percent(), desk.number(&editor)), (100, (Some(1), Some(1))));
+    dots
+}
+const PAGE: (usize, usize) = (1272, 736);
+#[test]
+fn a_page_is_as_its_picture() {
+    let (mut kept, dots) = (Vec::new(), page_of_everything());
+    let size = png::decode(&std::fs::read("tests/data/write/page.png").unwrap(), 0, 1 << 20, &mut |_, row| kept.extend(row.iter().map(|dot| dot & 0xff_ff_ff))).unwrap();
+    assert_eq!(size, PAGE);
+    let others: Vec<(usize, usize)> = (0..dots.len()).filter(|&at| dots[at] != kept[at]).map(|at| (at % PAGE.0, at / PAGE.0)).collect();
+    let side = |of: fn(&(usize, usize)) -> usize| (others.iter().map(of).min().unwrap_or(0), others.iter().map(of).max().unwrap_or(0));
+    assert!(others.is_empty(), "{} dots are others, x {:?}, y {:?}. If that is meant: `page_drawn_anew` with MIND_TO, a look at it, and in its place", others.len(), side(|dot| dot.0), side(|dot| dot.1));
+}
+/// That picture made anew: MIND_TO.
+#[test]
+#[ignore]
+fn page_drawn_anew() {
+    let mut rows = Vec::new();
+    for (y, row) in page_of_everything().chunks(PAGE.0).enumerate() { rows.push(0); for dot in row { rows.extend_from_slice(&dot.to_be_bytes()[1..]); } assert_eq!(rows.len(), (y + 1) * (PAGE.0 * 3 + 1)); }
+    let (mut packed, mut file) = (vec![0x78, 0x9c], b"\x89PNG\r\n\x1a\n".to_vec());
+    let mut deflate = deflate::Deflate::new();
+    deflate.write(&rows, &mut packed);
+    deflate.finish(&mut packed);
+    let (low, high) = rows.iter().fold((1u32, 0u32), |(low, high), &byte| { let low = (low + byte as u32) % 65_521; (low, (high + low) % 65_521) });
+    packed.extend_from_slice(&(high << 16 | low).to_be_bytes());
+    let head = [&(PAGE.0 as u32).to_be_bytes()[..], &(PAGE.1 as u32).to_be_bytes(), &[8, 2, 0, 0, 0]].concat();
+    for (kind, data) in [(b"IHDR", &head), (b"IDAT", &packed), (b"IEND", &Vec::new())] {
+        file.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        let named = [&kind[..], data].concat();
+        file.extend_from_slice(&named);
+        file.extend_from_slice(&zip::crc32_update(0, &named).to_be_bytes());
+    }
+    std::fs::write(std::env::var("MIND_TO").unwrap(), file).unwrap();
+}
+
 /// Paper so small that a few words take several sheets.
 const SMALL: Paper = Paper { wide: 917, high: 600, margins: [85, 88, 85, 106], ends: crate::paper::ENDS };
 
@@ -672,6 +716,12 @@ fn words_stand_beside_a_picture() {
         assert!(beside.iter().any(|line| line.0 == all[0].0 + 1) && below.len() > 3, "{all:?}");
         for (_, place) in &beside { if side == "left" { assert_eq!(place[0], x + w + pages::text::GAP); } else { assert!(place[0] == left && place[0] + place[2] <= x - pages::text::GAP + POINT, "{place:?}"); } }
         assert!(below.iter().all(|(_, place)| place[0] == left) && below.iter().any(|(_, place)| place[2] > wide * 8 / 10));
+        // Words spread over their lines are beside it as others, though their spaces are narrower there than written (258-APP-0374).
+        for first in 1..12 {
+            let (all, pictures, _) = lines(&format!("{{align=justify}}\n![a](p.png){{width=40% align={side}}}{}{many}", "a bit ".repeat(first)), 100);
+            let within: Vec<_> = all.iter().filter(|(_, place)| place[1] < pictures[0][1] + pictures[0][3]).collect();
+            assert!(all[0].1[1] < pictures[0][1] + POINT * 4 && within.len() > 3 && within.iter().all(|(_, place)| place[2] <= wide - w - pages::text::GAP + POINT), "{first} at the {side}: {all:?} {pictures:?}");
+        }
     }
     // The first line is as high as the picture's top, one that is too wide for words beside it has them below, and so has one whose
     // rest is too narrow.

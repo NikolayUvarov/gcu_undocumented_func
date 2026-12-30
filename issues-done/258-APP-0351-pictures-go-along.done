@@ -2,7 +2,7 @@
 
 **Type:** defect, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-26) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-11.5
 
-Part of [258](../issues/258-wysiwyg-document-editor.md); found while [258-APP-0350](258-APP-0350-pictures-go-into-the-files.done) was written.
+Part of [258](258-wysiwyg-document-editor.done); found while [258-APP-0350](258-APP-0350-pictures-go-into-the-files.done) was written.
 
 ## Problem
 
@@ -49,4 +49,4 @@ Part of [258](../issues/258-wysiwyg-document-editor.md); found while [258-APP-03
 
 ## Related
 
-- [258](../issues/258-wysiwyg-document-editor.md), [258-APP-0350](258-APP-0350-pictures-go-into-the-files.done)
+- [258](258-wysiwyg-document-editor.done), [258-APP-0350](258-APP-0350-pictures-go-into-the-files.done)

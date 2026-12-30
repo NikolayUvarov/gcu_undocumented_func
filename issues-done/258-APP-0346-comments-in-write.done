@@ -2,7 +2,7 @@
 
 **Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2026-12-26) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-4.1, MC-11.3, MC-11.5, MC-11.11, MC-12.1, MC-12.3
 
-The ninth part of [258](../issues/258-wysiwyg-document-editor.md), after [258-APP-0345](258-APP-0345-spelling-in-write.done): the first half of its section 4, "Comments in the margin".
+The ninth part of [258](258-wysiwyg-document-editor.done), after [258-APP-0345](258-APP-0345-spelling-in-write.done): the first half of its section 4, "Comments in the margin".
 
 ## Problem
 
@@ -63,4 +63,4 @@ The ninth part of [258](../issues/258-wysiwyg-document-editor.md), after [258-AP
 
 ## Related
 
-- [258](../issues/258-wysiwyg-document-editor.md), [258-APP-0341](258-APP-0341-opendocument-texts-both-ways.done), [258-APP-0342](258-APP-0342-word-texts-both-ways.done), [258-APP-0344](258-APP-0344-the-pages-on-the-screen.done)
+- [258](258-wysiwyg-document-editor.done), [258-APP-0341](258-APP-0341-opendocument-texts-both-ways.done), [258-APP-0342](258-APP-0342-word-texts-both-ways.done), [258-APP-0344](258-APP-0344-the-pages-on-the-screen.done)

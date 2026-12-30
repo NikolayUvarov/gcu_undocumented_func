@@ -1,6 +1,6 @@
 # Word's texts, `.docx`, in `write`
 
-Design page of `.docx` files in the document editor ([258](../../issues/258-wysiwyg-document-editor.md)), written with
+Design page of `.docx` files in the document editor ([258](../../issues-done/258-wysiwyg-document-editor.done)), written with
 [258-APP-0342](../../issues-done/258-APP-0342-word-texts-both-ways.done). What is said here is what `write/src/docx` does and
 `tests/write_docx_host.rs` checks on the host. How the program is used is in [docs/tools](../tools/README.md), section 4.23; how a
 document is held in memory is in [format.md](format.md), section 3; `.odt` files, which are read and written by the same rules, are in
