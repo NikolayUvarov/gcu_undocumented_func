@@ -4819,3 +4819,95 @@ fn a_mount_remembers_the_first_places_only_and_counts_them_all() {
     let first: Vec<Damage> = (0..PLACES as u64).map(|k| Damage { lba: 1 + k * n, sectors: n as u32, blank: 0, record: true }).collect();
     assert_eq!(store.places(), first);
 }
+
+// Updates as the updater makes them, one after another on a medium that fills (100005-STO-0066): every pin but the newest
+// let go, a release's files put, its tree, its pin. Two thirds of the files change in each, so what a collection frees
+// lies in pieces between files still used. `holes` is how many free runs a mount can remember. With `stops` every third
+// update is cut at a write of its own and made again after a mount. Every pinned release is read whole at every mount.
+// Returns the collections, the most blank runs a mount met, and the records the cuts left unfinished.
+fn updates(holes: usize, stops: bool) -> (u32, usize, u32) {
+    const UPDATER: u16 = rights::OWNER_UPDATER | 1;
+    // Each file's bytes and their SHA-256.
+    type Files = Vec<std::rc::Rc<(Vec<u8>, [u8; 32])>>;
+    fn file(seed: usize, len: usize) -> std::rc::Rc<(Vec<u8>, [u8; 32])> { let data = noise(seed, len); let digest = sha256::digest(&data); std::rc::Rc::new((data, digest)) }
+    fn update(store: &mut Store<&mut Memory>, version: u64, files: &Files, made: &mut HashMap<Cid, (u64, Files)>, collections: &mut u32) -> Result<Cid, Error> {
+        let mut ids: Vec<u32> = store.pins(UPDATER).map(|p| p.id).collect();
+        ids.sort();
+        for &id in &ids[..ids.len().saturating_sub(1)] { store.unpin(id, UPDATER)?; }
+        let (mut builder, mut buffer) = (Box::new(dag::Builder::new()), Box::new([0u8; dag::CHUNK]));
+        let mut blobs = Vec::new();
+        for f in files {
+            let before = store.stats().blocks;
+            builder.reset();
+            let put = builder.write(store, &f.0).and_then(|_| builder.finish(store));
+            *collections += (store.stats().blocks < before) as u32;
+            let (cid, size) = put.map_err(|_| Error::Device)?;
+            blobs.push(kept::Blob { cid, size, digest: f.1 });
+        }
+        let release = kept::Release { keys_file: b"keys", channel: "stable", channel_file: b"channel", version, arch: "aarch64", manifest: &version.to_le_bytes(), signature: &[7; 64] };
+        let root = kept::put(store, &mut builder, &release, &blobs, &mut buffer).map_err(|_| Error::Device)?;
+        made.insert(root, (version, files.clone()));
+        store.pin(&root, UPDATER).map(|_| root)
+    }
+    let mut seed = 0x9e3779b97f4a7c15u64;
+    let mut next = |bound: usize| { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; (seed % bound as u64) as usize };
+    let mut medium = Memory::new(6144);
+    let mut files: Files = (0..40).map(|k| file(k, 1 + next(3 * dag::CHUNK))).collect();
+    let mut made: HashMap<Cid, (u64, Files)> = HashMap::new();
+    let (mut collections, mut runs, mut unfinished, mut last) = (0, 0, 0, None);
+    for version in 1..=60u64 {
+        for f in files.iter_mut() { if next(3) > 0 { *f = file(1000 * version as usize + next(1000), 1 + next(3 * dag::CHUNK)); } }
+        let cut = stops && version % 3 == 0;
+        for attempt in 0..1 + cut as u64 {
+            let mut room = Room::new(1024);
+            room.holes = vec![Extent::EMPTY; holes];
+            let mut blank = false;
+            runs = runs.max((1..medium.writes.len()).filter(|s| {
+                let was = std::mem::replace(&mut blank, medium.data[s * SECTOR..(s + 1) * SECTOR].iter().all(|&b| b == 0));
+                blank && !was
+            }).count());
+            if cut && attempt == 0 { (medium.ops, medium.stop_after, medium.torn) = (0, Some(next(120)), next(34)); }
+            let mut store = mount(&mut medium, &mut room).unwrap();
+            let stats = store.stats();
+            assert!(stats.corrupt <= stops as u32 && stats.damaged == 0, "version {version}: {:?}", store.places());
+            unfinished += (attempt == 1) as u32 * stats.corrupt;
+            assert_eq!(store.incomplete(&mut |holder, cid| panic!("version {version}: {holder:?} lacks {cid:?}")), Ok(0));
+            let roots: Vec<Cid> = store.pins(UPDATER).map(|p| p.root()).collect();
+            assert!(last.is_none_or(|root| roots.contains(&root)), "version {version}: the last one acknowledged is pinned");
+            let mut buffer = Box::new([0u8; dag::CHUNK]);
+            for root in roots {
+                let (n, wanted) = &made[&root];
+                assert_eq!(kept::version(&mut store, &root, "aarch64", &mut buffer), Ok(*n));
+                let mut blobs = HashMap::new();
+                kept::blobs(&mut store, &root, &mut buffer, &mut 1000, |b| { blobs.insert(b.digest, b.cid); }).unwrap();
+                assert_eq!(blobs.len(), wanted.len());
+                for f in wanted { assert!(read_object(&mut store, &blobs[&f.1]) == f.0, "version {version}: a file of {n}"); }
+            }
+            store.set_time(2 * LEASE_NS);
+            let done = update(&mut store, version, &files, &mut made, &mut collections);
+            drop(store);
+            medium.stop_after = None;
+            match done {
+                Ok(root) => last = Some(root),
+                Err(e) => assert!(cut && attempt == 0, "version {version}: {e:?}"),
+            }
+        }
+    }
+    (collections, runs, unfinished)
+}
+
+#[test]
+fn many_updates_on_a_fragmented_medium_leave_no_damage_and_both_pinned_releases_whole() {
+    for holes in [8, 512] {
+        let (collections, runs, _) = updates(holes, false);
+        println!("{holes} runs remembered: {collections} collections, up to {runs} blank runs");
+        assert!(collections >= 20 && runs > 8);
+    }
+}
+
+#[test]
+fn updates_cut_at_a_write_leave_one_unfinished_record_at_most_and_the_acknowledged_releases_whole() {
+    let (collections, runs, unfinished) = updates(512, true);
+    println!("{collections} collections, up to {runs} blank runs, {unfinished} records unfinished by 20 cuts");
+    assert!(collections >= 20 && unfinished > 0);
+}

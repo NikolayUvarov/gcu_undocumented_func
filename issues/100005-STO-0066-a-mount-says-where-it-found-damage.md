@@ -26,6 +26,7 @@
 **On the fixture**, whose device keeps a sector whole or not at all:
 - **A stop cannot give the POCO's counts.** Over 38 writes and flushes, each stopped with 0, 1, 2, 16 or 32 sectors of the interrupted write on the medium (190 stops), a mount found one record not whole at most and no damaged sector, and every acknowledged pin was whole.
 - **A write lost behind an answer of "done" gives their kind.** Over the 18 writes, each lost after 0 to 32 sectors, the pin was acknowledged and its release not whole at the next mount. The mount then found one place at most for each lost write: a record not whole, sectors of no record (a collection's zeros that did not arrive), or nothing at all when no sector of a record arrived.
+- **The collector on a fragmented medium, with the updater's own trees** (MOB's question of 2026-12-29). 60 updates one after another, as the updater makes them: every pin but the newest let go, 40 files of up to three chunks put, two thirds of them new each time, the tree of `updater/src/kept.rs`, its pin. The medium held up to 89 blank runs between records and 24 to 30 collections ran. Every mount found no damage and every pinned release read back byte for byte, also with room to remember only 8 runs. With 20 of the updates cut at a write, a mount found one unfinished record at most. A collector that forgets one pin, or leaves the last sector of a record, fails this test.
 - So 5 records and 9 sectors in one boot need several lost writes, or a medium that changed what it held. The fixture does not say which, and says nothing about a real card (MC-12.1).
 
 **In the driver** (`sunxi_mmc` on `main` 782d19f08b, read, not run on a card):
@@ -51,7 +52,7 @@
 
 ## Acceptance criteria
 
-- [x] The reuse near the medium's end on a fixture: a stop at any write, and a lost write, with what each leaves.
+- [x] The reuse near the medium's end on a fixture: a stop at any write, and a lost write, with what each leaves; many updates on a fragmented medium.
 - [ ] The `storefaults` suite on x86 and aarch64 checks the new lines for a changed chunk, a changed name record and a changed frame.
 - [ ] `docs/storage` says what the lines mean and what they do not tell.
 - [ ] DRV has the driver's part.

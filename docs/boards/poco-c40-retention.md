@@ -183,6 +183,13 @@ a third takes the room a collection makes.
 | The machine stops at any of 38 writes and flushes, the interrupted write torn at five places (190 stops) | One record not whole at most, no damaged sector, every acknowledged pin whole |
 | One of its 18 writes is lost after 0, 1, 2, 14, 31 or 32 sectors, though the medium answered that it was done (108 cases) | One place at most: a record not whole (13 cases) or sectors of no record (8). In 3 cases no place at all, though the acknowledged pin's release lacks a block. In 1 the pin itself was refused |
 
+The same with the updater's own trees on a medium in pieces: 6144
+sectors, 60 updates one after another with 40 files each, two thirds of
+them new every time, up to 89 blank runs between records, 24 to 30
+collections. No mount found damage and both pinned releases read back
+byte for byte. With 20 updates cut at a write, one record not whole at
+most. A fragmented directory graph alone does not give 5 / 9 either.
+
 So A128 to B129, which went from 0 / 0 to 5 / 9, is not what one stop
 leaves. It is several writes answered as done and not kept, or a medium
 that changed what it held. The fixture does not tell which, and it is
