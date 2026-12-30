@@ -136,7 +136,7 @@ This is what the kernel does on the configuration where it was checked, not a gu
 
 **Within one program: covered.** One program can split a stream between a preview and a writer. `pixwin` keeps its source apart from its view ([pixel-window.md](pixel-window.md)).
 
-**A second reader across programs** follows the owner's stream: `video.wit` 1.3 `follow` ([205-DRV-0166](../../issues/205-DRV-0166-a-second-reader-of-one-camera.md)), at the owner's size and rate, 3 followers at most. The check with a recorder's two programs is [205-APP-0195](../../issues/205-APP-0195-the-native-recorders-integration-checks.md)'s.
+**A second reader across programs** follows the owner's stream: `video.wit` 1.3 `follow` ([205-DRV-0166](../../issues-done/205-DRV-0166-a-second-reader-of-one-camera.done)), at the owner's size and rate, 3 followers at most. The check with a recorder's two programs is [205-APP-0195](../../issues/205-APP-0195-the-native-recorders-integration-checks.md)'s.
 
 ## Media formats (205-APP-0196)
 
