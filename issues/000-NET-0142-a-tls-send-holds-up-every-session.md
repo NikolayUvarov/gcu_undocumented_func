@@ -1,6 +1,6 @@
 # 000-NET-0142 — A TLS `send` to a peer that takes nothing holds up every session for 5 s, then fails
 
-**Type:** `tls`, `tls.wit` 2.1 · **Owner:** `NET` · **Priority:** P1 · **Status:** ready, waits for the round of 2026-12-26; then open for the POCO · **Blocked by:** — · **Roadmap:** D / 100005 · **Constitution:** MC-5.2, MC-12.3, MC-12.4
+**Type:** `tls`, `tls.wit` 2.1 · **Owner:** `NET` · **Priority:** P1 · **Status:** in progress (in `main` since round 261, 2026-12-26; the POCO's stop of more than 5 s left) · **Blocked by:** — · **Roadmap:** D / 100005 · **Constitution:** MC-5.2, MC-12.3, MC-12.4
 
 **Found by:** NET, reading `tls` after MOB's note that a send on the POCO ended in `Timeout` (`EFF/2026-12-25T1641Z-MOB-a138-first-ack-failure-was-tls-send.md`)
 
