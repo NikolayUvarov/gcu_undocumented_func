@@ -1,6 +1,6 @@
 # 205-DRV-0163 — `nvme` stops its controller before it is let master
 
-**Type:** driver · **Owner:** `DRV` · **Priority:** P2 · **Status:** in work (2026-12-30) · **Blocked by:** — · **Roadmap:** H / 205 · **Constitution:** MC-6.3, MC-3.5
+**Type:** driver · **Owner:** `DRV` · **Priority:** P2 · **Status:** done but for the A733 (2026-12-30) · **Blocked by:** — · **Roadmap:** H / 205 · **Constitution:** MC-6.3, MC-3.5
 
 **Asked by:** KRN (2026-12-25), for [205-KRN-0449](205-KRN-0449-an-nvme-restart-on-the-a733-keeps-the-ssd.md), which has the shape and its reasons
 
@@ -20,10 +20,25 @@ init's part (the registers lent alone, the word given) is KRN's, in 205-KRN-0449
 
 ## Acceptance criteria
 
-- [ ] Host tests: the word is read, leaves the instance and the mode as they were, and a malformed one is refused.
-- [ ] QEMU, today's init: the disk is served as before.
-- [ ] QEMU, an init of the bench that lends the registers alone and gives the word: `nvme` serves its disk, also after `svc restart nvme`.
+- [x] Host tests: the word is read, leaves the instance and the mode as they were, and a malformed one is refused.
+- [x] QEMU, today's init: the disk is served as before.
+- [x] QEMU, an init of the bench that lends the registers alone and gives the word: `nvme` serves its disk, also after `svc restart nvme`.
 - [ ] The A733: with 205-KRN-0449, on its board run.
+
+## Evidence (2026-12-30, code of eb432e630)
+
+- Host: `nvme_host` 13 passed.
+- The group `x86: NVMe boot disk`: PASS, with today's init.
+- QEMU 8.2.2, a boot disk with a real FAT volume on `nvme`, `svc restart nvme` three times and a file of the boot volume read back after each: the file is the same and `vfs_server` says the medium is the same. The device's trace gives the order of each start:
+
+| Init | x86 | aarch64 | Order of a start after a restart |
+|---|---|---|---|
+| today's, no word | passed | passed | mastering on, controller stopped, queues set, ready |
+| the bench's: registers alone, `pci=` given | passed | passed | controller stopped, mastering on, queues set, ready |
+
+- The bench's init is a change of four lines that is not in the repository. It stands for 205-KRN-0449's part and is not evidence for it.
+- On a disk QEMU makes from a directory (vvfat) the same runs failed (x86 with either init, aarch64 with the bench's): `nvme` came back, and `vfs_server` did not take the disk again. The believed cause is the one known from the AHCI suite: vvfat's slack bytes change between reads, so the medium differs. A real FAT image has no such fault.
+- Not run: a real SSD; a machine with an IOMMU; a controller that does not stop (QEMU's always does).
 
 ## Related
 
