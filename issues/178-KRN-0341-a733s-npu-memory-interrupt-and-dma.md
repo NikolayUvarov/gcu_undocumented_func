@@ -45,6 +45,7 @@ MOB's request of 2026-12-09, for [178-MOB-0024](178-MOB-0024-a733-npu-native-pat
 
   The frame pool's free bytes (3,897,718,296) and the DMA region's use (5,984,256) were the same before the first restart and after each: nothing was retained. `NOT STOPPED` never came.
 - **What the service held** at each start: its endpoint, a page of 4096 bytes, line 32 (SPI 65 is bound behind it), a DMA region of 65,536 bytes and its log. That no other grant is accepted was not tested, so the second criterion stays open.
+- **The suites, on LEG9 at b619af98f:** the x86-64 build and `services` on 4 CPUs, the aarch64 build, "aarch64: boot and fault containment" and "aarch64: programs, shell and four CPUs": all passed. QEMU has no such NPU, so they show that the rest is as it was.
 - **Limits.** One board, warm starts, the firmware's clocks. A restart that meets a hung core was not tried; its model test expects `NOT STOPPED` and the pool retained.
 
 
