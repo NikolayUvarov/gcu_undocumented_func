@@ -16156,26 +16156,21 @@ def link_release_image(temp, arch, extra):
     return image, server, kept, good, forged, manifest6, boot_files, channel
 
 
+def recovery_renew(vm, words, allow, line):
+    """`recovery renew <words>` with the shell's question answered; what it said, `line` in it (310-STO-0068)."""
+    vm.collect(); vm.output = ""
+    vm.send(f"run recovery renew {words}\n")
+    require(vm.expect("(Y/N)", timeout=120), "RECOVERY ASKS FOR THE STORE'S RECOVERY CLIENT")
+    vm.send_bytes(b"y" if allow else b"n")
+    require(said := vm.expect("MIND> ", timeout=1800), line)
+    return said
+
+
 def store_renewed(args, disk, copy, before, after, arch, cpu):
     """310-STO-0068: on a copy of `disk`, whose store is of layout `before` and is not read, `recovery renew` is refused
     without the user's word, for another layout and for a copy no second medium holds, nothing written; with it the store
     is erased and a new one of layout `after` is open at once, keeps a name over a restart, and is not erased again."""
     subprocess.run(["cp", "--sparse=always", disk, copy], check=True)
-
-    def renew(vm, words, allow, line):
-        # What `recovery` said this time, once `line` is in it: its log keeps the runs before this one.
-        earlier = len(vm.command("dmesg -s recovery", raw=True).split("[RECOVERY]"))
-        vm.collect(); vm.output = ""
-        vm.send(f"run recovery renew {words}\n")
-        require(vm.expect("(Y/N)", timeout=120), "RECOVERY ASKS FOR THE STORE'S RECOVERY CLIENT")
-        vm.send_bytes(b"y" if allow else b"n")
-        vm.expect("MIND> ", timeout=1800)
-        for _ in range(20):
-            said = "[RECOVERY]".join(["", *vm.command("dmesg -s recovery", raw=True).split("[RECOVERY]")[earlier:]])
-            if line in said:
-                return said
-            time.sleep(.5)
-        raise AssertionError((words, line, said, vm.command("dmesg -s blockstore", raw=True)[-1500:]))
 
     def machine():
         return VM(args, str(copy), raw=True, snapshot=False, reboot=True, rtc="utc", ahci=arch == "x86_64", prompt=False, extra=[*cpu, "-nic", "none"])
@@ -16183,13 +16178,13 @@ def store_renewed(args, disk, copy, before, after, arch, cpu):
     try:
         vm.expect("MIND> ", timeout=900)
         vm.service_logs("blockstore", f"NOT MOUNTED: A STORE OF LAYOUT {before}; THIS BUILD READS LAYOUT {after} AND CONVERTS NONE; recovery renew {before} EMPTIES IT FOR A NEW ONE")
-        renew(vm, before, False, "this program holds no recovery client")
-        renew(vm, before - 1, True, "NOT WRITTEN AGAIN: the store there is of another layout than the one named")
-        renew(vm, after, True, "NOT WRITTEN AGAIN: the store there is of another layout than the one named")
-        renew(vm, f"{before} --copy", True, "NOT WRITTEN AGAIN: this machine has no second medium for the copy")
+        recovery_renew(vm, before, False, "this program holds no recovery client")
+        recovery_renew(vm, before - 1, True, "NOT WRITTEN AGAIN: the store there is of another layout than the one named")
+        recovery_renew(vm, after, True, "NOT WRITTEN AGAIN: the store there is of another layout than the one named")
+        recovery_renew(vm, f"{before} --copy", True, "NOT WRITTEN AGAIN: this machine has no second medium for the copy")
         log = vm.service_logs("blockstore", f"IT HOLDS A STORE OF LAYOUT {before}, NOT {after}")
         assert "] READY BLOCKS=" not in log and " EMPTIED FOR PID" not in log.replace("NOT EMPTIED", ""), log
-        done = renew(vm, before, True, "AND A NEW ONE IS OPEN, EMPTY")
+        done = recovery_renew(vm, before, True, "AND A NEW ONE IS OPEN, EMPTY")
         found = re.search(rf"THE STORE OF LAYOUT {before} IS ERASED \((\d+) SECTORS\) AND A NEW ONE IS OPEN, EMPTY", done)
         assert found and int(found[1]) > 0, done
         log = vm.service_logs("blockstore", "] READY BLOCKS=0 NAMES=0")
@@ -16197,7 +16192,7 @@ def store_renewed(args, disk, copy, before, after, arch, cpu):
         assert took and "CORRUPT=0 DAMAGED=0" in log.split("EMPTIED FOR PID")[-1], log
         cid = re.search(r"\bb[a-z2-7]{50,}", vm.command("blocks pattern 5000"))[0]
         vm.command(f"blocks publish renewed/first {cid}")
-        renew(vm, before, True, "NOT WRITTEN AGAIN: the store there is open, or of the layout this release reads")
+        recovery_renew(vm, before, True, "NOT WRITTEN AGAIN: the store there is open, or of the layout this release reads")
         assert "PANIC" not in vm.log, vm.log[-2000:]
         vm.command("sync")
     finally:
@@ -35495,6 +35490,96 @@ def partitioned_image(path, sectors, scheme, parts, seed):
     return bytes(image)
 
 
+def store_renew_check(args, disk):
+    """310-STO-0068: a store of another layout and its copy, each on a VirtIO disk of its own, erased and made anew at a
+    person's word. The disks are written by this build and their superblocks then changed on the host to the layout
+    before, with their digests, so that this build refuses both. `recovery renew` with that layout erases the store and
+    opens a new one, `--copy` does the same to the copy; the old volume keys leave keystore; a name published after it,
+    with its copy, is there after a reboot. The store a real earlier release wrote is the previous suite's, and only
+    while the two releases differ in layout."""
+    old = store_layout() - 1
+
+    def to_old_layout(image):  # the id its volume key is kept under
+        with image.open("r+b") as f:
+            s = bytearray(f.read(512))
+            assert s[:8] == b"MIND-STO" and s[140:172] == hashlib.sha256(s[:140]).digest(), s[:16]
+            s[8:10] = old.to_bytes(2, "little")
+            s[16:48] = hashlib.sha256(s[:16]).digest()
+            s[140:172] = hashlib.sha256(s[:140]).digest()
+            f.seek(0); f.write(s)
+        return f"volume-{s[48:56].hex()}"
+    with tempfile.TemporaryDirectory(prefix="mind-store-renew-") as temp:
+        images = [Path(temp) / name for name in ("store.img", "copy.img")]
+        extra = []
+        for n, image in enumerate(images):
+            with image.open("wb") as f:
+                f.truncate(8 << 20)
+            extra += ["-drive", f"format=raw,file={image},if=none,id=store{n},snapshot=off", "-device", f"virtio-blk-pci,drive=store{n}"]
+        if getattr(args, "arch", None) != "aarch64":
+            extra += ["-cpu", "qemu64,+rdrand"]
+        vm = VM(args, disk.relative_to(ROOT).as_posix(), reboot=True, extra=extra)
+
+        def blocks(command, expected):
+            require(out := vm.command(f"blocks {command}", raw=True), expected)
+            return out
+
+        def store_log(until):
+            for _ in range(60):
+                if until in (log := vm.command("dmesg -s blockstore", raw=True)):
+                    return log
+                time.sleep(1)
+            raise AssertionError(f"{until!r} not in\n{log[-3000:]}")
+
+        def reboot():
+            vm.send("reboot\n")
+            vm.expect("MIND CORE KERNEL: INIT STARTED", timeout=90)
+            vm.expect("MIND>", timeout=60)
+            time.sleep(1); vm.collect(); vm.output = ""
+
+        def published(name, size):  # with a copy
+            root = re.search(rf"PUT (\S+) SIZE {size}", blocks(f"pattern {size}", f"SIZE {size}"))[1]
+            blocks(f"publish {name} {root}", f"PUBLISHED {name} VERSION 1 (FLUSHED)")
+            blocks(f"copies {name} on", f"COPY ON {name} (COPIED)")
+            return root
+        try:
+            log = store_log("[BLOCKSTORE] COPY MOUNTED")
+            require(log, "KEY KEPT BY KEYSTORE")
+            published("old", 40000)
+            keys = [to_old_layout(image) for image in images]
+            reboot()
+            log = store_log(f"NOT MOUNTED: A STORE OF LAYOUT {old}; THIS BUILD READS LAYOUT {old + 1} AND CONVERTS NONE; recovery renew {old} EMPTIES IT FOR A NEW ONE")
+            require(log, f"NO COPY: NOT MOUNTED: A STORE OF LAYOUT {old}; THIS BUILD READS LAYOUT {old + 1}; recovery renew {old} --copy EMPTIES IT FOR A NEW ONE")
+            blocks("resolve old", "Device")
+            before = [hashlib.sha256(image.read_bytes()).digest() for image in images]
+            recovery_renew(vm, old, False, "this program holds no recovery client")
+            recovery_renew(vm, old - 1, True, "NOT WRITTEN AGAIN: the store there is of another layout than the one named")
+            recovery_renew(vm, f"{old + 1} --copy", True, "NOT WRITTEN AGAIN: the store there is of another layout than the one named")
+            assert before == [hashlib.sha256(image.read_bytes()).digest() for image in images], "a refused renewal wrote to a medium"
+            recovery_renew(vm, old, True, f"THE STORE OF LAYOUT {old} IS ERASED (")
+            log = store_log(f"ITS VOLUME KEY {keys[0]} DELETED FROM KEYSTORE").split("MEDIUM EMPTIED FOR PID")[-1]
+            require_all(log, "READY BLOCKS=0 NAMES=0", "CORRUPT=0 DAMAGED=0", "KEY KEPT BY KEYSTORE")
+            blocks("resolve old", "blocks: resolve old: NotFound")
+            blocks("copy stat", "NoCopy")
+            recovery_renew(vm, f"{old} --copy", True, f"THE COPY OF LAYOUT {old} IS ERASED (")
+            store_log(f"ITS VOLUME KEY {keys[1]} DELETED FROM KEYSTORE")
+            require(store_log("COPY MOUNTED: 0 NAMES WITH A COPY, 0 BEHIND"), "COPY READY BLOCKS=0 NAMES=0")
+            root = published("new", 50000)
+            for words in (old, f"{old} --copy"):
+                recovery_renew(vm, words, True, "NOT WRITTEN AGAIN: the store there is open, or of the layout this release reads")
+            reboot()
+            log = store_log("COPY MOUNTED: 1 NAMES WITH A COPY, 0 BEHIND")
+            assert "NOT MOUNTED" not in log and "CORRUPT=0 DAMAGED=0" in log, log[-3000:]
+            blocks("resolve new", f"new VERSION 1 ROOT {root}")
+            blocks(f"check {root} pattern", "CHECKED 50000 BYTES = PATTERN")
+            blocks("resolve old", "blocks: resolve old: NotFound")
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / f"mind-core-store-renew-{args.cpus}cpu.log").write_text(vm.log)
+    print(f"PASS: store renew: a store marked as one of layout {old} and its copy, each refused by name and not written by a "
+          "refused command, erased by `recovery renew` at a person's word; new ones opened at once, their old volume keys "
+          "deleted from keystore, and a name published after it, with its copy, there after a reboot (310-STO-0068)", flush=True)
+
+
 def store_partition_disk_check(args, disk):
     """307-STO-0044: the block store on a partition of an NVMe disk (GPT) and, in a second machine, of an AHCI disk (MBR):
     another system's partition before the store's and after it, and beside it a disk of the other bus that is wholly
@@ -37308,6 +37393,7 @@ def main():
             if suite == "store":  # its own machine with two store disks, booted twice (309-KRN-0209)
                 store_copy_disk_check(args, disk)
                 store_rebuild_check(args, disk)  # another, the store's disk replaced by a blank one (309-STO-0041)
+                store_renew_check(args, disk)  # another, both disks marked as of the layout before (310-STO-0068)
                 store_partition_disk_check(args, disk)  # two more, the store on an NVMe and an AHCI partition (307-STO-0044)
                 tally_two_machines_check(args)  # two machines at once, a component moved from one to the other (313)
                 agent_two_machines_check(args)  # the same with the agent's session, through the stand-in provider (313-STO-0060)
