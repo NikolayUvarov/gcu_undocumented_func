@@ -35,8 +35,8 @@ During the first physical RS-485 / USB-serial runs of `scripts/hardware/verify_d
 
 - Fixed all six real-hardware issues in `scripts/hardware/verify_dev_com_cable.py` and added regression coverage in `tests/hardware_cable_harness_host.rs` (`3/3` tests pass).
 - Verified live from WSL2 on `LEG9` over `COM17` (`http://127.0.0.1:8485`, reservation `R-RH5XVWSK`, `2026-12-30T09:42:01Z`) against MacBook Pro A1398 (`202612130732`, `e1dca78729d1`, ABI 46): `MC-12.1` JSON report SHA-256 `7b12f9f05686a5b581d36e2646928563007376e091bedb7768d73c7c8df355cc`, `lease_released: true`, `cleaned_up: true`, `netpolicy` SHA-256 `b60dfd60c5fd04e08487276540e1dc46499e7e3a439cbe4ab9f6c8404eedefdf` unchanged.
-- Recorded verified hardware facts and `NoPolicy` / `link` findings in [docs/boards/macbook-pro-a1398.md](../docs/boards/macbook-pro-a1398.md), [issues/650-DEV-0001-mini-git.md](../issues/650-DEV-0001-mini-git.md), [issues/950-COM-0003-msg-console-client.md](../issues/950-COM-0003-msg-console-client.md), and [issues/requests-LNK.md](../issues/requests-LNK.md).
+- Recorded verified hardware facts and `NoPolicy` / `link` findings in [docs/boards/macbook-pro-a1398.md](../docs/boards/macbook-pro-a1398.md), [650-DEV-0001](650-DEV-0001-mini-git.done), [950-COM-0003](950-COM-0003-msg-console-client.done), and [issues/requests-LNK.md](../issues/requests-LNK.md).
 
 ## Related
 
-[650-DEV-0021](650-DEV-0021-hardware-cable-verification-harness.done), [650-DEV-0001](../issues/650-DEV-0001-mini-git.md), [950-COM-0003](../issues/950-COM-0003-msg-console-client.md), [docs/boards/macbook-pro-a1398.md](../docs/boards/macbook-pro-a1398.md), [issues/requests-LNK.md](../issues/requests-LNK.md).
+[650-DEV-0021](650-DEV-0021-hardware-cable-verification-harness.done), [650-DEV-0001](650-DEV-0001-mini-git.done), [950-COM-0003](950-COM-0003-msg-console-client.done), [docs/boards/macbook-pro-a1398.md](../docs/boards/macbook-pro-a1398.md), [issues/requests-LNK.md](../issues/requests-LNK.md).

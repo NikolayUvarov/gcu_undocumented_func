@@ -654,6 +654,85 @@ fn main() {
                 assert_eq!(mc, 200, "POST /mmp/2/marks: {}", String::from_utf8_lossy(&mb));
             }
         }
+        "wait" => {
+            let mut peer = None;
+            let mut j = 0;
+            while j < rest.len() {
+                match rest[j].as_str() {
+                    "--peer" => {
+                        peer = Some(rest[j + 1].clone());
+                        j += 2;
+                    }
+                    "--timeout" => {
+                        j += 2;
+                    }
+                    other => panic!("unexpected wait arg {other}"),
+                }
+            }
+            let peer = peer.expect("wait --peer required");
+            let kv = load_kv(&st_path);
+            let secrets = AccountSecrets::from_seeds(
+                &kv["account"],
+                &unhex32(&kv["id_seed"]),
+                &unhex32(&kv["pre_seed"]),
+            )
+            .unwrap();
+            let own_bundle = secrets.public_bundle();
+            let peer_bundle = fetch_peer_bundle(&kv["server"], &kv["pin"], &kv["token"], &peer);
+            let (c, b) = https_call(
+                &kv["server"],
+                &kv["pin"],
+                "GET",
+                &format!("/mmp/2/history?peer={peer}&limit=100"),
+                Some(&kv["token"]),
+                "application/json",
+                b"",
+            );
+            assert_eq!(c, 200);
+            let hist = HistoryResponse::decode(std::str::from_utf8(&b).unwrap()).unwrap();
+            let mut max_from_other = 0u64;
+            for m in &hist.messages {
+                if m.from != kv["account"] {
+                    max_from_other = max_from_other.max(m.seq);
+                }
+                let mmp::e2ee::CipherEnvelope::Direct(ref dm) = m.envelope else { continue };
+                let sender_bundle = if m.from == kv["account"] {
+                    &own_bundle
+                } else {
+                    &peer_bundle
+                };
+                let content = open_direct_content(
+                    &secrets,
+                    sender_bundle,
+                    &m.to.to_wire(),
+                    &m.client_id,
+                    dm,
+                )
+                .unwrap();
+                let text = match content {
+                    MessageContent::Text(t) => t,
+                    MessageContent::File(fa) => fa.summary_tag(),
+                };
+                println!("[#{}] {}: {}", m.seq, m.from, text);
+            }
+            if max_from_other > 0 {
+                let mark = MarkRequest {
+                    peer: Target::Account(peer),
+                    kind: MarkKind::Delivered,
+                    up_to_seq: max_from_other,
+                };
+                let (mc, mb) = https_call(
+                    &kv["server"],
+                    &kv["pin"],
+                    "POST",
+                    "/mmp/2/marks",
+                    Some(&kv["token"]),
+                    "application/json",
+                    mark.encode().as_bytes(),
+                );
+                assert_eq!(mc, 200, "POST /mmp/2/marks: {}", String::from_utf8_lossy(&mb));
+            }
+        }
         "save-file" => {
             let peer = &rest[0];
             let seq: u64 = rest[1].parse().unwrap();

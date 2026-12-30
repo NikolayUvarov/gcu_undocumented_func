@@ -817,22 +817,28 @@ class CableTargetRunner:
 
         if target_dir.startswith("data/link/"):
             rel = target_dir[len("data/link/") :].strip("/")
-            op = self.client.submit_and_wait(
-                "rmdir",
-                tag,
-                f"DEV 650-DEV-0021: recursive rmdir of {target_dir}",
-                {"name": rel, "recursive": True},
-                allow_failure=True,
-            )
-            if op.get("status") != "completed":
+            for rmdir_try in range(12):
+                op = self.client.submit_and_wait(
+                    "rmdir",
+                    f"{tag}-{rmdir_try}" if rmdir_try else tag,
+                    f"DEV 650-DEV-0021: recursive rmdir of {target_dir}",
+                    {"name": rel, "recursive": True},
+                    allow_failure=True,
+                )
+                if op.get("status") == "completed":
+                    return
                 err = str(
                     op.get("error")
                     or (op.get("result") or {}).get("error")
                     or op.get("full_stdout")
                     or ""
                 )
-                if "code 1" not in err.lower() and "no such file" not in err.lower():
-                    raise HarnessError(f"rmdir {target_dir} failed: {err}")
+                if "code 1" in err.lower() or "no such file" in err.lower():
+                    return
+                if "no answer from the other end" in err.lower() and rmdir_try < 11:
+                    time.sleep(5.0)
+                    continue
+                raise HarnessError(f"rmdir {target_dir} failed: {err}")
             return
 
         clean_target = target_dir.rstrip("/")
@@ -869,7 +875,7 @@ class CableTargetRunner:
             f"DEV 650-DEV-0021: execute wipe {target_dir}",
             {"names": "ret", "pace_ms": 20},
         )
-        deadline = time.monotonic() + 120.0
+        deadline = time.monotonic() + 240.0
         done_text = None
         while time.monotonic() < deadline:
             time.sleep(0.35)
@@ -1056,14 +1062,19 @@ def run_mgit_verification(
     checked_commit = ""
     verified_files = 0
     try:
-        clone_ok, clone_out = runner.run_program(
-            "mgit-clone",
-            clone_cmd,
-            timeout_s=300.0,
-            allow_once_grants=allow_once,
-            extra_env=extra_env,
-            allow_error=True,
-        )
+        for dns_attempt in range(1, 4):
+            clone_ok, clone_out = runner.run_program(
+                f"mgit-clone-{dns_attempt}" if dns_attempt > 1 else "mgit-clone",
+                clone_cmd,
+                timeout_s=480.0,
+                allow_once_grants=allow_once,
+                extra_env=extra_env,
+                allow_error=True,
+            )
+            if clone_ok or "NOT RESOLVED (TIMEOUT)" not in clone_out.upper():
+                break
+            runner.remove_target_tree(dest, f"mgit-dns-retry-{dns_attempt}")
+            time.sleep(1.0)
         if clone_ok:
             if "CHECKED OUT" not in clone_out.upper():
                 raise HarnessError(f"mgit clone lacked CHECKED OUT confirmation: {clone_out}")
@@ -1251,10 +1262,13 @@ def run_msg_verification(
         saved_rel = "saved_out.bin"
         saved_target = runner.link_path_for_target(saved_rel)
 
+        run_tag = f"{int(time.time()) % 100000:05d}"
+        acc1 = f"hw1{run_tag}"
+        acc2 = f"hw2{run_tag}"
         server_url = f"https://{public_host}:{bind_port}"
         reg1_ok, reg1_out = runner.run_program(
             "msg-register-hwtest1",
-            f"{args.msg_cmd} --account hwtest1 register {server_url} hwtest1 "
+            f"{args.msg_cmd} --account {acc1} register {server_url} {acc1} "
             f"--invite-file {inv1_target} --pin {spki_pin}",
             allow_error=True,
             redact_tokens=[inv1, inv2],
@@ -1272,44 +1286,44 @@ def run_msg_verification(
                         "persistent netpolicy.txt left unmodified per safety rule"
                     ),
                 }
-            raise HarnessError(f"msg register hwtest1 failed: {reg1_out}")
+            raise HarnessError(f"msg register {acc1} failed: {reg1_out}")
 
         runner.run_program(
             "msg-register-hwtest2",
-            f"{args.msg_cmd} --account hwtest2 register {server_url} hwtest2 "
+            f"{args.msg_cmd} --account {acc2} register {server_url} {acc2} "
             f"--invite-file {inv2_target} --pin {spki_pin}",
             redact_tokens=[inv1, inv2],
         )
         runner.delete_work_file("inv2.txt", "del-inv2")
 
-        runner.run_program("msg-add-1", f"{args.msg_cmd} --account hwtest1 add hwtest2")
-        runner.run_program("msg-add-2", f"{args.msg_cmd} --account hwtest2 add hwtest1")
+        runner.run_program("msg-add-1", f"{args.msg_cmd} --account {acc1} add {acc2}")
+        runner.run_program("msg-add-2", f"{args.msg_cmd} --account {acc2} add {acc1}")
 
         runner.run_program(
             "msg-send-text",
-            f"{args.msg_cmd} --account hwtest1 send hwtest2 "
+            f"{args.msg_cmd} --account {acc1} send {acc2} "
             f"--text-file {msg_target} --client-id hwverify-text-01",
         )
         runner.delete_work_file("e2ee_msg.txt", "del-msg-txt")
 
         runner.run_program(
             "msg-send-file",
-            f"{args.msg_cmd} --account hwtest1 send-file hwtest2 "
+            f"{args.msg_cmd} --account {acc1} send-file {acc2} "
             f"{file_target} --client-id hwverify-file-01",
         )
         runner.delete_work_file(SECRET_FILE_NAME, "del-src-bin")
 
-        # 1. Advance delivered_seq only (--no-mark), then verify [delivered] on sender.
-        _, nomark_out = runner.run_program(
-            "msg-read-nomark",
-            f"{args.msg_cmd} --account hwtest2 read hwtest1 --no-mark",
+        # 1. Receive via `msg wait` to advance `delivered_seq` (MarkKind::Delivered), then verify [delivered] on sender.
+        _, wait_out = runner.run_program(
+            "msg-wait-delivered",
+            f"{args.msg_cmd} --account {acc2} wait --peer {acc1} --timeout 15",
         )
-        if SECRET_MSG_TEXT not in nomark_out:
-            raise HarnessError("recipient --no-mark read did not decrypt E2EE message")
+        if SECRET_MSG_TEXT not in wait_out:
+            raise HarnessError(f"recipient msg wait did not decrypt E2EE message: {wait_out}")
 
         _, sender_deliv = runner.run_program(
             "msg-check-delivered",
-            f"{args.msg_cmd} --account hwtest1 read hwtest2",
+            f"{args.msg_cmd} --account {acc1} read {acc2}",
         )
         if "[delivered]" not in sender_deliv:
             raise HarnessError(f"sender history lacked [delivered] mark: {sender_deliv}")
@@ -1317,14 +1331,14 @@ def run_msg_verification(
         # 2. Full read + save-file on recipient, then verify [read] on sender and exact SHA-256.
         _, read_out = runner.run_program(
             "msg-read-mark",
-            f"{args.msg_cmd} --account hwtest2 read hwtest1",
+            f"{args.msg_cmd} --account {acc2} read {acc1}",
         )
-        m_file_seq = re.search(r"\[#(\d+)\]\s+hwtest1:\s+\[file\s+", read_out)
+        m_file_seq = re.search(rf"\[#(\d+)\]\s+{re.escape(acc1)}:\s+\[file\s+", read_out)
         file_seq = int(m_file_seq.group(1)) if m_file_seq else 2
 
         runner.run_program(
             "msg-save-file",
-            f"{args.msg_cmd} --account hwtest2 save-file hwtest1 {file_seq} {saved_target}",
+            f"{args.msg_cmd} --account {acc2} save-file {acc1} {file_seq} {saved_target}",
         )
         saved_bytes = runner.get_bytes(saved_rel, "get-saved-e2ee-bin")
         if saved_bytes is None:
@@ -1337,7 +1351,7 @@ def run_msg_verification(
 
         _, sender_read = runner.run_program(
             "msg-check-read",
-            f"{args.msg_cmd} --account hwtest1 read hwtest2",
+            f"{args.msg_cmd} --account {acc1} read {acc2}",
         )
         if "[read]" not in sender_read:
             raise HarnessError(f"sender history lacked [read] mark: {sender_read}")
