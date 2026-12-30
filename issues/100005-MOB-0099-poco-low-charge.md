@@ -1,6 +1,6 @@
 # 100005-MOB-0099 — Shut the POCO C40 down cleanly on low charge
 
-**Type:** phone power · **Owner:** MOB · **Priority:** P1 · **Status:** in progress · **Blocked by:** A152 journal recovery and paired handset checks · **Roadmap:** H / 100002, 100005 · **Constitution:** MC-3.1, MC-3.3, MC-3.8, MC-12.1, MC-12.3
+**Type:** phone power · **Owner:** MOB · **Priority:** P1 · **Status:** in progress · **Blocked by:** paired loader and handset checks · **Roadmap:** H / 100002, 100005 · **Constitution:** MC-3.1, MC-3.3, MC-3.8, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -64,3 +64,11 @@ DRV review fa7ce12d4 led to eb9d1c199 for the PMIC service. The
 [paired build](../docs/boards/poco-c40-gauge.md#b153-offline-checks-2026-12-30)
 predates that follow-up. The [A152 journal failure](../docs/boards/poco-c40-usb-relay.md#journal-failure-on-a152-2026-12-30)
 blocked installation. A heartbeat does not attest to an update.
+
+The [paired SD56 candidate](../docs/boards/poco-c40-gauge.md#a152-and-the-sd56-meter-candidate-2026-12-30)
+contains the reader, supervisor and shutdown request. The KRN and
+UPD decision in 75e319fd2 permits an interrupted inactive slot, subject
+to write settlement. This differs from the original plan above. Keep
+the write safety criterion open until reviewed and measured. The
+paired loader, live source, cancellation and shutdown still need a
+handset check. Do not drain the cell for the test.

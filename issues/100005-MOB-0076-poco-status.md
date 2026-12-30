@@ -1,6 +1,6 @@
 # 100005-MOB-0076 — POCO C40 status on both sides of the front camera
 
-**Type:** phone integration · **Owner:** MOB · **Priority:** P1 · **Status:** B151 missing charge confirmed (2026-12-29) · **Blocked by:** [100005-KRN-0408](100005-KRN-0408-the-pocos-fuel-gauge-in-init.md) and [100005-PRT-0026](100005-PRT-0026-a-battery-sample-with-its-unknowns.md) for the live battery, [rotation and placement checks](100005-MOB-0077-panel-grid.md) · **Roadmap:** H / 100005 · **Constitution:** MC-3.3, MC-3.11, MC-12.1, MC-12.3
+**Type:** phone integration · **Owner:** MOB · **Priority:** P1 · **Status:** A152 missing live charge confirmed (2026-12-30) · **Blocked by:** [100005-KRN-0408](100005-KRN-0408-the-pocos-fuel-gauge-in-init.md) and [100005-PRT-0026](100005-PRT-0026-a-battery-sample-with-its-unknowns.md) for the live battery, [rotation and placement checks](100005-MOB-0077-panel-grid.md) · **Roadmap:** H / 100005 · **Constitution:** MC-3.3, MC-3.11, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -91,3 +91,9 @@ The [saved B151 ring](../docs/boards/poco-c40-gauge.md#missing-charge-on-b151-20
 confirms that init found no device for the battery service. The desktop
 does not have a live percentage. The off-mode charge screen still has
 a separate reader in the paired loader.
+
+## A152, 2026-12-30
+
+The [A152 ring](../docs/boards/poco-c40-gauge.md#a152-and-the-sd56-meter-candidate-2026-12-30)
+confirms a missing reader after repair. Verify the separate clock
+handoff and the running sample before judging the status layout.
