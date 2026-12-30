@@ -484,3 +484,15 @@ again. On any failure, keep dispatch closed. After one retry the usual
 temporary and final readback checks still apply. An empty file can
 coexist with data in free clusters. No conclusion about physical sector
 contents follows from file length.
+
+At 4bbd0b7254, the host FAT16 case
+`boot_206_slow_fat_then_slow_data_write_flushed_empty_before_reuse`
+passed on LEG9 for a delayed FAT failure followed by a delayed data
+failure, with and without an accepted ACK. After discarding the cache
+the original device remounted cleanly with the exact command history.
+A simulated replacement device received no writes. The model fails the
+whole data request. It does not reproduce the physical sector timing.
+In the separate fault adapter the first assertion expected Replay even
+while an ACK was pending. The session returns InProgress in that state
+(see Session::receive_with). Check both exact answers, the record still
+waiting for ACK and the history restored in a new session.
