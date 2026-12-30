@@ -373,7 +373,7 @@ fn cached_journal_waits_for_the_original_parent_and_history() {
             assert_eq!(ack.record, store.record);
             s.ack_done(ack, session::Outcome::Accepted, 3, 0).unwrap();
         }
-        assert_eq!(gate.recover_open(&mut card, &mut s, 8, 8), Err(Error::Io));
+        assert_eq!(gate.recover_open(&mut card, &mut s, 8, 8), Err(Error::Replace(trial_journal::Step::ReadOld, fs::Error::NotFound)));
         assert_eq!(card.parent(), Err(fat::Error::NotFound));
         assert!(!card.opened && !gate.writable() && s.journal_failed() && trace.borrow().writes.is_empty());
         // Only the displaced record differs. Comparing the 63 retained results alone would miss this.
