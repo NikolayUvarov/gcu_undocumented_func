@@ -84,7 +84,7 @@ impl Easel<'_, '_> {
     // What is behind the words, or the words.
     fn piece(&mut self, left: i32, y: i32, piece: &Piece, under: bool) {
         // Nothing of it is seen.
-        if self.top + self.scale.px(y + piece.high) < 0 || self.top + self.scale.px(y) >= self.to.height as i32 { return; }
+        if self.top + self.scale.px(y + piece.needs()) < 0 || self.top + self.scale.px(y) >= self.to.height as i32 { return; }
         if under { for side in &piece.sides { self.fill(left + side.x, y, side.wide, piece.high, self.paper.colour(side.colour, None)); } } else {
             let line = match &piece.what { What::Line { text, nth, .. } => text.lines[*nth].up, _ => Style::body(self.set.document).up };
             for sign in &piece.signs { self.sign(left, y + line, sign); }
@@ -92,7 +92,10 @@ impl Easel<'_, '_> {
         match &piece.what {
             What::Space | What::Page => {}
             What::Rule { x, wide, .. } => if !under { self.thin(left + x, y + piece.high / 2, *wide, POINT * 3 / 4, self.paper.colour(BAR, None)); },
-            What::Line { text, nth, x } => self.line(text, &text.lines[*nth], left + x, y + text.lines[*nth].up, under),
+            What::Line { text, nth, x } => {
+                if *nth == 0 && !under { for picture in text.pictures.iter().filter(|picture| picture.aside()) { self.picture(picture.thing, left + x + picture.x, y + picture.y, picture.wide, picture.high); } }
+                self.line(text, &text.lines[*nth], left + x, y + text.lines[*nth].up, under);
+            }
             What::Rows(band) => for cell in &band.cells {
                 let (down, high) = band.span(cell);
                 if under && cell.cell.head { self.fill(left + cell.x, y + down, cell.wide, high, self.paper.colour(SHADE, None)); }
@@ -154,14 +157,14 @@ impl Easel<'_, '_> {
             let stands = y - dress.up;
             for set in run {
                 let at = line.from + set.at;
-                if let Some(picture) = text.pictures.iter().find(|picture| picture.at == at) { self.picture(picture.thing, x + set.x, y - picture.high, picture.wide, picture.high); continue; }
+                if let Some(picture) = text.pictures.iter().find(|picture| picture.at == at) { if !picture.aside() { self.picture(picture.thing, x + set.x, y - picture.high, picture.wide, picture.high); } continue; }
                 if let Some(tab) = text.tab(at) { self.leads(tab, dress.way, x + set.x, stands, ink); continue; }
                 match set.shape {
                     // Lines and blocks of a program's text touch one another.
                     Shape::Cell(ch) if text.fixed => {
                         let joins = matches!(ch, '\u{2500}'..='\u{259F}');
                         let (x0, x1) = (self.scale.px(x + set.x), self.scale.px(x + set.x + set.advance));
-                        let (y0, y1) = if joins { (self.scale.px(y - line.up), self.scale.px(y + line.down)) } else { let high = set.advance * 2; (self.scale.px(y - high * 3 / 4), self.scale.px(y + high / 4)) };
+                        let (y0, y1) = if joins { (self.scale.px(y - line.up + line.gap), self.scale.px(y + line.down)) } else { let high = set.advance * 2; (self.scale.px(y - high * 3 / 4), self.scale.px(y + high / 4)) };
                         let mask = stretched(ch, (x1 - x0).max(1) as usize, (y1 - y0).max(1) as usize);
                         self.to.lay(&mask, self.left + x0, self.top + y0 - mask.top, ink);
                     }

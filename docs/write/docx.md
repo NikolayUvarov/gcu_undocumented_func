@@ -47,6 +47,7 @@ The rules are those of `.odt` files:
 | a link | `w:hyperlink` with an address or a place; a field `HYPERLINK` is read too. A heading that a link leads to gets a bookmark |
 | a link's title | `w:tooltip` |
 | a picture | `w:drawing` that leads to a part of the file, in `word/media/`: which ones and how large, as in `.odt` files ([odt.md](odt.md), section 3). One that is not there is a link to its address |
+| a picture at an edge of the text | `wp:anchor` with `wp:wrapSquare`: at the paragraph's top, `wp:align` `left` or `right` of the column, 0.125 inch from the words. Which ones are read so is in [odt.md](odt.md), section 3 |
 | a note | a footnote; an endnote stays one |
 | a list of contents | a field `TOC \o "1-3" \h \z \u`, whose result has a paragraph for each heading, in a control (`w:sdt`) with the title before it |
 | a comment | `w:comment` in `comments.xml`, with `w:commentRangeStart`, `w:commentRangeEnd` and `w:commentReference` in the text |

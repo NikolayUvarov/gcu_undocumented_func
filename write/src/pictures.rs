@@ -2,6 +2,7 @@
 //! names, which are put beside a Markdown text, and those that a document has from other files (258-APP-0351). No system calls: tested on the host by
 //! tests/write_screen_host.rs (tests/write_pictured.rs).
 use crate::doc::*;
+use crate::paper::Paper;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::rc::Rc;
@@ -140,6 +141,9 @@ pub fn part(wide: Option<Wide>, text: f32, own: impl FnOnce() -> Option<(u32, u3
         Some(Wide::Of(wide)) => if own().is_some_and(|(w, _)| (part(w as f32 / DOTS) - part(wide)).abs() <= 0.5) { 0 } else { (part(wide) + 0.5).max(1.0) as u8 },
     }
 }
+/// The edge of the text, so many inches wide, that a picture is nearer to which begins so far from its left one.
+pub fn nearer(from: f32, wide: f32, text: f32) -> Align { if from <= text - from - wide { Align::Left } else { Align::Right } }
+
 /// How many dots of a picture are an inch.
 const DOTS: f32 = 96.0;
 
@@ -162,18 +166,18 @@ impl<'a> Heads<'a> {
 }
 
 impl Document {
-    /// The pictures of a document that was read get the widths its file says; `says`: what it says of one.
-    pub fn widened(&mut self, files: &Files, text: f32, says: fn(&str) -> Option<Wide>) {
+    /// The pictures of a document that was read get the widths its file says, and the edge they stand at; `says`: what it says of one.
+    pub fn widened(&mut self, files: &Files, text: f32, says: &dyn Fn(&str) -> (Option<Wide>, Align)) {
         let heads = Heads::new(Some(files));
         for (&id, raw) in &self.originals {
-            if let Some(Thing::Image { from, width, .. }) = self.things.get_mut((id as usize).wrapping_sub(1)) { *width = part(says(raw), text, || heads.size(from)); }
+            if let Some(Thing::Image { from, width, align, .. }) = self.things.get_mut((id as usize).wrapping_sub(1)) { let wide; (wide, *align) = says(raw); *width = part(wide, text, || heads.size(from)); }
         }
     }
 }
 
 /// How large the pictures in a file that is written are: those that go into it, those of the file it came from, and those beside it.
 #[derive(Clone, Copy)]
-pub struct Sizes<'a> { pub put: &'a Pictures, pub heads: &'a Heads<'a>, pub load: Load<'a>, /** The text's width, in inches. */ pub text: f32, /** The file the document came from has another one. */ pub turned: bool }
+pub struct Sizes<'a> { pub put: &'a Pictures, pub heads: &'a Heads<'a>, pub load: Load<'a>, /** The text's width, in inches. */ pub text: f32, /** The paper of the file the document came from, and whether that has another width of the text. */ pub was: Paper, pub turned: bool }
 impl Sizes<'_> {
     fn of(&self, from: &str) -> Option<(u32, u32)> { self.put.sizes.get(from).copied().or_else(|| self.heads.size(from)).or_else(|| if away(from) { None } else { size(&(self.load)(from, HEAD)?) }) }
     /// The width that a document that was read has for what its file says.

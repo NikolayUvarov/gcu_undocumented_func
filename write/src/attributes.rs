@@ -1,5 +1,5 @@
 //! What `write`'s own files say in braces (docs/write/format.md): `{.title align=center page-break}` on a line before a block,
-//! `[words]{.underline color=#c00000}` in a text, `{width=50%}` after a picture. Whatever is not known makes the braces text.
+//! `[words]{.underline color=#c00000}` in a text, `{width=50% align=left}` after a picture. Whatever is not known makes the braces text.
 use crate::doc::*;
 use crate::stops::Stops;
 use crate::styles::{from_points, millimetres, points, Font, Says, FONTS, SIZES};

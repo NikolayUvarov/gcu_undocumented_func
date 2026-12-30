@@ -16,7 +16,7 @@ use mind::package::{owned, said};
 use mind::xml::{local, Event, Reader, Tag};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Family { Paragraph, Text, Table, Column }
+pub enum Family { Paragraph, Text, Table, Column, /** Of what is drawn: a frame. */ Frame }
 
 /// A style as the file has it: its own attributes, those of its paragraphs (or its table) with what stands in them, those of
 /// its words, and everything else.
@@ -100,7 +100,7 @@ impl Styles {
                     b"default-style" if region == Some(false) => { let parts = parts(&mut reader, xml, &tag); if value(&parts.own, "style:family") == Some("paragraph") { (self.ground, self.stops) = (Some(looks::own(&parts)), looks::stops(&parts)); } }
                     b"style" if region.is_some() => {
                         let parts = parts(&mut reader, xml, &tag);
-                        let family = match value(&parts.own, "style:family") { Some("paragraph") => Family::Paragraph, Some("text") => Family::Text, Some("table") => Family::Table, Some("table-column") => Family::Column, _ => continue };
+                        let family = match value(&parts.own, "style:family") { Some("paragraph") => Family::Paragraph, Some("text") => Family::Text, Some("table") => Family::Table, Some("table-column") => Family::Column, Some("graphic") => Family::Frame, _ => continue };
                         let Some(name) = value(&parts.own, "style:name").map(String::from) else { continue };
                         let style = Style { says: self.says(&parts), parts };
                         (if auto { &mut self.auto } else { &mut self.named }).insert((family, name), style);
@@ -332,16 +332,19 @@ pub fn standard() -> Names { core::array::from_fn(|sort| match sort { BODY => "T
 pub fn parts(reader: &mut Reader, xml: &str, tag: &Tag) -> Parts {
     let mut parts = Parts { own: attributes(tag), ..Parts::default() };
     if tag.empty { return parts; }
+    // Of a frame what is said of its words stays in its place.
+    let frame = said(tag, "family") == Some("graphic");
     // Where a properties element's contents begin, or another one itself, and how deep one is.
     let (mut from, mut depth) = (0, 0);
     while let Some(event) = reader.next() {
-        let properties = |name: &[u8]| matches!(local(name), b"paragraph-properties" | b"table-properties" | b"table-column-properties" | b"text-properties");
+        let block = |name: &[u8]| if frame { local(name) == b"graphic-properties" } else { matches!(local(name), b"paragraph-properties" | b"table-properties" | b"table-column-properties") };
+        let words = |name: &[u8]| !frame && local(name) == b"text-properties";
         match event {
             Event::Start(tag) => {
                 if depth == 0 {
                     from = reader.start;
-                    match local(tag.name) { b"paragraph-properties" | b"table-properties" | b"table-column-properties" => parts.block = attributes(&tag), b"text-properties" => parts.words = attributes(&tag), _ => {} }
-                    if properties(tag.name) { from = reader.at(); } else if tag.empty { parts.rest.push_str(&xml[from..reader.at()]); }
+                    if block(tag.name) { parts.block = attributes(&tag); } else if words(tag.name) { parts.words = attributes(&tag); }
+                    if block(tag.name) || words(tag.name) { from = reader.at(); } else if tag.empty { parts.rest.push_str(&xml[from..reader.at()]); }
                 }
                 depth += usize::from(!tag.empty);
             }
@@ -349,7 +352,7 @@ pub fn parts(reader: &mut Reader, xml: &str, tag: &Tag) -> Parts {
                 if depth == 0 { break; }
                 depth -= 1;
                 if depth > 0 { continue; }
-                match local(name) { b"paragraph-properties" | b"table-properties" | b"table-column-properties" => parts.inside = xml[from..reader.start].into(), b"text-properties" => parts.within = xml[from..reader.start].into(), _ => parts.rest.push_str(&xml[from..reader.at()]) }
+                if block(name) { parts.inside = xml[from..reader.start].into(); } else if words(name) { parts.within = xml[from..reader.start].into(); } else { parts.rest.push_str(&xml[from..reader.at()]); }
             }
             _ => {}
         }

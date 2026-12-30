@@ -537,10 +537,10 @@ impl<'a> Emit<'a> {
     fn object(&mut self, id: Id) {
         let cell = self.place == Place::Cell;
         let text = match self.of.get(id) {
-            Some(Thing::Image { from, words, title: more, width }) => {
+            Some(Thing::Image { from, words, title: more, width, align }) => {
                 let mut inner = Emit { of: self.of, place: self.place, way: WAYS[0], out: String::new(), opened: None, closed: None, signs: Vec::new(), brackets: 1, picture: false, tags: Vec::new() };
                 inner.words(words, Look::default(), true, true);
-                format!("![{}]({}{}){}", inner.out, destination(from, cell), title(more, cell), if *width > 0 { format!("{{width={width}%}}") } else { String::new() })
+                format!("![{}]({}{}){}", inner.out, destination(from, cell), title(more, cell), if *width > 0 || align.edge() { format!("{{{}}}", attributes::written(&Attributes { width: *width, align: if align.edge() { *align } else { Align::Own }, ..Attributes::default() })) } else { String::new() })
             }
             Some(Thing::Note(name)) => format!("[^{name}]"),
             Some(Thing::Count(count)) => format!("[#]{}", attributes::counted(*count)),

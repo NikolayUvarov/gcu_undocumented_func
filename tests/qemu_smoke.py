@@ -13700,6 +13700,102 @@ def write_widths_check(args):
     print("PASS: the columns of a table in write get widths and the table its place by a dialog (Alt+T): the pages show them, and they stay in a text's braces, in .docx and .odt files, which are opened with them and changed again, in a web page and in a PDF file", flush=True)
 
 
+def write_aside_check(args):
+    """258-APP-0371: a picture in `write` is put at the left or the right edge of the text by its dialog, and the words stand
+    beside it on the pages. It stays there in every kind of file: in a text's braces, in `.docx` and `.odt` files, which are
+    opened with it at the same dots and change it again, in a web page and in a PDF file."""
+    if not raw_tools():
+        print("SKIP: write's check of pictures at an edge needs mkfs.fat and mtools", flush=True)
+        return
+    piece = lambda kind, data: struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    # A square inch of red.
+    red = b"\x89PNG\r\n\x1a\n" + piece(b"IHDR", struct.pack(">IIBBBBB", 96, 96, 8, 2, 0, 0, 0)) + piece(b"IDAT", zlib.compress((b"\0" + b"\xe0\x10\x10" * 96) * 96)) + piece(b"IEND", b"")
+    words = b"Some words that stand beside the picture and go on below it. " * 12
+    with tempfile.TemporaryDirectory(prefix="smoke-write-aside-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/a.md": b"![red](red.png) " + words.strip() + b"\n\nAfter.\n", "data/red.png": red})
+        right, copy, over = b"\x1b[C", b"\x1b[14;2~", b"\x7f" * 40
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        seen = Painted(vm)
+        def keys(data, wanted, timeout=20):
+            vm.send_bytes(data)
+            return status_line(vm, wanted, timeout=timeout)
+        def done():
+            vm.send_bytes(b"\x1b[21~")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+        # The picture's sides, those of the words beside it, and those of the words below it.
+        def places():
+            time.sleep(.5)
+            rows = [[row[at:at + 3] for at in range(0, len(row), 3)] for row in seen.rows(250, 60, 780, 400)]
+            is_red = lambda dot: dot[0] > 180 and dot[1] < 90 and dot[2] < 90
+            is_word = lambda dot: max(dot) < 120
+            def box(test, lines):
+                across = [x for y in lines for x, dot in enumerate(rows[y]) if test(dot)]
+                return (min(across), max(across)) if across else None
+            marked = [y for y, row in enumerate(rows) if sum(map(is_red, row)) > 40]
+            assert marked, "the picture is on the page"
+            high = (marked[0], marked[-1])
+            assert high[1] - high[0] == 95 and len(marked) == 96, f"an inch high: {high}"
+            return high, box(is_red, marked), box(is_word, marked), box(is_word, range(high[1] + 8, len(rows)))
+        def dialog(steps, wanted):
+            keys(b"\x1b[19;2~", "DIALOG=FORM")
+            return keys(b"\t" * 4 + steps + b"\r", wanted)
+        try:
+            keys(b"write data/a.md\n", "PARAGRAPH=1/2 ", timeout=40)
+            seen.asked(b"\x10", "VIEW=PAGES ZOOM=100 PAGE=1/1")
+            dialog(right, "picture red.png at the left UNDO=1/0")
+            high, picture, beside, below = places()
+            vm.keep("write-aside", vm.screenshot())
+            # The text is 165 mm wide, 624 dots; the words are 9 points from the picture, 12 dots.
+            assert picture[1] - picture[0] == 95 and abs(below[0] - picture[0]) <= 2, f"at the left: {picture}, the words below it {below}"
+            assert 11 <= beside[0] - picture[1] <= 14 and abs(beside[1] - below[1]) < 90 and below[1] - picture[0] > 540, f"words beside it: {beside}, below it {below}"
+            dialog(right * 2, "picture red.png at the right UNDO=2/0")
+            other = places()
+            assert other[0] == high and abs(other[1][1] - picture[0] - 623) <= 1, f"at the right: {other[1]}"
+            assert abs(other[2][0] - picture[0]) <= 2 and 9 < other[1][0] - other[2][1] < 90, f"words beside it: {other[2]}"
+            keys(b"\x1bOS", "SAID=Saved ")
+            for name in ("a.html", "a.pdf"):
+                keys(copy, "DIALOG=SAVEAS")
+                keys(over + name.encode() + b"\r", f"SAID=A copy in {name}: ")
+            done()
+            for kind in ("docx", "odt"):
+                keys(b"write data/a.md\n", "PARAGRAPH=1/2 ", timeout=40)
+                keys(copy, "DIALOG=SAVEAS")
+                keys(over + f"a.{kind}\r".encode(), f"FILE=data/a.{kind} SAID=Saved ")
+                done()
+                # Opened from there it stands where it stood; then at the other edge, in a file of the same kind.
+                # `write` begins with the pages now, as they were shown last.
+                require(keys(f"write data/a.{kind}\n".encode(), "PARAGRAPH=1/2 ", timeout=40), "VIEW=PAGES ")
+                again = places()
+                assert again[:2] == other[:2], f"in the .{kind} file: {again}, it was {other}"
+                dialog(b"\x1b[D", " at the left UNDO=1/0")
+                assert places()[:2] == (high, picture), f"moved in the .{kind} file"
+                keys(copy, "DIALOG=SAVEAS")
+                keys(over + f"b.{kind}\r".encode(), f"FILE=data/b.{kind} SAID=Saved ")
+                done()
+                keys(f"write data/b.{kind}\n".encode(), "PARAGRAPH=1/2 ", timeout=40)
+                keys(copy, "DIALOG=SAVEAS")
+                keys(over + f"{kind}.md\r".encode(), f"FILE=data/{kind}.md SAID=Saved ")
+                done()
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-aside.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        raw = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        text = raw("a.md")
+        assert text.startswith(b"---\nwrite: 2\n---\n\n![red](red.png){align=right} Some words"), text
+        for kind in ("docx", "odt"):
+            assert re.search(rb"\n!\[red\]\([^)]*\)\{align=left\} Some words", raw(f"{kind}.md")), raw(f"{kind}.md")
+        page = raw("a.html").decode()
+        assert re.search(r"<img [^>]*float:right", page), page[-2000:]
+        assert raw("a.pdf").startswith(b"%PDF-"), raw("a.pdf")[:40]
+        part = lambda name, inner: zipfile.ZipFile(io.BytesIO(raw(name))).read(inner).decode()
+        for name, side in (("a", "right"), ("b", "left")):
+            document, content = part(f"{name}.docx", "word/document.xml"), part(f"{name}.odt", "content.xml")
+            assert "<wp:anchor " in document and f"<wp:align>{side}</wp:align>" in document and "<wp:wrapSquare " in document and "<wp:inline" not in document, document
+            assert f'style:horizontal-pos="{side}"' in content and 'text:anchor-type="char"' in content and 'style:wrap="parallel"' in content, content
+    print("PASS: a picture in write is put at the left or the right edge of the text by its dialog (Shift+F8), the words stand beside it on the pages, and it stays there in a text's braces, in .docx and .odt files, which are opened with it at the same dots and change it, in a web page and in a PDF file", flush=True)
+
+
 def write_ruler_check(args):
     """258-APP-0360: the ruler above the pages of `write`: the mouse moves an indent, the first line, a margin and the edge of a
     table on it, and a line between two columns on the page itself. What is held is given up by a key, a press that moves nothing
@@ -39276,6 +39372,7 @@ def main():
             write_letters_check(args)
             write_room_check(args)
             write_widths_check(args)
+            write_aside_check(args)
             write_ruler_check(args)
             write_stops_check(args)
             write_ends_check(args)

@@ -636,10 +636,13 @@ impl Desk {
         let (from, to) = editor.selection()?;
         let thing = drawing::alone(&editor.document, from, to)?;
         self.on(editor, |desk, set| {
-            let (page, spot) = desk.reach(set, from)?;
-            let leaf = desk.leaf(page, set)?;
-            let (_, _, frame) = leaf.spots[spot].pictures(&mut desk.fonts).into_iter().find(|(_, at, _)| *at == from.at)?;
-            Some(Chosen { thing, place: from, page, frame })
+            // One at the text's edge is beside the paragraph's first line, wherever it is among its words.
+            [from, Place { at: 0, ..from }].into_iter().find_map(|place| {
+                let (page, spot) = desk.reach(set, place)?;
+                let leaf = desk.leaf(page, set)?;
+                let (_, _, frame) = leaf.spots[spot].pictures(&mut desk.fonts).into_iter().find(|(_, at, _)| *at == from.at)?;
+                Some(Chosen { thing, place: from, page, frame })
+            })
         })
     }
     /// Whether a point is on a handle of the picture that is selected; and how wide it is made by one that is drawn to a point.
@@ -699,11 +702,11 @@ impl Desk {
                 for over in [false, true] { for &(_, Extent { from, to }, _) in talks.tints.iter().filter(|tint| tint.2 == over) {
                     for spot in seen.leaf.spots.iter().filter(|spot| spot.has(from, to)) {
                         if comments::spot(&editor.document, editor.document.paragraphs[from.paragraph].rich.look(from.at).object).is_some() && to.paragraph == from.paragraph && to.at == from.at + OBJECT.len_utf8() { spots.push(spot.caret(from.at, &mut desk.fonts)); continue; }
-                        if let Some((left, right)) = spot.selected(from, to, &mut desk.fonts) { grounds.push(([left, spot.y, right - left, spot.high], if over { paper.saying } else { paper.said })); }
+                        if let Some((left, right)) = spot.selected(from, to, &mut desk.fonts) { let (y, high) = spot.ground(); grounds.push(([left, y, right - left, high], if over { paper.saying } else { paper.said })); }
                     }
                 } }
                 if let (Some((from, to)), None) = (selection, chosen) {
-                    for spot in &seen.leaf.spots { if let Some((left, right)) = spot.selected(from, to, &mut desk.fonts) { grounds.push(([left, spot.y, right - left, spot.high], paper.selected)); } }
+                    for spot in &seen.leaf.spots { if let Some((left, right)) = spot.selected(from, to, &mut desk.fonts) { let (y, high) = spot.ground(); grounds.push(([left, y, right - left, high], paper.selected)); } }
                 }
                 let mut wrong = Vec::new();
                 if let Some(words) = &mut words {

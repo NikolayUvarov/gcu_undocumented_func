@@ -12,7 +12,8 @@ use crate::doc::*;
 use crate::ends::ENDS;
 use crate::office::xml::{children, find, first, past};
 use crate::office::{beginning, boxed, ending, narrowed, spaced, without};
-use crate::pictures::Wide;
+use crate::paper::Paper;
+use crate::pictures::{nearer, Wide};
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::String;
@@ -1055,7 +1056,7 @@ pub fn image(raw: &str, relations: &Relations) -> Option<Thing> {
     // A title alone is the words of a picture.
     if words.is_empty() { core::mem::swap(&mut words, &mut title); }
     let clean = |text: String| text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>();
-    from.filter(|from| pictures == 1 && !from.is_empty()).map(|from| Thing::Image { from, words: clean(words), title: clean(title), width: 0 })
+    from.filter(|from| pictures == 1 && !from.is_empty()).map(|from| Thing::Image { from, words: clean(words), title: clean(title), width: 0, align: Align::Own })
 }
 
 /// How wide something drawn says it is.
@@ -1063,28 +1064,49 @@ pub fn stated(raw: &str) -> Option<Wide> {
     let extent = find(raw, "wp:extent").and_then(|found| said(&first(&raw[found.tag])?, "cx")?.parse::<u64>().ok()).map(|cx| cx as f32 / EMUS);
     extent.or_else(|| Some(sides(&styled(raw)?.1).0)).filter(|wide| *wide > 0.0).map(Wide::Of)
 }
-/// Whether something drawn stands beside the words, behind them or higher than so many inches.
+/// At which edge of the text something drawn stands, with the words beside it: the one it is nearer to.
+pub fn edge(raw: &str, paper: &Paper) -> Align {
+    let (text, wide) = (paper.text(), match stated(raw) { Some(Wide::Of(wide)) => wide, _ => return Align::Own });
+    // From the sheet's left edge or from the text's.
+    let from = |of: &str, at: f32| match of { "page" | "leftMargin" | "left-margin-area" => at - f32::from(paper.margins[3]) / 254.0, "rightMargin" | "right-margin-area" => at + text, _ => at };
+    let side = |side: &str| match side { "left" | "right" => Some(if side == "left" { Align::Right } else { Align::Left }), _ => None };
+    if let Some(anchor) = find(raw, "wp:anchor") {
+        let Some(wrap) = ["wp:wrapSquare", "wp:wrapTight", "wp:wrapThrough"].iter().find_map(|name| find(raw, name)).and_then(|found| first(&raw[found.tag])) else { return Align::Own };
+        let words = |name: &str| find(&raw[anchor.inside.clone()], "wp:positionH").and_then(|place| { let place = &raw[anchor.inside.clone()][place.whole]; Some((owned(&first(place)?, "relativeFrom"), String::from(place[find(place, name)?.inside].trim()))) });
+        return side(said(&wrap, "wrapText").unwrap_or("")).or_else(|| words("wp:align").map(|(_, at)| if matches!(at.as_str(), "right" | "outside") { Align::Right } else { Align::Left }))
+            .or_else(|| words("wp:posOffset").map(|(of, at)| nearer(from(&of, at.parse::<i64>().unwrap_or(0) as f32 / EMUS), wide, text))).unwrap_or(Align::Left);
+    }
+    let Some(style) = styled(raw).map(|(_, style)| style).filter(|style| told(style, "position") == Some("absolute")) else { return Align::Own };
+    let Some(wrap) = find(raw, "w10:wrap").and_then(|found| first(&raw[found.tag])).filter(|wrap| matches!(said(wrap, "type"), Some("square" | "tight" | "through"))) else { return Align::Own };
+    side(said(&wrap, "side").unwrap_or("")).unwrap_or_else(|| match told(&style, "mso-position-horizontal") {
+        Some("right" | "outside") => Align::Right,
+        Some("left" | "inside" | "center") => Align::Left,
+        _ => nearer(from(told(&style, "mso-position-horizontal-relative").unwrap_or("text"), told(&style, "margin-left").map_or(0.0, length)), wide, text),
+    })
+}
+/// What a style of the older way of drawing says of one thing.
+fn told<'a>(style: &'a str, name: &str) -> Option<&'a str> { style.split(';').filter_map(|one| one.split_once(':')).find(|(other, _)| other.trim() == name).map(|(_, value)| value.trim()) }
+/// Whether something drawn stands beside the words, behind them or higher than so many inches; one at the top of its paragraph with the
+/// words around it is a picture of those words however high it is.
 fn floats(raw: &str, room: f32) -> bool {
     if let Some(anchor) = find(raw, "wp:anchor").and_then(|found| first(&raw[found.tag])) {
         let high = find(raw, "wp:extent").and_then(|found| said(&first(&raw[found.tag])?, "cy")?.parse::<u64>().ok()).map_or(0.0, |cy| cy as f32 / EMUS);
-        return matches!(said(&anchor, "behindDoc"), Some("1" | "true")) || high > room;
+        return matches!(said(&anchor, "behindDoc"), Some("1" | "true")) || high > room && !(find(raw, "wp:wrapSquare").is_some() && find(raw, "wp:positionV").is_some_and(|place| said_of(raw, &place.tag, "relativeFrom").as_deref() == Some("paragraph") && find(&raw[place.inside.clone()], "wp:posOffset").is_some_and(|offset| raw[place.inside.clone()][offset.inside].trim() == "0")));
     }
     let Some((_, style)) = styled(raw) else { return false };
-    let says = |name: &str| style.split(';').filter_map(|one| one.split_once(':')).find(|(other, _)| other.trim() == name).map(|(_, value)| value.trim());
-    says("position") == Some("absolute") && (says("z-index").is_some_and(|depth| depth.starts_with('-')) || sides(&style).1 > room)
+    told(&style, "position") == Some("absolute") && (told(&style, "z-index").is_some_and(|depth| depth.starts_with('-')) || sides(&style).1 > room)
 }
+fn said_of(raw: &str, tag: &Range<usize>, name: &str) -> Option<String> { Some(owned(&first(&raw[tag.clone()])?, name)) }
 /// How many of the units of drawings are an inch.
 pub const EMUS: f32 = 914_400.0;
 /// Where the older way of drawing says how a shape looks, and that.
 pub fn styled(raw: &str) -> Option<(Range<usize>, String)> { ["v:shape", "v:rect"].iter().find_map(|name| { let tag = find(raw, name)?.tag; let style = owned(&first(&raw[tag.clone()])?, "style"); Some((tag, style)) }) }
 /// The width and the height said there, in inches.
-pub fn sides(style: &str) -> (f32, f32) {
-    let side = |name: &str| style.split(';').filter_map(|one| one.split_once(':')).find(|(other, _)| other.trim() == name).map_or(0.0, |(_, length)| {
-        let length = length.trim();
-        let end = length.find(|c: char| !c.is_ascii_digit() && c != '.').unwrap_or(length.len());
-        length[..end].parse::<f32>().unwrap_or(0.0) / match &length[end..] { "pt" => 72.0, "in" => 1.0, "cm" => 2.54, "mm" => 25.4, "pc" | "pi" => 6.0, _ => 96.0 }
-    });
-    (side("width"), side("height"))
+pub fn sides(style: &str) -> (f32, f32) { let side = |name: &str| told(style, name).map_or(0.0, length); (side("width"), side("height")) }
+// A length there, in inches.
+fn length(text: &str) -> f32 {
+    let end = text.find(|c: char| !c.is_ascii_digit() && !matches!(c, '.' | '-')).unwrap_or(text.len());
+    text[..end].parse::<f32>().unwrap_or(0.0) / match &text[end..] { "pt" => 72.0, "in" => 1.0, "cm" => 2.54, "mm" => 25.4, "pc" | "pi" => 6.0, _ => 96.0 }
 }
 
 /// A word for something drawn.

@@ -583,6 +583,159 @@ fn pictures_are_drawn_and_sized() {
     assert!(desk.chosen(&editor).is_none());
 }
 
+/// The pages of a document with what is on them, its pictures 200 dots wide and `high`.
+fn leaves(document: &Document, high: u32, fonts: &mut faces::Fonts) -> Vec<desk::spots::Leaf> {
+    let size = |_: &str| Some((200, high));
+    let set = Setting::new(document, Sheet::of(&document.paper), &size).roomed(fonts);
+    let (mut pager, mut all) = (Pager::new(&set), Vec::new());
+    while let Some(page) = pager.next(&set, fonts) { all.push(desk::spots::Leaf::new(&set, page)); }
+    all
+}
+/// Where the words of a line are and what they are, from the sheet's corner on, if it has some.
+fn words_at(spot: &desk::spots::Spot, fonts: &mut faces::Fonts) -> Option<([i32; 4], String)> {
+    let (text, nth) = spot.line.as_ref()?;
+    let line = &text.lines[*nth];
+    let words: String = text.chars[line.from..line.to].iter().collect();
+    let (y, high) = spot.ground();
+    let (from, to) = (Place { paragraph: spot.paragraph, at: spot.first().at }, Place { paragraph: spot.paragraph, at: usize::MAX });
+    let (left, right) = spot.selected(from, to, fonts)?;
+    (!words.trim().is_empty()).then_some(([left, y, right - left, high], words))
+}
+/// Which of a page's pictures stand at an edge, and where.
+fn aside_at(leaf: &desk::spots::Leaf, fonts: &mut faces::Fonts) -> Vec<[i32; 4]> {
+    leaf.spots.iter().flat_map(|spot| {
+        let aside = |id: doc::Id| spot.line.as_ref().is_some_and(|(text, _)| text.pictures.iter().any(|one| one.thing == id && one.aside()));
+        spot.pictures(fonts).into_iter().filter(|(id, _, _)| aside(*id)).map(|(_, _, place)| place).collect::<Vec<_>>()
+    }).collect()
+}
+
+/// Words, pictures and the lines of tables are nowhere over a picture at an edge of the text, and none of those is outside the text.
+#[test]
+fn nothing_lies_over_a_picture_at_an_edge() {
+    let mut fonts = faces::Fonts::new();
+    let (mut seen, mut beside) = (0, 0);
+    for seed in seeds(400) {
+        let mut document = random::any(seed);
+        document.paper = SMALL;
+        let sheet = Sheet::of(&SMALL);
+        for leaf in leaves(&document, [40, 100, 300][seed as usize % 3], &mut fonts) {
+            // One is 12 points wide at least, in a cell that is narrower as well.
+            let pictures: Vec<[i32; 4]> = aside_at(&leaf, &mut fonts).into_iter().filter(|place| place[2] > 12 * POINT).collect();
+            let over = |a: &[i32; 4], b: &[i32; 4], by: i32| a[0] + by < b[0] + b[2] && b[0] + by < a[0] + a[2] && a[1] + by < b[1] + b[3] && b[1] + by < a[1] + a[3];
+            for (nth, one) in pictures.iter().enumerate() {
+                seen += 1;
+                // Tables may be set out of the text by themselves.
+                let cell = leaf.spots.iter().any(|spot| document.paragraphs[spot.paragraph].within.iter().any(|frame| matches!(frame, doc::Frame::Cell(_))) && spot.pictures(&mut fonts).iter().any(|(_, _, place)| place == one));
+                assert!(cell || one[0] >= sheet.left && one[0] + one[2] <= sheet.width - sheet.right, "seed {seed}: {one:?} is outside");
+                assert!(pictures[..nth].iter().all(|other| !over(one, other, 0)), "seed {seed}: {pictures:?}");
+                for border in &leaf.borders { assert!(!over(one, &[border.x, border.y, 1, border.high], 0), "seed {seed}: {one:?} on the line of a table at {}, {}+{}", border.x, border.y, border.high); }
+            }
+            for spot in &leaf.spots {
+                // What an italic letter leans over its room is no fault.
+                let Some((words, text)) = words_at(spot, &mut fonts) else { continue };
+                for one in &pictures {
+                    assert!(!over(&words, one, POINT), "seed {seed}: {text:?} at {words:?} over {one:?}");
+                    beside += usize::from(words[1] < one[1] + one[3] && one[1] < words[1] + words[3]);
+                }
+            }
+        }
+    }
+    assert!(seen > 100 && beside > 100, "{seen} pictures, {beside} lines beside them");
+}
+
+/// Where words, pictures and tables go when a picture stands at an edge (258-APP-0371).
+#[test]
+fn words_stand_beside_a_picture() {
+    let mut fonts = faces::Fonts::new();
+    let many = "words of a text that goes on ".repeat(12);
+    let of = |body: &str| { let mut document = files::read(format!("---\nwrite: 2\n---\n\n{body}\n").as_bytes()).unwrap().0; document.paper = Paper { wide: 1800, high: 2400, margins: [200; 4], ends: crate::paper::ENDS }; document };
+    // Each line of the first page: whose, from where to where, how far down; and its pictures.
+    let mut lines = |body: &str, high: u32| {
+        let document = of(body);
+        let leaf = leaves(&document, high, &mut fonts).remove(0);
+        let all: Vec<(usize, [i32; 4])> = leaf.spots.iter().filter_map(|spot| words_at(spot, &mut fonts).map(|(place, _)| (spot.paragraph, place))).collect();
+        (all, aside_at(&leaf, &mut fonts), leaf.borders.iter().map(|border| border.y).min())
+    };
+    let sheet = Sheet::of(&of("a").paper);
+    let (left, wide) = (sheet.left, sheet.wide());
+    let right = left + wide;
+    for side in ["left", "right"] {
+        // 40 hundredths wide, half as high: its lines and the next paragraph's are beside it, and below it have all the room.
+        let (all, pictures, _) = lines(&format!("![a](p.png){{width=40% align={side}}}{}\n\n{many}\n\n{many}", "a few words first ".repeat(8)), 100);
+        let [x, y, w, h] = pictures[0];
+        assert_eq!((pictures.len(), w, h), (1, wide * 40 / 100, wide * 40 / 100 / 2));
+        assert_eq!((x, y), (if side == "left" { left } else { right - w }, sheet.top));
+        type Lines = Vec<(usize, [i32; 4])>;
+        let (beside, below): (Lines, Lines) = all.iter().copied().partition(|(_, place)| place[1] < y + h);
+        assert!(beside.iter().any(|line| line.0 == all[0].0 + 1) && below.len() > 3, "{all:?}");
+        for (_, place) in &beside { if side == "left" { assert_eq!(place[0], x + w + pages::text::GAP); } else { assert!(place[0] == left && place[0] + place[2] <= x - pages::text::GAP + POINT, "{place:?}"); } }
+        assert!(below.iter().all(|(_, place)| place[0] == left) && below.iter().any(|(_, place)| place[2] > wide * 8 / 10));
+    }
+    // The first line is as high as the picture's top, one that is too wide for words beside it has them below, and so has one whose
+    // rest is too narrow.
+    let (all, pictures, _) = lines(&format!("![a](p.png){{width=90% align=left}}{many}"), 20);
+    assert!(all[0].1[1] >= pictures[0][1] + pictures[0][3] && all[0].1[0] == left, "{all:?} {pictures:?}");
+    // Two at both edges have the words between them, two at one stand one below the other.
+    let (all, pictures, _) = lines(&format!("![a](p.png){{width=25% align=left}}![b](p.png){{width=25% align=right}}{many}"), 100);
+    assert!(pictures[0][1] == pictures[1][1] && all[0].1[0] == left + pictures[0][2] + pages::text::GAP && all[0].1[0] + all[0].1[2] <= pictures[1][0]);
+    let (_, pictures, _) = lines(&format!("![a](p.png){{width=25% align=left}}![b](p.png){{width=30% align=left}}{many}"), 100);
+    assert_eq!((pictures[0][0], pictures[1][0], pictures[1][1]), (left, left, pictures[0][1] + pictures[0][3] + pages::text::BELOW));
+    // A table, a line across, code and a page's end are below it, however short its own words are.
+    for (what, begins) in [("a | b\n--|--\n1 | 2", "table"), ("***\n\nafter", "rule"), ("```\ncode\n```", "code"), ("{page-break}\nnext", "page")] {
+        let (all, pictures, table) = lines(&format!("![a](p.png){{width=50% align=left}}Short.\n\n{what}"), 100);
+        let bottom = pictures[0][1] + pictures[0][3];
+        match begins {
+            "table" => assert!(table.unwrap() >= bottom, "{table:?} {bottom}"),
+            "page" => assert_eq!(all.len(), 1),
+            _ => assert!(all[1].1[1] >= bottom && all[1].1[0] < left + pictures[0][2], "{begins}: {all:?} {bottom}"),
+        }
+    }
+    // The words of a list beside it go on in it, and an item of which it is stands with its sign at the text's edge.
+    let (all, pictures, _) = lines(&format!("![a](p.png){{width=40% align=left}}{}\n\n- one\n- two", "word ".repeat(10)), 100);
+    let last = all.last().unwrap().1;
+    assert!(last[1] < pictures[0][1] + pictures[0][3] && last[0] > left + pictures[0][2] + pages::text::GAP, "{all:?} {pictures:?}");
+    let (all, pictures, _) = lines(&format!("- ![a](p.png){{width=40% align=left}}{}\n- two", "word ".repeat(10)), 100);
+    assert!(pictures[0][0] > left && all[0].1[0] == pictures[0][0] + pictures[0][2] + pages::text::GAP && all.last().unwrap().1[0] >= all[0].1[0], "{all:?} {pictures:?}");
+}
+
+/// A picture at an edge is taken by a press on it and sized by a corner, and the words beside it are pressed where they stand.
+#[test]
+fn a_picture_at_an_edge_is_taken_and_sized() {
+    let (red, green) = (0xC8141E, 0x00A000);
+    for align in ["left", "right"] {
+        let mut editor = Editor::new(files::read(format!("---\nwrite: 2\n---\n\nBefore.\n\n{}![words](p.bmp){{width=40% align={align}}}{}\n", "It is within words. ", "More of them stand beside it. ".repeat(20)).as_bytes()).unwrap().0);
+        let mut desk = Desk::new(&editor, plain, "docs".into());
+        let size = (900, 700);
+        desk.zoom = Zoom::Of(100);
+        editor.go(Place { paragraph: 0, at: 0 }, false);
+        desk.follow = true;
+        let dots = drawn(&mut desk, &editor, size, DAY);
+        let of = |colour: u32| dots.iter().enumerate().filter(|(_, dot)| **dot == colour).map(|(nth, _)| ((nth % size.0) as i32, (nth / size.0) as i32)).collect::<Vec<_>>();
+        let (body, head) = (of(red), of(green));
+        let (left, right) = (body.iter().map(|at| at.0).min().unwrap(), body.iter().map(|at| at.0).max().unwrap());
+        let (top, bottom) = (head.iter().map(|at| at.1).min().unwrap(), body.iter().map(|at| at.1).max().unwrap());
+        let wide = desk.scale.px(desk.sheet.wide()) * 2 / 5;
+        assert!((right - left + 1 - wide).abs() <= 2 && (bottom - top + 1 - wide / 2).abs() <= 2, "{align}: {left}..{right} {top}..{bottom} for {wide}");
+        // It is the thing in the middle of the paragraph's words.
+        let at = editor.document.paragraphs[1].text().find('\u{FFFC}').unwrap();
+        for (x, y) in [(left + 3, top + 3), (right - 3, bottom - 3), ((left + right) / 2, (top + bottom) / 2)] { assert_eq!(desk.picture_at(&editor, x, y), Some(Place { paragraph: 1, at }), "{align}"); }
+        let x = if align == "left" { right + 30 } else { left - 200 };
+        assert_eq!(desk.picture_at(&editor, x, top + 20), None);
+        // A press beside it is one on the words there, and the cursor is seen at that place.
+        for y in (top + 4..bottom).step_by(9) {
+            let mut at = |x: i32| { let place = desk.place(&editor, x, y, None).unwrap(); assert_eq!(place.paragraph, 1); let caret = desk.with(&editor.document, |desk, set| desk.caret(set, place)).unwrap().1; desk.scale.px(caret.x) };
+            let (one, two) = (at(x), at(x + 50));
+            assert!((two - one - 50).abs() <= 16, "{align}: {one} and {two} at {y}");
+        }
+        editor.go(Place { paragraph: 1, at }, false);
+        editor.go(Place { paragraph: 1, at: at + 3 }, true);
+        assert!(desk.chosen(&editor).is_some());
+        let (chosen, first) = desk.handle(&editor, right + 3, bottom + 3).unwrap();
+        assert!(!first && desk.sized(&chosen, 0, false) == 40 && desk.sized(&chosen, desk.scale.px(desk.sheet.wide()) / 5, false).abs_diff(60) <= 1);
+        assert!(desk.handle(&editor, left - 3, top - 3).is_some_and(|(_, first)| first));
+    }
+}
+
 /// Under each word that is in no dictionary goes a line, as wide as the word; it is part of what makes a picture another one.
 #[test]
 fn unknown_words_have_a_line_under_them() {

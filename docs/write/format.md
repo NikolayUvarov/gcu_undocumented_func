@@ -51,6 +51,7 @@ plain text, so a file of somebody else's is never read otherwise than its author
 | Words' looks | `[words]{.underline}`, `.super`, `.sub`, `.strong`, `.emphasis`, `.struck`, `color=#c00000`, `background=#ffff00`, `font=sans`, `size=14pt` |
 | A list of contents | `{.contents levels=3}` before the paragraph that is its title (below) |
 | A picture's width | `![words](file){width=50%}`, of the text's width |
+| Where a picture stands | `![words](file){align=left}` or `right`: at that edge of the text, with the words beside it; without it among the words ([pages.md](pages.md), section 4) |
 | A table whose cells hold blocks, or are merged | lines beginning with `:::` (below) |
 | A comment | `[what is said]{.comment-start id="1" author="Ann" date="2026-12-26T10:00:00"}` before the words it is on, `[]{.comment-end id="1"}` after them |
 | Words that somebody put in or took out | `[words]{.insertion author="Ann" date="2026-12-26T10:00:00"}`, `[words]{.deletion …}`, one within the other for both |

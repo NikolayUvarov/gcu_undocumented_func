@@ -115,8 +115,8 @@ impl Editor {
                     let document = &mut self.document;
                     // A picture that comes along has another address here.
                     let mut other = None;
-                    if let Thing::Image { from, words, title, width } = thing {
-                        if let Some(taken) = clip.source.album.get(from).filter(|_| !things.contains_key(id)) { other = Some(Thing::Image { from: document.receives(from, taken), words: words.clone(), title: title.clone(), width: *width }); }
+                    if let Thing::Image { from, words, title, width, align } = thing {
+                        if let Some(taken) = clip.source.album.get(from).filter(|_| !things.contains_key(id)) { other = Some(Thing::Image { from: document.receives(from, taken), words: words.clone(), title: title.clone(), width: *width, align: *align }); }
                     }
                     let thing = other.as_ref().unwrap_or(thing);
                     *id = *things.entry(*id).or_insert_with(|| match thing {

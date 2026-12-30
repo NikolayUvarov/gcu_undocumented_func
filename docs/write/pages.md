@@ -91,6 +91,13 @@ A long document has thousands of pages, and a key may change where each of them 
 - A press selects one. Its corners then make it larger or smaller; its height follows. The line below says how much of the
   text's width it has, and that is what the document keeps, in whole percents. It is one step to undo. A key pressed meanwhile gives it up.
 - `write` reads the pictures itself, not its worker (MC-11.11), as it does for a PDF: see [pdf.md](pdf.md), section 3.
+- **At an edge of the text** (258-APP-0371) a picture stands with the words beside it, at the left or at the right. "Picture" in the menu "Insert", or one more press on it, asks for that.
+  - It stands at the top of the paragraph it is in, wherever in its words the picture is, and at the edge of what that paragraph stands in: of an item, a quote, a cell.
+  - The lines of this paragraph and of those after it are shorter down to its bottom, 9 points from it. The next line below it has all the room again.
+  - Where less than 72 points are left beside it, the words go below it. So does a line that is wider than its room, as one with a large picture among its words.
+  - Several stand one below the other at an edge, or at both edges with the words between them. All that stand beside one another are on one page.
+  - Tables, code, lines across, lists of contents and the end of a page come below it, and so does what follows a cell or a note.
+  - Of a list beside it, the signs of the items that are deeper than the picture go to the side with their words. The others stay where they are.
 
 ## 5. The ruler, and lines of tables
 
@@ -121,7 +128,7 @@ A long document has thousands of pages, and a key may change where each of them 
 
 - **A ruler at the side:** the margins above and below, and how high a row is, are numbers in a dialog or come from the words.
 - **An endless sheet** without pages. The text view is one.
-- Pictures beside the text, sheets of two sizes in one document: the pages have none of them.
+- **Pictures in the middle of a line** with words at both sides, over the text or behind it, and at a height of their own: they stand at the nearer edge or among the words. Sheets of two sizes in one document.
 - **Lists of figures,** and lists of contents that have something else than the headings of the text ([docx.md](docx.md), section 2), stay in a `.docx` or `.odt` file as they are, and are not on the pages.
 
 ## 7. How it is checked
@@ -133,6 +140,7 @@ A long document has thousands of pages, and a key may change where each of them 
   - pages made after changes are those of a document set anew;
   - what is drawn after any step is what is drawn at once, dot by dot;
   - what is moved on the ruler or on a page is afterwards where it was shown, and undone the document is as before (`tests/write_ruler.rs`);
+  - no word, picture or line of a table lies over a picture at an edge, in any document (`nothing_lies_over_a_picture_at_an_edge`);
   - words behind tabs stand at the stops they are led to, in any paragraph with any stops (`tests/write_stops.rs`);
   - and the whole screen with keys, the mouse and the wheel at any size.
 - **In QEMU,** `write_desk_check` of the suite `edit`: the pages in a window of `wm` and on the console, their colours, a menu over them,

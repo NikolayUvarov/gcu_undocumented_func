@@ -42,6 +42,7 @@ character, or as one paragraph where it stands between paragraphs, like the two 
 | a table's head | `table:table-header-rows` |
 | a link's title | `office:name`: LibreOffice keeps no other |
 | a picture | `draw:frame` in the line, with its width and height, around a `draw:image` that leads to `Pictures/` (section 3) |
+| a picture at an edge of the text | the same frame at `text:anchor-type="char"`, with a style of its own (`WFrame1`): `style:wrap="parallel"`, `style:horizontal-pos` `left` or `right`, at the paragraph's top, 0.125 inch from the words |
 | a list of contents | `text:table-of-content`, with its title in `text:index-title` and a `text:p` for each heading after it |
 | a comment | `office:annotation` with a name, and `office:annotation-end` with the same one after the words; without an end it is on the place |
 | an answer | an annotation with `loext:parent-name`, on the same words |
@@ -178,6 +179,11 @@ What a document shows goes into its file (258-APP-0350, `write/src/pictures.rs`)
   512 KiB of a picture tell its size; if they do not, it has its width in hundredths.
 - **A picture whose width is not changed** keeps its frame as the file has it. Another width changes both sides, in the relation they
   have in the file, and leaves the rest of the frame.
+- **At an edge of the text** (258-APP-0371) stands what the file has beside its words. Of what is around it, `style:wrap="left"` or `wrapText="left"` puts the words at its left and it at the right.
+  If they are at both sides (`parallel`, `dynamic`, `biggest`; `wrapSquare`, `wrapTight`, `wrapThrough`; `w10:wrap` of the older kind), it stands where the file puts it: at the right, at the left, or at so many inches; then it is
+  the edge it is nearer to. One with nothing beside it (`none`, `run-through`; `wrapTopAndBottom`, `wrapNone`) is among the words.
+  - Nobody having moved it, the file keeps it as it is, with its height and its outline for the words. Moved, it is written as one of ours; its size, its words and what was done to the picture stay. A shape of the older kind is made anew.
+  - Its width in an `.odt` file is in inches alone: `style:rel-width` of a frame that is not in the line is not of the text's width.
 - **When the paper becomes another one** (258-APP-0354) it keeps its part of the text's width, so it grows or shrinks with the text. One that
   says no width stays as large as its dots make it. Word and LibreOffice leave its size as it is.
 - **In a file of the other kind** it has the same part of the text's width. A picture that was cropped or stretched is whole there, in its own proportions.

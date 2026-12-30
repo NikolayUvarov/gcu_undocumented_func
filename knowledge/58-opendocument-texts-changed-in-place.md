@@ -75,6 +75,9 @@ Made and looked at with LibreOffice 24.2.7, turned into PDF (2026-12-26, [258-AP
 - **The note of a JPEG about how its camera was held is not looked at** (EXIF orientation 6): the photo lies on its side in the document. A photo has to be turned before it goes into a file.
 - **TIFF, WebP, SVG and BMP** in `Pictures/`, named in the manifest with their kinds, are shown like PNG, JPEG and GIF.
 - **A file's name with a link and one with a picture inside look alike:** `xlink:href="Pictures/a.png"` is a part of the archive, `../a.png` a file beside it.
+- **`style:rel-width` is of the text's width only in a frame that is in the line.** One of `35%` in a text 6.496 inches wide is 2.27 inches wide for LibreOffice 24.2.7 with `text:anchor-type="as-char"`, and 2.97 with `char` or `paragraph`; `20%` are 1.30 and 1.68 (2026-12-30, `pdfimages -list` of the PDF it makes; the sheet is 8.27 inches wide). The words of OpenDocument (19.514.2) are "relative to the width of the page or window". With `svg:width` alone both are as wide as it says.
+- **Two frames at the same edge of one paragraph** lie over one another in LibreOffice 24.2.7. With its own `loext:allow-overlap="false"` in both styles they stand one below the other, but then two at opposite edges do too, so `write` does not say it. `allowOverlap="0"` of a `.docx` file it does not follow.
+- **Frames with pictures that are not in the line:** 9 of 362 real files have 19 of them: 13 without words beside them (`style:wrap="none"`), 4 with words at both sides (`parallel`), 2 that say nothing of it.
 
 ## The sheet and its margins
 

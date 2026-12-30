@@ -253,8 +253,8 @@ impl Screen {
             _ if !takes => Some(Outcome::Redraw),
             Held::Picture { chosen, width, .. } => {
                 if sized.is_none() { return Some(Outcome::Redraw); }
-                let Some(Thing::Image { from, words, title, .. }) = self.editor.document.get(chosen.thing).cloned() else { return Some(Outcome::Redraw) };
-                let done = self.editor.set_image(Thing::Image { from, words, title, width });
+                let Some(Thing::Image { from, words, title, align, .. }) = self.editor.document.get(chosen.thing).cloned() else { return Some(Outcome::Redraw) };
+                let done = self.editor.set_image(Thing::Image { from, words, title, width, align });
                 Some(self.told(done))
             }
             Held::Pull { moved: Some(moved), pull, .. } => {

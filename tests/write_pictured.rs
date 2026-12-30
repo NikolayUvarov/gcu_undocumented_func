@@ -97,7 +97,7 @@ fn a_photo_is_turned_for_good() {
         let bytes = photo(orientation);
         let mut document = Document::default();
         document.paragraphs = crate::blocks::read("![a](a.jpg)\n").unwrap().paragraphs;
-        document.things = vec![Thing::Image { from: "a.jpg".into(), words: "a".into(), title: String::new(), width: 0 }];
+        document.things = vec![Thing::Image { from: "a.jpg".into(), words: "a".into(), title: String::new(), width: 0, align: Align::Own }];
         let file = files::written(&document, Format::Odt, None, &|_, most| Some(bytes[..bytes.len().min(most)].to_vec()), NOWHERE).unwrap().bytes;
         let there = part(&file, "Pictures/a.jpg");
         if orientation == 1 { assert_eq!(there, bytes); continue; }
@@ -154,7 +154,7 @@ fn what_a_file_has_stays_as_it_is() {
     let same = again(&mut s);
     assert_eq!((parts(&same).len(), words(&same, "content.xml")), (0, words(&odt, "content.xml")));
     s.key(key(KEY_END, MOD_CTRL));
-    s.editor.set_image(Thing::Image { from: "p.png".into(), words: "new".into(), title: String::new(), width: 0 }).unwrap();
+    s.editor.set_image(Thing::Image { from: "p.png".into(), words: "new".into(), title: String::new(), width: 0, align: Align::Own }).unwrap();
     let more = again(&mut s);
     let content = words(&more, "content.xml");
     assert_eq!((parts(&more), content.matches("\"../p.png\"").count(), content.matches("\"Pictures/p.png\"").count()), (vec!["Pictures/p.png".to_string()], 1, 1), "{content}");
@@ -162,7 +162,7 @@ fn what_a_file_has_stays_as_it_is() {
     let mut s = opened(&more, "ram:a.odt");
     s.load = beside;
     s.key(key(KEY_END, MOD_CTRL));
-    s.editor.set_image(Thing::Image { from: "other/P.PNG".into(), words: "new".into(), title: String::new(), width: 30 }).unwrap();
+    s.editor.set_image(Thing::Image { from: "other/P.PNG".into(), words: "new".into(), title: String::new(), width: 30, align: Align::Own }).unwrap();
     let more = again(&mut s);
     assert_eq!(parts(&more), ["Pictures/P-2.png", "Pictures/p.png"]);
     assert!(words(&more, "content.xml").contains("style:rel-width=\"30%\"") && s.status().contains(", 1 picture put in it"), "{}", s.status());
@@ -171,7 +171,7 @@ fn what_a_file_has_stays_as_it_is() {
     let mut s = opened(&docx, "ram:a.docx");
     s.load = beside;
     s.key(key(KEY_END, MOD_CTRL));
-    s.editor.set_image(Thing::Image { from: "few.gif".into(), words: "new".into(), title: String::new(), width: 0 }).unwrap();
+    s.editor.set_image(Thing::Image { from: "few.gif".into(), words: "new".into(), title: String::new(), width: 0, align: Align::Own }).unwrap();
     let more = again(&mut s);
     let leads = words(&more, "word/_rels/document.xml.rels");
     assert!(parts(&more) == ["word/media/few.gif"] && leads.contains("Target=\"p.png\" TargetMode=\"External\"") && leads.contains("Target=\"/word/media/few.gif\"/>"), "{leads}");
@@ -523,7 +523,7 @@ fn pictures_are_as_large_as_the_file_says() {
         let from = shown(&s.editor.document)[0].clone();
         s.key(key(KEY_HOME, MOD_CTRL));
         for _ in 0..4 { s.key(key(KEY_RIGHT, 0)); }
-        s.editor.set_image(Thing::Image { from, words: words.into(), title: String::new(), width }).unwrap();
+        s.editor.set_image(Thing::Image { from, words: words.into(), title: String::new(), width, align: Align::Own }).unwrap();
         assert_eq!(widths(&s.editor.document), [width]);
         let file = again(&mut s);
         assert_eq!(widths(&opened(&file, &format!("ram:{name}")).editor.document), [width], "{name} {width}: {:?}", sides(&file));
@@ -697,10 +697,97 @@ fn a_name_with_a_space_stays() {
         // Another word, and another width, for which the frame is made anew.
         for step in 0..2 {
             s.key(key(KEY_HOME, MOD_CTRL));
-            if step == 0 { typed(&mut s, "Some "); } else { for _ in 0..9 { s.key(key(KEY_RIGHT, 0)); } s.editor.set_image(Thing::Image { from: from[0].clone(), words: "b".into(), title: String::new(), width: 40 }).unwrap(); }
+            if step == 0 { typed(&mut s, "Some "); } else { for _ in 0..9 { s.key(key(KEY_RIGHT, 0)); } s.editor.set_image(Thing::Image { from: from[0].clone(), words: "b".into(), title: String::new(), width: 40, align: Align::Own }).unwrap(); }
             let file = again(&mut s);
             let other = opened(&file, &format!("ram:{name}")).editor.document;
             assert_eq!((shown(&other), parts(&file)), (from.clone(), vec![spaced.clone()]), "{name} {step}");
         }
+    }
+}
+
+/// Where the pictures of a document stand, in their order.
+fn stands(document: &Document) -> Vec<Align> { document.paragraphs.iter().flat_map(|p| &p.rich.runs).filter_map(|run| match document.get(run.look.object) { Some(Thing::Image { align, .. }) => Some(*align), _ => None }).collect() }
+
+/// At which edge of the text a picture stands is told by what the file says of the words beside it, or else by where the picture is
+/// (258-APP-0371). The text is 6.496 inches wide and begins 0.984 from the sheet's edge, the picture is 1.949 inches wide.
+#[test]
+fn files_have_pictures_at_an_edge() {
+    let mut s = begun("---\nwrite: 2\n---\n\nOne ![a](p.png){width=30%} two.\n");
+    let (odt, docx) = (saved(&mut s, "a.odt"), saved(&mut s, "a.docx"));
+    let (left, right, own) = (Align::Left, Align::Right, Align::Own);
+    let read = |file: &[u8]| stands(&files::read(file).unwrap().0);
+    assert_eq!((read(&odt), read(&docx)), (vec![own], vec![own]));
+    // What is around the picture's own part in the newer way of drawing.
+    let anchored = |place: &str, wrap: &str| with(&docx, "word/document.xml", &|text| {
+        let (from, to) = (text.find("<wp:inline").unwrap(), text.find("</wp:inline>").unwrap());
+        let inside = &text[text[from..].find('>').unwrap() + from + 1..to];
+        let (extent, rest) = inside.split_at(inside.find("<wp:docPr").unwrap());
+        format!("{}<wp:anchor behindDoc=\"0\"><wp:simplePos x=\"0\" y=\"0\"/>{place}<wp:positionV relativeFrom=\"paragraph\"><wp:posOffset>99</wp:posOffset></wp:positionV>{extent}{wrap}{rest}</wp:anchor>{}", &text[..from], &text[to + 12..])
+    });
+    let at = |of: &str, inches: f32| format!("<wp:positionH relativeFrom=\"{of}\"><wp:posOffset>{}</wp:posOffset></wp:positionH>", (inches * 914_400.0) as i64);
+    let align = |side: &str| format!("<wp:positionH relativeFrom=\"margin\"><wp:align>{side}</wp:align></wp:positionH>");
+    let both = "<wp:wrapSquare wrapText=\"bothSides\"/>";
+    for (place, wrap, stands) in [
+        // The words are at the other side of it.
+        (at("column", 0.0), "<wp:wrapSquare wrapText=\"left\"/>", right), (at("column", 4.0), "<wp:wrapSquare wrapText=\"right\"/>", left),
+        (align("right"), both, right), (align("left"), both, left), (align("center"), both, left), (align("outside"), both, right), (align("right"), "<wp:wrapTight wrapText=\"bothSides\"><wp:wrapPolygon edited=\"0\"/></wp:wrapTight>", right), (align("right"), "<wp:wrapThrough wrapText=\"largest\"/>", right),
+        (at("column", 0.5), both, left), (at("column", 4.0), both, right), (at("margin", -0.4), both, left), (at("page", 1.0), both, left), (at("page", 5.0), both, right), (at("page", 3.2), both, left), (at("page", 3.4), both, right), (at("rightMargin", -2.0), both, right), (at("leftMargin", 0.2), both, left),
+        // No words are beside these.
+        (at("column", 4.0), "<wp:wrapTopAndBottom/>", own), (at("column", 4.0), "<wp:wrapNone/>", own),
+    ] { assert_eq!(read(&anchored(&place, wrap)), [stands], "{place} {wrap}"); }
+    // The older way of drawing.
+    let old = |style: &str, wrap: &str| with(&docx, "word/document.xml", &|text| {
+        let (from, to) = (text.find("<w:drawing>").unwrap(), text.find("</w:drawing>").unwrap() + 12);
+        let id = text[from..to].split("r:embed=\"").nth(1).unwrap().split('"').next().unwrap();
+        format!("{}<w:pict><v:shape id=\"x\" style='{style};width:144pt;height:72pt' alt=\"a\"><v:imagedata r:id=\"{id}\"/>{wrap}</v:shape></w:pict>{}", text[..from].replacen("<w:document ", "<w:document xmlns:v=\"urn:schemas-microsoft-com:vml\" xmlns:w10=\"urn:schemas-microsoft-com:office:word\" ", 1), &text[to..])
+    });
+    let square = "<w10:wrap type=\"square\"/>";
+    for (style, wrap, stands) in [("position:absolute;margin-left:0", square, left), ("position:absolute;margin-left:300pt;margin-top:0", square, right), ("position:absolute;margin-left:3in", "<w10:wrap type=\"tight\" side=\"right\"/>", left), ("position:absolute;margin-left:0;mso-position-horizontal:right", square, right),
+        ("position:absolute;margin-left:300pt", "<w10:wrap type=\"topAndBottom\"/>", own), ("position:absolute;margin-left:300pt", "", own), ("margin-left:300pt", square, own)] { assert_eq!(read(&old(style, wrap)), [stands], "{style} {wrap}"); }
+    // A frame's style says it in an .odt file, or one that this is based on.
+    let framed = |anchor: &str, more: &str, says: &str| with(&with(&odt, "styles.xml", &|text| { assert!(text.contains("</office:styles>")); text.replace("</office:styles>", &format!("<style:style style:name=\"F1\" style:family=\"graphic\"><style:graphic-properties {says}/></style:style></office:styles>")) }), "content.xml", &|text| {
+        assert!(text.contains("<draw:frame text:anchor-type=\"as-char\"") && text.contains("<office:automatic-styles/>"), "{text}");
+        text.replace("<draw:frame text:anchor-type=\"as-char\"", &format!("<draw:frame draw:style-name=\"F2\" text:anchor-type=\"{anchor}\"{more}")).replace(" style:rel-width=\"30%\" style:rel-height=\"scale\"", "")
+            .replace("<office:automatic-styles/>", "<office:automatic-styles><style:style style:name=\"F2\" style:family=\"graphic\" style:parent-style-name=\"F1\"/></office:automatic-styles>")
+    });
+    for (anchor, more, says, stands) in [
+        ("paragraph", "", "style:wrap=\"left\" style:horizontal-pos=\"left\"", right), ("char", "", "style:wrap=\"right\" style:horizontal-pos=\"right\"", left),
+        ("char", "", "style:wrap=\"parallel\" style:horizontal-pos=\"right\"", right), ("char", "", "style:wrap=\"parallel\" style:horizontal-pos=\"left\"", left), ("char", "", "style:wrap=\"dynamic\" style:horizontal-pos=\"center\"", left),
+        ("paragraph", " svg:x=\"4in\"", "style:wrap=\"parallel\" style:horizontal-pos=\"from-left\"", right), ("paragraph", " svg:x=\"1in\"", "style:wrap=\"biggest\" style:horizontal-pos=\"from-left\"", left),
+        ("paragraph", " svg:x=\"3.2in\"", "style:wrap=\"parallel\" style:horizontal-pos=\"from-left\" style:horizontal-rel=\"page\"", left), ("paragraph", " svg:x=\"3.4in\"", "style:wrap=\"parallel\" style:horizontal-pos=\"from-left\" style:horizontal-rel=\"page\"", right),
+        ("paragraph", "", "style:wrap=\"none\" style:horizontal-pos=\"right\"", own), ("char", "", "style:wrap=\"run-through\" style:horizontal-pos=\"right\"", own), ("as-char", "", "style:wrap=\"parallel\" style:horizontal-pos=\"right\"", own), ("page", "", "style:wrap=\"parallel\" style:horizontal-pos=\"right\"", own),
+    ] { assert_eq!(read(&framed(anchor, more, says)), [stands], "{anchor} {more} {says}"); }
+}
+
+/// A picture put at an edge is there in the files and stays as wide; what was said of it otherwise stays, and one nobody moved is as the
+/// file has it (258-APP-0371).
+#[test]
+fn a_picture_goes_to_an_edge_in_files() {
+    let (left, right, own) = (Align::Left, Align::Right, Align::Own);
+    let mut s = begun("---\nwrite: 2\n---\n\nOne ![a](p.png){width=30%} two ![b](p.png){width=30% align=right} three ![c](p.png){align=left}.\n");
+    let mut s = { let odt = saved(&mut s, "a.odt"); let docx = saved(&mut opened(&odt, "ram:a.odt"), "b.docx"); let odt = saved(&mut opened(&docx, "ram:b.docx"), "c.odt"); assert_eq!(stands(&opened(&odt, "ram:c.odt").editor.document), [own, right, left]); opened(&odt, "ram:c.odt") };
+    for name in ["d.odt", "d.docx"] {
+        let mut file = saved(&mut s, name);
+        let inside = if name == "d.odt" { "content.xml" } else { "word/document.xml" };
+        let now = |file: &[u8]| { let document = opened(file, &format!("ram:{name}")).editor.document; (stands(&document), widths(&document)) };
+        assert_eq!(now(&file), (vec![own, right, left], vec![30, 30, 0]), "{name}");
+        // Another word leaves all that is said of them.
+        let of = |file: &[u8]| { let (text, [from, to]) = (words(file, inside), if name == "d.odt" { ["<draw:frame", "</draw:frame>"] } else { ["<w:drawing", "</w:drawing>"] }); text.match_indices(from).map(|(at, _)| String::from(&text[at..at + text[at..].find(to).unwrap()])).collect::<Vec<_>>() };
+        let mut o = opened(&file, &format!("ram:{name}"));
+        o.key(key(KEY_END, MOD_CTRL));
+        typed(&mut o, " more");
+        assert_eq!(of(&again(&mut o)), of(&file));
+        // The first one goes to an edge, to the other, among the words again, and it is as wide as it was. The others stay.
+        for to in [left, right, own] {
+            let mut o = opened(&file, &format!("ram:{name}"));
+            o.key(key(KEY_HOME, MOD_CTRL));
+            for _ in 0..4 { o.key(key(KEY_RIGHT, 0)); }
+            o.editor.set_image(Thing::Image { from: shown(&o.editor.document)[0].clone(), words: "a".into(), title: String::new(), width: 30, align: to }).unwrap();
+            let was = of(&file);
+            file = again(&mut o);
+            assert_eq!(now(&file), (vec![to, right, left], vec![30, 30, 0]), "{name} {to:?}");
+            assert_eq!(of(&file)[1..], was[1..]);
+        }
+        s = opened(&file, &format!("ram:{name}"));
     }
 }

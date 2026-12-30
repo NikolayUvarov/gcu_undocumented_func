@@ -139,6 +139,26 @@ fn tables_and_notes_are_read() {
 
 const OWN: &str = "---\nwrite: 2\nauthor: A\n---\n\n{.title}\nReport\n\n{align=center page-break}\nIn the [middle]{.underline color=#c00000}, H[2]{.sub}O and [x]{background=#ffff00}[y]{.super}.\n\n![A lake](lake.jpg){width=50%}\n\n::: table\n::: row head\n::: cell align=center across=2\nBoth\n::: row\n::: cell down=2\n- one\n- two\n::: cell\nright\n::: row\n::: cell\nbelow\n:::\n\nEnd.\n";
 
+/// At which edge of the text a picture stands is said behind it (258-APP-0371).
+#[test]
+fn a_picture_stands_at_an_edge() {
+    let own = "---\nwrite: 2\n---\n\nOne ![a](p.png){align=left width=40%} two ![b](q.png \"c\"){align=right} three ![d](r.png){width=50%} four ![e](s.png)\n";
+    let document = read(own);
+    let stands: Vec<(u8, Align)> = document.things.iter().filter_map(|thing| match thing { Thing::Image { width, align, .. } => Some((*width, *align)), _ => None }).collect();
+    assert_eq!(stands, [(40, Align::Left), (0, Align::Right), (50, Align::Own), (0, Align::Own)]);
+    let mut other = document.clone();
+    for paragraph in &mut other.paragraphs { paragraph.origin = None; }
+    other.source = Source::default();
+    assert_eq!(writing::write(&other).text, own);
+    let page = Html::new(&document, false).body();
+    for one in ["<img src=\"p.png\" alt=\"a\" style=\"width:40%;float:left;margin:0 9pt 4pt 0\" />", "<img src=\"q.png\" alt=\"b\" title=\"c\" style=\"float:right;margin:0 0 4pt 9pt\" />", "<img src=\"r.png\" alt=\"d\" style=\"width:50%\" />", "<img src=\"s.png\" alt=\"e\" />"] { assert!(page.contains(one), "{one}: {page}"); }
+    // Where else words stand is nothing of a picture's, and in a file that is not of our own the braces are text.
+    for text in ["---\nwrite: 2\n---\n\n![a](p.png){align=center}", "---\nwrite: 2\n---\n\n![a](p.png){align=justify width=0%}", "![a](p.png){align=left}"] {
+        let document = read(text);
+        assert!(document.paragraphs[0].text().contains('{') && matches!(document.things.iter().find(|thing| matches!(thing, Thing::Image { .. })), Some(Thing::Image { width: 0, align: Align::Own, .. })), "{text}");
+    }
+}
+
 #[test]
 fn a_file_of_our_own_says_more() {
     let document = read(OWN);
@@ -439,7 +459,7 @@ fn looks_are_put_on_and_off() {
     turns("One [t¦wo](/u) x", |e| e.set_link("/v", ""), "One [t¦wo](/v) x");
     turns("One [t¦wo](/u) x", |e| e.set_link("", ""), "One t¦wo x");
     turns("One ¦x", |e| e.set_link("http://a.b", ""), "One <http://a.b>¦x");
-    turns("One ¦x", |e| e.set_image(Thing::Image { from: "a.png".into(), words: "A".into(), title: String::new(), width: 50 }), "One ![A](a.png){width=50%}¦x");
+    turns("One ¦x", |e| e.set_image(Thing::Image { from: "a.png".into(), words: "A".into(), title: String::new(), width: 50, align: Align::Own }), "One ![A](a.png){width=50%}¦x");
     turns("One¦ x\n\ny", |e| { e.note()?; types(e, "Said.") }, "One[^1] x\n\ny\n\n[^1]: Said.¦");
     turns("One[^1] x\n\ny[^1]¦\n\n‹z\n\n[^1]: Said.", |e| { let end = e.end(); e.go(end, true); e.erase(true, false) }, "One x\n\ny\n\n¦");
     turns("One[^1]¦ x\n\n[^1]: Said.", |e| { assert!(e.follow_note()); types(e, "a")?; assert!(e.follow_note()); types(e, "b") }, "One[^1]b¦ x\n\n[^1]: aSaid.");

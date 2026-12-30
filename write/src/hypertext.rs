@@ -90,15 +90,18 @@ impl<'a> Html<'a> {
 
     fn object(&mut self, id: Id) {
         match self.document.get(id) {
-            Some(Thing::Image { from, words, title: more, width }) => {
-                let width = if *width > 0 { format!(" style=\"width:{width}%\"") } else { String::new() };
+            Some(Thing::Image { from, words, title: more, width, align }) => {
+                let mut style = if *width > 0 { format!("width:{width}%") } else { String::new() };
+                // With the room beside it that it has on the pages here.
+                match align { Align::Left => style.push_str(";float:left;margin:0 9pt 4pt 0"), Align::Right => style.push_str(";float:right;margin:0 0 4pt 9pt"), _ => {} }
+                let style = if style.is_empty() { style } else { format!(" style=\"{}\"", style.trim_start_matches(';')) };
                 // One that is in the document's file goes into the page.
                 let from = match within(&self.document.source, from) {
                     None => address(&self.leads.map_or_else(|| from.clone(), |leads| leads(from))),
                     Some(Ok(data)) if self.out.len() + data.len() <= LIMIT => data,
                     Some(other) => { leave(&mut self.left, other.err().unwrap_or("pictures that would make it too large, whose words stay")); return self.out.push_str(&escaped(words)); }
                 };
-                self.out.push_str(&format!("<img src=\"{from}\" alt=\"{}\"{}{width} />", escaped(words), title(more)));
+                self.out.push_str(&format!("<img src=\"{from}\" alt=\"{}\"{}{style} />", escaped(words), title(more)));
             }
             Some(Thing::Note(_)) => {
                 let nth = self.notes.iter().position(|&note| note == id).unwrap_or_else(|| { self.notes.push(id); self.notes.len() - 1 }) + 1;

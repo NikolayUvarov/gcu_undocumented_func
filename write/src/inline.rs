@@ -490,11 +490,11 @@ impl<'a, 'b> Reader<'a, 'b> {
         let Some((to, title, mut after)) = found else { self.say("]"); return 1 };
         self.match_signs(bracket.signs);
         if bracket.image {
-            let mut width = 0;
-            if context.own { if let Some((given, used)) = attributes::read(&text[after..]).filter(|(given, _)| given.width > 0) { width = given.width; after += used; } }
+            let (mut width, mut align) = (0, Align::Own);
+            if context.own { if let Some((given, used)) = attributes::read(&text[after..]).filter(|(given, _)| match given.align { Align::Own => given.width > 0, align => align.edge() }) { (width, align) = (given.width, given.align); after += used; } }
             let words = self.plain(bracket.piece + 1).replace([SOFT, HARD], " ");
             self.cut(&bracket);
-            self.object(Thing::Image { from: to, words, title, width });
+            self.object(Thing::Image { from: to, words, title, width, align });
         } else if self.pieces[bracket.piece + 1..].iter().all(|piece| piece.from == piece.to && piece.signs == 0) {
             // No words can carry such a link: its tags stand for it.
             self.cut(&bracket);

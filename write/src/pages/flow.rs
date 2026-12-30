@@ -2,7 +2,7 @@
 //! in, and the rows of tables. They are made as they are asked for, so that a long document is never set as a whole. No system
 //! calls: tested on the host by tests/write_pdf_host.rs.
 use super::table::{Band, Table};
-use super::text::{Stand, Text};
+use super::text::{Notch, Stand, Text, BELOW, GAP};
 use super::*;
 use crate::containers::{begins, List};
 use crate::contents;
@@ -66,6 +66,8 @@ pub enum What {
 pub struct Piece { pub high: i32, pub what: What, pub sides: Vec<Side>, pub signs: Vec<Signed>, pub holds: bool, pub notes: Vec<Id> }
 
 impl Piece {
+    /// How much of a page it needs at the least: a line with pictures beside it that go on beside the next ones has room for them.
+    pub fn needs(&self) -> i32 { match &self.what { What::Line { text, nth: 0, .. } => text.hangs().max(self.high), _ => self.high } }
     pub fn space(high: i32, sides: Vec<Side>, holds: bool) -> Self { Self { high, what: What::Space, sides, signs: Vec::new(), holds, notes: Vec::new() } }
     /// The notes its words name.
     pub fn named(&self) -> Vec<Id> { if let What::Rows(band) = &self.what { band.notes() } else { self.notes.clone() } }
@@ -78,7 +80,11 @@ pub struct Place { pub range: Range<usize>, pub depth: usize, pub x: i32, pub wi
 impl Place { /** It is a cell of a table or a page's head or foot: the room of its first and its last paragraph is within it. */ fn cell(&self, set: &Setting) -> bool { self.depth.checked_sub(1).is_some_and(|depth| matches!(set.document.paragraphs[self.range.start].within.get(depth), Some(Frame::Cell(_) | Frame::End(_)))) } }
 
 #[derive(Clone)]
-pub struct Flow { place: Place, /** The next paragraph. */ at: usize, /** The one before it that is seen, the room below it, and whether it holds the next. */ before: Option<(usize, i32, bool)>, table: Option<Table>, /** The list of contents that goes on: its paragraph, and the heading from which on its next line is. */ list: Option<(usize, usize)>, ready: VecDeque<Piece>, /** Signs whose line is still to come. */ signs: Vec<Signed> }
+pub struct Flow { place: Place, /** The next paragraph. */ at: usize, /** The one before it that is seen, the room below it, and whether it holds the next. */ before: Option<(usize, i32, bool)>, table: Option<Table>, /** The list of contents that goes on: its paragraph, and the heading from which on its next line is. */ list: Option<(usize, usize)>, ready: VecDeque<Piece>, /** Signs whose line is still to come. */ signs: Vec<Signed>, /** Pictures at the edges of the text that what comes next stands beside. */ hung: Vec<Hung>, /** How far that is below where the first of them was met. */ down: i32 }
+
+/// A picture at an edge of the text: where it begins, up to where words come near it, and from where to where it goes down.
+#[derive(Clone, Copy)]
+struct Hung { x: i32, right: bool, edge: i32, from: i32, to: i32 }
 
 /// A paragraph's place within its containers.
 struct Inner { x: i32, wide: i32, sides: Vec<Side>, signs: Vec<Signed>, /** Which of its containers is a cell. */ cell: Option<usize> }
@@ -93,13 +99,15 @@ fn step(set: &Setting, item: &Item, small: bool) -> i32 {
 }
 
 /// The containers of a paragraph from `depth` on, down to a table's cell.
-fn inner(set: &Setting, nth: usize, place: &Place) -> Inner {
+fn inner(set: &Setting, nth: usize, place: &Place) -> Inner { within(set, nth, place, usize::MAX) }
+/// The same of its first `most` containers.
+fn within(set: &Setting, nth: usize, place: &Place, most: usize) -> Inner {
     let paragraphs = &set.document.paragraphs;
     let within = &paragraphs[nth].within;
     let mut inner = Inner { x: place.x, wide: place.wide, sides: Vec::new(), signs: Vec::new(), cell: None };
     let way = Style::body(set.document).way();
     let mut lists = 0;
-    for (depth, frame) in within.iter().enumerate().skip(place.depth) {
+    for (depth, frame) in within.iter().enumerate().take(most).skip(place.depth) {
         let begins = begins(paragraphs, nth, depth);
         let step = match frame {
             Frame::Quote(_) => { inner.sides.push(Side { x: inner.x, wide: 3 * POINT / 2, colour: BAR }); QUOTE }
@@ -129,9 +137,9 @@ fn inner(set: &Setting, nth: usize, place: &Place) -> Inner {
 /// What of a paragraph's kind is not on paper.
 pub fn unseen(paragraph: &Paragraph) -> bool { matches!(paragraph.kind, Kind::Html | Kind::Matter | Kind::Kept) }
 
-/// Whether a paragraph's first line can begin elsewhere than the others: neither a picture nor what is in the middle does.
+/// Whether a paragraph's first line can begin elsewhere than the others: neither a picture among its words nor what is in the middle does.
 pub fn leads(document: &Document, paragraph: &Paragraph, align: Align) -> bool {
-    let picture = paragraph.rich.runs.first().is_some_and(|run| matches!(document.get(run.look.object), Some(Thing::Image { .. })));
+    let picture = paragraph.rich.runs.first().is_some_and(|run| matches!(document.get(run.look.object), Some(Thing::Image { align, .. }) if !align.edge()));
     !picture && paragraph.kind != Kind::Code && !matches!(align, Align::Centre | Align::Right)
 }
 
@@ -143,7 +151,7 @@ fn set_in(set: &Setting, paragraph: &Paragraph, align: Align) -> [i32; 3] {
 }
 
 impl Flow {
-    pub fn new(place: Place) -> Self { Self { at: place.range.start, place, before: None, table: None, list: None, ready: VecDeque::new(), signs: Vec::new() } }
+    pub fn new(place: Place) -> Self { Self { at: place.range.start, place, before: None, table: None, list: None, ready: VecDeque::new(), signs: Vec::new(), hung: Vec::new(), down: 0 } }
 
     /// What it has taken of the document: the paragraphs before this one.
     pub fn used(&self) -> usize { self.table.as_ref().map_or(self.at, Table::end) }
@@ -171,7 +179,7 @@ impl Flow {
 
     pub fn next(&mut self, set: &Setting, fonts: &mut Fonts) -> Option<Piece> {
         loop {
-            if let Some(piece) = self.ready.pop_front() { return Some(piece); }
+            if let Some(piece) = self.ready.pop_front() { return Some(self.given(piece)); }
             if let Some(table) = &mut self.table {
                 if let Some(mut piece) = table.next(set, fonts) { piece.signs = core::mem::take(&mut self.signs); return Some(piece); }
                 self.at = table.end();
@@ -180,9 +188,69 @@ impl Flow {
                 continue;
             }
             if let Some((nth, from)) = self.list { self.listed(set, nth, from, fonts); continue; }
-            if self.at >= self.place.range.end { return None; }
+            if self.at >= self.place.range.end { if self.hung.is_empty() { return None; } self.clear(); continue; }
             self.paragraph(set, fonts);
         }
+    }
+
+    // Where the next piece will be, from where the first picture beside it was met.
+    fn below(&self) -> i32 { self.down + self.ready.iter().map(|piece| piece.high).sum::<i32>() }
+    // What comes next has no pictures beside it: it is below them.
+    fn clear(&mut self) {
+        let Some(to) = self.hung.iter().map(|one| one.to).max() else { return };
+        let left = to - self.below();
+        if left > 0 { self.ready.push_back(Piece::space(left, Vec::new(), false)); } else if self.ready.is_empty() { (self.hung, self.down) = (Vec::new(), 0); }
+    }
+    // Pieces beside a picture stand on its page, down to the last one.
+    fn given(&mut self, mut piece: Piece) -> Piece {
+        let Some(from) = self.hung.first().map(|one| one.from) else { return piece };
+        let to = self.hung.iter().map(|one| one.to).max().unwrap_or(0);
+        piece.holds |= self.down >= from && self.down + piece.high < to;
+        self.down += piece.high;
+        if self.down >= to { (self.hung, self.down) = (Vec::new(), 0); }
+        piece
+    }
+    // The pictures of a paragraph that stand at its edges: each below those that are there already. `stand`: where its text is, and how
+    // much farther its first line begins; `page`: how high all may be that stand beside one another.
+    fn hangs(&mut self, text: &mut Text, (x, wide): (i32, i32), begins: i32, page: i32) {
+        if !text.pictures.iter().any(|picture| picture.aside()) { return; }
+        let top = self.below();
+        let mut all = self.hung.clone();
+        let place = |all: &mut Vec<Hung>, top: i32, text: &mut Text| for picture in text.pictures.iter_mut().filter(|picture| picture.aside()) {
+            let right = picture.edge == Align::Right;
+            let (from, to) = if right { (x + wide - picture.wide, x + wide) } else { (x, x + picture.wide) };
+            let free = |y: i32| all.iter().filter(|one| one.to > y && one.from < y + picture.high).all(|one| one.right != right && if right { one.edge <= from } else { one.edge >= to });
+            let mut lows: Vec<i32> = core::iter::once(top).chain(all.iter().map(|one| one.to).filter(|&to| to > top)).collect();
+            lows.sort_unstable();
+            let y = lows.into_iter().find(|&y| free(y)).unwrap_or(top);
+            (picture.x, picture.y) = (from - begins, y - top);
+            all.push(Hung { x: from, right, edge: if right { from - GAP } else { to + GAP }, from: y, to: y + picture.high + BELOW });
+        };
+        place(&mut all, top, text);
+        let begun = self.hung.first().map_or(top, |one| one.from);
+        if !self.hung.is_empty() && all.iter().map(|one| one.to).max().unwrap_or(0) - begun > page {
+            // There is no page that has room for all of them.
+            self.clear();
+            let top = self.below();
+            all = self.hung.clone();
+            place(&mut all, top, text);
+        }
+        self.hung = all;
+    }
+    // What the pictures there take of a paragraph's room, whose text stands from `x` on and is so wide; and how many of its bars and of its
+    // signs stand before them.
+    fn notches(&self, set: &Setting, nth: usize, (x, wide): (i32, i32), left: i32) -> (Vec<Notch>, [usize; 2]) {
+        let (top, mut fixed) = (self.below(), [usize::MAX; 2]);
+        let all = self.hung.iter().filter(|one| one.to > top).map(|one| {
+            let wide = if one.right { x + wide - one.edge } else {
+                // What stands before the picture stays where it is; what this one stands in beside that goes to the side with it.
+                let edge = (self.place.depth..=set.document.paragraphs[nth].within.len()).map(|most| within(set, nth, &self.place, most)).take_while(|inner| inner.x <= one.x).last().unwrap_or_else(|| within(set, nth, &self.place, self.place.depth));
+                fixed = [fixed[0].min(edge.sides.len()), fixed[1].min(edge.signs.len())];
+                one.edge - edge.x - left.min(0)
+            };
+            Notch { right: one.right, wide: wide.max(0), from: one.from - top, to: one.to - top }
+        }).collect();
+        (all, fixed)
     }
 
     // The room before a paragraph; in a list whose items stand close there is none.
@@ -213,19 +281,22 @@ impl Flow {
         // Notes stand at the foot of the page they are named on, heads and feet in the margins.
         if self.place.depth == 0 && (ends::of(paragraph).is_some() || !self.place.small && set.is_note(nth)) { self.at += 1; return; }
         let mut inner = inner(set, nth, &self.place);
+        let own = inner.signs.len();
         self.signs.append(&mut inner.signs);
         let style = Style::of(&set.document.styles, paragraph, self.place.small);
-        let page = |all: &mut VecDeque<Piece>| if paragraph.page || style.page && inner.cell.is_none() && paragraph.kind != Kind::Rule { all.push_back(Piece { what: What::Page, ..Piece::space(0, Vec::new(), false) }) };
+        let page = |flow: &mut Self| if paragraph.page || style.page && inner.cell.is_none() && paragraph.kind != Kind::Rule { flow.clear(); flow.ready.push_back(Piece { what: What::Page, ..Piece::space(0, Vec::new(), false) }) };
         if let Some(depth) = inner.cell {
-            page(&mut self.ready);
+            page(self);
+            self.clear();
             self.space(set, nth, 0, &inner);
             self.table = Some(Table::new(set, nth..self.place.range.end, depth, &inner.sides, inner.x, inner.wide, self.place.small, !self.place.small && !self.place.cell(set), fonts));
             return;
         }
         self.at += 1;
         if unseen(paragraph) { return; }
-        page(&mut self.ready);
+        page(self);
         let listed = contents::levels(paragraph).is_some_and(|levels| set.contents.next(0, levels).is_some());
+        if listed || matches!(paragraph.kind, Kind::Code | Kind::Rule) { self.clear(); }
         if listed {
             self.list = Some((nth, 0));
             // A list without a title begins with its first line; the cursor has a place there.
@@ -240,6 +311,7 @@ impl Flow {
         self.space(set, nth, style.before, &inner);
         let heading = listed || matches!(paragraph.kind, Kind::Heading(_));
         self.before = Some((nth, style.after, heading));
+        let around = (inner.x, inner.wide);
         let Inner { x, wide, sides, .. } = inner;
         let mut signs = core::mem::take(&mut self.signs);
         for sign in &mut signs { sign.like(set, paragraph, self.place.small, fonts); }
@@ -259,9 +331,18 @@ impl Flow {
         let (left, room) = if paragraph.kind == Kind::Code { shaded.push(Side { x, wide, colour: SHADE }); (x + PAD, (wide - 2 * PAD).max(POINT)) } else { (x, wide) };
         let mut text = Text::new(set, nth, self.place.small, room);
         text.stand = stand;
+        self.hangs(&mut text, around, left + first, set.high());
+        let (notches, [bars, own_signs]) = self.notches(set, nth, (left, room), stand.left);
+        text.notches = notches;
         text.lay(set, room, first, align, fonts);
+        let over = text.lines.first().map_or(0, |line| line.over);
+        if over > 0 {
+            let count = signs.len();
+            for sign in &mut signs[count - own.min(count)..].iter_mut().skip(own_signs) { sign.x += over; }
+            if let Some(Piece { what: What::Space, sides, .. }) = self.ready.back_mut() { for side in sides.iter_mut().skip(bars) { side.x += over; } }
+        }
         if paragraph.kind == Kind::Code { self.ready.push_back(Piece::space(PAD, shaded.clone(), true)); }
-        self.lines(text, (left, first), &shaded, signs, heading);
+        self.lines(text, (left, first), (&shaded, bars), signs, heading);
         if paragraph.kind == Kind::Code { self.ready.push_back(Piece::space(PAD, shaded, false)); }
     }
 
@@ -287,18 +368,19 @@ impl Flow {
         let mut text = Text::listed(set, nth, head, &line, self.place.small, room);
         text.stand = Stand { x, wide, left, right, first: 0 };
         text.lay(set, room, 0, Align::Left, fonts);
-        self.lines(text, (x + left, 0), &sides, Vec::new(), false);
+        self.lines(text, (x + left, 0), (&sides, usize::MAX), Vec::new(), false);
     }
 
-    // The lines of a paragraph; `at`: where they begin, and how much farther the first one does.
-    fn lines(&mut self, text: Text, (left, first): (i32, i32), sides: &[Side], mut signs: Vec<Signed>, heading: bool) {
+    // The lines of a paragraph: where they begin, and how much farther the first one does; and what is behind them, of which the first
+    // `bars` stand before pictures at their left.
+    fn lines(&mut self, text: Text, (left, first): (i32, i32), (sides, bars): (&[Side], usize), mut signs: Vec<Signed>, heading: bool) {
         let text = Rc::new(text);
         let count = text.lines.len();
         for (nth, line) in text.lines.iter().enumerate() {
             // Neither the first line nor the last one stands alone on a page.
             let holds = heading || count > 1 && (nth == 0 || nth + 2 == count);
             let notes = text.notes.iter().filter(|note| (line.from..line.to).contains(&note.0)).map(|note| note.1).collect();
-            self.ready.push_back(Piece { high: line.up + line.down, what: What::Line { text: text.clone(), nth, x: if nth == 0 { left + first } else { left } }, sides: sides.to_vec(), signs: core::mem::take(&mut signs), holds, notes });
+            self.ready.push_back(Piece { high: line.up + line.down, what: What::Line { text: text.clone(), nth, x: if nth == 0 { left + first } else { left } }, sides: sides.iter().enumerate().map(|(nth, side)| Side { x: side.x + if nth < bars { 0 } else { line.over }, ..*side }).collect(), signs: core::mem::take(&mut signs), holds, notes });
         }
     }
 }

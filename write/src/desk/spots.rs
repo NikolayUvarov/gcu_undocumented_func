@@ -7,7 +7,7 @@ use crate::ends;
 use crate::pages::flow::{Of, Piece, Sign, What};
 use crate::pages::table::Columns;
 use crate::pages::paging::Page;
-use crate::pages::text::{Line, Text};
+use crate::pages::text::{Line, Shown, Text};
 use crate::pages::{lead, Setting, POINT};
 use alloc::rc::Rc;
 use alloc::vec::Vec;
@@ -222,14 +222,19 @@ impl Spot {
         Some(Under { from, to, y: self.y + line.up - dress.up, size: dress.way.size })
     }
 
-    /// The pictures on the line: each with its thing, its byte and its box (x, y, how wide, how high).
+    /// Where its words are: what is beside pictures above them is not theirs, and how high.
+    pub fn ground(&self) -> (i32, i32) { let gap = self.line.as_ref().map_or(0, |(text, nth)| text.lines[*nth].gap); (self.y + gap, self.high - gap) }
+    /// The pictures on the line, and those at the text's edges that begin beside it: each with its thing, its byte and its box (x, y,
+    /// how wide, how high).
     pub fn pictures(&self, fonts: &mut Fonts) -> Vec<(Id, usize, [i32; 4])> {
-        let Some((text, line, _)) = self.own() else { return Vec::new() };
-        if !text.pictures.iter().any(|picture| (line.from..line.to).contains(&picture.at)) { return Vec::new(); }
+        let Some((text, nth)) = &self.line else { return Vec::new() };
+        let line = &text.lines[*nth];
+        let own = |picture: &&Shown| if picture.aside() { *nth == 0 } else { (line.from..line.to).contains(&picture.at) };
+        if !text.pictures.iter().any(|picture| own(&picture)) { return Vec::new(); }
         let (_, sets) = text.glyphs(line, fonts);
-        text.pictures.iter().filter(|picture| (line.from..line.to).contains(&picture.at)).map(|picture| {
-            let x = self.x + line.x + self.far(text, line, &sets, picture.at, fonts);
-            (picture.thing, Self::byte(text, picture.at), [x, self.y + line.up - picture.high, picture.wide, picture.high])
+        text.pictures.iter().filter(own).map(|picture| {
+            let (x, y) = if picture.aside() { (self.x + picture.x, self.y + picture.y) } else { (self.x + line.x + self.far(text, line, &sets, picture.at, fonts), self.y + line.up - picture.high) };
+            (picture.thing, Self::byte(text, picture.at), [x, y, picture.wide, picture.high])
         }).collect()
     }
 }
