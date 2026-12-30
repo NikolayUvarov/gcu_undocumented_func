@@ -960,6 +960,83 @@ fn a_clean_volume_a_read_only_device_and_our_own_change_are_not_left_dirty() {
     assert!(!v.left_dirty(), "our own change, not a last writer's");
 }
 
+// One successful read returns a different sector, like the first eight bytes on POCO boot 203.
+struct WrongHead {
+    image: Image, target: u32, skip: usize, inject: bool, writes: usize, reports: Vec<u32>,
+}
+
+impl Sectors for WrongHead {
+    fn read(&mut self, lba: u32, out: &mut [u8; SECTOR]) -> bool {
+        if !self.image.read(lba, out) { return false; }
+        if self.inject && lba == self.target {
+            if self.skip > 0 { self.skip -= 1; }
+            else {
+                self.inject = false;
+                out[..8].copy_from_slice(&[0xC6, 0x75, 0xFF, 0x7F, 0x54, 0xFE, 0x37, 0xCD]);
+            }
+        }
+        true
+    }
+    fn write(&mut self, lba: u32, data: &[u8; SECTOR]) -> bool {
+        self.writes += 1;
+        self.image.write(lba, data)
+    }
+    fn flush(&mut self) -> bool { self.image.flush() }
+    fn writable(&self) -> bool { true }
+    fn sectors(&self) -> u64 { self.image.sectors() }
+    fn bad_fat_head(&mut self, lba: u32) { self.reports.push(lba); }
+}
+
+fn head_fixture(image: Image) -> Volume<WrongHead> {
+    Volume::mount(WrongHead { image, target: 0, skip: 0, inject: false, writes: 0, reports: vec![] }).ok().unwrap()
+}
+
+fn bad_head_case(mut v: Volume<WrongHead>, lba: u32, skip: usize, cleaning: bool) {
+    let root = v.root();
+    if cleaning { v.create(&root, "first", false, STAMP).unwrap(); }
+    let writes = v.disk.writes;
+    v.disk.target = lba;
+    v.disk.skip = skip;
+    v.disk.inject = true;
+    let r = if cleaning { v.flush() } else { v.create(&root, "journal.new", false, STAMP).map(drop) };
+    assert_eq!(r, Err(Error::Io));
+    assert!(!v.disk.inject && v.held() && !v.writable());
+    assert_eq!(v.disk.reports, [lba]);
+    assert_eq!(v.create(&root, "second", false, STAMP), Err(Error::ReadOnly));
+    assert_eq!(v.flush_open(), Err(Error::Io));
+    assert_eq!(v.settle(), Err(Error::Io));
+    assert_eq!(v.disk.writes, writes);
+}
+
+#[test]
+fn a_wrong_first_sector_holds_fat16_before_either_copy_is_changed() {
+    let data = formatted(4400);
+    let second = 1 + u16::from_le_bytes([data[22], data[23]]) as u32;
+    for cleaning in [false, true] {
+        for (lba, skip) in [(1, 0), (1, 1), (second, 0)] {
+            let mut v = head_fixture(Image { data: data.clone(), writable: true, flushes: 0 });
+            assert_eq!(v.check_mmc_copies(), fat::BootFats::Clean);
+            bad_head_case(v, lba, skip, cleaning);
+        }
+    }
+}
+
+#[test]
+fn fat32_ignores_the_reserved_nibble_but_checks_the_second_copy_before_a_change() {
+    if !tools() { return; }
+    let path = temp("wrong-head");
+    let mut image = mkfs(&path, 32, 64);
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    let first = u16::from_le_bytes(image.data[14..16].try_into().unwrap()) as u32;
+    let second = first + u32::from_le_bytes(image.data[36..40].try_into().unwrap());
+    for lba in [first, second] { image.data[lba as usize * SECTOR + 3] |= 0xA0; }
+    let mut v = head_fixture(image);
+    v.create(&v.root(), "ok", false, STAMP).unwrap();
+    v.flush().unwrap();
+    for lba in [first, second] { assert_eq!(v.disk.image.data[lba as usize * SECTOR + 3], 0xAF); }
+    bad_head_case(v, second, 0, false);
+}
+
 #[test]
 fn mmc_disagreement_holds_even_a_clean_volume_and_survives_a_clean_chain_check() {
     let base = formatted(4400);

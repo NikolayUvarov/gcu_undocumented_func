@@ -324,6 +324,9 @@ impl Shared {
 }
 
 impl Sectors for Shared {
+    fn bad_fat_head(&mut self, lba: u32) {
+        mind::println!("[VFS] INVALID FAT ENTRY 0 AT LBA {}: VOLUME HELD READ-ONLY", lba);
+    }
     fn read(&mut self, lba: u32, out: &mut [u8; SECTOR]) -> bool { self.0.borrow_mut().read(lba, out) }
     fn write(&mut self, lba: u32, data: &[u8; SECTOR]) -> bool { self.0.borrow_mut().write(lba, data) }
     fn flush(&mut self) -> bool { self.0.borrow_mut().flush() }

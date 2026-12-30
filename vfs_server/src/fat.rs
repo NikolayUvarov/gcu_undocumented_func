@@ -26,6 +26,7 @@ pub trait Sectors {
     fn flush(&mut self) -> bool;
     fn sectors(&self) -> u64;
     fn writable(&self) -> bool;
+    fn bad_fat_head(&mut self, _lba: u32) {}
     /// Forgets cached sectors without writing them (before the medium is overwritten as a whole).
     fn discard(&mut self) {}
     /// Reads whole sectors from `lba` into `out` (a multiple of SECTOR bytes); a cache may read them in one request.
@@ -45,6 +46,7 @@ impl<S: Sectors> Sectors for &mut S {
     fn flush(&mut self) -> bool { (**self).flush() }
     fn sectors(&self) -> u64 { (**self).sectors() }
     fn writable(&self) -> bool { (**self).writable() }
+    fn bad_fat_head(&mut self, lba: u32) { (**self).bad_fat_head(lba) }
     fn discard(&mut self) { (**self).discard() }
     fn read_run(&mut self, lba: u32, out: &mut [u8]) -> bool { (**self).read_run(lba, out) }
     fn write_run(&mut self, lba: u32, data: &[u8]) -> bool { (**self).write_run(lba, data) }
@@ -164,7 +166,8 @@ pub struct Volume<S: Sectors> {
     start: u32, bits: u8, spc: u32, fats: u32, fat_size: u32, fat_start: u32, root_start: u32, root_sectors: u32, data_start: u32,
     root_cluster: u32, clusters: u32, fsinfo: u32, label: [u8; 11],
     changed: bool, dirtied: bool, next_free: u32, free: Option<u32>,
-    /// Writes refused: a check at the mount found damage a write could spread (000-KRN-0215).
+    media: u8, bad_head: bool,
+    /// Writes refused after damage at mount or an invalid FAT header during a change.
     held: bool,
     /// Where the last read ended in a chain: its first cluster, a cluster's index in it and that cluster.
     cursor: Option<(u32, usize, u32)>,
@@ -196,7 +199,7 @@ impl<S: Sectors> Volume<S> {
         if boot[if bits == 32 { 66 } else { 38 }] == 0x29 { label.copy_from_slice(&boot[label_at..label_at + 11]); }
         let mut volume = Self { disk, start, bits, spc, fats, fat_size, fat_start: start + reserved, root_start: start + reserved + fats * fat_size, root_sectors,
                                 data_start: start + data, root_cluster: if bits == 32 { u32_at(&boot, 44) } else { 0 }, clusters,
-                                fsinfo: if bits == 32 { start + u16_at(&boot, 48) } else { 0 }, label, changed: false, dirtied: false, next_free: 2, free: None, held: false, cursor: None, tail: None };
+                                fsinfo: if bits == 32 { start + u16_at(&boot, 48) } else { 0 }, label, media: boot[21], bad_head: false, changed: false, dirtied: false, next_free: 2, free: None, held: false, cursor: None, tail: None };
         // The label entry in the root directory wins over the boot sector's copy.
         let root = volume.root();
         if let Ok(sectors) = volume.dir_sectors(&root) {
@@ -220,8 +223,9 @@ impl<S: Sectors> Volume<S> {
         format(&mut self.disk, label, stamp)?;
         if !self.disk.flush() { return Err(Error::Io); }
         let Ok(fresh) = Volume::mount(&mut self.disk) else { return Err(Error::Io) };
-        let Volume { disk: _, start, bits, spc, fats, fat_size, fat_start, root_start, root_sectors, data_start, root_cluster, clusters, fsinfo, label, changed, dirtied, next_free, free, held, cursor: _, tail: _ } = fresh;
+        let Volume { disk: _, start, bits, spc, fats, fat_size, fat_start, root_start, root_sectors, data_start, root_cluster, clusters, fsinfo, label, media, bad_head, changed, dirtied, next_free, free, held, cursor: _, tail: _ } = fresh;
         (self.cursor, self.tail, self.held) = (None, None, held);
+        (self.media, self.bad_head) = (media, bad_head);
         (self.start, self.bits, self.spc, self.fats, self.fat_size, self.fat_start, self.root_start, self.root_sectors) = (start, bits, spc, fats, fat_size, fat_start, root_start, root_sectors);
         (self.data_start, self.root_cluster, self.clusters, self.fsinfo, self.label, self.changed, self.dirtied, self.next_free, self.free) = (data_start, root_cluster, clusters, fsinfo, label, changed, dirtied, next_free, free);
         Ok(())
@@ -233,7 +237,7 @@ impl<S: Sectors> Volume<S> {
     pub fn total_bytes(&self) -> u64 { self.clusters as u64 * self.cluster_bytes() as u64 }
     /// Whether changes are taken: the device is writable and no check held the volume (000-KRN-0215).
     pub fn writable(&self) -> bool { self.disk.writable() && !self.held }
-    /// Whether a check at the mount found damage and refused every write since.
+    /// Whether the volume is closed to changes.
     pub fn held(&self) -> bool { self.held }
     /// Everything written as `flush` does, then no more changes taken, whether that worked or not (100005-KRN-0459).
     pub fn settle(&mut self) -> Result<()> { let done = self.flush(); self.held = true; done }
@@ -257,12 +261,27 @@ impl<S: Sectors> Volume<S> {
         if self.disk.write(lba, data) { Ok(()) } else { Err(Error::Io) }
     }
 
+    // Check the bytes actually used for the change, even if both copies passed at mount.
+    fn fat_head(&mut self, lba: u32) -> Result<[u8; SECTOR]> {
+        let data = self.read_sector(lba)?;
+        let valid = match self.bits {
+            16 => u16_at(&data, 0) == 0xFF00 | self.media as u32,
+            32 => u32_at(&data, 0) & 0x0FFF_FFFF == 0x0FFF_FF00 | self.media as u32,
+            _ => true,
+        };
+        if valid { return Ok(data); }
+        if !self.bad_head { self.disk.bad_fat_head(lba); }
+        self.held = true;
+        self.bad_head = true;
+        Err(Error::Io)
+    }
     // Bytes of the first FAT at `offset`, each sector read once.
     fn fat_bytes(&mut self, offset: u32, out: &mut [u8]) -> Result<()> {
         let mut i = 0;
         while i < out.len() {
             let at = offset + i as u32;
-            let data = self.read_sector(self.fat_start + at / 512)?;
+            let data = if at < 512 && self.bits != 12 { self.fat_head(self.fat_start)? }
+                       else { self.read_sector(self.fat_start + at / 512)? };
             let from = (at % 512) as usize;
             let take = (SECTOR - from).min(out.len() - i);
             out[i..i + take].copy_from_slice(&data[from..from + take]);
@@ -274,6 +293,21 @@ impl<S: Sectors> Volume<S> {
     // sector 0, and a copy read before it would overwrite it (175-KRN-0049).
     fn set_fat_bytes(&mut self, offset: u32, bytes: &[u8]) -> Result<()> {
         self.changing()?;
+        // Stage every first sector before changing any copy. FAT16 and FAT32 entries are aligned.
+        if offset < 512 && self.bits != 12 {
+            let from = offset as usize;
+            if bytes.len() > SECTOR - from { return Err(Error::Invalid); }
+            let mut heads = Vec::with_capacity(self.fats as usize);
+            for copy in 0..self.fats {
+                let lba = self.fat_start + copy * self.fat_size;
+                heads.push((lba, self.fat_head(lba)?));
+            }
+            for (lba, mut data) in heads {
+                data[from..from + bytes.len()].copy_from_slice(bytes);
+                self.write_sector(lba, &data)?;
+            }
+            return Ok(());
+        }
         for copy in 0..self.fats {
             let base = self.fat_start + copy * self.fat_size;
             let mut i = 0;
@@ -314,8 +348,8 @@ impl<S: Sectors> Volume<S> {
     // mark is flushed by itself, so it is on the medium before any change it covers (175-KRN-0049); if it fails, the
     // next change tries again.
     fn changing(&mut self) -> Result<()> {
-        if self.changed { return Ok(()); }
         if !self.writable() { return Err(Error::ReadOnly); }
+        if self.changed { return Ok(()); }
         self.changed = true; // first: the writes below come back here
         self.dirtied = true; // a mark that failed half way is cleared by the next flush too
         let marked = self.mark_dirty();
@@ -398,6 +432,7 @@ impl<S: Sectors> Volume<S> {
     /// Writes everything to the medium and marks the volume clean: the clean bit is written only after the rest has
     /// reached the medium, and flushed by itself (175-KRN-0049). After an error the volume stays dirty.
     pub fn flush(&mut self) -> Result<()> {
+        if self.bad_head { return Err(Error::Io); }
         if !self.dirtied || self.bits == 12 {
             if !self.disk.flush() { return Err(Error::Io); }
             self.changed = false;
@@ -414,7 +449,7 @@ impl<S: Sectors> Volume<S> {
 
     /// Writes everything to the medium and leaves the volume marked dirty, as for a file kept open for appending (the
     /// system log's saves, 211-KRN-0223): one flush, and a later change needs no new mark; `flush` marks it clean.
-    pub fn flush_open(&mut self) -> Result<()> { if self.disk.flush() { Ok(()) } else { Err(Error::Io) } }
+    pub fn flush_open(&mut self) -> Result<()> { if !self.bad_head && self.disk.flush() { Ok(()) } else { Err(Error::Io) } }
 
     // What was changed so far reaches the medium before what is changed next (000-KRN-0456). The cache writes in LBA
     // order, the FAT first, so a power loss could otherwise leave an entry or a link that names free clusters.
