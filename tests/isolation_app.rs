@@ -34,20 +34,20 @@ unsafe fn sleep(mb: *mut SyscallMailbox, ms: usize) {
 }
 const SECONDS: usize = 1000 << abi::IPC_TIMEOUT_SHIFT; // a timeout in IPC's arg2 (issue 172)
 // Starts a copy of this program through loader with `endpoint` (write/grant) in its INIT slot: a launch session of
-// idl/loader.wit 1.1, encoded by hand (begin(name, args) in a buffer, grant(session, slot, cap), commit(session)).
+// idl/loader.wit 2.0, encoded by hand (begin(name, args) in a buffer, grant(session, slot, cap), commit(session)).
 unsafe fn spawn_child(mb: *mut SyscallMailbox, endpoint: usize) {
     let page = call(mb, abi::SYSCALL_ALLOC, 4096, 0);
     core::ptr::write_volatile(page as *mut [u8; 8], [4, 0, b'a', b'p', b'p', b'2', 0, 0]);
     let shared = call(mb, abi::SYSCALL_MEM_SHARE, page, 0);
-    let begun = ipc(mb, abi::SYSCALL_IPC_CALL, abi::SLOT_LOADER, 0, [shared, 0, 3 | 1 << 8 | 8 << 16, 0]) == 0 && (*mb).msg[2] == 4 << 16;
+    let begun = ipc(mb, abi::SYSCALL_IPC_CALL, abi::SLOT_LOADER, 0, [shared, 0, 3 | 2 << 8 | 8 << 16, 0]) == 0 && (*mb).msg[2] == 4 << 16;
     call(mb, abi::SYSCALL_CAP_REVOKE, shared, 0); call(mb, abi::SYSCALL_CAP_DROP, shared, 0);
     let session = core::ptr::read_volatile(page as *const u32) as usize;
     call(mb, abi::SYSCALL_FREE, page, 0);
     if !begun { fail(); }
     let rights = (abi::CAP_WRITE | abi::CAP_GRANT) as usize;
-    if ipc(mb, abi::SYSCALL_IPC_CALL, abi::SLOT_LOADER, 0, [endpoint, rights, 4 | 1 << 8 | session << 16 | abi::SLOT_INIT << 48, 0]) != 0
+    if ipc(mb, abi::SYSCALL_IPC_CALL, abi::SLOT_LOADER, 0, [endpoint, rights, 4 | 2 << 8 | session << 16 | abi::SLOT_INIT << 48, 0]) != 0
         || (*mb).msg[2] != 0 { fail(); }
-    if ipc(mb, abi::SYSCALL_IPC_CALL, abi::SLOT_LOADER, 0, [0, 0, 5 | 1 << 8 | session << 16, 0]) != 0 || (*mb).msg[2] & 0xFF != 0 { fail(); }
+    if ipc(mb, abi::SYSCALL_IPC_CALL, abi::SLOT_LOADER, 0, [0, 0, 5 | 2 << 8 | session << 16, 0]) != 0 || (*mb).msg[2] & 0xFF != 0 { fail(); }
 }
 // A child's first call: its reply carries the mode (and maybe a capability, received in slot 2).
 unsafe fn child(mb: *mut SyscallMailbox) {
@@ -80,6 +80,21 @@ unsafe fn child(mb: *mut SyscallMailbox) {
         8 => {
             let refused = ipc(mb, abi::SYSCALL_CAP_MINT, abi::SLOT_INIT, abi::CAP_WRITE as usize, [0, 0, 0x44, 0]) == abi::ERR_INVALID;
             if ipc(mb, abi::SYSCALL_IPC_SEND, abi::SLOT_INIT, 0, [0, 0, if refused { 8 } else { 9 }, 0]) != 0 { fail(); }
+        }
+        // Mode 11 (205-KRN-0396): reads a lease until its owner ends, then reads zeros of its own and finds its slot empty;
+        // it says so in its log, the owner being gone, and stays 10 s so that the memory is seen back while it lives.
+        11 => {
+            let address = call(mb, abi::SYSCALL_MEM_MAP, 2, 0);
+            if got_cap != 1 || address >= abi::ERR_FIRST || core::ptr::read_volatile(address as *const usize) != 0x5A5A { fail(); }
+            if ipc(mb, abi::SYSCALL_IPC_SEND, abi::SLOT_INIT, 0, [0, 0, 6, 0]) != 0 { fail(); }
+            let start = call(mb, abi::SYSCALL_UPTIME, 0, 0);
+            while core::ptr::read_volatile(address as *const usize) != 0 {
+                if call(mb, abi::SYSCALL_UPTIME, 0, 0) - start > 10_000 { print(mb, b"OWNER ENDED: ITS LEASE STILL READS ITS PAGE\r\n"); return; }
+                call(mb, abi::SYSCALL_WAIT, 10, 0);
+            }
+            let empty = call(mb, abi::SYSCALL_MEM_MAP, 2, 0) >= abi::ERR_FIRST;
+            print(mb, if empty { b"OWNER ENDED: ITS LEASE READS ZEROS OF ITS OWN, ITS SLOT EMPTY\r\n" as &[u8] } else { b"OWNER ENDED: ITS LEASE READS ZEROS, ITS SLOT STILL HELD\r\n" });
+            sleep(mb, 10_000);
         }
         // Mode 20 (000-KRN-0104): mints from the endpoint it got, dropping each, until its owner's revocation removes it;
         // then sends how many it made and how many were refused while the revocation ran.
@@ -116,9 +131,15 @@ unsafe fn print_number(mb: *mut SyscallMailbox, mut value: usize) {
 
 // The request note `mind::request!` writes: a block store client that may only get (REQUEST_BLOCKSTORE_READ, 300-KRN-0024)
 // and the shell's lifecycle client (REQUEST_LIFECYCLE), which may not restart the machine (351-KRN-0022).
+#[repr(C, align(4))]
+struct Note([u8; 40]);
 #[used]
 #[link_section = ".mind_request"]
-static MIND_REQUEST: [u8; 16] = [b'M', b'I', b'N', b'D', b'R', b'E', b'Q', b'1', 8, 0x80, 0, 0, 0, 0, 0, 0];
+static MIND_REQUEST: Note = Note([
+    5, 0, 0, 0, 20, 0, 0, 0, 1, 0, 0, 0,
+    b'M', b'I', b'N', b'D', 0, 0, 0, 0,
+    b'M', b'I', b'N', b'D', b'R', b'E', b'Q', b'2', 8, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+]);
 
 #[no_mangle]
 #[link_section = ".text._start"]
@@ -324,11 +345,12 @@ pub extern "sysv64" fn _start(info: &abi::BootInfo, mb: *mut SyscallMailbox) {
                     asm!("ud2", options(noreturn));
                 }
                 // MIND IDL v0.2: loader rejects buffer calls with a length past the bound or the buffer, or without a buffer.
-                let page = call(mb, abi::SYSCALL_ALLOC, 4096, 0);
+                // A client of loader.wit 1.x is told so by its version (2.0, 000-KRN-0433).
+                let page = call(mb, abi::SYSCALL_ALLOC, 8192, 0);
                 let buffer = call(mb, abi::SYSCALL_MEM_SHARE, page, 0);
                 core::ptr::write_volatile(page as *mut [u8; 4], [0x88, 0x13, b'a', b'b']); // a name of 5000 bytes
                 let loader = |word: usize, cap: usize| { let raw = mb; (*raw).msg = [cap, 0, word, 0]; if call(raw, abi::SYSCALL_IPC_CALL, abi::SLOT_LOADER, 0) != 0 { usize::MAX } else { (*raw).msg[2] & 0xFF } };
-                if loader(2 | 1 << 8 | 10 << 16, buffer) != 0x80 || loader(1 | 1 << 8 | 8192 << 16, buffer) != 0x80 || loader(1 | 1 << 8, 0) != 0x80 || loader(1 | 1 << 8, buffer) != 0 {
+                if loader(2 | 2 << 8 | 10 << 16, buffer) != 0x80 || loader(1 | 2 << 8 | 16384 << 16, buffer) != 0x80 || loader(1 | 2 << 8, 0) != 0x80 || loader(1 | 1 << 8, buffer) != 0x81 || loader(1 | 2 << 8, buffer) != 0 {
                     fail();
                 }
                 call(mb, abi::SYSCALL_CAP_DROP, buffer, 0); call(mb, abi::SYSCALL_FREE, page, 0);
@@ -591,6 +613,18 @@ pub extern "sysv64" fn _start(info: &abi::BootInfo, mb: *mut SyscallMailbox) {
                 let (made, refused) = ((*mb).msg[3] >> 32, (*mb).msg[3] & 0xFFFF_FFFF);
                 print(mb, b"REVOKED "); print_number(mb, removed); print(mb, b" IN "); print_number(mb, steps); print(mb, b" STEPS; THE CHILD MADE ");
                 print_number(mb, made); print(mb, b" MINTS AND WAS REFUSED "); print_number(mb, refused); print(mb, b" WHILE THE WALK RAN\r\n");
+                return;
+            }
+            b'L' => {
+                // The owner ends with its lease lent (205-KRN-0396): the child that reads it reads zeros of its own next.
+                let block = call(mb, abi::SYSCALL_ALLOC, 4096, 0);
+                core::ptr::write_volatile(block as *mut usize, 0x5A5A);
+                let memory = call(mb, abi::SYSCALL_MEM_SHARE, block, 0);
+                let endpoint = call(mb, abi::SYSCALL_ENDPOINT_CREATE, 0, 0);
+                spawn_child(mb, endpoint);
+                greet(mb, endpoint, 11, memory, 0);
+                if ipc(mb, abi::SYSCALL_IPC_RECV, endpoint, 3 * SECONDS, [0; 4]) != 0 || (*mb).msg[2] != 6 { fail(); }
+                print(mb, b"THE OWNER ENDS WITH ITS LEASE LENT\r\n");
                 return;
             }
             b'x' => {

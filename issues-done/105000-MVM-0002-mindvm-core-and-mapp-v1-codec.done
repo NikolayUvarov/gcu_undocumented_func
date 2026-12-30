@@ -1,0 +1,36 @@
+# 105000-MVM-0002 — `mindvm_core`: `#![no_std]`, `#![forbid(unsafe_code)]` pre-decoded 64-bit fast bytecode VM, `.mapp` v1 codec, Ed25519 verifier, and `MIND-CKP` v4 state engine — done
+
+**Type:** runtime library (`mindvm/src/`) · **Owner:** `MVM` · **Priority:** P2 · **Status:** done (2026-12-13) · **Blocked by:** — · **Main task:** [105000](../issues/105000-portable-application-bytecode-and-language.md) · **Roadmap:** tracks E (component runtime) and B (persistent checkpoints); [RFC 002](../constitution/EN/RFC_002_MindVM_and_MindApp_v0.1.md) · **Constitution:** MC-3.1, MC-3.7, MC-5.1, MC-6.10–6.12, MC-11.1, MC-12.1–12.4
+
+## Problem
+
+Path A (`RFC 002 §2–§3`, Stage `V1`) requires a single first-party `#![no_std]` + `alloc`, `100%` `#![forbid(unsafe_code)]`, zero-third-party-dependency bytecode engine shared identically between `mindvm.elf` on MIND Core (`x86_64` and `aarch64`-softfloat) and `tools/mindvm` on host OSes, without runtime JIT (`RWX`), without `libm` link dependencies on soft-float targets, and without ambient `WASI` authority.
+
+## Plan
+
+1. Implement `mindvm/src/lib.rs` and its `#![forbid(unsafe_code)]` submodules:
+   - `ed25519.rs`: first-party FIPS 180-4 SHA-512 and RFC 8032 Ed25519 key derivation, signing, and canonical `S < L` verification;
+   - `float.rs`: pure-Rust IEEE-754 `f32`/`f64` engine (`add`, `sub`, `mul`, `div`, `sqrt`, `min`, `max`, `abs`, `neg`, `ceil`, `floor`, `trunc`, `nearest` ties-to-even, `copysign`, comparisons, and trapping/saturating int<->float conversions) enforcing canonical quiet-NaN normalization (`0x7fc0_0000` / `0x7ff8_0000_0000_0000`) with zero `libm` symbols;
+   - `mapp.rs`: `.mapp` v1 packer/parser, `MC-12.4` version refusal, `ArtifactCID` + Ed25519 verification, sorted `AssetScope` SHA-256 verification, and `"MIND-BUNDLE\0"` 60-byte self-executing trailer;
+   - `cap.rs` & `ui.rs`: `(generation << 32) | slot` `HostCapTable` (`MV-N05..N08`), relative-path sanitizer (`MV-N12`), and 2D RGBA/RGB `UiCanvas` (`P6` PPM serializer, 8x8 bitmap font, TUI renderer, bounded `UiEvent` queue);
+   - `wasm_ir.rs` & `vm.rs`: single-pass W3C WebAssembly 1.0 validator + `"mind.component"` v1.0/v1.1 decoder, static `WASI`/unknown-import rejection (`MV-N01..N02`), lowering to fixed-width 8-byte `FastOp` flat IR with resolved branch targets and `br_table` slices, deterministic `fuel_limit` / `max_memory_pages` / `max_call_depth` quotas (`MV-N09..N11`), and `mind:app@1.0` + `mind:host@1.0` dispatch;
+   - `state.rs`, `wasm_builder.rs`, & `selftest.rs`: `MRN-ST01` `SchemaID` state block codec + `mind::checkpoint` format-4 `CheckpointSession` (commit, restore, rebind, stale-epoch fencing `MC-6.12`) + CAR v1 reader/writer, programmatic Wasm/`.mapp` builder, and embedded `MV-N01`..`MV-N12` + `app-fp` v1.1 + `core-det` v1.0 self-test suite.
+
+## Acceptance criteria
+
+- [x] `mindvm` library compiles `#![no_std]` with `#![forbid(unsafe_code)]` and zero external crate dependencies on `x86_64-unknown-none`, `aarch64-unknown-none-softfloat`, and host `std` targets.
+- [x] RFC 8032 §7.1 Ed25519 test vectors, canonical quiet-NaN `f32`/`f64` normalization, `core-det` v1.0 float rejection, `MC-12.4` version refusals, `MV-N01`..`MV-N12`, stale-epoch `MIND-CKP` v4 fencing, and CAR v1 round-trip all pass.
+
+## Resolution
+
+Implemented `mindvm` core engine on `agy/MVM-bytecode` (2026-12-13):
+- Added `mindvm/src/{lib,ed25519,float,cap,ui,mapp,state,wasm_ir,vm,wasm_builder,selftest}.rs` (`100%` `#![no_std]` + `alloc`, `#![forbid(unsafe_code)]`, zero third-party crates, sharing `libmind/src/{sha256,cid,dag,tree,journal,worktree,checkpoint,car}.rs`).
+- Lowered variable-length Wasm 1.0 LEB128 bytecode once at load time into fixed-width 8-byte `FastOp` instructions (`PredecodedModule::validate_and_lower`) with pre-resolved jump offsets and `br_table` slices, eliminating runtime LEB128 decoding overhead.
+- Verified in `tests/mindvm_host.rs` and inside MIND Core (`mindvm check` on `x86_64` and `aarch64` QEMU). These tests verify configured vectors and runtime rules within stated bounds and are not formal proofs (`MC-12.2`).
+
+## Related
+
+- [105000](../issues/105000-portable-application-bytecode-and-language.md) — Main task: `MindVM`, `.mapp`, and `MindApp`
+- [105000-MVM-0001](105000-MVM-0001-stage-v0-spec-and-negative-catalog.done) — Stage `V0` specification and negative catalog
+- [105000-MVM-0003](105000-MVM-0003-native-mindvm-elf-on-mind-core.done) — Native `mindvm.elf` on MIND Core
+- [105000-MVM-0004](105000-MVM-0004-host-runner-sdk-and-cross-os-verification.done) — Host `tools/mindvm`, `#![no_std]` guest SDK, and cross-OS verification

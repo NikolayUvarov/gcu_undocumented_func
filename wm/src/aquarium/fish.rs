@@ -198,6 +198,8 @@ pub struct Fish {
     pub hunger: F, pub prey: Option<(i64, u8)>, pub stare: F,
     /// The way the steering model last wanted it to swim, in the world (000-APP-0174); None, its rules steer it.
     pub steer: Option<V3>,
+    /// Away from the bodies too near it this step (000-APP-0191): added to the way it wants to swim.
+    pub avoid: V3,
     /// A long fish's spine (000-APP-0177): a turn of its head travels down it as it swims; straight for the others.
     pub spine: Spine,
     pub rng: Rng,
@@ -250,6 +252,22 @@ impl Spine {
     }
 }
 
+/// The points a body's spine is taken at to keep clear (000-APP-0191): a long fish's five, two for the others.
+pub const SPINE_POINTS: usize = 5;
+
+/// A fish's body as the others keep clear of it (000-APP-0191): points along its spine in the world, head first, the
+/// radius about them that holds its body and fins, its middle, and the reach from there that holds them all.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Body { pub at: [V3; SPINE_POINTS], pub n: usize, pub r: F, pub mid: V3, pub reach: F }
+
+impl Body {
+    /// The body moved by `by`.
+    pub fn moved(&mut self, by: V3) {
+        for p in self.at[..self.n].iter_mut() { *p = p.add(by); }
+        self.mid = self.mid.add(by);
+    }
+}
+
 /// The step of every simulation: 50 ms.
 pub const STEP: F = q!(0.05);
 const THRUST: F = q!(2.1);
@@ -266,7 +284,7 @@ impl Fish {
         // hungry from none to half at first, from its identity alone
         let hunger = (hash(id, 0xF00D) & 0x7FFF) as F;
         Self { id, design, length, role, tag: 0, pos, yaw, pitch: 0, speed: q!(0.2), effort: q!(0.5), phase: 0, spin: 0, target: pos, cruise: q!(0.6), timer: 0, rest: 0,
-               hunger, prey: None, stare: 0, steer: None, spine: Spine::default(), rng }
+               hunger, prey: None, stare: 0, steer: None, avoid: V3::default(), spine: Spine::default(), rng }
     }
 
     /// Where its mouth is: at the snout, 0.45 of its length ahead of its middle.
@@ -280,9 +298,11 @@ impl Fish {
 
     /// One step of 50 ms: turn towards the target, beat the tail as hard as it wants to go, be slowed by the water.
     pub fn step(&mut self) {
-        // The steering model's way, while it steers, else the way to its target.
-        let to = self.steer.unwrap_or_else(|| self.target.sub(self.pos));
-        let dist = to.len().max(q!(0.01));
+        // The steering model's way, while it steers, else the way to its target; bent away from bodies too near.
+        let aim = self.steer.unwrap_or_else(|| self.target.sub(self.pos));
+        let dist = aim.len().max(q!(0.01));
+        let to = if self.avoid == V3::default() { aim } else { aim.unit().add(self.avoid) };
+        let way = to.len().max(q!(0.01));
         let swing = turn_to(self.yaw, atan2(to.z, to.x));
         let resting = self.rest > 0;
         if resting { self.rest -= STEP; }
@@ -299,13 +319,15 @@ impl Fish {
         self.spin = turn;
         let was = (self.yaw, self.pitch);
         self.yaw = self.yaw.wrapping_add(mul(turn, STEP));
-        let climb = div(to.y, dist).clamp(-q!(0.6), q!(0.6));
+        let climb = div(to.y, way).clamp(-q!(0.6), q!(0.6));
         self.pitch += mul(mul(climb, q!(0.11)) - self.pitch, mul(q!(1.5), STEP));
         // It eases off to make a tight turn, and glides to a halt while it rests.
         let c = cos(swing).max(0);
         let mut want = if resting || staring { 0 } else { mul(self.cruise, q!(0.4) + mul(q!(0.6), mul(c, c))) };
         // Near its target it slows; the model slows it with a weaker wish (its 0.6 the pull of an even swim).
         if self.steer.is_some() { want = mul(want, div(dist, q!(0.6)).min(ONE)); } else if !resting && dist < q!(0.35) { want = mul(want, q!(0.5) + dist); }
+        // A body ahead holds it back, never to a stop.
+        if self.avoid != V3::default() { want = mul(want, (ONE + self.avoid.dot(self.heading()).min(0)).max(q!(0.3))); }
         let rate = if want < self.effort { q!(2.2) } else { q!(1.1) + mul(q!(2.2), (want - q!(1.2)).max(0)) };
         self.effort += mul(mul(want - self.effort, rate), STEP);
         let hz = q!(0.7) + mul(q!(1.05), self.effort);
@@ -320,6 +342,32 @@ impl Fish {
         self.pos = self.pos.add(self.heading().scale(mul(mul(self.speed, scale), STEP)));
         if shape.ribbon { self.spine.follow(self.yaw.wrapping_sub(was.0), self.pitch - was.1, mul(mul(self.speed, shape.pace), STEP)); }
         if self.timer > 0 { self.timer -= STEP; }
+    }
+
+    /// Its body as the others keep clear of it (000-APP-0191): the radius its tallest half-height and a little for its
+    /// fins; a long fish's spine at five points as it bends, the others' a straight line from snout (or horn) to the
+    /// tail's tip, each end drawn in by the radius.
+    pub fn body(&self) -> Body {
+        let (shape, l) = (shape(self.design), self.length);
+        let top = shape.profile.iter().map(|p| p.1).max().unwrap_or(0);
+        let r = mul(top + if shape.ribbon { q!(0.03) } else { q!(0.05) }, l);
+        let mut b = Body { at: [self.pos; SPINE_POINTS], n: 2, r, mid: self.pos, reach: r };
+        if shape.ribbon {
+            let pose = Pose::new(self);
+            b.n = SPINE_POINTS;
+            for (k, p) in b.at.iter_mut().enumerate() {
+                let s = q!(0.06) + (k as F * q!(0.88)) / (SPINE_POINTS - 1) as F;
+                let (bx, bw, sw) = self.bent(s, l);
+                *p = pose.place(V3::new(mul(q!(0.45) - s, l) + bx, mul(shape.rise(s), l) + bw, sw));
+            }
+        } else {
+            let (front, back) = (mul(q!(0.45) + shape.horn, l) - r, r - mul(q!(0.55) + shape.tail_len, l));
+            let (front, back) = if front > back { (front, back) } else { ((front + back) / 2, (front + back) / 2) };
+            let h = self.heading();
+            (b.at[0], b.at[1]) = (self.pos.add(h.scale(front)), self.pos.add(h.scale(back)));
+        }
+        b.reach = b.at[..b.n].iter().map(|p| p.sub(self.pos).len()).max().unwrap_or(0) + r;
+        b
     }
 
     /// The body's sideways bend at `s` along it (body lengths): a wave from head to tail, the head swinging a little the
@@ -376,6 +424,9 @@ impl Fish {
                 let local = V3::new(x, mul(mul(h, v), length) + up, mul(mul(w, c), length) + sw);
                 let n = pose.turn(V3::new(0, mul(v, w), mul(c, h)).unit());
                 if n.dot(view.fwd) > q!(0.45) { continue; } // turned away from the camera
+                // where it lands first: a point the grid would refuse costs no colour (000-APP-0188)
+                let Some(p) = view.project(pose.place(local)) else { continue };
+                if !grid.takes(p.col(), p.row(), p.z) { continue; }
                 let (base, kind) = flank(self.design, s, v);
                 let lit = clamp01(n.dot(light));
                 let glint = { let g = clamp01(n.dot(half)); let g2 = mul(g, g); let g4 = mul(g2, g2); let g8 = mul(g4, g4); mul(mul(g8, g4), g2) };
@@ -385,7 +436,6 @@ impl Fish {
                     _ => (shade(base, q!(0.42) + mul(q!(0.58), lit)), q!(0.66) + mul(q!(0.3), lit)),
                 };
                 let (tone, lum) = if kind == 2 { (tone, lum) } else { (super::math::add(tone, shade(rgb(255, 255, 255), mul(q!(0.75), glint))), clamp01(lum + mul(q!(0.3), glint))) };
-                let Some(p) = view.project(pose.place(local)) else { continue };
                 grid.put(p.col(), p.row(), p.z, ramp(lum), view.fade(tone, p.z, p.row()), FISH);
             }
         }

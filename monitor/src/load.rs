@@ -3,10 +3,13 @@
 use crate::keys::{Code, Key};
 use crate::model::*;
 use crate::text;
+use crate::touch::{Does, Places, Word};
 use crate::tui::{Grid, Rect, Style, Theme};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+
+const WORDS: [Word; 4] = [("1 30 s", Does::Types('1')), ("2 10 min", Does::Types('2')), ("c per CPU/total", Does::Types('c')), ("q quit", Does::Types('q'))];
 
 /// What a graph shows; values per sample.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,12 +31,13 @@ pub struct LoadView {
     pub load: Load,
     pub memory: Memory,
     online: usize,
+    places: Places,
 }
 
 impl Default for LoadView { fn default() -> Self { Self::new() } }
 
 impl LoadView {
-    pub fn new() -> Self { Self { samples: Vec::new(), slow: false, total: false, load: Load::default(), memory: Memory::default(), online: 0 } }
+    pub fn new() -> Self { Self { samples: Vec::new(), slow: false, total: false, load: Load::default(), memory: Memory::default(), online: 0, places: Places::default() } }
 
     fn period_ms(&self) -> u64 { let p = if self.slow { self.load.slow_ms } else { self.load.fast_ms }; if p == 0 { if self.slow { 1000 } else { 100 } } else { p as u64 } }
 
@@ -120,13 +124,15 @@ impl Tool for LoadView {
     fn draw(&mut self, grid: &mut Grid, theme: &Theme) {
         let (w, h) = (grid.cols, grid.rows);
         grid.clear(theme.panel);
+        self.places.begin();
+        let bottom = h - Places::foot_lines(grid, &WORDS);
         grid.fill(Rect::new(0, 0, w, 1), ' ', theme.status);
         let window = if self.slow { "10 min, 1 s samples" } else { "30 s, 100 ms samples" };
         grid.text(1, 0, &format!("load   {}   load average {} {} {}   up {}", window, text::hundredths(self.load.one), text::hundredths(self.load.five),
                                   text::hundredths(self.load.fifteen), text::uptime(self.load.uptime_ms)), theme.status);
         let series = self.series();
         let reserve = series.iter().map(|&s| self.scale(s, &self.values(s)).1.chars().count()).max().unwrap_or(0) + 1;
-        let rows = h.saturating_sub(2);
+        let rows = bottom.saturating_sub(1);
         // One column, or two on a wide screen when one is too short for every graph to get a title and two rows.
         let columns = if w >= 100 && series.len() * 3 > rows { 2 } else { 1 };
         let per_column = series.len().div_ceil(columns);
@@ -135,12 +141,11 @@ impl Tool for LoadView {
         for (i, &s) in series.iter().enumerate() {
             let (column, index) = (i / per_column, i % per_column);
             let y = 1 + index * height;
-            if y + 2 > h - 1 { continue; } // no room: the graph is left out
-            let area = Rect::new(1 + column * width, y, width.saturating_sub(2), height.min(h - 1 - y).saturating_sub(if height > 3 { 1 } else { 0 }));
+            if y + 2 > bottom { continue; } // no room: the graph is left out
+            let area = Rect::new(1 + column * width, y, width.saturating_sub(2), height.min(bottom - y).saturating_sub(if height > 3 { 1 } else { 0 }));
             self.graph(grid, area, s, reserve, theme);
         }
-        grid.fill(Rect::new(0, h - 1, w, 1), ' ', theme.status);
-        grid.text(1, h - 1, "1 30 s  2 10 min  c per CPU/total  q quit", theme.status);
+        self.places.foot(grid, &WORDS, None, theme);
     }
 
     fn key(&mut self, key: Key, source: &mut dyn Source) -> Flow {
@@ -155,6 +160,8 @@ impl Tool for LoadView {
     }
 
     fn interval_ms(&self) -> u64 { 1000 }
+
+    fn places(&mut self) -> &mut Places { &mut self.places }
 
     fn status(&self) -> String { format!("WINDOW={} TOTAL={} SAMPLES={}", if self.slow { "10MIN" } else { "30S" }, self.total as u8, self.samples.len()) }
 }

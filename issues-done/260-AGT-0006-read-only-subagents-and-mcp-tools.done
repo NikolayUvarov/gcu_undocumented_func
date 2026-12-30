@@ -1,6 +1,6 @@
 # 260-AGT-0006 — Read-only parallel sub-agents (`spawn_readers`) and Model Context Protocol (`MCP`) HTTPS tool client — done
 
-**Type:** tools (`agent/`, `tests/`, `docs/agents/README.md`) · **Owner:** `AGT` · **Priority:** P1 · **Status:** done (2026-12-12) · **Blocked by:** — ([260-AGT-0004](../issues/260-AGT-0004-models-token-count-nnd-and-webfetch.md) in the landing queue; [260-AGT-0005](260-AGT-0005-effect-journal-and-checkpoint-sessions.done) done) · **Main task:** [260](../issues/260-ai-agents-on-the-platform.md) · **Roadmap:** track G (user services); Article 8 · **Constitution:** MC-3.1, MC-3.8, MC-3.9, MC-6.10, MC-8.1, MC-10.3, MC-11.4, MC-11.5, MC-11.6, MC-11.11, MC-12.4
+**Type:** tools (`agent/`, `tests/`, `docs/agents/README.md`) · **Owner:** `AGT` · **Priority:** P1 · **Status:** done (2026-12-12) · **Blocked by:** — ([260-AGT-0004](260-AGT-0004-models-token-count-nnd-and-webfetch.done) in the landing queue; [260-AGT-0005](260-AGT-0005-effect-journal-and-checkpoint-sessions.done) done) · **Main task:** [260](../issues/260-ai-agents-on-the-platform.md) · **Roadmap:** track G (user services); Article 8 · **Constitution:** MC-3.1, MC-3.8, MC-3.9, MC-6.10, MC-8.1, MC-10.3, MC-11.4, MC-11.5, MC-11.6, MC-11.11, MC-12.4
 
 ## Problem
 

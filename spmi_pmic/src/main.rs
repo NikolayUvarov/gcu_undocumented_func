@@ -1,7 +1,7 @@
 #![no_std]
 #![no_main]
 // Ring 3 service that owns the POCO C40's PMIC arbiter (100005-MOB-0030; init's grants: 100005-KRN-0361): Qualcomm's
-// SPMI arbiter version 5 in front of the PM6125. It serves idl/pmic.wit 1.0 to clients init badges; each badge allows
+// SPMI arbiter version 5 in front of the PM6125. It serves idl/pmic.wit 1.1 to clients init badges; each badge allows
 // only its registers (common/jr510_pmic.rs), and a request outside them is refused before any register is touched.
 // SLOT_DEV0: the arbiter's core (its channel map); SLOT_DEV1: the read-write channels; SLOT_OBSERVER: execution
 // environment 0's observer channels. The interrupt and configuration ranges are lent to no one: commands are polled.
@@ -51,7 +51,7 @@ fn main(_info: &'static BootInfo) {
         Err(Fault::Version(v)) => { mind::println!("{} THE ARBITER'S VERSION IS {:#010x}, NOT VERSION 5'S: NOT DRIVEN", TAG, v); return }
         Err(e) => { mind::println!("{} THE ARBITER NOT READ: {:?}", TAG, e); return }
     };
-    mind::println!("{} SPMI ARBITER VERSION {:#010x}: {} CHANNELS, {} MAPPED; {} KIB OF READ-WRITE CHANNELS, {} KIB OF OBSERVER CHANNELS; SERVING pmic.wit 1.0 BY BADGE",
+    mind::println!("{} SPMI ARBITER VERSION {:#010x}: {} CHANNELS, {} MAPPED; {} KIB OF READ-WRITE CHANNELS, {} KIB OF OBSERVER CHANNELS; SERVING pmic.wit 1.1 BY BADGE",
         TAG, arbiter.version, arbiter.channels, arbiter.mapped, rw / 1024, obs / 1024);
     let mut refused = 0u32;
     loop {

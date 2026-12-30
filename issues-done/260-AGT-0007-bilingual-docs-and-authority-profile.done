@@ -28,4 +28,4 @@ Implemented on `agy/260-AGT-0007-docs-and-profile` (2026-12-12):
 
 ## Related
 
-[260](../issues/260-ai-agents-on-the-platform.md), [260-AGT-0001](260-AGT-0001-llm-provider-interface.done), [260-AGT-0002](../issues/260-AGT-0002-ask-console-client.md), [260-AGT-0003](../issues/260-AGT-0003-terminal-coding-agent.md), [260-AGT-0004](../issues/260-AGT-0004-models-token-count-nnd-and-webfetch.md), [260-AGT-0005](260-AGT-0005-effect-journal-and-checkpoint-sessions.done), [260-AGT-0006](260-AGT-0006-read-only-subagents-and-mcp-tools.done).
+[260](../issues/260-ai-agents-on-the-platform.md), [260-AGT-0001](260-AGT-0001-llm-provider-interface.done), [260-AGT-0002](../issues/260-AGT-0002-ask-console-client.md), [260-AGT-0003](../issues/260-AGT-0003-terminal-coding-agent.md), [260-AGT-0004](260-AGT-0004-models-token-count-nnd-and-webfetch.done), [260-AGT-0005](260-AGT-0005-effect-journal-and-checkpoint-sessions.done), [260-AGT-0006](260-AGT-0006-read-only-subagents-and-mcp-tools.done).

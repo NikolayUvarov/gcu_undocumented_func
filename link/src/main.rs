@@ -215,6 +215,7 @@ impl Programs {
                     mind::process::Exit::Code(code) => run.end(if run.state == RUN_STOPPED { RUN_STOPPED } else { RUN_ENDED }, code),
                     mind::process::Exit::Killed => run.end(RUN_STOPPED, EXIT_UNKNOWN),
                     mind::process::Exit::Fault(vector) => run.end(RUN_FAULTED, vector as u32),
+                    mind::process::Exit::Memory => run.end(RUN_FAULTED, 14), // a page fault nothing could pay for
                 }
                 continue;
             }
@@ -274,8 +275,11 @@ impl Programs {
         if requests & mind::process::REQUEST_SYSINFO != 0 && holds(SLOT_SYSINFO) && give(SLOT_SYSINFO, SLOT_SYSINFO) { lent[1] = " SYSINFO"; }
         let mut flow = None;
         if requests & mind::process::REQUEST_NETWORK != 0 && holds(SLOT_NETPOLICY) {
-            let file = full.rsplit('/').next().unwrap_or(full);
-            let program = file.strip_suffix(".elf").unwrap_or(file);
+            let mut id_buf = [0u8; 64];
+            let Some(program) = mind::network::program_identity(full, &mut id_buf) else {
+                mind::println!("[LINK] NO NETWORK FOR {}: INVALID IDENTITY", full);
+                return (lent, None);
+            };
             let broker = Endpoint(SLOT_NETPOLICY);
             match netpolicy::prepare(broker, program) {
                 // Taken into SLOT_NETWORK, which link holds nothing in, lent from there and dropped: the loader keeps its copy.

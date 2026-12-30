@@ -241,3 +241,28 @@ fn a_partuuid_reads_back_as_written() {
     let n = guid_text(&GPT_STORE, &mut out);
     assert_eq!(&out[..n], b"27d2c2a1-7133-4d3d-a6ed-1de599cabdb7");
 }
+
+// 307-KRN-0377: MOB's Zero 3, the card booted (partition 1 at LBA 8192 here 2048) and a stick with the same image's
+// signature beside it (its partition 1 elsewhere): the store's candidate on the card's disk is taken, none otherwise.
+#[test]
+fn the_store_on_the_boot_volumes_disk_is_taken_among_two() {
+    let card = stick(true);
+    let mut other = Disk::new(8192);
+    other.0[0][440..444].copy_from_slice(&SIGNATURE.to_le_bytes());
+    other.mbr_entry(0, 0x0E, 63, 2048);
+    other.mbr_entry(2, MBR_STORE, 6144, 2048);
+    other.0[6144][..8].copy_from_slice(STORE_MAGIC);
+    let (card, other) = (card.table(), other.table());
+    // The boot volume: the card's partition 1, 2048 sectors from 2048.
+    assert!(holds_volume(&card, 2048, 2048) && !holds_volume(&other, 2048, 2048));
+    assert!(!holds_volume(&card, 2048, 0), "a volume of no sectors is none");
+    // The candidates in the order the drivers are asked: the stick's first, then the card's.
+    assert_eq!(choose(&[false, true], 1), Some(1), "the one on the boot volume's disk");
+    assert_eq!(choose(&[true], 1), Some(0));
+    assert_eq!(choose(&[false], 0), Some(0), "a single candidate is taken as before, wherever it is");
+    assert_eq!(choose(&[false, false], 1), None, "none on the boot volume's disk");
+    assert_eq!(choose(&[true, true], 1), None, "two on the boot volume's disk");
+    assert_eq!(choose(&[true, false], 2), None, "two disks hold a volume like the boot volume: not known which booted");
+    assert_eq!(choose(&[false, true], 0), None, "the boot volume's disk not known");
+    assert_eq!(choose(&[], 1), None);
+}

@@ -157,3 +157,18 @@ pub fn blobs<B: Blocks>(blocks: &mut B, root: &Cid, buffer: &mut [u8; CHUNK], le
     })?;
     Ok(())
 }
+
+/// A retained digest can outlive a payload block. Only an incomplete pin after reuse warrants one full slot read (100005-UPD-0064).
+pub fn pin_with_retry<B, T, E>(store: &mut B, blobs: &mut [Blob], reused: bool,
+                               mut pin: impl FnMut(&mut B, &[Blob]) -> Result<T, E>,
+                               incomplete: impl FnOnce(&E) -> bool,
+                               mut from_slot: impl FnMut(&mut B, usize) -> Result<Blob, E>) -> Result<T, E> {
+    match pin(store, blobs) {
+        Err(e) if reused && incomplete(&e) => {}
+        result => return result,
+    }
+    for (i, blob) in blobs.iter_mut().enumerate() {
+        *blob = from_slot(store, i)?;
+    }
+    pin(store, blobs)
+}

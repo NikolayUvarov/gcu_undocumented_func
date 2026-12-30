@@ -1,0 +1,35 @@
+# 403-MRN-0009 — Marain M5 portable typed checkpoints, `MIND-CKP` format-4 rebinding and verified schema migration — done
+
+**Type:** Marain state & checkpoint runtime (M5) · **Owner:** `MRN` track (`agy/403-404-MRN-m5-state-and-m6-pilot`) · **Priority:** P3 · **Status:** done (2026-12-13) · **Blocked by:** — ([401](401-marain-m3-wasm-component-and-runtime.done), [402](402-marain-m4-actors-mailboxes-and-supervision.done) done) · **Main task:** [403](403-marain-m5-state-checkpoint-and-aot-cache.done) · **Roadmap:** track E "M5: state and update" · **Constitution:** RFC 001 Marain v0.4 §§8, 9, 15 (M5), 15.1, 16; MC-6.10, MC-6.11, MC-6.12, MC-12.2, MC-12.3, MC-12.4
+
+## Problem
+
+RFC 001 Marain v0.4 §9, §15.1 (`Storage`, `Restore/update`, `Replay`), and §16 (`Checkpoint portability`, `Checkpoint protocol`) require that Marain components serialize portable typed state keyed by `SchemaID` rather than raw Wasm linear-memory dumps, follow MIND Core's `MIND-CKP` format-4 two-name commit protocol (`libmind/src/checkpoint.rs`), rebind logical `Need`s without turning stored bytes into capabilities (`MC-6.11`), reconcile `Pending` effects without blind repetition (`MC-6.10`), and migrate or explicitly refuse mismatched state schemas (`MC-12.4`).
+
+## Plan
+
+- Author [`marain/spec/m5-state-and-aot-cache.md`](../marain/spec/m5-state-and-aot-cache.md) §§1–5, 7 specifying `SchemaID`, `MRN-ST01` typed value snapshots, `MIND-CKP` format-4 wire layout, two-name CAS fencing, `Need` rebind & revocation rules, keyed `Pending` effect reconciliation, verified `SchemaMigrator` transitions, and `ReplayLog` gap refusal.
+- Implement [`marain/src/state.rs`](../marain/src/state.rs) with zero third-party dependencies:
+  - `compute_schema_id(&CoreType)` and `encode_typed_state` / `decode_typed_state` (`MRN-ST01`, rejecting `Value::Cap` / `Value::Iso`);
+  - wire-exact `MIND-CKP` format-4 `CkpManifest` encoder/decoder and atomic two-name `save_checkpoint` / `restore_and_migrate`;
+  - `rebind_needs` enforcing `Mode::Refuse` vs `Mode::Degrade` and preserving capability revocations;
+  - `reconcile_pending_effects` settling keyed publications at most once;
+  - `MigrationRegistry` and `ReplayLog`.
+
+## Acceptance criteria
+
+- `MRN-ST01` state snapshots reject raw capability and affine handles (`AuthorityInPersistentState`) and verify `SchemaID` before lifting values.
+- `CkpManifest` encodes and decodes exact `b"MIND-CKP"` format-4 headers, resources, `Need`s, keyed effects, client operation deduplication entries, and outbox records.
+- `restore_and_migrate` applies registered `SchemaID_v1 -> SchemaID_v2` migrators, refuses unregistered schema mismatches (`RestoreError::IncompatibleSchema`), refuses revoked mandatory `Need`s (`RestoreError::RefusedNeed`), and fences stale epochs (`StateError::Fenced`).
+- `ReplayLog` replays recorded external observations deterministically and refuses unrecorded steps (`ReplayError::ReplayGapRefused`).
+
+## Related
+
+[403](403-marain-m5-state-checkpoint-and-aot-cache.done), [403-MRN-0010](403-MRN-0010-m5-reproducible-aot-cache-and-power-loss-model.done), [404](404-marain-m6-cognitive-plane-pilot-and-evaluation.done), [`libmind/src/checkpoint.rs`](../libmind/src/checkpoint.rs), [`docs/storage/checkpoints.md`](../docs/storage/checkpoints.md).
+
+## Resolution
+
+Done on 2026-12-13 on `agy/403-404-MRN-m5-state-and-m6-pilot`:
+
+- Specified M5 checkpoint portability, `MIND-CKP` format-4 two-name CAS protocol, schema migration, and `ReplayLog` semantics in [`marain/spec/m5-state-and-aot-cache.md`](../marain/spec/m5-state-and-aot-cache.md) (linked from [`marain/spec/README.md`](../marain/spec/README.md)).
+- Implemented [`marain/src/state.rs`](../marain/src/state.rs) and verified all migration, refusal, rebind, reconciliation, and replay invariants in [`marain/tests/m5_state_migration_and_aot.rs`](../marain/tests/m5_state_migration_and_aot.rs).

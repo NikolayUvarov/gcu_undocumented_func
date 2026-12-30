@@ -5,6 +5,9 @@
 pub const BADGE_SESSION: u16 = 1;
 /// The owner's client of `effector_gw` (the shell): `status`, `reload-policy` and `audit`, no action.
 pub const BADGE_OWNER: u16 = 2;
+/// A bench program's client of `effector_gw` (100005-EFF-0049, for 100005-MOB-0078's panelgrid): `bench-take` and
+/// `bench-answer` alone, the lines the session hands it under the owner's `bench on`. The shell lends it.
+pub const BADGE_BENCH: u16 = 3;
 
 /// In `effector`'s slots, besides `SLOT_RTC`, `SLOT_TLS`, `SLOT_PARSE` and `SLOT_NETWORK`: its client of `effector_gw`.
 pub const SLOT_GATEWAY: usize = 4;

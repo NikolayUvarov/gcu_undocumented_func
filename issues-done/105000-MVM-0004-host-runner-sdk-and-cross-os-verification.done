@@ -1,0 +1,39 @@
+# 105000-MVM-0004 — Cross-platform host runner `tools/mindvm`, offline `#![no_std]` Rust guest SDK, standalone bundler, and cross-OS verification — done
+
+**Type:** host tooling, guest SDK & tests (`tools/mindvm/`, `mindvm/sdk/`, `tests/mindvm_host.rs`, `tests/qemu_smoke.py`) · **Owner:** `MVM` · **Priority:** P2 · **Status:** done (2026-12-13) · **Blocked by:** — · **Main task:** [105000](../issues/105000-portable-application-bytecode-and-language.md) · **Roadmap:** tracks E (component runtime) and G (user services); [RFC 002](../constitution/EN/RFC_002_MindVM_and_MindApp_v0.1.md) · **Constitution:** MC-3.1, MC-3.7, MC-5.1, MC-6.10–6.12, MC-11.1, MC-12.1–12.4
+
+## Problem
+
+Stage `V1` of [RFC 002](../constitution/EN/RFC_002_MindVM_and_MindApp_v0.1.md) requires:
+1. A zero-dependency cross-platform host runner (`tools/mindvm`) for Linux, Windows, and macOS enforcing strict default-deny host sandboxing (`--dir alias=/path:ro|rw` with canonical-prefix, `..`, symlink-escape, and symlink-root refusal; `--store <file.ckp>`; `--net host:port`; `--ui headless|tui|window|ppm=<file>`), `.mapp` `pack`/`unpack`/`info`/`verify`, CAR v1 checkpoint `export-car`/`import-car`, and `bundle` single-file self-executing binary generation (`"MIND-BUNDLE\0"` 60-byte trailer);
+2. An offline `#![no_std]` Rust guest SDK (`mindvm/sdk/mind_app_sdk.rs`) and `mindvm build-rust` builder compiling `.rs -> wasm32v1-none -> .mapp` directly via `rustc` + sysroot `rust-src` `core` with zero Cargo network access;
+3. End-to-end host tests (`tests/mindvm_host.rs`, auto-discovered by `scripts/host_tests.sh`) and QEMU `--suites mindvm` verification on both `x86_64` and `aarch64` proving one identical signed `.mapp` binary and its `MIND-CKP` format-4 CAR state migrate seamlessly from host Turn 1 to MIND Core Turn 2.
+
+## Plan
+
+1. Implement `tools/mindvm/{Cargo.toml,Cargo.lock,src/main.rs}` sharing `mindvm`'s `#![forbid(unsafe_code)]` core with subcommands `pack`, `unpack`, `info`, `verify`, `run`, `export-car`, `import-car`, `bundle`, `build-rust`, `emit-demo`, `check`, and `bench`, plus `argv[0]` `"MIND-BUNDLE\0"` trailer auto-execution.
+2. Implement `mindvm/sdk/mind_app_sdk.rs` (`#![no_std]`, zero dependencies, typed `AppCaps`, `FsReadScope`, `FsWriteScope`, `StoreCap`, `UiWindow`, and `mind_app_entry!` supporting `i32` and `Result<i32, i32>`).
+3. Author `tests/mindvm_host.rs` testing RFC 8032 Ed25519 vectors, `MV-N01`..`MV-N12`, canonical quiet-NaN `f32`/`f64` equivalence, `core-det` v1.0 float rejection, `MC-12.4` version refusals, default-deny host sandbox + symlink escape refusal, offline `rustc --target wasm32v1-none` SDK `.mapp` multi-turn execution, real `marain compile-wasm` v1.0 `.mapp` interop, CAR round-trip, and `mindvm bundle` standalone binary execution & tamper refusal.
+4. Add `mindvm` suite (`def mindvm_check`) to `tests/qemu_smoke.py` and verify on both `x86_64` and `aarch64`.
+
+## Acceptance criteria
+
+- [x] `tests/mindvm_host.rs` compiles and passes `100%` offline via `rustc --edition=2021 --test tests/mindvm_host.rs` with zero network access and zero git working-tree dirtiness.
+- [x] `python3 -B tests/qemu_smoke.py --suites mindvm` passes on `x86_64` and `python3 -B tests/qemu_smoke.py --arch aarch64 --suites mindvm` passes on `aarch64`, migrating Turn 1 `MIND-CKP` format-4 CAR state built and executed on the host directly into Turn 2 on MIND Core `mindvm.elf` (`EPOCH=2`, valid 160x96 `P6` PPM framebuffer, `:ro` and `..` refusals enforced, Turn 2 `.car` verified by `blocks import --check`).
+
+## Resolution
+
+Implemented `tools/mindvm`, `mindvm/sdk/mind_app_sdk.rs`, `tests/mindvm_host.rs`, and `tests/qemu_smoke.py` (`--suites mindvm`) on `agy/MVM-bytecode` (2026-12-13):
+- **`tools/mindvm` (`#![forbid(unsafe_code)]`, zero third-party dependencies):** implemented `pack`, `unpack`, `info`, `verify`, `run` (`HostDirFsBackend` per-component `symlink_metadata` + canonical ancestor check refusing `..` and symlinks), `export-car`, `import-car`, `bundle` (`"MIND-BUNDLE\0"` SHA-256 verified self-executing binary), `build-rust` (`100%` offline `wasm32v1-none` `libcore` + `#![no_builtins]` `compiler_builtins` + `mind_app_sdk` compilation), `check`, and `bench`.
+- **Guest SDK (`mindvm/sdk/mind_app_sdk.rs`):** `#![no_std]` capability-handle wrapper around `mind:app@1.0` imports with zero ambient authority constructors (`MC-3.1`).
+- **Verification:**
+  - Host: `rustc --edition=2021 --test tests/mindvm_host.rs` (5/5 passed offline in ~0.3 s).
+  - QEMU `x86_64` & `aarch64`: `./02_build.sh`, `./scripts/build_aarch64.sh`, `python3 -B tests/qemu_smoke.py --suites mindvm`, and `python3 -B tests/qemu_smoke.py --arch aarch64 --suites mindvm` all passed end-to-end.
+  - Honest scope (`MC-12.1`–`12.3`): host and QEMU runs test Linux host and QEMU `x86_64`/`aarch64` configurations only; Windows/macOS host runs, physical hardware board runs, and Stages `V2`–`V4` (`MindApp` `.ma` / `mindc`, `mindvm-web`, and optional baseline AOT) remain open under [105000](../issues/105000-portable-application-bytecode-and-language.md).
+
+## Related
+
+- [105000](../issues/105000-portable-application-bytecode-and-language.md) — Main task: `MindVM`, `.mapp`, and `MindApp`
+- [105000-MVM-0001](105000-MVM-0001-stage-v0-spec-and-negative-catalog.done) — Stage `V0` specification and negative catalog
+- [105000-MVM-0002](105000-MVM-0002-mindvm-core-and-mapp-v1-codec.done) — `mindvm_core` engine and `.mapp` v1 codec
+- [105000-MVM-0003](105000-MVM-0003-native-mindvm-elf-on-mind-core.done) — Native `mindvm.elf` on MIND Core

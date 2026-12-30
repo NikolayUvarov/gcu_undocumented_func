@@ -237,3 +237,17 @@ fn the_volume_keys_are_named() {
         assert_eq!(Key::from_event(word).map(Key::code), Some(named));
     }
 }
+
+#[test]
+fn the_menu_key_is_a_code_of_its_own() {
+    // 100005-KRN-0382 (ABI 47): after KEY_MUTE, no other key's or the pointer's, an event word's key, named Menu.
+    let others = [KEY_CHAR, KEY_ENTER, KEY_ESC, KEY_TAB, KEY_BACKSPACE, KEY_UP, KEY_DOWN, KEY_LEFT, KEY_RIGHT, KEY_HOME, KEY_END, KEY_PAGE_UP,
+                  KEY_PAGE_DOWN, KEY_INSERT, KEY_DELETE, KEY_F1, KEY_F1 + 11, KEY_SHIFT, KEY_CTRL, KEY_ALT, KEY_CAPS_LOCK, KEY_POINTER, KEY_PRINT_SCREEN,
+                  KEY_VOLUME_UP, KEY_VOLUME_DOWN, KEY_MUTE];
+    assert_eq!(KEY_MENU, KEY_MUTE + 1);
+    assert!(!others.contains(&KEY_MENU));
+    assert_eq!(event_key(input_event(0, KEY_MENU, 0, true, 0)), KEY_MENU);
+    let Event::Key(word) = key(KEY_MENU, 0) else { unreachable!() };
+    assert_eq!(Key::from_event(word).map(Key::code), Some(keys::Code::Menu));
+    assert_eq!(Key::from_event(word).map(|k| k.char()), Some(None), "no character");
+}

@@ -12,7 +12,7 @@ use uefi::table::boot::{AllocateType, BootServices, MemoryType, OpenProtocolAttr
 use core::ffi::c_void;
 use core::sync::atomic::{AtomicPtr, Ordering::Relaxed};
 #[path = "../../common/abi.rs"] mod abi;
-use abi::{BootInfo, BootSlot, BootVolume, LaunchRecord, ProgramImage, StatPhys, BOOT_HANDOFF_VERSION, PHOTO_PAUSE_MAX_S, BOOT_SLOT_A, BOOT_SLOT_B, BOOT_SLOT_ROOT, PIXEL_BGR, PIXEL_BITMASK, PIXEL_RGB, TRIAL_DEADLINE_S, BOOT_SAFE, VOLUME_ELTORITO, VOLUME_GPT, VOLUME_MBR, VOLUME_UNKNOWN}; mod edid; mod elf_reloc; mod keychain; mod mark; mod slots; mod verify;
+use abi::{BootInfo, BootSlot, BootVolume, LaunchRecord, ProgramImage, StatPhys, PHOTO_PAUSE_MAX_S, BOOT_SLOT_A, BOOT_SLOT_B, BOOT_SLOT_ROOT, PIXEL_BGR, PIXEL_BITMASK, PIXEL_RGB, TRIAL_DEADLINE_S, BOOT_SAFE, VOLUME_ELTORITO, VOLUME_GPT, VOLUME_MBR, VOLUME_UNKNOWN}; mod edid; mod elf_reloc; #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))] mod fetch; mod handoff; mod keychain; mod mark; mod slots; mod verify;
 // The key file's format, the updater's and the parser's own (351-UPD-0029).
 #[path = "../../libmind/src/release.rs"]
 #[allow(dead_code)]
@@ -30,6 +30,28 @@ const WATCHDOG_CODE: u64 = 0x4D49_4E44; // "MIND"; the firmware keeps the codes 
 // may be RAM or nothing on another board (QEMU `virt`'s PL011 at 0x0900_0000 was written on every board before).
 #[cfg(target_arch = "aarch64")]
 #[path = "../../common/fdt.rs"] mod fdt;
+#[cfg(target_arch = "aarch64")] mod nvme_stop;
+
+// The head of EFI_PCI_IO_PROTOCOL, as far as stopping an NVMe controller uses it (UEFI 2.10, 14.4).
+#[cfg(target_arch = "aarch64")]
+mod pci_io {
+    use core::ffi::c_void;
+    use uefi::{proto::unsafe_protocol, Status};
+    type Access = unsafe extern "efiapi" fn(*mut PciIo, u32, u8, u64, usize, *mut c_void) -> Status;
+    type Config = unsafe extern "efiapi" fn(*mut PciIo, u32, u32, usize, *mut c_void) -> Status;
+    type Location = unsafe extern "efiapi" fn(*mut PciIo, *mut usize, *mut usize, *mut usize, *mut usize) -> Status;
+    pub const WIDTH_32: u32 = 2;
+    #[repr(C)]
+    #[unsafe_protocol("4cf5b200-68b8-4ca5-9eec-b23e3f50029a")]
+    pub struct PciIo {
+        poll_mem: usize, poll_io: usize,
+        pub mem_read: Access, pub mem_write: Access,
+        io_read: usize, io_write: usize,
+        pub pci_read: Config, pci_write: usize,
+        copy_mem: usize, map: usize, unmap: usize, allocate_buffer: usize, free_buffer: usize, flush: usize,
+        pub location: Location,
+    }
+}
 #[path = "../../common/seed.rs"] #[allow(dead_code)] mod seed;
 #[cfg(target_arch = "aarch64")]
 mod line {
@@ -405,7 +427,8 @@ fn check_elf(data: &[u8]) -> Result<(&Elf64_Ehdr, &[Elf64_Phdr], u64, u64), &'st
 fn load_elf(boot_services: &BootServices, file_data: &[u8]) -> Result<u64, &'static str> {
     let (ehdr, phdrs, min_vaddr, max_vaddr) = check_elf(file_data)?;
     let total_size = max_vaddr - min_vaddr;
-    let base_addr = boot_services.allocate_pages(AllocateType::MaxAddress(0xffff_ffff), MemoryType::LOADER_DATA, total_size as usize / 4096 + 1).map_err(|_| "out of memory")?;
+    let pages = total_size as usize / 4096 + 1;
+    let base_addr = boot_services.allocate_pages(AllocateType::MaxAddress(0xffff_ffff), MemoryType::LOADER_CODE, pages).map_err(|_| "out of memory")?;
     for phdr in phdrs.iter().filter(|p| p.p_type == 1) {
         let dest = (base_addr + phdr.p_vaddr - min_vaddr) as *mut u8;
         unsafe {
@@ -415,7 +438,23 @@ fn load_elf(boot_services: &BootServices, file_data: &[u8]) -> Result<u64, &'sta
     }
     let image = unsafe { core::slice::from_raw_parts_mut(base_addr as *mut u8, total_size as usize) };
     for phdr in phdrs.iter().filter(|p| p.p_type == 2) { elf_reloc::apply(image, min_vaddr, base_addr, phdr.p_vaddr, phdr.p_filesz as usize).map_err(|_| "invalid ELF relocations")?; }
+    unsafe { fetch::visible(base_addr as usize, total_size as usize); }
+    let runs = kernel_runs(boot_services, base_addr..base_addr + pages as u64 * 4096)?;
+    let _ = writeln!(Serial, "BOOT: KERNEL AT {:#x}, {} PAGES: {}\r", base_addr, pages, runs);
     Ok(base_addr + ehdr.e_entry - min_vaddr)
+}
+
+// The kernel's pages run and are written until it has tables of its own: a firmware that keeps attributes (UEFI 2.10,
+// EFI_MEMORY_ATTRIBUTE_PROTOCOL) is asked, as LOADER_CODE alone does not promise it (205-PRT-0022).
+fn kernel_runs(services: &BootServices, pages: core::ops::Range<u64>) -> Result<&'static str, &'static str> {
+    use uefi::{proto::security::MemoryProtection, table::boot::MemoryAttribute};
+    let kept = MemoryAttribute::EXECUTE_PROTECT | MemoryAttribute::READ_ONLY | MemoryAttribute::READ_PROTECT;
+    let firmware = services.get_handle_for_protocol::<MemoryProtection>().ok().and_then(|handle| {
+        let params = OpenProtocolParams { handle, agent: services.image_handle(), controller: None };
+        unsafe { services.open_protocol::<MemoryProtection>(params, OpenProtocolAttributes::GetProtocol) }.ok()
+    });
+    let blocked = || firmware.as_ref().and_then(|f| f.get_memory_attributes(pages.clone()).ok()).map(|a| a.intersects(kept));
+    fetch::runs(blocked, || firmware.as_ref().is_some_and(|f| f.clear_memory_attributes(pages.clone(), kept).is_ok()))
 }
 
 // The x86 AP start page below 1 MiB and the APIC IDs of the enabled CPUs (BSP first, from MP services).
@@ -999,7 +1038,22 @@ fn main(image: Handle, mut system_table: SystemTable<Boot>) -> Status {
         let boot_services = system_table.boot_services();
         let heap_len = 64 * 1024 * 1024; let heap_ptr = boot_services.allocate_pages(AllocateType::MaxAddress(0xffff_ffff), MemoryType::LOADER_DATA, heap_len / 4096).unwrap() as *mut u8; let (ap_trampoline, apic_ids, cpu_count) = processors(boot_services);
         let handoff = boot_services.allocate_pages(AllocateType::MaxAddress(0xffff_ffff), MemoryType::LOADER_DATA, 65).unwrap() as usize; let memory_map = boot_services.allocate_pages(AllocateType::MaxAddress(0xffff_ffff), MemoryType::LOADER_DATA, MEMORY_MAP_PAGES).unwrap() as *mut StatPhys;
-        let info = BootInfo { fb_ptr, width, height, stride, programs: core::array::from_fn(|i| programs[i]), heap_ptr, heap_len, ap_trampoline, cpu_count, apic_ids, memory_map, memory_map_len: 0, pixel_format, pixel_masks, acpi_rsdp, cpu_features: 0, abi_version: BOOT_HANDOFF_VERSION, boot_volume, boot_slot, launch, efi_runtime, device_tree, photo_pause_s: pause_s, link_present, link_words, boot_flags: if safe { BOOT_SAFE } else { 0 }, live_volume, live_volume_len, random_source, random_seed, extra_programs: core::array::from_fn(|i| programs[abi::BOOT_PREFIX_IMAGES + i]), screen_modes: screens.modes, screen_mode_count: screens.count, screen_asked: screens.asked, screen_choice: screens.choice }; unsafe { (handoff as *mut BootInfo).write(info); } (handoff, handoff + 65 * 4096, cpu_count)
+        // On AArch64 the kernel discovers secondary CPUs from MADT or FDT after EFI has exited (100005-KRN-0420).
+        let cpu_limit = if cfg!(target_arch = "aarch64") { 256 } else { cpu_count };
+        let mut info = handoff::base(programs[0], heap_ptr, heap_len, memory_map, device_tree, cpu_limit, apic_ids);
+        info.programs[1..].copy_from_slice(&programs[1..abi::BOOT_PREFIX_IMAGES]);
+        info.extra_programs.copy_from_slice(&programs[abi::BOOT_PREFIX_IMAGES..abi::BOOT_IMAGES]);
+        (info.fb_ptr, info.width, info.height, info.stride) = (fb_ptr, width, height, stride);
+        (info.pixel_format, info.pixel_masks) = (pixel_format, pixel_masks);
+        (info.screen_modes, info.screen_mode_count) = (screens.modes, screens.count);
+        (info.screen_asked, info.screen_choice) = (screens.asked, screens.choice);
+        (info.ap_trampoline, info.acpi_rsdp, info.efi_runtime) = (ap_trampoline, acpi_rsdp, efi_runtime);
+        (info.boot_volume, info.boot_slot, info.launch) = (boot_volume, boot_slot, launch);
+        (info.photo_pause_s, info.link_present, info.link_words) = (pause_s, link_present, link_words);
+        info.boot_flags = if safe { BOOT_SAFE } else { 0 };
+        (info.live_volume, info.live_volume_len) = (live_volume, live_volume_len);
+        (info.random_source, info.random_seed) = (random_source, random_seed);
+        unsafe { (handoff as *mut BootInfo).write(info); } (handoff, handoff + 65 * 4096, cpu_count)
     };
     // When asked, time for a photo of these lines before the screen changes (211-PRT-0004).
     if pause_s > 0 {
@@ -1007,6 +1061,8 @@ fn main(image: Handle, mut system_table: SystemTable<Boot>) -> Status {
         system_table.boot_services().stall(pause_s as usize * 1_000_000);
     }
     mark(system_table.boot_services(), image, mark::Stage::Handover);
+    // After the last read of the disk: an NVMe controller the firmware left running is stopped (205-PRT-0023).
+    #[cfg(target_arch = "aarch64")] stop_nvme(&system_table, image);
     say(&system_table, format_args!("{} CPUS; EXITING BOOT SERVICES", cpu_count));
     keep_said(&system_table);
     BOOT_TABLE.store(core::ptr::null_mut(), Relaxed);
@@ -1024,6 +1080,47 @@ fn main(image: Handle, mut system_table: SystemTable<Boot>) -> Status {
     #[cfg(target_arch = "aarch64")]
     unsafe { core::arch::asm!("msr daifset, #0xf", "mov sp, x1", "mov x29, xzr", "mov x30, xzr", "br x2", in("x0") boot_info, in("x1") kernel_stack, in("x2") kernel_entry, options(noreturn)); }
 }
+// Each NVMe function (class 01:08:02) the firmware left enabled: a normal shutdown, then disabled, so that no queue of
+// the firmware's lives on in memory the kernel takes back (205-PRT-0023, KRN's answer of 2026-12-16). One line each.
+#[cfg(target_arch = "aarch64")]
+fn stop_nvme(system_table: &SystemTable<Boot>, image: Handle) {
+    struct Bar<'a>(*mut pci_io::PciIo, &'a BootServices);
+    impl nvme_stop::Regs for Bar<'_> {
+        fn read(&mut self, offset: u32) -> Option<u32> {
+            let mut value = 0u32;
+            unsafe { ((*self.0).mem_read)(self.0, pci_io::WIDTH_32, 0, offset as u64, 1, &mut value as *mut u32 as *mut c_void) }.is_success().then_some(value)
+        }
+        fn write(&mut self, offset: u32, value: u32) -> Option<()> {
+            let mut value = value;
+            unsafe { ((*self.0).mem_write)(self.0, pci_io::WIDTH_32, 0, offset as u64, 1, &mut value as *mut u32 as *mut c_void) }.is_success().then_some(())
+        }
+        fn pause(&mut self, us: u32) { self.1.stall(us as usize); }
+    }
+    let services = system_table.boot_services();
+    let Ok(handles) = services.locate_handle_buffer(SearchType::ByProtocol(&<pci_io::PciIo as uefi::Identify>::GUID)) else { return };
+    for handle in handles.iter().copied() {
+        let params = OpenProtocolParams { handle, agent: image, controller: None };
+        let Ok(mut opened) = (unsafe { services.open_protocol::<pci_io::PciIo>(params, OpenProtocolAttributes::GetProtocol) }) else { continue };
+        let pci: *mut pci_io::PciIo = &mut *opened;
+        let mut class = 0u32;
+        if unsafe { ((*pci).pci_read)(pci, pci_io::WIDTH_32, 8, 1, &mut class as *mut u32 as *mut c_void) }.is_error() || class >> 8 != 0x01_0802 { continue; }
+        let (mut segment, mut bus, mut device, mut function) = (0usize, 0usize, 0usize, 0usize);
+        let _ = unsafe { ((*pci).location)(pci, &mut segment, &mut bus, &mut device, &mut function) };
+        let mut line = Said([0; 256], 0);
+        let _ = match nvme_stop::stop(&mut Bar(pci, services)) {
+            nvme_stop::Outcome::Idle { cc, csts } => write!(line, "LEFT DISABLED BY THE FIRMWARE (CC {:#X}, CSTS {:#X}): NOTHING WRITTEN", cc, csts),
+            nvme_stop::Outcome::Refused { cc, csts } => write!(line, "UNREADABLE OR IN A FATAL STATE (CC {:#X}, CSTS {:#X}): NOT TOUCHED", cc, csts),
+            nvme_stop::Outcome::Failed { at } => write!(line, "A REGISTER ACCESS AT +{:#X} FAILED DURING THE STOP", at),
+            nvme_stop::Outcome::Stopped { shutdown_confirmed, shutdown_ms, disable_ms, cc, csts } => write!(line, "SHUT DOWN ({} IN {} MS) AND DISABLED IN {} MS BEFORE THE HANDOVER: CC {:#X}, CSTS {:#X}",
+                if shutdown_confirmed { "COMPLETE" } else { "NOT CONFIRMED" }, shutdown_ms, disable_ms, cc, csts),
+            nvme_stop::Outcome::StillReady { cc, csts } => write!(line, "STILL READY AT CAP.TO AFTER CC.EN WAS CLEARED (CC {:#X}, CSTS {:#X})", cc, csts),
+        };
+        let text = core::str::from_utf8(&line.0[..line.1]).unwrap_or("?");
+        say(system_table, format_args!("NVME {:02X}:{:02X}.{:X}: {}", bus, device, function, text));
+        let _ = writeln!(Serial, "BOOT: NVME {:02X}:{:02X}.{:X}: {}\r", bus, device, function, text);
+    }
+}
+
 #[panic_handler] fn panic(info: &PanicInfo) -> ! {
     let _ = writeln!(Serial, "\r\nBOOT PANIC: {}\r", info);
     // Taken once: a panic inside the console's own write ends on the serial line.

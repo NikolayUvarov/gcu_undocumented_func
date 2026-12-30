@@ -1,7 +1,7 @@
 // Sleeping holds the monotonic nanoseconds to wake at (000-KRN-0065).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[allow(dead_code)] // Empty: a free slot in the host tests' lists
-pub enum State { Empty, Ready, Sleeping(u64), BlockedSend(usize), BlockedRecv(usize), BlockedReply(usize), BlockedIrq(u8), BlockedFlush, Exited }
+pub enum State { Empty, Ready, Sleeping(u64), BlockedSend(usize), BlockedRecv(usize), BlockedReply(usize), BlockedIrq(u8), BlockedFlush, BlockedFutex, Exited }
 
 impl State {
     pub fn wake(&mut self, now: u64) {
@@ -15,6 +15,7 @@ impl State {
             Self::BlockedSend(_) | Self::BlockedRecv(_) | Self::BlockedReply(_) => "IPC_WAIT",
             Self::BlockedIrq(_) => "IRQ_WAIT",
             Self::BlockedFlush => "FLUSH_WAIT",
+            Self::BlockedFutex => "FUTEX",
             Self::Exited => "EXITED",
         }
     }

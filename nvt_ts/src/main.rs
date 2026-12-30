@@ -6,11 +6,12 @@
 // first finger down moves the pointer as a tablet's does, with the left button held, to the focused task through the
 // input privilege; the compositor and wm take it as they take a tablet's.
 // Slots: SLOT_DEV0 the SPI controller's page; SLOT_DEV1 the GPIO block's page (its writes name the pins they change);
-// SLOT_MEM, when lent, the firmware file as memory, else SLOT_VFS reads data/firmware/novatek/; SLOT_PRIV the input
-// privilege, without which touches are only logged. The controller's clocks and the pins' functions are init's to set.
+// SLOT_MEM, when lent, the firmware file as memory, else SLOT_FILE, a read-only scope of data/firmware/novatek/; SLOT_PRIV the input
+// privilege, without which touches are only logged. The controller's clocks and the pins' functions are U-Boot's to set (mind_touch).
 // Arguments: nvt_ts/src/args.rs.
-use mind::abi::{pointer_absolute, BootInfo, CAP_KIND_ENDPOINT, CAP_KIND_INPUT, CAP_KIND_MEMORY, CAP_KIND_MMIO, POINTER_LEFT, POINTER_SCALE, SLOT_DEV0, SLOT_DEV1, SLOT_MEM, SLOT_PRIV, SLOT_VFS};
+use mind::abi::{pointer_absolute, BootInfo, CAP_KIND_ENDPOINT, CAP_KIND_INPUT, CAP_KIND_MEMORY, CAP_KIND_MMIO, POINTER_LEFT, POINTER_SCALE, SLOT_DEV0, SLOT_DEV1, SLOT_FILE, SLOT_MEM, SLOT_PRIV};
 use mind::dev::{cap_info, input_key, Mmio};
+use mind::ipc::Endpoint;
 use mind::mem::{Mapping, Pages};
 
 mod args;
@@ -18,6 +19,7 @@ mod fw;
 mod nvt;
 mod report;
 mod ssi;
+mod usb_id;
 
 use args::{args, Pinned};
 use nvt::{Map, Nvt};
@@ -64,7 +66,9 @@ fn firmware(pinned: &Pinned) -> Result<(Held, &'static str), Missing> {
         if mind::sha256::digest(&map.as_slice()[..pinned.bytes]) != pinned.sha256 { return Err(Missing::Hash); }
         return Ok((Held::Lent(map), "LENT BY INIT"));
     }
-    if cap_info(SLOT_VFS).0 != CAP_KIND_ENDPOINT { return Err(Missing::NoGrant); }
+    // The firmware's directory alone, read-only, in SLOT_FILE (SLOT_VFS is SLOT_DEV1, the GPIO block's page).
+    if cap_info(SLOT_FILE).0 != CAP_KIND_ENDPOINT { return Err(Missing::NoGrant); }
+    mind::fs::use_scope(Endpoint(SLOT_FILE), args::FIRMWARE_DIR.trim_end_matches('/'));
     let mut path = mind::util::FixedBuf::<64>::new();
     let _ = core::fmt::Write::write_fmt(&mut path, format_args!("{}{}", args::FIRMWARE_DIR, pinned.name));
     mind::idl::wire::with_timeout(2_000, || {
@@ -100,6 +104,7 @@ fn main(_info: &'static BootInfo) {
     }
     if cap_info(SLOT_DEV0).0 != CAP_KIND_MMIO || cap_info(SLOT_DEV1).0 != CAP_KIND_MMIO { mind::println!("{} NO SPI CONTROLLER IN SLOT_DEV0 OR NO GPIO BLOCK IN SLOT_DEV1", TAG); return; }
     let (Ok(ssi_regs), Ok(gpio_regs)) = (Mmio::map(SLOT_DEV0), Mmio::map(SLOT_DEV1)) else { mind::println!("{} ITS REGISTERS NOT MAPPED", TAG); return };
+    let gpio_bytes = gpio_regs.len();
     let gpio_span = ssi::gpio_span(a.cs).max(ssi::gpio_span(a.irq));
     if ssi_regs.len() < ssi::SPAN || gpio_regs.len() < gpio_span { mind::println!("{} ITS PAGES ARE {} AND {} BYTES, FEWER THAN {} AND {}", TAG, ssi_regs.len(), gpio_regs.len(), ssi::SPAN, gpio_span); return; }
     let (clock_hz, whence) = match a.clock_hz { Some(hz) => (hz, "FROM ITS ARGUMENT"), None => (args::DEFAULT_CLOCK_HZ, "ASSUMED: NO ARGUMENT") };
@@ -141,8 +146,24 @@ fn main(_info: &'static BootInfo) {
     let mut pointer = Pointer::new(x_max, y_max, POINTER_SCALE);
     let mut buffer = [0u8; report::BYTES];
     let (mut failed, mut bad, mut watchdog, mut touched, mut handshake) = (0u32, 0u32, 0u32, false, false);
+    // Start the sampling clock after the touch firmware upload.
+    let mut observer = option_env!("MIND_POCO_USB_ID").and_then(|selected| {
+        usb_id::Observer::start(Some(selected), a.lv, a.cs, a.irq, gpio_bytes, mind::time::uptime_ms())
+    });
     loop {
         mind::time::sleep(POLL_MS);
+        if matches!(option_env!("MIND_POCO_USB_ID"), Some("gpio61")) {
+            if let Some(observer) = observer.as_mut() {
+                let now = mind::time::uptime_ms();
+                if let Some(level) = observer.sample(now, &mut nvt.spi.0.bus) {
+                    mind::println!("{} PASSIVE GPIO61 {:?} (USB ROLE UNCHANGED)", TAG, level);
+                }
+                if let Some(s) = observer.summary(now) {
+                    mind::println!("{} PASSIVE GPIO61 {} {} MS LOW {} HIGH {} OUTPUT {} UNSTABLE {} GAPS {}",
+                        TAG, if s.finished { "END" } else { "WINDOW" }, s.elapsed_ms, s.low, s.high, s.output, s.unstable, s.gaps);
+                }
+            }
+        }
         if let Err(e) = nvt.read_here(map.event_buf, &mut buffer) {
             failed += 1;
             if failed.is_power_of_two() { mind::println!("{} A REPORT NOT READ: {:?} ({} SO FAR)", TAG, e, failed); }

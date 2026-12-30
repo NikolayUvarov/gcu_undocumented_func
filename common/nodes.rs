@@ -50,6 +50,34 @@ pub fn sunxi_pin_bits(offset: usize, pin: usize) -> u32 {
     }
 }
 
+/// The divisor of a 16550 clocked at `clock` Hz for `rate` baud, the nearest, when the rate it gives is within 2 % of
+/// `rate` (100004-KRN-0378): at 24 MHz, 13 for 115 200 and 1 for 1 500 000.
+pub fn uart_divisor(clock: u32, rate: u32) -> Option<u16> {
+    if rate == 0 { return None; }
+    let divisor = ((clock as u64 + 8 * rate as u64) / (16 * rate as u64)).max(1);
+    let actual = clock as u64 / (16 * divisor);
+    (divisor <= 0xFFFF && actual.abs_diff(rate as u64) * 50 <= rate as u64).then_some(divisor as u16)
+}
+
+/// Whether the H5's APB2 configuration (CCU + 0x058) clocks its UARTs from the 24 MHz oscillator undivided: source 1,
+/// N and M 0.
+pub fn h5_apb2_undivided(config: u32) -> bool { config & APB2_BITS == 1 << 24 }
+const APB2_BITS: u32 = 3 << 24 | 3 << 16 | 0x1F;
+
+/// What the kernel writes to open the H5's UART1, each register read first and only its mask changed (address, mask,
+/// value), in order: the bus gate (CCU + 0x06C bit 17), the reset (CCU + 0x2D8 bit 17), PG6 to PG9 function 2 (TX, RX,
+/// RTS, CTS), and pull-ups on PG7 and PG9, the inputs.
+pub fn h5_uart1_open(ccu: u64, pio: u64) -> [(u64, u32, u32); 5] {
+    let g = pio + 6 * 0x24;
+    [(ccu + 0x06C, 1 << 17, 1 << 17), (ccu + 0x2D8, 1 << 17, 1 << 17), (g, 0xFF << 24, 0x22 << 24), (g + 0x04, 0xFF, 0x22),
+     (g + 0x1C, 3 << 14 | 3 << 18, 1 << 14 | 1 << 18)]
+}
+
+/// The bits at `at` the kernel keeps once it opened the H5's UART1: those it wrote, and APB2's source and dividers.
+pub fn h5_uart1_bits(ccu: u64, pio: u64, at: u64) -> u32 {
+    h5_uart1_open(ccu, pio).iter().filter(|w| w.0 == at).fold(if at == ccu + 0x058 { APB2_BITS } else { 0 }, |bits, w| bits | w.1)
+}
+
 // The header right before the records, as PLATFORM_NODES hands them out.
 #[repr(C)]
 pub struct Nodes { header: PlatformNodes, list: [PlatformNode; PLATFORM_NODES_MAX] }

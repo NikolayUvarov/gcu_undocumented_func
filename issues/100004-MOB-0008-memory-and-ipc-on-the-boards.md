@@ -37,4 +37,4 @@ These are measurements of this board and build, not guarantees (MC-12.2). Left: 
 
 ## Related
 
-[100004-MOB-0002](../issues-done/100004-MOB-0002-the-first-boot-on-the-h5.done), [100004-MOB-0003](100004-MOB-0003-the-first-boot-on-the-h618.md), [176](176-test-and-performance-utilities.md).
+[100004-MOB-0002](../issues-done/100004-MOB-0002-the-first-boot-on-the-h5.done), [100004-MOB-0003](../issues-done/100004-MOB-0003-the-first-boot-on-the-h618.done), [176](176-test-and-performance-utilities.md).

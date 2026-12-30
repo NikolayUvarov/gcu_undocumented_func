@@ -17,7 +17,7 @@
 # MIND_BOARD_UBOOT=<file> uses that file instead; the cache is ${XDG_CACHE_HOME:-$HOME/.cache}/mind-board-uboot.
 set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-SETTINGS=8  # the settings below; a new number builds again instead of taking the cached files
+SETTINGS=9  # the settings below; a new number builds again instead of taking the cached files
 
 FETCH_TOOLS=0
 [[ ${1:-} == --fetch-tools ]] && { FETCH_TOOLS=1; shift; }

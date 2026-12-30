@@ -96,3 +96,90 @@ fn pin_irq_truncation_is_qualified_but_unknown_resources_are_refused() {
     fdt::devices(&tree,|d| {records.add(d.compatible,abi::NODE_MORE,&d.regs[..d.reg_count],&d.lines[..d.line_count]);});
     assert_eq!(mmc::find(&tree,records.as_bytes()),None);
 }
+
+#[path = "../common/a733_rails.rs"] mod a733_rails;
+#[path = "../common/a733_sdio.rs"] mod radio;
+use mmc as a733_mmc;
+
+fn radio_blob(fault: &str) -> Vec<u8> {
+    let mut w = Writer::default();
+    w.begin("").text("compatible", "xunlong,orangepi-4-pro\0arm,sun60iw2p1")
+        .cells("#address-cells", &[2]).cells("#size-cells", &[2]).cells("interrupt-parent", &[1]);
+    w.begin("gic").text("compatible", "arm,gic-v3").prop("interrupt-controller", &[])
+        .cells("#interrupt-cells", &[3]).cells("phandle", &[1])
+        .cells("reg", &[0,0x03400000,0,0x10000,0,0x03460000,0,0x100000]).end();
+    w.begin("sys24M_clk").text("compatible", "fixed-clock").cells("clock-frequency", &[24_000_000])
+        .cells("#clock-cells", &[0]).cells("phandle", &[2]).end();
+    w.begin("soc@3000000").text("compatible", "simple-bus").prop("ranges", &[]).cells("#address-cells", &[2]).cells("#size-cells", &[2]);
+    w.begin("sdmmc@4020000").text("compatible", mmc::COMPATIBLE).cells("reg", &[0,0x04020000,0,4096]).end();
+    w.begin("sdmmc@4021000").text("compatible", mmc::COMPATIBLE).text("device_type", "sdc1")
+        .text("status", if fault == "disabled" { "disabled" } else { "okay" })
+        .cells("reg", &[0,if fault == "sd" { 0x04020000 } else { 0x04021000 },0,4096])
+        .cells("interrupts", &[0,if fault == "irq" { 161 } else { 162 },4])
+        .cells("bus-width", &[4]).prop("no-sd", &[]).prop("no-mmc", &[]).prop("cap-sdio-irq", &[])
+        .prop("sunxi-dis-signal-vol-sw", &[]).cells("resets", &[3,0x24])
+        .cells("clocks", &[2,3,0x11,3,0x12,3,0x91,3,0x92,3,0x40,3,0x4d,3,0x3a])
+        .cells("pinctrl-0", &[5,6]);
+    if fault == "no-sdio" { w.prop("no-sdio", &[]); }
+    if fault == "duplicate" { w.cells("bus-width", &[4]); }
+    w.end();
+    if fault == "alias" { w.begin("other").cells("reg", &[0, 0x04021fff, 0, 1]).end(); }
+    w.begin("ccu@2002000").text("compatible", "allwinner,sun60iw2-ccu").cells("phandle", &[3])
+        .cells("#clock-cells", &[1]).cells("#reset-cells", &[1]).cells("reg", &[0,0x02002000,0,0x2000]).end();
+    w.begin("pinctrl@2000000").text("compatible", "allwinner,sun60iw2-pinctrl").cells("reg", &[0,0x02000000,0,0x600])
+        .begin("sdc1@0").text("function", "sdc1").cells("phandle", &[5]).text("pins", "PG1\0PG2\0PG3\0PG4\0PG5").end()
+        .begin("sdc1@2").text("function", "sdc1").cells("phandle", &[6]).text("pins", if fault == "pins" { "PF0" } else { "PG0" }).end().end();
+    w.begin("pinctrl@7025000").text("compatible", "allwinner,sun60iw2-r-pinctrl").cells("phandle", &[4])
+        .prop("gpio-controller", &[]).cells("#gpio-cells", &[3]).cells("reg", &[0,0x07025000,0,0x410]).end();
+    w.begin("rfkill").text("compatible", "allwinner,sunxi-rfkill")
+        .begin("wlan").text("compatible", "allwinner,sunxi-wlan").cells("wlan_busnum", &[1])
+        .cells("wlan_hostwake", &[4,1,0,0]).cells("wlan_regon", &[if fault == "gpio" { 3 } else { 4 },1,1,0])
+        .text("wlan_power", "axp8191-bldo5\0axp8191-cldo1").cells("wlan_power_vol", &[1_800_000,1_800_000]).end()
+        .begin("bt").text("compatible", "allwinner,sunxi-bt").cells("bt_rst_n", &[4,1,if fault == "bt" { 1 } else { 2 },1])
+        .text("bt_power", "axp8191-bldo5\0axp8191-cldo1").cells("bt_power_vol", &[1_800_000,if fault == "rail" { 3_300_000 } else { 1_800_000 }])
+        .end().end().end().end().finish()
+}
+fn radio_binding(blob: &[u8]) -> Option<radio::Binding> {
+    let tree = fdt::Tree::open(blob)?;
+    let mut table = nodes::Nodes::new();
+    fdt::devices(&tree, |d| {
+        table.add(d.compatible, if d.more {abi::NODE_MORE} else {0}, &d.regs[..d.reg_count], &d.lines[..d.line_count]);
+    });
+    radio::find(&tree, table.as_bytes())
+}
+
+#[test]
+fn sdc1_has_its_own_irq_pins_and_shared_radio_supplies() {
+    let good = radio_blob("");
+    let binding = radio_binding(&good).unwrap();
+    assert_ne!(binding.sdc1, find(&good).unwrap().sd);
+    for fault in ["disabled", "sd", "irq", "no-sdio", "duplicate", "alias", "pins", "gpio", "bt", "rail"] {
+        assert_eq!(radio_binding(&radio_blob(fault)), None, "{fault}");
+    }
+}
+
+// 205-DRV-0141: init's SDC1 setup touches PG0..PG5 and PM1 alone, opens the gate before the clock and holds the radio
+// in reset before releasing it.
+#[test]
+fn radio_setup_keeps_uart1_and_other_pins_and_pulses_reg_on_last() {
+    use radio::{Block, SETUP, CLOCK, GATE, MSI_LITE1, PG_MUX, PG_DRIVE, PG_PULL, PM_MUX, PM_DATA};
+    for w in SETUP {
+        assert_eq!(w.value & !w.mask, 0);
+        match (w.block, w.offset) {
+            (Block::Pins, PG_MUX) | (Block::Pins, PG_DRIVE) => assert_eq!(w.mask & 0xFF00_0000, 0, "PG6, PG7 are UART1's"),
+            (Block::Pins, PG_PULL) => assert_eq!(w.mask, 0xFFF),
+            (Block::RPins, PM_MUX) => assert_eq!(w.mask, 0xF0),
+            (Block::RPins, PM_DATA) => assert_eq!(w.mask, 1 << 1),
+            (Block::Ccu, CLOCK) | (Block::Ccu, GATE) => {}
+            (Block::Ccu, MSI_LITE1) => assert_eq!((w.mask, w.value), (0x3_0001, 0x3_0001), "opened, never closed"),
+            other => panic!("unexpected write {:?}", other),
+        }
+    }
+    let at = |b: Block, o: usize, v: u32| SETUP.iter().position(|w| w.block == b && w.offset == o && w.value == v).unwrap();
+    assert!(at(Block::Ccu, MSI_LITE1, 0x3_0001) < at(Block::Ccu, CLOCK, 0), "the bridge before the controller");
+    assert!(at(Block::Ccu, CLOCK, 0) < at(Block::Ccu, GATE, 0x0001_0001));
+    assert!(at(Block::Ccu, GATE, 0x0001_0001) < at(Block::Ccu, CLOCK, 0x8000_0000));
+    let (low, high) = (at(Block::RPins, PM_DATA, 0), at(Block::RPins, PM_DATA, 1 << 1));
+    assert!(at(Block::RPins, PM_MUX, 0x10) < low && low + 1 == high && high == SETUP.len() - 1);
+    assert!(SETUP[low].settle_ms >= 10 && SETUP[high].settle_ms >= 50);
+}

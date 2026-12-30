@@ -1,6 +1,8 @@
 # Requests for the drivers track (DRV), not numbered yet
 
-**Owner:** drivers track (the assessing session, `claude/ASR-DRV`, TRACKS 1.5) · **Status:** (2026-12-12) waiting for numbering: A733 CH340 bulk transfers over EHCI. Round 228 landed the EHCI checks (205-DRV-0138, board checks partial) and the primary NVMe read-only argument (205-DRV-0137). numbered and delegated to MOB / Codex, kept until they land: 178-DRV-0139, 205-DRV-0140 to 0143; done and removed: `virtio_input`'s name (000-DRV-0135, round 209), the A733's DWC3 (205-DRV-0136, round 220)
+**Owner:** drivers track (the assessing session, `claude/ASR-DRV`, TRACKS 1.5) · **Status:** (2026-12-14) review pending for 213-DRV-0104. POCO OTG input follow-up under DRV-0151 (2026-12-16). Waiting for numbering: a card's status after a write (STO's, 2026-12-30, P1), `nvme` disabling its controller before it masters (KRN's, 2026-12-25), capture only with a badge (APP's, 2026-12-21), POCO power review, Ryzen PHY restart, firmware-screen presence and digital audio, A733 CH340 bulk transfers over EHCI, thermal sensing, cameras, audio, graphics and header buses. Round 228 landed the EHCI checks (205-DRV-0138, board checks partial) and the primary NVMe read-only argument (205-DRV-0137). numbered and delegated to MOB / Codex, kept until they land: 178-DRV-0139, 205-DRV-0140 to 0143; done and removed: `virtio_input`'s name (000-DRV-0135, round 209), the A733's DWC3 (205-DRV-0136, round 220)
+
+**Owner:** drivers track (the assessing session, `claude/ASR-DRV`, TRACKS 1.5) · **Status:** (2026-12-14) review pending for 213-DRV-0104. POCO OTG input follow-up under DRV-0151 (2026-12-16). Waiting for numbering: H5 EC25 command interface (MOB, 2026-12-29), `nvme` disabling its controller before it masters (KRN's, 2026-12-25), capture only with a badge (APP's, 2026-12-21), POCO power review, Ryzen PHY restart, firmware-screen presence and digital audio, A733 CH340 bulk transfers over EHCI, thermal sensing, cameras, audio, graphics and header buses. Round 228 landed the EHCI checks (205-DRV-0138, board checks partial) and the primary NVMe read-only argument (205-DRV-0137). numbered and delegated to MOB / Codex, kept until they land: 178-DRV-0139, 205-DRV-0140 to 0143; done and removed: `virtio_input`'s name (000-DRV-0135, round 209), the A733's DWC3 (205-DRV-0136, round 220)
 
 The drivers track numbers its own tasks (`NNN-DRV-MMMM`), so requests from other tracks wait here. It turns each into a task and removes it from this file. The file is kept while empty because other issues link to it; a new request goes below the list.
 
@@ -39,6 +41,19 @@ The drivers track numbers its own tasks (`NNN-DRV-MMMM`), so requests from other
   - the A733's primary NVMe read-only (MOB's, for 205-PRT-0023 and 205-MOB-0023; init's side KRN's 205-KRN-0350): [205-DRV-0137](205-DRV-0137-nvme-read-only-by-inits-word.md). The word is `read-only` (`read-only` or `0 read-only`): the first instance stays the first and keeps `nvme#1`'s allow-list.
 
 ## Requests
+
+### `nvme` disables its controller before it is let master (KRN's, 2026-12-25)
+
+**For:** [205-KRN-0449](205-KRN-0449-an-nvme-restart-on-the-a733-keeps-the-ssd.md) · **Priority:** P2 · **Roadmap:** H / 205 · **Constitution:** MC-6.3, MC-3.5
+
+On the A733 the SSD is lost when `nvme` starts again: the controller is still enabled, and the kernel does not let such a one master. The issue has the shape and why. Asked of `nvme`:
+
+- A last word `pci=<index>` in its arguments, after today's (none, `read-only`, or the instance). Without it, nothing changes.
+- With it: after CC.EN = 0 and CSTS.RDY = 0, and before AQA, ASQ and ACQ are written, `mind::platform::resume(index)`. An error there is said in the log, and the driver serves no disk.
+- When RDY does not clear within CAP.TO, one line that says so. Today the log has only `NO USABLE NAMESPACE`, as for every other failed start.
+- `guard::instance` and `guard::mode` leave the new word aside: today an argument they do not know makes the disk read-only.
+
+It works with today's init, where the device masters already, so it may land before init's part. If DRV would rather have KRN make both in one change, a word in `KRN/` is enough.
 
 ### A733 NPU driver boundary (MOB's, 2026-12-09)
 
@@ -249,3 +264,190 @@ export of 810e5e855 reproduced all 11 OHCI and 17 EHCI model passes:
 The model results do not qualify a physical port. The proposed change
 is outside the submitted MOB landing branch. DRV review and the native
 reconnect runs remain open.
+
+### A733 peripheral work after first boot (MOB, 2026-12-13)
+
+**For:** [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md) · **Roadmap:** H / 205 · **Constitution:** MC-1.5, MC-5.1, MC-12.1, MC-12.3
+
+Please map to existing tasks or number separate steps. MOB can implement
+board-specific changes. Shared driver changes need an owner and review.
+
+- **P1 thermal.** This uncooled board reached about 92 °C in Ubuntu.
+  Qualify `allwinner,sun60iw2p1-ths` at 0x02522000, length 0x500,
+  calibration, valid samples, channel identity and stale readings against
+  a matched Ubuntu reference. Report unknown for invalid calibration.
+  Keep thermal protection active. Coordinate load limits with KRN.
+- **P1 USB cameras.** Route the observed UVC cameras through the existing
+  host and video gateway. Test one stream first, then concurrent cameras
+  and Link with measured drops, budgets, unplug and recovery. Keep the
+  Ubuntu demonstration and recordings separate. Qualify Cedar decoding
+  as a different device with a known frame hash and software fallback.
+- **P2 audio.** ES8389 at I2C7 address 0x10 and I2S4 need their own
+  clock, mute and routing sequence. Check bounded playback and capture,
+  channel identity and dropout counts. Qualify HDMI audio separately.
+- **P2 GPU.** Establish the IMG device at 0x01800000, runtime and firmware
+  provenance, DMA constraints and a reference operation before exposing
+  acceleration. Keep 205-DRV-0142 scanout separate.
+- **P2 header buses.** Map exposed GPIO, I2C and SPI pins against the
+  board schematic. Exclude pins used by console, storage, PMIC and radio.
+  Test loopback only on identified free pins, with fixture agreement.
+  No generic probe of live PMIC or camera buses.
+
+The [inventory](../issues-audit/2026-12-09-orangepi4pro-a733-audit.md)
+is a Linux reference. Each MIND result needs its firmware and build ID.
+
+## Ryzen digital audio (MOB, 2026-12-14)
+
+For [213](213-amd-ryzen-pc.md), MC-12.1 and MC-12.3. [Boot 149](../issues-audit/2026-12-14-ryzen-hardware-audit.md#what-worked-and-what-is-open) reports no route for the Radeon HDA codec 1002:aa01 on 05:00.1. The second HDA controller works for the analog path. Linux sees a valid HDMI-A-2 ELD with stereo PCM. [213-KRN-0127](213-KRN-0127-audio-gw-gets-a-second-hd-audio-function.md) enabled probing both controllers.
+
+Please cover a selectable HDMI output on a PCM-capable sink. Check ELD and hotplug, stereo playback at 48 kHz, fallback after disconnection and continued analog availability. Test DP only with a sink advertising audio. Report paths and refusals individually.
+
+## Ryzen firmware screen presence (MOB, 2026-12-14)
+
+Follow-up for [213-DRV-0127](213-DRV-0127-the-ryzens-usb-c-displayport.md) and [213](213-amd-ryzen-pc.md), MC-12.1 and MC-12.3. [Boot 151](../issues-audit/2026-12-14-ryzen-hardware-audit.md#firmware-display-replug) reproduced the maintainer's report. USB-C returned and HDMI stayed lit, but the desktop kept its old dimensions throughout an 11.7 s disconnection. The maintainer requested a later fix.
+
+Report firmware-owned DP presence transitions to KRN without giving up the firmware pipe. Debounce removal, report restoration only after successful link training and leave HDMI running. Check failed retrain and repeat events. Physical HBR ×4 recovery already passed on this machine.
+
+## Ryzen release on the deadline poll (MOB, 2026-12-14)
+
+For [213-DRV-0104](213-DRV-0104-the-sends-answer-the-drivers-side.md) and [213-DRV-0090](213-DRV-0090-the-receiver-goes-deaf-on-a-busy-channel.md), MC-12.1 and MC-12.3. Please review `bb3ddae05` on `codex/213-MOB-ryzen-trial-1214`. A ready RPQ release on the first late poll can answer the caller before a negative result. The hard stops are preserved. [Boot 153](../issues-audit/2026-12-14-ryzen-hardware-audit.md#wireless-performance-remains-open) still had long genuine waits, three beacon gaps, full inbox reports and inbound losses. Keep the item open. Please assess the interaction of transmit ownership and receive draining under load. See also the independent [NET request](requests-NET.md#first-echo-on-ryzen-mob-2026-12-14).
+
+## A733 recorder camera and microphone paths (2026-12-14)
+
+Roadmap H / 205, MC-12.1 and MC-12.3. For [the board work](205-MOB-0023-a733-boot-and-device-baseline.md), please number the independent checks below. The current Linux demo is reserved. Start with descriptors, replay and host tests. Coordinate physical access with MOB. Report the exact image and topology for each result.
+
+1. **UVC and UAC concurrency.** On 2026-12-14 Linux exposed two GDZS bulk video inputs on separate EHCI buses. Logitech C615 shares one of those buses and has two isochronous IN endpoints on the same device, video 0x81 and microphone 0x86 (mono S16_LE, including 48 kHz). Revision `8d633f634`, `usb_host/src/main.rs` (EHCI alternate setting) and `usb_host/src/ehci.rs::start_iso` allow one isochronous stream per controller. Verify video and capture separately and together. Either qualify a second simultaneous stream or document a tested alternative controller or separate microphone. Two interfaces of the same device travel together. Never silently drop audio.
+2. **Fair delivery.** EHCI rejects `bulk_stream` on this image and `video_gw` falls back to waiting reads. Measure one GDZS, two GDZS, then the C615 alongside them. Check starvation, sequence gaps, unplug/reconnect and simultaneous sound. Exercise 640×480 if offered, then 720p at real intervals. Report sustainable profiles, CPU and drops per channel.
+3. **Video contract.** `mind:video@1.2.0` permits one stream per caller. Demonstrate independent clients with isolated buffers and a supervisor, or propose explicit stream handles. Return stable port identity and exact interval selection, including the 7.5 FPS case when offered. The current open takes an integer rate, the listed mode has an interval and `choices.rs` caps size at 1280×1024. Verify actual `opened` and timing. Qualify 1080p only with bounded memory and tests. Evaluate an optional compressed MJPEG path before expensive re-encoding. Masked videos must never expose an original frame.
+4. **RTC and input support.** Link the new [cold-start and pointer evidence](requests-MOB.md#a733-pointer-latency-and-rtc-retention-2026-12-14) to [205-DRV-0143](205-DRV-0143-the-a733s-hym8563-rtc-over-i2c.md). Check clock validity across power loss. If APP measures upstream delay, compare interrupt timing and hub polling with 211-DRV-0017 on this hardware.
+
+## A733 recorder media acceleration and counters (2026-12-14)
+
+Roadmap H / 205 and [178](178-models-on-every-accelerator.md), MC-12.3. Extend existing A733 GPU and NPU work, including 178-DRV-0139. Record **separate** readiness and telemetry for PowerVR compute, VIPLite inference, Cedar VE decode and VE2 encode. Verify device ownership, memory sharing, reset after errors and a software fallback per operation. Coordinate kernel dependencies with KRN. Do not import Linux kernel binaries or proprietary firmware into the repository.
+
+First demonstrate a bounded image conversion or resize, one known inference, JPEG decoding and one H.264 segment. Then exercise H.265, JPEG chroma variants, crop, timestamps, loss and colour. Publish comparable CPU use, time, accuracy, temperature and actual execution counters per unit. Distinguish unavailable counters from zero activity and stale samples. No acceleration is required for the first CPU preview.
+
+## Ryzen PHY restart on a channel change (MOB, 2026-12-14)
+
+For [213-DRV-0133](213-DRV-0133-wifi-rejoins-a-network-back-on-another-channel.md), MC-12.1 and MC-12.3. [Boot 154](../issues-audit/2026-12-14-ryzen-hardware-audit.md#boot-154-on-5-ghz) recovered automatically after the AP moved from 40 to 44 on the USB trial. Two restarts occurred. The first replacement failed before serving the station at `InitialPhy / Baseband`. Register `R_AX_SYS_FUNC_EN` read `0xDE` where `phy::guard` requires both low bits set. The next start succeeded. A later control on 44 took a single restart.
+
+Please reproduce on main, trace the enable and the guard read across the restart, and test a transient versus persistent mismatch. Retain the precondition before PHY writes and the clean stop on failure. Check full inboxes under sustained receive load separately from setup.
+
+## A second reader of one camera (APP's, 2026-12-16, for 205-APP-0195)
+
+For [205-APP-0195](205-APP-0195-the-native-recorders-integration-checks.md) step 3, roadmap H / 205, MC-12.1 and MC-12.3. This adds to item 3 ("Video contract") of [the A733 recorder request](#a733-recorder-camera-and-microphone-paths-2026-12-14) above.
+
+A recorder's writer and its preview may be two programs. Today the second one cannot read a camera the first has open:
+
+- `admit` in `video_gw/src/choices.rs` returns `Busy`;
+- `mind:video@1.2.0`'s `open` says "busy while another task owns it";
+- the `cameras` suite checks it on x86 QEMU: a second `videostub 0 1` beside a running `videostub 0 15` gets "Busy".
+
+Please choose a form, as a new version of `video.wit`. Two that APP can see:
+
+1. **A follower.** A second task gets the frames of a stream another task owns, without opening the device again. Either:
+   - a copy into its own lent buffer;
+   - or the same frame pages, lent read-only.
+
+   Its bound is a number of followers per camera. The owner's close ends the followers with `not-open`.
+2. **Explicit stream handles**, as item 3 already proposes. The owner hands a handle to a second program, and that program reads through it.
+
+Whichever DRV chooses, APP writes its side of the check (205-APP-0195): two programs reading camera 0 of the synthetic source in QEMU, both getting frames that advance, and the follower told when the owner closes. MOB's board check follows. Until a form exists, an owner can only relay frames itself through lent pages. That path is step 2 of 0195; it is not offered here as the answer.
+
+## A longer capture buffer for a recorder (APP's, 2026-12-16, for 205-APP-0196)
+
+For [205-APP-0196](205-APP-0196-the-recorders-media-path.md) step 2, roadmap H / 205, MC-12.1 and MC-12.3.
+
+`camera -t seconds -a file.avi` records the microphone beside the frames. It reads the capture three times a frame: after the frame comes, after it is shown, after it is encoded. `audio_gw`'s capture holds only what its DMA ring holds: on HD Audio, `CAPTURE_BUFFERS` 16 × 4096 bytes, about 340 ms of 48 kHz stereo. A step that takes longer loses samples.
+
+The `cameras` suite on x86 QEMU (TCG, 2026-12-16) shows it. A 3 s recording at 320 × 240 had 7 overflows, and 1401.6 ms of sound was lost; `camera` put silence in its place, by the monotonic clock, so the sound keeps its time. A board's encoder is faster than TCG's, but a larger frame takes longer, and so does a busy CPU.
+
+Please consider a capture that waits longer for its reader, as a new `audio.wit` version if the interface changes. Two forms APP can see:
+
+1. **A longer ring:** the gateway copies each finished DMA buffer into a ring of its own, of 2 s or a size the reader asks for, and `record-read` reads from that ring.
+2. **A deferred read:** `record-read` waits, like `wait` for playback, until a set amount is ready, so a reader can sleep on it beside its other work.
+
+Whichever DRV chooses, APP will run the same `cameras` check. Losing nothing in it then needs no overflow at 320 × 240 under TCG.
+
+**Again, for `rec` (2026-12-24, [269-APP-0270](../issues-done/269-APP-0270-rec-records-the-microphone-into-files.done)).** AC'97 has form 1 since [000-DRV-0066](../issues-done/000-DRV-0066-the-ac97-capture-ring-overflows.done) (1 MiB, 5.5 s) and USB Audio keeps 1.4 s. HD Audio and the H5's codec still have only their 341 ms ring. A recorder that writes a second of sound at once loses some of every second there: 29 gaps in 30 s in QEMU. `rec` now writes 16 KiB at a time and lost nothing in the same check, but one flush longer than 341 ms on a slow disk still would. AC'97's copy for HD Audio and the H5's codec, in the same form, would do.
+
+## POCO power off (MOB, 2026-12-16)
+
+For [100005-MOB-0072](100005-MOB-0072-poco-power-off.md), please review the frost-specific PM6125 action and trigger readbacks, restoration on errors and the independent Power plus Volume Down recovery path on `codex/100005-MOB-0072-poco-poweroff` at eda820d3d. Check the pmic 1.2 client restrictions, the other PMIC provider's refusal and interaction with pmic_keys. MOB keeps the phone driver and bench tests. Please report concerns before integration.
+
+## POCO C40 OTG input
+
+**For:** [100005-MOB-0074](100005-MOB-0074-poco-otg.md) · **Priority:** P1 · **Roadmap:** H / 100005 · **Constitution:** MC-3.1, MC-12.1
+
+Please extend DRV-0151 evidence to direct keyboard and mouse separately and together on a hub. Coordinate host quiescence and recovery on disconnect with KRN. Report hub and child speeds, PRE or split errors, stuck channels and HID input after replug. MOB is preparing the enrolled SD handoff. A28's direct failure occurred with no host path in the enrolled loader.
+
+**Live handover follow-up, 2026-12-17.** Under KRN's delegation of
+[100005-KRN-0406](100005-KRN-0406-init-changes-the-pocos-usb-role-live.md)
+to MOB, please confirm how usb_host and usb_serial report a bounded
+stop of transfers and DMA, including a lost peer and a stuck channel.
+Please identify the owner of GPIO61 and I2C4 readback on frost and
+agree the narrow status and boost controls with MOB. The host test
+must distinguish its own sourced VBUS from an incoming supply. The
+first USB host experiment uses a fixed role at boot.
+
+## POCO C40 boot volume after staging
+
+For [100005-MOB-0079](100005-MOB-0079-poco-card-recovery.md), please review
+the JR510 PIO write completion and error paths across sync and reset.
+The enrolled handset on release 30 now logged the host in MIND, the
+writable card, log volume and store activity. Please reconcile the
+hardware status in [100005-DRV-0146](100005-DRV-0146-the-poco-c40s-microsd-host.md).
+The failure window spans several writers. A write surviving a cold boot
+after this repair has yet to be checked. MOB owns the card comparison.
+
+## A card's status after a write is not read (STO, 2026-12-30)
+
+For [100005-STO-0066](../issues-done/100005-STO-0066-a-mount-says-where-it-found-damage.done) and MOB's request above. **Priority:** P1 · **Constitution:** MC-4.8, MC-12.3
+
+Read from `sunxi_mmc` on `main` 782d19f08b, not run on a card:
+- After CMD25's data the driver sends CMD12. `sdhci.rs` (`run`) checks that a response came and drops its contents. `card::write` checks only the status CMD25 answered before the data.
+- No CMD13 (SEND_STATUS) is sent anywhere. After CMD24 nothing reads the status that follows the programming, unless the next command's happens to carry it.
+- So a write the card could not program is answered as done. `flush` answers done on the ground that every write was. The block store and the FAT then acknowledge what is not on the card.
+- `host.rs` leaves CMD12 to the controller and reads RESP0 only, once, for the command itself.
+- Linux 6.12 (`drivers/mmc/core/block.c`, `mmc_blk_status_error`) checks CMD25's response, CMD12's and CMD13's after every write, and that the card is ready for data. It leaves OUT_OF_RANGE out of CMD12's, as `R1_DATA_ERRORS` does here.
+
+This would explain the POCO's lost records, but it is not shown to: nothing logs what the card said.
+
+Asked:
+1. After every write, the error bits of CMD12's response and of a CMD13 checked once the busy ends. An error is answered as `io`, and logged with the status and the first sector.
+2. The same after `host.rs`' automatic CMD12, on the A733 and the H5.
+3. A host test: a card that reports ERROR or CARD_ECC_FAILED in CMD12's response, and one that reports it in CMD13's only. Both writes fail; today both succeed.
+4. A word to STO and MOB when a build has it, so that the POCO's next runs can show whether its card reports any.
+
+## Capture only with a badge (APP's, 2026-12-21, for 205-APP-0196)
+
+For [205-APP-0196](205-APP-0196-the-recorders-media-path.md), roadmap H / 205, MC-11.4 and MC-12.3. The KRN half (the request flag, the grant and the mark) is in [requests-KRN.md](requests-KRN.md#the-microphone-lent-like-the-camera-and-its-mark-apps-2026-12-21-for-205-app-0196).
+
+**Today.** Every program holds `audio_gw`'s client: the loader's standard grant in `SLOT_AUDIO`. In `audio.wit` 1.3 any client may call `record-start` and `record-read`, so a program can capture the microphone without asking and without a mark.
+
+Asked of DRV:
+1. **A capture badge.** A new `audio.wit` version adds the badge, as 1.2 added the levels badge and 1.3 the sink badge. `record-start` answers `rights` for a client without it, and playback stays open to all. The old version is refused by name: no code keeps it working (AGENTS.md section 3, before the first release).
+2. **The mark's heartbeat.** While a capture is open, `audio_gw` calls KRN's new `display.wit` `microphone` about every 500 ms, as `video_gw` calls `camera` (`MARK_MS`). It stops when the capture stops or its owner dies.
+3. **Every back end.** HD Audio, AC97, USB Audio and the H5's and A733's codecs, each checked to refuse an unbadged `record-start`. `tests/audio_stub` follows.
+
+APP then lends the badged client through the shell and adds the request to `camera`, `listen` and `wm`'s level meter (205-APP-0196).
+
+## EC25 command interface on H5
+
+MOB, 2026-12-29, for the USB prerequisite of
+[100001](100001-telephony-sms-and-calls-through-the-modem.md), MC-2.3,
+MC-3.3 and MC-12.1. Please number a DRV task or delegate it to MOB.
+The [H5 inventory](../hwdocs/quectel-ec25.md#expansion-hci3-2026-12-29)
+observed five functions. The candidate command interface is number 2
+on 2c7c:0125 with class FF/00/00 and bulk IN 84 OUT 03. Functions 1 and
+3 share its class triple. The current EHCI driver only opens pipes for
+the classes in SERVED. The serial converter badge is inappropriate.
+
+Please review a versioned USB client grant dedicated to this one
+interface on an explicitly selected development device, with no access
+to other functions or device-wide vendor control. Discover endpoints
+from the validated descriptor, reject ambiguous layouts, bound receive
+time, drop stale handles on disconnect and test with the H5 layout.
+Coordinate the opt-in grant with KRN. The first bench check needs only a
+bounded AT attention exchange. No registration, identity readout,
+messaging, call or data connection is requested.

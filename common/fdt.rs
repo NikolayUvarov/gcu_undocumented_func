@@ -54,8 +54,20 @@ impl<'a> Tree<'a> {
         let structure = block(8, 36)?;
         let strings = block(12, 32)?;
         let reservations = blob.get(be32(blob, 16)? as usize..)?;
+        let reservations = &reservations[..reservations.len().min(64 * 16)];
         if be32(blob, 8)? % 4 != 0 || be32(blob, 16)? % 8 != 0 { return None; }
         Some(Tree { structure, strings, reservations, version, boot_cpu: be32(blob, 28)?, size })
+    }
+
+    /// For loaders that must check every reservation, require ordered blocks, the terminator and the whole structure.
+    pub fn open_checked(blob: &'a [u8]) -> Option<Tree<'a>> {
+        let mut tree = Self::open(blob)?;
+        let (reserve, nodes, strings) = (be32(blob, 16)? as usize, be32(blob, 8)? as usize, be32(blob, 12)? as usize);
+        if reserve < HEADER || nodes.checked_add(tree.structure.len())? > strings { return None; }
+        let block = blob.get(reserve..nodes)?;
+        let count = block.chunks_exact(16).position(|entry| entry == [0; 16])?;
+        tree.reservations = &block[..count * 16];
+        tree.walk_inner::<true>(|_| true).then_some(tree)
     }
 
     fn token(&self, at: usize) -> Option<(Token<'a>, usize)> {
@@ -78,23 +90,33 @@ impl<'a> Tree<'a> {
 
     /// Calls `each` with every node, the root first, in the blob's order, until it answers false. False when the
     /// structure block is malformed (or deeper than MAX_DEPTH) before the walk ended; the nodes before it were seen.
-    pub fn walk(&self, mut each: impl FnMut(&Node<'a>) -> bool) -> bool {
+    pub fn walk(&self, each: impl FnMut(&Node<'a>) -> bool) -> bool { self.walk_inner::<false>(each) }
+
+    fn walk_inner<const CHECKED: bool>(&self, mut each: impl FnMut(&Node<'a>) -> bool) -> bool {
         let (mut at, mut depth, mut up, mut started) = (0usize, 0usize, [0usize; MAX_DEPTH], false);
+        let mut properties = false;
         loop {
             let Some((token, next)) = self.token(at) else { return false };
             match token {
-                Token::Begin(_) => {
+                Token::Begin(name) => {
                     if (started && depth == 0) || depth >= MAX_DEPTH { return false; }
+                    if CHECKED && (name.is_empty() != (depth == 0) || name.contains(&b'/')) { return false; }
                     let node = Node { tree: *self, at, depth, up };
                     up[depth] = at;
                     depth += 1;
                     started = true;
+                    properties = true;
                     if !each(&node) { return true; }
                 }
-                Token::End => { if depth == 0 { return false; } depth -= 1; if depth == 0 { return true; } }
-                Token::Prop(..) => { if depth == 0 { return false; } }
+                Token::End => {
+                    if depth == 0 { return false; }
+                    depth -= 1;
+                    properties = false;
+                    if !CHECKED && depth == 0 { return true; }
+                }
+                Token::Prop(name, _) => { if depth == 0 || (CHECKED && (!properties || name.is_empty())) { return false; } }
                 Token::Nop => {}
-                Token::Finish => return false,
+                Token::Finish => return CHECKED && started && depth == 0 && next == self.structure.len(),
             }
             at = next;
         }
@@ -142,10 +164,10 @@ impl<'a> Tree<'a> {
         Some((self.resolve(name)?, options))
     }
 
-    /// The memory reservation block's entries (address, size), at most 64.
+    /// The memory reservation block's entries (address, size), at most 64 unless opened with open_checked.
     pub fn reservations(&self) -> impl Iterator<Item = (u64, u64)> + 'a {
         let block = self.reservations;
-        (0..64).map_while(move |i| { let (a, s) = (be64(block, i * 16)?, be64(block, i * 16 + 8)?); (a != 0 || s != 0).then_some((a, s)) })
+        (0..block.len() / 16).map_while(move |i| { let (a, s) = (be64(block, i * 16)?, be64(block, i * 16 + 8)?); (a != 0 || s != 0).then_some((a, s)) })
     }
 }
 
@@ -328,6 +350,31 @@ pub struct Board {
     pub status_led: Option<Led>,
     /// Whether any node is `dma-coherent`: none on the Allwinner boards, whose DMA bypasses the caches (100004-KRN-0304).
     pub dma_coherent: bool,
+    /// The H5's UART1, a second console channel the kernel opens (100004-KRN-0378).
+    pub second_uart: Option<SecondUart>,
+}
+
+/// A second 16550 the kernel drives as a console channel: its base, SPI, and the CCU and pin controller it opens through.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SecondUart { pub base: u64, pub spi: u32, pub ccu: u64, pub pio: u64 }
+
+// The H5's CCU, pin controller and UART1 (the AP6212A's Bluetooth line, PG6 to PG9).
+pub const H5_CCU: u64 = 0x01C2_0000;
+pub const H5_PIO: u64 = 0x01C2_0800;
+pub const H5_UART1: u64 = 0x01C2_8400;
+
+/// The H5's UART1 on its exact tuple alone (100004-KRN-0378): the root `allwinner,sun50i-h5`, the H5's CCU and pin
+/// controller enabled at their addresses, and the node at 0x01C28400 enabled as a DesignWare 16550 with 32-bit registers
+/// 4 bytes apart on SPI 1.
+pub fn h5_second_uart(tree: &Tree) -> Option<SecondUart> { h5_second_uart_with(tree, gic(tree).as_ref()) }
+
+fn h5_second_uart_with(tree: &Tree, gic: Option<&Gic>) -> Option<SecondUart> {
+    let at = |kind: &str, base: u64| tree.find(|n| n.enabled() && n.compatible(&[kind]) && n.first_reg().is_some_and(|(a, s)| a == base && s >= 0x400)).is_some();
+    if !tree.at_path(b"/")?.compatible(&["allwinner,sun50i-h5"]) || !at("allwinner,sun50i-h5-ccu", H5_CCU) || !at("allwinner,sun50i-h5-pinctrl", H5_PIO) { return None; }
+    let uart = tree.find(|n| n.compatible(&["snps,dw-apb-uart"]) && n.first_reg().is_some_and(|(a, _)| a == H5_UART1))?;
+    let enabled = (0..=uart.depth).all(|d| uart.ancestor(d).is_some_and(|n| n.enabled()));
+    (enabled && uart.u32("reg-shift") == Some(2) && uart.u32("reg-io-width") == Some(4) && spi(&uart, gic) == Some(1))
+        .then_some(SecondUart { base: H5_UART1, spi: 1, ccu: H5_CCU, pio: H5_PIO })
 }
 
 /// A pin of an Allwinner pin controller: its port's registers (configuration, then data at 0x10) and the pin's number.
@@ -443,7 +490,8 @@ pub fn board(tree: &Tree) -> Board {
         (base != 0 && size >= 0x20).then_some(Watchdog { base, kind })
     });
     let dma_coherent = tree.find(|n| n.has("dma-coherent")).is_some();
-    Board { console: console_with(tree, gic.as_ref()), gic, timer, timer_erratum, psci, rtc, ecam, framebuffer, watchdog, status_led: status_led(tree), dma_coherent }
+    let second_uart = h5_second_uart_with(tree, gic.as_ref());
+    Board { console: console_with(tree, gic.as_ref()), gic, timer, timer_erratum, psci, rtc, ecam, framebuffer, watchdog, status_led: status_led(tree), dma_coherent, second_uart }
 }
 
 /// Calls `each` with the MPIDR (`reg`) of every enabled CPU of `/cpus` that PSCI starts, in the tree's order;

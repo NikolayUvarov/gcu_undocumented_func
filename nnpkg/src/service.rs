@@ -54,6 +54,44 @@ pub struct Run { pub job: u32, pub model: [u8; 32], pub owner: u64, pub budget: 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Outcome { pub result: nrl_runtime::Result<()>, pub status: Status, pub usage: nrl_runtime::Usage, pub output: Vec<f64>, pub first_tick: u64, pub last_tick: u64 }
 
+/// A `retire(Some(badge))` or `retire-all` (`None`) call deferred while `gone` workers exit.
+#[derive(Debug, PartialEq, Eq)]
+pub struct DeferredRetire<C> { pub badge: Option<u16>, pub call: C }
+
+/// Bounded queue of deferred retirements: keeps at most one entry per badge and one for `retire-all` (MC-5.2).
+#[derive(Default)]
+pub struct RetiringQueue<C>(Vec<DeferredRetire<C>>);
+
+impl<C> RetiringQueue<C> {
+    pub const fn new() -> Self { Self(Vec::new()) }
+    pub fn len(&self) -> usize { self.0.len() }
+    pub fn is_empty(&self) -> bool { self.0.is_empty() }
+
+    /// Records `call` for `badge`, replacing and returning any older deferred call for the same key.
+    pub fn push(&mut self, badge: Option<u16>, call: C) -> Option<DeferredRetire<C>> {
+        if let Some(i) = self.0.iter().position(|r| r.badge == badge) {
+            Some(core::mem::replace(&mut self.0[i], DeferredRetire { badge, call }))
+        } else {
+            self.0.push(DeferredRetire { badge, call });
+            None
+        }
+    }
+
+    /// Removes and returns deferred retirements whose `gone` workers have all finished in `service`.
+    pub fn take_ready(&mut self, service: &Service) -> Vec<DeferredRetire<C>> {
+        let mut ready = Vec::new();
+        let mut i = 0;
+        while i < self.0.len() {
+            if !service.retiring(self.0[i].badge) {
+                ready.push(self.0.remove(i));
+            } else {
+                i += 1;
+            }
+        }
+        ready
+    }
+}
+
 pub struct Service {
     pub quota: u64,
     pub used: u64,
@@ -333,9 +371,17 @@ impl Service {
         Ok(())
     }
 
+    /// Whether any retired session's running job is still exiting (for `badge`, or for any badge when `None`).
+    pub fn retiring(&self, badge: Option<u16>) -> bool {
+        self.jobs.iter().any(|j| j.gone && badge.is_none_or(|b| j.owner == b))
+    }
+
     /// Badges that hold a model, a session or a job.
     pub fn badges(&self) -> usize {
-        let mut seen: Vec<u16> = self.models.iter().flat_map(|m| m.holders.iter().copied()).chain(self.sessions.iter().map(|s| s.owner)).chain(self.jobs.iter().map(|j| j.owner)).collect();
+        let mut seen: Vec<u16> = self.models.iter().flat_map(|m| m.holders.iter().copied())
+            .chain(self.sessions.iter().filter(|s| !s.closed).map(|s| s.owner))
+            .chain(self.jobs.iter().filter(|j| !j.gone).map(|j| j.owner))
+            .collect();
         seen.sort_unstable();
         seen.dedup();
         seen.len()

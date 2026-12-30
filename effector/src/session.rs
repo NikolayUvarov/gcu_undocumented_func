@@ -174,6 +174,9 @@ struct Saved { record: Record, durable: bool, done: bool, sequence: u64 }
 #[derive(Clone, Copy)]
 struct Pending { slot: usize }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RebootStep { Normal, AckOnly, Shutdown }
+
 pub struct Session {
     agent: Id, records: [Option<Saved>; RECORDS_MAX], pending: Option<Pending>, saving: Option<Store>,
     store_sequence: u64, journal_failed: bool, journal_held: bool, registered: bool, stopping: bool,
@@ -218,6 +221,15 @@ impl Session {
         for (slot, saved) in self.records.iter().enumerate() { if let Some(s) = saved { order[n] = (s.sequence, slot as u8); n += 1; } }
         order[..n].sort_unstable();
         (0..n).map(move |i| { let s = self.records[order[i].1 as usize].unwrap(); (s.record, s.done) })
+    }
+
+    // The gateway sleeps between admitting a reboot and asking init. Even a connection report would wait behind it.
+    pub fn reboot_step(&self, restart_at: Option<usize>, now: usize) -> RebootStep {
+        match restart_at {
+            Some(_) if self.waiting().is_none() => RebootStep::Shutdown,
+            Some(at) if now < at => RebootStep::AckOnly,
+            _ => RebootStep::Normal,
+        }
     }
 
     pub fn heartbeat(&mut self, now_ms: u64) -> Result<Option<Attempt>, Error> {
@@ -292,6 +304,12 @@ impl Session {
         let past = |s: &Saved| s.record.expires_unix.is_some_and(|e| now.unix_seconds.is_some_and(|u| u >= e));
         let oldest = self.records.iter().enumerate().filter_map(|(i, s)| s.filter(|s| s.durable && s.done && past(s)).map(|s| (i, s.sequence))).min_by_key(|&(_, q)| q);
         oldest.map(|(slot, _)| (slot, true))
+    }
+
+    // Queue expiry is checked at admission, even when the action finishes much later (751-EFF-0023).
+    pub fn dispatch(&mut self, command: Command<'_>, admitted: Time, act: impl FnOnce(Time) -> Option<Final>) -> Result<Accepted, Error> {
+        let done = if self.runnable(&command, admitted) { act(admitted) } else { None };
+        self.receive_with(command, admitted, done.unwrap_or(Final::Denied))
     }
 
     pub fn receive(&mut self, command: Command<'_>, now: Time) -> Result<Accepted, Error> { self.receive_with(command, now, Final::Denied) }

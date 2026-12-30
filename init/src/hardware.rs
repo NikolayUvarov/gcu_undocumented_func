@@ -8,32 +8,31 @@ use mind::ipc::Endpoint;
 use mind::mem::Mapping;
 use mind::platform;
 use mind::util::FixedBuf;
+use crate::reports;
 
-const KEEP: u32 = 50; // as many reports as vfs_server keeps boot logs
-
-// The number in `prefix`NNNN`suffix`, any case.
-fn number(name: &[u8], prefix: &[u8], suffix: &[u8]) -> Option<u32> {
-    if name.len() != prefix.len() + 4 + suffix.len() || !name[..prefix.len()].eq_ignore_ascii_case(prefix) || !name[prefix.len() + 4..].eq_ignore_ascii_case(suffix) { return None; }
-    core::str::from_utf8(&name[prefix.len()..prefix.len() + 4]).ok()?.parse().ok()
+// The log volume's root, for reports.rs.
+struct Log { files: Endpoint, root: u32 }
+impl reports::Directory for Log {
+    fn list(&mut self, start: u32, each: &mut dyn FnMut(&[u8])) -> Option<usize> {
+        let Ok(Ok(list)) = vfs::list(self.files, self.root, start) else { return None };
+        for entry in list.as_slice() { each(entry.name.as_str().as_bytes()); }
+        Some(list.len())
+    }
+    fn remove(&mut self, number: u32) -> bool { matches!(vfs::remove(self.files, self.root, report_name(number).as_str()), Ok(Ok(_))) }
+}
+fn report_name(number: u32) -> FixedBuf<16> {
+    let mut name = FixedBuf::new();
+    let _ = core::fmt::Write::write_fmt(&mut name, format_args!("hw{:04}.txt", number));
+    name
 }
 
-// This boot's log number (the highest bootNNNN.log, which vfs_server made before it served anyone); reports older than
-// KEEP boots are removed.
+// This boot's log number; the reports of boots past the last KEEP leave the volume (000-KRN-0423).
 fn this_boot(files: Endpoint, root: u32) -> u32 {
-    let (mut this, mut start) = (0, 0);
-    let mut old = [0u32; 16]; let mut old_count = 0;
-    loop {
-        let Ok(Ok(list)) = vfs::list(files, root, start) else { break };
-        for entry in list.as_slice() {
-            let name = entry.name.as_str().as_bytes();
-            if let Some(n) = number(name, b"boot", b".log") { this = this.max(n); }
-            if let Some(n) = number(name, b"hw", b".txt") { if old_count < old.len() { old[old_count] = n; old_count += 1; } }
-        }
-        if list.len() < 16 { break; }
-        start += list.len() as u32;
-    }
-    for &n in &old[..old_count] {
-        if n + KEEP <= this { let mut name = FixedBuf::<16>::new(); let _ = core::fmt::Write::write_fmt(&mut name, format_args!("hw{:04}.txt", n)); let _ = vfs::remove(files, root, name.as_str()); }
+    let mut log = Log { files, root };
+    let (this, whole) = reports::this_boot(&mut log);
+    let swept = reports::sweep(&mut log, this);
+    if swept.removed + swept.stayed != 0 || !whole || !swept.whole {
+        mind::println!("[INIT] {} HARDWARE REPORTS PAST THE LAST {} BOOTS REMOVED, {} NOT{}", swept.removed, reports::KEEP, swept.stayed, if whole && swept.whole { "" } else { "; THE LOG VOLUME'S LIST BROKE OFF" });
     }
     this
 }
@@ -50,7 +49,9 @@ fn write(files: Endpoint, dir: u32, name: &str, data: &[u8]) -> bool {
 
 // The kernel's memory object of `kind`, mapped, with its slot (dropped by `done` once the mapping is gone).
 pub fn object(kind: usize, a: usize) -> Option<(usize, Mapping)> {
-    let slot = platform::cap(kind, a, 0).ok()?;
+    map_object(platform::cap(kind, a, 0).ok()?)
+}
+fn map_object(slot: usize) -> Option<(usize, Mapping)> {
     match Mapping::new(slot) { Ok(map) => Some((slot, map)), Err(_) => { let _ = mind::ipc::drop_cap(slot); None } }
 }
 pub fn done((slot, map): (usize, Mapping)) { drop(map); let _ = mind::ipc::drop_cap(slot); }
@@ -62,10 +63,9 @@ pub fn report(keeper: usize) {
     if let Some(text) = object(PLATFORM_REPORT, 0) {
         let bytes = text.1.as_slice();
         let bytes = &bytes[..bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len())];
-        let mut name = FixedBuf::<16>::new();
         match vfs::root(files, "log") {
             Ok(Ok(root)) => {
-                let _ = core::fmt::Write::write_fmt(&mut name, format_args!("hw{:04}.txt", this_boot(files, root)));
+                let name = report_name(this_boot(files, root));
                 if write(files, root, name.as_str(), bytes) { mind::println!("[INIT] HARDWARE REPORT: log:{}, {} BYTES", name.as_str(), bytes.len()); }
                 else { mind::println!("[INIT] HARDWARE REPORT NOT WRITTEN ({} BYTES)", bytes.len()); }
                 tables(files, root);
@@ -83,7 +83,7 @@ pub fn boot_log(keeper: usize) -> u32 {
     let Ok(client) = mind::ipc::mint_badged(keeper, crate::CLIENT, mind::fs::BADGE_USER) else { return 0 };
     let files = Endpoint(client);
     let mut this = 0;
-    if let Ok(Ok(root)) = vfs::root(files, "log") { this = this_boot(files, root); let _ = vfs::close(files, root); }
+    if let Ok(Ok(root)) = vfs::root(files, "log") { this = reports::this_boot(&mut Log { files, root }).0; let _ = vfs::close(files, root); }
     let _ = mind::ipc::drop_cap(client);
     this
 }
@@ -192,8 +192,13 @@ pub struct Nodes {
     /// The first Allwinner SD/MMC controller, mmc0, the SD slot, with its compatible string (100004-KRN-0299). Only the
     /// first: on the H5 the second `-h5-mmc` is the Wi-Fi's SDIO.
     pub mmc: Option<(usize, &'static str)>,
+    pub nvme: crate::nvme_policy::Policy,
+    /// The H5's eMMC controller, mmc2, for sunxi_mmc#1, always read-only (100004-KRN-0379).
+    pub emmc: Option<usize>,
     pub a733_mmc: Option<crate::a733_mmc::Binding>,
     pub a733_gmac: Option<crate::a733_gmac::Binding>,
+    /// The A733's NPU and the CCU, R_CCU and PCK-600 nodes of its power, reset and clock steps (178-KRN-0341).
+    pub a733_npu: Option<crate::a733_npu::Binding>,
     /// The H5's second `-h5-mmc`, mmc1, the Wi-Fi module's SDIO (100004-KRN-0306): its child, `brcm,bcm4329-fmac`, is on
     /// no bus the CPU reaches, so the table does not list it; the second node is the rule MOB's 100004-MOB-0015 gives.
     pub sdio: Option<usize>,
@@ -222,8 +227,27 @@ pub struct Nodes {
     /// The H616's display blocks in mind::nodes::H616_DISPLAY's order, nodes the kernel adds for the Zero 3
     /// (100004-KRN-0320, for DRV's 100004-DRV-0122).
     pub h616_display: [Option<usize>; mind::nodes::H616_DISPLAY.len()],
+    /// The Zero 3's CCU and SID, for the CPUs' clock read at boot (100004-KRN-0372).
+    pub cpu_clock: Option<crate::sunxi_cpu_clock::Binding>,
     /// The POCO C40's microSD host, DWC2 and PMIC arbiter; its eMMC host is refused (100005-MOB-0029).
     pub jr510: crate::jr510_nodes::Nodes,
+    /// The board's I2C bus for sunxi_i2c, bound on its exact tuple (100004-KRN-0366).
+    pub twi: Option<crate::sunxi_twi_nodes::Binding>,
+    pub a733_twi: Option<crate::a733_twi::Binding>,
+    /// The A733's S_TWI0, the AXP8191's bus, for sunxi_i2c#1 (205-KRN-0389).
+    pub a733_pmic_twi: Option<crate::a733_twi::Binding>,
+    /// The A733's display engine, read at boot for its layer and blender (205-DRV-0142).
+    pub a733_de: Option<usize>,
+    /// The A733's HDMI node and TCON TV 0, for sunxi_display's re-timing (205-DRV-0142).
+    pub a733_hdmi: Option<usize>,
+    pub a733_tcon_tv: Option<usize>,
+    /// The board's SPI bus for sunxi_spi, bound on its exact tuple (100004-KRN-0368).
+    pub spi: Option<crate::sunxi_spi_nodes::Binding>,
+    /// The board's thermal sensor for sunxi_ths, bound on its exact tuple (100004-KRN-0371).
+    pub ths: Option<crate::sunxi_ths_nodes::Binding>,
+    /// The A733's CPU PLL block, read once at boot with mask 0 (205-DRV-0153, asked of KRN).
+    pub a733_cpu_clock: Option<usize>,
+    pub a733_sdio: Option<crate::a733_sdio::Binding>,
 }
 
 // The EHCI nodes found, each after a space, or ` -1` when none was (100004-KRN-0314).
@@ -245,8 +269,9 @@ const SUNXI_MMC: [&str; 3] = ["allwinner,sun50i-h616-mmc", "allwinner,sun50i-h5-
 pub const SDIO_WIFI: &[u8] = b"allwinner,sun50i-h5-mmc";
 
 /// Reads the kernel's table and names what was found on the boot log.
-pub fn platform_nodes() -> Nodes {
+pub fn platform_nodes(link: &[u8]) -> Nodes {
     let mut found = Nodes::default();
+    if !cfg!(target_arch = "aarch64") { found.nvme = crate::nvme_policy::Policy::Normal; }
     let Some(table) = object(PLATFORM_NODES, 0) else { mind::println!("[INIT] PLATFORM NODES NOT READ"); return found };
     let Some((header, records)) = mind::nodes::read(table.1.as_slice()) else { mind::println!("[INIT] PLATFORM NODES: A SHORT TABLE, NOT READ"); done(table); return found };
     let mut other_console = FixedBuf::<{ NODE_COMPATIBLE }>::new();
@@ -264,6 +289,7 @@ pub fn platform_nodes() -> Nodes {
                 found.mmc = SUNXI_MMC.iter().find(|name| name.as_bytes() == node.compatible()).map(|&name| (index, name));
             }
             SDIO_WIFI => first(&mut found.sdio),
+            b"allwinner,sun50i-h5-emmc" => first(&mut found.emmc), // sunxi_mmc#1 (100004-KRN-0379)
             b"allwinner,sun50i-h616-emac0" => first(&mut found.emac),
             crate::emac_setup::H616_CCU | mind::nodes::H5_CCU => first(&mut found.ccu),
             crate::sunxi_codec_setup::CODEC if found.codec.is_none() => found.codec = Some((index, node.regs[0][0])),
@@ -297,17 +323,77 @@ pub fn platform_nodes() -> Nodes {
         *whole = page.is_some_and(|page| records().is_some_and(|all| all.enumerate().filter(|(i, n)| i != index && n.regs[..n.reg_count as usize].iter().any(|&[base, size]| size != 0 && base < page + 0x1000 && base + size > page))
             .all(|(_, n)| mind::nodes::rtc_sharer(n.compatible()))));
     }
-    if let Some(tree) = object(PLATFORM_DEVICE_TREE, 0) {
+    // A missing tree is normal on ACPI. Failure to map a supplied tree must not enable NVMe writes.
+    let tree = match platform::cap(PLATFORM_DEVICE_TREE, 0, 0) {
+        Ok(slot) => map_object(slot),
+        Err(mind::sys::Error::NotFound) => { found.nvme = crate::nvme_policy::Policy::Normal; None }
+        Err(_) => None,
+    };
+    if let Some(tree) = tree {
         if let Some(t) = crate::fdt::Tree::open(tree.1.as_slice()) {
+            if cfg!(target_arch = "aarch64") { found.nvme = crate::nvme_policy::Policy::from_tree(&t, link); }
             found.dwc3 = crate::dwc3_platform::find(&t, table.1.as_slice());
+            found.cpu_clock = match crate::sunxi_cpu_clock::find(&t, table.1.as_slice()) {
+                Ok(binding) => Some(binding),
+                Err(crate::sunxi_cpu_clock::Refusal::Board) => None,
+                Err(why) => { mind::println!("[INIT] THE CPUS' CLOCK NOT READ: THE {:?} IS NOT IN THE TABLE WITH ITS RANGE", why); None }
+            };
             found.a733_ehci = crate::a733_usb::find(&t, table.1.as_slice());
             found.a733_gmac = match crate::a733_gmac::find(&t, table.1.as_slice()) {
                 Ok(binding) => binding,
                 Err(reason) => { mind::println!("[INIT] A733 GMAC BINDING REFUSED: {}", reason); None }
             };
+            found.a733_npu = match crate::a733_npu::find(&t, table.1.as_slice()) {
+                Ok(binding) => binding,
+                Err(reason) => { mind::println!("[INIT] A733 NPU BINDING REFUSED: {}", reason); None }
+            };
+            if let Some(b) = found.a733_npu { for node in crate::a733_npu::kept_by_init(&b) { keep_for_init(node); } }
             found.a733_mmc = crate::a733_mmc::find(&t, table.1.as_slice());
             if let Some(binding) = found.a733_mmc { found.mmc = Some((binding.sd, crate::a733_mmc::COMPATIBLE)); }
+            found.a733_sdio = crate::a733_sdio::find(&t, table.1.as_slice());
             found.jr510 = crate::jr510_nodes::find(&t, table.1.as_slice());
+            match crate::jr510_gauge::discover(&t, table.1.as_slice()) {
+                Ok(Some(n)) => mind::println!("[INIT] JR510 I2C6 NODE {}: GAUGE BUS FOUND, NO CLOCK GRANT", n),
+                Ok(None) => (),
+                Err(reason) => mind::println!("[INIT] JR510 GAUGE REFUSED: {}", reason),
+            }
+            found.twi = match crate::sunxi_twi_nodes::find(&t, table.1.as_slice()) {
+                Ok(binding) => binding,
+                Err(reason) => { mind::println!("[INIT] I2C BUS BINDING REFUSED: {}", reason); None }
+            };
+            found.a733_twi = match crate::a733_twi::find(&t, table.1.as_slice()) {
+                Ok(Some(binding)) if found.twi.is_none() && found.rtc.is_none() => Some(binding),
+                Ok(Some(_)) => {
+                    found.twi = None;
+                    mind::println!("[INIT] A733 R_TWI2 BINDING REFUSED, CONFLICTING BUS OR RTC");
+                    None
+                }
+                Ok(None) => None,
+                Err(reason) => { mind::println!("[INIT] A733 R_TWI2 BINDING REFUSED, {}", reason); None }
+            };
+            if t.at_path(b"/").is_some_and(|r| r.compatible(&["arm,sun60iw2p1"])) {
+                found.a733_de = crate::a733_mmc::node(&t, table.1.as_slice(), crate::a733_display::DE_COMPATIBLE, crate::a733_display::DE_BASE, crate::a733_display::DE_SIZE);
+                found.a733_hdmi = crate::a733_mmc::node(&t, table.1.as_slice(), crate::a733_display::HDMI_COMPATIBLE, crate::a733_display::HDMI_BASE, crate::a733_display::HDMI_SIZE);
+                found.a733_tcon_tv = crate::a733_mmc::node(&t, table.1.as_slice(), crate::a733_display::TCON_TV_COMPATIBLE, crate::a733_display::TCON_TV_BASE, crate::a733_display::TCON_TV_SIZE);
+            }
+            found.a733_pmic_twi = match crate::a733_twi::find_pmic(&t, table.1.as_slice()) {
+                Ok(binding) => binding,
+                Err(reason) => { mind::println!("[INIT] A733 S_TWI0 BINDING REFUSED, {}", reason); None }
+            };
+            found.spi = match crate::sunxi_spi_nodes::find(&t, table.1.as_slice()) {
+                Ok(binding) => binding,
+                Err(reason) => { mind::println!("[INIT] SPI BUS BINDING REFUSED: {}", reason); None }
+            };
+            found.ths = match crate::sunxi_ths_nodes::find(&t, table.1.as_slice()) {
+                Ok(binding) => binding,
+                Err(reason) => { mind::println!("[INIT] THERMAL SENSOR BINDING REFUSED: {}", reason); None }
+            };
+            if let Some(b) = found.ths { for node in crate::sunxi_ths_nodes::kept_by_init(&b) { keep_for_init(node); } }
+            found.a733_cpu_clock = match crate::a733_cpu_clock::find(&t, table.1.as_slice()) {
+                Ok(node) => Some(node),
+                Err(crate::a733_cpu_clock::Refusal::Board) => None,
+                Err(why) => { mind::println!("[INIT] THE A733'S CPU CLOCKS NOT READ: THE {:?} IS NOT IN THE TABLE WITH ITS RANGE", why); None }
+            };
             jr510_refusals(&found.jr510, table.1.as_slice());
             for node in found.a733_ehci.into_iter().flatten() {
                 if let Some(free) = found.ehci.iter_mut().find(|e| e.is_none()) { *free = Some((node, true)); }
@@ -322,8 +408,9 @@ pub fn platform_nodes() -> Nodes {
     mind::println!("[INIT] PLATFORM NODES: {}{}; CONSOLE {}, RTC {}, PL061 {}, BCM2711 GPIO {}, TPM {}, MMC {}, EHCI{}, SDIO {}, EMAC {}, CCU {}, CODEC {}, IR {}, DE2 {}, H616 DISPLAY {} OF {} (-1: NONE)", header.count, if header.left_out > 0 { " AND MORE LEFT OUT" } else { "" },
         at(found.console), at(found.rtc.map(|(node, _, _)| node)), at(found.pl061), at(found.bcm2711), at(found.tpm), at(found.mmc.map(|(node, _)| node)), ehci, at(found.sdio), at(found.emac), at(found.ccu), at(found.codec.map(|(node, _)| node)), at(found.ir.map(|(node, _)| node)), at(found.de2_mixer), found.h616_display.iter().flatten().count(), found.h616_display.len());
     let j = found.jr510;
-    if j.sd_host.is_some() || j.dwc2.is_some() || j.spmi.is_some() || j.refused_count > 0 {
-        mind::println!("[INIT] JR510 NODES: SD HOST {}, DWC2 {}, SPMI {}; {} REFUSED (-1: NONE)", at(j.sd_host), at(j.dwc2), at(j.spmi), j.refused_count);
+    if j.sd_host.is_some() || j.dwc2.is_some() || j.spmi.is_some() || j.ssi1.is_some() || j.gpio.is_some() || j.dsi.is_some() || j.refused_count > 0 {
+        mind::println!("[INIT] JR510 NODES: SD HOST {}, DWC2 {}{}, SPMI {}, SSI1 {}, GPIO {}, DSI {}; {} REFUSED (-1: NONE)", at(j.sd_host), at(j.dwc2),
+            if j.dwc2_host_ready { " (SET UP FOR THE HOST BY U-BOOT)" } else { "" }, at(j.spmi), at(j.ssi1), at(j.gpio), at(j.dsi), j.refused_count);
     }
     if !other_console.as_str().is_empty() { mind::println!("[INIT] THE CONSOLE ({}) STAYS THE KERNEL'S: THE SHELL'S SERIAL CONSOLE DRIVES A PL011 ONLY", other_console.as_str()); }
     found
@@ -331,6 +418,13 @@ pub fn platform_nodes() -> Nodes {
 
 // The nodes init never lends nor writes, bit n for node n (100005-KRN-0361: the JR510's eMMC host, on any board).
 static NEVER_LENT: [core::sync::atomic::AtomicU64; 2] = [core::sync::atomic::AtomicU64::new(0), core::sync::atomic::AtomicU64::new(0)];
+
+static KEPT: [core::sync::atomic::AtomicU64; 2] = [core::sync::atomic::AtomicU64::new(0), core::sync::atomic::AtomicU64::new(0)];
+fn keep_for_init(node: usize) { if node < 128 { KEPT[node / 64].fetch_or(1 << (node % 64), core::sync::atomic::Ordering::Relaxed); } }
+/// Whether init writes node `node` itself and lends it to no service (178-KRN-0341: the A733 NPU's PCK-600 and R_CCU).
+pub fn kept_by_init(node: usize) -> bool {
+    node < 128 && KEPT[node / 64].load(core::sync::atomic::Ordering::Relaxed) & (1 << (node % 64)) != 0
+}
 
 /// Whether init may never lend or write node `node`.
 pub fn never_lent(node: usize) -> bool {
@@ -386,6 +480,15 @@ pub fn halt_a733_gmac(slot: usize) -> bool {
     Mapping::new(slot).is_ok_and(|map| crate::a733_gmac::halt(&mut UsbRegisters(map)))
 }
 
+/// The POCO C40's DWC2 halted by its core soft reset (100005-DRV-0151): before it is lent, and when usb_host stops.
+pub fn halt_dwc2(slot: usize) -> bool {
+    use crate::dwc3_platform::Registers;
+    let Ok(map) = Mapping::new(slot) else { return false };
+    let io = core::cell::RefCell::new(UsbRegisters(map));
+    crate::jr510_nodes::halt_dwc2(|at| io.borrow_mut().read(at), |at, v| io.borrow_mut().write(at, v), || { mind::time::sleep(1); })
+}
+
+/// Whether a DMA region lies wholly below 4 GiB, as a 32-bit controller reaches it (the A733's USB, the DWC2).
 pub fn a733_usb_dma_fits(dma: usize, bytes: usize) -> bool {
     mind::mem::dma_physical(dma).is_ok_and(|base| crate::dwc3_platform::dma_fits(base, bytes, false))
 }

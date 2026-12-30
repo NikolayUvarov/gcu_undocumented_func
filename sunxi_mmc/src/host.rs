@@ -163,6 +163,8 @@ pub enum What {
     Deadline(Stage),
     /// The card's status (R1) says the command failed.
     Status,
+    /// Not sent: a command the eMMC's read-only guard does not let through (emmc.rs).
+    Refused,
 }
 
 /// A failed command and the registers when it failed: `rint` the errors in RINT's terms (an SDHCI's translated,
@@ -179,6 +181,7 @@ impl Fault {
         match self.what {
             What::Deadline(stage) => 1 << stage as u32,
             What::Status => 1 << 7,
+            What::Refused => 1 << 6,
             What::Errors => (self.rint & ERRORS) << 16,
         }
     }
@@ -463,7 +466,7 @@ pub enum Controller {
     Sd,
     /// The A733 SD slot after init qualifies its retained 24 MHz and 3.3 V setup.
     V5p3x,
-    /// An eMMC controller (`-emmc`), whose card needs a sequence of its own (CMD1, the EXT_CSD) not written yet.
+    /// An eMMC controller (`-emmc`): its device identified by a sequence of its own (CMD1, the EXT_CSD) and only read (emmc.rs).
     Emmc,
 }
 

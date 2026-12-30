@@ -7,11 +7,12 @@
 //! a journey along the reef and a fish's first person, blending from one to the next; the window then reaches both
 //! ways, as the fish may turn back. 000-APP-0173: food in every segment that hungry fish go for and eat, and a
 //! unicornfish and a moray among the fish that pass.
-use super::draw::{ahead, outline, shafts, Grid, Tint, View, FOG_FAR, REEF, ROCK};
+use super::draw::{ahead, outline, shafts, Frame, Grid, Tint, View, FOG_FAR, REEF, ROCK};
 use super::fish::{Design, Detail, Fish, Role, HUNGRY, STARE, STEP};
 use super::food::{Shrimp, BITE, PER_SEGMENT, SEE};
 use super::math::{cos, div, hash, lerp, mul, q, rgb, sin, smooth, sqrt, sqrt64, turn_to, Rng, F, ONE, V3};
 use super::reef::{draw_motes, respawn, sand, step_motes, Anemone, Coral, Mote, Rock, Stand};
+use super::tilt::{Pilot, Stick};
 use alloc::vec::Vec;
 
 /// How the camera moves: it stays at the first anemone, travels from one to the next, looks out of a fish's eyes, or
@@ -107,9 +108,28 @@ const HUNT_S: F = q!(10.0);
 /// What eating takes off a fish's hunger.
 const MEAL: F = q!(0.6);
 
-/// The camera: its schedule's clock (ms), where it is along the reef (absolute, Q16 units) and how fast it goes.
+/// The camera: its schedule's clock (ms), where it is along the reef (absolute, Q16 units) and how fast it goes. The
+/// tilt's (100005-APP-0206): in `travel`, its turn from the reef's way (turns, left positive), how far it is across the
+/// reef's path and above its height, and its pitch; all 0 unless the tilt steers it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
-pub struct Camera { pub clock: i64, pub abs: i64, pub speed: F, pub look: V3 }
+pub struct Camera { pub clock: i64, pub abs: i64, pub speed: F, pub look: V3, pub turn: F, pub side: F, pub lift: F, pub tip: F }
+
+/// The tilt's bounds (100005-APP-0206). The travel camera: its turn either way (60°), how fast the stick turns it
+/// (turns a second), raises it (units a second) and pitches it (turns), and its corridor either side of the path; the
+/// sand and the water's top for it and for the fish steered.
+pub const CAMERA_TURN: F = ONE / 6;
+const CAMERA_TURN_RATE: F = q!(0.1);
+const CAMERA_LIFT_RATE: F = q!(0.6);
+const CAMERA_TIP: F = q!(0.03);
+pub const CAMERA_CORRIDOR: F = q!(6.0);
+pub const PILOT_LOW: F = FLOOR + q!(0.3);
+pub const PILOT_HIGH: F = q!(0.75);
+/// The fish steered: the most its wish turns from its heading (turns), its cruise, and its corridor either side of the
+/// path. How near the travel camera's eye must come to a shrimp to eat it.
+const FISH_SWING: F = q!(0.06);
+const FISH_CRUISE: F = q!(0.9);
+pub const FISH_CORRIDOR: F = q!(15.0);
+pub const CAMERA_REACH: F = q!(0.3);
 
 /// Sideways, the path the reef winds along: 2.5 units either way every 160.
 pub fn path_x(abs_z: i64) -> F { mul(q!(2.5), sin((abs_z / 160) as F)) }
@@ -162,6 +182,9 @@ pub struct World {
     next_tag: u32,
     /// Morsels eaten (000-APP-0173).
     pub eaten: u64,
+    /// The tilt's stick while it steers (100005-APP-0206): the fish followed in `fish-eye`, the camera in `travel`; the
+    /// fish it last steered, and the shrimp it ate.
+    pub pilot: Option<Pilot>, piloted: Option<u64>, pub caught: u64,
     /// The most fish the reef keeps (`aquarium-fish-cap`, 000-APP-0180); None, the density's own number.
     pub cap: Option<u8>,
 }
@@ -172,7 +195,7 @@ impl World {
         let mut w = World { seed, motion, density: density.clamp(1, 5), speed: speed.min(10), origin: 0, segs: Vec::new(), fish: Vec::new(), anemones: Vec::new(),
                             motes: Vec::new(), corals: Vec::new(), cam: Camera::default(), steps: 0, rng: Rng::new(hash(seed, 0x51A7)), visitors: 0, rebased: 0, retired: 0, made: 0,
                             eye: Eye::default(), blend: None, follow: None, want: Follow::Auto, follows: 0, phase: Phase::Anemone, phase_left: 0, station: 0,
-                            times: SHOWTIMES, waited: 0, next_tag: 1, eaten: 0, cap: None };
+                            times: SHOWTIMES, waited: 0, next_tag: 1, eaten: 0, pilot: None, piloted: None, caught: 0, cap: None };
         w.segs.try_reserve_exact(WINDOW).ok()?;
         w.fish.try_reserve_exact(MAX_FISH).ok()?;
         w.anemones.try_reserve_exact(MAX_ANEMONES).ok()?;
@@ -200,7 +223,8 @@ impl World {
     fn rail(&self) -> Eye {
         let z = (self.cam.abs - self.origin * SEG as i64) as F;
         let x = match self.motion { Motion::Aquarium => path_x(station_z(0)), _ => path_x(self.cam.abs + VIEW_DIST as i64) };
-        Eye { at: V3::new(x + self.cam.look.x, CAM_Y + self.cam.look.y, z), yaw: ONE / 4, pitch: 0 }
+        let c = &self.cam;
+        Eye { at: V3::new(x + c.look.x + c.side, CAM_Y + c.look.y + c.lift, z), yaw: (ONE / 4).wrapping_add(c.turn), pitch: c.tip }
     }
 
     // A fish's eyes: a little ahead of its centre along its heading, looking where it swims.
@@ -278,6 +302,10 @@ impl World {
     // A fish joins the reef with the next number, unless its identity lives already (a segment made again).
     fn join(&mut self, mut f: Fish) {
         if self.alive(f.id) || self.fish.len() >= self.limit() { return; }
+        // never into another fish's body (000-APP-0191): aside to a clear place, a follower's place in its school with it
+        let Some(to) = super::apart::clear_place(&f, &self.fish) else { return };
+        if let Role::Follow { leader, offset } = f.role { f.role = Role::Follow { leader, offset: offset.add(to.sub(f.pos)) }; }
+        f.pos = to;
         f.tag = self.next_tag;
         self.next_tag = self.next_tag.wrapping_add(1).max(1);
         self.fish.push(f);
@@ -667,6 +695,7 @@ impl World {
                 self.show();
             }
         }
+        self.fly();
         if let Some((from, left, total, turn)) = self.blend {
             // A blend from a fish that left goes on from where the camera was.
             let from = if let Source::Fish(id) = from { if self.alive(id) { from } else { Source::Still(self.eye) } } else { from };
@@ -697,6 +726,12 @@ impl World {
         let cam = self.camera();
         // Followers aim at their place beside the leader; a school whose leader left wanders on its own.
         let leaders: Vec<(u64, V3, F, F)> = self.fish.iter().filter(|f| f.role == Role::Wander).map(|f| (f.id, f.pos, f.yaw, f.effort)).collect();
+        // The fish the tilt steers (100005-APP-0206); one it let go swims on by its rules from now.
+        let pilot = if self.motion == Motion::FishEye { self.pilot.and(self.follow) } else { None };
+        if self.piloted != pilot {
+            if let Some(f) = self.piloted.and_then(|id| self.fish.iter_mut().find(|f| f.id == id)) { (f.steer, f.timer) = (None, 0); }
+            self.piloted = pilot;
+        }
         // the morsels back after their time, somewhere else in their segment
         for i in 0..self.segs.len() {
             for k in 0..self.segs[i].nfood {
@@ -705,8 +740,15 @@ impl World {
                 else if m.gone > 1 { self.segs[i].food[k].gone -= 1; }
             }
         }
+        // Each fish turns away from the bodies near it (000-APP-0191), from where they all are before any swims.
+        super::apart::steer_apart(&mut self.fish);
         for i in 0..self.fish.len() {
             let mut f = self.fish[i].clone();
+            if Some(f.id) == pilot {
+                self.steered(&mut f, t);
+                self.fish[i] = f;
+                continue;
+            }
             // A fish after food goes on to it while it is there and the fish has time left; then on with its own aims.
             let hunting = match f.prey {
                 Some(key) => match self.morsel(key, t) {
@@ -746,6 +788,8 @@ impl World {
             }
             self.fish[i] = f;
         }
+        // What the turns left touching, pushed apart a little (000-APP-0191).
+        super::apart::push_apart(&mut self.fish);
         // Fish that left: behind the camera, far to a side or beyond the window. Never one that can be seen, nor the
         // one followed.
         let end = WINDOW as F * SEG;
@@ -761,6 +805,8 @@ impl World {
         });
         self.retired += (before - self.fish.len()) as u64;
         self.trim();
+        // The travel camera the tilt steers eats a shrimp its eye reaches.
+        if self.motion == Motion::Travel && self.pilot.is_some() && self.catch(self.eye.at, CAMERA_REACH, t) { (self.caught, self.eaten) = (self.caught + 1, self.eaten + 1); }
         // New visitors beyond the fog, every 3 s while the reef has room: ahead of the camera, within the window.
         if self.steps % 60 == 0 && self.wanderers() < self.quota() && self.fish.len() < self.limit() {
             self.visitors += 1;
@@ -781,6 +827,66 @@ impl World {
         step_motes(&mut self.motes, cam, along, moving, t, &mut self.rng);
         self.eye = self.look();
         self.keep_turn();
+    }
+
+    /// The stick the tilt asks for (100005-APP-0206), eased to from where it is; None, nothing steered.
+    pub fn steer(&mut self, want: Option<Stick>) {
+        self.pilot = want.map(|want| Pilot { want, now: self.pilot.map_or(Stick::default(), |p| p.now) });
+    }
+
+    // The travel camera as the tilt steers it: turned within 60° either way, across the reef as it goes on and up or
+    // down, within its corridor; without the tilt, eased back to the reef's path, 5 % a step.
+    fn fly(&mut self) {
+        if let Some(p) = self.pilot.as_mut() { p.ease(50); }
+        let c = &mut self.cam;
+        match self.pilot.filter(|_| self.motion == Motion::Travel) {
+            Some(p) => {
+                let s = p.now;
+                c.turn = (c.turn - mul(mul(s.turn, CAMERA_TURN_RATE), STEP)).clamp(-CAMERA_TURN, CAMERA_TURN);
+                c.side = (c.side - mul(mul(c.speed, sin(c.turn)), STEP)).clamp(-CAMERA_CORRIDOR, CAMERA_CORRIDOR);
+                c.lift = (c.lift - mul(mul(s.dive, CAMERA_LIFT_RATE), STEP)).clamp(PILOT_LOW - CAM_Y, PILOT_HIGH - CAM_Y);
+                c.tip = -mul(s.dive, CAMERA_TIP);
+            }
+            None => {
+                let back = |v: F| { let v = v - mul(v, q!(0.05)); if v.abs() < 64 { 0 } else { v } };
+                (c.turn, c.side, c.lift, c.tip) = (back(c.turn), back(c.side), back(c.lift), back(c.tip));
+            }
+        }
+    }
+
+    // The fish followed as the tilt steers it: its wish turned from its heading and up or down, within the sand, the
+    // water's top and its corridor along the reef, at its cruise; it eats a shrimp its mouth reaches.
+    fn steered(&mut self, f: &mut Fish, t: F) {
+        let s = self.pilot.map_or(Stick::default(), |p| p.now);
+        let yaw = f.yaw.wrapping_sub(mul(s.turn, FISH_SWING));
+        let mut climb = -mul(s.dive, q!(0.75));
+        if climb < 0 { climb = mul(climb, (div(f.pos.y - PILOT_LOW, q!(0.3))).clamp(0, ONE)); }
+        if climb > 0 { climb = mul(climb, (div(PILOT_HIGH - f.pos.y, q!(0.3))).clamp(0, ONE)); }
+        if f.pos.y < PILOT_LOW { climb = climb.max(q!(0.3)); }
+        if f.pos.y > PILOT_HIGH { climb = climb.min(-q!(0.3)); }
+        let mut to = V3::new(cos(yaw), climb, sin(yaw));
+        let off = f.pos.x - path_x(self.origin * SEG as i64 + f.pos.z as i64);
+        let over = (div(off.abs() - (FISH_CORRIDOR - q!(2.0)), q!(2.0))).clamp(0, ONE);
+        if over > 0 { to.x -= if off > 0 { 2 * over } else { -2 * over }; }
+        (f.steer, f.prey, f.stare, f.rest, f.timer) = (Some(to), None, 0, 0, q!(1.0));
+        f.cruise = if f.design == Design::Moray { mul(FISH_CRUISE, q!(0.7)) } else { FISH_CRUISE };
+        f.step();
+        if self.catch(f.mouth(), BITE + mul(f.length, q!(0.1)), t) {
+            (self.caught, self.eaten, f.hunger) = (self.caught + 1, self.eaten + 1, (f.hunger - MEAL).max(0));
+        }
+    }
+
+    // The shrimp nearest `at` within `reach` eaten at once; true when one was.
+    fn catch(&mut self, at: V3, reach: F, t: F) -> bool {
+        let mut best: Option<(usize, usize, V3, F)> = None;
+        for (i, s) in self.segs.iter().enumerate() {
+            for (k, m) in s.food[..s.nfood].iter().enumerate().filter(|(_, m)| m.here()) {
+                let p = m.at(t);
+                let d = p.sub(at).len();
+                if d <= reach && best.is_none_or(|b| d < b.3) { best = Some((i, k, p, d)); }
+            }
+        }
+        best.is_some_and(|(i, k, p, _)| self.segs[i].food[k].eat(p))
     }
 
     /// Another cap on the fish (000-APP-0180): those beyond it leave at once, paused or not.
@@ -833,13 +939,19 @@ impl World {
     pub fn time(&self) -> F { (self.steps as i64 * STEP as i64) as F }
 
     /// The view the camera has of a grid of `cols` × `rows`.
-    pub fn view(&self, cols: usize, rows: usize) -> View { View::turned(self.eye.at, self.eye.yaw, self.eye.pitch, cols, rows, FLOOR) }
+    pub fn view(&self, cols: usize, rows: usize) -> View { self.view_in(Frame::of(cols, rows)) }
+
+    /// The view the camera has through `frame`'s lens (100005-APP-0214).
+    pub fn view_in(&self, frame: Frame) -> View { View::framed(self.eye.at, self.eye.yaw, self.eye.pitch, frame, FLOOR) }
 
     /// Everything into `grid`, over the background's colours `tint` chooses, `beams` of each hundred of the light's
     /// beams standing and the fish at `detail` (000-APP-0180); the points and rays the fish took.
-    pub fn draw(&self, grid: &mut Grid, tint: Tint, beams: u8, detail: Detail) -> usize {
+    pub fn draw(&self, grid: &mut Grid, tint: Tint, beams: u8, detail: Detail) -> usize { self.draw_in(grid, Frame::of(grid.cols, grid.rows), tint, beams, detail) }
+
+    /// The same through `frame`'s lens, the grid its size (100005-APP-0214).
+    pub fn draw_in(&self, grid: &mut Grid, frame: Frame, tint: Tint, beams: u8, detail: Detail) -> usize {
         let t = self.time();
-        let view = self.view(grid.cols, grid.rows).tinted(tint);
+        let view = self.view_in(frame).tinted(tint);
         grid.clear(&view);
         sand(grid, &view, self.seed, self.origin * (SEG as i64 >> 12), t);
         for s in &self.segs {
@@ -854,7 +966,7 @@ impl World {
             if Some(f.id) == self.follow && f.pos.sub(self.eye.at).len() < mul(INSIDE, f.length) { continue; }
             drawn += f.draw(grid, &view, t, detail);
         }
-        outline(grid, self.steps);
+        outline(grid, self.steps, frame.at);
         draw_motes(&self.motes, grid, &view, t);
         shafts(grid, &view, t, self.seed, self.origin * SEG as i64, beams);
         drawn
@@ -895,6 +1007,7 @@ impl World {
         let mut h = Fnv(0xCBF2_9CE4_8422_2325);
         (self.origin, &self.segs, &self.fish, &self.anemones, &self.motes, &self.cam, self.steps, &self.rng).hash(&mut h);
         (self.eye, self.blend, self.follow, self.phase, self.phase_left, self.station, self.waited, self.next_tag, self.eaten).hash(&mut h);
+        (self.pilot, self.piloted, self.caught).hash(&mut h);
         h.finish()
     }
 }

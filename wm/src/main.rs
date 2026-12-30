@@ -21,11 +21,14 @@ use mind::ipc::{self, Endpoint, Message};
 use mind::keys::Key;
 use mind::mem::{Mapping, Pages};
 use mind::tui::{Rect, Terminal, DARK};
-use mind::window::{Kind, Surface, STATE_CLOSE, TITLE};
+use mind::window::{Grant, Kind, Surface, LAYOUT, STATE_CLOSE, TITLE};
 use wm::background::{self, Backdrop, Cells, Config, Info, Power, CLEAR};
+use wm::closing::{Closing, Turn};
 use wm::damage::{Damage, Px};
-use wm::desk::{Action, Content, Mode, Win, Wm, BACKGROUND};
+use wm::desk::{is_unset, Action, Content, Mode, WholeNews, Win, Wm, BACKGROUND};
 use wm::menu::{self, Kind as ProgramKind};
+use wm::cellpaint::Pixels;
+use wm::phases::{Drawn, Phase, Phases, Spans};
 
 // REQUEST_GPIO: the pin controller's client where the board has one, passed on to pins and pinmap (issue u017).
 // REQUEST_CAMERA: the video gateway's client, passed on to camera (158-APP-0043; the shell lends it without a question).
@@ -69,8 +72,10 @@ const HUB_MS: usize = 5000;
 // How long after the shell set the clock the background reads the RTC each second (000-APP-0055).
 const FRESH_MS: usize = 120_000;
 
-// A window wm shows: its lease of the surface, the program's wake endpoint, what was last drawn.
-struct Live { id: u32, _lease: Mapping, surface: Surface, waker: Option<usize>, changes: u32, asked: Option<(usize, usize)>, modifiers: u8 }
+// A window wm shows: its lease of the surface, the program's wake endpoint, what was last drawn; the count of its
+// asks for a whole screen and the version of the screens its header has, as wm last saw them (window.wit 2.1).
+// `handed`: the count of changes whose frame was last handed on whole (window.wit 2.1): a frame is counted once.
+struct Live { id: u32, _lease: Mapping, surface: Surface, waker: Option<usize>, changes: u32, asked: Option<(usize, usize)>, modifiers: u8, asks: u32, screens: u32, handed: u32, closing: Closing }
 
 impl Live {
     fn wake(&self) { if let Some(waker) = self.waker { let _ = Endpoint(waker).send_timeout(&Message::new(0, 0), 2); } }
@@ -110,7 +115,7 @@ fn adopt(id: u32) -> Option<Live> {
     let _ = ipc::drop_cap(RECEIVE); // the mapping keeps the memory
     let lease = lease?;
     let surface = unsafe { Surface::new(lease.as_ptr::<u8>(), lease.len()) };
-    Some(Live { id, _lease: lease, surface, waker: waker(id), changes: 0, asked: None, modifiers: 0 })
+    Some(Live { id, _lease: lease, surface, waker: waker(id), changes: 0, asked: None, modifiers: 0, asks: 0, screens: 0, handed: 0, closing: Closing::No })
 }
 
 fn waker(id: u32) -> Option<usize> {
@@ -135,27 +140,48 @@ fn title(surface: &Surface) -> String {
     String::from(core::str::from_utf8(&bytes[..len]).unwrap_or(""))
 }
 
-// The desktop menu's programs (issue u003): those on the boot disk that are not services, by what they ask for. The
-// loader reads each one's request from its file (about 30 ms each), so a few are looked at between events.
-struct Programs { pending: Vec<String>, found: Vec<(String, ProgramKind)>, since: usize }
+// The desktop menu's programs (issue u003): those on the boot disk that are not services, by what they ask for, as the
+// loader's list says it (loader.wit 2.0). The loader reads the programs' files one after another from its start on, and
+// the list is asked for again while some are not read; what it does not come to read is asked for by itself.
+struct Programs { unread: Vec<String>, found: Vec<(String, ProgramKind)>, since: usize, listed: Option<usize>, idle: u8 }
+
+// The loader's time for more programs between two lists, and the lists without a new one after which wm asks by itself.
+const LIST_MS: usize = 500;
+const IDLE_LISTS: u8 = 6;
 
 impl Programs {
-    fn new() -> Self {
-        let mut pending = Vec::new();
-        let _ = mind::process::each_program(Endpoint::LOADER, |p| if !p.service { pending.push(String::from(p.name.as_str())); });
-        Self { pending, found: Vec::new(), since: mind::time::uptime_ms() }
+    fn new() -> Self { Self { unread: Vec::new(), found: Vec::new(), since: mind::time::uptime_ms(), listed: None, idle: 0 } }
+    fn add(&mut self, name: String, requests: u32) {
+        let kind = if requests & mind::process::REQUEST_WINDOW_MANAGER != 0 { ProgramKind::Manager }
+                   else if requests & mind::process::REQUEST_CONSOLE != 0 { ProgramKind::Console } else { ProgramKind::Window };
+        self.found.push((name, kind));
     }
-    // Looks at up to `count` more; true when the last one was looked at.
-    fn step(&mut self, count: usize) -> bool {
-        for name in self.pending.drain(..count.min(self.pending.len())) {
-            let Ok(Ok(requests)) = loader::inspect_requests(Endpoint::LOADER, &name) else { continue };
-            let kind = if requests & mind::process::REQUEST_WINDOW_MANAGER != 0 { ProgramKind::Manager }
-                       else if requests & mind::process::REQUEST_CONSOLE != 0 { ProgramKind::Console } else { ProgramKind::Window };
-            self.found.push((name, kind));
+    // One list, or one program's request read from its file; true when every program is known.
+    fn step(&mut self) -> bool {
+        if self.idle >= IDLE_LISTS {
+            if let Some(name) = self.unread.pop() {
+                if let Ok(Ok(requests)) = loader::inspect_requests(Endpoint::LOADER, &name) { self.add(name, requests); }
+            }
+            return self.unread.is_empty();
         }
-        self.pending.is_empty()
+        let now = mind::time::uptime_ms();
+        if self.listed.is_some_and(|at| now - at < LIST_MS) { return false; }
+        let had = self.found.len();
+        self.found.clear();
+        self.unread.clear();
+        let listed = mind::process::each_program(Endpoint::LOADER, |p| match p.note {
+            loader::Note::Read => self.add(String::from(p.name.as_str()), p.requests),
+            loader::Note::Unread if !p.service => self.unread.push(String::from(p.name.as_str())),
+            _ => {}
+        });
+        self.idle = if self.found.len() > had { 0 } else { self.idle + 1 };
+        self.listed = Some(mind::time::uptime_ms());
+        listed.is_ok() && self.unread.is_empty()
     }
 }
+
+// How long input must have been quiet before the catalogue's next read (205-APP-0193).
+const CATALOGUE_QUIET_MS: usize = 500;
 
 // A program wm started: what to tell the user, its process, the window lent to it to see (issue u014).
 struct Started { message: String, pid: u64, window: Option<u32> }
@@ -171,16 +197,25 @@ fn launch(command: &str, front: Option<u32>) -> Result<Started, String> { start(
 // The network, which only the shell lends a program and wm cannot (shell.wit 1.14, 260-APP-0185, 950-APP-0186).
 const SHELL_LENDS: u32 = mind::process::REQUEST_NETWORK | mind::process::REQUEST_TLS | mind::process::REQUEST_SSH;
 
-// A program that asks for the network starts in the shell's window, as typed there: what wm says of it; None to start
-// it here, as before (no shell, a program that does not ask, a shell that refuses this wm, or one wm starts itself).
+// A program that asks for the network, or for Effector's bench lines (more::BENCH, 100005-APP-0213), starts in the
+// shell's window, as typed there: what wm says of it; None to start it here, as before (no shell, a program that asks
+// for neither, a shell that refuses this wm, or one wm starts itself). One that asks only for the bench lines starts
+// here when the shell does not start it, without them.
 fn through_shell(command: &str) -> Option<String> {
     if !holds(SLOT_SHELL) { return None; }
     // The menu's `console <program>` too: the shell's window is a console of its own.
     let command = command.strip_prefix("console ").map_or(command, str::trim);
     let name = command.split_whitespace().next().filter(|&name| !menu::starts_itself(name))?;
     let requests = loader::inspect_requests(Endpoint::LOADER, name).ok()?.ok()?;
-    if requests & SHELL_LENDS == 0 { return None; }
-    let text = match mind::idl::wire::with_timeout(SETTING_MS, || mind::idl::shell::start_program(Endpoint(SLOT_SHELL), command)) {
+    let bench = loader::inspect_more_requests(Endpoint::LOADER, name).ok().and_then(Result::ok).is_some_and(|more| mind::process::more::BENCH.in_word(more));
+    if requests & SHELL_LENDS == 0 && !bench { return None; }
+    let answer = mind::idl::wire::with_timeout(SETTING_MS, || mind::idl::shell::start_program(Endpoint(SLOT_SHELL), command));
+    if requests & SHELL_LENDS == 0 && !matches!(answer, Ok(Ok(()))) {
+        mind::println!("[WM] THROUGH THE SHELL: {name} not started there ({answer:?}): wm starts it, without Effector's bench lines");
+        return None;
+    }
+    let text = match answer {
+        Ok(Ok(())) if requests & SHELL_LENDS == 0 => format!("{name}: started in the shell's window, which lends it Effector's bench lines"),
         Ok(Ok(())) => format!("{name}: started in the shell's window, which lends it the network and what else it asks"),
         Ok(Err(mind::idl::shell::Error::Busy)) => format!("{name} not started: the shell's window runs a program (type {command} in another shell window)"),
         Ok(Err(mind::idl::shell::Error::Invalid)) => format!("{name} not started: the shell starts no program of that name"),
@@ -291,11 +326,40 @@ fn recording_ms(command: &str) -> usize {
     (seconds + 3) * 1000
 }
 
-// `recordings`: windows lent to a recorder — window, the recorder's process, until when (uptime ms).
-struct Manager { wm: Wm, lives: Vec<Live>, generation: u64, saved: Vec<(u32, Rect, usize)>, recordings: Vec<(u32, u64, usize)> }
+// `recordings`: windows lent to a recorder — window, the recorder's process, until when (uptime ms). `screens`: the
+// screens a program may name, the desk's generation and their version, written into each window's header (window.wit
+// 2.1, 100005-KRN-0413). `unset`: new windows whose programs have not said their title yet, and since when. `leaving`: Alt+X
+// waits for programs that ask first, so many of them (000-APP-0323).
+struct Manager { wm: Wm, lives: Vec<Live>, generation: u64, saved: Vec<(u32, Rect, usize)>, recordings: Vec<(u32, u64, usize)>, screens: (Vec<mind::window::Screen>, u32, u32), unset: Vec<(u32, usize)>, leaving: Option<usize> }
+
+// What the status line says of a window that is being closed.
+fn closes(name: &str) -> String { format!("Closing \"{}\": its program is asked to end", name) }
+fn asks(name: &str) -> String { format!("\"{}\" asks before it closes", name) }
 
 impl Manager {
     fn live(&self, id: u32) -> Option<&Live> { self.lives.iter().find(|l| l.id == id) }
+
+    // The desk's screens as wm laid them out, the first first, and the desk's generation: every header gets them anew.
+    fn set_desk(&mut self, screens: Vec<mind::window::Screen>, generation: u32) {
+        if screens == self.screens.0 && generation == self.screens.1 { return; }
+        self.screens = (screens, generation, self.screens.2.wrapping_add(1).max(1));
+    }
+
+    // What wm answered a program's ask for a whole screen (100005-APP-0213), put in its header's copy of the grant, which
+    // is all it is: wm decides from its own state.
+    fn tell(&self, news: WholeNews) {
+        let (id, grant) = match news {
+            WholeNews::Granted { id, screen, .. } => (id, self.screens.0.get(screen).map(|s| Grant { screen, width: s.width as usize, height: s.height as usize, generation: self.screens.1 })),
+            WholeNews::Refused { id } | WholeNews::Ended { id, .. } => (id, None),
+        };
+        if let Some(live) = self.live(id) { live.surface.set_grant(grant); live.wake(); }
+    }
+
+    // The raster of the screen whose whole a window has, in pixels.
+    fn raster(&self, id: u32) -> Option<(usize, usize)> {
+        let (_, screen) = self.wm.whole().filter(|w| w.0 == id)?;
+        self.screens.0.get(screen).map(|s| (s.width as usize, s.height as usize))
+    }
 
     // The windows the broker has now: new ones are adopted (at their saved place, or a new one), gone ones dropped.
     fn sync(&mut self) -> bool {
@@ -314,7 +378,8 @@ impl Manager {
         let gone: Vec<u32> = self.lives.iter().map(|l| l.id).filter(|id| !infos.iter().any(|i| i.id == *id)).collect();
         for id in gone {
             mind::println!("[WM] GONE {}", id);
-            self.wm.desk.remove(id);
+            self.unsay(id);
+            self.wm.remove(id);
             self.lives.retain(|l| l.id != id);
         }
         infos.sort_by_key(|i| i.place.z);
@@ -323,17 +388,35 @@ impl Manager {
             // A window whose surface the broker cannot lend yet (its program is still setting it up) is tried again at
             // the next sync, whatever the generation says (211-APP-0044: the shell's window opened for a question).
             let Some(live) = adopt(info.id) else { self.generation = u64::MAX; continue };
+            // A surface of another layout is not shown (window.wit 2.0, 205-KRN-0394).
+            if let Some(layout) = live.surface.layout().filter(|&l| l != LAYOUT) {
+                mind::println!("[WM] WINDOW {} REFUSED: ITS SURFACE HAS LAYOUT {}, WM READS LAYOUT {} (WINDOW.WIT 2.0: A PIXEL WINDOW'S POINTER IN PIXELS)", info.id, layout, LAYOUT);
+                continue;
+            }
             let content = if info.kind == api::Kind::Pixels { Content::Pixels } else { Content::Text };
+            // The title is read first: with one comes the size the program opened with (000-KRN-0446).
+            let (name, p) = (title(&live.surface), info.place);
             let size = live.surface.check().map_or((info.width as usize, info.height as usize), |(_, w, h)| (w, h));
-            let mut win = Win::new(info.id, info.owner, content, size, info.title.as_str());
-            let p = info.place;
+            if p.columns == 0 {
+                let now = mind::time::uptime_ms();
+                let since = self.unset.iter().find(|u| u.0 == info.id).map_or(now, |u| u.1);
+                if is_unset(&name, now - since) {
+                    if since == now { self.unset.push((info.id, now)); }
+                    if let Some(waker) = live.waker { let _ = ipc::drop_cap(waker); }
+                    self.generation = u64::MAX;
+                    continue;
+                }
+            }
+            let mut win = Win::new(info.id, info.owner, content, size, &name);
             if p.columns > 0 && p.rows > 0 { win.rect = Rect::new(p.x as usize, p.y as usize, p.columns as usize, p.rows as usize); }
-            self.wm.desk.add(win);
+            self.wm.adopt(win);
             let r = self.wm.desk.get(info.id).map_or(Rect::default(), |w| w.rect);
             mind::println!("[WM] WINDOW {} PID {} {} {}X{} \"{}\" AT {},{} {}X{}", info.id, info.owner, if content == Content::Pixels { "PIXELS" } else { "TEXT" },
-                           size.0, size.1, info.title.as_str(), r.x, r.y, r.w, r.h);
+                           size.0, size.1, name, r.x, r.y, r.w, r.h);
             self.lives.push(live);
+            self.leaving = None;
         }
+        self.unset.retain(|u| infos.iter().any(|i| i.id == u.0) && !self.lives.iter().any(|l| l.id == u.0));
         true
     }
 
@@ -352,7 +435,13 @@ impl Manager {
         }
         let mut pixels = Vec::new();
         let (full, screen) = (self.wm.desk.full_screen(), Rect::new(0, 0, self.wm.desk.cols, self.wm.desk.rows));
+        let whole = self.wm.whole().and_then(|(id, s)| self.screens.0.get(s).map(|s| (id, (s.width as usize, s.height as usize))));
+        let mut asks = Vec::new();
         for live in self.lives.iter_mut() {
+            // The screens a program may name, and its ask for one's whole raster (window.wit 2.1, 100005-KRN-0413).
+            if live.screens != self.screens.2 { live.surface.set_screens(&self.screens.0, self.screens.1); live.screens = self.screens.2; }
+            let (ask, count) = live.surface.whole_ask();
+            if count != live.asks { live.asks = count; asks.push((live.id, ask)); }
             let changes = live.surface.changes();
             let Some(index) = self.wm.desk.index(live.id) else { continue };
             let win = &mut self.wm.desk.windows[index];
@@ -372,9 +461,14 @@ impl Manager {
                 if win.title.is_empty() { mind::println!("[WM] TITLE {} \"{}\"", live.id, name); }
                 win.title = name; dirty = true;
             }
-            // A window draws at the size of its frame's inside (issue u009), or of the screen when full (211-APP-0014).
+            // A window draws at the size of its frame's inside (issue u009), or of the screen when full (211-APP-0014), or
+            // at its whole screen's raster (100005-APP-0213).
             let inner = if full == Some(live.id) { screen } else { win.rect.inner() };
-            let wanted = match win.content { Content::Text => (inner.w, inner.h), Content::Pixels => (inner.w * 8, inner.h * 16) };
+            let wanted = match (whole.filter(|w| w.0 == live.id), win.content) {
+                (Some((_, raster)), _) => raster,
+                (None, Content::Text) => (inner.w, inner.h),
+                (None, Content::Pixels) => (inner.w * 8, inner.h * 16),
+            };
             if wanted != live.surface.size() && live.asked != Some(wanted) && inner.w > 0 && inner.h > 0 {
                 live.surface.ask_size(wanted.0, wanted.1);
                 live.asked = Some(wanted);
@@ -390,6 +484,28 @@ impl Manager {
             self.saved.push((w.id, w.rect, z));
         }
         self.saved.retain(|&(id, ..)| self.lives.iter().any(|l| l.id == id));
+        // An ask asks the user on that screen, or is granted at once to a program on the owner's list; its end, or 0, closes
+        // the question or gives the screen back.
+        for (id, ask) in asks {
+            match ask {
+                Some(screen) => {
+                    let program = if self.wm.background.whole.is_empty() { None } else { self.wm.desk.get(id).and_then(|w| task_name(w.owner)) };
+                    match self.wm.ask_whole(id, screen, program.as_deref()) {
+                        Ok(false) => { mind::println!("[WM] WHOLE {} ASKED, SCREEN {}", id, screen); mind::println!("[WM] {}", self.wm.status()); }
+                        Ok(true) => {}
+                        Err(why) => mind::println!("[WM] WHOLE {} NOT ASKED: {}", id, why),
+                    }
+                }
+                None => self.wm.drop_whole(id),
+            }
+            dirty = true;
+        }
+        // The keys for a field of the window in front (window.wit 2.1, 100005-KRN-0412).
+        let front = self.wm.desk.focus().filter(|&id| self.live(id).is_some_and(|l| l.surface.wants_text()));
+        if self.wm.text_wanted(front) {
+            mind::println!("[WM] TEXT {}", front.map_or(String::from("WANTED BY NONE"), |id| format!("WANTED BY {}", id)));
+            dirty = true;
+        }
         (dirty, pixels)
     }
 
@@ -420,22 +536,117 @@ impl Manager {
     }
 
     fn close(&mut self, id: u32) {
-        if let Some(live) = self.live(id) {
+        if let Some(live) = self.lives.iter_mut().find(|l| l.id == id) {
+            live.closing = Closing::Told;
             live.surface.set_state(STATE_CLOSE);
             live.wake();
-            let name = self.wm.desk.get(id).map_or(String::new(), |w| w.title.clone());
             mind::println!("[WM] CLOSE {}", id);
-            self.wm.notice = Some(format!("Closing \"{}\": its program is asked to end", name));
+            self.wm.notice = Some(closes(&self.name(id)));
         }
     }
+    fn name(&self, id: u32) -> String { self.wm.desk.get(id).map_or(String::new(), |w| w.title.clone()) }
+    // The status line no longer says that window `id` is being closed.
+    fn unsay(&mut self, id: u32) {
+        let name = self.name(id);
+        if self.wm.notice.as_ref().is_some_and(|said| *said == closes(&name) || *said == asks(&name)) { self.wm.notice = None; }
+    }
 
-    // Alt+X: every program is asked to end; those still running after 3 s are named.
-    fn close_all(&mut self) {
-        let asked = api::close_all(BROKER).ok().and_then(Result::ok).unwrap_or(0);
-        mind::println!("[WM] CLOSE ALL: {} WINDOWS", asked);
-        let start = mind::time::uptime_ms();
-        while mind::time::uptime_ms() - start < 3000 && !self.lives.is_empty() { mind::time::sleep(100); self.sync(); }
+    // What the programs answer to a close (000-APP-0323): the window of one that asks its user comes to the front. Returns
+    // whether there is something to draw.
+    fn answers(&mut self) -> bool {
+        let (now, desk) = (mind::time::uptime_ms(), &self.wm.desk);
+        let turns: Vec<(u32, Turn)> = self.lives.iter_mut().filter(|l| l.closing != Closing::No).filter_map(|l| {
+            let runs = desk.get(l.id).is_some_and(|w| mind::process::alive(w.owner));
+            l.closing.step(l.surface.state(), now, runs).map(|turn| (l.id, turn))
+        }).collect();
+        for &(id, turn) in &turns {
+            mind::println!("[WM] {} {}", if turn == Turn::Asks { "ASKS" } else { "STAYS" }, id);
+            self.unsay(id);
+            // Whoever stays, the user stays with it.
+            if turn == Turn::Stays { self.leaving = None; continue; }
+            self.wm.desk.raise(id);
+            self.wm.notice = Some(asks(&self.name(id)));
+        }
+        !turns.is_empty()
+    }
+    fn asking(&self) -> usize { self.lives.iter().filter(|l| l.closing == Closing::Asks).count() }
+
+    // Alt+X: every program is asked to end. False: some ask their user first, and wm goes once they have ended, or when it is
+    // pressed again; those still running then, or after 3 s, are named.
+    fn close_all(&mut self) -> bool {
+        if self.leaving.is_none() {
+            let asked = api::close_all(BROKER).ok().and_then(Result::ok).unwrap_or(0);
+            mind::println!("[WM] CLOSE ALL: {} WINDOWS", asked);
+            for live in self.lives.iter_mut() { live.closing = Closing::Told; }
+            let start = mind::time::uptime_ms();
+            while mind::time::uptime_ms() - start < 3000 && self.lives.iter().any(|l| l.closing != Closing::Asks) { mind::time::sleep(100); self.sync(); self.answers(); }
+            self.leaving = Some(0);
+            if !self.leaves() { return false; }
+        }
         for live in &self.lives { mind::println!("[WM] STILL RUNNING: WINDOW {} PID {}", live.id, self.wm.desk.get(live.id).map_or(0, |w| w.owner)); }
+        true
+    }
+    // Whether no program asks any more after Alt+X; how many do is said each time it is another number.
+    fn leaves(&mut self) -> bool {
+        let (Some(said), asking) = (self.leaving, self.asking()) else { return false };
+        if asking > 0 && asking != said {
+            self.leaving = Some(asking);
+            mind::println!("[WM] LEAVING: {} ASK", asking);
+            self.wm.notice = Some(format!("{} before {} closed; Alt+X again leaves now and keeps {} hidden", if asking == 1 { String::from("A program asks") } else { format!("{} programs ask", asking) },
+                                          if asking == 1 { "it is" } else { "they are" }, if asking == 1 { "it" } else { "them" }));
+        }
+        asking == 0
+    }
+}
+
+// Copies a pixel window at 1:1 over all of its whole screen's raster `r` (100005-APP-0213), the cells' rounding left
+// out: the content's top left at the raster's, black where the content is smaller.
+fn blit_whole(screen: &Screen, r: Px, surface: &Surface) {
+    let Some((Kind::Pixels, width, height)) = surface.check() else { return };
+    let pixels = surface.content() as *const u32;
+    let (x0, y0, w, h) = r;
+    for y in 0..h {
+        for x in 0..w {
+            // Inside the size the header had when it was checked: within the surface's memory.
+            let color = if x < width && y < height { unsafe { core::ptr::read_volatile(pixels.add(y * width + x)) } } else { 0 };
+            screen.pixel(x0 + x, y0 + y, color);
+        }
+    }
+}
+
+// Screen `s`'s raster in the pixels wm draws: its place on a lent desk, else wm's own screen, the first alone.
+fn raster_at(lent: Option<&Lent>, own: (usize, usize), s: usize) -> Option<Px> {
+    match lent { Some(l) => l.screens.get(s).copied(), None => (s == 0).then_some((0, 0, own.0, own.1)) }
+}
+
+// A pointer event for window `id`'s program at cell (x, y) of its content: a pixel window gets the pixel of its content
+// under the pointer (`pixel`, the desk's), a text window the cell (205-KRN-0394); a program with a whole screen the
+// pixel of its raster at 1:1 (100005-APP-0213). Logged where `log`.
+#[allow(clippy::too_many_arguments)]
+fn to_program(manager: &Manager, lent: Option<&Lent>, own: (usize, usize), (px, py): (usize, usize), (x0, y0): (usize, usize), cell: (usize, usize),
+              (id, x, y, buttons, wheel, across): (u32, usize, usize, u8, i32, i32), log: bool) {
+    let pixels = manager.wm.desk.get(id).is_some_and(|w| w.content == Content::Pixels);
+    let at = (px.saturating_sub(x0), py.saturating_sub(y0));
+    let whole = manager.wm.whole().filter(|w| w.0 == id).and_then(|(_, s)| raster_at(lent, own, s));
+    let (x, y) = match whole {
+        Some((rx, ry, rw, rh)) => (px.clamp(rx, rx + rw.max(1) - 1) - rx, py.clamp(ry, ry + rh.max(1) - 1) - ry),
+        None if pixels => wm::desk::content_pixel(at, cell, manager.wm.desk.content(id)),
+        None => (x, y),
+    };
+    manager.pointer(id, mind::window::pointer_at(buttons, x, y, wheel, across));
+    let pixel = if pixels { format!(" PIXEL, THE POINTER AT {},{} OF THE GRID", at.0, at.1) } else { String::new() };
+    if log { mind::println!("[WM] POINTER {} AT {},{}{} BUTTONS={} WHEEL={} ACROSS={}", id, x, y, pixel, buttons, wheel, across); }
+}
+
+// The screens a program may name (window.wit 2.1), the first first: a lent desk's, else wm's own screen under the
+// first's name; no rotation until display.wit says a screen's (100005-KRN-0385).
+fn named_screens(lent: Option<&Lent>, seen: Option<&display::Desk>, own: (usize, usize)) -> Vec<mind::window::Screen> {
+    match lent {
+        Some(l) => l.names.iter().zip(&l.screens).map(|(name, &(_, _, w, h))| mind::window::Screen::new(name, w, h, 0)).collect(),
+        None => {
+            let name = seen.and_then(|d| d.screens.as_slice().iter().find(|s| s.first)).map_or("screen", |s| s.name.as_str());
+            vec![mind::window::Screen::new(name, own.0, own.1, 0)]
+        }
     }
 }
 
@@ -505,6 +716,14 @@ fn read_config() -> Config {
     }
 }
 
+// Touch mode as `touch` decides it on a native panel of `native` pixels, logged (100005-APP-0197).
+fn touch_line(config: &Config, native: (usize, usize)) -> bool {
+    let on = wm::launcher::touch_on(config.touch, native);
+    let how = wm::launcher::TOUCHES.iter().find(|t| t.1 == config.touch).map_or("auto", |t| t.0);
+    mind::println!("[WM] TOUCH {} ({}, THE PANEL {}X{})", if on { "ON" } else { "OFF" }, how.to_uppercase(), native.0, native.1);
+    on
+}
+
 // The background's configuration into data/wm.conf, for the next wm too (000-APP-0048).
 fn save(config: &Config) -> bool {
     let text = config.format();
@@ -558,31 +777,59 @@ fn net_frames(ask_shell: bool, slow: &mut bool) -> Result<(u64, u64, &'static st
     }
 }
 
+// The name the kernel's task list gives task `pid`, through sysmon: the owner's list of programs given a whole screen
+// names them by it, never by a window's title (100005-APP-0213).
+fn task_name(pid: u64) -> Option<String> {
+    let mut start = 0;
+    loop {
+        let list = mind::idl::sysinfo::tasks(Endpoint::SYSINFO, start).ok()?.ok()?;
+        let tasks = list.as_slice();
+        if let Some(task) = tasks.iter().find(|t| t.pid == pid) { return Some(String::from(task.name.as_str())); }
+        if tasks.len() < 40 { return None; }
+        start += tasks.len() as u32;
+    }
+}
+
 fn cpu_times() -> Option<(u64, u64)> {
     let list = mind::idl::sysinfo::cpus(Endpoint::SYSINFO, 0).ok()?.ok()?;
     Some(list.as_slice().iter().filter(|c| c.online).fold((0, 0), |(busy, idle), c| (busy + c.busy_ns, idle + c.idle_ns)))
 }
 
-// The background's pixels in the cells `cells` (indices in a grid `cols` wide, of `cell` pixels, in order): neighbours
-// in a row as one rectangle, filled by runs of one colour (000-APP-0091). How many cells it painted.
+// The background's pixels in the cells `cells` (indices in a grid `cols` wide and `count` cells large, of `cell`
+// pixels, in order): neighbours in a row as one rectangle, filled by runs of one colour (000-APP-0091). A reef's cell
+// that `shown` holds as it is now is kept (000-APP-0188). How many cells it painted, and how many it kept.
 // On a lent desk, each cell painted is in `damage` (177-APP-0094).
-fn paint(screen: &Screen, origin: (usize, usize), cell: (usize, usize), cols: usize, cells: impl Iterator<Item = usize>, backdrop: &Backdrop, damage: &mut Damage) -> usize {
+#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)]
+fn paint(screen: &Screen, rows: &Pixels, origin: (usize, usize), cell: (usize, usize), cols: usize, count: usize, cells: impl Iterator<Item = usize>, backdrop: &Backdrop,
+         damage: &mut Damage, shown: &mut Drawn<wm::aquarium::Cell>) -> (usize, usize) {
     let mut fill = |x: usize, y: usize, w: usize, h: usize, colour: u32| screen.fill(x, y, w, h, colour);
-    let (mut painted, mut run): (usize, Option<(usize, usize)>) = (0, None); // the run of cells: its first and its length
+    let (mut painted, mut kept, mut run): (usize, usize, Option<(usize, usize)>) = (0, 0, None); // the run of cells: its first and its length
     let mut flush = |run: (usize, usize)| {
         let (first, length) = run;
         backdrop.blocks(origin.0 + first % cols * cell.0, origin.1 + first / cols * cell.1, length * cell.0, cell.1, &mut fill);
     };
     for index in cells {
+        // The reef's cell as drawn last time stays; under the information it is drawn each time.
+        let reef = backdrop.cell(index % cols, index / cols);
+        let over = backdrop.over(index % cols, index / cols);
+        if !shown.draw(index, count, reef.filter(|_| !over)) {
+            kept += 1;
+            if let Some(done) = run.take() { flush(done); }
+            continue;
+        }
         painted += 1;
         damage.cell(index, cols, origin, cell);
         // The reef's glyph in its cell (000-APP-0171), the information's pixels over it where they are drawn; the frame's
         // pixels elsewhere.
-        if let Some(c) = backdrop.cell(index % cols, index / cols) {
+        if let Some(c) = reef {
             if let Some(done) = run.take() { flush(done); }
             let (x, y) = (origin.0 + index % cols * cell.0, origin.1 + index / cols * cell.1);
-            screen.glyph_cell(x, y, cell.0, cell.1, c.ch as char, c.fg, Some(c.bg));
-            if backdrop.over(index % cols, index / cols) {
+            // a cell of the 8 × 16 font a row at a time (000-APP-0188); any other, or one off the edge, a pixel at a time
+            if cell != (8, 16) || !rows.glyph(x, y, mind::font16::glyph(c.ch as char), c.fg, c.bg) {
+                screen.glyph_cell(x, y, cell.0, cell.1, c.ch as char, c.fg, Some(c.bg));
+            }
+            if over {
                 backdrop.blocks(x, y, cell.0, cell.1, &mut |x, y, w, h, colour| if colour != CLEAR { screen.fill(x, y, w, h, colour) });
             }
             continue;
@@ -594,7 +841,7 @@ fn paint(screen: &Screen, origin: (usize, usize), cell: (usize, usize), cols: us
         };
     }
     if let Some(done) = run { flush(done); }
-    painted
+    (painted, kept)
 }
 
 // wm's cells as the aquarium draws on them (000-APP-0171), then its start in the log, and what stands in when its memory
@@ -644,8 +891,19 @@ fn fish_lines(backdrop: &mut Backdrop, manager: &mut Wm) {
         mind::println!("[WM] AQUARIUM SHOWCASE: {}", name);
     }
     if let Some(mind) = scene.mind_news() { mind::println!("[WM] AQUARIUM INTELLIGENCE {}", mind_line(mind, &scene.brain)); }
-    manager.fish = scene.world().tags();
-    if let Mode::Settings(settings) = &mut manager.mode { settings.fish.clone_from(&manager.fish); }
+    // The tilt (100005-APP-0206): its state when it changed, and each shrimp its fish or camera ate.
+    let (state, caught) = scene.tilt_news();
+    let steer = scene.settings.steer.name().to_uppercase();
+    match state {
+        Some(wm::aquarium::TiltState::Off) => mind::println!("[WM] AQUARIUM STEER OFF: THE FISH AND THE CAMERA SWIM BY THEMSELVES"),
+        Some(wm::aquarium::TiltState::NoSensor) => mind::println!("[WM] AQUARIUM STEER {}: NO TILT SENSOR, DISPLAY.WIT GIVES WM NO GRAVITY YET; NOTHING IS STEERED", steer),
+        Some(wm::aquarium::TiltState::Steering) => mind::println!("[WM] AQUARIUM STEER {}: THE TILT STEERS THE FISH FOLLOWED IN FISH-EYE AND THE CAMERA IN TRAVEL", steer),
+        Some(wm::aquarium::TiltState::Quiet) => mind::println!("[WM] AQUARIUM STEER {}: NO TILT READING FOR 1 S; LEVEL", steer),
+        None => {}
+    }
+    if let Some(n) = caught { mind::println!("[WM] AQUARIUM SHRIMP EATEN: {}", n); }
+    (manager.fish, manager.tilt) = (scene.world().tags(), scene.sensed());
+    if let Mode::Settings(settings) = &mut manager.mode { (settings.fish, settings.tilt) = (manager.fish.clone(), manager.tilt); }
 }
 
 // The fish's intelligence as the log says it, at the start and when it changed (000-APP-0174): `OFF: THE FISH STEER BY
@@ -668,10 +926,11 @@ fn mind_line(mind: wm::aquarium::Mind, chosen: &wm::aquarium::brain::Brain) -> S
 #[derive(Default)]
 struct FrameTimes { frames: usize, total_ms: usize, worst_ms: usize, since: usize, logged: bool }
 impl FrameTimes {
-    fn add(&mut self, ms: usize, now: usize, backdrop: &Backdrop, free: Option<u64>) {
+    // Whether it logged.
+    fn add(&mut self, ms: usize, now: usize, backdrop: &Backdrop, free: Option<u64>) -> bool {
         if self.frames == 0 { self.since = now; }
         (self.frames, self.total_ms, self.worst_ms) = (self.frames + 1, self.total_ms + ms, self.worst_ms.max(ms));
-        if self.logged && now < self.since + 60_000 { return; }
+        if self.logged && now < self.since + 60_000 { return false; }
         mind::println!("[WM] BACKGROUND FRAME {} MS ON AVERAGE, {} MS AT MOST, {} FRAMES IN {} S ({}X{} BLOCKS OF {} PX)", self.total_ms / self.frames, self.worst_ms,
                        self.frames, (now - self.since) / 1000, backdrop.width, backdrop.height, backdrop.unit);
         if let Some(scene) = backdrop.scene.as_ref() {
@@ -686,6 +945,7 @@ impl FrameTimes {
             }
         }
         *self = FrameTimes { logged: true, ..FrameTimes::default() };
+        true
     }
 }
 
@@ -743,6 +1003,60 @@ fn draw_pointer(screen: &Screen, x: usize, y: usize, size: (usize, usize), colou
     }
 }
 
+// The pointer alone moved to `to` (215-PRT-0018): the pixels it covered put back, those it now covers kept, it drawn
+// there; false when it is not shown or did not move.
+fn move_pointer(screen: &Screen, shown: &mut Option<(usize, usize, (usize, usize))>, under: &mut Vec<u32>, to: (usize, usize), colour: usize, damage: &mut Damage) -> bool {
+    let Some((sx, sy, size)) = shown.as_mut() else { return false };
+    if (*sx, *sy) == to { return false; }
+    put_under(screen, *sx, *sy, *size, under);
+    damage.add((*sx, *sy, size.0, size.1));
+    (*sx, *sy) = to;
+    *under = save_under(screen, to.0, to.1, *size);
+    draw_pointer(screen, to.0, to.1, *size, colour);
+    damage.add((to.0, to.1, size.0, size.1));
+    true
+}
+
+// What was drawn shown on a lent desk's screens; a desk refused for good gives way to wm's own screen.
+fn present(lent: &mut Option<Lent>, damage: &mut Damage, rebuild: &mut bool, refused: &mut Option<u32>) {
+    let Some(l) = lent.as_mut() else { return };
+    match show_desk(l, damage, mind::time::uptime_ms()) {
+        Shown::Done => {}
+        Shown::Relay => { mind::println!("[WM] DESK STALE: THE SCREENS CHANGED, LAID OUT AGAIN"); *rebuild = true; }
+        Shown::Refused(why) => {
+            mind::println!("[WM] DESK {}: THE FIRST SCREEN ALONE UNTIL THE SCREENS CHANGE", why);
+            *refused = Some(l.generation);
+            *rebuild = true;
+        }
+    }
+}
+
+// Between a frame's parts (205-APP-0193): the input that came kept for the loop's next pass, and a move drawn at once,
+// its stages in the trace; a batch that moved nothing waits for the next pass's frame and is counted there.
+struct Between<'a> { held: &'a mut wm::bands::Held<(Input, Option<(usize, usize)>)>, stamps: &'a mut wm::latency::Stamps, latency: &'a mut wm::latency::Latency }
+
+impl Between<'_> {
+    #[allow(clippy::too_many_arguments)]
+    fn poll(&mut self, screen: &Screen, shown: &mut Option<(usize, usize, (usize, usize))>, under: &mut Vec<u32>, (px, py): (&mut usize, &mut usize), origin: (usize, usize),
+            visible: bool, colour: usize, damage: &mut Damage, lent: &mut Option<Lent>, rebuild: &mut bool, refused: &mut Option<u32>) {
+        let polled = mind::time::monotonic_ns();
+        // Each with the pointer's pixel as it was read, for a pixel window's click (205-KRN-0394).
+        let n = self.held.take(|| mind::input::read_input().map(|input| (input, mind::input::pointer_pixel()))) as u32;
+        let read = mind::time::monotonic_ns();
+        let waiting = self.stamps.waiting(polled);
+        if self.held.room() { self.stamps.read(read); }
+        if n == 0 { return; }
+        if let Some((gx, gy)) = mind::input::pointer_pixel() { (*px, *py) = (origin.0 + gx, origin.1 + gy); }
+        if visible && move_pointer(screen, shown, under, (*px, *py), colour, damage) {
+            present(lent, damage, rebuild, refused);
+            self.latency.add(wm::latency::Pass { waiting, to_frame: 0, frame: mind::time::monotonic_ns().saturating_sub(read), events: n, background: true });
+        } else {
+            self.held.since = self.held.since.or(Some(polled));
+            self.held.counted += n;
+        }
+    }
+}
+
 // The desk wm draws for the compositor to show across the screens (177-APP-0094, display.wit 1.7): its memory, the
 // generation and the screens it was laid for (in pixels, the first first, with their names), whether the compositor
 // took it, and when to offer it again after a refusal.
@@ -764,6 +1078,8 @@ impl Lent {
     }
     // Its pixels as a screen: `size`, the stride its width.
     fn screen(&self) -> Screen { unsafe { Screen::at(self.pages.address() as *mut u32, self.size.0, self.size.1, self.size.0) } }
+    // The same pixels for cells drawn a row at a time.
+    fn pixels(&self) -> Pixels { unsafe { Pixels::at(self.pages.address() as *mut u32, self.size.0, self.size.1, self.size.0) } }
     // The first screen's rectangle on it.
     fn first(&self) -> Px { self.screens.first().copied().unwrap_or((0, 0, self.size.0, self.size.1)) }
     // `3286X1080, GENERATION 4: boot 1920X1080 AT 1366,0; HDMI-A-1 1366X768 AT 0,0`
@@ -935,6 +1251,8 @@ fn main(info: &'static BootInfo) {
     let mut lent = seen.as_ref().filter(|d| config.desk.lends(d.screens.len())).and_then(Lent::new);
     mind::println!("[WM] {}", desk_said(seen.as_ref(), lent.as_ref(), config.desk));
     let mut screen = lent.as_ref().map_or(own, Lent::screen);
+    let own_rows = unsafe { Pixels::at(info.fb_ptr, info.width, info.height, info.stride) };
+    let mut row_pixels = lent.as_ref().map_or(own_rows, Lent::pixels);
     // The first screen's pixels, for the scale and Settings.
     let mut pixels = lent.as_ref().map_or((own.width, own.height), |l| { let f = l.first(); (f.2, f.3) });
     // The scale as data/wm.conf says, or auto for this screen (000-APP-0061).
@@ -947,10 +1265,14 @@ fn main(info: &'static BootInfo) {
     // The aquarium's seed when wm.conf says `random`: a new reef at each start, logged (000-APP-0171).
     backdrop.seed = mind::random::u64().unwrap_or_else(|| mind::time::uptime_ms() as u64) as u32;
     let problem = place_reef(&mut backdrop, &term, cell).or(problem);
-    let mut manager = Manager { wm: Wm::new(term.cols(), term.rows()), lives: Vec::new(), generation: u64::MAX, saved: Vec::new(), recordings: Vec::new() };
+    let mut manager = Manager { wm: Wm::new(term.cols(), term.rows()), lives: Vec::new(), generation: u64::MAX, saved: Vec::new(), recordings: Vec::new(), screens: (Vec::new(), 0, 0), unset: Vec::new(), leaving: None };
     fish_lines(&mut backdrop, &mut manager.wm);
     manager.wm.modes = screen_modes(info);
+    // The safe area from data/wm.conf (100005-APP-0198); the board's comes with display.wit 1.8's `safe-area`, not read yet.
+    manager.wm.safe = backdrop.config.safe_edges(None);
+    if let Some([t, r, b, l, radius]) = manager.wm.safe { mind::println!("[WM] SAFE AREA {} {} {} {} PX, CORNERS {} PX", t, r, b, l, radius); }
     manager.wm.relayout(layout_of(lent.as_ref(), &term, cell, (x0, y0)), scale);
+    manager.set_desk(named_screens(lent.as_ref(), seen.as_ref(), (own.width, own.height)), seen.as_ref().map_or(0, |d| d.generation));
     (manager.wm.pixels, manager.wm.scale, backdrop.zoom) = (pixels, scale, scale as usize);
     mind::println!("[WM] SCALE {}%{}: CELLS OF {}X{} PIXELS ON {}X{}", scale, if backdrop.config.scale.is_none() { " (AUTO)" } else { "" }, cell.0, cell.1, pixels.0, pixels.1);
     mind::println!("{}", pointer_line(&backdrop.config, scale));
@@ -958,6 +1280,11 @@ fn main(info: &'static BootInfo) {
     manager.wm.desk.background = backdrop.shown();
     manager.wm.background = backdrop.config.clone();
     mind::println!("[WM] BACKGROUND {}", backdrop.config.format().lines().filter(|l| !l.starts_with('#')).collect::<Vec<_>>().join("; "));
+    // Touch mode from the screen's own panel, unturned (100005-APP-0197): BootInfo's even on a turned desk.
+    manager.wm.native = (info.width, info.height);
+    manager.wm.touch = touch_line(&backdrop.config, manager.wm.native);
+    // Whether the status line said that the shortcuts last for this session only (100005-APP-0203).
+    let mut pins_warned = false;
     // The Run window's lines from the last wm (000-APP-0154).
     if let Ok(file) = mind::fs::File::open(wm::desk::RUNS_FILE) {
         let mut text = vec![0u8; file.size().min(wm::desk::RUNS * 260 + 128)];
@@ -970,6 +1297,10 @@ fn main(info: &'static BootInfo) {
     let mut last_pattern = mind::time::uptime_ms();
     let mut frame_times = FrameTimes::default();
     let mut tally = run.as_ref().map(|r| wm::reefrun::Tally::new(r, mind::time::uptime_ms() as usize));
+    // What the background's frames spend their time on, and the reef's cells as last drawn (000-APP-0188).
+    let started = mind::time::monotonic_ns();
+    let mut spans = Spans { minute: Phases::new(started), part: tally.as_ref().map(|_| Phases::new(started)), all: tally.as_ref().map(|_| Phases::new(started)) };
+    let mut reef_shown = Drawn::default();
     let mut next_clock = 0usize; // when Settings' date page reads the clock again
     let mut next_country = 0usize; // when Settings' network page reads the station's country again
     let mut next_sound = 0usize; // when its sound page reads the levels again
@@ -1007,12 +1338,19 @@ fn main(info: &'static BootInfo) {
     let args = if run.is_some() { "" } else { mind::process::args_str().trim() };
     let commands: Vec<&str> = if args.contains(',') { args.split(',').map(str::trim).filter(|c| !c.is_empty()).collect() } else { args.split_whitespace().collect() };
     for command in commands {
+        // A program that asks for what only the shell lends starts in its window, as from the menu.
+        if let Some(text) = through_shell(command) { manager.wm.notice = Some(text); continue; }
         let result = launch(command, None);
         if let Err(error) = &result { mind::println!("[WM] {}", error); }
         manager.wm.notice = Some(result.map_or_else(|e| e, |s| s.message));
     }
-    let mut programs = Some(Programs::new());
-    manager.wm.programs = vec![menu::Item::note("Looking for programs…", "wm is still reading the programs on the boot disk: open the menu again in a moment")];
+    // A reef run reads no programs for the menu: their files, read between frames, would be in its frames' time
+    // (000-APP-0188).
+    let mut programs = run.is_none().then(Programs::new);
+    // When the last input came, in ms of uptime: the catalogue is read only after a quiet while (205-APP-0193).
+    let mut input_ms = 0usize;
+    manager.wm.programs = vec![if run.is_some() { menu::Item::note("A run of the aquarium", "wm reef measures the aquarium alone: no programs are read for the menu") }
+                               else { menu::Item::note("Looking for programs…", "wm is still reading the programs on the boot disk: open the menu again in a moment") }];
     manager.wm.shell = holds(SLOT_SHELL);
     manager.wm.lister = list_dir;
     if holds(SLOT_SHELL) { manager.wm.programs = menu::with_shell(core::mem::take(&mut manager.wm.programs)); }
@@ -1020,6 +1358,8 @@ fn main(info: &'static BootInfo) {
     // The pointer's pixel on the screen: mind::input follows a mouse's movement or a tablet's position (issue 161).
     let middle = |lent: Option<&Lent>, screen: &Screen| lent.map_or((screen.width / 2, screen.height / 2), |l| { let f = l.first(); (f.0 + f.2 / 2, f.1 + f.3 / 2) });
     let (mut px, mut py) = middle(lent.as_ref(), &screen);
+    // The pixel a finger wm holds back came down on (100005-APP-0197 item 4): its owed events go there.
+    let mut finger_px = (px, py);
     // What each frame changed on the lent desk, the grid as it was last drawn there and its cursor; when the screens are
     // read again; whether to lay the desk out anew, and the generation the compositor refused a desk of (177-APP-0094).
     let mut damage = Damage::new(lent.as_ref().map_or(&[][..], |l| &l.screens[..]));
@@ -1029,6 +1369,10 @@ fn main(info: &'static BootInfo) {
     let mut shown_pointer: Option<(usize, usize, (usize, usize))> = None;
     let mut under: Vec<u32> = Vec::new();
     let mut moves = Moves::default();
+    // Where an input's time goes, a minute at a time (205-APP-0193).
+    let (mut latency, mut stamps) = (wm::latency::Latency::new(started), wm::latency::Stamps::default());
+    // Input read between a frame's bands, for the next pass (205-APP-0193).
+    let mut held: wm::bands::Held<(Input, Option<(usize, usize)>)> = wm::bands::Held::default();
     let (mut free, mut total): (Option<u64>, Option<u64>) = (None, None); // the free memory the background shows
     // The frames as last read, and the traffic's line made from the two last samples (000-APP-0049); until when the
     // shell is not asked again after it did not answer in time (000-APP-0096).
@@ -1050,6 +1394,8 @@ fn main(info: &'static BootInfo) {
     loop {
         let mut relayout = first;
         let mut busy = false;
+        // A whole screen's window whose new frame this pass hands on (window.wit 2.1).
+        let mut handed = None;
         first = false;
         // The screens laid out anew, or wm's scale changed (177-APP-0094): a desk of the new generation (or none, or the
         // same at another scale), the grid, the windows and the background over it, everything drawn again.
@@ -1067,6 +1413,7 @@ fn main(info: &'static BootInfo) {
             seen = now_desk;
             let size = (screen.width, screen.height);
             screen = lent.as_ref().map_or(own, Lent::screen);
+            row_pixels = lent.as_ref().map_or(own_rows, Lent::pixels);
             pixels = lent.as_ref().map_or((own.width, own.height), |l| { let f = l.first(); (f.2, f.3) });
             let wanted = wm::scale::resolve(backdrop.config.scale, pixels);
             if let Some(grid) = Terminal::scaled(screen, wm::scale::cell(wanted)) {
@@ -1075,6 +1422,7 @@ fn main(info: &'static BootInfo) {
                 if let Some((_, gx, gy)) = term.screen() { (x0, y0) = (gx, gy); }
                 manager.wm.relayout(layout_of(lent.as_ref(), &term, cell, (x0, y0)), scale);
                 manager.wm.set_screens(lent.as_ref().map_or_else(Vec::new, Lent::named));
+                manager.set_desk(named_screens(lent.as_ref(), seen.as_ref(), (own.width, own.height)), seen.as_ref().map_or(0, |d| d.generation));
                 manager.wm.pixels = pixels;
                 // The background over the new desk, or at the new scale.
                 if (screen.width, screen.height) != size {
@@ -1090,6 +1438,7 @@ fn main(info: &'static BootInfo) {
                 if let Some(problem) = place_reef(&mut backdrop, &term, cell) { mind::println!("[WM] {}", problem); manager.wm.notice = Some(problem); }
                 manager.wm.desk.background = backdrop.shown();
                 (shown_background, shown_pointer) = (Vec::new(), None);
+                reef_shown.forget();
                 (px, py) = middle(lent.as_ref(), &screen);
                 screen.clear(0);
                 (next_pattern, next_info) = (0, 0);
@@ -1107,8 +1456,19 @@ fn main(info: &'static BootInfo) {
             let front = if matches!(manager.wm.mode, Mode::Normal) { manager.wm.desk.focused().map_or(0, |w| w.owner) } else { 0 };
             if clip_front != Some(front) && mind::clipboard::front(clip, front).is_ok() { clip_front = Some(front); }
         }
-        while let Some(input) = mind::input::read_input() {
-            busy = true;
+        // A finger held still in the launcher or on a shortcut becomes a hold (100005-APP-0197, 100005-APP-0203).
+        manager.wm.now = mind::time::uptime_ms();
+        if manager.wm.tick() { relayout = true; }
+        let reading = mind::time::monotonic_ns();
+        // Input read between the last frame's bands first, in its order, then what came since (205-APP-0193).
+        let mut events = core::mem::take(&mut held.counted);
+        let waited_held = held.since.take().map_or(0, |t| reading.saturating_sub(t));
+        loop {
+            let (input, pixel) = match held.pop() {
+                Some(kept) => kept,
+                None => match mind::input::read_input() { Some(input) => { events = events.saturating_add(1); (input, mind::input::pointer_pixel()) } None => break },
+            };
+            (busy, input_ms) = (true, mind::time::uptime_ms());
             // A move alone may be drawn alone (215-PRT-0018); anything else lays the desk out again.
             let moving = matches!(input, Input::Pointer(p) if p.buttons == buttons && p.wheel == 0 && p.across == 0);
             if !moving { relayout = true; }
@@ -1126,13 +1486,19 @@ fn main(info: &'static BootInfo) {
                     // Screens of different sizes leave parts of the desk on none: a move that ends there is put back on
                     // the nearest pixel of a screen (177-APP-0094, 177-KRN-0347).
                     let off = lent.as_ref().filter(|l| l.screens.len() > 1).zip(mind::input::pointer_pixel());
-                    if let Some((gx, gy)) = off.and_then(|(l, (gx, gy))| wm::screens::put_back(&placed_of(l, (x0, y0)), gx, gy)) {
+                    let put = off.and_then(|(l, (gx, gy))| wm::screens::put_back(&placed_of(l, (x0, y0)), gx, gy));
+                    if let Some((gx, gy)) = put {
                         mind::input::pointer_to(gx, gy);
                         (p.x, p.y) = mind::input::pointer_cell().unwrap_or((p.x, p.y));
                     }
-                    if let Some((gx, gy)) = mind::input::pointer_pixel() { (px, py) = (x0 + gx, y0 + gy); }
+                    // Where it was put back, or the pixel as this event left it: one kept between bands was read before
+                    // the newer ones (205-KRN-0394).
+                    if let Some((gx, gy)) = put.or(pixel) { (px, py) = (x0 + gx, y0 + gy); }
                     manager.wm.now = mind::time::uptime_ms(); // for a double click on a title (211-APP-0046)
-                    manager.wm.pointer_scroll(p.x, p.y, p.buttons, p.wheel, p.across)
+                    let had = manager.wm.finger_down();
+                    let action = manager.wm.pointer_scroll(p.x, p.y, p.buttons, p.wheel, p.across);
+                    if !had && manager.wm.finger_down() { finger_px = (px, py); }
+                    action
                 }
             };
             // Keys, clicks and the wheel are logged; moves of the mouse are not (a drag is logged when it ends).
@@ -1149,8 +1515,23 @@ fn main(info: &'static BootInfo) {
                 let kept = mind::fs::File::create(wm::desk::RUNS_FILE).and_then(|mut file| file.write_at(0, text.as_bytes())).is_ok_and(|n| n == text.len());
                 mind::println!("[WM] RUN HISTORY: {} LINES{}", manager.wm.runs.len(), if kept { " KEPT IN data/wm-run.txt" } else { ", NOT KEPT: data/wm-run.txt CANNOT BE WRITTEN" });
             }
+            // A key of the on-screen keyboard (100005-APP-0197) goes where a keyboard's would: to wm's dialog, or to the
+            // window in front.
+            let (action, typed) = match action {
+                Action::Typed(word) => { manager.wm.notice = None; (Key::from_event(word).map_or(Action::Redraw, |key| manager.wm.key(key)), Some(word)) }
+                action => (action, None),
+            };
+            // A finger given late in touch mode (100005-APP-0197 item 4): its window's events first, where it came down.
+            for owed in core::mem::take(&mut manager.wm.owed) {
+                if let Action::Pointer { id, x, y, buttons, wheel, across } = owed { to_program(&manager, lent.as_ref(), (own.width, own.height), finger_px, (x0, y0), cell, (id, x, y, buttons, wheel, across), true); }
+            }
             match action {
-                Action::Forward => { if let Input::Key(event) = input { manager.forward(event.to_word()); } }
+                Action::Forward => match (input, typed) {
+                    (_, Some(word)) => manager.forward(word),
+                    (Input::Key(event), None) => manager.forward(event.to_word()),
+                    _ => {}
+                },
+                Action::Typed(_) => {}
                 Action::Redraw => {}
                 Action::Close(id) => manager.close(id),
                 Action::Run(command) if command == menu::SHELL && holds(SLOT_SHELL) => {
@@ -1199,8 +1580,7 @@ fn main(info: &'static BootInfo) {
                     mind::println!("[WM] DONE");
                     return;
                 }
-                Action::CloseAll => {
-                    manager.close_all();
+                Action::CloseAll => if manager.close_all() {
                     if lent.as_ref().is_some_and(|l| l.taken) { let _ = mind::idl::wire::with_timeout(DESK_MS, || display::desk_gone(DISPLAY)); }
                     mind::println!("[WM] DONE");
                     return;
@@ -1321,6 +1701,13 @@ fn main(info: &'static BootInfo) {
                     manager.wm.notice = Some(text);
                     last_sync = 0;
                 }
+                Action::Pinned(config, line) => {
+                    // The desk's shortcuts (100005-APP-0203): kept with the owner's other settings, else for this session.
+                    let saved = run.is_none() && save(&config);
+                    backdrop.config.shortcuts = config.shortcuts.clone();
+                    mind::println!("[WM] SHORTCUTS {}{}", wm::shortcuts::format(&config.shortcuts), if saved { "; SAVED" } else { "; NOT SAVED" });
+                    manager.wm.notice = Some(wm::shortcuts::said(&line, saved, &mut pins_warned));
+                }
                 Action::Settings(config) => {
                     // Settings changed the background (000-APP-0048): used at once and kept in data/wm.conf; a run of
                     // `wm reef` writes nothing there (000-APP-0180).
@@ -1331,6 +1718,10 @@ fn main(info: &'static BootInfo) {
                     fish_lines(&mut backdrop, &mut manager.wm);
                     manager.wm.background = backdrop.config.clone();
                     manager.wm.desk.background = backdrop.shown();
+                    // Touch mode turned on or off by Settings' screen page (100005-APP-0197).
+                    if wm::launcher::touch_on(backdrop.config.touch, manager.wm.native) != manager.wm.touch { manager.wm.touch = touch_line(&backdrop.config, manager.wm.native); manager.wm.sync_keyboard(); }
+                    // The safe area turned on or off by Settings' screen page (100005-APP-0198): the screens laid out again.
+                    manager.wm.set_safe(backdrop.config.safe_edges(None));
                     (next_pattern, next_info) = (0, 0);
                     mind::println!("[WM] SETTINGS {}{}", backdrop.config.format().lines().filter(|l| !l.starts_with('#')).collect::<Vec<_>>().join("; "), if saved { "; SAVED" } else { "; NOT SAVED" });
                     // A picture wm could not show, from the file's row: Settings, still open, offer the choice of another
@@ -1361,17 +1752,16 @@ fn main(info: &'static BootInfo) {
                         manager.wm.notice = Some(String::from("Settings: used for this run alone; wm reef writes nothing to data/wm.conf"));
                     }
                 }
-                Action::Pointer { id, x, y, buttons, wheel, across } => {
-                    manager.pointer(id, mind::window::pointer_at(buttons, x, y, wheel, across));
-                    if log { mind::println!("[WM] POINTER {} AT {},{} BUTTONS={} WHEEL={} ACROSS={}", id, x, y, buttons, wheel, across); }
-                }
+                Action::Pointer { id, x, y, buttons, wheel, across } => to_program(&manager, lent.as_ref(), (own.width, own.height), (px, py), (x0, y0), cell, (id, x, y, buttons, wheel, across), log),
             }
             if log { mind::println!("[WM] {}", manager.wm.status()); }
         }
-        // The menu's programs, a few at a time while nothing else happens (the menu is not changed while it is open).
-        if !busy && !matches!(manager.wm.mode, Mode::Menu(_)) {
+        // The menu's programs, while nothing else happens and not until input has been quiet a while: the loader may be
+        // reading a program's file, 0.1 s in QEMU, and the next input waits behind it (205-APP-0193). The menu and the
+        // touch launcher are not changed while they are open, so that no entry moves under the pointer or the finger.
+        if !busy && mind::time::uptime_ms().saturating_sub(input_ms) >= CATALOGUE_QUIET_MS && !matches!(manager.wm.mode, Mode::Menu(_) | Mode::Launcher(_)) {
             if let Some(p) = programs.as_mut() {
-                if p.step(2) {
+                if p.step() {
                     manager.wm.programs = menu::catalogue(&p.found);
                     if holds(SLOT_SHELL) { manager.wm.programs = menu::with_shell(core::mem::take(&mut manager.wm.programs)); }
                     mind::println!("[WM] PROGRAMS: {} IN {} CATEGORIES IN {} MS", p.found.len(), manager.wm.programs.len(), mind::time::uptime_ms() - p.since);
@@ -1379,7 +1769,20 @@ fn main(info: &'static BootInfo) {
                 }
             }
         }
+        let waiting = stamps.waiting(reading).max(waited_held);
+        stamps.read(mind::time::monotonic_ns());
         manager.modifiers(mind::input::modifiers());
+        // A move alone drawn at once, before the rest of the pass and the background's frame (205-APP-0193).
+        let mut shown_at = None;
+        if !relayout && !rebuild && manager.wm.pointer.is_some() {
+            let began = mind::time::monotonic_ns();
+            if move_pointer(&screen, &mut shown_pointer, &mut under, (px, py), backdrop.config.pointer_colour, &mut damage) {
+                present(&mut lent, &mut damage, &mut rebuild, &mut refused);
+                let ended = mind::time::monotonic_ns();
+                moves.add(true, ended.saturating_sub(began));
+                shown_at = Some((began, ended));
+            }
+        }
         let now = mind::time::uptime_ms();
         if now - last_sync >= SYNC_MS { last_sync = now; if manager.sync() { relayout = true; mind::println!("[WM] {}", manager.wm.status()); } }
         // A screen offered, gone or placed anew (177-APP-0094): the desk laid out again at the next frame.
@@ -1397,7 +1800,17 @@ fn main(info: &'static BootInfo) {
             relayout = true;
             mind::println!("[WM] {}", manager.wm.status());
         }
+        let answered = manager.answers();
+        if answered { relayout = true; mind::println!("[WM] {}", manager.wm.status()); }
+        if manager.leaves() {
+            manager.close_all();
+            if lent.as_ref().is_some_and(|l| l.taken) { let _ = mind::idl::wire::with_timeout(DESK_MS, || display::desk_gone(DISPLAY)); }
+            mind::println!("[WM] DONE");
+            return;
+        }
         let (changed, mut pixels) = manager.follow();
+        // What wm answered a program's ask for a whole screen (100005-APP-0213), in its header's copy of the grant.
+        for news in core::mem::take(&mut manager.wm.whole_news) { mind::println!("[WM] {}", news); manager.tell(news); }
         if !manager.wm.desk.take_changed().is_empty() { relayout = true; }
         // The battery for the top bar and the background (211-APP-0070).
         if has_battery && now >= next_battery {
@@ -1493,8 +1906,10 @@ fn main(info: &'static BootInfo) {
         let pattern_due = backdrop.moving() && now >= next_pattern;
         if backdrop.shown() && (pattern_due || now >= next_info) {
             if pattern_due {
+                let simulated = Elapsed::start();
                 backdrop.advance(now - last_pattern);
                 fish_lines(&mut backdrop, &mut manager.wm);
+                spans.add(Phase::Simulation, simulated.elapsed());
                 // The aquarium keeps its frames a second: the next frame is due an interval after this one was, not after
                 // it began late, unless it is a whole interval late (000-APP-0171).
                 let interval = backdrop.interval();
@@ -1502,7 +1917,11 @@ fn main(info: &'static BootInfo) {
                 (last_pattern, next_pattern) = (now, next);
             }
             if now >= next_info {
+                let read = Elapsed::start();
                 next_info = now + INFO_MS;
+                // The whole reef drawn again once a second, so that what another program drew over it lasts a second at
+                // most (000-APP-0188).
+                reef_shown.forget();
                 if now < fresh_clock { clock = mind::rtc::Clock::new(); }
                 if let Some((busy, idle)) = cpu_times() {
                     if let Some((was_busy, was_idle)) = cpu {
@@ -1552,13 +1971,21 @@ fn main(info: &'static BootInfo) {
                     let pool = mind::idl::sysinfo::pool(Endpoint::SYSINFO).ok().and_then(|r| r.ok());
                     (free, total) = (pool.as_ref().map(|p| p.frames_free), pool.as_ref().map(|p| p.frames));
                 }
+                spans.add(Phase::Information, read.elapsed());
             }
             let info = Info { seconds: clock.seconds_since_midnight(), date: clock.date(), cpu: &[], free, total, battery: manager.wm.battery, net: net_text.as_deref(), traffic: &[] };
+            let drawing = Elapsed::start();
             backdrop.render(&info, &|ch| *mind::font16::glyph(ch));
+            spans.add(Phase::Scene, drawing.elapsed());
             background_moved = true;
             frame_began = Some(now);
+            // A move that came while the scene was drawn, drawn before its pixels (205-APP-0193).
+            Between { held: &mut held, stamps: &mut stamps, latency: &mut latency }
+                .poll(&screen, &mut shown_pointer, &mut under, (&mut px, &mut py), (x0, y0), manager.wm.pointer.is_some(), backdrop.config.pointer_colour, &mut damage, &mut lent, &mut rebuild, &mut refused);
         }
         let drawn = Elapsed::start();
+        // The composition's time, the expansion's taken out; the cells the expansion drew and kept (000-APP-0188).
+        let (mut expanded, mut cells_drawn) = (0u64, (0usize, 0usize));
         if changed || relayout {
             let cell_px = cell;
             let focused_cursor = manager.wm.desk.focus().and_then(|id| manager.live(id)).and_then(|l| l.surface.cursor());
@@ -1599,13 +2026,27 @@ fn main(info: &'static BootInfo) {
             let cols = term.cols();
             // The background in the cells that just became the desktop's, those under the pointer, or all when it moved.
             if !cells.is_empty() {
+                // A cell that showed something else (a window, the pointer, the screen drawn from nothing) is drawn whole.
+                for (i, &now_shown) in cells.iter().enumerate() { if !now_shown || !shown_background.get(i).copied().unwrap_or(false) { reef_shown.stale(i); } }
+                for &i in &touched { reef_shown.stale(i); }
                 let fresh = |i: &usize| cells[*i] && (background_moved || !shown_background.get(*i).copied().unwrap_or(false) || touched.contains(i));
-                if paint(&screen, (x0, y0), cell, cols, (0..cells.len()).filter(fresh), &backdrop, &mut damage) == 0 { frame_began = None; }
+                let expanding = Elapsed::start();
+                cells_drawn = paint(&screen, &row_pixels, (x0, y0), cell, cols, cells.len(), (0..cells.len()).filter(fresh), &backdrop, &mut damage, &mut reef_shown);
+                expanded = expanding.elapsed();
+                if cells_drawn == (0, 0) { frame_began = None; }
             } else { frame_began = None; }
             shown_background = cells;
             if relayout { pixels = manager.wm.desk.windows.iter().filter(|w| w.content == Content::Pixels).map(|w| w.id).collect(); }
+            let whole = manager.wm.whole();
             for id in pixels {
                 let (Some(index), Some(live)) = (manager.wm.desk.index(id), manager.live(id)) else { continue };
+                if let Some(r) = whole.filter(|w| w.0 == id).and_then(|(_, s)| raster_at(lent.as_ref(), (own.width, own.height), s)) {
+                    blit_whole(&screen, r, &live.surface);
+                    damage.add(r);
+                    // Counted only for a frame not handed on yet: a redraw of the same frame (the pointer moved) is not one.
+                    if manager.raster(id).is_some() && live.changes != live.handed { handed = Some((id, live.changes)); }
+                    continue;
+                }
                 let inner = manager.wm.desk.content(id);
                 blit(&screen, (x0, y0), cell, &owner, cols, index, inner, &live.surface);
                 damage.add((x0 + inner.x * cell.0, y0 + inner.y * cell.1, inner.w * cell.0, inner.h * cell.1));
@@ -1621,42 +2062,81 @@ fn main(info: &'static BootInfo) {
         } else {
             // Nothing else changed: the background's cells and the pointer over them again; or the pointer alone, the
             // pixels it covered put back (215-PRT-0018).
-            let moved = manager.wm.pointer.is_some() && shown_pointer.is_some_and(|(sx, sy, _)| (sx, sy) != (px, py));
+            let visible = manager.wm.pointer.is_some();
+            let colour = backdrop.config.pointer_colour;
+            if visible && move_pointer(&screen, &mut shown_pointer, &mut under, (px, py), colour, &mut damage) { moves.add(true, drawn.elapsed()); }
             let repainted = background_moved && !shown_background.is_empty();
-            if repainted || moved { if let Some((sx, sy, size)) = shown_pointer { put_under(&screen, sx, sy, size, &under); damage.add((sx, sy, size.0, size.1)); } }
-            if repainted { paint(&screen, (x0, y0), cell, term.cols(), (0..shown_background.len()).filter(|&i| shown_background[i]), &backdrop, &mut damage); }
-            if repainted || moved {
-                if let Some((sx, sy, size)) = shown_pointer.as_mut() {
-                    if moved { (*sx, *sy) = (px, py); }
-                    under = save_under(&screen, *sx, *sy, *size);
-                    draw_pointer(&screen, *sx, *sy, *size, backdrop.config.pointer_colour);
-                    damage.add((*sx, *sy, size.0, size.1));
-                }
-                if moved { moves.add(true, drawn.elapsed()); }
+            if repainted {
+                // In bands of rows, the input read between them and a move drawn at once (205-APP-0193); the pointer
+                // taken off only while a band under it is drawn.
+                let expanding = Elapsed::start();
+                let (cols, count) = (term.cols(), shown_background.len());
+                let mut between = Between { held: &mut held, stamps: &mut stamps, latency: &mut latency };
+                wm::bands::in_bands(count / cols.max(1), |step| match step {
+                    wm::bands::Step::Between => between.poll(&screen, &mut shown_pointer, &mut under, (&mut px, &mut py), (x0, y0), visible, colour, &mut damage, &mut lent, &mut rebuild, &mut refused),
+                    wm::bands::Step::Band(first, end) => {
+                        let (top, bottom) = (y0 + first * cell.1, y0 + end * cell.1);
+                        let hidden = shown_pointer.filter(|&(_, sy, size)| wm::bands::meets(top, bottom, sy, size.1));
+                        if let Some((sx, sy, size)) = hidden { put_under(&screen, sx, sy, size, &under); }
+                        let band = paint(&screen, &row_pixels, (x0, y0), cell, cols, count, (first * cols..end * cols).filter(|&i| shown_background[i]), &backdrop, &mut damage, &mut reef_shown);
+                        (cells_drawn.0, cells_drawn.1) = (cells_drawn.0 + band.0, cells_drawn.1 + band.1);
+                        if let Some((sx, sy, size)) = hidden {
+                            under = save_under(&screen, sx, sy, size);
+                            draw_pointer(&screen, sx, sy, size, colour);
+                            damage.add((sx, sy, size.0, size.1));
+                        }
+                    }
+                });
+                expanded = expanding.elapsed();
             }
             if !repainted { frame_began = None; }
         }
         // What the frame changed, shown on its screens; a desk refused for good gives way to wm's own screen.
-        if let Some(l) = lent.as_mut() {
-            match show_desk(l, &mut damage, mind::time::uptime_ms()) {
-                Shown::Done => {}
-                Shown::Relay => { mind::println!("[WM] DESK STALE: THE SCREENS CHANGED, LAID OUT AGAIN"); rebuild = true; }
-                Shown::Refused(why) => {
-                    mind::println!("[WM] DESK {}: THE FIRST SCREEN ALONE UNTIL THE SCREENS CHANGE", why);
-                    refused = Some(l.generation);
-                    rebuild = true;
-                }
-            }
+        present(&mut lent, &mut damage, &mut rebuild, &mut refused);
+        // A whole screen's new frame handed on to the compositor: its count of changes, in its header (window.wit 2.1).
+        if let Some((id, changes)) = handed.take() {
+            if let Some(live) = manager.lives.iter_mut().find(|l| l.id == id) { live.surface.hand_on(changes); live.handed = changes; }
         }
+        spans.add(Phase::Expansion, expanded);
+        spans.add(Phase::Composition, drawn.elapsed().saturating_sub(expanded));
         if let Some(line) = moves.line() { mind::println!("{line}"); }
         let after = mind::time::uptime_ms();
-        if let Some(began) = frame_began { frame_times.add(after - began, after, &backdrop, free); }
-        // The run's lines, and at its end its sum; then wm leaves as when detached (000-APP-0180).
+        let after_ns = mind::time::monotonic_ns();
+        // The input's stages up to its pixels handed on; the minute's line (205-APP-0193).
+        if events > 0 {
+            // A move drawn at once was shown then; anything else with the frame (205-APP-0193).
+            let (began, ended) = shown_at.unwrap_or((drawn.0, after_ns));
+            latency.add(wm::latency::Pass { waiting, to_frame: began.saturating_sub(reading), frame: ended.saturating_sub(began), events, background: background_moved || stamps.background });
+        }
+        stamps.background = background_moved;
+        if latency.due(after_ns) {
+            if let Some(line) = latency.line(after_ns) { mind::println!("[WM] INPUT TO PRESENT: {}", line); }
+            latency = wm::latency::Latency::new(after_ns);
+        }
+        if let Some(began) = frame_began {
+            // The phases of the minute's frames beside their time (000-APP-0188). Every span starts at the first frame's
+            // end: wm's start and its first frame are not frames' time.
+            let first = !frame_times.logged;
+            spans.frame(cells_drawn.0, cells_drawn.1);
+            if frame_times.add(after - began, after, &backdrop, free) {
+                if !first { if let Some(line) = spans.minute.line(after_ns) { mind::println!("[WM] BACKGROUND PHASES: {}", line); } }
+                spans.minute = Phases::new(after_ns);
+                if first { (spans.part, spans.all) = (spans.part.as_ref().map(|_| Phases::new(after_ns)), spans.all.as_ref().map(|_| Phases::new(after_ns))); }
+            }
+        }
+        // The run's lines, and at its end its sum; then wm leaves as when detached (000-APP-0180). Each with its phases
+        // (000-APP-0188).
+        let part_phases = |spans: &mut Spans| if let Some(p) = spans.part.as_mut() {
+            if let Some(line) = p.line(after_ns) { mind::println!("[WM] REEF PHASES: {}", line); }
+            *p = Phases::new(after_ns);
+        };
         if let (Some(t), Some(scene)) = (tally.as_mut(), backdrop.scene.as_ref()) {
-            if let Some(line) = frame_began.and_then(|began| t.add(after - began, after, scene)) { mind::println!("{}", line); }
+            if let Some(line) = frame_began.and_then(|began| t.add(after - began, after, scene)) { mind::println!("{}", line); part_phases(&mut spans); }
             if t.done(after) {
-                if let Some(line) = t.rest(after, scene) { mind::println!("{}", line); }
+                if let Some(line) = t.rest(after, scene) { mind::println!("{}", line); part_phases(&mut spans); }
                 mind::println!("{}", t.summary(after, scene));
+                if let Some(line) = spans.all.as_ref().and_then(|a| a.line(after_ns)) { mind::println!("[WM] REEF RUN PHASES: {}", line); }
+                if let Some(line) = latency.line(after_ns) { mind::println!("[WM] INPUT TO PRESENT: {}", line); }
                 if lent.as_ref().is_some_and(|l| l.taken) { let _ = mind::idl::wire::with_timeout(DESK_MS, || display::desk_gone(DISPLAY)); }
                 let _ = api::detach(BROKER);
                 mind::println!("[WM] DONE");
@@ -1664,7 +2144,15 @@ fn main(info: &'static BootInfo) {
             }
         }
         // Until the pattern's next frame is due, 30 ms at most so that keys and the mouse are not kept waiting.
-        let wait = if busy { 5 } else if backdrop.moving() { next_pattern.saturating_sub(after).clamp(1, 30) } else { 30 };
-        mind::time::sleep(wait);
+        // Input read between bands is not in the kernel's queue to end the sleep: none then (205-APP-0193).
+        let wait = if !held.is_empty() { 0 } else if busy { 5 } else if backdrop.moving() { next_pattern.saturating_sub(after).clamp(1, 30) } else { 30 };
+        let waited = Elapsed::start();
+        if wait > 0 { mind::time::sleep(wait); }
+        let slept = waited.elapsed();
+        spans.add(Phase::Waiting, slept);
+        stamps.sleep(slept);
+        // A wake that came late: the waiting stage leaves the sleep out (205-APP-0193).
+        if wait > 0 { latency.slept(wait as u64 * 1_000_000, slept); }
+        spans.asked(wait);
     }
 }

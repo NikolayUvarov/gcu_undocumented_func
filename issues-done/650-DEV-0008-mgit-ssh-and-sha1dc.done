@@ -1,0 +1,46 @@
+# 650-DEV-0008 — `mgit` SSH Smart-Git transport (`mind:ssh@1.1.0`) and collision-detecting SHA-1 (`sha1dc`) — done
+
+**Type:** system tool (`mgit/`) · **Owner:** `DEV` (`agy/650-DEV-0008-mgit-ssh-and-sysroot-libs`) · **Priority:** P1 · **Status:** done (2026-12-12) · **Blocked by:** — (`idl/ssh.wit` 1.1.0 is in `main`) · **Main task:** [650](../issues/650-building-on-the-target.md), stage 1 · **Constitution:** MC-3.1, MC-3.4, MC-9.2, MC-11.6, MC-11.9, MC-12.1, MC-12.3
+
+## Problem
+
+[650-DEV-0001](../issues/650-DEV-0001-mini-git.md) implemented `mgit` over Smart HTTPS with standard FIPS 180-4 SHA-1 while leaving two stage-1 items open:
+
+1. **SSH Smart-Git transport:** [650](../issues/650-building-on-the-target.md) stage 1 noted *"Over SSH later, blocked by the SSH client"*. Now that `mind:ssh@1.1.0` (`idl/ssh.wit`, [265-NET-0111](265-NET-0111-terminals-in-the-ssh-service.done)) provides non-PTY binary command channels (`ssh::terminal` with `term = ""` and `command = "git-upload-pack '/path'"`) over the client's lent network flow, pinned by the server's 32-byte `ssh-ed25519` host-key SHA-256 (`MC-11.6`) and authenticated by `keystore`'s `ssh-login` signature without ever exposing the device private key (`MC-11.9`), `mgit` can run the exact same Smart-Git `pkt-line` + Packfile v2 engine over SSH (`ssh://[user@]host[:port]/path` and SCP-style `[user@]host:path`) as over HTTPS.
+2. **Collision-detecting SHA-1 (`sha1dc`):** [650](../issues/650-building-on-the-target.md) line 22 specifies *"SHA-1 object IDs (git's collision-detecting variant to evaluate)"*. Standard SHA-1 accepts cryptanalytic differential collision pairs such as SHAttered (`shattered-1.pdf` / `shattered-2.pdf`). `mgit` needs a pure `#![no_std]`, `#![forbid(unsafe_code)]` Rust implementation of Marc Stevens & Stéphane Manuel's 32-disturbance-vector reduced-round recompression check (`sha1dc`) that matches standard SHA-1 digests on normal inputs while detecting and refusing collision attack blocks.
+
+## Plan
+
+1. **Collision-detecting SHA-1 (`mgit/src/sha1.rs`, `object.rs`, `pack.rs`, `checkout.rs`):**
+   - Implement compile-time generation of all 32 Manuel/Stevens SHA-1 disturbance vectors (`I(43..=52, 0)`, `I(46..=51, 2)`, `II(45..=56, 0)`, `II(46/49/50/51, 2)`) and their 80-word linear message-difference masks `DM[0..80]` in `#![forbid(unsafe_code)]` Rust.
+   - During each 64-byte SHA-1 block compression, run a fast backward local-collision probe from the zero-difference checkpoint (`t = 58` for `K <= 49`, `t = 65` for `K >= 50`) and full backward/forward recompression whenever the probe matches, flagging a collision whenever recompressed `ihv_in` or `ihv_out` matches (`2^-160` false-positive bound) and applying `sha1dc` safe-hash re-compression on `finish()`.
+   - Refuse any colliding packfile trailer or Git object in `pack::unpack`, `object::decode_loose`, and `checkout::verify_worktree` with an explicit `Sha1Collision` integrity error.
+2. **SSH Smart-Git transport (`mgit/src/args.rs`, `protocol.rs`, `checkout.rs`, `main.rs`):**
+   - Add `REQUEST_SSH` to `mgit` and parse `ssh://[user@]host[:port]/path` and SCP-style `[user@]host:path` (default user `git`, default port `22`), safely quoting the remote repository path for `git-upload-pack` and refusing option-injection paths (`-...`) or control characters.
+   - Require `--ssh-pin <64-hex-sha256>` on SSH URLs (persisted in `.mgit/config` for subsequent `mgit fetch <dir>`), refusing unpinned SSH hosts with an explicit `(MC-11.6)` message, and add `mgit ssh-key <host>[:port]` (`ssh::host_key`) so users can inspect a server's `ssh-ed25519` SHA-256 fingerprint before pinning it.
+   - Introduce a `GitTransport` trait unifying `HttpGitTransport` and `SshGitTransport` over `mgit`'s v1/v2 `pkt-line` + Packfile v2 clone, fetch, and `ls-remote` engine.
+3. **Verification (`tests/mini_git_host.rs`, `tests/git_smart_stub.py`, `tests/qemu_smoke.py`):**
+   - Host unit tests (`tests/mini_git_host.rs`): RFC 3174 vectors + exact detection and refusal of both published 320-byte SHAttered collision prefixes (`shattered-1` and `shattered-2`), SSH URL & SCP-style parsing, option-injection and unpinned `(MC-11.6)` refusals, and stateful `pkt-line` stream framing.
+   - Stand-in SSH Git server (`tests/git_smart_stub.py`) & QEMU `mgit` verification (`x86_64` and `aarch64`): verify `mgit ssh-key`, unpinned `(MC-11.6)` refusal, wrong-pin `HostKey` refusal, unauthorized device-key refusal, `mgit clone --depth 1` over `ssh://` (v1 and v2), incremental `mgit fetch` using persisted `.mgit/config` pin, and `mgit verify`.
+
+## Acceptance criteria
+
+- [x] `mgit/src/sha1.rs` matches standard SHA-1 on all normal inputs and detects & refuses both halves of the published 320-byte SHAttered collision pair (`shattered-1` and `shattered-2`) in `#![forbid(unsafe_code)]` Rust.
+- [x] `mgit` supports `ssh://[user@]host[:port]/path`, SCP-style `[user@]host:path`, `--ssh-pin <64-hex-sha256>`, and `mgit ssh-key <host>[:port]` over `mind:ssh@1.1.0`, refusing unpinned SSH hosts with an explicit `(MC-11.6)` message and mismatched host keys before anything is signed.
+- [x] `tests/mini_git_host.rs` and `tests/qemu_smoke.py --suites mgit` pass on both `x86_64` and `aarch64`.
+
+## Resolution
+
+- **Collision-detecting SHA-1 (`sha1dc` in `mgit/src/sha1.rs`, `object.rs`, `pack.rs`, `checkout.rs`):**
+  - Implemented `#![forbid(unsafe_code)]` compile-time expansion of all 32 Manuel/Stevens SHA-1 disturbance vectors (`I(43..=52, 0)`, `I(46..=51, 2)`, `II(45..=56, 0)`, `II(46/49/50/51, 2)`) and 80-word linear message-difference masks `DM[0..80]`, with a 6-step local-collision closure probe at `t = 58` / `t = 65` and full backward/forward recompression + `sha1dc` safe-hash double-recompression fallback.
+  - Wired `Sha1Collision` integrity refusal into `pack::unpack` (trailer and object IDs), `object::decode_loose`, and `checkout::verify_worktree`.
+- **Smart-Git over SSH (`mind:ssh@1.1.0`, `mgit/src/args.rs`, `protocol.rs`, `checkout.rs`, `main.rs`):**
+  - Added `REQUEST_SSH` to `mgit`, `ssh://[user@]host[:port]/path` and SCP-style `[user@]host:path` URL parsing with single-quoted `git-upload-pack '<path>'` command formatting (refusing leading `-` option injection and control characters), `--ssh-pin <64-hex-sha256>` enforcement (`MC-11.6`) with `.mgit/config` persistence across `mgit fetch`, and `mgit ssh-key <host>[:port]` (`ssh::host_key`).
+  - Implemented stateful `protocol::pkt_section_end` and `SshGitTransport` (with zero-copy `ssh_receive_into` decoding directly from `Pages::new(20480)` without materializing 16 KiB `ssh::Output` frames on the user stack) driving both Smart-Git protocol v1 and v2 over non-PTY `ssh::terminal(..., term = "", ...)`.
+- **Verification (`MC-12.1`):**
+  - `tests/mini_git_host.rs` (8/8 host tests including RFC 3174 vectors, both 320-byte SHAttered collision prefixes, SSH URL/pin/injection refusals, and stateful `pkt-line` framing): PASS.
+  - `tests/qemu_smoke.py --suites mgit` against `SmartGitServer` (TLS 1.3) and `SmartSshGitServer` (`curve25519-sha256` + `kex-strict` + `ssh-ed25519` + `chacha20-poly1305@openssh.com` + `git-upload-pack`) on **both** `x86_64` (4 CPUs, OVMF) and `aarch64` (4 CPUs, AAVMF): PASS (`mgit ssh-key`, `MC-11.6` unpinned/wrong-pin refusals, unauthorized device-key refusal, authorized SSH v1 clone, persisted-pin incremental fetch, SSH v2 clone, and `mgit verify`).
+
+## Related
+
+[650](../issues/650-building-on-the-target.md), [650-DEV-0001](../issues/650-DEV-0001-mini-git.md), [265-NET-0111](265-NET-0111-terminals-in-the-ssh-service.done).

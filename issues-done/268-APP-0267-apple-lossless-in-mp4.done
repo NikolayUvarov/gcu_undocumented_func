@@ -1,0 +1,44 @@
+# 268-APP-0267 — `play` reads Apple Lossless in MP4 — done
+
+**Type:** feature · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-23) · **Blocked by:** — · **Roadmap:** G / [268](../issues/268-an-audio-player.md) · **Constitution:** MC-3.1, MC-11.4, MC-11.11
+
+## Problem
+
+Music from Apple's programs comes in `.m4a` files: an MP4 file with Apple Lossless (ALAC) or AAC in it. `play` reads neither, and says of both only that it does not know the format.
+
+## Licences and patents, checked before any code (2026-12-23)
+
+- **ALAC.** Apple's own encoder and decoder ([macosforge/alac](https://github.com/macosforge/alac), read on that day) are under the Apache License 2.0 (`LICENSE`, SHA-256 `a337314dd82d…`). Its section 3 grants a patent licence from the contributors for the work and what is derived from it. MIND Core is MIT OR Apache-2.0, so a port may be taken in with its notice, recorded in THIRD_PARTY.md. No other holder's claim was looked for.
+- **The file.** Apple's [QuickTime File Format](https://developer.apple.com/documentation/quicktime-file-format) describes the atoms MP4 took over, and `ALACMagicCookieDescription.txt` in Apple's sources how ALAC lies in MP4. The reader is written from them, and no code is taken. ISO/IEC 14496-12 and 14496-14 are paid texts and were not read.
+- **AAC stays out.** Its patents are pooled, and whether MIND Core may ship a decoder is the maintainer's to decide ([issues-human §26](../issues-human/README.md#26-patent-pools-for-h264-h265-and-aac-may-mind-core-ship-them-and-in-what-form-a-legal-question)). `play` names such a file as AAC and refuses it.
+
+## Plan
+
+- **`mind::mp4`:** the first sound track of a file: its codec and set-up, where each packet lies, its length, and iTunes's tags with the cover. A fragmented file is refused by name.
+- **`mind::alac`:** a port of Apple's decoder: 16, 20, 24 and 32 bits, 1 to 8 channels, any rate; every length and shift bounded. A packet that does not decode plays as silence and is counted (MC-11.11), within the caller's quota (MC-11.4).
+- **`play` and `fm`:** `.m4a` files (`.m4b` and `.mp4`, books and films as a rule, only when named themselves), with title, artist, album, cover and ReplayGain's gains from the tags.
+
+## Acceptance criteria
+
+- `tests/alac_host.rs`: files written by FFmpeg's encoder in every width and channel count it has give the samples that were encoded, bit for bit; a seek gives what reading through gives; cut and changed files do not panic.
+- `tests/play_host.rs`: an M4A plays with its tags, cover and level; an AAC file is refused by name.
+- In QEMU: an M4A is heard at its pitch with no underrun.
+
+## Resolution
+
+Done on 2026-12-23 on `claude/wizardly-franklin-kec1a9`, in `libmind/src/mp4.rs` (our own) and `alac.rs` (a port of Apple's decoder, with its licence in `LICENSES/Apache-2.0-alac.txt` and THIRD_PARTY.md), and in `play/src/source.rs` and `fm`. What was learned is in [knowledge/39](../knowledge/39-apple-lossless-in-mp4.md).
+
+**The checks** (this track's container, 2026-12-23):
+- `tests/alac_host.rs`: 15 files of 16, 20, 24 and 32 bits and 1 to 8 channels give the samples that were encoded, by their MD5. FFmpeg's encoder writes 16 and 24 bits only; the files of 20 and 32 bits, and those with rarer parts, come from `tests/data/alac/make.py`. Seeks give what reading through gives, and files cut and changed anywhere do not panic.
+- `tests/play_host.rs`: an M4A plays with its tags, cover and level, its channels where they belong; an AAC file is refused by name.
+- `play` builds for x86-64 and AArch64, and `fm` for x86-64, with no warnings.
+- In QEMU (TCG, x86-64, AC'97 and HD Audio): an M4A at 44.1 kHz beside the other formats is heard at its pitch, on its sides and at the FLAC's own level, with no underrun and no silence before it.
+- Five minutes of 16-bit stereo decode in 1.05 s on the container's CPU.
+
+**Not checked:** files from iTunes, Apple Music or `afconvert`, none of which was at hand; AArch64 in QEMU; a real machine.
+
+**Limits.** An edit list is not followed, and a file in fragments is refused. AAC waits for the maintainer's answer.
+
+## Related
+
+[268-APP-0253](../issues-done/268-APP-0253-a-flac-decoder.done), [knowledge/28](../knowledge/28-video-and-sound-codecs-for-the-recorder.md)

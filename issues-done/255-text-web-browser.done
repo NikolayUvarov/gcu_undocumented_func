@@ -1,0 +1,106 @@
+# 255 — A text web browser, in the manner of Lynx — done
+
+**Type:** main task, tools · **Owner:** `COM` track / Antigravity (moved from `APP` at the maintainer's word, 2026-10-25) · **Priority:** P2 · **Status:** done (2026-12-19) · **Blocked by:** — · **Roadmap:** track G (user services), track D (Babel) · **Constitution:** MC-3.1, MC-3.8, MC-10.1, MC-10.3, MC-11.3, MC-11.5, MC-11.6, MC-11.11, MC-12.1, MC-12.3, MC-12.4
+
+**Recorded by:** the tools track, 2026-10-23, at the maintainer's request: a browser in two variants, a text one like Lynx and a graphical one ([256](../issues/256-graphical-web-browser-current-standards-only.md)).
+
+## Problem
+
+- **MIND Core fetches, but does not browse.**
+  - The shell's `fetch` and `https` take one URL and print or save what comes.
+  - Nothing reads HTML, follows a link or fills a form.
+- **A text browser is the first way to read the web on the machine,** in the console, over the serial link and in a `wm` window. It needs no fonts beyond the 8x16 one and no script engine.
+
+## Plan
+
+**The program `www`** (its name is the maintainer's to change), on `mind::tui`.
+
+**1. Reading.**
+
+- **Fetching:**
+  - HTTPS through the shell's TLS client, lent with `BADGE_TLS_NO_DEVICE`. Plain HTTP only after a question, with a warning line on every page.
+  - HTTP/1.1 (RFC 9110, 9112): redirects, at most 10, each shown in the status line; `Content-Encoding: gzip` and `deflate` (`libmind` `inflate`); chunked bodies; `Content-Type` and its charset.
+  - Only UTF-8 is read. A page in another charset is shown with its bytes as replacement glyphs, and says so, until the maintainer wants the WHATWG Encoding standard's legacy decoders.
+- **Parsing** the HTML, in a parser session that holds only the page (MC-11.11):
+  - the WHATWG HTML tokenizer and tree builder, so that broken pages give the same tree as in other browsers;
+  - CSS is not applied; `display: none` and `hidden` are.
+- **Laying out as text:**
+  - headings, paragraphs, lists (numbered and not), definition lists, quotations and `pre`;
+  - tables as text tables, or as a linear list when they are too wide;
+  - `img` as `[alt]` or `[image]`; `iframe` as a link;
+  - `noscript`'s content shown; scripts never run.
+  - Long lines wrap to the window; the window's width and the font's cells decide.
+- **Links:**
+  - numbered, `[12]`;
+  - ↑/↓ move between them, Enter follows, a number and Enter jumps;
+  - ← goes back, → forward; `g` opens a URL.
+- **Keys:**
+  - `/` searches in the page, `n` the next match;
+  - `=` shows the page's URL, title, size, type and certificate/TLS session details (verified against `tlsroots.pem` by `tls`);
+  - `\` shows the source;
+  - `d` saves the page or a link's target into `data/media/` (or `ram:` / `data/`), through the program's VFS scope;
+  - `q` quits, with a question.
+- **History** for the session; **bookmarks** in `data/apps/www/bookmarks.html`.
+
+**2. Forms and cookies.**
+
+- **Forms:**
+  - text fields, password fields (shown as dots and never logged), check boxes, radio buttons, `select`, `textarea` (edited in place);
+  - submission by GET and POST, `application/x-www-form-urlencoded` and `multipart/form-data`, a file chosen from the program's scope.
+- **Cookies** (RFC 6265 and its revision's `SameSite` rules):
+  - kept per site in `data/apps/www/cookies`, only for the sites the user allows; asked the first time by default;
+  - `Secure` and `HttpOnly` honoured;
+  - third-party cookies never sent.
+- **Authentication:** HTTP Basic, over HTTPS only.
+
+**3. Other schemes.**
+
+- `file:` within the program's VFS scope;
+- `gopher:` and `gemini:`, if the maintainer wants them, as small separate parsers;
+- `mailto:` shown, not followed.
+
+## Authority
+
+- **Flow grants:**
+  - the user's browsing needs a grant for any host on ports 443 and 80 (`000-NET-0049` `browse www public tcp 80,443 <seconds> <bytes>` + `www dns` in `netpolicy.txt`, or runtime `socket::ask`, MC-10.3, MC-11.6).
+- **Nothing else:** a VFS scope of `data/apps/www/` (`SLOT_OWN`, `000-KRN-0170`) and the user's `SLOT_FILE` (`ram:` / `data/`) for reading `file:` / upload inputs and saving downloads; no lifecycle client, no other program's files.
+- **The parser** holds only the page and gives back the tree; the program that holds the cookies does not parse (`MC-11.11`).
+
+## Acceptance criteria
+
+- **Host tests:**
+  - the HTML tokenizer and tree builder against the html5lib tests' tokenizer and tree-construction cases (the count passed recorded below);
+  - the text layout of fixed pages (lists, tables, `pre`);
+  - cookies' rules from RFC 6265's test cases.
+- **A QEMU suite** against a local HTTPS server with fixed pages:
+  - follows links, a redirect and a 404;
+  - submits a form by GET and POST (`application/x-www-form-urlencoded` and `multipart/form-data`);
+  - keeps a cookie only after it is allowed;
+  - saves a file;
+  - refuses plain HTTP until asked.
+- **On real sites:** a stated list (Wikipedia's article page, the project's GitHub page, a search engine's HTML page, plus IANA/Example Domain), with the date and what rendered (MC-12.1).
+- **Docs:** `docs/communications/www.md` and `www_RU.md` (and `docs/tools/README.md` / `README_RU.md`).
+
+## Resolution (2026-12-19)
+
+Completed in [255-COM-0008](255-COM-0008-www-text-browser.done) (with the isolated parser IDL & service work recorded under [261-NET-0119](../issues/261-NET-0119-mime-html-and-imap-in-the-parser-session.md)'s HTML slice and CI gate group registration in [000-KRN-0364](000-KRN-0364-the-communication-clients-in-the-gate.done)):
+
+1. **Isolated WHATWG HTML5 & 32 KiB HTTP response-head parsing in `parse` (`MC-11.11`, `parse.wit` 5.2.0):**
+   - `parse/` (`libmind/src/{html_whatwg,html_entities,parse}.rs`) runs a zero-`alloc` streaming WHATWG HTML5 tokenizer (covering all 2,231 WHATWG §13.5 named character references) and WHATWG tree builder inside a `NOLOAD` `.bss` arena (`16,384` nodes, `16,384` attributes, `1 MiB` string pool; `parse.elf` is `428 KiB` on disk), plus `http-response-extra` up to 32 KiB.
+   - `www/` (`www/src/{cli,cookie,view,main}.rs`) parses 100% of HTTP response heads (`head_with_extras`) and raw HTML documents + `bookmarks.html` (`parse_html`) inside its isolated `parse --session` helper (`STAT CAPS=1`, holding only its session endpoint and zero network, cookie, credential, or VFS capabilities), laying out the returned `ParsedDom` via `libmind::html::layout_dom`.
+2. **Conformance & host tests (`tests/www_host.rs` — 9/9 test suites passed):**
+   - **`html5lib-tests` conformance:** **1,209 / 1,209** tokenizer state-variation runs and **683 / 683** tree-construction cases (**1,892 / 1,892** embedded in `tests/www_html5lib_corpus.txt`, MIT-licensed from `html5lib/html5lib-tests` commit `9329e64694e7835d0dcff9811e22856ef6ad16f9`, attributed in `THIRD_PARTY.md` and `LICENSES/MIT-html5lib-tests.txt`), plus 1-, 7-, and 61-byte streaming chunk equivalence. Benchmarked against the full upstream `9329e64694e7835d0dcff9811e22856ef6ad16f9` corpus, the parser passes **7,007 / 7,026 (99.73%)** tokenizer runs and **1,468 / 1,600 (91.75%)** tree-construction cases across all 52 `.dat` files ([knowledge/26](../knowledge/26-whatwg-html5-in-parse-and-live-https-heads.md), `MC-12.2`).
+   - **RFC 6265 cookies:** 35+ assertions covering `Expires` (§5.1.1), `Max-Age`, `Domain` (§5.2.3), `Path` (§5.1.4), `Secure`, `HttpOnly`, `SameSite=Strict`/`Lax`/`None`, `__Host-`/`__Secure-`, creation-sequence ordering (§5.4), default-off per-host consent, zero third-party cookie storage/sending, and versioned `# mind-www-cookies v2` store (`MC-12.4`).
+3. **QEMU `www` suite (`x86_64` and `aarch64` CI gate groups):**
+   - Passed `--suites www` (and full `msg,mail,tgtxt,www,mast,ask,agent` communication-clients gate group) on both `x86_64` and `aarch64`: plain HTTP refusal & `--insecure-http` banner, `MC-11.6` ungranted host refusal, untrusted TLS cert refusal, isolated `parse --session` PID verification in `dmesg`, `--dump --info --links`, 10 KiB CSP head, gzip, 302 & cross-origin credential stripping, GET & POST (`urlencoded` and `multipart/form-data` file upload), `mailto:` shown-not-followed, `file:ram:` rendered & `file:/etc/passwd` refused, default-off cookies, SHA-256-verified binary download, zero subresource canary hits, and full-screen interactive `mind::tui` in `wm`.
+4. **Live real-site HTTPS runs in QEMU (`MC-12.1`, 2026-12-19T12:13Z UTC, `x86_64`, `tlsroots.pem`, `www dns` + `browse www public tcp 80,443 900 33554432`):**
+   - **Wikipedia article (`https://en.wikipedia.org/wiki/Capability-based_security`):** HTTP `200`, `gzip` (`9,579`-byte CSP head; `133,610` B decoded HTML -> `35,103` B rendered text, SHA-256 `322c0be969ee9cbd09254839e5bc6ac6d632e462251a19c2ef0c48ce1fa6f2ed`), `TLS 1.3 (TLS_CHACHA20_POLY1305_SHA256, X25519)`, isolated `parse --session` (`STAT CAPS=1`), rendered `Title: Capability-based security - Wikipedia`, navigation, headings, article prose, and numbered `[N]` links.
+   - **MIND Core GitHub repository (`https://github.com/NikolayUvarov/gcu_undocumented_func`):** HTTP `200`, `gzip` (`964,906` B decoded HTML / 12,890 DOM nodes -> `159,014` B rendered text, SHA-256 `d738eedfce41fcabd352aef3cd9c625a27aaf78bc619c27dede8eda98b9348d5`), `TLS 1.3 (TLS_CHACHA20_POLY1305_SHA256, X25519)`, isolated `parse --session` (`STAT CAPS=1`), rendered repository title, tree links, and full `README.md`.
+   - **DuckDuckGo HTML search (`https://html.duckduckgo.com/html/?q=capability+operating+system`):** HTTP `200`, `gzip` (`33,657` B decoded HTML -> `12,959` B rendered text, SHA-256 `12006fdd5991722148506173556ed063c179d3573fd7e24d2c1e367074ea0bcf`), `TLS 1.3 (TLS_AES_256_GCM_SHA384, X25519)`, isolated `parse --session` (`STAT CAPS=1`), rendered search form (`[q: capability operating system]`) and numbered search results.
+   - **Example Domain (`https://example.com/`) & IANA Reserved Domains (`https://www.iana.org/domains/reserved`):** HTTP `200` over `TLS 1.3 (TLS_CHACHA20_POLY1305_SHA256, X25519)` (`577` B -> `542` B, SHA-256 `50cf118f0496817294e740246822c86b65c639e92776da7945b0a087ef7d3d43`; and `8,673` B -> `6,834` B, SHA-256 `28db24f522c406c9cda96023e2d492bad7f96b1c46921eea8863cead4b26d9f0`).
+   - Scope note (`MC-12.3`): `www` renders UTF-8 static HTML only (non-UTF-8 charsets display an explicit `[NON-UTF-8 CHARSET ...]` notice; JavaScript, CSS layout, WebAuthn, and optional `gopher:`/`gemini:` protocols are not implemented).
+5. **Documentation & knowledge base:** [docs/communications/www.md](../docs/communications/www.md), [docs/communications/www_RU.md](../docs/communications/www_RU.md), [docs/tools/README.md](../docs/tools/README.md), and [knowledge/26-whatwg-html5-in-parse-and-live-https-heads.md](../knowledge/26-whatwg-html5-in-parse-and-live-https-heads.md).
+
+## Related
+
+[255-COM-0008](255-COM-0008-www-text-browser.done), [256](../issues/256-graphical-web-browser-current-standards-only.md) (the graphical browser, which can share the `parse.wit` 5.2 HTML parser, URL resolver and cookie store), [254](../issues/254-mastodon-text-client.md) (HTML reduced to text).

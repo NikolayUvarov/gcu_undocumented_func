@@ -1,6 +1,6 @@
 # 261-COM-0005 — The MIND Core console mail client, `mail`, `tests/mail_stub.py` and guides
 
-**Type:** program (MIND Core, `no_std`) · **Owner:** communication clients track (`COM`) · **Priority:** P2 · **Status:** in progress (2026-12-11) · **Blocked by:** `KRN` gate group registration for `mail` (`ci_local.sh` / `ci.yml`); `NET` `idl/parse.wit` extension for out-of-process MIME/HTML parsing; real-provider run ([261](261-mail-client.md), MC-12.1) · **Main task:** [261](261-mail-client.md), stage 4 (console utility) · **Roadmap:** track G (user services), track D (Babel) · **Constitution:** MC-3.1, MC-6.6, MC-10.3, MC-11.5, MC-11.6, MC-11.9, MC-12.1, MC-12.3
+**Type:** program (MIND Core, `no_std`) · **Owner:** communication clients track (`COM`) · **Priority:** P2 · **Status:** in progress (2026-12-20: CI gate group registered in `000-KRN-0364` and isolated `parse --session` IMAP/MIME/HTML migration completed in `261-NET-0119`; real-provider run remains) · **Blocked by:** real-provider run ([261](261-mail-client.md), MC-12.1) · **Main task:** [261](261-mail-client.md), stage 4 (console utility) · **Roadmap:** track G (user services), track D (Babel) · **Constitution:** MC-3.1, MC-6.6, MC-10.3, MC-11.5, MC-11.6, MC-11.9, MC-11.11, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -19,15 +19,17 @@ MIND Core needs a console electronic mail client `mail` ([261](261-mail-client.m
 ## Acceptance criteria
 
 - [x] `mail` builds cleanly in `./02_build.sh` (`x86_64`) and `ARCH=aarch64 ./02_build.sh` (`aarch64`), leaving the working tree clean.
-- [x] `mail --help` and `help mail` document exit statuses, refuse raw argv secrets (`MC-10.3`), and state Stage 1 non-OpenPGP and in-process parser boundaries honestly (`MC-12.3`).
-- [x] QEMU suite `mail` passes on `x86_64` and `aarch64` against `tests/mail_stub.py`: SASL `PLAIN` (`tlsroots.pem`) and `XOAUTH2` (SPKI pin) logins, `folders`, `check`, `list`, `search`, `flag`, `move`, hostile HTML+attachment `read` (real link URL shown, script/hidden stripped, attachment saved to `ram:` verified by SHA-256, zero remote-image canary hits even with canary port granted), `send` with attachment and piped stdin found in `Sent` and delivered in sync to recipient `INBOX`, ungranted host refused (`MC-11.6`), untrusted cert/pin refused, and zero secret leaks in logs.
-- [ ] `mail` suite registered in `ci_local.sh` / `ci.yml` by `KRN`, MIME/HTML helper methods added to `idl/parse.wit` with `NET`, and tested against real mail providers on a maintainer machine ([261](261-mail-client.md), `MC-12.1`).
+- [x] `mail --help` and `help mail` document exit statuses, refuse raw argv secrets (`MC-10.3`), and state Stage 1 non-OpenPGP and isolated `parse --session` parser boundaries honestly (`MC-11.11`, `MC-12.3`).
+- [x] QEMU suite `mail` passes on `x86_64` and `aarch64` against `tests/mail_stub.py`: SASL `PLAIN` (`tlsroots.pem`) and `XOAUTH2` (SPKI pin) logins, `folders`, `check`, `list`, `search`, `flag`, `move`, hostile HTML+attachment `read` (parsed out-of-process in `mail`'s isolated `parse --session` helper `MC-11.11`, real link URL shown, script/hidden stripped, attachment saved to `ram:` verified by SHA-256, zero remote-image canary hits even with canary port granted, `SLOT_PARSE` refusal verified), `send` with attachment and piped stdin found in `Sent` and delivered in sync to recipient `INBOX`, ungranted host refused (`MC-11.6`), untrusted cert/pin refused, and zero secret leaks in logs.
+- [x] `mail` suite registered in `ci_local.sh` / `ci.yml` (`000-KRN-0364`) and IMAP/MIME/HTML helper methods added to `idl/parse.wit` `5.3.0` (`261-NET-0119`) with `mail` migrated to `mind::parse::Session` (`STAT CAPS=1`, `MC-11.11`).
+- [ ] Tested against named real mail providers on a maintainer machine ([261](261-mail-client.md), `MC-12.1`).
 
-## Progress (2026-12-11)
+## Progress (2026-12-20)
 
 - Implemented `mail/` (`mail/src/{cli,main}.rs`, `mail/Cargo.toml`, `mail/Cargo.lock`, `mail/.cargo/config.toml`, `mail/linker.ld`), `tests/mail_stub.py`, `docs/communications/mail.md` and `docs/communications/mail_RU.md`, and wired `"mail:mail:mail.elf"` into `02_build.sh`.
-- Verified `tests/mail_host.rs` (including CLI argv-secret refusal and config codec) and QEMU `--suites mail` on both `x86_64` and `aarch64` (`PASS: mail`, 0 canary hits, 0 credential leaks).
-- **Remaining:** `KRN` CI gate group registration, `NET` `parse.wit` extension for helper-isolated MIME/HTML parsing, and named real-provider run (`MC-12.1`).
+- `000-KRN-0364` registered `mail` in both `x86` and `aarch64` CI gate groups (`scripts/ci_local.sh`, `.github/workflows/ci.yml`).
+- Completed [261-NET-0119](../issues-done/261-NET-0119-mime-html-and-imap-in-the-parser-session.done) (`idl/parse.wit` `5.3.0`, zero-`alloc` `.bss`-backed `MailSessionState` in `parse/`) and migrated `mail/` so 100% of untrusted IMAP4rev2 server responses, MIME structures/decoded parts, and HTML bodies run inside `mail`'s isolated `parse --session` helper (`STAT CAPS=1`, `MC-11.11`), verified in `tests/mail_host.rs` and QEMU `--suites download,mail` on both `x86_64` and `aarch64`.
+- **Remaining:** named real-provider run on a maintainer machine (`MC-12.1`).
 
 ## Related
 

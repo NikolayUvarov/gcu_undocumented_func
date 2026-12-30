@@ -1,6 +1,6 @@
 # HTTP, pinned servers and JSON for services
 
-**Version:** 0.2 (2026-10-28) · **Track:** `NET`, tasks [750-NET-0019](../../issues-done/750-NET-0019-http-for-services.done) (HTTP), [750-NET-0020](../../issues-done/750-NET-0020-tls-with-two-pins.done) (pins), [750-NET-0021](../../issues-done/750-NET-0021-json-in-the-parser-service.done) (JSON) and [000-NET-0047](../../issues-done/000-NET-0047-http-for-api-clients.done) (API clients) for main tasks [750](../../issues/750-effector-agent.md) and [501](../../issues/501-effector.md) · **Roadmap:** track D · **Constitution:** MC-11.5, MC-11.11, MC-12.4, Appendix B.6
+**Version:** 0.3 (2026-12-19: 48 TLS sessions with a 12-session boot-service reserve, 20 per application, 24 per boot service, 264-NET-0118; 0.2: 2026-10-28) · **Track:** `NET`, tasks [750-NET-0019](../../issues-done/750-NET-0019-http-for-services.done) (HTTP), [750-NET-0020](../../issues-done/750-NET-0020-tls-with-two-pins.done) (pins), [750-NET-0021](../../issues-done/750-NET-0021-json-in-the-parser-service.done) (JSON), [000-NET-0047](../../issues-done/000-NET-0047-http-for-api-clients.done) (API clients) and [264-NET-0118](../../issues-done/264-NET-0118-socket-and-session-bounds-with-a-reserve.done) (session bounds) for main tasks [750](../../issues/750-effector-agent.md), [501](../../issues/501-effector.md) and [264](../../issues/264-ladybird-on-mind-core-a-port-kept-outside-the-os.md) · **Roadmap:** track D · **Constitution:** MC-5.2, MC-11.5, MC-11.11, MC-12.4, Appendix B.6
 
 A service that talks to one server for as long as the machine runs, such as the Effector agent, needs more than `download` does. It posts JSON, reads chunked answers, keeps one connection, holds a long stream, trusts a server by a pin that can rotate, and has the JSON it receives read by a process that holds nothing (MC-11.11). This page describes what the network track gives it. The downloads guide ([downloads.md](downloads.md)) still describes `get` and `download`.
 
@@ -85,7 +85,7 @@ A service that talks to one server for as long as the machine runs, such as the 
 A client serves TLS 1.3 as the device (110-NET-0069). The release server `httpd` is the first that does ([docs/update/server.md](../update/server.md)).
 
 - **`listen(session, port, backlog)`:** the attached session listens on `port` of the flow the client lent. That flow's listening grant names the port and the networks a peer may connect from (`socket.wit` 2.9, the policy's `listen` line).
-- **`accept(listener)`:** the oldest connection a peer set up, as a new session of the same client, whose handshake as the server has started. It answers `again` when none waits, and `limit` when the client holds 8 sessions or the service 16 (the connection waits in the backlog).
+- **`accept(listener)`:** the oldest connection a peer set up, as a new session of the same client, whose handshake as the server has started. It answers `again` when none waits, and `limit` when the client or pool reaches its session bound (20 sessions for an application client and 36 across all applications, leaving 12 of the 48 sessions reserved for boot services, up to 24 for one boot service; 264-NET-0118, MC-5.2; the connection waits in the backlog).
 - **`served(session)`:** the handshake taken as far as the peer's bytes allow. It answers `again` while it waits for the peer; the suite and group once it is done; `timeout` when it was not done within 10 s of its accept; `handshake` when it failed otherwise. `send` and `receive` answer `again` until it is done.
 - **No call waits for a peer.** The service runs one request at a time, so a slow peer would otherwise hold up every other session.
 - **The certificate:**
@@ -124,6 +124,15 @@ Since 801-NET-0110, no call into `tls` waits for a peer. Under 1.x a client's `c
   - `download`, `get`, `updater`, `effector`, `improve`, `timed`, `webcheck` and the shell's `https` use them.
   - The Effector agent can ask `connected` itself, between its heartbeats (801-EFF-0039).
 - **A 1.x client is refused**, as a client of another major version is.
+
+### A send that waits for no peer (`idl/tls.wit` 2.1)
+
+Since 000-NET-0142, a peer that takes no bytes holds up its own client alone. Under 2.0 `send` waited inside the service for up to 5 s while the stack's send buffer was full. Every other session waited with it, and then the send failed.
+
+- **`send`** seals the client's bytes, gives TCP what it takes at once and keeps the rest in the session. While more than 4 KiB is kept, it answers `again`. The client decides how long that may go on.
+- **The service's loop** gives TCP the rest: every 2 ms while it moves, up to 20 ms apart while it does not.
+- **`close`** sends the rest and the close_notify first, for 10 s at most, then logs what was not taken. Its answer waits for that, because a program's flow ends with the program. An accepted session's is answered at once: its program serves other peers.
+- **After a `send` answered `again`**, `close` drops the rest: the client gave up.
 
 ## The SSH client service (`ssh`, `idl/ssh.wit` 1.1)
 

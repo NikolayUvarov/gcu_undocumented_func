@@ -74,6 +74,12 @@ A read-only instance also reads and hashes the disk's first MiB at start (`SECTO
 - **Why an MBR disk:** init gives `vfs_server` no window of a GPT disk it did not boot from (307-KRN-0229). The check uses an MBR disk with a FAT32 partition so that a write-badged client exists.
 - **Handoff:** the landing condition is met. DRV can close the driver task. The init change and board run belong to 205-KRN-0350.
 
+## Follow-up, 2026-12-16: partitions hashed, and the A733's first native read
+
+On `claude/205-PRT-0023-a733-nvme-stop`, a read-only instance also hashes the first MiB of each GPT partition, at most four, using reads only. 9263f9543 rereads each entry's sector before using it.
+
+On the Orange Pi 4 Pro, 205-KRN-0350's run had the word, Identify and reads alone. Sectors 0–2047 were equal to Linux's. Partition 1 was equal apart from Linux's mounted flag. Before 9263f9543 the other partitions were not hashed. Not yet on the board with the fix.
+
 ## Related
 
 - MOB's request: `issues/requests-DRV.md`, "Primary NVMe read-only bring-up", now numbered here and taken out of that file.

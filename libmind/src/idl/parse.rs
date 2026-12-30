@@ -10,7 +10,13 @@
 //! that sign the next one; 3.x's key file of four roles is gone. 4.1 (351-UPD-0028): `timestamp`, a channel's timestamp file.
 //! 4.2 (351-UPD-0030): `order`, a recovery order. 5.0 (801-NET-0080): `http-response` also gives the server's `Date`;
 //! 4.x's response without it is gone. 5.1 (100003-NET-0100): a JSON string longer than 512 bytes no longer refuses `json`,
-//! which gives its first piece; `json-text` gives a string's pieces and its whole length.
+//! which gives its first piece; `json-text` gives a string's pieces and its whole length. 5.2 (261-NET-0119, 255-COM-0008):
+//! `http-response-extra` extracts `Content-Type` charset and `Set-Cookie` lines, and `html` / `html-load` run the WHATWG
+//! HTML5 tokenizer and tree builder in `parse` so `www` holds cookies without parsing raw HTML in its own process (MC-11.11).
+//! 5.3 (261-NET-0119, 261-COM-0005, 261-COM-0011): `--session`-only RFC 5322 / MIME message & decoded-part calls
+//! (`mime-load`, `mime-session`, `mime-parts`, `mime-part-bytes`) and IMAP4rev2 server response / literal framing calls
+//! (`imap-feed`, `imap-next`, `imap-body-bytes`, `imap-search-page`) so `mail` parses no untrusted IMAP, MIME or HTML
+//! in its authority-holding process (MC-11.11).
 #![allow(clippy::all, unused_imports, unused_mut, unused_variables)]
 use crate::abi::*;
 use crate::ipc::{Endpoint, Received};
@@ -20,7 +26,7 @@ use super::codec::{self, List, Reader, Text, Wire, Writer};
 use super::wire::{self, Call, Reject};
 
 pub const PACKAGE: &str = "mind:parse";
-pub const VERSION: (u8, u8, u8) = (5, 1, 0);
+pub const VERSION: (u8, u8, u8) = (5, 3, 0);
 const MAJOR: usize = 5;
 
 /// Why a request failed: `malformed`, the bytes are not of the form asked for.
@@ -285,6 +291,187 @@ impl Wire for HttpRequest {
     fn decode(r: &mut Reader) -> Option<Self> { Some(Self { refusal: Wire::decode(r)?, method: Wire::decode(r)?, target: Wire::decode(r)?, http11: Wire::decode(r)?, keep_alive: Wire::decode(r)?, range: Wire::decode(r)?, if_none_match: Wire::decode(r)?, body: Wire::decode(r)? }) }
 }
 
+/// 5.2 (261-NET-0119, 255-COM-0008): typed HTTP response head up to 32 KiB (covering multi-kilobyte `Content-Security-Policy`
+/// headers on public sites) together with its `Content-Type` charset (lower case, empty when absent) and `Set-Cookie`
+/// line `index` (`0..cookies`, capped at 16; `cookie` is empty when `index >= cookies`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HttpHeadExtra { pub response: HttpResponse, pub cookies: u16, pub charset: Text<40>, pub cookie: Text<2048> }
+impl Wire for HttpHeadExtra {
+    const MAX: usize = <HttpResponse as Wire>::MAX + <u16 as Wire>::MAX + <Text<40> as Wire>::MAX + <Text<2048> as Wire>::MAX;
+    fn encode(&self, w: &mut Writer) -> Option<()> { self.response.encode(w)?; self.cookies.encode(w)?; self.charset.encode(w)?; self.cookie.encode(w)?; Some(()) }
+    fn decode(r: &mut Reader) -> Option<Self> { Some(Self { response: Wire::decode(r)?, cookies: Wire::decode(r)?, charset: Wire::decode(r)?, cookie: Wire::decode(r)? }) }
+}
+
+/// 5.2 (261-NET-0119, 255-COM-0008): WHATWG HTML5 DOM tree constructed inside `parse` (MC-11.11). Nodes are numbered
+/// in pre-order document traversal (`parent` is 65535 for the root). `flags`: bit 0 hidden (`hidden`,
+/// `aria-hidden="true"`, `display:none` or `visibility:hidden`), bit 1 doctype force-quirks. For `doctype`, `tag`
+/// holds the doctype name and `text` holds `public_id\nsystem_id` when either is present. For `text` and `comment`,
+/// `text` holds the first UTF-8 piece (at most 192 bytes, cut at a character boundary) and `text-len` the whole
+/// decoded byte length (`html-piece` / `html-session-piece` reads past 192 bytes).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum HtmlKind { #[default] Document = 0, Doctype = 1, Element = 2, Text = 3, Comment = 4, Fragment = 5 }
+impl HtmlKind {
+    /// The case with wire code `code`; None for a code the interface does not define.
+    pub fn from_code(code: usize) -> Option<Self> { match code { 0 => Some(Self::Document), 1 => Some(Self::Doctype), 2 => Some(Self::Element), 3 => Some(Self::Text), 4 => Some(Self::Comment), 5 => Some(Self::Fragment), _ => None } }
+}
+impl Wire for HtmlKind {
+    const MAX: usize = 1;
+    fn encode(&self, w: &mut Writer) -> Option<()> { (*self as u8).encode(w) }
+    fn decode(r: &mut Reader) -> Option<Self> { Self::from_code(u8::decode(r)? as usize) }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum HtmlNs { #[default] Html = 0, Svg = 1, Mathml = 2 }
+impl HtmlNs {
+    /// The case with wire code `code`; None for a code the interface does not define.
+    pub fn from_code(code: usize) -> Option<Self> { match code { 0 => Some(Self::Html), 1 => Some(Self::Svg), 2 => Some(Self::Mathml), _ => None } }
+}
+impl Wire for HtmlNs {
+    const MAX: usize = 1;
+    fn encode(&self, w: &mut Writer) -> Option<()> { (*self as u8).encode(w) }
+    fn decode(r: &mut Reader) -> Option<Self> { Self::from_code(u8::decode(r)? as usize) }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HtmlNode { pub kind: HtmlKind, pub ns: HtmlNs, pub flags: u8, pub parent: u16, pub tag: Text<64>, pub attr_count: u16, pub first_attr: u16, pub text_len: u32, pub text: Text<192> }
+impl Wire for HtmlNode {
+    const MAX: usize = <HtmlKind as Wire>::MAX + <HtmlNs as Wire>::MAX + <u8 as Wire>::MAX + <u16 as Wire>::MAX + <Text<64> as Wire>::MAX + <u16 as Wire>::MAX + <u16 as Wire>::MAX + <u32 as Wire>::MAX + <Text<192> as Wire>::MAX;
+    fn encode(&self, w: &mut Writer) -> Option<()> { self.kind.encode(w)?; self.ns.encode(w)?; self.flags.encode(w)?; self.parent.encode(w)?; self.tag.encode(w)?; self.attr_count.encode(w)?; self.first_attr.encode(w)?; self.text_len.encode(w)?; self.text.encode(w)?; Some(()) }
+    fn decode(r: &mut Reader) -> Option<Self> { Some(Self { kind: Wire::decode(r)?, ns: Wire::decode(r)?, flags: Wire::decode(r)?, parent: Wire::decode(r)?, tag: Wire::decode(r)?, attr_count: Wire::decode(r)?, first_attr: Wire::decode(r)?, text_len: Wire::decode(r)?, text: Wire::decode(r)? }) }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HtmlPage { pub nodes: u32, pub attrs: u32, pub truncated: bool, pub page: List<HtmlNode, 32> }
+impl Wire for HtmlPage {
+    const MAX: usize = <u32 as Wire>::MAX + <u32 as Wire>::MAX + <bool as Wire>::MAX + <List<HtmlNode, 32> as Wire>::MAX;
+    fn encode(&self, w: &mut Writer) -> Option<()> { self.nodes.encode(w)?; self.attrs.encode(w)?; self.truncated.encode(w)?; self.page.encode(w)?; Some(()) }
+    fn decode(r: &mut Reader) -> Option<Self> { Some(Self { nodes: Wire::decode(r)?, attrs: Wire::decode(r)?, truncated: Wire::decode(r)?, page: Wire::decode(r)? }) }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HtmlAttr { pub node: u16, pub name: Text<64>, pub value_len: u32, pub value: Text<192> }
+impl Wire for HtmlAttr {
+    const MAX: usize = <u16 as Wire>::MAX + <Text<64> as Wire>::MAX + <u32 as Wire>::MAX + <Text<192> as Wire>::MAX;
+    fn encode(&self, w: &mut Writer) -> Option<()> { self.node.encode(w)?; self.name.encode(w)?; self.value_len.encode(w)?; self.value.encode(w)?; Some(()) }
+    fn decode(r: &mut Reader) -> Option<Self> { Some(Self { node: Wire::decode(r)?, name: Wire::decode(r)?, value_len: Wire::decode(r)?, value: Wire::decode(r)? }) }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HtmlAttrPage { pub attrs: u32, pub page: List<HtmlAttr, 32> }
+impl Wire for HtmlAttrPage {
+    const MAX: usize = <u32 as Wire>::MAX + <List<HtmlAttr, 32> as Wire>::MAX;
+    fn encode(&self, w: &mut Writer) -> Option<()> { self.attrs.encode(w)?; self.page.encode(w)?; Some(()) }
+    fn decode(r: &mut Reader) -> Option<Self> { Some(Self { attrs: Wire::decode(r)?, page: Wire::decode(r)? }) }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HtmlPiece { pub length: u32, pub piece: Text<1024> }
+impl Wire for HtmlPiece {
+    const MAX: usize = <u32 as Wire>::MAX + <Text<1024> as Wire>::MAX;
+    fn encode(&self, w: &mut Writer) -> Option<()> { self.length.encode(w)?; self.piece.encode(w)?; Some(()) }
+    fn decode(r: &mut Reader) -> Option<Self> { Some(Self { length: Wire::decode(r)?, piece: Wire::decode(r)? }) }
+}
+
+/// 5.3 (261-NET-0119): RFC 5322 / MIME electronic mail message and decoded-part parsing inside a dedicated `--session`
+/// parser (MC-11.11). `mime-load` feeds raw RFC 5322 message bytes (`clear` starts a new message; `more` false parses
+/// unfolded headers, RFC 2047 encoded-words, RFC 2231 parameter continuations, and nested `multipart/*` /
+/// `message/rfc822` parts up to 384 KiB and returns the leaf part count). `mime-part-bytes` returns decoded part
+/// bytes (`quoted-printable` / `base64` + charset-to-UTF-8 / `format=flowed` for text parts, or raw decoded binary
+/// bytes for attachments) in 4000-byte chunks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MimeAddress { pub name: Text<80>, pub email: Text<128> }
+impl Wire for MimeAddress {
+    const MAX: usize = <Text<80> as Wire>::MAX + <Text<128> as Wire>::MAX;
+    fn encode(&self, w: &mut Writer) -> Option<()> { self.name.encode(w)?; self.email.encode(w)?; Some(()) }
+    fn decode(r: &mut Reader) -> Option<Self> { Some(Self { name: Wire::decode(r)?, email: Wire::decode(r)? }) }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum MimePartKind { #[default] TextPlain = 0, TextHtml = 1, Attachment = 2 }
+impl MimePartKind {
+    /// The case with wire code `code`; None for a code the interface does not define.
+    pub fn from_code(code: usize) -> Option<Self> { match code { 0 => Some(Self::TextPlain), 1 => Some(Self::TextHtml), 2 => Some(Self::Attachment), _ => None } }
+}
+impl Wire for MimePartKind {
+    const MAX: usize = 1;
+    fn encode(&self, w: &mut Writer) -> Option<()> { (*self as u8).encode(w) }
+    fn decode(r: &mut Reader) -> Option<Self> { Self::from_code(u8::decode(r)? as usize) }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MimeEnvelope { pub from: List<MimeAddress, 2>, pub to: List<MimeAddress, 4>, pub cc: List<MimeAddress, 4>, pub reply_to: List<MimeAddress, 2>, pub subject: Text<256>, pub date: Text<64>, pub message_id: Text<160>, pub in_reply_to: Text<160>, pub references: List<Text<160>, 4>, pub parts: u16 }
+impl Wire for MimeEnvelope {
+    const MAX: usize = <List<MimeAddress, 2> as Wire>::MAX + <List<MimeAddress, 4> as Wire>::MAX + <List<MimeAddress, 4> as Wire>::MAX + <List<MimeAddress, 2> as Wire>::MAX + <Text<256> as Wire>::MAX + <Text<64> as Wire>::MAX + <Text<160> as Wire>::MAX + <Text<160> as Wire>::MAX + <List<Text<160>, 4> as Wire>::MAX + <u16 as Wire>::MAX;
+    fn encode(&self, w: &mut Writer) -> Option<()> { self.from.encode(w)?; self.to.encode(w)?; self.cc.encode(w)?; self.reply_to.encode(w)?; self.subject.encode(w)?; self.date.encode(w)?; self.message_id.encode(w)?; self.in_reply_to.encode(w)?; self.references.encode(w)?; self.parts.encode(w)?; Some(()) }
+    fn decode(r: &mut Reader) -> Option<Self> { Some(Self { from: Wire::decode(r)?, to: Wire::decode(r)?, cc: Wire::decode(r)?, reply_to: Wire::decode(r)?, subject: Wire::decode(r)?, date: Wire::decode(r)?, message_id: Wire::decode(r)?, in_reply_to: Wire::decode(r)?, references: Wire::decode(r)?, parts: Wire::decode(r)? }) }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MimePart { pub kind: MimePartKind, pub flowed: bool, pub delsp: bool, pub media_type: Text<96>, pub charset: Text<32>, pub disposition: Text<24>, pub filename: Text<128>, pub content_id: Text<96>, pub decoded_len: u32 }
+impl Wire for MimePart {
+    const MAX: usize = <MimePartKind as Wire>::MAX + <bool as Wire>::MAX + <bool as Wire>::MAX + <Text<96> as Wire>::MAX + <Text<32> as Wire>::MAX + <Text<24> as Wire>::MAX + <Text<128> as Wire>::MAX + <Text<96> as Wire>::MAX + <u32 as Wire>::MAX;
+    fn encode(&self, w: &mut Writer) -> Option<()> { self.kind.encode(w)?; self.flowed.encode(w)?; self.delsp.encode(w)?; self.media_type.encode(w)?; self.charset.encode(w)?; self.disposition.encode(w)?; self.filename.encode(w)?; self.content_id.encode(w)?; self.decoded_len.encode(w)?; Some(()) }
+    fn decode(r: &mut Reader) -> Option<Self> { Some(Self { kind: Wire::decode(r)?, flowed: Wire::decode(r)?, delsp: Wire::decode(r)?, media_type: Wire::decode(r)?, charset: Wire::decode(r)?, disposition: Wire::decode(r)?, filename: Wire::decode(r)?, content_id: Wire::decode(r)?, decoded_len: Wire::decode(r)? }) }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MimePartPage { pub parts: u16, pub page: List<MimePart, 4> }
+impl Wire for MimePartPage {
+    const MAX: usize = <u16 as Wire>::MAX + <List<MimePart, 4> as Wire>::MAX;
+    fn encode(&self, w: &mut Writer) -> Option<()> { self.parts.encode(w)?; self.page.encode(w)?; Some(()) }
+    fn decode(r: &mut Reader) -> Option<Self> { Some(Self { parts: Wire::decode(r)?, page: Wire::decode(r)? }) }
+}
+
+/// 5.3 (261-NET-0119): streaming IMAP4rev2 server response and synchronizing-literal (`{N}\r\n`) framing inside a
+/// dedicated `--session` parser (MC-11.11). `imap-feed` appends raw server bytes (`clear` resets the stream buffer
+/// on a new connection); `imap-next` returns `need-more` until a complete logical response is buffered, or the parsed
+/// response record; `imap-body-bytes` streams any `FETCH` body literal in 4000-byte chunks, and `imap-search-page`
+/// reads `SEARCH` / `ESEARCH` UIDs past the first 32.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum ImapKind { #[default] NeedMore = 0, Continuation = 1, Tagged = 2, Status = 3, Capability = 4, Exists = 5, Recent = 6, Expunge = 7, Flags = 8, List = 9, MailboxStatus = 10, Search = 11, Fetch = 12, Other = 13 }
+impl ImapKind {
+    /// The case with wire code `code`; None for a code the interface does not define.
+    pub fn from_code(code: usize) -> Option<Self> { match code { 0 => Some(Self::NeedMore), 1 => Some(Self::Continuation), 2 => Some(Self::Tagged), 3 => Some(Self::Status), 4 => Some(Self::Capability), 5 => Some(Self::Exists), 6 => Some(Self::Recent), 7 => Some(Self::Expunge), 8 => Some(Self::Flags), 9 => Some(Self::List), 10 => Some(Self::MailboxStatus), 11 => Some(Self::Search), 12 => Some(Self::Fetch), 13 => Some(Self::Other), _ => None } }
+}
+impl Wire for ImapKind {
+    const MAX: usize = 1;
+    fn encode(&self, w: &mut Writer) -> Option<()> { (*self as u8).encode(w) }
+    fn decode(r: &mut Reader) -> Option<Self> { Self::from_code(u8::decode(r)? as usize) }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum ImapStatus { #[default] Ok = 0, No = 1, Bad = 2, Bye = 3, Preauth = 4 }
+impl ImapStatus {
+    /// The case with wire code `code`; None for a code the interface does not define.
+    pub fn from_code(code: usize) -> Option<Self> { match code { 0 => Some(Self::Ok), 1 => Some(Self::No), 2 => Some(Self::Bad), 3 => Some(Self::Bye), 4 => Some(Self::Preauth), _ => None } }
+}
+impl Wire for ImapStatus {
+    const MAX: usize = 1;
+    fn encode(&self, w: &mut Writer) -> Option<()> { (*self as u8).encode(w) }
+    fn decode(r: &mut Reader) -> Option<Self> { Self::from_code(u8::decode(r)? as usize) }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ImapEvent { pub kind: ImapKind, pub tag: Text<32>, pub status: ImapStatus, pub has_code: bool, pub code: Text<128>, pub text: Text<256>, pub has_delimiter: bool, pub delimiter: Text<8>, pub mailbox: Text<128>, pub items: List<Text<48>, 16>, pub seq: u32, pub has_uid: bool, pub uid: u32, pub has_messages: bool, pub messages: u32, pub has_unseen: bool, pub unseen: u32, pub has_uidnext: bool, pub uidnext: u32, pub has_uidvalidity: bool, pub uidvalidity: u32, pub has_rfc822_size: bool, pub rfc822_size: u64, pub has_body: bool, pub body_len: u32, pub search_total: u16, pub search_uids: List<u32, 32>, pub has_envelope: bool, pub env_date: Text<64>, pub env_subject: Text<256>, pub env_from: List<MimeAddress, 2>, pub env_sender: List<MimeAddress, 1>, pub env_reply_to: List<MimeAddress, 1>, pub env_to: List<MimeAddress, 3>, pub env_cc: List<MimeAddress, 2>, pub env_bcc: List<MimeAddress, 1>, pub env_in_reply_to: Text<160>, pub env_message_id: Text<160> }
+impl Wire for ImapEvent {
+    const MAX: usize = <ImapKind as Wire>::MAX + <Text<32> as Wire>::MAX + <ImapStatus as Wire>::MAX + <bool as Wire>::MAX + <Text<128> as Wire>::MAX + <Text<256> as Wire>::MAX + <bool as Wire>::MAX + <Text<8> as Wire>::MAX + <Text<128> as Wire>::MAX + <List<Text<48>, 16> as Wire>::MAX + <u32 as Wire>::MAX + <bool as Wire>::MAX + <u32 as Wire>::MAX + <bool as Wire>::MAX + <u32 as Wire>::MAX + <bool as Wire>::MAX + <u32 as Wire>::MAX + <bool as Wire>::MAX + <u32 as Wire>::MAX + <bool as Wire>::MAX + <u32 as Wire>::MAX + <bool as Wire>::MAX + <u64 as Wire>::MAX + <bool as Wire>::MAX + <u32 as Wire>::MAX + <u16 as Wire>::MAX + <List<u32, 32> as Wire>::MAX + <bool as Wire>::MAX + <Text<64> as Wire>::MAX + <Text<256> as Wire>::MAX + <List<MimeAddress, 2> as Wire>::MAX + <List<MimeAddress, 1> as Wire>::MAX + <List<MimeAddress, 1> as Wire>::MAX + <List<MimeAddress, 3> as Wire>::MAX + <List<MimeAddress, 2> as Wire>::MAX + <List<MimeAddress, 1> as Wire>::MAX + <Text<160> as Wire>::MAX + <Text<160> as Wire>::MAX;
+    fn encode(&self, w: &mut Writer) -> Option<()> { self.kind.encode(w)?; self.tag.encode(w)?; self.status.encode(w)?; self.has_code.encode(w)?; self.code.encode(w)?; self.text.encode(w)?; self.has_delimiter.encode(w)?; self.delimiter.encode(w)?; self.mailbox.encode(w)?; self.items.encode(w)?; self.seq.encode(w)?; self.has_uid.encode(w)?; self.uid.encode(w)?; self.has_messages.encode(w)?; self.messages.encode(w)?; self.has_unseen.encode(w)?; self.unseen.encode(w)?; self.has_uidnext.encode(w)?; self.uidnext.encode(w)?; self.has_uidvalidity.encode(w)?; self.uidvalidity.encode(w)?; self.has_rfc822_size.encode(w)?; self.rfc822_size.encode(w)?; self.has_body.encode(w)?; self.body_len.encode(w)?; self.search_total.encode(w)?; self.search_uids.encode(w)?; self.has_envelope.encode(w)?; self.env_date.encode(w)?; self.env_subject.encode(w)?; self.env_from.encode(w)?; self.env_sender.encode(w)?; self.env_reply_to.encode(w)?; self.env_to.encode(w)?; self.env_cc.encode(w)?; self.env_bcc.encode(w)?; self.env_in_reply_to.encode(w)?; self.env_message_id.encode(w)?; Some(()) }
+    fn decode(r: &mut Reader) -> Option<Self> { Some(Self { kind: Wire::decode(r)?, tag: Wire::decode(r)?, status: Wire::decode(r)?, has_code: Wire::decode(r)?, code: Wire::decode(r)?, text: Wire::decode(r)?, has_delimiter: Wire::decode(r)?, delimiter: Wire::decode(r)?, mailbox: Wire::decode(r)?, items: Wire::decode(r)?, seq: Wire::decode(r)?, has_uid: Wire::decode(r)?, uid: Wire::decode(r)?, has_messages: Wire::decode(r)?, messages: Wire::decode(r)?, has_unseen: Wire::decode(r)?, unseen: Wire::decode(r)?, has_uidnext: Wire::decode(r)?, uidnext: Wire::decode(r)?, has_uidvalidity: Wire::decode(r)?, uidvalidity: Wire::decode(r)?, has_rfc822_size: Wire::decode(r)?, rfc822_size: Wire::decode(r)?, has_body: Wire::decode(r)?, body_len: Wire::decode(r)?, search_total: Wire::decode(r)?, search_uids: Wire::decode(r)?, has_envelope: Wire::decode(r)?, env_date: Wire::decode(r)?, env_subject: Wire::decode(r)?, env_from: Wire::decode(r)?, env_sender: Wire::decode(r)?, env_reply_to: Wire::decode(r)?, env_to: Wire::decode(r)?, env_cc: Wire::decode(r)?, env_bcc: Wire::decode(r)?, env_in_reply_to: Wire::decode(r)?, env_message_id: Wire::decode(r)? }) }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ImapUidPage { pub total: u16, pub uids: List<u32, 128> }
+impl Wire for ImapUidPage {
+    const MAX: usize = <u16 as Wire>::MAX + <List<u32, 128> as Wire>::MAX;
+    fn encode(&self, w: &mut Writer) -> Option<()> { self.total.encode(w)?; self.uids.encode(w)?; Some(()) }
+    fn decode(r: &mut Reader) -> Option<Self> { Some(Self { total: Wire::decode(r)?, uids: Wire::decode(r)? }) }
+}
+
 /// A channel file (1.1; 3.0: its signatures with their keys, up to 2560 bytes).
 pub fn channel(endpoint: Endpoint, file: &[u8]) -> Result<core::result::Result<Channel, Error>> {
     let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
@@ -439,8 +626,261 @@ pub fn http_request(endpoint: Endpoint, head: &[u8]) -> Result<core::result::Res
     Ok(Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <HttpRequest as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? }))
 }
 
+pub fn http_response_extra(endpoint: Endpoint, head: &[u8], index: u16) -> Result<core::result::Result<HttpHeadExtra, Error>> {
+    let mut buffer = wire::Wiped(Pages::new(36864).ok_or(SysError::NoMemory)?);
+    let length = {
+        let mut w = Writer::new(buffer.as_mut_slice());
+        codec::encode_bytes::<32768>(head, &mut w).ok_or(SysError::Invalid)?;
+        index.encode(&mut w).ok_or(SysError::Invalid)?;
+        w.len()
+    };
+    let reply = wire::call_buffer(endpoint, 11 | MAJOR << 8, &buffer, length)?;
+    if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
+    let length = wire::buffer_reply(&reply, 3244, false, false)?;
+    let length = length.ok_or(SysError::Invalid)?;
+    Ok(Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <HttpHeadExtra as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? }))
+}
+
+/// Stateless WHATWG HTML5 DOM tree of `page` (up to 60 000 bytes): 32 nodes from `start`.
+pub fn html(endpoint: Endpoint, page: &[u8], start: u32) -> Result<core::result::Result<HtmlPage, Error>> {
+    let mut buffer = wire::Wiped(Pages::new(61440).ok_or(SysError::NoMemory)?);
+    let length = {
+        let mut w = Writer::new(buffer.as_mut_slice());
+        codec::encode_bytes::<60000>(page, &mut w).ok_or(SysError::Invalid)?;
+        start.encode(&mut w).ok_or(SysError::Invalid)?;
+        w.len()
+    };
+    let reply = wire::call_buffer(endpoint, 12 | MAJOR << 8, &buffer, length)?;
+    if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
+    let length = wire::buffer_reply(&reply, 8747, false, false)?;
+    let length = length.ok_or(SysError::Invalid)?;
+    Ok(Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <HtmlPage as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? }))
+}
+
+/// Stateless WHATWG HTML5 attributes of `page`: 32 attributes from `start`.
+pub fn html_attrs(endpoint: Endpoint, page: &[u8], start: u32) -> Result<core::result::Result<HtmlAttrPage, Error>> {
+    let mut buffer = wire::Wiped(Pages::new(61440).ok_or(SysError::NoMemory)?);
+    let length = {
+        let mut w = Writer::new(buffer.as_mut_slice());
+        codec::encode_bytes::<60000>(page, &mut w).ok_or(SysError::Invalid)?;
+        start.encode(&mut w).ok_or(SysError::Invalid)?;
+        w.len()
+    };
+    let reply = wire::call_buffer(endpoint, 13 | MAJOR << 8, &buffer, length)?;
+    if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
+    let length = wire::buffer_reply(&reply, 8518, false, false)?;
+    let length = length.ok_or(SysError::Invalid)?;
+    Ok(Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <HtmlAttrPage as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? }))
+}
+
+/// Stateless UTF-8 piece from byte `offset` of node `index` (`is-attr` false) or attribute `index` (`is-attr` true).
+pub fn html_piece(endpoint: Endpoint, page: &[u8], is_attr: bool, index: u32, offset: u32) -> Result<core::result::Result<HtmlPiece, Error>> {
+    let mut buffer = wire::Wiped(Pages::new(61440).ok_or(SysError::NoMemory)?);
+    let length = {
+        let mut w = Writer::new(buffer.as_mut_slice());
+        codec::encode_bytes::<60000>(page, &mut w).ok_or(SysError::Invalid)?;
+        is_attr.encode(&mut w).ok_or(SysError::Invalid)?;
+        index.encode(&mut w).ok_or(SysError::Invalid)?;
+        offset.encode(&mut w).ok_or(SysError::Invalid)?;
+        w.len()
+    };
+    let reply = wire::call_buffer(endpoint, 14 | MAJOR << 8, &buffer, length)?;
+    if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
+    let length = wire::buffer_reply(&reply, 1030, false, false)?;
+    let length = length.ok_or(SysError::Invalid)?;
+    Ok(Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <HtmlPiece as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? }))
+}
+
+/// Dedicated `--session` parser only (refused on the shared service, which keeps no state across clients): feeds a
+/// chunk of an HTML document into the streaming WHATWG HTML5 tokenizer and tree builder (`clear` starts a new
+/// document; `more` false finishes at EOF and returns the total node count).
+pub fn html_load(endpoint: Endpoint, clear: bool, more: bool, chunk: &[u8]) -> Result<core::result::Result<u32, Error>> {
+    let mut buffer = wire::Wiped(Pages::new(61440).ok_or(SysError::NoMemory)?);
+    let length = {
+        let mut w = Writer::new(buffer.as_mut_slice());
+        clear.encode(&mut w).ok_or(SysError::Invalid)?;
+        more.encode(&mut w).ok_or(SysError::Invalid)?;
+        codec::encode_bytes::<60000>(chunk, &mut w).ok_or(SysError::Invalid)?;
+        w.len()
+    };
+    let reply = wire::call_buffer(endpoint, 15 | MAJOR << 8, &buffer, length)?;
+    if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
+    let length = wire::buffer_reply(&reply, 4, false, false)?;
+    let length = length.ok_or(SysError::Invalid)?;
+    Ok(Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <u32 as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? }))
+}
+
+/// 32 nodes from `start` of the tree built by `html-load` (`--session` only).
+pub fn html_session(endpoint: Endpoint, start: u32) -> Result<core::result::Result<HtmlPage, Error>> {
+    let mut buffer = wire::Wiped(Pages::new(12288).ok_or(SysError::NoMemory)?);
+    let length = {
+        let mut w = Writer::new(buffer.as_mut_slice());
+        start.encode(&mut w).ok_or(SysError::Invalid)?;
+        w.len()
+    };
+    let reply = wire::call_buffer(endpoint, 16 | MAJOR << 8, &buffer, length)?;
+    if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
+    let length = wire::buffer_reply(&reply, 8747, false, false)?;
+    let length = length.ok_or(SysError::Invalid)?;
+    Ok(Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <HtmlPage as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? }))
+}
+
+/// 32 attributes from `start` of the tree built by `html-load` (`--session` only).
+pub fn html_session_attrs(endpoint: Endpoint, start: u32) -> Result<core::result::Result<HtmlAttrPage, Error>> {
+    let mut buffer = wire::Wiped(Pages::new(12288).ok_or(SysError::NoMemory)?);
+    let length = {
+        let mut w = Writer::new(buffer.as_mut_slice());
+        start.encode(&mut w).ok_or(SysError::Invalid)?;
+        w.len()
+    };
+    let reply = wire::call_buffer(endpoint, 17 | MAJOR << 8, &buffer, length)?;
+    if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
+    let length = wire::buffer_reply(&reply, 8518, false, false)?;
+    let length = length.ok_or(SysError::Invalid)?;
+    Ok(Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <HtmlAttrPage as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? }))
+}
+
+/// UTF-8 piece from byte `offset` of node or attribute `index` of the tree built by `html-load` (`--session` only).
+pub fn html_session_piece(endpoint: Endpoint, is_attr: bool, index: u32, offset: u32) -> Result<core::result::Result<HtmlPiece, Error>> {
+    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let length = {
+        let mut w = Writer::new(buffer.as_mut_slice());
+        is_attr.encode(&mut w).ok_or(SysError::Invalid)?;
+        index.encode(&mut w).ok_or(SysError::Invalid)?;
+        offset.encode(&mut w).ok_or(SysError::Invalid)?;
+        w.len()
+    };
+    let reply = wire::call_buffer(endpoint, 18 | MAJOR << 8, &buffer, length)?;
+    if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
+    let length = wire::buffer_reply(&reply, 1030, false, false)?;
+    let length = length.ok_or(SysError::Invalid)?;
+    Ok(Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <HtmlPiece as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? }))
+}
+
+/// Feeds a chunk of an RFC 5322 / MIME message into the dedicated `--session` parser (`--session` only).
+pub fn mime_load(endpoint: Endpoint, clear: bool, more: bool, chunk: &[u8]) -> Result<core::result::Result<u32, Error>> {
+    let mut buffer = wire::Wiped(Pages::new(61440).ok_or(SysError::NoMemory)?);
+    let length = {
+        let mut w = Writer::new(buffer.as_mut_slice());
+        clear.encode(&mut w).ok_or(SysError::Invalid)?;
+        more.encode(&mut w).ok_or(SysError::Invalid)?;
+        codec::encode_bytes::<60000>(chunk, &mut w).ok_or(SysError::Invalid)?;
+        w.len()
+    };
+    let reply = wire::call_buffer(endpoint, 19 | MAJOR << 8, &buffer, length)?;
+    if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
+    let length = wire::buffer_reply(&reply, 4, false, false)?;
+    let length = length.ok_or(SysError::Invalid)?;
+    Ok(Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <u32 as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? }))
+}
+
+/// Decoded RFC 5322 envelope headers and total leaf part count of the message loaded by `mime-load` (`--session` only).
+pub fn mime_session(endpoint: Endpoint) -> Result<core::result::Result<MimeEnvelope, Error>> {
+    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let length = {
+        let mut w = Writer::new(buffer.as_mut_slice());
+        w.len()
+    };
+    let reply = wire::call_buffer(endpoint, 20 | MAJOR << 8, &buffer, length)?;
+    if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
+    let length = wire::buffer_reply(&reply, 3852, false, false)?;
+    let length = length.ok_or(SysError::Invalid)?;
+    Ok(Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <MimeEnvelope as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? }))
+}
+
+/// Up to 4 leaf MIME part descriptors from `start` (`--session` only).
+pub fn mime_parts(endpoint: Endpoint, start: u16) -> Result<core::result::Result<MimePartPage, Error>> {
+    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let length = {
+        let mut w = Writer::new(buffer.as_mut_slice());
+        start.encode(&mut w).ok_or(SysError::Invalid)?;
+        w.len()
+    };
+    let reply = wire::call_buffer(endpoint, 21 | MAJOR << 8, &buffer, length)?;
+    if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
+    let length = wire::buffer_reply(&reply, 1576, false, false)?;
+    let length = length.ok_or(SysError::Invalid)?;
+    Ok(Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <MimePartPage as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? }))
+}
+
+/// Up to 4000 decoded bytes from byte `offset` of leaf MIME part `part` (`--session` only).
+pub fn mime_part_bytes(endpoint: Endpoint, part: u16, offset: u32, out: &mut [u8]) -> Result<core::result::Result<usize, Error>> {
+    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let length = {
+        let mut w = Writer::new(buffer.as_mut_slice());
+        part.encode(&mut w).ok_or(SysError::Invalid)?;
+        offset.encode(&mut w).ok_or(SysError::Invalid)?;
+        w.len()
+    };
+    let reply = wire::call_buffer(endpoint, 22 | MAJOR << 8, &buffer, length)?;
+    if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
+    let length = wire::buffer_reply(&reply, 4002, false, false)?;
+    let length = length.ok_or(SysError::Invalid)?;
+    Ok(Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); let data = codec::decode_bytes::<4000>(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)?; out.get_mut(..data.len()).ok_or(SysError::Invalid)?.copy_from_slice(data); data.len() }))
+}
+
+/// Appends raw IMAP server wire bytes into the dedicated `--session` stream framer (`--session` only).
+pub fn imap_feed(endpoint: Endpoint, clear: bool, chunk: &[u8]) -> Result<core::result::Result<u32, Error>> {
+    let mut buffer = wire::Wiped(Pages::new(61440).ok_or(SysError::NoMemory)?);
+    let length = {
+        let mut w = Writer::new(buffer.as_mut_slice());
+        clear.encode(&mut w).ok_or(SysError::Invalid)?;
+        codec::encode_bytes::<60000>(chunk, &mut w).ok_or(SysError::Invalid)?;
+        w.len()
+    };
+    let reply = wire::call_buffer(endpoint, 23 | MAJOR << 8, &buffer, length)?;
+    if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
+    let length = wire::buffer_reply(&reply, 4, false, false)?;
+    let length = length.ok_or(SysError::Invalid)?;
+    Ok(Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <u32 as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? }))
+}
+
+/// Parses the next complete logical IMAP4rev2 response, or returns `kind = need-more` (`--session` only).
+pub fn imap_next(endpoint: Endpoint) -> Result<core::result::Result<ImapEvent, Error>> {
+    let mut buffer = wire::Wiped(Pages::new(8192).ok_or(SysError::NoMemory)?);
+    let length = {
+        let mut w = Writer::new(buffer.as_mut_slice());
+        w.len()
+    };
+    let reply = wire::call_buffer(endpoint, 24 | MAJOR << 8, &buffer, length)?;
+    if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
+    let length = wire::buffer_reply(&reply, 4324, false, false)?;
+    let length = length.ok_or(SysError::Invalid)?;
+    Ok(Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <ImapEvent as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? }))
+}
+
+/// Up to 4000 bytes from byte `offset` of the most recent `FETCH` body literal (`--session` only).
+pub fn imap_body_bytes(endpoint: Endpoint, offset: u32, out: &mut [u8]) -> Result<core::result::Result<usize, Error>> {
+    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let length = {
+        let mut w = Writer::new(buffer.as_mut_slice());
+        offset.encode(&mut w).ok_or(SysError::Invalid)?;
+        w.len()
+    };
+    let reply = wire::call_buffer(endpoint, 25 | MAJOR << 8, &buffer, length)?;
+    if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
+    let length = wire::buffer_reply(&reply, 4002, false, false)?;
+    let length = length.ok_or(SysError::Invalid)?;
+    Ok(Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); let data = codec::decode_bytes::<4000>(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)?; out.get_mut(..data.len()).ok_or(SysError::Invalid)?.copy_from_slice(data); data.len() }))
+}
+
+/// Up to 128 `SEARCH` / `ESEARCH` UIDs from `start` of the most recent `search` event (`--session` only).
+pub fn imap_search_page(endpoint: Endpoint, start: u16) -> Result<core::result::Result<ImapUidPage, Error>> {
+    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let length = {
+        let mut w = Writer::new(buffer.as_mut_slice());
+        start.encode(&mut w).ok_or(SysError::Invalid)?;
+        w.len()
+    };
+    let reply = wire::call_buffer(endpoint, 26 | MAJOR << 8, &buffer, length)?;
+    if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
+    let length = wire::buffer_reply(&reply, 516, false, false)?;
+    let length = length.ok_or(SysError::Invalid)?;
+    Ok(Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <ImapUidPage as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? }))
+}
+
 /// Size of the scratch buffer `decode` copies a request into (the largest request).
-pub const REQUEST_MAX: usize = 60010;
+pub const REQUEST_MAX: usize = 60011;
 
 /// A request to the `parse` interface that passed the receiver's schema check.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -455,6 +895,22 @@ pub enum Request<'a> {
     Json { text: &'a [u8], start: u32 },
     JsonText { text: &'a [u8], index: u32, offset: u32 },
     HttpRequest { head: &'a [u8] },
+    HttpResponseExtra { head: &'a [u8], index: u16 },
+    Html { page: &'a [u8], start: u32 },
+    HtmlAttrs { page: &'a [u8], start: u32 },
+    HtmlPiece { page: &'a [u8], is_attr: bool, index: u32, offset: u32 },
+    HtmlLoad { clear: bool, more: bool, chunk: &'a [u8] },
+    HtmlSession { start: u32 },
+    HtmlSessionAttrs { start: u32 },
+    HtmlSessionPiece { is_attr: bool, index: u32, offset: u32 },
+    MimeLoad { clear: bool, more: bool, chunk: &'a [u8] },
+    MimeSession,
+    MimeParts { start: u16 },
+    MimePartBytes { part: u16, offset: u32 },
+    ImapFeed { clear: bool, chunk: &'a [u8] },
+    ImapNext,
+    ImapBodyBytes { offset: u32 },
+    ImapSearchPage { start: u16 },
 }
 
 /// Checks a received message against the schema (MC-2.4): method, major version, unused bits, capability kind, and
@@ -551,6 +1007,146 @@ pub fn decode<'a>(request: &Received, cap: usize, scratch: &'a mut [u8; REQUEST_
             if !r.done() { return Err(Reject::Invalid); }
             Ok((Request::HttpRequest { head }, call))
         }
+        11 => {
+            let (call, length) = wire::take_buffer(request, cap, 3244, &mut *scratch)?;
+            let copy: &'a [u8; REQUEST_MAX] = scratch;
+            let mut r = Reader::new(&copy[..length]);
+            let head = codec::decode_bytes::<32768>(&mut r).ok_or(Reject::Invalid)?;
+            let index = <u16 as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
+            if !r.done() { return Err(Reject::Invalid); }
+            Ok((Request::HttpResponseExtra { head, index }, call))
+        }
+        12 => {
+            let (call, length) = wire::take_buffer(request, cap, 8747, &mut *scratch)?;
+            let copy: &'a [u8; REQUEST_MAX] = scratch;
+            let mut r = Reader::new(&copy[..length]);
+            let page = codec::decode_bytes::<60000>(&mut r).ok_or(Reject::Invalid)?;
+            let start = <u32 as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
+            if !r.done() { return Err(Reject::Invalid); }
+            Ok((Request::Html { page, start }, call))
+        }
+        13 => {
+            let (call, length) = wire::take_buffer(request, cap, 8518, &mut *scratch)?;
+            let copy: &'a [u8; REQUEST_MAX] = scratch;
+            let mut r = Reader::new(&copy[..length]);
+            let page = codec::decode_bytes::<60000>(&mut r).ok_or(Reject::Invalid)?;
+            let start = <u32 as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
+            if !r.done() { return Err(Reject::Invalid); }
+            Ok((Request::HtmlAttrs { page, start }, call))
+        }
+        14 => {
+            let (call, length) = wire::take_buffer(request, cap, 1030, &mut *scratch)?;
+            let copy: &'a [u8; REQUEST_MAX] = scratch;
+            let mut r = Reader::new(&copy[..length]);
+            let page = codec::decode_bytes::<60000>(&mut r).ok_or(Reject::Invalid)?;
+            let is_attr = <bool as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
+            let index = <u32 as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
+            let offset = <u32 as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
+            if !r.done() { return Err(Reject::Invalid); }
+            Ok((Request::HtmlPiece { page, is_attr, index, offset }, call))
+        }
+        15 => {
+            let (call, length) = wire::take_buffer(request, cap, 4, &mut *scratch)?;
+            let copy: &'a [u8; REQUEST_MAX] = scratch;
+            let mut r = Reader::new(&copy[..length]);
+            let clear = <bool as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
+            let more = <bool as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
+            let chunk = codec::decode_bytes::<60000>(&mut r).ok_or(Reject::Invalid)?;
+            if !r.done() { return Err(Reject::Invalid); }
+            Ok((Request::HtmlLoad { clear, more, chunk }, call))
+        }
+        16 => {
+            let (call, length) = wire::take_buffer(request, cap, 8747, &mut *scratch)?;
+            let copy: &'a [u8; REQUEST_MAX] = scratch;
+            let mut r = Reader::new(&copy[..length]);
+            let start = <u32 as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
+            if !r.done() { return Err(Reject::Invalid); }
+            Ok((Request::HtmlSession { start }, call))
+        }
+        17 => {
+            let (call, length) = wire::take_buffer(request, cap, 8518, &mut *scratch)?;
+            let copy: &'a [u8; REQUEST_MAX] = scratch;
+            let mut r = Reader::new(&copy[..length]);
+            let start = <u32 as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
+            if !r.done() { return Err(Reject::Invalid); }
+            Ok((Request::HtmlSessionAttrs { start }, call))
+        }
+        18 => {
+            let (call, length) = wire::take_buffer(request, cap, 1030, &mut *scratch)?;
+            let copy: &'a [u8; REQUEST_MAX] = scratch;
+            let mut r = Reader::new(&copy[..length]);
+            let is_attr = <bool as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
+            let index = <u32 as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
+            let offset = <u32 as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
+            if !r.done() { return Err(Reject::Invalid); }
+            Ok((Request::HtmlSessionPiece { is_attr, index, offset }, call))
+        }
+        19 => {
+            let (call, length) = wire::take_buffer(request, cap, 4, &mut *scratch)?;
+            let copy: &'a [u8; REQUEST_MAX] = scratch;
+            let mut r = Reader::new(&copy[..length]);
+            let clear = <bool as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
+            let more = <bool as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
+            let chunk = codec::decode_bytes::<60000>(&mut r).ok_or(Reject::Invalid)?;
+            if !r.done() { return Err(Reject::Invalid); }
+            Ok((Request::MimeLoad { clear, more, chunk }, call))
+        }
+        20 => {
+            let (call, length) = wire::take_buffer(request, cap, 3852, &mut *scratch)?;
+            let copy: &'a [u8; REQUEST_MAX] = scratch;
+            let mut r = Reader::new(&copy[..length]);
+            if !r.done() { return Err(Reject::Invalid); }
+            Ok((Request::MimeSession, call))
+        }
+        21 => {
+            let (call, length) = wire::take_buffer(request, cap, 1576, &mut *scratch)?;
+            let copy: &'a [u8; REQUEST_MAX] = scratch;
+            let mut r = Reader::new(&copy[..length]);
+            let start = <u16 as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
+            if !r.done() { return Err(Reject::Invalid); }
+            Ok((Request::MimeParts { start }, call))
+        }
+        22 => {
+            let (call, length) = wire::take_buffer(request, cap, 4002, &mut *scratch)?;
+            let copy: &'a [u8; REQUEST_MAX] = scratch;
+            let mut r = Reader::new(&copy[..length]);
+            let part = <u16 as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
+            let offset = <u32 as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
+            if !r.done() { return Err(Reject::Invalid); }
+            Ok((Request::MimePartBytes { part, offset }, call))
+        }
+        23 => {
+            let (call, length) = wire::take_buffer(request, cap, 4, &mut *scratch)?;
+            let copy: &'a [u8; REQUEST_MAX] = scratch;
+            let mut r = Reader::new(&copy[..length]);
+            let clear = <bool as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
+            let chunk = codec::decode_bytes::<60000>(&mut r).ok_or(Reject::Invalid)?;
+            if !r.done() { return Err(Reject::Invalid); }
+            Ok((Request::ImapFeed { clear, chunk }, call))
+        }
+        24 => {
+            let (call, length) = wire::take_buffer(request, cap, 4324, &mut *scratch)?;
+            let copy: &'a [u8; REQUEST_MAX] = scratch;
+            let mut r = Reader::new(&copy[..length]);
+            if !r.done() { return Err(Reject::Invalid); }
+            Ok((Request::ImapNext, call))
+        }
+        25 => {
+            let (call, length) = wire::take_buffer(request, cap, 4002, &mut *scratch)?;
+            let copy: &'a [u8; REQUEST_MAX] = scratch;
+            let mut r = Reader::new(&copy[..length]);
+            let offset = <u32 as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
+            if !r.done() { return Err(Reject::Invalid); }
+            Ok((Request::ImapBodyBytes { offset }, call))
+        }
+        26 => {
+            let (call, length) = wire::take_buffer(request, cap, 516, &mut *scratch)?;
+            let copy: &'a [u8; REQUEST_MAX] = scratch;
+            let mut r = Reader::new(&copy[..length]);
+            let start = <u16 as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
+            if !r.done() { return Err(Reject::Invalid); }
+            Ok((Request::ImapSearchPage { start }, call))
+        }
         _ => { wire::discard(request, cap); Err(Reject::Invalid) }
     }
 }
@@ -592,6 +1188,70 @@ pub fn reply_json_text(call: Call, value: core::result::Result<&JsonText, Error>
     wire::reply_buffer(call, |w| value.encode(w))
 }
 pub fn reply_http_request(call: Call, value: core::result::Result<&HttpRequest, Error>) -> Result<()> {
+    let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
+    wire::reply_buffer(call, |w| value.encode(w))
+}
+pub fn reply_http_response_extra(call: Call, value: core::result::Result<&HttpHeadExtra, Error>) -> Result<()> {
+    let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
+    wire::reply_buffer(call, |w| value.encode(w))
+}
+pub fn reply_html(call: Call, value: core::result::Result<&HtmlPage, Error>) -> Result<()> {
+    let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
+    wire::reply_buffer(call, |w| value.encode(w))
+}
+pub fn reply_html_attrs(call: Call, value: core::result::Result<&HtmlAttrPage, Error>) -> Result<()> {
+    let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
+    wire::reply_buffer(call, |w| value.encode(w))
+}
+pub fn reply_html_piece(call: Call, value: core::result::Result<&HtmlPiece, Error>) -> Result<()> {
+    let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
+    wire::reply_buffer(call, |w| value.encode(w))
+}
+pub fn reply_html_load(call: Call, value: core::result::Result<u32, Error>) -> Result<()> {
+    let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
+    wire::reply_buffer(call, |w| value.encode(w))
+}
+pub fn reply_html_session(call: Call, value: core::result::Result<&HtmlPage, Error>) -> Result<()> {
+    let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
+    wire::reply_buffer(call, |w| value.encode(w))
+}
+pub fn reply_html_session_attrs(call: Call, value: core::result::Result<&HtmlAttrPage, Error>) -> Result<()> {
+    let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
+    wire::reply_buffer(call, |w| value.encode(w))
+}
+pub fn reply_html_session_piece(call: Call, value: core::result::Result<&HtmlPiece, Error>) -> Result<()> {
+    let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
+    wire::reply_buffer(call, |w| value.encode(w))
+}
+pub fn reply_mime_load(call: Call, value: core::result::Result<u32, Error>) -> Result<()> {
+    let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
+    wire::reply_buffer(call, |w| value.encode(w))
+}
+pub fn reply_mime_session(call: Call, value: core::result::Result<&MimeEnvelope, Error>) -> Result<()> {
+    let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
+    wire::reply_buffer(call, |w| value.encode(w))
+}
+pub fn reply_mime_parts(call: Call, value: core::result::Result<&MimePartPage, Error>) -> Result<()> {
+    let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
+    wire::reply_buffer(call, |w| value.encode(w))
+}
+pub fn reply_mime_part_bytes(call: Call, value: core::result::Result<&[u8], Error>) -> Result<()> {
+    let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
+    wire::reply_buffer(call, |w| codec::encode_bytes::<4000>(value, w))
+}
+pub fn reply_imap_feed(call: Call, value: core::result::Result<u32, Error>) -> Result<()> {
+    let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
+    wire::reply_buffer(call, |w| value.encode(w))
+}
+pub fn reply_imap_next(call: Call, value: core::result::Result<&ImapEvent, Error>) -> Result<()> {
+    let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
+    wire::reply_buffer(call, |w| value.encode(w))
+}
+pub fn reply_imap_body_bytes(call: Call, value: core::result::Result<&[u8], Error>) -> Result<()> {
+    let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
+    wire::reply_buffer(call, |w| codec::encode_bytes::<4000>(value, w))
+}
+pub fn reply_imap_search_page(call: Call, value: core::result::Result<&ImapUidPage, Error>) -> Result<()> {
     let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
     wire::reply_buffer(call, |w| value.encode(w))
 }

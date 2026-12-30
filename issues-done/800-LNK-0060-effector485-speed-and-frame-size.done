@@ -1,0 +1,99 @@
+# 800-LNK-0060 — The effector485 cable's speed: the line per rate, MIND Link per rate and frame size — done
+
+**Type:** measurement · **Owner:** `LNK` · **Priority:** P1 · **Status:** done (2026-12-16) · **Blocked by:** — · **Main task:** [800](../issues/800-mind-link.md) · **Constitution:** MC-12.1, MC-12.2, MC-12.3
+
+## Problem
+
+The maintainer, 2026-12-16: «мы измеряли скорость и она была невысокой. Проведи тесты с размером кадра и скоростями». He is looking for a faster RS-485 converter meanwhile, so the results must also say what today's converters limit.
+
+What was measured before:
+- [800-LNK-0004](../issues/800-LNK-0004-mindlink-the-host-tool.md), 2026-10-20, two CH340 converters on the maintainer's PC, `mindlink.exe` on both ends, 1 MiB each way: 38.2 KB/s at 460800 bit/s, damaged frames at 576000, no answer at 921600.
+- [800-LNK-0002](../issues/800-LNK-0002-usb-serial-ftdi-and-ch340.md), 2026-10-20, the MacBook Pro's CH340 under MIND Core: 200 KB at 36 and 32 KB/s.
+- [000-LNK-0050](000-LNK-0050-usb-serial-writes-in-pieces-so-usb-host-serves-its-streams.done), 2026-11-22: the log read at 27.6 and 33.3 KB/s.
+- effector485's own traffic lines on LEG9 (December, 460800): puts at 35 to 36 KiB/s with the line 79 to 81 % busy.
+
+Nobody had separated the line's own limit from the protocol's, or tried other frame sizes.
+
+## Plan
+
+On the cable as found on 2026-12-16 (LEG9's CH340 on COM17, the far CH340 on the Orange Pi 4 Pro's Ubuntu as `/dev/ttyUSB0`), with the board lock held and effector485's daemon stopped for the test and started again after it:
+1. **The raw line,** no protocol: a 2 MiB random block one way, then the other, at 460800, 921600, 1500000 and 2000000 bit/s (3000000 only if 2000000 is clean). The receiver times first byte to last and the bytes are compared.
+2. **MIND Link:** `mindlink serve` on the board, `mindlink.exe` on LEG9, put and get at each rate that carries frames, with `--payload` 256, 512 and 1024 (the largest `linkproto` allows) and the server's `--turnaround` 500, 100 and 0 µs.
+3. **Record** the tables here and the findings in `knowledge/`, with the limiting factor and what a faster converter would need.
+
+## Acceptance criteria
+
+- [x] Raw throughput and error counts per rate and direction, each run naming the converters, rate, block size and repetition.
+- [x] Protocol throughput, retries and hash equality per rate × payload × turnaround.
+- [x] The best reliable setting (what "reliable" meant), its speedup over 460800 with the defaults, and where the limit is, with evidence.
+- [x] Proposals, not changes, for the protocol where it is the bottleneck.
+
+## Resolution
+
+**Run** on 2026-12-16, 19:52–20:57 UTC, under the board lock and the maintainer's word to MOB of 2026-12-16 (the board is ours fully):
+- **The converters:** two WCH CH340 USB–RS-485 converters (1A86:7523), on the effector485 cable as found.
+- **LEG9's end:** COM17, Windows' CH340 driver.
+- **The board's end:** `/dev/ttyUSB0`, the `ch341` driver under Ubuntu 1.0.6 (Linux 5.15.147-sun60iw2).
+- **The programs:** `mindlink` from `main` 3c557d409, on both ends.
+
+The full record is [knowledge/20-effector485-line-speed.md](../knowledge/20-effector485-line-speed.md): the method, every run and the reasoning. In short:
+
+**The raw line** (2 MiB random a run; b→L board to LEG9, L→b the reverse):
+
+| Rate (bit/s) | Runs each way | Throughput | % of the line | Bad bytes per run, b→L | Bad bytes per run, L→b |
+|---|---|---|---|---|---|
+| 460 800 | 2 | 46.0 KB/s | 99.8 | 0, 0 | 0, 0 |
+| 921 600 | 3 | 83.6 KB/s | 90.7 | 24, 3, 7 | 1, 16, 14 |
+| 1 500 000 | 3 | 124.2 KB/s | 82.8 | 10, 17, 16 | 120, 245, 133 |
+| 2 000 000 | 3 | 152.7 KB/s | 76.3 | 422, 508, 536 | 946, 1 395, 1 562 |
+
+**MIND Link, stock:**
+- At 460 800 bit/s, 1 KiB frames and the 500 µs pause, 4 MiB moved at 37.0 KB/s put and 36.8 KB/s get, with nothing sent again and the hashes equal. With no pause, 1 MiB moved at 37.9 and 37.7 KB/s.
+- At 921 600, 1 500 000 and 2 000 000 there was **no answer**.
+
+**MIND Link with one 0xFF before each frame** (a bench-only build, not committed):
+
+| Setting (1 KiB frames, no pause) | 4 MiB put, KB/s (sent again) | 4 MiB get, KB/s (sent again) |
+|---|---|---|
+| 921 600, default first try | 60.1 (7), 61.5 (1), 61.0 (3) | 60.7 (2), 61.1 (0), 60.9 (1) |
+| 1 500 000, `--timeout 30` | 78.9 (49), 78.6 (55), 79.5 (41) | 80.1 (23), 80.6 (15), 79.8 (27) |
+
+The sweep of 1 MiB runs (rate × payload 256/512/1024 × pause 500/100/0 µs) is in the knowledge file. At 2 000 000 bit/s every payload lost 6 to 29 % of its exchanges, and that rate fell to 10.5–12.8 KB/s (40.5–47.6 KB/s with a 25 ms first try).
+
+**The best reliable setting:**
+- **Today's code** runs at 460 800 only, about 37 KB/s.
+- **With the preamble** (proposal A below), 1 500 000 bit/s with a 30 ms first try was reliable by this task's measure: 3 × 4 MiB each way completed with equal hashes, with about 1 % of exchanges repeated. It ran at 79–80 KB/s, **2.15 ×** today's 37 KB/s.
+- **921 600 bit/s** gave **1.65 ×** (about 61 KB/s), with 0.2 % of exchanges repeated.
+
+**Where the limit is:**
+- **In the converters,** as evidenced in the knowledge file:
+  - each CH340 leaves the line idle between its 32-byte USB packets above 460 800 bit/s;
+  - the first byte after an idle line arrived damaged in 18 of 18 raw runs from 921 600 up, and bytes after the sender's gaps at offsets divisible by 32;
+  - at 2 000 000 the receivers lose about 1 byte in 4 000.
+- **In the protocol:**
+  - a frame's first byte is its leading zero, so a damaged first byte loses the whole frame. That is why the stock code gets no answer above 460 800 on these converters (the sniff at 921 600 showed 0x00 arriving as 0x80);
+  - each request waits for its answer, and an exchange costs about 4.3 ms besides its bytes (fitted at 460 800 and 921 600). That is 25 % of a 1 KiB exchange at 921 600 and 34 % at 1 500 000;
+  - the default first try (220–290 ms) makes each lost frame expensive.
+
+**Proposals** (not made here; the knowledge file gives the estimates and costs):
+- **A.** A preamble byte (0xFF) before each frame's leading zero, in `linkproto`. It is wire-compatible, and needed above 460 800 on such converters.
+- **B.** A first try sized to the rate (about two exchanges' time).
+- **C.** Bigger frames than 1 KiB, for clean lines.
+- **D.** A window of unanswered frames. This one changes stop and wait, so it needs a new protocol version (MC-12.4).
+- **A raw-line mode in `mindlink`**, so that a new converter can be measured the same way. The bench tool `rawline.rs` and the scripts are on LEG9 in `~/.local/share/mind-bench/lnk-speed/`.
+
+**For a faster converter:**
+- **What it needs:** a transmitter that keeps the line busy at the rate, direction control from the UART chip's own transmit-enable signal, a transceiver rated well above the rate, and low USB latency, on both ends.
+- **What it would buy:** with today's stop and wait and the 4.3 ms per exchange, a clean 2–3 Mbit/s converter would give an estimated 105–130 KB/s, against 80 KB/s from these CH340s at 1 500 000 with A and B. The line's full rate needs D as well.
+
+**Also changed:** the "What to expect" paragraph of [docs/link/mindlink.md](../docs/link/mindlink.md) and [mindlink_RU.md](../docs/link/mindlink_RU.md) now gives the measured figures.
+
+**The bench was restored:**
+- effector485's daemon was started again with its original command (`effector485.exe daemon COM17 --baud 460800 --listen 127.0.0.1:8485`), its output in `effector485-a733-lnk0060-20261216-205658.*.log`, and it answered on 127.0.0.1:8485.
+- The board's `/tmp/lnk` was deleted and nothing holds its `/dev/ttyUSB0`.
+
+**This holds for this cable, these two converters and these hosts only** (MC-12.1). The proposals are plans (MC-12.3).
+
+## Related
+
+[800](../issues/800-mind-link.md), [800-LNK-0004](../issues/800-LNK-0004-mindlink-the-host-tool.md), [800-LNK-0002](../issues/800-LNK-0002-usb-serial-ftdi-and-ch340.md), [800-LNK-0018](../issues/800-LNK-0018-effector485-traffic.md), [docs/link/effector485.md](../docs/link/effector485.md), [docs/link/protocol.md](../docs/link/protocol.md), [knowledge/20](../knowledge/20-effector485-line-speed.md).

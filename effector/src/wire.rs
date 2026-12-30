@@ -39,6 +39,99 @@ pub struct Heartbeat<'a> {
     /// The agent's state is on the RAM disk of a live boot, gone at the next one (205-EFF-0042): sent as
     /// `state_persistence: "volatile"`, which the server does not keep yet (its JSON decoding passes it by).
     pub volatile: bool,
+    /// The server's native contract 1.6 (750-EFF-0044, its task 114): this boot's ID, whether the owner allows a
+    /// restart, and whether an update's trial is unsettled; the server sends `reboot` only to an agent that says these.
+    pub native: Native<'a>,
+    /// Single-use LAN operations offered (750-EFF-0046): only when the owner set them up and they can be served.
+    pub direct: Option<DirectOffer<'a>>,
+}
+
+/// The native contract's fields (1.6): `boot_id` (1 to 128 letters, digits, `.`, `-`, `_`, new at each boot; none
+/// when the agent has none), `reboot_allowed` and `update_trial_pending`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Native<'a> { pub boot_id: &'a str, pub reboot_allowed: bool, pub trial_pending: bool }
+
+/// The native contract this agent speaks.
+pub const NATIVE_CONTRACT: &str = "1.6";
+
+/// Whether `id` is a boot ID as the server takes one (its `validBootID`).
+pub fn boot_id_valid(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 128 && id != "." && id != ".." && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-' || b == b'_')
+}
+
+/// The server's authority over a direct operation (750-EFF-0046): `{"command_id": ID, "direct_check": true}` on
+/// `/api/commands/ack`, answered `direct_active` equal to the ID while it holds.
+pub fn direct_check<'b>(buf: &'b mut [u8], command: &str) -> Result<&'b [u8], Error> {
+    let mut w = Writer::new(buf);
+    w.object()?;
+    w.field_str("command_id", command)?;
+    w.field_bool("direct_check", true)?;
+    w.end()?;
+    Ok(w.finish()?)
+}
+
+/// One operation done in a LAN session (750-EFF-0050), as reported to the server: never its bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DirectEvent<'a> {
+    pub seq: u64, pub op: &'a str,
+    /// The command (`exec`) or the path (`put`, `get`).
+    pub subject: &'a str,
+    /// For `put` and `get`: the size and SHA-256 moved; 0 and empty otherwise.
+    pub size: u64, pub sha256: &'a str,
+    pub status: &'a str, pub exit_code: u64, pub error: &'a str, pub at: &'a str,
+}
+
+/// A session's report: `{"command_id": ID, "direct_events": [...]}` on `/api/commands/ack`.
+pub fn direct_events<'b>(buf: &'b mut [u8], command: &str, events: &[DirectEvent<'_>]) -> Result<&'b [u8], Error> {
+    let mut w = Writer::new(buf);
+    w.object()?;
+    w.field_str("command_id", command)?;
+    w.key("direct_events")?; w.array()?;
+    for e in events {
+        w.object()?;
+        w.field_u64("seq", e.seq)?;
+        w.field_str("op", e.op)?;
+        w.field_str(if e.op == "exec" { "command" } else { "path" }, e.subject)?;
+        if e.op != "exec" { w.field_u64("size", e.size)?; w.field_str("sha256", e.sha256)?; }
+        w.field_str("status", e.status)?;
+        w.field_u64("exit_code", e.exit_code)?;
+        if !e.error.is_empty() { w.field_str("error", e.error)?; }
+        w.field_str("at", e.at)?;
+        w.end()?;
+    }
+    w.end()?;
+    w.end()?;
+    Ok(w.finish()?)
+}
+
+/// A LAN session's acceptance (750-EFF-0050, the server's task 121): `{"command_id": ID, "status": "accepted",
+/// "direct_session": {"expires_at": T}}` on `/api/commands/ack`, sent once it listens; the operation stays running.
+pub fn direct_session_accepted<'b>(buf: &'b mut [u8], command: &str, expires_at: &str) -> Result<&'b [u8], Error> {
+    let mut w = Writer::new(buf);
+    w.object()?;
+    w.field_str("command_id", command)?;
+    w.field_str("status", "accepted")?;
+    w.key("direct_session")?; w.object()?; w.field_str("expires_at", expires_at)?; w.end()?;
+    w.end()?;
+    Ok(w.finish()?)
+}
+
+/// Whether the answer to `direct_check` names `command` active.
+pub fn direct_active(values: &[Value<'_>], command: &str) -> Result<bool, Error> {
+    root(values)?;
+    let [active] = members(values, 0, ["direct_active"])?;
+    Ok(optional_string(values, active)? == command && !command.is_empty())
+}
+
+/// A native `reboot`'s answer before the restart, `{"status":"accepted","boot_id":ID}`, or its refusal or failure,
+/// `{"status":"denied"|"failed","error":WHY}` (contract 1.6).
+pub fn reboot_result<'b>(buf: &'b mut [u8], status: &str, boot_id: &str, error: &str) -> Result<&'b [u8], Error> {
+    let mut w = Writer::new(buf);
+    w.object()?;
+    w.field_str("status", status)?;
+    if status == "accepted" { w.field_str("boot_id", boot_id)?; } else { w.field_str("error", error)?; }
+    w.end()?;
+    Ok(w.finish()?)
 }
 
 /// A trial the updater refused and fell back from (801-UPD-0037): the refused version and the updater's line, kept
@@ -86,6 +179,16 @@ pub fn heartbeat<'b>(buf: &'b mut [u8], h: &Heartbeat<'_>) -> Result<&'b [u8], E
     w.key("programs")?; w.array()?; w.end()?;
     w.field_str("system_state", if h.stopping { "shutting_down" } else { "running" })?;
     if h.volatile { w.field_str("state_persistence", "volatile")?; }
+    w.field_str("native_contract", NATIVE_CONTRACT)?;
+    if boot_id_valid(h.native.boot_id) { w.field_str("boot_id", h.native.boot_id)?; }
+    w.field_bool("reboot_allowed", h.native.reboot_allowed && boot_id_valid(h.native.boot_id))?;
+    w.field_bool("update_trial_pending", h.native.trial_pending)?;
+    if let Some(d) = h.direct {
+        w.key("direct")?; w.object()?;
+        w.field_str("address", d.address)?; w.field_u64("port", d.port as u64)?; w.field_str("certificate_sha256", d.certificate_sha256)?;
+        if d.session { w.field_bool("session", true)?; }
+        w.end()?;
+    }
     w.field_bool("busy", h.busy.is_some())?;
     if let Some(b) = h.busy {
         w.field_str("busy_since", b.since)?;
@@ -241,7 +344,18 @@ pub fn ok_answer(values: &[Value<'_>]) -> Result<(), Error> {
 
 /// One command as delivered, with what the gateway's audit will need.
 #[derive(Clone, Copy, Debug)]
-pub struct Delivered<'a> { pub command: Command<'a>, pub initiator: &'a str, pub reason: &'a str, pub operation: &'a str }
+pub struct Delivered<'a> { pub command: Command<'a>, pub initiator: &'a str, pub reason: &'a str, pub operation: &'a str, pub direct: Option<Direct<'a>> }
+
+/// A `direct_v1` command's `direct` object (750-EFF-0046, the server's task 115): the executor's IPv4, the SHA-256 of
+/// its one-time key, and the certificate it pinned. A `direct_session_v1` command's (750-EFF-0050) adds the session's
+/// `minutes` (None when not named) and `ops`, the operations it may carry as `direct::OP_*` bits (all three when not named).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Direct<'a> { pub peer: &'a str, pub key_sha256: &'a str, pub certificate_sha256: &'a str, pub minutes: Option<u64>, pub ops: u8 }
+
+/// The heartbeat's offer of single-use LAN operations: the private address, the port, the certificate's SHA-256, and
+/// whether the owner allows LAN sessions too (`session`, 750-EFF-0050).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DirectOffer<'a> { pub address: &'a str, pub port: u16, pub certificate_sha256: &'a str, pub session: bool }
 
 /// A poll's answer: its commands in order, and whether the server waits for the owner to activate this agent.
 #[derive(Clone, Copy, Debug)]
@@ -263,8 +377,35 @@ pub fn commands<'a>(values: &[Value<'a>]) -> Result<Commands<'a>, Error> {
     for (i, v) in values.iter().enumerate().skip(list + 1) {
         if v.parent != Some(list as u16) { continue; }
         if out.count == COMMANDS_MAX { return Err(Error::Bounds); }
-        let [id, agent, action, program, payload, expires, initiator, reason, operation] =
-            members(values, i, ["id", "agent_id", "action", "program_name", "new_hostport", "expires_at", "initiator", "reason", "operation"])?;
+        let [id, agent, action, program, payload, expires, initiator, reason, operation, direct] =
+            members(values, i, ["id", "agent_id", "action", "program_name", "new_hostport", "expires_at", "initiator", "reason", "operation", "direct"])?;
+        let direct = match direct.map(|d| values[d].kind) {
+            None | Some(Kind::Null) => None,
+            Some(Kind::Object) => {
+                let d = direct.unwrap();
+                let [peer, key, certificate, minutes, ops] = members(values, d, ["peer", "key_sha256", "certificate_sha256", "minutes", "ops"])?;
+                let minutes = match minutes.map(|m| values[m]) {
+                    None => None,
+                    Some(v) if v.kind == Kind::Null => None,
+                    Some(v) if v.kind == Kind::Number => Some(v.text.parse::<u64>().map_err(|_| Error::Type)?),
+                    Some(_) => return Err(Error::Type),
+                };
+                let ops = match ops.map(|o| (o, values[o].kind)) {
+                    None | Some((_, Kind::Null)) => crate::direct::OP_EXEC | crate::direct::OP_PUT | crate::direct::OP_GET,
+                    Some((o, Kind::Array)) => {
+                        let mut bits = 0u8;
+                        for v in values.iter().skip(o + 1).filter(|v| v.parent == Some(o as u16)) {
+                            if v.kind != Kind::String { return Err(Error::Type); }
+                            bits |= crate::direct::op_bit(v.text).ok_or(Error::Type)?;
+                        }
+                        bits
+                    }
+                    Some(_) => return Err(Error::Type),
+                };
+                Some(Direct { peer: string(values, peer)?, key_sha256: string(values, key)?, certificate_sha256: string(values, certificate)?, minutes, ops })
+            }
+            Some(_) => return Err(Error::Type),
+        };
         let expires_unix = match optional_string(values, expires)? { "" => None, t => rfc3339(t).ok_or(Error::Type)? };
         out.list[out.count] = Some(Delivered {
             command: Command {
@@ -272,7 +413,7 @@ pub fn commands<'a>(values: &[Value<'a>]) -> Result<Commands<'a>, Error> {
                 program: string(values, program)?, payload: string(values, payload)?, expires_unix,
             },
             initiator: optional_string(values, initiator)?, reason: optional_string(values, reason)?,
-            operation: optional_string(values, operation)?,
+            operation: optional_string(values, operation)?, direct,
         });
         out.count += 1;
     }

@@ -4,6 +4,7 @@ pub const SIZE: usize = 832; // 37 words, then 32 V registers, FPCR and FPSR (th
 pub fn size() -> usize { SIZE }
 pub const X0: usize = 0; pub const SP_EL0: usize = 31; pub const ELR: usize = 32; pub const SPSR: usize = 33; pub const ESR: usize = 34; pub const FAR: usize = 35; pub const KIND: usize = 36;
 pub const MSI_FIRST: usize = 16;
+pub const NODE_LINES: usize = 0; // no node lines past the MSI vectors (205-KRN-0398)
 // Kinds, as the aarch64 vectors push them.
 pub const SYNC_KERNEL: u64 = 0; pub const IRQ_KERNEL: u64 = 1; pub const SYNC_TASK: u64 = 2; pub const IRQ_TASK: u64 = 3;
 pub const EC_SVC64: u64 = 0x15;
@@ -55,11 +56,17 @@ pub unsafe fn resume_at(_sp: usize, _pc: u64) {}
 pub unsafe fn save(sp: usize, destination: usize) { core::ptr::copy(sp as *const u8, destination as *mut u8, SIZE); }
 
 pub unsafe fn initial(saved: usize, entry: usize, stack_top: usize) {
+    initial_with(saved, entry, stack_top, crate::paging::USER_INFO, crate::paging::USER_MAILBOX, crate::paging::USER_EXIT);
+}
+pub unsafe fn initial_thread(saved: usize, entry: usize, stack_top: usize, arg0: usize, arg1: usize) {
+    initial_with(saved, entry, stack_top, arg0, arg1, 0);
+}
+unsafe fn initial_with(saved: usize, entry: usize, stack_top: usize, arg0: usize, arg1: usize, lr: usize) {
     core::ptr::write_bytes(saved as *mut u8, 0, SIZE);
     let f = frame(saved);
-    f[X0] = crate::paging::USER_INFO as u64;
-    f[X0 + 1] = crate::paging::USER_MAILBOX as u64;
-    f[30] = crate::paging::USER_EXIT as u64;
+    f[X0] = arg0 as u64;
+    f[X0 + 1] = arg1 as u64;
+    f[30] = lr as u64;
     f[SP_EL0] = stack_top as u64;
     f[ELR] = entry as u64;
     f[SPSR] = 0; // EL0t

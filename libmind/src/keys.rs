@@ -9,7 +9,7 @@ use crate::abi::*;
 
 /// Which key: a plain character or a special key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Code { Char, Enter, Esc, Backspace, Tab, Up, Down, Left, Right, Home, End, PageUp, PageDown, Insert, Delete, F(u8), VolumeUp, VolumeDown, Mute, Unknown }
+pub enum Code { Char, Enter, Esc, Backspace, Tab, Up, Down, Left, Right, Home, End, PageUp, PageDown, Insert, Delete, F(u8), VolumeUp, VolumeDown, Mute, Menu, Unknown }
 
 /// One key press: an input event word.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,7 +35,7 @@ impl Key {
             KEY_INSERT => Code::Insert, KEY_DELETE => Code::Delete,
             code @ KEY_F1..=KEY_F12 => Code::F((code - KEY_F1 + 1) as u8),
             // A remote's or a keyboard's volume keys (ABI 44, 100004-KRN-0322), named for programs (100004-KRN-0330).
-            KEY_VOLUME_UP => Code::VolumeUp, KEY_VOLUME_DOWN => Code::VolumeDown, KEY_MUTE => Code::Mute,
+            KEY_VOLUME_UP => Code::VolumeUp, KEY_VOLUME_DOWN => Code::VolumeDown, KEY_MUTE => Code::Mute, KEY_MENU => Code::Menu,
             _ => Code::Unknown,
         }
     }

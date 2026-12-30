@@ -23,6 +23,7 @@ docs/storage/README.md lists the limits: the whole index in memory, at most 2^32
 - [310-STO-0056](../issues-done/310-STO-0056-a-mount-that-reads-and-checks-less.done): a mount that asks the driver once per 128 sectors and checks blank sectors by words, its cost in the log; measured after a kept release, where KRN saw about 3300 requests: each sector read about once, the time bound by the work on each record under TCG. Done 2026-12-01.
 - [310-STO-0058](../issues-done/310-STO-0058-sha-256-by-the-processors-instructions.done): SHA-256 by x86's SHA extensions where the processor has them, the store's line naming which; under TCG no time saved the suites see, natively about 4.3 times faster on the container's Xeon. Done 2026-12-11.
 - [310-STO-0059](../issues-done/310-STO-0059-sha-256-by-aarch64s-sha2-instructions.done): aarch64's SHA2 instructions, split from 0058, told by the kernel's `FEATURE_SHA2` (310-KRN-0351); under TCG the 4 MiB object's check took 1 s instead of 2. Done 2026-12-12.
+- [310-STO-0064](310-STO-0064-the-index-kept-on-the-medium.md): the index kept on the medium, as layout 5 (the maintainer's choice of 2026-12-21, option A: stores are written again by hand). Built and tested on its branch, not on `main`: it waits until the updater's guard against an unattended change of the layout (310-UPD-0066) is in `main` and in a published release. The 64-bit sectors below would be another layout and meet the same guard.
 
 ## Acceptance criteria
 

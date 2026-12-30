@@ -1,17 +1,23 @@
 # The proxy: unRedirector on MIND Core
 
-**Version:** 0.2 (2026-12-12): the reverse proxy over plain HTTP, its pools and their passive health, https upstreams (104000-PRX-0002); the configuration read again when it changes (0004). 0.1: the forward proxy (0001).
+**Version:** 0.3 (2026-12-17): a boot service that `init` starts (104000-KRN-0359), its file read through `init`'s scope (104000-PRX-0005). 0.2 (2026-12-12): the reverse proxy over plain HTTP, its pools and their passive health, https upstreams (104000-PRX-0002); the configuration read again when it changes (0004). 0.1: the forward proxy (0001).
 
 `unred` is `unRedirector-rust` (`unred-rs`) ported to MIND Core ([104000](../../issues/104000-unredirector-on-mind-core-and-the-proxy-only-mode.md)). This page says what is ported and how it behaves: the forward proxy, which the proxy-only mode needs, and the reverse proxy over plain HTTP. That mode, in which no program but the Effector agent reaches the internet except through the proxy, is not built yet: it needs `NET`'s policy line, loopback in `netstack`, and the clients going through the proxy (`issues/requests-NET.md`).
 
 ## Where it runs
 
-- **A program, for now.** `run unred &` from the shell. It asks for a flow grant (`REQUEST_NETWORK`), so the policy's lines for program `unred` decide what it may reach and where it may listen:
+- **A boot service** (104000-KRN-0359, on `main` since `6fea3f119`, 2026-12-17). `init` starts it once all three hold:
+  - its image is on the boot volume (handoff 52, last before the shell);
+  - `data/unred/config.json` exists;
+  - a policy line names it: a line for program `unred`, or a `proxy-only` line, which names its proxy.
+
+  Until then `init` says why once (`[INIT] unred NOT STARTED: …`) and looks again. Once started, it restarts as any boot service does.
+- **The policy's lines** for program `unred` decide what it may reach and where it may listen:
   - `unred A.B.C.D tcp PORT`, or a `browse unred public tcp …` line, for the hosts it reaches;
   - `unred dns`, for names;
   - `listen unred tcp 3128 from A.B.C.D/BITS`, for the clients that may connect.
-- **Later, a boot service** that `init` starts (asked of `KRN`, 104000-PRX-0004).
-- **What it holds:** its flow grant and the configuration file it reads. It holds no keys, no devices, no other files and no right to grant anything.
+- **What it holds:** its flow, a read-only scope of `data/unred/` (the file is opened through it, 104000-PRX-0005), and `tls`'s client for the HTTPS front end. It holds no keys, no devices, no other files and no right to grant anything.
+- **Not from the shell any more:** a boot image is not a program the shell runs, so `run unred &` and `unred --check-config` find nothing there (found in 104000-KRN-0359).
 
 ## Its configuration
 
@@ -20,7 +26,10 @@
 - **Refusals:**
   - any other key the port does not take refuses the whole file, by name. So no setting is silently lost;
   - `unred-rs`'s own keys that are not ported yet say `not ported to MIND Core yet`.
-- **`unred --check-config`** reads it, logs what it found, and ends.
+- **The verdict is in the service's log** (`dmesg -s unred`):
+  - at start, what it took (`[UNRED] FORWARD PROXY: …`, `[UNRED] REVERSE PROXY: …`) and its listeners;
+  - a file refused at start: the reason, by key, and the service ends;
+  - a file changed later and refused: the reason, and `THE LAST GOOD ONE STAYS`.
 
 ```json
 {
@@ -154,7 +163,6 @@ These keys are read as `unred-rs` reads them (its README and `docs/balancer.md`)
 ## Not done
 
 - **The proxy-only mode itself**, and loopback, so programs on the machine are its clients (`NET`).
-- **The boot service** (104000-PRX-0004, with `KRN`).
 - **Who the client is:** over loopback the proxy would see only an address. Rules per program wait for the stack to name one.
 - **The rest of `unred-rs`** (104000-PRX-0003): `file://` targets, `regExpRules`, `configs`, authorisation, limits, the traffic budget, the operator endpoints, WebSocket, the cache, HTTP/2 and HTTP/3.
 - **More than 3 connections at once:** that waits for more sockets a client (264-NET-0118).

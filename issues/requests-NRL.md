@@ -19,3 +19,16 @@ external vip_* functions. Please include a documented NBG 2.0 loader/runtime
 (or compatible compiler output for this hardware) in the boundary decision;
 do not infer a portable runtime from the Linux execution or bypass the format
 check. The issue records source links, versions and private evidence paths.
+
+**2026-12-13.** The [DRV-0139 proposal](178-DRV-0139-the-a733s-viplite-npu-behind-178s-interface.md#proposed-split-for-review-2026-12-13)
+sets the first graph, numerical threshold and separation of driver and runtime.
+Please confirm the golden vector and runtime owner. Identify an acceptable
+loader and submission runtime before any attempt to run compiled graphs.
+
+## A733 recorder model feasibility (2026-12-14)
+
+Roadmap G/H, [178](178-models-on-every-accelerator.md), MC-12.1 and MC-12.3. Extend the existing A733 graph work with a CPU baseline for NanoDet, YuNet and SFace. The recorder's hosted ONNX Runtime path is a Linux dependency. The presence of nnd on the Live volume is insufficient to promise support for these graphs.
+
+1. For each model report format, permitted distribution, required operators, shape and preprocessing, numerical tolerances, peak memory, inference time and missing conversions. Check model loading and one real output through the supported native path. If a model is unsupported, return its first failing operator or resource limit and propose a supported path. Use redistributable, non-sensitive fixtures.
+2. Compare a common input against reference outputs, including no-detection cases and embedding comparison under the same threshold. Exercise queue saturation, cancellation on camera stop, bounded memory and CPU-only mode. Ensure that idle channels do no inference.
+3. With 178-DRV-0139 and 178-MOB-0024, compare CPU and actual NPU execution on identical inputs. Report the observed backend and any fallback, accuracy delta, p50/p95 latency, throughput, CPU and temperature. Do not mark NPU use from model availability alone. Start off-board while the recorder is on demo.

@@ -856,6 +856,18 @@ fn the_regions_tail_is_lent_to_the_companion() {
     nothing_wrong();
 }
 
+// 205-DRV-0157: a high-bandwidth stream (3x1024 bytes a microframe, the 534D:2109 at its setting 3) keeps 64 frames of
+// iTDs (64 ms) after the companion's loan; the 16 of the old region fell behind 850 times in 10 s on the A733.
+#[test]
+fn a_high_bandwidth_stream_keeps_64_frames_beside_the_companion() {
+    let mut bus = bus(1, 1);
+    // About what the A733's OHCI borrows (usb_host/src/ohci.rs, DMA_BYTES): its data and a bulk buffer.
+    assert!(bus.hc.lend_tail(160 * 1024).is_some());
+    let packet = 0x0400 | (2 << 11); // 1024 bytes, three transactions a microframe
+    assert_eq!(bus.hc.start_iso(2, 3, packet, 1), Ok(64));
+    assert!(bus.hc.stop_iso().is_some());
+}
+
 #[test]
 fn the_a733s_registers_as_mob_read_them_are_taken() {
     // Its operational registers 0x10 in, one root port, one companion of one port (its OHCI), 32-bit DMA.
@@ -970,5 +982,80 @@ fn a_receiver_behind_a_high_speed_hub_is_reached_by_split_transactions() {
     bus.hc.pump();
     bus.scan();
     assert_eq!(logged().iter().filter(|l| l.contains("DEVICE 2: SPLIT TRANSACTIONS THROUGH THE TRANSACTION TRANSLATOR OF HUB 1 PORT 2")).count(), 2, "{:#?}", logged());
+    nothing_wrong();
+}
+
+fn modem_configuration() -> Vec<u8> {
+    let mut c = vec![9, 2, 0, 0, 5, 1, 0, 0x80, 0];
+    for i in 0..5 {
+        c.extend([9, 4, i, 0, 3, 0xff, 0xff, i, 0]);
+        c.extend([7, 5, 0x8b + i, 3, 16, 0, 8]);
+        c.extend([7, 5, 0x81 + i, 2, 0, 2, 0]);
+        c.extend([7, 5, 1 + i, 2, 0, 2, 0]);
+        if i == 2 {
+            c.extend([9, 4, i, 1, 1, 0xff, 0xff, 99, 0]);
+            c.extend([7, 5, 0x8a, 2, 0, 2, 0]);
+        }
+    }
+    c[2] = c.len() as u8;
+    c
+}
+
+#[test]
+fn modem_inventory_includes_fifth_interface_without_claiming_it() {
+    let mut ports = Vec::new();
+    ehci::quectel_ports(0x2c7c, 0x0125, &modem_configuration(), |p| ports.push(p));
+    assert_eq!(ports.len(), 5);
+    assert_eq!(ports[2], ehci::QuectelPort { number: 2, class: 255, subclass: 255, protocol: 2, bulk_in: 0x83, bulk_out: 3 });
+    assert_eq!((ports[4].number, ports[4].bulk_in, ports[4].bulk_out), (4, 0x85, 5));
+    assert!(!SERVED.contains(&0xff));
+}
+
+#[test]
+fn modem_inventory_rejects_short_packets_and_inconsistent_layouts_as_a_unit() {
+    let c = modem_configuration();
+    let fail = |_| panic!("unexpected port");
+    for len in 0..c.len() { ehci::quectel_ports(0x2c7c, 0x0125, &c[..len], fail); }
+    for (i, v) in [(1, 1), (4, 9), (9, 0), (9, 8), (13, 2), (18, 6), (27, 0x80),
+                   (34, 0x82), (41, 0), (c.len() - 7, 8)] {
+        let mut bad = c.clone();
+        bad[i] = v;
+        ehci::quectel_ports(0x2c7c, 0x0125, &bad, fail);
+    }
+    ehci::quectel_ports(0x2c7c, 0x0126, &c, fail);
+    ehci::quectel_ports(0x2c6c, 0x0125, &c, fail);
+}
+
+#[test]
+fn h5_quectel_enumeration_is_passive_and_never_grants_a_serial_converter() {
+    let mut bus = bus(2, 0);
+    let mut modem = Device::new(Speed::High, 0x2c7c, 0x0125, [255, 0, 0], &[]);
+    // Bulk pairs observed on the H5. No string, interrupt or functional descriptors are needed here.
+    let mut c = vec![9, 2, 0, 0, 5, 1, 0, 0x80, 0];
+    for (number, input) in [0x81, 0x82, 0x84, 0x86, 0x88].into_iter().enumerate() {
+        let code = if number == 0 || number == 4 { 0xff } else { 0 };
+        let info = usb::Interface { vendor: 0x2c7c, product: 0x0125, number: number as u8,
+            class: 255, subclass: code, protocol: code, ..Default::default() };
+        assert!(!usb::claims(usb::BADGE_SERIAL, &info));
+        c.extend([9, 4, info.number, 0, 2, info.class, code, code, 0]);
+        c.extend([7, 5, input, 2, 0, 2, 0]);
+        c.extend([7, 5, info.number + 1, 2, 0, 2, 0]);
+    }
+    c[2] = c.len() as u8;
+    modem.config = c;
+    plug(1, modem);
+    bus.scan();
+    assert!(said("QUECTEL IF 2 FF/00/00 BULK IN 84 OUT 03"));
+    assert!(said("QUECTEL IF 4 FF/FF/FF BULK IN 88 OUT 05"));
+    let index = index_of(&bus, 1);
+    for ep in 1..=15 {
+        assert!(bus.pipe_of(index, ep).is_none() && bus.pipe_of(index, ep | 0x80).is_none());
+    }
+    on_port(1, |d| {
+        assert_eq!(d.configured, 1);
+        assert_eq!(d.requests.iter().map(|s| (s[0], s[1], s[3])).collect::<Vec<_>>(),
+            [(128, 6, 1), (0, 5, 0), (128, 6, 1), (128, 6, 2), (128, 6, 2), (0, 9, 0)]);
+        assert!(d.bulk_out.is_empty());
+    });
     nothing_wrong();
 }

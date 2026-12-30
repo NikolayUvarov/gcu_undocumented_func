@@ -17,7 +17,11 @@
 /// name. The broker names the program and its PID from its grants and gives the question to the shell (`questions`),
 /// which puts it to the user on the program's console and gives the answer (`answer`). A question no one answers within
 /// 60 s is refused, and one whose program ended leaves the list. A launcher's client is refused both (`denied`).
-package mind:netpolicy@1.3.0;
+///
+/// 1.4 (264-NET-0117): `program` is `string<64>`, so a `browse` line and its grant may name a helper inside an
+/// installed package (`<package>/<helper>`, up to 63 bytes) and bind to that helper alone, beside a boot-disk program
+/// (1 to 16 bytes).
+package mind:netpolicy@1.4.0;
 
 interface netpolicy {
     /// `unwritable` (1.1): the change could not be stored, so it was not made. `denied` (1.2): a launcher's client asked
@@ -25,16 +29,16 @@ interface netpolicy {
     enum error { no-policy, no-network, limit, not-found, invalid, unwritable, denied }
 
     /// A live grant: its badge, the program it was made for, rules, milliseconds left, bytes used.
-    record grant { badge: u16, program: string<16>, rules: u8, left-ms: u32, used: u64 }
+    record grant { badge: u16, program: string<64>, rules: u8, left-ms: u32, used: u64 }
 
     /// Makes a grant for `program` from the policy; returns its badge. Error no-policy: the policy names nothing for it.
-    prepare: func(program: string<16>) -> result<u16, error>;
+    prepare: func(program: string<64>) -> result<u16, error>;
     /// The grant with `badge` as a stack client to lend to that program (a word call, so it can carry the capability).
     take: func(badge: u16) -> result<borrow<endpoint>, error>;
     /// Ties grant `badge` to the process the launcher started with it: the grant ends when that process does.
     bind: func(badge: u16, pid: u64) -> result<_, error>;
     /// Revokes every grant of `program` (its copies are removed, its flows closed); returns how many.
-    revoke: func(program: string<16>) -> result<u32, error>;
+    revoke: func(program: string<64>) -> result<u32, error>;
     /// The live grants.
     list: func() -> list<grant, 32>;
     /// The lines of the policy in force, from line `start` (comments and blank lines left out) (1.1).
@@ -47,7 +51,7 @@ interface netpolicy {
 
     /// A program's question (1.3): its id, the program's PID and the name its grant was made for, the host and the
     /// TCP port it asks for, and its reason in its own words.
-    record question { id: u32, pid: u64, program: string<16>, host: string<253>, port: u16, why: string<80> }
+    record question { id: u32, pid: u64, program: string<64>, host: string<253>, port: u16, why: string<80> }
     /// The user's answer (1.3): no; once (one connection); for the rest of the program's run; always (a line of the
     /// policy as well).
     enum choice { no, once, session, always }

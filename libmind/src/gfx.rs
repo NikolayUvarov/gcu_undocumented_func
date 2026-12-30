@@ -37,12 +37,33 @@ impl Screen {
             }
         }
     }
-    /// One character of the 8x16 font stretched over a cell of `width` × `height` pixels (wm's scale, 000-APP-0061):
-    /// each pixel takes the font's pixel under it; at 8 × 16 it is `glyph16`.
+    /// One character of the 8x16 font over a cell of `width` × `height` pixels (wm's scale, 000-APP-0061): at a whole
+    /// multiple each pixel takes the font's pixel under it, at 8 × 16 it is `glyph16`; otherwise each pixel mixes the
+    /// colour and the background by the lit share it covers, or with no background is drawn when more than half is lit
+    /// (100005-KRN-0391).
     #[allow(clippy::too_many_arguments)]
     pub fn glyph_cell(&self, x: usize, y: usize, width: usize, height: usize, ch: char, color: u32, background: Option<u32>) {
+        use crate::glyph_scale as scale;
         if (width, height) == (8, 16) { return self.glyph16(x, y, ch, color, background); }
         let rows = crate::font16::glyph(ch);
+        let whole = width % 8 == 0 && height % 16 == 0;
+        if !whole && (8..=scale::MAX_WIDTH).contains(&width) && (16..=scale::MAX_HEIGHT).contains(&height) {
+            let (mut cols, mut lines) = ([(0, 0, 0); scale::MAX_WIDTH], [(0, 0, 0); scale::MAX_HEIGHT]);
+            scale::weights(width, 8, &mut cols);
+            scale::weights(height, 16, &mut lines);
+            for py in 0..height.min(self.height.saturating_sub(y)) {
+                for px in 0..width.min(self.width.saturating_sub(x)) {
+                    let share = scale::coverage(rows, cols[px], lines[py]);
+                    let pixel = match background {
+                        Some(back) => scale::mix(color, back, share),
+                        None if share * 2 > scale::FULL => color,
+                        None => continue,
+                    };
+                    unsafe { core::ptr::write_volatile(self.fb.add((y + py) * self.stride + x + px), pixel) }
+                }
+            }
+            return;
+        }
         for py in 0..height.min(self.height.saturating_sub(y)) {
             let bits = rows[py * 16 / height];
             for px in 0..width.min(self.width.saturating_sub(x)) {

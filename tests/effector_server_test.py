@@ -160,6 +160,49 @@ class EffectorServerTests(unittest.TestCase):
             self.poll()
         self.assertEqual(self.poll()["commands"], [])
 
+    def test_a_stalled_handshake_holds_one_connection_and_beats_are_counted(self):
+        # 801-EFF-0039: the next connection waits before its handshake; others are served meanwhile, and each
+        # heartbeat counts, so a test finds the new ones however many the history dropped.
+        self.heartbeat()
+        total = self.fixture.beats_total
+        self.fixture.stall_handshake(0.6)
+        held = self.connection()
+        begun = time.monotonic()
+        stalled = threading.Thread(target=held.connect)
+        stalled.start()
+        deadline = time.monotonic() + 2
+        while self.fixture.stalled == 0:
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.005)
+        self.heartbeat(busy=True)
+        self.assertTrue(stalled.is_alive(), "the stall was not on the first connection")
+        stalled.join(timeout=3)
+        self.assertGreaterEqual(time.monotonic() - begun, 0.5)
+        held.close()
+        self.heartbeat()
+        self.assertEqual(self.fixture.stalled, 1)
+        self.assertEqual([b["busy"] for b in self.fixture.beats_since(total)], [True, False])
+        with self.assertRaises(ValueError):
+            self.fixture.stall_handshake(31)
+
+    def test_a_lan_sessions_authority_and_events(self):
+        # 750-EFF-0050: active while sent and offered, ended by revocation; events kept under the session, not an ACK.
+        self.heartbeat(direct={"address": "192.168.2.31", "port": 46171, "certificate_sha256": "cd" * 32, "session": True})
+        sid = self.fixture.queue_session("mind-test", {"peer": "192.168.2.17", "key_sha256": "ab" * 32, "certificate_sha256": "cd" * 32, "minutes": 30, "ops": ["exec"]})
+        command = self.poll()["commands"][0]
+        self.assertEqual((command["action"], command["direct"]["minutes"]), ("direct_session_v1", 30))
+        check = lambda: json.loads(self.request("POST", "/api/commands/ack", {"command_id": sid, "direct_check": True})[1])["direct_active"]
+        self.assertEqual(check(), sid)
+        event = {"seq": 1, "op": "exec", "command": "health", "status": "completed", "exit_code": 0, "at": "2026-12-19T12:00:00Z"}
+        status, _, _ = self.request("POST", "/api/commands/ack", {"command_id": sid, "direct_events": [event]})
+        self.assertEqual((status, self.fixture.direct_events[sid], self.fixture.operation(sid)), (200, [event], None))
+        self.assertEqual(self.request("POST", "/api/commands/ack", {"command_id": "nope", "direct_events": [event]})[0], 400)
+        accepted = {"command_id": sid, "status": "accepted", "direct_session": {"expires_at": "2026-12-19T15:00:00Z"}}
+        self.assertEqual(self.request("POST", "/api/commands/ack", accepted)[0], 200)
+        self.assertEqual((self.fixture.sessions_accepted[sid], self.fixture.operation(sid)), ("2026-12-19T15:00:00Z", None))
+        self.fixture.revoke_direct(sid)
+        self.assertEqual(check(), "")
+
     def test_delivery_integrity_scope_and_cut_download(self):
         self.heartbeat()
         data = b"a diagnostic script\n" * 100
@@ -253,6 +296,7 @@ class EffectorServerTests(unittest.TestCase):
         self.assertEqual(self.request("POST", "/api/heartbeat", b" " * (JSON_LIMIT + 1), raw=True)[0], 413)
         with self.assertRaises(ValueError):
             self.fixture.publish(b"x" * (FILE_LIMIT + 1), package_id="large")
+        self.assertEqual(self.fixture.publish(b"x" * (FILE_LIMIT + 1), package_id="large-bundle.zip", bundle=True)["size"], FILE_LIMIT + 1)
         self.assertEqual(self.request("GET", "/api/commands/poll?agent_id=x&agent_id=y")[0], 400)
 
     def test_an_outage_ends_requests_unanswered_and_passes(self):

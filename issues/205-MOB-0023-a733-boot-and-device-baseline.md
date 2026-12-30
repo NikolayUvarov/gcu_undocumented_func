@@ -1,10 +1,10 @@
 # 205-MOB-0023 — Orange Pi 4 Pro: boot contract and device baseline
 
-**Type:** board bring-up and firmware integration · **Owner:** MOB / Codex (maintainer's Orange Pi work) · **Priority:** P1 · **Status:** in progress (2026-12-13, trial 11 at 2787405d717d, read-only RTC seed before DHCP, Live heartbeat and 3440x1440 Showcase) · **Blocked by:** [205-PRT-0021](205-PRT-0021-orange-pi-4-pro-the-boot-contract.md), [205-KRN-0340](205-KRN-0340-a733s-device-tree-in-the-kernel.md), [physical boot trace](../issues-human/README.md#21-orange-pi-4-pro-early-boot-observation), [PRT handoff review](205-PRT-0022-the-loaders-copied-kernel-made-visible-to-instruction-fetch.md), [EHCI serial](requests-DRV.md#ch340-on-ehci-pipes-and-polled-bulk-in-are-missing-mob-2026-12-12), [native SD](205-MOB-0025-a733-mmc-v5p3x.md), [205-DRV-0140](205-DRV-0140-the-a733s-gmac-for-native-effector.md), [205-DRV-0143](205-DRV-0143-the-a733s-hym8563-rtc-over-i2c.md), [205-MOB-0028](205-MOB-0028-a733-cold-ethernet-identity.md), [native PCIe host](205-PRT-0023-a733s-pcie-host-after-the-firmware.md), [stale STOP after reboot](requests-LNK.md#finish-a-missing-run-after-reboot-mob-2026-12-13), [Link responsiveness](requests-LNK.md#keep-the-link-responsive-during-a-shell-call-mob-2026-12-12), [update result after reboot](requests-EFF.md#keep-update-admission-time-across-staging-and-reboot-mob-2026-12-13), [351-UPD-0061](351-UPD-0061-the-running-release-kept-after-a-quota-refusal.md), [softer aquarium light](requests-APP.md#softer-pools-on-the-aquarium-floor-mob-2026-12-13), [fish lens and surface](requests-APP.md#first-person-optics-and-the-water-surface-mob-2026-12-13) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-12.1, MC-12.2, MC-12.3
+**Type:** board bring-up and firmware integration · **Owner:** MOB / Codex (maintainer's Orange Pi work) · **Priority:** P1 · **Status:** in progress (2026-12-13, trial 15 at 8d633f634 verified the annual Effector grant, health and ring, Ubuntu returned but the reboot result timed out, NVMe ownership pending) · **Blocked by:** [205-PRT-0021](205-PRT-0021-orange-pi-4-pro-the-boot-contract.md), [205-KRN-0340](205-KRN-0340-a733s-device-tree-in-the-kernel.md), [physical boot trace](../issues-human/README.md#21-orange-pi-4-pro-early-boot-observation), [PRT handoff review](205-PRT-0022-the-loaders-copied-kernel-made-visible-to-instruction-fetch.md), [peripheral requests](requests-DRV.md#a733-peripheral-work-after-first-boot-mob-2026-12-13), [SDIO grants](requests-KRN.md#a733-sdio-in-init-for-drv-0141-mob-2026-12-13), [EHCI serial](requests-DRV.md#ch340-on-ehci-pipes-and-polled-bulk-in-are-missing-mob-2026-12-12), [native SD](205-MOB-0025-a733-mmc-v5p3x.md), [205-DRV-0140](205-DRV-0140-the-a733s-gmac-for-native-effector.md), [205-DRV-0143](205-DRV-0143-the-a733s-hym8563-rtc-over-i2c.md), [205-MOB-0028](205-MOB-0028-a733-cold-ethernet-identity.md), [native PCIe host](205-PRT-0023-a733s-pcie-host-after-the-firmware.md), [stale STOP after reboot](requests-LNK.md#finish-a-missing-run-after-reboot-mob-2026-12-13), [Link responsiveness](requests-LNK.md#keep-the-link-responsive-during-a-shell-call-mob-2026-12-12), [reboot acknowledgement](requests-EFF.md#live-reboot-result-after-a-ring-transfer-mob-2026-12-13), [update result after reboot](requests-EFF.md#keep-update-admission-time-across-staging-and-reboot-mob-2026-12-13), [351-UPD-0061](351-UPD-0061-the-running-release-kept-after-a-quota-refusal.md), [softer aquarium light](requests-APP.md#softer-pools-on-the-aquarium-floor-mob-2026-12-13), [APP fish spacing](requests-APP.md#aquarium-spacing-during-close-passes-mob-2026-12-13), [fish lens and surface](requests-APP.md#first-person-optics-and-the-water-surface-mob-2026-12-13) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-12.1, MC-12.2, MC-12.3
 
 ## Problem
 
-The maintainer wants MIND on the Orange Pi 4 Pro (A733, 4 GiB), including its NPU and peripherals. The existing board images target H5/H618. The A733 vendor boot package overlaps their disk layout, its U-Boot disables UEFI loading, and its DT/resource bindings differ. A working Ubuntu installation is available on a validated replacement microSD. A bounded Gen1 link retry makes the HUADISK NVMe usable. Ubuntu's SD-loader/NVMe-root trial and return to SD are verified; MIND boots from an NVMe image through firmware into RAM. MIND access to the native NVMe controller and SD-less boot remain unverified.
+The maintainer wants MIND on the Orange Pi 4 Pro (A733, 4 GiB), including its NPU and peripherals. The existing board images target H5/H618. The A733 vendor boot package overlaps their disk layout, its U-Boot disables UEFI loading, and its DT/resource bindings differ. A working Ubuntu installation is available on a validated replacement microSD. A bounded Gen1 link retry makes the HUADISK NVMe usable. Ubuntu's SD-loader/NVMe-root trial and return to SD are verified; MIND boots from an NVMe image through firmware into RAM. The kernel can identify the NVMe endpoint. Native block access and SD-less boot remain unverified.
 
 ## Plan
 
@@ -390,6 +390,44 @@ means were 0.69 ms simulation, 27.59 scene, 20.87 expansion, 34.68 waiting
 copies, zero forced, longest copy 55 ms and hold 40 ms. These windows
 need not coincide. Sent the phase lines to APP for 000-APP-0188.
 
+### Native trial 15 on the Orange Pi 4 Pro, 2026-12-13
+
+[Board result](../docs/boards/orangepi4pro-a733-bringup.md#trial-15-with-the-long-running-effector-allowance).
+The same activated Live endpoint received the owner-selected allowance.
+Health and ring transfer passed. The server timed out on reboot and
+the machine returned to SD Ubuntu. Await the EFF review before counting
+reboot confirmation as reliable. Native NVMe ownership is still pending.
+
+### Native trial 14 on the Orange Pi 4 Pro, 2026-12-13
+
+[Repeat boot with the same agent](../docs/boards/orangepi4pro-a733-bringup.md#trial-14-with-the-same-agent-on-the-same-board).
+The device-local owner file retained the activation. Health, ring,
+screenshot and restart worked over Ethernet. Saved boot log unavailable.
+The network grant remains bounded. Journal and audit are still in RAM.
+
+### Native trial 13 on the Orange Pi 4 Pro, 2026-12-13
+
+[Board result and limits](../docs/boards/orangepi4pro-a733-bringup.md#trial-13-on-the-board-and-network-return-to-ubuntu).
+After owner activation the Live agent accepted network commands.
+Health passed three times. Both ring logs matched the running manifest.
+Network reboot returned to Ubuntu. The one-hour network grant and
+per-boot ID in this image still limit unattended tests. The protected
+NVMe controller remains enabled and ready after firmware handoff.
+
+### Native trial 12 on the Orange Pi 4 Pro, 2026-12-13
+
+[Build and checks](../docs/boards/orangepi4pro-a733-bringup.md#trial-12-build-and-host-checks)
+and [hardware results](../docs/boards/orangepi4pro-a733-bringup.md#trial-12-on-the-board-and-return-to-ubuntu).
+The maintainer released the board after the audit. Keep Ubuntu as the
+default on every boot. Only an explicit one-shot request may select MIND.
+A cable reboot returned to the SD root with the flag clear, both Ubuntu
+installations retained and the aquarium and video services running.
+
+The Live desktop and cable stayed available after the PCIe refusal.
+[205-PRT-0023](205-PRT-0023-a733s-pcie-host-after-the-firmware.md)
+and [205-KRN-0375](205-KRN-0375-the-a733s-pcie-configuration-reads.md)
+need to settle the enabled-controller handoff before native block I/O.
+
 ### Native trial 11 on the Orange Pi 4 Pro, 2026-12-13
 
 One-shot boot from SD via UEFI to the NVMe MIND partition, then a read-only
@@ -421,6 +459,15 @@ compared unchanged. This did not exercise native MIND NVMe writes.
   [LNK follow-up](requests-LNK.md#finish-a-missing-run-after-reboot-mob-2026-12-13)
   records a stale host STOP after the previous boot. No new EHCI result.
 
+## Preparing the first native NVMe comparison (2026-12-13)
+
+The [offline comparison](../tools/a733_firmware/README.md#compare-a-read-only-a733-nvme-trial-205-mob-0023-205-prt-0023)
+uses exactly the range printed by 205-DRV-0137. The recorded LBA 1 hash
+alone cannot verify sectors 0 through 2047. Require one matching read-only
+init and primary driver log and retain the build and firmware identifiers
+with the run. The physical comparison and the separate absent-device case
+are pending. No storage write is part of this test.
+
 ## First-person optics (2026-12-13)
 
 Ubuntu on the Orange Pi 4 Pro showed the wide first-person view at
@@ -431,3 +478,108 @@ renderer running. The maintainer then requested wide by default and
 reported the beam sources visible against empty space. These are Ubuntu
 observations only. The [native wm change](requests-APP.md#first-person-optics-and-the-water-surface-mob-2026-12-13)
 and the matching MIND run remain open.
+
+## The packager's `--trial` on the board, 2026-12-16
+
+The shared window ran image d21bbb077, packaged with `--trial` (5e5058709: slot A on trial, one try), 10:37–10:49 UTC.
+Logs on LEG9 in `~/.local/share/mind-bench/a733-window/`.
+- **The agent never connected.** It printed `EFFECTOR: TRIAL IDENTITY REFUSED: NO KEPT AGENT ID; FALLBACK FILES NOT
+  CHANGED` from 5.520 s and restarted every 31 s.
+  - The rule is the agent's (801-EFF-0038): on a trial it does not write a kept agent_id.
+  - On a Live boot the kept state is volatile in `ram:`, so the seeded owner ID can never be adopted.
+  - Asked of EFF on internal-dev-messages (`EFF/2026-12-16T1100Z-MOB-a733-live-trial-refuses-the-owners-agent-id.md`).
+- **init's bound returned the board.** init's 600 s refusal and restart did return it to Ubuntu by itself at 10:49:15,
+  through U-Boot with the one-shot spent. This is the first time that return has been seen on this board.
+- **Until EFF answers,** board images are packaged without `--trial`, and the effector485 cable is the way back.
+
+## The second bench boot of 1216b, 2026-12-16
+
+One MIND boot, 2026-12-16 12:37:47–12:55:46 UTC, under the maintainer's word to MOB of 2026-12-16. Image: bench
+branch `claude/205-MOB-0023-a733-bench-1216b`, code c8c65ac1a. ISO before seeding `635c2b77…3f24`, seeded privately
+with the owner ID, the firmware and `autorun-bg.msh` (`72a5821c…a913`). Not on trial, returned over effector485; the
+original region was written back and verified at 12:57. Logs and files are private, on LEG9 in
+`~/mind-wt/a733-notes/bench1216b2/`. Evidence for this board, this image and this boot only (MC-12.1).
+
+- **Booted** with the one-shot spent; the manifest was verified (62 images, the test key), slot A, a Live boot.
+- **The lock** was held from 12:35:50 to 12:57:11.
+- **Over the cable:**
+  - three files fetched (a screenshot, a still and a clip);
+  - one `aic8800` restart with 0db3bd789;
+  - the return by `reboot`.
+- **Ubuntu came back** by 12:56:24. `restore-original.sh` then:
+  - wrote p3 back and read it back (`2f58b4fc…`);
+  - found the GPT unchanged, the EFI files unchanged and UOVNEXT.BIN 512 zero bytes;
+  - found these running: `ascii-aquarium-telnet`, `ascii-clownfish`, `ConfigAgent`, `unorangevideo` and
+    `uov-kms-console`.
+- **Clean-up.** The 110 MiB images on the board were removed; the originals stay on LEG9.
+- **Results:** Wi-Fi in 205-DRV-0141 (the firmware runs, the radio does not start yet); display in 205-DRV-0142;
+  cameras in 205-DRV-0157.
+
+## The third bench boot of 1216b, 2026-12-16
+
+One MIND boot, 2026-12-16 13:22–13:30 UTC (the reboot into it at 13:22:02; the cable answered at 13:22:37), under
+the coordinator's conditions of that day, after the NPU agent's fourth boot. Image: bench branch
+`claude/205-MOB-0023-a733-bench-1216b`. The tree is c8c65ac1a's aarch64 build, with `aic8800` rebuilt at b5b1b4377
+(`d9ac4b67…`) and the manifest signed again. ISO before seeding `4ac347b5…09ae`, seeded privately with the owner ID,
+the firmware and `autorun-selfview.msh` (`1f76d7e0…9342`). Not on trial, returned over effector485. The original
+region was written back and verified at 13:31. Logs and files are private, on LEG9 in `~/mind-wt/a733-notes/bench1216b3/`.
+Evidence for this board, this image and this boot only (MC-12.1).
+
+- **The lock** was held from 13:20:47 to 13:31:28, after the NPU agent's fourth boot had returned.
+- **Before staging,** under Ubuntu: chrony was synced and the RTC written (`hwclock -w`). The AXP8191 read 0x21 = 0xBE,
+  and 0x2E = 0x2F = 0x0D.
+- **Staging.** p3 held the original region (`2f58b4fc…`), was written, read back, and the one-shot armed.
+- **Over the cable:**
+  - the log;
+  - three files fetched (two stills and a clip);
+  - one `aic8800` restart with 781b69c45;
+  - the return by `reboot` at 13:30:21.
+- **Ubuntu came back** by 13:31:01. `restore-original.sh` then:
+  - wrote p3 back and read it back;
+  - found the GPT unchanged, the EFI files unchanged and UOVNEXT.BIN 512 zero bytes;
+  - found these running: `ascii-aquarium-telnet`, `ascii-clownfish`, `ConfigAgent`, `unorangevideo` and
+    `uov-kms-console`.
+- **Clean-up.** The images on the board were removed.
+- **Results:** Wi-Fi in 205-DRV-0141 (the radio starts; a passive scan of each band); display in 205-DRV-0142;
+  cameras in 205-DRV-0157.
+
+## The display boot of 1216b, 2026-12-16
+
+One MIND boot, 2026-12-16 14:18–14:20 UTC, under the coordinator's conditions of that day. Image: bench branch
+`claude/205-MOB-0023-a733-bench-1216b`. The tree is c8c65ac1a's aarch64 build with `init` and `sunxi_display` rebuilt at
+542180b98 and `aic8800` at 781b69c45, the manifest signed again; packaged at 5b6c7bb8d with the link words
+`npu-identity` and `a733-720p`. ISO before seeding `52f2ff08…2ccd`, seeded privately with the owner ID, the firmware
+and `autorun-selfview.msh`. Not on trial, returned over effector485. The original region was written back and verified
+at 14:21. Logs are private, on LEG9 in `~/mind-wt/a733-notes/bench1216b4/`. Evidence for this board, this image and this
+boot only (MC-12.1).
+
+- **The lock** was held from 14:16:51 to 14:21:51.
+- **Before staging:** chrony synced and the RTC written. The AXP8191 read 0x21 = 0xBE and 0x2E = 0x2F = 0x0D.
+- **Staging:** p3 held the original region (`2f58b4fc…`), was written, read back, and the one-shot armed.
+- **The boot:** MIND answered at 14:18:30.
+  - `sunxi_display` re-timed HDMI to 1280x720 (205-DRV-0142).
+  - The stick's self-view showed it.
+  - The aic8800 scanned both bands (205-DRV-0141).
+  - Returned by `reboot` at 14:20:36.
+- **Restore:** p3 written back and read back; GPT, EFI files and UOVNEXT.BIN as before; the demo's services running.
+  The images on the board were removed.
+
+## The EDID boot of 1216b, 2026-12-16
+
+One MIND boot, 2026-12-16 14:40–14:43 UTC, under the coordinator's conditions of that day. Image: bench branch
+`claude/205-MOB-0023-a733-bench-1216b`. The tree is c8c65ac1a's aarch64 build with `init` and `sunxi_display` at
+4c81e932a and `aic8800` at 781b69c45, signed again, packaged with `npu-identity` and `a733-720p`. ISO before seeding
+`8e033b48…544e`, seeded privately with the owner ID, the firmware and `autorun-display2.msh`. Not on trial, returned
+over effector485, restored and verified. Logs are private, on LEG9 in `~/mind-wt/a733-notes/bench1216b5/`. Evidence
+for this board, this image and this boot only (MC-12.1).
+
+- **The lock** was held from 14:37:10 to 14:44:45.
+- **Before staging:** the RTC was written, and the rails read 0xBE / 0x0D / 0x0D.
+- **Staging:** p3 held the original region (`2f58b4fc…`), was written and read back, and the one-shot armed.
+- **The boot:** MIND answered at 14:40:43.
+  - The EDID was read and its mode kept; 720p was set and scaled at 45.7 s (205-DRV-0142).
+  - The stick's clips were taken at both modes (205-DRV-0157).
+  - The aic8800 scanned both bands: 20 networks and 5.
+  - Returned at 14:43:28.
+- **Restore:** p3 written back and read back; GPT, EFI files and UOVNEXT.BIN as before; services running. The images
+  on the board were removed.

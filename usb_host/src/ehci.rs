@@ -15,6 +15,53 @@ use crate::{speed_name, Iface, CLASS_HUB, MAX_INTERFACES, SERVED};
 use mind::dev::{Dma, Mmio};
 use mind::usb::{EndpointInfo, Interface, CONTROL_MAX, MAX_ENDPOINTS};
 
+// Passive inventory only: never allocate pipes or grant access for vendor interfaces.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct QuectelPort {
+    pub number: u8, pub class: u8, pub subclass: u8, pub protocol: u8,
+    pub bulk_in: u8, pub bulk_out: u8,
+}
+
+pub(crate) fn quectel_ports(vendor: u16, product: u16, config: &[u8], mut report: impl FnMut(QuectelPort)) {
+    if (vendor, product) != (0x2c7c, 0x0125) || config.len() < 9 || config[..2] != [9, 2]
+        || usize::from(u16::from_le_bytes([config[2], config[3]])) != config.len() { return; }
+    let mut ports = [QuectelPort::default(); 8];
+    let expected = config[4] as usize;
+    if expected == 0 || expected > ports.len() { return; }
+    let (mut count, mut remaining, mut active) = (0usize, 0u8, false);
+    let mut rest = &config[9..];
+    while !rest.is_empty() {
+        let n = rest[0] as usize;
+        if n < 2 || n > rest.len() { return; }
+        let (d, tail) = rest.split_at(n);
+        rest = tail;
+        match d[1] {
+            4 => {
+                if n < 9 || remaining != 0 { return; }
+                remaining = d[4];
+                active = d[3] == 0;
+                if !active { continue; }
+                if count >= expected || ports[..count].iter().any(|p| p.number == d[2]) { return; }
+                ports[count] = QuectelPort { number: d[2], class: d[5], subclass: d[6], protocol: d[7], ..Default::default() };
+                count += 1;
+            }
+            5 => {
+                if n < 7 || remaining == 0 || d[2] & 0x70 != 0 || d[2] & 15 == 0 { return; }
+                remaining -= 1;
+                if !active || d[3] & 3 != 2 { continue; }
+                let p = &mut ports[count - 1];
+                let ep = if d[2] & 0x80 != 0 { &mut p.bulk_in } else { &mut p.bulk_out };
+                if *ep != 0 { return; }
+                *ep = d[2];
+            }
+            _ => {}
+        }
+    }
+    if count == expected && remaining == 0 {
+        for &p in &ports[..count] { report(p); }
+    }
+}
+
 // One controller's DMA region: the periodic frame list, queue heads, transfer descriptors and buffers.
 const FRAMES: usize = 0x0000; // 1024 frame list entries
 const QHS: usize = 0x1000; const QH: usize = 128; const MAX_QHS: usize = 64;
@@ -233,7 +280,7 @@ impl Ehci {
         self.mmio.write32(at, self.mmio.read32(at) & !(0x2A | 4 | 1 << 8));
         let mmio = &self.mmio;
         if !wait(|| mmio.read32(at) & 1 << 8 == 0) { return Root::Nothing; }
-        mind::time::sleep(5);
+        mind::time::sleep(10); // reset recovery, TRSTRCY (USB 2.0 7.1.7.5), before the first request (100004-DRV-0149)
         let value = self.mmio.read32(at);
         if value & 1 == 0 { Root::Nothing } else if value & 4 == 0 { Root::Full } else { Root::High }
     }
@@ -690,7 +737,7 @@ impl Bus {
         let (class, vendor, product) = (descriptor[4], u16::from_le_bytes([descriptor[8], descriptor[9]]), u16::from_le_bytes([descriptor[10], descriptor[11]]));
         self.control(index, 0x80, 6, 0x0200, 0, 9).ok()?;
         let total = u16::from_le_bytes([self.hc.small(4)[2], self.hc.small(4)[3]]).clamp(9, CONTROL_MAX as u16);
-        self.control(index, 0x80, 6, 0x0200, 0, total).ok()?;
+        let received = self.control(index, 0x80, 6, 0x0200, 0, total).ok()?;
         let mut config = [0u8; CONTROL_MAX];
         config[..total as usize].copy_from_slice(self.hc.small(total as usize));
         let config = &config[..total as usize];
@@ -717,6 +764,10 @@ impl Bus {
         self.control(index, 0x00, 9, config[5] as u16, 0, 0).ok()?; // SET_CONFIGURATION
         let hub = class == CLASS_HUB || interfaces[..count].iter().any(|i| i.info.class == CLASS_HUB);
         mind::println!("[USB] EHCI {} {:04X}:{:04X} ADDRESS {} ({} SPEED){}", self.name, vendor, product, device.address, speed_name(device.speed), if hub { " HUB" } else { "" });
+        quectel_ports(vendor, product, &config[..received.min(config.len())], |p| {
+            mind::println!("[USB] EHCI {} QUECTEL IF {} {:02X}/{:02X}/{:02X} BULK IN {:02X} OUT {:02X}",
+                self.name, p.number, p.class, p.subclass, p.protocol, p.bulk_in, p.bulk_out);
+        });
         // Behind a high-speed hub its queue heads name the hub's translator: start-split in microframe 0, completions 2-4.
         if let Some((hub, port)) = device.tt {
             mind::println!("[USB] EHCI {} DEVICE {}: SPLIT TRANSACTIONS THROUGH THE TRANSACTION TRANSLATOR OF HUB {} PORT {}", self.name, device.address, hub, port);

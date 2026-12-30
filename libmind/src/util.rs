@@ -11,6 +11,7 @@ impl Decimal {
 }
 
 /// Fixed-size buffer implementing `core::fmt::Write` (excess is discarded).
+#[derive(Clone, Copy)]
 pub struct FixedBuf<const N: usize> { bytes: [u8; N], len: usize }
 
 impl<const N: usize> FixedBuf<N> {

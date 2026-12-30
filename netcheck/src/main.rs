@@ -64,6 +64,24 @@ fn hold(address: u32, port: u16, seconds: u32) -> mind::sys::Result<Result<(), s
     Ok(Ok(()))
 }
 
+// Opens TCP connections to `address`:`port` until refused (264-NET-0118), holds them for `seconds`, then closes them.
+fn fill_tcp(address: u32, port: u16, seconds: u32) -> mind::sys::Result<Result<(), socket::Error>> {
+    let mut handles = [0u32; 64];
+    let mut count = 0usize;
+    let refused = loop {
+        if count == handles.len() { break socket::Error::Limit; }
+        match socket::tcp_connect(STACK, address, port, 5000)? {
+            Ok(handle) => { handles[count] = handle; count += 1; }
+            Err(error) => break error,
+        }
+    };
+    mind::println!("NETCHECK FILL-TCP OPENED {} REFUSED {:?}", count, refused);
+    for _ in 0..seconds { mind::time::sleep(1000); }
+    for &handle in &handles[..count] { let _ = socket::close(STACK, handle); }
+    mind::println!("NETCHECK FILL-TCP CLOSED {}", count);
+    Ok(if refused == socket::Error::Limit && count > 0 { Ok(()) } else { Err(refused) })
+}
+
 // One line per socket the stack lists for this grant (socket.wit 2.4).
 fn sockets() -> mind::sys::Result<Result<(), socket::Error>> {
     let list = match socket::sockets(STACK, 0)? { Ok(list) => list, Err(error) => return Ok(Err(error)) };
@@ -222,9 +240,16 @@ fn check(text: &str) -> mind::sys::Result<Result<(), socket::Error>> {
             Ok(handle) => { let sent = socket::udp_send(STACK, handle, address, port, b"mind")?; let _ = socket::close(STACK, handle); sent }
             Err(error) => Err(error),
         },
+        "udp-open" => socket::udp_open(STACK, a.parse().unwrap_or(0))?.map(|handle| { let _ = socket::close(STACK, handle); }),
         "ping" => socket::ping(STACK, address, 1000)?.map(drop),
         "dns" => socket::resolve(STACK, a, 0, 0, 3000)?.map(drop),
+        "dns-at" => socket::resolve(STACK, a, ipv4(b).unwrap_or(0), c.parse().unwrap_or(0), 3000)?.map(drop),
+        "resolve-tcp" => match socket::resolve(STACK, a, 0, 0, 3000)? {
+            Ok(resolved) => socket::tcp_connect(STACK, resolved, port, 3000)?.map(|handle| { let _ = socket::close(STACK, handle); }),
+            Err(error) => Err(error),
+        },
         "hold" => return hold(address, port, c.parse().unwrap_or(10)),
+        "fill-tcp" => return fill_tcp(address, port, c.parse().unwrap_or(10)),
         // A request's first line only, so the connection has moved bytes and a web server waits for the rest; left
         // open for a later `sockets`.
         "open" => socket::tcp_connect(STACK, address, port, 3000)?.map(|handle| { let _ = socket::tcp_send(STACK, handle, b"GET / HTTP/1.0\r\n"); }),

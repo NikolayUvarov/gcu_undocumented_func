@@ -15,7 +15,7 @@ background = image data/wallpapers/NAME.jpg
 
 ## What a picture must be
 
-- **Format.** A baseline JPEG (not progressive), sRGB, `.jpg`; `wm` reads BMP, PNG and baseline JPEG, and only `*.jpg` is copied, to stay small.
+- **Format.** A baseline JPEG (not progressive), sRGB, `.jpg`; `wm` reads BMP, PNG and JPEG, progressive ones too, and only `*.jpg` is copied, to stay small.
 - **Size.** 16:10 like the MacBook Pro's panel (2880 × 1800 at most is useful), at most a few MiB. `wm` scales a picture to cover the screen and cuts its longer sides, so another 16:10 or 16:9 size works too.
 - **Content.**
   - Dark and calm towards the left and the top: `wm` draws the time, the date and the gauges there, pale.

@@ -1,0 +1,28 @@
+# 404-MRN-0012 — Marain M6 `#![no_std]` Rust baseline benchmarks and continuation decision report — done
+
+**Type:** Marain quantitative evaluation & architecture decision (M6) · **Owner:** `MRN` track (`agy/403-404-MRN-m5-state-and-m6-pilot`) · **Priority:** P3 · **Status:** done (2026-12-13) · **Blocked by:** — ([404-MRN-0011](404-MRN-0011-m6-native-orchestrator-and-supervisor-pilot.done) done) · **Main task:** [404](404-marain-m6-cognitive-plane-pilot-and-evaluation.done) · **Roadmap:** track E "M6: cognitive plane pilot" · **Constitution:** RFC 001 Marain v0.4 §§14, 15 (M6), 16; MC-12.1, MC-12.2, MC-12.3
+
+## Problem
+
+RFC 001 Marain v0.4 §§14–16 require an empirical, honest comparison on MIND Core between the Marain Wasm component stack and an idiomatic `#![no_std]` Rust + MIND IDL implementation of the exact same cognitive-plane orchestration and supervision scenario — measuring binary/artifact sizes, LOC, TCB surface, memory footprint, cold binding setup latency, warm per-turn dispatch latency, and `SLOT_BLOCKSTORE` checkpoint cost across `x86_64` and `aarch64`, and stating plainly what is and is not achieved (specifically that M7 is unimplemented).
+
+## Plan
+
+- Implement [`mrnpilot/src/rust_baseline.rs`](../mrnpilot/src/rust_baseline.rs) (`#![forbid(unsafe_code)]`) mirroring `orchestrator.mrn` and `supervisor.mrn` directly in `#![no_std]` Rust, and verify 1-to-1 equivalence in `mrnpilot check`.
+- Implement `mrnpilot bench` in [`mrnpilot/src/pilot.rs`](../mrnpilot/src/pilot.rs) using `mind::time::{monotonic_ns, rdtsc, clock_info}` and `mind::heap_stats()`, run it on QEMU `x86_64` and `aarch64` via `tests/qemu_smoke.py --suites mrnpilot`, and record all measurements and the M6 -> M7 decision in [`marain/spec/m6-pilot-evaluation.md`](../marain/spec/m6-pilot-evaluation.md) (cross-linked from [`marain/spec/README.md`](../marain/spec/README.md)).
+
+## Acceptance criteria
+
+- `mrnpilot bench` executes 50 cold setup iterations, 500 warm pure and audited turn iterations (with `core::hint::black_box` preventing dead-code/constant folding in the `#![no_std]` Rust baseline), and 20 live `SLOT_BLOCKSTORE` format-4 checkpoint save/restore round-trips on QEMU `x86_64` and `aarch64`.
+- [`marain/spec/m6-pilot-evaluation.md`](../marain/spec/m6-pilot-evaluation.md) documents the measured `x86_64` and `aarch64` numbers, compares TCB, ergonomics, and fault containment against `#![no_std]` Rust + MIND IDL, closes RFC 001 §16's M6 open questions, and states explicitly (`MC-12.1`, `MC-12.2`, `MC-12.3`, RFC 001 §15) that QEMU measurements do not attest real hardware and that M7 (`rt`, zero-copy `MOVE`, remote actors, mechanized composition proofs) is not implemented.
+
+## Related
+
+[404](404-marain-m6-cognitive-plane-pilot-and-evaluation.done), [404-MRN-0011](404-MRN-0011-m6-native-orchestrator-and-supervisor-pilot.done), [`marain/spec/evaluation-vs-no-new-language.md`](../marain/spec/evaluation-vs-no-new-language.md), [`constitution/EN/RFC_001_Marain_v0.4.md`](../constitution/EN/RFC_001_Marain_v0.4.md).
+
+## Resolution
+
+Done on 2026-12-13 on `agy/403-404-MRN-m5-state-and-m6-pilot`:
+
+- Implemented [`mrnpilot/src/rust_baseline.rs`](../mrnpilot/src/rust_baseline.rs) and `mrnpilot bench` in [`mrnpilot/src/pilot.rs`](../mrnpilot/src/pilot.rs), verified in QEMU `--suites mrnpilot` on both `x86_64` and `aarch64`.
+- Published [`marain/spec/m6-pilot-evaluation.md`](../marain/spec/m6-pilot-evaluation.md) and linked it from [`marain/spec/README.md`](../marain/spec/README.md).

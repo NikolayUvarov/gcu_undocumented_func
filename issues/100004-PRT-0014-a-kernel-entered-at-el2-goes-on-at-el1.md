@@ -77,4 +77,4 @@ On the H5, in the console's capture on COM16 of the same morning's restarts (U-B
 
 ## Related
 
-[100004](100004-two-allwinner-boards-before-the-phone.md), [100004-PRT-0013](100004-PRT-0013-the-allwinner-boards-trees.md), [100000-PRT-0009](../issues-done/100000-PRT-0009-the-board-from-the-device-tree.done), [205](205-aarch64-boards.md).
+[100004](100004-two-allwinner-boards-before-the-phone.md), [100004-PRT-0013](../issues-done/100004-PRT-0013-the-allwinner-boards-trees.done), [100000-PRT-0009](../issues-done/100000-PRT-0009-the-board-from-the-device-tree.done), [205](205-aarch64-boards.md).

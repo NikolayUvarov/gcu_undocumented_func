@@ -21,7 +21,7 @@ The maintainer, 2026-10-25:
 - **Main tasks already recorded** by the tools track (`APP`) on 2026-10-23, none started yet:
   - [253](../issues/253-telegram-and-whatsapp-text-client.md) — Telegram (Bot API, then MTProto);
   - [254](../issues/254-mastodon-text-client.md) — Mastodon;
-  - [255](../issues/255-text-web-browser.md) — a text browser, `www`;
+  - [255](../issues-done/255-text-web-browser.done) — a text browser, `www`;
   - [256](../issues/256-graphical-web-browser-current-standards-only.md) — a graphical browser;
   - [260](../issues/260-ai-agents-on-the-platform.md) — a terminal AI agent, `agent`;
   - [261](../issues/261-mail-client.md) — a mail client, `mail`;

@@ -1,10 +1,10 @@
 // GICv3 (distributor and the CPU's redistributor at their `virt` addresses, the CPU interface through system
 // registers) and the EL1 virtual timer as the 100 Hz tick (issue 201). Device lines are SPIs; line n is SPI 32 + n.
 // MSI lines (MSI_FIRST + n) are LPIs 8192 + n, raised by the ITS from the writes of the devices (issue 202).
-use super::context::{Event, MSI_FIRST};
+use super::context::{Event, MSI_FIRST, NODE_LINES};
 use core::alloc::Layout;
 use core::arch::asm;
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 // Where the distributor, the first redistributor (CPU 0's; each CPU's has its RD and SGI/PPI pages of 64 KiB) and
 // the ITS are, and the virtual timer's PPI: the board's (board.rs, from the MADT and GTDT).
@@ -99,6 +99,24 @@ unsafe fn own_interface(index: usize) {
     if mask != 0 { super::board::set(&super::board::INTERFACE[index], mask.trailing_zeros() as usize); }
 }
 
+const RWP: u32 = 1 << 31;
+// Each GICv3 wait gets 10 ms of CNTVCT before the tick runs. Only the milestone kernel times its return (100005-KRN-0421).
+unsafe fn wait_gic(address: usize, mask: u32, expected: u32, what: &str, _seconds: u64) -> u32 {
+    let limit = super::clock::tsc_hz().div_ceil(100);
+    let start = super::clock::count();
+    loop {
+        let value = read32(address);
+        #[cfg(feature = "gic-rwp-test")] let value = if address == gicd() { value | RWP } else { value };
+        if value & mask == expected { return value; }
+        if super::clock::count().wrapping_sub(start) >= limit {
+            let _ = core::fmt::Write::write_fmt(&mut crate::PanicSerial, format_args!("MIND CORE KERNEL: GICV3: {} TIMEOUT: {:#010X}, MASK {:#010X}, EXPECTED {:#010X}\n", what, value, mask, expected));
+            #[cfg(feature = "milestone-gic")] super::cpu::milestone_reset(_seconds);
+            #[cfg(not(feature = "milestone-gic"))] panic!("GICV3: {} TIMEOUT", what);
+        }
+        core::hint::spin_loop();
+    }
+}
+
 /// The distributor, this CPU's redistributor and CPU interface, and the tick.
 pub unsafe fn init() {
     own_interface(0);
@@ -109,10 +127,21 @@ pub unsafe fn init() {
         for word in 8..lines / 4 { write32(gicd() + 0x800 + 4 * word, target); }
         write32(gicd(), 1);
     } else {
-        write32(gicd(), 1 << 4 | 1 << 1); // ARE_NS, Group 1 non-secure
+        const ARE_NS: u32 = 1 << 4;
+        const GROUP1: u32 = 1 << 1;
+        let d = gicd();
+        // Disable the groups first. Clearing an ARE_NS already set by firmware is unpredictable (Arm IHI 0069).
+        write32(d, read32(d) & ARE_NS);
+        wait_gic(d, RWP | 3, 0, "GICD_CTLR DISABLE RWP AND GROUPS", 30);
+        write32(d, ARE_NS);
+        wait_gic(d, RWP, 0, "GICD_CTLR ARE_NS RWP", 36);
+        wait_gic(d, ARE_NS, ARE_NS, "GICD_CTLR ARE_NS READBACK", 42);
         // Device lines (SPIs): group 1, to CPU 0, level-triggered as reset; enabled by their drivers.
-        for word in 1..lines / 32 { write32(gicd() + 0x80 + 4 * word, u32::MAX); }
-        for spi in 32..lines { core::ptr::write_volatile((gicd() + 0x6000 + 8 * spi) as *mut u64, 0); }
+        for word in 1..lines / 32 { write32(d + 0x80 + 4 * word, u32::MAX); }
+        for spi in 32..lines { write64(d + 0x6000 + 8 * spi, 0); }
+        asm!("dsb sy");
+        write32(d, ARE_NS | GROUP1);
+        wait_gic(d, RWP | ARE_NS | GROUP1, ARE_NS | GROUP1, "GICD_CTLR ENABLE RWP AND GROUP 1", 48);
     }
     load();
     let frequency: u64; asm!("mrs {}, cntfrq_el0", out(reg) frequency);
@@ -121,6 +150,56 @@ pub unsafe fn init() {
     NEXT_TICK.store(now, Ordering::Relaxed);
     rearm();
     asm!("msr cntv_ctl_el0, {}", in(reg) 1u64); // enabled, not masked
+}
+
+// Test kernel only: poll the CPU interface with IRQs masked. Only the timer PPI advances TICKS, never an SGI.
+#[cfg(all(feature = "milestone-gic", not(feature = "milestone-vector")))]
+pub unsafe fn milestone_gic() -> ! {
+    init();
+    let limit = super::clock::tsc_hz().div_ceil(10);
+    let start = super::clock::count();
+    while super::clock::count().wrapping_sub(start) < limit {
+        acknowledge();
+        if TICKS.load(Ordering::Relaxed) != 0 {
+            crate::serial_print("MIND CORE KERNEL: MILESTONE: TIMER PPI ACKNOWLEDGED\n");
+            super::cpu::milestone_reset(18);
+        }
+        core::hint::spin_loop();
+    }
+    crate::serial_print("MIND CORE KERNEL: MILESTONE: NO TIMER TICK IN 100 MS\n");
+    super::cpu::milestone_reset(24)
+}
+
+// One delivery per timer IRQ, even when rearm catches up several elapsed ticks (100005-KRN-0421).
+#[cfg(feature = "milestone-vector")]
+static MILESTONE_VECTOR_TICKS: AtomicU32 = AtomicU32::new(0);
+
+#[cfg(feature = "milestone-vector")]
+#[inline(never)]
+pub unsafe fn milestone_interrupt(sp: usize) -> usize {
+    let before = TICKS.load(Ordering::Relaxed);
+    super::context::event(sp);
+    if TICKS.load(Ordering::Relaxed) != before { MILESTONE_VECTOR_TICKS.fetch_add(1, Ordering::Relaxed); }
+    sp
+}
+
+// Only the interrupted loop can credit a return through eret. Leave debug, SError and FIQ masked throughout.
+#[cfg(feature = "milestone-vector")]
+#[inline(never)]
+pub unsafe fn milestone_vector() -> ! {
+    let start = super::clock::count();
+    let limit = super::clock::tsc_hz();
+    let (mut seen, mut returned) = (0, 0);
+    asm!("msr daifset, #0xf", "msr daifclr, #2", "isb", options(nostack));
+    while returned < 10 {
+        let ticks = MILESTONE_VECTOR_TICKS.load(Ordering::Relaxed);
+        if super::clock::count().wrapping_sub(start) >= limit { break; }
+        if ticks != seen { seen = ticks; returned += 1; }
+        core::hint::spin_loop();
+    }
+    asm!("msr daifset, #2", "isb", options(nostack));
+    let _ = core::fmt::Write::write_fmt(&mut crate::PanicSerial, format_args!("MIND CORE KERNEL: MILESTONE: TIMER PPI VECTOR RETURNS {}\n", returned));
+    super::cpu::milestone_reset_from(start, match returned { 10 => 27, 0 => 24, _ => 21 })
 }
 
 /// This CPU's redistributor: the one whose GICR_TYPER names the CPU's affinity (issue 203).
@@ -149,12 +228,25 @@ pub unsafe fn load() {
     }
     let gicr = redistributor();
     let waker = gicr + 0x14;
-    write32(waker, read32(waker) & !(1 << 1)); // ProcessorSleep off
-    while read32(waker) & (1 << 2) != 0 { core::hint::spin_loop(); } // ChildrenAsleep
+    const SLEEP: u32 = 1 << 1;
+    const ASLEEP: u32 = 1 << 2;
+    // ProcessorSleep may only go from one to zero with ChildrenAsleep set.
+    if read32(waker) & SLEEP != 0 {
+        let value = wait_gic(waker, ASLEEP, ASLEEP, "GICR_WAKER QUIESCE", 54);
+        write32(waker, value & !SLEEP);
+    }
+    wait_gic(waker, SLEEP | ASLEEP, 0, "GICR_WAKER WAKE", 54);
     let sgi = gicr + 0x1_0000;
+    let enables: u32 = 1 << timer_ppi() | 1 << SGI_STOP | 1 << SGI_TICK | 1 << SGI_WAKE;
+    // Mask other private interrupts before assigning them to group 1.
+    write32(sgi + 0x180, !enables);
+    wait_gic(gicr, 1 << 3, 0, "GICR_CTLR DISABLE RWP", 60);
     write32(sgi + 0x80, u32::MAX); // IGROUPR0: SGIs and PPIs in group 1
-    write32(sgi + 0x100, 1 << timer_ppi() | 1 << SGI_STOP | 1 << SGI_TICK | 1 << SGI_WAKE); // ISENABLER0
+    write32(sgi + 0x100, enables);
+    wait_gic(sgi + 0x100, enables, enables, "GICR_ISENABLER0 PPI AND SGIS", 60);
+    asm!("dsb sy");
     asm!("msr icc_sre_el1, {}", "isb", in(reg) 7u64);
+    asm!("msr icc_ctlr_el1, xzr"); // EOIR1 must deactivate the interrupt as well as drop its priority.
     asm!("msr icc_pmr_el1, {}", in(reg) 0xFFu64);
     asm!("msr icc_igrpen1_el1, {}", "isb", in(reg) 1u64);
 }
@@ -172,16 +264,50 @@ unsafe fn rearm() -> u64 {
     passed
 }
 
+// Node SPIs above 15 the kernel lent, each the line NODE_FIRST + k past the MSI lines (205-KRN-0398); 0 a free entry. An
+// entry stays its SPI's for the boot, so a driver that starts again gets the same line.
+const NODE_FIRST: usize = MSI_FIRST + LPIS;
+static NODE_SPI: [AtomicU32; NODE_LINES] = [const { AtomicU32::new(0) }; NODE_LINES];
+
+/// The line of a node's SPI: SPI 0..15 its own number, a higher one its entry, taken the first time; None past the
+/// distributor's lines, in GICv2m's frame or with every entry taken.
+pub fn node_line(spi: u32) -> Option<usize> {
+    let (lines, v2m) = (unsafe { ((read32(gicd() + 4) & 0x1F) + 1) * 32 }, V2M_SPI.load(Ordering::Relaxed) as u32);
+    let intid = spi.saturating_add(32);
+    if intid >= lines.min(1020) || (intid >= v2m & 0xFFFF && intid < (v2m & 0xFFFF) + (v2m >> 16)) { return None; }
+    line_of(spi).or_else(|| NODE_SPI.iter().position(|e| e.compare_exchange(0, spi, Ordering::AcqRel, Ordering::Acquire).is_ok()).map(|k| NODE_FIRST + k))
+}
+// The SPI of a device line: its number below MSI_FIRST, a node line's entry; None for an MSI line or a free entry.
+fn spi_of(line: usize) -> Option<usize> {
+    if line < MSI_FIRST { return Some(line); }
+    NODE_SPI.get(line.checked_sub(NODE_FIRST)?).map(|e| e.load(Ordering::Acquire) as usize).filter(|&spi| spi != 0)
+}
+// The line of SPI `spi`, as `spi_of` gives it back.
+fn line_of(spi: u32) -> Option<usize> {
+    if (spi as usize) < MSI_FIRST { return Some(spi as usize); }
+    NODE_SPI.iter().position(|e| e.load(Ordering::Acquire) == spi).map(|k| NODE_FIRST + k)
+}
+// Test kernel only: SPIs 40 and 41 lent as lines, 40 again, one past the distributor; 40 raised and taken (205-KRN-0398).
+#[cfg(feature = "node-line-test")]
+pub unsafe fn node_test() {
+    let (line, again, next, past) = (node_line(40), node_line(40), node_line(41), node_line(2000));
+    let raised = line.and_then(|line| {
+        set_irq_masked(line as u8, false);
+        write32(gicd() + 0x200 + (32 + 40) / 32 * 4, 1 << ((32 + 40) % 32)); // GICD_ISPENDR
+        (0..100_000).find_map(|_| match acknowledge() { Event::Irq(taken) => Some(taken), _ => None })
+    });
+    let _ = core::fmt::Write::write_fmt(&mut crate::PanicSerial, format_args!("MIND CORE KERNEL: NODE LINE TEST: SPI 40 AS LINE {:?}, AGAIN {:?}, SPI 41 AS {:?}, SPI 2000 AS {:?}; RAISED AS LINE {:?}, MASKED AFTER: {}\n",
+        line, again, next, past, raised, line.is_some_and(|l| irq_masked(l as u8))));
+}
+unsafe fn mask_spi(spi: usize, masked: bool) { write32(gicd() + if masked { 0x180 } else { 0x100 } + (32 + spi) / 32 * 4, 1 << ((32 + spi) % 32)); }
+
 // MSI lines are edge-triggered LPIs: like MSI on x86 they are not masked at the controller.
 pub fn irq_masked(line: u8) -> bool {
-    if line as usize >= MSI_FIRST { return false; }
-    let spi = 32 + line as usize;
-    unsafe { read32(gicd() + 0x100 + spi / 32 * 4) & 1 << (spi % 32) == 0 }
+    let Some(spi) = spi_of(line as usize) else { return false };
+    unsafe { read32(gicd() + 0x100 + (32 + spi) / 32 * 4) & 1 << ((32 + spi) % 32) == 0 }
 }
 pub unsafe fn set_irq_masked(line: u8, masked: bool) {
-    if line as usize >= MSI_FIRST { return; }
-    let spi = 32 + line as usize;
-    write32(gicd() + if masked { 0x180 } else { 0x100 } + spi / 32 * 4, 1 << (spi % 32));
+    if let Some(spi) = spi_of(line as usize) { mask_spi(spi, masked); }
 }
 
 // Takes the pending interrupt from the CPU interface and ends it; a device line stays disabled until its driver
@@ -201,7 +327,11 @@ pub unsafe fn acknowledge() -> Event {
         SGI_WAKE => Event::Wake,
         LPI_FIRST.. => Event::Irq(MSI_FIRST + (intid - LPI_FIRST) as usize),
         id if id >= v2m_first && id < v2m_first + v2m_count.min(16) => Event::Irq(MSI_FIRST + (id - v2m_first) as usize),
-        32..1020 => { set_irq_masked((intid - 32) as u8, true); Event::Irq((intid - 32) as usize) }
+        // A device line stays masked until its driver acknowledges it; an SPI no line has is masked for good.
+        32..1020 => match line_of(intid - 32) {
+            Some(line) => { set_irq_masked(line as u8, true); Event::Irq(line) }
+            None => { mask_spi((intid - 32) as usize, true); Event::Wake }
+        },
         _ => Event::Wake,
     };
     if v2() { write32(gicc() + 0x10, iar as u32); } else { asm!("msr icc_eoir1_el1, {}", "isb", in(reg) intid as u64); }

@@ -1,5 +1,8 @@
 //! The Effector agent's configuration, token and agent ID files (750-EFF-0006).
 #![allow(dead_code)]
+extern crate alloc;
+#[path = "../libmind/src/sha256.rs"] mod sha256;
+#[path = "../effector/src/direct.rs"] mod direct;
 #[path = "../effector/src/config.rs"] mod config;
 use config::*;
 
@@ -132,4 +135,17 @@ fn restart_after_is_bounded_with_a_default() {
         assert_eq!(kind(&format!("{base}restart-after {bad}\n")), (4, ErrorKind::Malformed), "{bad}");
     }
     assert_eq!(kind(&format!("{base}restart-after 40\nrestart-after 50\n")), (5, ErrorKind::Duplicate));
+}
+
+#[test]
+fn a_direct_lan_address_and_port() {
+    // 750-EFF-0046: a private address and a port of 1024 or more, once.
+    let base = format!("effector-config 1\nserver https://10.0.2.2/effector\npin leaf:{LEAF}\n");
+    assert_eq!(Config::parse(base.as_bytes()).unwrap().direct(), None);
+    assert_eq!(Config::parse(format!("{base}direct 192.168.2.31:46171\n").as_bytes()).unwrap().direct(), Some((0xc0a8_021f, 46171)));
+    assert_eq!(Config::parse(format!("{base}direct 10.31.1.2:1024\n").as_bytes()).unwrap().direct(), Some((0x0a1f_0102, 1024)));
+    for bad in ["203.0.113.7:46171", "127.0.0.1:46171", "172.32.0.1:46171", "192.168.2.31:1023", "192.168.2.31:046171", "192.168.2.31", "192.168.2.31:x", "192.168.2.31:65536"] {
+        assert_eq!(kind(&format!("{base}direct {bad}\n")), (4, ErrorKind::Malformed), "{bad}");
+    }
+    assert_eq!(kind(&format!("{base}direct 10.0.0.1:2000\ndirect 10.0.0.1:2001\n")), (5, ErrorKind::Duplicate));
 }

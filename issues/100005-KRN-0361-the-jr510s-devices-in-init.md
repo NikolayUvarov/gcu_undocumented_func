@@ -75,3 +75,15 @@ The run: `k361-keys3`, 2026-12-12 17:41 UTC, MOB's hands-free cycle (100005-MOB-
 ```
 
 What it shows for this task, on this phone and build only (MC-12.1): init starts `spmi_pmic` and `pmic_keys` with the badged grants, no JR510 node is refused, and the boot reaches `MIND>`. Not shown yet: the microSD read through MIND (100005-DRV-0146, in the queue next), a boot with a node refused, and the eMMC refusal line (the phone's tree does not name the eMMC host to init).
+
+## Progress (2026-12-13): the USB grant, made by MOB for DRV's 100005-DRV-0151
+
+Plan point 4's grant arm, on branch `claude/100005-DRV-0151-dwc2-host` with DRV's driver:
+
+- **The node** binds on its exact tuple as before. It is lent only when it also bears `mind,usb-host` (`jr510_nodes::DWC2_HOST_READY`), because our U-Boot marks the DWC2 okay on every boot, and a read of a gated core may hang the bus (`mind_usb.c`). U-Boot adds the mark when it has set the controller up for the host role (MOB, on the 100005-MOB-0031 branch's U-Boot).
+- **The grant:** `SLOT_DEV0` the node's one range; `SLOT_MEM` 128 KiB of DMA below 4 GiB (`mind::usb::DWC2_DMA_BYTES`); no interrupt; argument `jlq,dwc2-usb`.
+- **The halt:** `jr510_nodes::halt_dwc2` does the core soft reset (CSFTRST_DONE from 4.20a) before the grant and when `usb_host` stops. It writes nothing to a core that does not read as a DWC2.
+- The PHY's word, the resets, the AHB gate and the charger's boost stay U-Boot's. `NODE_UPDATE` and I2C4 are not used yet.
+- `[INIT] JR510 NODES` names the mark: `DWC2 n (SET UP FOR THE HOST BY U-BOOT)`.
+
+Host tests: `tests/jr510_nodes_host.rs`, two cases more (the mark, the halt). init builds for both architectures. Not yet run on the phone.

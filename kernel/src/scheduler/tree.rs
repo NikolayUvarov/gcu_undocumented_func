@@ -211,11 +211,11 @@ impl Scheduler {
     // A mapping made through a revoked node goes; a space live on another CPU keeps its page tables until that CPU
     // switched away, and the revocation waits for it (MC-3.6). A lease's place becomes the borrower's own page (000-KRN-0152).
     unsafe fn unmap_revoked(&mut self, slot: usize, pid: u64, id: u64, cpu: usize, wait: &mut bool) {
-        let current = self.current;
+        let where_active = self.active_elsewhere(slot, cpu);
+        let remote = !where_active.is_empty();
         let Some(task) = (slot < self.tasks.len()).then(|| self.tasks[slot].as_mut()).flatten().filter(|t| t.pid == pid) else { return };
-        let remote = task.cpu != cpu && current[task.cpu] == slot;
         let (changed, made) = task.heap.revoke(&mut task.space, &[id], !remote, task.state != State::Exited);
-        if changed && remote { self.flush[task.cpu] = true; *wait = true; cpu::wake(task.cpu); }
+        if changed && self.mark_flush(where_active) { *wait = true; }
         if made > 0 { self.walk_payers(slot, |task| task.memory_tree += made * HEAP_PAGE_SIZE); }
     }
 

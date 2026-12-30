@@ -1,0 +1,22 @@
+/// An SPI bus, through the one service that owns its controller (100004-MOB-0035): `sunxi_spi` drives an Allwinner SPI
+/// controller (the Zero 3's SPI0 and its NOR flash; the H5's SPI1 on the header later). A client's badge names one bus,
+/// one chip select and an access (`common/sunxi_spi_clients.rs`): any transfer, or a flash's reads alone, by the first
+/// byte written. The service refuses by the badge, never by what a request says, before it touches the controller. A
+/// client without a badge may do nothing; no client chooses its chip select.
+package mind:spi@1.0.0;
+
+interface spi {
+    /// Why a transfer failed: `denied` (the badge does not allow it), `invalid` (nothing to write and nothing to read,
+    /// or more than the limits), `timeout` (a burst did not end within its deadline; the controller was reset), `bus`
+    /// (the controller's FIFO held another count than the burst's; it was reset).
+    enum error { denied, invalid, timeout, bus }
+    /// What the caller may reach: the bus (its controller's base address), its clock in Hz, its chip select, and
+    /// whether it may send anything (false: a flash's reads alone: JEDEC ID, SFDP, status, read).
+    record bus { base: u64, hz: u32, chip-select: u8, any: bool }
+
+    /// The bus and what the caller's badge allows on it (`denied` with no badge).
+    info: func() -> result<bus, error>;
+    /// One transaction with the chip select held: `write`'s bytes, then `read` bytes clocked in while zeros go out.
+    /// Answers the bytes read.
+    transfer: func(write: bytes<16>, read: u16) -> result<bytes<4096>, error>;
+}

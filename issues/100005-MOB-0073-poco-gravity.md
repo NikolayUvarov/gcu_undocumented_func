@@ -1,0 +1,27 @@
+# 100005-MOB-0073 — Give the foreground aquarium the POCO C40's tilt
+
+**Type:** integration · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-16) · **Blocked by:** KRN review under 100005-KRN-0385 and APP review for landing · **Roadmap:** H / 100005 · **Constitution:** MC-3.1, MC-12.1, MC-12.4
+
+## Problem
+
+APP's request of 2026-12-16 needs a fresh acceleration vector while the phone is held between two orientations. A debounced quarter turn cannot steer the fish or camera. No gyro is assumed.
+
+## Plan
+
+1. On the delegated 0385 bench expose the mounted SC7A20 reading in native panel axes through display 1.10. Keep the turn decision separate. Only the sensor may publish. Only the foreground desktop may read.
+2. Carry the sample age and current turn in the same response. Map axes once, retain the lock and debounce, bound the traffic and let a stale sample return steering to level.
+3. Integrate APP's steering setting and check both bases on the presentation profile. Keep steering off by default.
+
+## Acceptance criteria
+
+- [ ] Check the three signed axes in mg, all four turns, flat, stale, absent and interrupted input, locked display and rejected clients.
+- [ ] Measure at least 25 fresh reports per second during active use on the SC7A20. Record the build, rate and effect of turning the panel off.
+- [ ] Check both bases, steering the fish and travel camera, a counted shrimp, and disabling the setting on the handset. Record hardware evidence separately from fixtures.
+
+## Related
+
+[APP-0206](100005-APP-0206-the-aquarium-steered-by-the-phones-tilt.md), [KRN-0385](100005-KRN-0385-the-compositor-turns-the-screen.md), [MOB-0046](100005-MOB-0046-poco-c40-i2c5-accel-and-rotation.md), [MOB-0071](100005-MOB-0071-poco-screen-sleep-and-touch.md).
+
+## POCO C40 slot A, 2026-12-16
+
+The bench uses display 1.10 (1763d11ca) and the normal desktop consumer (7afb33948) on codex/100005-MOB-0071-poco-touch-release. The SC7A20 returned a portrait sample (+3, −41, +994 mg). That is idle polling with steering off. It does not measure active sampling. The phone confirmed release 28 after the agent heartbeat. The host decoder corpus now covers the signed acceleration record (aaf72a052, three cases passed after fixing its missing sample). Active rate, input direction and sleep remain open. See the [touch reachability request](requests-APP.md#reach-steering-from-the-first-visible-background-row-by-touch-mob-2026-12-16).

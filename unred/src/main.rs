@@ -17,7 +17,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use head::{Asked, Refused};
-use mind::abi::{BootInfo, SLOT_NETWORK, SLOT_TLS};
+use mind::abi::{BootInfo, SLOT_NETWORK, SLOT_TLS, SLOT_VFS};
 use mind::idl::socket::{self, Error};
 use mind::idl::tls;
 use mind::ipc::Endpoint;
@@ -28,6 +28,7 @@ mind::request!(mind::process::REQUEST_CONSOLE | mind::process::REQUEST_NETWORK |
 
 const STACK: Endpoint = Endpoint(SLOT_NETWORK);
 const TLS: Endpoint = Endpoint(SLOT_TLS);
+const CONFIG_DIR: &str = "data/unred";
 const CONFIG: &str = "data/unred/config.json";
 const CONFIG_MAX: usize = 65536;
 const BACKLOG: u8 = 4;
@@ -523,6 +524,12 @@ mind::entry!(main);
 fn main(_info: &'static BootInfo) {
     mind::about!("unred — unRedirector on MIND Core (104000): the forward proxy of the proxy-only mode, and a reverse proxy over plain HTTP.\nUsage: unred [--check-config]\nReads data/unred/config.json (unred-rs's format, its ported keys).");
     let check = mind::process::args_str().split_whitespace().any(|a| a == "--check-config");
+    // A boot service holds in SLOT_VFS a read-only scope of data/unred/ (104000-KRN-0359), the shell's program the whole
+    // volume: the file is tried as named, and through the scope when that does not find it (104000-PRX-0005).
+    if mind::fs::File::open(CONFIG).is_err() {
+        mind::fs::use_scope(Endpoint(SLOT_VFS), CONFIG_DIR);
+        if mind::fs::File::open(CONFIG).is_ok() { mind::println!("[UNRED] {} READ THROUGH THE SCOPE OF {}/", CONFIG, CONFIG_DIR); }
+    }
     let mut text = match read_text() { Ok(t) => t, Err(e) => { mind::println!("[UNRED] {}", e); return; } };
     let config = match parse_config(&text) { Ok(c) => c, Err(e) => { mind::println!("[UNRED] {}", e); return; } };
     // Each listener is a socket of the 8 netstack gives a client; each connection takes two of the rest.

@@ -8,6 +8,7 @@ pub use mind::{abi, keys, tui};
 
 pub mod model;
 pub mod text;
+pub mod touch;
 pub mod top;
 pub mod memmap;
 pub mod load;

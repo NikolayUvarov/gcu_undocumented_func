@@ -492,15 +492,12 @@ pub enum Outcome {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Imported { pub checked: Checked, pub stored: u64, pub repaired: u64, pub held: u64, pub collected: Option<Result<u64, dag::Error>> }
 
-/// Imports a copy into `store`. It is checked whole first (`check`), and nothing is put if any of it is refused. Then
-/// each block is put, read from the store first: a damaged copy leaves the store's index, so the put stores it again.
-/// The copy must read the same the second time (Changed), or nothing is published. Then each name, read at one point:
-/// one at the copy's root is left (Same); one with no root (new, or removed) is published at the copy's root by
-/// compare-and-swap from the version it is at; one at another root is left as it is (Conflict). After a repair, a
-/// collection frees the damaged copies. `each` hears each name and what became of it.
-pub fn import<S: Store, R: Source>(store: &mut S, mut source: R, buffer: &mut [u8; CHUNK], block: &mut [u8; CHUNK], mut each: impl FnMut(Named, Outcome)) -> Result<Imported, Refused> {
-    let mut node = [0u8; NODE_MAX];
-    let (len, checked) = verify(&mut source, buffer, block, &mut node)?;
+/// Checks a copy whole (`check`) and puts its blocks, as an import does before it publishes anything; nothing is put if
+/// any of it is refused. Each block is read from the store first: a damaged copy leaves the store's index, so the put
+/// stores it again. The copy must read the same the second time (Changed). The names node is left in `node`; returns
+/// its length, and what was checked and put (no collection yet).
+pub fn put<S: Store, R: Source>(store: &mut S, mut source: R, buffer: &mut [u8; CHUNK], block: &mut [u8; CHUNK], node: &mut [u8; NODE_MAX]) -> Result<(usize, Imported), Refused> {
+    let (len, checked) = verify(&mut source, buffer, block, node)?;
     let mut reader = Reader::open(&mut source).map_err(|error| Refused { error, at: 0 })?;
     let (mut stored, mut repaired, mut held, mut first) = (0, 0, 0, true);
     loop {
@@ -522,9 +519,25 @@ pub fn import<S: Store, R: Source>(store: &mut S, mut source: R, buffer: &mut [u
             Err(e) => return Err(refused(Error::Store(e))),
         }
     }
-    let end = |error| Refused { error, at: reader.at };
-    if reader.at != checked.bytes || reader.digest() != checked.digest { return Err(end(Error::Changed)); }
+    if reader.at != checked.bytes || reader.digest() != checked.digest { return Err(Refused { error: Error::Changed, at: reader.at }); }
+    Ok((len, Imported { checked, stored, repaired, held, collected: None }))
+}
+
+/// Imports a copy into `store`: checked whole and put (`put`), nothing published if any of it is refused. A copy whose
+/// roots are a peer's statements, an offer (315-STO-0061), is pulled, not imported (Block). Then each name, read at one
+/// point: one at the copy's root is left (Same); one with no root (new, or removed) is published at the copy's root by
+/// compare-and-swap from the version it is at; one at another root is left as it is (Conflict). After a repair, a
+/// collection frees the damaged copies. `each` hears each name and what became of it.
+pub fn import<S: Store, R: Source>(store: &mut S, source: R, buffer: &mut [u8; CHUNK], block: &mut [u8; CHUNK], mut each: impl FnMut(Named, Outcome)) -> Result<Imported, Refused> {
+    let mut node = [0u8; NODE_MAX];
+    let (len, mut imported) = put(store, source, buffer, block, &mut node)?;
+    let end = |error| Refused { error, at: imported.checked.bytes };
     let roots = decode_names(&node[..len]).map_err(end)?;
+    for k in 0..roots.len() {
+        let root = roots.get(k).root;
+        let n = store.get(&root, buffer).map_err(|e| end(Error::Store(e)))?;
+        if journal::decode_statement(&buffer[..n]).is_ok() { return Err(end(Error::Block)); }
+    }
     let (mut names, mut heads) = ([""; NAMES], [(0, None); NAMES]);
     for (k, name) in names.iter_mut().enumerate().take(roots.len()) { *name = roots.get(k).name; }
     store.snapshot(&names[..roots.len()], &mut heads[..roots.len()]).map_err(|e| end(Error::Store(e)))?;
@@ -550,8 +563,8 @@ pub fn import<S: Store, R: Source>(store: &mut S, mut source: R, buffer: &mut [u
         };
         each(n, outcome);
     }
-    let collected = if repaired > 0 { Some(store.collect()) } else { None };
-    Ok(Imported { checked, stored, repaired, held, collected })
+    if imported.repaired > 0 { imported.collected = Some(store.collect()); }
+    Ok(imported)
 }
 
 /// What an export wrote: the names, the blocks under their roots (a block met twice written twice), the copy's bytes

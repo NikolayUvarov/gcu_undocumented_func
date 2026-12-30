@@ -1,8 +1,8 @@
 # A733 microSD qualification notes (205-MOB-0025)
 
-This records source qualification, model/QEMU checks and a native trial
-whose cable was disconnected, not successful native MIND storage. The working Ubuntu card
-and boot package must remain unchanged during first reads.
+This record separates the first trial without a cable log from the
+[later native reads](#later-native-reads-on-2026-12-12). The working
+Ubuntu card has no disposable test partition. MIND must keep it read-only.
 
 ## Sources
 
@@ -203,3 +203,15 @@ or MIND log has been obtained. This narrows the observation to an unavailable
 USB/serial path, without establishing its cause or a native SD failure.
 The requested next evidence is `dmesg -s usb_serial -n 8` from the working
 keyboard, followed by usb_host's enumeration log if needed.
+
+### Later native reads on 2026-12-12
+
+After the init fix in `214422dfb`, the native candidates `2bbef5eab`
+and `665cf9bb2` bound slot 79 and identified a card with 63,272,960
+sectors. For each of LBAs 16, 32, 64, 128, 256 and 512, the SHA-256
+from both MIND reads matched Linux. Operations 12268 and 12276 are
+recorded in [MOB-0025](../../issues/205-MOB-0025-a733-mmc-v5p3x.md#native-reads-confirmed--2026-12-12).
+This resolves the earlier observation gap. The MIND service had no
+write grant. The [guarded write model](../../issues/205-MOB-0025-a733-mmc-v5p3x.md#bounded-write-model-2026-12-13)
+uses a synthetic partition layout. Physical flush, retained writes,
+restart and interrupted updates remain untested.

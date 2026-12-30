@@ -1,6 +1,6 @@
 # Requests for the MIND Link track (LNK), not numbered yet
 
-**Owner:** MIND Link track · **Status:** open (MOB's stale STOP after reboot, 2026-12-13, and foreground shell wait, 2026-12-12) (before: the kernel session's request of 2026-12-10, with MOB's qualification, is [205-LNK-0058](205-LNK-0058-link-files-on-a-live-boot.md); its two requests of 2026-11-08 are [100000-LNK-0038](100000-LNK-0038-link-over-the-boards-console-uart.md) and [800-LNK-0039](800-LNK-0039-effector485-as-the-effector-agents-engine.md)) · **Recorded by:** the tools track (APP), 2026-10-30
+**Owner:** MIND Link track · **Status:** open (MOB's parser request for get, 2026-12-14, stale STOP after reboot, 2026-12-13, and foreground shell wait, 2026-12-12) (before: the kernel session's request of 2026-12-10, with MOB's qualification, is [205-LNK-0058](205-LNK-0058-link-files-on-a-live-boot.md); its two requests of 2026-11-08 are [100000-LNK-0038](100000-LNK-0038-link-over-the-boards-console-uart.md) and [800-LNK-0039](800-LNK-0039-effector485-as-the-effector-agents-engine.md)) · **Recorded by:** the tools track (APP), 2026-10-30
 
 The LNK track numbers its own tasks (`NNN-LNK-MMMM`), so requests from other tracks wait here. It turns each into a task and removes it from this file. The file is kept while empty because other issues link to it; a new request goes below this line.
 
@@ -42,3 +42,9 @@ and test both timeout and cancellation after a restart. Check that
 STOP does not repeat, the line stays usable, restarting the daemon
 does not replay the job, and ordinary STOP and unsupported STOP keep
 their existing behaviour. Test with a simulated peer before hardware.
+
+## Parser for get over the cable (MOB, 2026-12-14)
+
+For [801](801-the-bench-stays-manageable.md), MC-12.1 and MC-12.3. In [boot 154](../issues-audit/2026-12-14-ryzen-hardware-audit.md#boot-154-on-5-ghz) Link `run` started `get` with `LENT NETWORK` at 2220.266 s. It returned `GET: THE ANSWER: Parser`, exit 56. Foreground `get` worked with the permitted LAN server. The executable requests `REQUEST_PARSE` and uses `SLOT_PARSE`. Link's grant path handles Wi-Fi, system info and the network.
+
+Please cover Link launch of an HTTP client with the required parser and file access subject to the owner's policy, or report any unavailable dependency before opening a flow. Verify a RAM download with its digest, denial without a network grant and cleanup after failure. Keep the shell command restrictions.

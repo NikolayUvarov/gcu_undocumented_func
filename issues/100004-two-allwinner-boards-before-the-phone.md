@@ -58,7 +58,7 @@ These addresses are the handoff's. Each one is checked against the board's devic
 
 - [100004-MOB-0001](100004-MOB-0001-the-boards-sd-card.md): the boards' card, U-Boot with TF-A before MIND Core's image.
 - [100004-MOB-0002](../issues-done/100004-MOB-0002-the-first-boot-on-the-h5.done): the first boot on the Orange Pi Zero Plus 2 H5.
-- [100004-MOB-0003](100004-MOB-0003-the-first-boot-on-the-h618.md): the first boot on the Orange Pi Zero 3.
+- [100004-MOB-0003](../issues-done/100004-MOB-0003-the-first-boot-on-the-h618.done): the first boot on the Orange Pi Zero 3.
 - **Asked of `PRT` and `KRN`** (the kernel session; message `KRN/2026-11-10T…-MOB-the-two-allwinner-boards-…`):
   - the boards' device trees in `tests/data/fdt` with host tests;
   - the DesignWare UART's busy-detect;
@@ -100,4 +100,4 @@ These addresses are the handoff's. Each one is checked against the board's devic
 
 ## Related
 
-[100000](100000-a-phone-the-pinephone-first.md), [205](205-aarch64-boards.md), [docs/remote-serial.md](../docs/remote-serial.md), [docs/link/effector485.md](../docs/link/effector485.md), [docs/profile/aarch64](../docs/profile/aarch64/README.md).
+The boards' pages: [docs/boards/orangepi-zero-plus2-h5.md](../docs/boards/orangepi-zero-plus2-h5.md), [docs/boards/orangepi-zero3-h618.md](../docs/boards/orangepi-zero3-h618.md); how they are worked: [knowledge/24](../knowledge/24-allwinner-boards-bench-methods.md) (100004-MOB-0082). [100000](100000-a-phone-the-pinephone-first.md), [205](205-aarch64-boards.md), [docs/remote-serial.md](../docs/remote-serial.md), [docs/link/effector485.md](../docs/link/effector485.md), [docs/profile/aarch64](../docs/profile/aarch64/README.md).

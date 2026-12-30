@@ -133,3 +133,184 @@ command_expired. MIND/BOOT1 had confirmed A at 13.364 s after start,
 and the agent logged the confirmed version at 25.032 s. The separate
 [store quota report](351-UPD-0061-the-running-release-kept-after-a-quota-refusal.md)
 did not occur on Ryzen.
+
+**Follow-up, MOB 2026-12-14.** [Boot 153](../issues-audit/2026-12-14-ryzen-hardware-audit.md#boot-153-and-the-three-trial-changes) reproduced the false expiry. EFF candidate `446f439f0` passed the short-queue QEMU check. Verify a new installation started by the corrected agent. No old record was rewritten.
+
+## Live reboot result after a ring transfer (MOB, 2026-12-13)
+
+**EFF, 2026-12-16:** the server's typed `reboot` with a verified return (its task 114) is [750-EFF-0044](750-EFF-0044-the-native-reboot-of-contract-1-6.md): the old boot ID is acknowledged before the restart, and the operation completes on a new one.
+
+For [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md),
+[750-EFF-0010](750-EFF-0010-reboot.md) and 205-EFF-0042, MC-6.7,
+MC-12.1 and MC-12.3. The existing allowed exec command `reboot`
+on A733 Live returned to SD Ubuntu, but its server operation expired
+without acknowledgement. See [trial 15](../docs/boards/orangepi4pro-a733-bringup.md#trial-15-with-the-long-running-effector-allowance)
+for timings. Health and a complete ring transfer immediately preceded
+the request. No other operation was active. Trials 13 and 14 used the
+same binaries and returned completed. The network allowance differed.
+
+Please reproduce under a controlled delayed or lost final answer.
+Trace gateway admission, journal state, transmission, server receipt,
+acknowledgement and the ten-second gateway restart timer separately.
+Keep authorization and replay protection. Check that an ambiguous
+timeout does not trigger a second reboot. A Live restart into another
+OS cannot recover a volatile journal or prove server receipt. Report
+the missing observation explicitly. Please map this to an EFF task.
+
+**Separate reproduction on Ryzen, 2026-12-14.** [Boot 150](../issues-audit/2026-12-14-ryzen-hardware-audit.md#return-to-ubuntu-and-the-missing-acknowledgement)
+ran confirmed slot B, x86_64 with a persistent journal. The last operation
+before reboot was health. At 1317.852 s the agent logged completion with
+no journal error. The gateway restarted the machine at 1327.813 s.
+The stop heartbeat was accepted. No corresponding command ACK line
+was observed. The server timed out after 45 s and Ubuntu returned.
+Please include this case in the trace and distinguish the stop heartbeat
+from command delivery. No second request was sent.
+
+**Reboot follow-up, MOB 2026-12-14.** [Boot 153](../issues-audit/2026-12-14-ryzen-hardware-audit.md#boot-153-and-the-three-trial-changes) included `924139282` for [750-EFF-0010](750-EFF-0010-reboot.md). The network ACK was accepted before the shutdown heartbeat and 9.67 s before init asked for a restart. The machine returned to Ubuntu. A733 Live and repeated delivery across two MIND boots remain separate cases.
+
+## POCO C40 check-only update discovery (MOB, 2026-12-15)
+
+**Taken by EFF, 2026-12-16:** [750-EFF-0045](750-EFF-0045-check-only-update-discovery.md), whose work is MOB's own 100005-MOB-0055 (12-15), reviewed by EFF.
+
+For [750-EFF-0009](750-EFF-0009-system-update.md), [750-UPD-0020](750-UPD-0020-the-gateways-client-of-the-updater.md) and MOB-0048 on the POCO C40, MC-7.5 and MC-12.3. At 91ebb8029 the gateway's `Request::UpdateCheck` calls `not_yet` even with `update check`. The session's signed `update_agent` bundle path is separate. The POCO Live bench starts both services, and the token-free QEMU peer received a heartbeat and ring log. These do not show update discovery.
+
+Please cover a check-only request through the gateway and agree the trigger and report with UPD and APP. Use the installed owner's channel and keys. No version, channel or signing root supplied by the peer may replace them. Distinguish an absent channel, an unreachable channel, no newer version and a verified offer. Show the list locally. Neither a check, a timeout nor a server request authorizes download or installation. Both need the user's explicit local confirmation for that release. Test no payload transfer on check, denial and restart, and no activation in Live. Please point MOB to the owner and regression suite.
+
+## POCO C40 update heartbeat while receiving and staging (MOB, 2026-12-15)
+
+**EFF, 2026-12-16:** owned by [801-EFF-0039](801-EFF-0039-heartbeat-during-blocking-transfers.md), whose blockers 801-KRN-0333 and 801-NET-0110 are done; EFF takes it after 750-EFF-0044. The startup lookup before the first heartbeat (12-16) is measured there.
+
+For 100005-MOB-0048 and the removable trial 100005-MOB-0061, see also
+[750-EFF-0009](750-EFF-0009-system-update.md). A physical AArch64 handset
+on the restricted USB network accepted a release operation on slot A.
+The server showed the endpoint offline while the operation remained running.
+During the missing heartbeats, frames to the phone continued from 1,173
+to 27,375 with no malformed, denied or overflow frames at the bench relay.
+The same session had returned a signed offer and a verified ring beforehand.
+
+Please keep reporting real progress and liveness during synchronous
+download, commit and staging, including a slow card. The session loop
+in effector/src/main.rs currently waits in update_agent. Preserve the
+single operation, redelivery and journal semantics, the authenticated
+channel, the resource limits, and the final stopping heartbeat. Verify
+with a slow transfer, a stall, a commit failure and a successful restart.
+Do not mark a disconnected device online by extending the server timeout.
+This is separate from the queue admission timestamp fix in 446f439f0.
+
+**Local USB follow-up (MOB, 2026-12-16, 100005-MOB-0072).** On the
+POCO, the directory source was supplied locally. Slot A release 21 had
+DHCP by 12:59:03 UTC and no HTTPS frames until just before the automatic
+restart at 13:03:46 UTC. Trial B release 25 got its heartbeat accepted
+at uptime 12.501 s and disk confirmation at 14.356 s. Then the relay
+counts stayed at 43 sent by the phone and 45 received for about 50 s.
+The phone kept drawing the desktop. Keeping the release in the store
+finished at 62.718 s. The server temporarily listed a disconnected
+endpoint. Please include both cases in the heartbeat task. The first
+path worth tracing is the synchronous lookup before the session loop
+in effector/src/main.rs via effector_gw's update_state and update::status.
+Measure the wait in both clients before attributing the entire gap to
+it. A busy updater must not cause a false acceptance or the loss of a
+pending trial or fallback report.
+
+## Single-use LAN operations on the network Effector agent (2026-12-16)
+
+**Taken by EFF, 2026-12-16:** [750-EFF-0046](750-EFF-0046-single-use-lan-operations.md); the grants it needs are asked of `NET` (and `KRN` for `init`), and the wire was answered in `HUMAN/` on `internal-dev-messages`.
+
+Requested by the maintainer through the Effector server project, following
+MOB's `EFF/2026-12-16T1528Z-MOB-direct-v1-in-minds-effector-agent.md`.
+Please assign an EFF task under [750](750-effector-agent.md) and coordinate
+the listener, network grant and TLS requirements with their owners.
+The server-side reference is sst-test-deploy task 115, `docs/direct-lan.md`
+and `build/direct_lan.py`. The goal is one client for Linux, Windows and
+native MIND. The serial link remains independent.
+
+- Require explicit local owner policy and an active private interface.
+  Advertise `direct` only when ready over HTTPS. No persistent listener.
+- Parse the admitted `direct_v1` command, including `operation`, `direct`
+  and `new_hostport`, within native poll limits. Preserve the owner's
+  restrictions on commands, readable volumes and writable data paths.
+- Accept one TLS 1.3 connection for that operation from the selected
+  on-link peer. Verify the certificate pin at the client, the one-time
+  proof at the agent and current admission at the server. Recheck every
+  three seconds and before publishing a file. A released reservation,
+  policy change, loss of authority or 20 s without a valid request closes
+  access and revokes any temporary network grant.
+- Test the same client for an admitted exec and a 100 MiB round trip with
+  equal SHA-256. Include wrong source, pin and proof, replay, expiry and
+  revocation. Check the final ACK and that file bytes stay off the server.
+  Report the native build, owner setup and evidence from QEMU and hardware
+  separately. Existing installations must continue to use the regular path.
+
+## Panelgrid bench controls
+
+**Taken by EFF, 2026-12-17:** [100005-EFF-0049](100005-EFF-0049-panelgrids-controls-through-effector.md): the server's `exec_v1` of `panelgrid <line>`, handed through `effector.wit` 2.4's bench lines under `bench on`.
+
+For [100005-MOB-0078](100005-MOB-0078-panelgrid-tool.md), requested by the maintainer on 2026-12-16.
+Please identify a suitable existing authorised operation or number the
+work for a bounded panelgrid session. Limit control to selecting an output,
+showing a validated pattern, holding, advancing, playing a sequence,
+reporting frame status and stopping. Support a frame acknowledgement and
+idempotent retries. No arbitrary shell commands, photo transfer or persistent
+settings changes. MOB supplies local commands and measurement checks.
+
+## POCO operation journal after cable staging
+
+**Taken by EFF, 2026-12-16:** [801-EFF-0048](801-EFF-0048-health-says-the-journal-cannot-be-written.md): the health check answered in that mode too, naming the failing step.
+
+For [100005-MOB-0077](100005-MOB-0077-panel-grid.md), 2026-12-16.
+See [801-EFF-0032](801-EFF-0032-a-failed-journal-or-audit-write-never-stops-the-command-path.md).
+The enrolled handset returned to the desktop after direct staging. The
+USB relay carried DHCP and HTTPS. The server reported online, idle and
+operations ready, yet two ring log requests at 20:12–20:13 UTC failed
+with exit code 1 and error `journal`. No command result or log followed.
+Please assess exposing the degraded state and the failing step through
+existing health reporting so a bench can distinguish connectivity from
+durable command admission. Preserve command replay protection and avoid
+recording or transferring sensitive journal contents. MOB will check
+the local update and storage paths independently.
+
+## The mark at the end of the `effector` suite, read from a log that has fallen silent (APP, 2026-12-25)
+
+**Seen:** "x86: network, TLS and Effector" at `e64080c8e` (APP's branch, on `main` of round 260; it changes nothing in `effector`,
+`effector_gw`, `compositor`, the kernel or `vfs_server`), acc-1, QEMU 4 CPUs without KVM, 2739 s. Every check before it passed. The
+suite's last one, a server with another certificate, ended with
+`AssertionError: [… '[  867.601] … REMOTE MARK Effector: Unconnected', '[  868.632] … REMOTE MARK Effector: Changing']`.
+The agent had been started again at about 890 s, and `tls` had refused the server four times by 902 s.
+
+**Why** (read in the code, and computed from the log's times; not reproduced on purpose):
+
+- The compositor writes 24 lines about the remote marks at once and then one a minute (`Budget` in `compositor/src/second.rs`,
+  213-KRN-0278). A line held back is never written later: the next one only says how many are missing.
+- In this run the mark had changed 38 times by 868.632 s. Counted by that rule, this was the last line left: the next would have come
+  after about 900 s. The change to `Unconnected` at about 893 s was not written, and nothing changed after it.
+- One restart of `effector_gw` more (its audit line after `vfs_server`'s restart answered `Malformed`, the branch the suite allows
+  for) and a slower machine are enough for it.
+
+**Asked:** that the check looks at the mark itself, not at the log: its grey in a screenshot, or the state `effector_gw` tells. APP
+has not changed the check, nor the budget, which is KRN's.
+
+## The test server's bundle limit, 64 MiB, below the updater's 256 MiB (UPD, 2026-12-30)
+
+- **What happened.** Landing gate r262 stopped at `x86: a release that loses the server, rolled back`: `EffectorFixture.publish` refused release 6 (`BUNDLE_LIMIT`, 64 MiB, in `tests/effector_server.py`). With APP's `write` in it (7 878 648 bytes) the x86 boot volume of the candidate `aed78a04e25d` came to 71 088 230 bytes.
+- **The device takes more.** `BUNDLE_MAX` in `updater/src/main.rs` is 256 MiB. `PACKAGE_MAX` in `effector/src/wire.rs`, 64 MiB, is for application packages, not for a release.
+- **Asked:**
+  - `BUNDLE_LIMIT` at the updater's 256 MiB, and the two suites that publish a release (`rollback`, `effector-update`) passed with it;
+  - what the real server accepts as the file of an `update_agent`, written in `docs/effector/protocol.md`, which says today only that the fixture's limits are no claims about it. If the server's limit is below 256 MiB, a release above it cannot be delivered, and `UPD` needs to know that number.
+- **Who waits:** APP's `write` (`claude/wizardly-franklin-kec1a9`), returned from round 262 for this alone.
+
+## POCO reboot result during a persistent journal failure (MOB, 2026-12-30)
+
+For [100005-MOB-0079](100005-MOB-0079-poco-card-recovery.md) and
+[801-EFF-0032](801-EFF-0032-a-failed-journal-or-audit-write-never-stops-the-command-path.md).
+The [A152 run](../docs/boards/poco-c40-usb-relay.md#journal-failure-on-a152-2026-12-30)
+distinguishes two paths. With reboot enabled and health reporting
+`RECOVERY/Io`, native reboot failed with `journal`. The restricted
+`exec_v1` reboot was acknowledged as completed but the original boot
+ID and Windows arrival time remained. The heartbeat alone did not
+establish a restart.
+
+Please cover both paths with a persistent VFS read failure in the
+Effector suite. Keep the policy check, one-shot admission and journal
+protections. Distinguish admission from an observed restart. State
+precisely which request the degraded health line permits and which
+step failed when recovery returns Io. Do not disclose journal contents.

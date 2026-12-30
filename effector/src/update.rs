@@ -3,6 +3,7 @@
 //! updater's view (`update-state`): updated and confirmed, still on trial (it waits), or fallen back. The answer is
 //! journaled before its ACK as every answer, then the file goes.
 use alloc::{format, string::String};
+use crate::session::{Command, Time};
 
 pub const HEADER: &str = "effector-update 1\n";
 pub const FILE_MAX: usize = 2048;
@@ -26,6 +27,17 @@ pub struct Pending {
     pub id: String, pub agent_id: String, pub action: String, pub program: String, pub payload: String,
     pub expires_unix: Option<u64>, pub received_unix: Option<u64>,
     pub at_ms: u64, pub boot_unix: Option<u64>, pub running: u64, pub staged: u64,
+}
+
+impl Pending {
+    // The queue uses admission wall time. Restart detection needs the uptime at apply, after staging.
+    pub fn new(command: Command<'_>, admitted: Time, at_ms: u64, boot_unix: Option<u64>, running: u64, staged: u64) -> Self {
+        Self {
+            id: command.id.into(), agent_id: command.agent_id.into(), action: command.action.into(),
+            program: command.program.into(), payload: command.payload.into(), expires_unix: command.expires_unix,
+            received_unix: admitted.unix_seconds, at_ms, boot_unix, running, staged,
+        }
+    }
 }
 
 /// The updater's view as the gateway gives it (`effector.wit` 1.5 `update-state`).

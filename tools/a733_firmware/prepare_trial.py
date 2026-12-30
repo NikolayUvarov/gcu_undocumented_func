@@ -55,10 +55,25 @@ def compact_dtb(data):
 def script():
     return '''# MIND A733 trial v1; ordinary Ubuntu remains the default.
 setenv mind_mode none
+setenv mind_request none
 if load ${devtype} ${devnum}:1 0x45000000 /boot/mind-a733/state; then
   if test "${filesize}" = "200"; then
-    if itest.b *0x45000000 == 0x57; then setenv mind_mode watchdog; fi
-    if itest.b *0x45000000 == 0x45; then setenv mind_mode firmware; fi
+    if itest.b *0x45000000 == 0x57; then setenv mind_request watchdog; fi
+    if itest.b *0x45000000 == 0x45; then setenv mind_request firmware; fi
+  fi
+fi
+if test "${mind_request}" != "none"; then
+  mw.b 0x45000000 0 1
+  if ext4write ${devtype} ${devnum}:1 0x45000000 /boot/mind-a733/state 0x200; then
+    mw.b 0x45000000 0xff 1
+    if load ${devtype} ${devnum}:1 0x45000000 /boot/mind-a733/state; then
+      if test "${filesize}" = "200"; then
+        if itest.b *0x45000000 == 0; then
+          setenv mind_mode ${mind_request}
+          echo MIND-A733 trial consumed, next boot selects Ubuntu
+        fi
+      fi
+    fi
   fi
 fi
 if test "${mind_mode}" = "firmware"; then
@@ -81,31 +96,22 @@ if test "${mind_mode}" = "firmware"; then
   fi
 fi
 if test "${mind_mode}" != "none"; then
-  mw.b 0x45000000 0 1
-  if ext4write ${devtype} ${devnum}:1 0x45000000 /boot/mind-a733/state 0x200; then
-    mw.b 0x45000000 0xff 1
-    if load ${devtype} ${devnum}:1 0x45000000 /boot/mind-a733/state; then
-      if itest.b *0x45000000 == 0; then
-        echo MIND-A733: trial consumed; next boot selects Ubuntu
-        mw.l 0x02050014 0x16aa00b0 1
-        mw.l 0x0205000c 0x14af 1
-        mw.l 0x02050010 0x16aa0001 1
-        mw.l 0x02050014 0x16aa00b1 1
-        mw.l 0x0205000c 0x14af 1
-        if test "${mind_mode}" = "watchdog"; then
-          echo MIND-A733: waiting for the 16-second watchdog reset
-          sleep 24
-        else
-          echo MIND-A733: entering the experimental UEFI firmware
-          bootm 0x42000000 - 0x44000000
-        fi
-        mw.l 0x02050014 0x16aa0000 1
-        mw.b 0x45000000 0x46 1
-        ext4write ${devtype} ${devnum}:1 0x45000000 /boot/mind-a733/state 0x200
-        echo MIND-A733: trial returned or watchdog failed; starting Ubuntu
-      fi
-    fi
+  mw.l 0x02050014 0x16aa00b0 1
+  mw.l 0x0205000c 0x14af 1
+  mw.l 0x02050010 0x16aa0001 1
+  mw.l 0x02050014 0x16aa00b1 1
+  mw.l 0x0205000c 0x14af 1
+  if test "${mind_mode}" = "watchdog"; then
+    echo MIND-A733: waiting for the 16-second watchdog reset
+    sleep 24
+  else
+    echo MIND-A733: entering the experimental UEFI firmware
+    bootm 0x42000000 - 0x44000000
   fi
+  mw.l 0x02050014 0x16aa0000 1
+  mw.b 0x45000000 0x46 1
+  ext4write ${devtype} ${devnum}:1 0x45000000 /boot/mind-a733/state 0x200
+  echo MIND-A733 trial returned or watchdog failed, starting Ubuntu
 fi
 if load ${devtype} ${devnum}:1 0x43100000 /boot/mind-a733/ubuntu.scr; then
   source 0x43100000

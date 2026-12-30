@@ -31,7 +31,7 @@ The POCO C40 has no serial line. A run of MIND on it ([100005-MOB-0029](100005-M
 ## Related
 
 - [100005-MOB-0029](100005-MOB-0029-poco-c40-test-cycle.md): the cycle, `--gadget`, `--stage`.
-- [100005-MOB-0027](100005-MOB-0027-poco-c40-first-light.md): U-Boot in `boot_a`.
+- [100005-MOB-0027](../issues-done/100005-MOB-0027-poco-c40-first-light.done): U-Boot in `boot_a`.
 - 174-KRN-0038: the kernel's 32 KiB ring of its own lines (`kernel/src/klog.rs`).
 
 ## Progress (2026-12-13)

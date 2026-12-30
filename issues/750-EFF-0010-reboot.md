@@ -1,11 +1,11 @@
 # 750-EFF-0010 — Reboot on the server's request, through the gateway
 
-**Type:** service feature · **Owner:** `EFF` track · **Priority:** P2 · **Status:** open · **Blocked by:** [750-EFF-0007](750-EFF-0007-gateway-service.md); [requests-KRN.md](requests-KRN.md) (the reboot badge for the gateway); the unverified server reboot-action/return-to-online contract retained as an open requirement in this issue · **Main task:** [750](750-effector-agent.md) · **Constitution:** MC-6.7, MC-6.9, MC-7.1, MC-3.7
+**Type:** service feature · **Owner:** `EFF` track · **Priority:** P2 · **Status:** in progress (2026-12-14) · **Blocked by:** server reboot and return-to-online verification, including repeated delivery · **Main task:** [750](750-effector-agent.md) · **Constitution:** MC-6.7, MC-6.9, MC-7.1, MC-3.7
 
 ## Problem
 
 - **Why it is needed.** Remote management needs a controlled restart.
-- **On MIND Core.** `init` reboots only for a client with `BADGE_REBOOT`, which today only `updater` holds.
+- **On MIND Core.** `init` reboots through a permitted lifecycle client. The gateway uses `BADGE_NAMED` and init checks the owner policy again.
 - **On the server.** A typed reboot operation needs an authorization guard and a check that the machine came back. This audit has not established its current server contract or replacement external task number; historical task 75 is unrelated console work. Neither the prepared platform boundary of external task 81 nor its 81-01 agent/live follow-up implements or verifies this reboot feature. The requirement remains open here; no remote machine is rebooted to investigate it.
 
 ## Plan
@@ -34,3 +34,17 @@
 - **The gateway** admits it only under `reboot on` and audits it. It answers, then asks `init` 10 s later through its lifecycle client (750-KRN-0154). `init` checks the owner's policy again.
 - **Meanwhile the session** keeps its answer and sends it, `completed`. If the ACK does not get out before the restart, the journal sends it after.
 - **Tested:** the gateway's host tests; the `effector` suite's refusal under a policy without `reboot on`. The restart itself is to be seen on the MacBook, once its owner adds `reboot on`.
+
+## Progress — 2026-12-14, send the result before waiting on the gateway
+
+[Boot 150 on Ryzen](../issues-audit/2026-12-14-ryzen-hardware-audit.md#return-to-ubuntu-and-the-missing-acknowledgement)
+restarted through the gateway. The server timed out while the machine booted
+Ubuntu. Local completion and a shutdown heartbeat were visible. Neither
+establishes that the command ACK reached the server.
+
+The trial agent prioritizes the pending ACK over a due heartbeat and its
+synchronous gateway report during the admitted delay. Host cases cover a
+heartbeat already due, retry backoff and returning to ordinary scheduling
+when the delay expires. See [session scheduling](../docs/effector/session.md#scheduling-and-deadlines).
+Keep the issue open for a confirmed return of the same agent with a new
+boot time and for duplicate delivery across a real restart.

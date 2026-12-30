@@ -1,6 +1,6 @@
 # The network policy
 
-**Version:** 0.8 (2026-11-09: a card out of use, and the preferred card within its network, 550-NET-0062; 0.7: 2026-11-04, the time servers of `timed`, 111-NET-0057; 0.6: 2026-10-31, a question at run time, the stack's and the broker's part, 000-NET-0049; 0.5: 2026-10-28, the browsing grant; 0.4: 2026-10-21, a launcher's client, 800-NET-0038; 0.3: 2026-10-12; 0.1: 2026-10-09) · **Track:** `NET`, main task [108](../../issues-done/108-editable-network-policy.done), the bounds of a flow [750-NET-0014](../../issues-done/750-NET-0014-the-bounds-of-a-flow.done), the default card [550-NET-0025](../../issues-done/550-NET-0025-the-default-card.done) · **Roadmap:** track D ("names and editable policy") · **Constitution:** MC-11.6, MC-3.11, Appendix B.6
+**Version:** 0.11 (2026-12-25: a boot service's name whose name server says nothing is asked for again, 000-NET-0139; 0.10: 2026-12-19, socket and TLS session bounds with a boot-service reserve, 264-NET-0118; name resolution under a `browse` grant and `<package>/<helper>` binding, 264-NET-0117; 0.8: 2026-11-09, a card out of use, and the preferred card within its network, 550-NET-0062; 0.7: 2026-11-04, the time servers of `timed`, 111-NET-0057; 0.6: 2026-10-31, a question at run time, the stack's and the broker's part, 000-NET-0049; 0.5: 2026-10-28, the browsing grant; 0.4: 2026-10-21, a launcher's client, 800-NET-0038; 0.3: 2026-10-12; 0.1: 2026-10-09) · **Track:** `NET`, main task [108](../../issues-done/108-editable-network-policy.done), the bounds of a flow [750-NET-0014](../../issues-done/750-NET-0014-the-bounds-of-a-flow.done), the default card [550-NET-0025](../../issues-done/550-NET-0025-the-default-card.done) · **Roadmap:** track D ("names and editable policy") · **Constitution:** MC-5.2, MC-11.6, MC-3.11, Appendix B.6
 
 A program reaches the network only through a flow grant. It asks for one with `REQUEST_NETWORK`, its launcher asks the policy broker `netpolicy`, and the broker makes it from the policy. This page describes the policy, its lines, and how it changes while the system runs.
 
@@ -21,7 +21,7 @@ One line per rule, `#` starts a comment:
 | `resolver A.B.C.D[:PORT]` | host names in this file are looked up at this server (default: the stack's DNS server) |
 | `default card N` | card `N` (0 or 1: the wired cards, 2: the Wi-Fi station) is the default while its link is up and it has an address and a gateway, and is taken first for its own network's flows too; the last such line counts (550-NET-0025, 550-NET-0062) |
 | `card N off` | card `N` is out of use: no flow goes through it and it keeps no address, while its driver keeps the link; removing the line puts it back (550-NET-0062, below) |
-| `browse program public tcp PORT[,PORT…] [seconds [bytes]]` | `program` may reach **any public address** over TCP on these ports (at most 4, none 0): a browsing grant (000-NET-0049, below) |
+| `browse program public tcp PORT[,PORT…] [seconds [bytes]]` | `program` (a boot-disk program, 1–16 bytes, or an installed package's helper `<package>/<helper>`, up to 63 bytes) may resolve names through the configured resolver and reach **any public address** over TCP on these ports (at most 4, none 0): a browsing grant (000-NET-0049, 264-NET-0117, below) |
 | `listen program tcp PORT from A.B.C.D/BITS[,A.B.C.D/BITS…] [seconds [bytes]]` | `program` may **listen** on TCP `PORT` and take connections from peers in these networks (at most 4 a port, host bits 0; `0.0.0.0/0`: anywhere): a listening grant (110-NET-0052, below) |
 | `proxy-only PROGRAM tcp PORT` | the **proxy-only mode**: no program but `PROGRAM`, which listens on 127.0.0.1:`PORT`, and `effector` reaches past loopback; the others' lines beyond it give way to one rule to the proxy (104000-NET-0121, below) |
 
@@ -36,7 +36,8 @@ One line per rule, `#` starts a comment:
 - **A private host** is reached only through a line of its own that names it.
 - **The audit.** The stack logs each new host a grant reaches through its browsing rule, once per host: `[NETSTACK] GRANT n BROWSES A NEW PUBLIC HOST A.B.C.D:PORT (k SO FAR)`. It remembers the last 256 hosts of a grant, so past them a host can be logged again.
 - **The broker's line** for such a grant says so: `[NETPOLICY] GRANT n TO program: k RULES, BROWSING ANY PUBLIC ADDRESS, …`.
-- **Names.** A program that looks names up needs `program dns` too. The answer is plain DNS, as for any grant.
+- **Names (`socket.wit` 2.16, 264-NET-0117).** A grant with a `browse` rule may call `socket::resolve` through the stack's configured resolver (the policy's `resolver A.B.C.D[:PORT]` told to the stack by `policy-resolver`, else the default card's DNS server on port 53) without a `dns` line. Raw UDP (`udp-open`, `udp-send`) and `resolve` to any other server or port stay `denied` unless granted by their own rule. The answer is plain DNS; connecting over TCP to a resolved private, loopback, link-local, multicast or reserved address is still `denied` (MC-11.6).
+- **A package's helper (`netpolicy.wit` 1.4, `socket.wit` 2.16–2.17, 264-NET-0117, 264-LBD-0003).** A `browse` line may name `<package>/<helper>` (without `.elf`, up to 63 bytes), such as `browse ladybird/requestserver public tcp 80,443`. Only a signed program installed under `apps:<package>/` or `data/apps/<package>/` whose verified file identity (`loader::program-of`, `mind::network::program_identity`) is `<package>/<helper>` may use that grant (`policy-program`, `grant-admit`); when a package's entry hub (`apps:ladybird/ladybird.elf`) lists `helper requestserver.elf` in its `MIND-APP-MANIFEST 2`, the shell lends that helper-bound capability to the hub so it can pass `SLOT_NETWORK` and `SLOT_TLS` to `requestserver.elf` via `loader::begin-helper`, while `netstack` and `tls::attach` refuse the hub itself, `webcontent.elf`, a boot-disk program of the same stem, and any other task (`Denied`, MC-3.1, MC-3.4, MC-3.8).
 
 ### The listening grant
 
@@ -52,7 +53,19 @@ A server on MIND Core (a web server, an SSH server) listens through such a grant
   - a backlog of at most 16;
   - at most 32 listening sockets in the stack, against a flood of SYNs;
   - a connection set up no further than 10 s is dropped;
-  - a program holds at most 8 sockets, the accepted ones among them.
+  - an application program holds at most 24 sockets (a boot service or the operator at most 32), the accepted ones among them (264-NET-0118, below).
+
+### Socket and TLS session bounds and the boot-service reserve (264-NET-0118)
+
+Both `netstack` and `tls` run within their 16 MiB service memory quotas and reserve a share of each pool that non-boot programs cannot take (MC-5.2):
+
+| Pool | Total | Boot-service reserve | Application pool max | Per application client | Per boot service / operator |
+|---|---|---|---|---|---|
+| `netstack` sockets (`mind::network::SOCKET_BOUNDS`) | 64 | 16 | 48 | 24 | 32 |
+| `tls` sessions (`mind::network::TLS_BOUNDS`) | 48 | 12 | 36 | 20 | 24 |
+
+- **How boot services are distinguished.** Flow grants prepared by `init` (PID 1) for a program in `BOOT_SERVICES` (`timed`, `effector`, `updater`, `httpd`, `sshd`, `unred`) receive badges in `BADGE_BOOT_FIRST..=BADGE_GRANT_LAST` (`0xFF00..=0xFFFD`), while application grants receive `1..=BADGE_APP_LAST` (`0x0001..=0xFEFF`); the shell's operator client holds `BADGE_OPERATOR` (`0xFFFE`). In `tls`, unbadged and `BADGE_TLS_LISTEN` clients and verified `netstack` boot-badge flows (`timed`'s NTS-KE) draw from the boot pool, and `tls` shares one cached `Arc<RootCertStore>` across concurrent sessions while `tlsroots.pem`'s size and SHA-256 stay unchanged.
+- **Plain refusals.** Hitting any bound answers `Error::Limit` at once (never waiting) and logs which bound refused it (`CLIENT AT ITS … BOUND`, `APPLICATION POOL AT … (… RESERVED FOR BOOT SERVICES, MC-5.2)`, or `POOL AT … (MC-5.2)`). `netstack` also caps closing TCP sockets at 16 (aborting the oldest when exceeded) so rapid connect/close cycles stay within its 12 MiB arena budget.
 - **The audit:**
   - the broker logs each port a grant may listen on: `[NETPOLICY] GRANT n TO program: LISTENS ON TCP p FROM A.B.C.D/BITS`;
   - the stack logs each listening socket (`PORT p LISTENS FOR PID …`) and each connection it accepts (`PORT p ACCEPTED A.B.C.D:PORT FOR PID …`).
@@ -120,7 +133,8 @@ The network time service `timed` (111-NET-0057) asks the servers its lines name,
 - **It reads them back** from its own grant (`grant-rules`, `idl/socket.wit` 2.10): its UDP rules with an address, at most 4, each on its port (123 when a line names none).
 - **An NTS server** (RFC 8915, 111-NET-0075) has two lines: `timed time.example tcp 4460 4294967295` for its key establishment, and `timed time.example udp 123 4294967295` for the NTP port the key establishment names. An address with a TCP rule is an NTS server, whose answers count only when authenticated; an address with a UDP rule alone is a plain one, used within stage 1's bounds.
 - **A server named by its host name** keeps the name (`idl/socket.wit` 2.12, 111-NET-0074): the broker registers with the grant the name each address was resolved from (`policy-names`, at most 8), and the grant reads them (`grant-names`). The grant still reaches only the addresses resolved for it; the name serves to check a server's certificate (NTS-KE, 111-NET-0075).
-- **A name that waits for the network.** A boot service's grant is made before DHCP gives a DNS server, so its names do not resolve then. The broker keeps such a line, makes the grant (`WAITS FOR THE NETWORK` in its log), looks the name up again every 2 s, and adds its rule to the live grant once it resolves (`policy-add`, socket.wit 2.12): `RULES ADDED, ITS HOST NAMES RESOLVED ONCE THE NETWORK CAME UP`.
+- **A name that waits for the network.** A boot service's grant is made before DHCP gives a DNS server, so its names do not resolve then. The broker keeps such a line, makes the grant (`WAITS FOR THE NETWORK` in its log), looks the name up again every 2 s, and adds its rule to the live grant once it resolves (`policy-add`, socket.wit 2.12): `RULES ADDED, ITS HOST NAMES HAVE THEIR ADDRESSES`.
+- **A name server that says nothing** (000-NET-0139): the stack sends a query again each second, and a lookup ends after 3 s. The broker keeps a boot service's line whose lookup had no answer (`WAITS FOR ITS NAME SERVER`), and asks again after 2 s, 4 s and so on, at most 256 s apart. The grant's other names wait with it, so the broker is held by one lookup and not by each. Only a name that does not exist leaves its line out. A program that is no boot service gets its grant without that line, and its next start asks again.
 - **What it takes** (`docs/profile/clocks.md`): at least two servers that agree within a second, never a time before its floor, and a step of more than 24 hours only at the first set after boot.
 
 ### A question at run time

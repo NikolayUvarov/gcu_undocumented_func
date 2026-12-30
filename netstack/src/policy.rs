@@ -6,14 +6,20 @@
 //! connections from the networks they name (socket.wit 2.9, 110-NET-0052). A grant reads its own rules (socket.wit 2.10),
 //! and the host names the broker resolved its addresses from (socket.wit 2.12, 111-NET-0074), and where its proxy listens in the
 //! proxy-only mode (socket.wit 2.15, 104000-NET-0121).
+#[cfg(test)]
+use crate::mind;
 use alloc::vec::Vec;
+use mind::idl::codec::Text;
 use mind::idl::socket::{self, Error, ListenRule, Named, Protocol, Proxy, Rule};
 use mind::network::{BADGE_GRANT_LAST, BADGE_OPERATOR, BADGE_POLICY};
 
 pub const GRANTS: usize = 64;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Bound { Unbound, First, Pid(u64), Program(Text<64>) }
+
 pub struct Grant { pub badge: u16, rules: Vec<Rule>, expires: u64, budget: u64, pub sent: u64, pub received: u64, pub ended: bool, hosts: Vec<u32>, once: Vec<Rule>,
-                  listen: Vec<ListenRule>, names: Vec<Named>, proxy: Proxy }
+                  listen: Vec<ListenRule>, names: Vec<Named>, proxy: Proxy, bound: Bound }
 
 // The public hosts a browsing grant has reached that the audit remembers; past them each new one is logged again.
 const HOSTS: usize = 256;
@@ -33,7 +39,7 @@ impl Policy {
         self.grants.retain(|g| g.badge != badge);
         if self.grants.len() >= GRANTS { return Err(Error::Limit); }
         self.grants.push(Grant { badge, rules: rules.to_vec(), expires: now + seconds as u64 * 1000, budget: bytes, sent: 0, received: 0, ended: false, hosts: Vec::new(), once: Vec::new(),
-                                 listen: Vec::new(), names: Vec::new(), proxy: Proxy::default() });
+                                 listen: Vec::new(), names: Vec::new(), proxy: Proxy::default(), bound: Bound::Unbound });
         Ok(())
     }
     pub fn drop(&mut self, badge: u16) -> bool { let before = self.grants.len(); self.grants.retain(|g| g.badge != badge); before != self.grants.len() }
@@ -52,6 +58,78 @@ impl Policy {
         let public = address != 0 && mind::network::public(address);
         let matches = |r: &Rule| r.protocol == protocol && (address == 0 || r.address == address || (r.address == 0 && public)) && (r.port == 0 || port == 0 || r.port == port);
         if grant.rules.iter().any(matches) { Ok(()) } else { Err(Error::Denied) }
+    }
+    /// Whether grant `badge` may resolve a name at `server`:`port` when the stack's configured resolver is `configured`
+    /// (socket.wit 2.16, 264-NET-0117): either by an explicit UDP rule, or by a `browse` rule through the configured resolver.
+    pub fn allows_resolve(&self, badge: u16, server: u32, port: u16, (cfg_addr, cfg_port): (u32, u16), now: u64) -> Result<(), Error> {
+        let target_ip = if server != 0 { server } else { cfg_addr };
+        let target_port = if port != 0 { port } else { cfg_port };
+        if target_ip != 0 && self.allows(badge, Protocol::Udp, target_ip, target_port, now).is_ok() { return Ok(()); }
+        let grant = self.live(badge, now)?;
+        let browses = grant.rules.iter().any(|r| r.address == 0 && r.protocol == Protocol::Tcp && r.port != 0);
+        let on_configured = (server == 0 || (cfg_addr != 0 && server == cfg_addr)) && (port == 0 || port == cfg_port);
+        if browses && on_configured { Ok(()) } else { Err(Error::Denied) }
+    }
+    /// Ties grant `badge` to task `pid` (`0`: a package helper's grant that latches onto its spawned task and refuses any
+    /// second task; socket.wit 2.16, 264-NET-0117). Returns any earlier latched PID that differed from `pid`.
+    pub fn bind(&mut self, badge: u16, pid: u64) -> Result<Option<u64>, Error> {
+        let grant = self.grants.iter_mut().find(|g| g.badge == badge).ok_or(Error::NotFound)?;
+        let displaced = match (grant.bound, pid) {
+            (Bound::Pid(old), new) if new != 0 && old != new => Some(old),
+            _ => None,
+        };
+        grant.bound = if pid == 0 { Bound::First } else { Bound::Pid(pid) };
+        Ok(displaced)
+    }
+    /// Ties grant `badge` to verified `<package>/<helper>` identity `program` (socket.wit 2.17, 264-LBD-0003): only a
+    /// live caller whose `loader::program-of(pid)` matches `program` latches its PID; any other task is refused `Denied`.
+    pub fn bind_program(&mut self, badge: u16, program: &str) -> Result<(), Error> {
+        if !program.contains('/') || !mind::network::browse_target_ok(program) { return Err(Error::Invalid); }
+        let text = Text::new(program).ok_or(Error::Invalid)?;
+        let grant = self.grants.iter_mut().find(|g| g.badge == badge).ok_or(Error::NotFound)?;
+        grant.bound = Bound::Program(text);
+        Ok(())
+    }
+    /// The PID grant `badge` is bound to (`0`: unbound; `u64::MAX`: waiting on `policy-program`; socket.wit 2.16–2.17).
+    pub fn owner(&self, badge: u16, now: u64) -> Result<u64, Error> {
+        let grant = self.live(badge, now)?;
+        Ok(match grant.bound { Bound::Pid(pid) => pid, Bound::Program(_) => u64::MAX, Bound::Unbound | Bound::First => 0 })
+    }
+    /// Checks that `sender` may use grant `badge` directly (`direct`: false for calls a service like `tls` makes on a lent flow).
+    pub fn check_caller(&mut self, badge: u16, sender: u64, direct: bool, now: u64) -> Result<(), Error> {
+        self.check_caller_with(badge, sender, direct, now, |_| None)
+    }
+    /// Checks `sender` with `program_of` resolving `loader::program-of(pid)` when grant `badge` is armed by `bind_program`
+    /// (socket.wit 2.17, 264-LBD-0003, MC-3.1, MC-3.8).
+    pub fn check_caller_with<F>(&mut self, badge: u16, sender: u64, direct: bool, now: u64, mut program_of: F) -> Result<(), Error>
+    where
+        F: FnMut(u64) -> Option<Text<64>>,
+    {
+        self.live(badge, now)?;
+        let Some(grant) = self.grants.iter_mut().find(|g| g.badge == badge) else { return Err(Error::Denied) };
+        match grant.bound {
+            Bound::Unbound => Ok(()),
+            Bound::First => { if direct { grant.bound = Bound::Pid(sender); } Ok(()) }
+            Bound::Pid(pid) if !direct || pid == sender => Ok(()),
+            Bound::Pid(_) => Err(Error::Denied),
+            Bound::Program(expected) => {
+                if !direct || sender == 0 { return Err(Error::Denied); }
+                if program_of(sender).is_some_and(|actual| actual.as_str().eq_ignore_ascii_case(expected.as_str())) {
+                    grant.bound = Bound::Pid(sender);
+                    Ok(())
+                } else {
+                    Err(Error::Denied)
+                }
+            }
+        }
+    }
+    /// Admits and latches `pid` as the direct owner of grant `badge` (socket.wit 2.17 `grant-admit`, called by `tls::attach`).
+    pub fn admit<F>(&mut self, badge: u16, pid: u64, now: u64, program_of: F) -> Result<(), Error>
+    where
+        F: FnMut(u64) -> Option<Text<64>>,
+    {
+        if pid == 0 { return Err(Error::Denied); }
+        self.check_caller_with(badge, pid, true, now, program_of)
     }
     /// A connection grant `badge` may make: one that only its browsing rule allows is logged for its first new host.
     pub fn audit(&mut self, badge: u16, address: u32, port: u16) {

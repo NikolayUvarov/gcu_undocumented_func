@@ -1,6 +1,6 @@
 # Orange Pi 4 Pro A733: bring-up state
 
-**Date:** 2026-12-12 · **Tasks:** [205-MOB-0023](../../issues/205-MOB-0023-a733-boot-and-device-baseline.md), [205-PRT-0021](../../issues/205-PRT-0021-orange-pi-4-pro-the-boot-contract.md), [205-KRN-0340](../../issues/205-KRN-0340-a733s-device-tree-in-the-kernel.md) · **Constitution:** MC-12.1, MC-12.3, MC-12.9
+**Date:** 2026-12-13 · **Tasks:** [205-MOB-0023](../../issues/205-MOB-0023-a733-boot-and-device-baseline.md), [205-PRT-0021](../../issues/205-PRT-0021-orange-pi-4-pro-the-boot-contract.md), [205-KRN-0340](../../issues/205-KRN-0340-a733s-device-tree-in-the-kernel.md) · **Constitution:** MC-12.1, MC-12.3, MC-12.9
 
 This is a bring-up record, not a supported-platform profile. **MIND reached
 the HDMI shell, reported all eight CPUs online through Effector's USB cable,
@@ -11,6 +11,306 @@ On 2026-12-12 the installed MIND Live candidate starts at 3440x1440 and
 obtains native Ethernet DHCP without a manual driver replacement; see
 205-DRV-0140 for exact hashes and traffic results. USB serial works on xHCI;
 EHCI serial, a normal network Effector session and native NVMe remain open.
+
+## Connectivity and media, 2026-12-16 (Claude session)
+
+The state of each device. Host results are not board results (MC-12.1). The board has had no microSD since 12-14:
+it boots SPI U-Boot, then NVMe p1's `boot.scr`. A MIND trial is armed by writing `MIND` into `UOVNEXT.BIN`. Ubuntu
+on NVMe p2 is the default and runs the maintainer's recorder demo.
+
+| Device | State | Evidence | Blocked by |
+| --- | --- | --- | --- |
+| Wi-Fi, AIC8800D80 on SDC1 ([205-DRV-0141](../../issues/205-DRV-0141-the-a733s-aic8800-wi-fi.md), [205-KRN-0400](../../issues-done/205-KRN-0400-init-gives-wlan-the-a733s-aic8800-as-its-fullmac-radio.done), [hwdocs](../../hwdocs/aic8800.md)) | **joined** the maintainer's WPA2 network in MIND (2026-12-19): `wlan` with `fullmac` over aic8800's wlanfm 1.1, the 4-way handshake on the host, DHCP, a gateway ping, Effector over Wi-Fi; `claude/205-KRN-0400-aic8800-wlan` | five bench boots of 2026-12-19, 14:23–15:12 UTC: link-up 9 ms after association, DHCP 192.168.2.187 on card 2, ping 11.5–27 ms, Effector's session on card 2 (519 frames sent there, 20 on the wired card); recovery after the AP goes away twice on 2026-12-20; from `main` on 2026-12-30, [below](#the-round-of-2026-12-30-main-on-the-board) | NET: review of wlanfm 1.1 (ALL/2026-12-16T1400Z…); KRN: review of init's diff and the safe start's mask |
+| Bluetooth, the same chip on UART1 | not started in MIND; its patches load with the Wi-Fi firmware (the BT patch, ADID and 2880 table writes in each load) | board loads of 2026-12-16; Linux log: UART1, 1.5 Mbaud | 205-KRN-0390 (UART1 as the second channel) and 100004-BLT-0016 (H4 transport) |
+| Native display ([205-DRV-0142](../../issues/205-DRV-0142-the-a733s-native-display.md), [hwdocs](../../hwdocs/a733-hdmi.md)) | sunxi_display reads the sink's EDID and sets the mode it names where it has rows (1080p60, 720p60), else 1080p60; re-times the firmware's output itself; a smaller mode filled by VCH0's scaler; no hot-plug | EDID and display boots of 2026-12-16 (EDID "HDMI TO USB" 1920x1080; 1280x720 set in 52 ms; the stick's frames at both); host test a733_hdmi | init's part and a 1280x720 BootInfo for a laid-out 720p (KRN request); rows for other modes; hot-plug; the maintainer's monitor |
+| Audio, ES8389 at I2C7 0x10 with I2S4 ([205-DRV-0156](../../issues/205-DRV-0156-the-a733s-es8389-audio-over-i2s4.md), [es8389](../../hwdocs/es8389.md), [a733-audio](../../hwdocs/a733-audio.md)) | codec, I2S4 and tone models host-tested; not played from MIND | Linux's live words (the codec differs from the model in 21 registers; I2S4 CLKDIV 0x182, its BCLK code open); a ≤5 s tone under Ubuntu | KRN: TWI7 and I2S4/DMA grants (KRN/2026-12-16T1230Z…); the CLKDIV coding; the maintainer's ears |
+| USB cameras (UVC) ([205-DRV-0157](../../issues/205-DRV-0157-the-a733s-usb-cameras-and-microphone.md), [stick](../../hwdocs/ms2109-hdmi-capture.md)) | 0BDA:3035 on DWC3 good; the 534D:2109 capture stick on EHCI works with the 64-frame ring, but loses frames when reads come slowly | 80/80 good (RDSC); the stick 98/100 in one boot, 78–97 good with drops in others | per-read timing in `video_gw`; unplug and recovery; the recorder's concurrency items |
+| USB hosts ([205-DRV-0138](../../issues/205-DRV-0138-the-a733s-ehci-registers-and-split-transactions.md), [hwdocs](../../hwdocs/a733-usb.md)) | DWC3, EHCI 0 with its OHCI and EHCI 1 with a hub enumerate on every boot; isochronous streams on DWC3 and EHCI; the link's CH340 on OHCI 0 at full speed | every boot of 2026-12-16 | a key report from the Logitech receiver (the maintainer's hands); unplug and recovery |
+
+**The Wi-Fi join from files kept on the board, 2026-12-19 evening.** At the maintainer's word, the join files live
+root-only on the board's Ubuntu (`/root/mind-wifi/`), and each staging copies them into the image written to p3
+(`inject-join-on-board.sh`). MIND joins the 2.4 GHz or 5 GHz network at start by itself; the one-shot LAN server below is
+retired. `--remember` waits for NVMe writes (205-DRV-0137). Details in 205-DRV-0141, "second round".
+
+**The Wi-Fi join, 2026-12-19.** The board joins the maintainer's network in a one-shot Live MIND boot with no network
+name or passphrase in the image: its `autorun.msh` fetches the two lines once over the LAN from LEG9's one-shot server
+(`~/.local/share/mind-bench/a733-wifi-trial/a733-join-serve.py`), writes them to `ram:`, runs `wifi join … --passphrase-file
+ram:wifijoin.txt`, removes the file and logs it gone, with the name replaced in every logged line. Effector's `deliver`
+cannot be used for it on a Live boot: the boot volume is read-only and the policy's roots lie under `data/`. With
+`default card 2` in `netpolicy.txt` and the join before timed's first round, Effector's first connection goes over
+Wi-Fi; one made earlier stays on the wired card. Details in 205-DRV-0141.
+
+**Linux register reference** (read-only `/dev/mem` and debugfs on the running Ubuntu, 2026-12-16). Linux's Wi-Fi was
+up at the time:
+- **SMHC1.** CCU+0xD10 = 0x83000000 (a PLL source after tuning); +0xD1C = 0x00010001.
+- **PG.** PIO+0x380 = 0x22222222: PG0..PG5 are SDC1 and PG6, PG7 UART1, all function 2. PIO+0x384 = 0x0FFFF022.
+  Drive at +0x3A0 = 0x00000001. Pull at +0x3B0 = 0x555: PG0..PG5 pulled up.
+- **R_PIO PM bank** (stride 0x30). Configuration at +0x30 = 0x00F0111E; data at +0x40 = 0x1A, so PM1 is high.
+- **SDC1** (0x04021000). GCTRL 0x20000010, NTSR 0x01710000.
+- **AXP8191** (S_TWI0, 0x36). 0x21 = 0xBE; 0x2E = 0x2F = 0x0D, which is BLDO5 and CLDO1 at 1.8 V.
+- **Bank G's IO voltage** is detected by the pin controller itself (`auto_power_source_switch` in the vendor driver),
+  so MIND writes no voltage-mode register for PG.
+
+**Timed return.** A trial packaged with `package_native.py --trial` boots slot A on trial with one try. init waits
+up to 600 s for the Effector server to accept the agent; otherwise init (or the kernel, at 120 s, if init never
+confirms) restarts the board, and the spent one-shot gives Ubuntu. Restage p3 before the next one-shot: the loader
+leaves the record with no tries. Never boot a seeded image (owner ID inside) in QEMU with networking.
+
+## Hardware and local evidence, 2026-12-13
+
+[Trial 11](../../issues/205-MOB-0023-a733-boot-and-device-baseline.md#native-trial-11-on-the-orange-pi-4-pro-2026-12-13)
+at `2787405d717d` preceded trial 12. It reached the desktop
+on eight CPUs. The HYM8563 supplied UTC over R_TWI2 before DHCP. Ethernet
+negotiated 1000 Mbit/s and returned 30/30 pings after registration. The
+Live heartbeat reached the server. Remote operations were unavailable.
+Booting a RAM volume through firmware did not exercise the native SSD path.
+
+### Trial 12 build and host checks
+
+- `codex/205-MOB-0023-a733-nvme-live` at `faf8de82947c75dad508cd8fbae73cbfdf9cfd41`
+  joined the previous RTC work, the desktop optics, the retained PCIe
+  candidate `0f41eb393` and the SDIO identification model `82c0a3d26`.
+  Merged into fast-test at `b206cb544`. All builds and runs used the track branch.
+- Private ISO, 114294784 bytes, SHA-256
+  `77706e0502215bd9e9781132dcc746ca6ec429cd1cebcb0d8a86d9636168b1a9`.
+  Test-key manifest prefix `ff566705dea9ac4a`. The image excludes the QEMU
+  fixtures. Compared all 159 payloads and eight configuration files after
+  packaging. Relative to trial 11 only the two network benchmark grants
+  were removed. The policy still says `agent off`. Neither storage write
+  word is present. The physical run is recorded separately below.
+- The aarch64 build, x86-64 kernel build and kernel budget check passed.
+  The host ran 294 Rust tests in 18 groups and two extra tests using both
+  private device trees. Those tests use model register reads. They select
+  distinct microSD and SDIO controllers. The radio has no startup grant
+  or firmware loader yet. The 19 firmware unit tests, four AAVMF probe
+  cases (EL1, EL2 and two refusals) and the four-CPU ARM64 ISO suite passed.
+- The same private ISO booted in a separate four-CPU QEMU virt machine
+  from CD-ROM and USB, with networking disabled. Both boots verified 58
+  images and mounted the RAM volume read-only. The desktop owned the
+  console, so a first serial-only check missed `[INIT] READY`. Reading the
+  init service log on both repeats found that line. The ISO hash was
+  unchanged. The 800×600 emulated desktop went from anemone 0 to travel,
+  first person and anemone 1. This supplies no A733 timing or HDMI result.
+- On the PCIe branch at `0f41eb393`, the ARM64 smoke suite and the NVMe
+  VFS suite passed on QEMU virt. KRN review and the full multi-machine
+  gate remain pending. The separate EHCI serial proposal passed 17 EHCI
+  and 11 OHCI host tests when applied to an isolated copy. It is excluded
+  from candidate 12 pending DRV review.
+
+### Trial 12 on the board and return to Ubuntu
+
+**Ubuntu is the default.** Use a fresh one-shot command for each MIND
+boot. Staging an image in `MIND-RESERVED` does not select it. The SD
+wrapper clears the request and checks the readback before starting UEFI.
+Keep both Ubuntu installations and their boot configuration intact.
+
+- The installed SD wrapper SHA-256 was
+  `7a4975a7fe7a1ed5f9944224f81412cca5069d8b7344d9dc94f563924a5c1b94`.
+  The firmware uImage was
+  `856589050d262da0b7dbb55dcaa329f0d0a595f62073fb5e84e45c5551689eb7`
+  and the NVMe EFI launcher was
+  `585a56e49531f839ca790a8bc900911f85c2db7395f04e6977954cf5a697c46d`.
+  The 109 MiB image above, seeded locally, was read back in full from
+  NVMe partition 3 before requesting one boot with `E`. Slot A reported
+  `ff566705dea9ac4a` and 58 checked images. The Live volume ran from RAM.
+- At 0.148 s the A733 kernel reported 1f6d:abcd, link up, 01:00.0
+  10ec:5765, class 010802, BAR0 0x22100000 and Command 0x106. After
+  parking bus mastering and masking INTx it refused the handoff at
+  0x22100014, value 0x460001, fault 0, ESR 0. The NVMe enable bit was
+  still set. The check stopped before reading CSTS. The kernel kept 40
+  boot-services ranges and init started no NVMe driver. No controller
+  reset, native capacity measurement or native sector comparison.
+- The SD driver reported 63272960 sectors in read-only mode. HYM8563
+  supplied UTC at 6.277 s. Init was ready at 6.316 s. Link up at 7.950 s
+  (1000 Mbit/s full duplex), DHCP at 18.356 s, 30/30 echoes after DHCP
+  (2.178/7.440/14.188 ms min/mean/max). At 22.650 s the server awaited
+  activation. Operations used the xHCI CH340 cable.
+- The compositor reported 3440×1440. The aquarium reached travel, fish
+  view and the next anemone. Three minute windows counted 705, 553 and
+  637 background frames. At 233 s all eight CPUs still reported online.
+  This does not qualify sustained performance or display hotplug.
+- Cable reboot 12931 returned to Ubuntu on microSD. The flag held 512
+  zero bytes. The SD boot scripts, firmware, device trees, EFI launcher,
+  partition layout and first MiB of the SSD matched the preflight. All
+  167 original files matched the ISO. Only `MIND/RANDOM` and `MIND/REACHED`
+  were additional files. The aquarium, video and ConfigAgent services
+  were running with zero restarts.
+
+### Trial 13 on the board and network return to Ubuntu
+
+- Track build `codex/205-MOB-0023-a733-nvme-live` at
+  `8d633f6346ebd0a86bcc89cff43b9f9b20860580`, merged to fast-test at
+  `9fc9fddfb`. The trial included `ee6eb891b` (agent-on profile) and
+  `9f99c0498` (parked controller report). The private 114294784-byte ISO
+  before seeding had SHA-256
+  `183b21c9529630a62f57216148ad34cdf320c8977f291781d76ca33c76cc2cdf`.
+  The test-key manifest began `9e7c9653ac86d487`. All 159 payloads and
+  eight configuration files matched. Compared with trial 12 only the
+  agent policy and boot modes changed among those eight files.
+- The track build passed the local policy, agent, packaging, FDT and
+  PCI checks. The ISO booted from emulated USB and CD on QEMU aarch64,
+  reached init ready and kept wm running. These checks are separate from
+  the physical run below and from a full landing gate.
+- Same SD boot files, device trees, EFI launcher and storage layout as
+  trial 12. Only the MIND partition was staged. The one-shot selected
+  the RAM volume and verified the same manifest and 58 images. The
+  preferred 3440x1440 mode and wm were active. The CH340 on xHCI
+  answered hello, log and shell queries. The link counted one damaged
+  frame at startup. All eight CPUs were online with increased interrupts
+  and context switches over a 664-second interval. CPU 6 showed no tick
+  increase in that interval. This does not qualify loaded timer behaviour.
+- The retained PCIe link and parked command readback passed. The
+  controller reported VS 0x10400, CAP.LO 0xff0103ff, CC 0x460001,
+  CSTS 1. The final read at 0x06400e0c was link status 0x13, with no
+  abort. CC.EN and RDY were both set. The kernel withheld the grant and
+  kept 40 firmware memory ranges. No native NVMe service or disk access.
+  The SD card was read-only. No native write test on either medium.
+- The RTC reported a peer error, then a UTC seed at 6.317 s. GMAC
+  reported 1000 Mbit/s full duplex at 7.978 s and DHCP at 18.366 s.
+  The first network attempt preceded DHCP. TLS with the pinned key
+  succeeded at 21.991 s. Matched the newly generated agent ID on the
+  physical cable before server activation and observed operations ready.
+  Three network health operations returned exit 0 with 35 services at
+  uptimes 152, 244 and 757 s. Both ring log artifacts (40259 and 49943
+  bytes) matched their reported SHA-256 and contained this manifest.
+  The API field is `name` for ring selection. A prior request using
+  `path` received HTTP 400. The cable shell refused `effector status`.
+- The network reboot completed with exit 0. Ubuntu returned on the SD
+  root, with the flag back to 512 zero bytes. GPT, SSD prefix, launcher,
+  device trees and boot files matched. All 167 original files matched the
+  image, with only MIND/RANDOM and MIND/REACHED added. The aquarium,
+  video and ConfigAgent were active. No command replay, unattended
+  re-enrollment, sustained network budget or update was tested. The
+  agent and gateway stated that their state was volatile.
+
+### Trial 14 with the same agent on the same board
+
+2026-12-13, same build, manifest, boot chain and policy as trial 13.
+Before the repeat boot the previous MIND endpoint was offline, activated
+and had no queued or running operations. In RAM, added only this board's
+verified owner ID to `data/effector/agent_id` on a copy of its assigned
+volume. Six sectors changed within the MIND partition. Read back the
+entire image and checked the partition table. The original ISO has no ID.
+
+- The cable showed the same ID taken from the owner file at 6.468 s.
+  DHCP at 18.356 s, pinned TLS at 22.325 s and server acceptance at
+  22.501 s. The existing endpoint reported operations ready without
+  another activation. Firmware again left NVMe enabled and ready.
+- Network health returned exit 0 at 43, 106 and 283 s with 35 services.
+  The two ring logs (37542 and 42245 bytes) matched their hashes and
+  manifest. The screenshot (128545 bytes, 1280x535 PNG) matched its
+  hash and showed wm, the aquarium and clock. This is the scaled capture
+  of the 3440x1440 display.
+- The gateway admitted `collect_logs` with `name=boot` and returned
+  `not-found`. This Live run had no saved `log:bootNNNN.log`.
+  Collect `ring` early while boot messages are still present. The later
+  ring, health and reboot all succeeded. No durable boot log is claimed.
+- A second network reboot returned to Ubuntu on SD. The one-shot was
+  clear. Boot files, SSD prefix, GPT, all 167 original files and the
+  local ID matched. Only that ID, seed and boot mark were additional.
+  ConfigAgent, video and the aquarium were active.
+
+For another test keep the ID on this board only. Check the endpoint and
+pending operations before switching systems. Preserve the verified owner
+file when restaging the same target. Re-enroll after identity loss or a
+board change. Live status, journal and audit remain volatile. This run
+does not demonstrate command recovery across a crash. The grant for this
+build is 3600 seconds and 64 MiB per boot, whichever runs out first.
+
+### Trial 15 with the long-running Effector allowance
+
+2026-12-13. Retained the verified trial 14 binaries at `8d633f634`
+(slot A, manifest prefix `9e7c9653ac86d487`, 58 images). The packager
+at `2bd3e344c` changed only `netpolicy.txt` among the 167 files when
+given the same input and date. The test image has one pinned Effector
+destination, no shared agent ID and the enabled diagnostic policy.
+The owner selected 365 days and 10,000,000,000 bytes per boot for
+this endpoint. The optional netbench allowance is unchanged. Built
+on the track branch, merged to fast-test at `6b7306331`, then ran
+47 agent and packaging host checks, 13 network policy checks and
+11 Python tests on the track branch.
+
+Staged the new policy and a fresh random seed on a RAM copy of the
+assigned partition with its existing owner ID. Four sectors differed.
+Read back the entire staged region and checked the partition table.
+The SD boot script still selected Ubuntu except for the one-shot.
+
+- The board reported the exact time and byte grant at 6.324 s.
+  Both the cable log and the network ring log show it. The agent
+  used the existing ID at 6.489 s, DHCP completed at 18.337 s, pinned
+  TLS at 22.193 s and the agent was accepted at 22.356 s. No manual
+  activation. Health returned exit 0 at 52 s with 35 services. The
+  37,473-byte ring matched its SHA-256 and boot manifest. This short
+  run checks configuration and command delivery only.
+- One network reboot was requested. The server started it at
+  20:46:57.633 UTC and recorded a timeout at 20:47:42.771 UTC.
+  The SD Ubuntu returned with a new boot ID, the one-shot cleared
+  and its own agent ready. No retry or cable reset was issued.
+  Trials 13 and 14 had completed the same operation. See the
+  [EFF report](../../issues/requests-EFF.md#live-reboot-result-after-a-ring-transfer-mob-2026-12-13).
+- Matched the SD boot scripts, device trees, GPT, SSD prefix, EFI
+  launcher, all 167 files against the updated expectations and the
+  local owner file. PCIe still reported CC 0x460001 and CSTS 1.
+  Firmware owned the active queues. Native NVMe remains unqualified.
+- A subsequent ordinary boot again selected SD Ubuntu. HDMI, video
+  and ConfigAgent started. The Ubuntu aquarium waited for the LAN
+  address at 12.418 s and opened Telnet, raw ANSI and HTTP by 24.489 s.
+  Both systemd units had zero restarts. Clients saw advancing frames
+  on all three ports. On the Ubuntu NVMe root the application files
+  and startup units were checked offline only.
+
+### Thermal sensors and CPU clocks under MIND, trials 16 and 17 (2026-12-16)
+
+[205-DRV-0153](../../issues/205-DRV-0153-the-a733s-thermal-sensors-in-sunxi-ths.md) has the hashes and lines. The board is now cardless: SPI U-Boot starts Ubuntu from NVMe, and `UOVNEXT.BIN` on the EFI partition requests one MIND boot. Radiators and a fan were fitted on 2026-12-15.
+
+- `sunxi_ths` wrote the SID's calibration. The words were 0x07ee07ef 0x07f907f3 0x000007eb, exactly Linux's.
+- It read five sensors: big CPUs, DDR, NPU, little CPUs and GPU. Over six minutes of the Live desktop the readings fell from 35.5–37.5 °C to 31.6–33.6 °C, and every sensor kept sampling. Ubuntu under the recorder's load read 43–56 °C. The two runs are not a matched load.
+- The firmware leaves both CPU clusters at 1014 MHz (PLL N 39 from the 26 MHz crystal) and the DSU at 780 MHz. MIND changes neither. Linux runs them at 1794 and 2002 MHz.
+- Trial 16 found two faults. +0x20 is a write-to-clear status, which the driver had read back as an enable; this is now fixed. The HYM8563 had its low-voltage flag set with no time server, so TLS failed and the Live agent never connected.
+- For trials:
+  - write Ubuntu's synchronised clock to /dev/rtc0 (`hwclock -w`) before arming;
+  - package with `--time-server` so that timed can set the clock;
+  - keep the effector485 cable (COM17) as the return path. The Effector server has no reboot operation for this agent.
+- No thermal protection beyond logging was exercised: no trip was reached. The passive-trip load limit waits for KRN.
+- **No RTC backup cell.** The maintainer's word to MOB, 2026-12-16, about 07:00 UTC, was «Батарейки нет». A cold power-off loses the HYM8563's time, so MIND needs timed's NTP servers after a cold start.
+- The shared window at 10:37 UTC repeated the readings. In that build a `--trial` image kept the Live agent from connecting (`TRIAL IDENTITY REFUSED: NO KEPT AGENT ID`; changed since by 205-EFF-0043). init then restarted the board into Ubuntu 10.5 min after READY, by itself.
+
+### Linux peripheral reference after trial 14
+
+On this uncooled board, Ubuntu 5.15.147 exposed two cpufreq-dt
+policies with the ondemand governor. CPUs 0–5 reported 416–1794 MHz
+and CPUs 6–7 reported 416–2002 MHz. The CPU thermal zones reported
+passive trips at 70 and 90 °C and a critical trip at 110 °C. A later
+sample during Ubuntu display work reached 96.524 °C on the first
+zone. No load qualification or native MIND temperature reading follows
+from these samples. Use the [thermal request](../../issues/requests-DRV.md#a733-peripheral-work-after-first-boot-mob-2026-12-13)
+before sustained work.
+
+The Linux reference had VIPcore bound to 0x03600000, the GPU at
+0x01800000 unbound, no DRM render node, and Cedar device nodes.
+ALSA listed HDMI and I2S4 with ES8389 at I2C7 address 0x10.
+Enumeration alone does not qualify media or acceleration under MIND.
+
+### First native NVMe read, 2026-12-16
+
+MIND's loader shut the SSD down (CC.SHN, 26 ms) and disabled it (CC.EN, 8 ms) before the handover (205-PRT-0023). The kernel then found it idle, granted it, and took back the firmware's 72800 KiB of boot-services memory (205-KRN-0375). `nvme` started read-only by init's word (205-KRN-0350). It identified HYV128X3(XT), firmware VC400618, 250069680 sectors, and read sectors 0–2047 with SHA-256 `ac459828…`, equal to Linux's. Partition 1's first MiB was equal as well, apart from Linux's one-byte mounted flag. No write was sent. The run was one one-shot boot; the return went over the effector485 cable, and the original MIND image was restored. No SSD-removed boot and no NVMe restart were tested.
+
+### Next native read
+
+Agree on the shutdown of enabled firmware queues with KRN and PRT before
+changing ownership. Preserve refusal on a failure. Compare the primary
+driver's sectors 0–2047, controller, read-only policy and size against a
+fresh Linux reference. A separate run without the SSD needs a boot source
+independent of it. Cold Ethernet, EHCI serial, sustained native storage
+and rollback still require distinct tests.
+
+### NPU: Linux identity reference and the native first contact, 2026-12-16
+
+- **The board as found.** It was cardless: Ubuntu booted from the NVMe root (`uov_boot=spi-nvme`, no `mmcblk`). The SD wrapper and `/boot/mind-a733/state` of trials 11–15 were absent. The operator's selector keeps `UOVNEXT.BIN` on the ESP. The board is reserved for the Linux demonstration (`ALL/2026-12-14T2124Z-HUMAN-…`), so no MIND boot was made.
+- **The Linux reference.** Read in Ubuntu, read-only, with vipcore's clocks and `pd_npu` on: model 0x9000, revision 0x9202, date 0x20230518, time 0x18222200, customer 0x1000003b, product 0x05090009, ECO 0x08000000. The PCK, CCU and R_CCU states are in [178-MOB-0024](../../issues/178-MOB-0024-a733-npu-native-path.md#linux-identity-reference-2026-12-16).
+- **The path.** No NBG. VeriSilicon's MIT vipcore sources for the device, Mesa's MIT NN v8 encoding for jobs ([decision](../../issues/178-MOB-0024-a733-npu-native-path.md#path-decision-2026-12-16)).
+- **The native first contact.** `npu-identity` in `link.conf` makes init power, reset and clock the NPU, read and log its identity, and stop it again ([178-KRN-0341](../../issues/178-KRN-0341-a733s-npu-memory-interrupt-and-dma.md#on-the-board-2026-12-16-inits-steps-and-the-identity-read)). No A733 boot touches the NPU without that word.
+- **On the board** (window image d21bbb077, 10:37–10:49 UTC, warm reboot, the firmware's clocks): MIND read model 0x9000, revision 0x9202, customer 0x1000003b, product 0x05090009 and ECO 0x08000000, with idle 0x7fffffff, and stopped the NPU again.
 
 ## Observed Linux baseline
 
@@ -765,3 +1065,107 @@ sand gradient. Near four fifths of the way down the screen, the background
 before the light pass averages `#1F1D19` at 180×56 and `#1A1A19` at 430×90.
 The viewing angle affects the apparent distance to the sand. Compare the
 two palettes at a fixed camera pose and grid when checking a new build.
+
+## Working with the board without a microSD (2026-12-16)
+
+This is the procedure the A733 sessions used on 2026-12-16, under the maintainer's word to MOB of that day: «Батарейки нет. Камеру использовать можно, устройство твоё, работай с ним полностью». Trials 16 and 17, the shared window and the first native NVMe read followed it. The facts each run learned are in [hwdocs/a733-ths.md](../../hwdocs/a733-ths.md), [hwdocs/a733-pcie-nvme.md](../../hwdocs/a733-pcie-nvme.md), [hwdocs/a733-cpu-clocks.md](../../hwdocs/a733-cpu-clocks.md) and [hwdocs/hym8563.md](../../hwdocs/hym8563.md); these four come with the branch `claude/205-PRT-0023-a733-nvme-stop`.
+
+### The boot chain since 2026-12-14
+
+- **SPI U-Boot reads NVMe p1.** It starts Ubuntu from p2 unless `UOVNEXT.BIN` at the root of p1 begins with the bytes `MIND` (512 bytes long).
+  - In that case U-Boot zeroes the file, reads it back, and starts `boot/mind.img` (the EDK2 uImage) with `boot/mind.dtb`.
+  - The launcher `EFI/BOOT/BOOTAA64.EFI` then starts MIND from p3.
+- **The HDMI menu.** Key 2 in the initramfs menu arms the same flag; with no key, the menu chooses Ubuntu after 7 s.
+- **A one-shot from running Ubuntu** writes the marker the way the menu's script does:
+  1. check that `TRIAL.MODE` is `mind`, that the files exist and that `UOVNEXT.BIN` is 512 zero bytes;
+  2. write `MIND` and 508 zero bytes with `conv=notrunc`, `sync`, and compare;
+  3. `systemctl reboot`.
+- The microSD is out of the board. Ubuntu on p2 runs the recorder demo.
+
+### A trial, step by step
+
+1. **Take the lock:** `~/.local/share/mind-bench/board-a733.lock` (flock). One agent at a time; release it as soon as the original image is back.
+2. **Set the clock first.** Check that chrony has synchronised Ubuntu's clock, then `hwclock -w --utc -f /dev/rtc0` and read it back. The board has no RTC cell. Without valid time, MIND's TLS fails and its Effector agent never connects, as in trial 16. Package the image with `--time-server` too.
+3. **Back up and record:**
+   - back up the region of p3 the new image will cover, **at the new image's full size**. On 2026-12-16 a 112 MiB image overwrote 2 MiB that had not been saved; the original image ends at 109 MiB;
+   - record `sfdisk -d` and the hashes of the EFI partition's files.
+4. **Stage:** write the image to p3 only, read it back at its full size, and compare the partition table.
+5. **Arm, then reboot.** The MIND agent (`mind_977ec0c936dff058`, the board's owner ID added to the private copy only) came online about 42 s after the reboot.
+6. **Collect** the ring log with Effector's `collect_logs name=ring`.
+7. **Return.** Without the cable (it has been off this board since 2026-12-30): the MIND agent's `exec` of `reboot`, or a `reboot` at the end of the image's `autorun.msh`. With the effector485 cable on COM17:
+   - The Effector server refuses `reboot` and `system_restart` as operation kinds for this agent.
+   - First `hello` and `log`, to confirm that the A733 is on the bus; then `reboot`. Ubuntu was back 40–50 s later.
+   - The cable's `get` fetches files the boot left in `ram:link/` (the camera's still and clip in the window).
+8. **Restore and verify.** Write the original image back (manifest `8d633f634`, SHA-256 `d2d58401…` for 114294784 bytes, then its saved tail) and read it back. Compare:
+   - the partition table;
+   - the EFI files;
+   - `UOVNEXT.BIN`, which must be 512 zero bytes;
+   - unorangevideo, ConfigAgent, ascii-clownfish and ascii-aquarium-telnet, which must all be active.
+
+   Then release the lock.
+
+### When the cable is silent (the NPU's twelfth boot, 2026-12-16)
+
+**What was seen.**
+- At 17:04:40 UTC an armed one-shot was started with `systemctl reboot`.
+- After that, the Ubuntu agent's last state on the Effector server was `shutting_down` (17:04:45).
+- The board's address answered ping (TTL 64), and every TCP port was refused (22, 23, 46171).
+- COM17 received nothing. The daemon's received-byte count rose by 1 between 17:02 and 18:15, through an Ubuntu cold start and two MIND boots, while its sent count kept rising.
+- systemd's forced reboot did not come within 35 minutes.
+
+**What it was.** The board had not hung in Ubuntu's shutdown.
+- MIND booted at about 17:05, and its own network answered the ping and refused the ports.
+- Its agent `mind_977ec0c936dff058` was online until 18:04:07.
+- The maintainer's power cycle at about 18:04 lost that boot's ring log. Ubuntu was back at 18:04:58.
+- After the cold start, Ubuntu's clock came up 3593 s behind and chrony stepped it at 18:04:50. `hwclock` read correct after the restore (18:15:24.81 against 18:15:24.49).
+
+**What to do when COM17 is silent:**
+1. Look at the MIND agent on the Effector server before reading anything into the Ubuntu agent's last state. The Ubuntu agent's state is not updated once that agent stops.
+2. Take MIND's ring log with `collect_logs name=ring`. The re-run did so at 18:11:32, 29 s after the agent came online.
+3. Return the board with the MIND agent's `exec` of `reboot` (run as `service`). The re-run's agent went down at 18:13:36, and Ubuntu was back at 18:15:10. The operation itself is not acknowledged.
+4. Ask for the maintainer's hands only when neither agent answers. A `systemctl reboot` from Ubuntu can still hang, and then hands are the last resort.
+5. Note the cable's state for the maintainer. The daemon's endpoint (`127.0.0.1:8485`) shows `online` and the byte counts.
+
+### `--trial` and the timed returns, as seen on the board
+
+- An image packaged with `--trial` boots slot A on trial with one try. The kernel restarts the board if init has not confirmed it within 120 s.
+- init confirms at READY and then waits for the Effector agent. It restarts the board when no heartbeat is accepted within 600 s, plus 30 s.
+- **The Live agent works on a trial boot** since [205-EFF-0043](../../issues/205-EFF-0043-a-live-boot-on-trial-keeps-the-owners-identity-in-ram.md): it keeps the owner's identity in `ram:system/effector`, and the server's acceptance of its heartbeat confirms the trial, 3 to 4 s after READY in the round of 2026-12-30. Before that change it refused (`TRIAL IDENTITY REFUSED: NO KEPT AGENT ID`), and init returned the board about 10.5 min after READY (2026-12-16 10:37).
+- So a `--trial` image is the safe form for every run: a boot that does not reach the server is back in Ubuntu by itself. A confirmed one stays until its script or the agent's `exec reboot` ends it.
+
+### What the runs of 2026-12-16 showed
+
+- **Trial 17** (22fefb477): `sunxi_ths` wrote the calibration words Linux writes on this chip and read five sensors for six minutes. The firmware leaves both CPU clusters at 1014 MHz.
+- **The window** (d21bbb077):
+  - The NPU's identity matched VIP9000NANODI PID 0x1000003B.
+  - The HDMI capture stick 534D:2109 streamed with no error, but its picture was black.
+  - The AIC8800's SDC1 refused the driver (`SDC1 NOT IDLE OR NOT V5P3X`).
+- **The NVMe run** (e4b9c8fa0):
+  - MIND's loader stopped the SSD (26 ms shutdown, 8 ms disable).
+  - The kernel granted the idle controller and took 72800 KiB of the firmware's memory back.
+  - `nvme` read sectors 0–2047 read-only, equal to Linux's. No write was sent.
+
+### The round of 2026-12-30: `main` on the board
+
+Four Live boots, each a one-shot from Ubuntu, on trial (`--trial`, slot A, one try), with four time servers and the Live policy. No cable: the logs are MIND's ring through Effector's `collect_logs`. They hold the site's network names, so they stay private on LEG9 (`~/.local/share/mind-bench/a733-round1230/`). The firmware is the board's own chain above. Everything here is evidence for this board and these builds only (MC-12.1).
+
+| Image | Bench tree | What it adds to `main` 87ea347ca | Went (UTC) | Ring's SHA-256 |
+|---|---|---|---|---|
+| M | `b8db2e7d1` | 100005-DRV-0162, 205-DRV-0163 | 09:57 | `230dedbc994883842d8d0bf3266b7e232246bb09a78773f776657c4c0d9a4418` |
+| S | `28f6e304e` | M, `init`'s part of 205-KRN-0449; bench only: a run mark put by the loader, one foreign address asked by `rtc` | 10:26 | `b9c2090ed5e3db3ac95732f1cd1b171460ef309592fdc3cd202debf5f1c6ec28` |
+| T | `28f6e304e` | S's build; bench only: R_TWI2 marked `fail` in the loader's copy of the tree; `default card 2` in `netpolicy.txt` | 10:55 | `3884633715c8eb20ae445c40c6d18fc1cba4358e7fa6287f4e8f8c74eb6706c6` |
+
+**What was seen:**
+- **The trial and its return.** Each trial was confirmed by the server's acceptance of the agent: 3 s after READY on M and S, 17 s on T, whose clock had first to come from NTP before TLS could start. And each script's own `reboot` brought Ubuntu back. After each boot p3, its tail, the partition table and the EFI files were as recorded.
+- **The start marks (M).** `EVERY START OF THE SAFE START'S LIST SETTLED` at 37 s, `A MINUTE PAST READY: THE RUN'S MARK CLEARED` at 67.5 s.
+- **A safe start (S).** The mark of two runs cut short left out `aic8800` and `display`; `aic8800` was started again by itself 120 s past READY. The firmware's variables do not survive a reset here, so the loader wrote the mark's bytes: what is shown is `init`'s answer to the mark, not that two real power cuts leave one.
+- **The clock chip (M, S; its bus refused on T).** [205-KRN-0360](../../issues-done/205-KRN-0360-a733s-r-twi2-in-init.done) and [205-DRV-0143](../../issues/205-DRV-0143-the-a733s-hym8563-rtc-over-i2c.md).
+- **The SSD (M, S).** Read-only, sectors 0 to 2047 equal to Ubuntu's own read ([205-KRN-0375](../../issues/205-KRN-0375-the-a733s-pcie-configuration-reads.md)).
+  - With today's `init` a restart of `nvme` loses it: `QUIESCE FAILED … DMA RETAINED, NO RESTART` (M).
+  - With 205-KRN-0449's part, two restarts and a `kill` each brought it back within 0.12 s with the same hashes (S).
+- **Wi-Fi at 5 GHz (M).** The access point on channel 52 was heard in every other scan. The third join held 28 s, then the access point deauthenticated the board (reason 1). It was in no scan after 164 s, nor in Ubuntu's three scans on this board at 10:51 UTC, while other 5 GHz networks were. So its going was the access point's, and says nothing of the driver. Channel 52 is a radar channel: the driver only listens there.
+- **Wi-Fi at 2.4 GHz (S, T).** Joined on the first try both times, a gateway about 5 s after the join began. On S three group rekeys, 300 s apart, were answered and the new key installed.
+  - On T all the pings went over Wi-Fi: 205 of 205 answered, one every 5 s from 65 s to 1101 s of uptime, while card 2's sent count grew by one or a little more for each. The rekeys at 247.6, 547.6 and 847.6 s were each answered and the new key installed. No `LINK DOWN`; `wlan` took 224 to 301 frames a full minute and dropped none.
+  - The five pings right after the join took 13.6 to 114 ms.
+- **A trap.** With two cards on one network, MIND's stack sends through the wired one unless `netpolicy.txt` says `default card 2`. So the pings of M and S say nothing of Wi-Fi's data path; T was made for that.
+- **Temperatures.** 31 to 33 °C idle by the five sensors.

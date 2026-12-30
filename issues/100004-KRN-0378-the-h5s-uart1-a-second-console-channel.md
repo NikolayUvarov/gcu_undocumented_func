@@ -1,6 +1,6 @@
 # 100004-KRN-0378 — The H5's UART1 as a second console channel, for Bluetooth on the AP6212A
 
-**Type:** kernel (aarch64), system-call ABI · **Owner:** `KRN` · **Priority:** P2 · **Status:** open · **Blocked by:** — · **Roadmap:** H / [100004](100004-two-allwinner-boards-before-the-phone.md) · **Constitution:** MC-1.5, MC-2.3, MC-3.1, MC-12.1, MC-12.4
+**Type:** kernel (aarch64), system-call ABI · **Owner:** `KRN` · **Priority:** P2 · **Status:** in progress · **Blocked by:** — · **Roadmap:** H / [100004](100004-two-allwinner-boards-before-the-phone.md) · **Constitution:** MC-1.5, MC-2.3, MC-3.1, MC-12.1, MC-12.4
 
 ## Problem
 
@@ -35,14 +35,31 @@ The shape BLT proposed, with these choices (KRN, 2026-12-13):
 
 ## Acceptance criteria
 
-- [ ] Host tests:
+- [x] Host tests (`tests/nodes_host.rs`, `tests/fdt_host.rs`):
   - the divisor rule;
   - the H5 tuple accepted, and others refused;
   - the masked writes' list.
 - [ ] The QEMU suites unchanged, and an aarch64 check that index 1 is refused where the board has no second 16550.
 - [ ] On the H5, recorded with the firmware and build IDs: `bt_hci` reads the controller's version at 115 200 and again at 1 500 000, and the console is unchanged. A compile is not evidence (MC-12.1).
 
+## Progress
+
+2026-12-13, KRN, on `claude/100004-KRN-0378-uart1-second-console`:
+- **ABI 47.** `PLATFORM_CONSOLE`'s first argument is the index; `Capability::Console` carries it, and `CAP_INFO` gives it in `arg2`. `CONSOLE_RATE` (67) sets the second channel's rate and answers its overruns (`arg2`) and the bytes lost past its ring (`msg[2]`).
+- **The tuple** (`common/fdt.rs`, `h5_second_uart`): the root `allwinner,sun50i-h5`, its CCU and pin controller enabled at their addresses, the node at 0x01C28400 enabled as a DesignWare 16550 with `reg-shift` 2 and `reg-io-width` 4 on SPI 1. The Zero Plus2's tree passes; the PinePhone's (an A64 with a UART1 at the same address), the Zero 3's and QEMU's do not, nor the H5's with any one part changed.
+- **The rules** (`common/nodes.rs`): `uart_divisor`, `h5_apb2_undivided`, `h5_uart1_open` (the five masked writes) and `h5_uart1_bits`, which `kernel_owns_bits` refuses to `NODE_UPDATE` once the UART is open.
+- **The driver** (`kernel/src/arch/aarch64/serial.rs`): opened on the first `PLATFORM_CONSOLE` 1; receive at half a FIFO and on the character timeout, transmit while USR says the FIFO has room; LCR is asked again, with the receiver emptied, while the DesignWare UART is busy. With no live holder the interrupts stop and the line is masked; the registers stay.
+- **init** asks for it once on aarch64 and keeps it for `bt_hci`'s `uart` (100004-BLT-0016 grants it); elsewhere it logs `SECOND CONSOLE CHANNEL: NONE (NotFound)`, which the `devicetree` suite requires.
+- **Not done:** the H5 run (criterion 3); the kernel budget's raise waits for round 242.
+
 ## Related
 
 - [100004-KRN-0370](100004-KRN-0370-the-zero-3s-uart5-in-init.md): the shape accepted for the H5, given its number here.
 - 100000-KRN-0222: the console's channel.
+
+## Progress (2026-12-16, KRN)
+
+- In main since round 243 (91e1d56e1; gate r243f on candidate 70e9be57ac32, every group of `scripts/ci_local.sh --list` green on acc1, acc2, x32 and x32-2, no rerun). The QEMU suites are unchanged in it.
+- **Still open.**
+  - Criterion 2's aarch64 check that index 1 is refused without a second 16550.
+  - Criterion 3, the H5's run with `bt_hci`.

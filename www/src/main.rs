@@ -7,8 +7,9 @@
 //   consent (`MC-11.6`);
 // - launcher's TLS 1.3 client badged `BADGE_TLS_NO_DEVICE` (`SLOT_TLS`), verified against `tlsroots.pem`; plain
 //   `http://` refused by default unless `--insecure-http` or interactive confirmation is given, and shown as PLAIN HTTP;
-// - isolated per-session `parse` helper (`SLOT_PARSE` / `Endpoint::LOADER`, `MC-11.11`) for HTTP response heads; HTML
-//   layout runs in bounded `libmind::html` without scripts, external CSS, frames or remote images (`MC-11.5`);
+// - isolated per-session `parse` helper (`SLOT_PARSE` / `Endpoint::LOADER`, `MC-11.11`) for BOTH HTTP response heads
+//   and WHATWG HTML5 tokenization & tree construction (`parse.wit` 5.2), so `www` holds cookies and credentials without
+//   parsing raw HTTP headers or raw HTML in its own process (`MC-11.5`, `MC-11.11`);
 // - cookies (`RFC 6265`) off by default, kept in `SLOT_OWN` only for hosts the user explicitly allows, never third-party;
 // - `SLOT_WINDOW` dropped on `--dump` / `-o` CLI runs so console runs open no window; `SLOT_FILE` used only when saving
 //   into `ram:` or `data/`.
@@ -60,13 +61,13 @@ const STACK: Endpoint = Endpoint(SLOT_NETWORK);
 const TLS: Endpoint = Endpoint(SLOT_TLS);
 const SHARED_PARSE: Endpoint = Endpoint(SLOT_PARSE);
 
-const CONNECT_MS: u32 = 10_000;
+const CONNECT_MS: u32 = 15_000;
 const IDLE_MS: usize = 20_000;
 const ANSWER_MS: usize = 90_000;
-const MAX_BODY_BYTES: u64 = 1024 * 1024; // 1 MiB page/download cap in Stage 1-2
+const MAX_BODY_BYTES: u64 = 2 * 1024 * 1024; // 2 MiB decoded page/download cap
 const REDIRECTS_MAX: usize = 10;
-const COOKIES_FILE: &str = "cookies.txt";
-const BOOKMARKS_FILE: &str = "bookmarks.txt";
+const COOKIES_FILE: &str = "cookies";
+const BOOKMARKS_FILE: &str = "bookmarks.html";
 
 struct Fail(i32, String);
 
@@ -80,13 +81,33 @@ fn unix_now_utc() -> u64 {
         .unwrap_or(1_767_225_600)
 }
 
+fn use_user_vfs() -> Result<(), Fail> {
+    if mind::dev::cap_info(SLOT_FILE).0 != CAP_KIND_ENDPOINT {
+        return Err(Fail(
+            EXIT_STATE,
+            String::from("no user file capability granted by launcher"),
+        ));
+    }
+    mind::fs::use_endpoint(Endpoint(SLOT_FILE));
+    Ok(())
+}
+
 enum RawLink {
     Tcp(u32),
-    Tls(u32),
+    Tls { session: u32, peer: tls::Peer },
 }
 
 struct NetTransport {
     link: RawLink,
+}
+
+impl NetTransport {
+    fn tls_peer(&self) -> Option<tls::Peer> {
+        match self.link {
+            RawLink::Tls { peer, .. } => Some(peer),
+            RawLink::Tcp(_) => None,
+        }
+    }
 }
 
 impl Transport for NetTransport {
@@ -99,7 +120,7 @@ impl Transport for NetTransport {
                     Ok(Ok(n)) => n as usize,
                     _ => return Err(http::Error::Transport),
                 },
-                RawLink::Tls(s) => match tls::send(TLS, s, &data[sent..end]) {
+                RawLink::Tls { session: s, .. } => match tls::send(TLS, s, &data[sent..end]) {
                     Ok(Ok(n)) => n as usize,
                     Ok(Err(tls::Error::Again)) => 0,
                     _ => return Err(http::Error::Transport),
@@ -126,7 +147,7 @@ impl Transport for NetTransport {
                     Ok(Err(socket::Error::Again)) => 0,
                     _ => return Err(http::Error::Transport),
                 },
-                RawLink::Tls(s) => match tls::receive(TLS, s, cap as u32, &mut buffer[..cap]) {
+                RawLink::Tls { session: s, .. } => match tls::receive(TLS, s, cap as u32, &mut buffer[..cap]) {
                     Ok(Ok(n)) => n as usize,
                     Ok(Err(tls::Error::Closed)) => return Ok(0),
                     Ok(Err(tls::Error::Again)) => 0,
@@ -150,26 +171,120 @@ impl Drop for NetTransport {
             RawLink::Tcp(s) => {
                 let _ = socket::close(STACK, s);
             }
-            RawLink::Tls(s) => {
+            RawLink::Tls { session: s, .. } => {
                 let _ = tls::close(TLS, s);
             }
         }
     }
 }
 
-/// Validates HTTP response heads through the isolated `parse` service (`MC-11.11`) and captures `Set-Cookie` and
-/// `Content-Type` charset metadata from the validated head.
-struct BrowserHeadParser {
-    endpoint: Endpoint,
+const BROWSER_HEAD_MAX: usize = 32_768;
+
+struct PrefetchedHeadState<'s> {
+    session: &'s mut mind::parse::Session,
+    parsed: Option<http::Head>,
     extras: HeadExtras,
 }
 
-impl Parser for BrowserHeadParser {
-    fn head(&mut self, raw_head: &[u8]) -> Result<http::Head, http::Error> {
-        let mut svc = mind::parse::Service(self.endpoint);
-        let parsed = svc.head(raw_head)?;
-        self.extras = cli::scan_raw_head_extras(raw_head);
-        Ok(parsed)
+struct HeadPrefetchTransport<'s, 'r> {
+    inner: NetTransport,
+    state: &'r core::cell::RefCell<PrefetchedHeadState<'s>>,
+    head_done: bool,
+    preface: Vec<u8>,
+    preface_pos: usize,
+}
+
+impl<'s, 'r> HeadPrefetchTransport<'s, 'r> {
+    fn new(inner: NetTransport, state: &'r core::cell::RefCell<PrefetchedHeadState<'s>>) -> Self {
+        Self {
+            inner,
+            state,
+            head_done: false,
+            preface: Vec::new(),
+            preface_pos: 0,
+        }
+    }
+
+    fn prefetch_response_head(&mut self) -> Result<(), http::Error> {
+        let mut raw = Vec::new();
+        let mut scan_from = 0usize;
+        let mut chunk = [0u8; 4096];
+        loop {
+            if raw.len() >= 4 {
+                if let Some(rel) = raw[scan_from..].windows(4).position(|w| w == b"\r\n\r\n") {
+                    let head_end = scan_from + rel;
+                    if head_end > BROWSER_HEAD_MAX {
+                        return Err(http::Error::Head);
+                    }
+                    let (parsed, charset, set_cookies) = {
+                        let mut st = self.state.borrow_mut();
+                        st.session.head_with_extras(&raw[..head_end])?
+                    };
+                    if (100..200).contains(&parsed.status) {
+                        raw.drain(..head_end + 4);
+                        scan_from = 0;
+                        continue;
+                    }
+                    {
+                        let mut st = self.state.borrow_mut();
+                        st.parsed = Some(parsed);
+                        st.extras = HeadExtras { set_cookies, charset };
+                    }
+                    let leftover = &raw[head_end + 4..];
+                    let stub = b"HTTP/1.1 200 OK\r\n\r\n";
+                    self.preface = Vec::with_capacity(stub.len() + leftover.len());
+                    self.preface.extend_from_slice(stub);
+                    self.preface.extend_from_slice(leftover);
+                    self.preface_pos = 0;
+                    self.head_done = true;
+                    return Ok(());
+                }
+                scan_from = raw.len().saturating_sub(3);
+            }
+            if raw.len() > BROWSER_HEAD_MAX + 4 {
+                return Err(http::Error::Head);
+            }
+            let got = self.inner.receive(&mut chunk)?;
+            if got == 0 {
+                return Err(http::Error::Closed);
+            }
+            raw.extend_from_slice(&chunk[..got]);
+        }
+    }
+}
+
+impl Transport for HeadPrefetchTransport<'_, '_> {
+    fn send(&mut self, data: &[u8]) -> Result<(), http::Error> {
+        self.inner.send(data)
+    }
+
+    fn receive(&mut self, buffer: &mut [u8]) -> Result<usize, http::Error> {
+        if !self.head_done {
+            self.prefetch_response_head()?;
+        }
+        if self.preface_pos < self.preface.len() {
+            let n = (self.preface.len() - self.preface_pos).min(buffer.len());
+            buffer[..n].copy_from_slice(&self.preface[self.preface_pos..self.preface_pos + n]);
+            self.preface_pos += n;
+            if self.preface_pos >= self.preface.len() {
+                self.preface = Vec::new();
+                self.preface_pos = 0;
+            }
+            return Ok(n);
+        }
+        self.inner.receive(buffer)
+    }
+}
+
+/// Hands the HTTP response head already validated inside the isolated `parse` session (`parse.wit` 5.2, `MC-11.11`,
+/// up to 32 KiB) back to `mind::http::Connection`.
+struct BrowserHeadParser<'s, 'r> {
+    state: &'r core::cell::RefCell<PrefetchedHeadState<'s>>,
+}
+
+impl Parser for BrowserHeadParser<'_, '_> {
+    fn head(&mut self, _stub_head: &[u8]) -> Result<http::Head, http::Error> {
+        self.state.borrow_mut().parsed.take().ok_or(http::Error::Head)
     }
 }
 
@@ -268,7 +383,7 @@ fn open_raw_link(url: &Url<'_>, address: u32) -> Result<RawLink, ConnectDenied> 
             }
         };
         match tls::connect(TLS, session, url.host, address, url.port, false, CONNECT_MS) {
-            Ok(Ok(_)) => Ok(RawLink::Tls(session)),
+            Ok(Ok(peer)) => Ok(RawLink::Tls { session, peer }),
             other => {
                 let _ = tls::close(TLS, session);
                 match other {
@@ -305,7 +420,7 @@ fn open_raw_link(url: &Url<'_>, address: u32) -> Result<RawLink, ConnectDenied> 
     }
 }
 
-fn open_connection(url: &Url<'_>, no_ask: bool, redirected: bool) -> Result<Box<Connection<NetTransport>>, Fail> {
+fn open_transport(url: &Url<'_>, no_ask: bool, redirected: bool) -> Result<(NetTransport, Option<tls::Peer>), Fail> {
     let link = match resolve_address(url.host).and_then(|ip| open_raw_link(url, ip)) {
         Ok(l) => l,
         Err(ConnectDenied::Fail(f)) => return Err(f),
@@ -332,7 +447,9 @@ fn open_connection(url: &Url<'_>, no_ask: bool, redirected: bool) -> Result<Box<
             }
         }
     };
-    Ok(Box::new(Connection::new(NetTransport { link })))
+    let transport = NetTransport { link };
+    let peer = transport.tls_peer();
+    Ok((transport, peer))
 }
 
 enum RequestPayload {
@@ -351,7 +468,9 @@ struct Fetched {
     charset: Option<String>,
     body: Vec<u8>,
     is_https: bool,
+    tls_peer: Option<tls::Peer>,
     redirect_hops: usize,
+    redirect_chain: Vec<(u16, String)>,
     pending_set_cookies: Vec<(String, String, bool, String)>, // (host, path, is_https, raw_line)
 }
 
@@ -367,7 +486,7 @@ struct BrowserRuntime {
 impl BrowserRuntime {
     fn new(opts: &Options) -> Result<Self, Fail> {
         let now = unix_now_utc();
-        let mut jar = load_cookie_jar(now);
+        let mut jar = load_cookie_jar(now)?;
         if let (true, Some(u)) = (opts.allow_cookies, opts.url.as_deref()) {
             if let Ok(parsed) = Url::parse(u) {
                 jar.allow_host(parsed.host);
@@ -415,6 +534,7 @@ impl BrowserRuntime {
 
         let mut current = String::from(target_url);
         let mut hops = 0usize;
+        let mut redirect_chain: Vec<(u16, String)> = Vec::new();
         let mut pending_cookies: Vec<(String, String, bool, String)> = Vec::new();
 
         loop {
@@ -426,11 +546,14 @@ impl BrowserRuntime {
                 ));
             }
 
-            let mut conn = open_connection(&url, self.no_ask, hops > 0)?;
-            let mut parser = BrowserHeadParser {
-                endpoint: self.parse_session.endpoint(),
+            let (net_transport, tls_peer) = open_transport(&url, self.no_ask, hops > 0)?;
+            let head_state = core::cell::RefCell::new(PrefetchedHeadState {
+                session: &mut self.parse_session,
+                parsed: None,
                 extras: HeadExtras::default(),
-            };
+            });
+            let mut conn = Box::new(Connection::new(HeadPrefetchTransport::new(net_transport, &head_state)));
+            let mut parser = BrowserHeadParser { state: &head_state };
 
             let same_orig = cli::same_origin(orig_https, &orig_host, orig_port, url.https, url.host, url.port);
             let now = unix_now_utc();
@@ -519,9 +642,14 @@ impl BrowserRuntime {
                 }
             };
 
+            let head_extras = {
+                let mut st = head_state.borrow_mut();
+                core::mem::take(&mut st.extras)
+            };
+
             if !self.no_cookies {
                 let mut persisted_change = false;
-                for sc in &parser.extras.set_cookies {
+                for sc in &head_extras.set_cookies {
                     match self.jar.ingest_set_cookie(url.host, url.path, url.https, sc, now) {
                         CookieOutcome::Stored(_) | CookieOutcome::Deleted(_) => persisted_change = true,
                         CookieOutcome::NeedsConsent { .. } => {
@@ -562,6 +690,7 @@ impl BrowserRuntime {
                     method = Method::Get;
                     payload = RequestPayload::None;
                 }
+                redirect_chain.push((status, next_url.clone()));
                 current = next_url;
                 hops += 1;
                 continue;
@@ -577,13 +706,89 @@ impl BrowserRuntime {
                 final_url: current,
                 status,
                 content_type,
-                charset: parser.extras.charset,
+                charset: head_extras.charset,
                 body: body_bytes,
                 is_https,
+                tls_peer,
                 redirect_hops: hops,
+                redirect_chain,
                 pending_set_cookies: pending_cookies,
             });
         }
+    }
+
+    fn parse_html_isolated(&mut self, raw: &[u8]) -> Result<html::ParsedDom, Fail> {
+        self.parse_session
+            .parse_html(raw)
+            .map_err(|e| Fail(EXIT_NET, format!("isolated parse service failed ({e:?}, MC-11.11)")))
+    }
+
+    fn parser_summary(&self) -> String {
+        match self.parse_session.pid() {
+            Some(pid) => format!("isolated parse --session helper (PID {pid}, STAT CAPS=1, MC-11.11)"),
+            None => String::from("shared parse service (SLOT_PARSE, MC-11.11)"),
+        }
+    }
+
+    fn fetched_to_doc(&mut self, f: &Fetched) -> Result<LoadedDoc, Fail> {
+        let text_utf8 = String::from_utf8_lossy(&f.body).into_owned();
+        let (raw_html, dom) = if f.content_type.starts_with("text/plain") {
+            let escaped = text_utf8
+                .replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;");
+            let wrapped = format!("<pre>{escaped}</pre>");
+            let dom = self.parse_html_isolated(wrapped.as_bytes())?;
+            (wrapped, dom)
+        } else {
+            let dom = self.parse_html_isolated(&f.body)?;
+            (text_utf8, dom)
+        };
+        let eff_charset = f.charset.clone().or_else(|| dom.detected_charset());
+        let charset_warning = (!cli::is_utf8_compatible_charset(eff_charset.as_deref())).then(|| {
+            format!(
+                "page declared non-UTF-8 charset '{}'; non-UTF-8 bytes shown as replacement glyphs",
+                eff_charset.as_deref().unwrap_or("unknown")
+            )
+        });
+        let cert_note = if f.is_https {
+            let host = Url::parse(&f.final_url).map(|u| u.host).unwrap_or("server");
+            match f.tls_peer {
+                Some(peer) => cli::format_tls_peer(peer.suite, peer.group, host),
+                None => String::from("TLS 1.3 verified against tlsroots.pem (BADGE_TLS_NO_DEVICE)"),
+            }
+        } else if f.final_url.starts_with("http://") {
+            String::from("PLAIN HTTP (UNENCRYPTED)")
+        } else {
+            String::from("Local file within VFS scope")
+        };
+        Ok(LoadedDoc {
+            url: f.final_url.clone(),
+            dom,
+            raw_html,
+            status_code: f.status,
+            content_type: f.content_type.clone(),
+            charset_warning,
+            byte_size: f.body.len(),
+            is_https: f.is_https,
+            cert_note,
+        })
+    }
+
+    fn bookmarks_doc(&mut self, bookmarks: &[(String, String)]) -> Result<LoadedDoc, Fail> {
+        let raw_html = cli::encode_bookmarks_html(bookmarks);
+        let dom = self.parse_html_isolated(raw_html.as_bytes())?;
+        Ok(LoadedDoc {
+            url: String::from("about:bookmarks"),
+            dom,
+            raw_html,
+            status_code: 200,
+            content_type: String::from("text/html"),
+            charset_warning: None,
+            byte_size: 0,
+            is_https: false,
+            cert_note: String::from("Local bookmarks page (data/apps/www/bookmarks.html)"),
+        })
     }
 
     fn build_form_request(
@@ -619,10 +824,12 @@ impl BrowserRuntime {
                     let mut files = Vec::new();
                     for fld in &form.fields {
                         if matches!(fld.kind, FormFieldKind::File) && !fld.name.is_empty() && !fld.value.is_empty() {
-                            let path = fld.value.trim();
-                            let f = File::open(path).map_err(|e| Fail(EXIT_STATE, format!("{path}: {e:?}")))?;
+                            let path = cli::validate_save_path(fld.value.trim())
+                                .map_err(|e| Fail(EXIT_DENIED, format!("upload file outside VFS scope: {e}")))?;
+                            use_user_vfs()?;
+                            let f = File::open(&path).map_err(|e| Fail(EXIT_STATE, format!("{path}: {e:?}")))?;
                             if f.size() as u64 > MAX_BODY_BYTES {
-                                return Err(Fail(EXIT_USAGE, format!("{path}: file exceeds 1 MiB upload limit")));
+                                return Err(Fail(EXIT_USAGE, format!("{path}: file exceeds 2 MiB upload limit")));
                             }
                             let mut data = alloc::vec![0u8; f.size()];
                             let n = f.read_at(0, &mut data).map_err(|e| Fail(EXIT_STATE, format!("{path}: {e:?}")))?;
@@ -647,7 +854,7 @@ impl BrowserRuntime {
     }
 }
 
-fn decode_response_body(resp: &mut http::Response<'_, NetTransport>) -> Result<Vec<u8>, Fail> {
+fn decode_response_body<T: Transport>(resp: &mut http::Response<'_, T>) -> Result<Vec<u8>, Fail> {
     let mut out = Vec::new();
     http_coding::decode(resp, MAX_BODY_BYTES, &mut |piece| {
         out.extend_from_slice(piece);
@@ -669,9 +876,10 @@ fn fetch_local_file(full_url: &str, path: &str) -> Result<Fetched, Fail> {
             String::from("file: URLs are restricted to 'ram:' and 'data/' without '..'"),
         ));
     }
+    use_user_vfs()?;
     let f = File::open(p).map_err(|e| Fail(EXIT_STATE, format!("{p}: {e:?}")))?;
     if f.size() as u64 > MAX_BODY_BYTES {
-        return Err(Fail(EXIT_USAGE, format!("{p}: exceeds 1 MiB browser limit")));
+        return Err(Fail(EXIT_USAGE, format!("{p}: exceeds 2 MiB browser limit")));
     }
     let mut body = alloc::vec![0u8; f.size()];
     let n = f.read_at(0, &mut body).map_err(|e| Fail(EXIT_STATE, format!("{p}: {e:?}")))?;
@@ -688,45 +896,11 @@ fn fetch_local_file(full_url: &str, path: &str) -> Result<Fetched, Fail> {
         charset: Some(String::from("utf-8")),
         body,
         is_https: false,
+        tls_peer: None,
         redirect_hops: 0,
+        redirect_chain: Vec::new(),
         pending_set_cookies: Vec::new(),
     })
-}
-
-fn fetched_to_doc(f: &Fetched) -> LoadedDoc {
-    let charset_warning = (!cli::is_utf8_compatible_charset(f.charset.as_deref())).then(|| {
-        format!(
-            "page declared non-UTF-8 charset '{}'; non-UTF-8 bytes shown as replacement glyphs",
-            f.charset.as_deref().unwrap_or("unknown")
-        )
-    });
-    let text_utf8 = String::from_utf8_lossy(&f.body).into_owned();
-    let raw_html = if f.content_type.starts_with("text/plain") {
-        let escaped = text_utf8
-            .replace('&', "&amp;")
-            .replace('<', "&lt;")
-            .replace('>', "&gt;");
-        format!("<pre>{escaped}</pre>")
-    } else {
-        text_utf8
-    };
-    let cert_note = if f.is_https {
-        String::from("TLS 1.3 verified against tlsroots.pem (BADGE_TLS_NO_DEVICE)")
-    } else if f.final_url.starts_with("http://") {
-        String::from("PLAIN HTTP (UNENCRYPTED)")
-    } else {
-        String::from("Local file within VFS scope")
-    };
-    LoadedDoc {
-        url: f.final_url.clone(),
-        raw_html,
-        status_code: f.status,
-        content_type: f.content_type.clone(),
-        charset_warning,
-        byte_size: f.body.len(),
-        is_https: f.is_https,
-        cert_note,
-    }
 }
 
 fn prompt_secret_console(user: &str, url: &str, out: &mut [u8]) -> Result<usize, Fail> {
@@ -753,16 +927,19 @@ fn prompt_secret_console(user: &str, url: &str, out: &mut [u8]) -> Result<usize,
     }
 }
 
-fn load_cookie_jar(now_unix: u64) -> CookieJar {
+fn load_cookie_jar(now_unix: u64) -> Result<CookieJar, Fail> {
     if !mind::fs::own::given() {
-        return CookieJar::new();
+        return Ok(CookieJar::new());
     }
     let mut buf = alloc::vec![0u8; 16_384];
     match mind::fs::own::read(COOKIES_FILE, &mut buf) {
-        Ok(n) => core::str::from_utf8(&buf[..n])
-            .map(|t| CookieJar::decode_persistent(t, now_unix))
-            .unwrap_or_default(),
-        Err(_) => CookieJar::new(),
+        Ok(n) => {
+            let text = core::str::from_utf8(&buf[..n])
+                .map_err(|_| Fail(EXIT_STATE, String::from("corrupt UTF-8 in data/apps/www/cookies")))?;
+            CookieJar::decode_persistent_checked(text, now_unix)
+                .map_err(|why| Fail(EXIT_STATE, String::from(why)))
+        }
+        Err(_) => Ok(CookieJar::new()),
     }
 }
 
@@ -773,35 +950,23 @@ fn save_cookie_jar(jar: &CookieJar, now_unix: u64) {
     }
 }
 
-fn load_bookmarks() -> Vec<(String, String)> {
+fn load_bookmarks(rt: &mut BrowserRuntime) -> Vec<(String, String)> {
     if !mind::fs::own::given() {
         return Vec::new();
     }
-    let mut buf = alloc::vec![0u8; 8192];
+    let mut buf = alloc::vec![0u8; 16_384];
     let Ok(n) = mind::fs::own::read(BOOKMARKS_FILE, &mut buf) else {
         return Vec::new();
     };
-    let Ok(text) = core::str::from_utf8(&buf[..n]) else {
-        return Vec::new();
-    };
-    let mut list = Vec::new();
-    for line in text.lines() {
-        if let Some((title, url)) = line.split_once('\t') {
-            list.push((String::from(title.trim()), String::from(url.trim())));
-        }
-    }
-    list
+    rt.parse_html_isolated(&buf[..n])
+        .map(|dom| dom.extract_bookmarks())
+        .unwrap_or_default()
 }
 
 fn save_bookmarks(bookmarks: &[(String, String)]) {
     if mind::fs::own::given() {
-        let mut raw = String::new();
-        for (title, url) in bookmarks.iter().take(128) {
-            let clean_t: String = title.chars().filter(|&c| c != '\t' && c != '\n' && c != '\r').collect();
-            raw.push_str(&format!("{clean_t}\t{url}\n"));
-        }
-        let _ = mind::fs::own::write(BOOKMARKS_FILE, raw.as_bytes());
-        let _ = mind::fs::own::write("bookmarks.html", cli::encode_bookmarks_html(bookmarks).as_bytes());
+        let html_bytes = cli::encode_bookmarks_html(&bookmarks[..bookmarks.len().min(128)]);
+        let _ = mind::fs::own::write(BOOKMARKS_FILE, html_bytes.as_bytes());
     }
 }
 
@@ -831,13 +996,17 @@ fn run_cli(opts: &Options) -> Result<(), Fail> {
         .url
         .as_deref()
         .ok_or_else(|| Fail(EXIT_USAGE, String::from("URL required")))?;
+    if url.len() >= 7 && url[..7].eq_ignore_ascii_case("mailto:") {
+        mind::println!("mailto address (shown, not followed): {}", view::font_clean(url));
+        return Ok(());
+    }
     let mut rt = BrowserRuntime::new(opts)?;
     let mut fetched = rt.fetch_url(url, Method::Get, RequestPayload::None, None, false)?;
 
     // Optional scripted form submission (`--form <1-based> [--field k=v]...`).
     if let Some(f_idx) = opts.form_index {
-        let doc = fetched_to_doc(&fetched);
-        let mut page = html::parse_page(&doc.raw_html, opts.width);
+        let doc = rt.fetched_to_doc(&fetched)?;
+        let mut page = html::layout_dom(&doc.dom, None, opts.width);
         let form = page
             .forms
             .get_mut(f_idx)
@@ -887,8 +1056,20 @@ fn run_cli(opts: &Options) -> Result<(), Fail> {
     if opts.dump_source {
         mind::println!("{}", html::sanitize_text(&String::from_utf8_lossy(&fetched.body)));
     } else {
-        let doc = fetched_to_doc(&fetched);
-        let page = html::parse_page(&doc.raw_html, opts.width);
+        let doc = rt.fetched_to_doc(&fetched)?;
+        let page = html::layout_dom(&doc.dom, None, opts.width);
+        if opts.dump_info {
+            mind::println!("URL:          {}", view::font_clean(&doc.url));
+            for (hop_idx, (code, loc)) in fetched.redirect_chain.iter().enumerate() {
+                mind::println!("Redirect #{}:  HTTP {} -> {}", hop_idx + 1, code, view::font_clean(loc));
+            }
+            mind::println!("HTTP Status:  {}", doc.status_code);
+            mind::println!("Content-Type: {}", view::font_clean(&doc.content_type));
+            mind::println!("Size:         {} bytes", doc.byte_size);
+            mind::println!("Security:     {}", view::font_clean(&doc.cert_note));
+            mind::println!("Parser:       {}", rt.parser_summary());
+            mind::println!();
+        }
         if !doc.is_https && doc.url.starts_with("http://") {
             mind::println!("[WARNING: PLAIN HTTP TO {} — NOT ENCRYPTED]", doc.url);
         }
@@ -941,17 +1122,8 @@ fn run_tui(info: &'static BootInfo, opts: &Options) -> Result<(), Fail> {
     }
 
     let mut rt = BrowserRuntime::new(opts)?;
-    let mut bookmarks = load_bookmarks();
-    let start_doc = LoadedDoc {
-        url: String::from("about:bookmarks"),
-        raw_html: cli::encode_bookmarks_html(&bookmarks),
-        status_code: 200,
-        content_type: String::from("text/html"),
-        charset_warning: None,
-        byte_size: 0,
-        is_https: false,
-        cert_note: String::from("Local bookmarks page"),
-    };
+    let mut bookmarks = load_bookmarks(&mut rt);
+    let start_doc = rt.bookmarks_doc(&bookmarks)?;
 
     let init_w = term.cols().saturating_sub(2).max(24);
     let mut ui = BrowserView::new(start_doc, init_w);
@@ -1015,17 +1187,11 @@ fn run_tui(info: &'static BootInfo, opts: &Options) -> Result<(), Fail> {
             }
             BrowserAction::Reload => {
                 if ui.doc.url == "about:bookmarks" {
-                    bookmarks = load_bookmarks();
-                    ui.set_document(LoadedDoc {
-                        url: String::from("about:bookmarks"),
-                        raw_html: cli::encode_bookmarks_html(&bookmarks),
-                        status_code: 200,
-                        content_type: String::from("text/html"),
-                        charset_warning: None,
-                        byte_size: 0,
-                        is_https: false,
-                        cert_note: String::from("Local bookmarks page"),
-                    });
+                    bookmarks = load_bookmarks(&mut rt);
+                    match rt.bookmarks_doc(&bookmarks) {
+                        Ok(doc) => ui.set_document(doc),
+                        Err(Fail(_, why)) => ui.status = why,
+                    }
                 } else {
                     let u = ui.doc.url.clone();
                     let allow_plain = u.starts_with("http://");
@@ -1102,18 +1268,11 @@ fn run_tui(info: &'static BootInfo, opts: &Options) -> Result<(), Fail> {
                 }
             }
             BrowserAction::OpenBookmarks => {
-                bookmarks = load_bookmarks();
-                let doc = LoadedDoc {
-                    url: String::from("about:bookmarks"),
-                    raw_html: cli::encode_bookmarks_html(&bookmarks),
-                    status_code: 200,
-                    content_type: String::from("text/html"),
-                    charset_warning: None,
-                    byte_size: 0,
-                    is_https: false,
-                    cert_note: String::from("Local bookmarks page"),
-                };
-                ui.set_document(doc);
+                bookmarks = load_bookmarks(&mut rt);
+                match rt.bookmarks_doc(&bookmarks) {
+                    Ok(doc) => ui.set_document(doc),
+                    Err(Fail(_, why)) => ui.status = why,
+                }
             }
             BrowserAction::Save { url, dest_path } => {
                 let save_res = if url == ui.doc.url {
@@ -1158,7 +1317,13 @@ fn apply_fetched(
     fetched: Fetched,
     push_history: bool,
 ) {
-    let doc = fetched_to_doc(&fetched);
+    let doc = match rt.fetched_to_doc(&fetched) {
+        Ok(d) => d,
+        Err(Fail(_, why)) => {
+            ui.status = why;
+            return;
+        }
+    };
     *pending_cookies = fetched.pending_set_cookies;
     sync_cookie_badge(ui, rt, &doc.url, pending_cookies.len());
     if push_history {
@@ -1175,7 +1340,14 @@ fn apply_fetched(
     let hops = fetched.redirect_hops;
     ui.set_document(doc);
     if hops > 0 {
-        ui.status = format!("Followed {hops} redirect(s) -> {}", ui.doc.url);
+        let mut chain_summary = String::new();
+        for (idx, (code, loc)) in fetched.redirect_chain.iter().enumerate() {
+            if idx > 0 {
+                chain_summary.push_str(" -> ");
+            }
+            chain_summary.push_str(&format!("{code} {loc}"));
+        }
+        ui.status = format!("Followed {hops} redirect(s): {chain_summary}");
     }
 }
 
@@ -1183,35 +1355,34 @@ mind::entry!(main);
 fn main(info: &'static BootInfo) {
     mind::about!(
         "www — MIND Core Lynx-manner text web browser over HTTPS / TLS 1.3 (255-COM-0008).\n\
-Stage 1–2 notice (MC-12.3): HTML is laid out as safe plain text without executing scripts or fetching images/CSS/frames;\n\
-HTTP heads are parsed in an isolated parse session (MC-11.11) while HTML runs in bounded libmind::html. Cookies are off\n\
-by default until explicitly allowed per host.\n\
+Static-HTML scope (MC-12.3): lays out HTML as plain text without running scripts or fetching images/CSS/frames;\n\
+HTTP response heads and WHATWG HTML5 parsing run in an isolated parse session (MC-11.11). Cookies default off.\n\
 \n\
 Usage:\n\
-  www [options] [<https://url|file:path>]\n\
-  www --dump [--links] [--width <cols>] [options] <url>\n\
-  www --dump --form <n> [--field <name=value>]... [options] <url>\n\
+  www [options] [<https://url|file:path|mailto:addr>]\n\
+  www --dump [--links] [--info] [--width <cols>] [--form <n> [--field <k=v>]...] [options] <url>\n\
 \n\
 Options:\n\
   --dump             render page to stdout and exit (drops window capability)\n\
-  --links            append numbered [1]..[N] reference URLs in --dump mode\n\
-  --source           print raw HTML source instead of laid-out text in --dump mode\n\
+  --links            append numbered [1]..[N] reference URLs (--dump)\n\
+  --info             print HTTP status, Content-Type, size and TLS 1.3 cipher/group (--dump)\n\
+  --source           print raw HTML source (--dump)\n\
   --width <cols>     wrap width in --dump mode (default 78, 24..=240)\n\
-  --form <n>         submit 1-based form <n> from the fetched page (--dump mode)\n\
+  --form <n>         submit 1-based form <n> (--dump)\n\
   --field <k=v>      set form field <k> to <v> before submitting --form <n>\n\
-  --allow-cookies    allow and persist cookies for the target host on this run\n\
+  --allow-cookies    allow and persist cookies for target host\n\
   --no-cookies       ignore all Set-Cookie headers without prompting\n\
   --insecure-http    allow unencrypted http:// (marked PLAIN HTTP)\n\
-  --no-ask           refuse ungranted hosts immediately (exit 4, MC-11.6) without runtime prompt\n\
-  -u <user[:pass]>   HTTP Basic authentication (HTTPS only; never sent over http:// or across hosts)\n\
+  --no-ask           refuse ungranted hosts immediately (exit 4, MC-11.6)\n\
+  -u <user[:pass]>   HTTP Basic authentication (HTTPS only; never sent across hosts)\n\
   -o <path>          save fetched body into ram:... or data/...\n\
-  -f, --fail         exit 22 on HTTP status >= 400 in --dump mode\n\
+  -f, --fail         exit 22 on HTTP status >= 400 (--dump)\n\
 \n\
 Interactive TUI keys (in wm's shell window, Ctrl+Alt+F5):\n\
-  ↑/↓ or Tab  move between [N] links/fields   0..9+Enter  jump to [N]   Enter  open link / edit field / submit form\n\
-  ← / →       back / forward in history       PgUp/PgDn   scroll page   g      open URL\n\
-  /           search in page (n/N next/prev)  u or =      page & TLS info   \\  toggle HTML source\n\
-  c           allow/disallow host cookies     b / B       add / view bookmarks   d  save page/link   r  reload   q  quit\n\
+  ↑/↓/Tab  move [N] links/fields   0..9+Enter  jump [N]   Enter  open / edit / submit\n\
+  ← / →    back / forward          PgUp/PgDn   scroll     g      open URL\n\
+  /        search (n/N next/prev)  u or =      page/TLS   \\      HTML source\n\
+  c        host cookies toggle     b / B       bookmarks  d save  r reload  q quit\n\
 \n\
 Exit statuses: 0 ok, 1 plain HTTP refused, 2 usage/URL error, 3 file/own-dir error, 4 network policy denied (MC-11.6),\n\
 5 TLS certificate refused, 6 transport/protocol error, 22 HTTP >= 400 (--fail), 47 redirect limit or downgrade."

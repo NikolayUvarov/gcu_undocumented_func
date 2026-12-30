@@ -31,7 +31,44 @@ Without ACPI (`virt,acpi=off`, as a board with only a device tree), the firmware
 
 The vendor A733 tree has additional decoding support (205-KRN-0340): an explicit `allwinner,sunxi-wakeupgen` parent directly below the GIC forwards three-cell SPIs only; `allwinner,uart-v100` uses 32-bit DesignWare registers at stride four. When neither console property exists, `serial0` is the logged fallback; a malformed, disabled or unsupported explicit console is never replaced by it. `allwinner,wdt-v103` selects its own watchdog offsets and CFG/MODE write key, not the A31 layout. Synthetic host fixtures and register models cover these cases. On 2026-12-10 the maintainer observed `MIND>` on the Orange Pi 4 Pro HDMI output, followed by recovery into Ubuntu with the watchdog-test image; the [board record](../../boards/orangepi4pro-a733-bringup.md#observed-mind-shell--2026-12-10-1732-utc) pins that configuration. No native UART trace, all-CPU check or peripheral-interrupt validation is inferred from the screen. Linux NVMe-root boot remains separate evidence. Register references and pending hardware checks are in [the task](../../../issues/205-KRN-0340-a733s-device-tree-in-the-kernel.md).
 
-The experimental A733 DWC3 path (205-KRN-0343, 205-DRV-0136) lends only its exact device-tree register range and retained DMA to `usb_host`, which polls. It depends on the PRT-0021 firmware variant retaining trained PHYs and clocks after a bounded controller halt; init checks that halt before first use and before clearing DMA on restart. Firmware PHY/clock setup is part of this path's TCB. Register-model and synthetic-tree tests cover refusal/timeout behavior. Two short native trials on 2026-12-10 enumerated CH340 and answered Effector hello/log; one ran shell commands before and after restarting usb_host, with all eight CPUs reported online. The [board record](../../boards/orangepi4pro-a733-bringup.md#native-usb-console-and-eight-cpus--2026-12-10-20022013-utc) pins that image and firmware. A subsequent normal-kernel run captured physical disconnect/re-enumeration and successful commands afterwards, plus 60/60 console/log requests over 94 seconds. Checked uploads, the separate EHCI receiver and long-term reliability remain untested. The Live volume is read-only, with no data/link scope. This does not extend the QEMU profile's guarantees to A733. The 2026-12-11 EHCI candidate also qualifies the exact A733 USB2 node pairs and stops both EHCI and its OHCI companion before DMA reuse; its retained PHY/clock setup is likewise firmware-dependent. On runtime b94bbd46b both Logitech HID interfaces enumerate, and usb_host replacement preserves shell and wm; the maintainer subsequently confirmed physical keyboard/mouse input and the native aquarium. RTC wall time works only after manual initialization in RAM and is lost on reboot. The board record also separates 22 passing native checks from the missing RTC, RNG seed and unmeasured worker scaling. No native storage/network/NPU guarantee follows.
+The experimental A733 DWC3 path (205-KRN-0343, 205-DRV-0136) lends only its exact device-tree register range and retained DMA to `usb_host`, which polls. It depends on the PRT-0021 firmware variant retaining trained PHYs and clocks after a bounded controller halt; init checks that halt before first use and before clearing DMA on restart. Firmware PHY/clock setup is part of this path's TCB. Register-model and synthetic-tree tests cover refusal/timeout behavior. Two short native trials on 2026-12-10 enumerated CH340 and answered Effector hello/log; one ran shell commands before and after restarting usb_host, with all eight CPUs reported online. The [board record](../../boards/orangepi4pro-a733-bringup.md#native-usb-console-and-eight-cpus--2026-12-10-20022013-utc) pins that image and firmware. A subsequent normal-kernel run captured physical disconnect/re-enumeration and successful commands afterwards, plus 60/60 console/log requests over 94 seconds. Those first Live images lacked a writable link directory. This does not extend the QEMU profile's guarantees to A733. The 2026-12-11 EHCI candidate also qualifies the exact A733 USB2 node pairs and stops both EHCI and its OHCI companion before DMA reuse; its retained PHY/clock setup is likewise firmware-dependent. On runtime b94bbd46b both Logitech HID interfaces enumerate, and usb_host replacement preserves shell and wm; the maintainer subsequently confirmed physical keyboard/mouse input and the native aquarium. That runtime required manual UTC initialization in RAM.
+
+Subsequent A733 trials have separate evidence for each build.
+
+- [Trial 6](../../boards/orangepi4pro-a733-bringup.md#seven-workers-fault-containment-and-usb-under-load--2026-12-11)
+  placed seven busy workers on CPUs 1–7 with the parent on CPU 0.
+- [Live transfer](../../../issues/205-MOB-0023-a733-boot-and-device-baseline.md#checked-live-transfer-on-dwc3-and-the-separate-ehci-path--2026-12-12)
+  checked a 101,400-byte round trip in RAM on xHCI. CH340 operation
+  through the other host controllers remains open.
+- [Trial 11](../../../issues/205-MOB-0023-a733-boot-and-device-baseline.md#native-trial-11-on-the-orange-pi-4-pro-2026-12-13)
+  at `2787405d717d` obtained UTC from the HYM8563 before Ethernet.
+- [Trial 15](../../boards/orangepi4pro-a733-bringup.md#trial-15-with-the-long-running-effector-allowance)
+  tested wired Live control with the configured Effector grant.
+  The server did not receive a reboot result before its timeout.
+  Ubuntu returned. No long-term connectivity, persistent update or
+  NPU guarantee follows.
+
+The A733 NPU (178-KRN-0341 part B, 178-DRV-0154) is lent only with link.conf's
+`npu-job`, which is off by default. init powers it by a checked list, lends
+`a733_npu` its page, its line SPI 65 (205-KRN-0398) and a 64 KiB pool below
+4 GiB, and stops it before a restart. A stop that does not take quarantines
+the NPU and keeps the pool. The NPU's own MMU stays off, so its command
+stream carries physical addresses: with `npu-job`, `a733_npu` and the NPU as
+a bus master are in the TCB for memory, and no isolation of the NPU is
+claimed (KRN's review, variant (b)).
+
+The A733's Wi-Fi (205-KRN-0400, 205-DRV-0141): `init` starts `aic8800` only on the
+Orange Pi 4 Pro's exact SDC1 tuple and with the radio's two rails read on at
+1.8 V. It gets SDC1's page, a client of `sunxi_i2c#1` that reads three PMIC
+registers, a read-only scope of its firmware, `wlan`'s endpoint and, for its
+WLAN_REG_ON pulse on PM1 at each start, R_PIO's whole page; no DMA and no
+line. That page also reaches PL0 and PL1, the bus of the PMIC that feeds the
+board's rails, PL3, the NVMe slot's power, PL10 and PL11, the clock's bus,
+and the Bluetooth pins ([hwdocs/aic8800.md](../../../hwdocs/aic8800.md)).
+So `aic8800` is trusted for all of R_PIO's pins, and no isolation of them is
+claimed ([tcb.md](tcb.md)). Narrowing the grant to PM1's bit is a kernel task
+to come (KRN's review of 2026-12-20). The host tests and the board runs
+named in 205-DRV-0141 are its evidence, each for its own build.
 
 Variants tested as stand-ins for boards (issue 205): `highmem=on` with 6 GiB (RAM, ACPI tables, the ECAM and 64-bit PCI windows above 4 GiB), `gic-version=2` (a GICv2 with GICv2m, the Raspberry Pi 4's kind of GIC), and the boot disk on NVMe.
 
@@ -41,12 +78,12 @@ are part of its TCB; init checks five normal RW words before lending only
 the SD MMIO page and block endpoint. The v5p3x driver checks its exact
 revision and timing, retains the drive/sample delays, and uses bounded
 polling PIO with read-only policy by default. Host checks and selected
-QEMU regressions pass. The maintainer clarified that effector485 was
-disconnected during the 2026-12-11 native trial, while HDMI shows a boot
-log. No cable answer or SD log was captured; this cannot diagnose a boot
-or driver failure. Reconnection and observation are pending. This establishes
-no native SD I/O or storage guarantee; see the
-[qualification record](../../boards/orangepi4pro-a733-mmc.md).
+QEMU regressions pass. The first trial lacked a cable log. On 2026-12-12
+two native reads of six sectors matched the Linux SHA-256 values on
+`2bbef5eab` and `665cf9bb2`. Physical writes, flush and restart
+recovery are still open. See the [qualification record](../../boards/orangepi4pro-a733-mmc.md#later-native-reads-on-2026-12-12).
+
+The A733 thermal path (100004-KRN-0371, 205-DRV-0153) binds `sunxi_ths` only on the qualified `xunlong,orangepi-4-pro` `arm,sun60iw2p1` tuple (`allwinner,sun60iw2p1-ths` at `0x02522000`, page unshared); `init` opens CCU `+0xFE4` and `+0xFC0` by read-first masked writes, reads only SID `+0x244`/`+0x248`/`+0x24C` with mask 0 (keeping the SID node private to `init`), and reads the three CPU clusters' PLL registers at boot with mask 0. On the A733 profile alone, `init` also grants `sunxi_ths` a restart-only lifecycle client (`BADGE_REBOOT`, `SLOT_LIFECYCLE`), making `sunxi_ths` and the THS block part of the A733 availability/reboot TCB ([tcb.md](tcb.md), [bootstrap.md](../bootstrap.md); MC-3.7, MC-3.12): `sunxi_ths` asks `init::reboot` at most once per boot after three consecutive valid readings above the 110 °C critical trip, and never on stale or uncalibrated readings. Passive-trip load limiting remains open (205-KRN-0392). Native [trial 17](../../boards/orangepi4pro-a733-bringup.md) on `22fefb477` verified the five calibrated sensors matching Linux's calibration words on that chip (MC-12.1).
 
 ## What the kernel does here
 

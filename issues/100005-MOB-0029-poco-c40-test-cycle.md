@@ -4,7 +4,7 @@
 
 ## Problem
 
-MIND Core boots on the POCO C40 from the microSD through our U-Boot in `boot_a` ([100005-MOB-0027](100005-MOB-0027-poco-c40-first-light.md)). Every new MIND image means the maintainer moves the card, writes it on LEG9 and puts it back. Three agents work on the phone at once (the platform, input, the SD host), and each needs runs without his hands:
+MIND Core boots on the POCO C40 from the microSD through our U-Boot in `boot_a` ([100005-MOB-0027](../issues-done/100005-MOB-0027-poco-c40-first-light.done)). Every new MIND image means the maintainer moves the card, writes it on LEG9 and puts it back. Three agents work on the phone at once (the platform, input, the SD host), and each needs runs without his hands:
 
 - a MIND volume written over fastboot, which U-Boot starts;
 - a way back to fastboot from a running MIND;
@@ -32,7 +32,7 @@ Then the phone's USB, for a native link (effector485's CH340 cable, a keyboard) 
 
 ## Related
 
-- [100005-MOB-0027](100005-MOB-0027-poco-c40-first-light.md): U-Boot on the phone, the microSD, MIND to `MIND>`.
+- [100005-MOB-0027](../issues-done/100005-MOB-0027-poco-c40-first-light.done): U-Boot on the phone, the microSD, MIND to `MIND>`.
 - [352-KRN-0268](../issues-done/352-KRN-0268-the-live-volume-in-memory.done), [352-KRN-0269](../issues-done/352-KRN-0269-the-installer-service.done): the live boot this uses.
 - [docs/msh.md](../docs/msh.md): `autorun.msh` (000-APP-0079).
 

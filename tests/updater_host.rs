@@ -561,3 +561,25 @@ fn a_step_named_for_a_version_acts_on_that_version_alone() {
     assert!(!as_named(Some(7), 8), "the channel moved on between the list and the yes: changed");
     assert!(!as_named(Some(8), 7), "the slot holds another version than the one named: changed");
 }
+
+#[test]
+fn only_an_incomplete_pin_after_reuse_reads_the_slot_again() {
+    let mut store = Blocks::default();
+    let mut builder = Box::new(dag::Builder::new());
+    let b = blob(&mut store, &mut builder, b"slot");
+    for (reused, answer) in [(true, Ok(1)), (true, Err("quota")), (true, Err("tree")), (false, Err("incomplete"))] {
+        let mut calls = 0;
+        let result = kept::pin_with_retry(&mut store, &mut [b], reused,
+            |_, _| { calls += 1; answer }, |e| *e == "incomplete", |_, _| panic!("unexpected slot read"));
+        assert_eq!((calls, result), (1, answer));
+    }
+    let (mut calls, mut reads) = (0, Vec::new());
+    let result = kept::pin_with_retry(&mut store, &mut [b; 3], true, |_, _| {
+        calls += 1;
+        Err::<(), _>("incomplete")
+    }, |e| *e == "incomplete", |_, i| {
+        reads.push(i);
+        if i == 1 { Err("manifest mismatch") } else { Ok(b) }
+    });
+    assert_eq!((calls, reads, result), (1, vec![0, 1], Err("manifest mismatch")));
+}
