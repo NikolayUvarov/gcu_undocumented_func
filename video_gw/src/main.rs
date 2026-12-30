@@ -52,7 +52,7 @@ const BULK_ROUND_NS: u64 = 20_000_000; // a bulk camera's transfers are taken th
 // name, what `cameras` says it gives, and its modes as `modes` lists them (158-DRV-0083), each with the probe's indexes.
 // `settle`: a bulk camera's stop after its stream closed, and its settling (158-DRV-0082); `halt_ms`: its last clear-halt's
 // time, for the log; `attach`: the client's attach count it was claimed under (a later one means usb_host started again).
-struct Camera { streaming: u32, info: uvc::Camera, name: Text<24>, offered: (u16, u16, u8), modes: Vec<(uvc::Mode, idl::Mode)>, settle: choices::Settle, halt_ms: u32, attach: u32 }
+struct Camera { control: u32, streaming: u32, info: uvc::Camera, name: Text<24>, offered: (u16, u16, u8), modes: Vec<(uvc::Mode, idl::Mode)>, settle: choices::Settle, halt_ms: u32, attach: u32 }
 
 // A camera's open stream: the camera (its streaming handle), the frame size it sends, the frames assembled from its
 // packets (or bulk transfers), and counts for the log.
@@ -258,7 +258,7 @@ impl Usb {
             log_formats(&described);
             let modes = camera_modes(&described, info.speed);
             log_modes(&modes);
-            self.cameras.push(Camera { streaming, info: described, name, offered, modes, settle: Default::default(), halt_ms: 0, attach: host.attaches() });
+            self.cameras.push(Camera { control, streaming, info: described, name, offered, modes, settle: Default::default(), halt_ms: 0, attach: host.attaches() });
             self.cameras.sort_by_key(|c| c.streaming);
             let order: Vec<String> = self.cameras.iter().enumerate().map(|(n, c)| format!("{} \"{}\"", n, c.name)).collect();
             mind::println!("[VIDEO] CAMERAS: {}", order.join(", "));
@@ -300,14 +300,17 @@ impl Usb {
         Ok(self.cameras.iter().any(|c| c.settle.next.is_some()))
     }
 
-    // A camera is gone (unplugged), or with None every one (usb_host restarted): they are looked for again.
+    // A camera is gone (unplugged), or with None every one (usb_host restarted): they are looked for again. The one's
+    // interfaces are given back, or one still there, whose request failed once, is never found again (205-DRV-0168).
     fn lost(&mut self, streaming: Option<u32>) {
-        self.cameras.retain(|c| {
+        let Usb { host, cameras, looked } = self;
+        cameras.retain(|c| {
             let gone = streaming.is_none_or(|s| s == c.streaming);
             if gone { mind::println!("[VIDEO] CAMERA \"{}\" GONE", c.name); }
+            if let (true, Some(_), Some(host)) = (gone, streaming, host.as_mut()) { let _ = host.release(c.streaming); let _ = host.release(c.control); }
             !gone
         });
-        self.looked = 0;
+        *looked = 0;
     }
 }
 

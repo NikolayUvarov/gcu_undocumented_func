@@ -557,7 +557,8 @@ impl Controller {
     }
 
     // The streams of device `index`'s interface `number` closed (000-DRV-0081): SET_INTERFACE to `alternate` first, while
-    // their TDs still go out, then their endpoints dropped and their rings freed, whatever the request's end. Its error.
+    // their TDs still go out, then their endpoints dropped and their rings freed, whatever the request's end. A device
+    // that failed it beside its own packets is told once more on the quiet bus (205-DRV-0168). Its error.
     fn close_streams(&mut self, index: usize, number: u8, alternate: u8) -> core::result::Result<(), u32> {
         let slot = self.devices[index].ok_or(0u32)?.slot;
         self.xhci.close_streams(slot, number);
@@ -566,8 +567,11 @@ impl Controller {
         let set = mind::time::monotonic_ns();
         let dropped = self.streams(index, number, &[]);
         let end = mind::time::monotonic_ns();
+        let first = told.is_ok();
+        // Not after a timeout (0): a device that says nothing would hold every other one twice as long.
+        let told = if matches!(told, Err(code) if code != 0) { self.control(index, 0x01, 11, alternate as u16, number as u16, 0) } else { told };
         mind::println!("[USB] {}SLOT {} INTERFACE {} SETTING {}: STREAMS CLOSED, THE DEVICE TOLD FIRST: SET_INTERFACE {} IN {} MS, ENDPOINTS {} IN {} MS (000-DRV-0081)",
-            Tag(self.xhci.number), slot, number, alternate, if told.is_ok() { "DONE" } else { "FAILED" }, Ms(set - start), if dropped.is_ok() { "DROPPED" } else { "NOT DROPPED" }, Ms(end - set));
+            Tag(self.xhci.number), slot, number, alternate, if first { "DONE" } else if told.is_ok() { "FAILED AND THEN DONE" } else { "FAILED" }, Ms(set - start), if dropped.is_ok() { "DROPPED" } else { "NOT DROPPED" }, Ms(end - set));
         told.map(drop)
     }
 
