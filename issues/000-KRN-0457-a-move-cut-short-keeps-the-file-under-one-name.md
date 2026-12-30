@@ -1,6 +1,6 @@
 # 000-KRN-0457 — A move or rename cut short by a power loss keeps the file, under one name
 
-**Type:** `vfs_server` · **Owner:** `KRN` · **Priority:** P2 · **Status:** open (2026-12-30) · **Blocked by:** — · **Roadmap:** storage · **Constitution:** MC-4.8, MC-6.6
+**Type:** `vfs_server` · **Owner:** `KRN` · **Priority:** P2 · **Status:** in progress (2026-12-30: made; x86 passed, aarch64 to run) · **Blocked by:** — · **Roadmap:** storage · **Constitution:** MC-4.8, MC-6.6
 
 **Found by:** KRN, measuring [000-KRN-0456](000-KRN-0456-a-change-cut-short-leaves-no-entry-on-free-clusters.md)
 
