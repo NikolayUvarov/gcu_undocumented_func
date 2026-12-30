@@ -52,6 +52,7 @@ The rules are those of `.odt` files:
 | a list of contents | a field `TOC \o "1-3" \h \z \u`, whose result has a paragraph for each heading, in a control (`w:sdt`) with the title before it |
 | a caption | the style named `caption` |
 | a number that counts its series | a field `SEQ Figure \* ARABIC` with the number as its result |
+| a reference | a field `REF name \h` for words, `REF name \n \h` for a heading's number, `PAGEREF name \h` for a page, with what it says as its result; `name` is a bookmark around what is said |
 | a comment | `w:comment` in `comments.xml`, with `w:commentRangeStart`, `w:commentRangeEnd` and `w:commentReference` in the text |
 | an answer, a settled comment | `w15:paraIdParent` and `w15:done` in `commentsExtended.xml`, which names a comment by the `w14:paraId` of its last paragraph |
 | words that were put in or taken out | `w:ins` and `w:del` around them, one within the other for words that were put in and taken out again; `w:moveTo` and `w:moveFrom` for words that were moved |
@@ -63,7 +64,7 @@ The rules are those of `.odt` files:
 - **Every number of the file is right after a save,** also in paragraphs that nobody touched. Of those only the digits are others.
 - **A series is counted here as a whole or not at all.** If one of its numbers is written in other digits (`\* ROMAN`), begins anew or goes by chapters (`\r`, `\s`), repeats one (`\c`), is hidden (`\h`), names a place, or stands where `write` does not look (a text box, a note, a head, a control kept as it is), all of them stay
   the fields they are, as grey words. A new caption of such a series gets a field too. `write` shows a number of its own for it, and says at the save that another program has to update it.
-- **What the text says of a caption** ("see Figure 3", a field `REF`) stays as it is. If the number it names has become another one, `write` says so at the save.
+- A reference to a number ("see Figure 3") follows it (below). One that stays a field stays as it is, and if the number it names has become another one, `write` says so at the save.
 - A number in a note, a head or a foot is written as digits.
 
 **Numbers of headings** (000-APP-0376). Word numbers headings by a list (in `word/numbering.xml`) that the styles of the headings name, or that the headings name themselves. `write` reads it as the rules that a document has for its levels ([format.md](format.md), section 2).
@@ -74,6 +75,16 @@ The rules are those of `.odt` files:
 - **A file stays as it is** while the rules are those it was read with. A new heading gets the list its fellows have.
 - **With other rules** the file gets a list of its own for them, named by the styles `heading 1`…`heading 6`. What headings say of the old list goes, and their indents stay as they were. A heading without a number says `w:numId w:val="0"`; so does the title of a list of contents, whose style is made from that of a heading.
 - In the lines of a list of contents the numbers are words before the heading's, as Word has them.
+
+**References** (000-APP-0377). A field `REF` or `PAGEREF` is a reference here if it says of a heading, a caption or a paragraph what one can say in a document ([format.md](format.md), section 2). Else it stays the field it is, shown with the words it has.
+
+- **What decides is what the bookmark is around:** all words of a paragraph, or of a caption its label and number, the number alone, or the words after it. A bookmark around a part of other words, over several paragraphs or in a part of the file that `write` does not read makes the field stay.
+- **`\n`, `\r` and `\w`** ask for a paragraph's number. They are read for headings whose numbers `write` counts, `\r` and `\w` only where the number names all levels above it, as the three say the same then. A number of a list's item stays a field.
+- With `\p` (above or below), `\d`, `\f`, `\t` or a form of its own (`\* Upper`) it stays a field, and so do `NOTEREF`, `STYLEREF`, and one whose result has other looks in it, a picture or several paragraphs.
+- **They say what is there now.** If the file has other words in some, `write` tells how many when it opens it. Word does the same when fields are updated.
+- **In the file each keeps its field** and its bookmark, and only the result changes. If the bookmark is no longer around what is said, as after words were typed behind it, the paragraph gets a new one. A new bookmark has the paragraph's name, or `_Ref100000001`…
+- **The pages** stay the file's own while its headings and its paper are those it was read with. Else they are those that `write` lays the text out on.
+- One that leads nowhere becomes the words it shows, and the list before the save says so.
 
 **Lists of contents** (258-APP-0367). In the document a list is its title and how far down it goes ([format.md](format.md), section 2); the file has its lines too, as they were made last.
 

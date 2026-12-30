@@ -1,0 +1,57 @@
+# 000-APP-0377 — References in the text of `write` — done
+
+**Type:** task, tools (`write/`) · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2026-12-30) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-4.1, MC-11.5, MC-12.1, MC-12.3
+
+## Problem
+
+The second point of [000-APP-0375](../issues/000-APP-0375-what-office-files-show-and-write-does-not.md). "See Figure 3 on page 7" is typed by hand in `write`, and is wrong as soon as a figure or a page is put before it. `.docx` and `.odt` files have fields for that; `write` keeps them as grey words with what they said last.
+
+## Plan
+
+1. **A reference** says of a heading its number, its words or its page; of a caption its word and number, the number alone, all its words or those after the number; or its page. What it leads to has a name, which nobody has to give or sees.
+2. **What it says is made** after each step, as the numbers of captions are, and is not in our own files.
+3. **In the files:** `[#]{.reference to="…" by=…}` in Markdown, `REF` and `PAGEREF` with bookmarks in `.docx`, `text:bookmark-ref` and `text:sequence-ref` in `.odt`, links in a web page and a PDF. Fields of a file that say what a reference can say are references; the others stay as they are.
+4. **"Reference to a heading or a caption" in the menu "Insert":** a list of what there is, and then what to say of it. F11, and Ctrl with a press, lead there.
+
+## Acceptance criteria
+
+- [x] Host tests: what references say after any steps and steps back in random documents; the same document out of each kind of file; what leads nowhere.
+- [x] Real files: left as they are, written anew, and given references; what those say compared with LibreOffice after all its fields are updated.
+- [x] In QEMU: references by the menu, a heading made before what they lead to, F11, and what the files have.
+- [x] The pages in `docs/write/` and `docs/tools/` say what is there and what is not.
+
+## Resolution
+
+**For the user:** "Reference to a heading or a caption" in the menu "Insert". [docs/tools/README.md](../docs/tools/README.md), section 4.23.
+
+**In the program:**
+
+- `write/src/refers.rs`: the names of places, what a reference says of one, and the references of a document made anew after each step. `write/src/contents.rs` knows the pages of what they lead to beside those of the headings.
+- `write/src/office/refers.rs`: which fields of a file can be references, and what is written where one cannot be. `write/src/docx/refers.rs` and `write/src/odt/refers.rs`: the fields and the bookmarks of the one and the other.
+- `write/src/screen.rs`: the two dialogs. `write/src/pages/`, `desk/`, `rows.rs`, `pdf/`, `hypertext.rs`, `web/`: where they are shown, and where they lead.
+- `write/src/packed.rs`: its form is 18.
+
+What the rules are is in [docs/write/format.md](../docs/write/format.md), [docx.md](../docs/write/docx.md), [odt.md](../docs/write/odt.md), [pages.md](../docs/write/pages.md), [web.md](../docs/write/web.md) and [pdf.md](../docs/write/pdf.md). What real files have and what LibreOffice makes of them is in [knowledge/59](../knowledge/59-docx-files-changed-in-place.md) and [knowledge/58](../knowledge/58-opendocument-texts-changed-in-place.md), "References in the text".
+
+**Tested here** (2026-12-30, x86-64):
+
+- **`tests/write_refers.rs`** (a part of the host tests of `write`): what references say, after any steps and steps back in random documents too; the dialogs; each kind of file read again; names that are there twice; what leads nowhere.
+- **All nine host tests of `write`** pass, 354 in all, without warnings. Longer rounds of random documents, 1500 to 15 000 of each kind: only seed 2273 of the `.odt` files failed, as it did before (258-APP-0367).
+- **Real files.** 1969 of 1971 `.docx` files stay as they were, and 1966 are the same after they were written anew as a whole; of 362 `.odt` files all in both. The PDF files of 2323 of 2335 of them are the same byte for byte as before this; the 12 others all have references. 2082 Markdown files are left as they were.
+- **Given references,** 147 of 147 `.docx` files and 91 of 91 `.odt` files read back the same, and are as valid by the schemas as before. After LibreOffice 24.2.7 has updated all fields, 136 of 145 and 91 of 91 have the same text; two `.docx` files stop its layout for ever, with or without our change.
+- **1500 random `.docx` files** are valid by the schema. Of 1500 random `.odt` files single ones have findings of the kinds known before.
+- **QEMU** (TCG, 4 CPUs), `write_references_check` (new, in the `edit` suite): a heading's number and page and a figure's number by the menu, made others by a heading before them, followed by F11; in a PDF and a web page; `.docx` and `.odt` files opened again, where the words of a heading change with it. All 28 other checks of `write` and of `read` (`.doc`, `.docx`) pass with this program too.
+- **Built** for x86-64 and AArch64, 0 warnings: `write`.
+
+**Not run** with this commit: the whole suites; the group "host tests"; AArch64 in QEMU; a real machine; Word.
+
+**Known limits:**
+
+- **What stays a field with the words it has:** one that says the number of a list's item, "above" or "below" (`\p`), or leads to a part of a paragraph, to several, or to a note; `STYLEREF`; one with looks of its own inside.
+- **The text view and a web page have no pages:** the one says `[page]`, the other leaves the number out.
+- **Figures such as `First`** are said as 1, 2, 3, as the headings' numbers are (000-APP-0376).
+- **The pages are those `write` lays the text out on.** Another program may set it on others and shows ours until its fields are updated.
+
+## Related
+
+[000-APP-0375](../issues/000-APP-0375-what-office-files-show-and-write-does-not.md) · [000-APP-0376](000-APP-0376-numbers-of-headings.done) · [258-APP-0372](258-APP-0372-captions-with-numbers.done) · [258-APP-0367](258-APP-0367-lists-of-contents-of-office-files.done)

@@ -15,11 +15,11 @@ use alloc::vec::Vec;
 use mind::package::{owned, said};
 
 /// `document`: with its comments as marks among the words, and `told`: what the file says of them.
-pub struct Fitted { pub document: Document, pub told: Vec<Told>, pub to: Format, pub left: Left, /** The blocks of its file that are as they were. */ pub intact: BTreeSet<usize>, /** Where the notes begin, and the paragraphs of each by the number of its thing. */ pub body: usize, pub notes: BTreeMap<Id, core::ops::Range<usize>>, /** The paragraphs of the heads and feet of pages after them, in the order of `ENDS`. */ pub ends: [core::ops::Range<usize>; 6], /** What the lists of contents have. */ pub lists: Lists, /** How wide pictures are to be, in hundredths of the text's width, where the file says only how large they are; and at which edge they stand. */ pub stands: BTreeMap<Id, (u8, Align)> }
+pub struct Fitted { pub document: Document, pub told: Vec<Told>, pub to: Format, pub left: Left, /** The blocks of its file that are as they were. */ pub intact: BTreeSet<usize>, /** Where the notes begin, and the paragraphs of each by the number of its thing. */ pub body: usize, pub notes: BTreeMap<Id, core::ops::Range<usize>>, /** The paragraphs of the heads and feet of pages after them, in the order of `ENDS`. */ pub ends: [core::ops::Range<usize>; 6], /** Which places of the file its references lead to. */ pub refers: super::refers::Known, /** What the lists of contents have. */ pub lists: Lists, /** How wide pictures are to be, in hundredths of the text's width, where the file says only how large they are; and at which edge they stand. */ pub stands: BTreeMap<Id, (u8, Align)> }
 
 /// Whether XML can say a character.
 fn sayable(c: char) -> bool { !matches!(c, '\0'..='\x08' | '\x0B' | '\x0C' | '\x0E'..='\x1F' | '\u{FFFE}' | '\u{FFFF}') }
-fn clean(text: &str) -> String { text.chars().filter(|c| sayable(*c)).map(|c| if matches!(c, '\n' | '\r' | '\t') { ' ' } else { c }).collect() }
+pub fn clean(text: &str) -> String { text.chars().filter(|c| sayable(*c)).map(|c| if matches!(c, '\n' | '\r' | '\t') { ' ' } else { c }).collect() }
 /// An address without what none has.
 fn address(text: &str) -> String { let mut out = String::new(); for c in text.trim().chars().filter(|c| sayable(*c)) { match c { ' ' | '\n' | '\r' | '\t' => out.push_str("%20"), c => out.push(c) } } out }
 
@@ -98,7 +98,10 @@ pub fn fitted_beside(document: &Document, to: Format, taken: &BTreeSet<String>, 
         for paragraph in &mut other.paragraphs { paragraph.origin = None; }
         places(&mut other, to);
     }
-    let lists = listed(document, &mut other, to, &mut told.left, lists.0, lists.1);
+    // The pages are found once.
+    let found: core::cell::OnceCell<Vec<usize>> = core::cell::OnceCell::new();
+    let paged = |document: &Document| found.get_or_init(|| lists.1(document)).clone();
+    let lists = listed(document, &mut other, to, &mut told.left, lists.0, &paged);
     // A picture's width and its edge are told beside it: what is read of a file's text alone has none.
     for (nth, thing) in other.things.iter_mut().enumerate() { if let Thing::Image { width, align, .. } = thing { let own = (core::mem::take(width), core::mem::take(align)); let own = (own.0, if own.1.edge() { own.1 } else { Align::Own }); if own != (0, Align::Own) { told.stands.insert(nth as Id + 1, own); } } }
     // Only the file they were read from can say that words were moved.
@@ -115,6 +118,8 @@ pub fn fitted_beside(document: &Document, to: Format, taken: &BTreeSet<String>, 
         all
     };
     let whole = ours && other.paragraphs.iter().all(|p| p.origin.is_some()) && other.paragraphs.iter().filter(|p| noted(p).is_none()).map(|p| p.origin.map(|origin| (origin.block(), origin.nth()))).collect::<Vec<_>>().windows(2).all(along) && intact(&other).len() == document.source.blocks.iter().filter(|block| block.paragraphs > 0).count();
+    let untouched = whole && document.paper == document.source.paper && document.styles.numbers == document.source.styles.numbers;
+    let refers = super::refers::fit(document, &mut other, to, untouched, &mut told.left, &paged);
     if to == Format::Docx && !whole { fields(&mut other, &mut told); sections(&mut other, &mut told); pages(&mut other); }
     let mut intact = if ours { intact(&other) } else { BTreeSet::new() };
     if to == Format::Odt { crate::odt::changes::linked(&document.source.blocks, other.paragraphs.iter().filter(|p| noted(p).is_none()), &mut intact); }
@@ -158,7 +163,7 @@ pub fn fitted_beside(document: &Document, to: Format, taken: &BTreeSet<String>, 
     if to == Format::Docx { settled(&other.styles, &mut paragraphs, &[], &|all, depth, apart| spaced(all, depth, apart)); }
     other.paragraphs = paragraphs;
     if to == Format::Odt { for range in core::iter::once(0..count).chain(stretches.values().cloned()).chain(ends.iter().cloned()) { crate::odt::changes::fits(&mut other, range, &kept, &mut told.left); } crate::odt::changes::settle(&mut other); }
-    Fitted { document: other, told: said, to, left: told.left, intact, body: count, notes: stretches, ends, lists, stands: told.stands }
+    Fitted { document: other, told: said, to, left: told.left, intact, refers, body: count, notes: stretches, ends, lists, stands: told.stands }
 }
 
 /// A heading in a list has none but the list's signs there.
@@ -424,7 +429,7 @@ fn rich(document: &mut Document, from: &Rich, told: &mut Tells) -> Rich {
                     Some(Thing::Kept(kept)) if docx && unlooked(kept) => look = Look { object: look.object, link: look.link, face: look.face, change: look.change, ..Look::default() },
                     Some(Thing::Note(_)) if docx => look.marks &= !RAISED,
                     Some(Thing::Note(_) | Thing::Kept(_)) => {}
-                    Some(Thing::Count(_) | Thing::Nth { .. }) => {}
+                    Some(Thing::Count(_) | Thing::Nth { .. } | Thing::Refer { .. }) => {}
                     Some(_) => { look.object = 0; c = '\u{FFFD}'; }
                 }
             }

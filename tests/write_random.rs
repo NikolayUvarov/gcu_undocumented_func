@@ -264,6 +264,7 @@ pub fn any(seed: u64) -> Document {
     // With dice of their own, so that the rest of a seed stays what it was.
     let mut dice = Dice(seed.wrapping_mul(0xD6E8_FEB8_6659_FD93) | 1);
     if own && seed % 3 == 1 { captioned(&mut Dice(seed.wrapping_mul(0xA24B_AED4_963E_E407) | 1), &mut document); }
+    if own && seed % 4 == 1 { referring(&mut Dice(seed.wrapping_mul(0xE703_7ED1_A0B4_28DB) | 1), &mut document); }
     if own && seed % 9 == 2 { document.styles.step = [100, 127, 200, 333][dice.roll(4)]; }
     if own { for paragraph in document.paragraphs.iter_mut().filter(|p| stops::takes(p)) { if dice.roll(5) == 0 { paragraph.stops = stopped(&mut dice); } } }
     document
@@ -310,6 +311,44 @@ pub fn captioned(dice: &mut Dice, document: &mut Document) {
         }
     }
     crate::series::renumbered(document);
+}
+
+/// A document where references only stand: a file has names, ways and words of its own for them.
+pub fn unnamed(mut document: Document) -> Document {
+    for paragraph in &mut document.paragraphs { paragraph.name.clear(); }
+    for thing in &mut document.things { if let Thing::Refer { to, by, is } = thing { (*to, *by, *is) = (String::new(), By::Words, String::new()); } }
+    document
+}
+
+/// References of dice to headings, captions and other paragraphs, each of which says something.
+pub fn referring(dice: &mut Dice, document: &mut Document) {
+    crate::series::renumbered(document);
+    let open = |document: &Document, nth: usize| { let p = &document.paragraphs[nth]; !p.raw() && p.kind != Kind::Rule && document.alone(p).is_none() };
+    // Those that hold a reference may be led to as well: they are given names first.
+    let mut there: Vec<(usize, Vec<By>)> = Vec::new();
+    for nth in 0..document.paragraphs.len() {
+        if !open(document, nth) || dice.roll(if document.paragraphs[nth].kind == Kind::Body { 6 } else { 2 }) > 0 { continue; }
+        let ways: Vec<By> = crate::refers::ways(document, nth).into_iter().map(|(by, _)| by).collect();
+        if !ways.is_empty() { there.push((nth, ways)); }
+    }
+    if there.is_empty() { return; }
+    for (count, (nth, _)) in there.iter().enumerate() { document.paragraphs[*nth].name = [format!("n{count}"), format!("Место-{count}"), format!("_r.{count}")][dice.roll(3)].clone().into(); }
+    for nth in 0..document.paragraphs.len() {
+        if !open(document, nth) || matches!(document.paragraphs[nth].kind, Kind::Code | Kind::Html) || dice.roll(4) > 0 { continue; }
+        for _ in 0..1 + dice.roll(2) {
+            let rich = &document.paragraphs[nth].rich;
+            let at = dice.roll(rich.text.len() + 1);
+            if !rich.text.is_char_boundary(at) { continue; }
+            let change = if at < rich.text.len() && dice.roll(2) == 0 { rich.look(at).change } else { 0 };
+            let said = if at > 0 && at < rich.text.len() { rich.look(at).said } else { 0 };
+            let (target, ways) = dice.one(&there).clone();
+            let object = document.thing(Thing::Refer { to: document.paragraphs[target].name.text(), by: *dice.one(&ways), is: String::new() });
+            let mut sign = Rich::default();
+            sign.push("\u{FFFC}", Look { object, marks: [0, STRONG, EMPHASIS][dice.roll(3)], change, said, ..Look::default() });
+            document.paragraphs[nth].rich.replace(at..at, &sign);
+        }
+    }
+    crate::refers::followed(document);
 }
 
 /// Where the tabs of a paragraph may lead to.

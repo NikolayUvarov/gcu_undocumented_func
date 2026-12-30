@@ -8,7 +8,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Attributes { pub title: bool, pub caption: bool, /** It is the title of a list of the headings down to this level; 0: it is none. */ pub contents: u8, pub page: bool, pub align: Align, pub marks: u8, pub colour: Option<[u8; 3]>, pub behind: Option<[u8; 3]>, pub font: Option<Font>, pub size: Option<u16>, pub width: u8, pub down: u16, pub across: u16, /** What a paragraph says of itself. */ pub own: Says, /** And where its tabs lead to. */ pub stops: Stops, /** How wide a table's columns are, and how far in it stands: `Spread`. */ pub columns: Vec<u16>, pub part: bool, pub indent: i16 }
+pub struct Attributes { /** What references call the paragraph. */ pub name: String, pub title: bool, pub caption: bool, /** It is the title of a list of the headings down to this level; 0: it is none. */ pub contents: u8, pub page: bool, pub align: Align, pub marks: u8, pub colour: Option<[u8; 3]>, pub behind: Option<[u8; 3]>, pub font: Option<Font>, pub size: Option<u16>, pub width: u8, pub down: u16, pub across: u16, /** What a paragraph says of itself. */ pub own: Says, /** And where its tabs lead to. */ pub stops: Stops, /** How wide a table's columns are, and how far in it stands: `Spread`. */ pub columns: Vec<u16>, pub part: bool, pub indent: i16 }
 impl Attributes {
     /// What is said of a table.
     pub fn spread(&self) -> Spread { Spread { columns: self.columns.clone(), part: self.part, align: self.align, indent: self.indent }.sound().unwrap_or_default() }
@@ -45,6 +45,7 @@ pub fn read(text: &str) -> Option<(Attributes, usize)> {
     let (mut any, mut levels) = (false, None);
     for word in text[1..end].split_ascii_whitespace() {
         any = true;
+        if let Some(name) = word.strip_prefix('#') { found.name = Some(name).filter(|name| found.name.is_empty() && crate::refers::sound(name))?.into(); continue; }
         if let Some((_, mark)) = MARKS.iter().find(|(name, _)| *name == word) { found.marks |= mark; continue; }
         match word { ".title" => { found.title = true; continue; } ".caption" => { found.caption = true; continue; } ".contents" => { found.contents = crate::contents::USUAL; continue; } "page-break" => { found.page = true; continue; } _ => {} }
         let (name, value) = word.split_once('=')?;
@@ -88,6 +89,17 @@ pub fn series(text: &str) -> Option<(String, usize)> {
     Some((of.filter(|_| is)?, used))
 }
 pub fn numbered(of: &str) -> String { let mut out = String::from("{.number"); telling(&mut out, &[("of", &String::from(of))]); out.push('}'); out }
+
+/// What a reference after `[#]` says of what, `{.reference to="bridge" by=page}`, and the bytes that says it.
+pub fn reference(text: &str) -> Option<(String, By, usize)> {
+    let (mut is, mut to, mut by) = (false, None, By::Number);
+    let used = told(text, |name, value| {
+        match (name, value) { (".reference", None) => is = true, ("to", Some(value)) => to = Some(value).filter(|name| crate::refers::sound(name)), ("by", Some(value)) => by = crate::refers::WAYS.iter().find(|(.., name)| *name == value)?.0, _ => return None }
+        Some(())
+    })?;
+    Some((to.filter(|_| is)?, by, used))
+}
+pub fn referring(to: &str, by: By) -> String { format!("{{.reference to=\"{to}\" by={}}}", crate::refers::WAYS[by as usize].3) }
 
 /// What a mark of a comment says, as Pandoc has it: `{.comment-start id="1" author="Ann" date="2026-12-26T10:00:00"}` after the
 /// comment's words in brackets, and `{.comment-end id="1"}`. `.done` says that it is settled, `parent` which one it answers.
@@ -201,6 +213,7 @@ pub fn doing(done: &Done) -> String {
 /// Attributes as they are written, without the braces; empty: there are none.
 pub fn written(attributes: &Attributes) -> String {
     let mut words: Vec<String> = Vec::new();
+    if !attributes.name.is_empty() { words.push(format!("#{}", attributes.name)); }
     if attributes.title { words.push(".title".into()); }
     if attributes.caption { words.push(".caption".into()); }
     if attributes.contents > 0 { words.push(format!(".contents levels={}", attributes.contents)); }

@@ -32,7 +32,7 @@ fn counted(set: &Setting, fonts: &mut Fonts) -> (usize, Rc<[usize]>) {
     (heads.len(), leads(set, heads.iter()))
 }
 
-/// On which page each heading of a document with a list of contents is, as it is shown and in a file made here: its changes accepted.
+/// On which page each heading of a document with a list of contents is, and what references say the page of, as it is shown and in a file made here: its changes accepted.
 pub fn pages(document: &Document, load: Load) -> Vec<usize> {
     let clean = crate::changes::clean(document);
     Contents::new(document).follow(&Contents::new(&clean), &Paper::new(&clean, load).pages()).to_vec()
@@ -65,12 +65,12 @@ impl<'a> Paper<'a> {
     /// How large a picture is, by its address in the document.
     pub fn size(&self, from: &str) -> Option<(u32, u32)> { self.known.get(from).map(Picture::size) }
 
-    /// On which page each heading is, from 1, in their order; nothing for a document that has no list of contents.
+    /// On which page each of `Contents` is, from 1, in their order; nothing for a document that says no page.
     pub fn pages(&self) -> Vec<usize> {
         let size = |from: &str| self.size(from);
         let mut fonts = Fonts::new();
         let set = Setting::new(self.document, Sheet::of(&self.document.paper), &size).roomed(&mut fonts);
-        if set.contents.any() { counted(&set, &mut fonts).1.to_vec() } else { Vec::new() }
+        if set.contents.paged() { counted(&set, &mut fonts).1.to_vec() } else { Vec::new() }
     }
 
     /// Writes it; `name`: what it is called if it does not say so itself. Gives how many pages and bytes there are.
@@ -83,10 +83,11 @@ impl<'a> Paper<'a> {
         let places = places(document);
         let number = |nth: usize, words: String| match set.numbers.head(nth) { Some(number) if !words.trim().is_empty() => crate::headings::before(number, &words), _ => words };
         let heads: Vec<(u8, String, usize)> = document.paragraphs.iter().enumerate().filter(|(_, p)| crate::ends::of(p).is_none()).filter_map(|(nth, p)| match p.kind { Kind::Heading(level) => Some((level, number(nth, crate::clip::words(document, p).replace('\n', " ")), nth)), _ => None }).filter(|head| !head.1.trim().is_empty()).collect();
-        let wanted: BTreeSet<usize> = places.values().copied().chain(heads.iter().map(|head| head.2)).collect();
+        let named: BTreeMap<String, usize> = { let wanted = crate::refers::wanted(document); crate::refers::places(document).into_iter().filter(|(name, _)| wanted.contains(name)).map(|(name, nth)| (name.into(), nth)).collect() };
+        let wanted: BTreeSet<usize> = places.values().chain(named.values()).copied().chain(heads.iter().map(|head| head.2)).collect();
         // How many pages there are is said on the first one only when all were made once before, and so is on which of them a heading is.
         let mut pages = None;
-        if set.ends.counts || set.contents.any() {
+        if set.ends.counts || set.contents.paged() {
             let (count, heads) = counted(&set, &mut fonts);
             (pages, set.leads) = (Some(count), heads);
         }
@@ -95,7 +96,7 @@ impl<'a> Paper<'a> {
         let mut next = pager.next(&set, &mut fonts);
         let pictures = Pictures { known: self.known.clone(), load: &load };
         let mut drawing = Drawing::new(&set, File::new(sink)?, pictures, wanted, next.is_some());
-        drawing.tree.places = places;
+        (drawing.tree.places, drawing.tree.named) = (places, named);
         while let Some(now) = page {
             drawing.page(&now.dressed(&set, pages, &mut fonts))?;
             page = next;

@@ -8,7 +8,7 @@ use super::tags::{spoken, value, Name, Tag, Token, Tokens};
 use crate::doc::*;
 use crate::editing::{weight, ROOM};
 use crate::attributes::{spread, Attributes};
-use crate::hypertext::{harmless, standing, HEAD, NUMBER, STANDS};
+use crate::hypertext::{harmless, standing, HEAD, NUMBER, REFER, STANDS};
 use crate::office;
 use crate::pictures::{self, Wide};
 use crate::stops::Stops;
@@ -74,7 +74,7 @@ const PLAIN: Style = Style { marks: 0, colour: None, behind: None, font: None, s
 
 /// What an element says of that.
 #[derive(Clone, Copy, Default)]
-struct Own { on: u8, off: u8, colour: Option<Option<[u8; 3]>>, behind: Option<Option<[u8; 3]>>, font: Option<Font>, size: Option<u16>, link: Option<Id>, align: Option<Align>, head: Option<u8>, white: Option<White>, hidden: bool, /** What a paragraph of our own page says of itself. */ stands: Stands, /** And which of `Walk::stops` it has. */ stops: u32 }
+struct Own { on: u8, off: u8, colour: Option<Option<[u8; 3]>>, behind: Option<Option<[u8; 3]>>, font: Option<Font>, size: Option<u16>, link: Option<Id>, align: Option<Align>, head: Option<u8>, white: Option<White>, hidden: bool, /** What a paragraph of our own page says of itself. */ stands: Stands, /** And which of `Walk::stops` it has. */ stops: u32, /** And which of `Walk::names`. */ name: u32 }
 impl Own {
     fn over(&self, outer: Style) -> Style {
         Style { marks: outer.marks & !self.off | self.on, colour: self.colour.unwrap_or(outer.colour), behind: self.behind.unwrap_or(outer.behind), font: self.font.or(outer.font), size: self.size.or(outer.size), link: self.link.unwrap_or(outer.link), align: self.align.unwrap_or(outer.align), head: self.head.unwrap_or(outer.head), white: self.white.unwrap_or(outer.white), hidden: outer.hidden | self.hidden }
@@ -92,7 +92,7 @@ struct List { id: Id, numbers: bool, next: u32, from: u32, last: Option<Item>, /
 struct Table { id: Id, /** The containers around it. */ depth: usize, /** The paragraphs before it. */ before: usize, grid: Grid, spread: Id, /** Something says that it is one to be read. */ told: bool, /** Another stands in it, or it says that it only puts things beside each other. */ layout: bool }
 
 /// A paragraph being read.
-struct Current { rich: Rich, kind: Kind, info: String, align: Align, page: bool, /** A space met that no word follows yet. */ space: Option<Look>, breaks: u32, broken: Look, marks: Vec<(usize, String)>, holder: u32, /** In a `<p>` or a `<div>` of its own. */ own: bool, paragraph: bool, stands: Stands, stops: u32 }
+struct Current { rich: Rich, kind: Kind, info: String, align: Align, page: bool, /** A space met that no word follows yet. */ space: Option<Look>, breaks: u32, broken: Look, marks: Vec<(usize, String)>, holder: u32, /** In a `<p>` or a `<div>` of its own. */ own: bool, paragraph: bool, stands: Stands, stops: u32, name: u32 }
 
 /// A paragraph with what is known of its place in the page.
 #[derive(Default)]
@@ -104,7 +104,7 @@ struct Foreign { name: Name, same: usize, inside: Option<(Name, usize)>, /** Its
 pub struct Walk<'a> {
     pub document: Document, pub drafts: Vec<Draft>,
     open: Vec<Open>, within: Vec<Frame>, current: Option<Current>, lists: Vec<List>, tables: Vec<Table>,
-    /** The stops of tabs that paragraphs have; the first are none. */ stops: Vec<Stops>,
+    /** The stops of tabs that paragraphs have; the first are none. */ stops: Vec<Stops>, /** What references call them, in the same way. */ names: Vec<String>,
     sheets: Sheets, active: Vec<u16>, /** The next text is a sheet of styles. */ sheet: bool, mono: Vec<u32>,
     /** The names of places that no paragraph has yet. */ pending: Vec<String>, page: bool, foreign: Option<Foreign>, /** Elements deeper than are known of. */ deeper: usize,
     count: u32, weight: usize, titled: bool, /** The page was written by `write`. */ pub exact: bool, base: Option<String>, russian: bool,
@@ -123,7 +123,7 @@ fn blank(text: &str) -> bool { text.chars().all(|c| c == ' ' || c == '\u{A0}') }
 impl<'a> Walk<'a> {
     pub fn new() -> Self {
         Self {
-            document: Document::default(), drafts: Vec::new(), open: Vec::new(), within: Vec::new(), current: None, lists: Vec::new(), tables: Vec::new(), stops: alloc::vec![None], sheets: Sheets::default(), active: Vec::new(), sheet: false,
+            document: Document::default(), drafts: Vec::new(), open: Vec::new(), within: Vec::new(), current: None, lists: Vec::new(), tables: Vec::new(), stops: alloc::vec![None], names: alloc::vec![String::new()], sheets: Sheets::default(), active: Vec::new(), sheet: false,
             mono: MONO.iter().map(|name| number(0, name.as_bytes())).collect(), pending: Vec::new(), page: false, foreign: None, deeper: 0, count: 0, weight: 0, titled: false, exact: false, base: None, russian: false, loose: BTreeSet::new(), noted: BTreeSet::new(), leading: BTreeSet::new(), leads: BTreeMap::new(), lead: None, first: false, known: BTreeMap::new(), pictures: Vec::new(), held: 0,
         }
     }
@@ -172,10 +172,10 @@ impl<'a> Walk<'a> {
             let block = self.open.iter().rev().find(|open| !matches!(open.role, Role::Inline | Role::Styled | Role::Reading));
             let own = block.is_some_and(|open| (open.role == Role::Paragraph || open.name.as_str() == "div") && open.before == self.drafts.len());
             let paragraph = block.is_some_and(|open| open.role == Role::Paragraph && !(self.exact && open.styled));
-            let (stands, stops) = block.map_or((Stands::default(), 0), |open| (open.own.stands, open.own.stops));
+            let (stands, stops, name) = block.map_or((Stands::default(), 0, 0), |open| (open.own.stands, open.own.stops, open.own.name));
             let holder = self.open.iter().rev().find(|open| matches!(open.role, Role::Item | Role::Meaning | Role::Cell(_)) || matches!(open.name.as_str(), "div" | "section" | "aside" | "article" | "footer" | "main")).map_or(0, |open| open.nth);
             let kind = if self.in_pre() { Kind::Code } else { match style.head { 0 => Kind::Body, TITLE => Kind::Title, CAPTION => Kind::Caption, level if level > TITLE => Kind::Contents(level - TITLE), level => Kind::Heading(level) } };
-            self.current = Some(Current { rich: Rich::default(), kind, info: String::new(), align: style.align, page: core::mem::take(&mut self.page), space: None, breaks: 0, broken: Look::default(), marks: core::mem::take(&mut self.pending).into_iter().map(|name| (0, name)).collect(), holder, own, paragraph, stands, stops });
+            self.current = Some(Current { rich: Rich::default(), kind, info: String::new(), align: style.align, page: core::mem::take(&mut self.page), space: None, breaks: 0, broken: Look::default(), marks: core::mem::take(&mut self.pending).into_iter().map(|name| (0, name)).collect(), holder, own, paragraph, stands, stops, name });
         }
         self.current.get_or_insert_with(|| unreachable!())
     }
@@ -263,7 +263,7 @@ impl<'a> Walk<'a> {
         if current.paragraph && current.kind == Kind::Body { if let Some(Frame::Item(item)) = self.within.last() { self.loose.insert(item.list); } }
         if !self.exact && matches!(current.kind, Kind::Title | Kind::Heading(_)) { self.unhooked(&mut current.rich, &mut current.marks); }
         tidy(&mut current.rich);
-        let paragraph = Paragraph { kind: current.kind, rich: current.rich, align: current.align, page: current.page, own: current.stands, stops: self.stops.get(current.stops as usize).cloned().flatten(), info: current.info, ..Paragraph::default() };
+        let paragraph = Paragraph { kind: current.kind, rich: current.rich, align: current.align, page: current.page, own: current.stands, stops: self.stops.get(current.stops as usize).cloned().flatten(), name: self.names.get_mut(current.name as usize).map(core::mem::take).unwrap_or_default().into(), info: current.info, ..Paragraph::default() };
         self.draft(Draft { paragraph, marks: current.marks, holder: current.holder, ..Draft::default() });
     }
     // A heading that leads to itself has a sign for that.
@@ -663,12 +663,17 @@ impl<'a> Walk<'a> {
         }
         // A number is counted here: its digits are not read.
         let number = tag.get(NUMBER).filter(|_| self.exact && name == "span" && !self.style().hidden).and_then(|of| crate::series::named(&of).filter(|name| *name == *of));
+        // So is what a reference says.
+        let refer = tag.get(REFER).filter(|_| self.exact && name == "a" && !self.style().hidden).and_then(|said| { let (to, by) = said.split_once(' ')?; Some((String::from(to), crate::refers::WAYS.iter().find(|(.., name)| *name == by)?.0)) }).filter(|(to, _)| crate::refers::sound(to));
+        let referred = refer.is_some();
+        if let Some((to, by)) = refer { self.object(Thing::Refer { to, by, is: String::new() }); }
         if let Some(of) = &number { self.object(Thing::Nth { of: of.clone(), is: 0 }); }
         if self.exact && matches!(role, Role::Paragraph | Role::Heading(_)) {
-            let Attributes { own: stands, stops, contents, .. } = tag.get(STANDS).and_then(|words| standing(&words)).unwrap_or_default();
+            let Attributes { own: stands, stops, contents, name, .. } = tag.get(STANDS).and_then(|words| standing(&words)).unwrap_or_default();
             it.stands = stands;
             if contents > 0 && role == Role::Paragraph { it.head = Some(TITLE + contents); }
             if stops.is_some() { if self.stops.last() != Some(&stops) { self.stops.push(stops); } it.stops = self.stops.len() as u32 - 1; }
+            if !name.is_empty() { self.names.push(name); it.name = self.names.len() as u32 - 1; }
         }
         if name == "font" {
             if let Some(colour) = tag.get("color") { let colour = colour.trim(); let hex = alloc::format!("#{colour}"); if let Some(paint) = css::colour(colour.as_bytes()).or_else(|| css::colour(hex.as_bytes())) { it.colour = Some(painted(paint)); } }
@@ -691,8 +696,8 @@ impl<'a> Walk<'a> {
         }
         it.white = says.white;
         // The lines of a list of contents are made from the headings, and so are their numbers.
-        it.hidden = number.is_some() || self.exact && name == "span" && tag.has(HEAD) || self.exact && name == "nav" || matches!(role, Role::Hidden(_)) || says.hidden == Some(true) || tag.has("hidden") && says.hidden != Some(false) || name == "dialog" && !tag.has("open") || tag.is("class", &["sr-only", "visually-hidden", "visuallyhidden", "screen-reader-text"]);
-        if name == "a" { if let Some(to) = tag.get("href") { if let Some(to) = self.address(&to).filter(|to| harmless(to)) {
+        it.hidden = number.is_some() || referred || self.exact && name == "span" && tag.has(HEAD) || self.exact && name == "nav" || matches!(role, Role::Hidden(_)) || says.hidden == Some(true) || tag.has("hidden") && says.hidden != Some(false) || name == "dialog" && !tag.has("open") || tag.is("class", &["sr-only", "visually-hidden", "visuallyhidden", "screen-reader-text"]);
+        if name == "a" && !referred { if let Some(to) = tag.get("href") { if let Some(to) = self.address(&to).filter(|to| harmless(to)) {
             let id = self.document.thing(Thing::Link { to, title: tag.get("title").map(words_of).unwrap_or_default() });
             if tag.is("role", &["doc-noteref"]) || tag.is("epub:type", &["noteref"]) || tag.is("class", &["footnote-ref", "footnote-reference", "noteref"]) || tag.has("data-footnote-ref") { self.leading.insert(id); }
             it.link = Some(id);

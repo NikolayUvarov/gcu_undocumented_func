@@ -25,6 +25,9 @@ A page's design, scripts and forms have no place in a document. So a page is rea
 
 - **A caption** (258-APP-0372) is `<p class="caption">`, and a number in it `<span data-number="Figure">1</span>`. In pages of other programs `<figcaption>`, a table's `<caption>` and WordPress's `wp-caption-text` are captions, with the numbers they have as words.
 
+- **A reference** (000-APP-0377) is a link with what it says, `<a href="#two" data-reference="ref-1 number">Chapter 2</a>`. What it leads to says its name in `data-write="#ref-1"`, and has the `id` made of its words, or that name if nothing else leads there. `write` makes the words anew when it reads the page. One that says a page is left out,
+  as the numbers of pages are, and `write` says so before it makes the copy. Links of other programs' pages are links.
+
 - **A list of contents** (258-APP-0366) is a `nav` with a link to each heading, without numbers of pages. A heading has an `id` made of its words as soon as a link or a list leads to it (`part-two`), and
   a second one of the same words `part-two-1`. `write` reads the list from `data-write=".contents levels=3"` at its title and leaves the lines: they are made anew. Contents of other programs' pages are the paragraphs and links they are.
 

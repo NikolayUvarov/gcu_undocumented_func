@@ -75,7 +75,7 @@ pub(crate) fn bare(text: &str) -> String { text.chars().filter(|&c| c != OBJECT)
 fn unspoken(a: &Paragraph, b: &Paragraph) -> bool {
     if a == b { return true; }
     let quiet = |p: &Paragraph| { let mut rich = p.rich.clone(); rich.dress(0..p.rich.text.len(), |look| look.said = 0); rich };
-    a.rich.text == b.rich.text && quiet(a) == quiet(b) && (a.kind, &a.within, a.align, a.page, a.own, &a.stops, &a.info, a.face, a.end) == (b.kind, &b.within, b.align, b.page, b.own, &b.stops, &b.info, b.face, b.end)
+    a.rich.text == b.rich.text && quiet(a) == quiet(b) && (a.kind, &a.within, a.align, a.page, a.own, &a.stops, &a.info, a.face, a.end, &a.name) == (b.kind, &b.within, b.align, b.page, b.own, &b.stops, &b.info, b.face, b.end, &b.name)
 }
 /// Of the halves of a title of a list of contents one is the list: the one that is it again when the change that parts them is rejected.
 pub(crate) fn halved(document: &Document, head: &mut Paragraph, tail: &mut Paragraph) {
@@ -261,8 +261,8 @@ impl Editor {
         self.left = self.selected;
         if let Some(change) = self.done.last_mut().filter(|change| change.step == self.step) { change.after = self.selected; }
     }
-    // The numbers of captions follow what was done; that is no change of its own, as they are what they are by their places.
-    fn renumber(&mut self) { if let Some(range) = crate::series::renumbered(&mut self.document) { self.version += 1; self.notes_change(self.version, range.start, range.len(), range.len()); } }
+    // The numbers of captions and the references follow what was done; that is no change of its own, as they are what they are by their places.
+    fn renumber(&mut self) { if let Some(range) = crate::refers::followed(&mut self.document) { self.version += 1; self.notes_change(self.version, range.start, range.len(), range.len()); } }
     pub(crate) fn put_cursor(&mut self, paragraph: usize, at: usize) { self.selected = Selected { cursor: Place { paragraph, at }, anchor: None }; }
 
     /// One step of its own: `make` changes the document, and the cursor goes along.
@@ -573,6 +573,7 @@ impl Editor {
         tail.rich = here.rich.part(at..text.len());
         tail.page = false;
         for half in [&mut head, &mut tail] { emptied(half, look); }
+        if first { head.name.clear(); } else { tail.name.clear(); }
         if first { if head.kind != Kind::Body { (head.kind, head.face, head.own, head.stops) = (Kind::Body, 0, Says::default(), None); } }
         else if at == text.len() && matches!(here.kind, Kind::Title | Kind::Caption | Kind::Heading(_)) { (tail.kind, tail.align, tail.face, tail.own, tail.stops) = (Kind::Body, Align::Own, 0, Says::default(), None); }
         else { halved(&self.document, &mut head, &mut tail); }
@@ -632,6 +633,7 @@ impl Editor {
             if from.at == 0 && !(tail.text.is_empty() && !paragraphs[last].raw()) { one = paragraphs[last].clone(); one.within = head.within.clone(); one.page = head.page; }
             if one.kind == Kind::Rule || fixed(&one) { one = Paragraph { within: head.within.clone(), page: head.page, ..Paragraph::default() }; }
             (one.rich, one.end) = (head.rich.part(0..from.at), paragraphs[last].end);
+            if one.name.is_empty() && from.at > 0 { one.name = paragraphs[last].name.clone(); }
             if one.kind == Kind::Code { one.rich.push(&plain(&self.document, &tail), Look::default()); } else { one.rich.append(&tail); }
             emptied(&mut one, paragraphs[first].rich.look(from.at));
             let mut by = alloc::vec![one];

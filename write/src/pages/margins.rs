@@ -62,7 +62,7 @@ fn told<'p>(pieces: impl Iterator<Item = &'p mut Piece>, set: &Setting, made: &m
 impl Page {
     /// Its head and its foot put on it, and the numbers among its words; `pages`: how many there are, if that is known.
     pub fn dressed(mut self, set: &Setting, pages: Option<usize>, fonts: &mut Fonts) -> Self {
-        let within = set.ends.within || set.contents.any();
+        let within = set.ends.within || set.contents.paged();
         if !set.ends.any() && !within { return self; }
         let own = Setting { shows: Shows { page: self.known(), pages }, ..set.clone() };
         if within { told(self.pieces.iter_mut().chain(&mut self.notes).map(|(_, piece)| piece), &own, &mut Vec::new(), fonts); }

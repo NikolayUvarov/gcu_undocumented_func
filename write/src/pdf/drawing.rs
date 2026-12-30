@@ -342,9 +342,15 @@ impl<'a, 'f> Drawing<'a, 'f> {
 
     // A part of a line that leads somewhere.
     fn linked(&mut self, to: &mut Canvas, paragraph: usize, (link, from, end): (Id, i32, i32), y: i32, tall: (i32, i32), again: bool) -> Result<(), String> {
-        let Some(Thing::Link { to: address, title }) = self.set.document.get(link) else { return Ok(()) };
-        let action = match address.strip_prefix('#') {
-            Some(name) => match self.tree.places.get(name) { Some(paragraph) => format!("/Dest(p{paragraph})"), None => return Ok(()) },
+        let document = self.set.document;
+        let (address, title, place) = match document.get(link) {
+            Some(Thing::Link { to, title }) => (to, title.clone(), to.strip_prefix('#').map(|name| self.tree.places.get(name))),
+            Some(Thing::Refer { to, .. }) => { let place = self.tree.named.get(to); (to, place.and_then(|&nth| document.paragraphs.get(nth)).map_or(String::new(), |p| crate::refers::said(document, p, 0..p.rich.text.len(), true)), Some(place)) }
+            _ => return Ok(()),
+        };
+        let action = match place {
+            Some(Some(paragraph)) => format!("/Dest(p{paragraph})"),
+            Some(None) => return Ok(()),
             None if harmless(address) && !address.is_empty() => format!("/A<</S/URI/URI{}>>", words(&plain(address))),
             None => return Ok(()),
         };
@@ -352,7 +358,7 @@ impl<'a, 'f> Drawing<'a, 'f> {
         let mut entries = String::new();
         if !again { entries = format!("/StructParent {}", self.tree.leads(paragraph, link, to.number, number, &mut self.file)); }
         self.file.object(number, &format!("<</Type/Annot/Subtype/Link/F 4/Rect[{} {} {} {}]/Border[0 0 0]/Contents{}{action}{entries}>>",
-            points(from), points(to.high - y - tall.1), points(end), points(to.high - y + tall.0), words(if title.is_empty() { address } else { title })))?;
+            points(from), points(to.high - y - tall.1), points(end), points(to.high - y + tall.0), words(if title.is_empty() { address } else { &title })))?;
         to.notes.push(number);
         Ok(())
     }

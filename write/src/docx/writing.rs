@@ -1,7 +1,7 @@
 //! A document written as a `.docx` text: the blocks nobody changed are the file's own, byte for byte, and the others are written
 //! anew with what the file says of them. What was written is read again and compared; what says something else then is written
 //! with less of the file's own.
-use super::{blank, captions, contents, looks};
+use super::{blank, captions, contents, looks, refers};
 use super::ends::{Plan, Shown as Which};
 use super::package::{packed, program, spaces, Leads, Stretches, Texts, PARTS};
 use super::reading::{deleted, edge, image, noted, parsed, sides, stated, styled, EMUS};
@@ -199,7 +199,7 @@ fn written(document: &Document, when: Option<((u32, u32, u32), u32)>, load: Load
         };
         let (content, parts) = if same { (document.source.text.clone(), texts.parts.clone()) } else { writer.whole(&groups) };
         let (styled, numbered) = (writer.styled(), writer.numbered());
-        let now = Around { styles: Styles::read(&styled, &texts.letters), numbers: numbering::read(&numbered), relations: writer.leads.all.clone(), comments: remarks::names(&remarks), blank: core::array::from_fn(|nth| ends.wanted[nth] == Which::Blank), series: Some(series.clone()), others: 0, room: around.room, out: around.out };
+        let now = Around { styles: Styles::read(&styled, &texts.letters), numbers: numbering::read(&numbered), relations: writer.leads.all.clone(), comments: remarks::names(&remarks), blank: core::array::from_fn(|nth| ends.wanted[nth] == Which::Blank), series: Some(series.clone()), refers: Some(fitted.refers.clone()), others: 0, room: around.room, out: around.out };
         let columns = section::columns(&content[parts[0].clone()]);
         let again = parsed(content, &parts, &now).map(|mut again| {
             gathered(&mut again, remarks::told(&remarks), |_, kept| remarks::sign(kept));
@@ -245,7 +245,7 @@ fn written(document: &Document, when: Option<((u32, u32, u32), u32)>, load: Load
         for (block, what) in &document.source.fragile { if !raw.contains(block) && there.contains(block) { leave(&mut left, what); } }
     }
     // What names a caption elsewhere says what it said.
-    if ours && captions::outdated(&document.source.text, &content) { leave(&mut left, REFERRED); }
+    if ours && captions::outdated(&document.source.text, &content, &fitted.refers) { leave(&mut left, REFERRED); }
     // Where that paragraph is in the document itself, which has its notes elsewhere.
     let lost = lost.map(|at| { let words = fitted.document.paragraphs.get(at).map_or("", |p| p.text()); document.paragraphs.iter().position(|p| p.text() == words).unwrap_or(0) });
     let is = if puts.is_empty() { was } else { Styles::with(&styled, blank::STYLES, text, &Puts::new(), &texts.letters).book(&numbering::read(&numbered)).table(&names) };
@@ -1104,6 +1104,12 @@ impl<'a> Writer<'a> {
             Some(Thing::Nth { of: series, is }) => {
                 let own = around("w:rPr", &self.looked(raw, look, link, ground));
                 let field = captions::run(&own, &captions::says(series), &crate::series::shown(*is));
+                if of.document.gone(look.change) { self.out.push_str(&deleted(&field)); } else { self.out.push_str(&field); }
+                return;
+            }
+            Some(Thing::Refer { to, by, is }) => {
+                let own = around("w:rPr", &self.looked(raw, look, link, ground));
+                let field = refers::written(&own, &original.and_then(|raw| raw.split_once('\0')).map_or_else(|| refers::says(to, *by), |(says, _)| says.into()), is);
                 if of.document.gone(look.change) { self.out.push_str(&deleted(&field)); } else { self.out.push_str(&field); }
                 return;
             }

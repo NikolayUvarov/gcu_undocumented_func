@@ -178,6 +178,28 @@ From the 1986 files, of which 1949 could be asked (2026-12-27, [258-APP-0356](..
   which LibreOffice counts and `write` does not; or have a field, a frame or no words, so that they could not be found in that text.
 - **A first line's indent counts in the middle and at the right too** (`w:jc` `center`, `right` with `w:firstLine` or `w:hanging`), measured in LibreOffice's PDF of a file with each case. Words in the middle move by half of it.
 
+## References in the text
+
+2026-12-30, [000-APP-0377](../issues-done/000-APP-0377-references-in-the-text.done). The fields are those of ECMA-376-1, 17.16.5.45 (`PAGEREF`) and 17.16.5.51 (`REF`).
+
+- **Files met** (all 1986): 411 `PAGEREF _Toc…` in 37 files, nearly all in lists of contents; 2 other `PAGEREF`; 56 `REF` in 11 files, 47 of them to bookmarks that Word made (`_Ref…`), 27 of all with `\n`, `\r` or `\w`; one `NOTEREF`. None has `\p`, `\d`, `\f` or `\t`.
+- **What they lead to:** 41 in 9 files say the number, the words or the page of a heading, a caption or a whole paragraph as `write` has it, and are references there. The others stay fields: numbers of items of lists, words of a part of a paragraph, places that are not in the file, lists of contents kept as they are.
+- **Some are old:** in 3 of these files a field says another number than the caption or heading has now.
+- **What LibreOffice 24.2.7.2 makes of them** ("Update all", then its text; levels `Chapter %1.`, `%1.%2.`, `(%3)`):
+
+| Field | On a heading of level 1, 2, 3 | On a caption `Figure 1. A bridge` |
+|---|---|---|
+| `REF` | its words | what the bookmark is around: `Figure 1. A bridge`, `Figure 1` |
+| `REF \r`, `REF \n` | `Chapter 1`, `1.1`, `(a)`: without the point at the end | nothing |
+| `REF \w` | `Chapter 1`, `1.1`, `1.1.(a)` | nothing |
+| `REF \p` | `above` or `below` | the same |
+| `PAGEREF` | the page | the page |
+
+- **A place that is not there** gives `Error: Reference source not found`.
+- **Checked:** 147 files with a heading or a numbered caption were given references to up to four of them by `write`, with another word at the first of these. In LibreOffice with all fields updated 136 of the 145 that it finished have the same text as in `write`. In the other 9: fields of dates, a list of contents, a citation or check boxes that LibreOffice says otherwise (5), a sign in the paragraph itself (1),
+  figures as `First`, which `write` counts as 1 (1), a file with fields of a form, where LibreOffice gives the words behind the number too (1), and one whose headings it counts otherwise, which was not looked into (1).
+- **Two files stop LibreOffice for good** as soon as a paragraph of them says something else: 24.2.7.2 goes on laying them out without an end. One does so when plain words are put into the last paragraph of the original, the other with a `REF` written there by hand. So it is not what `write` makes of them.
+
 ## What LibreOffice does with a file
 
 - **Its text of a file written anew** is that of the original in 1926 of 1969. In 24 of the others only spaces differ. For 6 there was no text to compare with. The remaining 13:

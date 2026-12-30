@@ -305,6 +305,7 @@ fn settled(of: &mut Document, judge: &mut Judge, from: Place, to: Place, mut pla
                 if matches!(stood.get(shared(&before.within, &stood)), Some(Frame::Item(_))) { moved.push((stood, before.within.clone())); }
                 if before.kind == Kind::Code || new.raw() { before.rich.push(&plain(of, &new.rich), Look::default()); } else { before.rich.append(&new.rich); }
                 before.end = new.end;
+                if before.name.is_empty() { before.name = new.name; }
                 new = before;
             } else {
                 // Nothing is left of the one before: this one stands in its place.

@@ -46,6 +46,7 @@ character, or as one paragraph where it stands between paragraphs, like the two 
 | a list of contents | `text:table-of-content`, with its title in `text:index-title` and a `text:p` for each heading after it |
 | a caption | the style `Caption` |
 | a number that counts its series | `text:sequence` with its name, `text:formula="ooow:Figure+1"` and the number; the name is in `text:sequence-decls` too |
+| a reference | `text:bookmark-ref` to a bookmark around a heading, or `text:sequence-ref` to the number of a caption; `text:reference-format` is `number-no-superior`, `text` or `page`, of a caption also `category-and-value`, `value` or `caption` |
 | a comment | `office:annotation` with a name, and `office:annotation-end` with the same one after the words; without an end it is on the place |
 | an answer | an annotation with `loext:parent-name`, on the same words |
 | a settled comment | `loext:resolved="true"` |
@@ -55,7 +56,13 @@ character, or as one paragraph where it stands between paragraphs, like the two 
 The two attributes of `loext` are LibreOffice's own. A comment's bytes stay unless it was changed (258-APP-0346).
 
 **Numbers of captions** (258-APP-0372) follow the rules of those in `.docx` files ([docx.md](docx.md), section 2). A series is counted here if each of its numbers adds one to the one before it, is written in usual digits and stands in the text, not in a frame.
-A number keeps the name it is referred to by (`text:ref-name`). What refers to it is `text:sequence-ref`, which stays as it is.
+A number keeps the name it is referred to by (`text:ref-name`).
+
+**References** (000-APP-0377) follow the rules of those in `.docx` files ([docx.md](docx.md), section 2). `text:bookmark-ref`, `text:reference-ref` (to a mark that LibreOffice calls a reference) and `text:sequence-ref` are read.
+
+- `number` and `number-all-superior` are read where the number names all levels above it, `number-no-superior` for any heading that is counted here.
+- `direction`, `chapter`, references to notes (`text:note-ref`), and `number` and its like of a caption, of which LibreOffice makes nothing, stay fields.
+- A caption whose number has no name yet gets one (`refFigure0`), as LibreOffice does it.
 
 **Numbers of headings** (000-APP-0376). The file says them once, in `text:outline-style`, with a level for each. `write` reads these as the rules that a document has for its levels ([format.md](format.md), section 2).
 

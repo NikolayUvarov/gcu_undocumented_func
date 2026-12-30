@@ -153,6 +153,7 @@ impl Sheet<'_> {
                 }
                 Some(Thing::Count(count)) => { shown(&mut all, crate::ends::sign(*count), Style::new(inks.link, inks.code_paper), range.start); continue; }
                 Some(Thing::Nth { is, .. }) => { shown(&mut all, &crate::series::shown(*is), Style::new(style.fg, inks.code_paper), range.start); continue; }
+                Some(Thing::Refer { by, is, .. }) => { shown(&mut all, crate::refers::shown(*by, is), Style::new(inks.link, inks.code_paper), range.start); continue; }
                 Some(Thing::Spot(_)) => { shown(&mut all, "◄", Style::new(inks.hues[0], style.bg), range.start); continue; }
                 Some(Thing::Kept(kept)) => {
                     match kept.stands {

@@ -41,14 +41,14 @@ What the rules are is in [docs/write/format.md](../docs/write/format.md), [docs/
 - **Real files.** 1969 of 1971 `.docx` files stay as they were, and 1966 are the same after they were written anew as a whole; of 362 `.odt` files 361 and 362. That is as before. The PDF files of 2281 of 2335 of them are the same byte for byte; 54 others have numbered headings, or a first line set in at the middle or at the right.
 - **The numbers beside LibreOffice 24.2.7:** 210 of 276 in 55 `.docx` files are the same, 1083 of 1211 in 147 `.odt` files, and 1788 of 1933 in 170 `.odt` files that `write` had given other rules. Why the others differ is in the two files of the knowledge base.
 - **By the schema** (OpenDocument 1.3) those 170 have no findings that their originals do not have.
-- **QEMU** (TCG, 4 CPUs), `write_numbers_check` (new, in the `edit` suite): numbers by the menu's form, on the pages and in the text; a heading made before others; one without a number; a PDF; `.docx` and `.odt` files opened again and one level counted otherwise. The other checks of `write` were running when this was written; their result is added here.
+- **QEMU** (TCG, 4 CPUs), `write_numbers_check` (new, in the `edit` suite): numbers by the menu's form, on the pages and in the text; a heading made before others; one without a number; a PDF; `.docx` and `.odt` files opened again and one level counted otherwise. The 25 other checks of `write` and two of `read` (`.doc`, `.docx`) pass as well; `write_paper_check` timed out once while two lanes ran side by side, and passed alone.
 - **Built** for x86-64 and AArch64, 0 warnings: `write`, `read`, and `clock`, which has no heap.
 
 **Not run** with this commit: the whole suites; the group "host tests"; AArch64 in QEMU; a real machine; Word.
 
 **Known limits:**
 
-- **A heading that begins the count anew** (`w:startOverride`, `text:restart-numbering`): no rule says that. The numbers of its level stay in the file and are not shown. So do numbers of two sorts in one text (`w:isLgl` over other figures), and figures such as `First` and `One`.
+- **A heading that begins the count anew** (`w:startOverride`, `text:restart-numbering`): no rule says that. The numbers of its level stay in the file and are not shown. So do numbers of two sorts in one text (`w:isLgl` over other figures). Figures such as `First` and `One` are shown as 1, 2, 3 in `.docx` files and not at all in `.odt` files, and stay in the file.
 - **A heading in a list of its own** has the number of that list in `.odt` files, and none in `.docx` files.
 - **The look of the number itself** (its colour, its letters) is that of the heading. The file keeps its own.
 - **What is copied** out of `write` has no numbers. A web page's copy has them as words, which `write` alone knows for numbers.

@@ -14217,6 +14217,117 @@ def write_numbers_check(args):
     print("PASS: headings of write numbered: by the menu's form, anew when one is made before them, and one without a number; on the pages, in the text and in a PDF; in .docx and .odt files as lists of their own, one level counted otherwise there", flush=True)
 
 
+def write_references_check(args):
+    """000-APP-0377: references of `write`: the menu puts the number of a heading, a figure's number and the page of a heading into the
+    text; they follow when a heading is made before these, and a key goes from one to what it names. `.docx` and `.odt` files have them
+    as fields with their places, where another word of a heading then changes what is said of it; a PDF and a web page have links."""
+    if not raw_tools():
+        print("SKIP: write's check of references needs mkfs.fat and mtools", flush=True)
+        return
+    with tempfile.TemporaryDirectory(prefix="smoke-write-references-", dir=ROOT / IMAGE) as temp:
+        front = b'---\nwrite: 2 paper=148x120 margins=20\nwrite-heading-1: number="%1."\n---\n\n'
+        caption = b'Figure [#]{.number of="Figure"}. A bridge\n'
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/a.md": front + b"# One\n\nSee\n\n{page-break}\n# Two\n\n{.caption}\n" + caption})
+        down, right, menu, first, last = b"\x1b[B", b"\x1b[C", b"\x1b[20~", b"\x1b[H", b"\x1b[F"
+        home, refer = b"\x1b[1;5H", menu + right * 2 + down * 15 + b"\r"
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        seen = Painted(vm)
+        def line(words):
+            rows = [re.sub(r"^H\d +", "", row.strip()) for row in screen_text(vm)]
+            vm.serial(enter=False)
+            return next((row for row in rows if row.startswith(words)), rows)
+        def put(before, after, says):
+            # Which one it leads to, and what it says of that.
+            seen.asked(b" ", "PARAGRAPH=2/4 ")
+            seen.asked(refer, "DIALOG=TARGETS")
+            seen.asked(before + b"\r", "DIALOG=FORM")
+            seen.asked(after + b"\r", f"LOOK=reference {says} ")
+        def quits(sent, program):
+            vm.send_bytes(sent)
+            require(vm.expect("EXITED. SHELL RESUMED."), f"[{program}] DONE")
+            time.sleep(.1); vm.collect(); vm.output = ""
+        def saved(name):
+            seen.asked(b"\x1b[14;2~", "DIALOG=SAVEAS")
+            seen.asked(b"\x7f" * 40 + name + b"\r", "SAID=", timeout=60)
+        try:
+            seen.asked(b"write data/a.md\n", "[WRITE] READY ")
+            seen.asked(b"\x10", "VIEW=PAGES ZOOM=100 PAGE=1/2")
+            seen.asked(home + down + last, "PARAGRAPH=2/4 AT=3/3 ")
+            # The one after the cursor is offered first, and its number.
+            seen.asked(b" ", "PARAGRAPH=2/4 AT=4/4 ")
+            seen.asked(refer, "DIALOG=TARGETS")
+            rows = screen_text(vm)
+            vm.serial(enter=False)
+            assert all(any(name in row for row in rows) for name in ("1. One", "2. Two", "Figure 1. A bridge")), rows
+            seen.asked(b"\r", "DIALOG=FORM")
+            seen.asked(b"\r", "LOOK=reference number ")
+            put(down, b"", "number")
+            put(b"", right * 2, "page")
+            vm.keep("write-references", vm.screenshot())
+            # A heading made before them.
+            seen.asked(home + last + b"\rZero", "PARAGRAPH=2/5 AT=4/4 ")
+            since = len(vm.log)
+            vm.hmp("sendkey ctrl-1")
+            vm.logged("KIND=Heading 1 NUMBER=2. ", since, timeout=20)
+            seen.asked(b"\x10", "[WRITE] PARAGRAPH=2/5 ")
+            assert line("See") == "See 3 Figure 1 [page]", line("See")
+            # From one of them to what it names, and back to the file.
+            seen.asked(down + first + right * 4, "PARAGRAPH=3/5 AT=4/")
+            seen.asked(b"\x1b[23~", "PARAGRAPH=4/5 AT=0/3 KIND=Heading 1, begins a page NUMBER=3. ")
+            seen.asked(b"\x1bOS", "SAID=Saved ")
+            # A web page has no pages, and that is said before.
+            seen.asked(b"\x1b[14;2~", "DIALOG=SAVEAS")
+            seen.asked(b"\x7f" * 40 + b"a.html\r", "DIALOG=LEFT")
+            assert any("the numbers of pages among the words" in line for line in screen_text(vm)), "what a web page has not"
+            vm.serial(enter=False)
+            seen.asked(b"\r", "SAID=", timeout=60)
+            for name in (b"a.pdf", b"a.odt", b"a.docx"):
+                saved(name)
+            quits(b"\x1b[21~", "WRITE")
+            seen.asked(b"read data/a.pdf\n", " BYTES, PDF, 2 PAGES, ", timeout=40)
+            vm.logged("[READ] PAGE 1: ", 0, timeout=40)
+            time.sleep(1)
+            seen.asked(b"/See 3 Figure 1 2\r", "[READ] FOUND ON PAGE 1:")
+            quits(b"q", "READ")
+            # In a file one more is put in, of the words of the heading, which has another word then.
+            for name in (b"docx", b"odt"):
+                seen.asked(b"write data/a." + name + b"\n", "PARAGRAPH=1/5 AT=0/3 KIND=Heading 1 NUMBER=1. ", timeout=40)
+                assert line("See") == "See 3 Figure 1 [page]", line("See")
+                seen.asked(home + down * 2 + last, "PARAGRAPH=3/5 ")
+                seen.asked(b" ", "PARAGRAPH=3/5 ")
+                seen.asked(refer, "DIALOG=TARGETS")
+                seen.asked(b"\r", "DIALOG=FORM")
+                seen.asked(right + b"\r", "LOOK=reference words ")
+                seen.asked(down + last, "PARAGRAPH=4/5 ")
+                seen.asked(b"s", "PARAGRAPH=4/5 ")
+                assert line("See") == "See 3 Figure 1 [page] Twos", line("See")
+                saved(b"b." + name)
+                quits(b"\x1b[21~", "WRITE")
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-references.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        read = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        part = lambda name, of: zipfile.ZipFile(io.BytesIO(read(name))).read(of).decode()
+        text = read("a.md")
+        said = b" ".join(b'[#]{.reference to="ref-%d" by=%s}' % one for one in ((1, b"number"), (2, b"number"), (1, b"page")))
+        assert text == front + b"# One\n\n# Zero\n\nSee " + said + b"\n\n{#ref-1 page-break}\n# Two\n\n{#ref-2 .caption}\n" + caption, text
+        page = read("a.html").decode()
+        assert '<a href="#ref-1" data-reference="ref-1 number">3</a>' in page and '<a href="#ref-2" data-reference="ref-2 number">Figure 1</a> </p>' in page, page
+        # What a field says, and what it has said last.
+        for name, words in (("a.docx", []), ("b.docx", ["Twos"])):
+            body = part(name, "word/document.xml")
+            fields = re.findall(r'<w:instrText xml:space="preserve"> ((?:PAGE)?REF) (\S+) ([^<]*)</w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t[^>]*>([^<]*)</w:t>', re.sub(r"<w:rPr>.*?</w:rPr>", "", body))
+            assert [(kind, way.strip(), shows) for kind, _, way, shows in fields] == [("REF", "\\n \\h", "3"), ("REF", "\\h", "Figure 1"), ("PAGEREF", "\\h", "2")] + [("REF", "\\h", one) for one in words], (name, fields)
+            assert all(f'w:name="{to}"' in body for _, to, _, _ in fields), (name, body)
+        for name, words in (("a.odt", []), ("b.odt", ["Twos"])):
+            body = part(name, "content.xml")
+            fields = re.findall(r'<text:(bookmark|sequence)-ref text:reference-format="([a-z-]+)" text:ref-name="([^"]+)">([^<]*)<', body)
+            assert [(kind, way, shows) for kind, way, _, shows in fields] == [("bookmark", "number-no-superior", "3"), ("sequence", "category-and-value", "Figure 1"), ("bookmark", "page", "2")] + [("bookmark", "text", one) for one in words], (name, fields)
+            assert all(re.search(f'<text:sequence [^>]*text:ref-name="{to}"' if kind == "sequence" else f'<text:bookmark-start text:name="{to}"/>', body) for kind, _, to, _ in fields), (name, body)
+    print("PASS: references of write: a heading's number and page and a figure's number put in by the menu, made others by a heading before them, followed by a key; in a PDF, a web page and .docx and .odt files, where the words of a heading change with it", flush=True)
+
+
 def write_captions_check(args):
     """258-APP-0372: captions in `write`: the menu puts one below a picture on the pages and one above a table, each with its own
     count; one more before them makes the later number another one at once. The numbers are in the `.docx`, `.odt` and web
@@ -39441,6 +39552,7 @@ def main():
             write_contents_check(args)
             write_captions_check(args)
             write_numbers_check(args)
+            write_references_check(args)
             write_contents_files_check(args)
             write_docx_ends_check(args)
             write_odt_ends_check(args)
