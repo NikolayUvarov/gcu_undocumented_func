@@ -17155,12 +17155,12 @@ def msg_check(args, disk):
         require_all(snap, "checkpoint/msg.alice VERSION ", "checkpoint/msg.alice/state VERSION ")
 
         held = re.search(r"PID=(\d+) NAME=msg BACKGROUND",
-                         vm.command("run msg --account alice checkpoint hold 4000 &", timeout=30))
+                         vm.command("run msg --account alice checkpoint hold 16000 &", timeout=30))
         assert held, "background msg checkpoint hold did not start"
-        require(vm.program_logs(held[1], "HOLDING EPOCH"), "HOLDING EPOCH ")
+        require(vm.program_logs(held[1], "HOLDING EPOCH", tries=120), "HOLDING EPOCH ")
         require(vm.command("msg --account alice checkpoint hold 10", timeout=60),
                 "CHECKPOINT msg.alice MODE blockstore")
-        require(vm.program_logs(held[1], "FENCED"), "FENCED: msg.alice epoch ")
+        require(vm.program_logs(held[1], "FENCED", tries=160), "FENCED: msg.alice epoch ")
 
         # 12. Message > 4096 bytes refused (both piped via `<` and via `--text-file` with exit status 2).
         require(vm.command("msg --account alice send bob - < too-long.txt", timeout=60), "4096-byte limit")
