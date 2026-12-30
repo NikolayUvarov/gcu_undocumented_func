@@ -12,7 +12,7 @@ DRV's request of 2026-12-30 (`KRN/2026-12-30T1445Z-DRV-audio-gw-without-a-codec-
 
 ## Acceptance criteria
 
-- [ ] QEMU aarch64 with a USB controller and no codec: `audio_gw` runs, with `usb_host`'s audio client; with neither, it is `NOT FOUND` as before.
+- [x] QEMU aarch64 with a USB controller and no codec: `audio_gw` runs, with `usb_host`'s audio client (`usbaudio`, `usb`); with neither, it is `NOT STARTED: NO DEVICE` as before (`normal`).
 - [ ] `audio_gw` that started before `usb_host` gets its client without a hand's help.
 - [ ] DRV's run on the A733 (205-DRV-0170).
 
@@ -25,3 +25,5 @@ DRV's request of 2026-12-30 (`KRN/2026-12-30T1445Z-DRV-audio-gw-without-a-codec-
 2026-12-30: made on `claude/205-KRN-0468-audio-gw-beside-usb-host`, on 100004-KRN-0464's branch. `usb_controller()` in `init` says whether the machine has a controller `usb_host` drives, for both services. `audio_gw` gets `usb_host`'s audio client wherever there is one: the endpoint is the service's own, kept while no server runs.
 
 The `usbaudio` suite runs on aarch64 now, in the group "aarch64: programs, shell and four CPUs". In QEMU (aarch64 virt, 4 CPUs, TCG, the same change on `main` at ef0bd8841): QEMU's `usb-audio` attached, a tone of 2.37 s heard by the device, a second device in its place and back, and no output once both were gone. Seen there too: QEMU prints a line of its own into the guest's text after the host stalls; the tests take it out.
+
+The `normal` and `usb` suites pass on aarch64 with it too, in the same container.
