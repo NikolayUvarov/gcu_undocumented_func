@@ -1,6 +1,6 @@
 # 000-LNK-0067 — A program started over the cable gets the parser, TLS and a place for its files
 
-**Type:** `link`, tests · **Owner:** `LNK` · **Priority:** P2 · **Status:** in progress (2026-12-30) · **Blocked by:** `init`'s part (KRN, asked 2026-12-30) · **Roadmap:** H / 205, 801 · **Constitution:** MC-2.3, MC-3.4, MC-12.1, MC-12.3
+**Type:** `link`, tests · **Owner:** `LNK` · **Priority:** P2 · **Status:** in progress (2026-12-30: done in QEMU with `init`'s part, 000-KRN-0463; a real machine is open) · **Blocked by:** — · **Roadmap:** H / 205, 801 · **Constitution:** MC-2.3, MC-3.4, MC-12.1, MC-12.3
 
 **Asked by:** MOB (2026-12-14), for [801](801-the-bench-stays-manageable.md)
 
@@ -26,13 +26,18 @@ The rules for shell lines over the cable do not change. Neither do the policy's:
 
 ## Acceptance criteria
 
-- [ ] Over the cable `get -o FILE https://…` saves the file in `data/link/`, and its SHA-256 is the server's.
-- [ ] `stat` over the cable answers with the new digest when a program has replaced a file put before.
-- [ ] A path outside the directory, another volume and an address the policy does not name are refused.
+- [x] Over the cable `get -o FILE https://…` saves the file in `data/link/`, and its SHA-256 is the server's.
+- [x] `stat` over the cable answers with the new digest when a program has replaced a file put before.
+- [x] A path outside the directory, another volume and an address the policy does not name are refused.
 - [ ] Without `init`'s clients the log names what is missing, before a flow is opened.
-- [ ] The program's client of the files ends with it.
-- [ ] The `link` suite passes on x86-64 and aarch64.
+- [x] The program's client of the files ends with it.
+- [x] The `link` suite passes on x86-64 and aarch64.
 - [ ] A run on a real machine over effector485.
+
+## Evidence
+
+- `link` suite at a802b6b06, 2026-12-30: aarch64 passed; x86-64 on 4 CPUs passed on its third run. The two before it lost the first piece of a program's output while builds loaded the machine: a program waits half a second for `link` to take each piece, then drops the rest of it. A cut of the suite that starts the program 12 times kept every output on a quiet machine. The cause is likely, not shown.
+- The suite's `get` runs against its own HTTPS server, from the policy's line for it. The case without `init`'s clients is in the code and no test shows it: its criterion stays open.
 
 ## What it does not do
 

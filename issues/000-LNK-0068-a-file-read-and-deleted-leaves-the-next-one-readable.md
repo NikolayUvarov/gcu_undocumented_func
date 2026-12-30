@@ -20,7 +20,7 @@ On the MacBook Pro (release 202612130732, e1dca7872) a file was read over the ca
 
 ## Acceptance criteria
 
-- [ ] Reading, deleting and reading the next file works in the `link` suite.
+- [x] Reading, deleting and reading the next file works in the `link` suite (x86-64 and aarch64, a802b6b06, 2026-12-30).
 - [ ] The MacBook Pro shows it with a release that holds 000-KRN-0451.
 
 ## Related
