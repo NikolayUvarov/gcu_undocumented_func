@@ -1,6 +1,6 @@
 # `msgd`: MIND Core's micro-messenger server (`mmp/2`)
 
-**Version:** 2.2 (2026-12-20) · **Track:** `COM`, communication clients ([TRACKS.md](../../TRACKS.md)) · **Issues:** [950](../../issues/950-our-own-micro-messenger.md), [950-COM-0001](../../issues-done/950-COM-0001-mmp-protocol-crate.done), [950-COM-0002](../../issues-done/950-COM-0002-msgd-server.done), [950-COM-0003](../../issues/950-COM-0003-msg-console-client.md), [950-COM-0009](../../issues/950-COM-0009-msg-fullscreen-tui.md), [950-COM-0014](../../issues-done/950-COM-0014-mmp2-e2ee-and-checkpoint-inbox.done), [950-COM-0016](../../issues-done/950-COM-0016-mmp2-e2ee-small-files.done), [950-COM-0017](../../issues/950-COM-0017-native-msgd-service-on-mind-core.md), [950-KRN-0425](../../issues-done/950-KRN-0425-msgd-as-a-boot-service.done) · **Roadmap:** [track G, track D](../../ROADMAP.md) · **Constitution:** [v1.6](../../constitution/EN/MIND_CORE_Constitution_v1.6.md) MC-3.1, MC-6.6, MC-6.11, MC-6.12, MC-10.2, MC-10.3, MC-11.4, MC-11.5, MC-11.6, MC-11.11, MC-12.3, MC-12.4 · **Russian version:** [msgd_RU.md](msgd_RU.md) (kept in sync; the English text is the reference)
+**Version:** 2.3 (2026-12-30) · **Track:** `COM`, communication clients ([TRACKS.md](../../TRACKS.md)) · **Issues:** [950](../../issues/950-our-own-micro-messenger.md), [950-COM-0001](../../issues-done/950-COM-0001-mmp-protocol-crate.done), [950-COM-0002](../../issues-done/950-COM-0002-msgd-server.done), [950-COM-0003](../../issues/950-COM-0003-msg-console-client.md), [950-COM-0009](../../issues/950-COM-0009-msg-fullscreen-tui.md), [950-COM-0014](../../issues-done/950-COM-0014-mmp2-e2ee-and-checkpoint-inbox.done), [950-COM-0016](../../issues-done/950-COM-0016-mmp2-e2ee-small-files.done), [950-COM-0017](../../issues/950-COM-0017-native-msgd-service-on-mind-core.md), [950-COM-0019](../../issues/950-COM-0019-msg-graphical-window-in-wm.md), [950-KRN-0425](../../issues-done/950-KRN-0425-msgd-as-a-boot-service.done) · **Roadmap:** [track G, track D](../../ROADMAP.md) · **Constitution:** [v1.6](../../constitution/EN/MIND_CORE_Constitution_v1.6.md) MC-3.1, MC-6.6, MC-6.11, MC-6.12, MC-10.2, MC-10.3, MC-11.4, MC-11.5, MC-11.6, MC-11.11, MC-12.3, MC-12.4 · **Russian version:** [msgd_RU.md](msgd_RU.md) (kept in sync; the English text is the reference)
 
 > [!IMPORTANT]
 > **`mmp/2` End-to-End Encryption & Metadata Boundary (MC-12.3):** Connections between `msg` and `msgd` run over **TLS 1.3**, and both message payloads and small-file attachments (`<= 256 KiB` / `262144` bytes plaintext) are end-to-end encrypted (`X25519` + `HKDF-SHA256` + `ChaCha20-Poly1305`). `msgd` validates envelope bounds, blob SHA-256 integrity, sender authentication, idempotency, and sequence numbers while storing **only opaque ciphertext envelopes and encrypted blobs** that the server operator cannot decrypt; filenames, MIME types, captions, and file keys travel exclusively inside the E2EE message ciphertext. Because `msgd` routes messages and publishes account key bundles (`GET /mmp/2/keys`), the server operator still observes routing metadata (sender, recipient/room, timestamps, ciphertext and blob byte sizes), and users should verify peer keys out-of-band via 60-digit safety numbers (`msg safety <peer>` / `msg verify <peer> <number>`).
@@ -94,7 +94,7 @@ listen msgd tcp 443
 
 `init` starts `msgd.elf` automatically as a `FLOW_ONLY` boot service (`950-KRN-0425`, configurable in `data/services.txt`, needing `netpolicy`, `tls`, and `parse`) with a read-only `data/msgd/` scope in `SLOT_VFS`, its private `SLOT_OWN` state directory (`system/own/msgd`, or `ram:system/own/msgd` on a live boot), its `netpolicy` flow grant in `SLOT_NETWORK`, `SLOT_PARSE`, and a server-role `SLOT_TLS` client without `BADGE_TLS_NO_DEVICE` (`tls.wit` 2.0 `listen`/`accept`/`served`, with `keystore` signing handshakes using the device key; `tls cert` prints the served device certificate). Invitation tokens in `config.json` are consumed once up to `max_uses` and are never printed to `dmesg` (`MC-10.3`).
 
-## 4. Using `msg` (CLI and full-screen `wm` TUI) for E2EE messages and small files
+## 4. Using `msg` (CLI, full-screen `wm` TUI, and graphical pixel-window `--gui`) for E2EE messages and small files
 
 Ensure `netpolicy.txt` on the client machine grants `msg` a flow to your server's host and port alone (`MC-11.6`):
 
@@ -117,10 +117,15 @@ msg send-file #core ram:summary.txt
 msg checkpoint
 ```
 
-In full-screen `mind::tui` mode (`msg` invoked with no subcommand inside `wm` or console):
+In full-screen `mind::tui` mode (`msg` invoked with no subcommand inside `wm`):
 - File attachments appear as `[file <name>, <size>, E2EE]`;
 - Type `/send <path> [caption]` in the compose bar and press `Enter` to encrypt and upload a file (`<= 256 KiB`) within `msg`'s granted scope;
 - Press `d` on a conversation containing an attachment to download, verify (`SHA-256` + `ChaCha20-Poly1305`), and save it into `msg`'s `SLOT_OWN` directory under `downloads/<seq>_<sanitized_name>`.
+
+In graphical pixel-window mode (`msg [--account <name>] --gui [--size WxH]` inside `wm`, `950-COM-0019`):
+- Opens a `Kind::Pixels` graphical window (`704x432` default, resizable up to screen bounds and adaptive to single-column portrait `< Chats` / `Conversation` mode when `width < 480`) while dropping `SLOT_FILE` at startup (`MC-3.1`);
+- **Left sidebar:** server/account header, `[+]` open-chat button (`o`), and conversation/room cards with unread count pill badges and pointer left-click / mouse-wheel selection;
+- **Right conversation pane:** semantic E2EE trust pill (`E2EE`, `E2EE verified` with symmetric safety-number preview and click-to-expand 60-digit banner, or crimson `KEY CHANGED!` pill + full-width warning banner on peer X25519 key change, `MC-12.3`), inline `[Find]` (`/` or `Ctrl+F`) search bar with `[<]`/`[>]`/`[x]`, left-aligned incoming vs right-aligned outgoing message bubbles with `[delivered]`/`[read]` marks, `[file <name>, <size>, E2EE]` attachment cards with clickable `[Save]` button (and `d` shortcut) saving into `SLOT_OWN` `downloads/<seq>_<sanitized_name>`, and bottom compose box (`Enter` or clickable `[Send]` sends; `Shift+Enter` inserts newline; `/send <path> [caption]` attaches). Untrusted peer text and filenames are rendered strictly as sanitized glyph data (`MC-11.5`).
 
 ## 5. Explicit `mmp/2` transition and version refusal (MC-12.4)
 
