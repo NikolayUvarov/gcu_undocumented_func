@@ -11,7 +11,7 @@ run_jobs() {
     while IFS=$'\t' read -r name path command; do
         (
             start=$SECONDS
-            if (cd "$path" && eval "$command") > "$dir/$name.log" 2>&1; then
+            if (cd "$path" && relink_if_changed && eval "$command") > "$dir/$name.log" 2>&1; then
                 echo "    ok      $name ($((SECONDS - start)) s)"
             else
                 echo "    FAILED  $name ($((SECONDS - start)) s): $dir/$name.log"
@@ -31,6 +31,16 @@ run_jobs() {
         if grep -qE "^error(\[|:)" "$dir/$name.log"; then grep -E -A12 "^error(\[|:)" "$dir/$name.log" | head -80; else tail -30 "$dir/$name.log"; fi
     done
     return 1
+}
+
+# relink_if_changed: run in a crate's directory. Cargo does not know the linker script, which is only a word among the
+# linker's arguments, so a program whose script alone changed stays as it was. When the scripts differ from those of the
+# last build, the sources are touched and cargo links again, for every target (000-KRN-0471).
+relink_if_changed() {
+    local scripts=(./*.ld) kept=target/linker-scripts
+    [ -e "${scripts[0]}" ] || return 0
+    cat "${scripts[@]}" | cmp -s - "$kept" && return 0
+    find src -name '*.rs' -exec touch {} + && mkdir -p target && cat "${scripts[@]}" > "$kept"
 }
 
 # The number of jobs at once: $MIND_BUILD_JOBS, or one per processor.

@@ -14,8 +14,8 @@ The test programs that `scripts/build_aarch64.sh --fixtures` and `scripts/ci_loc
 
 ## Acceptance criteria
 
-- [ ] A program whose linker script alone changed is linked again, on x86-64 and on aarch64; one whose script did not change is not.
-- [ ] `tests/build_jobs_test.py` holds the case.
+- [x] A program whose linker script alone changed is linked again, on x86-64 and on aarch64; one whose script did not change is not (`uptime`, 2026-12-30: a `.stack` section added and taken away shows as `GNU_STACK` in both programs and is gone from both; cargo alone left the program as it was).
+- [x] `tests/build_jobs_test.py` holds the case (4 of 4, 2026-12-30).
 - [ ] Both images build with it, and the tree is clean afterwards.
 
 ## Related
