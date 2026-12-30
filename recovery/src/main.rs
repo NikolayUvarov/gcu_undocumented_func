@@ -66,7 +66,8 @@ fn without_screen(command: Command, store: &mut dyn Store) -> u32 {
                 let what = if copy { "COPY" } else { "STORE" };
                 mind::println!("[RECOVERY] THE {}'S MEDIUM IS READ WHOLE TWICE, WHICH TAKES LONG ON A LARGE ONE; dmesg -s blockstore SHOWS HOW FAR IT IS", what);
                 match store.renew(layout, copy) {
-                    Ok(blanked) => { mind::println!("[RECOVERY] THE {} OF LAYOUT {} IS ERASED ({} SECTORS) AND A NEW ONE IS OPEN, EMPTY", what, layout, blanked); 0 }
+                    // A copy's new store is made only beside a store that is open.
+                    Ok(blanked) => { mind::println!("[RECOVERY] THE {} OF LAYOUT {} IS ERASED ({} SECTORS) AND A NEW ONE IS {}", what, layout, blanked, if copy { "MADE THERE ONCE THE STORE IS OPEN" } else { "OPEN, EMPTY" }); 0 }
                     Err(r) => fail(alloc::format!("NOT WRITTEN AGAIN: {}", refusal("renew", r))),
                 }
             }
