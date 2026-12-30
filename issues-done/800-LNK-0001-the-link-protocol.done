@@ -37,7 +37,7 @@ The link's ends must agree on one protocol over any byte stream: an RS-485 line,
 
 ## Related
 
-[800](../issues/800-mind-link.md), [800-LNK-0003](../issues/800-LNK-0003-the-link-service-on-mind-core.md), [800-LNK-0004](../issues/800-LNK-0004-mindlink-the-host-tool.md).
+[800](../issues/800-mind-link.md), [800-LNK-0003](800-LNK-0003-the-link-service-on-mind-core.done), [800-LNK-0004](../issues/800-LNK-0004-mindlink-the-host-tool.md).
 
 ## Resolution
 

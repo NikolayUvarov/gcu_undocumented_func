@@ -42,4 +42,4 @@ In `main` (8def173, gate g0138). The `link` suite checks `link`'s four grants in
 
 ## Related
 
-[800-KRN-0128](800-KRN-0128-init-starts-usb-serial-and-link.done) (`link`'s other grants), [800-LNK-0003](../issues/800-LNK-0003-the-link-service-on-mind-core.md), [800-LNK-0009](800-LNK-0009-programs-started-for-the-master.done), [750-KRN-0121](750-KRN-0121-a-lifecycle-client-for-named-services.done).
+[800-KRN-0128](800-KRN-0128-init-starts-usb-serial-and-link.done) (`link`'s other grants), [800-LNK-0003](800-LNK-0003-the-link-service-on-mind-core.done), [800-LNK-0009](800-LNK-0009-programs-started-for-the-master.done), [750-KRN-0121](750-KRN-0121-a-lifecycle-client-for-named-services.done).

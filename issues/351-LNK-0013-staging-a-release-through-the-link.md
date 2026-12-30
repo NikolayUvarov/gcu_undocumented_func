@@ -55,4 +55,4 @@ Evidence for the configurations named only (MC-12.1). `stage` reports what the u
 
 ## Related
 
-[351-KRN-0141](../issues-done/351-KRN-0141-an-update-through-the-link.done), [800-LNK-0010](800-LNK-0010-directories-in-data-link.md), [800-LNK-0011](800-LNK-0011-effector485.md), [docs/update/updater.md](../docs/update/updater.md), [docs/link/mindlink.md](../docs/link/mindlink.md), [docs/link/effector485.md](../docs/link/effector485.md).
+[351-KRN-0141](../issues-done/351-KRN-0141-an-update-through-the-link.done), [800-LNK-0010](../issues-done/800-LNK-0010-directories-in-data-link.done), [800-LNK-0011](800-LNK-0011-effector485.md), [docs/update/updater.md](../docs/update/updater.md), [docs/link/mindlink.md](../docs/link/mindlink.md), [docs/link/effector485.md](../docs/link/effector485.md).

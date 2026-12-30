@@ -75,8 +75,8 @@ Until then `uart_serial` has not run on any machine or emulator (MC-12.3).
 **Left:**
 - plan step 6's `effector485` run in QEMU: `hello`, `log` and `shell` through `uart_serial`, and the boot's first lines as console text;
 - the kernel's console channel (chip 5) on a machine whose console page holds other UARTs. No emulator has one. The first are the two Allwinner boards (main task [100004](100004-two-allwinner-boards-before-the-phone.md): the H5's UART0 page holds UART1 to UART3, the H618's UART1 to UART5), then the phone;
-- U-Boot's prompt on the same line, through effector485: [800-LNK-0043](800-LNK-0043-effector485-a-line-without-link.md).
+- U-Boot's prompt on the same line, through effector485: [800-LNK-0043](../issues-done/800-LNK-0043-effector485-a-line-without-link.done).
 
 ## Related
 
-[100000-PRT-0010](100000-PRT-0010-a-16550-uart-in-memory.md), [100000-KRN-0171](../issues-done/100000-KRN-0171-platform-devices-from-the-device-tree.done), [800-LNK-0019](800-LNK-0019-the-link-as-the-owners-console.md), [800-LNK-0039](800-LNK-0039-effector485-as-the-effector-agents-engine.md), [docs/remote-serial.md](../docs/remote-serial.md).
+[100000-PRT-0010](100000-PRT-0010-a-16550-uart-in-memory.md), [100000-KRN-0171](../issues-done/100000-KRN-0171-platform-devices-from-the-device-tree.done), [800-LNK-0019](800-LNK-0019-the-link-as-the-owners-console.md), [800-LNK-0039](../issues-done/800-LNK-0039-effector485-as-the-effector-agents-engine.done), [docs/remote-serial.md](../docs/remote-serial.md).

@@ -18,7 +18,7 @@ Two transports, one protocol:
 1. **First, a serial line through the maintainer's two USB–RS-485 converters** (a WCH CH340, 1A86:7523, and an FTDI FT232R, 0403:6001). It is half-duplex and about 0.2–0.3 MB/s, for consoles, logs and files.
    - [800-LNK-0001](../issues-done/800-LNK-0001-the-link-protocol.done) the protocol;
    - [800-LNK-0002](800-LNK-0002-usb-serial-ftdi-and-ch340.md) MIND Core's driver for the converters;
-   - [800-LNK-0003](800-LNK-0003-the-link-service-on-mind-core.md) MIND Core's end;
+   - [800-LNK-0003](../issues-done/800-LNK-0003-the-link-service-on-mind-core.done) MIND Core's end;
    - [800-LNK-0004](800-LNK-0004-mindlink-the-host-tool.md) the Linux and WSL end.
 2. **Then the multi-device:** two RP2040 or RP2350 boards joined back to back, each a USB device to its own machine.
    - Each offers a serial port (CDC-ACM), a fast channel (vendor bulk, about 1 MB/s each way, USB full speed's limit), and a keyboard and mouse (HID) that the other end drives.
@@ -29,7 +29,7 @@ Two transports, one protocol:
 3. **MIND Core as the master,** so it reaches Linux, Windows or another MIND Core too: [800-LNK-0008](800-LNK-0008-mind-core-as-the-master.md).
 4. **Work handed over the link without a person at the machine** (the maintainer's request, 2026-10-20):
    - [800-LNK-0009](../issues-done/800-LNK-0009-programs-started-for-the-master.done) programs started for the master, and their output;
-   - [800-LNK-0010](800-LNK-0010-directories-in-data-link.md) directories below `data/link/`;
+   - [800-LNK-0010](../issues-done/800-LNK-0010-directories-in-data-link.done) directories below `data/link/`;
    - [800-LNK-0011](800-LNK-0011-effector485.md) `effector485`, a small Effector over the link;
    - [800-LNK-0012](../issues-done/800-LNK-0012-the-developer-mode.done) the developer mode, `dev` in `link.conf`.
 
