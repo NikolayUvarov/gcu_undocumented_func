@@ -8,7 +8,7 @@
 
 Shown by a host test on that branch, two programs' scopes on the volume `own`:
 
-1. **A program's file is left empty because another program saved its own.** `storefs` refused a flush whenever anyone had published on the volume since the tree was read. `mind::fs::own::write` opens its file with `truncate`, which is published at once, writes and flushes. A publication of another program in between refused the flush, and the file stayed empty. The same happens on a user's volume: a program that saves `w:a/x.bin` while the shell writes `w:b.txt`, which the `store` suite even checked as right.
+1. **A program's file is left empty because another program saved its own.** `storefs` refused a flush whenever anyone had published on the volume since the tree was read. `mind::fs::own::write` opens its file with `truncate`, which is published at once, writes and flushes. A publication of another program in between refused the flush, and the file stayed empty. The same happens on a user's volume: a program that saves `w:a/x.bin` while the shell writes `w:b.txt`, and a program's output redirected to a file there when the program saves a file of its own. The `store` and `shell` suites checked both as right.
 2. **Four files held open fill the service.** With four trees for all clients, the fifth program gets no directory of its own and the shell cannot open a volume.
 3. **A file longer than 128 KiB written at a stretch is cut.** A client holds at most 8 chunks until a flush, then `no-space`. `own::write` and `File::write_at` stop there, and the close publishes what was held.
 
@@ -21,7 +21,7 @@ Shown by a host test on that branch, two programs' scopes on the volume `own`:
 ## Acceptance criteria
 
 - [x] Host: two writers of two files both publish; of one file the second is told; a random model of four clients exact after every step; the changes of the rule caught.
-- [ ] QEMU, x86 and aarch64: `storefs_writers_check` with both cases.
+- [ ] QEMU, x86 and aarch64: `storefs_writers_check` and the `shell` suite's `storefs_check` with both cases. **x86: passed** on 2026-12-30, the `shell` suite whole and `storefs_writers_check` alone, on this branch merged with layout 5's (310-STO-0064), which changes nothing in `storefs`.
 - [ ] 311-KRN-0237 lands on it.
 
 ## Related

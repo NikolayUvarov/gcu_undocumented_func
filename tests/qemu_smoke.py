@@ -3817,16 +3817,21 @@ def storefs_check(vm):
     else:
         print("SKIP: a write through the read-only store scope (311-APP-0121): no tests/storewrite_stub build (scripts/x86_fixtures.sh)", flush=True)
     assert re.search(r"\[STOREFS\] SCOPE 0x[0-9a-f]+ FOR notes:/? \(READ-ONLY\)", vm.command("dmesg -s storefs", raw=True)), vm.command("dmesg -s storefs", raw=True)[-1500:]
-    # 311-APP-0116: a redirect's file on a store volume is published at its flush. With no other writer it is. When the
-    # redirected program publishes the volume after the shell wrote its first line there (fsstep's HOLDING line, then
-    # its close 3 s later, through its own scope), storefs refuses the shell's flush with vfs.wit 2.6's `conflict`, and
-    # the shell names it; a tree with nothing unpublished would have followed the name instead.
+    # 311-APP-0116: a redirect's file on a store volume is published at its flush, also when the redirected program
+    # publishes a file of its own on the volume after the shell wrote its first line there (fsstep's HOLDING line, then
+    # its close 3 s later, through its own scope): both files are whole (311-STO-0069). When the program wrote the
+    # redirect's very file, storefs refuses the shell's flush with vfs.wit 2.6's `conflict`, the shell names it, and the
+    # file is the program's.
     require(vm.command("ls notes: > notes:list.txt"), "WRITTEN TO notes:list.txt")
     require(vm.command("cat notes:list.txt"), "docs")
     require(vm.command("mkdir notes:steps"), "OK")
     out = vm.command("fsstep notes:steps/x.bin 100 3 100 > notes:out.txt", timeout=60)
-    require(out, "ERROR: > notes:out.txt: CHANGED BY ANOTHER WRITER MEANWHILE; READ IT AGAIN")
+    require(out, "WRITTEN TO notes:out.txt")
+    require_all(vm.command("cat notes:out.txt"), "FSSTEP HOLDING 100 BYTES", "FSSTEP CLOSED 200 BYTES")
     require(vm.command("ls notes:steps"), "1 ENTRIES, 1 FILES, 200 BYTES")  # fsstep's own file, published
+    out = vm.command("fsstep notes:out.txt 100 3 100 > notes:out.txt", timeout=60)
+    require(out, "ERROR: > notes:out.txt: CHANGED BY ANOTHER WRITER MEANWHILE; READ IT AGAIN")
+    assert re.search(r"^out\.txt +200\r?$", listing := vm.command("ls notes:"), re.M), listing  # what the program wrote
     for path in ("notes:steps/x.bin", "notes:steps", "notes:out.txt", "notes:list.txt"):
         require(vm.command(f"rm {path}"), "OK")
     # 311-APP-0121: a program that asks for its file (edit, REQUEST_FILE) on a store volume gets a writable scope of the
@@ -3858,7 +3863,7 @@ def storefs_check(vm):
     print("PASS: storefs: at boot with the store's client; mkdir, write, cat, ls and rm on a store volume through mind::fs, "
           "vfs_server's volumes as before; ls and cat again after storefs restarted (311-KRN-0207); find and grep read the store "
           "volume their arguments name through a read-only scope, and no other store volume; a redirect's file there "
-          "published, and refused as changed by another writer when its program published the volume first (311-APP-0116); edit on a store volume wrote "
+          "published, beside a file its program published meanwhile, and refused as changed by another writer when its program wrote that file (311-APP-0116); edit on a store volume wrote "
           "through a writable scope of its directory, ended after it at the next one's making (311-APP-0121)", flush=True)
 
 
