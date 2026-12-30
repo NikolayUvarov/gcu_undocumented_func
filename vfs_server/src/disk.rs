@@ -176,7 +176,8 @@ impl Disk {
     // A line to fill: the next one round robin; a changed one is written out first, with every other changed line.
     fn victim(&mut self) -> Option<usize> {
         let index = self.next; self.next = (self.next + 1) % LINES;
-        if self.dirty[index] && !self.write_dirty() { self.failed = true; return None; }
+        // No line is reused on failure. Only write_dirty knows whether a sector was actually lost.
+        if self.dirty[index] && !self.write_dirty() { return None; }
         Some(index)
     }
 
@@ -227,7 +228,8 @@ impl Sectors for Disk {
         out.copy_from_slice(&sectors[0]);
         self.note_read(lba, out);
         for (i, sector) in sectors[..got].iter().enumerate() {
-            let Some(index) = self.victim() else { return i > 0 };
+            // The requested sector is already in out. A refused fill must not hide it or accept a changed medium.
+            let Some(index) = self.victim() else { return !self.replaced };
             self.tags[index] = lba + i as u32;
             self.cache.as_mut_slice()[index * SECTOR..(index + 1) * SECTOR].copy_from_slice(sector);
         }
@@ -248,7 +250,9 @@ impl Sectors for Disk {
         if self.device.read_only() { return true; } // nothing can have changed
         // A run that fails stays dirty and is written by the next flush: nothing is lost, so `failed` is not set.
         if !self.write_dirty() { return false; }
-        !core::mem::take(&mut self.failed) && self.ask(|device| device.flush().ok()).is_some()
+        // Even when one sector was clipped, commit the others and report the loss once.
+        let lost = core::mem::take(&mut self.failed);
+        self.ask(|device| device.flush().ok()).is_some() && !lost
     }
 
     fn discard(&mut self) { self.tags = [u32::MAX; LINES]; self.dirty = [false; LINES]; self.failed = false; }

@@ -13,6 +13,7 @@
 // - Tool outputs are untrusted data (MC-11.5) and never alter `PermissionPolicy`. Every state-changing tool call and
 //   user decision is recorded to `logd` (`SLOT_LOG`, MC-10.3).
 extern crate alloc;
+pub extern crate mindvm;
 
 pub use mind::{car, checkpoint, cid, dag, http, keys, llm, mask, pattern, sha256, tui, worktree};
 
@@ -20,6 +21,7 @@ mod args;
 mod ckpt;
 mod diff;
 mod mcp;
+mod mindapp;
 mod session;
 mod tools;
 mod tui_app;

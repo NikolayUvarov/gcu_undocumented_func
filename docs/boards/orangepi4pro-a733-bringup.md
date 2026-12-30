@@ -20,7 +20,7 @@ on NVMe p2 is the default and runs the maintainer's recorder demo.
 
 | Device | State | Evidence | Blocked by |
 | --- | --- | --- | --- |
-| Wi-Fi, AIC8800D80 on SDC1 ([205-DRV-0141](../../issues/205-DRV-0141-the-a733s-aic8800-wi-fi.md), [205-KRN-0400](../../issues/205-KRN-0400-init-gives-wlan-the-a733s-aic8800-as-its-fullmac-radio.md), [hwdocs](../../hwdocs/aic8800.md)) | **joined** the maintainer's WPA2 network in MIND (2026-12-19): `wlan` with `fullmac` over aic8800's wlanfm 1.1, the 4-way handshake on the host, DHCP, a gateway ping, Effector over Wi-Fi; `claude/205-KRN-0400-aic8800-wlan` | five bench boots of 2026-12-19, 14:23–15:12 UTC: link-up 9 ms after association, DHCP 192.168.2.187 on card 2, ping 11.5–27 ms, Effector's session on card 2 (519 frames sent there, 20 on the wired card); recovery after the AP goes away not tried | NET: review of wlanfm 1.1 (ALL/2026-12-16T1400Z…); KRN: review of init's diff and the safe start's mask |
+| Wi-Fi, AIC8800D80 on SDC1 ([205-DRV-0141](../../issues/205-DRV-0141-the-a733s-aic8800-wi-fi.md), [205-KRN-0400](../../issues-done/205-KRN-0400-init-gives-wlan-the-a733s-aic8800-as-its-fullmac-radio.done), [hwdocs](../../hwdocs/aic8800.md)) | **joined** the maintainer's WPA2 network in MIND (2026-12-19): `wlan` with `fullmac` over aic8800's wlanfm 1.1, the 4-way handshake on the host, DHCP, a gateway ping, Effector over Wi-Fi; `claude/205-KRN-0400-aic8800-wlan` | five bench boots of 2026-12-19, 14:23–15:12 UTC: link-up 9 ms after association, DHCP 192.168.2.187 on card 2, ping 11.5–27 ms, Effector's session on card 2 (519 frames sent there, 20 on the wired card); recovery after the AP goes away twice on 2026-12-20; from `main` on 2026-12-30, [below](#the-round-of-2026-12-30-main-on-the-board) | NET: review of wlanfm 1.1 (ALL/2026-12-16T1400Z…); KRN: review of init's diff and the safe start's mask |
 | Bluetooth, the same chip on UART1 | not started in MIND; its patches load with the Wi-Fi firmware (the BT patch, ADID and 2880 table writes in each load) | board loads of 2026-12-16; Linux log: UART1, 1.5 Mbaud | 205-KRN-0390 (UART1 as the second channel) and 100004-BLT-0016 (H4 transport) |
 | Native display ([205-DRV-0142](../../issues/205-DRV-0142-the-a733s-native-display.md), [hwdocs](../../hwdocs/a733-hdmi.md)) | sunxi_display reads the sink's EDID and sets the mode it names where it has rows (1080p60, 720p60), else 1080p60; re-times the firmware's output itself; a smaller mode filled by VCH0's scaler; no hot-plug | EDID and display boots of 2026-12-16 (EDID "HDMI TO USB" 1920x1080; 1280x720 set in 52 ms; the stick's frames at both); host test a733_hdmi | init's part and a 1280x720 BootInfo for a laid-out 720p (KRN request); rows for other modes; hot-plug; the maintainer's monitor |
 | Audio, ES8389 at I2C7 0x10 with I2S4 ([205-DRV-0156](../../issues/205-DRV-0156-the-a733s-es8389-audio-over-i2s4.md), [es8389](../../hwdocs/es8389.md), [a733-audio](../../hwdocs/a733-audio.md)) | codec, I2S4 and tone models host-tested; not played from MIND | Linux's live words (the codec differs from the model in 21 registers; I2S4 CLKDIV 0x182, its BCLK code open); a ≤5 s tone under Ubuntu | KRN: TWI7 and I2S4/DMA grants (KRN/2026-12-16T1230Z…); the CLKDIV coding; the maintainer's ears |
@@ -273,7 +273,7 @@ The SD boot script still selected Ubuntu except for the one-shot.
   - keep the effector485 cable (COM17) as the return path. The Effector server has no reboot operation for this agent.
 - No thermal protection beyond logging was exercised: no trip was reached. The passive-trip load limit waits for KRN.
 - **No RTC backup cell.** The maintainer's word to MOB, 2026-12-16, about 07:00 UTC, was «Батарейки нет». A cold power-off loses the HYM8563's time, so MIND needs timed's NTP servers after a cold start.
-- The shared window at 10:37 UTC repeated the readings. A `--trial` image keeps the Live agent from connecting (`TRIAL IDENTITY REFUSED: NO KEPT AGENT ID`). init then restarted the board into Ubuntu 10.5 min after READY, by itself.
+- The shared window at 10:37 UTC repeated the readings. In that build a `--trial` image kept the Live agent from connecting (`TRIAL IDENTITY REFUSED: NO KEPT AGENT ID`; changed since by 205-EFF-0043). init then restarted the board into Ubuntu 10.5 min after READY, by itself.
 
 ### Linux peripheral reference after trial 14
 
@@ -1092,7 +1092,7 @@ This is the procedure the A733 sessions used on 2026-12-16, under the maintainer
 4. **Stage:** write the image to p3 only, read it back at its full size, and compare the partition table.
 5. **Arm, then reboot.** The MIND agent (`mind_977ec0c936dff058`, the board's owner ID added to the private copy only) came online about 42 s after the reboot.
 6. **Collect** the ring log with Effector's `collect_logs name=ring`.
-7. **Return over the effector485 cable on COM17.**
+7. **Return.** Without the cable (it has been off this board since 2026-12-30): the MIND agent's `exec` of `reboot`, or a `reboot` at the end of the image's `autorun.msh`. With the effector485 cable on COM17:
    - The Effector server refuses `reboot` and `system_restart` as operation kinds for this agent.
    - First `hello` and `log`, to confirm that the A733 is on the bus; then `reboot`. Ubuntu was back 40–50 s later.
    - The cable's `get` fetches files the boot left in `ram:link/` (the camera's still and clip in the window).
@@ -1130,8 +1130,8 @@ This is the procedure the A733 sessions used on 2026-12-16, under the maintainer
 
 - An image packaged with `--trial` boots slot A on trial with one try. The kernel restarts the board if init has not confirmed it within 120 s.
 - init confirms at READY and then waits for the Effector agent. It restarts the board when no heartbeat is accepted within 600 s, plus 30 s.
-- **The Live agent refuses a trial boot:** `EFFECTOR: TRIAL IDENTITY REFUSED: NO KEPT AGENT ID; FALLBACK FILES NOT CHANGED`, then a restart every 31 s. So a `--trial` image never connects. In the window of 2026-12-16 10:37, init restarted the board about 10.5 min after READY, and Ubuntu was back by itself at 10:49:15.
-- Until the agent can keep an identity on a trial boot, package **without** `--trial` and return over the cable.
+- **The Live agent works on a trial boot** since [205-EFF-0043](../../issues/205-EFF-0043-a-live-boot-on-trial-keeps-the-owners-identity-in-ram.md): it keeps the owner's identity in `ram:system/effector`, and the server's acceptance of its heartbeat confirms the trial, 3 to 4 s after READY in the round of 2026-12-30. Before that change it refused (`TRIAL IDENTITY REFUSED: NO KEPT AGENT ID`), and init returned the board about 10.5 min after READY (2026-12-16 10:37).
+- So a `--trial` image is the safe form for every run: a boot that does not reach the server is back in Ubuntu by itself. A confirmed one stays until its script or the agent's `exec reboot` ends it.
 
 ### What the runs of 2026-12-16 showed
 
@@ -1144,3 +1144,28 @@ This is the procedure the A733 sessions used on 2026-12-16, under the maintainer
   - MIND's loader stopped the SSD (26 ms shutdown, 8 ms disable).
   - The kernel granted the idle controller and took 72800 KiB of the firmware's memory back.
   - `nvme` read sectors 0–2047 read-only, equal to Linux's. No write was sent.
+
+### The round of 2026-12-30: `main` on the board
+
+Four Live boots, each a one-shot from Ubuntu, on trial (`--trial`, slot A, one try), with four time servers and the Live policy. No cable: the logs are MIND's ring through Effector's `collect_logs`. They hold the site's network names, so they stay private on LEG9 (`~/.local/share/mind-bench/a733-round1230/`). The firmware is the board's own chain above. Everything here is evidence for this board and these builds only (MC-12.1).
+
+| Image | Bench tree | What it adds to `main` 87ea347ca | Went (UTC) | Ring's SHA-256 |
+|---|---|---|---|---|
+| M | `b8db2e7d1` | 100005-DRV-0162, 205-DRV-0163 | 09:57 | `230dedbc994883842d8d0bf3266b7e232246bb09a78773f776657c4c0d9a4418` |
+| S | `28f6e304e` | M, `init`'s part of 205-KRN-0449; bench only: a run mark put by the loader, one foreign address asked by `rtc` | 10:26 | `b9c2090ed5e3db3ac95732f1cd1b171460ef309592fdc3cd202debf5f1c6ec28` |
+| T | `28f6e304e` | S's build; bench only: R_TWI2 marked `fail` in the loader's copy of the tree; `default card 2` in `netpolicy.txt` | 10:55 | `3884633715c8eb20ae445c40c6d18fc1cba4358e7fa6287f4e8f8c74eb6706c6` |
+
+**What was seen:**
+- **The trial and its return.** Each trial was confirmed by the server's acceptance of the agent: 3 s after READY on M and S, 17 s on T, whose clock had first to come from NTP before TLS could start. And each script's own `reboot` brought Ubuntu back. After each boot p3, its tail, the partition table and the EFI files were as recorded.
+- **The start marks (M).** `EVERY START OF THE SAFE START'S LIST SETTLED` at 37 s, `A MINUTE PAST READY: THE RUN'S MARK CLEARED` at 67.5 s.
+- **A safe start (S).** The mark of two runs cut short left out `aic8800` and `display`; `aic8800` was started again by itself 120 s past READY. The firmware's variables do not survive a reset here, so the loader wrote the mark's bytes: what is shown is `init`'s answer to the mark, not that two real power cuts leave one.
+- **The clock chip (M, S; its bus refused on T).** [205-KRN-0360](../../issues-done/205-KRN-0360-a733s-r-twi2-in-init.done) and [205-DRV-0143](../../issues/205-DRV-0143-the-a733s-hym8563-rtc-over-i2c.md).
+- **The SSD (M, S).** Read-only, sectors 0 to 2047 equal to Ubuntu's own read ([205-KRN-0375](../../issues/205-KRN-0375-the-a733s-pcie-configuration-reads.md)).
+  - With today's `init` a restart of `nvme` loses it: `QUIESCE FAILED … DMA RETAINED, NO RESTART` (M).
+  - With 205-KRN-0449's part, two restarts and a `kill` each brought it back within 0.12 s with the same hashes (S).
+- **Wi-Fi at 5 GHz (M).** The access point on channel 52 was heard in every other scan. The third join held 28 s, then the access point deauthenticated the board (reason 1). It was in no scan after 164 s, nor in Ubuntu's three scans on this board at 10:51 UTC, while other 5 GHz networks were. So its going was the access point's, and says nothing of the driver. Channel 52 is a radar channel: the driver only listens there.
+- **Wi-Fi at 2.4 GHz (S, T).** Joined on the first try both times, a gateway about 5 s after the join began. On S three group rekeys, 300 s apart, were answered and the new key installed.
+  - On T all the pings went over Wi-Fi: 205 of 205 answered, one every 5 s from 65 s to 1101 s of uptime, while card 2's sent count grew by one or a little more for each. The rekeys at 247.6, 547.6 and 847.6 s were each answered and the new key installed. No `LINK DOWN`; `wlan` took 224 to 301 frames a full minute and dropped none.
+  - The five pings right after the join took 13.6 to 114 ms.
+- **A trap.** With two cards on one network, MIND's stack sends through the wired one unless `netpolicy.txt` says `default card 2`. So the pings of M and S say nothing of Wi-Fi's data path; T was made for that.
+- **Temperatures.** 31 to 33 °C idle by the five sensors.

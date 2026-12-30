@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Cross static-archive wrapper (`ar`) for `x86_64-unknown-mind` / `aarch64-unknown-mind` (650-DEV-0006).
+# Kept strictly outside `02_build.sh` per issue 264.
+set -euo pipefail
+
+ARCH="${MIND_ARCH:-x86_64}"
+if [[ "${1:-}" == "--arch" ]]; then
+    ARCH="$2"
+    shift 2
+elif [[ "${1:-}" == --arch=* ]]; then
+    ARCH="${1#--arch=}"
+    shift
+elif [[ "${1:-}" == --target=aarch64* ]]; then
+    ARCH="aarch64"
+    shift
+elif [[ "${1:-}" == --target=x86_64* ]]; then
+    ARCH="x86_64"
+    shift
+fi
+
+if command -v llvm-ar >/dev/null 2>&1; then
+    exec llvm-ar "$@"
+elif [[ "${ARCH}" == "aarch64" ]] && command -v aarch64-linux-gnu-ar >/dev/null 2>&1; then
+    exec aarch64-linux-gnu-ar "$@"
+elif command -v ar >/dev/null 2>&1; then
+    exec ar "$@"
+else
+    echo "mind-ar: no archiver (llvm-ar / ar) found on host" >&2
+    exit 1
+fi

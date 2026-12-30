@@ -388,6 +388,23 @@ USB only. The [observer](../tools/jr510_uboot/README.md#preserve-the-poco-link-t
 records overlapping snapshots without saving network names or addresses.
 Keep the physical disconnect criterion open until checked on the phone.
 
+### Route checks before installation, 2026-12-26
+
+The host can now check the proposed slot transition and route without a
+bundle using `--preflight`. An explicit path is checked again between upload
+and submission, even with uninterrupted heartbeats. After a card withdrawal,
+lease expiry or reconnect the previous route cannot authorize installation.
+The [paired observations](../docs/boards/poco-c40-station.md) remain limited
+to the named builds. Physical removal and AP loss still need separate trials.
+
+The [A142 preflight](../docs/boards/poco-c40-station.md#a142-source-checks-and-agent-journal-failure-2026-12-26-utc)
+found a journal failure while the phone still answered heartbeats.
+After the approved restart the phone passed the USB source check on
+the same slot. The operator now diagnoses a refused source collection
+with at most one same-boot health check and never retries the update.
+The operator distinguishes the two observed open errors and the new
+recovery gate's history conflict without reproducing remote status text.
+
 ## Acceptance criteria
 
 - [x] On the handset, confirm the chosen country and station, both key

@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# Isolated cross `pkg-config` wrapper for `x86_64-unknown-mind` / `aarch64-unknown-mind` (650-DEV-0006, 650-DEV-0007).
+# Blocks host `/usr/lib/pkgconfig` leakage by restricting `PKG_CONFIG_LIBDIR` strictly to `ports/target/sysroot/<arch>`.
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PORTS_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+ARCH="${MIND_ARCH:-x86_64}"
+
+if [[ "${1:-}" == "--arch" ]]; then
+    ARCH="$2"
+    shift 2
+elif [[ "${1:-}" == --arch=* ]]; then
+    ARCH="${1#--arch=}"
+    shift
+fi
+
+SYSROOT="${MIND_SYSROOT_ROOT:-${PORTS_DIR}/target/sysroot}/${ARCH}"
+if [[ ! -d "${SYSROOT}/lib/pkgconfig" ]]; then
+    "${SCRIPT_DIR}/build_sysroot.sh" "${ARCH}" >&2
+fi
+
+export PKG_CONFIG_DIR=""
+export PKG_CONFIG_LIBDIR="${SYSROOT}/lib/pkgconfig:${SYSROOT}/share/pkgconfig"
+unset PKG_CONFIG_PATH
+unset PKG_CONFIG_SYSROOT_DIR
+
+if command -v pkg-config >/dev/null 2>&1; then
+    exec pkg-config "$@"
+fi
+
+for arg in "$@"; do
+    if [[ "${arg}" == "--version" ]]; then
+        echo "0.29.2-mind-stub"
+        exit 0
+    fi
+done
+exit 1
