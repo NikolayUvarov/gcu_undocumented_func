@@ -1074,3 +1074,29 @@ fn a_power_loss_during_a_change_never_holds_a_fat32_volume() {
     std::fs::remove_dir_all(path.parent().unwrap()).ok();
     power_cuts(image.data, 64, "FAT32");
 }
+
+// 100005-KRN-0459: what `init` asks for before vfs_server stops. A file half written is on the medium as far as it came,
+// the volume reads clean, and nothing changes it any more.
+#[test]
+fn a_settled_volume_is_clean_and_takes_no_change() {
+    let mut v = Volume::mount(Recorded::new(formatted(4400), 64)).ok().unwrap();
+    let root = v.root();
+    let mut kept = v.create(&root, "kept.dat", false, STAMP).unwrap();
+    v.write(&mut kept, 0, &content(1, 20 << 10), STAMP).unwrap();
+    let mut open = v.create(&root, "open.dat", false, STAMP).unwrap();
+    v.write(&mut open, 0, &content(2, 5000), STAMP).unwrap();
+    assert!(v.settle().is_ok());
+    let sectors = v.disk.log.len();
+    assert!(v.write(&mut open, 5000, &content(2, 5000), STAMP) == Err(Error::ReadOnly) && v.truncate(&mut kept, 10, STAMP) == Err(Error::ReadOnly));
+    assert!(v.create(&root, "new.dat", false, STAMP).err() == Some(Error::ReadOnly) && v.create(&root, "new", true, STAMP).err() == Some(Error::ReadOnly));
+    assert!(v.remove(&root, "kept.dat") == Err(Error::ReadOnly) && v.rename(&root, "kept.dat", &root, "gone.dat").err() == Some(Error::ReadOnly));
+    // Closing the open file flushes its volume: nothing is left to write.
+    assert!(v.flush().is_ok() && v.settle().is_ok() && v.disk.log.len() == sectors);
+    let mut left = Volume::mount(Left(&v.disk.medium)).ok().unwrap();
+    assert!(!left.left_dirty() && left.check().unwrap().clean());
+    for (name, seed, size) in [("kept.dat", 1, 20 << 10), ("open.dat", 2, 5000)] {
+        let node = left.lookup(&left.root(), name).unwrap();
+        let mut back = vec![0u8; node.size as usize];
+        assert!(left.read(&node, 0, &mut back) == Ok(size) && back == content(seed, size));
+    }
+}

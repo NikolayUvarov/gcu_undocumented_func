@@ -2783,6 +2783,8 @@ impl Init {
         if Self::kept(index) { return Err(idl_init::Error::Denied); }
         if !self.running(index) { return Err(idl_init::Error::Stopped); }
         let pid = self.pids[index];
+        // The shell's `reboot` stops it this way too. One that hangs, which may be why it is stopped, is not waited for long.
+        if index == service_index("vfs_server") { self.settle_volumes(CALL_LIMIT_MS); }
         self.stopped[index] = true;
         // A service that asked is told why and may end on its own within the bound (750-KRN-0194).
         let ended = self.warn(index, reason) && self.ended_within(&[index]);
@@ -3486,9 +3488,31 @@ impl Init {
     }
 
     // A restart of the machine the updater asked for, or a power-off by the power button (000-KRN-0216): what the
-    // volumes cache is written, the services stop in reverse start order (their devices quiesced), then the reset or S5
-    // through the restart privilege; the kernel clears the run's mark there, so the next boot is no safe start.
+    // volumes cache is written, the services stop in reverse start order (their devices quiesced), the volumes written
+    // once more and closed to changes before vfs_server stops, then the reset or S5 through the restart privilege; the
+    // kernel clears the run's mark there, so the next boot is no safe start.
     fn reboot(&mut self) -> ! { self.down(false) }
+
+    // What the volumes cache, written; the system log saved with it.
+    fn write_volumes(&mut self) {
+        let Ok(client) = self.keeper("vfs_server").and_then(|keeper| ipc::mint_badged(keeper, CLIENT, 0).map_err(Into::into)) else { return };
+        // A flush to a slow stick may take long: the mount's limit, not a call's.
+        wire::with_timeout(MOUNT_LIMIT_MS, || for volume in ["", "ram", "log"] {
+            if let Ok(Ok(handle)) = vfs::root(Endpoint(client), volume) { let _ = vfs::flush(Endpoint(client), handle); let _ = vfs::close(Endpoint(client), handle); }
+        });
+        let _ = ipc::drop_cap(client);
+    }
+
+    // The volumes for the last time, before vfs_server stops: written, the log's last lines among them, and closed to
+    // changes, so nobody still writing leaves one half changed (100005-KRN-0459).
+    fn settle_volumes(&mut self, limit_ms: u32) {
+        let settled = self.keeper("vfs_server").and_then(|keeper| ipc::mint_badged(keeper, CLIENT, 0).map_err(Into::into)).map(|client| {
+            let settled = wire::with_timeout(limit_ms, || vfs::settle(Endpoint(client)));
+            let _ = ipc::drop_cap(client);
+            settled
+        });
+        if !matches!(settled, Ok(Ok(Ok(())))) { mind::println!("[INIT] THE VOLUMES NOT ALL WRITTEN BEFORE vfs_server STOPS: {:?}", settled); }
+    }
 
     fn down(&mut self, off: bool) -> ! {
         mind::println!("[INIT] {} THE MACHINE: THE VOLUMES WRITTEN, THE SERVICES STOPPED", if off { "TURNING OFF" } else { "RESTARTING" });
@@ -3500,19 +3524,14 @@ impl Init {
             if self.running(index) && self.warn(index, reason) { self.stopped[index] = true; told[told_count] = index; told_count += 1; }
         }
         if told_count > 0 { let _ = self.ended_within(&told[..told_count]); }
-        if let Ok(client) = self.keeper("vfs_server").and_then(|keeper| ipc::mint_badged(keeper, CLIENT, 0).map_err(Into::into)) {
-            // A flush to a slow stick may take long: the mount's limit, not a call's.
-            wire::with_timeout(MOUNT_LIMIT_MS, || for volume in ["", "ram", "log"] {
-                if let Ok(Ok(handle)) = vfs::root(Endpoint(client), volume) { let _ = vfs::flush(Endpoint(client), handle); let _ = vfs::close(Endpoint(client), handle); }
-            });
-            let _ = ipc::drop_cap(client);
-        }
+        self.write_volumes();
         let (mut order, mut count) = ([0usize; UNITS], 0);
         for index in boot_order() { order[count] = index; count += 1; }
         for &index in order[..count].iter().rev() {
             // One that ended within its notice is quiesced all the same.
             if !self.running(index) && !told[..told_count].contains(&index) { continue; }
             let pid = self.pids[index];
+            if index == service_index("vfs_server") && self.running(index) { self.settle_volumes(MOUNT_LIMIT_MS); }
             self.stopped[index] = true;
             if self.running(index) { let _ = mind::control::kill(pid); }
             for _ in 0..200 { if !mind::process::alive(pid) { break; } mind::time::sleep(10); }

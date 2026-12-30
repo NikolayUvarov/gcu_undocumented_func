@@ -232,6 +232,8 @@ impl<S: Sectors> Volume<S> {
     pub fn writable(&self) -> bool { self.disk.writable() && !self.held }
     /// Whether a check at the mount found damage and refused every write since.
     pub fn held(&self) -> bool { self.held }
+    /// Everything written as `flush` does, then no more changes taken, whether that worked or not (100005-KRN-0459).
+    pub fn settle(&mut self) -> Result<()> { let done = self.flush(); self.held = true; done }
     /// Whether a change waits for the next flush.
     pub fn changed(&self) -> bool { self.changed }
     pub fn label(&self) -> String { String::from_utf8_lossy(&self.label).trim_end().into() }

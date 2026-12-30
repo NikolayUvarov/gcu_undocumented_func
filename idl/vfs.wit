@@ -4,7 +4,7 @@
 /// from the badge of its endpoint capability: none for applications, `ram` and the boot disk's `data` directory for
 /// the shell (`mind::fs::BADGE_USER`, Appendix B.6); boot files and the model disk `models` are never writable. Major
 /// version 2: directory handles change the meaning of `open` and `list` of 1.0.
-package mind:vfs@2.6.0;
+package mind:vfs@2.7.0;
 
 interface vfs {
     /// Why a request failed. `conflict` (2.6, 311-KRN-0189): another writer published the file first, so the caller reads
@@ -69,4 +69,9 @@ interface vfs {
     /// one another task already uses is refused (denied). For the loader, which learns the program's PID only once it
     /// has started it with the scope (2.5, 000-KRN-0170).
     adopt: func(scope: u16, task: u64) -> result<_, error>;
+    /// Writes the system log's last lines and what is cached for every volume, then takes no more changes: each is refused
+    /// (read-only) until the service starts again, so a client still writing cannot leave a volume half changed. An error
+    /// is the first volume that could not be written; no change is taken then either. Only `init` may ask, before it stops
+    /// this service, others are refused (denied) (2.7, 100005-KRN-0459).
+    settle: func() -> result<_, error>;
 }
