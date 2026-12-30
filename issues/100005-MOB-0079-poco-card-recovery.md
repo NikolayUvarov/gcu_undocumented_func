@@ -1,6 +1,6 @@
 # 100005-MOB-0079 — Find when the POCO C40 boot volume loses its FAT16 chains
 
-**Type:** hardware investigation · **Owner:** MOB · **Priority:** P1 · **Status:** A148 reader confirmed two radio file mismatches, repaired and read back, first bad write unknown (2026-12-29) · **Blocked by:** first-write trace and [DRV review](requests-DRV.md#poco-c40-boot-volume-after-staging) · **Roadmap:** H / 100005 · **Constitution:** MC-12.1, MC-12.2, MC-12.3
+**Type:** hardware investigation · **Owner:** MOB · **Priority:** P1 · **Status:** CMD25 timeout isolated, physical cause open (2026-12-30) · **Blocked by:** first-write trace, second-card comparison and [DRV](requests-DRV.md#jr510-completion-timeout-after-a-multiblock-write-mob-2026-12-30) and [UPD](requests-UPD.md#poco-write-retry-interval-and-vfs-quiet-time-mob-2026-12-30) review · **Roadmap:** H / 100005 · **Constitution:** MC-12.1, MC-12.2, MC-12.3
 
 ## Problem
 
@@ -154,6 +154,15 @@ digests without changing other file contents. Retain both slots and the
 existing journal. Trace writes to the affected range across staging,
 sync, reset and boot before attributing this to a particular writer or
 to the medium. Check the radio again after a cold boot.
+
+## Boot 206 on A152, 2026-12-30
+
+[Reader and controller evidence](../docs/boards/poco-c40-cmd25.md).
+A complete B154 bundle arrived over Wi-Fi. A CMD25 timeout interrupted
+file installation. Both FATs remained valid. The reader completed
+the inactive slot with the confirmed fallback intact. Check the
+cold start and the next native update separately. This result does
+not explain the earlier unequal FATs.
 
 ## Related
 

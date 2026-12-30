@@ -29,3 +29,13 @@ a positive result. A fresh check must distinguish current from newer
 without staging, applying, restarting or accepting a caller-supplied
 URL. No general file-write grant. If an existing supported workflow
 meets these conditions, please point MOB to it for the hardware test.
+
+## POCO write retry interval and VFS quiet time (MOB, 2026-12-30)
+
+For [100005-MOB-0079](100005-MOB-0079-poco-card-recovery.md) review
+[boot 206](../docs/boards/poco-c40-cmd25.md). The 200, 500 and 1,000 ms
+pauses expired well inside the ten seconds VFS suppressed I/O.
+Distinguish a suppressed request from a write of uncertain extent.
+Consider bounded resumption after the same medium is revalidated
+and the staged prefix verified. Preserve the old confirmed boot
+record. Cover changed media, partial writes and persistent timeouts.
