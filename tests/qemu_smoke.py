@@ -25763,10 +25763,10 @@ def dhcp_sent(pcap):
 
 
 class _Sink:
-    """A TCP server on the host's loopback that counts the bytes each connection sent, in the order they came."""
-    def __init__(self):
+    """A TCP server on the host's loopback, or on `address`, that counts the bytes each connection sent, in the order they came."""
+    def __init__(self, address="127.0.0.1"):
         self.server = socket.socket()
-        self.server.bind(("127.0.0.1", 0))
+        self.server.bind((address, 0))
         self.server.listen(4)
         self.port = self.server.getsockname()[1]
         self.counts = []
@@ -25788,6 +25788,40 @@ class _Sink:
                     self.counts[index] += len(data)
             except OSError:
                 pass
+
+
+def _own_address():
+    """The host's address towards the world, or None: a guest reaches it through either card's gateway. Nothing is sent."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        try:
+            probe.connect(("192.0.2.1", 9))
+        except OSError:
+            return None
+        return probe.getsockname()[0]
+
+
+def moved_flow_check(vm, sink):
+    """550-NET-0127: a connection stays on the card it was made on when the default card changes, and its owner can tell.
+    netcheck holds one to the host's own address, on neither card's network, while card 1 becomes the default and stops
+    being it."""
+    address = sink.server.getsockname()[0]
+    try:
+        pid = int(re.search(r"PID=(\d+) NAME=netcheck", vm.command(f"run netcheck hold:{address}:{sink.port}:30 &"))[1])
+        here, away = "ON THE CARD A NEW CONNECTION WOULD TAKE", "A NEW CONNECTION WOULD TAKE ANOTHER CARD"
+        require(vm.program_logs(pid, here, 40), here)
+        require(policy_answer(vm, "netpolicy add default card 1", "y"), "NETPOLICY: ADDED 1 LINE(S)")
+        require(vm.program_logs(pid, away, 40), away)
+        require(policy_answer(vm, "netpolicy remove default card 1", "y"), "NETPOLICY: REMOVED 1 LINE(S)")
+        require(vm.program_logs(pid, here, 40), here)
+        require(vm.program_logs(pid, f"NETCHECK hold:{address}:{sink.port}:30 ", 160), f"NETCHECK hold:{address}:{sink.port}:30 OK")
+        deadline = time.monotonic() + 30
+        while sink.counts != [30]:  # one byte a second over the one connection
+            assert time.monotonic() < deadline, sink.counts
+            time.sleep(.5)
+    finally:
+        sink.server.close()
+    print("PASS: a connection held while the default card changes (550-NET-0127): it stayed on its card with every byte, "
+          "and its owner was told that a new one would take another card, then that it would not", flush=True)
 
 
 def held_link_check(vm, sink):
@@ -26090,6 +26124,10 @@ def net_suite(args, disk):
     sink = _Sink()  # held_link_check's connections
     with open(disk / "netpolicy.txt", "a") as policy:
         policy.write(f"netcheck 192.0.2.1 udp 9\nnetcheck 10.0.2.2 tcp {sink.port}\n")
+        own = _own_address()
+        moved = _Sink(own) if own else None  # moved_flow_check's connection
+        if moved:
+            policy.write(f"netcheck {own} tcp {moved.port}\n")
     web = socketserver.ThreadingTCPServer(("127.0.0.1", 0), _Http)
     web.daemon_threads = True
     threading.Thread(target=web.serve_forever, daemon=True).start()
@@ -26161,6 +26199,10 @@ def net_suite(args, disk):
         log = vm.service_logs("netstack", "DEFAULT ROUTE: CARD 0")
         require(log, "[NETSTACK] NO CARD PREFERRED")
         default_sends(0)
+        if moved:
+            moved_flow_check(vm, moved)
+        else:
+            print("NOT RUN: a connection held while the default card changes (550-NET-0127): this host has no address of its own", flush=True)
         # The second driver dies: the first card keeps working, the restarted instance drives the second card again.
         require(vm.command(f"kill {vm.services()['virtio_net#1']}", raw=True), "KILLED PID=")
         require(vm.command("ping 10.0.2.2"), "PING: 3 SENT, 3 RECEIVED")

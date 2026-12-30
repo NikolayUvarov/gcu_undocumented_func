@@ -156,3 +156,24 @@ fn package_helper_program_binding_refuses_hub_and_siblings_without_poisoning_lat
     assert_eq!(p.admit(9, 70, 20, lookup), Err(Error::Denied));
     assert_eq!(p.admit(9, 72, 20, lookup), Err(Error::Denied));
 }
+
+#[test]
+fn a_connection_moved_off_the_default_card_is_said_to_its_owner() {
+    // 550-NET-0127: card 0 wired on 10.0.2.0/24, card 2 the Wi-Fi station on 192.168.1.0/24, a server elsewhere.
+    let ip = |a: u8, b: u8, c: u8, d: u8| u32::from_be_bytes([a, b, c, d]);
+    let networks = [(0u8, ip(10, 0, 2, 15), 24u8), (2, ip(192, 168, 1, 7), 24)];
+    let moved = |card: u8, remote: u32, default: Option<u8>| network_impl::moved(card, remote, default, networks.iter().copied());
+    let server = ip(203, 0, 113, 5);
+    assert!(!moved(0, server, Some(0)), "on the default card");
+    assert!(moved(0, server, Some(2)), "the default went to Wi-Fi");
+    assert!(!moved(2, server, Some(2)), "made again, it is on the default card");
+    // A peer on the card's own network stays there whichever card is the default: connecting anew would change nothing.
+    assert!(!moved(0, ip(10, 0, 2, 2), Some(2)));
+    assert!(moved(0, ip(192, 168, 1, 9), Some(2)), "a peer on the other card's network");
+    // No default card: nowhere to go. Loopback is no card's.
+    assert!(!moved(0, server, None));
+    assert!(!moved(3, ip(127, 0, 0, 1), Some(0)));
+    // A card with no address, or a prefix out of range, holds nobody.
+    assert!(network_impl::moved(0, server, Some(2), [(0u8, server, 0u8), (0, server, 33)].into_iter()));
+    assert!(!network_impl::moved(0, server, Some(2), [(0u8, server, 32u8)].into_iter()));
+}
