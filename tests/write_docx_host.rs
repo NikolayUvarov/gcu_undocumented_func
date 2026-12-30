@@ -86,6 +86,8 @@ mod files;
 mod web;
 #[path = "../write/src/headings.rs"]
 mod headings;
+#[path = "../write/src/refers.rs"]
+mod refers;
 #[path = "../write/src/hypertext.rs"]
 mod hypertext;
 #[path = "../write/src/inline.rs"]
@@ -666,8 +668,8 @@ fn comments_of_dice_come_back() {
         let again = docx::read(&written.bytes).unwrap();
         for p in document.paragraphs.iter_mut().filter(|p| ends::of(p).is_some()) { for run in &mut p.rich.runs { run.look.said = 0; } }
         for name in package::Files::open(&written.bytes, 1 << 26, "broken").unwrap().archive.entries().map(|entry| entry.name) { if name.starts_with("word/header") || name.starts_with("word/footer") { assert!(!part(&written.bytes, name).contains("comment"), "seed {seed}"); } }
-        // Notes without a sign are left out, a second sign becomes a number, and that is told.
-        if written.left.iter().any(|(what, _)| what.contains("note")) { continue; }
+        // Notes without a sign are left out, a second sign becomes a number, and references may become words, and that is told.
+        if written.left.iter().any(|(what, _)| what.contains("note") || what.starts_with("references")) { continue; }
         // Without the signs of things and spaces, of which not all have a place there.
         let [mut was, mut now] = [&document, &again].map(|document| talks(document).iter().map(|talk| talk.replace('\u{FFFC}', "").replace("\\n", " ").replace([' ', '/'], "")).collect::<Vec<_>>());
         met += was.len();

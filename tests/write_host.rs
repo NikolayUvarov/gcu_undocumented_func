@@ -79,6 +79,8 @@ mod pictures;
 mod editing;
 #[path = "../write/src/headings.rs"]
 mod headings;
+#[path = "../write/src/refers.rs"]
+mod refers;
 #[path = "../write/src/hypertext.rs"]
 mod hypertext;
 #[path = "../write/src/inline.rs"]

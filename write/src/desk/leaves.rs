@@ -63,7 +63,7 @@ impl Run {
     fn completed(&mut self, set: &Setting) {
         let total = Some(self.begun.len());
         if core::mem::replace(&mut self.total, total) != total && set.ends.counts { self.leaves.clear(); }
-        if set.contents.any() { self.leads = Some(paging::leads(set, self.begun.iter().map(|begun| &begun.heads))); }
+        if set.contents.paged() { self.leads = Some(paging::leads(set, self.begun.iter().map(|begun| &begun.heads))); }
         self.complete = true;
     }
     /// The heads and feet are others now, as high as they were, or the numbers among the words.

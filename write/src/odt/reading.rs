@@ -3,7 +3,7 @@
 use super::blank::SPACES;
 use super::styles::{Counts, bare, Dress, Family, Styles, NUMBERS};
 use super::changes::{named, regions, rooms, solid, stands_there, ticked, Region};
-use super::{captions, contents};
+use super::{captions, contents, refers};
 use super::ends::{self, joined, parts, Shown};
 use super::{address, spread, DOCUMENT};
 use crate::attributes;
@@ -13,6 +13,7 @@ use crate::doc::*;
 use crate::office::captions::{differing, lacking, taken, Series, OTHERS};
 use crate::office::xml::{attributes, children, first, put, text as written, usual, value, Attributes};
 use crate::office::own::single;
+use crate::office::refers::{resolved, Known};
 use crate::office::{boxed, narrowed, spaced, Has, Says, BOXES, LARGEST};
 use crate::paper::Paper;
 use crate::pictures::{nearer, Wide};
@@ -21,6 +22,7 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::ops::Range;
 use mind::package::{owned, said, Files};
 use mind::xml::{local, unescape, Event, Reader as Xml, Tag};
 
@@ -41,38 +43,47 @@ pub fn read(bytes: &[u8]) -> Result<Document, &'static str> {
     }
     let manifest = text(files.read("META-INF/manifest.xml")?.unwrap_or_default())?;
     if manifest.contains("encryption-data") { return Err("the file is locked with a password"); }
-    let content = usual(text(files.read("content.xml")?.ok_or("this is no .odt file")?)?, &SPACES);
     let named = usual(text(files.read("styles.xml")?.unwrap_or_default())?, &SPACES);
-    let mut document = parsed(content, &named, &manifest, &|name| files.has(name), None)?;
+    let mut refers = None;
+    loop {
+        let content = usual(text(files.read("content.xml")?.ok_or("this is no .odt file")?)?, &SPACES);
+        let mut document = made(&files, content, &named, &manifest, refers.as_ref())?;
+        // With some that are no references here it is read once more.
+        refers = resolved(&mut document);
+        if refers.is_none() { document.source.heads = crate::contents::read(&document); return Ok(document); }
+    }
+}
+fn made(files: &Files, content: String, named: &str, manifest: &str, refers: Option<&Known>) -> Result<Document, &'static str> {
+    let mut document = parsed(content, named, manifest, &|name| files.has(name), None, refers)?;
     super::remarks::gather(&mut document);
-    (document.paper, document.source.apart) = super::layouts::most(&document.source.text[parts(&document.source.text).main], &named).unwrap_or_default();
+    (document.paper, document.source.apart) = super::layouts::most(&document.source.text[parts(&document.source.text).main], named).unwrap_or_default();
     document.source.paper = document.paper;
     let settings = text(files.read("settings.xml")?.unwrap_or_default()).unwrap_or_default();
     let mut styles = Styles::default().set(&settings);
-    styles.read(&named, false);
+    styles.read(named, false);
     styles.held(&document.source.text);
     styles.offer(super::blank::STYLES, &Default::default());
     document.source.named = crate::office::looks::named(&document, |face| styles.of(bare(face)), super::styles::standard());
     let (book, names) = (styles.book(), document.source.named.clone());
-    document.styles = Looks { step: super::looks::step(&named), ..book.table(&names) };
+    document.styles = Looks { step: super::looks::step(named), ..book.table(&names) };
     super::ranks::read(&mut document, &styles, None);
     document.source.styles = document.styles;
     let there = stands_there(&document, &document.paragraphs);
     single(&mut document, &there, (&book, &names), |face| styles.stood(face), |face, words| styles.words(bare(face), words));
     let paper = document.paper;
-    document.widened(&files, paper.text(), &|raw| (stated(raw), edge(raw, &styles, &paper)));
-    document.source.heads = crate::contents::read(&document);
+    document.widened(files, paper.text(), &|raw| (stated(raw), edge(raw, &styles, &paper)));
     if files.archive.entries().any(|entry| entry.name.starts_with("Basic/") || entry.name.starts_with("Scripts/")) { leave(&mut document.source.beside, "programs of its own"); }
     Ok(document)
 }
 
-/// The document in the parts of a package; `series`: those of captions whose numbers are counted, if not the file says which can be.
-pub fn parsed(content: String, named: &str, manifest: &str, has: Has, series: Option<&Series>) -> Result<Document, &'static str> {
+/// The document in the parts of a package; `series`: those of captions whose numbers are counted, if not the file says which can be;
+/// `refers`: what references there are, if not all that can be some.
+pub fn parsed(content: String, named: &str, manifest: &str, has: Has, series: Option<&Series>, refers: Option<&Known>) -> Result<Document, &'static str> {
     let (mut content, shown, others) = joined(content, named);
     let numbers = if series.is_some() { Vec::new() } else { captions::all(&content, parts(&content).main) };
     let mut series = series.cloned().unwrap_or_else(|| if numbers.is_empty() { Series::new() } else { taken(&numbers, captions::all(&content, parts(&content).main.end..content.len()).iter()) });
     loop {
-        let mut document = counting(content, (&shown, others), named, manifest, has, &series)?;
+        let mut document = counting(content, (&shown, others), named, manifest, has, (&series, refers))?;
         // One that is in something kept is not counted with the others: then all of them stay as they are.
         if series.is_empty() || numbers.is_empty() || !lacking(&document, &numbers, &mut series) {
             crate::series::renumbered(&mut document);
@@ -84,13 +95,13 @@ pub fn parsed(content: String, named: &str, manifest: &str, has: Has, series: Op
     }
 }
 // The same with the series that are counted.
-fn counting(content: String, (shown, others): (&[Shown], usize), named: &str, manifest: &str, has: Has, series: &Series) -> Result<Document, &'static str> {
+fn counting(content: String, (shown, others): (&[Shown], usize), named: &str, manifest: &str, has: Has, (series, refers): (&Series, Option<&Known>)) -> Result<Document, &'static str> {
     let all = parts(&content);
     let mut styles = Styles::default();
     styles.read(named, false);
     styles.held(&content);
     let mut reader = Reader {
-        xml: Xml::within(content.as_bytes(), 0, all.main.end), series, text: &content, styles: &styles, has, document: Document::default(), within: Vec::new(), notes: Vec::new(), rich: Rich::default(), gap: true,
+        xml: Xml::within(content.as_bytes(), 0, all.main.end), series, refers, text: &content, styles: &styles, has, document: Document::default(), within: Vec::new(), notes: Vec::new(), rich: Rich::default(), gap: true,
         met: BTreeMap::new(), dresses: BTreeMap::new(), kinds: kinds(manifest), numbered: BTreeMap::new(), deepest: 0, bare: Vec::new(), spare: 4 << 20, away: false, torn: false, quote: None, code: false, coded: false, note: false, fragile: Vec::new(), odd: 0,
         regions: BTreeMap::new(), ends: BTreeSet::new(), open: Vec::new(), came: 0, splits: Vec::new(), changes: Changes::default(), removed: BTreeSet::new(), lists: BTreeMap::new(), known: BTreeMap::new(), near: BTreeSet::new(), signs: BTreeMap::new(),
     };
@@ -138,6 +149,8 @@ struct Reader<'a> {
     has: Has<'a>,
     /// The series of captions whose numbers are counted.
     series: &'a Series,
+    /// What the references of the file are, if not all that can be some.
+    refers: Option<&'a Known>,
     document: Document,
     /// The containers around, the paragraphs of the notes met, and the words of the paragraph that is being read.
     within: Vec<Frame>,
@@ -1085,6 +1098,14 @@ impl<'a> Reader<'a> {
                     let id = self.thing(Thing::Nth { of, is: 0 }, pen);
                     if !name.is_empty() { self.document.originals.insert(id, name); }
                 }
+                b"bookmark-ref" | b"reference-ref" | b"sequence-ref" if !tag.empty => {
+                    let name = tag.name;
+                    let bytes = self.skip(tag)?;
+                    match refers::field(&self.text[bytes.clone()]).filter(|one| self.refers.is_none_or(|known| known.contains(&(one.to.clone(), one.by)))) {
+                        Some(one) => { let kept = one.kept(); let id = self.thing(one.thing(), pen); self.document.originals.insert(id, kept); }
+                        None => self.kept(name, bytes, pen),
+                    }
+                }
                 b"note" if !self.note && !matches!(self.within.first(), Some(Frame::End(_))) && !tag.empty => self.foot(tag, pen, deep + 1)?,
                 b"meta" if !tag.empty => { self.fragile("what is said of words for programs"); self.words(tag.name, pen, deep + 1)?; }
                 b"frame" if !tag.empty => self.frame(tag, pen)?,
@@ -1095,8 +1116,13 @@ impl<'a> Reader<'a> {
 
     // What stands among words and has no place here.
     fn keep(&mut self, tag: Tag<'a>, pen: &Pen) -> Done {
-        let name = local(tag.name);
+        let name = tag.name;
         let bytes = self.skip(tag)?;
+        self.kept(name, bytes, pen);
+        Ok(())
+    }
+    fn kept(&mut self, whole: &[u8], bytes: Range<usize>, pen: &Pen) {
+        let name = local(whole);
         self.passed(bytes.clone());
         let file = &self.text[bytes];
         let words = short(file);
@@ -1105,7 +1131,7 @@ impl<'a> Reader<'a> {
             b"change" | b"change-start" | b"change-end" => (CHANGE, Stands::Mark),
             b"annotation" | b"annotation-end" => (COMMENT, Stands::Mark),
             _ if name.ends_with(b"-mark") || name.ends_with(b"-mark-start") || name.ends_with(b"-mark-end") => if words.is_empty() { ("place", Stands::Mark) } else { ("field", Stands::Words) },
-            other => match shape(other) { Some(what) => (what, Stands::Object), None if tag.name.starts_with(b"text:") || tag.name.starts_with(b"loext:") || tag.name.starts_with(b"presentation:") => ("field", if words.is_empty() { Stands::Mark } else { Stands::Words }), None => ("something else", Stands::Object) },
+            other => match shape(other) { Some(what) => (what, Stands::Object), None if whole.starts_with(b"text:") || whole.starts_with(b"loext:") || whole.starts_with(b"presentation:") => ("field", if words.is_empty() { Stands::Mark } else { Stands::Words }), None => ("something else", Stands::Object) },
         };
         // The words of a field are the text's, whole.
         let words = if stands == Stands::Words { plain(file, usize::MAX) } else if what == COMMENT { String::new() } else { words };
@@ -1115,7 +1141,6 @@ impl<'a> Reader<'a> {
         let came = if what == COMMENT { core::mem::take(&mut self.came) } else { self.came };
         self.thing(Thing::Kept(Kept { what: what.into(), words, file: file.into(), stands }), pen);
         (self.gap, self.came) = (gap, came);
-        Ok(())
     }
 
     fn frame(&mut self, tag: Tag<'a>, pen: &Pen) -> Done {

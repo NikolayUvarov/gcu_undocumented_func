@@ -154,6 +154,8 @@ mod paged;
 mod pages;
 #[path = "../write/src/pdf/mod.rs"]
 mod pdf;
+#[path = "../write/src/refers.rs"]
+mod refers;
 #[path = "../write/src/restyling.rs"]
 mod restyling;
 #[path = "../write/src/review.rs"]
@@ -202,6 +204,8 @@ mod listed;
 mod captioned;
 #[path = "write_headings.rs"]
 mod numbered;
+#[path = "write_refers.rs"]
+mod referred;
 #[path = "write_random.rs"]
 mod random;
 #[path = "../write/src/tables.rs"]

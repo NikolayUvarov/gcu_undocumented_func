@@ -10,6 +10,7 @@ mod numbering;
 mod package;
 pub mod ranks;
 pub mod reading;
+pub mod refers;
 pub mod remarks;
 pub mod section;
 mod spread;
@@ -39,18 +40,28 @@ pub type Relations = BTreeMap<String, Relation>;
 /// What the other parts of a file say of its text: the styles, the lists, where the text, its notes, its heads and its feet lead
 /// to, the names of the comments, which heads and feet are there with nothing in them, and how many more there are.
 #[derive(Default)]
-pub struct Around { pub styles: Styles, pub numbers: Numbers, pub relations: [Relations; package::PARTS], pub comments: BTreeSet<String>, pub blank: [bool; 6], pub others: usize, /** The series of captions whose numbers are counted; none: the file says which can be. */ pub series: Option<crate::office::captions::Series>, /** How high a picture is, in inches, that has room in the margin above and below. */ pub room: [f32; 2], /** The words of tables begin where the text does. */ pub out: bool }
+pub struct Around { pub styles: Styles, pub numbers: Numbers, pub relations: [Relations; package::PARTS], pub comments: BTreeSet<String>, pub blank: [bool; 6], pub others: usize, /** The series of captions whose numbers are counted; none: the file says which can be. */ pub series: Option<crate::office::captions::Series>, /** The places that references lead to; none: all can be some. */ pub refers: Option<crate::office::refers::Known>, /** How high a picture is, in inches, that has room in the margin above and below. */ pub room: [f32; 2], /** The words of tables begin where the text does. */ pub out: bool }
 
 /// The document in a file's bytes, without the file itself.
 pub fn read(bytes: &[u8]) -> Result<Document, &'static str> {
     let files = Files::open(bytes, LARGEST, "this is no whole .docx file")?;
-    let (content, texts) = package::Texts::read(&files)?;
-    let mut document = reading::parsed(content, &texts.parts, &texts.around())?;
+    let (mut content, texts) = package::Texts::read(&files)?;
+    let mut refers = None;
+    loop {
+        let mut document = made(&files, content, &texts, refers)?;
+        // With some fields that are no references here it is read once more.
+        refers = crate::office::refers::resolved(&mut document);
+        if refers.is_none() { document.source.heads = crate::contents::read(&document); return Ok(document); }
+        content = core::mem::take(&mut document.source.text);
+    }
+}
+fn made(files: &Files, content: String, texts: &package::Texts, refers: Option<crate::office::refers::Known>) -> Result<Document, &'static str> {
+    let mut document = reading::parsed(content, &texts.parts, &Around { refers, ..texts.around() })?;
     gathered(&mut document, remarks::told(&texts.remarks), |_, kept| remarks::sign(kept));
     document.paper = texts.ends.paper.unwrap_or_default();
     document.source.paper = document.paper;
     let paper = document.paper;
-    document.widened(&files, paper.text(), &|raw| (reading::stated(raw), reading::edge(raw, &paper)));
+    document.widened(files, paper.text(), &|raw| (reading::stated(raw), reading::edge(raw, &paper)));
     let styles = Styles::with(&texts.styles, blank::STYLES, &document.source.text, &Default::default(), &texts.letters);
     document.source.named = named(&document, |raw| styles.of(raw), styles.standard());
     let numbers = numbering::read(&texts.numbering);
@@ -61,6 +72,5 @@ pub fn read(bytes: &[u8]) -> Result<Document, &'static str> {
     single(&mut document, &[], (&book, &names), |raw| styles.stood(raw, &numbers), |_, raw| styles.words(raw));
     document.recording = texts.recording();
     document.source.recording = document.recording;
-    document.source.heads = crate::contents::read(&document);
     Ok(document)
 }

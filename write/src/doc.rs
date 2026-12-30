@@ -6,6 +6,7 @@ use crate::paper::Paper;
 use crate::stops::{self, Stops};
 use crate::styles::{Font, Says, Styles, SORTS};
 use crate::usual;
+use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -51,7 +52,13 @@ pub enum Thing {
     /** How a table is spread out. */ Spread(Spread),
     /** The page's number, or how many pages there are. */ Count(Count),
     /** The number that the next one of a series of captions has, by the word they have (`series`). */ Nth { of: String, is: u32 },
+    /** What is said of the paragraph with a name; `is`: what that is now, nothing for a page (`refers`). */ Refer { to: String, by: By, is: String },
 }
+
+/// What a reference says of a heading or a caption: its number, with the word before it; that of a caption alone; all its words;
+/// those after the number; the page it is on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum By { Number, Digits, Words, Rest, Page }
 
 /// What is counted of pages.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -168,7 +175,19 @@ pub struct Paragraph {
     pub face: Id,
     /// What was done to its end, a `Thing::Change`: without the end the next paragraph goes on in it.
     pub end: Id,
+    /// What references call it, if some lead to it: `refers::sound`.
+    pub name: Name,
 }
+
+/// A name that few have: a paragraph without one is hardly larger for it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Name(Option<Box<String>>);
+impl Name {
+    pub fn clear(&mut self) { self.0 = None; }
+    pub fn text(&self) -> String { (**self).clone() }
+}
+impl core::ops::Deref for Name { type Target = String; fn deref(&self) -> &String { static NONE: String = String::new(); self.0.as_deref().unwrap_or(&NONE) } }
+impl From<String> for Name { fn from(name: String) -> Self { Self((!name.is_empty()).then(|| Box::new(name))) } }
 
 /// A name for links written once in the file: `[name]: to "title"`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -427,7 +446,7 @@ impl Document {
         });
         // Whether a kind's words are bold counts if one of the two says that its own are not.
         let whole = (a.own.bold, a.own.italic) != (b.own.bold, b.own.italic);
-        frames && (a.end == 0 && b.end == 0 || self.change(a.end) == other.change(b.end)) && (a.kind, &a.info, &a.rich.text) == (b.kind, &b.info, &b.rich.text) && (a.page == b.page && a.own.page == b.own.page || usual::begins(&self.styles, a) == usual::begins(&other.styles, b)) && usual::side(&self.styles, a) == usual::side(&other.styles, b) && (a.own == b.own || usual::said(&self.styles, a) == usual::said(&other.styles, b)) && stops::alike(a, b)
+        frames && (a.end == 0 && b.end == 0 || self.change(a.end) == other.change(b.end)) && (a.kind, &a.info, &a.rich.text, &a.name) == (b.kind, &b.info, &b.rich.text, &b.name) && (a.page == b.page && a.own.page == b.own.page || usual::begins(&self.styles, a) == usual::begins(&other.styles, b)) && usual::side(&self.styles, a) == usual::side(&other.styles, b) && (a.own == b.own || usual::said(&self.styles, a) == usual::said(&other.styles, b)) && stops::alike(a, b)
             && self.dressed(a, whole).eq(other.dressed(b, whole)) && self.said_alike(&a.rich, other, &b.rich, pairs)
     }
 

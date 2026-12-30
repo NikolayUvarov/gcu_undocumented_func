@@ -1,6 +1,7 @@
 //! The numbers of captions in a `.docx` file: fields that say `SEQ Figure \\* ARABIC` (258-APP-0372).
 use super::fields::{find, Fields};
 use crate::office::captions::{right, Nth, Series};
+use crate::office::refers::Known;
 use crate::office::xml::{first, past};
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
@@ -99,10 +100,10 @@ pub fn run(own: &str, says: &str, shows: &str) -> String {
     [run("<w:fldChar w:fldCharType=\"begin\"/>"), run(&format!("<w:instrText xml:space=\"preserve\">{says}</w:instrText>")), run("<w:fldChar w:fldCharType=\"separate\"/>"), run(&format!("<w:t>{shows}</w:t>")), run("<w:fldChar w:fldCharType=\"end\"/>")].concat()
 }
 
-/// Whether a place that the text refers to with its words has others now than it had.
-pub fn outdated(was: &str, is: &str) -> bool {
+/// Whether a place that the text refers to with its words has others now than it had; `ours`: the references that say what is there.
+pub fn outdated(was: &str, is: &str, ours: &Known) -> bool {
     if was == is || !is.contains("REF ") { return false; }
-    let named = |says: &str| { let mut words = says.split_whitespace(); words.next().filter(|name| name.eq_ignore_ascii_case("REF")).and_then(|_| words.next()).map(String::from) };
+    let named = |says: &str| { if super::refers::form(says).is_some_and(|one| ours.contains(&one)) { return None; } let mut words = says.split_whitespace(); words.next().filter(|name| name.eq_ignore_ascii_case("REF")).and_then(|_| words.next()).map(String::from) };
     let mut names: BTreeSet<String> = find(is, 0..is.len()).all.values().filter_map(|field| named(&field.says)).collect();
     names.extend(is.match_indices("<w:fldSimple ").filter_map(|(at, _)| first(&is[at..]).and_then(|tag| named(&owned(&tag, "instr")))));
     if names.is_empty() { return false; }

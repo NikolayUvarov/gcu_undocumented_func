@@ -55,6 +55,7 @@ makes such files and does not open them: `read` does. A PDF file is always a cop
 | the number of a heading | words of the heading, on the page, in the tree and in the list of headings (000-APP-0376) |
 | a list of contents | each of its lines leads to its heading, and is an entry of the list (`TOC`, `TOCI`, `Reference`, `Link`); its dots are no part of the text |
 | a caption | a `Caption`, with its number among its words |
+| a reference | what it says, as words, and a link to the heading or the caption (000-APP-0377) |
 | what each part is | a tree of headings, paragraphs, lists, tables, quotes, code, notes and pictures with their words (tagged PDF, ISO 32000-1, 14.8), in the document's order. The heads and feet of pages, a table's head on its later pages, page numbers and lines are marked as no part of the text |
 | about the file | the title (that of the document, its first heading, or the file's name), the day it was made, and Russian or English as its language if most small words are of one of them |
 

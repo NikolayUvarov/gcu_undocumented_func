@@ -37,7 +37,7 @@ pub fn siblings(paragraphs: &[Paragraph], range: Range<usize>, depth: usize) -> 
             Some(Frame::Item(item)) => if item.from.is_none_or(|from| from == 1) && !(first.within.len() == depth + 1 && first.kind == Kind::Body && first.text().is_empty() && item.ticked.is_none()) { Sort::List } else { Sort::Late },
         };
         // What a paragraph is dressed in stands on a line before it, and that begins no block after a line of text.
-        let dressed = frame.is_none_or(|frame| matches!(frame, Frame::Cell(_))) && (first.page || matches!(frame, Some(Frame::Cell(cell)) if cell.spread != 0) || (frame.is_none() && (first.align != Align::Own || matches!(first.kind, Kind::Title | Kind::Caption | Kind::Contents(_)) || first.own != Says::default() || first.stops.is_some())));
+        let dressed = frame.is_none_or(|frame| matches!(frame, Frame::Cell(_))) && (first.page || matches!(frame, Some(Frame::Cell(cell)) if cell.spread != 0) || (frame.is_none() && (first.align != Align::Own || matches!(first.kind, Kind::Title | Kind::Caption | Kind::Contents(_)) || first.own != Says::default() || first.stops.is_some() || !first.name.is_empty())));
         all.push(Sibling { range: at..end, sort, dressed });
         at = end;
     }
@@ -75,7 +75,7 @@ pub fn simple(document: &Document, paragraphs: &[Paragraph], range: Range<usize>
     let (mut row, mut column) = (0, 0);
     for (nth, paragraph) in paragraphs[range.clone()].iter().enumerate() {
         let Some(Frame::Cell(cell)) = paragraph.within.get(depth) else { return false };
-        if paragraph.within.len() != depth + 1 || paragraph.kind != Kind::Body || paragraph.align != Align::Own || paragraph.own != Says::default() || paragraph.stops.is_some() || (paragraph.page && nth > 0) || cell.across != 1 || cell.down != 1 || cell.head != (cell.row == 0) || cell.align == Align::Both { return false; }
+        if paragraph.within.len() != depth + 1 || paragraph.kind != Kind::Body || paragraph.align != Align::Own || paragraph.own != Says::default() || !paragraph.name.is_empty() || paragraph.stops.is_some() || (paragraph.page && nth > 0) || cell.across != 1 || cell.down != 1 || cell.head != (cell.row == 0) || cell.align == Align::Both { return false; }
         // Neither code nor a tag has a way to write `\` before `|` there.
         if paragraph.rich.spans().any(|(range, look)| (look.marks & CODE != 0 && paragraph.rich.text[range].contains("\\|")) || matches!(document.get(look.object), Some(Thing::Tag(tag)) if tag.contains("\\|"))) { return false; }
         if cell.row == 0 { if usize::from(cell.column) != columns.len() { return false; } columns.push(cell.align); column = columns.len(); continue; }
@@ -90,8 +90,8 @@ pub fn simple(document: &Document, paragraphs: &[Paragraph], range: Range<usize>
 pub fn own(document: &Document) -> bool {
     let paragraphs = &document.paragraphs;
     if document.recording || document.paper != Paper::default() || document.styles != Styles::default() || !standing(document).is_empty() || any(document) { return true; }
-    let looks = |rich: &Rich| rich.runs.iter().any(|run| run.look.marks & (UNDERLINE | RAISED | LOWERED) != 0 || dressed(&run.look) || matches!(document.get(run.look.object), Some(Thing::Image { width: 1.., .. } | Thing::Image { align: Align::Left | Align::Right, .. } | Thing::Count(_) | Thing::Nth { .. })));
-    paragraphs.iter().any(|p| matches!(p.kind, Kind::Title | Kind::Caption | Kind::Contents(_)) || crate::ends::of(p).is_some() || p.within.iter().any(|frame| matches!(frame, Frame::Cell(cell) if cell.spread != 0)) || p.align != Align::Own || p.page || p.own != Says::default() || p.stops.is_some() || (!p.raw() && looks(&p.rich))) || !tables(document, paragraphs, 0..paragraphs.len(), 0)
+    let looks = |rich: &Rich| rich.runs.iter().any(|run| run.look.marks & (UNDERLINE | RAISED | LOWERED) != 0 || dressed(&run.look) || matches!(document.get(run.look.object), Some(Thing::Image { width: 1.., .. } | Thing::Image { align: Align::Left | Align::Right, .. } | Thing::Count(_) | Thing::Nth { .. } | Thing::Refer { .. })));
+    paragraphs.iter().any(|p| matches!(p.kind, Kind::Title | Kind::Caption | Kind::Contents(_)) || crate::ends::of(p).is_some() || p.within.iter().any(|frame| matches!(frame, Frame::Cell(cell) if cell.spread != 0)) || !p.name.is_empty() || p.align != Align::Own || p.page || p.own != Says::default() || p.stops.is_some() || (!p.raw() && looks(&p.rich))) || !tables(document, paragraphs, 0..paragraphs.len(), 0)
 }
 
 fn tables(document: &Document, paragraphs: &[Paragraph], range: Range<usize>, depth: usize) -> bool {
@@ -208,7 +208,7 @@ pub fn settled(document: &Document) -> Document {
     level(document, &mut other.paragraphs, 0..count, 0, &mut alloc::vec![false; count]);
     placed(&mut other, &said);
     mended(&mut other);
-    crate::series::renumbered(&mut other);
+    crate::refers::followed(&mut other);
     other
 }
 
@@ -225,7 +225,7 @@ fn level(document: &Document, paragraphs: &mut [Paragraph], range: Range<usize>,
                 let must = inside.iter().any(|blocks| blocks.windows(2).any(|pair| apart(&pair[0], &pair[1])));
                 let may = items.len() > 1 || inside.iter().any(|blocks| blocks.len() > 1);
                 for (item, blocks) in items.iter().zip(&inside) {
-                    let ticks = blocks.first().is_some_and(|first| first.sort == Sort::Body && !first.dressed);
+                    let ticks = blocks.first().is_some_and(|first| first.sort == Sort::Body);
                     for paragraph in &mut paragraphs[item.clone()] { if let Some(Frame::Item(item)) = paragraph.within.get_mut(depth) { item.loose = must || (may && item.loose); if !ticks { item.ticked = None; } } }
                 }
             }

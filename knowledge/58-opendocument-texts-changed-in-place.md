@@ -203,6 +203,29 @@ Measured with LibreOffice 24.2.7 on small files of Liberation Serif at 12 points
 
 **How far `write` agrees:** of 1211 headings in 147 files (from the 362, and from 55 that LibreOffice made of `.docx` files with numbered headings) 1083 have the same number in LibreOffice's text. Of the others nearly all are items of a list, and the rest begin anew, are in recorded changes, or have figures as `One`. In 170 files with other rules written by `write`, 1788 headings have LibreOffice's numbers, and 145 differ for the same reasons.
 
+## References in the text
+
+2026-12-30, [000-APP-0377](../issues-done/000-APP-0377-references-in-the-text.done). OpenDocument 1.3, part 3, 7.7.5 (`text:reference-ref`), 7.7.6 (`text:bookmark-ref`), 7.7.8 (`text:sequence-ref`).
+
+- **Files met** (all 362): 4015 `text:bookmark-ref` with `text`, 4013 of them in one file, a program's reference manual; one `bookmark-ref` and one `reference-ref` with `page`; one `text:note-ref`. No `text:sequence-ref`. All but the last say what `write` can say too.
+- **What LibreOffice 24.2.7.2 says** ("Update all", then its text; the levels of the headings are `Chapter %1.`, `%1.%2.`, `(%3)`):
+
+| `text:reference-format` | `bookmark-ref` on a heading of level 1, 2, 3 | `sequence-ref` on a caption `Figure 1. A bridge` |
+|---|---|---|
+| `text` | its words | `Figure 1. A bridge` |
+| `page`, or none | the page | the page |
+| `direction` | `above` or `below` | the same |
+| `number`, `number-no-superior` | `Chapter 1`, `1.1`, `(a)`: without the point at the end | nothing |
+| `number-all-superior` | `Chapter 1`, `1.1`, `1.1.(a)` | nothing |
+| `category-and-value` | not tried | `Figure 1` |
+| `value` | not tried | `1` |
+| `caption` | not tried | `A bridge`: without what parts it from the number |
+
+- A `bookmark-ref` to a bookmark in a caption says nothing for the three forms of `number`, and the page for the last three. So a number of a caption is referred to by `text:sequence-ref` alone.
+- **A place that is not there** gives `Error: Reference source not found`.
+- **Checked:** 91 of the files were given references to up to four headings or captions by `write`, with another word at the first of them. In LibreOffice with all fields updated all 91 have the same text as in `write`.
+- **A trap for checks with libxml2:** its RELAX NG refuses `text:bookmark-ref`, `text:reference-ref` and `text:page-count` within a `text:span`, and in some paragraphs outside of one, though the schema allows them. The schema gives such elements as a choice of names for one pattern. With `text:page-number` without attributes in their place, only for the check, the same files are valid.
+
 ## Pandoc
 
 - It reads `☐ ` and `☒ ` at an item's beginning as boxes, and writes them so, but not `☑ `.

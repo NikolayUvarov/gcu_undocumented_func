@@ -31,8 +31,8 @@ pub fn listed(document: &Document, other: &mut Document, to: Format, left: &mut 
     let mut lists = Lists::default();
     let there: Vec<usize> = (0..other.paragraphs.len()).filter(|&at| levels(&other.paragraphs[at]).is_some()).collect();
     if there.is_empty() { return lists; }
-    let (all, source) = (heads(other), &document.source);
-    if source.format == to && document.paper == source.paper { let now = sums(&all); lists.same = core::array::from_fn(|nth| now[nth] == source.heads[nth]); }
+    let source = &document.source;
+    if source.format == to && document.paper == source.paper { let now = sums(&heads(other)); lists.same = core::array::from_fn(|nth| now[nth] == source.heads[nth]); }
     let mut deepest = 0;
     for at in there {
         let raw = other.originals.get(&other.paragraphs[at].face).and_then(|raw| old(raw));
@@ -42,8 +42,8 @@ pub fn listed(document: &Document, other: &mut Document, to: Format, left: &mut 
         if raw.is_none_or(|old| !lists.stays(old, levels)) { paragraph.origin = None; deepest = deepest.max(levels); }
     }
     if deepest == 0 { return lists; }
-    let all = Contents { places: Vec::new(), heads: all };
-    let pages = all.follow(&Contents { places: Vec::new(), heads: heads(document) }, &paged(document));
+    let all = Contents::new(other);
+    let pages = all.follow(&Contents::new(document), &paged(document));
     let mut names = Names::of(document, other, to);
     for (nth, head) in all.heads.into_iter().enumerate().filter(|(_, head)| head.level <= deepest) {
         // A number that is counted stands there as one that somebody typed.
@@ -71,12 +71,12 @@ pub fn untitled(document: &Document, paragraph: &mut Paragraph) {
 
 /// The places a document has names for, and what the next new one gets.
 /// `taken`: how often the file has each.
-struct Names { to: Format, taken: BTreeMap<String, u32>, used: BTreeSet<String>, next: u32, most: u32 }
+pub struct Names { to: Format, taken: BTreeMap<String, u32>, used: BTreeSet<String>, next: u32, most: u32 }
 /// The first number of a new place, which has nine digits as those of Word do.
 const FIRST: u32 = 100_000_001;
 
 impl Names {
-    fn of(document: &Document, other: &Document, to: Format) -> Names {
+    pub fn of(document: &Document, other: &Document, to: Format) -> Names {
         let mut names = Names { to, taken: BTreeMap::new(), used: BTreeSet::new(), next: FIRST, most: 0 };
         let text = if document.source.format == to { document.source.text.as_str() } else { "" };
         for at in text.match_indices(if to == Format::Docx { "<w:bookmarkStart " } else { "<text:bookmark" }).map(|(at, _)| at) { names.met(&text[at..], 1); }
@@ -90,6 +90,23 @@ impl Names {
         if !name.is_empty() { *self.taken.entry(name).or_insert(0) += times; }
     }
 
+    /// Whether no two places have this name.
+    pub fn once(&self, name: &str) -> bool { self.taken.get(name).is_none_or(|times| *times < 2) }
+    /// A name for a new place: this one, if a file can have it and has it not.
+    pub fn fresh(&mut self, wish: Option<&str>) -> String {
+        let can = |name: &&str| self.to != Format::Docx || name.starts_with(|c: char| c.is_alphabetic() || c == '_') && name.chars().count() <= 40 && name.chars().all(|c| c.is_alphanumeric() || c == '_');
+        let name = match wish.filter(|name| !name.is_empty() && !self.taken.contains_key(*name)).filter(can) { Some(name) => name.into(), None => self.next("_Ref") };
+        self.taken.insert(name.clone(), 1);
+        name
+    }
+    fn next(&mut self, sort: &str) -> String { loop { let name = format!("{sort}{}", self.next); self.next += 1; if !self.taken.contains_key(&name) { return name; } } }
+    /// What begins and ends a new place.
+    pub fn around(&mut self, name: &str) -> [String; 2] {
+        self.most = self.most.saturating_add(1);
+        let (id, name) = (self.most, escaped(name));
+        if self.to == Format::Docx { [format!("<w:bookmarkStart w:id=\"{id}\" w:name=\"{name}\"/>"), format!("<w:bookmarkEnd w:id=\"{id}\"/>")] } else { ["start", "end"].map(|end| format!("<text:bookmark-{end} text:name=\"{name}\"/>")) }
+    }
+
     // The name of the place a heading has, or gets; one in a cell gets none, since its whole table would be written anew.
     fn place(&mut self, document: &mut Document, at: usize) -> String {
         let paragraph = &document.paragraphs[at];
@@ -99,7 +116,7 @@ impl Names {
         own.sort_by_key(|name| (other(name), !(name.starts_with("_Toc") || name.starts_with("__RefHeading"))));
         if let Some(name) = own.into_iter().next().filter(|name| !other(name)) { self.used.insert(name.clone()); return name; }
         if !allowed(&paragraph.within) { return String::new(); }
-        let name = loop { let name = format!("_Toc{}", self.next); self.next += 1; if !self.taken.contains_key(&name) { break name; } };
+        let name = self.next("_Toc");
         self.most = self.most.saturating_add(1);
         marked(document, at, &name, self.most, self.to);
         name

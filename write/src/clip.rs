@@ -45,6 +45,7 @@ pub fn words(document: &Document, paragraph: &Paragraph) -> String {
             Some(Thing::Kept(kept)) if kept.stands == Stands::Words => out.push_str(&kept.words),
             Some(Thing::Count(count)) => out.push_str(crate::ends::sign(*count)),
             Some(Thing::Nth { is, .. }) => out.push_str(&crate::series::shown(*is)),
+            Some(Thing::Refer { by, is, .. }) => out.push_str(crate::refers::shown(*by, is)),
             Some(Thing::Tag(_) | Thing::Kept(_) | Thing::Spot(_)) => {}
             _ => out.extend(paragraph.rich.text[range].chars().map(|c| match c { HARD => '\n', SOFT => ' ', c => c })),
         }
@@ -97,6 +98,7 @@ impl Editor {
     pub(crate) fn imported(&mut self, clip: &Document) -> Vec<Paragraph> {
         let (mut ids, mut things): (BTreeMap<Id, Id>, BTreeMap<Id, Id>) = (BTreeMap::new(), BTreeMap::new());
         let mut paragraphs = clip.paragraphs.clone();
+        let names = crate::refers::parted_names(&self.document, clip, &mut paragraphs);
         for paragraph in &mut paragraphs {
             paragraph.origin = None;
             // What a file says of itself stands at its beginning only.
@@ -119,6 +121,8 @@ impl Editor {
                     if let Thing::Image { from, words, title, width, align } = thing {
                         if let Some(taken) = clip.source.album.get(from).filter(|_| !things.contains_key(id)) { other = Some(Thing::Image { from: document.receives(from, taken), words: words.clone(), title: title.clone(), width: *width, align: *align }); }
                     }
+                    // So has what a reference that comes along leads to.
+                    if let Thing::Refer { to, by, is } = thing { if let Some(to) = names.get(to) { other = Some(Thing::Refer { to: to.clone(), by: *by, is: is.clone() }); } }
                     let thing = other.as_ref().unwrap_or(thing);
                     *id = *things.entry(*id).or_insert_with(|| match thing {
                         // A note's mark leads to the note of its name, if there is one here.
@@ -189,6 +193,7 @@ impl Editor {
         (head.rich, head.end) = (here.rich.part(0..at), mine);
         tail.rich = here.rich.part(at..here.text().len());
         tail.page = false;
+        if head.text().is_empty() { head.name.clear(); } else { tail.name.clear(); }
         halved(&self.document, &mut head, &mut tail);
         let mut all = Vec::with_capacity(by.len() + 2);
         // Words go on where the cursor is; anything else begins after it.
@@ -203,7 +208,7 @@ impl Editor {
         // The end that was here is that of what stands last now, or of an empty paragraph after a table or a line across the page.
         let ends = all.last().is_some_and(|last| (mine == 0 || last.kind != Kind::Rule) && crate::changes::caged(last) == crate::changes::caged(&here));
         if here.kind != Kind::Rule && (!tail.text().is_empty() || mine != 0 && !ends) {
-            if words { if let Some(last) = all.last_mut() { last.rich.append(&tail.rich); last.end = tail.end; } } else { all.push(tail); to = Place { paragraph: nth + all.len() - 1, at: 0 }; }
+            if words { if let Some(last) = all.last_mut() { last.rich.append(&tail.rich); last.end = tail.end; if last.name.is_empty() { last.name = tail.name; } } } else { all.push(tail); to = Place { paragraph: nth + all.len() - 1, at: 0 }; }
         } else if here.kind != Kind::Rule && ends { if let Some(last) = all.last_mut() { last.end = here.end; } }
         let frames = all.last().map(|p| p.within.clone()).unwrap_or_default();
         let end = adopted(&self.document.paragraphs, nth, &frames, &mut all);

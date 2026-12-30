@@ -105,6 +105,8 @@ mod files;
 mod web;
 #[path = "../write/src/headings.rs"]
 mod headings;
+#[path = "../write/src/refers.rs"]
+mod refers;
 #[path = "../write/src/hypertext.rs"]
 mod hypertext;
 #[path = "../write/src/inline.rs"]
@@ -308,7 +310,7 @@ fn pages_after_changes_are_those_made_anew() {
             let (counts, lists) = (ends::Ends::new(&editor.document), contents::Contents::new(&editor.document).any());
             for nth in nths {
                 let found = desk.with(&editor.document, |desk, set| desk.main.leaf(nth, set, &mut desk.fonts).map(|leaf| said(&leaf.page)));
-                if counts.within && counts.counts || lists { assert_eq!(found.is_some(), nth < wanted.len()); } else { assert_eq!(found.as_ref(), wanted.get(nth).map(|page| &page.0), "seed {seed}, step {step}, page {nth}: {log:?}"); }
+                if counts.within && counts.counts || lists || !refers::paged(&editor.document).is_empty() { assert_eq!(found.is_some(), nth < wanted.len()); } else { assert_eq!(found.as_ref(), wanted.get(nth).map(|page| &page.0), "seed {seed}, step {step}, page {nth}: {log:?}"); }
             }
             assert!(desk.main.complete && desk.main.count() == wanted.len());
             // Now that they are counted the heads and feet are as they stay.

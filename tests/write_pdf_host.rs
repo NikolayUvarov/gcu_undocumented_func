@@ -103,6 +103,8 @@ mod files;
 mod web;
 #[path = "../write/src/headings.rs"]
 mod headings;
+#[path = "../write/src/refers.rs"]
+mod refers;
 #[path = "../write/src/hypertext.rs"]
 mod hypertext;
 #[path = "../write/src/inline.rs"]
@@ -173,9 +175,11 @@ fn words_of(document: &Document, load: printed::Load) -> String {
     let size = |from: &str| paper.size(from);
     let set = pages::Setting::new(document, pages::Sheet::default(), &size);
     let mut out = String::new();
-    for nth in (0..document.paragraphs.len()).filter(|&nth| !pages::flow::unseen(&document.paragraphs[nth]) && ends::of(&document.paragraphs[nth]).is_none() && (!set.is_note(nth) || set.notes.values().any(|note| note.1.contains(&nth)))) {
+    // A note that no words name is on no page.
+    let there = |nth: usize| !set.is_note(nth) || set.notes.values().any(|note| note.1.contains(&nth));
+    for nth in (0..document.paragraphs.len()).filter(|&nth| !pages::flow::unseen(&document.paragraphs[nth]) && ends::of(&document.paragraphs[nth]).is_none() && there(nth)) {
         let mut text = pages::text::Text::new(&set, nth, false, 1 << 19);
-        for (at, count) in core::mem::take(&mut text.counts) { if let pages::Told::Count(count) = count { text.chars[at] = COUNTS[count as usize]; } }
+        for (at, count) in core::mem::take(&mut text.counts) { match count { pages::Told::Count(count) => text.chars[at] = COUNTS[count as usize], pages::Told::Refer(id) if refers::place(document, id).is_some_and(there) => text.chars[at] = COUNTS[0], _ => {} } }
         out.extend(text.chars.iter().filter(|&&c| c != OBJECT));
         out.push('\n');
         // The lines of a list of contents, each with a page's number.
@@ -387,6 +391,8 @@ fn wrong(document: &Document) -> Option<String> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unlike(document))).unwrap_or_else(|why| Some(why.downcast_ref::<String>().cloned().unwrap_or_else(|| "a panic".into())))
 }
 fn unlike(document: &Document) -> Option<String> {
+    // A part of it may have references to what is not in it.
+    let document = &{ let mut document = document.clone(); refers::followed(&mut document); document };
     let cat = |_: &str, most: usize| Some(CAT[..CAT.len().min(most)].to_vec());
     let (out, count, _) = made(document, &cat);
     let mut told = Told::new(out);

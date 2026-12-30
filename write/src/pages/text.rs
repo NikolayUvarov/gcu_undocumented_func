@@ -122,6 +122,12 @@ impl Text {
                     None => { if !text.end { text.counts.push((text.chars.len(), Told::Count(*count))); } text.push("…", at); }
                 },
                 Some(Thing::Nth { is, .. }) => text.push(&crate::series::shown(*is), at),
+                Some(Thing::Refer { by, is, .. }) => {
+                    if look.link == 0 { dress.link = look.object; }
+                    if *by != By::Page || !is.is_empty() { text.push(is, at); }
+                    else if let Some(page) = set.told(Told::Refer(look.object)).filter(|_| text.end) { text.push(&alloc::format!("{page}"), at); }
+                    else { if !text.end { text.counts.push((text.chars.len(), Told::Refer(look.object))); } text.push("…", at); }
+                }
                 Some(Thing::Tag(tag)) => match does(tag) { Some(Does::Break) => text.add(HARD, at), Some(Does::Begins(mark)) => tags |= mark, Some(Does::Ends(mark)) => tags &= !mark, None => {} },
                 Some(Thing::Kept(kept)) if kept.what == "tab" => { text.add('\t', at); if let Some(tab) = text.tabs.last_mut() { tab.told = stops::led(&kept.file); } }
                 // What a page has no place for: shapes, places of comments.

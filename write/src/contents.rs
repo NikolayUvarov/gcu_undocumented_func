@@ -2,6 +2,8 @@
 //! to a level. The lines are made from the headings wherever they are shown, and nothing of them is kept, so they are never old. No
 //! system calls: tested on the host by tests/write_contents.rs.
 use crate::doc::*;
+use crate::refers;
+use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -29,14 +31,9 @@ pub fn levels(paragraph: &Paragraph) -> Option<u8> { match paragraph.kind { Kind
 /// Where one can stand: in the text, a quote or an item.
 pub fn allowed(within: &[Frame]) -> bool { !within.iter().any(|frame| matches!(frame, Frame::Cell(_) | Frame::Note(_) | Frame::End(_))) }
 
-// The words of a heading that its line has: neither the marks of notes nor pictures, nor what was taken out.
+// The words of a heading that its line has.
 fn words(document: &Document, paragraph: &Paragraph) -> String {
-    let mut out = String::new();
-    for (range, look) in paragraph.rich.spans().filter(|(_, look)| !document.gone(look.change)) {
-        match document.get(look.object) { None => {} Some(Thing::Nth { is, .. }) => { out.push_str(&crate::series::shown(*is)); continue; } Some(_) => continue }
-        for c in paragraph.rich.text[range].chars().map(|c| if c == SOFT || c == HARD || c.is_control() { ' ' } else { c }) { if c != ' ' || !out.ends_with(' ') { out.push(c); } }
-    }
-    out.trim().into()
+    refers::said(document, paragraph, 0..paragraph.rich.text.len(), true)
 }
 
 /// The headings of a document that a list can have.
@@ -49,15 +46,29 @@ pub fn heads(document: &Document) -> Vec<Head> {
     }).collect()
 }
 
-/// The lists of a document and what they are made of; no headings are gathered where there is no list.
+/// The level of what is no line of a list: something else whose page a reference says.
+const ASIDE: u8 = 7;
+
+/// The lists of a document and what they are made of; no headings are gathered where there is no list. `named`: by their names the
+/// paragraphs whose pages references say, as they stand among the headings.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Contents { pub places: Vec<usize>, pub heads: Vec<Head> }
+pub struct Contents { pub places: Vec<usize>, pub heads: Vec<Head>, pub named: BTreeMap<String, usize> }
 impl Contents {
     pub fn new(document: &Document) -> Self {
         let places: Vec<usize> = document.paragraphs.iter().enumerate().filter(|(_, p)| levels(p).is_some()).map(|(nth, _)| nth).collect();
-        Self { heads: if places.is_empty() { Vec::new() } else { heads(document) }, places }
+        let mut heads = if places.is_empty() { Vec::new() } else { heads(document) };
+        let mut named = BTreeMap::new();
+        if document.things.iter().any(|thing| matches!(thing, Thing::Refer { by: By::Page, .. })) {
+            let wanted = refers::paged(document);
+            let there: Vec<(String, usize)> = refers::places(document).into_iter().filter(|(name, _)| wanted.contains(name)).map(|(name, nth)| (name.into(), nth)).collect();
+            for (_, nth) in &there { if let Err(at) = heads.binary_search_by_key(nth, |head| head.paragraph) { heads.insert(at, Head { paragraph: *nth, level: ASIDE, number: String::new(), words: words(document, &document.paragraphs[*nth]) }); } }
+            for (name, nth) in there { if let Ok(at) = heads.binary_search_by_key(&nth, |head| head.paragraph) { named.insert(name, at); } }
+        }
+        Self { places, heads, named }
     }
     pub fn any(&self) -> bool { !self.places.is_empty() }
+    /// Whether some pages are to be known.
+    pub fn paged(&self) -> bool { self.any() || !self.named.is_empty() }
     /// Whether lists made of these headings have the same lines.
     pub fn same(&self, other: &Contents) -> bool { self.heads.len() == other.heads.len() && self.heads.iter().zip(&other.heads).all(|(a, b)| a.like(b)) }
     /// The next line of a list from this heading on: which of the headings it is of.
@@ -88,8 +99,8 @@ pub fn sums(heads: &[Head]) -> Sums {
     }
     all
 }
-/// What the headings of a document that was just read are, if it has a list.
-pub fn read(document: &Document) -> Sums { if document.paragraphs.iter().any(|p| levels(p).is_some()) { sums(&heads(document)) } else { Sums::default() } }
+/// What the headings of a document that was just read are, if it has a list, or says on which page something is.
+pub fn read(document: &Document) -> Sums { if document.things.iter().any(|thing| matches!(thing, Thing::Refer { by: By::Page, .. })) || document.paragraphs.iter().any(|p| levels(p).is_some()) { sums(&heads(document)) } else { Sums::default() } }
 
 /// For a file whose tables, notes, heads and feet have no such lists: their titles stay as paragraphs.
 pub fn without(paragraphs: &mut [Paragraph], left: &mut Left) {

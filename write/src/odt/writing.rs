@@ -2,7 +2,7 @@
 //! written anew with the styles they have there. What was written is read again and compared; a block that says something
 //! else then is written with less of the file's own.
 use super::blank::{self, SPACES};
-use super::captions;
+use super::{captions, refers};
 use super::contents::{self, Piece};
 use super::package::packed;
 use super::ends::{defined, homed, homely, parts, unsigned, Plan, SIGN};
@@ -156,7 +156,7 @@ fn counting(document: &Document, when: Option<((u32, u32, u32), u32)>, load: Loa
             match Plan::new(&text, &styled, texts) { Some(plan) => { made = plan.made; (text, plan.told(&styled)) } None => (text, styled) }
         };
         let (styled, missing) = laid(&stood, styled, &paper, &document.paper);
-        let again = reading::parsed(text, &styled, &manifest, &has, Some(&series)).map(|mut again| {
+        let again = reading::parsed(text, &styled, &manifest, &has, Some(&series), Some(&fitted.refers)).map(|mut again| {
             // What only the file needs is none of the document's.
             again.paragraphs.retain(|p| !crate::ends::of(p).is_some_and(|end| made[end.nth()]));
             gather(&mut again);
@@ -206,7 +206,7 @@ fn counting(document: &Document, when: Option<((u32, u32, u32), u32)>, load: Loa
         let there: BTreeSet<usize> = document.paragraphs.iter().filter_map(|p| p.origin.map(|origin| origin.block())).collect();
         for (block, what) in &document.source.fragile { if !raw.contains(block) && there.contains(block) { leave(&mut left, what); } }
     }
-    if ours && captions::outdated(main, &text) { leave(&mut left, REFERRED); }
+    if ours && captions::outdated(main, &text, &fitted.refers) { leave(&mut left, REFERRED); }
     // Where that paragraph is in the document itself, which has its notes elsewhere.
     let lost = lost.map(|at| { let words = fitted.document.paragraphs.get(at).map_or("", |p| p.text()); document.paragraphs.iter().position(|p| p.text() == words).unwrap_or(0) });
     // A part that says what it said keeps its bytes, whatever names it has for the spaces of names.
@@ -369,6 +369,7 @@ impl<'a> Writer<'a> {
         self.out.reserve_exact(self.about(content, groups));
         if !self.known.is_empty() || crate::series::any(&self.of.document) {
             self.known = captions::called(content);
+            for (id, name) in &self.of.document.originals { if matches!(self.of.document.get(*id), Some(Thing::Nth { .. })) { self.known.insert(name.clone()); } }
             for group in groups.iter().filter(|group| group.way == Way::Raw) { self.called.append(&mut captions::called(&content[self.source.blocks[group.block].bytes.clone()])); }
         }
         self.stretch(content, groups, 0, In::Body);
@@ -1177,7 +1178,7 @@ impl<'a> Writer<'a> {
 
     // What the file calls a number: as it did, if no other one is called so.
     fn called(&mut self, of: &str, own: Option<&str>) -> String {
-        if let Some(own) = own.filter(|own| self.ours && !own.is_empty() && !self.called.contains(*own)) { self.called.insert(own.into()); return own.into(); }
+        if let Some(own) = own.filter(|own| !own.is_empty() && !self.called.contains(*own)) { self.called.insert(own.into()); return own.into(); }
         loop {
             let name = format!("ref{of}{}", self.calls);
             self.calls += 1;
@@ -1192,6 +1193,7 @@ impl<'a> Writer<'a> {
             Some(Thing::Kept(kept)) => { self.out.push_str(&kept.file); self.gap |= kept.what != COMMENT && kept.what != CHANGE; return; }
             Some(Thing::Count(count)) => self.out.push_str(match count { Count::Page => "<text:page-number text:select-page=\"current\">1</text:page-number>", Count::Pages => "<text:page-count>1</text:page-count>" }),
             Some(Thing::Nth { of: series, is }) => { let name = self.called(series, raw); self.out.push_str(&captions::sequence(series, &name, &crate::series::shown(*is))); }
+            Some(Thing::Refer { to, by, is }) => { let says = raw.and_then(|raw| raw.split_once('\0')).map_or_else(|| refers::says(to, *by), |(says, _)| says.into()); self.out.push_str(&refers::written(&says, is)); }
             Some(image @ Thing::Image { .. }) => self.picture(image, of.stands.get(&id).copied().unwrap_or_default(), raw),
             Some(Thing::Note(name)) => {
                 match raw {

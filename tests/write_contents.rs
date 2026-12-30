@@ -63,7 +63,7 @@ fn it_has_the_headings_of_the_text() {
     // Without a list nothing is gathered.
     assert_eq!(Contents::new(&files::read(b"# One\n").unwrap().0), Contents::default());
     // The pages of headings that stay are known after a change: before it, after it, and all if there are as many.
-    let made = |words: &[&str]| Contents { places: vec![0], heads: words.iter().enumerate().map(|(nth, words)| contents::Head { paragraph: nth + 1, level: 1, number: String::new(), words: words.to_string() }).collect() };
+    let made = |words: &[&str]| Contents { places: vec![0], named: Default::default(), heads: words.iter().enumerate().map(|(nth, words)| contents::Head { paragraph: nth + 1, level: 1, number: String::new(), words: words.to_string() }).collect() };
     let old = made(&["a", "b", "c", "d"]);
     for (new, pages) in [(vec!["a", "b", "c", "d"], vec![1, 2, 3, 4]), (vec!["a", "x", "c", "d"], vec![1, 2, 3, 4]), (vec!["a", "b", "x", "c", "d"], vec![1, 2, 0, 3, 4]), (vec!["a", "d"], vec![1, 4]), (vec![], vec![])] { assert_eq!(*made(&new).follow(&old, &[1, 2, 3, 4]), pages, "{new:?}"); }
 }

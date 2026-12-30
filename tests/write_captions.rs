@@ -14,7 +14,7 @@ fn told(document: &Document) -> Vec<String> {
     let has = |p: &&Paragraph| p.rich.runs.iter().any(|run| matches!(document.get(run.look.object), Some(Thing::Nth { .. })));
     document.paragraphs.iter().filter(has).map(|p| p.rich.spans().map(|(range, look)| match document.get(look.object) { Some(Thing::Nth { is, .. }) => series::shown(*is), _ => p.rich.text[range].to_string() }).collect()).collect()
 }
-fn body(file: &[u8]) -> String {
+pub fn body(file: &[u8]) -> String {
     let files = Files::open(file, 1 << 26, "broken").unwrap();
     String::from_utf8(files.read("word/document.xml").unwrap().or_else(|| files.read("content.xml").unwrap()).unwrap()).unwrap()
 }
@@ -24,15 +24,15 @@ fn made(document: &Document, format: Format) -> (Vec<u8>, Vec<String>) {
     assert!(written.lost.is_none(), "{:?}", written.left);
     (written.bytes, written.left.iter().map(|(what, _)| what.clone()).collect())
 }
-fn read(file: &[u8]) -> Document { let mut document = files::read(file).unwrap().0; document.source.package = file.to_vec(); document }
+pub fn read(file: &[u8]) -> Document { let mut document = files::read(file).unwrap().0; document.source.package = file.to_vec(); document }
 /// Another text in a file.
-fn with(file: &[u8], change: &dyn Fn(String) -> String) -> Vec<u8> {
+pub fn with(file: &[u8], change: &dyn Fn(String) -> String) -> Vec<u8> {
     let files = Files::open(file, 1 << 26, "broken").unwrap();
     let mut out = crate::deflate::Archive::new(None);
     for entry in files.archive.entries() { let bytes = files.read(entry.name).unwrap().unwrap(); out.file(entry.name, entry.name != "mimetype"); out.write(&if matches!(entry.name, "word/document.xml" | "content.xml") { change(String::from_utf8(bytes).unwrap()).into_bytes() } else { bytes }); }
     out.finish()
 }
-const BOTH: [Format; 2] = [Format::Docx, Format::Odt];
+pub const BOTH: [Format; 2] = [Format::Docx, Format::Odt];
 const THREE: &str = "![a](a.png)\n\n{.caption}\nFigure [#]{.number of=\"Figure\"}. One\n\n![b](b.png)\n\n{.caption}\nFigure [#]{.number of=\"Figure\"}. Two\n\n{.caption}\nTable [#]{.number of=\"Table\"}. All\n\n| a | b |\n| --- | --- |\n| c | d |\n\nSee [#]{.number of=\"Figure\"} of them.\n";
 
 #[test]
@@ -262,11 +262,11 @@ fn what_names_a_caption_is_told_of() {
             let from = text[..at].rfind("<w:p>").unwrap();
             let from = from + text[from..].find("</w:pPr>").unwrap() + 8;
             let to = at + text[at..].find("</w:p>").unwrap();
-            [&text[..from], "<w:bookmarkStart w:id=\"7\" w:name=\"_Ref1\"/>", &text[from..to], "<w:bookmarkEnd w:id=\"7\"/>", &text[to..text.find("<w:sectPr").unwrap()], "<w:p><w:r><w:t xml:space=\"preserve\">See </w:t></w:r><w:fldSimple w:instr=\" REF _Ref1 \\h \"><w:r><w:t>Figure 1</w:t></w:r></w:fldSimple></w:p>", &text[text.find("<w:sectPr").unwrap()..]].concat()
+            [&text[..from], "<w:bookmarkStart w:id=\"7\" w:name=\"_Ref1\"/>", &text[from..to], "<w:bookmarkEnd w:id=\"7\"/>", &text[to..text.find("<w:sectPr").unwrap()], "<w:p><w:r><w:t xml:space=\"preserve\">See </w:t></w:r><w:fldSimple w:instr=\" REF _Ref1 \\p \\h \"><w:r><w:t>Figure 1</w:t></w:r></w:fldSimple></w:p>", &text[text.find("<w:sectPr").unwrap()..]].concat()
         } else {
             let at = text.find("text:ref-name=\"").unwrap() + 15;
             let name = &text[at..at + text[at..].find('"').unwrap()];
-            text.replacen("</office:text>", &format!("<text:p>See <text:sequence-ref text:reference-format=\"value\" text:ref-name=\"{name}\">1</text:sequence-ref></text:p></office:text>"), 1)
+            text.replacen("</office:text>", &format!("<text:p>See <text:sequence-ref text:reference-format=\"number\" text:ref-name=\"{name}\">1</text:sequence-ref></text:p></office:text>"), 1)
         });
         let document = read(&named);
         assert_eq!(told(&document).len(), 4);

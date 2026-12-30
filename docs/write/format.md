@@ -52,6 +52,8 @@ plain text, so a file of somebody else's is never read otherwise than its author
 | A list of contents | `{.contents levels=3}` before the paragraph that is its title (below) |
 | A caption of a picture or a table | `{.caption}` before the paragraph (below) |
 | A number that counts its series | `[#]{.number of="Figure"}` (below) |
+| A name that references lead to | `{#bridge}` before a heading or a caption, the first thing in the braces (below) |
+| A reference | `[#]{.reference to="bridge" by=page}` (below) |
 | A picture's width | `![words](file){width=50%}`, of the text's width |
 | Where a picture stands | `![words](file){align=left}` or `right`: at that edge of the text, with the words beside it; without it among the words ([pages.md](pages.md), section 4) |
 | A table whose cells hold blocks, or are merged | lines beginning with `:::` (below) |
@@ -85,6 +87,7 @@ Below the second.
 ```
 
 A line of braces that holds anything else is text, and so is one with no block on the very next line.
+In an item with a box the braces come first, and the box stands before the words, on the line after them.
 
 **Comments** (258-APP-0346) have the signs that Pandoc has for them, so it makes comments of a `.docx` file from ours and back
 (`--track-changes=all`). `write` adds two that Pandoc reads and does not use:
@@ -250,6 +253,32 @@ Figure [#]{.number of="Figure"}. The bridge from the south
 - **A series** has a name of up to 40 letters, digits, `_` and points, a letter first. Large and small letters are the same. It need not be the word before the number.
 - A number may stand in any words, in a heading as well. In a note, a head or a foot it is the last one of the text before it, and is not counted.
 - One that is recorded as taken out has the number it would have, and is not counted. One without a name, or with another sign in it, is the words it is.
+
+**References** (000-APP-0377) say in the text what a heading or a caption elsewhere is: its number, its words, or its page. The paragraph has a name for that, and the reference names it:
+
+```markdown
+{#bridge .caption}
+Figure [#]{.number of="Figure"}. The bridge from the south
+
+The bridge ([#]{.reference to="bridge" by=number}, page [#]{.reference to="bridge" by=page}) is closed.
+```
+
+| `by=` | Of a heading | Of a caption |
+|---|---|---|
+| `number`, also where nothing is said | its number as it is shown, without a point at the end: `Chapter 1`, `1.1` | its words up to the number: `Figure 1` |
+| `digits` | nothing | the number alone: `1` |
+| `words` | its words | all of them: `Figure 1. The bridge from the south` |
+| `rest` | nothing | those after the number and the sign that parts them: `The bridge from the south` |
+| `page` | the page it begins on | the same |
+
+- **What one says is not in the file.** It is made wherever the document is shown, after each step, so none is ever old. Another program shows `#`.
+- **The page** is told on the pages, in a PDF, and in `.docx` and `.odt` files. The text view has no pages and says `[page]`. A web page is without such references, as it is without the numbers of pages.
+- **One that leads nowhere,** or asks for what the paragraph has not (the number of a heading that is not counted), says `??`.
+- **A name** has up to 64 letters, digits and `_`, `-`, `.`, `:`, one of the first three first. If two paragraphs have the same, the first is meant. `write` gives names itself (`ref-1`) and never shows them.
+- **A copy of a paragraph** gets a name of its own if a reference that is copied with it leads to it, and that one leads to the copy then. Else it has none, and all go on leading to the paragraph that was there.
+- It may stand before any paragraph with braces. `words` and `page` of a paragraph that is neither a heading nor a caption are what a `.docx` or `.odt` file may ask for.
+- A heading's words may have references in them. What such a one says of another's words is left out where the heading is referred to, so that nothing goes round in a circle.
+- What it says looks as the reference does. In what is copied as plain text it is words.
 
 **Tab stops of a paragraph** (258-APP-0361) say where the words behind its tabs stand. They are in the braces before it too:
 

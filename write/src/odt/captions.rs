@@ -1,5 +1,6 @@
 //! The numbers of captions in an `.odt` file: `<text:sequence>` (258-APP-0372).
 use crate::office::captions::{right, Nth, Series};
+use crate::office::refers::Known;
 use crate::office::xml::{escaped, find, first, past, spaced};
 use alloc::collections::BTreeSet;
 use alloc::format;
@@ -83,12 +84,12 @@ pub fn numbered(mut text: String, series: &Series) -> String {
     spaced(text, &[("ooow", "http://openoffice.org/2004/writer")])
 }
 
-/// Whether a caption that the text refers to has another number now than it had, or is gone.
-pub fn outdated(was: &str, is: &str) -> bool {
+/// Whether a caption that the text refers to has another number now than it had, or is gone; `ours`: the references that say what is there.
+pub fn outdated(was: &str, is: &str, ours: &Known) -> bool {
     if was == is { return false; }
     let name = |tag: &str| tag.split_once(" text:ref-name=\"").and_then(|(_, rest)| rest.split('"').next()).map(String::from);
     let tags = |text: &str, what: &str| -> Vec<(String, String)> { text.match_indices(what).filter_map(|(at, _)| { let (tag, rest) = text[at..].split_once('>')?; Some((name(tag)?, rest.split('<').next()?.into())) }).collect() };
-    let names: BTreeSet<String> = tags(is, "<text:sequence-ref ").into_iter().map(|(name, _)| name).collect();
+    let names: BTreeSet<String> = is.match_indices("<text:sequence-ref ").map(|(at, _)| &is[at..]).filter(|one| !super::refers::form(one).is_some_and(|one| ours.contains(&one))).filter_map(|one| name(one.split_once('>')?.0)).collect();
     if names.is_empty() { return false; }
     let said = |text: &str| -> BTreeSet<(String, String)> { tags(text, "<text:sequence ").into_iter().filter(|(name, _)| names.contains(name)).collect() };
     said(was) != said(is)

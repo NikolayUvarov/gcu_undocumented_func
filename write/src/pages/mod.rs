@@ -129,10 +129,10 @@ pub struct Known { pub numbers: Rc<Numbers>, pub notes: Rc<Notes>, pub hyphens: 
 #[derive(Clone)]
 pub struct Setting<'a> { pub document: &'a Document, pub sheet: Sheet, pub size: Size<'a>, pub numbers: Rc<Numbers>, pub notes: Rc<Notes>, pub hyphens: Rc<Hyphens>, pub hands: Rc<Hands>, pub ends: Rc<Ends>, pub contents: Rc<Contents>, pub leads: Rc<[usize]>, pub rooms: Rooms, pub shows: Shows }
 
-/// A number among the words that only the pages tell: one that is counted of them, or the page of a heading, by its place among those
-/// of `Contents`.
+/// A number among the words that only the pages tell: one that is counted of them, the page of a heading, by its place among those
+/// of `Contents`, or that of what a reference leads to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Told { Count(Count), Head(usize) }
+pub enum Told { Count(Count), Head(usize), Refer(Id) }
 
 impl Known {
     pub fn new(document: &Document) -> Self { Self { numbers: Rc::new(Numbers::new(document)), notes: Rc::new(notes(document)), hyphens: Rc::new(Hyphens::new()), hands: Rc::new(hands(document, Hands::default())), ends: Rc::new(Ends::new(document)), contents: Rc::new(Contents::new(document)), leads: Rc::new([]), rooms: Rooms::default() } }
@@ -181,7 +181,8 @@ impl<'a> Setting<'a> {
     pub fn high(&self) -> i32 { self.rooms.high(&self.sheet, &self.ends) }
 
     /// A number that the pages tell, if it is known.
-    pub fn told(&self, what: Told) -> Option<usize> { match what { Told::Count(count) => self.shows.of(count), Told::Head(nth) => self.leads.get(nth).copied().filter(|&page| page > 0) } }
+    pub fn told(&self, what: Told) -> Option<usize> { match what { Told::Count(count) => self.shows.of(count), Told::Head(nth) => self.led(nth), Told::Refer(id) => match self.document.get(id) { Some(Thing::Refer { to, .. }) => self.led(*self.contents.named.get(to)?), _ => None } } }
+    fn led(&self, head: usize) -> Option<usize> { self.leads.get(head).copied().filter(|&page| page > 0) }
 
     /// Whether a paragraph is a part of a note.
     pub fn is_note(&self, nth: usize) -> bool { matches!(self.document.paragraphs[nth].within.first(), Some(Frame::Note(_))) }

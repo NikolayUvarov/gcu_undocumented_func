@@ -1,6 +1,6 @@
 //! A `.docx` file's text read (258-APP-0342). What a document here has no place for is kept as the file has it, or is told of
 //! the block it stands in: that block stays as it is while nobody changes it.
-use super::{captions, contents};
+use super::{captions, contents, refers};
 use super::fields::{stretch, Fields, Place};
 use super::package::{Stretches, PARTS};
 use super::styles::{inside, Dress, Words};
@@ -11,6 +11,7 @@ use crate::comments::COMMENT;
 use crate::doc::*;
 use crate::ends::ENDS;
 use crate::office::captions::{differing, lacking, taken, Series, OTHERS};
+use crate::office::refers::Field;
 use crate::office::xml::{children, find, first, past};
 use crate::office::{beginning, boxed, ending, narrowed, spaced, without};
 use crate::paper::Paper;
@@ -801,6 +802,16 @@ impl<'a> Reader<'a> {
                 self.count(nth, &self.text[bytes], "", pen);
                 return Ok(());
             }
+            b"w:fldSimple" if !tag.empty => {
+                let says = owned(&tag, "instr");
+                let bytes = self.skip(tag)?;
+                let raw = &self.text[bytes];
+                match self.refers(&says, inside(raw)) {
+                    Some(one) => self.refer(one, raw, "", pen),
+                    None => { let words = plain(raw, usize::MAX); let stands = if words.is_empty() { Stands::Mark } else { Stands::Words }; self.object("field", words, raw, stands, pen); }
+                }
+                return Ok(());
+            }
             b"w:proofErr" => { self.skip(tag)?; return Ok(()); }
             name if comments(name) && !self.around.comments.contains(&owned(&tag, "id")) => { self.skip(tag)?; return Ok(()); }
             // It stands in no run, where Word would not put it.
@@ -1000,6 +1011,12 @@ impl<'a> Reader<'a> {
                 self.count(nth, &self.text[gives.at.end..ends.at.start], &self.text[begins.face.clone()], pen);
                 Ok(Some(ends))
             }
+            (Some(gives), Some(ends)) if field.whole() && self.refers(&field.says, &self.text[gives.at.end..ends.at.start]).is_some() => {
+                let given = &self.text[gives.at.end..ends.at.start];
+                let Some(one) = self.refers(&field.says, given) else { return Ok(None) };
+                self.refer(one, given, &self.text[begins.face.clone()], pen);
+                Ok(Some(ends))
+            }
             (gives, Some(ends)) if field.whole() => {
                 let file = stretch(self.text, &begins, &ends);
                 let words = gives.map_or(String::new(), |gives| { let given = &self.text[gives.at.end..ends.at.start]; if self.document.gone(pen.change) { plain(&undeleted(given), usize::MAX) } else { plain(given, usize::MAX) } });
@@ -1014,11 +1031,23 @@ impl<'a> Reader<'a> {
     // The number that a field gives, if its series is counted.
     fn nth(&self, says: &str) -> Option<Thing> { captions::series(says).filter(|(name, usual)| *usual && self.part == 0 && self.series.contains(&name.to_lowercase())).map(|(of, _)| Thing::Nth { of, is: 0 }) }
     // The number of the page, or how many there are, or that of a caption: it looks as what the field gives does, or as the field does.
-    fn count(&mut self, count: Thing, given: &'a str, own: &str, pen: &Pen) {
+    fn count(&mut self, count: Thing, given: &'a str, own: &str, pen: &Pen) -> Id {
         let face = find(given, "w:r").map(|run| find(&given[run.whole.clone()], "w:rPr").map_or("", |face| &given[run.whole.start..][face.inside]));
         let (look, _) = self.looked(face.unwrap_or(own), pen);
         let object = self.document.thing(count);
         self.push(OBJECT.encode_utf8(&mut [0; 4]), Look { object, ..look });
+        object
+    }
+    // The reference that a field is, if it is one here; `given`: the words it has.
+    fn refers(&self, says: &str, given: &str) -> Option<Field> {
+        let (to, by) = refers::form(says)?;
+        let one = Field { to, by, says: says.into(), words: refers::words(given)? };
+        self.around.refers.as_ref().is_none_or(|known| known.contains(&(one.to.clone(), one.by))).then_some(one)
+    }
+    fn refer(&mut self, one: Field, given: &'a str, own: &str, pen: &Pen) {
+        let kept = one.kept();
+        let object = self.count(one.thing(), given, own, pen);
+        self.document.originals.insert(object, kept);
     }
 
     // The sign of a note.

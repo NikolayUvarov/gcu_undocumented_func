@@ -51,10 +51,13 @@ pub fn bodied(paragraphs: &mut Vec<Paragraph>) {
 /// The last paragraph of the text itself.
 pub fn last(paragraphs: &[Paragraph]) -> usize { paragraphs.iter().rposition(|p| of(p).is_none()).unwrap_or(0) }
 
+// What only pages tell.
+fn paged(document: &Document, id: Id) -> bool { matches!(document.get(id), Some(Thing::Count(_) | Thing::Refer { by: By::Page, .. })) }
+
 /// The document without its heads and feet and without what is counted of pages, for what has no place for them; none if it
 /// has none of these.
 pub fn without(document: &Document, left: &mut Left) -> Option<Document> {
-    let counts = |p: &Paragraph| p.rich.runs.iter().any(|run| matches!(document.get(run.look.object), Some(Thing::Count(_))));
+    let counts = |p: &Paragraph| p.rich.runs.iter().any(|run| paged(document, run.look.object));
     let (ends, numbers) = (document.paragraphs.iter().any(|p| of(p).is_some()), document.paragraphs.iter().any(|p| of(p).is_none() && counts(p)));
     if ends { leave(left, "the heads and feet of pages"); }
     if numbers { leave(left, "the numbers of pages among the words"); }
@@ -64,7 +67,7 @@ pub fn without(document: &Document, left: &mut Left) -> Option<Document> {
     for paragraph in &mut other.paragraphs {
         if !counts(paragraph) { continue; }
         let mut rich = Rich::default();
-        for (range, look) in paragraph.rich.spans() { if !matches!(document.get(look.object), Some(Thing::Count(_))) { rich.push(&paragraph.rich.text[range], look); } }
+        for (range, look) in paragraph.rich.spans() { if !paged(document, look.object) { rich.push(&paragraph.rich.text[range], look); } }
         (paragraph.rich, paragraph.origin) = (rich, None);
     }
     bodied(&mut other.paragraphs);

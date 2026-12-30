@@ -20,7 +20,7 @@ impl Page {
     /// The headings that begin on it, by their places among those that lists of contents have.
     pub fn heads(&self, set: &Setting) -> Vec<usize> {
         let mut all = Vec::new();
-        if set.contents.any() { for (_, piece) in &self.pieces[self.again..] { headed(set, piece, &mut all); } }
+        if set.contents.paged() { for (_, piece) in self.pieces[self.again..].iter().chain(&self.notes) { headed(set, piece, &mut all); } }
         all
     }
 }

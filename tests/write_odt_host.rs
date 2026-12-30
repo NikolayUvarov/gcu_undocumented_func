@@ -86,6 +86,8 @@ mod files;
 mod web;
 #[path = "../write/src/headings.rs"]
 mod headings;
+#[path = "../write/src/refers.rs"]
+mod refers;
 #[path = "../write/src/hypertext.rs"]
 mod hypertext;
 #[path = "../write/src/inline.rs"]
@@ -719,8 +721,8 @@ fn comments_of_dice_come_back() {
         comments::storied(&mut document, |_| false);
         let written = odt::write(&document, None, NONE, NOWHERE).unwrap();
         let again = odt::read(&written.bytes).unwrap();
-        // Notes without a sign are left out, a second sign becomes a number, and that is told.
-        if written.left.iter().any(|(what, _)| what.contains("note")) { continue; }
+        // Notes without a sign are left out, a second sign becomes a number, and references may become words, and that is told.
+        if written.left.iter().any(|(what, _)| what.contains("note") || what.starts_with("references")) { continue; }
         // The numbers of captions are digits in notes, heads and feet.
         series::without(&mut document);
         // Without the signs of things and spaces, of which not all have a place there.

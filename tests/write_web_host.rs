@@ -85,6 +85,8 @@ mod editing;
 mod files;
 #[path = "../write/src/headings.rs"]
 mod headings;
+#[path = "../write/src/refers.rs"]
+mod refers;
 #[path = "../write/src/hypertext.rs"]
 mod hypertext;
 #[path = "../write/src/inline.rs"]
@@ -183,7 +185,7 @@ fn shown(document: &Document) -> Document {
     let beside = |nth: usize, other: Option<&Paragraph>| other.is_some_and(|other| other.within.len() == all[nth].within.len() && shared(&other.within, &all[nth].within) == other.within.len());
     let near = |nth: usize, body: bool| [nth.checked_sub(1), Some(nth + 1)].into_iter().flatten().any(|other| beside(nth, all.get(other).filter(|p| !body || p.kind == Kind::Body)));
     let deeper = |nth: usize| [nth.checked_sub(1), Some(nth + 1)].into_iter().flatten().any(|other| all.get(other).is_some_and(|p| shared(&p.within, &all[nth].within) == all[nth].within.len()));
-    let loose: std::collections::BTreeSet<Id> = (0..all.len()).filter_map(|nth| match all[nth].within.last() { Some(Frame::Item(item)) if all[nth].kind == Kind::Body && all[nth].align == Align::Own && !all[nth].page && (item.loose || near(nth, true) || all[nth].text().is_empty()) && (!all[nth].text().is_empty() || deeper(nth)) => Some(item.list), _ => None }).collect();
+    let loose: std::collections::BTreeSet<Id> = (0..all.len()).filter_map(|nth| match all[nth].within.last() { Some(Frame::Item(item)) if all[nth].kind == Kind::Body && all[nth].align == Align::Own && !all[nth].page && all[nth].name.is_empty() && crate::styles::allowed(&all[nth], all[nth].own) == Default::default() && all[nth].stops.is_none() && (item.loose || near(nth, true) || all[nth].text().is_empty()) && (!all[nth].text().is_empty() || deeper(nth)) => Some(item.list), _ => None }).collect();
     for frame in document.paragraphs.iter_mut().flat_map(|p| &mut p.within) { if let Frame::Item(item) = frame { item.loose = loose.contains(&item.list); } }
     document
 }

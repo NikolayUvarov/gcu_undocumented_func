@@ -544,7 +544,7 @@ pub fn read(text: &str) -> Result<Document, String> {
     crate::comments::from_markdown(&mut document);
     crate::changes::from_markdown(&mut document);
     crate::tables::narrowed(&mut document, &BTreeMap::new());
-    crate::series::renumbered(&mut document);
+    crate::refers::followed(&mut document);
     // Only now it is known which have no words.
     for paragraph in &mut document.paragraphs { paragraph.own = allowed(paragraph, paragraph.own); if !stops::takes(paragraph) { paragraph.stops = None; } }
     document.source.definitions = reader.definitions.iter().zip(&reader.lines).map(|((name, to, title, line), lines)| Definition { name: name.clone(), to: to.clone(), title: title.clone(), bytes: starts[line - 1]..starts[(line - 1 + lines).min(starts.len() - 1)] }).collect();
@@ -600,7 +600,7 @@ impl<'a, 'b> Flat<'a, 'b> {
         let kind = if kind != Kind::Body { kind } else if attributes.contents > 0 && crate::contents::allowed(&self.within) { Kind::Contents(attributes.contents) } else if attributes.title { Kind::Title } else if attributes.caption { Kind::Caption } else { kind };
         // The size of an empty one is said as that of words is.
         let own = Says { size: attributes.size, ..attributes.own };
-        self.document.paragraphs.push(Paragraph { kind, rich, within: self.within.clone(), align: attributes.align, page: attributes.page, own, stops: attributes.stops.clone(), info, ..Paragraph::default() });
+        self.document.paragraphs.push(Paragraph { kind, rich, within: self.within.clone(), align: attributes.align, page: attributes.page, own, stops: attributes.stops.clone(), info, name: attributes.name.clone().into(), ..Paragraph::default() });
     }
 
     fn inside(&mut self, frame: Frame, children: &[usize]) {
@@ -653,7 +653,7 @@ impl<'a, 'b> Flat<'a, 'b> {
                 let list = self.document.number();
                 for &child in children {
                     let item = self.document.number();
-                    let ticked = self.nodes[child].children.first().map(|&first| &self.nodes[first]).filter(|first| first.is == Is::Paragraph && first.attributes == Attributes::default()).and_then(|first| ticked(&first.text));
+                    let ticked = self.nodes[child].children.first().map(|&first| &self.nodes[first]).filter(|first| first.is == Is::Paragraph).and_then(|first| ticked(&first.text));
                     if ticked.is_some() { self.skip = 4; }
                     self.inside(Frame::Item(Item { list, item, from: marker.from, loose, ticked }), &self.nodes[child].children);
                 }

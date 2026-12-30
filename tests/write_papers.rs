@@ -369,7 +369,7 @@ fn any_paper_goes_through_every_file() {
             let fitted = crate::office::fitted(&editor.document, format);
             let mut wanted = fitted.wanted();
             for (&id, &stands) in &fitted.stands { if let Some(Thing::Image { width, align, .. }) = wanted.things.get_mut(id as usize - 1) { (*width, *align) = stands; } }
-            if let Some(at) = wanted.differs(&last) { panic!("seed {seed} {format:?} at {at}, {:?} {:?}: {} / {}", written.lost, written.left, random::said(&editor.document, at), random::said(&last, at)); }
+            if let Some(at) = random::unnamed(wanted).differs(&random::unnamed(last.clone())) { panic!("seed {seed} {format:?} at {at}, {:?} {:?}: {} / {}", written.lost, written.left, random::said(&editor.document, at), random::said(&last, at)); }
         }
         assert_eq!(web::read(&hypertext::page(&document, "a", &|from| from.into()).text).unwrap().paper, paper, "seed {seed}");
     }

@@ -21,6 +21,7 @@ use crate::kept::Keeping;
 use crate::paged::{Held, Size, CELL};
 use crate::paper::{millimetres, number, numbers, Paper, NAMED};
 use crate::pictures::{carried, led, Album, Part, Pictures};
+use crate::refers::{self, Target};
 use crate::review::{Saying, Talk, Talks, REVIEW};
 use crate::settings::Settings;
 use crate::spelling::Spelling;
@@ -59,14 +60,14 @@ pub struct File { pub path: String, pub format: Format, pub read_only: bool, /**
 const TITLES: [&str; 8] = ["File", "Edit", "Insert", "Words", "Paragraph", "Table", "View", "Review"];
 const FILE: [&str; 8] = ["New  Ctrl+N", "Open  F3", "Save  F4", "Save as  Shift+F4", "A copy as a web page", "A copy as PDF", "Not saved last time", "Quit  F10"];
 const EDIT: [&str; 15] = ["Undo  Ctrl+U", "Redo  Ctrl+Y", "Cut  Ctrl+X", "Copy  Ctrl+C", "Paste  Ctrl+V", "Paste the words only", "Copy as Markdown", "Paste as Markdown", "Select all  Ctrl+A", "Find  F7", "Find next  Shift+F7", "Find before  Alt+F7", "Replace  Ctrl+F7", "Count words", "Check the spelling  Shift+F1"];
-const INSERT: [&str; 15] = ["Link  F8", "Picture  Shift+F8", "Table", "Footnote  Alt+N", "Line across the page", "New page  Ctrl+Enter", "Line end  Shift+Enter", "A tab  Ctrl+Tab", "Head of the pages", "Foot of the pages", "The page's number", "How many pages there are", "Heads and feet: which pages, where", "List of contents", "Caption with a number"];
+const INSERT: [&str; 16] = ["Link  F8", "Picture  Shift+F8", "Table", "Footnote  Alt+N", "Line across the page", "New page  Ctrl+Enter", "Line end  Shift+Enter", "A tab  Ctrl+Tab", "Head of the pages", "Foot of the pages", "The page's number", "How many pages there are", "Heads and feet: which pages, where", "List of contents", "Caption with a number", "Reference to a heading or a caption"];
 const WORDS: [&str; 12] = ["Bold  Ctrl+B", "Italic  Ctrl+I", "Underlined  Alt+U", "Struck  Alt+S", "Code  Alt+C", "Raised", "Lowered", "Colours and letters", "All looks  F2", "Larger  Alt+.", "Smaller  Alt+,", "Plain again  Ctrl+Space"];
 const PARAGRAPH: [&str; 21] = ["Kind  F6", "List with bullets  Ctrl+L", "Numbered list  Alt+L", "List with boxes  Alt+B", "Tick the box  Alt+X", "Quote  Alt+Q", "Under the item before  Tab", "Out again  Shift+Tab", "As the page has it", "Left", "Middle", "Right", "From edge to edge", "Room, lines, indents  Shift+F6", "Farther in  Alt+I", "Less far in  Alt+O", "Tab stops", "Begins a page", "What the code is in", "Numbers of headings", "How each kind looks  Shift+F2"];
 const TABLE: [&str; 16] = ["New table", "Row above", "Row below", "Column before", "Column after", "Take rows out", "Take columns out", "Take the table out", "Join the cells selected", "Part the cell again", "A head or none", "Column: left", "Column: middle", "Column: right", "Column: as usual", "Widths, where it stands  Alt+T"];
 const VIEW: [&str; 16] = ["Headings  F5", "Follow the link or note  F11", "Pages / text  Ctrl+P", "Pages larger  Ctrl +", "Pages smaller  Ctrl -", "Pages: the text's width", "Pages: the sheet's width", "Pages: a whole sheet", "Paper / night", "Text: narrow / whole width", "Unknown words: marked / not", "Not saved: kept / not kept", "Keys  F1", "About this place", "The paper and its margins", "Ruler: shown / hidden"];
 const ITEMS: [&[&str]; 8] = [&FILE, &EDIT, &INSERT, &WORDS, &PARAGRAPH, &TABLE, &VIEW, &REVIEW];
 const KEYS: KeyBars<'static> = KeyBars { plain: ["Help", "Looks", "Open", "Save", "Heads", "Kind", "Find", "Link", "Menu", "Quit"], shift: ["Spelling", "Styles", "", "Save as", "Comment", "Room", "Next", "Picture", "", ""], ctrl: ["", "", "", "", "Pages", "", "Replace", "", "", ""], alt: ["", "", "", "", "", "", "Before", "", "", ""] };
-const HELP: [&str; 36] = [
+const HELP: [&str; 37] = [
     "Type as on paper. Enter: a new paragraph. Shift+Enter: a new line in the same one",
     "At the beginning of a line and a space after: # to ###### a heading, - or * a",
     "list, 1. a numbered one, [ ] a box, > a quote. Enter in an empty item ends the list",
@@ -95,6 +96,7 @@ const HELP: [&str; 36] = [
     "A picture on its page is taken by a press and made larger by its corners",
     "F9, Insert: heads and feet of the pages, and their numbers. A press leads into one",
     "F9, Insert: a list of contents, always as the headings are. Ctrl and a press: to one",
+    "F9, Insert: a caption with a number, and a reference to it, a heading or its page",
     "The ruler: margins, indents, stops, columns are moved; a press asks for numbers, or",
     "sets a stop where there is nothing. One that is drawn off the ruler is gone",
     "The mouse: a press puts the cursor, a drag selects, one more press on the same",
@@ -123,8 +125,8 @@ const ALIGNS: [Align; 5] = [Align::Own, Align::Left, Align::Centre, Align::Right
 const EDGES: [(&str, Align); 3] = [("Among the words", Align::Own), ("At the left, words beside it", Align::Left), ("At the right, words beside it", Align::Right)];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Asked { SaveAs, WebPage, Paper, /** The size of the sheet and its margins (258-APP-0354). */ Sheet, /** Which pages have heads and feet of their own, and where these stand (258-APP-0362). */ Ends, /** Which headings a list of contents has (258-APP-0366). */ Contents, /** A caption with a number (258-APP-0372). */ Caption, Link, Image, Table, Looks, /** How all of a kind look (258-APP-0355). */ Style(usize), /** The numbers of headings (000-APP-0376). */ Numbers, /** The room, lines and indents of single paragraphs (258-APP-0358). */ Stand, /** Where tabs lead to (258-APP-0361). */ Stops, /** The widths of a table's columns (258-APP-0359). */ Spread, Info, Find, Replace, /** What a comment says (258-APP-0346). */ Words(Saying), /** Who makes the changes that are recorded (258-APP-0348). */ Name }
-pub(crate) enum Dialog { Help, Form(Asked, Form), /** A word that is in no dictionary (258-APP-0345). */ Spelling(Misspelt, Going), Kinds(ListState), /** The kinds, and how each looks (258-APP-0355). */ Styles(ListState), /** All that is said in a comment, and all comments (258-APP-0346). */ Talk(Talk), Comments(Vec<(Id, Place, String)>, ListState), /** The headings that hold what was typed. */ Heads(Vec<(u8, String, usize)>, ListState), Choose(Chooser),
+pub(crate) enum Asked { SaveAs, WebPage, Paper, /** The size of the sheet and its margins (258-APP-0354). */ Sheet, /** Which pages have heads and feet of their own, and where these stand (258-APP-0362). */ Ends, /** Which headings a list of contents has (258-APP-0366). */ Contents, /** A caption with a number (258-APP-0372). */ Caption, /** What a reference to this paragraph says (000-APP-0377). */ Reference(usize), Link, Image, Table, Looks, /** How all of a kind look (258-APP-0355). */ Style(usize), /** The numbers of headings (000-APP-0376). */ Numbers, /** The room, lines and indents of single paragraphs (258-APP-0358). */ Stand, /** Where tabs lead to (258-APP-0361). */ Stops, /** The widths of a table's columns (258-APP-0359). */ Spread, Info, Find, Replace, /** What a comment says (258-APP-0346). */ Words(Saying), /** Who makes the changes that are recorded (258-APP-0348). */ Name }
+pub(crate) enum Dialog { Help, Form(Asked, Form), /** A word that is in no dictionary (258-APP-0345). */ Spelling(Misspelt, Going), Kinds(ListState), /** The kinds, and how each looks (258-APP-0355). */ Styles(ListState), /** All that is said in a comment, and all comments (258-APP-0346). */ Talk(Talk), Comments(Vec<(Id, Place, String)>, ListState), /** The headings that hold what was typed. */ Heads(Vec<(u8, String, usize)>, ListState), /** What a reference can lead to (000-APP-0377). */ Targets(Vec<Target>, ListState), Choose(Chooser),
     /** What was not saved, and the button chosen; all there is of it (258-APP-0340). */ Kept(Offer, usize), NotSaved(Vec<Offer>, ListState), /** Another program changed this file since. */ Changed(String, usize),
     /** The document has changed: save it, not, or stay. */ Unsaved(usize), /** This path is there already. */ Over(String, usize), /** This paragraph is not in the file as it is here. */ Lost(String, bool, usize, usize), /** What the file has no place for. */ Left(String, bool, Left, usize), /** A few lines to be read. */ Told(&'static str, Vec<String>) }
 
@@ -298,6 +300,7 @@ impl Screen {
         if let Some(font) = look.font { all.push(FONTS[font as usize].1.to_lowercase()); }
         if let Some(size) = look.size { all.push(format!("{} pt", points(size))); }
         if let Some((id, ..)) = self.editor.link() { if let Some(Thing::Link { to, .. }) = self.editor.document.get(id) { all.push(if log { String::from("link") } else { format!("link to {}", single(to)) }); } }
+        if let Some(id) = self.editor.reference() { if let Some(Thing::Refer { by, .. }) = self.editor.document.get(id) { all.push(format!("reference {}", refers::WAYS[*by as usize].3)); } }
         if let Some((_, id)) = self.editor.image() { if let Some(Thing::Image { from, width, align, .. }) = self.editor.document.get(id) { all.push(format!("picture {}{}{}", single(from), if *width > 0 { format!(" of {width}%") } else { String::new() }, match align { Align::Left => " at the left", Align::Right => " at the right", _ => "" })); } }
         if let Some(kept) = self.kept_here() { all.push(if log || kept.words.is_empty() { kept.what.clone() } else { format!("{}: {}", kept.what, single(&kept.words)) }); }
         if !log { all.extend(self.change_in_words()); all.extend(self.talk_here()); }
@@ -329,7 +332,7 @@ impl Screen {
         if changed > 0 { out += &format!(" STYLES={changed}"); }
         if !self.file.path.is_empty() { out += &format!(" FILE={}", self.file.path); }
         if self.menu.open { out += &format!(" MENU={}", ITEMS[self.menu.menu][self.menu.item]); }
-        if let Some(dialog) = &self.dialog { out += match dialog { Dialog::Help => " DIALOG=HELP", Dialog::Form(Asked::SaveAs, _) => " DIALOG=SAVEAS", Dialog::Form(..) => " DIALOG=FORM", Dialog::Kinds(_) => " DIALOG=KINDS", Dialog::Styles(_) => " DIALOG=STYLES", Dialog::Heads(..) => " DIALOG=HEADINGS", Dialog::Talk(_) => " DIALOG=COMMENT", Dialog::Comments(..) => " DIALOG=COMMENTS", Dialog::Choose(_) => " DIALOG=OPEN", Dialog::Unsaved(_) => " DIALOG=UNSAVED", Dialog::Over(..) => " DIALOG=OVERWRITE", Dialog::Lost(..) => " DIALOG=LOST", Dialog::Left(..) => " DIALOG=LEFT", Dialog::Told(..) => " DIALOG=TOLD", Dialog::Kept(..) => " DIALOG=KEPT", Dialog::NotSaved(..) => " DIALOG=NOTSAVED", Dialog::Changed(..) => " DIALOG=CHANGED", Dialog::Spelling(..) => " DIALOG=SPELLING" }; }
+        if let Some(dialog) = &self.dialog { out += match dialog { Dialog::Help => " DIALOG=HELP", Dialog::Form(Asked::SaveAs, _) => " DIALOG=SAVEAS", Dialog::Form(..) => " DIALOG=FORM", Dialog::Kinds(_) => " DIALOG=KINDS", Dialog::Styles(_) => " DIALOG=STYLES", Dialog::Heads(..) => " DIALOG=HEADINGS", Dialog::Targets(..) => " DIALOG=TARGETS", Dialog::Talk(_) => " DIALOG=COMMENT", Dialog::Comments(..) => " DIALOG=COMMENTS", Dialog::Choose(_) => " DIALOG=OPEN", Dialog::Unsaved(_) => " DIALOG=UNSAVED", Dialog::Over(..) => " DIALOG=OVERWRITE", Dialog::Lost(..) => " DIALOG=LOST", Dialog::Left(..) => " DIALOG=LEFT", Dialog::Told(..) => " DIALOG=TOLD", Dialog::Kept(..) => " DIALOG=KEPT", Dialog::NotSaved(..) => " DIALOG=NOTSAVED", Dialog::Changed(..) => " DIALOG=CHANGED", Dialog::Spelling(..) => " DIALOG=SPELLING" }; }
         if let Some(Dialog::Spelling(asked, _)) = &self.dialog { out += &format!(" {}", asked.status()); }
         if self.asking.is_some() { out += " DIALOG=REPLACE"; }
         if let Some((good, notice)) = &self.notice { out += &format!(" {}={}", if *good { "SAID" } else { "WRONG" }, notice); }
@@ -499,6 +502,7 @@ impl Screen {
             (2, 12) => return self.ask(Asked::Ends),
             (2, 13) => return self.ask(Asked::Contents),
             (2, 14) => return self.ask(Asked::Caption),
+            (2, 15) => { self.targets(); return Outcome::Redraw; }
             (2, item) => {
                 // The page that is seen, where pages are.
                 let page = self.page();
@@ -568,10 +572,23 @@ impl Screen {
         let selected = heads.iter().rposition(|(_, _, nth)| *nth <= here).unwrap_or(0);
         self.dialog = Some(Dialog::Heads(heads, ListState { selected, top: 0 }));
     }
+    // What a reference can lead to; the one at the cursor is chosen, or what comes next.
+    fn targets(&mut self) {
+        let document = &self.editor.document;
+        let all = refers::targets(document);
+        if all.is_empty() { return self.say(false, "There is nothing to refer to yet: a heading, or a caption with a number"); }
+        let (old, here) = (self.editor.reference().and_then(|id| refers::place(document, id)), self.editor.cursor().paragraph);
+        let selected = old.and_then(|old| all.iter().position(|one| one.paragraph == old)).or_else(|| all.iter().position(|one| one.paragraph > here)).unwrap_or(all.len() - 1);
+        self.dialog = Some(Dialog::Targets(all, ListState { selected, top: 0 }));
+    }
     // Where a link leads: a heading here, another document, or an address for the clipboard.
     fn follow(&mut self) -> Outcome {
         self.follows(true);
         if self.editor.follow_note() { return Outcome::Redraw; }
+        if let Some(id) = self.editor.reference() {
+            let Some(paragraph) = refers::place(&self.editor.document, id) else { self.say(false, "What this leads to is not here any more"); return Outcome::Redraw };
+            return self.go(Place { paragraph, at: 0 }, false);
+        }
         let Some(Thing::Link { to, .. }) = self.editor.link().and_then(|(id, ..)| self.editor.document.get(id)).cloned() else { let list = contents::levels(self.editor.here()).is_some(); self.say(list, if list { "Ctrl with a press on a line of the list leads to its heading" } else { "There is no link or note here" }); return Outcome::Redraw };
         let (file, part) = to.split_once('#').map_or((to.as_str(), ""), |(file, part)| (file, part));
         if file.is_empty() {
@@ -620,6 +637,11 @@ impl Screen {
                 let of = editor.captioned().map_or(Of::Picture, |(of, ..)| of);
                 let form = Form::new("Caption").note(String::from("The number is counted: it is always right")).text("The word before the number:", &series::usual(&editor.document, of));
                 if editor.here().kind == Kind::Caption { form } else { form.text("What it says:", "").pick("Where it stands", ["Below", "Above"].map(String::from).to_vec(), usize::from(of == Of::Table)) }
+            }
+            Asked::Reference(nth) => {
+                let ways = refers::ways(&editor.document, nth);
+                let was = editor.reference().and_then(|id| match editor.document.get(id) { Some(Thing::Refer { by, .. }) => Some(*by), _ => None });
+                Form::new("Reference").note(String::from("It follows what it leads to: it is always right")).pick("What it says", ways.iter().map(|(_, name)| name.clone()).collect(), ways.iter().position(|(by, _)| Some(*by) == was).unwrap_or(0))
             }
             Asked::Link => {
                 let (to, title) = editor.link().and_then(|(id, ..)| match editor.document.get(id) { Some(Thing::Link { to, title }) => Some((to.clone(), title.clone())), _ => None }).unwrap_or_default();
@@ -693,6 +715,7 @@ impl Screen {
             }
             Asked::Info => self.editor.info(form.typed(0)),
             Asked::Contents => self.editor.contents(form.picked(0) as u8 + 1),
+            Asked::Reference(nth) => { let by = refers::ways(&self.editor.document, nth).get(form.picked(0)).map_or(By::Words, |(by, _)| *by); self.editor.refer(nth, by) }
             Asked::Caption => self.editor.caption(form.typed(0), form.typed(1), form.picked(2) == 1),
             Asked::Numbers => {
                 let was = self.editor.document.styles;
@@ -1110,6 +1133,11 @@ impl Screen {
                 _ if closes => {}
                 _ => { list.key(key, SORTS.len(), height); self.dialog = Some(Dialog::Styles(list)); }
             },
+            Some(Dialog::Targets(all, mut list)) => match key.code() {
+                Code::Enter => return self.ask(Asked::Reference(all[list.selected].paragraph)),
+                _ if closes => {}
+                _ => { list.key(key, all.len(), height); self.dialog = Some(Dialog::Targets(all, list)); }
+            },
             Some(Dialog::Heads(heads, mut list)) => match key.code() {
                 Code::Enter => return self.go(Place { paragraph: heads[list.selected].2, at: 0 }, false),
                 _ if closes => {}
@@ -1263,6 +1291,7 @@ impl Screen {
             Some(Dialog::Kinds(list)) => (list, KINDS.len()),
             Some(Dialog::Styles(list)) => (list, SORTS.len()),
             Some(Dialog::Heads(heads, list)) => (list, heads.len()),
+            Some(Dialog::Targets(all, list)) => (list, all.len()),
             Some(Dialog::Comments(all, list)) => (list, all.len()),
             Some(Dialog::NotSaved(offers, list)) => (list, offers.len()),
             _ => return Outcome::Ignored,
@@ -1429,6 +1458,15 @@ impl Screen {
                 list.scroll(heads.len(), rows);
                 self.list = Rect::new(inner.x, inner.y, inner.w, rows);
                 for (row, (level, words, _)) in heads.iter().enumerate().skip(list.top).take(rows) { grid.text_padded(inner.x, inner.y + row - list.top, &format!(" {:width$}{}", "", single(words), width = 2 * usize::from(*level)), inner.w, if row == list.selected { theme.selected } else { theme.dialog }); }
+                None
+            }
+            Dialog::Targets(all, list) => {
+                let rows = rows(all.len(), 8);
+                let inner = dialog(grid, "What the reference leads to", 70, rows + 4, theme);
+                self.foot = Buttons::foot(grid, inner, &["Choose", "Cancel"], theme);
+                list.scroll(all.len(), rows);
+                self.list = Rect::new(inner.x, inner.y, inner.w, rows);
+                for (row, one) in all.iter().enumerate().skip(list.top).take(rows) { grid.text_padded(inner.x, inner.y + row - list.top, &format!(" {:width$}{}", "", single(&one.line), width = 2 * usize::from(one.level.unwrap_or(1))), inner.w, if row == list.selected { theme.selected } else { theme.dialog }); }
                 None
             }
             Dialog::Talk(_) => { self.foot = self.draw_talk(grid, theme); None }

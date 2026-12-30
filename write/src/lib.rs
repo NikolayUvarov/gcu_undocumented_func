@@ -36,6 +36,7 @@ pub mod pages;
 pub mod paper;
 pub mod pdf;
 pub mod pictures;
+pub mod refers;
 pub mod restyling;
 pub mod review;
 pub mod rows;

@@ -18,7 +18,7 @@ enum Kid { /** Marked words: the page, and which of its marks. */ Marked(u32, u3
 struct Figure { words: String, place: String, kids: Vec<Kid> }
 
 #[derive(Default)]
-pub struct Tree { /** Where the document's own links lead: the names of its places, and their paragraphs. */ pub places: BTreeMap<String, usize>, /** The elements of the pages' marks, a list for each page, and of what leads somewhere. */ parents: Vec<u32>, paragraphs: BTreeMap<usize, (u32, Vec<Kid>)>, links: BTreeMap<u32, (Id, Vec<Kid>)>, /** The lines of lists of contents: by the list's paragraph and the heading. */ entries: BTreeMap<(usize, usize), (u32, Vec<Kid>)>, figures: BTreeMap<u32, Figure>, signs: BTreeMap<Of, (u32, Vec<Kid>)> }
+pub struct Tree { /** Where the document's own links lead: the names of its places, and their paragraphs. */ pub places: BTreeMap<String, usize>, /** Where references lead, in the same way. */ pub named: BTreeMap<String, usize>, /** The elements of the pages' marks, a list for each page, and of what leads somewhere. */ parents: Vec<u32>, paragraphs: BTreeMap<usize, (u32, Vec<Kid>)>, links: BTreeMap<u32, (Id, Vec<Kid>)>, /** The lines of lists of contents: by the list's paragraph and the heading. */ entries: BTreeMap<(usize, usize), (u32, Vec<Kid>)>, figures: BTreeMap<u32, Figure>, signs: BTreeMap<Of, (u32, Vec<Kid>)> }
 
 /// An element that is not whole yet.
 struct Open { number: u32, says: String, kids: Vec<Kid> }
