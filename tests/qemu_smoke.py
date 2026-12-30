@@ -124,7 +124,7 @@ def task_states_text(page):
 class VM:
     wait = 8  # s: how long command() and expect() wait by default; a suite may set its own
 
-    def __init__(self, args, disk, usb=False, rtc="localtime", audio=None, ahci=False, raw=False, snapshot=True, prompt=True, extra=(), reboot=False, tablet=False, usb_input=False, decoy=None, audio_card="AC97", serial="mon:stdio", passphrase=False, drive="", trace=None, virtio_input=True):
+    def __init__(self, args, disk, usb=False, rtc="localtime", audio=None, ahci=False, raw=False, snapshot=True, prompt=True, extra=(), reboot=False, tablet=False, usb_input=False, decoy=None, audio_card="AC97", serial="mon:stdio", passphrase=False, drive="", trace=None, virtio_input=True, other=None):
         # `disk` is a directory served as a virtual FAT disk, or with `raw` (always for USB) a disk image; without
         # `snapshot` writes reach the image. `tablet`: a VirtIO tablet, driven through the QMP socket (`tablet_at`).
         # Monitor commands go through the QMP socket too (`hmp`): typed into the monitor on the serial line, its echo
@@ -135,6 +135,7 @@ class VM:
         # Esc answers it (later) unless `passphrase`, which leaves the question to the test.
         # `drive`: options added to the boot disk's -drive. `trace`: a file and QEMU trace events written to it from the
         # kernel's start on, so that the firmware's commands to the disks are not among them (307-DRV-0055).
+        # `other`: with `usb` or `ahci`, a raw image on the port before the boot disk's (000-DRV-0179).
         # `virtio_input`: aarch64's VirtIO keyboard and tablet; without them sendkey reaches a USB keyboard (100004-DRV-0067).
         self.disk = disk
         self.qmp_path = Path(tempfile.mkdtemp(prefix="mind-qmp-")) / "qmp.sock"
@@ -159,6 +160,11 @@ class VM:
                                 "-device", "ahci,id=ahci", "-device", "ide-hd,drive=sata,bus=ahci.0"]
                    if ahci or getattr(args, "disk", None) == "ahci" else ["-drive", f"{source},if=none,id=nvm", "-device", "nvme,serial=mind,drive=nvm"]
                    if getattr(args, "disk", None) == "nvme" else ["-drive", source])
+        if other:
+            device = "usb-storage,drive=other,bus=boot.0,port=1" if usb else "ide-hd,drive=other,bus=ahci.0"
+            storage = ["-drive", f"format=raw,file={other.replace(',', ',,')},if=none,id=other", *storage[:3],
+                       *(["qemu-xhci,id=boot", "-device", device, "-device", "usb-storage,drive=usbdisk,bus=boot.0,port=2,bootindex=1,id=usbstick"] if usb
+                         else ["ahci,id=ahci", "-device", device, "-device", "ide-hd,drive=sata,bus=ahci.1,bootindex=1"])]
         if decoy:
             storage = ["-drive", f"format=raw,file=fat:{decoy.replace(',', ',,')}", *storage]
         self.arch = getattr(args, "arch", "x86_64")  # usb_image_smoke.py passes no architecture
@@ -5770,7 +5776,12 @@ def ahci_suite(vm):
     services = vm.services()
     assert "ahci" in services and "usb_storage" not in services, services
     require(vm.service_logs("ata", "[ATA] NO DISK"), "[ATA] NO DISK")
-    require(vm.service_logs("ahci", "[AHCI] PORT 0: "), "[AHCI] PORT 0: ")
+    def chosen():
+        # 000-DRV-0179: another disk of the same layout is on port 0; the driver goes by the partition the loader read from.
+        log = vm.service_logs("ahci", "[AHCI] PORT 1: ")
+        found = re.search(r"\[AHCI\] PORT 0: (\d+) SECTORS, NOT THE DISK THE SYSTEM WAS STARTED FROM\n.*\[AHCI\] PORT 1: (\d+) SECTORS, THE DISK THE SYSTEM WAS STARTED FROM\n", log.replace("\r", ""), re.S)
+        assert found and found[1] == found[2], log
+    chosen()
     require(vm.service_logs("vfs_server", "[VFS] MOUNTED FAT16 FROM AHCI"), "[VFS] MOUNTED FAT16 FROM AHCI")
     require(vm.command("run files &"), "PID=1 NAME=files BACKGROUND")
     files_check(vm, 1)
@@ -5781,11 +5792,12 @@ def ahci_suite(vm):
     require(vm.command(f"kill {services['ahci']}", raw=True), "KILLED PID=")
     log = vm.service_logs("init", "ahci RESTARTED")
     assert log.index("ahci DEVICE QUIESCED") < log.index("ahci RESTARTED"), log
-    require(vm.service_logs("ahci", "[AHCI] PORT 0: "), "[AHCI] PORT 0: ")
+    chosen()
     files = int(re.search(r"PID=(\d+) NAME=files BACKGROUND", vm.command("run files &"))[1])  # the restart took a PID
     files_check(vm, files)
     vm.command(f"kill {files}")
-    print("PASS: AHCI driver in ring 3 (MMIO + DMA capabilities), VFS mounted from SATA, file reads, restart after device quiesce", flush=True)
+    print("PASS: AHCI driver in ring 3 (MMIO + DMA capabilities), VFS mounted from SATA, file reads, restart after device quiesce; "
+          "of two disks of one layout it serves the one the system was started from, on the later port, before and after the restart (000-DRV-0179)", flush=True)
 
 
 def reader_badges_check(vm):
@@ -35294,6 +35306,18 @@ GPT_BASIC_DATA = "ebd0a0a2-b9e5-4433-87c0-68b6b72699c7"  # Microsoft basic data:
 GPT_LINUX_DATA = "0fc63daf-8483-4772-8e79-3d69d8477de4"  # Linux filesystem data: another system's
 
 
+def other_disk(disk, path):
+    """Another disk with the table of `disk` under another signature and nothing in its partitions, as a second stick or a
+    second system's disk is (000-DRV-0179). Returns its path."""
+    with Path(disk).open("rb") as f:
+        table = bytearray(f.read(512))
+    table[440:444] = bytes(b ^ 0x5A for b in table[440:444])
+    with Path(path).open("wb") as f:
+        f.write(table)
+        f.truncate(Path(disk).stat().st_size)
+    return Path(path)
+
+
 def partitioned_image(path, sectors, scheme, parts, seed):
     """A raw disk of `sectors` with an MBR or a GPT (primary and backup) of `parts`, each (kind, first, count): an MBR type
     byte or a GPT type GUID. Every partition holds seeded random bytes, but one of the store's type, which holds the
@@ -35385,6 +35409,8 @@ def store_partition_disk_check(args, disk):
                 require(init, f"[INIT] THE BLOCK STORE'S PARTITION: {bus} PARTITION 2 (ITS TYPE AND SUPERBLOCK), {count} SECTORS FROM {store_first}, WINDOW 1")
                 require(ready, f"/{count} ")
                 require(ready, "DURABILITY=FLUSHED")
+                # The system was started from another bus: the controller's first disk is served, and the log says so.
+                require(vm.command("dmesg -s ahci", raw=True), " SECTORS, THE FIRST: NO DISK OF THIS CONTROLLER IS THE ONE THE SYSTEM WAS STARTED FROM")
 
             try:
                 mounted()
@@ -37169,7 +37195,9 @@ def main():
                     print("SKIP: ahci suite needs mkfs.fat and mtools", flush=True)
                     continue
                 image = Path(tempfile.mkdtemp(prefix="smoke-ahci-", dir=ROOT / IMAGE))
-            vm = VM(args, (raw_fat_image(image)[0] if image else disk).relative_to(ROOT).as_posix(), raw=image is not None,
+            boot_disk = raw_fat_image(image)[0] if image else disk
+            vm = VM(args, boot_disk.relative_to(ROOT).as_posix(), raw=image is not None,
+                    other=other_disk(boot_disk, image / "other.img").relative_to(ROOT).as_posix() if image else None,
                     rtc="2026-09-19T19:35:05" if suite == "dzen" else "localtime", audio=wav, ahci=suite == "ahci",
                     extra=["-nic", "user,model=virtio-net-pci"] if suite == "listen" else ["-gdb", f"tcp:127.0.0.1:{GDB_PORT}"] if suite == "storefaults"
                     else ["-drive", f"if=none,id=models,format=raw,readonly=on,file={models}", "-device", "virtio-blk-pci,drive=models"] if models else (),
