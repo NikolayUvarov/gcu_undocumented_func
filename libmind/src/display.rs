@@ -22,6 +22,23 @@ pub fn remote_center(mark: Remote, width: usize, radius: usize) -> (usize, usize
     (width.saturating_sub(left * radius), 3 * radius)
 }
 
+/// `audio_gw`'s client of the compositor (205-KRN-0429): it lights the microphone mark and does nothing else.
+pub const BADGE_MICROPHONE: u16 = 6;
+/// Whether a caller badged `badge` may make a call, `microphone` or another (MC-3.1, MC-3.11).
+pub fn microphone_or_not(badge: u16, microphone: bool) -> bool { microphone == (badge == BADGE_MICROPHONE) }
+
+/// The microphone mark's centre (205-KRN-0429), in marks of `radius`: fixed, left of the remote marks.
+pub fn microphone_center(width: usize, radius: usize) -> (usize, usize) { (width.saturating_sub(20 * radius), 3 * radius) }
+
+/// Whether the pixel `(dx, dy)` from the microphone mark's centre is part of it, a microphone 9 wide and 13 high: a round
+/// capsule in a cradle on a stand.
+pub fn microphone_pixel(dx: isize, dy: isize) -> bool {
+    let (x, y) = (dx.abs(), dy + 6);
+    let capsule = x <= 2 && y <= 7 && !(x == 2 && (y == 0 || y == 7));
+    let cradle = x == 4 && (4..=7).contains(&y) || x == 3 && (8..=9).contains(&y) || x <= 2 && y == 9;
+    y >= 0 && (capsule || cradle || x == 0 && (10..=11).contains(&y) || x <= 3 && y == 12)
+}
+
 /// Whether the pixel `(dx, dy)` from a mark's centre is part of it: a filled disc for the Effector's, a ring of width 2
 /// with a disc of radius 2 in its middle for the link's.
 pub fn remote_pixel(mark: Remote, dx: isize, dy: isize, radius: isize) -> bool {

@@ -1,6 +1,6 @@
 # 205-KRN-0429 — The microphone lent like the camera, and a mark no program can hide
 
-**Type:** kernel, services · **Owner:** `KRN` · **Priority:** P1 · **Status:** open (2026-12-21) · **Blocked by:** step 2: DRV's capture badge ([requests-DRV.md](requests-DRV.md#capture-only-with-a-badge-apps-2026-12-21-for-205-app-0196)) · **Roadmap:** H / 205 · **Constitution:** MC-3.1, MC-11.4, MC-12.3, MC-12.4
+**Type:** kernel, services · **Owner:** `KRN` · **Priority:** P1 · **Status:** in progress (2026-12-30: step 3, the mark, made) · **Blocked by:** steps 1 and 2: DRV's capture badge ([requests-DRV.md](requests-DRV.md#capture-only-with-a-badge-apps-2026-12-21-for-205-app-0196)) · **Roadmap:** H / 205 · **Constitution:** MC-3.1, MC-11.4, MC-12.3, MC-12.4
 
 **Asked by:** APP, 2026-12-21, for [205-APP-0196](205-APP-0196-the-recorders-media-path.md) (formerly a section of [requests-KRN.md](requests-KRN.md)).
 
@@ -27,6 +27,17 @@ The camera has both safeguards: its client is lent only to a program that asks f
    - `init` gives `audio_gw` the compositor's client for it.
    Old `display.wit` 1.7 clients keep working: 1.8 only adds a call (MC-12.4, a new minor version).
 4. The shell's own `voice` keeps the client `init` gives the shell.
+
+## Progress
+
+**2026-12-30: the mark (step 3).** `display.wit` 1.8 has `microphone: func() -> result<_, error>`, last in the interface, as a call's number is its place:
+- **Who may call it:** only the client badged `BADGE_MICROPHONE` (6), which `init` gives `audio_gw` in `SLOT_DISPLAY` while a compositor runs. Any other client gets `denied`, so a lit mark means what it says (stricter than `camera`, which every client may light). The badged client is refused every other call: a service that parses what USB devices send does not see the screen (MC-3.1).
+- **What is seen:** an orange microphone at `width - 120` pixels, left of the Effector's mark, for 1.5 s after the last call, on every screen, over a lent desk and in a flipping driver's buffers, as the camera's. On the framebuffer only, so no capture holds it.
+- **What is said:** `MICROPHONE MARK ON: PID n` and `OFF` in the compositor's log, and a refusal with its badge, in a budget of lines of their own.
+
+Nothing lights it yet: `audio_gw`'s heartbeat is DRV's part. `more::MICROPHONE` (step 1) comes with step 2: until the badge exists every program holds a client that captures, and a flag that changes nothing would only seem to protect.
+
+**Tested:** the marks' host test (which badge may call what, the place and every pixel of the mark, 5 cases). In QEMU, x86-64 under TCG with 4 CPUs, the `modes` suite's part with stand-ins (`gateway_stub_check`), on an image of 87ea347ca with this branch's `compositor`, `init` and `audio_gw`: `tests/gateway_stub`, in `audio_gw`'s place, lights the mark for 8 s and leaves it for 5 s; the screendump shows the mark while the viewer in front draws one page after another over the whole screen, and none while it is not lit; the stand-in's `capture`, `camera`, `remote` and `mode` are refused; the Effector stand-in's `microphone` is `denied`. Not run yet: aarch64 (its virtual machine has no sound device, so only the refusal can run there), a board, the real `audio_gw`.
 
 ## Acceptance criteria
 

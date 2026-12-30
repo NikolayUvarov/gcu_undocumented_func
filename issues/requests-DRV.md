@@ -428,6 +428,7 @@ For [205-APP-0196](205-APP-0196-the-recorders-media-path.md), roadmap H / 205, M
 Asked of DRV:
 1. **A capture badge.** A new `audio.wit` version adds the badge, as 1.2 added the levels badge and 1.3 the sink badge. `record-start` answers `rights` for a client without it, and playback stays open to all. The old version is refused by name: no code keeps it working (AGENTS.md section 3, before the first release).
 2. **The mark's heartbeat.** While a capture is open, `audio_gw` calls KRN's new `display.wit` `microphone` about every 500 ms, as `video_gw` calls `camera` (`MARK_MS`). It stops when the capture stops or its owner dies.
+   KRN's half is made (2026-12-30, [205-KRN-0429](205-KRN-0429-the-microphone-lent-like-the-camera-and-its-mark.md)): `display::microphone(Endpoint(SLOT_DISPLAY))` of `display.wit` 1.8, over the client badged `BADGE_MICROPHONE` that `init` now gives `audio_gw` in slot 15. Call it at once when a capture opens, then every 500 ms. On a machine without a screen the slot is empty and the call fails: ignore its answer.
 3. **Every back end.** HD Audio, AC97, USB Audio and the H5's and A733's codecs, each checked to refuse an unbadged `record-start`. `tests/audio_stub` follows.
 
 APP then lends the badged client through the shell and adds the request to `camera`, `listen` and `wm`'s level meter (205-APP-0196).

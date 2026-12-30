@@ -4,8 +4,9 @@
 // idl/display.wit on its service endpoint: the mode, and a sealed copy of the screen in front (the shell's
 // `screenshot`, issue 086; `record`, issue 093). While the screen is being captured a red dot in its top right corner
 // says so (issue 165), and while a camera stream is open a green camera mark left of it (issue 158); left of that, the
-// marks of who can reach the machine from outside, the link and the Effector agent (800-KRN-0156): drawn here, on the
-// framebuffer only, so no capture holds them and no program can hide them. It logs the screen, each screen put in
+// marks of who can reach the machine from outside, the link and the Effector agent (800-KRN-0156), and left of those an
+// orange microphone while a program captures sound (205-KRN-0429): drawn here, on the framebuffer only, so no capture
+// holds them and no program can hide them. It logs the screen, each screen put in
 // front and its first seconds of frames (213-KRN-0098), and whose screen is in front (750-KRN-0192).
 // A display driver may offer a second screen (display.wit 1.3, 213-KRN-0272): the first is mirrored into it, scaled to
 // fit and centred, or stretched over it as the shell chooses (1.4, 213-KRN-0273), with the same marks; and a third
@@ -16,7 +17,7 @@
 // whose part each screen then shows 1:1, the first included, between that task's frames (1.7, 177-KRN-0274, desk.rs).
 use mind::abi::{pixel_to_device, BootInfo, CAP_KIND_DMA, ERR_TIMEOUT, PIXEL_BGR, PIXEL_BITMASK, PIXEL_RGB, SLOT_MEM};
 use mind::dev::{compositor_pull, compositor_pull_frame, compositor_release, Frame};
-use mind::display::{placed, remote_center, remote_of, remote_pixel, sampled, screen_name, screen_of, shown, taps_of, Remote, BADGE_FLIP, DRIVER_SCREENS, SLOT_FLIP};
+use mind::display::{microphone_center, microphone_or_not, microphone_pixel, placed, remote_center, remote_of, remote_pixel, sampled, screen_name, screen_of, shown, taps_of, Remote, BADGE_FLIP, DRIVER_SCREENS, SLOT_FLIP};
 use mind::idl::display::{self, Align, DeskError, Error, Fit, Mirror, Mode, PixelFormat, RemoteState, Request, Side};
 use mind::idl::wire;
 use mind::ipc::Endpoint;
@@ -81,6 +82,14 @@ fn camera(width: usize, height: usize) -> impl Iterator<Item = (usize, usize, u3
     let (cx, cy) = (width.saturating_sub(8 * DOT_RADIUS), 3 * DOT_RADIUS);
     (cy - 6..cy + 6).flat_map(move |y| (cx.saturating_sub(8)..cx + 8).map(move |x| (x, y))).filter(move |&(x, y)| x < width && y < height)
         .map(move |(x, y)| (x, y, if (x as isize - cx as isize).pow(2) + (y as isize - cy as isize).pow(2) <= 9 { 0x0010_2010 } else { 0x0020_C040 }))
+}
+
+// The microphone mark left of the remote marks: an orange microphone (205-KRN-0429).
+fn microphone(width: usize, height: usize) -> impl Iterator<Item = (usize, usize, u32)> {
+    let (cx, cy) = microphone_center(width, DOT_RADIUS);
+    (cy - DOT_RADIUS..=cy + DOT_RADIUS).flat_map(move |y| (cx.saturating_sub(DOT_RADIUS)..=cx + DOT_RADIUS).map(move |x| (x, y)))
+        .filter(move |&(x, y)| x < width && y < height && microphone_pixel(x as isize - cx as isize, y as isize - cy as isize))
+        .map(|(x, y)| (x, y, 0x00F0_8020))
 }
 
 // A mark over the framebuffer while `lit`, else the screen under it put back from the shadow copy. Kept out of the
@@ -267,14 +276,14 @@ fn mirror(info: &BootInfo, request: Request, call: wire::Call, badge: u16, sende
     let _ = display::reply_mirror_fit(call, Ok(()));
 }
 
-// What a request lit: the capture dot, the camera mark or a remote mark.
-enum Lit { Capture, Camera, Remote(Remote, RemoteState) }
+// What a request lit: the capture dot, the camera's or the microphone's mark, or a remote mark.
+enum Lit { Capture, Camera, Microphone, Remote(Remote, RemoteState) }
 
-// One display.wit request: the mode, a sealed read-only copy of what `source` shows, the camera mark, or the caller's
-// remote mark, which its badge from init names (MC-3.11).
+// One display.wit request: the mode, a sealed read-only copy of what `source` shows, the camera's or the microphone's
+// mark, or the caller's remote mark, which its badge from init names (MC-3.11).
 fn serve(info: &BootInfo, source: Option<&Mapping>, request: Request, call: wire::Call, badge: u16, sender: u64, lines: &mut Budget) -> Option<Lit> {
     let lit = match request {
-        Request::Capture => Some(Lit::Capture), Request::Camera => Some(Lit::Camera), Request::Mode => None,
+        Request::Capture => Some(Lit::Capture), Request::Camera => Some(Lit::Camera), Request::Microphone => Some(Lit::Microphone), Request::Mode => None,
         Request::Remote { state } => remote_of(badge).map(|mark| Lit::Remote(mark, state)),
         Request::OfferScreen { .. } | Request::ScreenGone | Request::MirrorFit { .. } | Request::Mirror => None, // second_screen's and mirror's
         Request::OfferBuffers { .. } | Request::NextFrame { .. } => None, // flip_request's
@@ -282,6 +291,7 @@ fn serve(info: &BootInfo, source: Option<&Mapping>, request: Request, call: wire
     };
     let _ = match request {
         Request::Camera => display::reply_camera(call),
+        Request::Microphone => display::reply_microphone(call, Ok(())),
         Request::Remote { .. } if lit.is_none() => {
             tell(lines, format_args!("[COMPOSITOR] REMOTE MARK REFUSED: PID {} (BADGE {}) HAS NO MARK (MC-3.11)", sender, badge));
             display::reply_remote(call, Err(Error::Denied))
@@ -312,13 +322,14 @@ impl Flip {
         unsafe { core::slice::from_raw_parts_mut(self.damage.address() as *mut [u32; 2], self.book.count * self.book.height) }
     }
 }
-// The marks lit now: the capture dot, the camera, the remote marks with their states.
+// The marks lit now: the capture dot, the camera, the microphone, the remote marks with their states.
 #[derive(Clone, Copy, Default, PartialEq)]
-struct Lits { dot: bool, camera: bool, remotes: [Option<RemoteState>; 2] }
+struct Lits { dot: bool, camera: bool, microphone: bool, remotes: [Option<RemoteState>; 2] }
 impl Lits {
     fn draw(&self, info: &BootInfo, target: *mut u32, shadow: *const u32, valid: bool) {
         if self.dot { mark(info, target, shadow, valid, true, dot(info.width, info.height)); }
         if self.camera { mark(info, target, shadow, valid, true, camera(info.width, info.height)); }
+        if self.microphone { mark(info, target, shadow, valid, true, microphone(info.width, info.height)); }
         for (slot, which) in [Remote::Link, Remote::Effector].into_iter().enumerate() {
             if let Some(state) = self.remotes[slot] { mark(info, target, shadow, valid, true, remote(which, state, info.width, info.height)); }
         }
@@ -327,7 +338,7 @@ impl Lits {
 // The corner every mark lies in, as columns and rows (x0, y0, x1, y1): put back in each buffer while marks come and go.
 fn corner(info: &BootInfo) -> (u32, usize, u32, usize) {
     let (w, h) = (info.width, info.height);
-    let shapes = dot(w, h).chain(camera(w, h)).chain(remote(Remote::Link, RemoteState::Changing, w, h)).chain(remote(Remote::Effector, RemoteState::Changing, w, h));
+    let shapes = dot(w, h).chain(camera(w, h)).chain(microphone(w, h)).chain(remote(Remote::Link, RemoteState::Changing, w, h)).chain(remote(Remote::Effector, RemoteState::Changing, w, h));
     shapes.fold((u32::MAX, usize::MAX, 0, 0), |(x0, y0, x1, y1), (x, y, _)| (x0.min(x as u32), y0.min(y), x1.max(x as u32), y1.max(y)))
 }
 // Buffer `b`: 0 the framebuffer, the others one after the other in the region.
@@ -595,8 +606,10 @@ fn main(info: &'static BootInfo) {
     let mut valid = false;
     let mut captured = None::<usize>; // when the last capture was, while the dot is shown
     let mut filmed = None::<usize>; // when the video gateway last said a stream is open, while the mark is shown
+    let mut recorded = None::<usize>; // when the audio gateway last said a capture is open, likewise (205-KRN-0429)
     let mut remotes = [None::<(usize, RemoteState)>; 2]; // the link's and the Effector's: the last call and its state
     let mut remote_lines = Budget::new(); // the remote marks' changes and refusals logged (213-KRN-0278)
+    let mut microphone_lines = Budget::new(); // the microphone mark's likewise, apart, so that captures cost no other line
     let mut busy = None::<usize>; // since when the screen changed while its task ran
     let (mut front, mut front_lines) = (0u64, 0u32); // the PID whose screen is in front (750-KRN-0192), and its lines logged
     let mut watch = Watch::default();
@@ -706,6 +719,12 @@ fn main(info: &'static BootInfo) {
             mark_seconds(info, &screens, lent.as_ref().filter(|l| l.shows(front)), shadow, valid, streaming, camera);
             if !streaming { filmed = None; }
         }
+        if let Some(at) = recorded {
+            let recording = mind::time::uptime_ms() - at < DOT_MS;
+            if flip.is_none() { mark(info, gop, shadow, valid, recording, microphone(info.width, info.height)); }
+            mark_seconds(info, &screens, lent.as_ref().filter(|l| l.shows(front)), shadow, valid, recording, microphone);
+            if !recording { recorded = None; tell(&mut microphone_lines, format_args!("[COMPOSITOR] MICROPHONE MARK OFF")); }
+        }
         for (slot, which) in [Remote::Link, Remote::Effector].into_iter().enumerate() {
             if let Some((at, state)) = remotes[slot] {
                 let shown = mind::time::uptime_ms() - at < REMOTE_MS;
@@ -717,7 +736,7 @@ fn main(info: &'static BootInfo) {
         // Flipping (1.6): the marks' corner put back in each buffer when a mark comes, changes or goes, not every pass
         // while one shows (100004-KRN-0380: 56 flips a second for 2 frames on the H5); `present` draws the lit marks over
         // every buffer it hands over. The driver's end gives the framebuffer back; a waiting driver gets the next frame.
-        let lits = Lits { dot: captured.is_some(), camera: filmed.is_some(), remotes: [remotes[0].map(|(_, s)| s), remotes[1].map(|(_, s)| s)] };
+        let lits = Lits { dot: captured.is_some(), camera: filmed.is_some(), microphone: recorded.is_some(), remotes: [remotes[0].map(|(_, s)| s), remotes[1].map(|(_, s)| s)] };
         if let Some(f) = flip.as_mut() { if lits != lits_were { let table = f.table(); f.book.add_box(table, marks_box); } }
         lits_were = lits;
         if flip.as_ref().is_some_and(|f| !mind::process::alive(f.pid)) { unflip(info, &mut flip, gop, shadow, valid, lits, "THE DRIVER ENDED", &mut flip_lines); }
@@ -731,6 +750,12 @@ fn main(info: &'static BootInfo) {
         // Wait for the next frame, answering requests meanwhile (without a service endpoint: just wait).
         match Endpoint::SERVICE.recv_timeout(RECEIVED_CAP, if frame == Frame::Busy { 1 } else { FRAME_MS }) {
             Ok(request) => match display::decode(&request, RECEIVED_CAP) {
+                // The audio gateway's client lights the microphone mark and nothing else; no other lights it (205-KRN-0429).
+                Ok((decoded, call)) if !microphone_or_not(request.badge, matches!(decoded, Request::Microphone)) => {
+                    tell(&mut microphone_lines, format_args!("[COMPOSITOR] REFUSED: PID {} (BADGE {}) {} (MC-3.1)", request.sender, request.badge,
+                         if matches!(decoded, Request::Microphone) { "HAS NO MICROPHONE MARK" } else { "MAY ONLY LIGHT THE MICROPHONE MARK" }));
+                    if matches!(decoded, Request::Microphone) { let _ = display::reply_microphone(call, Err(Error::Denied)); } else { drop(call); let _ = wire::reject(wire::Reject::Invalid); }
+                }
                 Ok((decoded @ (Request::OfferBuffers { .. } | Request::NextFrame { .. }), call)) =>
                     flip_request(info, decoded, call, request.badge, request.sender, &mut flip, region.as_ref(), gop, shadow, valid, lits, &mut flip_lines),
                 Ok((Request::ScreenGone, call)) if request.badge == BADGE_FLIP => {
@@ -758,6 +783,10 @@ fn main(info: &'static BootInfo) {
                 Ok((decoded, call)) => match serve(info, source.as_ref(), decoded, call, request.badge, request.sender, &mut remote_lines) {
                     Some(Lit::Capture) => captured = Some(mind::time::uptime_ms()),
                     Some(Lit::Camera) => filmed = Some(mind::time::uptime_ms()),
+                    Some(Lit::Microphone) => {
+                        if recorded.is_none() { tell(&mut microphone_lines, format_args!("[COMPOSITOR] MICROPHONE MARK ON: PID {}", request.sender)); }
+                        recorded = Some(mind::time::uptime_ms());
+                    }
                     Some(Lit::Remote(mark, state)) => {
                         let slot = mark as usize;
                         if remotes[slot].map(|(_, was)| was) != Some(state) { tell(&mut remote_lines, format_args!("[COMPOSITOR] REMOTE MARK {:?}: {:?}", mark, state)); }
