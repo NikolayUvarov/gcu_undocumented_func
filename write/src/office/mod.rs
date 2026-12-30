@@ -1,5 +1,6 @@
 //! What the documents of office programs have in common, `.odt` and `.docx` (258-APP-0341, 258-APP-0342): how lists, cells and
 //! boxes are told there. No system calls: tested on the host by tests/write_odt_host.rs and tests/write_docx_host.rs.
+pub mod captions;
 pub mod contents;
 mod fitting;
 pub mod looks;
@@ -17,6 +18,8 @@ use alloc::vec::Vec;
 
 /// What a style of the file cannot say as it is meant.
 pub const UNSTYLED: &str = "how its kinds of paragraphs look";
+/// What is said if a caption that the text refers to has another number, or none.
+pub const REFERRED: &str = "the new numbers of captions where the text refers to them: another program updates those";
 /// What is said of a file that is longer than what `write` opens.
 pub const LONG: &str = "so long a text: other programs will open it, `write` will not";
 

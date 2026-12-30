@@ -156,6 +156,16 @@ From the 1986 files, of which 1949 could be asked (2026-12-27, [258-APP-0356](..
   behind the lines is gone; and in two files (`1167.docx`, `1442.docx`) it reads a heading's number or a heading otherwise.
 - **`w:dirty` of a field and `w:updateFields` in the settings** (17.16.18, 17.15.1.90) tell the next program to make the lines anew when it opens the file. `write` writes neither, for its lines are not old. A guess, not tried: Word asks the user before it does that.
 
+**Numbers of captions** (2026-12-30, [258-APP-0372](../issues-done/258-APP-0372-captions-with-numbers.done)), from 1986 `.docx` files, 25 of them with fields that count (`SEQ`, ECMA-376-1, 17.16.5.56):
+
+- **Where they stand:** in 14 files in the text; in 11 in text boxes, where in 9 the same field is there twice, in `mc:Choice` and in `mc:Fallback`. A program that counts all fields of the part counts those twice.
+- **What they say:** a name and `\* ARABIC` nearly always; `\* ROMAN` in 2 files. One numbers its headings so (`\* MERGEFORMAT`), with a bookmark's name after that of the series in the lines of its contents, which repeats a number instead of counting. Names are words of the document's language, with accents (`ábra`) or a point (`Abb.`).
+- **A bookmark may begin within the field,** between its beginning and its number, and end behind it (`0399.docx`, by an entry in a list of captions). `write` keeps such a field as it is, and with it its series.
+- **The numbers written there are not always those a count gives:** of 10 files whose series stand in the text alone 3 have others, because they were cut out of longer ones (72 for the only figure; 3, 4, 5 for the first three).
+- **The style** is `caption` in most, by its name and not its identifier. Some templates have one of their own (`CustomImageCaption`), which is a paragraph like any other here.
+- **4 files refer to a caption** by a bookmark around its words and a field `REF`.
+- **LibreOffice 24.2.7** opens such fields as `text:sequence`. It takes `figure` for its own series `Figure`, so large and small letters are one series there too. Opening a file does not count anew: a wrong number stays until the fields are updated.
+
 ## What LibreOffice does with a file
 
 - **Its text of a file written anew** is that of the original in 1926 of 1969. In 24 of the others only spaces differ. For 6 there was no text to compare with. The remaining 13:

@@ -92,6 +92,7 @@ pub fn fitted_beside(document: &Document, to: Format, taken: &BTreeSet<String>, 
     let mut other = Document { paragraphs: document.paragraphs.clone(), things: document.things.clone(), last: document.last, containers: document.containers.clone(), originals: document.originals.clone(), comments: document.comments.clone(), recording: document.recording, paper: document.paper, styles: document.styles, ..Document::default() };
     more(&mut other);
     crate::contents::without(&mut other.paragraphs, &mut told.left);
+    for _ in 0..match to { Format::Odt => super::captions::fit(&mut other, &crate::odt::captions::names, &crate::odt::captions::field), _ => super::captions::fit(&mut other, &crate::docx::captions::names, &crate::docx::captions::field) } { leave(&mut told.left, "captions whose numbers another program is to update"); }
     if !ours {
         other = other.loosened(false);
         for paragraph in &mut other.paragraphs { paragraph.origin = None; }
@@ -412,7 +413,7 @@ fn rich(document: &mut Document, from: &Rich, told: &mut Tells) -> Rich {
                     Some(Thing::Kept(kept)) if docx && unlooked(kept) => look = Look { object: look.object, link: look.link, face: look.face, change: look.change, ..Look::default() },
                     Some(Thing::Note(_)) if docx => look.marks &= !RAISED,
                     Some(Thing::Note(_) | Thing::Kept(_)) => {}
-                    Some(Thing::Count(_)) => {}
+                    Some(Thing::Count(_) | Thing::Nth { .. }) => {}
                     Some(_) => { look.object = 0; c = '\u{FFFD}'; }
                 }
             }

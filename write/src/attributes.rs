@@ -8,7 +8,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Attributes { pub title: bool, /** It is the title of a list of the headings down to this level; 0: it is none. */ pub contents: u8, pub page: bool, pub align: Align, pub marks: u8, pub colour: Option<[u8; 3]>, pub behind: Option<[u8; 3]>, pub font: Option<Font>, pub size: Option<u16>, pub width: u8, pub down: u16, pub across: u16, /** What a paragraph says of itself. */ pub own: Says, /** And where its tabs lead to. */ pub stops: Stops, /** How wide a table's columns are, and how far in it stands: `Spread`. */ pub columns: Vec<u16>, pub part: bool, pub indent: i16 }
+pub struct Attributes { pub title: bool, pub caption: bool, /** It is the title of a list of the headings down to this level; 0: it is none. */ pub contents: u8, pub page: bool, pub align: Align, pub marks: u8, pub colour: Option<[u8; 3]>, pub behind: Option<[u8; 3]>, pub font: Option<Font>, pub size: Option<u16>, pub width: u8, pub down: u16, pub across: u16, /** What a paragraph says of itself. */ pub own: Says, /** And where its tabs lead to. */ pub stops: Stops, /** How wide a table's columns are, and how far in it stands: `Spread`. */ pub columns: Vec<u16>, pub part: bool, pub indent: i16 }
 impl Attributes {
     /// What is said of a table.
     pub fn spread(&self) -> Spread { Spread { columns: self.columns.clone(), part: self.part, align: self.align, indent: self.indent }.sound().unwrap_or_default() }
@@ -46,7 +46,7 @@ pub fn read(text: &str) -> Option<(Attributes, usize)> {
     for word in text[1..end].split_ascii_whitespace() {
         any = true;
         if let Some((_, mark)) = MARKS.iter().find(|(name, _)| *name == word) { found.marks |= mark; continue; }
-        match word { ".title" => { found.title = true; continue; } ".contents" => { found.contents = crate::contents::USUAL; continue; } "page-break" => { found.page = true; continue; } _ => {} }
+        match word { ".title" => { found.title = true; continue; } ".caption" => { found.caption = true; continue; } ".contents" => { found.contents = crate::contents::USUAL; continue; } "page-break" => { found.page = true; continue; } _ => {} }
         let (name, value) = word.split_once('=')?;
         match name {
             "levels" => levels = Some(value.parse().ok().filter(|levels| (1..=6).contains(levels))?),
@@ -80,6 +80,14 @@ const COUNTS: [(&str, Count); 2] = [("{.page-number}", Count::Page), ("{.page-co
 /// What is counted of pages, and the bytes that says it.
 pub fn count(text: &str) -> Option<(Count, usize)> { COUNTS.iter().find(|(words, _)| text.starts_with(words)).map(|(words, count)| (*count, words.len())) }
 pub fn counted(count: Count) -> &'static str { COUNTS[count as usize].0 }
+
+/// The series that a number after `[#]` is of, `{.number of="Figure"}`, and the bytes that says it.
+pub fn series(text: &str) -> Option<(String, usize)> {
+    let (mut is, mut of) = (false, None);
+    let used = told(text, |name, value| { match (name, value) { (".number", None) => is = true, ("of", Some(value)) => of = crate::series::named(&value).filter(|name| *name == value), _ => return None } Some(()) })?;
+    Some((of.filter(|_| is)?, used))
+}
+pub fn numbered(of: &str) -> String { let mut out = String::from("{.number"); telling(&mut out, &[("of", &String::from(of))]); out.push('}'); out }
 
 /// What a mark of a comment says, as Pandoc has it: `{.comment-start id="1" author="Ann" date="2026-12-26T10:00:00"}` after the
 /// comment's words in brackets, and `{.comment-end id="1"}`. `.done` says that it is settled, `parent` which one it answers.
@@ -194,6 +202,7 @@ pub fn doing(done: &Done) -> String {
 pub fn written(attributes: &Attributes) -> String {
     let mut words: Vec<String> = Vec::new();
     if attributes.title { words.push(".title".into()); }
+    if attributes.caption { words.push(".caption".into()); }
     if attributes.contents > 0 { words.push(format!(".contents levels={}", attributes.contents)); }
     for (name, mark) in MARKS { if attributes.marks & mark != 0 { words.push(name.into()); } }
     if let Some((name, _)) = ALIGNS.iter().find(|(_, align)| *align == attributes.align) { words.push(format!("align={name}")); }

@@ -400,5 +400,5 @@ struct Element { paragraph: usize, head: Option<usize>, tag: &'static str, again
 
 /// What the file calls a paragraph of a kind.
 pub fn tag_of(kind: Kind) -> &'static str {
-    match kind { Kind::Title => "Title", Kind::Heading(..=1) => "H1", Kind::Heading(2) => "H2", Kind::Heading(3) => "H3", Kind::Heading(4) => "H4", Kind::Heading(5) => "H5", Kind::Heading(_) => "H6", Kind::Code => "Code", _ => "P" }
+    match kind { Kind::Title => "Title", Kind::Heading(..=1) => "H1", Kind::Heading(2) => "H2", Kind::Heading(3) => "H3", Kind::Heading(4) => "H4", Kind::Heading(5) => "H5", Kind::Heading(_) => "H6", Kind::Code => "Code", Kind::Caption => "Caption", _ => "P" }
 }

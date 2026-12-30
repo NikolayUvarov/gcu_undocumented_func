@@ -50,10 +50,21 @@ The rules are those of `.odt` files:
 | a picture at an edge of the text | `wp:anchor` with `wp:wrapSquare`: at the paragraph's top, `wp:align` `left` or `right` of the column, 0.125 inch from the words. Which ones are read so is in [odt.md](odt.md), section 3 |
 | a note | a footnote; an endnote stays one |
 | a list of contents | a field `TOC \o "1-3" \h \z \u`, whose result has a paragraph for each heading, in a control (`w:sdt`) with the title before it |
+| a caption | the style named `caption` |
+| a number that counts its series | a field `SEQ Figure \* ARABIC` with the number as its result |
 | a comment | `w:comment` in `comments.xml`, with `w:commentRangeStart`, `w:commentRangeEnd` and `w:commentReference` in the text |
 | an answer, a settled comment | `w15:paraIdParent` and `w15:done` in `commentsExtended.xml`, which names a comment by the `w14:paraId` of its last paragraph |
 | words that were put in or taken out | `w:ins` and `w:del` around them, one within the other for words that were put in and taken out again; `w:moveTo` and `w:moveFrom` for words that were moved |
 | the end of a paragraph that was put in or taken out | the same, empty, in the `w:rPr` of its `w:pPr` |
+
+**Numbers of captions** (258-APP-0372). A field `SEQ` with a name, and with nothing but `\* ARABIC`, `\* MERGEFORMAT` or `\n`, is a number of its series here.
+
+- **They are counted anew,** as Word does it when a file's fields are updated. A file that was cut out of a longer one has other numbers; `write` says so when it opens it.
+- **Every number of the file is right after a save,** also in paragraphs that nobody touched. Of those only the digits are others.
+- **A series is counted here as a whole or not at all.** If one of its numbers is written in other digits (`\* ROMAN`), begins anew or goes by chapters (`\r`, `\s`), repeats one (`\c`), is hidden (`\h`), names a place, or stands where `write` does not look (a text box, a note, a head, a control kept as it is), all of them stay
+  the fields they are, as grey words. A new caption of such a series gets a field too. `write` shows a number of its own for it, and says at the save that another program has to update it.
+- **What the text says of a caption** ("see Figure 3", a field `REF`) stays as it is. If the number it names has become another one, `write` says so at the save.
+- A number in a note, a head or a foot is written as digits.
 
 **Lists of contents** (258-APP-0367). In the document a list is its title and how far down it goes ([format.md](format.md), section 2); the file has its lines too, as they were made last.
 
@@ -106,7 +117,7 @@ The rules are those of `.odt` files:
 **How the kinds of paragraphs look** (258-APP-0356) is what the styles of the file say, with all they are based on, the file's own
 defaults (`w:docDefaults`) and, below these, Times New Roman at 10 points in single lines:
 
-- **Each of the ten kinds has one style there:** the one that most words of that kind have, else the one with Word's name for it. For the
+- **Each of the eleven kinds has one style there:** the one that most words of that kind have, else the one with Word's name for it. For the
   body the words outside lists, tables and notes count, and all that have the usual style. A style counts only if it makes the kind by itself.
 - **A font is one of three sorts:** its name tells, or the file's table of fonts (`w:family`, `w:pitch`); the names of a theme's fonts
   (`w:asciiTheme`) come from the theme. The name itself stays in the file.

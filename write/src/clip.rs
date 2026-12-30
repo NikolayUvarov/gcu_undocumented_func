@@ -44,6 +44,7 @@ pub fn words(document: &Document, paragraph: &Paragraph) -> String {
             Some(Thing::Note(name)) => out += &format!("[{name}]"),
             Some(Thing::Kept(kept)) if kept.stands == Stands::Words => out.push_str(&kept.words),
             Some(Thing::Count(count)) => out.push_str(crate::ends::sign(*count)),
+            Some(Thing::Nth { is, .. }) => out.push_str(&crate::series::shown(*is)),
             Some(Thing::Tag(_) | Thing::Kept(_) | Thing::Spot(_)) => {}
             _ => out.extend(paragraph.rich.text[range].chars().map(|c| match c { HARD => '\n', SOFT => ' ', c => c })),
         }

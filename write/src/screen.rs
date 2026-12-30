@@ -12,6 +12,7 @@ use crate::ends::{Ends, On};
 use crate::files::{self, name_of, When};
 use crate::find::{self, Query};
 use crate::rows::{self, INKS, NOWHERE};
+use crate::series::{self, Of};
 use crate::settled;
 use crate::tables::Cells;
 use crate::view::View;
@@ -57,7 +58,7 @@ pub struct File { pub path: String, pub format: Format, pub read_only: bool, /**
 const TITLES: [&str; 8] = ["File", "Edit", "Insert", "Words", "Paragraph", "Table", "View", "Review"];
 const FILE: [&str; 8] = ["New  Ctrl+N", "Open  F3", "Save  F4", "Save as  Shift+F4", "A copy as a web page", "A copy as PDF", "Not saved last time", "Quit  F10"];
 const EDIT: [&str; 15] = ["Undo  Ctrl+U", "Redo  Ctrl+Y", "Cut  Ctrl+X", "Copy  Ctrl+C", "Paste  Ctrl+V", "Paste the words only", "Copy as Markdown", "Paste as Markdown", "Select all  Ctrl+A", "Find  F7", "Find next  Shift+F7", "Find before  Alt+F7", "Replace  Ctrl+F7", "Count words", "Check the spelling  Shift+F1"];
-const INSERT: [&str; 14] = ["Link  F8", "Picture  Shift+F8", "Table", "Footnote  Alt+N", "Line across the page", "New page  Ctrl+Enter", "Line end  Shift+Enter", "A tab  Ctrl+Tab", "Head of the pages", "Foot of the pages", "The page's number", "How many pages there are", "Heads and feet: which pages, where", "List of contents"];
+const INSERT: [&str; 15] = ["Link  F8", "Picture  Shift+F8", "Table", "Footnote  Alt+N", "Line across the page", "New page  Ctrl+Enter", "Line end  Shift+Enter", "A tab  Ctrl+Tab", "Head of the pages", "Foot of the pages", "The page's number", "How many pages there are", "Heads and feet: which pages, where", "List of contents", "Caption with a number"];
 const WORDS: [&str; 12] = ["Bold  Ctrl+B", "Italic  Ctrl+I", "Underlined  Alt+U", "Struck  Alt+S", "Code  Alt+C", "Raised", "Lowered", "Colours and letters", "All looks  F2", "Larger  Alt+.", "Smaller  Alt+,", "Plain again  Ctrl+Space"];
 const PARAGRAPH: [&str; 20] = ["Kind  F6", "List with bullets  Ctrl+L", "Numbered list  Alt+L", "List with boxes  Alt+B", "Tick the box  Alt+X", "Quote  Alt+Q", "Under the item before  Tab", "Out again  Shift+Tab", "As the page has it", "Left", "Middle", "Right", "From edge to edge", "Room, lines, indents  Shift+F6", "Farther in  Alt+I", "Less far in  Alt+O", "Tab stops", "Begins a page", "What the code is in", "How each kind looks  Shift+F2"];
 const TABLE: [&str; 16] = ["New table", "Row above", "Row below", "Column before", "Column after", "Take rows out", "Take columns out", "Take the table out", "Join the cells selected", "Part the cell again", "A head or none", "Column: left", "Column: middle", "Column: right", "Column: as usual", "Widths, where it stands  Alt+T"];
@@ -110,7 +111,7 @@ fn spread_in_words(spread: &Spread, cell: &Cell) -> String {
 }
 // The headings of a list of contents.
 fn down_to(levels: u8) -> String { if levels > 1 { format!("1 to {levels}") } else { String::from("1") } }
-const KINDS: [(&str, Kind); 9] = [("Text", Kind::Body), ("Title", Kind::Title), ("Heading 1", Kind::Heading(1)), ("Heading 2", Kind::Heading(2)), ("Heading 3", Kind::Heading(3)), ("Heading 4", Kind::Heading(4)), ("Heading 5", Kind::Heading(5)), ("Heading 6", Kind::Heading(6)), ("Code, line by line", Kind::Code)];
+const KINDS: [(&str, Kind); 10] = [("Text", Kind::Body), ("Title", Kind::Title), ("Heading 1", Kind::Heading(1)), ("Heading 2", Kind::Heading(2)), ("Heading 3", Kind::Heading(3)), ("Heading 4", Kind::Heading(4)), ("Heading 5", Kind::Heading(5)), ("Heading 6", Kind::Heading(6)), ("Caption", Kind::Caption), ("Code, line by line", Kind::Code)];
 /// How many of the fonts words are given by themselves: those of one width are code.
 const LETTERS: usize = 2;
 const MARKS: [(&str, u8); 7] = [("Bold", STRONG), ("Italic", EMPHASIS), ("Underlined", UNDERLINE), ("Struck", STRUCK), ("Code", CODE), ("Raised", RAISED), ("Lowered", LOWERED)];
@@ -120,7 +121,7 @@ const ALIGNS: [Align; 5] = [Align::Own, Align::Left, Align::Centre, Align::Right
 const EDGES: [(&str, Align); 3] = [("Among the words", Align::Own), ("At the left, words beside it", Align::Left), ("At the right, words beside it", Align::Right)];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Asked { SaveAs, WebPage, Paper, /** The size of the sheet and its margins (258-APP-0354). */ Sheet, /** Which pages have heads and feet of their own, and where these stand (258-APP-0362). */ Ends, /** Which headings a list of contents has (258-APP-0366). */ Contents, Link, Image, Table, Looks, /** How all of a kind look (258-APP-0355). */ Style(usize), /** The room, lines and indents of single paragraphs (258-APP-0358). */ Stand, /** Where tabs lead to (258-APP-0361). */ Stops, /** The widths of a table's columns (258-APP-0359). */ Spread, Info, Find, Replace, /** What a comment says (258-APP-0346). */ Words(Saying), /** Who makes the changes that are recorded (258-APP-0348). */ Name }
+pub(crate) enum Asked { SaveAs, WebPage, Paper, /** The size of the sheet and its margins (258-APP-0354). */ Sheet, /** Which pages have heads and feet of their own, and where these stand (258-APP-0362). */ Ends, /** Which headings a list of contents has (258-APP-0366). */ Contents, /** A caption with a number (258-APP-0372). */ Caption, Link, Image, Table, Looks, /** How all of a kind look (258-APP-0355). */ Style(usize), /** The room, lines and indents of single paragraphs (258-APP-0358). */ Stand, /** Where tabs lead to (258-APP-0361). */ Stops, /** The widths of a table's columns (258-APP-0359). */ Spread, Info, Find, Replace, /** What a comment says (258-APP-0346). */ Words(Saying), /** Who makes the changes that are recorded (258-APP-0348). */ Name }
 pub(crate) enum Dialog { Help, Form(Asked, Form), /** A word that is in no dictionary (258-APP-0345). */ Spelling(Misspelt, Going), Kinds(ListState), /** The kinds, and how each looks (258-APP-0355). */ Styles(ListState), /** All that is said in a comment, and all comments (258-APP-0346). */ Talk(Talk), Comments(Vec<(Id, Place, String)>, ListState), /** The headings that hold what was typed. */ Heads(Vec<(u8, String, usize)>, ListState), Choose(Chooser),
     /** What was not saved, and the button chosen; all there is of it (258-APP-0340). */ Kept(Offer, usize), NotSaved(Vec<Offer>, ListState), /** Another program changed this file since. */ Changed(String, usize),
     /** The document has changed: save it, not, or stay. */ Unsaved(usize), /** This path is there already. */ Over(String, usize), /** This paragraph is not in the file as it is here. */ Lost(String, bool, usize, usize), /** What the file has no place for. */ Left(String, bool, Left, usize), /** A few lines to be read. */ Told(&'static str, Vec<String>) }
@@ -251,6 +252,7 @@ impl Screen {
         match paragraph.kind {
             Kind::Body => String::from("Text"),
             Kind::Title => String::from("Title"),
+            Kind::Caption => String::from("Caption"),
             Kind::Heading(level) => format!("Heading {level}"),
             Kind::Contents(levels) => format!("List of contents, headings {}", down_to(levels)),
             Kind::Code => if paragraph.info.is_empty() { String::from("Code") } else { format!("Code in {}", single(&paragraph.info)) },
@@ -493,6 +495,7 @@ impl Screen {
             (2, 7) => editor.typed('\t'),
             (2, 12) => return self.ask(Asked::Ends),
             (2, 13) => return self.ask(Asked::Contents),
+            (2, 14) => return self.ask(Asked::Caption),
             (2, item) => {
                 // The page that is seen, where pages are.
                 let page = self.page();
@@ -608,6 +611,11 @@ impl Screen {
                 let form = Form::new(if contents::levels(here).is_some() { "This list of contents" } else { "List of contents" }).note(String::from("It is made of the headings, and is always as they are"));
                 form.pick("Which of them", (1..=6).map(|level| format!("headings {}", down_to(level))).collect(), usize::from(contents::levels(here).unwrap_or(contents::USUAL)) - 1)
             }
+            Asked::Caption => {
+                let of = editor.captioned().map_or(Of::Picture, |(of, ..)| of);
+                let form = Form::new("Caption").note(String::from("The number is counted: it is always right")).text("The word before the number:", &series::usual(&editor.document, of));
+                if editor.here().kind == Kind::Caption { form } else { form.text("What it says:", "").pick("Where it stands", ["Below", "Above"].map(String::from).to_vec(), usize::from(of == Of::Table)) }
+            }
             Asked::Link => {
                 let (to, title) = editor.link().and_then(|(id, ..)| match editor.document.get(id) { Some(Thing::Link { to, title }) => Some((to.clone(), title.clone())), _ => None }).unwrap_or_default();
                 Form::new("Link").note(String::from("Without an address the link goes and its words stay")).text("Where it leads:", &to).text("A title, shown when it is pointed at:", &title)
@@ -679,6 +687,7 @@ impl Screen {
             }
             Asked::Info => self.editor.info(form.typed(0)),
             Asked::Contents => self.editor.contents(form.picked(0) as u8 + 1),
+            Asked::Caption => self.editor.caption(form.typed(0), form.typed(1), form.picked(2) == 1),
             Asked::Stand => match restyling::stood(&form, &self.editor.document.styles, &self.editor.document.paragraphs[self.editor.lines()]) {
                 Err(why) => wrong!(why),
                 Ok(stand) if stand == Stand::default() => Ok(()),

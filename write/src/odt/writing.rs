@@ -2,6 +2,7 @@
 //! written anew with the styles they have there. What was written is read again and compared; a block that says something
 //! else then is written with less of the file's own.
 use super::blank::{self, SPACES};
+use super::captions;
 use super::contents::{self, Piece};
 use super::package::packed;
 use super::ends::{defined, homed, homely, parts, unsigned, Plan, SIGN};
@@ -17,12 +18,13 @@ use crate::comments::COMMENT;
 use crate::contents::Paged;
 use crate::doc::*;
 use crate::office::xml::{added, attributes, escape, escaped, find, first, put, spaced, text as written, usual, value, Attributes};
-use crate::office::{fitted_beside, heads, spoken, Fitted, Has, Says, Written, BOXES, LARGEST, LONG, UNSTYLED};
+use crate::office::captions::had;
+use crate::office::{fitted_beside, heads, spoken, Fitted, Has, Says, Written, BOXES, LARGEST, LONG, REFERRED, UNSTYLED};
 use crate::office::looks::{same, used, Book, Look as Shown, Names, Puts, Stands};
 use crate::office::own::{led, single, Ground, Grounds, Lacks, Place};
 use crate::paper::Paper;
 use crate::stops::{self, Lead, Side, Stop, Stops};
-use crate::styles::{allowed, points, sort, BODY, CODE as CODES, HEADING, QUOTE, TITLE};
+use crate::styles::{allowed, points, sort, BODY, CAPTION, CODE as CODES, HEADING, QUOTE, TITLE};
 use crate::styles::Says as Stand;
 use crate::tables::guessed;
 use crate::usual;
@@ -67,6 +69,7 @@ pub fn write(document: &Document, when: Option<((u32, u32, u32), u32)>, load: Lo
     if !pictures.fits() { return Err(ROOMLESS); }
     let mut fitted = fitted_beside(document, Format::Odt, &BTreeSet::new(), &pictures.names, &|other| homely(other, &others), (&|raw| contents::known(raw, false).map(|list| list.levels), pages));
     let has = |name: &str| there.contains(name) || pictures.has(name);
+    let series = had(&fitted.document);
     let heads = Heads::new(old.as_ref());
     let sizes = Sizes { put: &pictures, heads: &heads, load, text: document.paper.text(), was: document.source.paper, turned: document.paper.text() != document.source.paper.text() };
     // How the kinds look is said in their styles, before anything else is made of those.
@@ -105,7 +108,7 @@ pub fn write(document: &Document, when: Option<((u32, u32, u32), u32)>, load: Lo
         let same = groups.iter().filter(|group| group.way == Way::Raw).map(|group| group.block).eq(document.source.blocks.iter().enumerate().filter(|(_, block)| block.paragraphs > 0).map(|(nth, _)| nth)) && groups.iter().all(|group| group.way == Way::Raw) && !groups.is_empty() && document.recording == document.source.recording;
         let mut made = [false; 6];
         let (text, styled) = if same { (String::from(main), named.clone()) } else {
-            let text = writer.all(main, &all[..all.iter().take_while(|group| group.range.start < of.body).count()], taken, parts.main.clone());
+            let text = captions::numbered(writer.all(main, &all[..all.iter().take_while(|group| group.range.start < of.body).count()], taken, parts.main.clone()), &series);
             // The heads and feet stand in the other part of the file, with styles of their own.
             let mut texts: [Option<String>; 6] = Default::default();
             let mut more = String::new();
@@ -123,7 +126,7 @@ pub fn write(document: &Document, when: Option<((u32, u32, u32), u32)>, load: Lo
             match Plan::new(&text, &styled, texts) { Some(plan) => { made = plan.made; (text, plan.told(&styled)) } None => (text, styled) }
         };
         let (styled, missing) = laid(&stood, styled, &paper, &document.paper);
-        let again = reading::parsed(text, &styled, &manifest, &has).map(|mut again| {
+        let again = reading::parsed(text, &styled, &manifest, &has, Some(&series)).map(|mut again| {
             // What only the file needs is none of the document's.
             again.paragraphs.retain(|p| !crate::ends::of(p).is_some_and(|end| made[end.nth()]));
             gather(&mut again);
@@ -174,6 +177,7 @@ pub fn write(document: &Document, when: Option<((u32, u32, u32), u32)>, load: Lo
         let there: BTreeSet<usize> = document.paragraphs.iter().filter_map(|p| p.origin.map(|origin| origin.block())).collect();
         for (block, what) in &document.source.fragile { if !raw.contains(block) && there.contains(block) { leave(&mut left, what); } }
     }
+    if ours && captions::outdated(main, &text) { leave(&mut left, REFERRED); }
     // Where that paragraph is in the document itself, which has its notes elsewhere.
     let lost = lost.map(|at| { let words = fitted.document.paragraphs.get(at).map_or("", |p| p.text()); document.paragraphs.iter().position(|p| p.text() == words).unwrap_or(0) });
     // A part that says what it said keeps its bytes, whatever names it has for the spaces of names.
@@ -229,6 +233,8 @@ fn goes(want: &Want, stood: &Stood) -> bool { want.stops.as_ref().is_none_or(|(s
 
 /// What is wanted of the title of a list of contents, among the kinds.
 const LISTED: u8 = 10;
+/// And of a caption.
+const SAID: u8 = 11;
 // The name of a list of contents among those of elements.
 fn titled(name: &str) -> String { format!("contents {name}") }
 
@@ -249,6 +255,8 @@ struct Writer<'a> {
     others: Option<&'a BTreeSet<&'a str>>,
     /// Whether paragraphs of the file's own are among them.
     ours: bool,
+    /// What the file calls the numbers of captions: those that have one now, all it had, and how many were tried.
+    called: BTreeSet<String>, known: BTreeSet<String>, calls: usize,
     of: &'a Fitted,
     styles: &'a Styles,
     has: Has<'a>,
@@ -306,7 +314,7 @@ pub fn told(raw: &str) -> Attributes {
 
 impl<'a> Writer<'a> {
     fn new(document: &'a Document, of: &'a Fitted, styles: &'a Styles, (names, letters, table, book): (&'a Names, &'a [String; 3], &'a crate::styles::Styles, &'a Book), has: Has<'a>, sizes: Sizes<'a>) -> Self {
-        Self { point: stops::sign(&document.paragraphs), names, letters, table, book, shown: BTreeMap::new(), grounds: BTreeMap::new(), source: &document.source, recording: document.recording, others: None, ours: document.source.format == Format::Odt, of, styles, has, sizes, way: Way::Kept, out: String::new(), gap: true, made: BTreeMap::new(), lists: BTreeMap::new(), more: String::new(), bases: BTreeMap::new(), needed: BTreeSet::new(), paragraphs: BTreeMap::new(), words: BTreeMap::new(), dresses: BTreeMap::new(), tables: 1, taken: false, was: None, there: stands_there(&of.document, &of.document.paragraphs), away: false, beside: BTreeMap::new(), told: BTreeSet::new(), begun: BTreeSet::new(), head: false, ids: BTreeSet::new(), sheet: "", listing: Vec::new() }
+        Self { point: stops::sign(&document.paragraphs), names, letters, table, book, shown: BTreeMap::new(), grounds: BTreeMap::new(), source: &document.source, recording: document.recording, others: None, ours: document.source.format == Format::Odt, called: BTreeSet::new(), known: BTreeSet::new(), calls: 0, of, styles, has, sizes, way: Way::Kept, out: String::new(), gap: true, made: BTreeMap::new(), lists: BTreeMap::new(), more: String::new(), bases: BTreeMap::new(), needed: BTreeSet::new(), paragraphs: BTreeMap::new(), words: BTreeMap::new(), dresses: BTreeMap::new(), tables: 1, taken: false, was: None, there: stands_there(&of.document, &of.document.paragraphs), away: false, beside: BTreeMap::new(), told: BTreeSet::new(), begun: BTreeSet::new(), head: false, ids: BTreeSet::new(), sheet: "", listing: Vec::new() }
     }
     fn paragraph(&self, at: usize) -> &'a Paragraph { &self.of.document.paragraphs[at] }
     // Whether a style is known only in the part of the file that is not being written.
@@ -320,6 +328,10 @@ impl<'a> Writer<'a> {
     fn all(&mut self, content: &str, groups: &[Group], taken: &[Taken], part: Range<usize>) -> String {
         let Some(body) = find(content, "office:text") else { return content.into() };
         self.out.reserve_exact(self.about(content, groups));
+        if !self.known.is_empty() || crate::series::any(&self.of.document) {
+            self.known = captions::called(content);
+            for group in groups.iter().filter(|group| group.way == Way::Raw) { self.called.append(&mut captions::called(&content[self.source.blocks[group.block].bytes.clone()])); }
+        }
         self.stretch(content, groups, 0, In::Body);
         self.lined(content);
         let inside = if body.empty { content[body.tag.clone()].trim_end_matches('>').trim_end_matches('/').len() + body.tag.start..body.tag.end } else { body.inside };
@@ -459,7 +471,7 @@ impl<'a> Writer<'a> {
         let quote = matches!(here.within.get(depth), Some(Frame::Quote(_)));
         // What its list says of the room after it.
         let around = depth.checked_sub(1).and_then(|depth| here.within.get(depth));
-        let mut want = Want { kind: match here.kind { Kind::Title => 7, Kind::Heading(level) => level, Kind::Code => 8, Kind::Rule => 9, Kind::Contents(_) => LISTED, _ => 0 }, quote, head: None, align: usual::aligned(here), page: here.page, ends: None, words: false, letters: false, sizes: false, within: place, stand: Place::default(), own: here.own, stops: None };
+        let mut want = Want { kind: match here.kind { Kind::Title => 7, Kind::Heading(level) => level, Kind::Code => 8, Kind::Rule => 9, Kind::Caption => SAID, Kind::Contents(_) => LISTED, _ => 0 }, quote, head: None, align: usual::aligned(here), page: here.page, ends: None, words: false, letters: false, sizes: false, within: place, stand: Place::default(), own: here.own, stops: None };
         // Where it stands is seen where nothing is put aside.
         let (all, nth) = self.whole(at, false);
         (want.stand, want.own) = (Place::of(self.table, all, &self.there, nth), allowed(&all[nth], here.own));
@@ -863,7 +875,7 @@ impl<'a> Writer<'a> {
     fn styled(&mut self, face: &str, want: Want) -> (String, Says) {
         let dress = self.dress(face);
         let (heading, code) = ((1..=6).contains(&want.kind), want.kind == 8);
-        let kind = match dress.kind { Kind::Title => 7, Kind::Heading(level) => level, Kind::Code => 8, Kind::Rule => 9, _ => 0 };
+        let kind = match dress.kind { Kind::Title => 7, Kind::Heading(level) => level, Kind::Code => 8, Kind::Rule => 9, Kind::Caption => SAID, _ => 0 };
         // The title of a list of contents may be of any style.
         let same = !face.is_empty() && want.kind == LISTED || !face.is_empty() && kind == want.kind && (heading || dress.quote == want.quote) && want.head.is_none_or(|head| head == dress.head);
         let stood = self.styles.stood(face);
@@ -878,7 +890,7 @@ impl<'a> Writer<'a> {
         if same && !fixed && !sized && lacks == Lacks::default() && !paged && ends && goes(&want, &stood) && !self.foreign(face) { return (face.into(), dress.says); }
         let base = if same { String::new() } else {
             match want.kind {
-                7 => self.sheet(TITLE), 8 => self.sheet(CODES), 9 => "Horizontal_20_Line".into(), level @ 1..=6 => self.sheet(HEADING + usize::from(level) - 1),
+                7 => self.sheet(TITLE), SAID => self.sheet(CAPTION), 8 => self.sheet(CODES), 9 => "Horizontal_20_Line".into(), level @ 1..=6 => self.sheet(HEADING + usize::from(level) - 1),
                 LISTED => "Contents_20_Heading".into(),
                 _ if want.quote => self.sheet(QUOTE),
                 _ if want.head == Some(true) => "Table_20_Heading".into(),
@@ -1114,6 +1126,15 @@ impl<'a> Writer<'a> {
         }
     }
 
+    // What the file calls a number: as it did, if no other one is called so.
+    fn called(&mut self, of: &str, own: Option<&str>) -> String {
+        if let Some(own) = own.filter(|own| self.ours && !own.is_empty() && !self.called.contains(*own)) { self.called.insert(own.into()); return own.into(); }
+        loop {
+            let name = format!("ref{of}{}", self.calls);
+            self.calls += 1;
+            if !self.known.contains(&name) && self.called.insert(name.clone()) { return name; }
+        }
+    }
     fn object(&mut self, id: Id) {
         let of = self.of;
         let raw = of.document.originals.get(&id).map(String::as_str);
@@ -1121,6 +1142,7 @@ impl<'a> Writer<'a> {
             // After it a space is said in a way that no program takes for one with a space before it.
             Some(Thing::Kept(kept)) => { self.out.push_str(&kept.file); self.gap |= kept.what != COMMENT && kept.what != CHANGE; return; }
             Some(Thing::Count(count)) => self.out.push_str(match count { Count::Page => "<text:page-number text:select-page=\"current\">1</text:page-number>", Count::Pages => "<text:page-count>1</text:page-count>" }),
+            Some(Thing::Nth { of: series, is }) => { let name = self.called(series, raw); self.out.push_str(&captions::sequence(series, &name, &crate::series::shown(*is))); }
             Some(image @ Thing::Image { .. }) => self.picture(image, of.stands.get(&id).copied().unwrap_or_default(), raw),
             Some(Thing::Note(name)) => {
                 match raw {

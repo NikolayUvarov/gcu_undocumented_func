@@ -7,7 +7,7 @@ use crate::office::own::{Counted, Stood};
 pub use crate::office::xml::inside;
 use crate::office::xml::{children, escaped, first, past};
 use crate::office::{colour, Says};
-use crate::styles::{BODY, CODE as CODES, HEADING, QUOTE, TITLE};
+use crate::styles::{BODY, CAPTION, CODE as CODES, HEADING, QUOTE, TITLE};
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::String;
@@ -169,6 +169,7 @@ pub struct Styles {
 fn named(name: &str) -> Option<(Kind, bool)> {
     Some(match name {
         "title" => (Kind::Title, false),
+        "caption" => (Kind::Caption, false),
         "quote" | "intense quote" | "block text" | "block quotation" | "quotations" | "blockquote" => (Kind::Body, true),
         "html preformatted" | "preformatted text" | "source code" | "code" | "code block" | "listing" => (Kind::Code, false),
         "horizontal line" => (Kind::Rule, false),
@@ -351,9 +352,9 @@ impl Styles {
 }
 
 /// The kind of paragraphs a style is for.
-fn sort(style: &Style) -> Option<usize> { match (style.kind, style.quote) { (Kind::Body, true) => Some(QUOTE), (Kind::Body, _) => Some(BODY), (Kind::Title, _) => Some(TITLE), (Kind::Heading(level), _) => Some(HEADING + usize::from(level) - 1), (Kind::Code, _) => Some(CODES), _ => None } }
+fn sort(style: &Style) -> Option<usize> { match (style.kind, style.quote) { (Kind::Body, true) => Some(QUOTE), (Kind::Body, _) => Some(BODY), (Kind::Title, _) => Some(TITLE), (Kind::Caption, _) => Some(CAPTION), (Kind::Heading(level), _) => Some(HEADING + usize::from(level) - 1), (Kind::Code, _) => Some(CODES), _ => None } }
 /// The name of the style of a kind, in the files of every language.
-pub fn called(sort: usize) -> String { match sort { TITLE => "title".into(), QUOTE => "quote".into(), CODES => "html preformatted".into(), BODY => String::new(), sort => format!("heading {}", sort + 1 - HEADING) } }
+pub fn called(sort: usize) -> String { match sort { TITLE => "title".into(), CAPTION => "caption".into(), QUOTE => "quote".into(), CODES => "html preformatted".into(), BODY => String::new(), sort => format!("heading {}", sort + 1 - HEADING) } }
 
 /// Whether a level puts a sign before its paragraphs, and whether that is a number.
 pub fn signed(level: &Level) -> bool { !level.text.trim().is_empty() }

@@ -85,6 +85,7 @@ pub fn read(text: &str) -> Result<Document, String> {
     }).collect();
     for thing in &mut document.things { if let Thing::Image { from, .. } = thing { if let Some(name) = from.strip_prefix('\0').and_then(|nth| nth.parse::<usize>().ok()).and_then(|nth| names.get(nth)) { *from = name.clone(); } } }
     for (name, bytes) in names.into_iter().zip(walk.pictures) { document.source.album.insert(name, Taken { name: String::new(), bytes: Some(Rc::new(bytes)), brought: true }); }
+    crate::series::renumbered(&mut document);
     Ok(document)
 }
 

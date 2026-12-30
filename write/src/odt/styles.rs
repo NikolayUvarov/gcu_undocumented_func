@@ -7,7 +7,7 @@ use crate::office::own::{Counted, Stood};
 use crate::office::xml::{attributes, escaped, value, Attributes};
 use crate::office::{colour, mono, Says};
 use crate::stops::Stop;
-use crate::styles::{Font, BODY, CODE as CODES, HEADING, QUOTE, TITLE};
+use crate::styles::{Font, BODY, CAPTION, CODE as CODES, HEADING, QUOTE, TITLE};
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::String;
@@ -229,7 +229,7 @@ impl Styles {
         let Some((name, ..)) = self.chain(Family::Paragraph, name).find(|(.., named)| *named) else { return (String::new(), None) };
         (name.into(), self.sort(name))
     }
-    fn sort(&self, name: &str) -> Option<usize> { let Dress { kind, quote, .. } = self.dress(name); match kind { Kind::Body => Some(if quote { QUOTE } else { BODY }), Kind::Title => Some(TITLE), Kind::Heading(level) => Some(HEADING + usize::from(level) - 1), Kind::Code => Some(CODES), _ => None } }
+    fn sort(&self, name: &str) -> Option<usize> { let Dress { kind, quote, .. } = self.dress(name); match kind { Kind::Body => Some(if quote { QUOTE } else { BODY }), Kind::Title => Some(TITLE), Kind::Caption => Some(CAPTION), Kind::Heading(level) => Some(HEADING + usize::from(level) - 1), Kind::Code => Some(CODES), _ => None } }
     // With the sort of its font.
     fn known(&self, mut own: Own) -> Own { own.says.font = own.typeface.as_ref().and_then(|typeface| self.font(&super::writing::told(typeface))); own }
     /// What a paragraph with this style is in the file.
@@ -276,6 +276,7 @@ impl Styles {
             let level = value(&parts.own, "style:default-outline-level").or(name.strip_prefix("heading ")).and_then(|level| level.parse::<u8>().ok()).filter(|level| *level > 0);
             match name.as_str() {
                 "title" => dress.kind = Kind::Title,
+                "caption" => dress.kind = Kind::Caption,
                 "quotations" | "quote" | "intense quote" | "block text" | "block quotation" | "blockquote" => dress.quote = true,
                 "preformatted text" | "html preformatted" | "source code" | "code" | "code block" | "listing" => dress.kind = Kind::Code,
                 "horizontal line" => dress.kind = Kind::Rule,
@@ -326,7 +327,7 @@ impl Styles {
 }
 
 /// The style of each kind, as LibreOffice names them.
-pub fn standard() -> Names { core::array::from_fn(|sort| match sort { BODY => "Text_20_body".into(), TITLE => "Title".into(), QUOTE => "Quotations".into(), CODES => "Preformatted_20_Text".into(), sort => format!("Heading_20_{}", sort + 1 - HEADING) }) }
+pub fn standard() -> Names { core::array::from_fn(|sort| match sort { BODY => "Text_20_body".into(), TITLE => "Title".into(), CAPTION => "Caption".into(), QUOTE => "Quotations".into(), CODES => "Preformatted_20_Text".into(), sort => format!("Heading_20_{}", sort + 1 - HEADING) }) }
 
 /// A style's parts, from its first tag on; the reader goes behind it.
 pub fn parts(reader: &mut Reader, xml: &str, tag: &Tag) -> Parts {

@@ -50,6 +50,8 @@ plain text, so a file of somebody else's is never read otherwise than its author
 | A paragraph's looks | a line of its own right before it: `{.title}`, `{align=left}`, `center`, `right`, `justify`, `{page-break}`, `{above=12pt line=150% left=10mm}`, several in one pair of braces |
 | Words' looks | `[words]{.underline}`, `.super`, `.sub`, `.strong`, `.emphasis`, `.struck`, `color=#c00000`, `background=#ffff00`, `font=sans`, `size=14pt` |
 | A list of contents | `{.contents levels=3}` before the paragraph that is its title (below) |
+| A caption of a picture or a table | `{.caption}` before the paragraph (below) |
+| A number that counts its series | `[#]{.number of="Figure"}` (below) |
 | A picture's width | `![words](file){width=50%}`, of the text's width |
 | Where a picture stands | `![words](file){align=left}` or `right`: at that edge of the text, with the words beside it; without it among the words ([pages.md](pages.md), section 4) |
 | A table whose cells hold blocks, or are merged | lines beginning with `:::` (below) |
@@ -135,7 +137,7 @@ and which row a table has are not recorded: a heading whose end is taken out tak
 - `[#]{.page-number}` and `[#]{.page-count}` may stand in the text too, and then say the number of the page that they are on.
 - Another program shows the heads and feet as notes after the text, or leaves them out, and a `#` for the numbers.
 
-**How the kinds of paragraphs look** (258-APP-0355). There are ten kinds: `body`, `title`, `heading-1` to `heading-6`, `quote` and `code`.
+**How the kinds of paragraphs look** (258-APP-0355). There are eleven kinds: `body`, `title`, `heading-1` to `heading-6`, `quote`, `code` and `caption`.
 A line `write-KIND:` says how all paragraphs of one look, wherever they stand. A kind that is as in a new document has no line.
 
 ```markdown
@@ -204,6 +206,20 @@ Contents
 - It stands in the text, a quote or an item. In a cell, a note, a head or a foot these braces are braces of a paragraph without a list.
 - **What it has:** headings of the text, of quotes, items and cells too; not those in notes, nor the document's title. Of a heading's words those that are not pictures, marks of notes or recorded as
   taken out. One without words has no line.
+
+**Captions, and the numbers in them** (258-APP-0372). A caption is a paragraph of a kind of its own, with a look of its own (`write-caption:` among the first lines). The number in it says only what it counts:
+
+```markdown
+![A bridge](bridge.png)
+
+{.caption}
+Figure [#]{.number of="Figure"}. The bridge from the south
+```
+
+- **The number is not in the file.** It is how many of the same series stand before it in the text, and one more, and is made wherever the document is shown. Another program shows `#`.
+- **A series** has a name of up to 40 letters, digits, `_` and points, a letter first. Large and small letters are the same. It need not be the word before the number.
+- A number may stand in any words, in a heading as well. In a note, a head or a foot it is the last one of the text before it, and is not counted.
+- One that is recorded as taken out has the number it would have, and is not counted. One without a name, or with another sign in it, is the words it is.
 
 **Tab stops of a paragraph** (258-APP-0361) say where the words behind its tabs stand. They are in the braces before it too:
 

@@ -62,6 +62,8 @@ mod containers;
 mod paper;
 #[path = "../write/src/contents.rs"]
 mod contents;
+#[path = "../write/src/series.rs"]
+mod series;
 #[path = "../write/src/ends.rs"]
 mod ends;
 #[path = "../write/src/stops.rs"]
@@ -715,6 +717,8 @@ fn comments_of_dice_come_back() {
         let again = odt::read(&written.bytes).unwrap();
         // Notes without a sign are left out, a second sign becomes a number, and that is told.
         if written.left.iter().any(|(what, _)| what.contains("note")) { continue; }
+        // The numbers of captions are digits in notes, heads and feet.
+        series::without(&mut document);
         // Without the signs of things and spaces, of which not all have a place there.
         let [mut was, mut now] = [&document, &again].map(|document| talks(document).iter().map(|talk| talk.replace('\u{FFFC}', "").replace("\\n", " ").replace([' ', '/'], "")).collect::<Vec<_>>());
         met += was.len();

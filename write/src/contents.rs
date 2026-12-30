@@ -27,7 +27,8 @@ pub fn allowed(within: &[Frame]) -> bool { !within.iter().any(|frame| matches!(f
 // The words of a heading that its line has: neither the marks of notes nor pictures, nor what was taken out.
 fn words(document: &Document, paragraph: &Paragraph) -> String {
     let mut out = String::new();
-    for (range, _) in paragraph.rich.spans().filter(|(_, look)| look.object == 0 && !document.gone(look.change)) {
+    for (range, look) in paragraph.rich.spans().filter(|(_, look)| !document.gone(look.change)) {
+        match document.get(look.object) { None => {} Some(Thing::Nth { is, .. }) => { out.push_str(&crate::series::shown(*is)); continue; } Some(_) => continue }
         for c in paragraph.rich.text[range].chars().map(|c| if c == SOFT || c == HARD || c.is_control() { ' ' } else { c }) { if c != ' ' || !out.ends_with(' ') { out.push(c); } }
     }
     out.trim().into()
@@ -93,8 +94,10 @@ pub fn without(paragraphs: &mut [Paragraph], left: &mut Left) {
 }
 
 /// What a new list is called: as the text's own tongue has it, if that is known here by its letters.
-pub fn named(document: &Document) -> &'static str {
+pub fn named(document: &Document) -> &'static str { if cyrillic(document) { "Содержание" } else { "Contents" } }
+/// Whether most letters of a text are Cyrillic.
+pub fn cyrillic(document: &Document) -> bool {
     let (mut all, mut cyrillic) = (0usize, 0usize);
     for c in document.paragraphs.iter().filter(|p| !p.raw()).flat_map(|p| p.text().chars()).filter(|c| c.is_alphabetic()).take(20_000) { all += 1; cyrillic += usize::from(('А'..='я').contains(&c)); }
-    if cyrillic * 2 > all { "Содержание" } else { "Contents" }
+    cyrillic * 2 > all
 }

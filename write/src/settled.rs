@@ -30,14 +30,14 @@ pub fn siblings(paragraphs: &[Paragraph], range: Range<usize>, depth: usize) -> 
         let frame = first.within.get(depth);
         let end = frame.map_or(at + 1, |frame| at + paragraphs[at..range.end].iter().take_while(|p| p.within.get(depth).is_some_and(|other| other.akin(frame))).count());
         let sort = match frame {
-            None => match first.kind { Kind::Body | Kind::Title | Kind::Contents(_) => Sort::Body, Kind::Heading(_) => Sort::Heading, Kind::Code => Sort::Code, Kind::Rule => Sort::Rule, Kind::Html | Kind::Matter | Kind::Kept => Sort::Html },
+            None => match first.kind { Kind::Body | Kind::Title | Kind::Caption | Kind::Contents(_) => Sort::Body, Kind::Heading(_) => Sort::Heading, Kind::Code => Sort::Code, Kind::Rule => Sort::Rule, Kind::Html | Kind::Matter | Kind::Kept => Sort::Html },
             Some(Frame::Quote(_)) => Sort::Quote,
             Some(Frame::Note(_) | Frame::End(_)) => Sort::Note,
             Some(Frame::Cell(_)) => Sort::Table,
             Some(Frame::Item(item)) => if item.from.is_none_or(|from| from == 1) && !(first.within.len() == depth + 1 && first.kind == Kind::Body && first.text().is_empty() && item.ticked.is_none()) { Sort::List } else { Sort::Late },
         };
         // What a paragraph is dressed in stands on a line before it, and that begins no block after a line of text.
-        let dressed = frame.is_none_or(|frame| matches!(frame, Frame::Cell(_))) && (first.page || matches!(frame, Some(Frame::Cell(cell)) if cell.spread != 0) || (frame.is_none() && (first.align != Align::Own || matches!(first.kind, Kind::Title | Kind::Contents(_)) || first.own != Says::default() || first.stops.is_some())));
+        let dressed = frame.is_none_or(|frame| matches!(frame, Frame::Cell(_))) && (first.page || matches!(frame, Some(Frame::Cell(cell)) if cell.spread != 0) || (frame.is_none() && (first.align != Align::Own || matches!(first.kind, Kind::Title | Kind::Caption | Kind::Contents(_)) || first.own != Says::default() || first.stops.is_some())));
         all.push(Sibling { range: at..end, sort, dressed });
         at = end;
     }
@@ -90,8 +90,8 @@ pub fn simple(document: &Document, paragraphs: &[Paragraph], range: Range<usize>
 pub fn own(document: &Document) -> bool {
     let paragraphs = &document.paragraphs;
     if document.recording || document.paper != Paper::default() || document.styles != Styles::default() || !standing(document).is_empty() || any(document) { return true; }
-    let looks = |rich: &Rich| rich.runs.iter().any(|run| run.look.marks & (UNDERLINE | RAISED | LOWERED) != 0 || dressed(&run.look) || matches!(document.get(run.look.object), Some(Thing::Image { width: 1.., .. } | Thing::Image { align: Align::Left | Align::Right, .. } | Thing::Count(_))));
-    paragraphs.iter().any(|p| matches!(p.kind, Kind::Title | Kind::Contents(_)) || crate::ends::of(p).is_some() || p.within.iter().any(|frame| matches!(frame, Frame::Cell(cell) if cell.spread != 0)) || p.align != Align::Own || p.page || p.own != Says::default() || p.stops.is_some() || (!p.raw() && looks(&p.rich))) || !tables(document, paragraphs, 0..paragraphs.len(), 0)
+    let looks = |rich: &Rich| rich.runs.iter().any(|run| run.look.marks & (UNDERLINE | RAISED | LOWERED) != 0 || dressed(&run.look) || matches!(document.get(run.look.object), Some(Thing::Image { width: 1.., .. } | Thing::Image { align: Align::Left | Align::Right, .. } | Thing::Count(_) | Thing::Nth { .. })));
+    paragraphs.iter().any(|p| matches!(p.kind, Kind::Title | Kind::Caption | Kind::Contents(_)) || crate::ends::of(p).is_some() || p.within.iter().any(|frame| matches!(frame, Frame::Cell(cell) if cell.spread != 0)) || p.align != Align::Own || p.page || p.own != Says::default() || p.stops.is_some() || (!p.raw() && looks(&p.rich))) || !tables(document, paragraphs, 0..paragraphs.len(), 0)
 }
 
 fn tables(document: &Document, paragraphs: &[Paragraph], range: Range<usize>, depth: usize) -> bool {
@@ -208,6 +208,7 @@ pub fn settled(document: &Document) -> Document {
     level(document, &mut other.paragraphs, 0..count, 0, &mut alloc::vec![false; count]);
     placed(&mut other, &said);
     mended(&mut other);
+    crate::series::renumbered(&mut other);
     other
 }
 

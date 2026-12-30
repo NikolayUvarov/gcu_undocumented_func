@@ -11,7 +11,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 /// The edition of this form; a record of another one is not read.
-pub const FORM: u32 = 15;
+pub const FORM: u32 = 16;
 
 pub(crate) fn number(out: &mut Vec<u8>, mut n: u64) { while n > 127 { out.push(n as u8 | 128); n >>= 7; } out.push(n as u8); }
 pub(crate) fn text(out: &mut Vec<u8>, text: &str) { number(out, text.len() as u64); out.extend_from_slice(text.as_bytes()); }
@@ -50,6 +50,7 @@ pub fn pack(document: &Document, cursor: Place) -> Vec<u8> {
             Thing::Change(change) => { out.push(11); for hand in [&change.came, &change.gone] { match hand { Some(hand) => { out.push(1 + u8::from(hand.moved)); text(&mut out, &hand.who); text(&mut out, &hand.when); } None => out.push(0) } } }
             Thing::Spread(spread) => { out.extend([12, align(spread.align) | u8::from(spread.part) << 3]); number(&mut out, (i64::from(spread.indent) + 32_768) as u64); number(&mut out, spread.columns.len() as u64); for wide in &spread.columns { number(&mut out, u64::from(*wide)); } }
             Thing::Count(count) => out.extend([13, *count as u8]),
+            Thing::Nth { of, is } => { out.push(14); text(&mut out, of); number(&mut out, u64::from(*is)); }
             Thing::Kept(kept) => { out.push(5 + kept.stands as u8); for one in [&kept.what, &kept.words, &kept.file] { text(&mut out, one); } }
         }
     }
@@ -67,7 +68,7 @@ pub fn pack(document: &Document, cursor: Place) -> Vec<u8> {
     number(&mut out, document.paragraphs.len() as u64);
     for p in &document.paragraphs {
         let own = p.own != Says::default();
-        out.push(u8::from(own) << 4 | u8::from(p.stops.is_some()) << 5 | match p.kind { Kind::Body => 0, Kind::Title => 1, Kind::Code => 2, Kind::Rule => 3, Kind::Html => 4, Kind::Matter => 5, Kind::Kept => 6, Kind::Heading(level) => 8 | level, Kind::Contents(levels) => 64 | levels });
+        out.push(u8::from(own) << 4 | u8::from(p.stops.is_some()) << 5 | match p.kind { Kind::Body => 0, Kind::Title => 1, Kind::Code => 2, Kind::Rule => 3, Kind::Html => 4, Kind::Matter => 5, Kind::Kept => 6, Kind::Caption => 7, Kind::Heading(level) => 8 | level, Kind::Contents(levels) => 64 | levels });
         out.push(align(p.align) | u8::from(p.page) << 3 | u8::from(!p.info.is_empty()) << 4 | u8::from(p.origin.is_some()) << 5 | u8::from(p.face != 0) << 6 | u8::from(p.end != 0) << 7);
         if !p.info.is_empty() { text(&mut out, &p.info); }
         if let Some(origin) = p.origin { number(&mut out, origin.block() as u64); number(&mut out, origin.nth() as u64); }
@@ -169,6 +170,7 @@ pub fn unpack(bytes: &[u8]) -> Option<(Document, Place)> {
             stands @ 5..=8 => Thing::Kept(Kept { what: from.text()?, words: from.text()?, file: from.text()?, stands: [Stands::Words, Stands::Mark, Stands::Object, Stands::Block][usize::from(stands) - 5] }),
             9 => { let count = from.count(1).filter(|&count| count > 0)?; Thing::Said((0..count).map(|_| from.small()).collect::<Option<Vec<Id>>>().filter(|said| said.is_sorted_by(|a, b| a < b))?) }
             10 => Thing::Spot(from.small()?),
+            14 => Thing::Nth { of: crate::series::named(&from.text()?)?, is: from.small()? },
             13 => Thing::Count(match from.byte()? { 0 => Count::Page, 1 => Count::Pages, _ => return None }),
             11 => { let mut hand = || Some(match from.byte()? { 0 => None, one @ 1..=2 => Some(Hand { who: from.text()?, when: from.text()?, moved: one == 2 }), _ => return None }); Thing::Change(Change { came: hand()?, gone: hand()? }) }
             12 => { let flags = from.byte()?; let (align, part, indent) = (aligned(flags & 7)?, flags & 8 != 0, i16::try_from(from.small::<i32>()? - 32_768).ok()?); let count = from.count(1)?; Thing::Spread(Spread { columns: (0..count).map(|_| from.small()).collect::<Option<Vec<u16>>>()?, part, align, indent }.sound()?) }
@@ -189,7 +191,7 @@ pub fn unpack(bytes: &[u8]) -> Option<(Document, Place)> {
     let mut paragraphs = Vec::with_capacity(count);
     for _ in 0..count {
         let first = from.byte()?;
-        let kind = match first & !48 { 0 => Kind::Body, 1 => Kind::Title, 2 => Kind::Code, 3 => Kind::Rule, 4 => Kind::Html, 5 => Kind::Matter, 6 => Kind::Kept, level @ 9..=14 => Kind::Heading(level & 7), levels @ 65..=70 => Kind::Contents(levels & 7), _ => return None };
+        let kind = match first & !48 { 0 => Kind::Body, 1 => Kind::Title, 2 => Kind::Code, 3 => Kind::Rule, 4 => Kind::Html, 5 => Kind::Matter, 6 => Kind::Kept, 7 => Kind::Caption, level @ 9..=14 => Kind::Heading(level & 7), levels @ 65..=70 => Kind::Contents(levels & 7), _ => return None };
         let flags = from.byte()?;
         let (align, page) = (aligned(flags & 7)?, flags & 8 != 0);
         let info = if flags & 16 != 0 { from.text()? } else { String::new() };

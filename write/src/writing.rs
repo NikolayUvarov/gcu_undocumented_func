@@ -222,7 +222,7 @@ impl<'a> Writer<'a> {
     }
 
     fn dress(&mut self, paragraph: &Paragraph) {
-        let words = attributes::written(&Attributes { title: paragraph.kind == Kind::Title, contents: crate::contents::levels(paragraph).unwrap_or(0), page: paragraph.page, align: paragraph.align, own: allowed(paragraph, paragraph.own), stops: paragraph.stops.clone().filter(|_| stops::takes(paragraph)), ..Attributes::default() });
+        let words = attributes::written(&Attributes { title: paragraph.kind == Kind::Title, caption: paragraph.kind == Kind::Caption, contents: crate::contents::levels(paragraph).unwrap_or(0), page: paragraph.page, align: paragraph.align, own: allowed(paragraph, paragraph.own), stops: paragraph.stops.clone().filter(|_| stops::takes(paragraph)), ..Attributes::default() });
         if !words.is_empty() { self.line(&format!("{{{words}}}")); }
     }
 
@@ -231,7 +231,7 @@ impl<'a> Writer<'a> {
         let paragraph = &of.paragraphs[at];
         self.dress(paragraph);
         match paragraph.kind {
-            Kind::Body | Kind::Title | Kind::Contents(_) => {
+            Kind::Body | Kind::Title | Kind::Caption | Kind::Contents(_) => {
                 let mut text = ended(of, paragraph, words(of, &paragraph.rich, Place::Body));
                 if let Some(ticked) = ticked { text = format!("{} {text}", if ticked { "[x]" } else { "[ ]" }).trim_end_matches(space).to_string(); }
                 // Alone in its container it is the container that is empty.
@@ -544,6 +544,7 @@ impl<'a> Emit<'a> {
             }
             Some(Thing::Note(name)) => format!("[^{name}]"),
             Some(Thing::Count(count)) => format!("[#]{}", attributes::counted(*count)),
+            Some(Thing::Nth { of, .. }) => format!("[#]{}", if cell { attributes::numbered(of).replace('|', "&#124;") } else { attributes::numbered(of) }),
             Some(Thing::Tag(tag)) => if cell { tag.replace('|', "\\|") } else { tag.clone() },
             // As the file had it, or its words written anew.
             Some(Thing::Kept(kept)) if kept.what == COMMENT => {

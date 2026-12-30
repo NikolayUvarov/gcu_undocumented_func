@@ -174,7 +174,7 @@ fn told([above, below, line, left, right, first]: [Option<i32>; 6]) -> Says {
 // The kinds as their paragraphs stand in the text itself; those in lists, tables and notes follow, but for what they say.
 fn placed(was: &Styles, paragraphs: &mut [Paragraph]) -> Styles {
     if paragraphs.iter().all(|p| p.own == Says::default()) { return *was; }
-    let text = |p: &Paragraph| p.within.iter().all(|frame| matches!(frame, Frame::Quote(_))) && matches!(p.kind, Kind::Body | Kind::Title | Kind::Heading(_));
+    let text = |p: &Paragraph| p.within.iter().all(|frame| matches!(frame, Frame::Quote(_))) && matches!(p.kind, Kind::Body | Kind::Title | Kind::Caption | Kind::Heading(_));
     let mut counts: [(usize, [BTreeMap<i32, usize>; 6]); SORTS.len()] = Default::default();
     let mut pages = [0; SORTS.len()];
     for paragraph in paragraphs.iter().filter(|p| text(p) && !p.text().is_empty()) {

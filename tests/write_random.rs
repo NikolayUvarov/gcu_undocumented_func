@@ -242,6 +242,7 @@ pub fn any(seed: u64) -> Document {
     if own && dice.roll(3) == 0 { tracked(&mut dice, &mut document, false); }
     // With dice of their own, so that the rest of a seed stays what it was.
     let mut dice = Dice(seed.wrapping_mul(0xD6E8_FEB8_6659_FD93) | 1);
+    if own && seed % 3 == 1 { captioned(&mut Dice(seed.wrapping_mul(0xA24B_AED4_963E_E407) | 1), &mut document); }
     if own && seed % 9 == 2 { document.styles.step = [100, 127, 200, 333][dice.roll(4)]; }
     if own { for paragraph in document.paragraphs.iter_mut().filter(|p| stops::takes(p)) { if dice.roll(5) == 0 { paragraph.stops = stopped(&mut dice); } } }
     document
@@ -264,6 +265,30 @@ pub fn ended(dice: &mut Dice, document: &mut Document) {
         document.paragraphs[nth].rich.replace(at..at, &sign);
     }
     if dice.roll(3) == 0 { document.paper.ends = [dice.roll(300) as u16, dice.roll(300) as u16]; document.paper = document.paper.sound().unwrap_or_default(); }
+}
+
+/// Captions of dice, and numbers in them and elsewhere.
+pub fn captioned(dice: &mut Dice, document: &mut Document) {
+    let of = ["Figure", "Table", "Рисунок", "figure", "Eq_2"].map(|of| document.thing(Thing::Nth { of: of.into(), is: 0 }));
+    for nth in 0..document.paragraphs.len() {
+        let p = &document.paragraphs[nth];
+        if matches!(p.kind, Kind::Code | Kind::Rule | Kind::Html | Kind::Matter) || document.alone(p).is_some() { continue; }
+        let caption = p.kind == Kind::Body && dice.roll(3) == 0;
+        if caption { document.paragraphs[nth].kind = Kind::Caption; }
+        for _ in 0..if caption { dice.roll(3) } else { usize::from(dice.roll(8) == 0) } {
+            let rich = &document.paragraphs[nth].rich;
+            let at = dice.roll(rich.text.len() + 1);
+            if !rich.text.is_char_boundary(at) { continue; }
+            // Some are among words that came or are gone.
+            let change = if at < rich.text.len() && dice.roll(2) == 0 { rich.look(at).change } else { 0 };
+            // Within words that something is said of it is one of them.
+            let said = if at > 0 && at < rich.text.len() { rich.look(at).said } else { 0 };
+            let mut sign = Rich::default();
+            sign.push("\u{FFFC}", Look { object: *dice.one(&of), marks: [0, STRONG, EMPHASIS][dice.roll(3)], change, said, ..Look::default() });
+            document.paragraphs[nth].rich.replace(at..at, &sign);
+        }
+    }
+    crate::series::renumbered(document);
 }
 
 /// Where the tabs of a paragraph may lead to.
@@ -321,6 +346,7 @@ pub fn changed(document: &mut Document, dice: &mut Dice) {
     let firsts = crate::tables::firsts(&paragraphs);
     (document.paragraphs, document.last) = (crate::tables::filled(paragraphs, 0), last);
     crate::tables::narrowed(document, &firsts);
+    crate::series::renumbered(document);
 }
 
 /// The tags of a text, of which some are gone, twice there, or say something else.

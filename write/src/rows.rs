@@ -89,6 +89,7 @@ impl Sheet<'_> {
             Kind::Title => Style::new(inks.title, inks.paper),
             Kind::Heading(1 | 2) | Kind::Contents(_) => Style::new(inks.head, inks.paper),
             Kind::Heading(_) => Style::new(inks.low_head, inks.paper),
+            Kind::Caption => Style::new(inks.slanted, inks.paper),
             Kind::Code => Style::new(inks.code, inks.code_paper),
             Kind::Html | Kind::Matter | Kind::Kept => Style::new(inks.signs, inks.paper),
             _ => Style::new(inks.text, inks.paper),
@@ -137,6 +138,7 @@ impl Sheet<'_> {
                     continue;
                 }
                 Some(Thing::Count(count)) => { shown(&mut all, crate::ends::sign(*count), Style::new(inks.link, inks.code_paper), range.start); continue; }
+                Some(Thing::Nth { is, .. }) => { shown(&mut all, &crate::series::shown(*is), Style::new(style.fg, inks.code_paper), range.start); continue; }
                 Some(Thing::Spot(_)) => { shown(&mut all, "◄", Style::new(inks.hues[0], style.bg), range.start); continue; }
                 Some(Thing::Kept(kept)) => {
                     match kept.stands {

@@ -50,6 +50,7 @@ pub enum Thing {
     /** What was done to words, or to a paragraph's end, and is not settled yet. */ Change(Change),
     /** How a table is spread out. */ Spread(Spread),
     /** The page's number, or how many pages there are. */ Count(Count),
+    /** The number that the next one of a series of captions has, by the word they have (`series`). */ Nth { of: String, is: u32 },
 }
 
 /// What is counted of pages.
@@ -135,7 +136,7 @@ pub struct Cell { pub table: Id, pub row: u32, pub column: u16, pub down: u16, p
 pub enum Frame { Quote(Id), Item(Item), Cell(Cell), Note(Id), /** The head or the foot of pages, around all others. */ End(End) }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Kind { #[default] Body, Title, Heading(u8), /** The title of a list of the headings down to this level, which stands below it (`contents`). */ Contents(u8), /** Lines as they are, `SOFT` between them. */ Code, Rule, /** A block of HTML, kept as it is. */ Html, /** What a file says of itself at its start, kept as it is. */ Matter, /** Something its file has between paragraphs, kept as it is: a `Thing::Kept` alone. */ Kept }
+pub enum Kind { #[default] Body, Title, Heading(u8), /** The title of a list of the headings down to this level, which stands below it (`contents`). */ Contents(u8), /** What is said of a picture or a table beside it (`series`). */ Caption, /** Lines as they are, `SOFT` between them. */ Code, Rule, /** A block of HTML, kept as it is. */ Html, /** What a file says of itself at its start, kept as it is. */ Matter, /** Something its file has between paragraphs, kept as it is: a `Thing::Kept` alone. */ Kept }
 
 /// Where a paragraph was read: the block of the file, and which of the block's paragraphs it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

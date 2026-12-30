@@ -91,6 +91,9 @@ A long document has thousands of pages, and a key may change where each of them 
 - A press selects one. Its corners then make it larger or smaller; its height follows. The line below says how much of the
   text's width it has, and that is what the document keeps, in whole percents. It is one step to undo. A key pressed meanwhile gives it up.
 - `write` reads the pictures itself, not its worker (MC-11.11), as it does for a PDF: see [pdf.md](pdf.md), section 3.
+- **Its caption** (258-APP-0372) is put below it, or above a table, by "Caption with a number" in the menu "Insert": the word, its number, and what is typed.
+  - A picture stays on the page with the caption after it, and a caption with the picture or the table after it, if they have room on one page. Of two that it could belong to, it belongs to the picture before it.
+  - The numbers are right after each step. Where one more caption is put in, those after it change with it.
 - **At an edge of the text** (258-APP-0371) a picture stands with the words beside it, at the left or at the right. "Picture" in the menu "Insert", or one more press on it, asks for that.
   - It stands at the top of the paragraph it is in, wherever in its words the picture is, and at the edge of what that paragraph stands in: of an item, a quote, a cell.
   - The lines of this paragraph and of those after it are shorter down to its bottom, 9 points from it. The next line below it has all the room again.
@@ -129,6 +132,7 @@ A long document has thousands of pages, and a key may change where each of them 
 - **A ruler at the side:** the margins above and below, and how high a row is, are numbers in a dialog or come from the words.
 - **An endless sheet** without pages. The text view is one.
 - **Pictures in the middle of a line** with words at both sides, over the text or behind it, and at a height of their own: they stand at the nearer edge or among the words. Sheets of two sizes in one document.
+- **What the text says of a caption** ("see Figure 3") is typed by hand, or stays as the file has it: it does not follow the number.
 - **Lists of figures,** and lists of contents that have something else than the headings of the text ([docx.md](docx.md), section 2), stay in a `.docx` or `.odt` file as they are, and are not on the pages.
 
 ## 7. How it is checked
@@ -147,3 +151,4 @@ A long document has thousands of pages, and a key may change where each of them 
   a press, a picture made larger, a long document counted. `write_ruler_check`: an indent, a first line, a margin and two lines of a table moved, and the file that comes of it. `write_stops_check`: stops from the dialog and from the ruler,
   the words and the dots at them, one moved and one drawn off, and the file that comes of it.
   `write_contents_check`: a list of contents from the menu, its numbers, Ctrl and a press on a line, a heading typed in, and the list in the file, a PDF and a web page. `write_contents_files_check`: a list in `.docx` and `.odt` files, its numbers and links there, opened again and made anew with the headings.
+  `write_captions_check`: captions from the menu below a picture and above a table, one more before them, and the numbers in the files.
