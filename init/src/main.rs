@@ -97,7 +97,7 @@ const HOLDS: [&str; BOOT_IMAGES] = [
     "its endpoint, which badges its clients; the block store's client that may get, put and publish", "nothing but its endpoint (a test radio)",
     "the radio's client; keystore's client for the station's keys", "clients of the network card drivers and of the Wi-Fi station",
     "network stack clients: minting source and policy control; a VFS client", "the flow of program timed; the RTC's setting client; a VFS client of system/timed", "nothing but its endpoint", "the key service's signer client; RTC and VFS clients", "the key service's client for SSH logins; no network of its own", "its own program client",
-    "observe privilege", "read-only scopes of data/models/ and models:; its quota and workers by its line of data/memory.conf, read at each start",
+    "observe privilege", "read-only scopes of data/models/ and models:; its quota and workers by its line of data/memory.conf, read at each start; with npu-job, the one client of a733_npu",
     "TLS and VFS clients; a network grant; a lifecycle client that may restart the machine; the firmware's variables; a loader client for helpers only",
     "the log to read, sysinfo, the screen to capture and the volumes to read; its private directory; a lifecycle client limited to the owner's policy; a scope of its delivery root to write; only in a mode",
     "RTC; a network grant; TLS without the device certificate; the parser; the gateway; its private directory and data/effector/ to read; only in a mode",
@@ -1082,6 +1082,9 @@ impl Init {
         mind::println!("[INIT] A733 SDC1: MSI-LITE1 OPEN, 24 MHZ OSCILLATOR, PG0..PG5 SDC1, PM1 PULSED");
         Ok(())
     }
+
+    // The A733's NPU where it runs jobs: with link.conf's `npu-job` alone (178-KRN-0341, 178-KRN-0470).
+    fn npu_for_jobs(&self) -> Option<a733_npu::Binding> { self.nodes.a733_npu.filter(|_| self.link_word("npu-job")) }
 
     // The A733's NPU with link.conf's `npu-identity` (178-KRN-0341): powered, its resets released and clocked by the kernel's
     // masked writes from a733_npu's list, its identity read through its page held for that moment, then stopped again, as
@@ -2236,8 +2239,14 @@ impl Init {
             "parse" => { grants.add(SLOT_SERVICE, self.server(&mut minted, "parse")?, ALL); }
             // The model service (262-KRN-0178, docs/nn/runtime.md): its endpoint and the log; read-only scopes of the models
             // (`scopes_of`); its quota and workers by data/memory.conf at each start (`nnd_memory`). No network, device or
-            // lifecycle client.
-            "nnd" => { grants.add(SLOT_SERVICE, self.server(&mut minted, "nnd")?, ALL); }
+            // lifecycle client; with `npu-job`, the one client of a733_npu (178-KRN-0470).
+            "nnd" => {
+                grants.add(SLOT_SERVICE, self.server(&mut minted, "nnd")?, ALL);
+                if self.npu_for_jobs().is_some() {
+                    grants.add(mind::nodes::SLOT_NPU, self.badged(&mut minted, "a733_npu", mind::nodes::BADGE_NPU)?, CLIENT);
+                    mind::println!("[INIT] nnd: THE ONE CLIENT OF a733_npu (npu-job)");
+                }
+            }
             // The system clipboard (000-KRN-0235): its endpoint and nothing else; the shell gets the one client of it.
             // With the right to badge: it mints the BADGE_PROGRAM client a window manager asks for each program
             // (clipboard.wit 1.1 `program-client`, 000-APP-0032), as no copy on the wire carries that right (000-KRN-0073).
@@ -2396,7 +2405,7 @@ impl Init {
             // pool below 4 GiB (uncached: the tree has no dma-coherent), and keeps its endpoint for idl/npu.wit. A grant that
             // fails stops the NPU again. Its MMU stays off, so a733_npu is in the TCB for memory (the A733 profile).
             "a733_npu" => {
-                let b = self.nodes.a733_npu.filter(|_| self.link_word("npu-job")).ok_or(Error::NotFound)?;
+                let b = self.npu_for_jobs().ok_or(Error::NotFound)?;
                 if self.npu_power(true).is_err() { return Err(Error::NotFound); }
                 let page = match minted.mint(PLATFORM_MMIO, b.npu, 0) { Ok(p) => p, Err(e) => { let _ = self.npu_power(false); return Err(e); } };
                 grants.add(SLOT_DEV0, page, 0);
@@ -2409,7 +2418,7 @@ impl Init {
                 grants.copy(SLOT_MEM, pool, 0);
                 let server = match self.server(&mut minted, name) { Ok(s) => s, Err(e) => { let _ = self.npu_power(false); return Err(e); } };
                 grants.add(SLOT_SERVICE, server, ALL);
-                let _ = core::fmt::Write::write_str(&mut args, "vip9000nanodi pid=0x1000003b");
+                let _ = core::fmt::Write::write_fmt(&mut args, format_args!("vip9000nanodi pid=0x1000003b client={}", mind::nodes::BADGE_NPU));
             }
             // The SSH server (112-NET-0072): the flow the policy gives program `sshd`, whose listening grant names its port;
             // keystore's client for `ssh-host` alone (the device key signs each key exchange and stays in keystore); a writable
