@@ -18,6 +18,9 @@
 //! join is accepted. A radio may require a join's BSS to be among its last scan's results: a join it cannot place is
 //! refused `invalid` and no event follows; a join accepted ends in exactly one `link-up` or `link-down`. A radio that
 //! cannot tell a deauthentication from a disassociation reports `deauthenticated`, with the 802.11 reason.
+//! 1.2 (550-NET-0125): `scan-for`, a scan that asks for up to three networks by name, for one that hides its name or
+//! that a passive scan missed. The other calls are 1.1's. A radio that cannot name a network answers `unsupported`,
+//! and the station scans without names.
 #![allow(clippy::all, unused_imports, unused_mut, unused_variables)]
 use crate::abi::*;
 use crate::ipc::{Endpoint, Received};
@@ -27,7 +30,7 @@ use super::codec::{self, List, Reader, Text, Wire, Writer};
 use super::wire::{self, Call, Reject};
 
 pub const PACKAGE: &str = "mind:wlanfm";
-pub const VERSION: (u8, u8, u8) = (1, 1, 0);
+pub const VERSION: (u8, u8, u8) = (1, 2, 0);
 const MAJOR: usize = 1;
 
 /// Why a request failed. `no-device`: the chip is not up; `busy`: a scan or join is under way, or the transmit
@@ -134,6 +137,15 @@ impl Wire for Limit {
     const MAX: usize = <u8 as Wire>::MAX + <u8 as Wire>::MAX + <bool as Wire>::MAX;
     fn encode(&self, w: &mut Writer) -> Option<()> { self.channel.encode(w)?; self.eirp.encode(w)?; self.listen.encode(w)?; Some(()) }
     fn decode(r: &mut Reader) -> Option<Self> { Some(Self { channel: Wire::decode(r)?, eirp: Wire::decode(r)?, listen: Wire::decode(r)? }) }
+}
+
+/// A network's name in a probe request: 1 to 32 bytes as its access points send them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Name { pub ssid: List<u8, 32> }
+impl Wire for Name {
+    const MAX: usize = <List<u8, 32> as Wire>::MAX;
+    fn encode(&self, w: &mut Writer) -> Option<()> { self.ssid.encode(w)?; Some(()) }
+    fn decode(r: &mut Reader) -> Option<Self> { Some(Self { ssid: Wire::decode(r)? }) }
 }
 
 pub fn info(endpoint: Endpoint) -> Result<core::result::Result<Info, Error>> {
@@ -281,6 +293,26 @@ pub fn set_country(endpoint: Endpoint, code: &str, limits: &[Limit]) -> Result<c
     Ok(Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <Info as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? }))
 }
 
+/// As `scan`, and asks for each of `names` in a probe request of its own (1.2). A name in a probe request goes out
+/// in clear, so anyone near learns it: the station asks only when the user names the network, or when a scan
+/// without names heard none of those it remembers. No name goes out on a listen-only channel. A BSS that answered by
+/// its name keeps it in `results`, whatever its beacons hide. `invalid`: an empty name, or none; `unsupported`: the
+/// firmware cannot name a network, and nothing was started.
+pub fn scan_for(endpoint: Endpoint, channels: &[u8], names: &[Name]) -> Result<core::result::Result<(), Error>> {
+    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let length = {
+        let mut w = Writer::new(buffer.as_mut_slice());
+        codec::encode_slice::<u8, 64>(channels, &mut w).ok_or(SysError::Invalid)?;
+        codec::encode_slice::<Name, 3>(names, &mut w).ok_or(SysError::Invalid)?;
+        w.len()
+    };
+    let reply = wire::call_buffer(endpoint, 11 | MAJOR << 8, &buffer, length)?;
+    if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
+    let length = wire::buffer_reply(&reply, 0, false, false)?;
+    if length != Some(0) { return Err(SysError::Invalid); }
+    Ok(Ok(()))
+}
+
 /// Size of the scratch buffer `decode` copies a request into (the largest request).
 pub const REQUEST_MAX: usize = 1516;
 
@@ -297,6 +329,7 @@ pub enum Request<'a> {
     Receive,
     Wait,
     SetCountry { code: Text<2>, limits: List<Limit, 64> },
+    ScanFor { channels: List<u8, 64>, names: List<Name, 3> },
 }
 
 /// Checks a received message against the schema (MC-2.4): method, major version, unused bits, capability kind, and
@@ -381,6 +414,15 @@ pub fn decode<'a>(request: &Received, cap: usize, scratch: &'a mut [u8; REQUEST_
             if !r.done() { return Err(Reject::Invalid); }
             Ok((Request::SetCountry { code, limits }, call))
         }
+        11 => {
+            let (call, length) = wire::take_buffer(request, cap, 0, &mut *scratch)?;
+            let copy: &'a [u8; REQUEST_MAX] = scratch;
+            let mut r = Reader::new(&copy[..length]);
+            let channels = <List<u8, 64> as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
+            let names = <List<Name, 3> as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
+            if !r.done() { return Err(Reject::Invalid); }
+            Ok((Request::ScanFor { channels, names }, call))
+        }
         _ => { wire::discard(request, cap); Err(Reject::Invalid) }
     }
 }
@@ -423,4 +465,8 @@ pub fn reply_wait(call: Call, value: u32) -> Result<()> {
 pub fn reply_set_country(call: Call, value: core::result::Result<&Info, Error>) -> Result<()> {
     let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
     wire::reply_buffer(call, |w| value.encode(w))
+}
+pub fn reply_scan_for(call: Call, value: core::result::Result<(), Error>) -> Result<()> {
+    let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
+    wire::reply_buffer(call, |_| Some(()))
 }

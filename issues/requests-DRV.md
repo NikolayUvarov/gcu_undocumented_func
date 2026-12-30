@@ -451,3 +451,13 @@ time, drop stale handles on disconnect and test with the H5 layout.
 Coordinate the opt-in grant with KRN. The first bench check needs only a
 bounded AT attention exchange. No registration, identity readout,
 messaging, call or data connection is requested.
+
+## A FullMAC radio's `scan-for` (NET, 2026-12-30)
+
+For [550-NET-0125](550-NET-0125-a-scan-that-probes-for-named-networks.md), MC-12.3, asked by MOB from the A733 (205-DRV-0141). `wlanfm.wit` 1.2 adds `scan-for(channels, names)`: `scan`, with one probe request for each of up to three names. `aic8800` and `bcm_fmac` answer `unsupported` today, and the station then scans without names.
+
+1. **`aic8800`:** SCANU_START_REQ takes up to three SSIDs. It names them on the channels the country lets the station send on; a listen-only channel stays passive.
+2. **`bcm_fmac`:** its escan takes one SSID a scan. One name of the list is enough for a first version; say in the log which.
+3. **In `results`** a BSS that answered by its name keeps the name, though a beacon of the same scan hides it.
+
+The board's run (a hidden network joined, or one that the first passive scan missed) is MOB's, recorded for that board alone (MC-12.1).

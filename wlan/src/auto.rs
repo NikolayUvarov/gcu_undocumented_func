@@ -54,6 +54,18 @@ pub fn choose<'a>(heard: impl Iterator<Item = (&'a [u8], u8)>, remembered: impl 
     best.map(|(ssid, _)| ssid)
 }
 
+/// The networks a try asks for by name (550-NET-0125), each given to `add`, which takes no name twice and as many as a
+/// scan can ask for. A name goes out in clear, so only every second try names any, the one before having heard none of
+/// them: first `held` (the network a client joined this boot), then `previous` (the one last joined) while it is
+/// `kept`, then the others kept, from another one each time.
+pub fn names(number: u32, held: &[u8], previous: &[u8], kept: &[&[u8]], mut add: impl FnMut(&[u8]) -> bool) {
+    if number == 0 || number % 2 != 0 { return; }
+    add(held);
+    if kept.contains(&previous) { add(previous); }
+    let from = number as usize - 2;
+    for i in 0..kept.len() { add(kept[(from + i) % kept.len()]); }
+}
+
 /// How long an access point the radio refused, or that never answered, waits behind the network's others (550-NET-0097).
 pub const SET_ASIDE_MS: u64 = 600_000;
 /// How many such access points are held; a new one takes the oldest one's place.

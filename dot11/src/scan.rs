@@ -43,6 +43,29 @@ pub struct Bss {
 impl Bss {
     pub fn ssid(&self) -> &[u8] { &self.ssid[..self.ssid_len] }
     pub fn rsne(&self) -> Option<&[u8]> { (self.rsne_len > 0).then(|| &self.rsne[..self.rsne_len]) }
+    // The name another entry of the same access point has.
+    pub(crate) fn name_from(&mut self, other: &Bss) { (self.ssid, self.ssid_len) = (other.ssid, other.ssid_len); }
+}
+
+/// A scan names at most this many networks in its probe requests (550-NET-0125).
+pub const NAMES: usize = 3;
+/// The names of the networks a scan asks for: what is past NAMES, empty or longer than 32 bytes is not one.
+#[derive(Clone, Copy, Default)]
+pub struct Names { names: [([u8; 32], usize); NAMES], count: usize }
+
+impl Names {
+    /// `ssid` added; false when it is no name, is there already, or there is no room.
+    pub fn add(&mut self, ssid: &[u8]) -> bool {
+        if ssid.is_empty() || ssid.len() > 32 || self.count == NAMES || self.iter().any(|n| n == ssid) { return false; }
+        self.names[self.count].0[..ssid.len()].copy_from_slice(ssid);
+        self.names[self.count].1 = ssid.len();
+        self.count += 1;
+        true
+    }
+    pub fn iter(&self) -> impl Iterator<Item = &[u8]> { self.names[..self.count].iter().map(|(n, len)| &n[..*len]) }
+    pub fn get(&self, index: usize) -> Option<&[u8]> { self.iter().nth(index) }
+    pub fn len(&self) -> usize { self.count }
+    pub fn is_empty(&self) -> bool { self.count == 0 }
 }
 
 const OUI: [u8; 3] = [0x00, 0x0F, 0xAC];
@@ -130,8 +153,13 @@ impl Default for List { fn default() -> Self { List { entries: [None; LIST] } } 
 
 impl List {
     pub fn clear(&mut self) { self.entries = [None; LIST]; }
-    pub fn insert(&mut self, bss: Bss) {
-        if let Some(same) = self.entries.iter_mut().flatten().find(|e| e.bssid == bss.bssid) { *same = bss; return; }
+    pub fn insert(&mut self, mut bss: Bss) {
+        if let Some(same) = self.entries.iter_mut().flatten().find(|e| e.bssid == bss.bssid) {
+            // A hidden network answered a probe by its name, and its beacons hide it still: the name stays (550-NET-0125).
+            if bss.ssid_len == 0 { bss.name_from(same); }
+            *same = bss;
+            return;
+        }
         if let Some(free) = self.entries.iter_mut().find(|e| e.is_none()) { *free = Some(bss); return; }
         // Larger weakness is a weaker signal (0, unknown, counts as weakest).
         let rank = |b: &Bss| if b.weakness == 0 { u8::MAX } else { b.weakness };

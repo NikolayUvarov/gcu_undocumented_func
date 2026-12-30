@@ -6,7 +6,7 @@
 //! point first, and a rejoin on a listen-only channel that waits for the network's beacon (550-NET-0090), and the
 //! goodbye to an access point left, on its channel before the tune to another (550-NET-0102).
 use dot11::frame::{self, Mac, BROADCAST, ETHERTYPE_EAPOL, FROM_DS, PROTECTED, SNAP, TO_DS, TYPE_DATA};
-use dot11::scan::{self, Security};
+use dot11::scan::{self, Names, Security, NAMES};
 use dot11::country::{self, Rule, Standing};
 use dot11::station::{Allowed, Out, Reason, Secret, State, Station, BEACON_WAIT_MS, ETHERNET_MAX, FRAME_MAX, HANDSHAKE_MS, REJOIN_MS, SILENCE_MS};
 use dot11::Error;
@@ -35,6 +35,8 @@ struct Ap {
     sequence: u16,
     silent: bool,
     refuse: bool,
+    /// A hidden network: beacons with no name, an answer to a probe request that names it alone (550-NET-0125).
+    hidden: bool,
     /// What the station sent through the access point (decrypted Ethernet type and payload).
     received: Vec<(u16, Vec<u8>)>,
     confirmed: bool,
@@ -54,7 +56,7 @@ impl Ap {
     fn new(rsne: Option<Vec<u8>>) -> Self {
         Ap { channel: 6, rsne, pmk: keys::pmk(PASSPHRASE, SSID).unwrap(), authenticator: None, gtk: Gtk { id: 1, key: [0x77; 16] },
              // The GTK's RSC in message 3 is 5: the last group PN the access point used.
-             tk: None, pn: 0, group_pn: 5, sequence: 0, silent: false, refuse: false, received: Vec::new(), confirmed: false,
+             tk: None, pn: 0, group_pn: 5, sequence: 0, silent: false, refuse: false, hidden: false, received: Vec::new(), confirmed: false,
              expect: Expect::Nothing, handshake_rsne: None, offered: Vec::new(), status: 0,
              rates: vec![1, 4, 0x82, 0x84, 0x0C, 0x18, 50, 2, 0x30, 0x6C] }
     }
@@ -75,8 +77,9 @@ impl Ap {
         f.extend_from_slice(&100u16.to_le_bytes());
         let privacy = if self.rsne.is_some() { frame::CAPABILITY_PRIVACY } else { 0 };
         f.extend_from_slice(&(frame::CAPABILITY_ESS | privacy | frame::CAPABILITY_SHORT_SLOT).to_le_bytes());
-        f.extend_from_slice(&[0, SSID.len() as u8]);
-        f.extend_from_slice(SSID);
+        let name: &[u8] = if self.hidden && subtype == frame::BEACON { b"" } else { SSID };
+        f.extend_from_slice(&[0, name.len() as u8]);
+        f.extend_from_slice(name);
         f.extend_from_slice(&[1, 8, 0x82, 0x84, 0x8B, 0x96, 0x0C, 0x12, 0x18, 0x24, 3, 1, self.channel]);
         if let Some(rsne) = &self.rsne { f.extend_from_slice(rsne); }
         f.extend_from_slice(&[50, 4, 0x30, 0x48, 0x60, 0x6C]);
@@ -120,6 +123,7 @@ impl Ap {
         if h.kind == frame::TYPE_MANAGEMENT {
             let body = &f[h.len..];
             return match h.subtype {
+                frame::PROBE_REQUEST if self.hidden && frame::Elements::find(body, frame::SSID) != Some(SSID) => Vec::new(),
                 frame::PROBE_REQUEST => vec![self.announcement(frame::PROBE_RESPONSE, &h.a2)],
                 frame::AUTHENTICATION if h.a1 == BSSID => {
                     let mut r = self.header(frame::AUTHENTICATION, &h.a2);
@@ -275,6 +279,66 @@ fn scan_finds_the_network_and_probes_only_where_allowed() {
     // A second scan while one runs is refused.
     air.run(|s, now, out, tx| s.scan(now, out, tx)).unwrap();
     assert_eq!(air.run(|s, now, out, tx| s.scan(now, out, tx)), Err(Error::Busy));
+}
+
+fn named(names: &[&[u8]]) -> Names {
+    let mut list = Names::default();
+    for name in names { list.add(name); }
+    list
+}
+
+// The probe requests the station sent, each with its channel and the name it asks for.
+fn probes(air: &Air) -> Vec<(u8, Vec<u8>)> {
+    air.sent.iter().zip(&air.on).map(|((f, _), &on)| {
+        let h = frame::header(f).unwrap();
+        (on, frame::Elements::find(&f[h.len..], frame::SSID).unwrap().to_vec())
+    }).collect()
+}
+
+#[test]
+fn a_scan_for_names_asks_for_each_where_the_station_may_send() {
+    let mut air = Air::new(wpa2());
+    air.run(|s, now, out, tx| s.scan_for(named(&[b"HOME", b"WORK"]), now, out, tx)).unwrap();
+    air.wait(3000);
+    assert_eq!(air.station.state(), State::Off);
+    let asked = probes(&air);
+    // On 1 to 11 any network, then each name; on 12 and 13 nothing.
+    let each: Vec<(u8, Vec<u8>)> = (1..=11).flat_map(|c| [&b""[..], b"HOME", b"WORK"].map(|n| (c, n.to_vec()))).collect();
+    assert_eq!(asked, each);
+    // The names are this scan's alone.
+    air.sent.clear(); air.on.clear();
+    air.scan();
+    assert!(probes(&air).iter().all(|(_, name)| name.is_empty()));
+    // No name twice, none empty or too long, NAMES at most.
+    let mut list = Names::default();
+    assert!(!list.add(b"") && !list.add(&[b'x'; 33]) && list.add(&[b'x'; 32]) && !list.add(&[b'x'; 32]) && list.len() == 1);
+    assert!(list.add(b"a") && list.add(b"b") && !list.add(b"c") && list.len() == NAMES);
+}
+
+#[test]
+fn a_hidden_network_is_joined_after_a_scan_for_its_name_and_keeps_it() {
+    let mut air = Air::new(wpa2());
+    air.ap.hidden = true;
+    // A plain scan hears its beacon and no name: nothing to join.
+    air.run(|s, now, out, tx| s.scan(now, out, tx)).unwrap();
+    while air.channel != air.ap.channel { air.wait(10); }
+    let beacon = air.ap.beacon();
+    air.hear(&beacon).unwrap();
+    air.wait(2500);
+    assert_eq!(air.station.networks().iter().map(|b| b.ssid().to_vec()).collect::<Vec<_>>(), [b"".to_vec()]);
+    let pmk = keys::pmk(PASSPHRASE, SSID).map(Secret::Pmk);
+    assert_eq!(air.run(|s, now, out, tx| s.join(SSID, pmk, now, out, tx)), Err(Error::NotFound));
+    // Asked for by name it answers, and its next beacon does not take the name back.
+    air.run(|s, now, out, tx| s.scan_for(named(&[SSID]), now, out, tx)).unwrap();
+    while air.channel != air.ap.channel { air.wait(10); }
+    air.wait(20);
+    let beacon = air.ap.beacon();
+    air.hear(&beacon).unwrap();
+    air.wait(2500);
+    assert_eq!(air.station.networks().iter().map(|b| b.ssid().to_vec()).collect::<Vec<_>>(), [SSID.to_vec()]);
+    let pmk = keys::pmk(PASSPHRASE, SSID).map(Secret::Pmk);
+    air.run(|s, now, out, tx| s.join(SSID, pmk, now, out, tx)).unwrap();
+    assert_eq!(air.station.state(), State::Joined, "{:?}", air.station.reason());
 }
 
 #[test]
@@ -907,6 +971,12 @@ fn a_rejoin_on_a_listen_only_channel_waits_for_the_networks_beacon() {
     beacon(&mut air);
     assert_eq!(air.station.state(), State::Joined, "{:?}", air.station.reason());
     assert!(air.ap.confirmed);
+    // The same with a beacon that hides the name: the network keeps the one it was joined by (550-NET-0125).
+    air.ap.hidden = true;
+    lose(&mut air);
+    air.wait(REJOIN_MS + BEACON_WAIT_MS / 2);
+    beacon(&mut air);
+    assert_eq!(air.station.state(), State::Joined, "{:?}", air.station.reason());
     // Lost again, and no beacon: the rejoin gives up having sent nothing, and the search is the station service's.
     lose(&mut air);
     air.wait(REJOIN_MS + BEACON_WAIT_MS + 20);

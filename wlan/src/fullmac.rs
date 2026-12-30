@@ -1,10 +1,10 @@
-// The station over a FullMAC radio (100004-NET-0103, idl/wlanfm.wit 1.0): the chip's firmware scans, joins and makes
+// The station over a FullMAC radio (100004-NET-0103, idl/wlanfm.wit 1.2): the chip's firmware scans, joins and makes
 // the WPA2 handshake, so the station keeps its decisions alone: the channels it may use, which access point and which
 // security, the PMK for each join, what each event means, and the frames held while the radio is busy. No IPC: the
 // radio is behind `Radio` and the remembered networks' PMKs behind `Pmks`; main.rs puts wlanfm and keystore there.
 use alloc::vec::Vec;
 use dot11::frame::{CAPABILITY_ESS, CAPABILITY_PRIVACY};
-use dot11::scan::{Bss, List, Security, RSNE_MAX};
+use dot11::scan::{Bss, List, Names, Security, RSNE_MAX};
 use dot11::station::{Allowed, Reason, Secret, State, REJOIN_MS};
 use dot11::Error;
 
@@ -80,6 +80,8 @@ pub struct Heard<'a> { pub bssid: u64, pub ssid: &'a [u8], pub channel: u8, pub 
 /// The FullMAC radio's calls the station makes.
 pub trait Radio {
     fn scan(&mut self, channels: &[u8]) -> Result<(), Fault>;
+    /// A scan that asks for `names` too (wlanfm 1.2); `Unsupported` when the radio cannot name a network.
+    fn scan_for(&mut self, channels: &[u8], names: &Names) -> Result<(), Fault>;
     /// The last scan's results from `from` on, each given to `each`; how many there were (none past the end).
     fn results(&mut self, from: u16, each: &mut dyn FnMut(&Heard)) -> Result<usize, Fault>;
     fn join(&mut self, ssid: &[u8], bssid: u64, channel: u8, how: Join, pmk: &[u8; 32]) -> Result<(), Fault>;
@@ -305,18 +307,23 @@ impl Station {
     }
 
     /// Starts a scan of the channels the country leaves (not while joining or joined), passive where it only listens.
-    pub fn scan(&mut self, now: u64, radio: &mut dyn Radio) -> Result<(), Error> {
+    /// It asks for `names` too (550-NET-0125), and says whether the radio does: one that cannot name a network scans
+    /// without.
+    pub fn scan(&mut self, names: &Names, now: u64, radio: &mut dyn Radio) -> Result<bool, Error> {
         if matches!(self.state, State::Joined | State::Joining | State::Scanning) { return Err(Error::Busy); }
         if self.count == 0 { return Err(Error::NoDevice); }
         let mut channels = [0u8; 64];
         let mut n = 0;
         for &(channel, _) in self.channels[..self.count].iter().filter(|(_, a)| *a != Allowed::Nothing) { channels[n] = channel; n += 1; }
         if n == 0 { return Err(Error::Unsupported); }
-        radio.scan(&channels[..n]).map_err(|fault| match fault { Fault::Busy => Error::Busy, Fault::Invalid | Fault::Unsupported => Error::Unsupported, _ => Error::NoDevice })?;
+        let named = match if names.is_empty() { Err(Fault::Unsupported) } else { radio.scan_for(&channels[..n], names) } {
+            Err(Fault::Unsupported) => radio.scan(&channels[..n]).map(|_| false),
+            answer => answer.map(|_| true),
+        }.map_err(|fault| match fault { Fault::Busy => Error::Busy, Fault::Invalid | Fault::Unsupported => Error::Unsupported, _ => Error::NoDevice })?;
         self.list.clear();
         self.state = State::Scanning;
         self.scanning = Some(now + SCAN_MS);
-        Ok(())
+        Ok(named)
     }
 
     // The scan's results, page by page until an empty one or PAGES of them.

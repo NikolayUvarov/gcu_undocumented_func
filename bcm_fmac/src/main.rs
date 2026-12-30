@@ -415,6 +415,8 @@ fn serve<B: host::Bus, C: host::Clock>(radio: &mut radio::Radio<B, C>) -> ! {
                 if let Err(refusal) = started { say(format_args!("SCAN OF {} CHANNELS REFUSED: {:?}", channels.as_slice().len(), refusal)); }
                 wlanfm::reply_scan(call, started.map_err(error))
             }
+            // No firmware request that names a network here yet: the station scans without (wlanfm.wit 1.2, 550-NET-0125).
+            wlanfm::Request::ScanFor { .. } => wlanfm::reply_scan_for(call, Err(wlanfm::Error::Unsupported)),
             wlanfm::Request::Results { from } => match radio.results(from) {
                 Ok(list) => {
                     let mut out: List<wlanfm::Heard, 16> = List::default();

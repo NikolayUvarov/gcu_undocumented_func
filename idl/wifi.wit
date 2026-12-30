@@ -32,7 +32,10 @@
 ///
 /// 1.5 (100005-NET-0128): a successful join call starts a try. Only the first matching link-up can replace a
 /// remembered key. Rebuild clients and station together. The 1.4 write before the handshake is gone.
-package mind:wifi@1.5.0;
+///
+/// 1.6 (550-NET-0125): `scan-for`, a scan that also asks for one network by its name, so that a hidden network, or one
+/// a scan missed, is heard before it is joined. The other calls are 1.5's.
+package mind:wifi@1.6.0;
 
 interface wifi {
     /// How a network is protected: `wpa2` is RSN with PSK and CCMP, which the station joins, as it joins `open`;
@@ -123,4 +126,10 @@ interface wifi {
     /// change answer `denied`. Any client of this interface may ask. `unsupported`: the station cannot make one (its
     /// endpoint lacks the right to badge). A word call, so it can carry the capability.
     reader: func() -> result<borrow<endpoint>, error>;
+
+    /// As `scan`, and asks for the network `ssid` by name wherever the country lets the station send (1.6, change badge
+    /// only): a hidden network answers nothing else, and one a passive scan missed gets a second way to be heard. The
+    /// name goes out in clear, so anyone near learns it. `invalid`: an empty name. A radio that cannot name a network
+    /// scans as `scan` does, so a network not in the answer may still be there.
+    scan-for: func(ssid: list<u8, 32>) -> result<list<network, 32>, error>;
 }

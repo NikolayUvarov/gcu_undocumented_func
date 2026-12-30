@@ -25387,11 +25387,11 @@ def wifi_join_check(vm):
     # its own; through it the link and the country are read, and each change is denied, the station as it was.
     read = vm.command("wificheck wifi", timeout=30)
     require_all(read, "NETCHECK wifi READER: Joined MIND-TEST CHANNEL 6, COUNTRY UZ Applied", "NETCHECK wifi JOIN DENIED", "NETCHECK wifi LEAVE DENIED",
-                "NETCHECK wifi FORGET DENIED", "NETCHECK wifi SET-COUNTRY DENIED", "NETCHECK wifi 4 OF 4 DENIED, THE STATION AS BEFORE", "NETCHECK wifi OK")
+                "NETCHECK wifi FORGET DENIED", "NETCHECK wifi SET-COUNTRY DENIED", "NETCHECK wifi SCAN-FOR DENIED", "NETCHECK wifi 5 OF 5 DENIED, THE STATION AS BEFORE", "NETCHECK wifi OK")
     run("wifi status", 30, "[WIFI] STATUS JOINED MIND-TEST 02:00:00:57:4C:A0 CHANNEL 6")
     run("wifi country", 30, "[WIFI] COUNTRY UZ (Uzbekistan) APPLIED")  # the rest is APP's wording (550-APP-0082)
     print("PASS: the station's reading client (550-NET-0058): a program lent the changing one took it and dropped its own, "
-          "read the link and the country through it, and was denied join, leave, forget and set-country; the station "
+          "read the link and the country through it, and was denied join, leave, forget, set-country and scan-for; the station "
           "joined and under UZ as before", flush=True)
     # wm's network line over Wi-Fi alone (000-APP-0096): no wired card, so no card client for the shell to lend; the
     # shell gives the station's frames as the stack counts them (data/wm.conf says `show = net`, from net_suite).
@@ -25470,8 +25470,7 @@ def wifi_join_check(vm):
 
     # 100005-NET-0128: a mistyped replacement must not overwrite the good key the restarted station needs.
     run("wifi join MIND-TEST --passphrase-file data/wifibad.txt --remember", 90, "[WIFI] REFUSED MIND-TEST: the passphrase is wrong")
-    # 550-NET-0024: the remembered network outlives a restart of keystore and of wlan; the link carries traffic.
-    for name in ("keystore", "wlan"):
+    def restarted(name):
         pid = vm.services()[name]
         require(vm.command(f"kill {pid}", raw=True), "KILLED PID=")
         for _ in range(50):
@@ -25480,6 +25479,10 @@ def wifi_join_check(vm):
             time.sleep(.2)
         else:
             raise AssertionError(f"{name} PID={pid} was not restarted")
+
+    # 550-NET-0024: the remembered network outlives a restart of keystore and of wlan; the link carries traffic.
+    for name in ("keystore", "wlan"):
+        restarted(name)
     # 550-NET-0041: the restarted station joins the remembered network by itself, with no command.
     require(wlan_until("[WLAN] AUTO-JOIN MIND-TEST: JOINED", 120), "[WLAN] AUTO-JOIN MIND-TEST: JOINED (TRY ")
     run("wifi status", 30, "[WIFI] STATUS JOINED MIND-TEST 02:00:00:57:4C:A0 CHANNEL 6")
@@ -25487,6 +25490,31 @@ def wifi_join_check(vm):
     print("PASS: a failed --remember left the earlier key usable on automatic join after restart", flush=True)
     # The restarted station is a new card: its lease comes before the echo (000-NET-0053: gate 68 pinged at once, NoNetwork).
     leased_and_pinged()
+    # 550-NET-0125: the access point hides its name. A station that starts anew hears it nameless in its first try, asks
+    # for the remembered network by name in the second and joins it; a client's join scans for the name as well.
+    vm.command("ping 10.0.4.95", timeout=30)
+    require(vm.service_logs("wlansim", "HIDES ITS NAME"), "[WLANSIM] THE ACCESS POINT HIDES ITS NAME: IT ANSWERS ONLY A PROBE REQUEST THAT NAMES IT")
+    restarted("wlan")
+    hidden = wlan_until("[WLAN] AUTO-JOIN MIND-TEST: JOINED", 120)
+    require_all(hidden, "[WLAN] AUTO-JOIN: NO REMEMBERED NETWORK HEARD, 1 KEPT (TRY 1), AGAIN IN 10 S",
+                "[WLAN] AUTO-JOIN: TRY 2 ASKS FOR 1 OF THE REMEMBERED NETWORKS BY NAME", "[WLAN] AUTO-JOIN MIND-TEST: JOINED (TRY 2)")
+    require(vm.service_logs("wlansim", "NAMES THE HIDDEN NETWORK"), "[WLANSIM] A PROBE REQUEST NAMES THE HIDDEN NETWORK: ANSWERED")
+    leased_and_pinged()
+    run("wifi leave", 30, "[WIFI] LEFT")
+    for _ in range(5):  # one beacon a dwell: a busy host's scan may miss it
+        around = run("wifi scan", 30, "[WIFI] SCAN: ")
+        assert "MIND-TEST" not in around, around
+        if "(hidden)" in around:
+            break
+    require(around, "[WIFI] NETWORK (hidden) 02:00:00:57:4C:A0 CHANNEL 6")
+    joined = run("wifi join MIND-TEST", 90, "[WIFI] JOINED MIND-TEST 02:00:00:57:4C:A0 CHANNEL 6")
+    require(joined, "[WIFI] THE LAST SCAN DID NOT HEAR MIND-TEST: SCANNED, 1 ACCESS POINTS, IT AMONG THEM")
+    leased_and_pinged()
+    vm.command("ping 10.0.4.94", timeout=30)
+    require(vm.service_logs("wlansim", "SHOWS ITS NAME AGAIN"), "[WLANSIM] THE ACCESS POINT SHOWS ITS NAME AGAIN")
+    print("PASS: a hidden network (550-NET-0125): the restarted station's first try named nothing and heard no name, its "
+          "second asked for the remembered network by name and joined it; a plain scan lists it without a name, and "
+          "wifi join found it by asking for its name", flush=True)
     # 550-NET-0101: a client's join that gets no answer puts its access point last for the automatic tries, as a try of
     # theirs does. The access point goes away as the station leaves it, so the join finds it in the last scan alone.
     vm.command("ping 10.0.4.96", timeout=30)
@@ -26165,9 +26193,10 @@ def net_suite(args, disk):
     rdrand = ["-cpu", "qemu64,+rdrand"] if args.arch == "x86_64" and args.wlansim_elf else []
     if args.wlansim_elf:
         # wifi_join_check pings the station's gateway: a rule beside the policy the download checks left (550-NET-0018);
-        # the shell's ping of 10.0.4.98 sends the access point away (550-NET-0041), of 10.0.4.96 once the station leaves.
+        # the shell's ping of 10.0.4.98 sends the access point away (550-NET-0041), of 10.0.4.96 once the station leaves, of
+        # 10.0.4.95 hides its name and of 10.0.4.94 shows it (550-NET-0125).
         with open(disk / "netpolicy.txt", "a") as policy:
-            policy.write("wifiping 10.0.4.1 icmp\nconsole 10.0.4.98 icmp\nconsole 10.0.4.96 icmp\n")
+            policy.write("wifiping 10.0.4.1 icmp\n" + "".join(f"console 10.0.4.{n} icmp\n" for n in (98, 96, 95, 94)))
     vm = VM(args, disk.relative_to(ROOT).as_posix(), extra=["-nic", "user,model=e1000"] if args.arch == "aarch64" else rdrand)
     try:
         assert "virtio_net" not in vm.services()

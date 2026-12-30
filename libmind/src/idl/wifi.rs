@@ -33,6 +33,9 @@
 //!
 //! 1.5 (100005-NET-0128): a successful join call starts a try. Only the first matching link-up can replace a
 //! remembered key. Rebuild clients and station together. The 1.4 write before the handshake is gone.
+//!
+//! 1.6 (550-NET-0125): `scan-for`, a scan that also asks for one network by its name, so that a hidden network, or one
+//! a scan missed, is heard before it is joined. The other calls are 1.5's.
 #![allow(clippy::all, unused_imports, unused_mut, unused_variables)]
 use crate::abi::*;
 use crate::ipc::{Endpoint, Received};
@@ -42,7 +45,7 @@ use super::codec::{self, List, Reader, Text, Wire, Writer};
 use super::wire::{self, Call, Reject};
 
 pub const PACKAGE: &str = "mind:wifi";
-pub const VERSION: (u8, u8, u8) = (1, 5, 0);
+pub const VERSION: (u8, u8, u8) = (1, 6, 0);
 const MAJOR: usize = 1;
 
 /// How a network is protected: `wpa2` is RSN with PSK and CCMP, which the station joins, as it joins `open`;
@@ -387,6 +390,24 @@ pub fn reader(endpoint: Endpoint, receive: usize) -> Result<core::result::Result
     }
 }
 
+/// As `scan`, and asks for the network `ssid` by name wherever the country lets the station send (1.6, change badge
+/// only): a hidden network answers nothing else, and one a passive scan missed gets a second way to be heard. The
+/// name goes out in clear, so anyone near learns it. `invalid`: an empty name. A radio that cannot name a network
+/// scans as `scan` does, so a network not in the answer may still be there.
+pub fn scan_for(endpoint: Endpoint, ssid: &[u8]) -> Result<core::result::Result<List<Network, 32>, Error>> {
+    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let length = {
+        let mut w = Writer::new(buffer.as_mut_slice());
+        codec::encode_slice::<u8, 32>(ssid, &mut w).ok_or(SysError::Invalid)?;
+        w.len()
+    };
+    let reply = wire::call_buffer(endpoint, 12 | MAJOR << 8, &buffer, length)?;
+    if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
+    let length = wire::buffer_reply(&reply, 1474, false, false)?;
+    let length = length.ok_or(SysError::Invalid)?;
+    Ok(Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <List<Network, 32> as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? }))
+}
+
 /// A request to the `wifi` interface that passed the receiver's schema check.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Request {
@@ -401,6 +422,7 @@ pub enum Request {
     SetCountry { code: Text<2> },
     CountryOrigin,
     Reader,
+    ScanFor { ssid: List<u8, 32> },
 }
 
 /// Checks a received message against the schema (MC-2.4): method, major version, unused bits, capability kind, and
@@ -488,6 +510,14 @@ pub fn decode(request: &Received, cap: usize) -> core::result::Result<(Request, 
             wire::body(request, cap, [0x0, 0x0], CAP_KIND_NONE, false)?;
             Ok((Request::Reader, Call::words(request, cap)))
         }
+        12 => {
+            let mut copy = [0u8; 34];
+            let (call, length) = wire::take_buffer(request, cap, 1474, &mut copy)?;
+            let mut r = Reader::new(&copy[..length]);
+            let ssid = <List<u8, 32> as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
+            if !r.done() { return Err(Reject::Invalid); }
+            Ok((Request::ScanFor { ssid }, call))
+        }
         _ => { wire::discard(request, cap); Err(Reject::Invalid) }
     }
 }
@@ -533,4 +563,8 @@ pub fn reply_country_origin(call: Call, value: &CountryOrigin) -> Result<()> {
 pub fn reply_reader(call: Call, value: core::result::Result<usize, Error>) -> Result<()> {
     let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
     wire::finish_cap(call, value, false)
+}
+pub fn reply_scan_for(call: Call, value: core::result::Result<&[Network], Error>) -> Result<()> {
+    let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
+    wire::reply_buffer(call, |w| codec::encode_slice::<Network, 32>(value, w))
 }

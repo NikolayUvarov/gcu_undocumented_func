@@ -217,7 +217,7 @@ Senders wait on an endpoint in the order they sent, each until a receiver takes 
 
 ### Remembering a Wi-Fi key
 
-[`wifi.wit` 1.5](../../idl/wifi.wit) replaces 1.4. Rebuild the station and its clients together.
+[`wifi.wit`](../../idl/wifi.wit) 1.5 replaces 1.4. Rebuild the station and its clients together.
 A successful `join` starts an attempt. With `remember`, `unsupported` can mean the key service
 did not return its network names or already holds 16 other names. Only the first matching
 SSID and BSSID with both keys installed (or FullMAC link-up) triggers storage. A failed or

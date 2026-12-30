@@ -33,7 +33,7 @@ pub enum Error { Malformed, Unexpected, Space, Busy, NoDevice, NotFound, Unsuppo
 mod fullmac;
 
 use fullmac::{Cause, Event, Fault, Happened, Heard, Join, Note, Pmks, Radio, Station, HELD_FRAMES, HOLD_MS, JOIN_MS, SCAN_MS};
-use scan::Security;
+use scan::{Names, Security};
 use station::{Allowed, Reason, Secret, State, REJOIN_MS};
 
 const OWN: [u8; 6] = [0x02, 0, 0, 0, 0, 0x01];
@@ -75,6 +75,9 @@ fn heard(n: u8, ssid: &[u8], channel: u8, signal: u8, rsn: Vec<u8>) -> Owned {
 #[derive(Default)]
 struct Fake {
     scans: Vec<Vec<u8>>,
+    // Scans that asked for networks by name: the channels and the names; and whether the radio knows how (1.2).
+    named: Vec<(Vec<u8>, Vec<Vec<u8>>)>,
+    names: bool,
     results: Vec<Owned>,
     asked_from: Vec<u16>,
     joins: Vec<(Vec<u8>, [u8; 6], u8, Join, [u8; 32])>,
@@ -89,6 +92,11 @@ struct Fake {
 
 impl Radio for Fake {
     fn scan(&mut self, channels: &[u8]) -> Result<(), Fault> { self.scans.push(channels.to_vec()); Ok(()) }
+    fn scan_for(&mut self, channels: &[u8], names: &Names) -> Result<(), Fault> {
+        if !self.names { return Err(Fault::Unsupported); }
+        self.named.push((channels.to_vec(), names.iter().map(<[u8]>::to_vec).collect()));
+        Ok(())
+    }
     fn results(&mut self, from: u16, each: &mut dyn FnMut(&Heard)) -> Result<usize, Fault> {
         self.asked_from.push(from);
         let page: Vec<Owned> = self.results.iter().skip(from as usize).take(16).cloned().collect();
@@ -144,7 +152,7 @@ fn event(happened: Happened, bssid: [u8; 6], channel: u8, cause: Cause, reason: 
 fn scanned(radio: &mut Fake, networks: Vec<Owned>) -> Station {
     let mut s = station(radio);
     radio.results = networks;
-    s.scan(0, radio).unwrap();
+    s.scan(&Names::default(), 0, radio).unwrap();
     assert_eq!(s.event(&event(Happened::ScanDone, [0; 6], 0, Cause::None, 0), 10, radio), Note::Scanned(radio.results.len().min(32)));
     s
 }
@@ -220,11 +228,11 @@ fn a_scan_lists_what_the_radio_heard_with_its_security() {
     ];
     for n in 11..=20 { networks.push(heard(n, format!("FAR{n}").as_bytes(), 1, 90, wpa2())); }
     radio.results = networks;
-    s.scan(0, &mut radio).unwrap();
+    s.scan(&Names::default(), 0, &mut radio).unwrap();
     // The country's channels, the barred one left out.
     assert_eq!(radio.scans, vec![vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]]);
     assert_eq!(s.state(), State::Scanning);
-    assert_eq!(s.scan(1, &mut radio), Err(Error::Busy));
+    assert_eq!(s.scan(&Names::default(), 1, &mut radio), Err(Error::Busy));
     // Nothing is read before `scan-done`; then page by page, 16 at a time, to an empty one.
     assert!(radio.asked_from.is_empty());
     assert_eq!(s.event(&event(Happened::ScanDone, [0; 6], 0, Cause::None, 0), 500, &mut radio), Note::Scanned(20));
@@ -249,10 +257,37 @@ fn a_scan_lists_what_the_radio_heard_with_its_security() {
     assert_eq!(radio.asked_from.len(), 3);
     // A new scan drops the last one's networks.
     radio.results = vec![heard(3, b"CAFE", 11, 70, Vec::new())];
-    s.scan(700, &mut radio).unwrap();
+    s.scan(&Names::default(), 700, &mut radio).unwrap();
     assert_eq!(s.networks().iter().count(), 0);
     assert_eq!(s.event(&event(Happened::ScanDone, [0; 6], 0, Cause::None, 0), 800, &mut radio), Note::Scanned(1));
     assert_eq!(s.networks().iter().map(|b| b.bssid).collect::<Vec<_>>(), vec![ap(3)]);
+}
+
+#[test]
+fn a_scan_for_names_goes_to_the_radio_or_without_them_when_it_cannot() {
+    let mut names = Names::default();
+    names.add(b"HOME");
+    names.add(b"WORK");
+    // 550-NET-0125: a wlanfm 1.2 radio gets the names, on the channels of any scan.
+    let mut radio = Fake { names: true, ..Default::default() };
+    let mut s = Station::new(OWN, &[1, 6, 12]);
+    s.relax(&[(1, Allowed::Send), (6, Allowed::Listen), (12, Allowed::Nothing)]);
+    assert_eq!(s.scan(&names, 0, &mut radio), Ok(true));
+    assert_eq!((radio.named.clone(), radio.scans.len()), (vec![(vec![1, 6], vec![b"HOME".to_vec(), b"WORK".to_vec()])], 0));
+    assert_eq!(s.scan(&names, 1, &mut radio), Err(Error::Busy));
+    // What the radio heard under the name is joined as any network.
+    radio.results = vec![heard(1, b"HOME", 6, 50, wpa2())];
+    assert_eq!(s.event(&event(Happened::ScanDone, [0; 6], 0, Cause::None, 0), 500, &mut radio), Note::Scanned(1));
+    assert_eq!(s.networks().iter().map(|b| b.ssid().to_vec()).collect::<Vec<_>>(), [b"HOME".to_vec()]);
+    // A radio that cannot name a network scans without, and the station says so; no names, no question.
+    let mut radio = Fake::default();
+    let mut s = Station::new(OWN, &[1, 6, 12]);
+    assert_eq!(s.scan(&names, 0, &mut radio), Ok(false));
+    assert_eq!((radio.named.len(), radio.scans.len()), (0, 1));
+    s.event(&event(Happened::ScanDone, [0; 6], 0, Cause::None, 0), 500, &mut radio);
+    radio.names = true;
+    assert_eq!(s.scan(&Names::default(), 600, &mut radio), Ok(false));
+    assert_eq!((radio.named.len(), radio.scans.len()), (0, 2));
 }
 
 #[test]
@@ -260,7 +295,7 @@ fn a_scan_without_its_end_ends_with_nothing_heard() {
     let mut radio = Fake::default();
     let mut s = station(&mut radio);
     let mut k = keys(&[]);
-    s.scan(1000, &mut radio).unwrap();
+    s.scan(&Names::default(), 1000, &mut radio).unwrap();
     assert_eq!(s.tick(1000 + SCAN_MS - 1, &mut radio, &mut k), Note::None);
     assert_eq!(s.state(), State::Scanning);
     assert_eq!(s.tick(1000 + SCAN_MS, &mut radio, &mut k), Note::ScanSilent);
@@ -334,7 +369,7 @@ fn a_join_without_a_pmk_or_refused_by_the_radio_fails() {
     assert_eq!(s.reason(), Reason::NoAnswer);
     // Not while a scan is under way.
     radio.join_fault = None;
-    s.scan(500, &mut radio).unwrap();
+    s.scan(&Names::default(), 500, &mut radio).unwrap();
     assert_eq!(s.join_avoiding(b"HOME", Some(Secret::Kept), &[], 500, &mut radio, &mut k), Err(Error::Busy));
 }
 
@@ -548,7 +583,7 @@ fn leave_and_a_new_country_drop_the_link_and_the_list() {
     assert_eq!((s.state(), radio.leaves), (State::Off, 2));
     assert_eq!(s.networks().iter().count(), 0);
     radio.results = vec![heard(1, b"HOME", 6, 50, wpa2())];
-    s.scan(400, &mut radio).unwrap();
+    s.scan(&Names::default(), 400, &mut radio).unwrap();
     assert_eq!(radio.scans.last().unwrap(), &vec![1]);
     s.event(&event(Happened::ScanDone, [0; 6], 0, Cause::None, 0), 500, &mut radio);
     assert_eq!(s.join_avoiding(b"HOME", Some(Secret::Kept), &[], 600, &mut radio, &mut k), Err(Error::Unsupported));
@@ -677,13 +712,13 @@ fn fullmac_reply_loss_keeps_the_original_send_outcome() {
 fn a_new_station_sends_on_1_to_11_alone_until_a_country() {
     let mut radio = Fake::default();
     let mut s = Station::new(OWN, &[1, 6, 12, 36]);
-    s.scan(0, &mut radio).unwrap();
+    s.scan(&Names::default(), 0, &mut radio).unwrap();
     assert_eq!(radio.scans, vec![vec![1, 6, 12, 36]]);
     let mut none = Station::new(OWN, &[]);
-    assert_eq!(none.scan(0, &mut radio), Err(Error::NoDevice));
+    assert_eq!(none.scan(&Names::default(), 0, &mut radio), Err(Error::NoDevice));
     let mut barred = Station::new(OWN, &[1]);
     barred.relax(&[(1, Allowed::Nothing)]);
-    assert_eq!(barred.scan(0, &mut radio), Err(Error::Unsupported));
+    assert_eq!(barred.scan(&Names::default(), 0, &mut radio), Err(Error::Unsupported));
 }
 
 #[test]
@@ -721,7 +756,7 @@ fn a_gone_radio_withdraws_the_link_a_join_and_a_scan_without_calling_it() {
     assert_eq!(radio.joins.len(), joins, "no rejoin over the gone radio");
     // A scan: ended with no answer.
     let mut s = station(&mut radio);
-    s.scan(0, &mut radio).unwrap();
+    s.scan(&Names::default(), 0, &mut radio).unwrap();
     assert_eq!(s.gone(), Some(State::Scanning));
     assert_eq!((s.state(), s.reason()), (State::Failed, Reason::NoAnswer));
     assert_eq!(s.tick(SCAN_MS + 1, &mut radio, &mut k), Note::None);

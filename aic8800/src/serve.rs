@@ -90,6 +90,8 @@ pub fn run<S: Sdio>(mut radio: Radio<S>) -> ! {
                 if let Err(refusal) = started { say(format_args!("SCAN OF {} CHANNELS REFUSED: {:?}", channels.as_slice().len(), refusal)); }
                 wlanfm::reply_scan(call, started.map_err(error))
             }
+            // No firmware request that names a network here yet: the station scans without (wlanfm.wit 1.2, 550-NET-0125).
+            wlanfm::Request::ScanFor { .. } => wlanfm::reply_scan_for(call, Err(wlanfm::Error::Unsupported)),
             wlanfm::Request::Results { from } => {
                 let mut found = [radio::NO_BSS; 16];
                 match radio.results(from, &mut found) {

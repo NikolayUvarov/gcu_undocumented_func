@@ -16,7 +16,7 @@
 // its firmware scans, joins and makes the handshake (fullmac.rs), under the same policy, country and interfaces; a
 // remembered network's PMK then comes from `keystore` just before each join (keystore.wit 1.9) and is not kept here.
 use dot11::catalogue::{self, Source};
-use dot11::scan::{Bss, Security};
+use dot11::scan::{Bss, Names, Security};
 use dot11::station::{Allowed, Out, Reason, Secret, State, Station, ETHERNET_MAX, FRAME_MAX};
 use mind::abi::BootInfo;
 use mind::deadline::Deadline;
@@ -149,6 +149,12 @@ fn answered<T>(answer: mind::sys::Result<Result<T, wlanfm::Error>>) -> Result<T,
 
 impl fullmac::Radio for Fm {
     fn scan(&mut self, channels: &[u8]) -> Result<(), fullmac::Fault> { passed(); answered(radio_call(self.0, || wlanfm::scan(RADIO, channels))) }
+    fn scan_for(&mut self, channels: &[u8], names: &Names) -> Result<(), fullmac::Fault> {
+        let mut list = List::<wlanfm::Name, 3>::default();
+        for name in names.iter() { let mut ssid = List::default(); for &b in name { ssid.push(b); } list.push(wlanfm::Name { ssid }); }
+        passed();
+        answered(radio_call(self.0, || wlanfm::scan_for(RADIO, channels, list.as_slice())))
+    }
     fn results(&mut self, from: u16, each: &mut dyn FnMut(&fullmac::Heard)) -> Result<usize, fullmac::Fault> {
         let page = answered(radio_call(self.0, || wlanfm::results(RADIO, from)))?;
         for h in page.as_slice() {
@@ -261,6 +267,9 @@ impl Queue {
 #[derive(Clone, Copy)]
 enum Try { Scanning(u32), Joining([u8; 32], usize, u32) }
 
+// A client's call that waits for a scan's end; one that names a network, and whether the scan asks for it (550-NET-0125).
+struct Scan { call: wire::Call, name: Option<List<u8, 32>>, asked: bool }
+
 struct Wlan {
     station: Station,
     backlog: Backlog,
@@ -278,7 +287,7 @@ struct Wlan {
     queue: Queue,
     counters: net::Counters,
     waiters: [Option<wire::Call>; WAITERS],
-    scans: [Option<wire::Call>; WAITERS],
+    scans: [Option<Scan>; WAITERS],
     auto: auto::Auto,
     trying: Option<Try>,
     // The network last joined, tried first after it is lost.
@@ -340,12 +349,13 @@ impl Wlan {
     fn holding(&self) -> usize { self.full.as_ref().map_or(self.backlog.count, |f| f.holding()) }
 
     // A scan, a leave, a join and the country's channels, over either kind of radio: a SoftMAC one's through `apply`.
-    fn start_scan(&mut self, now: u64) -> Result<(), dot11::Error> {
-        if let Some(full) = self.full.as_mut() { return full.scan(now, &mut Fm(self.deadline)); }
+    // A scan asks for `names` too (550-NET-0125); it says whether it does (a FullMAC radio may not know how).
+    fn start_scan(&mut self, names: Names, now: u64) -> Result<bool, dot11::Error> {
+        if let Some(full) = self.full.as_mut() { return full.scan(&names, now, &mut Fm(self.deadline)); }
         let mut out = Out::default();
-        let started = self.station.scan(now, &mut out, &mut self.tx);
+        let started = self.station.scan_for(names, now, &mut out, &mut self.tx);
         self.apply(out);
-        started
+        started.map(|()| !names.is_empty())
     }
 
     fn leave_station(&mut self) {
@@ -497,7 +507,7 @@ impl Wlan {
         self.auto.next = now;
         self.try_began = now;
         // A client's scan the old station took is scanned again by the new one.
-        if self.scans.iter().any(Option::is_some) && !self.first { let _ = self.start_scan(now); }
+        if self.scans.iter().any(Option::is_some) && !self.first { let names = self.scan_names(); let _ = self.start_scan(names, now); }
     }
 
     // 801-NET-0083: each turn, before the station's work. A call that found the radio's driver ended sets the radio up
@@ -884,11 +894,63 @@ impl Wlan {
             for waiter in self.waiters.iter_mut() { if let Some(call) = waiter.take() { let _ = net::reply_wait(call, self.queue.count as u32); } }
         }
         if self.state() != State::Scanning {
-            for scan in 0..WAITERS { if let Some(call) = self.scans[scan].take() { let _ = wifi::reply_scan(call, Ok(self.networks().as_slice())); } }
+            // One whose network the scan neither asked for nor heard waits for a scan of its own (`name_scan`).
+            for scan in 0..WAITERS { if self.scans[scan].as_ref().is_some_and(|s| !self.unasked(s)) { self.scanned_for(scan); } }
             // The scan ended: a client's join held for it joins from the whole list (550-NET-0098).
             if let Some((call, ssid, passphrase, remember)) = self.held_join.take() {
                 let result = self.join(ssid.as_slice(), passphrase.as_str(), remember, now);
                 let _ = wifi::reply_join(call, result);
+            }
+        }
+    }
+
+    // Whether a client's scan names a network that the scan which ended did not ask for and did not hear.
+    fn unasked(&self, scan: &Scan) -> bool {
+        !scan.asked && scan.name.as_ref().is_some_and(|name| !self.heard().iter().any(|b| b.ssid() == name.as_slice()))
+    }
+
+    // Answers a client's scan with the list as it stands.
+    fn scanned_for(&mut self, scan: usize) {
+        let Some(Scan { call, name, .. }) = self.scans[scan].take() else { return };
+        let list = self.networks();
+        let _ = if name.is_some() { wifi::reply_scan_for(call, Ok(list.as_slice())) } else { wifi::reply_scan(call, Ok(list.as_slice())) };
+    }
+
+    // The networks the clients' waiting scans name, asked for from now on.
+    fn scan_names(&mut self) -> Names {
+        let mut names = Names::default();
+        for scan in self.scans.iter_mut().flatten() {
+            if let Some(name) = &scan.name { scan.asked = true; names.add(name.as_slice()); }
+        }
+        names
+    }
+
+    // A client named a network while another scan ran, which did not hear it: a scan of its own, once. A station that
+    // joins meanwhile keeps its channel, and the client gets the list as it stands.
+    fn name_scan(&mut self, now: u64) {
+        if self.state() == State::Scanning || self.scans.iter().all(Option::is_none) { return; }
+        let names = self.scan_names();
+        if self.start_scan(names, now).is_err() { for scan in 0..WAITERS { self.scanned_for(scan); } }
+    }
+
+    // A client's scan, for the network `name` too when it names one.
+    fn scan(&mut self, name: Option<List<u8, 32>>, now: u64, call: wire::Call) -> mind::sys::Result<()> {
+        let named = name.is_some();
+        let answer = |call, result: Result<&[wifi::Network], wifi::Error>| if named { wifi::reply_scan_for(call, result) } else { wifi::reply_scan(call, result) };
+        let mut names = Names::default();
+        if name.as_ref().is_some_and(|n| !names.add(n.as_slice())) { return answer(call, Err(wifi::Error::Invalid)); }
+        let started = self.start_scan(names, now);
+        match started {
+            Err(dot11::Error::NoDevice) => answer(call, Err(wifi::Error::NoDevice)),
+            // Joining or joined: the list as it stands, without leaving the channel.
+            Err(_) if self.state() != State::Scanning => answer(call, Ok(self.networks().as_slice())),
+            _ => {
+                if named && started == Ok(false) { mind::println!("[WLAN] THE RADIO CANNOT ASK FOR A NETWORK BY NAME: SCANNED WITHOUT"); }
+                let mut call = call;
+                match (self.scans.iter().position(Option::is_none), call.defer()) {
+                    (Some(index), Ok(())) => { self.scans[index] = Some(Scan { call, name, asked: started.is_ok() }); Ok(()) }
+                    _ => answer(call, Err(wifi::Error::Busy)),
+                }
             }
         }
     }
@@ -980,21 +1042,7 @@ impl Wlan {
         let may_change = badge & BADGE_WIFI_CHANGE == BADGE_WIFI_CHANGE;
         let now = mind::time::uptime_ms() as u64;
         let _ = match request {
-            wifi::Request::Scan => {
-                let started = self.start_scan(now);
-                match started {
-                    Err(dot11::Error::NoDevice) => wifi::reply_scan(call, Err(wifi::Error::NoDevice)),
-                    // Joining or joined: the list as it stands, without leaving the channel.
-                    Err(_) if self.state() != State::Scanning => wifi::reply_scan(call, Ok(self.networks().as_slice())),
-                    _ => {
-                        let mut call = call;
-                        match (self.scans.iter().position(Option::is_none), call.defer()) {
-                            (Some(index), Ok(())) => { self.scans[index] = Some(call); Ok(()) }
-                            _ => wifi::reply_scan(call, Err(wifi::Error::Busy)),
-                        }
-                    }
-                }
-            }
+            wifi::Request::Scan => self.scan(None, now, call),
             wifi::Request::Status => wifi::reply_status(call, &self.status()),
             // The catalogue (550-NET-0035, stage B).
             wifi::Request::Countries { from } => wifi::reply_countries(call, Ok(&self.countries(from))),
@@ -1008,6 +1056,7 @@ impl Wlan {
             _ if !may_change => match request {
                 wifi::Request::Forget { .. } => wifi::reply_forget(call, Err(wifi::Error::Denied)),
                 wifi::Request::Leave => wifi::reply_leave(call, Err(wifi::Error::Denied)),
+                wifi::Request::ScanFor { .. } => wifi::reply_scan_for(call, Err(wifi::Error::Denied)),
                 wifi::Request::SetCountry { .. } => wifi::reply_set_country(call, Err(wifi::Error::Denied)),
                 _ => wifi::reply_join(call, Err(wifi::Error::Denied)),
             },
@@ -1015,6 +1064,7 @@ impl Wlan {
                 let result = self.set_country(code.as_str());
                 wifi::reply_set_country(call, result.as_ref().map_err(|e| *e))
             }
+            wifi::Request::ScanFor { ssid } => self.scan(Some(ssid), now, call),
             // A join from half a scan takes what it heard first: on the Ryzen the 2.4 GHz access point, before the scan
             // reached channel 100 (550-NET-0098). So it waits for the scan's end; an automatic try's scan becomes its own.
             wifi::Request::Join { ssid, passphrase, remember } if self.radio && self.state() == State::Scanning => {
@@ -1280,8 +1330,15 @@ impl Wlan {
                 }
                 let number = self.auto.begin(now);
                 self.try_began = now;
-                match self.start_scan(now) {
-                    Ok(()) => self.trying = Some(Try::Scanning(number)),
+                // Every second try asks for the networks by name, the one before having heard none (550-NET-0125).
+                let mut names = Names::default();
+                let ssids: Vec<&[u8]> = kept.as_slice().iter().map(|k| k.ssid.as_slice()).collect();
+                auto::names(number, self.held.as_ref().map_or(&[][..], Held::ssid), &self.previous.0[..self.previous.1], &ssids, |ssid| names.add(ssid));
+                match self.start_scan(names, now) {
+                    Ok(named) => {
+                        if named { mind::println!("[WLAN] AUTO-JOIN: TRY {} ASKS FOR {} OF THE REMEMBERED NETWORKS BY NAME", number, names.len()); }
+                        self.trying = Some(Try::Scanning(number));
+                    }
                     Err(error) => {
                         let wait = self.auto.ended(now) / 1000;
                         mind::println!("[WLAN] AUTO-JOIN: NO SCAN, {:?} (TRY {}), AGAIN IN {} S", error, number, wait);
@@ -1428,7 +1485,7 @@ fn main(_info: &'static BootInfo) {
         wlan.deadline = Deadline::after(mind::time::monotonic_ns() / 1_000_000, RADIO_MS);
         wlan.auto_join(mind::time::uptime_ms() as u64);
         let state = wlan.state();
-        if last == State::Scanning && state != State::Scanning { wlan.scanned(); }
+        if last == State::Scanning && state != State::Scanning { wlan.scanned(); wlan.name_scan(mind::time::uptime_ms() as u64); }
         let state = wlan.state();
         if state != last {
             let reason = wlan.reason();

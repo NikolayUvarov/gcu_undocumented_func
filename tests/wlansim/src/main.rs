@@ -61,6 +61,10 @@ const GONE_MS: u64 = 150_000; // past the first two minutes of a search (550-NET
 // Asked for: once the station leaves, the access point is away for LEFT_MS, so a client's join gets no answer (550-NET-0101).
 const LEFT_ADDRESS: [u8; 4] = [10, 0, 4, 96];
 const LEFT_MS: u64 = 20_000;
+// Asked for: from then on the access point hides its name, in its beacons too, and answers only a probe request that
+// names it; asked for SHOW_ADDRESS, it shows it again (550-NET-0125).
+const HIDE_ADDRESS: [u8; 4] = [10, 0, 4, 95];
+const SHOW_ADDRESS: [u8; 4] = [10, 0, 4, 94];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Expect { Nothing, Message2, Message4 }
@@ -99,6 +103,9 @@ struct Sim {
     // Until when (uptime, ms) the access point is away: no beacon, no answer to the station.
     gone_until: Option<u64>,
     away_once_left: bool,
+    hidden: bool,
+    // Probe requests that named the access point while it was hidden.
+    named: u32,
 }
 
 fn mac64(m: &Mac) -> u64 { m.iter().fold(0, |v, &b| v << 8 | b as u64) }
@@ -158,8 +165,9 @@ impl Sim {
         f.extend_from_slice(&[0; 8]);
         f.extend_from_slice(&100u16.to_le_bytes());
         f.extend_from_slice(&(frame::CAPABILITY_ESS | frame::CAPABILITY_PRIVACY | frame::CAPABILITY_SHORT_SLOT).to_le_bytes());
-        f.extend_from_slice(&[0, SSID.len() as u8]);
-        f.extend_from_slice(SSID);
+        let name: &[u8] = if self.hidden && subtype == frame::BEACON { b"" } else { SSID };
+        f.extend_from_slice(&[0, name.len() as u8]);
+        f.extend_from_slice(name);
         f.extend_from_slice(&[1, 8, 0x82, 0x84, 0x8B, 0x96, 0x0C, 0x12, 0x18, 0x24, 3, 1, CHANNEL]);
         // Its country (802.11d, 550-NET-0035): UZ, channels 1 to 13 at 20 dBm; with `no-country`, none.
         #[cfg(not(feature = "no-country"))]
@@ -218,7 +226,15 @@ impl Sim {
         let Ok(h) = frame::header(f) else { return false };
         if h.kind == TYPE_MANAGEMENT {
             match h.subtype {
-                frame::PROBE_REQUEST => { let r = self.announcement(frame::PROBE_RESPONSE, &h.a2); self.hear(&r); }
+                frame::PROBE_REQUEST if self.hidden && frame::Elements::find(f.get(h.len..).unwrap_or(&[]), frame::SSID) != Some(SSID) => {}
+                frame::PROBE_REQUEST => {
+                    if self.hidden {
+                        self.named += 1;
+                        if self.named == 1 { mind::println!("[WLANSIM] A PROBE REQUEST NAMES THE HIDDEN NETWORK: ANSWERED"); }
+                    }
+                    let r = self.announcement(frame::PROBE_RESPONSE, &h.a2);
+                    self.hear(&r);
+                }
                 frame::AUTHENTICATION if h.a1 == BSSID => {
                     let mut r = self.header(frame::AUTHENTICATION, &h.a2);
                     r.extend_from_slice(&[0, 0, 2, 0, 0, 0]);
@@ -313,6 +329,14 @@ impl Sim {
             return;
         }
         if ethertype == 0x0806 && p.len() >= 28 && p[6..8] == [0, 1] && p[24..28] == LEFT_ADDRESS { self.away_once_left = true; return; }
+        if ethertype == 0x0806 && p.len() >= 28 && p[6..8] == [0, 1] && (p[24..28] == HIDE_ADDRESS || p[24..28] == SHOW_ADDRESS) {
+            let hide = p[24..28] == HIDE_ADDRESS;
+            if core::mem::replace(&mut self.hidden, hide) != hide {
+                self.named = 0;
+                mind::println!("[WLANSIM] THE ACCESS POINT {}", if hide { "HIDES ITS NAME: IT ANSWERS ONLY A PROBE REQUEST THAT NAMES IT" } else { "SHOWS ITS NAME AGAIN" });
+            }
+            return;
+        }
         #[cfg(feature = "slow")]
         if ethertype == 0x0806 && p.len() >= 28 && p[6..8] == [0, 1] && p[24..28] == SILENT_ADDRESS {
             mind::println!("[WLANSIM] SILENT FOR {} S", SILENT_MS / 1000);
@@ -449,7 +473,7 @@ mind::entry!(main);
 fn main(_info: &'static BootInfo) {
     let mut sim = Sim { channel: 0, filter: wlanhw::Filter::default(), queue: Vec::new(), waiters: Vec::new(), beacon_at: 0, sequence: 0,
                         associated: false, authenticator: None, expect: Expect::Nothing, tries: 0, tk: None, replay: Replay::default(), pn: 0,
-                        gtk: Gtk { id: 1, key: random32()[..16].try_into().unwrap_or([7; 16]) }, group_pn: 0, refused: false, busied: false, busy_answers: 0, limits: None, early_probe: false, silent_until: None, lease_s: LEASE_S, discovered: false, gone_until: None, away_once_left: false };
+                        gtk: Gtk { id: 1, key: random32()[..16].try_into().unwrap_or([7; 16]) }, group_pn: 0, refused: false, busied: false, busy_answers: 0, limits: None, early_probe: false, silent_until: None, lease_s: LEASE_S, discovered: false, gone_until: None, away_once_left: false, hidden: false, named: 0 };
     mind::println!("[WLANSIM] READY: {} ON CHANNEL {}", core::str::from_utf8(SSID).unwrap_or("?"), CHANNEL);
     // 801-NET-0085: as rtw89 on the Ryzen, which took its own channel after a restart: its `info` names the channel the
     // station tuned the one before to, so only the PID that answers tells the station it is a fresh radio.

@@ -1,7 +1,7 @@
 //! The station's automatic join (550-NET-0041): its schedule of tries and its choice among remembered networks.
 #[path = "../wlan/src/auto.rs"]
 mod auto;
-use auto::{choose, Auto, FIRST_MS, LATER_MS, LOST_SPAN_MS};
+use auto::{choose, names, Auto, FIRST_MS, LATER_MS, LOST_SPAN_MS};
 
 #[test]
 fn tries_every_ten_seconds_for_two_minutes_then_every_minute() {
@@ -99,4 +99,38 @@ fn an_access_point_set_aside_waits_its_time_and_a_join_lets_all_go() {
     // A join lets every one go.
     set.clear();
     assert_eq!(set.at(20_000, &mut out), 0);
+}
+
+// The names a try asks for: `add` as a scan's list takes them, three at most, none twice, none empty (dot11's `Names`).
+fn asked(number: u32, held: &[u8], previous: &[u8], kept: &[&[u8]]) -> Vec<Vec<u8>> {
+    let mut list: Vec<Vec<u8>> = Vec::new();
+    names(number, held, previous, kept, |n| {
+        if n.is_empty() || list.len() == 3 || list.iter().any(|l| l == n) { return false; }
+        list.push(n.to_vec());
+        true
+    });
+    list
+}
+
+#[test]
+fn every_second_try_names_the_networks_the_last_joined_first() {
+    let kept: [&[u8]; 5] = [b"A", b"B", b"C", b"D", b"E"];
+    // The first try, and every other one after it, says no name in the air.
+    for number in [0, 1, 3, 5, 99] { assert!(asked(number, b"H", b"C", &kept).is_empty()); }
+    // The one a client joined this boot, the one last joined, then the kept ones in turn.
+    assert_eq!(asked(2, b"H", b"C", &kept), [b"H", b"C", b"A"]);
+    assert_eq!(asked(2, b"", b"C", &kept), [b"C", b"A", b"B"]);
+    assert_eq!(asked(4, b"", b"C", &kept), [b"C", b"D", b"E"]);
+    // One last joined and forgotten since is not named; nor is anything when nothing is kept.
+    assert_eq!(asked(2, b"", b"GONE", &kept), [b"A", b"B", b"C"]);
+    assert!(asked(2, b"", b"GONE", &[]).is_empty());
+    assert_eq!(asked(2, b"H", b"H", &[]), [b"H"]);
+    // Every kept network has its try, up to the 16 keystore keeps.
+    let many: Vec<Vec<u8>> = (0..16u8).map(|n| vec![b'a' + n]).collect();
+    let many: Vec<&[u8]> = many.iter().map(|n| n.as_slice()).collect();
+    for count in 1..=16 {
+        let mut seen: Vec<Vec<u8>> = (1..=count as u32 + 1).flat_map(|t| asked(2 * t, b"", many[0], &many[..count])).collect();
+        seen.sort(); seen.dedup();
+        assert_eq!(seen.len(), count);
+    }
 }

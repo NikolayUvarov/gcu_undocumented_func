@@ -222,11 +222,12 @@ fn wifi_reader() -> mind::sys::Result<Result<(), socket::Error>> {
         other => { mind::println!("NETCHECK wifi {} {:?}", what, other); 0 }
     };
     let denied = shown("JOIN", wifi::join(station, ssid, "", false)?) + shown("LEAVE", wifi::leave(station)?)
-        + shown("FORGET", wifi::forget(station, ssid)?.map(drop)) + shown("SET-COUNTRY", wifi::set_country(station, "US")?.map(drop));
+        + shown("FORGET", wifi::forget(station, ssid)?.map(drop)) + shown("SET-COUNTRY", wifi::set_country(station, "US")?.map(drop))
+        + shown("SCAN-FOR", wifi::scan_for(station, ssid)?.map(drop)); // a name said in the air is no reading (1.6)
     let same = wifi::status(station)? == status && wifi::country(station)? == country;
-    mind::println!("NETCHECK wifi {} OF 4 DENIED, THE STATION {}", denied, if same { "AS BEFORE" } else { "CHANGED" });
+    mind::println!("NETCHECK wifi {} OF 5 DENIED, THE STATION {}", denied, if same { "AS BEFORE" } else { "CHANGED" });
     let _ = mind::ipc::drop_cap(READER);
-    Ok(if denied == 4 && same { Ok(()) } else { Err(socket::Error::Invalid) })
+    Ok(if denied == 5 && same { Ok(()) } else { Err(socket::Error::Invalid) })
 }
 
 fn check(text: &str) -> mind::sys::Result<Result<(), socket::Error>> {

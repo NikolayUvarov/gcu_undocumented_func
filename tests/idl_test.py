@@ -115,6 +115,34 @@ class Layout(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
 
 
+class Numbers(unittest.TestCase):
+    """A call's number on the wire is its place in the interface, so a minor version adds its calls at the end: a
+    program built with the version before would ask another call else (550-NET-0125 put one in the middle first)."""
+
+    @staticmethod
+    def moved(old, new):
+        """The calls of `old` that `new`, of the same major version, no longer has at their place."""
+        names = [f.name for f in new.functions]
+        return [f.name for i, f in enumerate(old.functions) if old.version[0] == new.version[0] and names[i:i + 1] != [f.name]]
+
+    def test_a_call_in_the_middle_is_seen(self):
+        old = parse("a: func();\nb: func();\n")
+        self.assertEqual(self.moved(old, parse("a: func();\nb: func();\nc: func();\n")), [])
+        self.assertEqual(self.moved(old, parse("a: func();\nc: func();\nb: func();\n")), ["b"])
+        self.assertEqual(self.moved(old, parse("a: func();\n")), ["b"])
+
+    def test_no_minor_version_moves_a_call_of_main(self):
+        git = lambda *args: subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True)
+        base = git("merge-base", "HEAD", "origin/main")
+        if base.returncode:
+            self.skipTest("no origin/main here to compare with")
+        for path in sorted((ROOT / "idl").glob("*.wit")):
+            before = git("show", f"{base.stdout.strip()}:idl/{path.name}")
+            if before.returncode == 0:
+                old, new = (mind_idl.parse(text, path.name) for text in (before.stdout, path.read_text()))
+                self.assertEqual(self.moved(old, new), [], f"{path.name}: a new call goes at the interface's end")
+
+
 class Extensions(unittest.TestCase):
     """Enums, bytes and capability results: a minor extension of v0.2 (existing interfaces generate unchanged)."""
 

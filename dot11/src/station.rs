@@ -3,7 +3,7 @@
 //! frame to send in `tx`, and hands a received Ethernet frame back in `rx`.
 use crate::frame::{self, Header, Mac, ASSOCIATION_RESPONSE, AUTHENTICATION, BEACON, DEAUTHENTICATION, DISASSOCIATION, ETHERTYPE_EAPOL,
                    FROM_DS, PROBE_RESPONSE, PROTECTED, TO_DS, TYPE_DATA, TYPE_MANAGEMENT};
-use crate::scan::{self, Bss, List, Security};
+use crate::scan::{self, Bss, List, Names, Security};
 use crate::Error;
 use wpa::ccmp::{self, Replay};
 use wpa::eapol::Gtk;
@@ -14,6 +14,8 @@ pub const ETHERNET_MAX: usize = 1514;
 /// How long a channel is listened to in a scan: with a probe request where the station may send, without elsewhere.
 pub const DWELL_ACTIVE_MS: u64 = 100;
 pub const DWELL_PASSIVE_MS: u64 = 150;
+/// The pause between two probe requests on a channel; each has DWELL_ACTIVE_MS for its answers (550-NET-0125).
+pub const PROBE_GAP_MS: u64 = 10;
 /// Authentication and association: tries, each waited for this long.
 pub const TRIES: u8 = 3;
 pub const ANSWER_MS: u64 = 300;
@@ -86,6 +88,10 @@ pub struct Station {
     reason: Reason,
     list: List,
     scanning: Option<(usize, u64)>,
+    // The networks this scan asks for by name, how many of them it has on this channel, and when the next one is due.
+    names: Names,
+    named: usize,
+    name_at: u64,
     join: Option<Join>,
     supplicant: Option<Supplicant>,
     keys: Option<Keys>,
@@ -140,7 +146,7 @@ impl Station {
         let mut list = [0u8; 64];
         let count = channels.len().min(64);
         list[..count].copy_from_slice(&channels[..count]);
-        Station { own, channels: list, allowed: list.map(unrestricted), channel_count: count, state: State::Off, reason: Reason::None, list: List::default(), scanning: None,
+        Station { own, channels: list, allowed: list.map(unrestricted), channel_count: count, state: State::Off, reason: Reason::None, list: List::default(), scanning: None, names: Names::default(), named: 0, name_at: 0,
                   join: None, supplicant: None, keys: None, heard: 0, rejoin: None, this_link_only: false, wipe: |bytes| bytes.fill(0), beacon_wait: None, sequence: 0, ofdm, rates: [0; 12], rate_count: 0, rate: 0,
                   stats: [RateStat::default(); 12], sent_at: 0, window: 0, frames: 0 }
     }
@@ -197,10 +203,15 @@ impl Station {
     fn duration(rate: u8) -> u16 { if rate <= 22 { 314 } else { 44 } }
 
     /// Starts a scan of every channel (not while joining or joined: the list then follows the network's channel).
-    pub fn scan(&mut self, now: u64, out: &mut Out, tx: &mut [u8]) -> Result<(), Error> {
+    pub fn scan(&mut self, now: u64, out: &mut Out, tx: &mut [u8]) -> Result<(), Error> { self.scan_for(Names::default(), now, out, tx) }
+
+    /// A scan that asks for `names` too, each in a probe request of its own, sent in clear, on the channels where the
+    /// station may send: a hidden network answers nothing else (550-NET-0125).
+    pub fn scan_for(&mut self, names: Names, now: u64, out: &mut Out, tx: &mut [u8]) -> Result<(), Error> {
         if matches!(self.state, State::Joined | State::Joining | State::Scanning) { return Err(Error::Busy); }
         if self.channel_count == 0 { return Err(Error::NoDevice); }
         self.list.clear();
+        self.names = names;
         self.state = State::Scanning;
         out.filter = Some(Filter { all_beacons: true, bssid: [0; 6] });
         self.scan_channel(0, now, out, tx)
@@ -216,7 +227,21 @@ impl Station {
             out.send = Some((len, Self::basic_rate(channel)));
         }
         self.scanning = Some((index, now + if active { DWELL_ACTIVE_MS } else { DWELL_PASSIVE_MS }));
+        (self.named, self.name_at) = (if active { 0 } else { self.names.len() }, now + PROBE_GAP_MS);
         Ok(())
+    }
+
+    // The scan's next probe request by name on its channel, once due; its answers have a whole dwell.
+    fn name_due(&mut self, index: usize, now: u64, out: &mut Out, tx: &mut [u8]) -> Result<bool, Error> {
+        let names = self.names;
+        let Some(name) = names.get(self.named).filter(|_| now >= self.name_at) else { return Ok(false) };
+        let channel = self.channels[index];
+        let sequence = self.next_sequence();
+        let len = frame::probe_request(tx, &self.own, name, channel, self.ofdm, sequence)?;
+        out.send = Some((len, Self::basic_rate(channel)));
+        (self.named, self.name_at) = (self.named + 1, now + PROBE_GAP_MS);
+        self.scanning = Some((index, now + DWELL_ACTIVE_MS));
+        Ok(true)
     }
 
     /// Starts joining the strongest access point of `ssid` from the last scan whose security fits `secret`: with a key,
@@ -340,7 +365,7 @@ impl Station {
     /// Timers: the next channel of a scan, an unanswered step, a silent network, a rejoin.
     pub fn tick(&mut self, now: u64, out: &mut Out, tx: &mut [u8]) -> Result<(), Error> {
         if let Some((index, until)) = self.scanning {
-            if now < until { return Ok(()); }
+            if self.name_due(index, now, out, tx)? || now < until { return Ok(()); }
             if index + 1 < self.channel_count { return self.scan_channel(index + 1, now, out, tx); }
             self.scanning = None;
             self.state = if self.reason == Reason::None { State::Off } else { State::Failed };
@@ -399,8 +424,10 @@ impl Station {
                    tx: &mut [u8], rx: &mut [u8]) -> Result<(), Error> {
         let h = frame::header(frame)?;
         if h.kind == TYPE_MANAGEMENT && (h.subtype == BEACON || h.subtype == PROBE_RESPONSE) {
-            if let Some(bss) = scan::describe(frame, &h, channel, weakness, now) {
+            if let Some(mut bss) = scan::describe(frame, &h, channel, weakness, now) {
                 let ours = self.join.filter(|j| j.bss.bssid == bss.bssid);
+                // A hidden network's beacon names nothing: the network joined keeps the name it was joined by (550-NET-0125).
+                if let Some(join) = ours.filter(|_| bss.ssid_len == 0) { bss.name_from(&join.bss); }
                 if ours.is_some() { self.heard = now; }
                 self.list.insert(bss);
                 // The beacon a rejoin on a listen-only channel waited for, heard on that channel: the join starts.

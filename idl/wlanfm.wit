@@ -17,7 +17,10 @@
 /// join is accepted. A radio may require a join's BSS to be among its last scan's results: a join it cannot place is
 /// refused `invalid` and no event follows; a join accepted ends in exactly one `link-up` or `link-down`. A radio that
 /// cannot tell a deauthentication from a disassociation reports `deauthenticated`, with the 802.11 reason.
-package mind:wlanfm@1.1.0;
+/// 1.2 (550-NET-0125): `scan-for`, a scan that asks for up to three networks by name, for one that hides its name or
+/// that a passive scan missed. The other calls are 1.1's. A radio that cannot name a network answers `unsupported`,
+/// and the station scans without names.
+package mind:wlanfm@1.2.0;
 
 interface wlanfm {
     /// Why a request failed. `no-device`: the chip is not up; `busy`: a scan or join is under way, or the transmit
@@ -83,4 +86,13 @@ interface wlanfm {
     /// limits on top. A FullMAC firmware keeps its power per country, so `eirp` may not be applied. `failed`: the
     /// firmware refused them, and the radio leaves, scans passively and sends nothing until limits it takes are set.
     set-country: func(code: string<2>, limits: list<limit, 64>) -> result<info, error>;
+
+    /// A network's name in a probe request: 1 to 32 bytes as its access points send them.
+    record name { ssid: list<u8, 32> }
+    /// As `scan`, and asks for each of `names` in a probe request of its own (1.2). A name in a probe request goes out
+    /// in clear, so anyone near learns it: the station asks only when the user names the network, or when a scan
+    /// without names heard none of those it remembers. No name goes out on a listen-only channel. A BSS that answered by
+    /// its name keeps it in `results`, whatever its beacons hide. `invalid`: an empty name, or none; `unsupported`: the
+    /// firmware cannot name a network, and nothing was started.
+    scan-for: func(channels: list<u8, 64>, names: list<name, 3>) -> result<_, error>;
 }

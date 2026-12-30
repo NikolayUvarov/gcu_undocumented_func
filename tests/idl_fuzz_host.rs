@@ -462,7 +462,7 @@ types! {
     voice: Action Order;
     wifi: Security Error State Reason Network Status Standing Channel Country Countries CountryState CountryStatus Origin CountryOrigin;
     window: Error Kind Placement Info;
-    wlanfm: Error Info Heard Security Happened Cause Event Limit;
+    wlanfm: Error Info Heard Name Security Happened Cause Event Limit;
     wlanhw: Error Info Filter Sent Limit;
 }
 

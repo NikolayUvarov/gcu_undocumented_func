@@ -575,3 +575,10 @@ the warning and countdown placement on the compact desktop when a live
 source becomes available. Show low (10%), very low (5%) and a cancellable
 shutdown countdown (3%). Clear it on power, recovery or unknown status.
 Preserve the camera cutout and compositor marks. No shutdown authority in wm.
+
+## `wifi join` asks for the network by name (NET, 2026-12-30)
+
+For [550-NET-0125](550-NET-0125-a-scan-that-probes-for-named-networks.md), MC-12.3. `wifi.wit` 1.6 adds `scan-for(ssid)`: a scan that also asks for one network by its name, for a hidden network or one a passive scan missed. The name goes out in clear, so it is for a network the user just named.
+
+1. **Please review a change of nine lines in `wifi/`** on `claude/550-NET-0125-a-scan-that-probes-for-names`: `Station::scan_for` (by default a scan as any other), `Service`'s over `wifi::scan_for`, and `headless::join`'s scans through it. `tests/wifi_host.rs` checks that each of them names the network. It lands only with your yes; without it the station lands alone and this stays yours.
+2. **Yours to decide, not urgent:** a row in `wifi`'s window to join a network that is not in the list, by typing its name. Without it a hidden network is joined only by `wifi join <name>`.
