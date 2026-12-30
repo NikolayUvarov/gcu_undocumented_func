@@ -511,7 +511,9 @@ fn checked_if_dirty(volume: &mut Volume<Shared>) {
     if !volume.left_dirty() { return; }
     let (bits, start) = (volume.bits(), volume.start());
     mind::println!("[VFS] FAT{} AT LBA {} WAS LEFT DIRTY: CHECKING", bits, start);
-    match volume.check_at_mount() {
+    let report = volume.check_at_mount();
+    if let Ok(Some((kept, gone))) = report.as_ref().map(|r| r.renamed.as_ref()) { mind::println!("[VFS] LBA {}: A RENAME CUT SHORT, ONE FILE UNDER TWO NAMES: {} KEPT, {} DROPPED", start, kept, gone); }
+    match report {
         Ok(r) => mind::println!("[VFS] CHECK OF LBA {}: {} FILES, {} DIRECTORIES, {} LOST CLUSTERS, {} CROSS-LINKED, {} BAD CHAINS, {} BAD ENTRIES, {} SIZES{}{}",
                                 start, r.files, r.directories, r.lost, r.cross_linked, r.bad_chains, r.bad_entries, r.sizes, if r.first.is_empty() { "" } else { "; FIRST: " }, r.first),
         Err(e) => mind::println!("[VFS] CHECK OF LBA {}: NOT FINISHED ({:?})", start, e),

@@ -10776,6 +10776,7 @@ def vfs_suite(args):
         fsck_volume(image, start, fs_sectors)
         disks_check(args, image, Path(temp))
         dirty_volume_check(args, Path(temp))
+        cut_rename_check(args, Path(temp))
     print("PASS: vfs: files written to a raw FAT disk in data/ pass fsck.fat and read back with mtools and after a reboot; the RAM disk is empty after it; "
           f"screenshot writes the screen as a BMP ({width}x{height}) and the display's capture dot goes out after it, into data/media/ without a file, a second later with -d 1, "
           f"and with Ctrl+Alt+F6 of clock in front; record writes 3 s of clock as AVI/MJPEG ({len(set(pictures))} pictures in 30 frames), half the size with -s 2; reboot stops {len(stopped)} services and keeps an unsynced file; reboot -f; "
@@ -10912,6 +10913,40 @@ def dirty_volume_check(args, temp):
                 assert f.read(2) == b"\0\0", ("cut.bin's clusters given to no other file", cluster)
     print(f"PASS: a boot volume left dirty with a chain into free clusters is checked at the mount and held read-only: "
           f"the log names the damage, files read, writes are refused, no sector changed but the firmware's ({len(changed)})", flush=True)
+
+
+def cut_rename_check(args, temp):
+    """000-KRN-0457: a boot volume left dirty by a rename cut short, one file under two names, is not held: the mount drops
+    one name and says which, the file reads whole under the other, and the volume takes writes and passes fsck.fat."""
+    temp = temp / "renamed"
+    temp.mkdir()
+    image, start, fs_sectors = raw_fat_image(temp, extra={"data/keep.txt": b"kept\n"})
+    part, data = f"{image}@@{start * 512}", bytes(range(251)) * 80
+    for name, content in (("old.bin", data), ("new.bin", b"")):
+        (temp / name).write_bytes(content)
+        subprocess.run(["mcopy", "-i", part, str(temp / name), "::/" + name.upper()], check=True, env=MTOOLS_ENV, capture_output=True)
+    with image.open("r+b") as f:
+        old, new = (fat16_root_file(f, start, name)[0] for name in ("OLD.BIN", "NEW.BIN"))
+        f.seek(old); entry = f.read(32)
+        f.seek(new); f.write(b"NEW     BIN" + entry[11:])
+        for fat in fat16_layout(f, start)[0]:
+            f.seek(fat * 512 + 2); f.write(struct.pack("<H", 0x7FFF))
+    vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False)
+    try:
+        mounted = vm.service_logs("vfs_server", "AS RAM:").lower()
+        named = re.search(r"\[vfs\] lba 2048: a rename cut short, one file under two names: (old|new)\.bin kept, (old|new)\.bin dropped", mounted)
+        assert named and named[1] != named[2], mounted[-2000:]
+        require(mounted, "[vfs] fat16 at lba 2048: no damage a write could spread, writable")
+        require(vm.command(f"sha256 {named[1]}.bin"), hashlib.sha256(data).hexdigest())
+        assert re.search(r"ERROR: .*NOT FOUND", vm.command(f"cat {named[2]}.bin")), vm.log[-1000:]
+        require(vm.command("write data/new.txt fresh"), "WROTE 6 BYTES")
+        require(vm.command("sync"), "OK")
+    finally:
+        vm.close()
+        (Path(tempfile.gettempdir()) / f"mind-core-vfs-renamed-{args.cpus}cpu.log").write_text(vm.log)
+    fsck_volume(image, start, fs_sectors)
+    print(f"PASS: a boot volume left dirty by a rename cut short, one file under two names, is put right at the mount: {named[1]}.bin kept whole, "
+          f"{named[2]}.bin dropped and logged, the volume writable and clean (000-KRN-0457)", flush=True)
 
 
 def disks_check(args, boot, temp):

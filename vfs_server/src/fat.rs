@@ -338,11 +338,56 @@ impl<S: Sectors> Volume<S> {
 
     /// Checks a volume left dirty before anything is written to it. Damage a write could spread (a cross-link, a chain
     /// into a free or invalid cluster, an invalid entry), or a check that could not finish, holds it: every write is
-    /// refused until another system repairs it. Lost clusters alone are never given out, so they hold nothing.
+    /// refused until another system repairs it. Lost clusters alone are never given out, so they hold nothing. One thing
+    /// is put right here: a rename cut short, one file or directory under two names, loses one of them (000-KRN-0457).
     pub fn check_at_mount(&mut self) -> Result<Report> {
-        let report = self.check();
+        let mut report = self.check();
+        if let Some(first) = report.as_ref().ok().and_then(Report::twin) {
+            if let Ok(Some(names)) = self.drop_twin(first) {
+                report = self.check().map(|r| Report { renamed: Some(names), ..r });
+            }
+        }
         self.held = report.as_ref().map_or(true, |r| r.spreads());
+        if self.held { (self.changed, self.dirtied) = (false, false); } // a later flush does not mark it clean
         report
+    }
+
+    // The two entries whose chain starts at `first`, when they are one file or directory under two names: one name is
+    // taken off the medium. Returns the name kept and the one gone. A directory's `..` says which parent is right; else a
+    // name that has lost its long part, as an entry half removed has, goes; else the later found.
+    fn drop_twin(&mut self, first: u32) -> Result<Option<(String, String)>> {
+        let mut found: Vec<(Node, String, Entry)> = Vec::new();
+        let mut stack: Vec<(Node, String, usize)> = vec![(self.root(), String::new(), 0)];
+        while let Some((dir, path, depth)) = stack.pop() {
+            for entry in self.list(&dir)? {
+                let full = if path.is_empty() { entry.name.clone() } else { alloc::format!("{}/{}", path, entry.name) };
+                if entry.node.cluster == first { found.push((dir, full, entry)); } else if entry.node.is_dir() && entry.node.cluster >= 2 && depth < 64 { stack.push((entry.node, full, depth + 1)); }
+            }
+        }
+        let [a, b] = &found[..] else { return Ok(None) };
+        let same = |n: &Node| (n.size, n.attributes, n.modified);
+        if same(&a.2.node) != same(&b.2.node) { return Ok(None); }
+        let parent = if a.2.node.is_dir() { Some(self.parent_of(&a.2.node)?) } else { None };
+        let right = |f: &(Node, String, Entry)| (parent.is_none_or(|p| p == Self::as_parent(&f.0)), f.2.slots.len() > 1 || !f.2.short.contains(&b'~'));
+        let (kept, gone) = if right(b) > right(a) { (b, a) } else { (a, b) };
+        self.unlink(&gone.2)?;
+        self.barrier()?;
+        Ok(Some((kept.1.clone(), gone.1.clone())))
+    }
+
+    // What `..` of a directory in `dir` names: 0 for the root.
+    fn as_parent(dir: &Node) -> u32 { if dir.entry.is_none() { 0 } else { dir.cluster } }
+
+    fn parent_of(&mut self, dir: &Node) -> Result<u32> {
+        let data = self.read_sector(self.sector_of(dir.cluster))?;
+        Ok(u16_at(&data, 32 + 26) | if self.bits == 32 { u16_at(&data, 32 + 20) << 16 } else { 0 })
+    }
+
+    fn set_parent(&mut self, dir: &Node, parent: u32) -> Result<()> {
+        let lba = self.sector_of(dir.cluster);
+        let mut data = self.read_sector(lba)?;
+        put16(&mut data, 32 + 26, parent & 0xFFFF); if self.bits == 32 { put16(&mut data, 32 + 20, parent >> 16); }
+        self.write_sector(lba, &data)
     }
 
     // The clean bit in FAT[1]: FAT16 bit 15, FAT32 bit 27 (FAT12 has none).
@@ -619,14 +664,17 @@ impl<S: Sectors> Volume<S> {
     fn store(&mut self, node: &Node) -> Result<()> {
         let Some(at) = node.entry else { return Ok(()) };
         let mut data = self.read_sector(at.lba)?;
-        let raw = &mut data[at.offset as usize..at.offset as usize + 32];
+        self.fill_entry(&mut data[at.offset as usize..at.offset as usize + 32], node);
+        self.write_sector(at.lba, &data)
+    }
+
+    fn fill_entry(&self, raw: &mut [u8], node: &Node) {
         raw[11] = node.attributes;
         put16(raw, 26, node.cluster & 0xFFFF);
         if self.bits == 32 { put16(raw, 20, node.cluster >> 16); }
         put32(raw, 28, if node.is_dir() { 0 } else { node.size });
         put16(raw, 22, node.modified & 0xFFFF); put16(raw, 24, node.modified >> 16);
         put16(raw, 18, node.modified >> 16); // access date
-        self.write_sector(at.lba, &data)
     }
 
     // Writes bytes of a file without changing its size; the chain grows to cover them.
@@ -812,12 +860,11 @@ impl<S: Sectors> Volume<S> {
                 if raw[0] == 0xE5 { raw[0] = 0x05; }
                 raw[12] = case;
                 put16(raw, 14, node.modified & 0xFFFF); put16(raw, 16, node.modified >> 16); // created
+                self.fill_entry(raw, node); // in the same write: the name never appears without its clusters (000-KRN-0457)
             }
             if let Err(error) = self.write_sector(at.lba, &data) { let _ = self.unlink_slots(&slots[..k]); return Err(error); }
         }
-        let before = node.entry;
         node.entry = slots.last().copied();
-        if let Err(error) = self.store(node) { node.entry = before; let _ = self.unlink_slots(&slots); return Err(error); }
         Ok(slots)
     }
 
@@ -906,8 +953,7 @@ impl<S: Sectors> Volume<S> {
             let mut steps = 0;
             while cluster >= 2 && !(self.bits == 32 && cluster == self.root_cluster) {
                 if cluster == entry.node.cluster || steps > 4096 { return Err(Error::Invalid); }
-                let data = self.read_sector(self.sector_of(cluster))?;
-                cluster = u16_at(&data, 32 + 26) | if self.bits == 32 { u16_at(&data, 32 + 20) << 16 } else { 0 };
+                cluster = self.parent_of(&Node { cluster, ..entry.node })?;
                 steps += 1;
             }
         }
@@ -915,14 +961,17 @@ impl<S: Sectors> Volume<S> {
         // of case keeps the short alias.
         let mut node = entry.node;
         let slots = self.link(target, new_name, &mut node, if case_change { Some(entry.short) } else { None })?;
-        if let Err(error) = self.unlink(&entry) { let _ = self.unlink_slots(&slots); return Err(error); }
-        if case_change { return Ok(node); }
-        if node.is_dir() && !same_place {
-            let lba = self.sector_of(node.cluster);
-            let mut data = self.read_sector(lba)?;
-            let parent = if target.entry.is_none() { 0 } else { target.cluster };
-            put16(&mut data, 32 + 26, parent & 0xFFFF); if self.bits == 32 { put16(&mut data, 32 + 20, parent >> 16); }
-            self.write_sector(lba, &data)?;
+        let moved = node.is_dir() && !same_place;
+        // And it is on the medium before the old one goes, a directory's `..` in between: a power loss leaves the old
+        // name, both, of which a mount drops one, or the new one, never neither (000-KRN-0457). One sector needs no flush.
+        let apart = moved || slots.iter().chain(&entry.slots).any(|at| at.lba != slots[0].lba);
+        let done = (if apart { self.barrier() } else { Ok(()) })
+            .and_then(|_| if moved { self.set_parent(&node, Self::as_parent(target)).and_then(|_| self.barrier()) } else { Ok(()) })
+            .and_then(|_| self.unlink(&entry));
+        if let Err(error) = done {
+            if moved { let _ = self.set_parent(&node, Self::as_parent(dir)); }
+            let _ = self.unlink_slots(&slots);
+            return Err(error);
         }
         Ok(node)
     }
@@ -949,6 +998,10 @@ pub struct Report {
     pub bad_entries: u32,
     /// The volume is marked dirty (not flushed since a change).
     pub dirty: bool,
+    /// The first cluster of the last chain that two entries start at (0: none): one file under two names, perhaps.
+    pub twin: u32,
+    /// A rename cut short that the mount put right: the name kept and the one dropped.
+    pub renamed: Option<(String, String)>,
     /// The first problem, with its path.
     pub first: String,
 }
@@ -958,6 +1011,8 @@ impl Report {
     pub fn clean(&self) -> bool { self.lost + self.cross_linked + self.bad_chains + self.sizes + self.bad_entries == 0 }
     /// Damage a write could spread: a new chain given a cluster a damaged one still holds, or a change in such a chain.
     pub fn spreads(&self) -> bool { self.cross_linked + self.bad_chains + self.bad_entries != 0 }
+    // The chain that two entries start at, when that is all the damage there is.
+    fn twin(&self) -> Option<u32> { (self.twin != 0 && self.cross_linked == 1 && self.bad_chains + self.bad_entries == 0).then_some(self.twin) }
     fn problem(&mut self, path: &str, what: &str) { if self.first.is_empty() { self.first = alloc::format!("{}: {}", if path.is_empty() { "/" } else { path }, what); } }
 }
 
@@ -995,7 +1050,12 @@ impl<S: Sectors> Volume<S> {
         let mut length = 0;
         loop {
             let (byte, bit) = (cluster as usize / 8, 1u8 << (cluster % 8));
-            if owned[byte] & bit != 0 { report.cross_linked += 1; report.problem(path, "cross-linked with another chain"); return Ok(length); }
+            if owned[byte] & bit != 0 {
+                report.cross_linked += 1;
+                if length == 0 { report.twin = first; }
+                report.problem(path, "cross-linked with another chain");
+                return Ok(length);
+            }
             owned[byte] |= bit;
             report.used += 1;
             length += 1;
