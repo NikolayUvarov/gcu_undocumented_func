@@ -46,7 +46,8 @@ static TIMEOUTS: [core::sync::atomic::AtomicU32; crate::abi::THREADS_MAX + 1] = 
 fn limit() -> &'static core::sync::atomic::AtomicU32 { &TIMEOUTS[crate::sys::thread_index()] }
 
 /// Runs `calls` with each word call in it giving up after `ms` milliseconds: for a server that may be busy with the
-/// user, as the shell is (211-APP-0044). A reply that comes later is discarded.
+/// user, as the shell is (211-APP-0044). A reply that comes later is discarded. The limit is the calling thread's own; the
+/// threads `mind::thread::spawn` did not start, such as a C library's, share the first thread's.
 pub fn with_timeout<T>(ms: u32, calls: impl FnOnce() -> T) -> T {
     use core::sync::atomic::Ordering::Relaxed;
     let limit = limit();
@@ -60,7 +61,7 @@ pub fn with_timeout<T>(ms: u32, calls: impl FnOnce() -> T) -> T {
 static REPLIED: [core::sync::atomic::AtomicU64; crate::abi::THREADS_MAX + 1] = [const { core::sync::atomic::AtomicU64::new(0) }; crate::abi::THREADS_MAX + 1];
 
 /// Who answered the calling thread's last call: a client tells a server started again behind the same endpoint from the one before by
-/// it, whatever that server says of itself (MC-6.4, 801-NET-0085).
+/// it, whatever that server says of itself (MC-6.4, 801-NET-0085). Threads share it as they do `with_timeout`'s limit.
 pub fn replied_by() -> u64 { REPLIED[crate::sys::thread_index()].load(core::sync::atomic::Ordering::Relaxed) }
 
 fn replied(reply: &Received) { REPLIED[crate::sys::thread_index()].store(reply.sender, core::sync::atomic::Ordering::Relaxed) }

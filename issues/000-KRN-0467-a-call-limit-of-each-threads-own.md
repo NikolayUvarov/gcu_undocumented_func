@@ -18,9 +18,15 @@ LNK makes both and lands them with 000-LNK-0069 (KRN's leave of 2026-12-30):
 
 ## Acceptance criteria
 
-- [ ] A host test with two threads fails with the limit shared and passes with each its own.
+- [x] A host test with two threads fails with the limit shared and passes with each its own (`tests/idl_host.rs`, `a_threads_timeout_and_answer_are_its_own`; the failure seen with every thread given place 0).
 - [ ] A program with one thread behaves as before: the host tests and the QEMU suites on both architectures.
-- [ ] A program that lost no output ends no later than before.
+- [x] A program that lost no output ends no later than before: with nothing lost, the end sends no message (`tests/console_host.rs`).
+
+## Made, on 000-LNK-0069's branch
+
+- `libmind/src/sys.rs` `thread_index`, `libmind/src/idl/wire.rs`: the limit and the answerer by thread. The doc comments say who shares the first thread's place.
+- `libmind/src/output.rs` `Lost`: the line comes before the next piece taken, and at the program's end if there is still something to say.
+- **Who may meet the line.** Three programs of ours lend a console endpoint: `console` shows it to a person, `link` keeps it with the output of a run started over the cable, and `bench` reads its own child's. The shell's pipes, `>` files, `capture` and the results of Effector's `exec` read the kernel's copy of a program's output (`control::console`), which this limit does not touch: the line is never in them.
 
 ## Related
 

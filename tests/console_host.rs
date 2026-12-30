@@ -61,6 +61,8 @@ fn output_not_taken_is_said_where_it_is_missing() {
     lost.send(b"one\n", all);
     lost.send(b"", all);
     assert_eq!(*taken.borrow(), "one\n", "nothing lost, nothing said");
+    // At the end of a program that lost nothing there is nothing to send, so nothing to wait for.
+    lost.send(b"", |bytes| { assert!(bytes.is_empty()); 0 });
     // Four of the ten bytes got through; the next piece and its mark did not at all.
     lost.send(b"0123456789", |bytes| { all(&bytes[..4]); 4 });
     lost.send(b"gone\n", |_| 0);

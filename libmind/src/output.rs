@@ -2,7 +2,8 @@
 //! `SLOT_CONSOLE` (`console` does), `mind::process::log` sends each piece of output there as well as to the kernel's
 //! log, 15 bytes a message — the length in the first byte, then the bytes. Whether the slot holds an endpoint is looked
 //! at once, before `main` (a service may later receive capabilities in slot 9). What the launcher does not take in time is
-//! counted and said where it is missing (000-LNK-0069). `pack`, `unpack` and `Lost` make no system calls:
+//! counted and said where it is missing (000-LNK-0069), in the output itself: `console` shows that line, `link` keeps it with
+//! a run's output. The shell's pipes, redirects and captures read the kernel's copy and never hold it. `pack`, `unpack` and `Lost` make no system calls:
 //! tests/console_host.rs.
 pub const CHUNK: usize = 15;
 
