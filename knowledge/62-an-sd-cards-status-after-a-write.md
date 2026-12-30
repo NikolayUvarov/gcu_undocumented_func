@@ -19,6 +19,24 @@ A card takes a write's data first and programs it after. While it programs, it h
 - When it has to recover a request, Linux fails it on an error bit in the command's answer, CMD12's or CMD13's, and a write also when the card is not ready for data (`mmc_blk_status_error`).
 - A boot loader writes little and is followed by a check of what it wrote, so U-Boot's choice is no model for a store that acknowledges its writes. (This is a judgement, not something its source says.)
 
+## How long a card may stay busy
+
+Added on 2026-12-30 for [100005-DRV-0176](../issues/100005-DRV-0176-a-card-that-holds-a-write-for-seconds.md).
+
+A card may hold DAT0 low between two blocks of a CMD25 as well as after the last one. A host that has a deep buffer takes the later blocks meanwhile, so "all blocks handed to the controller" does not mean that the card has them.
+
+| Where | Linux's limit |
+|---|---|
+| Busy after a write, asked with CMD13 or by DAT0 (`block.c`, `MMC_BLK_TIMEOUT_MS`) | 10 s |
+| The SDHCI driver's own timer for a command with data (`sdhci.c`), where no other time is set | 10 s |
+| The data timeout given to the host for an SD card's write (`core.c`) | 3 s at most, 100 ms for a read. Its comment says that hosts are advised to allow over 500 ms where a card names 250 ms, and that 300 ms was too little for some cards |
+| `sunxi_mmc` until 100005-DRV-0176 | 2 s and 10 ms a block |
+| `sunxi_mmc` since | 10 s and 10 ms a block for a write, 2 s for the rest |
+
+- **Seen on a card:** a POCO C40's 15,000 MiB microSD (boot 206, 2026-12-30) held a write of 32 sectors for longer than 2.32 s. PRESENT_STATE was 0x03e20106: a write active, DAT0 low. How long it would have taken is not known ([the board's page](../docs/boards/poco-c40-cmd25.md)).
+- **After a failed write** Linux (`block.c`) asks CMD13. When the card is not ready it sends CMD12 and waits until it is. Then it asks an SD card with ACMD22 how many blocks it wrote (four bytes, the highest first), counts those as done and sends the rest again. If the card does not come back, it is reset. Data errors are tried twice more, others up to five times.
+- Our driver does the same up to the count, which goes to the log alone. It does not repeat the write.
+
 ## What this does not say
 
 - Whether the POCO's card ever reported an error. Our driver logs one only since 100005-DRV-0162.
@@ -31,5 +49,7 @@ Facts only, no text taken.
 | File | Licence | SHA-256 |
 |---|---|---|
 | Linux v6.12 `drivers/mmc/core/block.c` | GPL-2.0 | `0a85a23e445b83cc8279ab116f5365b33b5fac5b31d8aa5d23d15b60a05a250f` |
+| Linux v6.12 `drivers/mmc/host/sdhci.c` | GPL-2.0 | `362b77b92cab1daacf1585caaea6a3c51c4912dd06b1341f1355d4c70f2efad0` |
+| Linux v6.18 `drivers/mmc/core/core.c` | GPL-2.0 | `bb1b24227b5bef5af18346d9b2a60faef219b88c9543b5d2220577376bb06500` |
 | U-Boot v2024.10 `drivers/mmc/mmc_write.c` | GPL-2.0+ | `7fa8e513021320bbde286cd741281a25293c70f233144d6352663c0dcce23c01` |
 | U-Boot v2024.10 `drivers/mmc/mmc.c` | GPL-2.0+ | `d06f8f2edd1f9f439ea8279c2cbf916e6bb5de3e61906951754bd6dfb4716a7d` |
