@@ -1579,6 +1579,9 @@ impl Init {
                     // The policy broker's client that may only launch (800-KRN-0142): link has no user to ask before a change.
                     grants.add(SLOT_NETPOLICY, self.badged(&mut minted, "netpolicy", mind::network::BADGE_LAUNCH)?, CLIENT);
                     grants.add(SLOT_WIFI, self.badged(&mut minted, "wlan", mind::network::BADGE_WIFI_CHANGE)?, CLIENT);
+                    // The parser, which holds nothing, and TLS that never signs in as the device, for a program with a flow (000-LNK-0067).
+                    self.lend(&mut grants, SLOT_PARSE, "parse")?;
+                    grants.add(SLOT_TLS, self.badged(&mut minted, "tls", mind::network::BADGE_TLS_NO_DEVICE)?, CLIENT);
                     // Init's lifecycle client that may reboot, as the updater's (351-KRN-0022), and replace a service with an
                     // image from data/link/ (800-KRN-0144).
                     grants.add(SLOT_LIFECYCLE, minted.badged(SLOT_SERVICE, CLIENT, mind::process::BADGE_DEVELOPER)?, CLIENT);
