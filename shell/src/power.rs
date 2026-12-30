@@ -2,8 +2,8 @@
 //! caches to the disks, stops the boot services in reverse start order through `init`'s lifecycle requests (so drivers
 //! quiesce their devices), then resets the machine (`REBOOT`, kernel issue 152), or turns it off: ACPI S5 on x86
 //! (000-KRN-0080), PSCI on aarch64 (issue 203). `-f` skips stopping the services.
-#[path = "../../common/jr510_pmic.rs"]
-mod jr510_pmic;
+#[path = "../../common/frost_shell.rs"]
+mod frost_shell;
 use crate::console::Console;
 use crate::files;
 use core::fmt::Write;
@@ -32,14 +32,17 @@ pub fn poweroff(out: &mut Console, args: &[u8]) {
 }
 
 pub fn phone() -> bool {
-    mind::process::args_str().split_ascii_whitespace().any(|arg| arg == jr510_pmic::SHELL_OFF)
+    mind::process::args_str().split_ascii_whitespace().any(|arg| arg == frost_shell::SHELL_OFF)
 }
 
 pub fn phone_off(out: &mut Console, force: bool) -> crate::keymenu::PowerOff {
     let _ = writeln!(out, "POWERING OFF...");
     let result = mind::idl::wire::with_timeout(8000, || idl_init::power_off(Endpoint(mind::abi::SLOT_MODE), force));
-    if !matches!(result, Ok(Ok(()))) {
-        let _ = writeln!(out, "ERROR: PHONE POWER OFF NOT CONFIRMED: {:?}", result);
+    match result {
+        Ok(Ok(())) => {}
+        Ok(Err(idl_init::Error::Denied)) => { let _ = writeln!(out, "ONLY THE OPERATOR SHELL CAN TURN THE PHONE OFF."); }
+        Ok(Err(_)) => { let _ = writeln!(out, "PMIC DID NOT CONFIRM. THE PHONE STAYS ON."); }
+        Err(_) => { let _ = writeln!(out, "NO ANSWER FROM INIT. THE PHONE MAY BE TURNING OFF."); }
     }
     crate::keymenu::PowerOff::from_reply(&result)
 }
