@@ -295,3 +295,21 @@ The `wcn-minute` rows report radio outcomes and the `card2-tcp-repeat`
 rows report repeated TCP segments and the sum of idle milliseconds.
 The producers have independent minute boundaries. A radio frame with
 no observed ACK cannot establish packet loss at the peer.
+
+
+## POCO C40 USB ID on the development host
+
+Use [poco_otg.py](poco_otg.py) with Python 3, `fdtget` and `fdtoverlay`
+from device-tree-compiler. Use the comma-separated overlay indices alone,
+without any other boot arguments. The example replays the 12 December
+probe on the owner's RGFRUXM images.
+
+```sh
+python3 -B tools/jr510_uboot/poco_otg.py board "$ROM/images" 6,14,17
+python3 -B tools/jr510_uboot/poco_otg.py monitor "$PRIVATE_DIR/passive.txt"
+```
+
+The board check verifies both image hashes and applies all three overlays
+in a temporary directory. It reports how the stock PHY and charger manager
+refer to the ID input. Neither check switches the port or supplies power.
+For the monitor input and limits see [the board note](../../docs/boards/poco-c40-usb-id.md).
