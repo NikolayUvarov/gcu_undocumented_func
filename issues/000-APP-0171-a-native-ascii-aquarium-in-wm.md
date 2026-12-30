@@ -146,4 +146,4 @@ The maintainer saw the aquarium on the MacBook Pro (release 202612100703, `main`
 
 ## Related
 
-[docs/wm-aquarium-background.md](../docs/wm-aquarium-background.md), [requests-APP.md](requests-APP.md#native-ascii-aquarium-and-forward-travel-2026-12-09), [000-APP-0091](000-APP-0091-wms-background-by-rows.md) (`wm`'s background by rows), `wm/src/background.rs`, `tests/wm_host.rs`.
+[docs/wm-aquarium-background.md](../docs/wm-aquarium-background.md), [requests-APP.md](requests-APP.md#native-ascii-aquarium-and-forward-travel-2026-12-09), [000-APP-0091](../issues-done/000-APP-0091-wms-background-by-rows.done) (`wm`'s background by rows), `wm/src/background.rs`, `tests/wm_host.rs`.

@@ -1,8 +1,8 @@
-# 000-APP-0091 — `wm`'s moving background drawn by rows, paced to a deadline
+# 000-APP-0091 — `wm`'s moving background drawn by rows, paced to a deadline — done
 
-**Type:** tools (`wm`) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** open: in `main` since 835c31c8 (2026-10-20); the MacBook Pro with 000-KRN-0081 left · **Blocked by:** — · **Main task:** — · **Roadmap:** track G · **Constitution:** MC-12.1
+**Type:** tools (`wm`) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-30) · **Blocked by:** — · **Main task:** — · **Roadmap:** track G · **Constitution:** MC-12.1
 
-**Recorded by:** the kernel track (KRN), 2026-10-11, in `requests-APP.md`, at the maintainer's request: "the moving background jerks when the bright screen is on, and redrawing is slow". The kernel's part is [000-KRN-0081](000-KRN-0081-the-framebuffer-written-combined.md). Numbered by the tools track on 2026-10-20, at the maintainer's word.
+**Recorded by:** the kernel track (KRN), 2026-10-11, in `requests-APP.md`, at the maintainer's request: "the moving background jerks when the bright screen is on, and redrawing is slow". The kernel's part is [000-KRN-0081](../issues/000-KRN-0081-the-framebuffer-written-combined.md). Numbered by the tools track on 2026-10-20, at the maintainer's word.
 
 ## Problem
 
@@ -40,8 +40,20 @@ So `wm` runs at about 5–11 frames a second, unevenly.
 - **The `wm` suite** reads the frame line after the aurora pattern at speed 20.
 - **Not done:** the cheaper pattern (per-column and per-row terms, no square root), a finer phase, and skipping cells whose colour did not change. They change what the pattern draws, so they wait for the MacBook Pro's frame time with this step: if it is even at full contrast, they are not needed.
 - **In `main`** since 835c31c8 (2026-10-20). The gate: every x86 group on i9 and every aarch64 group on un-rizen-service (Effector); the host tests, TLC and the x86 groups boot, services, scheduling, files and keys locally. The batch's later commits changed only the suites, and each group ran on a commit that has the suites it runs. The `wm` suite's frame line was read in the keys, shell and tools group locally.
-- **Left:** the MacBook Pro with 000-KRN-0081.
+
+## Resolution
+
+**On a real machine:** the MacBook Pro, release 202612130732 (`COMMIT e1dca78729d1`), 2026-12-30, up 11.5 hours, its screen 2880 × 1800. The pattern `rings` at full contrast, speed 50, complexity 2, asked for a frame each 50 ms. `wm`'s own lines, a minute each:
+
+| On average | At most | Frames in 60 s | |
+|---|---|---|---|
+| 39 ms | 99 ms | 1110 | the settings window was closed in this minute |
+| 40 ms | 55 ms | 1155 | the pattern alone |
+
+So 19 of the 20 frames asked for are drawn each second, and the slowest one of a quiet minute takes 15 ms longer than most. Before this step KRN reckoned 5 to 11 frames a second. `aquarium` at 10 frames a second took 44 ms on average and 71 ms at most.
+
+The criterion is met, so the cheaper pattern is not needed on this machine and is not made. The run was made by LNK over the cable, effector485 on COM17: [their message](https://github.com/NikolayUvarov/gcu_undocumented_func/blob/internal-dev-messages/APP/2026-12-30T2038Z-LNK-your-checks-on-the-macbook-pro.md) on `internal-dev-messages`. It is evidence for that machine and release only (MC-12.1); how it looks to the eye was not asked.
 
 ## Related
 
-[000-KRN-0081](000-KRN-0081-the-framebuffer-written-combined.md), [000-APP-0047](../issues-done/000-APP-0047-wm-desktop-background.done) (the background).
+[000-KRN-0081](../issues/000-KRN-0081-the-framebuffer-written-combined.md), [000-APP-0047](000-APP-0047-wm-desktop-background.done) (the background).
