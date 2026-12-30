@@ -60,10 +60,10 @@ mod a733_cpu_clock;
 #[allow(dead_code)]
 mod proxy_mode;
 mod hardware;
-mod node_restart;
 mod reports;
 mod legacy;
 mod nvme_policy;
+mod node_restart;
 mod safe;
 mod services;
 
