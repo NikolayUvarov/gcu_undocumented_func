@@ -1,6 +1,6 @@
 # 100005-MOB-0099 — Shut the POCO C40 down cleanly on low charge
 
-**Type:** phone power · **Owner:** MOB · **Priority:** P1 · **Status:** in progress · **Blocked by:** [KRN-0408](100005-KRN-0408-the-pocos-fuel-gauge-in-init.md), [PRT](requests-PRT.md#poco-c40-battery-status), [KRN](requests-KRN.md#poco-c40-low-charge), [UPD](requests-UPD.md#poco-c40-low-charge), [APP](requests-APP.md#poco-c40-low-charge) for live use · **Roadmap:** H / 100002, 100005 · **Constitution:** MC-3.1, MC-3.3, MC-3.8, MC-12.1, MC-12.3
+**Type:** phone power · **Owner:** MOB · **Priority:** P1 · **Status:** in progress · **Blocked by:** [KRN-0408](100005-KRN-0408-the-pocos-fuel-gauge-in-init.md), [100005-PRT-0026](100005-PRT-0026-a-battery-sample-with-its-unknowns.md), [100005-KRN-0459](100005-KRN-0459-a-phone-turned-off-on-low-charge.md), [100005-KRN-0459](100005-KRN-0459-a-phone-turned-off-on-low-charge.md), [APP](requests-APP.md#poco-c40-low-charge) for live use · **Roadmap:** H / 100002, 100005 · **Constitution:** MC-3.1, MC-3.3, MC-3.8, MC-12.1, MC-12.3
 
 ## Problem
 

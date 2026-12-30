@@ -1,6 +1,5 @@
-# 000-KRN-0405 — The host tests in two gate groups, each well inside its 3300 s
-
-**Type:** tools (the gate), tests · **Owner:** `KRN` · **Priority:** P1 · **Status:** in progress · **Blocked by:** — · **Roadmap:** track A (the gate) · **Constitution:** MC-12.1
+# 000-KRN-0405 — The host tests in two gate groups, each well inside its 3300 s — done
+**Type:** tools (the gate), tests · **Owner:** `KRN` · **Priority:** P1 · **Status:** done (2026-12-30) · **Blocked by:** — · **Roadmap:** track A (the gate) · **Constitution:** MC-12.1
 
 ## Problem
 
@@ -29,6 +28,10 @@
 1. `tests/gate_test.py` passes: CI's step fails with each call failing in turn, and the two groups make its calls between them. `tests/land_test.py` passes.
 2. A pool gate runs "host tests" and "host tests, crates" on two lanes, each under 2000 s on x32.
 3. CI's "Host tests" step still runs every test (`host_tests.sh` with no part).
+
+## Resolution
+
+In `main` since round 246 (898111e4f22d, 2026-12-17). Criterion 2 was the last: "host tests" still took 2041 s on x32 then. [000-KRN-0450](000-KRN-0450-the-gates-own-test-side-by-side.done) brought it under 2000 s, and in the landing gate `r262b` (2026-12-30) the two groups ran on lanes of x32 in 763 s and 144 s.
 
 ## Related
 

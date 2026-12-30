@@ -1,6 +1,6 @@
 # 178-DRV-0154 — the A733's NPU service: front end, page-descriptor MMU, one job, timeout and reset
 
-**Type:** driver (a new ring-3 service) · **Owner:** `DRV` (the A733's Claude session) · **Priority:** P1 · **Status:** open (2026-12-16) · **Blocked by:** [178-KRN-0341](178-KRN-0341-a733s-npu-memory-interrupt-and-dma.md): init's part. That covers the image `a733_npu` and its handoff number, the grants (the page, SPI 65, a 20 KiB pool below 4 GiB) and the stop at exit. It is asked in `KRN/2026-12-16T0422Z-…` and shown only on a bench branch; KRN has not answered. Then a board run. · **Main task:** [178](178-models-on-every-accelerator.md) step 6 · **Roadmap:** A, G, H · **Constitution:** MC-1.5, MC-5.1, MC-6.1, MC-12.1, MC-12.3
+**Type:** driver (a new ring-3 service) · **Owner:** `DRV` (the A733's Claude session) · **Priority:** P1 · **Status:** in progress (2026-12-30: the service and init's part are in `main` since 13f6ae31f, 2026-12-24) · **Blocked by:** a run on the board, which its maintainer keeps for other work until he says otherwise · **Main task:** [178](178-models-on-every-accelerator.md) step 6 · **Roadmap:** A, G, H · **Constitution:** MC-1.5, MC-5.1, MC-6.1, MC-12.1, MC-12.3
 
 ## Problem
 
