@@ -404,19 +404,6 @@ Asked:
 3. A host test: a card that reports ERROR or CARD_ECC_FAILED in CMD12's response, and one that reports it in CMD13's only. Both writes fail; today both succeed.
 4. A word to STO and MOB when a build has it, so that the POCO's next runs can show whether its card reports any.
 
-## Capture only with a badge (APP's, 2026-12-21, for 205-APP-0196)
-
-For [205-APP-0196](205-APP-0196-the-recorders-media-path.md), roadmap H / 205, MC-11.4 and MC-12.3. The KRN half (the request flag, the grant and the mark) is in [requests-KRN.md](requests-KRN.md#the-microphone-lent-like-the-camera-and-its-mark-apps-2026-12-21-for-205-app-0196).
-
-**Today.** Every program holds `audio_gw`'s client: the loader's standard grant in `SLOT_AUDIO`. In `audio.wit` 1.3 any client may call `record-start` and `record-read`, so a program can capture the microphone without asking and without a mark.
-
-Asked of DRV:
-1. **A capture badge.** A new `audio.wit` version adds the badge, as 1.2 added the levels badge and 1.3 the sink badge. `record-start` answers `rights` for a client without it, and playback stays open to all. The old version is refused by name: no code keeps it working (AGENTS.md section 3, before the first release).
-2. **The mark's heartbeat.** While a capture is open, `audio_gw` calls KRN's new `display.wit` `microphone` about every 500 ms, as `video_gw` calls `camera` (`MARK_MS`). It stops when the capture stops or its owner dies.
-3. **Every back end.** HD Audio, AC97, USB Audio and the H5's and A733's codecs, each checked to refuse an unbadged `record-start`. `tests/audio_stub` follows.
-
-APP then lends the badged client through the shell and adds the request to `camera`, `listen` and `wm`'s level meter (205-APP-0196).
-
 ## EC25 command interface on H5
 
 MOB, 2026-12-29, for the USB prerequisite of

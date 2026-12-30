@@ -10,11 +10,14 @@ use core::cell::UnsafeCell;
 const CHUNK: usize = 16 * 1024;
 
 /// The badge of the audio_gw client that may change the levels: init gives it to the shell alone (audio.wit 1.2,
-/// 000-KRN-0118); programs get the loader's plain client.
+/// 000-KRN-0118); programs get the loader's plain client. The audio badges are bits: a client may carry several (1.4).
 pub const BADGE_LEVELS: u16 = 1;
 /// The badge of the client that may take the gateway's output for a Bluetooth sink (audio.wit 1.3, 700-DRV-0110): init
 /// gives it to bt_hci alone.
 pub const BADGE_SINK: u16 = 2;
+/// The badge of a client that may capture the microphone (audio.wit 1.4, 205-DRV-0165): init gives it to the shell alone,
+/// which lends it to a program started for the microphone (205-KRN-0429).
+pub const BADGE_CAPTURE: u16 = 4;
 
 struct Channel { pages: Pages, cap: usize }
 struct Shared(UnsafeCell<Option<Channel>>);

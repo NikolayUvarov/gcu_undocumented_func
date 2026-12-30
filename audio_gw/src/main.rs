@@ -402,6 +402,7 @@ const WAITERS: usize = 8;
 const POLL_MS: u32 = 20;
 // A headphone jack is looked at this often (551-DRV-0056).
 const JACK_MS: u64 = 1000;
+const OWNER_MS: u32 = 500; // an open capture's owner is looked at this often: one that ended keeps no microphone
 
 // The output's free buffers: the Bluetooth sink's while it holds the output (700-DRV-0110), else the device's.
 fn free_of(device: &mut Option<Device>, sink: &Option<btsink::Sink>) -> usize {
@@ -437,6 +438,15 @@ impl Session {
     }
 }
 
+// A task that ended owns nothing: its capture ends with it.
+fn left_behind(owner: &mut Option<u64>, device: &mut Option<Device>, session: &Session, overflows: u32) {
+    let Some(pid) = owner.filter(|&pid| !mind::process::alive(pid)) else { return };
+    *owner = None;
+    if let Some(d) = device.as_mut() { d.record_stop(); }
+    mind::println!("[AUDIO] PID {} ENDED: ITS CAPTURE IS CLOSED", pid);
+    session.stopped(overflows);
+}
+
 fn main(_info: &'static BootInfo) {
     let (mut device, irq) = match Device::open() { Some((d, line)) => (Some(d), Irq(line)), None => (None, Irq(SLOT_IRQ)) };
     let mut waiters: [Option<(Call, u8)>; WAITERS] = [const { None }; WAITERS];
@@ -466,6 +476,8 @@ fn main(_info: &'static BootInfo) {
     let mut jack_due = mind::time::uptime_ms() as u64 + JACK_MS;
     loop {
         let now = mind::time::uptime_ms() as u64;
+        // Within OWNER_MS even when no other program calls (1.4).
+        left_behind(&mut owner, &mut device, &session, overflows);
         // A sink no longer read (bt_hci gone or stopped): the machine's own output again.
         if sink.as_ref().is_some_and(|s| s.silent(now)) {
             sink = None;
@@ -506,6 +518,8 @@ fn main(_info: &'static BootInfo) {
         // A USB device not plugged in yet is looked for now and then, and one plugged in is asked whether it is still there.
         let looking = usb.is_some() || matches!(&device, Some(Device::Usb(_)));
         let timeout = if looking && (timeout == 0 || timeout as u64 > usbaudio::LOOK_MS) { usbaudio::LOOK_MS as u32 } else { timeout };
+        // An open capture's owner is looked at now and then.
+        let timeout = if owner.is_some() && (timeout == 0 || timeout > OWNER_MS) { OWNER_MS } else { timeout };
         let request = match Endpoint::SERVICE.recv_timeout(RECEIVED_CAP, timeout) {
             Ok(request) => request,
             Err(Error::Other(ERR_TIMEOUT)) => {
@@ -529,15 +543,15 @@ fn main(_info: &'static BootInfo) {
         }
         // idl/audio.wit. PCM and capture travel in the client's lent buffer, mapped only for the call.
         let (sender, badge) = (request.sender, request.badge);
-        // The capture has one owner (1.1); a task that ended owns nothing, and its capture ends with it.
-        if owner.is_some_and(|pid| pid != sender && !mind::process::alive(pid)) { owner = None; if let Some(d) = device.as_mut() { d.record_stop(); } }
+        // The capture has one owner (1.1).
+        left_behind(&mut owner, &mut device, &session, overflows);
         let foreign = owner.is_some_and(|pid| pid != sender);
         let (request, call) = match audio::decode(&request, RECEIVED_CAP) { Ok(decoded) => decoded, Err(reason) => { if request.is_call { let _ = wire::reject(reason); } continue; } };
         let lent = |slot: usize| Mapping::new(slot).map_err(|_| Error::Invalid);
         // The Bluetooth sink (1.3): taken and given back by bt_hci's badged client alone, read by it; while it holds the
         // output, playing, tones, stopping and waiting are its.
         match request {
-            audio::Request::Sink { .. } | audio::Request::SinkRead { .. } if badge != mind::audio::BADGE_SINK => {
+            audio::Request::Sink { .. } | audio::Request::SinkRead { .. } if badge & mind::audio::BADGE_SINK == 0 => {
                 mind::println!("[AUDIO] SINK: PID {} HAS NO SINK BADGE: REFUSED", sender);
                 let _ = match request { audio::Request::Sink { .. } => audio::reply_sink(call, Err(Error::Rights)), _ => audio::reply_sink_read(call, Err(Error::Rights)) };
                 continue;
@@ -572,6 +586,15 @@ fn main(_info: &'static BootInfo) {
             }
             _ => {}
         }
+        // The microphone is only for a client with the capture badge (1.4), whatever the device is and whether there is one.
+        if badge & mind::audio::BADGE_CAPTURE == 0 && matches!(request, audio::Request::RecordStart | audio::Request::RecordStop | audio::Request::RecordRead { .. }) {
+            let _ = match request {
+                audio::Request::RecordStart => { mind::println!("[AUDIO] CAPTURE: PID {} HAS NO CAPTURE BADGE: REFUSED", sender); audio::reply_record_start(call, Err(Error::Rights)) }
+                audio::Request::RecordStop => audio::reply_record_stop(call, Err(Error::Rights)),
+                _ => audio::reply_record_read(call, Err(Error::Rights)),
+            };
+            continue;
+        }
         let output = matches!(request, audio::Request::Device | audio::Request::Play { .. } | audio::Request::Tone { .. } | audio::Request::Stop | audio::Request::Wait { .. });
         if let (Some(s), true) = (sink.as_mut(), output) {
             let _ = match request {
@@ -600,7 +623,7 @@ fn main(_info: &'static BootInfo) {
             (audio::Request::Overflows, _) => audio::reply_overflows(call, overflows),
             (audio::Request::Levels, _) => audio::reply_levels(call, set.as_ref().map(Levels::answer).as_ref().ok_or(Error::NotFound)),
             // Only the shell's client sets the levels (000-KRN-0118); every other gets `rights`, and the log says who.
-            (audio::Request::SetVolume { .. }, _) | (audio::Request::SetGain { .. }, _) if badge != mind::audio::BADGE_LEVELS => {
+            (audio::Request::SetVolume { .. }, _) | (audio::Request::SetGain { .. }, _) if badge & mind::audio::BADGE_LEVELS == 0 => {
                 mind::println!("[AUDIO] LEVELS: PID {} HAS NO LEVELS BADGE: REFUSED", sender);
                 match request { audio::Request::SetVolume { .. } => audio::reply_set_volume(call, Err(Error::Rights)), _ => audio::reply_set_gain(call, Err(Error::Rights)) }
             }
