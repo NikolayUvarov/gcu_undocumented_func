@@ -7,12 +7,13 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 /// The kinds that have a look of their own: their numbers here, their names for people, and in a file.
-pub const SORTS: [(&str, &str); 10] = [("Body", "body"), ("Title", "title"), ("Heading 1", "heading-1"), ("Heading 2", "heading-2"), ("Heading 3", "heading-3"), ("Heading 4", "heading-4"), ("Heading 5", "heading-5"), ("Heading 6", "heading-6"), ("Quote", "quote"), ("Code", "code")];
+pub const SORTS: [(&str, &str); 11] = [("Body", "body"), ("Title", "title"), ("Heading 1", "heading-1"), ("Heading 2", "heading-2"), ("Heading 3", "heading-3"), ("Heading 4", "heading-4"), ("Heading 5", "heading-5"), ("Heading 6", "heading-6"), ("Quote", "quote"), ("Code", "code"), ("Caption", "caption")];
 pub const BODY: usize = 0;
 pub const TITLE: usize = 1;
 pub const HEADING: usize = 2;
 pub const QUOTE: usize = 8;
 pub const CODE: usize = 9;
+pub const CAPTION: usize = 10;
 
 /// Which of them a paragraph is of.
 pub fn sort(paragraph: &Paragraph) -> usize {
@@ -22,6 +23,7 @@ pub fn sort(paragraph: &Paragraph) -> usize {
         Kind::Contents(_) => HEADING,
         Kind::Heading(level) => HEADING + usize::from(level.clamp(1, 6)) - 1,
         Kind::Code => CODE,
+        Kind::Caption => CAPTION,
         Kind::Body if paragraph.within.iter().any(|frame| matches!(frame, Frame::Quote(_))) => QUOTE,
         _ => BODY,
     }
@@ -69,6 +71,7 @@ impl Default for Styles {
             Says::default(),
             // 80 of its letters are as wide as the text of an A4 sheet.
             Says { font: Some(Font::Mono), line: Some(PLAIN.line), ..head(Some(190), false, false, 0, 8) },
+            head(Some(200), false, true, 4, 10),
         ] }
     }
 }

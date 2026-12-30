@@ -111,6 +111,7 @@ impl Text {
                     Some(number) => text.push(&alloc::format!("{number}"), at),
                     None => { if !text.end { text.counts.push((text.chars.len(), Told::Count(*count))); } text.push("…", at); }
                 },
+                Some(Thing::Nth { is, .. }) => text.push(&crate::series::shown(*is), at),
                 Some(Thing::Tag(tag)) => match does(tag) { Some(Does::Break) => text.add(HARD, at), Some(Does::Begins(mark)) => tags |= mark, Some(Does::Ends(mark)) => tags &= !mark, None => {} },
                 Some(Thing::Kept(kept)) if kept.what == "tab" => { text.add('\t', at); if let Some(tab) = text.tabs.last_mut() { tab.told = stops::led(&kept.file); } }
                 // What a page has no place for: shapes, places of comments.

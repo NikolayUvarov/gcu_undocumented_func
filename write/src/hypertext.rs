@@ -107,6 +107,7 @@ impl<'a> Html<'a> {
                 let nth = self.notes.iter().position(|&note| note == id).unwrap_or_else(|| { self.notes.push(id); self.notes.len() - 1 }) + 1;
                 self.out.push_str(&format!("<sup><a href=\"#note-{nth}\">{nth}</a></sup>"));
             }
+            Some(Thing::Nth { of, is }) => self.out.push_str(&format!("<span {NUMBER}=\"{}\">{}</span>", escaped(of), crate::series::shown(*is))),
             Some(Thing::Tag(tag)) if self.tags => self.out.push_str(tag),
             Some(Thing::Kept(kept)) if kept.stands == Stands::Words => self.out.push_str(&escaped(&kept.words)),
             _ => {}
@@ -185,6 +186,7 @@ impl<'a> Html<'a> {
             Kind::Body => "p",
             Kind::Title => "p class=\"title\"",
             Kind::Contents(_) => "p class=\"contents\"",
+            Kind::Caption => "p class=\"caption\"",
             Kind::Heading(level) => ["h1", "h2", "h3", "h4", "h5", "h6"][usize::from(level.clamp(1, 6)) - 1],
         };
         if name.is_empty() { self.words(&paragraph.rich); self.out.push('\n'); return; }
@@ -263,7 +265,7 @@ fn side(align: Align) -> Option<&'static str> { match align { Align::Own => None
 
 /// A tab for a browser.
 const TAB: &str = "<span style=\"white-space:pre\">&#9;</span>";
-const STYLE: &str = "body{max-width:46em;margin:2em auto;padding:0 1em;font-family:serif;line-height:1.5}h1,h2,h3,h4,h5,h6{line-height:1.2}.title{font-size:2.2em;text-align:center}pre,code{font-family:monospace}pre{overflow-x:auto;background:#f4f4f4;padding:.6em}blockquote{border-left:3px solid #bbb;margin-left:0;padding-left:1em}table{border-collapse:collapse}td,th{border:1px solid #999;padding:.2em .5em;vertical-align:top}img{max-width:100%}.notes{font-size:.9em}";
+const STYLE: &str = "body{max-width:46em;margin:2em auto;padding:0 1em;font-family:serif;line-height:1.5}h1,h2,h3,h4,h5,h6{line-height:1.2}.title{font-size:2.2em;text-align:center}.caption{font-size:.9em;font-style:italic}pre,code{font-family:monospace}pre{overflow-x:auto;background:#f4f4f4;padding:.6em}blockquote{border-left:3px solid #bbb;margin-left:0;padding-left:1em}table{border-collapse:collapse}td,th{border:1px solid #999;padding:.2em .5em;vertical-align:top}img{max-width:100%}.notes{font-size:.9em}";
 
 /// Where a page says how it looks, and the paper it is for if that is not the usual one.
 const SHEET: &str = "<style>";
@@ -290,6 +292,8 @@ pub fn styles(page: &str) -> Styles {
 }
 /// What a paragraph of a page written here says of itself, in the words that a file of Markdown has for it.
 pub const STANDS: &str = "data-write";
+/// The series that a number in a caption is of.
+pub const NUMBER: &str = "data-number";
 /// Those words read; none if one of them is not known.
 pub fn standing(words: &str) -> Option<Attributes> {
     let mut all = Attributes::default();
@@ -349,7 +353,7 @@ fn block(manner: &Manner) -> String {
 fn sheet(styles: &Styles) -> String {
     let body = styles.of(BODY);
     let mut out = format!("body{{max-width:46em;margin:2em auto;padding:0 1em;{}}}p{{{}}}", letters(&body), block(&body));
-    for (sort, tag) in [(HEADING, "h1"), (HEADING + 1, "h2"), (HEADING + 2, "h3"), (HEADING + 3, "h4"), (HEADING + 4, "h5"), (HEADING + 5, "h6"), (QUOTE, "blockquote p"), (looks::CODE, "pre"), (TITLE, ".title")] {
+    for (sort, tag) in [(HEADING, "h1"), (HEADING + 1, "h2"), (HEADING + 2, "h3"), (HEADING + 3, "h4"), (HEADING + 4, "h5"), (HEADING + 5, "h6"), (QUOTE, "blockquote p"), (looks::CODE, "pre"), (TITLE, ".title"), (looks::CAPTION, ".caption")] {
         let manner = styles.of(sort);
         out.push_str(&format!("{tag}{{{};{}}}", letters(&manner), block(&manner)));
     }

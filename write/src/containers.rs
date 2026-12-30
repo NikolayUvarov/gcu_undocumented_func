@@ -1,9 +1,10 @@
 //! Lists, quotes and notes made, changed and left (258-APP-0339): the containers of paragraphs are said in each of them, and
 //! what a change leaves in two places gets a number of its own.
 use crate::doc::*;
-use crate::editing::{Done, Editor, Place};
+use crate::editing::{fixed, Done, Editor, Place};
 use crate::ends::{self, End, Ends, On, ENDS};
 use crate::paper::Paper;
+use crate::series;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::String;
@@ -399,6 +400,63 @@ impl Editor {
         let ends = Ends::new(&self.document);
         if let Some(range) = ends.on(page, foot).and_then(|end| ends.get(end)) { self.go(Place { paragraph: range.start, at: 0 }, false); return Ok(()); }
         self.step(|editor| { editor.new_end(End { foot, on: On::All }, if foot && !ends.numbers { &[Count::Page] } else { &[] }); Ok(()) })
+    }
+    /// What a caption at the cursor is of, the paragraphs of that, and how deep they stand: the picture there, or the table around;
+    /// none: it is of neither, and stands at the cursor.
+    pub fn captioned(&self) -> Option<(series::Of, Range<usize>, usize)> {
+        let (all, nth, here) = (&self.document.paragraphs, self.selected.cursor.paragraph, self.here());
+        if here.kind == Kind::Caption { return None; }
+        if here.rich.runs.iter().any(|run| matches!(self.document.get(run.look.object), Some(Thing::Image { .. }))) { return Some((series::Of::Picture, nth..nth + 1, here.within.len())); }
+        let depth = here.within.iter().rposition(|frame| matches!(frame, Frame::Cell(_)))?;
+        Some((series::Of::Table, whole(all, nth, depth), depth))
+    }
+    /// A caption with the next number of its series, above what it is of or below it. One that has no number yet gets it.
+    pub fn caption(&mut self, word: &str, words: &str, above: bool) -> Done {
+        let Some(of) = series::named(word) else { return Err("The word before the number has letters, digits and points only, and a letter first") };
+        let found = self.captioned();
+        let here = self.here();
+        if here.kind == Kind::Caption && here.rich.runs.iter().any(|run| matches!(self.document.get(run.look.object), Some(Thing::Nth { .. }))) { return Err("This caption has its number"); }
+        if found.is_none() && (here.raw() || fixed(here)) { return Err("There is no place for a caption inside of this"); }
+        self.step(|editor| {
+            if found.is_none() && editor.here().kind != Kind::Caption { editor.erase_selected()?; }
+            let (nth, look) = (editor.selected.cursor.paragraph, Look { change: editor.mine(), ..Look::default() });
+            let object = editor.document.thing(Thing::Nth { of, is: 0 });
+            let [before, after] = series::around(word, words);
+            let mut rich = Rich::default();
+            rich.push(&before, look);
+            rich.push("\u{FFFC}", Look { object, ..look });
+            if editor.here().kind == Kind::Caption {
+                let mut here = editor.here().clone();
+                if !here.text().trim().is_empty() { rich.push(". ", look); }
+                rich.append(&here.rich);
+                let end = rich.text.len();
+                here.rich = rich;
+                editor.lay(nth..nth + 1, alloc::vec![here]);
+                editor.put_cursor(nth, end);
+                return Ok(());
+            }
+            rich.push(&after, look);
+            let (end, mut caption) = (rich.text.len(), Paragraph { kind: Kind::Caption, rich, end: look.change, ..Paragraph::default() });
+            let nth = match found {
+                None => { caption.within = editor.here().within.clone(); editor.between(caption)? }
+                Some((of, range, depth)) => {
+                    let beside = editor.document.paragraphs[range.start].clone();
+                    caption.within = beside.within[..depth].to_vec();
+                    if of == series::Of::Picture { caption.align = beside.align; }
+                    if above {
+                        // The page that began with it begins with its caption.
+                        if beside.page { caption.page = true; let mut other = beside; other.page = false; editor.lay(range.start..range.start + 1, alloc::vec![other]); }
+                        editor.lay(range.start..range.start, alloc::vec![caption]);
+                        range.start
+                    } else {
+                        editor.lay(range.end..range.end, alloc::vec![caption]);
+                        range.end
+                    }
+                }
+            };
+            editor.put_cursor(nth, end);
+            Ok(())
+        })
     }
     /// The page's number, or how many there are, at the cursor in a head or a foot; from the text it goes to the end of the
     /// foot that this page has.

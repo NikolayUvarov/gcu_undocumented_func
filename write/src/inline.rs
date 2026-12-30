@@ -462,6 +462,12 @@ impl<'a, 'b> Reader<'a, 'b> {
                 self.object(Thing::Count(count));
                 return 1 + used;
             }
+            if let Some((of, used)) = attributes::series(&text[end..]) {
+                self.match_signs(bracket.signs);
+                self.cut(&bracket);
+                self.object(Thing::Nth { of, is: 0 });
+                return 1 + used;
+            }
             if let Some((given, used)) = attributes::mark(&text[end..]) {
                 self.match_signs(bracket.signs);
                 let words = if given.ends { String::new() } else { self.plain(bracket.piece + 1).replace(SOFT, " ").replace(HARD, "\n") };

@@ -12934,7 +12934,7 @@ def write_odt_check(args):
         try:
             said = keys(b"write data/their.odt\n", "[WRITE] READY ")
             # The file asks for changes to be recorded: whose they are is asked.
-            assert "PARAGRAPH=1/22 AT=0/8 KIND=Title UNDO=0/0 COMMENTS=1 CHANGES=1 RECORDING PAPER=210x297 MARGINS=25.3,20.3,20.3,20.3 ENDS=20.3,12.5 STYLES=10 FILE=data/their.odt DIALOG=FORM SAID=A change was recorded in it: Alt+G shows it. What you do is recorded as changes" in said and "Kept, not shown" not in said, said
+            assert "PARAGRAPH=1/22 AT=0/8 KIND=Title UNDO=0/0 COMMENTS=1 CHANGES=1 RECORDING PAPER=210x297 MARGINS=25.3,20.3,20.3,20.3 ENDS=20.3,12.5 STYLES=11 FILE=data/their.odt DIALOG=FORM SAID=A change was recorded in it: Alt+G shows it. What you do is recorded as changes" in said and "Kept, not shown" not in said, said
             keys(b"Eve\r", "SAID=Your changes and comments are Eve's from now on")
             time.sleep(.5)
             screen = screen_text(vm)
@@ -12952,7 +12952,7 @@ def write_odt_check(args):
             screen = screen_text(vm)
             vm.serial(enter=False)
             for words in ("copy.md has no place for:", "fields, which become their words"): assert any(canon(words) in line for line in screen), (words, screen)
-            keys(b"\r", " RECORDING PAPER=210x297 MARGINS=25.3,20.3,20.3,20.3 ENDS=20.3,12.5 STYLES=10 FILE=data/their.odt SAID=A copy in copy.md: ")
+            keys(b"\r", " RECORDING PAPER=210x297 MARGINS=25.3,20.3,20.3,20.3 ENDS=20.3,12.5 STYLES=11 FILE=data/their.odt SAID=A copy in copy.md: ")
             assert "The document itself is in their.odt" in vm.log
             keys(f4, "FILE=data/their.odt SAID=Saved ")
             # A file that is long to read: stopped by Esc over the document, which stays. A fast machine may be done before.
@@ -13067,7 +13067,7 @@ def write_docx_check(args):
             keys(f10, "[CALC] DONE")
             time.sleep(.5)
             said = keys(down + f4, "[WRITE] READY ", timeout=40)
-            assert "PARAGRAPH=1/22 AT=0/8 KIND=Title, middle UNDO=0/0 COMMENTS=1 CHANGES=1 RECORDING PAPER=210x297 MARGINS=25.3,20.3,20.3,20.3 ENDS=20.3,0 STYLES=10 FILE=data/word/their.docx DIALOG=FORM SAID=A change was recorded in it: Alt+G shows it. What you do is recorded as changes" in said and "not shown" not in said, said
+            assert "PARAGRAPH=1/22 AT=0/8 KIND=Title, middle UNDO=0/0 COMMENTS=1 CHANGES=1 RECORDING PAPER=210x297 MARGINS=25.3,20.3,20.3,20.3 ENDS=20.3,0 STYLES=11 FILE=data/word/their.docx DIALOG=FORM SAID=A change was recorded in it: Alt+G shows it. What you do is recorded as changes" in said and "not shown" not in said, said
             keys(b"Eve\r", "SAID=Your changes and comments are Eve's from now on")
             time.sleep(.5)
             screen = screen_text(vm)
@@ -13283,12 +13283,12 @@ def write_paper_check(args):
             vm.send_bytes(data)
             return status_line(vm, wanted, timeout=timeout)
         try:
-            keys(b"write data/a.docx\n", "MARGINS=25.3,20.3,20.3,20.3 ENDS=20.3,0 STYLES=10 FILE=data/a.docx", timeout=40)
+            keys(b"write data/a.docx\n", "MARGINS=25.3,20.3,20.3,20.3 ENDS=20.3,0 STYLES=11 FILE=data/a.docx", timeout=40)
             keys(b"Eve\r", "SAID=Your changes and comments are Eve's from now on")
             for name, ends in (("a.docx", "ENDS=20.3,0 "), ("a.odt", "ENDS=20.3,12.5 ")):
                 if name == "a.odt":
                     keys(b"\x1bOR", "DIALOG=OPEN")
-                    keys(b"a.odt\r", "MARGINS=25.3,20.3,20.3,20.3 ENDS=20.3,12.5 STYLES=10 FILE=data/a.odt", timeout=40)
+                    keys(b"a.odt\r", "MARGINS=25.3,20.3,20.3,20.3 ENDS=20.3,12.5 STYLES=11 FILE=data/a.odt", timeout=40)
                 # The next size, A5, on its side, and one number for all margins; first one that leaves no room for text.
                 keys(paper, "DIALOG=FORM")
                 vm.send_bytes(b"\x1b[C" + down + b" " + down * 2 + over + b"70\r")
@@ -13299,8 +13299,8 @@ def write_paper_check(args):
                 else: raise AssertionError(said)
                 vm.serial(enter=False)
                 vm.collect(); vm.output = ""
-                keys(over + b"15,5\r", f"PAPER=210x148 MARGINS=15.5,15.5,15.5,15.5 {ends}STYLES=10 FILE=data/{name} SAID=Not recorded as a change. The paper: A5 on its side, ")
-                keys(b"\x1bOS", f"PAPER=210x148 MARGINS=15.5,15.5,15.5,15.5 {ends}STYLES=10 FILE=data/{name} SAID=Saved ")
+                keys(over + b"15,5\r", f"PAPER=210x148 MARGINS=15.5,15.5,15.5,15.5 {ends}STYLES=11 FILE=data/{name} SAID=Not recorded as a change. The paper: A5 on its side, ")
+                keys(b"\x1bOS", f"PAPER=210x148 MARGINS=15.5,15.5,15.5,15.5 {ends}STYLES=11 FILE=data/{name} SAID=Saved ")
             # A size of its own, seen as pages.
             keys(b"\x1bOR", "DIALOG=OPEN")
             keys(b"card.md\r", "PARAGRAPHS OF data/card.md")
@@ -14135,6 +14135,78 @@ def write_contents_check(args):
         for part in (b'<p><a href="#part-two">Part Two</a></p>', b'<h1 id="part-two"'):
             assert part in page, (part, page)
     print("PASS: a list of contents in write: made of the headings with their pages, led from by a press with Ctrl, changed as they are and by its form; in the file by its title, in a PDF and a web page with its lines", flush=True)
+
+
+def write_captions_check(args):
+    """258-APP-0372: captions in `write`: the menu puts one below a picture on the pages and one above a table, each with its own
+    count; one more before them makes the later number another one at once. The numbers are in the `.docx`, `.odt` and web
+    files, not in the text; a `.docx` file with a number that is no longer right is counted anew."""
+    if not raw_tools():
+        print("SKIP: write's check of captions needs mkfs.fat and mtools", flush=True)
+        return
+    piece = lambda kind, data: struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    red = b"\x89PNG\r\n\x1a\n" + piece(b"IHDR", struct.pack(">IIBBBBB", 96, 96, 8, 2, 0, 0, 0)) + piece(b"IDAT", zlib.compress((b"\0" + b"\xe0\x10\x10" * 96) * 96)) + piece(b"IEND", b"")
+    with tempfile.TemporaryDirectory(prefix="smoke-write-captions-", dir=ROOT / IMAGE) as temp:
+        text = b"![red](red.png)\n\nBetween.\n\n![red](red.png)\n\n| a | b |\n| --- | --- |\n| c | d |\n"
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/a.md": text, "data/red.png": red})
+        down, right, menu = b"\x1b[B", b"\x1b[C", b"\x1b[20~"
+        home, end = b"\x1b[1;5H", b"\x1b[1;5F"
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        seen = Painted(vm)
+        def caption(says, wanted):
+            seen.asked(menu + right * 2 + down * 14 + b"\r", "DIALOG=FORM")
+            seen.asked(b"\t" + says + b"\r", wanted)
+        def lines(words):
+            # The captions as the text view has them; the cursor is elsewhere.
+            rows = [row.strip() for row in screen_text(vm)]
+            vm.serial(enter=False)
+            return [row for row in rows if any(row.endswith(end) for end in words)]
+        def quits():
+            vm.send_bytes(b"\x1b[21~")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+            time.sleep(.1); vm.collect(); vm.output = ""
+        said = ("One", "Two", "Cells", "New")
+        try:
+            seen.asked(b"write data/a.md\n", "PARAGRAPH=1/", timeout=40)
+            seen.asked(b"\x10", "VIEW=PAGES ZOOM=100 PAGE=1/1")
+            seen.asked(home + down * 2, "PARAGRAPH=3/")
+            caption(b"Two", "KIND=Caption")
+            vm.keep("write-captions", vm.screenshot())
+            seen.asked(end, "PARAGRAPH=8/8 ")
+            caption(b"Cells", "KIND=Caption")
+            seen.asked(home, "PARAGRAPH=1/9 ")
+            seen.asked(b"\x10", "[WRITE] PARAGRAPH=1/9 ")
+            assert lines(said) == ["Figure 1. Two", "Table 1. Cells"], lines(said)
+            caption(b"One", "PARAGRAPH=2/10 ")
+            seen.asked(home, "PARAGRAPH=1/10 ")
+            assert lines(said) == ["Figure 1. One", "Figure 2. Two", "Table 1. Cells"], lines(said)
+            seen.asked(b"\x1bOS", "SAID=Saved ")
+            for name in ("a.html", "a.docx", "a.odt"):
+                seen.asked(b"\x1b[14;2~", "DIALOG=SAVEAS")
+                seen.asked(b"\x7f" * 40 + name.encode() + b"\r", "SAID=", timeout=60)
+            quits()
+            # In a file of Word's one more before them makes both others.
+            seen.asked(b"write data/a.docx\n", "PARAGRAPH=1/10 ", timeout=40)
+            caption(b"New", "PARAGRAPH=2/11 ")
+            seen.asked(home, "PARAGRAPH=1/11 ")
+            assert lines(said) == ["Figure 1. New", "Figure 2. One", "Figure 3. Two", "Table 1. Cells"], lines(said)
+            seen.asked(b"\x1b[14;2~", "DIALOG=SAVEAS")
+            seen.asked(b"\x7f" * 40 + b"b.docx\r", "FILE=data/b.docx SAID=Saved ", timeout=60)
+            quits()
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-captions.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        read = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        part = lambda name, of: zipfile.ZipFile(io.BytesIO(read(name))).read(of).decode()
+        captions = [f"{{.caption}}\n{word} [#]{{.number of=\"{word}\"}}. {says}".encode() for word, says in (("Figure", "One"), ("Figure", "Two"), ("Table", "Cells"))]
+        assert read("a.md") == b"---\nwrite: 2\n---\n\n" + b"\n\n".join([b"![red](red.png)", captions[0], b"Between.", b"![red](red.png)", captions[1], captions[2], b"| a | b |\n| --- | --- |\n| c | d |\n"]), read("a.md")
+        assert re.findall(r'<p class="caption">(\w+) <span data-number="(\w+)">(\d+)</span>\. (\w+)</p>', read("a.html").decode()) == [("Figure", "Figure", "1", "One"), ("Figure", "Figure", "2", "Two"), ("Table", "Table", "1", "Cells")]
+        assert re.findall(r'<text:sequence [^>]*text:name="(\w+)"[^>]*>(\d+)<', part("a.odt", "content.xml")) == [("Figure", "1"), ("Figure", "2"), ("Table", "1")]
+        for name, wanted in (("a.docx", ["Figure 1", "Figure 2", "Table 1"]), ("b.docx", ["Figure 1", "Figure 2", "Figure 3", "Table 1"])):
+            body = part(name, "word/document.xml")
+            assert [" ".join(found) for found in re.findall(r'> SEQ (\w+) \\\* ARABIC <.*?"separate"/></w:r><w:r>(?:<w:rPr>.*?</w:rPr>)?<w:t>(\d+)</w:t>', body)] == wanted, (name, body)
+    print("PASS: captions in write: put below a picture and above a table from the menu, counted by their words, and counted anew when one more came before them; the numbers in .docx, .odt and web files and none in the text; a .docx file opened with them and one more put in", flush=True)
 
 
 def write_odt_ends_check(args):
@@ -39474,6 +39546,7 @@ def main():
             write_stops_check(args)
             write_ends_check(args)
             write_contents_check(args)
+            write_captions_check(args)
             write_contents_files_check(args)
             write_docx_ends_check(args)
             write_odt_ends_check(args)

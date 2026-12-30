@@ -44,6 +44,8 @@ character, or as one paragraph where it stands between paragraphs, like the two 
 | a picture | `draw:frame` in the line, with its width and height, around a `draw:image` that leads to `Pictures/` (section 3) |
 | a picture at an edge of the text | the same frame at `text:anchor-type="char"`, with a style of its own (`WFrame1`): `style:wrap="parallel"`, `style:horizontal-pos` `left` or `right`, at the paragraph's top, 0.125 inch from the words |
 | a list of contents | `text:table-of-content`, with its title in `text:index-title` and a `text:p` for each heading after it |
+| a caption | the style `Caption` |
+| a number that counts its series | `text:sequence` with its name, `text:formula="ooow:Figure+1"` and the number; the name is in `text:sequence-decls` too |
 | a comment | `office:annotation` with a name, and `office:annotation-end` with the same one after the words; without an end it is on the place |
 | an answer | an annotation with `loext:parent-name`, on the same words |
 | a settled comment | `loext:resolved="true"` |
@@ -51,6 +53,9 @@ character, or as one paragraph where it stands between paragraphs, like the two 
 | words that were taken out | `text:change` where they were; they themselves stand in the region, with the ends of paragraphs among them |
 
 The two attributes of `loext` are LibreOffice's own. A comment's bytes stay unless it was changed (258-APP-0346).
+
+**Numbers of captions** (258-APP-0372) follow the rules of those in `.docx` files ([docx.md](docx.md), section 2). A series is counted here if each of its numbers adds one to the one before it, is written in usual digits and stands in the text, not in a frame.
+A number keeps the name it is referred to by (`text:ref-name`). What refers to it is `text:sequence-ref`, which stays as it is.
 
 **Lists of contents** (258-APP-0367) follow the rules of those in `.docx` files ([docx.md](docx.md), section 2): the lines are the file's own while its headings, its paper and the list's depth are as they were read, and else all are made anew, with the pages `write` lays the text out on.
 

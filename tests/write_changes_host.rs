@@ -57,6 +57,8 @@ mod containers;
 mod paper;
 #[path = "../write/src/contents.rs"]
 mod contents;
+#[path = "../write/src/series.rs"]
+mod series;
 #[path = "../write/src/ends.rs"]
 mod ends;
 #[path = "../write/src/stops.rs"]
@@ -262,6 +264,7 @@ fn any_changes_are_written_and_settled() {
         let mut document = random::any(seed);
         document.own = true;
         tracked(&mut Dice(seed * 7919 + 1), &mut document, seed % 2 == 0);
+        series::renumbered(&mut document);
         met += stretches(&document).len();
         let written = writing::write(&document);
         if let Some(nth) = written.lost {
@@ -278,7 +281,7 @@ fn any_changes_are_written_and_settled() {
             let was = e.document.paragraphs.clone();
             if e.settle_all(accept).is_err() { continue; }
             assert!(!changes::any(&e.document), "seed {seed}");
-            if accept { let other = accepted(document.clone()); if let Some(nth) = e.document.differs(&other) { panic!("seed {seed}: {nth} {:?}\nOR {:?}\nOF {} {}", e.document.paragraphs.get(nth), other.paragraphs.get(nth), document.paragraphs.len(), shown_as(&document, None)); } }
+            if accept { let mut other = accepted(document.clone()); series::renumbered(&mut other); if let Some(nth) = e.document.differs(&other) { panic!("seed {seed}: {nth} {:?}\nOR {:?}\nOF {} {}", e.document.paragraphs.get(nth), other.paragraphs.get(nth), document.paragraphs.len(), shown_as(&document, None)); } }
             let mut other = e.document.clone();
             containers::mended(&mut other.paragraphs, &mut other.last, &mut other.containers);
             assert!(other.same(&e.document), "seed {seed}: frames {accept}\n  {}\nWAS\n  {}\nNOW\n  {}", all(&document).join("\n  "), all(&e.document).join("\n  "), all(&other).join("\n  "));

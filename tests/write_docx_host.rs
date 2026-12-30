@@ -62,6 +62,8 @@ mod containers;
 mod paper;
 #[path = "../write/src/contents.rs"]
 mod contents;
+#[path = "../write/src/series.rs"]
+mod series;
 #[path = "../write/src/ends.rs"]
 mod ends;
 #[path = "../write/src/stops.rs"]

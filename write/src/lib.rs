@@ -39,6 +39,7 @@ pub mod restyling;
 pub mod review;
 pub mod rows;
 pub mod screen;
+pub mod series;
 pub mod settings;
 pub mod settled;
 pub mod spelling;

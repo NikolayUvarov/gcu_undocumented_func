@@ -257,9 +257,12 @@ impl Editor {
             for place in core::iter::once(&mut selected.cursor).chain(selected.anchor.as_mut()) { place.paragraph += usize::from(place.paragraph >= at); }
             self.selected = selected;
         }
+        self.renumber();
         self.left = self.selected;
         if let Some(change) = self.done.last_mut().filter(|change| change.step == self.step) { change.after = self.selected; }
     }
+    // The numbers of captions follow what was done; that is no change of its own, as they are what they are by their places.
+    fn renumber(&mut self) { if let Some(range) = crate::series::renumbered(&mut self.document) { self.version += 1; self.notes_change(self.version, range.start, range.len(), range.len()); } }
     pub(crate) fn put_cursor(&mut self, paragraph: usize, at: usize) { self.selected = Selected { cursor: Place { paragraph, at }, anchor: None }; }
 
     /// One step of its own: `make` changes the document, and the cursor goes along.
@@ -446,6 +449,7 @@ impl Editor {
             (if again { &mut self.done } else { &mut self.undone }).push(Change { first: change.first, was, now, other, step: change.step, before: change.before, after: change.after, states: change.states });
         }
         self.version += 1;
+        self.renumber();
         (self.typing, self.how) = (None, How::Other);
         true
     }
@@ -570,7 +574,7 @@ impl Editor {
         tail.page = false;
         for half in [&mut head, &mut tail] { emptied(half, look); }
         if first { if head.kind != Kind::Body { (head.kind, head.face, head.own, head.stops) = (Kind::Body, 0, Says::default(), None); } }
-        else if at == text.len() && matches!(here.kind, Kind::Title | Kind::Heading(_)) { (tail.kind, tail.align, tail.face, tail.own, tail.stops) = (Kind::Body, Align::Own, 0, Says::default(), None); }
+        else if at == text.len() && matches!(here.kind, Kind::Title | Kind::Caption | Kind::Heading(_)) { (tail.kind, tail.align, tail.face, tail.own, tail.stops) = (Kind::Body, Align::Own, 0, Says::default(), None); }
         else { halved(&self.document, &mut head, &mut tail); }
         // The letters of a heading are not those of the text after it.
         let look = if tail.kind == here.kind { look } else { Look { font: None, size: None, colour: None, ..look } };
@@ -975,7 +979,7 @@ impl Editor {
         })
     }
     // A paragraph of its own at the cursor, between what is before it and what follows; gives its number.
-    fn between(&mut self, new: Paragraph) -> Result<usize, &'static str> {
+    pub(crate) fn between(&mut self, new: Paragraph) -> Result<usize, &'static str> {
         let Place { paragraph: nth, at } = self.selected.cursor;
         let here = self.here().clone();
         // Before words that are only marked as gone, if nothing else stands before it.

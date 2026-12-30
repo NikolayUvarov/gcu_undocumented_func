@@ -1,7 +1,7 @@
 //! A document written as a `.docx` text: the blocks nobody changed are the file's own, byte for byte, and the others are written
 //! anew with what the file says of them. What was written is read again and compared; what says something else then is written
 //! with less of the file's own.
-use super::{blank, contents, looks};
+use super::{blank, captions, contents, looks};
 use super::ends::{Plan, Shown as Which};
 use super::package::{packed, program, spaces, Leads, Stretches, Texts, PARTS};
 use super::reading::{deleted, edge, image, noted, parsed, sides, stated, styled, EMUS};
@@ -12,13 +12,14 @@ use crate::contents::Paged;
 use crate::doc::*;
 use crate::ends::{copy, ENDS};
 use crate::office::xml::{added, children, closing, escape, escaped, find, first, ordered, spaced};
-use crate::office::{among, fitted_beside, heads, spoken, uncolumned, Fitted, Written, BOXES, LARGEST, LONG, UNSTYLED};
+use crate::office::{among, fitted_beside, heads, spoken, uncolumned, Fitted, Written, BOXES, LARGEST, LONG, REFERRED, UNSTYLED};
+use crate::office::captions::{had, Series};
 use crate::office::looks::{same, used, Book, Look as Shown, Names, Puts, Stands};
 use crate::office::own::{led, single, Ground, Grounds, Lacks, Place};
 use crate::stops::{self, Stops};
 use crate::paper::Paper;
 use crate::tables::guessed;
-use crate::styles::{allowed, sort, Says, BODY, CODE as CODES, HEADING, QUOTE, TITLE};
+use crate::styles::{allowed, sort, Says, BODY, CAPTION, CODE as CODES, HEADING, QUOTE, TITLE};
 use crate::usual;
 use crate::pictures::{Heads, Load, Pictures, Sizes, ROOMLESS};
 use alloc::collections::{BTreeMap, BTreeSet};
@@ -109,6 +110,7 @@ pub fn write(document: &Document, when: Option<((u32, u32, u32), u32)>, load: Lo
     for (all, own) in leads.all.iter_mut().zip(&texts.parts).skip(PARTS - 6) { if own.is_empty() { all.clear(); } }
     let mut fitted = fitted_beside(document, Format::Docx, &around.comments, &pictures.names, &|other| for (end, of) in &ends.more { match of { Some(of) => copy(other, *of, *end), None => other.paragraphs.push(Paragraph { within: alloc::vec![Frame::End(*end)], ..Paragraph::default() }) } }, (&|raw| contents::known(raw, false).map(|list| list.levels), pages));
     carried(&mut fitted, &around, &mut leads);
+    let series = had(&fitted.document);
     // How the kinds look is said in their styles, before anything else is made of those.
     let text = if ours { document.source.text.as_str() } else { "" };
     let mut styles = Styles::with(&texts.styles, blank::STYLES, text, &Puts::new(), &texts.letters);
@@ -142,7 +144,7 @@ pub fn write(document: &Document, when: Option<((u32, u32, u32), u32)>, load: Lo
     let mut fresh: BTreeSet<Id> = BTreeSet::new();
     let (mut tries, mut before) = (0, None);
     let (content, mut parts, mut leads, styled, numbered, shifted, lost) = loop {
-        let mut writer = Writer { document, texts: &texts, of: &fitted, styles: &styles, numbers: around.numbers.clone(), leads: leads.clone(), sizes, put: &pictures, fresh: &fresh, marks: &marks, names: &names, letters: &letters, table: &table, book: &book, moved: BTreeMap::new(), known: BTreeMap::new(), grounds: BTreeMap::new(), part: 0, way: Way::Kept, beside: around.out, out: String::new(), needed: sheets.clone(), schemes: BTreeMap::new(), bullets: BTreeMap::new(), nums: BTreeMap::new(), scheme: String::new(), num: String::new(), lefts: BTreeMap::new(), noted: BTreeMap::new(), taken: BTreeSet::new(), frames: BTreeMap::new(), looks: BTreeMap::new(), pictures: 0, turns: 0, listing: Vec::new() };
+        let mut writer = Writer { document, texts: &texts, series: &series, of: &fitted, styles: &styles, numbers: around.numbers.clone(), leads: leads.clone(), sizes, put: &pictures, fresh: &fresh, marks: &marks, names: &names, letters: &letters, table: &table, book: &book, moved: BTreeMap::new(), known: BTreeMap::new(), grounds: BTreeMap::new(), part: 0, way: Way::Kept, beside: around.out, out: String::new(), needed: sheets.clone(), schemes: BTreeMap::new(), bullets: BTreeMap::new(), nums: BTreeMap::new(), scheme: String::new(), num: String::new(), lefts: BTreeMap::new(), noted: BTreeMap::new(), taken: BTreeSet::new(), frames: BTreeMap::new(), looks: BTreeMap::new(), pictures: 0, turns: 0, listing: Vec::new() };
         // A text nobody changed is the file's own as a whole.
         let same = ours && document.paper == document.source.paper && groups.iter().all(|group| group.way == Way::Raw) && {
             // Notes stand in the document in the order of their signs.
@@ -153,7 +155,7 @@ pub fn write(document: &Document, when: Option<((u32, u32, u32), u32)>, load: Lo
         };
         let (content, parts) = if same { (document.source.text.clone(), texts.parts.clone()) } else { writer.whole(&groups) };
         let (styled, numbered) = (writer.styled(), writer.numbered());
-        let now = Around { styles: Styles::read(&styled, &texts.letters), numbers: numbering::read(&numbered), relations: writer.leads.all.clone(), comments: remarks::names(&remarks), blank: core::array::from_fn(|nth| ends.wanted[nth] == Which::Blank), others: 0, room: around.room, out: around.out };
+        let now = Around { styles: Styles::read(&styled, &texts.letters), numbers: numbering::read(&numbered), relations: writer.leads.all.clone(), comments: remarks::names(&remarks), blank: core::array::from_fn(|nth| ends.wanted[nth] == Which::Blank), series: Some(series.clone()), others: 0, room: around.room, out: around.out };
         let columns = section::columns(&content[parts[0].clone()]);
         let again = parsed(content, &parts, &now).map(|mut again| {
             gathered(&mut again, remarks::told(&remarks), |_, kept| remarks::sign(kept));
@@ -195,6 +197,8 @@ pub fn write(document: &Document, when: Option<((u32, u32, u32), u32)>, load: Lo
         let there: BTreeSet<usize> = document.paragraphs.iter().filter_map(|p| p.origin.map(|origin| origin.block())).collect();
         for (block, what) in &document.source.fragile { if !raw.contains(block) && there.contains(block) { leave(&mut left, what); } }
     }
+    // What names a caption elsewhere says what it said.
+    if ours && captions::outdated(&document.source.text, &content) { leave(&mut left, REFERRED); }
     // Where that paragraph is in the document itself, which has its notes elsewhere.
     let lost = lost.map(|at| { let words = fitted.document.paragraphs.get(at).map_or("", |p| p.text()); document.paragraphs.iter().position(|p| p.text() == words).unwrap_or(0) });
     let is = if puts.is_empty() { was } else { Styles::with(&styled, blank::STYLES, text, &Puts::new(), &texts.letters).book().table(&names) };
@@ -280,6 +284,8 @@ fn groups(fitted: &Fitted, ours: bool) -> Vec<Group> {
 struct Writer<'a> {
     document: &'a Document,
     texts: &'a Texts,
+    /// The series of captions whose numbers are counted.
+    series: &'a Series,
     of: &'a Fitted,
     styles: &'a Styles,
     /// The file's lists, and those that were added.
@@ -384,6 +390,7 @@ impl<'a> Writer<'a> {
         self.stretch(groups, Story::Body, if ours { texts.parts[0].clone() } else { 0..0 });
         self.listed();
         self.out.push_str(tail);
+        captions::numbered(&mut self.out, self.series);
         let mut parts = Stretches::default();
         parts[0] = 0..self.out.len();
         for part in 1..3 {
@@ -697,7 +704,7 @@ impl<'a> Writer<'a> {
         if !kind(&now) || special {
             let id = match want.kind {
                 Kind::Contents(_) => { self.sheet(HEADING); let _ = self.need(Family::Paragraph, "heading 1"); self.need(Family::Paragraph, "toc heading") }
-                Kind::Title => self.sheet(TITLE), Kind::Heading(level) => self.sheet(HEADING + usize::from(level.clamp(1, 6)) - 1), Kind::Code => self.sheet(CODES),
+                Kind::Title => self.sheet(TITLE), Kind::Caption => self.sheet(CAPTION), Kind::Heading(level) => self.sheet(HEADING + usize::from(level.clamp(1, 6)) - 1), Kind::Code => self.sheet(CODES),
                 Kind::Body if want.quote => self.sheet(QUOTE),
                 Kind::Body if want.list.is_some() || want.under.is_some() => self.need(Family::Paragraph, "List Paragraph"),
                 Kind::Body if want.within == In::Note => self.need(Family::Paragraph, "footnote text"),
@@ -1036,8 +1043,13 @@ impl<'a> Writer<'a> {
             Some(Thing::Kept(kept)) => if of.document.gone(look.change) { deleted(&kept.file) } else { kept.file.clone() },
             Some(Thing::Count(count)) => {
                 let own = around("w:rPr", &self.looked(raw, look, link, ground));
-                let run = |inside: &str| format!("<w:r>{own}{inside}</w:r>");
-                let field = [run("<w:fldChar w:fldCharType=\"begin\"/>"), run(&format!("<w:instrText xml:space=\"preserve\"> {} </w:instrText>", match count { Count::Page => "PAGE", Count::Pages => "NUMPAGES" })), run("<w:fldChar w:fldCharType=\"separate\"/>"), run("<w:t>1</w:t>"), run("<w:fldChar w:fldCharType=\"end\"/>")].concat();
+                let field = captions::run(&own, match count { Count::Page => " PAGE ", Count::Pages => " NUMPAGES " }, "1");
+                if of.document.gone(look.change) { self.out.push_str(&deleted(&field)); } else { self.out.push_str(&field); }
+                return;
+            }
+            Some(Thing::Nth { of: series, is }) => {
+                let own = around("w:rPr", &self.looked(raw, look, link, ground));
+                let field = captions::run(&own, &captions::says(series), &crate::series::shown(*is));
                 if of.document.gone(look.change) { self.out.push_str(&deleted(&field)); } else { self.out.push_str(&field); }
                 return;
             }

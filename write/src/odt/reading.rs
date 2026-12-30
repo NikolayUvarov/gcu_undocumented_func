@@ -3,13 +3,14 @@
 use super::blank::SPACES;
 use super::styles::{bare, Dress, Family, Styles, NUMBERS};
 use super::changes::{named, regions, rooms, solid, stands_there, ticked, Region};
-use super::contents;
+use super::{captions, contents};
 use super::ends::{self, joined, parts, Shown};
 use super::{address, spread, DOCUMENT};
 use crate::attributes;
 use crate::changes::{caged, unseen, Changes, CHANGE};
 use crate::comments::COMMENT;
 use crate::doc::*;
+use crate::office::captions::{differing, lacking, taken, Series, OTHERS};
 use crate::office::xml::{attributes, children, first, put, text as written, usual, value, Attributes};
 use crate::office::own::single;
 use crate::office::{boxed, narrowed, spaced, Has, Says, BOXES, LARGEST};
@@ -42,7 +43,7 @@ pub fn read(bytes: &[u8]) -> Result<Document, &'static str> {
     if manifest.contains("encryption-data") { return Err("the file is locked with a password"); }
     let content = usual(text(files.read("content.xml")?.ok_or("this is no .odt file")?)?, &SPACES);
     let named = usual(text(files.read("styles.xml")?.unwrap_or_default())?, &SPACES);
-    let mut document = parsed(content, &named, &manifest, &|name| files.has(name))?;
+    let mut document = parsed(content, &named, &manifest, &|name| files.has(name), None)?;
     super::remarks::gather(&mut document);
     (document.paper, document.source.apart) = super::layouts::most(&document.source.text[parts(&document.source.text).main], &named).unwrap_or_default();
     document.source.paper = document.paper;
@@ -64,15 +65,31 @@ pub fn read(bytes: &[u8]) -> Result<Document, &'static str> {
     Ok(document)
 }
 
-/// The document in the parts of a package.
-pub fn parsed(content: String, named: &str, manifest: &str, has: Has) -> Result<Document, &'static str> {
-    let (content, shown, others) = joined(content, named);
+/// The document in the parts of a package; `series`: those of captions whose numbers are counted, if not the file says which can be.
+pub fn parsed(content: String, named: &str, manifest: &str, has: Has, series: Option<&Series>) -> Result<Document, &'static str> {
+    let (mut content, shown, others) = joined(content, named);
+    let numbers = if series.is_some() { Vec::new() } else { captions::all(&content, parts(&content).main) };
+    let mut series = series.cloned().unwrap_or_else(|| if numbers.is_empty() { Series::new() } else { taken(&numbers, captions::all(&content, parts(&content).main.end..content.len()).iter()) });
+    loop {
+        let mut document = counting(content, (&shown, others), named, manifest, has, &series)?;
+        // One that is in something kept is not counted with the others: then all of them stay as they are.
+        if series.is_empty() || numbers.is_empty() || !lacking(&document, &numbers, &mut series) {
+            crate::series::renumbered(&mut document);
+            let others = differing(&document.source.text, numbers, &series);
+            if others > 0 { document.source.beside.push((OTHERS.into(), others)); }
+            return Ok(document);
+        }
+        content = core::mem::take(&mut document.source.text);
+    }
+}
+// The same with the series that are counted.
+fn counting(content: String, (shown, others): (&[Shown], usize), named: &str, manifest: &str, has: Has, series: &Series) -> Result<Document, &'static str> {
     let all = parts(&content);
     let mut styles = Styles::default();
     styles.read(named, false);
     styles.held(&content);
     let mut reader = Reader {
-        xml: Xml::within(content.as_bytes(), 0, all.main.end), text: &content, styles: &styles, has, document: Document::default(), within: Vec::new(), notes: Vec::new(), rich: Rich::default(), gap: true,
+        xml: Xml::within(content.as_bytes(), 0, all.main.end), series, text: &content, styles: &styles, has, document: Document::default(), within: Vec::new(), notes: Vec::new(), rich: Rich::default(), gap: true,
         met: BTreeMap::new(), dresses: BTreeMap::new(), kinds: kinds(manifest), numbered: BTreeMap::new(), deepest: 0, bare: Vec::new(), spare: 4 << 20, away: false, torn: false, quote: None, code: false, coded: false, note: false, fragile: Vec::new(), odd: 0,
         regions: BTreeMap::new(), ends: BTreeSet::new(), open: Vec::new(), came: 0, splits: Vec::new(), changes: Changes::default(), removed: BTreeSet::new(), lists: BTreeMap::new(), known: BTreeMap::new(), near: BTreeSet::new(), signs: BTreeMap::new(),
     };
@@ -118,6 +135,8 @@ struct Reader<'a> {
     text: &'a str,
     styles: &'a Styles,
     has: Has<'a>,
+    /// The series of captions whose numbers are counted.
+    series: &'a Series,
     document: Document,
     /// The containers around, the paragraphs of the notes met, and the words of the paragraph that is being read.
     within: Vec<Frame>,
@@ -1056,6 +1075,12 @@ impl<'a> Reader<'a> {
                 b"change" | b"change-start" | b"change-end" if self.marked(&tag) => self.mark(tag, true, deep + 1)?,
                 b"page-number" if counts(&tag) => { self.skip(tag)?; self.thing(Thing::Count(Count::Page), pen); }
                 b"page-count" if counts(&tag) => { self.skip(tag)?; self.thing(Thing::Count(Count::Pages), pen); }
+                b"sequence" if !tag.empty && !self.note && !matches!(self.within.first(), Some(Frame::End(_))) && self.series.contains(&owned(&tag, "name").to_lowercase()) && captions::usual(&tag) => {
+                    let (of, name) = (owned(&tag, "name"), owned(&tag, "ref-name"));
+                    self.skip(tag)?;
+                    let id = self.thing(Thing::Nth { of, is: 0 }, pen);
+                    if !name.is_empty() { self.document.originals.insert(id, name); }
+                }
                 b"note" if !self.note && !matches!(self.within.first(), Some(Frame::End(_))) && !tag.empty => self.foot(tag, pen, deep + 1)?,
                 b"meta" if !tag.empty => { self.fragile("what is said of words for programs"); self.words(tag.name, pen, deep + 1)?; }
                 b"frame" if !tag.empty => self.frame(tag, pen)?,

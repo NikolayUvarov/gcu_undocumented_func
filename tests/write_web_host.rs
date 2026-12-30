@@ -63,6 +63,8 @@ mod containers;
 mod paper;
 #[path = "../write/src/contents.rs"]
 mod contents;
+#[path = "../write/src/series.rs"]
+mod series;
 #[path = "../write/src/ends.rs"]
 mod ends;
 #[path = "../write/src/stops.rs"]
@@ -296,7 +298,7 @@ fn tables() {
         ("<table><tr><th>a<th align=right>b<tr><td>1<td align=right>2</table>", "| a | b |\n| --- | ---: |\n| 1 | 2 |"),
         // A head that says nothing stands as its column does, and so does a cell that is not there.
         ("<table><tr><th>a<th>b<tr><td>1<td align=right>2<tr><td>3</table>", "| a | b |\n| --- | ---: |\n| 1 | 2 |\n| 3 |  |"),
-        ("<p>x<table><caption>n</caption><thead><tr><td>a</thead><tfoot><tr><td>c</tfoot><tbody><tr><td>b</tbody></table>", "x\n\nn\n\n| a |\n| --- |\n| b |\n| c |"),
+        ("<p>x<table><caption>n</caption><thead><tr><td>a</thead><tfoot><tr><td>c</tfoot><tbody><tr><td>b</tbody></table>", "x\n\n{.caption}\nn\n\n| a |\n| --- |\n| b |\n| c |"),
         // One of one cell and one that puts tables beside each other are none.
         ("<table><tr><td><p>a<p>b</table>", "a\n\nb"),
         ("<table role=presentation><tr><td>a<td>b</table>", "a\n\nb"),
@@ -325,7 +327,7 @@ fn links_and_pictures() {
         ("<a href='https://www.google.com/url?q=https://a.b/%3Fc%3Dd&amp;sa=D'>a</a>", "[a](https://a.b/?c=d)"),
         ("<img src=a.png alt='b  c' title=d width='40%'> <img src=a.png width=1> <img alt=e> <img src='a b.png'>", "![b c](a.png \"d\"){width=40%} e ![](<a b.png>)"),
         ("<img src='data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7' data-src=a.png>", "![](a.png)"),
-        ("<figure><a href=b><img src=a.png></a><figcaption>c</figcaption></figure>", "[![](a.png)](b)\n\nc"),
+        ("<figure><a href=b><img src=a.png></a><figcaption>c</figcaption></figure>", "[![](a.png)](b)\n\n{.caption}\nc"),
         // Beside the words (258-APP-0371): said by the style, by a page of old, or by a name that many pages have for it.
         ("<img src=a.png style='float:left'>1<img src=a.png style='Float: Right; float:none'>2<img src=a.png align=RIGHT>3<img src=a.png align=middle>4", "![](a.png){align=left}1![](a.png)2![](a.png){align=right}3![](a.png)4"),
         ("<img src=a.png class='x alignright' width='30%'>1<img src=a.png class='float-left'>2<img src=a.png class=alignright style='float:left'>3<img src=a.png class=aligncenter>4", "![](a.png){align=right width=30%}1![](a.png){align=left}2![](a.png){align=left}3![](a.png)4"),

@@ -309,7 +309,7 @@ impl Flow {
             }
         }
         self.space(set, nth, style.before, &inner);
-        let heading = listed || matches!(paragraph.kind, Kind::Heading(_));
+        let heading = listed || matches!(paragraph.kind, Kind::Heading(_)) || crate::series::stays(set.document, nth);
         self.before = Some((nth, style.after, heading));
         let around = (inner.x, inner.wide);
         let Inner { x, wide, sides, .. } = inner;

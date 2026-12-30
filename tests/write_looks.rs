@@ -242,6 +242,7 @@ heading-5: font=sans above=12pt below=6pt line=100%
 heading-6: font=sans above=12pt below=6pt line=100%
 quote: below=14.15pt line=100% left=5.1mm right=10mm
 code: size=10pt below=0pt line=100%
+caption: size=12pt above=6pt below=6pt line=100%
 ";
 
 /// MIND_FILES: a list of files by other programs. Each gets other looks, by its place in the list; MIND_TO: where those are written.

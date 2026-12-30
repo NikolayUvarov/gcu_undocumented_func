@@ -160,6 +160,14 @@ Measured with LibreOffice 24.2.7 on small files of Liberation Serif at 12 points
 - **A number of a heading is counted, not written:** by `text:outline-style`, unless the heading is in a list of another style. `text:is-list-header`, `text:restart-numbering` and `text:start-value` of a `text:h` are what the heading says of itself. If they are lost, all numbers after it are others.
 - **Within recorded deletions** a list of contents has no place: `text:deletion` holds paragraphs, so of a list that was taken out only the title's words are there.
 
+**Numbers of captions** (2026-12-30, [258-APP-0372](../issues-done/258-APP-0372-captions-with-numbers.done)):
+
+- **Rare in this sample:** 1 of 362 files has a `text:sequence`, in a frame around the picture and its caption. That is how LibreOffice puts a caption to a picture.
+- **The number is in the file, and the count is only said** (`text:formula="ooow:Figure+1"`, part 3, 7.4.13). The prefix `ooow` has to be declared. The names of all series stand in `text:sequence-decls` before the text; what refers to a number names it by its `text:ref-name`.
+- **LibreOffice 24.2.7 does not count when it opens a file.** After "Update all" over UNO it counts as `write` does: 121 files of dice, `.odt` and `.docx`, in which each of 134 numbers had been made 17, gave the same numbers but for four. Those stood in the title of a list of contents, which that command replaces by the one of
+  the list's template (above).
+- **A frame needs its size there.** One file of dice, a table with a picture at the left and one at the right edge in one cell and both without `svg:width` and `svg:height` (the pictures were not to be found), LibreOffice never finished laying out. With sizes it opens at once. `write` has the size of every picture that is there.
+
 ## Pandoc
 
 - It reads `☐ ` and `☒ ` at an item's beginning as boxes, and writes them so, but not `☑ `.

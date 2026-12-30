@@ -1,6 +1,6 @@
 //! A `.docx` file's text read (258-APP-0342). What a document here has no place for is kept as the file has it, or is told of
 //! the block it stands in: that block stays as it is while nobody changes it.
-use super::contents;
+use super::{captions, contents};
 use super::fields::{stretch, Fields, Place};
 use super::package::{Stretches, PARTS};
 use super::styles::{inside, Dress, Words};
@@ -10,6 +10,7 @@ use crate::changes::{hand, Changes};
 use crate::comments::COMMENT;
 use crate::doc::*;
 use crate::ends::ENDS;
+use crate::office::captions::{differing, lacking, taken, Series, OTHERS};
 use crate::office::xml::{children, find, first, past};
 use crate::office::{beginning, boxed, ending, narrowed, spaced, without};
 use crate::paper::Paper;
@@ -35,12 +36,28 @@ const SHORT: usize = 60;
 const NEAR: i32 = 30;
 
 /// The document in the parts of a package: its text, its footnotes and its endnotes, its heads and its feet, one after another.
-pub fn parsed(content: String, parts: &Stretches, around: &Around) -> Result<Document, &'static str> {
+pub fn parsed(mut content: String, parts: &Stretches, around: &Around) -> Result<Document, &'static str> {
+    let numbers = if around.series.is_some() { Vec::new() } else { captions::there(&content, parts[0].clone()) };
+    let mut series = around.series.clone().unwrap_or_else(|| if numbers.is_empty() { Series::new() } else { taken(&numbers, parts[1..].iter().flat_map(|part| captions::there(&content, part.clone())).collect::<Vec<_>>().iter()) });
+    loop {
+        let mut document = counting(content, parts, around, &series)?;
+        // One that is in something kept is not counted with the others: then all of them stay as they are.
+        if series.is_empty() || numbers.is_empty() || !lacking(&document, &numbers, &mut series) {
+            crate::series::renumbered(&mut document);
+            let others = differing(&document.source.text, numbers, &series);
+            if others > 0 { document.source.beside.push((OTHERS.into(), others)); }
+            return Ok(document);
+        }
+        content = core::mem::take(&mut document.source.text);
+    }
+}
+// The same with the series that are counted.
+fn counting(content: String, parts: &Stretches, around: &Around, series: &Series) -> Result<Document, &'static str> {
     let mut reader = Reader {
         xml: Xml::within(content.as_bytes(), parts[0].start, parts[0].end), text: &content, around, part: 0, end: parts[0].end, damaged: 0, document: Document::default(), within: Vec::new(), rich: Rich::default(),
         fields: fields::find(&content, parts[0].clone()), numbers: around.numbers.clone(), lists: Vec::new(), dresses: BTreeMap::new(), looks: BTreeMap::new(), linked: Vec::new(), notes: Vec::new(), changes: Changes::default(),
         page: None, code: false, coded: false, sign: None, fragile: Vec::new(), odd: 0, strange: false, floats: 0, spaces: false, waiting: Vec::new(), codes: false, listing: None, there: [noted(&content, parts[1].clone()), noted(&content, parts[2].clone())], met: BTreeSet::new(),
-        columns: section::columns(&content[parts[0].clone()]),
+        columns: section::columns(&content[parts[0].clone()]), series,
     };
     reader.codes = reader.fields.all.values().any(|field| field.name().eq_ignore_ascii_case("TC"));
     reader.whole()?;
@@ -81,6 +98,8 @@ struct Open { list: Id, item: Id, number: u32, level: usize, left: i32, next: Op
 
 struct Reader<'a> {
     xml: Xml<'a>,
+    /// The series of captions whose numbers are counted.
+    series: &'a Series,
     text: &'a str,
     around: &'a Around,
     /// The part that is being read, and where it ends.
@@ -773,7 +792,13 @@ impl<'a> Reader<'a> {
             b"w:fldSimple" if fields::count(&owned(&tag, "instr")).is_some() => {
                 let count = fields::count(&owned(&tag, "instr")).unwrap_or(Count::Page);
                 let bytes = self.skip(tag)?;
-                self.count(count, &self.text[bytes], "", pen);
+                self.count(Thing::Count(count), &self.text[bytes], "", pen);
+                return Ok(());
+            }
+            b"w:fldSimple" if !tag.empty && self.nth(&owned(&tag, "instr")).is_some() => {
+                let Some(nth) = self.nth(&owned(&tag, "instr")) else { return Ok(()) };
+                let bytes = self.skip(tag)?;
+                self.count(nth, &self.text[bytes], "", pen);
                 return Ok(());
             }
             b"w:proofErr" => { self.skip(tag)?; return Ok(()); }
@@ -967,7 +992,12 @@ impl<'a> Reader<'a> {
             (Some(gives), _) if field.given() && (field.rich || !field.whole()) => { let file = stretch(self.text, &begins, &gives); self.object("field", String::new(), &file, Stands::Mark, pen); Ok(Some(gives)) }
             (gives, Some(ends)) if field.whole() && fields::count(&field.says).is_some() => {
                 let count = fields::count(&field.says).unwrap_or(Count::Page);
-                self.count(count, gives.map_or("", |gives| &self.text[gives.at.end..ends.at.start]), &self.text[begins.face.clone()], pen);
+                self.count(Thing::Count(count), gives.map_or("", |gives| &self.text[gives.at.end..ends.at.start]), &self.text[begins.face.clone()], pen);
+                Ok(Some(ends))
+            }
+            (Some(gives), Some(ends)) if field.whole() && self.nth(&field.says).is_some() => {
+                let Some(nth) = self.nth(&field.says) else { return Ok(None) };
+                self.count(nth, &self.text[gives.at.end..ends.at.start], &self.text[begins.face.clone()], pen);
                 Ok(Some(ends))
             }
             (gives, Some(ends)) if field.whole() => {
@@ -981,11 +1011,13 @@ impl<'a> Reader<'a> {
         }
     }
 
-    // The number of the page, or how many there are: it looks as what the field gives does, or as the field does.
-    fn count(&mut self, count: Count, given: &'a str, own: &str, pen: &Pen) {
+    // The number that a field gives, if its series is counted.
+    fn nth(&self, says: &str) -> Option<Thing> { captions::series(says).filter(|(name, usual)| *usual && self.part == 0 && self.series.contains(&name.to_lowercase())).map(|(of, _)| Thing::Nth { of, is: 0 }) }
+    // The number of the page, or how many there are, or that of a caption: it looks as what the field gives does, or as the field does.
+    fn count(&mut self, count: Thing, given: &'a str, own: &str, pen: &Pen) {
         let face = find(given, "w:r").map(|run| find(&given[run.whole.clone()], "w:rPr").map_or("", |face| &given[run.whole.start..][face.inside]));
         let (look, _) = self.looked(face.unwrap_or(own), pen);
-        let object = self.document.thing(Thing::Count(count));
+        let object = self.document.thing(count);
         self.push(OBJECT.encode_utf8(&mut [0; 4]), Look { object, ..look });
     }
 
