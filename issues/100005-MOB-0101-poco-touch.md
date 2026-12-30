@@ -1,0 +1,29 @@
+# 100005-MOB-0101 — First-open program list and touch keys on the POCO C40
+
+**Type:** integration · **Owner:** MOB · **Priority:** P1 · **Status:** in progress · **Blocked by:** APP review for landing · **Roadmap:** H / 100005 · **Constitution:** MC-3.1, MC-12.1, MC-12.3
+
+## Problem
+
+The maintainer requested the web preview's menu and keyboard on the physical
+phone. SD56 suspends program inspection while Programs is open. The first
+tap can therefore leave the user looking at a placeholder indefinitely.
+
+## Plan
+
+Use the actual slot's program inventory for menu hints, keep loader checks
+on launch, share geometry between touch and drawing, and retain the
+confirmed A155 fallback. Test the mainline and handset branches separately.
+
+## Acceptance criteria
+
+- [ ] Test all four layers in both orientations, including cancellation,
+  arrows, Esc, Tab, hold, resizing and hiding.
+- [ ] Verify the input catalogue against the delivered slot and observe the
+  first program list on the phone. No change to launch authority.
+- [ ] Confirm the new slot through Effector and check readback of A155.
+- [ ] Check first open and typing on glass. Request APP review before landing.
+
+## Related
+
+[Phone preview](100005-MOB-0100-phone-release.md), [card recovery](100005-MOB-0079-poco-card-recovery.md),
+[APP review](requests-APP.md).

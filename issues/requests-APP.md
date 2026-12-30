@@ -575,3 +575,10 @@ the warning and countdown placement on the compact desktop when a live
 source becomes available. Show low (10%), very low (5%) and a cancellable
 shutdown countdown (3%). Clear it on power, recovery or unknown status.
 Preserve the camera cutout and compositor marks. No shutdown authority in wm.
+
+## 2026-12-31 — MOB, native launcher and touch keys
+
+Please review [100005-MOB-0101](100005-MOB-0101-poco-touch.md), prepared on
+a separate branch at the maintainer's request. Check the intersection of
+the keyboard and window damage, focus, menu navigation, and opt-in image
+hints. SD56 slot and pin checks are for the test handset only.
