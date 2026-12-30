@@ -19,7 +19,7 @@ KRN agreed on 2026-12-30 to the interface before `accel.wit`, to the pool of 0x1
 - **Copied once, then checked:** the weights go into the service's own memory and the job is built from that copy; the input goes straight into the pool, and nothing about it is checked but its length. A client that writes its memory meanwhile changes nothing the service relies on. One that takes it back leaves the service reading zeros (000-KRN-0152).
 - **Laid out by size:** a job's coefficients, input and outputs lie one after another in the pool's 1 MiB. At each `load` the core is reset and gets page tables for that job: it reads the job's pages and writes its outputs' alone.
 - **A client that goes** without waiting for its run leaves nothing behind: the next call finds the run ended, or resets the core once its deadline has passed. Before, the service answered `busy` for ever, as only `wait` looked at the core.
-- First client: a test program that runs one layer through the interface and compares it with the CPU, in `nnd`'s place on the board.
+- First client: a test program, [`tests/npu_stub`](../tests/npu_stub/src/main.rs), in `nnd`'s place on the board (`data/link/nnd.elf`): three jobs of one to four layers compared with the CPU, eleven requests the service must refuse, a run nobody waits for, and the first job again after the service restarts.
 
 ## Acceptance criteria
 
