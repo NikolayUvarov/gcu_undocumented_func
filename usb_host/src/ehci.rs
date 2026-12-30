@@ -2,8 +2,9 @@
 // rate-matching hub of an EHCI controller, whose ports the chipset cannot hand to xHCI. Polled like xhci.rs: control
 // and bulk transfers through queue heads on the asynchronous schedule, interrupt IN endpoints through rings of
 // transfer descriptors on the periodic schedule, split transactions for full- and low-speed devices behind a
-// high-speed hub, isochronous IN streams of high-speed devices through rings of iTDs (a camera, 158, and a microphone beside it, 205-DRV-0170), and bulk IN
-// endpoints kept polled through rings of descriptors of a page each (bulk cameras, 205-DRV-0169). The bus
+// high-speed hub, isochronous IN streams of high-speed devices through rings of iTDs (a camera, 158, and a microphone
+// beside it, 205-DRV-0170), and bulk IN endpoints kept polled through rings of descriptors of a page each (bulk
+// cameras, 205-DRV-0169). The bus
 // (devices, hubs, interfaces) follows the xHCI one in main.rs. A full- or low-speed device on a root port is handed to
 // the companion controller by the port's owner bit, where the controller has one (100004-DRV-0067: the Allwinner
 // SoCs' OHCI, ohci.rs, which takes the tail of this controller's DMA region). tests/usb_ehci_host.rs runs this file
@@ -402,14 +403,14 @@ impl Ehci {
         barrier();
         let first = self.physical(td_at(tds[0]));
         self.dma.write32(at + 16, first);
-        let mut halted = 0;
         let done = wait_for(attempts, || {
             self.pump_polled(); // a camera's transfers do not wait for this one
-            if let Some(&td) = tds.iter().find(|&&td| self.token(td) & HALTED != 0) { halted = self.token(td); return true; }
-            tds.iter().all(|&td| self.token(td) & ACTIVE == 0) || self.unplugged()
+            tds.iter().any(|&td| self.token(td) & HALTED != 0) || tds.iter().all(|&td| self.token(td) & ACTIVE == 0) || self.unplugged()
         });
+        // In this order: once none is active, none halts any more, so a halt since the wait ended is not taken for the end.
         let ended = tds.iter().all(|&td| self.token(td) & ACTIVE == 0);
-        let code = if halted != 0 { Some(code_of(halted)) } else if ended { None } else if done { Some(GONE) } else { Some(0) };
+        let halted = tds.iter().map(|&td| self.token(td)).find(|token| token & HALTED != 0);
+        let code = match halted { Some(token) => Some(code_of(token)), None if ended => None, None if done => Some(GONE), None => Some(0) };
         self.last = code.unwrap_or(1);
         let residue = data.iter().map(|&td| (self.token(td) >> 16) & 0x7FFF).sum();
         if let Some(code) = code { self.reset(qh, tds, (code == STALL).then_some(0)); }

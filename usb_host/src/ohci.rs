@@ -722,7 +722,6 @@ impl Bus {
         mind::println!("[USB] OHCI {} DEVICE {} GONE", self.name, device.address);
     }
 
-    /// The ED of a device's endpoint.
     /// A polled endpoint of device `index` that failed is polled again for its next owner, the device's halt cleared first
     /// after a stall (000-DRV-0177): three packets lost to a neighbour's plug no longer end it until a replug.
     pub fn revive(&mut self, index: usize, address: u8) {
@@ -734,6 +733,7 @@ impl Bus {
         mind::println!("[USB] OHCI {} DEVICE {} ENDPOINT {:02X}: POLLED AGAIN FOR ITS NEXT OWNER AFTER COMPLETION {} ({}), {} TIMES SO FAR", self.name, self.address_of(index), address, code,
             if code == STALL { "ITS HALT CLEARED ON THE DEVICE" } else { "ITS TOGGLE KEPT" }, revivals);
     }
+    /// The ED of a device's endpoint.
     pub fn pipe_of(&self, index: usize, address: u8) -> Option<usize> {
         let device = self.devices[index]?;
         device.pipes[..device.pipe_count].iter().find(|p| p.0 == address).map(|p| p.1)
