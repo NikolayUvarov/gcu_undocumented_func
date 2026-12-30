@@ -374,7 +374,8 @@ fn gauge_uses_two_smbus_words_and_recovers_after_a_nack() {
     let mut trace = GaugeTrace { commands: Vec::new(), model: DwModel::new() };
     let chip = |charge| Box::new(GaugeChip { reply: VecDeque::new(), charge });
     trace.model.attach(0x55, chip(Some(69)));
-    let mut bus = DwI2c::start(trace, 19_200_000, 100_000).unwrap();
+    let mut bus = DwI2c::start_gauge(trace).unwrap();
+    assert_eq!((bus.timing.hcnt, bus.timing.lcnt), (0x60, 0x70));
     let mut reader = gauge::Gauge::default();
     assert_eq!(reader.poll(&mut bus, 0).unwrap().percent, 69);
     assert_eq!(bus.bus.commands, [0x04, 0x500, 0x300, 0x1c, 0x500, 0x300]);

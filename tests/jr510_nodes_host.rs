@@ -504,7 +504,7 @@ fn gauge_tree(root: &str, count: usize, status: &str, speed: u32, line: u32) -> 
         .prop("interrupt-controller", &[]).cells("#interrupt-cells", &[3]).cells("phandle", &[1])
         .cells("reg", &[0,0x30800000,0,0x10000, 0,0x30840000,0,0x100000]).end();
     for _ in 0..count {
-        w.begin("i2c@30706000").text("compatible", "jlq,jr510-i2c6").text("status", status)
+        w.begin("i2c@30706000").text("compatible", "jlq,jr510-i2c6").text("status", status).prop("mind,clock-ready", &[])
             .cells("reg", &[0,0x30706000,0,0x1000]).cells("interrupts", &[0,line,4]).cells("clock-frequency", &[speed]).end();
     }
     w.end(); w.finish()
@@ -561,4 +561,13 @@ fn gauge_rejects_a_shared_page_shared_irq_and_incomplete_platform_table() {
     let mut table = gauge_table(&t);
     for _ in 0..abi::PLATFORM_NODES_MAX { table.add(b"other", 0, &[(0x30707000, 4)], &[]); }
     assert!(gauge::discover(&t, table.as_bytes()).is_err());
+}
+
+#[test]
+fn gauge_requires_the_loader_clock_witness() {
+    let mut blob = gauge_tree(ROOT, 1, "okay", 100_000, 54);
+    let start = blob.windows(16).position(|s| s == b"mind,clock-ready").unwrap();
+    blob[start] = b'x';
+    let t = fdt::Tree::open(&blob).unwrap();
+    assert!(gauge::discover(&t, gauge_table(&t).as_bytes()).is_err());
 }

@@ -17133,6 +17133,53 @@ def updater_suite(args, updater_elf):
             vm.close()
             (Path(tempfile.gettempdir()) / f"mind-core-updater-silent-{args.cpus}cpu.log").write_text(vm.log)
     print("PASS: updater: a policy broker that never answers keeps neither the updater nor the shell from starting", flush=True)
+    restart_while_writing(args, updater_elf, policy)
+
+
+def restart_while_writing(args, updater_elf, policy):
+    """100005-KRN-0459: a program writes and closes files without a pause while the machine restarts, by the shell's
+    `reboot`, then by init for the updater's stand-in. Before vfs_server stops, init has it write its volumes and take no
+    more changes, so the volume is clean, and every file but the one being written is whole."""
+    if not args.writes_elf:
+        print("SKIP: updater: a restart while a program writes (100005-KRN-0459): no tests/writes_stub build", flush=True)
+        return
+    with tempfile.TemporaryDirectory(prefix="smoke-writes-", dir=ROOT / IMAGE) as temp:
+        image, start, fs_sectors = raw_fat_image(Path(temp), {"updater.elf": updater_elf, "writes.elf": args.writes_elf}, extra={"netpolicy.txt": policy})
+        told = []
+        for way, restart in (("shell", "reboot"), ("init", "mkdir data/reboot")):
+            vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, extra=["-nic", "none"])
+            try:
+                vm.service_logs("updater", "[UPDATER-STUB] FIRMWARE")
+                require(vm.command(f"mkdir data/{way}"), "OK")
+                require(vm.command(f"run writes data/{way}/x.bin &"), "NAME=writes")
+                deadline = time.monotonic() + 60
+                while "16 FILES" not in vm.command(f"ls data/{way}"):
+                    assert time.monotonic() < deadline, vm.log[-3000:]
+                vm.send(restart + "\n")
+                vm.process.wait(timeout=90)
+                vm.collect()
+                assert "PANIC" not in vm.log, vm.log[-2000:]
+            finally:
+                vm.close()
+                (Path(tempfile.gettempdir()) / f"mind-core-updater-writes-{way}-{args.cpus}cpu.log").write_text(vm.log)
+            fsck_volume(image, start, fs_sectors)
+            out = Path(temp) / way
+            out.mkdir()
+            subprocess.run(["mcopy", "-n", "-i", f"{image}@@{start * 512}", f"::/data/{way}/*", str(out)], env=MTOOLS_ENV, check=True, capture_output=True)
+            whole, cut = {}, []
+            for slot in range(16):
+                data = (out / f"{slot}.bin").read_bytes()
+                n, length = struct.unpack("<II", data[:8]) if len(data) >= 8 else (None, None)
+                if n is not None and n % 16 == slot and length == len(data) == 1024 + n * 7919 % (39 << 10) and data[8:] == bytes((i * 31 + n) % 251 for i in range(8, length)):
+                    whole[slot] = n
+                else:
+                    cut.append((slot, n, length, len(data)))
+            newest = max(whole.values())
+            assert len(cut) <= 1 and all(slot == (newest + 1) % 16 for slot, *_ in cut), (way, cut, whole)
+            assert min(whole.values()) >= newest - 15, (way, whole)
+            told.append(f"by {'the shell' if way == 'shell' else 'init'}: {len(whole)} of 16 files whole up to number {newest}{', the one being written cut short' if cut else ''}")
+    print(f"PASS: updater: a restart while a program writes without a pause (100005-KRN-0459), the volume clean after each: {'; '.join(told)}; "
+          "a program is refused the closing of the volumes", flush=True)
 
 
 def updater_parser_check(vm, https):
@@ -37442,6 +37489,7 @@ def main():
     parser.add_argument("--block-elf", help="test-only ELF built from tests/block_app.rs (stands in for vfs_server)")
     parser.add_argument("--updater-elf", help="test-only ELF built from tests/updater_stub (stands in for the updater, 351-KRN-0022)")
     parser.add_argument("--storewrite-elf", help="test-only ELF built from tests/storewrite_stub (a write through a read-only store scope in the shell suite, 311-APP-0121); found where the fixture scripts put it")
+    parser.add_argument("--writes-elf", help="test-only ELF built from tests/writes_stub (files written without a pause while the machine restarts, in the updater suite, 100005-KRN-0459); found by itself where the fixture scripts build it")
     parser.add_argument("--clip-elf", help="test-only ELF built from tests/clip_stub (the clipboard from a program in front and behind in the tools suite, 000-APP-0032); found where the fixture scripts put it")
     parser.add_argument("--nvme-probe-elf", help="test-only nvme built with write-probe (the nvme2 suite, 213-DRV-0060); found where the fixture scripts put it")
     parser.add_argument("--nvme-word-elf", help="test-only nvme built with write-probe and read-only-word (the nvme2 suite, 205-DRV-0137); found where the fixture scripts put it")
@@ -37496,7 +37544,7 @@ def main():
         Path(os.environ.get("MIND_TEST_OUT", tempfile.gettempdir())) / "mind-gateway-target/x86_64-unknown-none/release/gateway_stub"
     args.gateway_elf = args.gateway_elf or (str(gateway) if gateway.exists() else None)
     # The shell suite's console programs (000-APP-0126, 311-APP-0121): aarch64 beside the image, x86 in MIND_TEST_OUT.
-    for name in ("secret", "storewrite", "clip", "updread", "latewin"):
+    for name in ("secret", "storewrite", "clip", "updread", "latewin", "writes"):
         built = ROOT / IMAGE / f"fixture-{name}.elf" if args.arch == "aarch64" else \
             Path(os.environ.get("MIND_TEST_OUT", tempfile.gettempdir())) / f"mind-{name}-target/x86_64-unknown-none/release/{name}_stub"
         setattr(args, f"{name}_elf", getattr(args, f"{name}_elf") or (str(built) if built.exists() else None))

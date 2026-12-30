@@ -1,6 +1,6 @@
 # 100005-MOB-0099 — Shut the POCO C40 down cleanly on low charge
 
-**Type:** phone power · **Owner:** MOB · **Priority:** P1 · **Status:** in progress · **Blocked by:** [KRN-0408](100005-KRN-0408-the-pocos-fuel-gauge-in-init.md), [PRT](requests-PRT.md#poco-c40-battery-status), [KRN](requests-KRN.md#poco-c40-low-charge), [UPD](requests-UPD.md#poco-c40-low-charge), [APP](requests-APP.md#poco-c40-low-charge) for live use · **Roadmap:** H / 100002, 100005 · **Constitution:** MC-3.1, MC-3.3, MC-3.8, MC-12.1, MC-12.3
+**Type:** phone power · **Owner:** MOB · **Priority:** P1 · **Status:** in progress · **Blocked by:** paired loader, handset and APP review · **Roadmap:** H / 100002, 100005 · **Constitution:** MC-3.1, MC-3.3, MC-3.8, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -15,14 +15,13 @@ Use a board-specific, testable decision on fresh charge and power source.
 Start with warnings at 10% and 5%, then a 30 s grace period at or below
 3% after two independent readings. These are bench choices. Require
 ongoing measurements, cancel on power or loss of evidence and recheck at
-the point of shutdown. Coordinate an exclusive normal shutdown with
-init and the updater. Keep the gauge reader unprivileged.
+the point of shutdown. Use the final volume settle in init before stopping the file service. Keep the gauge reader unprivileged.
 
 ## Acceptance criteria
 
 - Missing or stale data, one bad reading, power connection or recovery
   above 3% cannot trigger a shutdown. Repeated queries never count as
-  readings. A pending update cannot be interrupted during a write.
+  readings. Settle in-flight writes before stopping the file service. An incomplete inactive slot must not be selected.
 - Show warnings and the remaining time. The policy works without wm
   and with the display asleep. Use the normal sync and PMIC sequence.
 - Test the sequence with synthetic samples, then on the enrolled phone
@@ -39,6 +38,14 @@ init and the updater. Keep the gauge reader unprivileged.
 The [host decision and tests](../docs/boards/poco-c40-gauge.md#low-charge-on-the-running-phone-2026-12-30)
 are on `43cc8f56a`. Eight new decision cases and 35 reader, controller
 and discovery checks passed. The KRN, PRT, UPD and APP requests were
-announced in `14703ed3e` on internal-dev-messages. The implementation
-has no live inputs, GUI, updater exclusion or shutdown capability yet.
-The installed B151 and pending A152 have no automatic low-charge shutdown.
+announced in `14703ed3e` on internal-dev-messages. That first model did not run on the phone.
+Installed A152 and fallback B151 have no automatic low-charge shutdown.
+
+## Runtime candidate, 2026-12-30
+
+KRN, PRT and UPD delegated the integration in 75e319fd2. The supervisor
+is a separate process. Only its badge and current PID may request the
+low-charge path. Init checks a live reading and the source again before
+PMIC preparation. Unknown supply with valid charge still counts.
+The decision runs without wm. Check the visible warnings, cable
+transitions, failed reads and storage on the handset before closure.

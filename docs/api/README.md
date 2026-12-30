@@ -12,6 +12,19 @@ Programs reach MIND Core through three layers:
 
 An application normally uses only `libmind` and the service clients; the raw ABI matters for other languages and for the kernel's tests.
 
+## Phone power on frost
+
+Rebuild the service set together. The call ABI stays unchanged.
+[Battery 1.1](../../idl/battery.wit) adds `sample` with an uptime
+stamp, percent, millivolts, supply and filling. A poll failure
+invalidates it. `status` returns `sample-only` on frost. The reader
+has only I2C6 and a read-only grant for cable presence.
+[Init 1.18](../../idl/init.wit) reserves 96 entries for the service
+lists, adds the shell's power-off path and accepts `power-off-low-charge`
+only from the supervised second battery instance. Init reads the charge
+and supply again before [PMIC 1.2](../../idl/pmic.wit) preparation.
+See the [board evidence](../boards/poco-c40-gauge.md).
+
 ## Calling convention
 
 - Every task has a **mailbox** page (`SyscallMailbox` in `common/abi.rs`): `syscall_num`, `arg1`, `arg2`, `result`, `msg[4]`. The kernel enters the program at `_start(info, mailbox)` (System V calling convention: `rdi` = the read-only **info page** with `BootInfo` and the program arguments at `ARGS_OFFSET`, `rsi` = the mailbox; the info page is the page just below the mailbox).

@@ -184,3 +184,5 @@
 		status = "disabled";
 	};
 };
+
+#include "../../../board/jlq/jr510/gauge.dtsi"

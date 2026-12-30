@@ -8,12 +8,13 @@ const STALE_MS: u64 = 10_000;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Reading {
     pub percent: u8,
+    pub millivolts: u16,
     pub sampled_ms: u64,
 }
 
 impl Reading {
     pub fn fresh(self, now_ms: u64) -> Option<Self> {
-        (now_ms.checked_sub(self.sampled_ms)? < STALE_MS).then_some(self)
+        (self.percent <= 100 && (2000..=5000).contains(&self.millivolts) && now_ms.checked_sub(self.sampled_ms)? < STALE_MS).then_some(self)
     }
 }
 
@@ -44,7 +45,8 @@ impl Gauge {
         self.invalidate();
         let mut bytes = [0; 2];
         bus.transfer(ADDRESS, &[0x04], &mut bytes).ok()?;
-        if !(2000..=5000).contains(&u16::from_le_bytes(bytes)) {
+        let millivolts = u16::from_le_bytes(bytes);
+        if !(2000..=5000).contains(&millivolts) {
             return None;
         }
         bus.transfer(ADDRESS, &[0x1c], &mut bytes).ok()?;
@@ -54,6 +56,7 @@ impl Gauge {
         }
         self.cached = Some(Reading {
             percent: level as u8,
+            millivolts,
             sampled_ms: now_ms,
         });
         self.cached

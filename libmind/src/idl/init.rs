@@ -16,7 +16,7 @@ use super::codec::{self, List, Reader, Text, Wire, Writer};
 use super::wire::{self, Call, Reject};
 
 pub const PACKAGE: &str = "mind:init";
-pub const VERSION: (u8, u8, u8) = (1, 17, 0);
+pub const VERSION: (u8, u8, u8) = (1, 18, 0);
 const MAJOR: usize = 1;
 
 /// Why a lifecycle request failed: no such service or task, it already runs or does not, it may not be stopped, its
@@ -205,7 +205,7 @@ pub fn run(endpoint: Endpoint, name: &str) -> Result<u64> {
 /// The boot services and their further instances in boot order (1.1; up to 32 since issue 205, 64 since 1.2: a
 /// third VirtIO disk made 33, 251-KRN-0031; 80 since 1.16: handoff 45's 58 images and 7 instances made 65,
 /// 100004-KRN-0315).
-pub fn list(endpoint: Endpoint) -> Result<core::result::Result<List<Service, 80>, Error>> {
+pub fn list(endpoint: Endpoint) -> Result<core::result::Result<List<Service, 96>, Error>> {
     let mut buffer = wire::Wiped(Pages::new(8192).ok_or(SysError::NoMemory)?);
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
@@ -213,9 +213,9 @@ pub fn list(endpoint: Endpoint) -> Result<core::result::Result<List<Service, 80>
     };
     let reply = wire::call_buffer(endpoint, 2 | MAJOR << 8, &buffer, length)?;
     if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
-    let length = wire::buffer_reply(&reply, 5362, false, false)?;
+    let length = wire::buffer_reply(&reply, 6434, false, false)?;
     let length = length.ok_or(SysError::Invalid)?;
-    Ok(Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <List<Service, 80> as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? }))
+    Ok(Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <List<Service, 96> as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? }))
 }
 
 /// Stops a running service; init does not restart it until it is started again, and its clients' calls fail with
@@ -348,7 +348,7 @@ pub fn link_console(endpoint: Endpoint) -> Result<core::result::Result<bool, Err
 }
 
 /// Up to 80 since 1.16, as `list` (100004-KRN-0315).
-pub fn boot_plan(endpoint: Endpoint) -> Result<core::result::Result<List<Planned, 80>, Error>> {
+pub fn boot_plan(endpoint: Endpoint) -> Result<core::result::Result<List<Planned, 96>, Error>> {
     let mut buffer = wire::Wiped(Pages::new(8192).ok_or(SysError::NoMemory)?);
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
@@ -356,9 +356,9 @@ pub fn boot_plan(endpoint: Endpoint) -> Result<core::result::Result<List<Planned
     };
     let reply = wire::call_buffer(endpoint, 12 | MAJOR << 8, &buffer, length)?;
     if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
-    let length = wire::buffer_reply(&reply, 5842, false, false)?;
+    let length = wire::buffer_reply(&reply, 7010, false, false)?;
     let length = length.ok_or(SysError::Invalid)?;
-    Ok(Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <List<Planned, 80> as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? }))
+    Ok(Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <List<Planned, 96> as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? }))
 }
 
 pub fn configuration(endpoint: Endpoint) -> Result<core::result::Result<Configuration, Error>> {
@@ -445,6 +445,15 @@ pub fn power_off(endpoint: Endpoint, force: bool) -> Result<core::result::Result
     Ok(Ok(()))
 }
 
+/// Only the low-charge supervisor may request this. Init independently checks the sample and supply.
+pub fn power_off_low_charge(endpoint: Endpoint, sampled_ms: u64) -> Result<core::result::Result<(), Error>> {
+    let words = [19 | MAJOR << 8, ((sampled_ms) as usize) << 0];
+    let reply = wire::call(endpoint, words, None)?;
+    if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
+    wire::check_reply(&reply, [0, 0], false)?;
+    Ok(Ok(()))
+}
+
 /// A request to the `init` interface that passed the receiver's schema check.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Request {
@@ -466,6 +475,7 @@ pub enum Request {
     LastFault,
     LastRun,
     PowerOff { force: bool },
+    PowerOffLowCharge { sampled_ms: u64 },
 }
 
 /// Checks a received message against the schema (MC-2.4): method, major version, unused bits, capability kind, and
@@ -485,7 +495,7 @@ pub fn decode(request: &Received, cap: usize) -> core::result::Result<(Request, 
         }
         2 => {
             let mut copy = [0u8; 1];
-            let (call, length) = wire::take_buffer(request, cap, 5362, &mut copy)?;
+            let (call, length) = wire::take_buffer(request, cap, 6434, &mut copy)?;
             let mut r = Reader::new(&copy[..length]);
             if !r.done() { return Err(Reject::Invalid); }
             Ok((Request::List, call))
@@ -553,7 +563,7 @@ pub fn decode(request: &Received, cap: usize) -> core::result::Result<(Request, 
         }
         12 => {
             let mut copy = [0u8; 1];
-            let (call, length) = wire::take_buffer(request, cap, 5842, &mut copy)?;
+            let (call, length) = wire::take_buffer(request, cap, 7010, &mut copy)?;
             let mut r = Reader::new(&copy[..length]);
             if !r.done() { return Err(Reject::Invalid); }
             Ok((Request::BootPlan, call))
@@ -593,6 +603,10 @@ pub fn decode(request: &Received, cap: usize) -> core::result::Result<(Request, 
             wire::body(request, cap, [0x10000, 0x0], CAP_KIND_NONE, false)?;
             Ok((Request::PowerOff { force: wire::field(&words, 0, 16, 1) != 0 }, Call::words(request, cap)))
         }
+        19 => {
+            wire::body(request, cap, [0x0, 0xffffffffffffffff], CAP_KIND_NONE, false)?;
+            Ok((Request::PowerOffLowCharge { sampled_ms: wire::field(&words, 1, 0, 64) as u64 }, Call::words(request, cap)))
+        }
         _ => { wire::discard(request, cap); Err(Reject::Invalid) }
     }
 }
@@ -603,7 +617,7 @@ pub fn reply_run(call: Call, value: Result<u64>) -> Result<()> {
 }
 pub fn reply_list(call: Call, value: core::result::Result<&[Service], Error>) -> Result<()> {
     let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
-    wire::reply_buffer(call, |w| codec::encode_slice::<Service, 80>(value, w))
+    wire::reply_buffer(call, |w| codec::encode_slice::<Service, 96>(value, w))
 }
 pub fn reply_stop(call: Call, value: core::result::Result<(), Error>) -> Result<()> {
     let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
@@ -643,7 +657,7 @@ pub fn reply_link_console(call: Call, value: core::result::Result<bool, Error>) 
 }
 pub fn reply_boot_plan(call: Call, value: core::result::Result<&[Planned], Error>) -> Result<()> {
     let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
-    wire::reply_buffer(call, |w| codec::encode_slice::<Planned, 80>(value, w))
+    wire::reply_buffer(call, |w| codec::encode_slice::<Planned, 96>(value, w))
 }
 pub fn reply_configuration(call: Call, value: core::result::Result<Configuration, Error>) -> Result<()> {
     let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
@@ -666,6 +680,10 @@ pub fn reply_last_run(call: Call, value: core::result::Result<&Unfinished, Error
     wire::reply_buffer(call, |w| value.encode(w))
 }
 pub fn reply_power_off(call: Call, value: core::result::Result<(), Error>) -> Result<()> {
+    let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
+    wire::finish(call, [0, 0])
+}
+pub fn reply_power_off_low_charge(call: Call, value: core::result::Result<(), Error>) -> Result<()> {
     let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
     wire::finish(call, [0, 0])
 }

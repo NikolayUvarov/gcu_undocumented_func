@@ -82,6 +82,13 @@ pub fn battery(out: &mut Console) {
     }
     let s = match mind::idl::battery::status(Endpoint(mind::abi::SLOT_BATTERY)) {
         Ok(Ok(s)) => s,
+        Ok(Err(mind::idl::battery::Error::SampleOnly)) => {
+            match mind::idl::battery::sample(Endpoint(mind::abi::SLOT_BATTERY)) {
+                Ok(Ok(s)) => { let _ = writeln!(out, "BATTERY: {}% {} MV, SUPPLY {:?}, CHARGING {:?}", s.percent, s.millivolts, s.supply, s.filling); }
+                _ => { let _ = writeln!(out, "BATTERY READING UNAVAILABLE"); }
+            }
+            return;
+        }
         Ok(Err(mind::idl::battery::Error::NoBattery)) => { let _ = writeln!(out, "NO BATTERY: NONE ANSWERS ON THE SMBUS"); return; }
         Ok(Err(mind::idl::battery::Error::Unavailable)) => { let _ = writeln!(out, "BATTERY UNAVAILABLE: THE EMBEDDED CONTROLLER DID NOT ANSWER THE LAST READING"); return; }
         Err(_) => { let _ = writeln!(out, "THE BATTERY SERVICE DOES NOT ANSWER"); return; }

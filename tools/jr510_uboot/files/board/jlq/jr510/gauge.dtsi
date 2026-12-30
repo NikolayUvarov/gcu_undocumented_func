@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: (GPL-2.0 OR MIT)
-// The paired loader must leave the bus disabled until its clock owner is available.
+// The loader enables the bus only after both clock readbacks.
 / {
 	i2c@30706000 {
 		compatible = "jlq,jr510-i2c6";

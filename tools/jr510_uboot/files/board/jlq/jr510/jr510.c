@@ -493,6 +493,8 @@ static void short_name(char *out, const char *name)
 	out[n] = 0;
 }
 
+#include "gauge_clock.h"
+
 #ifndef CONFIG_MMC_WRITE
 void mind_touch_fixup(void *blob);
 #endif
@@ -894,6 +896,8 @@ int ft_board_setup(void *blob, struct bd_info *bd)
 	}
 #ifndef CONFIG_MMC_WRITE
 	mind_touch_fixup(blob);
+	if (!mind_gauge_fixup(blob))
+		printf("MIND: I2C6 unavailable, no battery reader\n");
 #endif
 	if (!IS_ENABLED(CONFIG_MIND_SD_RADIO_FILES) && modem_phase != WCN_OFF) {
 		bool ready = from_dtb && !kept_bad && !reservation_error && mind_wcn_unused() &&

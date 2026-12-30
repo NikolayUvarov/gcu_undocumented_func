@@ -475,3 +475,31 @@ fn unknown_regulator_or_read_failure_retires_the_probe() {
         assert_eq!(p.sample(28000, |_| panic!()), None);
     }
 }
+
+#[test]
+fn supply_has_one_read_and_no_writes() {
+    use jr510_pmic::*;
+    for a in 0..=u16::MAX {
+        assert_eq!(may_read(BADGE_SUPPLY, 0, a), a == PON_RT);
+        assert!(!may_read(BADGE_SUPPLY, 1, a));
+        assert!(!may_write(BADGE_SUPPLY, 0, a, 0));
+    }
+    assert_eq!(cable(0xff), None);
+    assert_eq!(cable(0), Some(false));
+    assert_eq!(cable(3), Some(false));
+    assert_eq!(cable(4), Some(true));
+    assert_eq!(cable(5), Some(true));
+}
+
+#[test]
+fn init_rechecks_charge_age_order_and_cable_before_preparing_shutdown() {
+    use power::critical;
+    assert!(critical(40000, 35000, 40000, 3, 3450, false));
+    assert!(critical(40000, 40000, 40000, 0, 3450, false));
+    assert!(!critical(40000, 35000, 40000, 1, 3450, true));
+    assert!(!critical(40000, 35000, 40000, 4, 3450, false));
+    assert!(!critical(40000, 35000, 40000, 1, 0, false));
+    assert!(!critical(40000, 30000, 40000, 1, 3450, false));
+    assert!(!critical(40000, 40000, 35000, 1, 3450, false));
+    assert!(!critical(40000, 35000, 40001, 1, 3450, false));
+}
