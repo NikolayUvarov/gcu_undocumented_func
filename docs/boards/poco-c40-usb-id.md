@@ -83,3 +83,85 @@ yet been verified.
 3. Film one continuous 60-s countdown. Record an empty port, the passive adapter alone in each orientation, then adapter with mouse in each orientation. Return to empty between attachments. Keep each settled condition for at least five complete samples. Retain the timestamps, ID with pull-up, bias removed and pull-up restored, PON and charger registers 08 and 0A. No charger, powered hub or PC cable during this comparison.
 4. Flag a candidate signal only if both biased readings stay high when empty, both stay low with the adapter in either orientation, and removal restores high. A change confined to the unbiased sample, a constant high, or a transient is inconclusive. Repeat a positive result in an independent run. If no stable transition exists, verify the board's CC-to-ID circuit or another hardware role indication before considering host power.
 5. Physical host validation remains separate. Check direct keyboard and mouse, both through a hub, detach and recovery to USB networking. [MOB-0044](../../issues/100005-MOB-0044-poco-c40-usb-host-variants.md) recorded a high-speed hub with failed child transfers. [KRN-0406](../../issues/100005-KRN-0406-init-changes-the-pocos-usb-role-live.md) covers controller ownership and live role changes. No host or hot-plug test was performed in this review.
+
+## Passive observation from MIND, 2026-12-26
+
+A separate build of the touch driver with `MIND_POCO_USB_ID=gpio61`
+can observe a transition without changing the loader or USB ownership.
+This is optional and absent from normal builds. It requires the LV panel
+on CS 65, IRQ 9 and the existing JR510 AP GPIO mapping. The block starts
+at 0x3450d000 ([node](../../common/jr510_nodes.rs)). Direction is at
+offset 0x4c bit 13 and external level at 0x84 bit 29
+([register layout](../../nvt_ts/src/ssi.rs), paired loader 686f931bb,
+`tools/jr510_uboot/files/board/jlq/jr510/sd_otg.h`).
+
+Capture a complete boot ring over the PC cable, record the test times,
+compare an empty port to the adapter in both orientations on battery
+and reconnect the PC for the ring. Match the same boot and the
+`[NVT_TS] PASSIVE GPIO61` reports. A report needs three matching
+samples at least 100 ms apart. Missed periods drop the candidate.
+The monitor stops after 20 minutes or 32 reports. Output direction,
+an unstable direction or all-ones reads give no input evidence.
+A constant level or missing output is inconclusive. A transition alone
+cannot verify bias, mux, charge state or permission to source VBUS.
+The loader monitor above samples additional conditions separately.
+No live transition has been measured with this driver yet.
+
+### Distinguishing a steady level from silence
+
+At 977a1d3ce the diagnostic logs `PASSIVE GPIO61 WINDOW` for each
+30-second observation interval and `PASSIVE GPIO61 END` once at
+either bound. Use elapsed milliseconds to place each interval on the
+same boot. LOW, HIGH, OUTPUT and UNSTABLE count the raw samples,
+including those too brief to pass debounce. GAPS counts polling
+interruptions of at least one additional sample period. It does not
+count the number of missed samples. The summaries add no GPIO reads.
+
+An interval containing only HIGH samples confirms that polling took
+place. A missing interval, a gap overlapping an attachment, an output
+direction or an unstable read cannot establish a stable input across
+that attachment. A change still needs comparison against external
+power indications before drawing any conclusion about the USB role.
+
+On LEG9, `rustc --edition=2021 --test tests/nvt_ts_host.rs` and
+the adjacent JR510 accelerometer, USB role and node suites passed
+62 tests. The offline OTG tool passed 10 more. In the first build
+(fc0d38fb9) the inactive diagnostic strings remained in a normal
+release. With the explicit build guard at 977a1d3ce, the marker
+`PASSIVE GPIO61` is absent from both standard releases and present
+in both opt-in releases (aarch64-unknown-none-softfloat and
+x86_64-unknown-none). The traces in these tests are synthetic.
+
+### Reading the diagnostic ring on the host
+
+For the optional MIND observer, save one raw timestamped ring locally.
+Use its expected Effector boot ID from the live endpoint. Run
+`python3 -B tools/jr510_uboot/poco_otg.py observer "$PRIVATE_DIR/ring.log" --boot "$BOOT_ID"`.
+A loader countdown goes through the separate `monitor` subcommand.
+
+The output lists only uptime, debounced levels, counts and interval
+quality. Note the attachment times on the same clock. Compare a full
+interval with the port empty, one in each orientation on battery and
+one after removal. Record reconnecting the PC separately. A gap, output
+direction, unstable reading or an empty final interval makes that
+interval inconclusive. Single-level reports describe sampled values only.
+
+The tool checks the expected boot marker, observer PID, timestamps and
+the count bounds of [the sampler](../../nvt_ts/src/usb_id.rs). A missing
+marker or summary calls for another capture. END means the observer
+stopped. It does not certify that the ring retained all earlier records.
+The log cannot establish a USB role or authorize power.
+
+### Sampling boundaries
+
+The clock starts when the touch polling loop is ready. Counting the
+firmware upload as part of the first interval could add a false gap.
+At the 20-minute limit the driver stops reading even if a sample is
+overdue. The final summary now counts a missed period after the last
+reading. The host reader requires at least three readings, a plausible
+cadence and a count for each level reported during that interval.
+
+Reproduce with the GPIO61 cases of `tests/nvt_ts_host.rs` and
+`tools/jr510_uboot/test_poco_otg.py`. A simulated three-sample trace
+followed by a stalled loop until expiry is inconclusive. This test
+contains no physical adapter measurements.
