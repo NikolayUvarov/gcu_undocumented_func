@@ -121,10 +121,9 @@ effector_session, effector_gateway and updater.
   received no writes. Test log SHA-256
   `0f376c973dacce6ca870df62342de0611bf2061b93152102cc2626a08cc0064e`.
 
-These are separate host models. The handset still needs a verified
-boot followed by an update under the new driver, a readback of both
-slots and a cold restart. Preserve the slow-write and failure lines
-for DRV. No live recovery is claimed.
+These are separate host models. See [the A155 run](#a155-on-the-poco-2026-12-30-utc)
+for the subsequent handset evidence. Preserve slow-write and failure
+lines for DRV. The models do not establish live recovery.
 
 ## Slot reversal and display checks, 2026-12-30 UTC
 
@@ -176,3 +175,72 @@ heartbeats on boot 3.
 The guest fixture checks reboot acknowledgements and refusal. The two
 journal faults were injected in the host FAT16 model. Neither run
 establishes recovery from a second physical I/O error on the POCO.
+
+## Boot 207 and the loader change, 2026-12-30 UTC
+
+The reader-prepared B154 trial started on the enrolled POCO. On boot
+207 init accepted the heartbeat at 12.002 s. Effector compacted its
+journal at 13.068 s. BOOT1 sequence 428 confirmed B with fallback A at
+14.279 s. The bench then checked pin 129 (151), pin 130 (152) and the
+141 files of A152. Readback passed in 53,842 ms. Only then did retention
+release pin 129 and keep 154 as pin 131 alongside 152 at 118.869 s.
+The first heartbeat preceded command readiness. A health check passed
+on the same boot.
+
+Boot 208 returned to confirmed B154 after a separate change of the
+loader. See [the battery readings and both ring hashes](poco-c40-gauge.md#b154-live-charge-2026-12-30-utc).
+The boot FAT16 copies agreed and were clean. The pre-existing block
+store counts of five corrupt and nine damaged entries are a separate
+finding. No repair of those entries was attempted.
+
+## A155 preparation, 2026-12-30 UTC
+
+The SD56 bench branch at `548d304387` changes effector, init, sunxi_mmc
+and updater relative to B154. The signed ZIP was 42,696,679 bytes,
+SHA-256 `d42cfca5950dd862b1a6355c8cc7c7763fc181cbab6bcc7505a67c31fcaa9fd9`.
+Its manifest digest starts with `9557fb192fc12bd3`. The source slot
+uses the shorter deadline even when staging this package.
+
+- 282 host checks in 12 suites passed. Verification rejected 19
+  modified bundles. AAVMF selected B154 after an unconfirmed A155
+  trial and after changing the agent in A. Both volume checks passed.
+  Log SHA-256 `1e5e9f6a03374d1b6fb3be282e5e174013840dda3c2c672903671999bdcdd5ab`.
+- On the four-CPU AArch64 guest, native reboot worked with and without
+  virtio_blk. Removing the owner permission prevented reboot. Serial
+  log SHA-256 `8516693deb3735bf99033bb32c0855f2d5497758f01ae80c2e0cd6c2cb7f7197`.
+
+## A155 on the POCO, 2026-12-30 UTC
+
+The owner-authorized USB relay ran through the same hub. Effector
+started one update on B154, boot 208. The operation was submitted
+at 20:33:21 UTC. The local observer exited while the phone was busy.
+It resumed against the saved operation ID, without another submission.
+The server recorded completion at 20:41:42.901 UTC. The observer
+received the result at 20:41:44. It reported `updated 155, slot A confirmed`.
+
+On boot 209 the FAT16 copies agreed and were clean. The first heartbeat
+was accepted at 7.697 s, the journal compacted at 8.447 s and BOOT0
+sequence 431 confirmed A with fallback B at 9.325 s. Pin 130 (152)
+and pin 131 (154) verified. A separate read of the B154 fallback
+matched manifest `1d92bcc242a239a7`, 141 files, 42,201,648 bytes.
+The check took 55,651 ms in total. Only after it passed did retention
+release 152 and keep 155 as pin 132. The store listed 155 and 154 at
+109.036 s. SHA-256 of the 37,702-byte ring
+`8e58c39880a4590967d2912fe8820edc0a56a3e405a175f187ee862df7184fd0`.
+
+A fresh log collection and health check succeeded. After one more
+log collection, a separate Effector reboot at 20:42:59 UTC completed
+on boot 210 at 20:43:55.213 UTC (observed at 20:43:58). No physical buttons or FASTBOOT were needed.
+On boot 210 the newer record selected confirmed A155. The store still
+listed 155 and 154 at 30.847 s. The FAT copies agreed and were clean,
+the block store still reported CORRUPT=5 DAMAGED=9 and a new health
+check completed with exit code zero. Ring SHA-256
+`f830e06e56aad80b6aa583b3da70b4d77c7df6354390cbdc5d3365231d378571`.
+
+No successful sector write of a second or more, CMD25 timeout or
+journal write failure was reported in the captured A155 rings. This
+exercises DRV-0176 during trial confirmation, journal writes and
+retention. The full slot was written by B154. A full update written
+by A155, a cold power cycle and recovery on the same boot after an
+actual storage failure remain separate checks. A clean boot FAT
+does not establish integrity of every block store entry.
