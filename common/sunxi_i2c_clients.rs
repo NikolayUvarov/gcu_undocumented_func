@@ -45,11 +45,21 @@ const RAILS: Grant = Grant { bus: A733_S_TWI0, first: AXP8191, last: AXP8191, ac
 /// One of the three registers, one byte back.
 pub fn rails(write: &[u8], read: usize) -> bool { write.len() == 1 && AXP8191_REGISTERS.contains(&write[0]) && read == 1 }
 
+// H5 bench only, MPU-6050 with AD0 low. No other sensor addresses.
+pub const BADGE_GY521: u16 = 4;
+pub const GY521_ADDRESS: u8 = 0x68;
+const GY521: Grant = Grant { bus: H5_TWI0, first: GY521_ADDRESS, last: GY521_ADDRESS, access: Access::ReadWrite };
+
+/// Identity, power, one coherent sample or a change between reset sleep and awake.
+pub fn gy521(write: &[u8], read: usize) -> bool {
+    matches!((write, read), ([0x75] | [0x6b], 1) | ([0x3b], 14) | ([0x6b, 0x00 | 0x40], 0))
+}
+
 const AXP: Grant = Grant { bus: H616_R_I2C, first: AXP313A, last: AXP313A, access: Access::Read };
 
 /// The grant of `badge`; none for any badge not listed here, 0 among them.
 pub fn grant(badge: u16) -> Option<Grant> {
-    match badge { BADGE_AXP313A => Some(AXP), BADGE_HYM8563 => Some(RTC), BADGE_AXP8191 => Some(RAILS), _ => None }
+    match badge { BADGE_AXP313A => Some(AXP), BADGE_HYM8563 => Some(RTC), BADGE_AXP8191 => Some(RAILS), BADGE_GY521 => Some(GY521), _ => None }
 }
 
 /// Whether an access allows `write` bytes then `read` bytes.

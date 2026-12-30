@@ -14,6 +14,9 @@ HEADER = b"------ LAST KMSG (/proc/last_kmsg) ------\n"
 PRIVATE = b"private text\n" + ATTACH.replace(b"0/0", b"1/2")
 RESERVE = b"[    0] ramoops: msm_reserve_ramoops_memory addr=b0000000,size=400000\n"
 SPLIT = b"[    0] ramoops: msm_reserve_ramoops_memory record_size=0,ftrace_size=0\n"
+BANNER = b"<6>[    0.000000] Linux version 4.4.192-perf-g6859189 (private)\n"
+REBOOT = b"<0>[ 103.09000] reboot: Restarting system with command 'bootloader'\n"
+SEQUENCE = BANNER + RESERVE + SPLIT + ATTACH + REBOOT
 
 
 def archive(entries):
@@ -83,6 +86,43 @@ class PreviousConsole(unittest.TestCase):
         result = console.inspect(archive([("last_kmsg", BODY + b"Restarting system\n")]))
         self.assertEqual(result["restarts"], 2)
         self.assertIsNone(result["lines_after_bootloader_restart"])
+
+    def test_stock_sequence_needs_one_boot_in_order(self):
+        for filename, contents in (("last_kmsg", SEQUENCE), ("bugreport-1.txt", HEADER + SEQUENCE)):
+            result = console.inspect(archive([(filename, contents)]))
+            self.assertTrue(result["stock_sequence"])
+            self.assertEqual(result["kernel_banners"], 1)
+            self.assertEqual(result["uptime_regressions"], 0)
+            self.assertNotIn("private", json.dumps(result))
+        for payload in (RESERVE + SPLIT + BODY, BANNER + ATTACH + REBOOT, BANNER + RESERVE + SPLIT + ATTACH,
+                        SEQUENCE.replace(BANNER, b"4.4.192-perf-g6859189\n"),
+                        SEQUENCE.replace(b"g6859189", b"g6859189-other"),
+                        SEQUENCE.replace(b"command 'bootloader'", b"command 'not-bootloader'"),
+                        SEQUENCE + b"Permission denied\n"):
+            result = console.summarize(payload.splitlines(True))
+            self.assertFalse(result["stock_sequence"])
+
+    def test_no_agreement_across_a_restart_or_second_kernel(self):
+        for split in (BANNER, BANNER.replace(b"4.4.192", b"4.9.1"), REBOOT, b"Restarting system\n"):
+            payload = BANNER + RESERVE + SPLIT + split + ATTACH + REBOOT
+            result = console.inspect(archive([("console-ramoops", payload)]))
+            self.assertTrue(result["expected_layout"])
+            self.assertFalse(result["reservation_agrees"])
+            self.assertFalse(result["stock_sequence"])
+            self.assertIsNone(result["lines_after_bootloader_restart"])
+        result = console.summarize((BANNER + RESERVE + SPLIT + REBOOT + ATTACH).splitlines(True))
+        self.assertFalse(result["reservation_agrees"])
+
+    def test_uptime_regression_uses_the_same_units_for_different_precision(self):
+        for pair in (b"<4>[0.9] A\n[  0.899999999] B\n", b"[ 71.00] A\n<0>[0] B\n"):
+            data = BANNER + RESERVE + SPLIT + pair + ATTACH + REBOOT
+            result = console.summarize(data.splitlines(True))
+            self.assertEqual(result["uptime_regressions"], 1)
+            self.assertFalse(result["reservation_agrees"])
+            self.assertFalse(result["stock_sequence"])
+        equal = b"<7>[  0.09] A\n[0.090000000] B\n"
+        data = BANNER + RESERVE + SPLIT + equal + ATTACH + REBOOT
+        self.assertTrue(console.summarize(data.splitlines(True))["stock_sequence"])
 
     def test_check_reservation_only_in_the_previous_console(self):
         payload = RESERVE + SPLIT + BODY

@@ -1,6 +1,6 @@
 # 205-KRN-0360 — The A733's R_TWI2 in init: the I2C bus service's binding and a client for `rtc` scoped to one address
 
-**Type:** `init`, the loader's handoff · **Owner:** `KRN`; MOB / Codex may make it on its own branch under this number (delegated 2026-12-12) · **Priority:** P2 · **Status:** in progress (2026-12-13, A733 read observed on trial 11, negative board checks pending) · **Blocked by:** the I2C bus service and its interface (205-DRV-0143, MOB; DRV reviews the shared interface) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-2.3, MC-3.1, MC-12.1, MC-12.3, MC-12.4
+**Type:** `init`, the loader's handoff · **Owner:** `KRN`; MOB / Codex may make it on its own branch under this number (delegated 2026-12-12) · **Priority:** P2 · **Status:** in progress (2026-12-30: all four board checks seen; the host test's and the suites' criteria to be confirmed by KRN) · **Blocked by:** the I2C bus service and its interface (205-DRV-0143, MOB; DRV reviews the shared interface) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-2.3, MC-3.1, MC-12.1, MC-12.3, MC-12.4
 
 ## Problem
 
@@ -57,7 +57,7 @@ The model is [205-KRN-0352](../issues-done/205-KRN-0352-a733s-gmac-in-init.done)
 
 - [ ] The host test as above, failing on `main` before the change.
 - [ ] The QEMU suites unchanged. The new image is in aarch64's image list, and a handoff that differs is refused (MC-12.4).
-- [ ] On the A733, recorded with the firmware and build IDs:
+- [x] On the A733, recorded with the firmware and build IDs (2026-12-30, below):
   - the controller starts;
   - `rtc` reads the HYM8563 through the bus service;
   - a foreign address from `rtc`'s client is refused;
@@ -136,3 +136,11 @@ hardware, a foreign address and a refused binding followed by a shell, are still
 - **Not shown yet:** the board has not run this build (MC-12.1). The next round is to read the HYM8563 with `aic8800`
   up on the same boot: the chip written from Ubuntu first, then a restart without a power loss. After a cold start
   `HYM8563 LowVoltage` is the expected line, not a failure.
+
+### The A733 on `main`, 2026-12-30: the four board checks
+
+The round, its images and its limits: [the board's record](../docs/boards/orangepi4pro-a733-bringup.md#the-round-of-2026-12-30-main-on-the-board).
+
+- **The controller starts and `rtc` reads the chip.** On image M (bench tree `b8db2e7d1`: `main` 87ea347ca with 100005-DRV-0162 and 205-DRV-0163; manifest `0fb2ec6d4697b430`; the ring's SHA-256 `230dedbc994883842d8d0bf3266b7e232246bb09a78773f776657c4c0d9a4418`): `HYM8563 SEED DAY 9860 SECOND 35859 UTC` at 6.5 s, right to the second against NTP 11 s later. Before `sunxi_i2c` starts, `rtc`'s first read says `HYM8563 Bus(Peer), CLOCK IN MEMORY` (3.6 s); that line alone is not a failure.
+- **A foreign address is refused.** On image S (bench tree `28f6e304e`: M with 205-KRN-0449's part of `init` and bench-only lines in the loader and `rtc`; manifest `203baa443ddeb75b`; the ring's SHA-256 `b9c2090ed5e3db3ac95732f1cd1b171460ef309592fdc3cd202debf5f1c6ec28`), `rtc` asked the bus for 0x1A once through its own client, a bench-only line. It got `Denied` and nine zero bytes, and `sunxi_i2c` logged `REFUSED TO PID 3`. The same boot then read the clock chip.
+- **A refused binding still reaches the shell.** On image T (S's build; the loader wrote `fail` over R_TWI2's `okay` in its copy of the tree; the ring's SHA-256 `3884633715c8eb20ae445c40c6d18fc1cba4358e7fa6287f4e8f8c74eb6706c6`) `init` said `A733 R_TWI2 BINDING REFUSED, R_TWI2 CONTROLLER`, did not start `sunxi_i2c`, and gave `rtc` a clock in memory. The shell and its script ran for 19 minutes, four time servers set the clock at 16 s, and the Effector agent was accepted 17 s after READY.

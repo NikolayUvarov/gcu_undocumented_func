@@ -203,15 +203,16 @@ pub fn browse_target_ok(program: &str) -> bool {
     pkg_ok && helper_ok
 }
 
-/// The program or `<package>/<helper>` identity (lowercased, without `.elf`) that `loader` runs `path` as (264-NET-0117):
-/// `<package>/<helper>` for `data/apps/<package>/[<version>/]<file>` (matching `loader`'s `installed`), else the bare
-/// file stem (1 to 16 bytes, never containing `/`); `None` for a malformed path.
+/// The program or `<package>/<helper>` identity (lowercased, without `.elf`) that `loader` runs `path` as
+/// (264-NET-0117, 264-LBD-0003): `<package>/<helper>` for `data/apps/<package>/[<version>/]<file>` or
+/// `apps:<package>/[<version>/]<file>` (matching `loader`'s `installed`), else the bare file stem (1 to 16 bytes,
+/// never containing `/`); `None` for a malformed path.
 pub fn program_identity<'a>(path: &str, out: &'a mut [u8; 64]) -> Option<&'a str> {
     if path.is_empty() || !path.bytes().all(|b| b.is_ascii_graphic()) { return None; }
     fn strip_elf(s: &str) -> &str {
         if s.len() >= 4 && s.as_bytes()[s.len() - 4..].eq_ignore_ascii_case(b".elf") { &s[..s.len() - 4] } else { s }
     }
-    if let Some(rest) = path.strip_prefix("data/apps/") {
+    if let Some(rest) = path.strip_prefix("data/apps/").or_else(|| path.strip_prefix("apps:")) {
         if path.len() > 63 { return None; }
         let (pkg, rest) = rest.split_once('/')?;
         let pkg_ok = (1..=32).contains(&pkg.len()) && !pkg.starts_with('-')

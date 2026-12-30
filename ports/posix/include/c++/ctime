@@ -1,0 +1,15 @@
+#ifndef _MIND_POSIX_CXX_CTIME
+#define _MIND_POSIX_CXX_CTIME
+#include <time.h>
+namespace std {
+using ::difftime;
+using ::gmtime;
+using ::localtime;
+using ::mktime;
+using ::strftime;
+using ::time;
+using ::time_t;
+using ::timespec;
+using ::tm;
+}
+#endif
