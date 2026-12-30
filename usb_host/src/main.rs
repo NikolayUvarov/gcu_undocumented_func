@@ -37,6 +37,7 @@ use xhci::{Ms, Ring, Tag, Xhci, DATA, EP_BULK_IN, EP_BULK_OUT, EP_CONTROL, EP_IN
 const RECEIVED_CAP: usize = 9;
 const SCAN_MS: u64 = 250;
 const STREAM_MS: u32 = 2; // a stream's iTDs are collected this often (a tick, in practice), and at each request
+const LATE_NS: u64 = 1_000_000; // since the last look: streams are looked at before the next wait as well
 const MAX_DEVICES: usize = 16; const MAX_RINGS: usize = 6; const MAX_DEPTH: u8 = 5;
 const ROOT_TRIES: u8 = 3; // set-up attempts for a device on a root port before it is left alone until reconnected
 
@@ -556,22 +557,29 @@ impl Controller {
         Ok(())
     }
 
-    // The streams of device `index`'s interface `number` closed (000-DRV-0081): SET_INTERFACE to `alternate` first, while
-    // their TDs still go out, then their endpoints dropped and their rings freed, whatever the request's end. A device
-    // that failed it beside its own packets is told once more on the quiet bus (205-DRV-0168). Its error.
+    // The streams of device `index`'s interface `number` closed. One that plays: SET_INTERFACE to `alternate` first, while
+    // its TDs still go out, then the endpoints dropped and their rings freed, whatever the request's end (000-DRV-0081).
+    // Those that only bring: their endpoints dropped first, so the device is told on a quiet bus (205-DRV-0168). Its error.
     fn close_streams(&mut self, index: usize, number: u8, alternate: u8) -> core::result::Result<(), u32> {
         let slot = self.devices[index].ok_or(0u32)?.slot;
+        let first = close::device_first(self.xhci.streams_of(slot, Some(number)));
         self.xhci.close_streams(slot, number);
         let start = mind::time::monotonic_ns();
+        if !first {
+            let dropped = self.streams(index, number, &[]);
+            let end = mind::time::monotonic_ns();
+            let told = self.control(index, 0x01, 11, alternate as u16, number as u16, 0);
+            let set = mind::time::monotonic_ns();
+            mind::println!("[USB] {}SLOT {} INTERFACE {} SETTING {}: STREAMS CLOSED: ENDPOINTS {} IN {} MS, THEN SET_INTERFACE {} IN {} MS (205-DRV-0168)",
+                Tag(self.xhci.number), slot, number, alternate, if dropped.is_ok() { "DROPPED" } else { "NOT DROPPED" }, Ms(end - start), if told.is_ok() { "DONE" } else { "FAILED" }, Ms(set - end));
+            return told.map(drop);
+        }
         let told = self.control(index, 0x01, 11, alternate as u16, number as u16, 0);
         let set = mind::time::monotonic_ns();
         let dropped = self.streams(index, number, &[]);
         let end = mind::time::monotonic_ns();
-        let first = told.is_ok();
-        // Not after a timeout (0): a device that says nothing would hold every other one twice as long.
-        let told = if matches!(told, Err(code) if code != 0) { self.control(index, 0x01, 11, alternate as u16, number as u16, 0) } else { told };
         mind::println!("[USB] {}SLOT {} INTERFACE {} SETTING {}: STREAMS CLOSED, THE DEVICE TOLD FIRST: SET_INTERFACE {} IN {} MS, ENDPOINTS {} IN {} MS (000-DRV-0081)",
-            Tag(self.xhci.number), slot, number, alternate, if first { "DONE" } else if told.is_ok() { "FAILED AND THEN DONE" } else { "FAILED" }, Ms(set - start), if dropped.is_ok() { "DROPPED" } else { "NOT DROPPED" }, Ms(end - set));
+            Tag(self.xhci.number), slot, number, alternate, if told.is_ok() { "DONE" } else { "FAILED" }, Ms(set - start), if dropped.is_ok() { "DROPPED" } else { "NOT DROPPED" }, Ms(end - set));
         told.map(drop)
     }
 
@@ -1583,13 +1591,17 @@ fn main(_info: &'static BootInfo) {
     for bus in host.ohci.iter_mut().flatten() { bus.scan(); }
     if let Some(bus) = host.dwc2.as_mut() { bus.scan(); }
     host.scanned = mind::time::uptime_ms() as u64;
+    let mut looked = 0;
     loop {
         let streaming = host.ehci.iter().flatten().any(|bus| bus.streaming.is_some()) || host.roots.iter().flatten().any(|r| r.xhci.streaming());
         // A deferred bulk transfer is looked at every millisecond (000-DRV-0101).
         let wait = if host.pending_bulks() { 1 } else if streaming { STREAM_MS } else { SCAN_MS as u32 };
+        // A request that took long is not followed by the wait's 2 ms as well: a wide stream's ring lasts 4 (205-DRV-0167).
+        if streaming && mind::time::monotonic_ns() >= looked + LATE_NS { for root in host.roots.iter_mut().flatten() { root.xhci.pump(); root.xhci.spill_streams(); } }
         let received = Endpoint::SERVICE.recv_timeout(RECEIVED_CAP, wait);
         // A bulk stream's finished transfers go into its spill and their TDs back on the ring (158-DRV-0082).
         for root in host.roots.iter_mut().flatten() { root.xhci.pump(); if streaming { root.xhci.spill_streams(); root.xhci.watch_streams(); } }
+        looked = mind::time::monotonic_ns();
         // The deferred bulk transfers that ended are answered, and their minute's tally said (000-DRV-0101).
         if host.pending_bulks() { host.bulks(); }
         host.say_tally();

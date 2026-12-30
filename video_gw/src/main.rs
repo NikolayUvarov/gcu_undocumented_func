@@ -58,7 +58,7 @@ struct Camera { control: u32, streaming: u32, info: uvc::Camera, name: Text<24>,
 // packets (or bulk transfers), and counts for the log.
 struct Live {
     camera: u32, size: uvc::FrameSize, assembler: uvc::Assembler, bulk: Option<uvc::Bulk>, endpoint: u8, setting: u8, interval_ns: u64,
-    packets: u64, bytes: u64, damaged: u64, header: [u8; 12], header_len: usize, given: u32, good_ns: u64, opened_ns: u64,
+    packets: u64, bytes: u64, damaged: u64, header: [u8; 12], header_len: usize, bits: (u8, u8), given: u32, good_ns: u64, opened_ns: u64,
     // Its camera went (or usb_host restarted): no more packets are asked for, and its reader gets not-found.
     gone: bool,
     // A bulk camera's endpoint kept polled by usb_host (usb.wit 1.6), its transfers taken without waiting; else read
@@ -146,6 +146,7 @@ fn pump(host: &mut Host, live: &mut Live) -> mind::Result<usize> {
             live.packets += 1; live.bytes += packet.len() as u64;
             if damaged { live.damaged += 1; }
             if live.header_len == 0 && packet.len() >= 2 { live.header_len = packet.len().min(12); live.header[..live.header_len].copy_from_slice(&packet[..live.header_len]); }
+            if packet.len() >= 2 { live.bits = (live.bits.0 | packet[1], live.bits.1 & packet[1]); }
             if live.assembler.feed(packet, damaged) == Some(true) { good = true; }
         })?
     };
@@ -213,6 +214,7 @@ fn report(live: &Live) -> String {
     mind::println!("[VIDEO]   BROKEN BY: {} ERROR BIT, {} DAMAGED, {} BAD HEADER, {} OVERFLOW, {} BULK START, {} BULK FAILED, {} SIZE; ENDED BY EOF {}, BY FID {}",
         c.error_bit, c.damaged, c.header, c.overflow, c.bulk_start, c.bulk_failed, c.size, c.by_eof, c.by_fid);
     mind::println!("[VIDEO]   {} PACKETS OF {} BYTES, {} DAMAGED, FIRST HEADER {:02X?}", live.packets, live.bytes, live.damaged, &live.header[..live.header_len]);
+    if live.bits.0 != 0 { mind::println!("[VIDEO]   ITS HEADERS' BITS: {:02X} IN ANY, {:02X} IN ALL", live.bits.0, live.bits.1); }
     let asked: u32 = live.codes.iter().sum();
     if asked > 0 {
         let codes: Vec<String> = live.codes.iter().zip(ERROR_CODES).filter(|(n, _)| **n > 0).map(|(n, name)| format!("{} {}", n, name)).collect();
@@ -460,7 +462,7 @@ fn start(host: &mut Host, camera: &Camera, width: u16, height: u16, rate: u8) ->
         return Err(idl::Error::NoMemory);
     };
     Ok(Live { camera: camera.streaming, assembler, bulk, size, endpoint, setting, interval_ns: answer.interval().max(1) as u64 * 100,
-        packets: 0, bytes: 0, damaged: 0, header: [0; 12], header_len: 0, given: 0, good_ns: 0, opened_ns: now, gone: false, streamed, pumps: 0, pumped_ns: 0, longest_gap_ns: 0, phases: [0; PHASES], most_taken: 0, copy: Vec::new(), probe_ms,
+        packets: 0, bytes: 0, damaged: 0, header: [0; 12], header_len: 0, bits: (0, 0xFF), given: 0, good_ns: 0, opened_ns: now, gone: false, streamed, pumps: 0, pumped_ns: 0, longest_gap_ns: 0, phases: [0; PHASES], most_taken: 0, copy: Vec::new(), probe_ms,
         mjpeg, decoded: 0, dropped: 0, decode_ns: 0, longest_decode_ns: 0, decoded_ns: 0, why: "", torn: false, interface: number, codes: [0; 10], asked_at: 0 })
 }
 
