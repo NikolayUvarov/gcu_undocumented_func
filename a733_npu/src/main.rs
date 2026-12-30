@@ -3,14 +3,15 @@
 // The A733's NPU service (178-DRV-0154): init has powered, reset and clocked the VIP9000NANODI and lends its page, its
 // line (SPI 65) and a pool below 4 GiB. The core runs behind page tables of the service's own (mmu.rs), which give it the
 // job's part of that pool alone. With `test` it runs the board check (first.rs): the first job against the CPU, the
-// probes and shapes, a forced timeout and the job again; then it holds the core reset and idle. No client interface
-// yet: 178's accelerator contract is KRN's.
+// probes and shapes, a forced timeout and the job again, then layers of real size (large.rs); then it holds the core reset
+// and idle. No client interface yet: 178's accelerator contract is KRN's.
 use mind::abi::{BootInfo, CAP_KIND_DMA, CAP_KIND_IRQ, CAP_KIND_MMIO, SLOT_DEV0, SLOT_IRQ, SLOT_MEM};
 use mind::dev::{cap_info, Dma, Irq, Mmio};
 use mind::ipc::Endpoint;
 mod fe;
 mod first;
 mod job;
+mod large;
 mod mmu;
 mod serve;
 use mind::idl::npu as idl;
@@ -18,6 +19,7 @@ use mind::idl::npu as idl;
 const RECEIVED_CAP: usize = 9;
 const LOG_PACE_MS: usize = 25;
 const TIMED_JOBS: usize = 20; // each way, for the line against polling
+static mut SCRATCH: [u8; large::SCRATCH] = [0; large::SCRATCH]; // the weights of the layers of real size
 
 // The line (SPI 65, 205-KRN-0398) is bound to an endpoint of the service's own, so a wait for it never takes a client's
 // request; without a line, or with `polled` (the board check's comparison), a wait is a 1 ms sleep.
@@ -67,7 +69,10 @@ fn main(_info: &'static BootInfo) {
             mind::println!("[A733_NPU] SUBMIT TO EVENT, {} JOBS: LINE MIN {} MEDIAN {} MAX {} US; POLLED MIN {} MEDIAN {} MAX {} US", TIMED_JOBS,
                 times[0][0] / 1000, times[0][1] / 1000, times[0][2] / 1000, times[1][0] / 1000, times[1][1] / 1000, times[1][2] / 1000);
         }
-        let complete = report.passed && report.confined == first::REACH_JOBS.len() as u32 && report.hang_reset && report.rerun_identical && report.shapes_passed == report.shapes && report.shapes > 0;
+        // The layers of real size, where the pool holds them.
+        let scratch = unsafe { &mut *core::ptr::addr_of_mut!(SCRATCH) };
+        let sized = large::run(&mut npu, pool.bytes(0, len).as_mut_ptr(), len, base, scratch, |a| { mind::println!("[A733_NPU] {}", a); let _ = mind::time::sleep(LOG_PACE_MS); });
+        let complete = sized.exact == sized.jobs && report.passed && report.confined == first::REACH_JOBS.len() as u32 && report.hang_reset && report.rerun_identical && report.shapes_passed == report.shapes && report.shapes > 0;
         mind::println!("[A733_NPU] TEST {}: FIRST JOB {}, SHAPES {}/{}, CONFINED {}/{}, TIMEOUT RESET {}, AFTER THE RESET {}", if complete { "COMPLETE" } else { "INCOMPLETE" },
             if report.passed { "PASS" } else if report.done { "FAIL" } else { "NOT DONE" }, report.shapes_passed, report.shapes, report.confined, first::REACH_JOBS.len(), report.hang_reset, report.rerun_identical);
     }

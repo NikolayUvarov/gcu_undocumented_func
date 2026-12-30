@@ -1,5 +1,5 @@
-// The A733 NPU model core of the host tests (178-DRV-0154): included by tests/a733_npu_first_host.rs and
-// tests/a733_npu_serve_host.rs, which declare the `fe`, `job` and `first` modules it uses.
+// The A733 NPU model core of the host tests (178-DRV-0154): included by tests/a733_npu_first_host.rs,
+// tests/a733_npu_serve_host.rs and tests/a733_npu_large_host.rs, which declare the `fe`, `job` and `first` modules it uses.
 // How the model reads the descriptor's y strides: as the fourth and fifth board runs (2026-12-16) showed this core doing
 // (the distance between channels in bytes; the default), or as Mesa's code means them (rows per plane). Bytes outside
 // the pool are neither read (0) nor written.
@@ -182,12 +182,14 @@ impl Exec {
         let in_at = |x: u64, y: u64, z: u64| match self.kind { Kind::Mesa => input + ie * x + ix * y + ix * iy * z, Kind::Bytes => input + ie * x + ix * y + iy * z };
         let out_at = |x: u64, y: u64, c: u64| match self.kind { Kind::Mesa => output + oe * x + ox * y + ox * oy * c, Kind::Bytes => output + oe * x + ox * y + oy * c };
         let read = |at: u64| if in16 { i16::from_le_bytes([self.byte(at), self.byte(at + 1)]) as i64 } else { self.byte(at) as i64 };
+        // The input read once, so a layer of 64 x 64 takes a test's time.
+        let image: Vec<i64> = (0..if depthwise { out_ch } else { nz } * h * w).map(|i| read(in_at((i % w) as u64, (i / w % h) as u64, (i / (w * h)) as u64))).collect();
         for oc in 0..out_ch { for y in 0..oh { for x in 0..ow {
             let mut acc = bias[oc as usize];
             for z in 0..kz { for ky in 0..kyn { for kx in 0..k {
                 let (sy, sx) = (y + ky - pad, x + kx - pad);
                 let zc = if depthwise { oc } else { z };
-                let v = if sy >= 0 && sx >= 0 && sy < h && sx < w { read(in_at(sx as u64, sy as u64, zc as u64)) } else { border };
+                let v = if sy >= 0 && sx >= 0 && sy < h && sx < w { image[((zc * h + sy) * w + sx) as usize] } else { border };
                 let (a, b) = if self.transpose_kernel && k == kyn { (kx, ky) } else { (ky, kx) };
                 acc += (weights[(((oc * kz + z) * kyn + a) * k + b) as usize] - wz) * (v - 128);
             } } }

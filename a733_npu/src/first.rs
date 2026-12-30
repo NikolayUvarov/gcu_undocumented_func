@@ -59,7 +59,7 @@ fn wr(pool: *mut u8, at: usize, v: u8) { unsafe { core::ptr::write_volatile(pool
 fn fill(pool: *mut u8, from: usize, to: usize, v: u8) { for at in from..to { wr(pool, at, v); } }
 
 // One job from submit to its outcome: the deadline counts from the submit.
-fn submit_and_wait(dev: &mut impl Device, e: &mut fe::Engine, address: u64, bytes: u32, timeout_ms: u64) -> (fe::Outcome, u64) {
+pub fn submit_and_wait(dev: &mut impl Device, e: &mut fe::Engine, address: u64, bytes: u32, timeout_ms: u64) -> (fe::Outcome, u64) {
     let start = dev.now_ns();
     if e.submit(dev, address, bytes, 0, timeout_ms).is_err() { return (fe::Outcome::Pending, 0); }
     loop {
@@ -72,7 +72,7 @@ fn submit_and_wait(dev: &mut impl Device, e: &mut fe::Engine, address: u64, byte
 }
 
 // Says the access the core's page tables refused, if one was since the last call.
-fn refusal(e: &mut fe::Engine, say: &mut Say) {
+pub fn refusal(e: &mut fe::Engine, say: &mut Say) {
     if let Some((status, address)) = e.refused.take() { say(format_args!("ACCESS REFUSED BY THE PAGE TABLES: STATUS {:#x} AT {:#x}", status, address)); }
 }
 
@@ -95,10 +95,10 @@ pub struct Place { pub out: usize, pub out_step: usize, pub input: usize, pub in
 /// A per-channel shape's weights are requantized to one scale (Mesa's way); the simulation uses what the core gets.
 #[derive(Clone, Copy, Debug)]
 pub struct Shape { pub name: &'static str, pub side: u32, pub in_ch: u32, pub out_ch: u32, pub kernel: u32, pub stride: u32, pub pad: bool, pub relu: bool, pub depthwise: bool, pub per_channel: bool }
-const fn shape(name: &'static str, side: u32, in_ch: u32, out_ch: u32, kernel: u32, stride: u32, pad: bool, relu: bool) -> Shape {
+pub const fn shape(name: &'static str, side: u32, in_ch: u32, out_ch: u32, kernel: u32, stride: u32, pad: bool, relu: bool) -> Shape {
     Shape { name, side, in_ch, out_ch, kernel, stride, pad, relu, depthwise: false, per_channel: false }
 }
-const fn depthwise(name: &'static str, side: u32, ch: u32, kernel: u32, pad: bool) -> Shape { Shape { depthwise: true, ..shape(name, side, ch, ch, kernel, 1, pad, false) } }
+pub const fn depthwise(name: &'static str, side: u32, ch: u32, kernel: u32, pad: bool) -> Shape { Shape { depthwise: true, ..shape(name, side, ch, ch, kernel, 1, pad, false) } }
 const fn per_channel(name: &'static str, side: u32, in_ch: u32, out_ch: u32, kernel: u32, pad: bool) -> Shape { Shape { per_channel: true, ..shape(name, side, in_ch, out_ch, kernel, 1, pad, false) } }
 pub const SHAPES: [Shape; 9] = [shape("3X3 VALID 3>16", 16, 3, 16, 3, 1, false, false), shape("3X3 SAME 16>16 RELU", 16, 16, 16, 3, 1, true, true),
     shape("3X3 SAME 16>16", 16, 16, 16, 3, 1, true, false), shape("1X1 3>16", 16, 3, 16, 1, 1, false, false),
@@ -148,7 +148,7 @@ pub fn round_with(v: f64, m: Rounding) -> f64 {
 // The integer simulation of convolution `c` with stride `stride` at output (o, y, x): "same" pads by k/2 around for
 // stride 1, after the image for stride 2 (as TFLite); outside the image reads the input zero point. `transposed` swaps
 // the kernel's x and y.
-fn conv_sim(c: &job::Conv, stride: usize, input: &dyn Fn(usize, usize, usize) -> u8, o: usize, y: usize, x: usize, transposed: bool, m: Rounding) -> u8 {
+pub fn conv_sim(c: &job::Conv, stride: usize, input: &dyn Fn(usize, usize, usize) -> u8, o: usize, y: usize, x: usize, transposed: bool, m: Rounding) -> u8 {
     let (k, w, h) = (c.kernel as usize, c.width as usize, c.height as usize);
     let ic = if c.depthwise { 1 } else { c.in_ch as usize };
     let before = if c.pad && stride == 1 { k / 2 } else { 0 };
@@ -165,7 +165,7 @@ fn conv_sim(c: &job::Conv, stride: usize, input: &dyn Fn(usize, usize, usize) ->
     if c.relu { out = out.max(c.output.zero as f64); }
     out.clamp(0.0, 255.0) as u8
 }
-fn shape_out_side(s: &Shape) -> usize {
+pub fn shape_out_side(s: &Shape) -> usize {
     let (side, k) = (s.side as usize, s.kernel as usize);
     if s.stride == 2 { if s.pad { side.div_ceil(2) } else { (side - k) / 2 + 1 } } else if s.pad { side } else { side + 1 - k }
 }
@@ -592,7 +592,7 @@ fn simulated(c: &job::Conv, x: [u8; 4], channel: usize) -> u8 {
     (job::round_half_even(acc as f64 * c.input.scale as f64 * c.weight.scale as f64 / c.output.scale as f64) + c.output.zero as f64).clamp(0.0, 255.0) as u8
 }
 
-type Say<'a> = dyn FnMut(core::fmt::Arguments) + 'a;
+pub type Say<'a> = dyn FnMut(core::fmt::Arguments) + 'a;
 
 // Each channel's outputs (planar, at the layout's output) against the simulation: first bytes, errors, counts at 0 and 255.
 fn channels(pool: *mut u8, c: &job::Conv, input: &dyn Fn(usize) -> [u8; 4], name: &str, say: &mut Say) -> u32 {
