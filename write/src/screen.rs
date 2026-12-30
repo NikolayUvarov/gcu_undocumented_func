@@ -793,7 +793,10 @@ impl Screen {
                 let load = |path: &str, most: usize| (self.load)(path, most).or_else(|| if path.contains("%20") { (self.load)(&path.replace("%20", " "), most) } else { None });
                 Some(files::marked(&self.editor.document, Pictures::beside(&self.editor.document, &path, (&self.file.path, self.file.format), &load)))
             }),
-            As::Document(format) => files::written(&self.editor.document, format, self.now, &|from, most| self.picture(from, most)).map(Some),
+            As::Document(format) => {
+                let load = |from: &str, most: usize| self.picture(from, most);
+                files::written(&self.editor.document, format, self.now, &load, &|document| pdf::pages(document, &load)).map(Some)
+            }
         };
         let written = match written {
             Ok(Some(written)) => written,

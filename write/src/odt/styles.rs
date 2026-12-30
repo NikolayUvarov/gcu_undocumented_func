@@ -26,6 +26,11 @@ pub struct Parts { pub own: Attributes, pub block: Attributes, pub inside: Strin
 /// What says that a paragraph leaves no room beside others of its style.
 pub const CLOSE: &str = "style:contextual-spacing";
 
+/// The style's name of a paragraph's face; what a heading says of its number stands behind that.
+pub fn bare(face: &str) -> &str { face.split_once(' ').map_or(face, |(name, _)| name) }
+/// What a heading may say of its number: whether it has one, and where those begin anew.
+pub const NUMBERS: [&str; 3] = ["is-list-header", "restart-numbering", "start-value"];
+
 /// What a paragraph is by its style. Of a style with a name only what it is for is said: how it looks is its own.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Dress { pub kind: Kind, pub quote: bool, /** The head of a table's column. */ pub head: bool, pub align: Align, pub page: bool, /** The last line of a program's text. */ pub ends: bool, /** Room is left after it, or before it. */ pub apart: bool, pub says: Says }
@@ -229,6 +234,8 @@ impl Styles {
     fn known(&self, mut own: Own) -> Own { own.says.font = own.typeface.as_ref().and_then(|typeface| self.font(&super::writing::told(typeface))); own }
     /// What a paragraph with this style is in the file.
     pub fn stood(&self, name: &str) -> Stood { self.stands(&self.parts(Family::Paragraph, name)) }
+    /// The style of the list whose numbers paragraphs of a style have, if it says one: nothing for those that have none.
+    pub fn numbered(&self, name: &str) -> Option<String> { self.chain(Family::Paragraph, name).take_while(|(.., named)| !named).find_map(|(_, style, _)| value(&style.parts.own, "style:list-style-name").map(String::from)) }
     pub fn counted(&self) -> Counted { if self.edge { Counted::Text(0) } else { Counted::Lines } }
     /// The same of a style of the document alone, by its parts.
     pub fn stands(&self, parts: &Parts) -> Stood {
@@ -273,6 +280,8 @@ impl Styles {
                 "preformatted text" | "html preformatted" | "source code" | "code" | "code block" | "listing" => dress.kind = Kind::Code,
                 "horizontal line" => dress.kind = Kind::Rule,
                 "table heading" => dress.head = true,
+                // The title of a list of contents looks like a heading, and is none.
+                "contents heading" | "index heading" => {}
                 _ => if let Some(level) = level { dress.kind = Kind::Heading(level.min(6)); } else { known = false; },
             }
         }

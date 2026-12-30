@@ -135,6 +135,8 @@ pub struct Dress {
     pub apart: bool,
     /// The list and the level it is of, if it has a sign; whether that is a number.
     pub list: Option<(u32, usize)>, pub numbered: bool,
+    /// The list and the level it is of, whatever it is there for.
+    pub place: Option<(u32, usize)>,
     /// It is counted, but as no item: a heading with a number.
     pub counted: bool,
     pub left: i32, pub ruled: bool, pub odd: bool,
@@ -192,6 +194,8 @@ impl Styles {
             let base = if styles.usual.is_empty() { String::new() } else { format!("w:val=\"{}\"", escaped(&styles.usual)) };
             let mut raw = whole.replacen(&format!("w:styleId=\"{id}\""), &format!("w:styleId=\"{free}\""), 1);
             raw = if base.is_empty() { raw.replace("<w:basedOn w:val=\"Normal\"/>", "").replace("<w:next w:val=\"Normal\"/>", "") } else { raw.replace("w:val=\"Normal\"", &base) };
+            // One made from a heading is made from that of the file.
+            if let Some(heading) = styles.named(Family::Paragraph, &called(HEADING)) { raw = raw.replace("<w:basedOn w:val=\"Heading1\"/>", &format!("<w:basedOn w:val=\"{}\"/>", escaped(heading))); }
             if puts.contains_key(&free) { raw = looks::restyled(&raw, puts); }
             if let Some(tag) = first(&raw) { styles.style(&tag, inside(&raw)); }
             if usual { styles.usual = free.clone(); }
@@ -299,7 +303,7 @@ impl Styles {
         Dress {
             kind, quote: style.quote && kind == Kind::Body, align: own.align.unwrap_or_default(), page: own.page == Some(true),
             apart: (own.room.or(set.room).or(self.room[0]).unwrap_or(false) || own.before.or(set.before).or(self.room[1]).unwrap_or(false)) && !own.close.or(set.close).unwrap_or(false),
-            list: place.filter(|_| signed), numbered: signed && level.is_some_and(numbered), counted: place.is_some() && !matches!(kind, Kind::Body | Kind::Code), left, ruled: own.ruled == Some(true), odd: own.odd, framed: own.align.or(own.framed).unwrap_or_default(),
+            place, list: place.filter(|_| signed), numbered: signed && level.is_some_and(numbered), counted: place.is_some() && !matches!(kind, Kind::Body | Kind::Code), left, ruled: own.ruled == Some(true), odd: own.odd, framed: own.align.or(own.framed).unwrap_or_default(),
         }
     }
 

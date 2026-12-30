@@ -7,6 +7,7 @@ pub mod letters;
 pub mod pictures;
 mod tree;
 
+use crate::contents::Contents;
 use crate::doc::*;
 use crate::files::When;
 use crate::office::xml;
@@ -14,6 +15,7 @@ use crate::pages::paging::{leads, Pager};
 use crate::pages::{Setting, Sheet, POINT};
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
+use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 use drawing::{Drawing, Pictures, Spot};
@@ -22,6 +24,19 @@ use mind::faces::{Fonts, Shape, Way};
 use pictures::Picture;
 
 pub use crate::pictures::{Load, HEAD};
+
+// How many pages there are, and on which of them each heading is.
+fn counted(set: &Setting, fonts: &mut Fonts) -> (usize, Rc<[usize]>) {
+    let (mut pager, mut heads) = (Pager::new(set), Vec::new());
+    while let Some(page) = pager.next(set, fonts) { heads.push(page.heads(set)); }
+    (heads.len(), leads(set, heads.iter()))
+}
+
+/// On which page each heading of a document with a list of contents is, as it is shown and in a file made here: its changes accepted.
+pub fn pages(document: &Document, load: Load) -> Vec<usize> {
+    let clean = crate::changes::clean(document);
+    Contents::new(document).follow(&Contents::new(&clean), &Paper::new(&clean, load).pages()).to_vec()
+}
 
 /// A document, and what is known of its pictures before it is written.
 pub struct Paper<'a> { document: &'a Document, load: Load<'a>, known: BTreeMap<&'a str, Picture>, /** What the file will not have of the document. */ pub left: Left }
@@ -50,6 +65,14 @@ impl<'a> Paper<'a> {
     /// How large a picture is, by its address in the document.
     pub fn size(&self, from: &str) -> Option<(u32, u32)> { self.known.get(from).map(Picture::size) }
 
+    /// On which page each heading is, from 1, in their order; nothing for a document that has no list of contents.
+    pub fn pages(&self) -> Vec<usize> {
+        let size = |from: &str| self.size(from);
+        let mut fonts = Fonts::new();
+        let set = Setting::new(self.document, Sheet::of(&self.document.paper), &size).roomed(&mut fonts);
+        if set.contents.any() { counted(&set, &mut fonts).1.to_vec() } else { Vec::new() }
+    }
+
     /// Writes it; `name`: what it is called if it does not say so itself. Gives how many pages and bytes there are.
     pub fn write(&self, name: &str, when: When, sink: &mut Sink) -> Result<(usize, u64), String> {
         let document = self.document;
@@ -63,9 +86,8 @@ impl<'a> Paper<'a> {
         // How many pages there are is said on the first one only when all were made once before, and so is on which of them a heading is.
         let mut pages = None;
         if set.ends.counts || set.contents.any() {
-            let (mut pager, mut heads) = (Pager::new(&set), Vec::new());
-            while let Some(page) = pager.next(&set, &mut fonts) { heads.push(page.heads(&set)); }
-            (pages, set.leads) = (Some(heads.len()), leads(&set, heads.iter()));
+            let (count, heads) = counted(&set, &mut fonts);
+            (pages, set.leads) = (Some(count), heads);
         }
         let mut pager = Pager::new(&set);
         let mut page = pager.next(&set, &mut fonts);

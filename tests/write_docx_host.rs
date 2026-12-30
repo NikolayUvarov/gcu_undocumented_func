@@ -98,6 +98,8 @@ mod packed;
 mod random;
 #[path = "write_docx_ends.rs"]
 mod ended;
+#[path = "write_docx_contents.rs"]
+mod contents_there;
 #[path = "../write/src/settled.rs"]
 mod settled;
 #[path = "../write/src/tables.rs"]
@@ -119,7 +121,9 @@ fn part(bytes: &[u8], name: &str) -> String { String::from_utf8(package::Files::
 
 /// No picture is there to be measured.
 const NONE: &dyn Fn(&str, usize) -> Option<Vec<u8>> = &|_, _| None;
-fn made(document: &Document) -> office::Written { docx::write(document, None, NONE).unwrap() }
+/// No pages are known.
+const NOWHERE: &dyn Fn(&Document) -> Vec<usize> = &|_| Vec::new();
+fn made(document: &Document) -> office::Written { docx::write(document, None, NONE, NOWHERE).unwrap() }
 
 /// A file with some of its parts said otherwise.
 fn with(bytes: &[u8], parts: &[(&str, &str)]) -> Vec<u8> {
@@ -180,7 +184,7 @@ fn a_file_of_libreoffice_is_read() {
 fn what_nobody_changed_stays_as_it_is() {
     let bytes = std::fs::read(SAMPLE).unwrap();
     let mut document = opened(&bytes).unwrap();
-    let same = docx::write(&document, Some(((2026, 12, 25), 3661)), NONE).unwrap();
+    let same = docx::write(&document, Some(((2026, 12, 25), 3661)), NONE, NOWHERE).unwrap();
     assert!(same.lost.is_none() && same.left.is_empty());
     let names: Vec<String> = package::Files::open(&bytes, 1 << 26, "broken").unwrap().archive.entries().map(|entry| entry.name.into()).collect();
     for name in names.iter().filter(|name| !name.starts_with("docProps/")) { assert_eq!(part(&same.bytes, name), part(&bytes, name), "{name}"); }
@@ -323,7 +327,7 @@ fn a_picture_is_as_large_as_it_is() {
         // The beginning of a PNG, which says so much.
         let (w, h): (u32, u32) = match path { "p.png" => (96, 48), "wide.png" => (5000, 2500), _ => return None };
         Some([&b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR"[..], &w.to_be_bytes(), &h.to_be_bytes(), &[8, 2, 0, 0, 0]].concat())
-    }).unwrap();
+    }, NOWHERE).unwrap();
     let xml = part(&written.bytes, "word/document.xml");
     // An inch, half of the text's 6.496 inches, and four inches.
     let sizes: Vec<&str> = xml.match_indices("<wp:extent ").map(|(at, _)| { let tag = &xml[at + 11..]; &tag[..tag.find("/>").unwrap()] }).collect();
@@ -560,9 +564,9 @@ fn a_reader_is_not_trusted() {
         let Ok((mut document, _)) = wire::take(&answer) else { continue };
         good += 1;
         if document.source.format == Format::Docx { document.source.package = bytes; }
-        for format in [Format::Docx, Format::Odt, Format::Markdown] { let _ = files::written(&document, format, None, NONE); }
+        for format in [Format::Docx, Format::Odt, Format::Markdown] { let _ = files::written(&document, format, None, NONE, NOWHERE); }
         for paragraph in &mut document.paragraphs { paragraph.origin = None; }
-        let _ = files::written(&document, Format::Docx, None, NONE);
+        let _ = files::written(&document, Format::Docx, None, NONE, NOWHERE);
     }
     assert!(good > 20, "{good}");
 }
@@ -580,7 +584,7 @@ fn broken_files_end_nothing() {
         good += 1;
         let mut anew = document.clone();
         for paragraph in &mut anew.paragraphs { paragraph.origin = None; }
-        for document in [document, anew] { let _ = docx::write(&document, None, NONE); }
+        for document in [document, anew] { let _ = docx::write(&document, None, NONE, NOWHERE); }
     }
     assert!(good > 20, "{good}");
 }
@@ -671,7 +675,7 @@ fn comments_of_dice_come_back() {
 /// What was changed is there, and the blocks nobody touched are the file's own.
 fn kept(document: &Document) -> Result<Vec<u8>, String> {
     let fitted = office::fitted(document, Format::Docx);
-    let written = docx::write(document, None, NONE).map_err(String::from)?;
+    let written = docx::write(document, None, NONE, NOWHERE).map_err(String::from)?;
     if written.lost.is_some() { let other = docx::read(&written.bytes)?; let wanted = fitted.wanted(); let nth = wanted.differs(&other).unwrap_or(0); let of = |document: &Document| if nth < document.paragraphs.len() { said(document, nth) } else { "none".into() }; return Err(format!("paragraph {nth} of {}/{}\n  WANT {}\n  GOT  {}", wanted.paragraphs.len(), other.paragraphs.len(), of(&wanted), of(&other))); }
     let files = package::Files::open(&written.bytes, 1 << 26, "broken").unwrap();
     let names: Vec<&str> = files.archive.entries().map(|entry| entry.name).filter(|name| name.ends_with(".xml")).collect();
@@ -701,7 +705,7 @@ fn files_are_changed() {
             if let Ok(only) = std::env::var("MIND_ROUND") {
                 if only.parse() != Ok(round) { continue; }
                 for (nth, line) in self::all(&office::fitted(&other, Format::Docx).wanted()).iter().enumerate() { println!("{nth:4} {}", line.chars().take(260).collect::<String>()); }
-                let bytes = docx::write(&other, None, NONE).unwrap().bytes;
+                let bytes = docx::write(&other, None, NONE, NOWHERE).unwrap().bytes;
                 println!("--- {}", part(&bytes, "word/document.xml"));
                 for (nth, line) in self::all(&docx::read(&bytes).unwrap()).iter().enumerate() { println!("{nth:4} {}", line.chars().take(260).collect::<String>()); }
             }
@@ -729,13 +733,13 @@ fn files_are_left_as_they_were_and_written_anew() {
         let Ok(document) = opened(&bytes) else { continue };
         all += 1;
         let done = std::panic::catch_unwind(|| {
-            let same = match docx::write(&document, None, NONE) { Ok(same) => same, Err(why) => { println!("{path}: {why}"); return (false, false); } };
+            let same = match docx::write(&document, None, NONE, NOWHERE) { Ok(same) => same, Err(why) => { println!("{path}: {why}"); return (false, false); } };
             let again = docx::read(&same.bytes).unwrap();
             let stays = again.source.text == document.source.text && same.lost.is_none() && same.left.iter().all(|(what, _)| what == "programs of its own");
             if !stays { println!("{path}: not left as it was, lost {:?} left {:?}", same.lost, same.left); }
             let mut anew = document.clone();
             for paragraph in &mut anew.paragraphs { paragraph.origin = None; }
-            let written = docx::write(&anew, None, NONE).unwrap();
+            let written = docx::write(&anew, None, NONE, NOWHERE).unwrap();
             if let Ok(to) = std::env::var("MIND_TO") { std::fs::write(format!("{to}/{nth:04}.docx"), &written.bytes).unwrap(); }
             let (was, now) = (talks(&document), talks(&docx::read(&written.bytes).unwrap()));
             if was != now { println!("{path}: its comments\n  WANT {was:?}\n  GOT  {now:?}"); }
@@ -804,7 +808,7 @@ fn files_are_settled() {
             let mut editor = Editor::new(document.clone());
             let count = editor.settle_all(accept);
             if accept { println!("{path}: {count:?}"); assert!(editor.document.same(&changes::accepted(document.clone()))); }
-            let written = docx::write(&editor.document, None, NONE).unwrap();
+            let written = docx::write(&editor.document, None, NONE, NOWHERE).unwrap();
             if let Some(at) = written.lost { println!("{path} {name}: paragraph {at}\n  WANT {}\n  GOT  {}", said(&office::fitted(&editor.document, Format::Docx).wanted(), at), said(&docx::read(&written.bytes).unwrap(), at)); }
             std::fs::write(format!("{to}/{nth:04}.{name}.docx"), &written.bytes).unwrap();
         }
@@ -819,7 +823,7 @@ fn files_are_switched() {
     for (nth, path) in std::fs::read_to_string(std::env::var("MIND_FILES").unwrap()).unwrap().lines().enumerate() {
         let Ok(mut document) = opened(&std::fs::read(path).unwrap()) else { continue };
         document.recording = !document.recording;
-        let written = match docx::write(&document, None, NONE) { Ok(written) => written, Err(why) => { println!("{path}: {why}"); continue } };
+        let written = match docx::write(&document, None, NONE, NOWHERE) { Ok(written) => written, Err(why) => { println!("{path}: {why}"); continue } };
         all += 1;
         on += usize::from(!document.recording);
         let again = opened(&written.bytes);

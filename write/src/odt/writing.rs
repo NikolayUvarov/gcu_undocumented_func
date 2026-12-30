@@ -2,24 +2,26 @@
 //! written anew with the styles they have there. What was written is read again and compared; a block that says something
 //! else then is written with less of the file's own.
 use super::blank::{self, SPACES};
+use super::contents::{self, Piece};
 use super::package::packed;
 use super::ends::{defined, homed, homely, parts, unsigned, Plan, SIGN};
 use super::layouts::{laid, EDGES};
 use super::looks::{self, restyled, FONTS};
-use super::styles::{inches, standard, Dress, Family, Level, Parts, Styles, CLOSE};
+use super::styles::{bare, NUMBERS, inches, standard, Dress, Family, Level, Parts, Styles, CLOSE};
 use crate::office::own::Stood;
 use super::remarks::gather;
 use super::changes::{fits, folded, linked, named as names_in, regions, settle, stands_there, Folded, Taken};
 use super::{placed, reading, spread};
 use crate::changes::{any, caged, CHANGE};
 use crate::comments::COMMENT;
+use crate::contents::Paged;
 use crate::doc::*;
 use crate::office::xml::{added, attributes, escape, escaped, find, first, put, spaced, text as written, usual, value, Attributes};
 use crate::office::{fitted_beside, heads, spoken, Fitted, Has, Says, Written, BOXES, LARGEST, LONG, UNSTYLED};
 use crate::office::looks::{same, used, Book, Look as Shown, Names, Puts, Stands};
 use crate::office::own::{led, single, Ground, Grounds, Lacks, Place};
 use crate::paper::Paper;
-use crate::stops::{self, Stops};
+use crate::stops::{self, Lead, Side, Stop, Stops};
 use crate::styles::{allowed, points, sort, BODY, CODE as CODES, HEADING, QUOTE, TITLE};
 use crate::styles::Says as Stand;
 use crate::tables::guessed;
@@ -45,8 +47,8 @@ pub struct Group { pub range: Range<usize>, pub block: usize, pub way: Way }
 /// How often it is tried with one block written otherwise, before all are.
 const TRIES: usize = 6;
 
-/// `load`: gives the pictures beside the document, which go into the file.
-pub fn write(document: &Document, when: Option<((u32, u32, u32), u32)>, load: Load) -> Result<Written, &'static str> {
+/// `load`: gives the pictures beside the document, which go into the file; `pages`: on which page each heading is.
+pub fn write(document: &Document, when: Option<((u32, u32, u32), u32)>, load: Load, pages: Paged) -> Result<Written, &'static str> {
     let ours = document.source.format == Format::Odt && !document.source.package.is_empty();
     let old = if ours { Some(Files::open(&document.source.package, LARGEST, "the file it was read from is damaged")?) } else { None };
     let (content, mut named) = match &old {
@@ -63,7 +65,7 @@ pub fn write(document: &Document, when: Option<((u32, u32, u32), u32)>, load: Lo
     let there: BTreeSet<String> = old.iter().flat_map(|old| old.archive.entries()).map(|entry| entry.name.into()).collect();
     let pictures = Pictures::of(document, Format::Odt, "Pictures/", &there, &|id, from| document.originals.get(&id).is_some_and(|raw| matches!(reading::image(raw, &|name| there.contains(name)), Some(Thing::Image { from: old, .. }) if old == from)), load);
     if !pictures.fits() { return Err(ROOMLESS); }
-    let mut fitted = fitted_beside(document, Format::Odt, &BTreeSet::new(), &pictures.names, &|other| homely(other, &others));
+    let mut fitted = fitted_beside(document, Format::Odt, &BTreeSet::new(), &pictures.names, &|other| homely(other, &others), (&|raw| contents::known(raw, false).map(|list| list.levels), pages));
     let has = |name: &str| there.contains(name) || pictures.has(name);
     let heads = Heads::new(old.as_ref());
     let sizes = Sizes { put: &pictures, heads: &heads, load, text: document.paper.text(), turned: document.paper.text() != document.source.paper.text() };
@@ -73,7 +75,7 @@ pub fn write(document: &Document, when: Option<((u32, u32, u32), u32)>, load: Lo
     let mut styles = known(&named, &Puts::new());
     let names = if ours { document.source.named.clone() } else { standard() };
     let book = styles.book();
-    let mut used = used(document, |raw| styles.of(raw));
+    let mut used = used(document, |face| styles.of(bare(face)));
     for name in ["Standard", "Table_20_Contents", "Table_20_Heading", "Footnote", "Endnote", "Header_20_and_20_Footer", "Header", "Footer", "Frame_20_contents"] { used.entry(name.into()).or_insert(Stands::Aside); }
     let was = book.table(&names);
     let puts = book.plan(&names, &used, &was, &document.styles);
@@ -97,6 +99,7 @@ pub fn write(document: &Document, when: Option<((u32, u32, u32), u32)>, load: Lo
         let folded = changed.then(|| folded(&fitted, &groups, content));
         let (of, all, taken) = match &folded { Some(Folded { of, groups, regions, .. }) => (of, &groups[..], &regions[..]), None => (&fitted, &groups[..], &[][..]) };
         let mut writer = Writer::new(document, of, &styles, (&names, &letters, &table, &book), &has, sizes);
+        writer.sheet = &named;
         if let Some(folded) = &folded { (writer.beside, writer.taken, writer.was) = (folded.lists.clone(), true, Some((&fitted.document, folded))); writer.there = stands_there(&fitted.document, &fitted.document.paragraphs); }
         // A text nobody changed is the file's own as a whole.
         let same = groups.iter().filter(|group| group.way == Way::Raw).map(|group| group.block).eq(document.source.blocks.iter().enumerate().filter(|(_, block)| block.paragraphs > 0).map(|(nth, _)| nth)) && groups.iter().all(|group| group.way == Way::Raw) && !groups.is_empty() && document.recording == document.source.recording;
@@ -128,7 +131,7 @@ pub fn write(document: &Document, when: Option<((u32, u32, u32), u32)>, load: Lo
             let mut now = known(&styled, &Puts::new());
             now.held(&again.source.text);
             let there = stands_there(&again, &again.paragraphs);
-            single(&mut again, &there, (&book, &names), |name| now.stood(name), |paragraph, words| now.words(paragraph, words));
+            single(&mut again, &there, (&book, &names), |face| now.stood(bare(face)), |face, words| now.words(bare(face), words));
             again
         });
         // What cannot even be read is written anew whole.
@@ -224,6 +227,11 @@ impl In { fn of(frame: Option<&Frame>) -> In { match frame { Some(Frame::Cell(_)
 // Whether the tabs of a paragraph that is so go where they are to.
 fn goes(want: &Want, stood: &Stood) -> bool { want.stops.as_ref().is_none_or(|(stops, by)| stops::sound(stops::shifted(&stood.stops, -by)) == *stops) }
 
+/// What is wanted of the title of a list of contents, among the kinds.
+const LISTED: u8 = 10;
+// The name of a list of contents among those of elements.
+fn titled(name: &str) -> String { format!("contents {name}") }
+
 struct Writer<'a> {
     /// The sign in the numbers that stand by it.
     point: char,
@@ -272,10 +280,15 @@ struct Writer<'a> {
     /// Lists that go on beside the text, and those that were named there.
     beside: BTreeMap<Id, (usize, String)>,
     told: BTreeSet<Id>,
+    /// The headings that said already where their numbers begin.
+    begun: BTreeSet<Id>,
     /// The rows of the table's head are being written.
     head: bool,
     /// The names of elements that are there already.
     ids: BTreeSet<String>,
+    /// The file's styles with names; where lines of lists of contents are to come once all else is written, and of which paragraphs.
+    sheet: &'a str,
+    listing: Vec<(usize, usize)>,
 }
 
 /// What says how large letters are.
@@ -293,7 +306,7 @@ pub fn told(raw: &str) -> Attributes {
 
 impl<'a> Writer<'a> {
     fn new(document: &'a Document, of: &'a Fitted, styles: &'a Styles, (names, letters, table, book): (&'a Names, &'a [String; 3], &'a crate::styles::Styles, &'a Book), has: Has<'a>, sizes: Sizes<'a>) -> Self {
-        Self { point: stops::sign(&document.paragraphs), names, letters, table, book, shown: BTreeMap::new(), grounds: BTreeMap::new(), source: &document.source, recording: document.recording, others: None, ours: document.source.format == Format::Odt, of, styles, has, sizes, way: Way::Kept, out: String::new(), gap: true, made: BTreeMap::new(), lists: BTreeMap::new(), more: String::new(), bases: BTreeMap::new(), needed: BTreeSet::new(), paragraphs: BTreeMap::new(), words: BTreeMap::new(), dresses: BTreeMap::new(), tables: 1, taken: false, was: None, there: stands_there(&of.document, &of.document.paragraphs), away: false, beside: BTreeMap::new(), told: BTreeSet::new(), head: false, ids: BTreeSet::new() }
+        Self { point: stops::sign(&document.paragraphs), names, letters, table, book, shown: BTreeMap::new(), grounds: BTreeMap::new(), source: &document.source, recording: document.recording, others: None, ours: document.source.format == Format::Odt, of, styles, has, sizes, way: Way::Kept, out: String::new(), gap: true, made: BTreeMap::new(), lists: BTreeMap::new(), more: String::new(), bases: BTreeMap::new(), needed: BTreeSet::new(), paragraphs: BTreeMap::new(), words: BTreeMap::new(), dresses: BTreeMap::new(), tables: 1, taken: false, was: None, there: stands_there(&of.document, &of.document.paragraphs), away: false, beside: BTreeMap::new(), told: BTreeSet::new(), begun: BTreeSet::new(), head: false, ids: BTreeSet::new(), sheet: "", listing: Vec::new() }
     }
     fn paragraph(&self, at: usize) -> &'a Paragraph { &self.of.document.paragraphs[at] }
     // Whether a style is known only in the part of the file that is not being written.
@@ -308,6 +321,7 @@ impl<'a> Writer<'a> {
         let Some(body) = find(content, "office:text") else { return content.into() };
         self.out.reserve_exact(self.about(content, groups));
         self.stretch(content, groups, 0, In::Body);
+        self.lined(content);
         let inside = if body.empty { content[body.tag.clone()].trim_end_matches('>').trim_end_matches('/').len() + body.tag.start..body.tag.end } else { body.inside };
         let head = [&content[..inside.start], if body.empty { ">" } else { "" }].concat();
         let mut text = core::mem::take(&mut self.out);
@@ -331,6 +345,7 @@ impl<'a> Writer<'a> {
     fn stretch(&mut self, content: &str, groups: &[Group], depth: usize, place: In) {
         for group in groups.iter().filter(|group| group.way == Way::Raw) {
             for (at, name) in content[self.source.blocks[group.block].bytes.clone()].match_indices("xml:id=\"") { let id = &content[self.source.blocks[group.block].bytes.start + at + name.len()..]; self.ids.insert(id[..id.find('"').unwrap_or(0)].into()); }
+            if let Some(list) = contents::known(&content[self.source.blocks[group.block].bytes.clone()], false) { self.ids.insert(titled(&list.name())); }
         }
         let mut before: Option<usize> = None;
         for (nth, group) in groups.iter().enumerate() {
@@ -444,7 +459,7 @@ impl<'a> Writer<'a> {
         let quote = matches!(here.within.get(depth), Some(Frame::Quote(_)));
         // What its list says of the room after it.
         let around = depth.checked_sub(1).and_then(|depth| here.within.get(depth));
-        let mut want = Want { kind: match here.kind { Kind::Title => 7, Kind::Heading(level) => level, Kind::Code => 8, Kind::Rule => 9, _ => 0 }, quote, head: None, align: usual::aligned(here), page: here.page, ends: None, words: false, letters: false, sizes: false, within: place, stand: Place::default(), own: here.own, stops: None };
+        let mut want = Want { kind: match here.kind { Kind::Title => 7, Kind::Heading(level) => level, Kind::Code => 8, Kind::Rule => 9, Kind::Contents(_) => LISTED, _ => 0 }, quote, head: None, align: usual::aligned(here), page: here.page, ends: None, words: false, letters: false, sizes: false, within: place, stand: Place::default(), own: here.own, stops: None };
         // Where it stands is seen where nothing is put aside.
         let (all, nth) = self.whole(at, false);
         (want.stand, want.own) = (Place::of(self.table, all, &self.there, nth), allowed(&all[nth], here.own));
@@ -479,6 +494,11 @@ impl<'a> Writer<'a> {
         let of = self.of;
         let here = self.paragraph(at);
         if let Some(kept) = of.document.alone(here) { self.out.push_str(&kept.file); return; }
+        // Of what was taken out of a list's title there are the words alone.
+        match here.kind { Kind::Contents(levels) if !self.away => self.contents(at, levels, depth, place, next), _ => self.said(at, depth, place, next) }
+    }
+    fn said(&mut self, at: usize, depth: usize, place: In, next: Option<&Paragraph>) {
+        let here = self.paragraph(at);
         let around = depth.checked_sub(1).and_then(|depth| here.within.get(depth));
         let (want, face) = self.wanted(at, depth, place);
         if here.kind == Kind::Code { self.program(here, want, &face, next, depth); return; }
@@ -486,6 +506,13 @@ impl<'a> Writer<'a> {
         let ground = self.ground(at, &style);
         let heading = if let Kind::Heading(level) = here.kind { Some(level) } else { None };
         self.open(&style, heading);
+        // What a heading says of its number; of one that was parted only the first part begins anew.
+        if let Some((_, more)) = self.of.document.get(here.face).and_then(|thing| if let Thing::Style(face) = thing { face.split_once(' ') } else { None }).filter(|_| heading.is_some()) {
+            self.out.pop();
+            let first = self.begun.insert(here.face);
+            for one in more.split(' ').filter(|one| first || one.contains(NUMBERS[0])) { self.out.extend([" ", one]); }
+            self.out.push('>');
+        }
         self.gap = true;
         if let Some(Frame::Item(Item { ticked: Some(ticked), .. })) = around { if spoken(here, depth - 1) && (at == 0 || !joined(&self.paragraph(at - 1).within, &here.within, depth)) { self.out.push_str(if *ticked { BOXES[1].trim_end() } else { BOXES[0].trim_end() }); self.gap = false; self.say(" ", here.text().is_empty()); } }
         let parts = self.merged(at);
@@ -515,6 +542,137 @@ impl<'a> Writer<'a> {
             self.say(line, true);
             self.out.push_str("</text:p>");
         }
+    }
+
+    // --- Lists of contents ---
+
+    // The list of the file a paragraph is.
+    fn listing(&self, at: usize) -> Option<contents::List<'a>> { self.of.document.originals.get(&self.paragraph(at).face).and_then(|raw| contents::known(raw, false)) }
+
+    // A list around its title.
+    fn contents(&mut self, at: usize, levels: u8, depth: usize, place: In, next: Option<&Paragraph>) {
+        let (of, list) = (self.of, self.listing(at));
+        let here = self.paragraph(at);
+        let titled = !here.rich.text.is_empty();
+        // One without words may have a paragraph for them.
+        let old = list.as_ref().and_then(|list| list.title()).filter(|title| !titled && contents::blank(title));
+        let stays = list.as_ref().is_some_and(|list| of.lists.stays(list.levels, levels));
+        // Which paragraph says that a page begins with it.
+        let first = list.as_ref().filter(|_| stays).map(|list| list.first()).filter(|first| !first.is_empty() && !titled && old.is_none());
+        let turns = here.page && !titled && old.is_none() && !of.lists.lines.iter().any(|line| line.level <= levels) && first.is_none();
+        let name = list.as_ref().map(|list| list.name()).filter(|name| !name.is_empty() && !self.ids.contains(&self::titled(name))).unwrap_or_else(|| (1..).map(|nth| format!("Table of Contents{nth}")).find(|name| !self.ids.contains(&self::titled(name)) && !self.source.text.contains(&format!("text:name=\"{name}\""))).unwrap_or_default());
+        self.ids.insert(self::titled(&name));
+        let words = contents::words(&{ let mut raw = String::from("<x>"); for (range, _) in here.rich.spans().filter(|(_, look)| look.object == 0 && !of.document.gone(look.change)) { escape(&here.rich.text[range], &mut raw); } raw + "</x>" });
+        let (before, after) = contents::begun(list.as_ref(), &name, levels, (titled || old.is_some() || turns).then_some(words.as_str()));
+        self.out.push_str(&before);
+        if titled { self.said(at, depth, place, next); } else if let Some(old) = old { let title = self.turned(old, here.page); self.out.push_str(&title); } else if turns { let title = self.turned("<text:p/>", true); self.out.push_str(&title); }
+        self.out.push_str(&after);
+        match list.as_ref().filter(|_| stays) {
+            Some(list) => match first.map(|first| (first, self.turned(first, here.page))) {
+                Some((first, new)) if new != first => self.out.push_str(&list.lines.replacen(first, &new, 1)),
+                _ => self.out.push_str(list.lines),
+            },
+            None => self.listing.push((self.out.len(), at)),
+        }
+        self.out.push_str(list.as_ref().map_or(contents::CLOSE, |list| list.close));
+    }
+    // A paragraph that a page begins with, or not.
+    fn turned(&mut self, raw: &str, page: bool) -> String {
+        let name = contents::style(raw);
+        if self.dress(&name).page == page { return raw.into(); }
+        let mut parts = self.styles.parts(Family::Paragraph, &name);
+        drop(&mut parts.own, &["style:master-page-name"]);
+        drop(&mut parts.block, &["fo:break-before", "style:page-number"]);
+        if page { put(&mut parts.block, "fo:break-before", "page"); }
+        let name = self.make(Family::Paragraph, parts);
+        let Some(tag) = first(raw) else { return raw.into() };
+        let mut own = attributes(&tag);
+        put(&mut own, "text:style-name", &name);
+        let to = raw.find('>').map_or(raw.len(), |at| at + 1);
+        format!("<text:p{}{}{}", written(&own), if tag.empty { "/>" } else { ">" }, &raw[to..])
+    }
+    // The lines of those lists: each has the number that its heading has in the text.
+    fn lined(&mut self, content: &str) {
+        let listing = core::mem::take(&mut self.listing);
+        if listing.is_empty() { return; }
+        let of = self.of;
+        let mut text = core::mem::take(&mut self.out);
+        let mut signs = contents::Signs::new();
+        for part in [self.sheet, content, &self.more] { contents::signs(part, &mut signs); }
+        let wanted: BTreeSet<&str> = of.lists.lines.iter().map(|line| line.place.as_str()).filter(|place| !place.is_empty()).collect();
+        let numbers = contents::numbers(&text, &signs, self.styles, &wanted);
+        for (to, at) in listing.into_iter().rev() {
+            let (here, list) = (self.paragraph(at), self.listing(at));
+            let Kind::Contents(levels) = here.kind else { continue };
+            self.lines(list.as_ref(), levels, here.page && here.rich.text.is_empty(), &numbers);
+            text.insert_str(to, &core::mem::take(&mut self.out));
+        }
+        self.out = text;
+    }
+    fn lines(&mut self, list: Option<&contents::List>, levels: u8, page: bool, numbers: &BTreeMap<String, String>) {
+        let of = self.of;
+        let made = contents::made(list);
+        let rows = list.map_or_else(BTreeMap::new, |list| contents::rows(list, &made, self.styles));
+        let mut styles: BTreeMap<u8, String> = BTreeMap::new();
+        // One with a title says there whether a page begins with it.
+        let mut page = page && !list.is_some_and(|list| list.title().is_some_and(contents::blank));
+        for line in of.lists.lines.iter().filter(|line| line.level <= levels) {
+            let Some(made) = made.get(&line.level) else { continue };
+            let style = match styles.get(&line.level) { Some(style) => style.clone(), None => { let style = self.row(rows.get(&line.level).unwrap_or(&made.style), &made.pieces); styles.insert(line.level, style.clone()); style } };
+            let from = self.out.len();
+            self.open(&style, None);
+            self.gap = true;
+            let (mut linked, number) = (false, numbers.get(&line.place).map_or("", String::as_str));
+            for piece in &made.pieces {
+                let named = |name: &str| if name.is_empty() { String::new() } else { format!(" text:style-name=\"{}\"", escaped(name)) };
+                let (name, words) = match piece {
+                    Piece::Link(name) => {
+                        if linked || line.place.is_empty() { continue; }
+                        linked = true;
+                        self.need(Family::Text, name);
+                        let _ = write!(self.out, "<text:a xlink:type=\"simple\" xlink:href=\"#{}\"{}{}>", escaped(&line.place), named(name), named(name).replace("text:style-name", "text:visited-style-name"));
+                        continue;
+                    }
+                    Piece::Unlink => { if core::mem::take(&mut linked) { self.out.push_str("</text:a>"); } continue; }
+                    Piece::Tab(..) => { self.out.push_str("<text:tab/>"); self.gap = true; continue; }
+                    Piece::Number(name) => (name, if number.is_empty() || number.ends_with(' ') { number.into() } else { format!("{number} ") }),
+                    Piece::Words(name) => (name, if line.number.is_empty() { line.words.clone() } else { format!("{} {}", line.number, line.words) }),
+                    Piece::Page(name) => (name, if line.page > 0 { format!("{}", line.page) } else { String::new() }),
+                    Piece::Said(name, words) => (name, words.clone()),
+                };
+                if words.is_empty() { continue; }
+                if !name.is_empty() { self.need(Family::Text, name); let _ = write!(self.out, "<text:span{}>", named(name)); }
+                self.say(&words, false);
+                if !name.is_empty() { self.out.push_str("</text:span>"); }
+            }
+            if linked { self.out.push_str("</text:a>"); }
+            self.out.push_str("</text:p>");
+            if core::mem::take(&mut page) { let line = self.out.split_off(from); let line = self.turned(&line, true); self.out.push_str(&line); }
+        }
+    }
+    // The style of the lines of a level, with the stops that they need: that of the pages' numbers is at the end of the text.
+    fn row(&mut self, name: &str, pieces: &[Piece]) -> String {
+        self.need(Family::Paragraph, name);
+        let mut parts = self.styles.parts(Family::Paragraph, name);
+        let paged = self.dress(name).page;
+        if paged { drop(&mut parts.own, &["style:master-page-name"]); drop(&mut parts.block, &["fo:break-before", "style:page-number"]); }
+        let (was, now) = ((self.source.paper.text() * 254.0) as i16, (self.sizes.text * 254.0) as i16);
+        let indent = if self.styles.edge { 0 } else { value(&parts.block, "fo:margin-left").map(String::from).or_else(|| self.styles.first(Family::Paragraph, name, &["fo:margin-left"]).map(|(_, left)| left)).map_or(0, |left| (inches(&left) * 254.0) as i16) };
+        let old = self.styles.stands(&parts).stops;
+        let mut stops = old.clone();
+        // In another room its end is elsewhere.
+        if was != now { stops.retain(|stop| stop.side != Side::Right || (stop.at + indent - was).abs() > 10); }
+        let lead = |sign: char| stops::LEADS.into_iter().find(|lead| lead.sign() == Some(sign)).unwrap_or(Lead::None);
+        for piece in pieces {
+            match piece {
+                Piece::Tab(None, sign) if !stops.iter().any(|stop| stop.side == Side::Right) => stops.push(Stop { at: now.saturating_sub(indent), side: Side::Right, lead: lead(*sign) }),
+                Piece::Tab(Some(at), sign) if !at.is_empty() && !old.iter().any(|stop| stop.side == Side::Left) => stops.push(Stop { at: (inches(at) * 254.0) as i16, side: Side::Left, lead: lead(*sign) }),
+                _ => {}
+            }
+        }
+        if stops == old && !paged { return name.into(); }
+        looks::led(&mut parts.inside, stops::all(&stops::sound(stops)), self.point);
+        self.make(Family::Paragraph, parts)
     }
 
     // `within`: its level, if it stands in another one.
@@ -681,7 +839,9 @@ impl<'a> Writer<'a> {
 
     /// The names of a style the file has, if it has it.
     fn face(&self, face: Id, family: Family) -> String {
-        match self.of.document.get(face) { Some(Thing::Style(name)) if family == Family::Text || self.styles.has(family, name) => name.clone(), _ => String::new() }
+        let Some(Thing::Style(name)) = self.of.document.get(face) else { return String::new() };
+        let name = if family == Family::Text { name } else { bare(name) };
+        if family == Family::Text || self.styles.has(family, name) { name.into() } else { String::new() }
     }
     fn dress(&mut self, name: &str) -> Dress {
         if let Some(dress) = self.dresses.get(name) { return *dress; }
@@ -704,7 +864,8 @@ impl<'a> Writer<'a> {
         let dress = self.dress(face);
         let (heading, code) = ((1..=6).contains(&want.kind), want.kind == 8);
         let kind = match dress.kind { Kind::Title => 7, Kind::Heading(level) => level, Kind::Code => 8, Kind::Rule => 9, _ => 0 };
-        let same = !face.is_empty() && kind == want.kind && (heading || dress.quote == want.quote) && want.head.is_none_or(|head| head == dress.head);
+        // The title of a list of contents may be of any style.
+        let same = !face.is_empty() && want.kind == LISTED || !face.is_empty() && kind == want.kind && (heading || dress.quote == want.quote) && want.head.is_none_or(|head| head == dress.head);
         let stood = self.styles.stood(face);
         let lacks = self.lacks(&want, &stood);
         let ends = !code || dress.ends == want.ends.unwrap_or(dress.ends);
@@ -718,6 +879,7 @@ impl<'a> Writer<'a> {
         let base = if same { String::new() } else {
             match want.kind {
                 7 => self.sheet(TITLE), 8 => self.sheet(CODES), 9 => "Horizontal_20_Line".into(), level @ 1..=6 => self.sheet(HEADING + usize::from(level) - 1),
+                LISTED => "Contents_20_Heading".into(),
                 _ if want.quote => self.sheet(QUOTE),
                 _ if want.head == Some(true) => "Table_20_Heading".into(),
                 _ => match want.within { In::Cell => "Table_20_Contents".into(), In::Note => "Footnote".into(), In::Head => "Header".into(), In::Foot => "Footer".into(), In::Body => self.sheet(BODY) },

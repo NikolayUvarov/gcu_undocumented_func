@@ -26,7 +26,7 @@ fn file(own: &str, body: &str, styles: &str) -> Vec<u8> {
     let text = [&text[..at], body, "</office:text></office:body></office:document-content>"].concat().replace("<office:automatic-styles/>", &format!("<office:automatic-styles>{own}</office:automatic-styles>"));
     with(&empty, &[("content.xml", &text), ("styles.xml", styles)])
 }
-fn made(document: &Document) -> Vec<u8> { odt::write(document, None, NONE).unwrap().bytes }
+fn made(document: &Document) -> Vec<u8> { odt::write(document, None, NONE, NOWHERE).unwrap().bytes }
 fn master(name: &str, more: &str, heads: &str) -> String { format!("<style:master-page style:name=\"{name}\" style:page-layout-name=\"L\"{more}>{heads}</style:master-page>") }
 const ROOM: &str = "<style:header-style><style:header-footer-properties fo:min-height=\"0cm\" fo:margin-left=\"0cm\" fo:margin-bottom=\"0.5cm\"/></style:header-style><style:footer-style><style:header-footer-properties fo:min-height=\"0cm\" fo:margin-top=\"0.5cm\"/></style:footer-style>";
 fn plain(heads: &str) -> Vec<u8> { file("", "<text:p>Text</text:p>", &styles("", ROOM, &master("Standard", "", heads), "1.3")) }
@@ -38,11 +38,11 @@ fn told(document: &Document) -> Vec<String> {
 }
 /// What is in the file after a change, which loses nothing; the document read of it says the same.
 fn after(document: &Document) -> (Vec<u8>, Document) {
-    let written = odt::write(document, None, NONE).unwrap();
+    let written = odt::write(document, None, NONE, NOWHERE).unwrap();
     assert!(written.lost.is_none(), "{:?}\n{}", written.left, heads(&written.bytes));
     let again = opened(&written.bytes).unwrap();
     // And again, left as it is.
-    let more = odt::write(&again, None, NONE).unwrap();
+    let more = odt::write(&again, None, NONE, NOWHERE).unwrap();
     assert!(more.lost.is_none() && more.left.is_empty(), "{:?}", more.left);
     assert_eq!(others(&more.bytes, &written.bytes), [] as [&str; 0]);
     (written.bytes, again)
@@ -95,7 +95,7 @@ fn they_are_read() {
     assert_eq!(told(&opened(&plain(&format!("<style:header-first>{}</style:header-first>", words("a")))).unwrap()), [] as [&str; 0]);
     assert_eq!(told(&opened(&plain(&format!("<style:header/><style:footer style:display=\"false\">{}</style:footer>", words("a")))).unwrap()), [] as [&str; 0]);
     // Nobody changed anything: every byte stays.
-    let same = odt::write(&document, None, NONE).unwrap();
+    let same = odt::write(&document, None, NONE, NOWHERE).unwrap();
     assert!(same.lost.is_none() && same.left.is_empty());
     assert_eq!(others(&same.bytes, &bytes), [] as [&str; 0]);
 }
@@ -302,12 +302,12 @@ fn another_paper_has_them_too() {
     // How far they are from the edge is nothing without them, and is told.
     let mut document = opened(&plain("")).unwrap();
     document.paper.ends = [60, 125];
-    let written = odt::write(&document, None, NONE).unwrap();
+    let written = odt::write(&document, None, NONE, NOWHERE).unwrap();
     assert_eq!(written.left, [("how far a head or a foot of pages is from the edge, as there is none".to_string(), 1)]);
     // In a new file nobody looks for that.
     let (new, _) = files::read(b"---\nwrite: 2 ends=6\n---\n\nText\n").unwrap();
     assert_eq!(new.paper.ends, [60; 2]);
-    assert!(odt::write(&new, None, NONE).unwrap().left.is_empty());
+    assert!(odt::write(&new, None, NONE, NOWHERE).unwrap().left.is_empty());
     // A layout of two kinds of pages, of which one gets a head, becomes two.
     let masters = [master("Standard", "", ""), master("Other", "", "")].concat();
     let mut editor = Editor::new(opened(&file("", "<text:p>Text</text:p>", &styles("", "", &masters, "1.3"))).unwrap());
@@ -326,7 +326,7 @@ fn what_is_said_and_done_in_them() {
     let bytes = plain(&format!("<style:header>{changes}<text:p>One <text:change-start text:change-id=\"ct1\"/>more<text:change-end text:change-id=\"ct1\"/></text:p></style:header>"));
     let document = opened(&bytes).unwrap();
     assert!(!document.recording && all(&document)[1].ends_with("[page-head] \"One \" | \"more\" +Ann"), "{}", all(&document)[1]);
-    assert_eq!(others(&odt::write(&document, None, NONE).unwrap().bytes, &bytes), [] as [&str; 0]);
+    assert_eq!(others(&odt::write(&document, None, NONE, NOWHERE).unwrap().bytes, &bytes), [] as [&str; 0]);
     // One word more, one taken out, and the text as it was.
     let mut editor = Editor::new(document);
     editor.document.recording = true;
@@ -345,7 +345,7 @@ fn what_is_said_and_done_in_them() {
     sign.push("\u{fffc}", note);
     let mut noted = document.clone();
     noted.paragraphs[head].rich.replace(3..3, &sign);
-    let written = odt::write(&noted, None, NONE).unwrap();
+    let written = odt::write(&noted, None, NONE, NOWHERE).unwrap();
     assert!(written.lost.is_none());
     assert_eq!(written.left, [("notes in the heads and feet of pages".to_string(), 1)]);
     let id = document.number();
@@ -390,7 +390,7 @@ fn any_change_comes_back() {
             }
         }
         let pages = |document: &Document| { let ends = Ends::new(document); [1, 2, 3].map(|page| [false, true].map(|foot| ends.on(Some(page), foot).and_then(|end| ends.get(end)).map_or(String::new(), |range| document.paragraphs[range].iter().map(|p| p.text().to_string()).collect::<Vec<_>>().join("|")))) };
-        let written = odt::write(&editor.document, None, NONE).unwrap();
+        let written = odt::write(&editor.document, None, NONE, NOWHERE).unwrap();
         let again = opened(&written.bytes).unwrap();
         assert!(written.lost.is_none(), "seed {seed}");
         assert_eq!(pages(&again), pages(&editor.document), "seed {seed}\n{}", heads(&written.bytes));
@@ -401,7 +401,7 @@ fn any_change_comes_back() {
             let head = ENDS.iter().any(|end| end.foot == foot && own.get(*end).is_some());
             assert!(a.margins[side] + 1 >= b.margins[side] && (head || a.margins[side] == b.margins[side]) && (!head || a.ends[usize::from(foot)].abs_diff(b.ends[usize::from(foot)]) <= 1), "seed {seed} {a:?} {b:?}\n{}", heads(&written.bytes));
         }
-        let more = odt::write(&again, None, NONE).unwrap();
+        let more = odt::write(&again, None, NONE, NOWHERE).unwrap();
         assert!(more.lost.is_none() && more.left.is_empty() && others(&more.bytes, &written.bytes).is_empty(), "seed {seed}");
     }
 }
@@ -414,7 +414,7 @@ fn other_numbers_are_told() {
         let styles = styles("", ROOM, &master("Standard", "", &format!("<style:footer>{}</style:footer>", words(field))), "1.3").replace("style:num-format=\"1\"/><style:header", &format!("style:num-format=\"{digits}\"/><style:header"));
         let bytes = file(&format!("<style:style style:name=\"P1\" style:family=\"paragraph\"><style:paragraph-properties style:page-number=\"{own}\"/></style:style>"), "<text:p text:style-name=\"P1\">Text</text:p>", &styles);
         let document = opened(&bytes).unwrap();
-        assert_eq!(others(&odt::write(&document, None, NONE).unwrap().bytes, &bytes), [] as [&str; 0]);
+        assert_eq!(others(&odt::write(&document, None, NONE, NOWHERE).unwrap().bytes, &bytes), [] as [&str; 0]);
         document.source.beside
     };
     for (own, digits, other) in [("auto", "1", false), ("1", "1", false), ("5", "1", true), ("0", "1", false), ("auto", "i", true)] { assert_eq!(beside(own, PAGE, digits), if other { told.clone() } else { vec![] }, "{own} {digits}"); assert!(beside(own, "Foot", digits).is_empty()); }

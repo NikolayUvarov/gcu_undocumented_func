@@ -1,15 +1,16 @@
 //! An OpenDocument text read (258-APP-0341). What a document here has no place for is kept as the file has it, or is told of
 //! the block it stands in: that block stays as it is while nobody changes it.
 use super::blank::SPACES;
-use super::styles::{Dress, Family, Styles};
+use super::styles::{bare, Dress, Family, Styles, NUMBERS};
 use super::changes::{named, regions, rooms, solid, stands_there, ticked, Region};
+use super::contents;
 use super::ends::{self, joined, parts, Shown};
 use super::{address, spread, DOCUMENT};
 use crate::attributes;
 use crate::changes::{caged, unseen, Changes, CHANGE};
 use crate::comments::COMMENT;
 use crate::doc::*;
-use crate::office::xml::{attributes, first, put, text as written, usual, value, Attributes};
+use crate::office::xml::{attributes, children, first, put, text as written, usual, value, Attributes};
 use crate::office::own::single;
 use crate::office::{boxed, narrowed, spaced, Has, Says, BOXES, LARGEST};
 use crate::pictures::Wide;
@@ -49,13 +50,14 @@ pub fn read(bytes: &[u8]) -> Result<Document, &'static str> {
     styles.read(&named, false);
     styles.held(&document.source.text);
     styles.offer(super::blank::STYLES, &Default::default());
-    document.source.named = crate::office::looks::named(&document, |name| styles.of(name), super::styles::standard());
+    document.source.named = crate::office::looks::named(&document, |face| styles.of(bare(face)), super::styles::standard());
     let (book, names) = (styles.book(), document.source.named.clone());
     document.styles = Looks { step: super::looks::step(&named), ..book.table(&names) };
     document.source.styles = document.styles;
     let there = stands_there(&document, &document.paragraphs);
-    single(&mut document, &there, (&book, &names), |name| styles.stood(name), |paragraph, words| styles.words(paragraph, words));
+    single(&mut document, &there, (&book, &names), |face| styles.stood(bare(face)), |face, words| styles.words(bare(face), words));
     document.widened(&files, document.paper.text(), stated);
+    document.source.heads = crate::contents::read(&document);
     if files.archive.entries().any(|entry| entry.name.starts_with("Basic/") || entry.name.starts_with("Scripts/")) { leave(&mut document.source.beside, "programs of its own"); }
     Ok(document)
 }
@@ -359,10 +361,39 @@ impl<'a> Reader<'a> {
             other => shape(other).unwrap_or("something else"),
         };
         let bytes = self.skip(tag)?;
+        if what == "contents" && self.contents(bytes.clone(), deep)? { return Ok(()); }
         self.passed(bytes.clone());
         let words = short(&self.text[bytes.clone()]);
         self.alone(what, words, bytes);
         Ok(())
+    }
+
+    // A list of contents is a paragraph with its title, which has what the file has of all of it; false: none is known there.
+    fn contents(&mut self, bytes: core::ops::Range<usize>, deep: usize) -> Done<bool> {
+        let raw = &self.text[bytes.clone()];
+        let marks = raw.starts_with("<text:table-of-content") && self.text.contains("<text:toc-mark");
+        let Some(list) = contents::known(raw, marks).filter(|_| self.within.is_empty() && !self.away && !self.note) else { return Ok(false) };
+        let name = contents::style(list.title().unwrap_or(list.first()));
+        let dress = self.dress(&name);
+        // Something of several paragraphs may have been taken out of it; what was taken out of its notes is no matter.
+        let several = |title: &str| title.split("</text:note>").filter_map(|part| part.split("<text:note ").next()).flat_map(|own| named(own, "<text:change ")).any(|id| self.regions.get(id).is_some_and(|region| children(&self.text[region.bytes.clone()]).len() > 1));
+        if list.title().is_some_and(|title| dress.kind == Kind::Code || dress.quote || several(title)) { return Ok(false); }
+        (self.quote, self.code) = (None, false);
+        let kind = Kind::Contents(list.levels);
+        match list.title() {
+            Some(title) => {
+                let from = title.as_ptr() as usize - self.text.as_ptr() as usize;
+                let after = core::mem::replace(&mut self.xml, Xml::within(self.text.as_bytes(), from, from + title.len()));
+                let Some(Event::Start(tag)) = self.xml.next() else { return Err(DAMAGED) };
+                self.paragraph(tag, deep)?;
+                if core::mem::replace(&mut self.xml, after).damaged > 0 { return Err(DAMAGED); }
+            }
+            None => self.add(Paragraph { page: dress.page, ..Paragraph::default() }),
+        }
+        let face = self.document.thing(Thing::Style(if list.title().is_some() { name } else { String::new() }));
+        self.document.originals.insert(face, raw.into());
+        if let Some(last) = self.document.paragraphs.last_mut() { (last.kind, last.face) = (kind, face); }
+        Ok(true)
     }
 
     fn paragraph(&mut self, tag: Tag<'a>, deep: usize) -> Done {
@@ -371,9 +402,13 @@ impl<'a> Reader<'a> {
         if local(tag.name) == b"h" {
             let level = number(&tag, "outline-level").unwrap_or(1u8).max(1);
             (dress.kind, dress.quote) = (Kind::Heading(level.min(6)), false);
-            if level > 6 || ["restart-numbering", "start-value", "is-list-header"].iter().any(|name| said(&tag, name).is_some()) { self.fragile("levels and numbers of headings"); }
+            if level > 6 { self.fragile("levels of headings after the sixth"); }
         }
-        let face = self.style(&name);
+        let mut face = self.style(&name);
+        if local(tag.name) == b"h" {
+            let more: String = NUMBERS.iter().filter_map(|name| said(&tag, name).filter(|value| value.bytes().all(|b| b.is_ascii_alphanumeric())).map(|value| format!(" text:{name}=\"{value}\""))).collect();
+            if !more.is_empty() { face = self.document.thing(Thing::Style(name.clone() + &more)); }
+        }
         self.odd += usize::from(self.styles.more(Family::Paragraph, &name));
         // A note in it has words of its own.
         let (rich, splits, gap) = (core::mem::take(&mut self.rich), core::mem::take(&mut self.splits), core::mem::replace(&mut self.gap, true));
@@ -768,7 +803,7 @@ impl<'a> Reader<'a> {
         *self.to() = read;
         Ok(())
     }
-    fn apart(&self, p: &Paragraph) -> bool { (p.face as usize).checked_sub(1).and_then(|at| self.document.things.get(at)).and_then(|thing| match thing { Thing::Style(name) => self.dresses.get(name), _ => None }).is_some_and(|dress| dress.apart) }
+    fn apart(&self, p: &Paragraph) -> bool { (p.face as usize).checked_sub(1).and_then(|at| self.document.things.get(at)).and_then(|thing| match thing { Thing::Style(name) => self.dresses.get(bare(name)), _ => None }).is_some_and(|dress| dress.apart) }
     // A quote that was taken out after a list may go on.
     fn quoted(&self, depth: usize) -> Option<Id> {
         self.document_last().filter(|p| p.within.len() == depth + 1 && !self.regions.is_empty()).and_then(|p| if let Frame::Quote(id) = p.within[depth] { Some(id) } else { None })
@@ -828,7 +863,7 @@ impl<'a> Reader<'a> {
         if self.to().len() == first { self.alone("table", String::new(), begins..self.xml.at()); return Ok(()); }
         let own = attributes(&tag);
         let page = value(&own, "table:style-name").is_some_and(|name| self.styles.page(name));
-        let heads: Vec<bool> = self.to()[first..].iter().map(|p| p.face).collect::<Vec<_>>().into_iter().map(|face| match self.document.get(face) { Some(Thing::Style(name)) => self.dresses.get(name).is_some_and(|dress| dress.head), _ => false }).collect();
+        let heads: Vec<bool> = self.to()[first..].iter().map(|p| p.face).collect::<Vec<_>>().into_iter().map(|face| match self.document.get(face) { Some(Thing::Style(name)) => self.dresses.get(bare(name)).is_some_and(|dress| dress.head), _ => false }).collect();
         let count = self.to()[first..].iter().filter_map(|p| if let Some(Frame::Cell(cell)) = p.within.get(depth) { Some(cell.column + cell.across) } else { None }).max().unwrap_or(0);
         let columns = spread::columns(&table.ahead, usize::from(count));
         let spread = if columns.len() == usize::from(count) { spread::read(self.styles, value(&own, "table:style-name").unwrap_or(""), &columns) } else { Spread::default() };

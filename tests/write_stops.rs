@@ -309,7 +309,7 @@ fn every_kind_of_file_has_them() {
     assert!(text.contains("\nwrite-tabs: every=20mm\n"), "{text}");
     assert_eq!(all(&blocks::read(&text).unwrap()), wanted, "{text}");
     for format in [Format::Odt, Format::Docx] {
-        let written = files::written(document, format, None, &|_, _| None).unwrap();
+        let written = files::written(document, format, None, &|_, _| None, NOWHERE).unwrap();
         assert_eq!(all(&files::read_named(&written.bytes, files::Named::of(files::end(format))).unwrap().0), wanted, "{format:?}");
     }
     let page = hypertext::page(document, "a", &|from| from.into()).text;
@@ -374,7 +374,7 @@ fn files_take_other_stops() {
         let Ok(Ok(mut document)) = std::panic::catch_unwind(|| read(&bytes)) else { continue };
         document.source.package = bytes.clone();
         let done = std::panic::catch_unwind(|| {
-            let write = |document: &Document| if format == Format::Odt { odt::write(document, None, &|_, _| None) } else { docx::write(document, None, &|_, _| None) };
+            let write = |document: &Document| if format == Format::Odt { odt::write(document, None, &|_, _| None, NOWHERE) } else { docx::write(document, None, &|_, _| None, NOWHERE) };
             let left = write(&document).map_err(String::from)?;
             let (mut editor, mut dice, mut count) = (editing::Editor::new(document.clone()), random::Dice(nth as u64 * 2 + 1), 0);
             for nth in 0..editor.document.paragraphs.len() {

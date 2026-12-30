@@ -98,7 +98,7 @@ fn a_photo_is_turned_for_good() {
         let mut document = Document::default();
         document.paragraphs = crate::blocks::read("![a](a.jpg)\n").unwrap().paragraphs;
         document.things = vec![Thing::Image { from: "a.jpg".into(), words: "a".into(), title: String::new(), width: 0 }];
-        let file = files::written(&document, Format::Odt, None, &|_, most| Some(bytes[..bytes.len().min(most)].to_vec())).unwrap().bytes;
+        let file = files::written(&document, Format::Odt, None, &|_, most| Some(bytes[..bytes.len().min(most)].to_vec()), NOWHERE).unwrap().bytes;
         let there = part(&file, "Pictures/a.jpg");
         if orientation == 1 { assert_eq!(there, bytes); continue; }
         assert_eq!(crate::exif::read(&there).turn, crate::exif::Turn::default());
@@ -147,7 +147,7 @@ fn pictures_go_from_one_kind_of_file_into_the_other() {
 #[test]
 fn what_a_file_has_stays_as_it_is() {
     // A link that the file has stays one; what is put beside it goes into the file.
-    let odt = files::written(&crate::blocks::read("Here ![a](p.png) and\n\nthere.\n").unwrap(), Format::Odt, None, &|_, _| None).unwrap().bytes;
+    let odt = files::written(&crate::blocks::read("Here ![a](p.png) and\n\nthere.\n").unwrap(), Format::Odt, None, &|_, _| None, NOWHERE).unwrap().bytes;
     let mut s = opened(&odt, "ram:a.odt");
     s.load = beside;
     GONE.with(|gone| gone.set(false));
@@ -167,7 +167,7 @@ fn what_a_file_has_stays_as_it_is() {
     assert_eq!(parts(&more), ["Pictures/P-2.png", "Pictures/p.png"]);
     assert!(words(&more, "content.xml").contains("style:rel-width=\"30%\"") && s.status().contains(", 1 picture put in it"), "{}", s.status());
     // The same in a .docx file.
-    let docx = files::written(&crate::blocks::read("Here ![a](p.png).\n").unwrap(), Format::Docx, None, &|_, _| None).unwrap().bytes;
+    let docx = files::written(&crate::blocks::read("Here ![a](p.png).\n").unwrap(), Format::Docx, None, &|_, _| None, NOWHERE).unwrap().bytes;
     let mut s = opened(&docx, "ram:a.docx");
     s.load = beside;
     s.key(key(KEY_END, MOD_CTRL));
@@ -216,7 +216,7 @@ fn a_web_page_has_the_pictures_of_its_file() {
     assert!(page.contains("<img src=\"https://example.org/p.png\"") && page.ends_with("</body>\n</html>\n"));
     // Those that no browser shows are told of, and their words stay.
     let tiff: &dyn Fn(&str, usize) -> Option<Vec<u8>> = &|_, _| Some(b"II*\0\x08\0\0\0\0\0".to_vec());
-    let odt = files::written(&crate::blocks::read("See ![the plan](plan.tif).\n").unwrap(), Format::Odt, None, tiff).unwrap().bytes;
+    let odt = files::written(&crate::blocks::read("See ![the plan](plan.tif).\n").unwrap(), Format::Odt, None, tiff, NOWHERE).unwrap().bytes;
     let mut s = opened(&odt, "ram:a.odt");
     assert_eq!(named(&mut s, "a.html"), Outcome::Redraw);
     has(&mut s, "pictures of a kind that browsers do not show, whose words stay");
@@ -230,7 +230,7 @@ fn a_file_with_pictures_has_bounds() {
     let large: &dyn Fn(&str, usize) -> Option<Vec<u8>> = &|_, most| { let mut large = CAT.to_vec(); large.resize(20 << 20, 7); large.truncate(most); Some(large) };
     let document = crate::blocks::read("![a](a.png) ![b](b.png) ![c](c.png)\n").unwrap();
     for (format, main) in [(Format::Odt, "content.xml"), (Format::Docx, "word/_rels/document.xml.rels")] {
-        let written = files::written(&document, format, None, large).unwrap();
+        let written = files::written(&document, format, None, large, NOWHERE).unwrap();
         assert!((written.album.len(), written.outside) == (2, 1) && written.bytes.len() < pictures::LIMIT && written.lost.is_none());
         assert!(words(&written.bytes, main).contains("c.png\"") && parts(&written.bytes).len() == 2);
         assert!(files::read(&written.bytes).is_ok());
@@ -248,8 +248,8 @@ fn with(file: &[u8], name: &str, change: &dyn Fn(String) -> String) -> Vec<u8> {
 #[test]
 fn parts_are_declared_as_the_file_does() {
     // An end of a name that the file says something else of, one that it writes otherwise, and names of XML with another beginning.
-    let docx = files::written(&crate::blocks::read("a\n").unwrap(), Format::Docx, None, &|_, _| None).unwrap().bytes;
-    let odt = files::written(&crate::blocks::read("a\n").unwrap(), Format::Odt, None, &|_, _| None).unwrap().bytes;
+    let docx = files::written(&crate::blocks::read("a\n").unwrap(), Format::Docx, None, &|_, _| None, NOWHERE).unwrap().bytes;
+    let odt = files::written(&crate::blocks::read("a\n").unwrap(), Format::Odt, None, &|_, _| None, NOWHERE).unwrap().bytes;
     let put = |file: &[u8]| {
         let mut document = files::read(file).unwrap().0;
         document.source.package = file.to_vec();
@@ -257,7 +257,7 @@ fn parts_are_declared_as_the_file_does() {
         editor.paste(&crate::blocks::read("![a](p.png) ![b](few.gif) ![c](photo.jpeg)\n").unwrap()).unwrap();
         let format = editor.document.source.format;
         GONE.with(|gone| gone.set(false));
-        files::written(&editor.document, format, None, &|from, most| beside(&format!("ram:{from}"), most)).unwrap().bytes
+        files::written(&editor.document, format, None, &|from, most| beside(&format!("ram:{from}"), most), NOWHERE).unwrap().bytes
     };
     let there = with(&docx, "[Content_Types].xml", &|types| types.replacen("<Default ", "<Default Extension=\"PNG\" ContentType=\"image/png\"/><Default Extension=\"gif\" ContentType=\"image/x-other\"/><Default ", 1));
     let types = words(&put(&there), "[Content_Types].xml");
@@ -303,7 +303,7 @@ fn two() -> (Vec<u8>, Vec<u8>) {
     let other = photo(1);
     for (path, bytes) in [("ram:a/one", CAT), ("ram:b/two", &other)] {
         for format in [Format::Odt, Format::Docx] {
-            let bytes = files::written(&crate::blocks::read("Look: ![it](p.png) and [there](o.md) and [here](#x).\n").unwrap(), format, None, &|_, most| Some(bytes[..bytes.len().min(most)].to_vec())).unwrap().bytes;
+            let bytes = files::written(&crate::blocks::read("Look: ![it](p.png) and [there](o.md) and [here](#x).\n").unwrap(), format, None, &|_, most| Some(bytes[..bytes.len().min(most)].to_vec()), NOWHERE).unwrap().bytes;
             puts(&format!("{path}{}", files::end(format)), &bytes);
         }
         puts(&format!("{path}.md"), b"Look: ![it](p.png) and [there](o.md) and [here](#x).\n");
@@ -394,7 +394,7 @@ fn a_markdown_text_has_its_pictures_beside_it() {
     assert_eq!((stored(&mut s, "ram:b/w.odt"), stored(&mut s, "ram:b/w.md")), (0, 1));
     assert!(on_disk("ram:b/w.md", 1 << 20).unwrap().starts_with(b"Look: ![it](w-pictures/p.png) and ") && on_disk("ram:b/w-pictures/p.png", 1 << 20) == Some(one.clone()));
     // Given up when it was asked about, its pictures are not written with the next file.
-    let both = files::written(&crate::blocks::read("![a](p.png) and ![b](q.png)\n").unwrap(), Format::Odt, None, &|from, most| { let bytes = if from == "p.png" { CAT.to_vec() } else { photo(1) }; Some(bytes[..bytes.len().min(most)].to_vec()) }).unwrap().bytes;
+    let both = files::written(&crate::blocks::read("![a](p.png) and ![b](q.png)\n").unwrap(), Format::Odt, None, &|from, most| { let bytes = if from == "p.png" { CAT.to_vec() } else { photo(1) }; Some(bytes[..bytes.len().min(most)].to_vec()) }, NOWHERE).unwrap().bytes;
     let odd = Files::open(&both, 1 << 26, "").unwrap().archive.entries().map(|entry| entry.name.to_string()).find(|name| name.starts_with("Pictures/q")).unwrap();
     puts("ram:a/both.odt", &with(&both, &odd, &|_| "no picture".into()));
     let mut s = at("ram:a/both.odt");
@@ -593,8 +593,8 @@ fn any_document_takes_its_pictures_along() {
         document.source = Default::default();
         for (step, format) in [Format::Odt, Format::Docx, Format::Odt, Format::Markdown].into_iter().enumerate() {
             let count = shown(&document).len();
-            let written = files::written(&document, format, None, if step == 0 { load } else { &|_, _| None }).unwrap();
-            let links = files::written(&document, format, None, &|_, _| None).unwrap();
+            let written = files::written(&document, format, None, if step == 0 { load } else { &|_, _| None }, NOWHERE).unwrap();
+            let links = files::written(&document, format, None, &|_, _| None, NOWHERE).unwrap();
             assert!(written.lost == links.lost && written.outside == 0, "seed {seed} step {step}: {:?} {:?}", written.lost, links.lost);
             let gone = written.left.iter().find(|(what, _)| what == "pictures that are inside of the document").map_or(0, |(_, count)| *count);
             assert_eq!(gone, if format == Format::Markdown { count } else { 0 }, "seed {seed} step {step}");
@@ -622,7 +622,7 @@ fn put_in() {
     let name = std::path::Path::new(&path).file_stem().unwrap().to_str().unwrap();
     for format in [Format::Odt, Format::Docx] {
         let begun = std::time::Instant::now();
-        let written = files::written(&document, format, Some(((2026, 12, 26), 3600)), &|from, most| { let mut bytes = std::fs::read(dir.join(from.replace("%20", " "))).ok()?; bytes.truncate(most); Some(bytes) }).unwrap();
+        let written = files::written(&document, format, Some(((2026, 12, 26), 3600)), &|from, most| { let mut bytes = std::fs::read(dir.join(from.replace("%20", " "))).ok()?; bytes.truncate(most); Some(bytes) }, NOWHERE).unwrap();
         println!("{name}{}: {} bytes, {} pictures, {} outside, left {:?}, lost {:?}, {:?}", files::end(format), written.bytes.len(), written.album.len(), written.outside, written.left, written.lost, begun.elapsed());
         std::fs::write(format!("{to}/{name}{}", files::end(format)), written.bytes).unwrap();
     }
@@ -641,7 +641,7 @@ fn files_go_over() {
         let there = of(&document);
         if there.is_empty() { continue; }
         let to = if document.source.format == Format::Odt { Format::Docx } else { Format::Odt };
-        let written = match files::written(&document, to, None, &|_, _| None) { Ok(written) => written, Err(why) => { println!("{path}: {why}"); continue } };
+        let written = match files::written(&document, to, None, &|_, _| None, NOWHERE) { Ok(written) => written, Err(why) => { println!("{path}: {why}"); continue } };
         let mut again = files::read(&written.bytes).unwrap().0;
         again.source.package = written.bytes.clone();
         let here = of(&again);

@@ -312,7 +312,7 @@ fn files_are_dressed() {
             p.origin = None;
             words += usize::from(a != b);
         }
-        let written = match if format == Format::Odt { odt::write(&document, None, &|_, _| None) } else { docx::write(&document, None, &|_, _| None) } { Ok(written) => written, Err(why) => { println!("{path}: {why}"); continue } };
+        let written = match if format == Format::Odt { odt::write(&document, None, &|_, _| None, NOWHERE) } else { docx::write(&document, None, &|_, _| None, NOWHERE) } { Ok(written) => written, Err(why) => { println!("{path}: {why}"); continue } };
         if let Some(at) = written.lost {
             let wanted = crate::office::fitted(&document, format).wanted();
             println!("{path}: paragraph {at} is lost\n  WANT {:?}\n  GOT  {:?}", wanted.paragraphs.get(at), opened(&written.bytes, format).paragraphs.get(at));

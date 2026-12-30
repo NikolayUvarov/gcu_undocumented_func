@@ -324,7 +324,7 @@ fn a_press_leads_to_a_heading() {
 }
 fn all_seen(s: &mut Screen, canvas: bool) { if canvas { all(s); } else { said(s); } }
 
-/// A text that was plain is one of ours once a list is in it, and a file of Word or LibreOffice has its title.
+/// A text that was plain is one of ours once a list is in it, and files of Word and LibreOffice have it as well.
 #[test]
 fn it_is_kept_as_far_as_a_file_can() {
     let mut s = open("# One\n\ntext\n");
@@ -333,11 +333,31 @@ fn it_is_kept_as_far_as_a_file_can() {
     assert_eq!(super::text(&s), format!("{FRONT}{{.contents levels=3}}\nContents\n\n# One\n\ntext\n"));
     for name in ["ram:b.docx", "ram:b.odt"] {
         named(&mut s, name);
-        assert!(said(&mut s).contains("DIALOG="), "{}", said(&mut s));
-        has(&mut s, "lists of contents, of which the titles stay");
-        press(&mut s, KEY_ESC);
+        assert!(!said(&mut s).contains("DIALOG="), "{}", said(&mut s));
     }
     // One of them is changed as it is there already.
     let again = files::read(super::text(&s).as_bytes()).unwrap().0;
     assert_eq!(again.paragraphs.iter().filter_map(contents::levels).collect::<Vec<_>>(), [3]);
+}
+
+/// The lines in files of Word and LibreOffice have the pages that are shown and printed, with changes that are not settled too.
+#[test]
+fn its_lines_in_files_have_the_pages_that_are_shown() {
+    let text = format!("{FRONT}{{.contents levels=2}}\nContents\n\n# One\n\n{}## Two\n\n{{page-break}}\n# Three\n\nend\n", "Some words of the text.\n\n".repeat(60));
+    let document = files::read(text.as_bytes()).unwrap().0;
+    let load = |_: &str, _: usize| None;
+    let pages = pdf::pages(&document, &load);
+    assert!(pages.len() == 3 && pages[0] == 1 && pages[1] >= 2 && pages[2] == pages[1] + 1, "{pages:?}");
+    for format in [Format::Docx, Format::Odt] {
+        let written = files::written(&document, format, None, &load, &|document| pdf::pages(document, &load)).unwrap();
+        assert!(written.lost.is_none() && written.left.is_empty(), "{:?}", written.left);
+        let files = package::Files::open(&written.bytes, 1 << 26, "broken").unwrap();
+        let body = String::from_utf8(files.read(if format == Format::Docx { "word/document.xml" } else { "content.xml" }).unwrap().unwrap()).unwrap();
+        for (words, page) in ["One", "Two", "Three"].iter().zip(&pages) {
+            let line = &body[body.find(&format!(">{words}<")).unwrap()..];
+            let line = &line[..line.find(if format == Format::Docx { "</w:p>" } else { "</text:p>" }).unwrap()];
+            assert!(line.contains(&if format == Format::Docx { format!("<w:t>{page}</w:t>") } else { format!("<text:tab/>{page}<") }), "{words} {page}: {line}");
+        }
+        assert_eq!(files::read(&written.bytes).unwrap().0.paragraphs.iter().filter_map(contents::levels).collect::<Vec<_>>(), [2]);
+    }
 }

@@ -14037,6 +14037,66 @@ def write_odt_ends_check(args):
     print("PASS: write shows, changes and makes the heads and feet of OpenDocument texts", flush=True)
 
 
+def write_contents_files_check(args):
+    """258-APP-0367: the list of contents of a Markdown text goes into a `.docx` and an `.odt` file with its lines: the pages of the headings
+    and what leads to them. `write` opens the list from there, and once a heading has more words and another page, so have the lines."""
+    if not raw_tools():
+        print("SKIP: write's check of lists of contents in files needs mkfs.fat and mtools", flush=True)
+        return
+    with tempfile.TemporaryDirectory(prefix="smoke-write-contents-files-", dir=ROOT / IMAGE) as temp:
+        text = b"---\nwrite: 2 paper=148x120 margins=20\n---\n\n{.contents levels=2}\nWhat is in it\n\n# One\n\na\n\n{page-break}\n# Two\n\n## Inside\n\nb\n\n{page-break}\n# Three\n\nc\n"
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/a.md": text})
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False)
+        seen = Painted(vm)
+        up, end, last = b"\x1b[A", b"\x1b[F", b"\x1b[1;5F"
+        def listed():
+            rows = [row.rstrip() for row in screen_text(vm)]
+            vm.serial(enter=False)
+            at = next(nth for nth, row in enumerate(rows) if row.endswith("hat is in it"))
+            aside = len(rows[at]) - len("What is in it")
+            return [row[aside:] for row in rows[at + 1:rows.index("", at)]]
+        try:
+            seen.asked(b"write data/a.md\n", "[WRITE] READY ")
+            for kind in ("docx", "odt"):
+                # Saved as it is, opened again, then a page and three words more before the last heading, and saved once more.
+                for name in (f"a.{kind}", f"b.{kind}"):
+                    seen.asked(b"\x1b[14;2~", "DIALOG=SAVEAS")
+                    seen.asked(b"\x7f" * 40 + name.encode() + b"\r", "[WRITE] SAVED ", timeout=60)
+                seen.asked(b"\x1bOR", "DIALOG=OPEN")
+                seen.asked(b"\x7f" * 40 + f"b.{kind}\r".encode(), f"PARAGRAPHS OF data/b.{kind}", timeout=60)
+                seen.asked(b"\x1b[1;5H", "AT=0/13 KIND=List of contents, headings 1 to 2")
+                assert listed() == ["  One", "  Two", "    Inside", "  Three"], listed()
+                seen.asked(last + up + end + b" and more", "AT=14/14 KIND=Heading 1")
+                seen.asked(up + end, "PARAGRAPH=6/8 ")
+                seen.asked(b"\x1b[20~" + b"\x1b[C" * 2 + b"\x1b[B" * 5 + b"\r", "PARAGRAPH=7/9 AT=0/0 KIND=Text, begins a page")
+                seen.asked(b"Another page", "PARAGRAPH=7/9 AT=12/12 ")
+                seen.asked(b"\x1b[1;5H", "AT=0/13 KIND=List of contents, headings 1 to 2")
+                assert listed() == ["  One", "  Two", "    Inside", "  Three and more"], listed()
+                seen.asked(b"\x1bOS", "SAID=Saved ", timeout=60)
+                seen.asked(b"\x1bOR", "DIALOG=OPEN")
+                seen.asked(b"\x7f" * 40 + b"a.md\r", "PARAGRAPHS OF data/a.md", timeout=60)
+            vm.send_bytes(b"\x1b[21~")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-contents-files.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        read = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        assert read("a.md") == text
+        for kind in ("docx", "odt"):
+            for name, wanted in ("a", [("One", "1"), ("Two", "2"), ("Inside", "2"), ("Three", "3")]), ("b", [("One", "1"), ("Two", "2"), ("Inside", "2"), ("Three and more", "4")]):
+                body = zipfile.ZipFile(io.BytesIO(read(f"{name}.{kind}"))).read("word/document.xml" if kind == "docx" else "content.xml").decode()
+                if kind == "docx":
+                    lines = [(places[0], re.findall(r"<w:t(?: [^>]*)?>([^<]*)</w:t>", line)) for line in body.split("<w:p>") if (places := re.findall(r'<w:hyperlink w:anchor="([^"]*)"', line))]
+                    there = lambda place: body.partition(f'w:name="{place}"')[2].partition("</w:p>")[0]
+                else:
+                    lines = [(place, re.findall(r">([^<>]+)<", line)) for line in body.partition("<text:index-body>")[2].partition("</text:index-body>")[0].split("<text:p ") for place in re.findall(r'xlink:href="#([^"]*)"', line)[:1]]
+                    there = lambda place: body.partition(f'text:name="{place}"')[2].partition("</text:h>")[0]
+                assert [tuple(words) for _, words in lines] == wanted, (kind, name, lines)
+                assert all(re.sub("<[^>]*>", "", there(place).partition(">")[2]).endswith(words[0]) for place, words in lines), (kind, name, lines)
+    print("PASS: lists of contents in write's .docx and .odt files: each heading with its page and a link to it, opened again as a list, and made anew with the headings", flush=True)
+
+
 def write_docx_ends_check(args):
     """258-APP-0363: heads and feet of the pages of a Word text in `write`: a first page with its own, a foot with the page's
     number at the right are read; a word is typed into the head, and the saved file has it in
@@ -37575,6 +37635,7 @@ def main():
             write_stops_check(args)
             write_ends_check(args)
             write_contents_check(args)
+            write_contents_files_check(args)
             write_docx_ends_check(args)
             write_odt_ends_check(args)
             write_pdf_check(args)
