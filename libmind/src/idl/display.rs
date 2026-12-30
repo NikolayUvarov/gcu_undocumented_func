@@ -203,7 +203,8 @@ pub fn camera(endpoint: Endpoint) -> Result<()> {
 
 /// The caller's remote mark (1.2, 800-KRN-0156), shown for 3 s after the last call, grey, yellow or red for its
 /// state: a ring with a dot for a client badged `BADGE_REMOTE_LINK` (link's), a filled circle for one badged
-/// `BADGE_REMOTE_EFFECTOR` (the Effector gateway's), both in `mind::display`. Other clients get `denied`.
+/// `BADGE_REMOTE_EFFECTOR` (the Effector gateway's), both in `mind::display`. Other clients get `denied`; link's
+/// client is refused every other call (1.8, 205-KRN-0429).
 pub fn remote(endpoint: Endpoint, state: RemoteState) -> Result<core::result::Result<(), Error>> {
     let words = [4 | MAJOR << 8 | ((state) as usize) << 16, 0];
     let reply = wire::call(endpoint, words, None)?;

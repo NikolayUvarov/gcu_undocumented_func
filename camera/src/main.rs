@@ -40,7 +40,7 @@ use place::Place;
 use recording::{Capture, Files, Film};
 use stream::{Cameras, Shape};
 
-mind::request!(REQUEST_CAMERA | REQUEST_FILES);
+mind::request!(REQUEST_CAMERA | REQUEST_FILES, more: more::MICROPHONE); // the microphone for -a (205-KRN-0429)
 
 const QUALITY: u8 = 75;
 

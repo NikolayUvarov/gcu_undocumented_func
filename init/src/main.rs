@@ -2465,8 +2465,10 @@ impl Init {
                 grants.add(SLOT_INIT, minted.badged(SLOT_SERVICE, CLIENT, mind::process::BADGE_LIFECYCLE)?, CLIENT);
                 for (slot, service) in [(SLOT_LOADER, "loader"), (SLOT_TTS, "tts")] { self.lend(&mut grants, slot, service)?; }
                 // The clients that may set the clock (211-KRN-0051) and the audio levels (000-KRN-0118); programs get the
-                // plain ones from the loader.
+                // plain ones from the loader. Apart, the only one that captures sound, which the shell lends a program
+                // that asks for the microphone (205-KRN-0429).
                 grants.add(SLOT_AUDIO, self.badged(&mut minted, "audio_gw", mind::audio::BADGE_LEVELS)?, CLIENT);
+                grants.add(SLOT_MICROPHONE, self.badged(&mut minted, "audio_gw", mind::audio::BADGE_CAPTURE)?, CLIENT);
                 grants.add(SLOT_RTC, self.badged(&mut minted, "rtc", mind::rtc::BADGE_SET)?, CLIENT);
                 // The user's file client: writes on ram: and in the boot disk's data directory (applications read only).
                 grants.add(SLOT_VFS, self.badged(&mut minted, "vfs_server", mind::fs::BADGE_USER)?, CLIENT);

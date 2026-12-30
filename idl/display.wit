@@ -29,7 +29,8 @@ interface display {
     enum remote-state { unconnected, reading, changing }
     /// The caller's remote mark (1.2, 800-KRN-0156), shown for 3 s after the last call, grey, yellow or red for its
     /// state: a ring with a dot for a client badged `BADGE_REMOTE_LINK` (link's), a filled circle for one badged
-    /// `BADGE_REMOTE_EFFECTOR` (the Effector gateway's), both in `mind::display`. Other clients get `denied`.
+    /// `BADGE_REMOTE_EFFECTOR` (the Effector gateway's), both in `mind::display`. Other clients get `denied`; link's
+    /// client is refused every other call (1.8, 205-KRN-0429).
     remote: func(state: remote-state) -> result<_, error>;
 
     /// 1.3 (213-KRN-0272): a second screen's pixels as they lie in memory: `bgr`, each pixel a 32-bit word

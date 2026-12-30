@@ -9573,7 +9573,7 @@ def microphone_mark_check(vm):
     assert len(lit) >= 2 and len(unlit) >= 2 and turns >= 2, (len(lit), len(unlit), turns, vm.service_logs("compositor")[-1500:])
     marks = vm.command("dmesg -s compositor", raw=True)
     for line in (r"\[COMPOSITOR\] MICROPHONE MARK ON: PID \d+", r"\[COMPOSITOR\] MICROPHONE MARK OFF",
-                 r"\[COMPOSITOR\] REFUSED: PID \d+ \(BADGE 6\) MAY ONLY LIGHT THE MICROPHONE MARK \(MC-3\.1\)",
+                 r"\[COMPOSITOR\] REFUSED: PID \d+ \(BADGE 6\) MAY ONLY LIGHT ITS OWN MARK \(MC-3\.1\)",
                  r"\[COMPOSITOR\] REFUSED: PID \d+ \(BADGE 2\) HAS NO MICROPHONE MARK \(MC-3\.1\)"):
         assert re.search(line, marks), (line, marks[-2500:])
 
@@ -20715,6 +20715,7 @@ def audio_suite(vm, wav):
         require(out, f"LEVELS STUB: VOLUME 100 MUTED false OUTPUT {levels[1]}/6/{int(levels[1]) - 1} SCALED false; GAIN 0 BOOST false OF 80 QDB CAPTURE 16/6/0 SCALED false")
         require(out, "LEVELS STUB: SET-VOLUME RIGHTS, SET-GAIN RIGHTS")
         require(vm.service_logs("audio_gw", "HAS NO LEVELS BADGE"), "[AUDIO] LEVELS: PID ")
+        require(out, "LEVELS STUB: MICROPHONE RIGHTS, RIGHTS, RIGHTS")  # it did not ask for the microphone (205-KRN-0429)
         require(out, "LEVELS STUB: RECORD-START RIGHTS, RECORD-READ RIGHTS, RECORD-STOP RIGHTS")  # 205-DRV-0165
         require(vm.service_logs("audio_gw", "HAS NO CAPTURE BADGE"), "[AUDIO] CAPTURE: PID ")
     else:

@@ -24,8 +24,14 @@ pub fn remote_center(mark: Remote, width: usize, radius: usize) -> (usize, usize
 
 /// `audio_gw`'s client of the compositor (205-KRN-0429): it lights the microphone mark and does nothing else.
 pub const BADGE_MICROPHONE: u16 = 6;
-/// Whether a caller badged `badge` may make a call, `microphone` or another (MC-3.1, MC-3.11).
-pub fn microphone_or_not(badge: u16, microphone: bool) -> bool { microphone == (badge == BADGE_MICROPHONE) }
+/// What a call asks for, as far as a caller's badge narrows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Asks { Microphone, Remote, Other }
+/// Whether a caller badged `badge` may ask it (MC-3.1, MC-3.11): `audio_gw` lights the microphone mark and `link` its remote
+/// mark, neither anything else, so neither sees the screen; no other client lights the microphone mark.
+pub fn allowed(badge: u16, asks: Asks) -> bool {
+    match badge { BADGE_MICROPHONE => asks == Asks::Microphone, BADGE_REMOTE_LINK => asks == Asks::Remote, _ => asks != Asks::Microphone }
+}
 
 /// The microphone mark's centre (205-KRN-0429), in marks of `radius`: fixed, left of the remote marks.
 pub fn microphone_center(width: usize, radius: usize) -> (usize, usize) { (width.saturating_sub(20 * radius), 3 * radius) }
