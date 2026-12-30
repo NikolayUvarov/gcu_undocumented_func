@@ -2,7 +2,19 @@
 #![allow(dead_code)]
 extern crate alloc;
 extern crate self as mind;
-pub mod fs { pub use crate::fat::Error; }
+pub mod fs {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Error { NotFound, Io, Conflict, Other(crate::fat::Error) }
+    impl From<crate::fat::Error> for Error {
+        fn from(e: crate::fat::Error) -> Self {
+            match e {
+                crate::fat::Error::NotFound => Self::NotFound,
+                crate::fat::Error::Io => Self::Io,
+                other => Self::Other(other),
+            }
+        }
+    }
+}
 #[path = "../vfs_server/src/fat.rs"] mod fat;
 #[path = "../libmind/src/sha256.rs"] mod sha256;
 #[path = "../effector/src/session.rs"] mod session;
@@ -118,7 +130,7 @@ impl<T: Sectors> Files for Card<T> {
 
     fn write_new(&mut self, bytes: &[u8]) -> Result<(), Error> {
         self.opened = false;
-        let mut node = self.create_new().map_err(|e| Error::Replace(trial_journal::Step::OpenNew, e))?;
+        let mut node = self.create_new().map_err(|e| Error::Replace(trial_journal::Step::OpenNew, e.into()))?;
         self.opened = true;
         if self.v.write(&mut node, 0, bytes, 0) != Ok(bytes.len()) { return Err(Error::Io); }
         self.v.flush().map_err(|_| Error::Io)
@@ -200,7 +212,7 @@ fn open_new_io_preserves_the_confirmed_history() {
         let before = encoded(&s);
         let store = next(&mut s);
         card.v.disk.fault = Some(fault);
-        assert_eq!(gate.rewrite(&mut card, &s), Err(Error::Replace(trial_journal::Step::OpenNew, fat::Error::Io)), "{fault:?}");
+        assert_eq!(gate.rewrite(&mut card, &s), Err(Error::Replace(trial_journal::Step::OpenNew, fs::Error::Io)), "{fault:?}");
         assert_eq!(card.v.disk.fault, None);
         assert!(!card.opened && !gate.writable());
         assert_eq!(s.stored(store, false), Err(session::Error::Journal));
@@ -233,7 +245,7 @@ fn same_boot_recovers_all_five_temporary_open_faults() {
         let mut s = gate.restore(&mut card, "bench", 0).unwrap();
         let store = next(&mut s);
         card.v.disk.fault = Some(fault);
-        assert_eq!(gate.rewrite(&mut card, &s), Err(Error::Replace(trial_journal::Step::OpenNew, fat::Error::Io)));
+        assert_eq!(gate.rewrite(&mut card, &s), Err(Error::Replace(trial_journal::Step::OpenNew, fs::Error::Io)));
         assert_eq!(s.stored(store, false), Err(session::Error::Journal));
         assert_eq!(gate.recover_open(&mut card, &mut s, 8, 8), Ok(true), "{fault:?}");
         assert!(card.v.disk.differences().is_empty());
