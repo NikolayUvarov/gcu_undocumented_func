@@ -1,0 +1,64 @@
+#ifndef _MIND_POSIX_CXX_RATIO
+#define _MIND_POSIX_CXX_RATIO
+
+#include <cstdint>
+#include <type_traits>
+
+namespace std {
+
+namespace __ratio_detail {
+constexpr intmax_t __abs(intmax_t x) noexcept { return x < 0 ? -x : x; }
+constexpr intmax_t __sgn(intmax_t x) noexcept { return x < 0 ? -1 : 1; }
+constexpr intmax_t __gcd(intmax_t a, intmax_t b) noexcept {
+    a = __abs(a);
+    b = __abs(b);
+    while (b != 0) {
+        intmax_t t = a % b;
+        a = b;
+        b = t;
+    }
+    return a == 0 ? 1 : a;
+}
+} // namespace __ratio_detail
+
+template <intmax_t Num, intmax_t Den = 1>
+struct ratio {
+    static_assert(Den != 0, "ratio denominator cannot be zero");
+    static constexpr intmax_t _g = __ratio_detail::__gcd(Num, Den);
+    static constexpr intmax_t num = __ratio_detail::__sgn(Den) * (Num / _g);
+    static constexpr intmax_t den = __ratio_detail::__abs(Den) / _g;
+    using type = ratio<num, den>;
+};
+
+template <class R1, class R2>
+using ratio_add = typename ratio<R1::num * R2::den + R2::num * R1::den, R1::den * R2::den>::type;
+
+template <class R1, class R2>
+using ratio_subtract = typename ratio<R1::num * R2::den - R2::num * R1::den, R1::den * R2::den>::type;
+
+template <class R1, class R2>
+using ratio_multiply = typename ratio<(R1::num / __ratio_detail::__gcd(R1::num, R2::den)) * (R2::num / __ratio_detail::__gcd(R2::num, R1::den)),
+                                     (R1::den / __ratio_detail::__gcd(R2::num, R1::den)) * (R2::den / __ratio_detail::__gcd(R1::num, R2::den))>::type;
+
+template <class R1, class R2>
+using ratio_divide = ratio_multiply<R1, ratio<R2::den, R2::num>>;
+
+template <class R1, class R2>
+struct ratio_equal : bool_constant<R1::num == R2::num && R1::den == R2::den> {};
+template <class R1, class R2>
+inline constexpr bool ratio_equal_v = ratio_equal<R1, R2>::value;
+
+using nano  = ratio<1, 1000000000LL>;
+using micro = ratio<1, 1000000LL>;
+using milli = ratio<1, 1000LL>;
+using centi = ratio<1, 100LL>;
+using deci  = ratio<1, 10LL>;
+using deca  = ratio<10LL, 1>;
+using hecto = ratio<100LL, 1>;
+using kilo  = ratio<1000LL, 1>;
+using mega  = ratio<1000000LL, 1>;
+using giga  = ratio<1000000000LL, 1>;
+
+} // namespace std
+
+#endif /* _MIND_POSIX_CXX_RATIO */

@@ -1,0 +1,57 @@
+# 105000-AGT-0009 — On-device capability-sandboxed `MindApp` (`.ma -> mindc -> mindvm`) tool synthesis in `agent`, and Stage V3 `.mapp`/`.ma` UX requests to `APP` — done
+
+**Type:** feature (`agent/`) · **Owner:** `AGT` · **Priority:** P2 · **Status:** done (2026-12-29) · **Blocked by:** [105000-MVM-0005](105000-MVM-0005-mindapp-language-and-on-target-mindc.done) (integrated on branch) · **Roadmap:** tracks E, G / [105000](../issues/105000-portable-application-bytecode-and-language.md), [260](../issues/260-ai-agents-on-the-platform.md) · **Constitution:** MC-3.1, MC-3.4, MC-3.8, MC-5.1, MC-6.10, MC-8.1, MC-10.3, MC-11.4, MC-11.5, MC-12.1, MC-12.3
+
+## Problem
+
+1. **`agent` lacked a deterministic, capability-attenuated tool-synthesis sandbox.** When `agent` needed to perform multi-step data transformations, numerical/table calculations, or structured multi-file filtering over project files, its only options were either manual line-by-line LLM edits (`edit_file` / `write_file`) or `run_command` (which requires an interactive `shell.wit` client inside `wm`, delegates to general shell commands rather than pure deterministic bytecode, and is unavailable in standalone console or headless `-p` runs).
+2. **Stage V2/V3 of [105000](../issues/105000-portable-application-bytecode-and-language.md) (`RFC 002 §6` step 4) provides `#![no_std]`, `#![forbid(unsafe_code)]` `mindc` + `MindVM`,** enabling millisecond in-memory compilation of imperative statically-typed `MindApp` (`.ma`) programs into verified `.mapp` v1 bytecode with zero `RWX` JIT, zero ambient authority (`MC-3.1`), deterministic instruction fuel and memory page ceilings (`MC-5.1`), canonical quiet-NaN floats, and `(generation << 32) | slot` capability handles.
+3. **Cross-track `APP` UX hooks for Stage V3 needed a crisp specification in `issues/requests-APP.md`.** Direct `.mapp` launch convenience in `shell` and `wm` (delegating `.mapp` packages to `mindvm.elf` under explicit attenuated grants, never ambient authority `MC-3.1`) and `MindApp` (`.ma`) keyword/type/comment syntax support in `edit` live in `APP`'s directories (`shell/`, `wm/`, `edit/`) and are requested via `issues/requests-APP.md` (`AGENTS.md` §5).
+
+## Plan
+
+1. **File Stage V3 UX requests for `APP` in `issues/requests-APP.md` (`AGENTS.md` §5):**
+   - Direct `.mapp` launch convenience in `shell` and `wm` delegating `.mapp` v1 packages to `mindvm.elf` with explicit attenuated directory, store, UI, and quota grants (`MC-3.1`, `MC-3.4`, `MC-3.8`, `MC-12.4`);
+   - `MindApp` (`.ma`) keyword, primitive/capability type, `@state`, literal, and `//` comment syntax highlighting in `edit`.
+2. **Add first-class `run_mindapp` tool to `agent` (`agent/Cargo.toml`, `agent/src/mindapp.rs`, `agent/src/tools.rs`, `agent/src/session.rs`):**
+   - Link `mindvm` (`#![no_std]`, `#![forbid(unsafe_code)]`) directly into `agent` without modifying `mindvm/` or `mindc/`.
+   - **Inputs & quotas (`MC-5.1`, `MC-11.4`):**
+     - `source`: inline `.ma` entry module (`synth.ma`, `1..=65536` bytes; may `import "<module>.ma"` up to 8 relative `.ma` files strictly inside the project scope);
+     - `read_dir`: optional relative subpath inside `agent`'s narrowed `Dir::scope` mounted read-only (`:ro`) as alias `"in"` (`..`, `:`, `/`, `\`, control bytes refused `MC-3.1`, `MC-11.4`);
+     - `write_dir`: optional relative subpath inside `agent`'s narrowed `Dir::scope` mounted read-write (`:rw`) as alias `"out"` (`..`, `:`, `/`, `\`, empty string refused `MC-3.1`, `MC-11.4`);
+     - `fuel_limit`: optional positive integer capped at `5_000_000` (`MC-5.1`);
+     - `max_memory_pages`: optional positive integer capped at `32` (`2 MiB`, `MC-5.1`).
+   - **Capability attenuation (`MC-3.1`, `MC-3.4`, `MC-3.8`, `MC-8.1`):**
+     - `LaunchPlan` grants **zero** network (`NullNetBackend`, empty `net_allowlist`), **zero** TLS, **zero** `blockstore` (`store_name: None`), **zero** UI/window (`allow_ui: false`), and **zero** shell capabilities; any `.ma` program declaring `require net`, `require store`, `require ui`, or ungranted file aliases is deterministically refused (`MC-3.1`), and WASI imports remain prohibited (`MV-N01`).
+   - **Permission gating, audit & effect journal (`MC-6.10`, `MC-10.3`, `MC-11.5`):**
+     - When `write_dir` is omitted: read-only / pure compute; runs without mutating disk in `ask`/`allow` modes, and in `plan` mode performs a compile-and-validate dry-run (`check-ma` + `.mapp`/Wasm/Need validation without executing runtime I/O), stating so explicitly.
+     - When `write_dir` is requested: refused in `plan` mode; requires explicit user approval in `ask` mode (or `--allow run_mindapp` in headless `-p`), writes `[AGENT] AUDIT run_mindapp ... (MC-10.3)` to `logd` (`dmesg`), and brackets execution with `Outcome::Pending` -> `Outcome::Done`/`Outcome::Failed` in `agent`'s effect journal and `mind::checkpoint` format-4 manifest (`MC-6.10`).
+     - Scrubs C0/C1/bidi controls from stdout and diagnostics and returns bounded output strictly as untrusted `tool_result` data (`MC-11.5`).
+3. **Tests & documentation (`MC-12.1`–`12.3`):**
+   - Extend `tests/agent_host.rs` covering `run_mindapp` schema, `plan` dry-run vs `write_dir` refusal, `ask` / headless `--allow` gating & effect journaling, `..` / `system:` path escape refusals, infinite-loop fuel exhaustion (`OutOfFuel`, `MV-N06`), network/store/UI/WASI ambient-authority impossibility, and multi-file `.ma` synthesis reading and transforming project files.
+   - Extend `tests/llm_stub.py` and `tests/qemu_smoke.py` (`--suites agent`) on both `x86_64` and `aarch64` QEMU so the stand-in model synthesizes a `.ma` program reading project data and writing a verified result, while containing a hostile `.ma` escape and fuel bomb.
+   - Update `docs/agents/README.md`, `docs/agents/README_RU.md`, and `docs/profile/agents.md` in sync.
+
+## Acceptance criteria
+
+- [x] Stage V3 `.mapp` launch (`shell`, `wm`) and `.ma` syntax (`edit`) requests recorded in `issues/requests-APP.md` without modifying `APP`, `mindvm/`, or `mindc/` directories.
+- [x] `run_mindapp` compiles and runs `.ma` programs in-memory inside `agent` under `#![forbid(unsafe_code)]` with zero network/TLS/blockstore/UI/shell capabilities, strict `Dir::scope` relative-path confinement, `<= 5_000_000` fuel and `<= 32` pages (`2 MiB`) ceilings (`MC-3.1`, `MC-3.4`, `MC-3.8`, `MC-5.1`).
+- [x] `plan` mode executes compile-only dry-run when `write_dir` is omitted and refuses `write_dir`; `ask` and headless `-p` gate `write_dir` with `dmesg` audit (`MC-10.3`) and two-phase `Outcome::Pending` -> `Done`/`Failed` checkpoint journaling (`MC-6.10`).
+- [x] Host tests (`tests/agent_host.rs`) and QEMU `--suites ask,agent` on both `x86_64` and `aarch64` pass cleanly, and `docs/agents/README{,_RU}.md` + `docs/profile/agents.md` state exact tested configurations and boundaries (`MC-12.1`–`12.3`).
+
+## Resolution
+
+1. **Cross-track `APP` Stage V3 UX request (`issues/requests-APP.md`):**
+   - Recorded a specification in [requests-APP.md](../issues/requests-APP.md) requesting: (a) direct `.mapp` launch delegation in `shell` and `wm`/`fm` to `mindvm.elf` under explicit attenuated VFS/store/UI/quota grants with zero ambient network/TLS authority (`MC-3.1`, `MC-3.4`, `MC-3.8`, `MC-12.4`); and (b) `MindApp` (`.ma`) comment, string/byte literal, `@state`, keyword, primitive/capability type, and `std::*` namespace syntax highlighting in `edit`.
+2. **On-device capability-sandboxed `run_mindapp` synthesis in `agent/` (`agent/Cargo.toml`, `agent/src/mindapp.rs`, `agent/src/main.rs`, `agent/src/tools.rs`, `agent/src/session.rs`):**
+   - Linked `mindvm` (`#![no_std]`, `#![forbid(unsafe_code)]`) into `agent` (`x86_64` `agent.elf` 1.8 MiB with `PT_NOTE` `MINDREQ2`; `aarch64` `agent.elf` 1.7 MiB) with zero changes to `mindvm/`, `mindc/`, or `APP` directories.
+   - Implemented `#![forbid(unsafe_code)]` `agent/src/mindapp.rs`: compiles inline `.ma` (`<= 64 KiB`) + up to 8 relative project `.ma` imports inside `Dir::scope` to `.mapp` v1 in memory (`compile_and_validate`), rejects any `require net`, `require store`, `require ui`, ungranted file aliases (`MC-3.1`) or WASI imports (`MV-N01`), caps `fuel_limit <= 5_000_000` and `max_memory_pages <= 32` (`2 MiB`, `MC-5.1`), double-checks relative mount and guest file paths (`WorkspaceFsBackend`), runs compile-and-validate dry-runs in `plan` mode when `write_dir` is omitted, gates `write_dir` through `gate_state_change` (`dmesg` `[AGENT] AUDIT run_mindapp ... (MC-10.3)`) + two-phase `Outcome::Pending` -> `Done`/`Failed` checkpoint journaling (`MC-6.10`), refuses `run_mindapp` inside `spawn_readers` sub-agents (`MC-3.8`), and scrubs C0/C1/bidi controls from untrusted stdout/diagnostics (`MC-11.5`).
+3. **Verification & documentation (`tests/agent_host.rs`, `tests/llm_stub.py`, `tests/qemu_smoke.py`, `docs/agents/README{,_RU}.md`, `docs/profile/agents.md`):**
+   - Added 2 comprehensive host integration tests in `tests/agent_host.rs` (21/21 passing) and extended `tests/llm_stub.py` + `tests/qemu_smoke.py` (`agent_check` in `x86` and `aarch64` CI groups `"the communication clients and the agents"`), synchronizing English and Russian documentation and the platform authority profile (`MC-12.1`–`12.3`).
+
+## Related
+
+- [105000](../issues/105000-portable-application-bytecode-and-language.md) — Portable application bytecode (`mindvm`, `.mapp`) and `MindApp` (`mindc`) (`RFC 002`)
+- [105000-MVM-0005](105000-MVM-0005-mindapp-language-and-on-target-mindc.done) — `MindApp` (`.ma`) language and native `mindc.elf`
+- [260](../issues/260-ai-agents-on-the-platform.md) — AI agents on the platform (`agent`)
+- [requests-APP.md](../issues/requests-APP.md) — Cross-track UX requests to `APP`

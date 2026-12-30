@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Per-architecture C11 compiler/linker wrapper for `x86_64-unknown-mind` (CMake 3.22 cross-builds, 650-DEV-0018).
+export MIND_ARCH="x86_64"
+exec "$(dirname "${BASH_SOURCE[0]}")/mind-cc" --target=x86_64-unknown-mind "$@"

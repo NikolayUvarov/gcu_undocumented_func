@@ -1,0 +1,4 @@
+#ifndef _MIND_POSIX_CXX_CERRNO
+#define _MIND_POSIX_CXX_CERRNO
+#include <errno.h>
+#endif

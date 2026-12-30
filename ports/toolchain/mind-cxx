@@ -1,0 +1,362 @@
+#!/usr/bin/env bash
+# Cross C++23 compiler/linker wrapper targeting MIND Core user space (`x86_64-unknown-mind` / `aarch64-unknown-mind`)
+# over `ports/posix/` (`libmind_posix.a`) and `rust-lld` (650-DEV-0003 Phase A).
+# Kept strictly outside `02_build.sh` per issue 264.
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=_rust_env.sh
+source "${SCRIPT_DIR}/_rust_env.sh"
+PORTS_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+POSIX_DIR="${PORTS_DIR}/posix"
+INCLUDE_DIR="${POSIX_DIR}/include"
+CXX_INCLUDE_DIR="${INCLUDE_DIR}/c++"
+LINKER_SCRIPT="${SCRIPT_DIR}/linker.ld"
+
+ARCH="${MIND_ARCH:-x86_64}"
+COMPILE_ONLY=0
+DRIVER_QUERY=0
+NO_REQUIRE_REQ=0
+OUT_FILE=""
+USER_ARGS=()
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --arch)
+            ARCH="$2"
+            shift 2
+            ;;
+        --arch=*)
+            ARCH="${1#--arch=}"
+            shift
+            ;;
+        --target=x86_64-unknown-mind|--target=x86_64*|-target=x86_64*)
+            ARCH="x86_64"
+            shift
+            ;;
+        --target=aarch64-unknown-mind|--target=aarch64*|-target=aarch64*)
+            ARCH="aarch64"
+            shift
+            ;;
+        --target|-target)
+            case "${2:-}" in
+                x86_64*) ARCH="x86_64" ;;
+                aarch64*) ARCH="aarch64" ;;
+                *)
+                    echo "mind-cxx: unsupported target '${2:-}' (expected x86_64* or aarch64*)" >&2
+                    exit 2
+                    ;;
+            esac
+            shift 2
+            ;;
+        --no-require-request)
+            NO_REQUIRE_REQ=1
+            shift
+            ;;
+        --sysroot=*)
+            shift
+            ;;
+        --sysroot)
+            shift 2
+            ;;
+        -c|-S|-E)
+            COMPILE_ONLY=1
+            USER_ARGS+=("$1")
+            shift
+            ;;
+        --version|-v|-V|-dumpversion|-dumpmachine|-print-*|--help)
+            DRIVER_QUERY=1
+            USER_ARGS+=("$1")
+            shift
+            ;;
+        -o)
+            OUT_FILE="$2"
+            shift 2
+            ;;
+        *)
+            USER_ARGS+=("$1")
+            shift
+            ;;
+    esac
+done
+
+case "${ARCH}" in
+    x86_64)
+        CLANG_TRIPLE="x86_64-unknown-none-elf"
+        GXX_FALLBACK="g++"
+        ARCH_CXXFLAGS=("-m64" "-mno-red-zone")
+        ;;
+    aarch64)
+        CLANG_TRIPLE="aarch64-unknown-none-elf"
+        GXX_FALLBACK="aarch64-linux-gnu-g++"
+        ARCH_CXXFLAGS=("-mno-outline-atomics")
+        ;;
+    *)
+        echo "mind-cxx: unsupported architecture '${ARCH}' (expected x86_64 or aarch64)" >&2
+        exit 2
+        ;;
+esac
+
+IS_CLANG=0
+if [[ -n "${MIND_CXX:-}" ]]; then
+    CXX_CMD=("${MIND_CXX}")
+    if "${MIND_CXX}" --version 2>/dev/null | grep -qi clang; then
+        CXX_CMD+=("--target=${CLANG_TRIPLE}")
+        IS_CLANG=1
+    fi
+elif command -v clang++ >/dev/null 2>&1; then
+    CXX_CMD=("clang++" "--target=${CLANG_TRIPLE}")
+    IS_CLANG=1
+elif command -v "${GXX_FALLBACK}" >/dev/null 2>&1; then
+    CXX_CMD=("${GXX_FALLBACK}")
+else
+    echo "mind-cxx: neither clang++ nor ${GXX_FALLBACK} is installed on host" >&2
+    exit 1
+fi
+
+# Clang 14..16 (e.g. Ubuntu 22.04 on gate runner x32-128) spell C++23 as `-std=gnu++2b` / `-std=c++2b`,
+# whereas Clang 17+ and GCC 11+ accept `-std=gnu++23` / `-std=c++23`. Probe once and rewrite any caller `-std=*++23`.
+if "${CXX_CMD[@]}" -std=gnu++23 -fno-builtin -nostdinc -nostdinc++ -x c++ -E - </dev/null >/dev/null 2>&1; then
+    CXX_STD_FLAG="-std=gnu++23"
+    HAS_CXX23_SPELLING=1
+else
+    CXX_STD_FLAG="-std=gnu++2b"
+    HAS_CXX23_SPELLING=0
+fi
+
+NORM_ARGS=()
+for uarg in "${USER_ARGS[@]}"; do
+    if [[ ${HAS_CXX23_SPELLING} -eq 0 ]]; then
+        case "${uarg}" in
+            -std=gnu++23) NORM_ARGS+=("-std=gnu++2b") ;;
+            -std=c++23)   NORM_ARGS+=("-std=c++2b") ;;
+            *)            NORM_ARGS+=("${uarg}") ;;
+        esac
+    else
+        NORM_ARGS+=("${uarg}")
+    fi
+done
+USER_ARGS=("${NORM_ARGS[@]}")
+
+CLANG_EXTRA_FLAGS=()
+if [[ ${IS_CLANG} -eq 1 ]]; then
+    CLANG_EXTRA_FLAGS=("-Wno-unused-command-line-argument")
+fi
+
+SYSROOT_DIR="${MIND_SYSROOT_ROOT:-${PORTS_DIR}/target/sysroot}/${ARCH}"
+TARGET_ROOT="${CARGO_TARGET_DIR:-${POSIX_DIR}/target}"
+STATICLIB="${TARGET_ROOT}/${ARCH}-unknown-mind/release/libmind_posix.a"
+if mind_sysroot_needs_rebuild "${STATICLIB}" "${SYSROOT_DIR}"; then
+    "${SCRIPT_DIR}/build_sysroot.sh" "${ARCH}" >&2
+else
+    if mind_posix_needs_refresh "${STATICLIB}"; then
+        "${SCRIPT_DIR}/build_sysroot.sh" --posix-only "${ARCH}" >&2
+    fi
+    if mind_libunwind_needs_refresh "${SYSROOT_DIR}/lib/libunwind.a"; then
+        "${SCRIPT_DIR}/build_sysroot.sh" --libunwind-only "${ARCH}" >&2
+    fi
+fi
+
+WANT_EXCEPTIONS=0
+WANT_RTTI=0
+WANT_UNWIND=0
+for uarg in "${USER_ARGS[@]}"; do
+    case "${uarg}" in
+        -fexceptions)
+            WANT_EXCEPTIONS=1
+            WANT_UNWIND=1
+            ;;
+        -fno-exceptions)
+            WANT_EXCEPTIONS=0
+            ;;
+        -frtti)
+            WANT_RTTI=1
+            ;;
+        -fno-rtti)
+            WANT_RTTI=0
+            ;;
+        -funwind-tables|-fasynchronous-unwind-tables)
+            WANT_UNWIND=1
+            ;;
+        -fno-unwind-tables|-fno-asynchronous-unwind-tables)
+            if [[ ${WANT_EXCEPTIONS} -eq 0 ]]; then
+                WANT_UNWIND=0
+            fi
+            ;;
+    esac
+done
+
+EH_CXXFLAGS=("-fno-exceptions")
+if [[ ${WANT_EXCEPTIONS} -eq 1 ]]; then
+    EH_CXXFLAGS=("-fexceptions")
+    WANT_UNWIND=1
+fi
+RTTI_CXXFLAGS=("-fno-rtti")
+if [[ ${WANT_RTTI} -eq 1 ]]; then
+    RTTI_CXXFLAGS=("-frtti")
+fi
+UNWIND_CXXFLAGS=("-fno-unwind-tables" "-fno-asynchronous-unwind-tables")
+if [[ ${WANT_UNWIND} -eq 1 ]]; then
+    UNWIND_CXXFLAGS=("-funwind-tables")
+fi
+
+# Hosted C++ mode (-fno-builtin without -ffreestanding) keeps int main(...) unmangled under Clang.
+COMMON_CXXFLAGS=(
+    "${CXX_STD_FLAG}"
+    "-fno-builtin"
+    "-nostdinc"
+    "-nostdinc++"
+    "-isystem" "${CXX_INCLUDE_DIR}"
+    "-isystem" "${INCLUDE_DIR}"
+    "-isystem" "${SYSROOT_DIR}/include"
+    "-fPIE"
+    "-fno-plt"
+    "-ftls-model=local-exec"
+    "-fno-omit-frame-pointer"
+    "-fvisibility=hidden"
+    "${EH_CXXFLAGS[@]}"
+    "${RTTI_CXXFLAGS[@]}"
+    "-fno-stack-protector"
+    "${UNWIND_CXXFLAGS[@]}"
+    "-ffunction-sections"
+    "-fdata-sections"
+    "-U__linux__"
+    "-Ulinux"
+    "-U__gnu_linux__"
+    "-D__MIND__=1"
+    "${CLANG_EXTRA_FLAGS[@]}"
+    "${ARCH_CXXFLAGS[@]}"
+)
+
+if [[ ${DRIVER_QUERY} -eq 1 && ${COMPILE_ONLY} -eq 0 ]]; then
+    has_src=0
+    for arg in "${USER_ARGS[@]}"; do
+        case "${arg}" in
+            *.c|*.cc|*.cpp|*.cxx|*.C|*.o|*.obj|*.a) has_src=1 ;;
+        esac
+    done
+    if [[ ${has_src} -eq 0 ]]; then
+        exec "${CXX_CMD[@]}" "${USER_ARGS[@]}"
+    fi
+fi
+
+if [[ ${COMPILE_ONLY} -eq 1 ]]; then
+    OUT_ARGS=()
+    if [[ -n "${OUT_FILE}" ]]; then
+        OUT_ARGS=("-o" "${OUT_FILE}")
+    fi
+    exec "${CXX_CMD[@]}" "${COMMON_CXXFLAGS[@]}" "${USER_ARGS[@]}" -fno-omit-frame-pointer "${OUT_ARGS[@]}"
+fi
+
+if [[ -z "${OUT_FILE}" ]]; then
+    OUT_FILE="a.elf"
+fi
+
+RUSTC_SYSROOT="$(rustc --print sysroot)"
+HOST_TRIPLE="$(rustc -vV | awk '/^host:/ { print $2 }')"
+RUST_LLD="${RUSTC_SYSROOT}/lib/rustlib/${HOST_TRIPLE}/bin/rust-lld"
+GCC_LD_LLD="${RUSTC_SYSROOT}/lib/rustlib/${HOST_TRIPLE}/bin/gcc-ld/ld.lld"
+if [[ -x "${RUST_LLD}" ]]; then
+    LLD_CMD=("${RUST_LLD}" "-flavor" "gnu")
+elif [[ -x "${GCC_LD_LLD}" ]]; then
+    LLD_CMD=("${GCC_LD_LLD}")
+elif command -v ld.lld >/dev/null 2>&1; then
+    LLD_CMD=("$(command -v ld.lld)")
+else
+    echo "mind-cxx: rust-lld / ld.lld not found at ${RUST_LLD}" >&2
+    exit 1
+fi
+
+TMP_DIR="$(mktemp -d)"
+trap 'rm -rf "${TMP_DIR}"' EXIT
+
+OBJ_FILES=()
+COMPILE_FLAGS=()
+LINK_EXTRAS=()
+idx=0
+
+for arg in "${USER_ARGS[@]}"; do
+    case "${arg}" in
+        *.cc|*.cpp|*.cxx|*.C)
+            obj="${TMP_DIR}/obj_${idx}.o"
+            idx=$((idx + 1))
+            "${CXX_CMD[@]}" "${COMMON_CXXFLAGS[@]}" "${COMPILE_FLAGS[@]}" -fno-omit-frame-pointer -c "${arg}" -o "${obj}"
+            OBJ_FILES+=("${obj}")
+            ;;
+        *.c)
+            obj="${TMP_DIR}/obj_${idx}.o"
+            idx=$((idx + 1))
+            "${SCRIPT_DIR}/mind-cc" --arch "${ARCH}" "${COMPILE_FLAGS[@]}" -c "${arg}" -o "${obj}"
+            OBJ_FILES+=("${obj}")
+            ;;
+        *.o|*.obj|*.a|@*)
+            OBJ_FILES+=("${arg}")
+            ;;
+        -Wl,*)
+            IFS=',' read -r -a wl_parts <<< "${arg#-Wl,}"
+            for wp in "${wl_parts[@]}"; do
+                if [[ "${wp}" == "--no-require-request" ]]; then
+                    NO_REQUIRE_REQ=1
+                else
+                    LINK_EXTRAS+=("${wp}")
+                fi
+            done
+            ;;
+        -L*|-l*)
+            case "${arg}" in
+                -lm|-lpthread|-lc|-ldl|-lrt|-lstdc++|-lc++)
+                    ;;
+                *)
+                    LINK_EXTRAS+=("${arg}")
+                    ;;
+            esac
+            ;;
+        -rdynamic|-pie|-static-pie)
+            ;;
+        *)
+            COMPILE_FLAGS+=("${arg}")
+            ;;
+    esac
+done
+
+if [[ ${#OBJ_FILES[@]} -eq 0 ]]; then
+    echo "mind-cxx: no input source or object files" >&2
+    exit 2
+fi
+
+EXTRA_SYSROOT_ARCHIVES=()
+if [[ -f "${SYSROOT_DIR}/lib/libunwind.a" ]]; then
+    EXTRA_SYSROOT_ARCHIVES+=("${SYSROOT_DIR}/lib/libunwind.a")
+fi
+
+"${LLD_CMD[@]}" \
+    -pie \
+    --no-dynamic-linker \
+    -Bsymbolic \
+    --pack-dyn-relocs=none \
+    --eh-frame-hdr \
+    --gc-sections \
+    -z max-page-size=4096 \
+    -z notext \
+    -u _start \
+    -T "${LINKER_SCRIPT}" \
+    "-L${SYSROOT_DIR}/lib" \
+    --start-group \
+    "${OBJ_FILES[@]}" \
+    "${LINK_EXTRAS[@]}" \
+    "${EXTRA_SYSROOT_ARCHIVES[@]}" \
+    "${STATICLIB}" \
+    --end-group \
+    -o "${OUT_FILE}"
+
+CHECK_ARGS=(--quiet --arch "${ARCH}")
+if [[ ${NO_REQUIRE_REQ} -eq 1 \
+    || "${OUT_FILE}" == cmTC_* || "${OUT_FILE}" == */cmTC_* \
+    || "${OUT_FILE}" == a.out || "${OUT_FILE}" == */a.out \
+    || "${PWD}" == */CMakeScratch/TryCompile-* \
+    || "${PWD}" == */CMakeFiles/CMakeTmp* \
+    || "${PWD}" == */CompilerIdC* \
+    || "${PWD}" == */CompilerIdCXX* ]]; then
+    CHECK_ARGS+=(--no-require-request)
+fi
+python3 -B "${SCRIPT_DIR}/check_elf.py" "${CHECK_ARGS[@]}" "${OUT_FILE}"

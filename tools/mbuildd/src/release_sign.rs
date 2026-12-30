@@ -255,6 +255,47 @@ fn collect_files_rec(root: &Path, dir: &Path, out: &mut Vec<String>) -> Result<(
     Ok(())
 }
 
+/// Extracts `pub const LAYOUT: u16 = <n>;` from `blockstore/src/store.rs` in `work_dir` (`310-DEV-0019`, `310-UPD-0066`).
+pub fn read_store_layout(work_dir: &Path) -> Result<u16, String> {
+    let mut cur = work_dir.to_path_buf();
+    for seg in ["blockstore", "src", "store.rs"] {
+        cur.push(seg);
+        if let Ok(meta) = fs::symlink_metadata(&cur) {
+            if meta.file_type().is_symlink() {
+                return Err(format!("refused symlink at '{}' in built tree (MC-11.5)", cur.display()));
+            }
+        }
+    }
+    let text = fs::read_to_string(&cur)
+        .map_err(|e| format!("blockstore/src/store.rs is missing in built tree (310-DEV-0019): {e}"))?;
+    let mut found: Option<u16> = None;
+    for raw_line in text.lines() {
+        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        let Some(rest) = line.strip_prefix("pub const LAYOUT: u16 = ") else {
+            continue;
+        };
+        let before_comment = rest.split("//").next().unwrap_or("").trim_end();
+        let Some(digits) = before_comment.strip_suffix(';') else {
+            return Err(format!("malformed LAYOUT declaration in blockstore/src/store.rs: '{line}'"));
+        };
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(format!("non-decimal LAYOUT value in blockstore/src/store.rs: '{digits}'"));
+        }
+        let val = digits
+            .parse::<u16>()
+            .map_err(|e| format!("LAYOUT '{digits}' overflows u16 in blockstore/src/store.rs: {e}"))?;
+        if let Some(prev) = found {
+            if prev != val {
+                return Err(format!(
+                    "conflicting LAYOUT declarations in blockstore/src/store.rs: {prev} vs {val}"
+                ));
+            }
+        }
+        found = Some(val);
+    }
+    found.ok_or_else(|| "blockstore/src/store.rs lacks 'pub const LAYOUT: u16 = <n>;' (310-DEV-0019)".into())
+}
+
 /// Signs `volume` with `keys.boot`, writing `MANIFEST`, `MANIFEST.SIG`, and `KEYS` (if `initial_keys_file` is available).
 /// Returns `(manifest_bytes, manifest_sha256_hex)`.
 pub fn sign_volume(
@@ -264,6 +305,7 @@ pub fn sign_volume(
     toolchain: &str,
     inputs_sha256: &str,
     version: u64,
+    store_layout: u16,
 ) -> Result<(Vec<u8>, String), String> {
     if version == 0 {
         return Err("release version must be >= 1".into());
@@ -277,6 +319,7 @@ pub fn sign_volume(
         format!("toolchain {toolchain}"),
         format!("inputs {inputs_sha256}"),
         format!("version {version}"),
+        format!("store {store_layout}"),
     ];
     for name in shipped_files(volume)? {
         let data = fs::read(volume.join(&name)).map_err(|e| format!("read {}: {e}", name))?;
@@ -309,6 +352,7 @@ pub fn publish_volume(
     base_commit: &str,
     toolchain: &str,
     inputs_sha256: &str,
+    store_layout: u16,
     now_unix: Option<u64>,
 ) -> Result<(u64, String), String> {
     fs::create_dir_all(releases_dir).map_err(|e| format!("mkdir {}: {e}", releases_dir.display()))?;
@@ -324,7 +368,15 @@ pub fn publish_volume(
     let next_version = prev_version.checked_add(1).ok_or("version overflow")?;
     let minimum = carried_minimum.max(1).min(next_version);
 
-    let (manifest_bytes, manifest_sha256) = sign_volume(volume, keys, base_commit, toolchain, inputs_sha256, next_version)?;
+    let (manifest_bytes, manifest_sha256) = sign_volume(
+        volume,
+        keys,
+        base_commit,
+        toolchain,
+        inputs_sha256,
+        next_version,
+        store_layout,
+    )?;
     let sig_bytes = fs::read(volume.join("MANIFEST.SIG")).map_err(|e| format!("read MANIFEST.SIG: {e}"))?;
 
     // 1. Write content-addressed blobs first so a reader never sees a manifest or channel naming missing blobs.

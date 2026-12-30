@@ -24,4 +24,4 @@
 
 ## Related
 
-- [100004-MOB-0005](100004-MOB-0005-the-allwinner-mmc-controller.md), [100004-MOB-0021](100004-MOB-0021-the-boards-rtc-keeps-time.md), [100004-NET-0103](100004-NET-0103-a-fullmac-radio-that-wlan-drives.md).
+- [100004-MOB-0005](100004-MOB-0005-the-allwinner-mmc-controller.md), [100004-MOB-0021](../issues-done/100004-MOB-0021-the-boards-rtc-keeps-time.done), [100004-NET-0103](../issues-done/100004-NET-0103-a-fullmac-radio-that-wlan-drives.done).
