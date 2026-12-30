@@ -1579,6 +1579,10 @@ impl Init {
                     // The policy broker's client that may only launch (800-KRN-0142): link has no user to ask before a change.
                     grants.add(SLOT_NETPOLICY, self.badged(&mut minted, "netpolicy", mind::network::BADGE_LAUNCH)?, CLIENT);
                     grants.add(SLOT_WIFI, self.badged(&mut minted, "wlan", mind::network::BADGE_WIFI_CHANGE)?, CLIENT);
+                    // For a program link starts that asks (000-KRN-0463): the parser, which holds nothing, and TLS that never
+                    // signs in as the device, which works only over a flow the policy gave the program.
+                    self.lend(&mut grants, SLOT_PARSE, "parse")?;
+                    grants.add(SLOT_TLS, self.badged(&mut minted, "tls", mind::network::BADGE_TLS_NO_DEVICE)?, CLIENT);
                     // Init's lifecycle client that may reboot, as the updater's (351-KRN-0022), and replace a service with an
                     // image from data/link/ (800-KRN-0144).
                     grants.add(SLOT_LIFECYCLE, minted.badged(SLOT_SERVICE, CLIENT, mind::process::BADGE_DEVELOPER)?, CLIENT);
@@ -1586,7 +1590,7 @@ impl Init {
                     grants.add(SLOT_SHELL, self.badged(&mut minted, "shell", mind::process::BADGE_SHELL_LINK)?, CLIENT);
                     // Keys and the pointer from the cable (800-KRN-0191); not in a safe start, whose asker is at the machine.
                     if !self.safe { grants.add(SLOT_INPUT, minted.privilege(CAP_KIND_INPUT)?, 0); }
-                    mind::println!("[INIT] link: THE CABLE'S CLIENTS (801-LNK-0044): SYSMON, LAUNCH-ONLY NETWORK POLICY, WI-FI, REBOOT AND SHELL CLIENTS; {}{}/ TO WRITE",
+                    mind::println!("[INIT] link: THE CABLE'S CLIENTS (801-LNK-0044): SYSMON, LAUNCH-ONLY NETWORK POLICY, WI-FI, PARSER, TLS, REBOOT AND SHELL CLIENTS; {}{}/ TO WRITE",
                                    if self.safe { "NO INPUT IN A SAFE START; " } else { "INPUT; " }, FIRMWARE_DIR);
                 }
             }
