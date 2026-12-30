@@ -1,4 +1,4 @@
-# LEG9's clock: slow by about 5 %, and stepped every half minute, with a pause after Windows' clock was set
+# LEG9's clock: slow by about 5 % and stepped every half minute, until `systemd-timesyncd` was switched off on 2026-12-26
 
 Measured on 2026-12-25 on LEG9 (WSL2, Linux 6.6.87.2-microsoft-standard-WSL2, clocksource `tsc`), by LNK, for 000-LNK-0064. All commands only read. Nothing on the machine was changed.
 
@@ -38,6 +38,13 @@ Measured on 2026-12-25 on LEG9 (WSL2, Linux 6.6.87.2-microsoft-standard-WSL2, cl
 - To notice the steps: `journalctl | grep 'Clock change detected'`. **Look there on the day of a measurement;** the size of the fault changes from day to day.
 - What was measured on LEG9 before 17:01 UTC on the 25th keeps the error described above.
 
+## The steps ended when `systemd-timesyncd` was switched off (2026-12-26)
+
+- **On 2026-12-26 the maintainer stopped and masked `systemd-timesyncd`** in the distribution. The journal's last step is of 09:37:40 UTC that day.
+- **2026-12-30, 08:11 UTC:** no step in the journal since then, over almost four days and a restart of WSL on the 28th. Over 40.0 s by `MONOTONIC_RAW`, `MONOTONIC` and `REALTIME` kept the same rate to 1 in 100 000.
+- So one of the two sources that disagreed was `systemd-timesyncd`. The other is still not seen by name; it now keeps Linux at Windows' time alone.
+- **The price:** Linux' wall clock is as wrong as Windows' is. With `w32time` stopped, Windows was 0.06 s behind on the 25th and 0.37 s about fourteen hours later. Compare it with internet time before a measurement across machines.
+
 ## What it does to tests and figures
 
 - **Timeouts are longer than they say:** `time.monotonic()`, bash's `SECONDS` and `sleep` count `CLOCK_MONOTONIC`, so 60 s last about 63.
@@ -46,6 +53,8 @@ Measured on 2026-12-25 on LEG9 (WSL2, Linux 6.6.87.2-microsoft-standard-WSL2, cl
   - Seen once, on 2026-12-25: "the RTC advances: 3 s in 1.21 s", right after the guest printed the date 07:05:32. The host's journal has `07:05:35.966840 … Clock change detected`. That this step fell into the wait is inferred from the two times.
 
 ## How to measure here
+
+The fault is over since 2026-12-26 (above). These rules hold if the steps come back, and for reading older figures.
 
 - Use `CLOCK_MONOTONIC_RAW` (`time.clock_gettime(time.CLOCK_MONOTONIC_RAW)`) or the processor's counter at 3072.0 MHz.
 - When a check of time fails on LEG9, compare its moment with the journal's steps before looking for a cause in the code.
