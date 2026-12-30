@@ -2,8 +2,9 @@
 //! The A733's NPU service (`a733_npu`, 178-DRV-0154, 0155 and 0172): it builds uint8 convolution jobs for the
 //! VIP9000NANODI's NN cores from layer descriptions (the service writes every command and address itself, in its own
 //! pool, and the core reaches that job's pages alone), runs them on a client's input and keeps the output for it. It
-//! serves one client: the badge init gives it (none on main yet; `nnd` is meant to be that client, 178-KRN-0470). One
-//! job is loaded and one run is kept at a time; a run that passes its deadline resets the core and gives no output.
+//! serves one client: the badge init gives `nnd` with `npu-job` in link.conf (178-KRN-0470), whose calls answer `Peer`
+//! while the service does not run. One job is loaded and one run is kept at a time; a run that passes its deadline
+//! resets the core and gives no output.
 //! 2.0: weights, input and output go through memory the client lends for the call, not in messages; up to four layers,
 //! each up to 64 x 64 points and 64 channels a side, depthwise ones among them. The service maps lent memory for the
 //! call only, reads each byte of it once, into memory of its own, and checks what it copied. Lend the bytes' own range:
@@ -151,7 +152,8 @@ pub fn wait(endpoint: Endpoint, run: u32, timeout_ms: u32) -> Result<core::resul
 }
 
 /// The finished run's output (the last layer's tensor, planar uint8) from `offset`, at most `capacity` bytes, into
-/// memory lent with the right to write; the bytes copied. As slow a copy as `submit`'s.
+/// memory lent with the right to write (such a capability is copied with the right to grant only, else it is moved
+/// or refused); the bytes copied. As slow a copy as `submit`'s.
 pub fn read(endpoint: Endpoint, run: u32, offset: u32, capacity: u32, output: usize) -> Result<core::result::Result<u32, Error>> {
     let words = [5 | MAJOR << 8 | ((run) as usize) << 16, ((offset) as usize) << 0 | ((capacity) as usize) << 32];
     let reply = wire::call(endpoint, words, Some((output, false)))?;

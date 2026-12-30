@@ -79,7 +79,7 @@ fn main(_info: &'static BootInfo) {
         mind::println!("[A733_NPU] TEST {}: FIRST JOB {}, SHAPES {}/{}, CONFINED {}/{}, TIMEOUT RESET {}, AFTER THE RESET {}", if complete { "COMPLETE" } else { "INCOMPLETE" },
             if report.passed { "PASS" } else if report.done { "FAIL" } else { "NOT DONE" }, report.shapes_passed, report.shapes, report.confined, first::REACH_JOBS.len(), report.hang_reset, report.rerun_identical);
     }
-    // `client=N`: the badge init gave the one client (none on main yet, so every call is denied).
+    // `client=N`: the badge init gave the one client; without it every call is denied.
     let client = args.split_ascii_whitespace().find_map(|w| w.strip_prefix("client=")).and_then(|v| v.parse::<u64>().ok());
     let len = pool.len();
     serve(&mut npu, pool.bytes(0, len).as_mut_ptr(), len, base, client)

@@ -32,6 +32,7 @@ const RECEIVED: usize = 9;
 const RUNS: usize = 5;
 const PACE_MS: usize = 25; // logd keeps 64 records a second from a sender
 const WAIT_MS: u32 = 200;
+const START_US: u64 = 20_000_000;
 
 const SAME: &[Shape] = &[shape("3X3 SAME 32>64 RELU", 64, 32, 64, 3, 1, true, true)];
 const MOBILE: &[Shape] = &[depthwise("DEPTHWISE 3X3 THEN 1X1 64>64", 64, 64, 3, true), shape("", 64, 64, 64, 1, 1, false, true)];
@@ -42,10 +43,11 @@ macro_rules! say { ($($a:tt)*) => {{ mind::println!("[NPU CLIENT] {}", format_ar
 
 fn us(since: u64) -> u64 { (mind::time::monotonic_ns() - since) / 1000 }
 
-// Lends `pages` for one call, read only or to be written, and takes them back.
+// Lends `pages` for one call, read only or to be written (a writable capability is copied with CAP_GRANT only), and takes
+// them back.
 fn lend<T>(pages: &Pages, writable: bool, call: impl FnOnce(usize) -> mind::Result<T>) -> mind::Result<T> {
     let root = pages.share()?;
-    let result = ipc::mint(root, if writable { CAP_READ | CAP_WRITE } else { CAP_READ }, 0, 0).and_then(call);
+    let result = ipc::mint(root, if writable { CAP_READ | CAP_WRITE | CAP_GRANT } else { CAP_READ }, 0, 0).and_then(call);
     let _ = ipc::revoke(root);
     let _ = ipc::drop_cap(root);
     result
@@ -164,8 +166,11 @@ fn marker(what: &str) { let _ = mind::time::sleep(3000); mind::println!("*** NPU
 
 mind::entry!(main);
 fn main(_info: &'static BootInfo) {
-    let status = npu::status(NPU);
-    say!("THE SERVICE: {:?}", status);
+    // init may start this program before the service: until then the client's calls answer `Peer`.
+    let start = mind::time::monotonic_ns();
+    let mut status = npu::status(NPU);
+    while status.is_err() && us(start) < START_US { let _ = mind::time::sleep(20); status = npu::status(NPU); }
+    say!("THE SERVICE AFTER {} MS: {:?}", us(start) / 1000, status);
     let mut passed = 0;
     for job in JOBS { passed += matches!(run(job), Ok(true)) as usize; }
     let (right, tried) = refusals();
