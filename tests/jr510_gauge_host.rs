@@ -254,3 +254,35 @@ fn failed_second_check_rearms_only_after_two_new_samples_and_another_grace() {
         assert_eq!(p.observe(75000, at(75000, 1), Source::Battery), State::RequestShutdown);
     }
 }
+
+#[path = "../init/src/power.rs"]
+mod power;
+
+#[test]
+fn plugging_in_during_the_last_second_or_at_inits_supply_check_prevents_prepare() {
+    for percent in 0..=3 {
+        for plug in 34000..=35600 {
+            let mut p = LowCharge::default();
+            let mut attempted = false;
+            let mut requests = 0;
+            for t in (0..=40000).step_by(1000) {
+                let source = if t >= plug { Source::External } else { Source::Battery };
+                let sampled = t / 5000 * 5000;
+                if p.observe(t, at(sampled, percent), source) != State::RequestShutdown {
+                    continue;
+                }
+                assert_eq!(t, 35000);
+                requests += 1;
+                // Model a supply read at the end of init's 600 ms sample budget.
+                let now = t + 600;
+                if power::critical(now, sampled, sampled, percent, 3500, plug <= now) {
+                    power::begin_prepare(true, &mut attempted);
+                } else {
+                    p.declined();
+                }
+            }
+            assert_eq!(requests, usize::from(plug > 35000));
+            assert!(!attempted);
+        }
+    }
+}
