@@ -125,3 +125,54 @@ These are separate host models. The handset still needs a verified
 boot followed by an update under the new driver, a readback of both
 slots and a cold restart. Preserve the slow-write and failure lines
 for DRV. No live recovery is claimed.
+
+## Slot reversal and display checks, 2026-12-30 UTC
+
+On LEG9, QEMU AArch64 with AAVMF and the signed SD56 archives, the
+first fixture used the confirmed A152 record at sequence 425. A B154
+trial without confirmation and a B154 image with the last byte of
+`effector.elf` changed both returned to A152. For the reverse fixture,
+start from a synthetic confirmed B154 record at sequence 428, using
+the same signed A152 as the trial in A. Both an unconfirmed boot at
+429 and a modified agent in A selected B154 on recovery. In both
+directions check the launch manifest and slot in the init log, then
+run the FAT check on the test image. The transcript SHA-256 values
+are `bb83bbf3265463428688b4e6ee3235d42c8776544f2136456ec665d7ec87832c`
+and `fa952ab89031172c3c531c13b69980d1d0e6bf6c842778f470ebadfa605e3fcf`.
+This exercised loader selection, not a downgrade via the updater or
+confirmation by the physical handset.
+
+At the B154 source revision 2cf355a25f, compile each
+`tests/<suite>_host.rs` with `rustc --test --edition=2021 -C opt-level=1 -C debug-assertions=yes`
+and run it with two test threads. On LEG9 the suites passed as follows.
+
+| Suite | Passed | Log SHA-256 |
+|---|---:|---|
+| aquarium | 68 | `3130eb36314244fa6c8fe5e7df471084a276025760b11d1406b051fa0dc234fe` |
+| wm | 103 | `a8c9f4d93d0d980a32720213d42fc00cf32a6c14c3fd1d2883cd630cdb63ea59` |
+| jr510_gauge | 14 | `c92493f95b17eca1551163744eb15021cf982aa0bf73fe6ac9d07e47e259ba73` |
+| spmi_pmic | 25 | `18e11a9c4279b95e7953fe6020d2e371d691c58c6bef39d2a42be51736bc141e` |
+
+These cover continued swimming after a single tilt reading, status bar
+layout, interrupted low-charge countdowns and the final charge check.
+Reading the physical gauge still requires the paired loader to hand off
+the clocks. Writing the trial slot cannot establish that handoff.
+
+## Native recovery command checks, 2026-12-30 UTC
+
+On the separate agent branch at 36905cec1285, 136 Rust host cases and
+31 CLI cases passed on LEG9. Run `effector_recovery_reboot_check` in
+`tests/qemu_smoke.py` on a four-CPU guest built for each architecture.
+Both guests changed boot ID from 1 to 2 on an ordinary request and
+from 2 to 3 after loss of the block driver. When init could no longer
+find owner permission, the operation failed and the agent kept sending
+heartbeats on boot 3.
+
+| Guest and build host | Missing driver | Serial log SHA-256 |
+|---|---|---|
+| x86-64, LEG9 | ata | `b3bde900735ca180562363bd2e9e711e0cf863d953e01e302bc68347508028af` |
+| AArch64, x32 through Effector | virtio_blk | `9a95b417028c62e713c88f80bfd918eaf36075bc28366abe3ac9f6de229a92da` |
+
+The guest fixture checks reboot acknowledgements and refusal. The two
+journal faults were injected in the host FAT16 model. Neither run
+establishes recovery from a second physical I/O error on the POCO.
