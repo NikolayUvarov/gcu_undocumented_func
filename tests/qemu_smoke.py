@@ -7896,7 +7896,11 @@ def store_faults_suite(vm):
     store_copy_repair_check(vm, blocks, data, root)
     # A byte of the fifth chunk, found when a new instance mounts the medium.
     assert poke(vm, sealed_record(vm, block_record(chunk(4))), 44 + 84 + 100, GDB_PORT) >= 1
-    require(restart(), "CORRUPT=1 DAMAGED=0")
+    # 100005-STO-0066: the mount says where the damage lies, how the record looks and which name lacks the chunk.
+    again = restart()
+    require_all(again, "CORRUPT=1 DAMAGED=0", f"[BLOCKSTORE] NOT WHOLE ON THE STORE'S MEDIUM: obj VERSION 1 LACKS BLOCK {cid_raw(chunk(4))}",
+                "[BLOCKSTORE] 1 PINS AND NAMED VERSIONS ON THE STORE'S MEDIUM LACK A BLOCK: NO COLLECTION FREES ANYTHING THERE UNTIL IT IS PUT AGAIN OR THEY ARE LET GO")
+    assert re.search(r"\[BLOCKSTORE\] DAMAGE ON THE STORE'S MEDIUM AT SECTOR \d+: A RECORD OF 33 SECTORS NOT WHOLE, NONE BLANK AT ITS END", again), again
     require(blocks(f"check {root} pattern"), "blocks: check: NotFound")
     require(blocks("pattern 100000"), f"PUT {root} SIZE 100000")
     require(blocks(f"check {root} pattern"), "CHECKED 100000 BYTES = PATTERN")
@@ -7910,14 +7914,17 @@ def store_faults_suite(vm):
     second_bytes = base64.b32decode(second[1:].upper() + "=" * (-len(second[1:]) % 8))
     name_record = b"MIND-REF" + store_layout().to_bytes(2, "little") + (3).to_bytes(2, "little") + (2).to_bytes(8, "little") + second_bytes
     assert poke(vm, sealed_record(vm, lambda opened: opened.startswith(name_record)), 44 + 100, GDB_PORT) >= 1
-    require(restart(), "CORRUPT=2 DAMAGED=0")
+    # The version of obj that stands is whole, though two records are not.
+    require_all(restart(), "CORRUPT=2 DAMAGED=0", "[BLOCKSTORE] EVERY PIN AND NAMED VERSION ON THE STORE'S MEDIUM HAS ITS BLOCKS")
     require(blocks("resolve obj"), f"obj VERSION 1 ROOT {root}")
     require(blocks(f"check {root} pattern"), "CHECKED 100000 BYTES = PATTERN")
     # A damaged frame, in the second chunk's magic: that record is lost whole, its 33 sectors counted damaged; the chunks
     # after it are found. A collection first frees the fifth chunk's corrupt copy and the corrupt name record.
     assert re.search(r"COLLECTED [1-9]\d* BLOCKS", blocks("collect"))
     assert poke(vm, sealed_record(vm, block_record(chunk(1))), 2, GDB_PORT) >= 1
-    require(restart(), f"CORRUPT=0 DAMAGED={(44 + 84 + 16384 + 511) // 512}")
+    again = restart()
+    require_all(again, f"CORRUPT=0 DAMAGED={(44 + 84 + 16384 + 511) // 512}", f"obj VERSION 1 LACKS BLOCK {cid_raw(chunk(1))}")
+    assert re.search(r"\[BLOCKSTORE\] DAMAGE ON THE STORE'S MEDIUM AT SECTOR \d+: 33 SECTORS NEITHER BLANK NOR A RECORD'S", again), again
     require(blocks(f"check {root} pattern"), "blocks: check: NotFound")
     require(blocks("pattern 100000"), f"PUT {root} SIZE 100000")
     require(blocks(f"check {root} pattern"), "CHECKED 100000 BYTES = PATTERN")
@@ -7936,7 +7943,7 @@ def store_faults_suite(vm):
     for line in (f"obj VERSION 1 ROOT {root}", "aux NONE"):
         require(snap, line)
     print("PASS: block store damage injected on its medium: a chunk found by a scrub before any read, refused when read "
-          "and when mounting, a collection refused meanwhile, a put repairs it; a damaged name record reported, the version before it stands; a damaged "
+          "and when mounting, the mount naming its place and the name that lacks it, a collection refused meanwhile, a put repairs it; a damaged name record reported, the version before it stands; a damaged "
           "frame loses its record alone; a damaged commit changes no name; every record found by opening its seal", flush=True)
     # 305-STO-0008: a crash. init restarts the killed store within its budget, and the new instance mounts the medium.
     old = vm.services()["blockstore"]

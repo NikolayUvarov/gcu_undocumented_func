@@ -34,7 +34,7 @@ use cid::{Cid, Codec};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use store::{hmac_sha256, kept_id, recover, record_sectors, sealed_sectors, superblock, Collected, Crypto, Device, Entry, Error, Extent, Head, Keeper, Pin, Scrubbed, Stats, Store, Update, Usage, BLOCK_MAX, BUFFER, COMMIT_MAX, FRAME, HEADER, HISTORY, KEY_CLEAR, KEY_KEPT, KEY_NONE, LAYOUT, LEASE_NS, NAME_MAX, RECOVERIES, SECTOR, VOLUME};
+use store::{hmac_sha256, kept_id, recover, record_sectors, sealed_sectors, superblock, Collected, Crypto, Damage, Device, Entry, Error, Extent, Head, Holder, Keeper, Pin, Scrubbed, Stats, Store, Update, Usage, BLOCK_MAX, BUFFER, COMMIT_MAX, FRAME, HEADER, HISTORY, KEY_CLEAR, KEY_KEPT, KEY_NONE, LAYOUT, LEASE_NS, NAME_MAX, PLACES, RECOVERIES, SECTOR, VOLUME};
 
 /// A stand-in for ChaCha20-Poly1305, since the host tests build without crates: a keystream of splitmix64 seeded by
 /// SHA-256(key, nonce), and a tag of two sums in the manner of FNV-1a, seeded by the key, over the nonce, the associated
@@ -154,11 +154,13 @@ fn plant_under(medium: &mut Memory, lba: u64, record: &[u8], domain: u16, volume
 
 /// A medium in memory that counts how often each sector was written. `kept` is the volume key a test gives it when a
 /// keeper keeps it, so that it knows a free marker; `stop_after` stops it, as a cut does, after that many writes and
-/// flushes (`ops`): every later one fails and changes nothing. `fail_flush` refuses every flush (309-STO-0040).
+/// flushes (`ops`): every later one fails and changes nothing, but that the first `torn` sectors of the write it came in
+/// are on the medium. `lose` names a write by its number and the sectors of it that reach the medium, though the device
+/// answers that all did (100005-STO-0066). `fail_flush` refuses every flush (309-STO-0040).
 #[derive(Clone)]
-struct Memory { data: Vec<u8>, writes: Vec<u32>, writable: bool, fail_write: bool, flushes: usize, reads: usize, fail_read_at: Option<usize>, written: usize, fail_write_at: Option<usize>, kept: Option<[u8; 32]>, ops: usize, stop_after: Option<usize>, fail_flush: bool, refuse_flush: bool }
+struct Memory { data: Vec<u8>, writes: Vec<u32>, writable: bool, fail_write: bool, flushes: usize, reads: usize, fail_read_at: Option<usize>, written: usize, fail_write_at: Option<usize>, kept: Option<[u8; 32]>, ops: usize, stop_after: Option<usize>, torn: usize, lose: Option<(usize, usize)>, fail_flush: bool, refuse_flush: bool }
 impl Memory {
-    fn new(sectors: usize) -> Self { Self { data: vec![0; sectors * SECTOR], writes: vec![0; sectors], writable: true, fail_write: false, flushes: 0, reads: 0, fail_read_at: None, written: 0, fail_write_at: None, kept: None, ops: 0, stop_after: None, fail_flush: false, refuse_flush: false } }
+    fn new(sectors: usize) -> Self { Self { data: vec![0; sectors * SECTOR], writes: vec![0; sectors], writable: true, fail_write: false, flushes: 0, reads: 0, fail_read_at: None, written: 0, fail_write_at: None, kept: None, ops: 0, stop_after: None, torn: 0, lose: None, fail_flush: false, refuse_flush: false } }
     fn flip(&mut self, sector: u64, byte: usize) { self.data[sector as usize * SECTOR + byte] ^= 0x10; }
     // The volume key: in the superblock, or the one the test gave for a key kept off the medium.
     fn volume(&self) -> [u8; 32] { self.kept.unwrap_or_else(|| self.data[48..80].try_into().unwrap()) }
@@ -178,15 +180,26 @@ impl Device for &mut Memory {
     }
     fn write(&mut self, lba: u64, data: &[u8]) -> bool {
         assert!(self.writable && data.len() % SECTOR == 0 && data.len() <= BUFFER);
-        if self.fail_write || self.stopped() { return false; }
+        let at = lba as usize * SECTOR;
+        if self.fail_write { return false; }
+        if self.stopped() {
+            let torn = if self.stop_after == Some(self.ops - 1) { self.torn.min(data.len() / SECTOR) * SECTOR } else { 0 };
+            self.data[at..at + torn].copy_from_slice(&data[..torn]);
+            return false;
+        }
         self.written += 1;
         if self.fail_write_at == Some(self.written) { return false; }
-        let at = lba as usize * SECTOR;
         // A record goes only into blank sectors, so nothing stored is overwritten; only a free marker goes over the
         // record it frees.
         if lba > 0 && data.starts_with(b"MIND-SLD") {
             let marker = unseal(&self.volume(), lba, data).is_some_and(|r| r.starts_with(b"MIND-DEL"));
-            assert!(marker || self.data[at..at + data.len()].iter().all(|&b| b == 0), "a record written over sectors that are not blank at {lba}");
+            // After a write the device lost, the store takes for blank what is not.
+            assert!(marker || self.lose.is_some() || self.data[at..at + data.len()].iter().all(|&b| b == 0), "a record written over sectors that are not blank at {lba}");
+        }
+        if let Some((_, kept)) = self.lose.filter(|&(n, _)| n == self.written) {
+            let kept = data.len().min(kept * SECTOR);
+            self.data[at..at + kept].copy_from_slice(&data[..kept]);
+            return true;
         }
         self.data[at..at + data.len()].copy_from_slice(data);
         for s in 0..data.len() / SECTOR { self.writes[lba as usize + s] += 1; }
@@ -4633,4 +4646,176 @@ fn retained_payload_missing_after_a_mount() {
             if lost_again { assert_eq!(new, Err(Error::Incomplete)); } else { new.unwrap(); }
         }
     }
+}
+
+// The POCO's store at the medium's end (100005-STO-0066): a release retained, a second one, then the first let go and a
+// third put where a collection made room, each pinned.
+fn release(seed: usize) -> Vec<u8> { (0..40000).map(|i| (i * 31 + i / BLOCK_MAX * 5 + seed * 7 + 1) as u8).collect() }
+
+// Release `seed` put, three chunks and a root: 82 sectors.
+fn put_release(store: &mut Store<&mut Memory>, seed: usize) -> Option<Cid> {
+    let mut builder = Box::new(dag::Builder::new());
+    builder.write(store, &release(seed)).ok()?;
+    builder.finish(store).ok().map(|(root, _)| root)
+}
+
+// A medium nearly full of releases 1 and 2, pinned as 1 and 2, their leases over.
+fn nearly_full() -> Memory {
+    let mut medium = Memory::new(210);
+    let mut room = Room::new(64);
+    let mut store = mount(&mut medium, &mut room).unwrap();
+    for seed in 1..=2 {
+        let root = put_release(&mut store, seed).unwrap();
+        assert_eq!(store.pin(&root, OWNER), Ok(seed as u32));
+    }
+    medium
+}
+
+// Lets release 1 go and puts and pins release 3: its first chunk goes to the medium's end, the next finds no room there
+// and a collection frees release 1 for it. Its root, once the pin is answered.
+fn reuse(medium: &mut Memory) -> Option<Cid> {
+    let mut room = Room::new(64);
+    let mut store = mount(medium, &mut room).unwrap();
+    store.set_time(2 * LEASE_NS);
+    store.unpin(1, OWNER).ok()?;
+    let root = put_release(&mut store, 3)?;
+    assert_eq!(store.pin(&root, OWNER).ok()?, 3);
+    Some(root)
+}
+
+// What a mount of `medium` finds: its counts, its places, and the pins that are not whole, each with the block it lacks.
+fn found(medium: &mut Memory) -> (u32, u64, Vec<Damage>, Vec<(u32, Cid)>) {
+    let mut room = Room::new(64);
+    let mut store = mount(medium, &mut room).unwrap();
+    let mut lacking = Vec::new();
+    let count = store.incomplete(&mut |holder, cid| match holder { Holder::Pin { id, .. } => lacking.push((*id, cid.unwrap())), other => panic!("{other:?}") }).unwrap();
+    assert_eq!(count, lacking.len());
+    let stats = store.stats();
+    (stats.corrupt, stats.damaged, store.places().to_vec(), lacking)
+}
+
+#[test]
+fn a_stop_at_any_write_torn_anywhere_leaves_one_record_at_most_and_no_damaged_sector() {
+    let (full, mut steps) = (nearly_full(), nearly_full());
+    // The mount writes nothing, so the counts are the reuse's own.
+    let mut whole = full.clone();
+    whole.ops = 0;
+    reuse(&mut whole).unwrap();
+    let ops = whole.ops;
+    let (mut stops, mut partial) = (0, 0);
+    for n in 0..ops {
+        for torn in [0, 1, 2, 16, 32] {
+            let mut cut = full.clone();
+            (cut.ops, cut.stop_after, cut.torn) = (0, Some(n), torn);
+            let pinned = reuse(&mut cut);
+            cut.stop_after = None;
+            let (corrupt, damaged, places, lacking) = found(&mut cut);
+            assert!(corrupt <= 1 && damaged == 0, "stop after {n}, {torn} sectors: {places:?}");
+            assert_eq!(places.len(), corrupt as usize);
+            assert!(places.iter().all(|d| d.record && d.blank as usize == d.sectors as usize - torn), "{places:?}");
+            assert_eq!((pinned, lacking), (None, vec![]), "stop after {n}: what was acknowledged is whole");
+            stops += 1;
+            partial += corrupt;
+        }
+    }
+    println!("{stops} stops over {ops} writes and flushes: {partial} left one record its write had not finished");
+    assert!(partial > 0);
+    steps.ops = 0;
+    assert_eq!(found(&mut steps), (0, 0, vec![], vec![]));
+}
+
+#[test]
+fn a_write_the_drive_lost_though_it_answered_done_is_placed_and_the_pin_that_lacks_it_named() {
+    let full = nearly_full();
+    let mut whole = full.clone();
+    whole.written = 0;
+    let root = reuse(&mut whole).unwrap();
+    let writes = whole.written;
+    let (mut refused, mut silent, mut records, mut sectors) = (0, 0, 0, 0);
+    for n in 1..=writes {
+        for kept in [0, 1, 2, 14, 31, 32] {
+            let mut lossy = full.clone();
+            (lossy.written, lossy.lose) = (0, Some((n, kept)));
+            // The root is read when it is pinned, so a loss there refuses the pin; the store cannot tell another.
+            let pinned = reuse(&mut lossy);
+            assert!(pinned.is_none_or(|r| r == root));
+            refused += pinned.is_none() as u32;
+            lossy.lose = None;
+            let (corrupt, damaged, places, lacking) = found(&mut lossy);
+            // One write lost is one place at most.
+            assert!(places.len() <= 1, "write {n}, {kept} sectors: {places:?}");
+            assert_eq!(places.iter().filter(|d| d.record).count(), corrupt as usize);
+            assert_eq!(places.iter().filter(|d| !d.record).map(|d| d.sectors as u64).sum::<u64>(), damaged);
+            records += corrupt;
+            sectors += (damaged > 0) as u32;
+            if pinned.is_none() { assert_eq!(lacking, [], "write {n}, {kept} sectors: the pin was refused"); }
+            if lacking.is_empty() { continue; }
+            // Release 3 lacks a block though its pin was acknowledged; the medium says where, unless nothing of the write
+            // reached it.
+            assert_eq!(lacking.len(), 1);
+            assert_eq!(lacking[0].0, 3);
+            if places.is_empty() { silent += 1; assert_eq!(kept, 0, "write {n}"); }
+            // The same bytes put again make it whole, and the next collection frees the damaged record.
+            let mut room = Room::new(64);
+            let mut store = mount(&mut lossy, &mut room).unwrap();
+            store.set_time(4 * LEASE_NS);
+            assert_eq!(store.collect(), Err(Error::Incomplete));
+            store.unpin(2, OWNER).unwrap();
+            assert_eq!(put_release(&mut store, 3), Some(root));
+            assert_eq!(read_object(&mut store, &root), release(3));
+            assert_eq!(store.incomplete(&mut |_, _| ()), Ok(0));
+            store.collect().unwrap();
+            assert_eq!(store.stats().corrupt, 0);
+        }
+    }
+    println!("{writes} writes, each lost after 0 to 32 sectors: {refused} refused the pin, {records} left a record not whole, {sectors} left sectors of no record, {silent} left no trace but the pin");
+    assert!(refused > 0 && silent > 0 && records > 0 && sectors > 0);
+}
+
+#[test]
+fn a_mount_places_the_damage_it_meets_and_names_the_versions_that_lack_a_block() {
+    let mut medium = Memory::new(1024);
+    let (root, lone);
+    {
+        let mut room = Room::new(64);
+        let mut store = mount(&mut medium, &mut room).unwrap();
+        root = put_release(&mut store, 5).unwrap();
+        store.publish(b"obj", 0, &root, OWNER).unwrap();
+        lone = store.put(Codec::Raw, &block(6, 700)).unwrap();
+        store.publish(b"lone", 0, &lone, OWNER).unwrap();
+        assert_eq!(store.places(), []);
+        assert_eq!(store.incomplete(&mut |_, _| panic!("whole")), Ok(0));
+    }
+    // A byte changed in the second chunk's record: whole as it lies, so no blank sector ends it. The frame of the first
+    // chunk's: 33 sectors of no record, one place.
+    medium.flip(34, 100);
+    medium.flip(1, 2);
+    let mut room = Room::new(64);
+    let mut store = mount(&mut medium, &mut room).unwrap();
+    assert_eq!(store.places(), [Damage { lba: 1, sectors: 33, blank: 0, record: false }, Damage { lba: 34, sectors: 33, blank: 0, record: true }]);
+    assert_eq!((store.stats().corrupt, store.stats().damaged), (1, 33));
+    let mut told = Vec::new();
+    assert_eq!(store.incomplete(&mut |holder, cid| told.push((*holder, cid))), Ok(1));
+    let Holder::Name { name, len, version, domain } = told[0].0 else { panic!("{told:?}") };
+    assert_eq!((&name[..len], version, domain), (&b"obj"[..], 1, VOLUME));
+    assert_eq!(told[0].1, Some(Cid::raw(&release(5)[..BLOCK_MAX])), "the first block its walk misses");
+    assert_eq!(get(&mut store, &lone).unwrap(), block(6, 700));
+}
+
+#[test]
+fn a_mount_remembers_the_first_places_only_and_counts_them_all() {
+    let mut medium = Memory::new(1024);
+    let count = PLACES + 4;
+    {
+        let mut room = Room::new(64);
+        let mut store = mount(&mut medium, &mut room).unwrap();
+        for k in 0..count { store.put(Codec::Raw, &block(k, 700)).unwrap(); }
+    }
+    let n = record_sectors(700) as u64;
+    for k in 0..count as u64 { medium.flip(1 + k * n, 100); }
+    let mut room = Room::new(64);
+    let store = mount(&mut medium, &mut room).unwrap();
+    assert_eq!(store.stats().corrupt as usize, count);
+    let first: Vec<Damage> = (0..PLACES as u64).map(|k| Damage { lba: 1 + k * n, sectors: n as u32, blank: 0, record: true }).collect();
+    assert_eq!(store.places(), first);
 }
