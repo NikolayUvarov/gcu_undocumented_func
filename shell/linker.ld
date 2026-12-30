@@ -23,7 +23,7 @@ SECTIONS {
     .data : { *(.data .data.*) *(.got .got.*) } :data
     .dynamic : { *(.dynamic) } :data :dynamic
     .bss (NOLOAD) : { *(.bss .bss.*) } :data
-    /* Allow for init list replies on the command path (100005-MOB-0092). */
+    /* The shell's stack, PT_GNU_STACK's size (262-KRN-0164): 256 KiB, as a key's way to init's list of services holds up to 65 KiB of frames (000-APP-0368). */
     .stack (NOLOAD) : { . = . + 0x40000; } :stack
     /DISCARD/ : { *(.eh_frame) }
 }
