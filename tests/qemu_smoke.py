@@ -8702,7 +8702,7 @@ def link_suite(args):
     refused; no word in link.conf is asked for it (801-LNK-0044). 800-LNK-0032: keys over the link reach `keys` as
     `sendkey`'s do once init gives link the input capability, with dev; without it, refused and logged, nothing reaching
     it. 801-LNK-0044: with no `baud=` link serves at 460800 bit/s, and what it refuses it refuses for a client init did not
-    grant, saying which. 256-byte
+    grant, saying which. 801-LNK-0047: the converter comes more than a minute after the boot, and the files work. 256-byte
     frames: the emulated chip keeps 384 bytes and is filled again from the pseudo-terminal only when QEMU's main loop
     wakes (docs/link/mindlink.md). Skipped until init starts `link` (it is in BOOT_SERVICES)."""
     services = re.search(r"BOOT_SERVICES[^=]*=\s*\[(.*?)\];", (ROOT / "common/abi.rs").read_text(), re.S)[1]
@@ -8738,19 +8738,14 @@ def link_suite(args):
                                                        "netpolicy.txt": f"netcheck 10.0.2.2 icmp\nget 10.0.2.2 tcp {web_port} 600 {1 << 20}\n".encode()})
         vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, rtc="utc",  # UTC: the certificates start at the host's time
                 extra=(*(["-cpu", "qemu64,+rdrand"] if args.arch == "x86_64" else []),  # TLS takes random bytes from RDRAND only
-                       "-device", "qemu-xhci,id=linkxhci", "-chardev", "pty,id=link", "-device", "usb-serial,bus=linkxhci.0,chardev=link",
+                       "-device", "qemu-xhci,id=linkxhci", "-chardev", "pty,id=link",  # the converter is plugged in later
                        # A network card, for the developer mode's netcheck (800-LNK-0012).
                        "-nic", "none", "-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0"))
         try:
             port = next(c["filename"][len("pty:"):] for c in vm.qmp("query-chardev") if c["label"] == "link")
-            # The emulated chip comes when its pseudo-terminal is opened: the first hello waits for it to be set up.
-            said = link(port, "hello")
-            require(said, '"MIND Core link"')
-            # An installed boot's files outlive it: no note after the name (205-LNK-0058).
-            assert "note: files" not in said, said
-            # 000-KRN-0287: link's scopes are its own from its start. A minute on, before any storage request, a new scope
-            # elsewhere (the loader's for `check`'s own directory, as on the Ryzen's boot 104 bt_hci's) ends neither, and
-            # the put below works.
+            # 801-LNK-0047: no converter for more than a minute, as on the Ryzen of 2026-11-14 for 34. 000-KRN-0287: link's
+            # scopes are its own from its start, so a new scope elsewhere meanwhile (the loader's for `check`'s own directory,
+            # as on the Ryzen's boot 104 bt_hci's) ends neither. The converter then comes, and the files below work.
             files = vm.command("dmesg -s vfs_server", raw=True)
             ours = re.findall(r"\[VFS\] SCOPE (0x[0-9a-f]+) FOR :/(?:link|firmware) \(WRITABLE\)", files)
             assert len(ours) >= 2, files[-2000:]
@@ -8761,6 +8756,14 @@ def link_suite(args):
             assert re.search(r"\[VFS\] SCOPE 0x[0-9a-f]+ FOR :/check \(WRITABLE\)", files), files[-2000:]
             for badge in ours:
                 assert f"[VFS] SCOPE {badge} ENDED" not in files, (badge, files[-2000:])
+            waited = vm.command("dmesg -s link", raw=True)
+            assert "[LINK] WAITING FOR A SERIAL CONVERTER" in waited and "[LINK] SERVING" not in waited, waited[-2000:]
+            vm.qmp("device_add", driver="usb-serial", bus="linkxhci.0", chardev="link", id="linkserial")
+            # The emulated chip comes when its pseudo-terminal is opened: the first hello waits for it to be set up.
+            said = link(port, "hello")
+            require(said, '"MIND Core link"')
+            # An installed boot's files outlive it: no note after the name (205-LNK-0058).
+            assert "note: files" not in said, said
             sent = Path(temp) / "sent.bin"
             sent.write_bytes(os.urandom(64 * 1024))
             require(link(port, "put", str(sent)), "put ")
