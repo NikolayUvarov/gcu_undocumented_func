@@ -1,6 +1,6 @@
 # 100005-MOB-0098 — Continuous swimming under tilt control on POCO
 
-**Type:** enhancement · **Owner:** MOB · **Priority:** P1 · **Status:** in progress · **Blocked by:** [APP review](requests-APP.md) for integration · **Roadmap:** H / 100005 · **Constitution:** MC-3.1, MC-12.1, MC-12.3
+**Type:** enhancement · **Owner:** MOB · **Priority:** P1 · **Status:** in progress · **Blocked by:** handset observation and the landing round · **Roadmap:** H / 100005 · **Constitution:** MC-3.1, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -23,6 +23,6 @@ Extend the delegated mobile desktop controls in a separate branch. Add a saved c
 
 ## Progress — 2026-12-30
 
-- Integrated the checked-by-default Always swim control through `d0e1a8306`. APP review requested. The two tilt modes keep propulsion independent of fresh sensor samples after the first reading.
+- Integrated the checked-by-default Always swim control through `d0e1a8306`. APP reviewed the change in c6c6dfdca. The travel text now names the camera. The two tilt modes keep propulsion independent of fresh sensor samples after the first reading.
 - 188 integration host tests passed. The x86_64 desktop in QEMU showed and saved both checkbox states at portrait and landscape sizes. The separate SD56 source `23bb5bca5` passed 455 checks. Signed A152 reached the kernel on trial under AAVMF and both rollback cases returned to B151. See the [bench results](../docs/boards/poco-c40-bench.md#2026-12-30--tilt-steering-and-a152-bench-checks-100005-mob-0098).
-- Pending the phone returning online, verify B151, install A152 and confirm the slot. Check Travel and fish-eye on the physical phone held still through an anemone pass. Only Travel stops were reproduced in the host replay.
+- Confirmed A152 on the phone at 13:08 Tashkent, via USB. B151 remains on the other slot. Check Travel and fish-eye on the physical phone held still through an anemone pass. Only Travel stops were reproduced in the host replay.

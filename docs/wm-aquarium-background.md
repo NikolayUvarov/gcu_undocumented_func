@@ -118,7 +118,7 @@ transport are not runtime prerequisites for this background.
     scheduled stops. Manual pause, camera speed zero, screen sleep and automatic
     Showcase stops still apply.
   - **`travel`.** The tilt turns
-    it up to 60° either way, which moves it across the reef within 6 units of
+    the camera up to 60° either way, which moves it across the reef within 6 units of
     the path, and raises or lowers it.
   - **Eating and the count.** A shrimp the fish's mouth or the camera's eye
     reaches is eaten. From the first one, the count shows at the first

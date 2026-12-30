@@ -153,5 +153,12 @@ failed verification. AArch64 QEMU/AAVMF reached the kernel in A152
 on trial, returned to B151 on exhausted tries and also returned to B151
 on a changed effector.elf. The volume check passed. Boot log SHA-256
 `2d842e3a953abee4f63a37f20e26085b2a0a8d25998b54eec75af1db03c2e3c1`.
-No phone operation was submitted during these checks. The test handset
-was offline over both USB and Wi-Fi. Its last confirmed build was B151.
+
+On 2026-12-30 at 13:08 Tashkent, USB Effector confirmed the A152
+trial on the enrolled handset. Record 425 selects A with fallback B.
+The log shows both FAT16 copies clean and matching at 0.352 s, no
+battery device at 0.584 s and SC7A20 on I2C5 at 4.089 s. The updater
+kept 152 and 151. The external camera showed the desktop. A still
+frame cannot verify swimming through a station with the phone held
+still. The trial ring SHA-256 is
+`f77ee6c944c26e28ab32a259658c178975d5b1c6a63b963ce0a20bfcb282e4cc`.
