@@ -23,6 +23,10 @@
 - [ ] In QEMU: 480 frames a call for 3 s are at least 0.95 of the time's frames on the HDA codec, and the recorded tone has no silence within it.
 - [ ] The x86 suites `audio`, `usbaudio`; the aarch64 build.
 
+## Progress
+
+- **2026-12-31: the check says when it may ask for silence.** On a loaded machine the stub's own first pieces came late, each after the one before had ended, and the check blamed the ring. The stub now sends up to four pieces of 480 frames a turn and says when it was 4096 frames ahead of the device. From there on the recorded tone may have no silence.
+
 ## Related
 
 [205-DRV-0170](205-DRV-0170-a-microphone-beside-a-camera-on-ehci.md), 000-DRV-0093 (`audio_stub`), 551-DRV-0010

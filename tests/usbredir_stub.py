@@ -20,7 +20,7 @@ SIZES = (190, 194, 192)  # packets' lengths, 192 bytes on average
 HELLO, CONNECT, DISCONNECT, RESET, INTERFACE_INFO, EP_INFO, SET_CONFIGURATION, GET_CONFIGURATION, CONFIGURATION_STATUS, \
     SET_ALT, GET_ALT, ALT_STATUS, START_ISO, STOP_ISO, ISO_STATUS = range(15)
 CONTROL, ISO = 100, 102
-SUCCESS, STALL = 0, 4
+SUCCESS, IO_ERROR, STALL = 0, 3, 4
 CAPS = 1 << 1 | 1 << 4 | 1 << 5 | 1 << 6  # the device's version, packet sizes, identifiers of 64 bits, bulk lengths of 32: QEMU's xHCI asks for all
 
 VENDOR, PRODUCT, ENDPOINT, PACKET = 0x534D, 0x2109, 0x82, 256
@@ -52,6 +52,7 @@ class CaptureStick(threading.Thread):
         self.listener.listen(1)
         self.lock = threading.Lock()  # the socket is written by this thread and by `unplug`
         self.peer, self.alt, self.streaming, self.streams, self.packets, self.error = None, 0, False, 0, 0, None
+        self.lose = None  # the packet of the stream that comes in error, its bytes gone; then None again
 
     def send(self, kind, body=b"", ident=0):
         with self.lock:
@@ -111,7 +112,11 @@ class CaptureStick(threading.Thread):
             size = SIZES[self.sent % len(SIZES)]
             while len(self.sound) < size:
                 self.sound += struct.pack("<hh", LEFT, RIGHT) * 48
-            self.send(ISO, struct.pack("<BBH", ENDPOINT, SUCCESS, size) + self.sound[:size], self.sent)
+            if self.sent == self.lose:
+                self.lose = None
+                self.send(ISO, struct.pack("<BBH", ENDPOINT, IO_ERROR, 0), self.sent)
+            else:
+                self.send(ISO, struct.pack("<BBH", ENDPOINT, SUCCESS, size) + self.sound[:size], self.sent)
             del self.sound[:size]
             self.sent += 1
             self.packets += 1

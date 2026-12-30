@@ -40,6 +40,18 @@ Bench commit 9a8627fdd holds 70394c8f2, and `init` with one bench-only rule: `au
 - `beep` said at once that nothing plays here, `DEVICE=false`, where it would have waited for good.
 - What the sound holds is not shown: the board's HDMI carried none.
 
+## Packets lost on the way (2026-12-31)
+
+The capture stick's check in QEMU failed about once in four runs beside a build: the left channel held the right one's samples. Two faults, both in the code:
+
+- **An iTD that ran during the look lost its place** (`usb_host/src/iso_ring.rs`, on `main` since 158). A look reads the controller's frame first. If the driver is kept from the processor then, an iTD may run and be collected in that very look, and was armed for the frame it had just run in. Its next packet then came out before earlier ones, and the count of late runs went below zero (`18446744073709551615 TIMES BEHIND` in a release build). A camera's packets had the same fault. Now such an iTD is due a ring later (`tests/iso_ring_host.rs` fails without it).
+- **A lost packet turned the channels round for good.** The stick's packets end within a frame, so after a lost one nobody knows where a frame begins. Now:
+  - the first packet after lost ones carries the error's mark on EHCI and on xHCI: after frames without an iTD or a TD, after a packet in error, after a full queue (`usb.wit`'s text; the wire is unchanged);
+  - `audio_gw` then begins such a stream again, whose start says where the frames begin. The reader is told that sound was lost. It cost 64 to 107 ms of sound in QEMU; the board has not run it.
+- **A camera's frame** with lost packets in it is now counted as broken where it passed for a good one before.
+
+In QEMU the stick loses a packet of 190 bytes on purpose in each run. The channels kept their places in all 14 runs on xHCI and all 8 on EHCI, beside builds that loaded the machine; one of the EHCI runs lost packets of its own besides.
+
 ## Left for others
 
 - `init` starts `audio_gw` on aarch64 for the H5's codec alone. A board with a USB microphone and no codec, as the A733, needs it beside `usb_host` too: KRN's, asked for by message.

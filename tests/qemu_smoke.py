@@ -21288,8 +21288,15 @@ def capture_stick_check(args):
                 assert alone, out
                 assert (int(alone[4]), int(alone[5])) == (usbredir_stub.LEFT, -usbredir_stub.RIGHT), f"the frames are not whole: {out}"
                 assert int(alone[1]) >= int(alone[2]) * 48 * 7 // 10 and alone[6] == "0", out
+                # A packet of half a frame too few lost on the way: the stream begins again, and the channels keep their places.
+                streams, stick.lose = stick.streams, 1200
+                out = vm.command("audiostub capture 3", timeout=40)
+                lossy = re.search(r"AUDIO STUB: CAPTURE \d+ FRAMES IN \d+ MS, .*PEAK LEFT (\d+) RIGHT (\d+) OF 32767", out)
+                assert lossy and stick.lose is None and stick.streams >= streams + 2, (out, stick.lose, streams, stick.streams)
+                assert (int(lossy[1]), int(lossy[2])) == (usbredir_stub.LEFT, -usbredir_stub.RIGHT), f"the frames are not whole after a lost packet: {out}"
+                require(vm.service_logs("audio_gw", "PACKETS LOST"), "[AUDIO] USB CAPTURE: PACKETS LOST: ITS STREAM BEGAN AGAIN")
                 out = vm.command("audiostub duplex 3 440", timeout=40)
-                both = re.search(r"AUDIO STUB: ENDED AT \d+ MS OF UPTIME \((\d+) MS\): CAPTURE OPEN: \d+ BUFFERS, (\d+) FRAMES, 0 OVERFLOWS; PLAYBACK (\d+) FRAMES AT 440 HZ", out)
+                both = re.search(r"AUDIO STUB: ENDED AT \d+ MS OF UPTIME \((\d+) MS\): CAPTURE OPEN: \d+ BUFFERS, (\d+) FRAMES, 0 OVERFLOWS; PLAYBACK (\d+) FRAMES AT 440 HZ, THE QUEUE FULL \d+ TIMES; AHEAD OF THE DEVICE AFTER Some\((\d+)\) MS", out)
                 # The stub's pieces of 480 frames follow one another in the ring's buffers of 1024 (205-DRV-0171).
                 assert both and int(both[2]) >= int(both[1]) * 48 * 7 // 10 and int(both[3]) >= int(both[1]) * 48 * 95 // 100, out
                 assert stick.streams >= 2, (stick.streams, stick.error)
@@ -21308,13 +21315,16 @@ def capture_stick_check(args):
                 rate, channels, frames = sound.getframerate(), sound.getnchannels(), sound.readframes(sound.getnframes())
             loud = sum(1 for (sample,) in struct.iter_unpack("<h", frames[: len(frames) & ~1]) if abs(sample) > 1000)
             assert loud >= rate * channels, f"the codec heard {loud} loud samples of {len(frames) // 2}: the tone did not reach it"
-            # The tone's silences longer than 2 ms, 50 ms without a loud sample its end: the start's alone may be there, where
-            # the second piece came with the first almost played.
+            # The tone's silences longer than 2 ms, 50 ms without a loud sample its end. Once the stub is
+            # 4096 frames ahead there is sound queued; before that a piece that comes late, on a loaded machine, leaves a
+            # silence of its own.
+            assert int(both[4]) < 1500, f"the stub never got ahead of the codec: {out}"
             heard = [n // channels for n, (sample,) in enumerate(struct.iter_unpack("<h", frames[: len(frames) & ~1])) if abs(sample) > 1000]
             steps = [(b - a, a) for a, b in zip(heard, heard[1:])]
             gaps = [(step * 1000 // rate, at * 1000 // rate) for step, at in steps if rate // 500 < step < rate // 20]
-            assert len(gaps) <= 1, f"the tone has {len(gaps)} silences within it (ms, at ms): {gaps[:20]}"
-            said.append(f"{name}: {alone[1]} frames in {alone[2]} ms alone, {both[2]} in {both[1]} ms while the codec played {loud / channels / rate:.2f} s of tone, {len(gaps)} silences within it")
+            late = [gap for gap in gaps if gap[1] >= int(both[4])]
+            assert not late, f"the tone has silences within it after its sound was queued ahead at {both[4]} ms (ms, at ms): {late[:20]} of {gaps[:20]}"
+            said.append(f"{name}: {alone[1]} frames in {alone[2]} ms alone, {both[2]} in {both[1]} ms while the codec played {loud / channels / rate:.2f} s of tone, queued ahead after {both[4]} ms, {len(gaps)} silences before that and none after")
     print(f"PASS: a capture stick that only records (205-DRV-0170), on {'; on '.join(said)}; its left and right samples whole, and unplugged, the codec again", flush=True)
 
 

@@ -976,6 +976,36 @@ fn packets(bus: &mut ehci::Bus, address: u8, endpoint: u8) -> Vec<Vec<u8>> {
 }
 
 #[test]
+fn the_packet_after_lost_ones_carries_the_mark() {
+    let mut bus = bus(1, 0);
+    plug(1, Device::stick(Speed::High));
+    bus.scan();
+    assert_eq!(bus.hc.start_iso(1, 2, 256, 4), Ok(64));
+    let give = |from: usize, count: usize| on_port(1, |d| for f in from..from + count { d.samples.entry(0x82).or_default().push_back(payload(f, 190)); });
+    // The packets of a take, each with its mark.
+    let take = |bus: &mut ehci::Bus| {
+        let (mut out, mut got) = (vec![0u8; 1 << 16], Vec::new());
+        let n = bus.hc.take_iso(1, 2, &mut out).expect("the stream runs");
+        let mut at = 0;
+        while at < n { let head = u16::from_le_bytes([out[at], out[at + 1]]); let length = (head & 0x7FFF) as usize; got.push((out[at + 2..at + 2 + length].to_vec(), head & 0x8000 != 0)); at += 2 + length; }
+        got
+    };
+    // Looked at in time: no mark.
+    give(0, 40);
+    let mut got = Vec::new();
+    for _ in 0..12 { run(5); got.extend(take(&mut bus)); }
+    assert!(got.len() == 40 && got.iter().enumerate().all(|(n, (p, mark))| *p == payload(n, 190) && !mark), "{:?}", got.iter().map(|g| g.1).collect::<Vec<_>>());
+    // Not looked at for longer than the ring: the first packet after the gap is marked, and none after it.
+    run(100); let before = take(&mut bus);
+    assert!(before.is_empty());
+    give(40, 20);
+    let mut got = Vec::new();
+    for _ in 0..12 { run(5); got.extend(take(&mut bus)); }
+    assert_eq!(got.iter().map(|g| g.1).collect::<Vec<_>>(), (0..20).map(|n| n == 0).collect::<Vec<_>>());
+    assert!(bus.hc.stop_iso(1, 2).unwrap().late > 0);
+}
+
+#[test]
 fn a_microphone_streams_beside_a_camera_whichever_starts_first() {
     // The A733's capture stick: a camera's 3x1024 bytes every microframe and a microphone's 192 bytes a millisecond.
     for microphone_first in [false, true] {

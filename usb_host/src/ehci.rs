@@ -118,20 +118,21 @@ struct Iso { address: u8, endpoint: u8, ring: Ring, packets: Packets }
 
 // Every microframe `step` apart an iTD moves up to `slot` bytes into its buffer of `area` bytes. The packets go to
 // `queue`, a ring of two length bytes (bit 15: an error) and the data each. `itds`, `data`: its iTDs and buffers in the region.
-struct Packets { itds: usize, data: usize, step: usize, slot: usize, area: usize, queue: Vec<u8>, head: usize, len: usize, stats: IsoStats }
+struct Packets { itds: usize, data: usize, step: usize, slot: usize, area: usize, queue: Vec<u8>, head: usize, len: usize, stats: IsoStats, gap: bool }
 
 // The ring's view of the iTDs in the DMA region.
 struct Itds<'a> { dma: &'a mut Dma, packets: &'a mut Packets }
 
 impl Descriptors for Itds<'_> {
     fn active(&self, k: usize) -> bool { (0..8).any(|t| self.dma.read32(self.packets.itds + k * ITD + 4 + t * 4) & ITD_ACTIVE != 0) }
+    fn lost(&mut self) { self.packets.gap = true; } // what the device had for those frames is gone
     fn collect(&mut self, k: usize) {
         barrier();
         let p = &mut *self.packets;
         for n in 0..8 / p.step {
             let word = self.dma.read32(p.itds + k * ITD + 4 + n * p.step * 4);
             let (length, error) = (((word >> 16) & 0xFFF) as usize, word & ITD_ERRORS != 0);
-            if length == 0 && !error { continue; }
+            if length == 0 { if error { (p.stats.errors, p.gap) = (p.stats.errors + 1, true); } continue; }
             p.push(self.dma.bytes(p.data + k * p.area + n * p.slot, length.min(p.slot)), error);
         }
     }
@@ -175,12 +176,13 @@ fn ring_read(ring: &[u8], at: usize, out: &mut [u8]) {
 }
 
 impl Packets {
-    // A packet into the queue, or counted as dropped when the queue has no room for it.
+    // A packet into the queue, or counted as dropped when the queue has no room for it. The first one after packets that
+    // were lost carries the error's mark too (`gap`, 205-DRV-0170).
     fn push(&mut self, data: &[u8], error: bool) {
         let need = 2 + data.len();
         let room = self.queue.len();
-        if self.len + need > room { self.stats.dropped += 1; return; }
-        let head = (data.len() as u16 | if error { 0x8000 } else { 0 }).to_le_bytes();
+        if self.len + need > room { (self.stats.dropped, self.gap) = (self.stats.dropped + 1, true); return; }
+        let head = (data.len() as u16 | if error || core::mem::take(&mut self.gap) { 0x8000 } else { 0 }).to_le_bytes();
         let at = (self.head + self.len) % room;
         ring_write(&mut self.queue, at, &head);
         let mut to = at + 2;
@@ -562,7 +564,7 @@ impl Ehci {
                 self.dma.write32(itd + 0x40 + page * 4, self.high);
             }
         }
-        self.iso[at] = Some(Iso { address, endpoint, ring: Ring::new(frames, self.frame()), packets: Packets { itds, data, step, slot, area, queue, head: 0, len: 0, stats: IsoStats::default() } });
+        self.iso[at] = Some(Iso { address, endpoint, ring: Ring::new(frames, self.frame()), packets: Packets { itds, data, step, slot, area, queue, head: 0, len: 0, stats: IsoStats::default(), gap: false } });
         self.link_iso();
         self.pump_iso();
         Ok(frames)

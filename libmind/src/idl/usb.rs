@@ -127,7 +127,8 @@ pub fn select(endpoint: Endpoint, handle: u32, alternate: u8) -> Result<()> {
 
 /// 1.2 (158): the packets the selected setting's isochronous IN endpoint `address` received since the last call,
 /// written at `offset` in the buffer, at most `length` bytes: each as two length bytes, low first (bit 15 set when
-/// the controller reported an error for it), and the packet; empty packets are left out. Returns the bytes written.
+/// the controller reported an error for it, or packets before it were lost: missed, damaged and empty, or dropped),
+/// and the packet; empty packets are left out. Returns the bytes written.
 /// Packets that do not fit wait for the next call; while usb_host's queue is full, new ones are dropped (and counted).
 /// 1.6: or the transfers of a bulk IN endpoint that `bulk-stream` keeps polled, each as one such packet: an empty
 /// one too, since it ends a payload; bit 15 for one that ended in error, after which the endpoint is reset and

@@ -15,8 +15,10 @@ mind::request!(0, more: more::MICROPHONE); // the capture (205-KRN-0429)
 
 const RATE: usize = 48_000;
 const USAGE: &str = "usage: audiostub duplex SECONDS [HZ] | capture SECONDS";
-const CHUNK_FRAMES: usize = 480; // 10 ms of stereo a turn
+const CHUNK_FRAMES: usize = 480; // 10 ms of stereo a call
+const PIECES: usize = 4; // calls a turn: a loaded machine's turns take longer than 10 ms
 const AMPLITUDE: i32 = 8000;
+const AHEAD: u64 = 4096; // frames sent beyond the time gone: enough queued that a turn a little late is not heard
 
 fn fail(message: core::fmt::Arguments) -> ! { mind::println!("AUDIO STUB: {}", message); mind::process::exit_with(1) }
 
@@ -31,7 +33,7 @@ fn sine(phase: u32) -> i16 {
 
 // What the run did.
 #[derive(Default)]
-struct Counts { buffers: u64, frames: u64, overflows: u64, played: u64, refused_play: u64, idle_turns: u64, capture: bool }
+struct Counts { buffers: u64, frames: u64, overflows: u64, played: u64, refused_play: u64, ahead_ms: Option<u64>, idle_turns: u64, capture: bool }
 
 fn duplex(seconds: u32, hz: u32) -> Counts {
     let mut counts = Counts::default();
@@ -48,18 +50,25 @@ fn duplex(seconds: u32, hz: u32) -> Counts {
     let until = started + seconds as u64 * 1_000_000_000;
     while mind::time::monotonic_ns() < until {
         let mut busy = false;
-        // Playback: the next 10 ms made once the last were taken; what the queue takes now, the rest next turn.
-        if pending == 0 {
-            for frame in out.chunks_exact_mut(2) {
-                let v = if hz == 0 { 0 } else { sine(phase) };
-                (frame[0], frame[1], phase) = (v, v, phase.wrapping_add(step));
+        // Playback: up to PIECES of 10 ms a turn, each made once the last was taken; what the queue does not take now goes
+        // next turn.
+        for _ in 0..PIECES {
+            if pending == 0 {
+                for frame in out.chunks_exact_mut(2) {
+                    let v = if hz == 0 { 0 } else { sine(phase) };
+                    (frame[0], frame[1], phase) = (v, v, phase.wrapping_add(step));
+                }
+                (pending, at) = (out.len(), 0);
             }
-            (pending, at) = (out.len(), 0);
-        }
-        match mind::audio::play(&out[at..at + pending]) {
-            Ok(0) => counts.refused_play += 1,
-            Ok(n) => { (pending, at) = (pending - n, at + n); counts.played += n as u64 / 2; busy = true; }
-            Err(e) => fail(format_args!("PLAYBACK FAILED AFTER {} FRAMES: {:?}", counts.played, e)),
+            match mind::audio::play(&out[at..at + pending]) {
+                Ok(0) => { counts.refused_play += 1; break; }
+                Ok(n) => {
+                    (pending, at) = (pending - n, at + n); counts.played += n as u64 / 2; busy = true;
+                    let ms = (mind::time::monotonic_ns() - started) / 1_000_000;
+                    if counts.played >= ms * RATE as u64 / 1000 + AHEAD { counts.ahead_ms.get_or_insert(ms); }
+                }
+                Err(e) => fail(format_args!("PLAYBACK FAILED AFTER {} FRAMES: {:?}", counts.played, e)),
+            }
         }
         // Capture: whatever came, in whole buffers.
         if counts.capture {
@@ -115,8 +124,8 @@ fn main(_info: &'static BootInfo) {
     mind::println!("AUDIO STUB: DUPLEX {} S, PLAYBACK {} AT 48 KHZ STEREO, STARTED AT {} MS OF UPTIME", seconds, if hz == 0 { "SILENCE" } else { "A TONE" }, started_ms);
     let c = duplex(seconds, hz);
     let ended_ms = mind::time::uptime_ms();
-    mind::println!("AUDIO STUB: ENDED AT {} MS OF UPTIME ({} MS): CAPTURE {}: {} BUFFERS, {} FRAMES, {} OVERFLOWS; PLAYBACK {} FRAMES AT {} HZ, THE QUEUE FULL {} TIMES; {} IDLE TURNS",
-        ended_ms, ended_ms.saturating_sub(started_ms), if c.capture { "OPEN" } else { "NONE" }, c.buffers, c.frames, c.overflows, c.played, hz, c.refused_play, c.idle_turns);
+    mind::println!("AUDIO STUB: ENDED AT {} MS OF UPTIME ({} MS): CAPTURE {}: {} BUFFERS, {} FRAMES, {} OVERFLOWS; PLAYBACK {} FRAMES AT {} HZ, THE QUEUE FULL {} TIMES; AHEAD OF THE DEVICE AFTER {:?} MS; {} IDLE TURNS",
+        ended_ms, ended_ms.saturating_sub(started_ms), if c.capture { "OPEN" } else { "NONE" }, c.buffers, c.frames, c.overflows, c.played, hz, c.refused_play, c.ahead_ms, c.idle_turns);
     let _ = mind::time::sleep(3000);
     mind::println!("*** AUDIO DUPLEX Complete. Data collected ***");
     mind::process::exit_with(0)

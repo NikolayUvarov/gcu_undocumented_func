@@ -93,6 +93,8 @@ pub struct Stream {
     tds: usize, state: [Td; STREAM_TDS], next: usize, oldest: usize,
     /// TDs the controller missed, times its ring ran dry, packets that came with an error.
     missed: u32, dry: u32, damaged: u32, moved: u64, reported: bool,
+    // An isochronous IN stream lost packets since its last good one: the next carries the error's mark (205-DRV-0170).
+    gap: bool,
     // When a TD last ended, the completion codes already logged (a bit each, below 64), and when a stall was last said.
     ended_ms: u64, codes: u64, said_ms: u64,
     // The microframe the next TD runs in (MFINDEX's count, 14 bits: 2048 frames), None until the first TD or after the
@@ -551,7 +553,7 @@ impl Xhci {
         }
         let now = mind::time::uptime_ms() as u64;
         self.streams[at] = Some(Stream { slot, dci, interface, input, bulk: false, halted: false, ring, packet: bytes, single: (packet & 0x7FF) as usize, size, pages, tds, state: [Td::Free; STREAM_TDS], next: 0, oldest: 0,
-            missed: 0, dry: 0, damaged: 0, moved: 0, reported: false, ended_ms: now, codes: 0, said_ms: 0, uframe: None, step, spill: input.then(|| Spill::new(isoch::spill(bytes, step as usize, ISO_SPILL_BYTES))),
+            missed: 0, dry: 0, damaged: 0, moved: 0, reported: false, gap: false, ended_ms: now, codes: 0, said_ms: 0, uframe: None, step, spill: input.then(|| Spill::new(isoch::spill(bytes, step as usize, ISO_SPILL_BYTES))),
             end_ns: mind::time::monotonic_ns(), call_ns: mind::time::monotonic_ns(), dry_seen: None, empty_ns: 0, longest_ns: 0, said: 0, take_ns: 0, take_bytes: 0, largest: 0, wide: 0, closing: false, in_close: 0, close_code: 0 });
         Some(ring)
     }
@@ -567,7 +569,7 @@ impl Xhci {
         }
         let now = mind::time::uptime_ms() as u64;
         self.streams[at] = Some(Stream { slot, dci, interface, input: true, bulk: true, halted: false, ring, packet: PAGE, single: PAGE, size: PAGE, pages, tds, state: [Td::Free; STREAM_TDS],
-            next: 0, oldest: 0, missed: 0, dry: 0, damaged: 0, moved: 0, reported: false, ended_ms: now, codes: 0, said_ms: 0, uframe: None, step: 1, spill: Some(Spill::new(SPILL_BYTES)),
+            next: 0, oldest: 0, missed: 0, dry: 0, damaged: 0, moved: 0, reported: false, gap: false, ended_ms: now, codes: 0, said_ms: 0, uframe: None, step: 1, spill: Some(Spill::new(SPILL_BYTES)),
             end_ns: mind::time::monotonic_ns(), call_ns: mind::time::monotonic_ns(), dry_seen: None, empty_ns: 0, longest_ns: 0, said: 0, take_ns: 0, take_bytes: 0, largest: 0, wide: 0, closing: false, in_close: 0, close_code: 0 });
         self.take_stream(at, &mut []);
         Some(tds)
@@ -659,7 +661,7 @@ impl Xhci {
         }
         // A ring that ran dry starts again from the controller's frame with its next TD, which says how long it stood empty.
         if matches!(code, RING_UNDERRUN | RING_OVERRUN) {
-            t.dry += 1; t.uframe = None;
+            t.dry += 1; t.uframe = None; t.gap |= t.input && t.reported;
             if t.dry_seen.is_none() { t.dry_seen = Some(Dry { at_ms: mind::time::uptime_ms() as u64, at_ns: mind::time::monotonic_ns(), end_ns: t.end_ns, call_ns: t.call_ns, wait: self.wait }); }
             return;
         }
@@ -677,7 +679,10 @@ impl Xhci {
             t.moved += got as u64;
             t.largest = t.largest.max(got);
             if got > t.single { t.wide += 1; }
-            Td::Done(got as u16, !good && code != MISSED_SERVICE)
+            if !good { t.gap |= t.reported; }
+            // An empty packet is left out: the mark waits for one with bytes.
+            let gap = got > 0 && core::mem::take(&mut t.gap);
+            Td::Done(got as u16, gap)
         } else { if good { t.moved += 1; } Td::Free };
     }
 
