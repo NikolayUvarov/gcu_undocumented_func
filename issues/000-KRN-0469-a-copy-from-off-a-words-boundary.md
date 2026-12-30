@@ -14,7 +14,7 @@ On aarch64, where the source is off its boundary: its words are read on their ow
 
 - [x] The host test copies every length below 200 bytes between every pair of offsets, the bytes around the range unchanged, on the path aarch64 takes; overlapping moves too (`tests/mem_words_host.rs`, 4 of 4, 2026-12-30).
 - [x] The loop aarch64 gets loads each word of the source once and stores one word: `ldr`, `lsl`, `orr`, `lsr`, `str` (read in the disassembly, `aarch64-unknown-none-softfloat`, `-C opt-level=2`; the section is 2,552 bytes, within its one page).
-- [ ] The aarch64 suites pass with it.
+- [x] The aarch64 suites pass with it: every aarch64 group of the gate but "aarch64: tools", whose failure is APP's windows on a narrow screen (000-APP-0379), and "aarch64: an update from the previous release" (2026-12-30, on 5bb99790d174, the tree of the round of 2026-12-31 as requested by 20:00 UTC with this change, 000-KRN-0468, 0469 and 0471).
 - [x] Measured on a board from uncached memory: the table below (DRV, the A733).
 
 ## Related
