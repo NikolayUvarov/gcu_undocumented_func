@@ -49,16 +49,21 @@ fn main(_info: &'static BootInfo) {
     if !rtc && !TWIS.contains(&compatible) { mind::println!("{} {} IS NO TWI THIS SERVICE DRIVES: NOT DRIVEN", TAG, if compatible.is_empty() { "NO COMPATIBLE STRING" } else { compatible }); return; }
     let Some(base) = args.split_whitespace().find_map(|w| w.strip_prefix("reg=")).and_then(hex) else { mind::println!("{} INIT NAMED NO reg=: NOT DRIVEN", TAG); return };
     let scan = args.split_whitespace().any(|w| w == "scan");
-    let a733_bus = base == sunxi_i2c_clients::A733_R_TWI2 || base == sunxi_i2c_clients::A733_S_TWI0;
-    if rtc != a733_bus || (rtc && scan) {
-        mind::println!("{} AN A733 TWI (R_TWI2, S_TWI0) REQUIRES ITS EXACT PROFILE AND NO SCAN", TAG);
+    // The A733's buses, and what each serves.
+    let a733_bus = match base {
+        sunxi_i2c_clients::A733_R_TWI2 => Some("R_TWI2, RTC SNAPSHOTS ONLY"),
+        sunxi_i2c_clients::A733_S_TWI0 => Some("S_TWI0, AXP8191 RAIL READS ONLY"),
+        sunxi_i2c_clients::A733_TWI7 => Some("TWI7, THE ES8389'S REGISTERS ONLY"),
+        _ => None,
+    };
+    if rtc != a733_bus.is_some() || (rtc && scan) {
+        mind::println!("{} AN A733 TWI (R_TWI2, S_TWI0, TWI7) REQUIRES ITS EXACT PROFILE AND NO SCAN", TAG);
         return;
     }
     if cap_info(SLOT_DEV0).0 != CAP_KIND_MMIO { mind::println!("{} NO REGISTERS IN SLOT_DEV0", TAG); return; }
     let Ok(registers) = Mmio::map(SLOT_DEV0) else { mind::println!("{} ITS REGISTERS NOT MAPPED", TAG); return };
-    if rtc {
+    if let Some(what) = a733_bus {
         if registers.len() < a733::SPAN { mind::println!("{} SHORT A733 TWI MAPPING", TAG); return; }
-        let what = if base == sunxi_i2c_clients::A733_S_TWI0 { "S_TWI0, AXP8191 RAIL READS ONLY" } else { "R_TWI2, RTC SNAPSHOTS ONLY" };
         mind::println!("{} A733 {} AT {:#x}, {} HZ, POLLED", TAG, what, base, a733::HZ);
         let report = |fault, [control, bus, fifo, events, status]: [u32; 5]| {
             mind::println!("{} A733 TWI {:?} CTRL {:08X} BUS {:08X} FIFO {:08X} EVENTS {:08X} STAT {:02X}",

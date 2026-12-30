@@ -55,11 +55,20 @@ pub fn gy521(write: &[u8], read: usize) -> bool {
     matches!((write, read), ([0x75] | [0x6b], 1) | ([0x3b], 14) | ([0x6b, 0x00 | 0x40], 0))
 }
 
+// The A733's ES8389 codec on TWI7, for audio_gw alone (205-KRN-0399): one register read, or one written.
+pub const BADGE_ES8389: u16 = 5;
+pub const A733_TWI7: u64 = 0x0251_7000;
+pub const ES8389: u8 = 0x10;
+const CODEC: Grant = Grant { bus: A733_TWI7, first: ES8389, last: ES8389, access: Access::ReadWrite };
+
+/// One register and one byte back, or one register and its new byte.
+pub fn codec(write: &[u8], read: usize) -> bool { matches!((write.len(), read), (1, 1) | (2, 0)) }
+
 const AXP: Grant = Grant { bus: H616_R_I2C, first: AXP313A, last: AXP313A, access: Access::Read };
 
 /// The grant of `badge`; none for any badge not listed here, 0 among them.
 pub fn grant(badge: u16) -> Option<Grant> {
-    match badge { BADGE_AXP313A => Some(AXP), BADGE_HYM8563 => Some(RTC), BADGE_AXP8191 => Some(RAILS), BADGE_GY521 => Some(GY521), _ => None }
+    match badge { BADGE_AXP313A => Some(AXP), BADGE_HYM8563 => Some(RTC), BADGE_AXP8191 => Some(RAILS), BADGE_GY521 => Some(GY521), BADGE_ES8389 => Some(CODEC), _ => None }
 }
 
 /// Whether an access allows `write` bytes then `read` bytes.

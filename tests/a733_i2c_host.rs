@@ -32,6 +32,8 @@ struct Model {
     drained: usize,
     // The packet expected: (TARGET, FORMAT, TX, the bytes) ; None is the HYM8563 snapshot.
     packet: Option<(u32, u32, u32, &'static [u8])>,
+    // A write packet's second byte, the register's new value.
+    value: Option<u32>,
 }
 
 impl twi::Regs for Model {
@@ -80,8 +82,10 @@ impl twi::Regs for Model {
                     0xff03 => { self.until = self.ns + 5000; }
                     0x8000_ff01 => {
                         let (target, format, tx, _) = self.packet.unwrap_or((0xa300, 0x10009, 0, &DATA));
-                        assert!(self.writes.ends_with(&[(0x204, 1), (0x208, target), (0x20c, format),
-                            (0x300, tx), (0x200, 0x8000_ff01)]));
+                        let mut packet = vec![(0x204, 1), (0x208, target), (0x20c, format), (0x300, tx)];
+                        packet.extend(self.value.map(|v| (0x300, v)));
+                        packet.push((0x200, 0x8000_ff01));
+                        assert!(self.writes.ends_with(&packet));
                         assert_eq!(self.divider, 0x20500);
                         assert_eq!(self.flags, 0);
                         self.until = self.ns + 300_000;
@@ -228,6 +232,40 @@ fn the_pmic_badge_reads_only_its_three_registers_one_byte_each() {
     }
     assert_eq!(c.0.writes, []);
     assert_eq!(out, [99; 32]);
+}
+
+// 205-KRN-0399: the ES8389 on TWI7, one register read or one written at a time, with its own badge and nothing else.
+#[test]
+fn the_codec_badge_reads_and_writes_one_register_at_a_time() {
+    use sunxi_i2c_clients::{A733_S_TWI0, A733_TWI7 as CODEC_BUS, BADGE_AXP8191, BADGE_ES8389 as CODEC};
+    let model = Model { packet: Some((0x10 << 9 | 1 << 8, 1 << 16 | 1, 0xfd, &[0x83])), ..Model::default() };
+    let mut c = a733::Controller(model, None);
+    let mut out = [99; 32];
+    assert_eq!(serve::transfer(&mut c, CODEC_BUS, CODEC, 0x10, &[0xfd], 1, &mut out), Ok(1));
+    assert_eq!((out[0], &out[1..]), (0x83, &[99; 31][..]));
+    // A write: the read bit clear, one address byte and one data byte, both in the TX FIFO before the start.
+    let write = |model: Model| {
+        let mut c = a733::Controller(Model { packet: Some((0x10 << 9, 1 << 16 | 1, 0x46, &[])), value: Some(0xbf), ..model }, None);
+        let mut out = [99; 32];
+        let answer = serve::transfer(&mut c, CODEC_BUS, CODEC, 0x10, &[0x46, 0xbf], 0, &mut out);
+        assert_eq!((out, c.0.drained), ([99; 32], 0));
+        (answer, c.0.starts, c.0.flags, c.0.control)
+    };
+    assert_eq!(write(Model::default()), (Ok(0), 1, 0, 0xff01));
+    for (code, error) in [(0x20, Error::AddressNack), (0x30, Error::DataNack), (0x38, Error::Arbitration)] {
+        assert_eq!(write(Model { error: Some(code), ..Model::default() }), (Err(error), 1, 0, 0xff01));
+    }
+    assert_eq!(write(Model { stuck: true, ..Model::default() }), (Err(Error::Timeout), 0, 0, 0xff01));
+    let mut c = a733::Controller(Model::default(), None);
+    for (bus, badge, address, write, size) in [
+        (CODEC_BUS, CODEC, 0x10, &[][..], 0), (CODEC_BUS, CODEC, 0x10, &[], 1), (CODEC_BUS, CODEC, 0x10, &[0x46], 0),
+        (CODEC_BUS, CODEC, 0x10, &[0x46], 2), (CODEC_BUS, CODEC, 0x10, &[0x46, 1], 1), (CODEC_BUS, CODEC, 0x10, &[0x46, 1, 2], 0),
+        (CODEC_BUS, CODEC, 0x11, &[0x46], 1), (A733_S_TWI0, CODEC, 0x10, &[0x46], 1), (A733_S_TWI0, CODEC, 0x36, &[0x21], 1),
+        (CODEC_BUS, BADGE_AXP8191, 0x10, &[0x46], 1), (CODEC_BUS, BADGE, 0x10, &[0x46], 1), (CODEC_BUS, 0, 0x10, &[0x46, 1], 0),
+    ] {
+        assert_eq!(serve::transfer(&mut c, bus, badge, address, write, size, &mut out), Err(Error::Denied), "{bus:x} {badge} {address:x} {write:x?} {size}");
+    }
+    assert_eq!(c.0.writes, []);
 }
 
 #[path = "../common/a733_rails.rs"]
