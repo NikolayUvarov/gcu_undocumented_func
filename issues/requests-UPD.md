@@ -13,3 +13,11 @@ Roadmap H / 205 and the application delivery work, MC-12.1 and MC-12.3. Please p
 - Document the matching toolchain, package and grant validation for the chosen image, key enrollment for a developer test and a supported way to run, stop, relaunch and recover the package. Verify that an unsuitable binary fails with a clear reason before activation. Test tampered files, missing grants, restart and rollback without overwriting a working installation.
 - Establish how a supervised service and distinct camera workers obtain separate grants after explicit approval, how denial is reported and which startup choices persist on Live versus installed media. Separate application signing from optional device-bound licensing. Identify an available stable identity and protected per-app secret mechanism or mark each unavailable. No real credentials or production keys in fixtures.
 - Deliver a minimal native start log, a denied-start log and an offline reboot or documented persistence blocker. Coordinate with MOB and STO. The Linux demo is reserved. Use models and a disposable environment first.
+
+## POCO C40 low charge
+
+For [100005-MOB-0099](100005-MOB-0099-poco-low-charge.md) please agree
+with KRN on an interlock between normal shutdown and update writes.
+Reject new staging when charge is critical. Confirm a safe point before
+shutdown and prevent a new write until shutdown starts or is cancelled.
+A sampled idle flag alone leaves a race.

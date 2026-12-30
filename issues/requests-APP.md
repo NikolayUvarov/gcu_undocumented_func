@@ -567,3 +567,11 @@ With native `mindvm.elf` (`105000-MVM-0003`) and on-target `mindc.elf` (`105000-
      - Keywords: `app`, `version`, `title`, `fuel`, `memory_pages`, `state_schema`, `import`, `require`, `console`, `files`, `ro`, `rw`, `store`, `ui`, `net`, `clock`, `const`, `struct`, `fn`, `let`, `mut`, `if`, `else`, `while`, `for`, `in`, `break`, `continue`, `return`, `as`, `true`, `false`;
      - Primitive and capability handle types: `bool`, `i32`, `i64`, `f32`, `f64`, `str`, `bytes`, `u8`, `AppCaps`, `FsRead`, `FsWrite`, `Store`, `Window`, `NetFlow`;
      - Standard library module prefixes: `std::console`, `std::fs`, `std::ckp`, `std::ui`, `std::net`, `std::fmt`, `std::math`, `std::clock`.
+
+## POCO C40 low charge
+
+For [100005-MOB-0099](100005-MOB-0099-poco-low-charge.md) please review
+the warning and countdown placement on the compact desktop when a live
+source becomes available. Show low (10%), very low (5%) and a cancellable
+shutdown countdown (3%). Clear it on power, recovery or unknown status.
+Preserve the camera cutout and compositor marks. No shutdown authority in wm.
