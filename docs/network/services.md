@@ -176,7 +176,10 @@ The service `ssh` logs in to other machines as the device, for programs (351-NET
     - ↑/↓ through the session's last 32 lines; Esc clears the line;
     - Ctrl+A and Ctrl+E to its ends, Ctrl+U, Ctrl+K and Ctrl+W delete back, on and a word back, Ctrl+L draws the screen anew, Ctrl+C drops the line, Ctrl+D on an empty one ends the session.
   - **The terminal's size** is taken from `pty-req` and `window-change`, for a line longer than a row. After a change that wraps the line anew, Ctrl+L draws it right again.
-- **Limits:** one session at a time; a login within 30 s; 10 min of silence; 10 connections a minute from one address; 1 GiB written and 8 open files a session.
+- **Limits:** a login within 30 s; 10 min of silence; 10 connections a minute from one address; 1 GiB written and 8 open files a session.
+  - **Four sessions at once, three of them with one key,** so that another key always finds one (265-NET-0114). A login past that is ended with the reason, which `ssh` prints. Two connections more may be on their way to a login: one that never logs in holds nobody else's session.
+  - **Four channels in a session:** OpenSSH's connection sharing (`ControlMaster`) puts later consoles and copies into the first connection. Each channel has its own files and its own window of 512 KiB.
+  - One task serves them all in turn, a piece of each at a time. A console's command runs in the shell and holds the others until it answers.
 - **The log:** each login with its key's fingerprint and comment, each refusal and why, each console command's word, each file written or removed, each session's end. No session's data.
 - **Keys exchanged again** (265-NET-0112): whenever the client asks (OpenSSH does past 1 GiB with `chacha20-poly1305`, or at its `RekeyLimit`), and past 1 GiB either way or an hour. `keystore` signs each exchange, within its 60 a minute: a client that asks more often loses its session. The client's packets that come before it answers `sshd`'s own exchange wait, at most 4 MiB.
 - **Not provided:** passwords, keyboard-interactive, port forwarding, an agent, X11.

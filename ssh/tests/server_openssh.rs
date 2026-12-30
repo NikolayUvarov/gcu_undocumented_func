@@ -186,9 +186,8 @@ fn start_with(tag: &str, limit: Option<u64>) -> Fixture {
             let ours = ed25519_dalek::SigningKey::from_bytes(&OUR_CLIENT).verifying_key().to_bytes();
             let mut owner = TestOwner { keys: vec![(both, Rights { console: true, files: true }), (only_files, Rights { console: false, files: true }), (only_console, Rights { console: true, files: false }), (ours, Rights { console: true, files: true })],
                                         files: Dir { root: root.clone(), open: HashMap::new(), next: 0 }, log: thread_log.clone() };
-            let _ = server::serve_with(Tcp(stream), &mut HostKey(ed25519_dalek::SigningKey::from_bytes(&seed)), &mut owner, random, |t| {
-                if let Some(limit) = limit { t.rekey_limit(limit); }
-            });
+            // Each connection in a thread of its own, as `sshd` serves several in turn.
+            std::thread::spawn(move || common::serve(Tcp(stream), &mut HostKey(ed25519_dalek::SigningKey::from_bytes(&seed)), &mut owner, random, limit));
         }
     });
     // known_hosts names the host key as the server's own: StrictHostKeyChecking=yes then proves its signature.
@@ -297,6 +296,143 @@ fn a_console_edits_its_line() {
     assert!(o.status.success() && o.stdout.len() == 2 * (server::LINE_MAX - 5) + 1, "{}", o.stdout.len());
     let o = f.ssh("both", &["mind@127.0.0.1", &format!("echo {}", "ж".repeat(server::LINE_MAX - 4))], b"");
     assert!(!o.status.success() && o.stdout.is_empty(), "{}", text(&o));
+    let _ = std::fs::remove_dir_all(&f.dir);
+}
+
+#[test]
+fn several_channels_in_one_connection() {
+    // 265-NET-0114: OpenSSH's connection sharing (ControlMaster) opens each later session as a channel of the first.
+    let f = start("channels");
+    let control = f.dir.join("control");
+    let shared = |master: &str| ["-o".to_string(), format!("ControlPath={}", control.display()), "-o".into(), format!("ControlMaster={master}")];
+    let port = f.port.to_string();
+    // The first: a console with a terminal, its keys typed below while the others run.
+    let mut console = Command::new("ssh").args(f.options("both")).args(shared("yes")).args(["-tt", "-p", &port, "mind@127.0.0.1"])
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    for _ in 0..400 { if control.exists() { break; } std::thread::sleep(std::time::Duration::from_millis(25)); }
+    let (local, back) = (f.dir.join("blob.bin"), f.dir.join("back.bin"));
+    let data: Vec<u8> = (0..20_000_000u32).map(|i| (i * 31 % 251) as u8).collect();
+    std::fs::write(&local, &data).unwrap();
+    let copy = |old: bool, from: &str, to: &str| Command::new("scp").args(f.options("both")).args(shared("no")).args([if old { "-O" } else { "-s" }, "-P", &port, from, to]).spawn().unwrap();
+    let mut up = copy(false, local.to_str().unwrap(), "mind@127.0.0.1:/up.bin");
+    let mut old = copy(true, local.to_str().unwrap(), "mind@127.0.0.1:/old.bin");
+    let mut keys = console.stdin.take().unwrap();
+    let mut lines = 0;
+    while up.try_wait().unwrap().is_none() || old.try_wait().unwrap().is_none() {
+        writeln!(keys, "echo {lines}").unwrap();
+        lines += 1;
+        f.logged(&format!("COMMAND echo {}", lines - 1));
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(up.wait().unwrap().success() && old.wait().unwrap().success(), "{}", f.log());
+    for name in ["up.bin", "old.bin"] { assert!(std::fs::read(f.files.join(name)).unwrap() == data, "{name} written whole"); }
+    assert!(copy(false, "mind@127.0.0.1:/up.bin", back.to_str().unwrap()).wait().unwrap().success());
+    assert!(std::fs::read(&back).unwrap() == data, "read back whole");
+    // Every line ran while the copies went on: the console waited for neither.
+    let log = f.log();
+    let at = |line: &str| log.lines().position(|l| l == line).unwrap_or_else(|| panic!("{line}: {log}"));
+    assert!(lines > 5 && at("WROTE /up.bin") < at(&format!("COMMAND echo {}", lines - 1)), "{lines} lines");
+    // One connection, one login: the channels are its own.
+    assert_eq!(log.matches("LOGIN mind").count(), 1, "{log}");
+    keys.write_all(b"exit\n").unwrap();
+    let o = console.wait_with_output().unwrap();
+    assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).contains("echo 0\r\n0\r\n"), "{}", text(&o));
+    let _ = std::fs::remove_dir_all(&f.dir);
+}
+
+// A transport logged in with this crate's client key, its channels opened and driven by hand.
+struct Raw { t: ssh::transport::Transport<Tcp>, random: fn(&mut [u8]) -> bool }
+
+impl Raw {
+    fn login(f: &Fixture) -> Raw {
+        use ed25519_dalek::Signer;
+        use ssh::wire::Writer;
+        let mut rnd = |b: &mut [u8]| random(b);
+        let mut t = ssh::transport::Transport::new(Tcp(TcpStream::connect(("127.0.0.1", f.port)).unwrap()));
+        let mut kex = t.start(&mut rnd).unwrap();
+        let pin: [u8; 32] = { use sha2::Digest; sha2::Sha256::digest(ssh::login::key_blob(&f.host)).into() };
+        assert_eq!(t.exchange(&mut kex, Some(&pin), &mut rnd), Ok(ssh::transport::Kexed::Done));
+        let key = ed25519_dalek::SigningKey::from_bytes(&OUR_CLIENT);
+        let public = key.verifying_key().to_bytes();
+        let mut raw = Raw { t, random };
+        raw.send(Writer::new(5).string(b"ssh-userauth"));
+        assert_eq!(raw.next()[0], 6);
+        let mut sig = Writer::default();
+        sig.string(b"ssh-ed25519").string(&key.sign(&ssh::login::signed_data(&raw.t.session_id, b"mind", &public)).to_bytes());
+        raw.send(Writer::new(50).string(b"mind").string(b"ssh-connection").string(b"publickey").bool(true).string(b"ssh-ed25519").string(&ssh::login::key_blob(&public)).string(&sig.data));
+        assert_eq!(raw.next(), [52]);
+        raw
+    }
+    fn send(&mut self, w: &ssh::wire::Writer) { let random = self.random; self.t.send(&w.data, &mut |b| random(b)).unwrap(); }
+    fn next(&mut self) -> Vec<u8> { let random = self.random; self.t.next(&mut |b| random(b)).unwrap() }
+    // A channel with a window of `window` for the server; its number there, or the reason it was refused for.
+    fn open(&mut self, window: u32) -> Result<u32, u32> {
+        self.send(ssh::wire::Writer::new(90).string(b"session").u32(77).u32(window).u32(32768));
+        let p = self.next();
+        let mut r = ssh::wire::Reader::new(&p[1..]);
+        assert_eq!(r.u32(), Ok(77));
+        let n = r.u32().unwrap();
+        if p[0] == 91 { Ok(n) } else { assert_eq!(p[0], 92); Err(n) }
+    }
+    fn sftp(&mut self, channel: u32) {
+        self.send(ssh::wire::Writer::new(98).u32(channel).string(b"subsystem").bool(true).string(b"sftp"));
+        assert_eq!(self.next()[0], 99);
+    }
+    // One SFTP request (`body` after its id) and its answer's kind and what follows its id.
+    fn ask(&mut self, channel: u32, kind: u8, body: &[u8]) -> (u8, Vec<u8>) {
+        let mut m = ssh::wire::Writer::new(kind);
+        m.u32(1).raw(body);
+        let mut framed = ssh::wire::Writer::default();
+        framed.string(&m.data);
+        self.send(ssh::wire::Writer::new(94).u32(channel).string(&framed.data));
+        let p = self.next();
+        assert_eq!(p[0], 94, "{p:?}");
+        let mut r = ssh::wire::Reader::new(&p[5..]);
+        let message = r.string().unwrap();
+        (message[4], message[9..].to_vec())
+    }
+}
+
+#[test]
+fn channels_are_bounded_and_keep_to_themselves() {
+    use ssh::wire::{Reader, Writer};
+    let f = start("bounded");
+    std::fs::write(f.files.join("a"), b"hello").unwrap();
+    let mut raw = Raw::login(&f);
+    let open: Vec<u32> = (0..server::CHANNELS).map(|_| raw.open(1 << 20).unwrap()).collect();
+    // A fifth is refused (resource shortage), the connection goes on; one closed makes room.
+    assert_eq!(raw.open(1 << 20), Err(4));
+    for &c in &open[..2] { raw.sftp(c); }
+    let mut body = Writer::default();
+    body.string(b"/a").u32(1).u32(0);
+    let (kind, handle) = raw.ask(open[0], 3, &body.data);
+    assert_eq!(kind, 102);
+    let mut read = Writer::default();
+    read.raw(&handle).u64(0).u32(16);
+    assert_eq!(raw.ask(open[0], 5, &read.data), (103, [&[0, 0, 0, 5][..], b"hello"].concat()));
+    // The other channel does not reach the first one's file, by reading, by its attributes or by closing it.
+    for (ask, body) in [(5, &read.data), (8, &handle), (4, &handle)] {
+        let (kind, status) = raw.ask(open[1], ask, body);
+        assert!(kind == 101 && Reader::new(&status).u32() == Ok(server::FAILURE), "request {ask}: {kind} {status:?}");
+    }
+    assert_eq!(raw.ask(open[0], 5, &read.data).0, 103);
+    raw.send(Writer::new(97).u32(open[0]));
+    assert_eq!(raw.next()[0], 97);
+    assert_eq!(raw.open(1 << 20), Ok(open[0]));
+    // More data than the window it was given ends the connection: a console whose output the client gives no room for.
+    raw.send(Writer::new(97).u32(open[3]));
+    assert_eq!(raw.next()[0], 97);
+    let chunk = vec![b'x'; 32 * 1024];
+    let stuck = raw.open(0).unwrap();
+    raw.send(Writer::new(98).u32(stuck).string(b"shell").bool(true));
+    let mut failed = None;
+    for i in 0..64 {
+        let mut w = Writer::new(94);
+        w.u32(stuck).string(&chunk);
+        let random = raw.random;
+        if raw.t.send(&w.data, &mut |b| random(b)).is_err() { failed = Some(i); break; }
+    }
+    assert!(f.logged("END protocol").contains("END protocol"), "{failed:?} {}", f.log());
     let _ = std::fs::remove_dir_all(&f.dir);
 }
 
@@ -542,7 +678,8 @@ fn an_exchange_that_does_not_agree_ends_the_session() {
     let server = std::thread::spawn(move || {
         let (stream, _) = listener.accept().unwrap();
         let mut rnd = |b: &mut [u8]| random(b);
-        let mut t = Transport::accept(Tcp(stream), &mut HostKey(ed25519_dalek::SigningKey::from_bytes(&[7; 32])), &mut rnd).unwrap();
+        let (mut t, mut accept) = Transport::serve(Tcp(stream)).unwrap();
+        assert_eq!(t.accept(&mut accept, &mut HostKey(ed25519_dalek::SigningKey::from_bytes(&[7; 32])), &mut rnd), Ok(true));
         t.send(&kexinit_without_our_cipher(), &mut rnd).unwrap();
         let _ = t.next(&mut rnd);
     });

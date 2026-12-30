@@ -6,6 +6,7 @@
 //! MIND_FUZZ_SEED and MIND_FUZZ_ITERATIONS override the fixed seed and the counts.
 #![cfg(feature = "server")]
 use sha2::Digest;
+mod common;
 use ssh::server::{self, Attrs, Event, Files, Owner, Rights, FAILURE, NO_SUCH_FILE};
 use ssh::transport::{Kexed, Transport};
 use ssh::{Error, Io, Keys};
@@ -222,7 +223,7 @@ fn listed() -> (Vec<ed25519_dalek::SigningKey>, Vec<([u8; 32], Rights)>) {
 fn spawn(io: Pipe, keys: Vec<([u8; 32], Rights)>, counts: Arc<Mutex<Counts>>, signed: Arc<AtomicU64>) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         let mut owner = FuzzOwner::new(keys, counts);
-        let _ = server::serve(io, &mut HostKey(host(), signed), &mut owner, random);
+        let _ = common::serve(io, &mut HostKey(host(), signed), &mut owner, random, None);
     })
 }
 
