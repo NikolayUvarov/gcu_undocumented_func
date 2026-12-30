@@ -194,7 +194,13 @@ fn policy_for(program: &str, dns: u32, boot: bool) -> Policy {
         }
         let waiting = pending.len();
         let rule = if words[1].eq_ignore_ascii_case("dns") {
-            (dns != 0).then_some(Rule { address: dns, port: 53, protocol: Protocol::Udp })
+            // The card's DNS server, and the `resolver` this file names: the stack asks that one for every plain name (socket.wit 2.16).
+            let own = (dns != 0).then_some(Rule { address: dns, port: 53, protocol: Protocol::Udp });
+            let named = (resolver.0 != 0).then_some(Rule { address: resolver.0, port: resolver.1, protocol: Protocol::Udp });
+            match (own, named) {
+                (Some(own), Some(named)) if own != named => { if rules.len() < 15 { rules.push(own); } Some(named) }
+                (own, named) => named.or(own),
+            }
         } else {
             let protocol = match words.get(2).map(|w| w.to_ascii_lowercase()) { Some(p) if p == "tcp" => Protocol::Tcp, Some(p) if p == "udp" => Protocol::Udp, Some(p) if p == "icmp" => Protocol::Icmp, _ => continue };
             let named = parse_ip(words[1]).is_none() && is_name(words[1]);

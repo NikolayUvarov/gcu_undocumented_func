@@ -33,7 +33,7 @@
 
 ## Acceptance criteria
 
-- [ ] **Host tests** of the `CONNECT` exchange and the absolute form:
+- [x] **Host tests** of the `CONNECT` exchange and the absolute form:
   - answers 2xx, 403 and 407;
   - an answer cut short, one with a body, and a header line too long;
   - the timeout.
@@ -42,8 +42,8 @@
   - a wrong pin is still refused;
   - the proxy refusing the host gives the client `denied`;
   - `effector` connects directly: the `effector` suite with the mode on is [104000-EFF-0041](104000-EFF-0041-the-agent-stays-direct-in-the-proxy-only-mode.md)'s criterion, checked there.
-- [ ] **With the mode off,** the suites pass as on `main` before this task.
-- [ ] **The documentation** says what goes through the proxy and what the proxy sees: the name and the port, not what TLS carries.
+- [ ] **With the mode off,** the suites pass as on `main` before this task. (Seen on x86_64.)
+- [x] **The documentation** says what goes through the proxy and what the proxy sees: the name and the port, not what TLS carries.
 
 ## Progress — 2026-12-30
 
@@ -53,10 +53,12 @@ Made on `claude/104000-NET-0123-clients-through-the-proxy`:
 - **`netstack`, `socket.wit` 2.18:**
   - `resolve` answers address 0 to a grant with a proxy. Eleven programs have the same resolve step of their own, and this one rule serves them all. It replaces plan item 2's change in each helper.
   - `grant-proxy` answers a service on a flow lent to it.
+- **`netpolicy`:** `program dns` grants the server a `resolver` line names too. The stack asks that one for plain names since `socket.wit` 2.16, so with such a line in the policy a program with `dns` alone, the proxy among them, was refused every name.
 - **`libmind`:** `mind::proxy::way` says where a client connects for a URL, and `mind::http` writes the absolute form for a `Url` marked `proxied`.
 - **`download`** uses both; its resume is unchanged. SFTP does not go through the proxy.
 - **Asked of the clients' tracks,** for plain HTTP alone, since their HTTPS needs nothing: `get` and `webcheck` ([requests-APP.md](requests-APP.md)), `www` ([requests-COM.md](requests-COM.md)), `mgit` ([requests-DEV.md](requests-DEV.md)).
 - **Tests:** `tests/tls_tunnel_host.rs`, `the_request_to_a_proxy` in `tests/http_host.rs`, `a_grant_says_where_its_proxy_is_on_a_lent_flow_too` in `tests/netstack_policy_host.rs`; `proxied_clients_check` in the `tls` suite, with `unred` itself as the proxy (104000-PRX-0001 is in `main`).
+- **In QEMU (x86_64, 4 CPUs, TCG, in this session's container):** `--suites net,tls` passes, 73 checks: the mode off as before, the mode on in `proxied_clients_check` and the proxy-only checks of 104000-NET-0121. aarch64 to run.
 
 ## Related
 
