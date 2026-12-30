@@ -78,6 +78,7 @@ What the project has learned: verified findings about the code, the hardware and
 | [60-pdf-files-written.md](60-pdf-files-written.md) | PDF files made (`write`): a part of a font as a font of its own, glyphs that stand for several texts, what hyphens at line ends become in other programs, JPEG and PNG pictures put in as they are, notes and high table rows on pages, time and memory; 4360 files checked with qpdf, poppler, MuPDF and PDFium |
 | [61-web-pages-as-documents.md](61-web-pages-as-documents.md) | Web pages read as documents (`write`): tags nobody ended, how pandoc, GitHub, LibreOffice, Word, Google Docs and Wikipedia write notes and lists, which styles matter, what `latin1` means, hostile pages; 4926 pages compared with lxml |
 | [62-an-sd-cards-status-after-a-write.md](62-an-sd-cards-status-after-a-write.md) | What Linux and U-Boot check once a card has programmed a write, and what our driver does not: an error the card reports only then |
+| [63-how-large-a-program-is.md](63-how-large-a-program-is.md) | How large programs are: symbols are 14 % of the image and nothing reads them, how to have them for exactly the shipped code, what code for size saves and costs in seven programs, data that several programs bring |
 
 A new topic file takes the next number and gets a row here in the same commit.
 

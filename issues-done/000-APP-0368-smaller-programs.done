@@ -1,0 +1,38 @@
+# 000-APP-0368 — Programs without symbols, and three of them built for size — done
+
+**Type:** task, tools (the `Cargo.toml` of the track's programs) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-30) · **Blocked by:** — · **Asked by:** `KRN` (the answer to round 262, 2026-12-30) · **Roadmap:** track G (user services) · **Constitution:** MC-12.1, MC-12.3
+
+## Problem
+
+- Every release carries every program, and every boot volume holds them. With `write` the release had 71 088 230 bytes, and the test server of the updates takes 64 MiB (67 108 864). So round 262 returned the editor for its size alone.
+- KRN asked, as a question and not a condition, whether the fonts and word lists that several programs carry could lie once on the boot volume.
+
+## Plan
+
+1. Measure what the programs' bytes are, before any is taken away.
+2. Take what costs nothing first, then what costs little. Sharing data between programs is weighed against that.
+
+## Acceptance criteria
+
+- [x] The release is below the test server's limit with `write` in it.
+- [x] The loaded parts of a program without symbols are those of the program with them, byte for byte, and there is a way to get the symbols of exactly that code.
+- [x] What the smaller code costs in time is measured for each program that gets it.
+
+## Resolution
+
+- **No symbols** in the 33 programs of this track: `strip = "symbols"`. Nothing in the system reads them.
+  - Their code and data stay as they are.
+  - `cargo rustc --release --bin NAME -- -C strip=none` in the program's directory gives the same code with its symbols, for the address of a fault. Each `Cargo.toml` says so.
+- **`write`, `calc` and `shell` are built for size:** `opt-level = "s"` with LTO and one unit of code. They lose 2.0, 0.9 and 0.5 MB. It costs `write` 7 % of its time for a PDF, and `calc` 4 to 16 % for a large book.
+- **`read`, `edit`, `fm`, `wm` and the rest stay built for speed.** Pages of PDF files would take 27 % longer in `read`, and a search in a large file twice as long in `edit`.
+- **The programs of the x86-64 image together:** 63 954 368 bytes (158 programs), 70 590 704 before (157; `main` brought one since).
+- **The release for x86-64,** made by `scripts/release.py` as the updates' test makes it: 64 660 315 bytes in one archive. The limit is 67 108 864, so 2.4 MB are left; round 262 had 71 088 230.
+- **Fonts and word lists stay in each program.** One copy of each would save 3.9 MB more. For that a program has to be lent a file of its own release and to say what it does without it. That is a change for `loader` and the build, which are KRN's. It is not needed for the limit now.
+- **For the other tracks' programs:** the same strip over all 157 files takes 10 MB in less than a second. It is asked of KRN for `02_build.sh` and `scripts/build_aarch64.sh` in `issues/requests-KRN.md`.
+- What was measured, and how, is in [knowledge/63](../knowledge/63-how-large-a-program-is.md).
+- **Tested here (2026-12-30, x86-64):** the whole image and all test programs are built from nothing with these settings, on the commit this one follows (779e730da). `write`, `calc` and `shell` are built for AArch64 too. No warnings. What runs in QEMU on this image is in the landing request.
+- **Not run:** AArch64 in QEMU; the times on AArch64 and on a real machine.
+
+## Related
+
+[258](../issues/258-wysiwyg-document-editor.md) · `LANDING/2026-12-30…-KRN-…` on `internal-dev-messages`, round 262's answer.
