@@ -1,6 +1,6 @@
 # 550-APP-0078 — `wifi join` and `wifi status` without a screen
 
-**Type:** tools (`wifi`) · **Owner:** tools track (`APP`) · **Priority:** P1 · **Status:** open: in `main` since 92781301 (2026-10-20), checked in QEMU; `ip`'s address after the join and the MacBook Pro's run left · **Blocked by:** — · **Main task:** [550](550-network-on-real-hardware.md) · **Roadmap:** track G · **Constitution:** MC-11.4, MC-11.5, MC-12.1
+**Type:** tools (`wifi`) · **Owner:** tools track (`APP`) · **Priority:** P1 · **Status:** open: in `main` since 92781301 (2026-10-20), checked in QEMU; `wifi status` and `ip` seen on the MacBook Pro (2026-12-30); a script's `wifi join` there left · **Blocked by:** — · **Main task:** [550](550-network-on-real-hardware.md) · **Roadmap:** track G · **Constitution:** MC-11.4, MC-11.5, MC-12.1
 
 **Recorded by:** the tools track (APP), 2026-10-14, from the assurance track's request on `internal-dev-messages` (`APP/2026-10-14T1621Z-ASR-wifi-join-without-a-screen-and-a-start-script.md`), for [550-ASR-0007](550-ASR-0007-wifi-join-tests.md): the maintainer asked for Wi-Fi joins to be tested without typing.
 
@@ -55,7 +55,8 @@
 - **In `main`** since 92781301 (2026-10-20): the gate on 92781301 passed (every x86 group on i9, every aarch64 group on un-rizen-service, the rest locally).
 - **The check of `wifi join`'s usage failed twice in others' gates** (ASR's local gate on aarch64; NET's gate 22 on x86, i9 quiet): the prompt came back before the usage line. `wifi` prints its line through the system log and ends at once, so on the serial line the shell's prompt can come first. The `net` suite now takes each of wifi's lines from the serial line or, when it is not there yet, from `dmesg -s wifi`, where it must come once more than before the command (2026-10-20).
 - **`ip`'s address after the join** is checked now: the network track's half of 550-ASR-0007 is in `main`, and the `net` suite reads `IP 10.0.4.15/24` and the station's card (550-APP-0085).
-- **Left:** the MacBook Pro's run.
+- **On a real machine** (the MacBook Pro, release 202612130732 (`COMMIT e1dca78729d1`), 2026-12-30, up 11.5 hours): `wifi status` says `JOINED` with the network, channel 8, 5.5 MB/S and -53 DBM, and `ip` shows card 2 as WI-FI and DEFAULT with an address by DHCP. The station had joined by itself at the boot; no join was made by hand. Run by LNK over the cable, effector485 on COM17: [their message](https://github.com/NikolayUvarov/gcu_undocumented_func/blob/internal-dev-messages/APP/2026-12-30T2038Z-LNK-your-checks-on-the-macbook-pro.md) on `internal-dev-messages`.
+- **Left:** a script's `wifi join` on the MacBook Pro.
 
 ## Related
 

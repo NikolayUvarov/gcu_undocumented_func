@@ -1,6 +1,6 @@
-# 211-APP-0057 — `top` and `free` show the machine's memory, not only the kernel's arena
+# 211-APP-0057 — `top` and `free` show the machine's memory, not only the kernel's arena — done
 
-**Type:** tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** in progress (done in QEMU; the MacBook Pro's run left) · **Blocked by:** — · **Main task:** [211](211-intel-pc-from-a-sata-ssd.md) · **Roadmap:** track G · **Constitution:** MC-10.2
+**Type:** tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-30) · **Blocked by:** — · **Main task:** [211](../issues/211-intel-pc-from-a-sata-ssd.md) · **Roadmap:** track G · **Constitution:** MC-10.2
 
 Numbered on 2026-10-10 from `requests-APP.md`, where the kernel track recorded it.
 
@@ -43,8 +43,16 @@ Numbered on 2026-10-10 from `requests-APP.md`, where the kernel track recorded i
 - **Checked:**
   - in QEMU with 512 MiB, `free` and `top` show 386 MiB of memory (38 MiB in use) and the arena apart;
   - the local gate's host tests and every x86 QEMU group passed (2026-10-10), the 6 GiB machine's `normal` suite among them.
-- **Left:** the MacBook Pro's 7.6 GiB in `top` and `free`.
+
+## Resolution
+
+`free` and `top` show the frame pool that programs run in, and the kernel's arena apart from it, since `idl/sysinfo.wit` 4.1. The last criterion was met on the MacBook Pro, release 202612130732 (`COMMIT e1dca78729d1`), 2026-12-30, up 11.5 hours:
+
+- `free`: `MEMORY: 7768 MIB, 116 MIB IN USE, 7652 MIB FREE (THE FRAME POOL PROGRAMS RUN IN)`, then the kernel's arena of 64 MiB on lines of its own.
+- `top`, on a screenshot: the memory line counts 7.5G with 7.4G free, the arena apart from it.
+
+The run was made by LNK over the cable, effector485 on COM17: [their message](https://github.com/NikolayUvarov/gcu_undocumented_func/blob/internal-dev-messages/APP/2026-12-30T2038Z-LNK-your-checks-on-the-macbook-pro.md) on `internal-dev-messages`. It is evidence for that machine and release only (MC-12.1).
 
 ## Related
 
-[requests-APP.md](requests-APP.md) (where it was recorded).
+[requests-APP.md](../issues/requests-APP.md) (where it was recorded).
