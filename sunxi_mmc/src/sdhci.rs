@@ -5,7 +5,7 @@
 //! `Platform` (jlq.rs for the JLQ JR510's DWC MSHC). Version 4 mode stays off, as U-Boot leaves it. No `mind` here, so
 //! the host tests drive it against a model of the controller (tests/jlq_sdhci_host.rs).
 use crate::card::{Slot, Speed};
-use crate::host::{self, Clock, Command, Data, Fault, Response, Stage, Wait, What};
+use crate::host::{self, Clock, Command, Data, Fault, Moved, Response, Stage, Wait, What};
 
 /// The controller's registers by offset, at their own widths.
 pub trait Bus {
@@ -171,13 +171,15 @@ pub struct Sdhci<B: Bus, C: Clock, P: Platform<B>> {
     wide: bool,
     /// The card was switched to high speed: HIGH_SPEED from now on.
     high: bool,
+    /// The blocks of the transfer under way.
+    moved: Moved,
 }
 
 impl<B: Bus, C: Clock, P: Platform<B>> Sdhci<B, C, P> {
     pub fn new(mut bus: B, clock: C, platform: P) -> Self {
         let version = (bus.read16(HOST_VERSION) & 0xFF) as u8;
         let control = bus.read8(HOST_CONTROL);
-        Sdhci { bus, clock, platform, version, hz: 0, control: 0, wide: control & FOUR_BIT != 0, high: false }
+        Sdhci { bus, clock, platform, version, hz: 0, control: 0, wide: control & FOUR_BIT != 0, high: false, moved: Moved::default() }
     }
 
     /// The controller reset, powered at 3.3 V, every status enabled for polling and none signalled, the longest data
@@ -202,7 +204,7 @@ impl<B: Bus, C: Clock, P: Platform<B>> Sdhci<B, C, P> {
     // The resets `which`, ended within RESET_NS.
     fn reset(&mut self, which: u8) -> Result<(), Fault> {
         self.bus.write8(SOFTWARE_RESET, which);
-        if self.poll(RESET_NS, |bus| (bus.read8(SOFTWARE_RESET) & which == 0).then_some(())).is_none() { return Err(self.fault(What::Deadline(Stage::Reset), 0, 0)); }
+        if self.poll(RESET_NS, |bus| (bus.read8(SOFTWARE_RESET) & which == 0).then_some(())).is_none() { return Err(self.late(Stage::Reset, 0, 0, RESET_NS)); }
         Ok(())
     }
 
@@ -219,7 +221,7 @@ impl<B: Bus, C: Clock, P: Platform<B>> Sdhci<B, C, P> {
         };
         self.bus.write16(CLOCK_CONTROL, field | INTERNAL_ENABLE);
         if self.poll(host::CLOCK_NS, |bus| (bus.read16(CLOCK_CONTROL) & INTERNAL_STABLE != 0).then_some(())).is_none() {
-            return Err(self.fault(What::Deadline(Stage::Clock), 0, 0));
+            return Err(self.late(Stage::Clock, 0, 0, host::CLOCK_NS));
         }
         self.bus.write16(CLOCK_CONTROL, field | INTERNAL_ENABLE | CARD_ENABLE);
         self.hz = made;
@@ -236,18 +238,23 @@ impl<B: Bus, C: Clock, P: Platform<B>> Sdhci<B, C, P> {
     /// bits, CRC byte 0). On a failure the command and data lines are reset, and a transfer of several blocks is stopped
     /// with CMD12, so the next command finds both ready.
     pub fn send(&mut self, command: &Command, data: Data) -> Result<[u32; 4], Fault> {
-        let result = self.run(command, data);
-        if result.is_err() {
+        let mut result = self.run(command, data);
+        if let Err(fault) = &mut result {
             self.recover();
-            if command.auto_stop && self.run(&Command::new(12, 0, Response::Busy), Data::None).is_err() { self.recover(); }
+            if command.auto_stop {
+                let stop = self.run(&Command::new(12, 0, Response::Busy), Data::None);
+                if stop.is_err() { self.recover(); }
+                fault.moved.stop = Some(stop.map(|words| words[0]).map_err(drop));
+            }
         }
         result
     }
 
-    // The command, then CMD12 (R1b) after several blocks, whose status is word 1.
+    // The command, then CMD12 (R1b) after several blocks, whose status is word 1; the card may be busy after it as long
+    // as in the data.
     fn run(&mut self, command: &Command, data: Data) -> Result<[u32; 4], Fault> {
         let mut response = self.exchange(command, data)?;
-        if command.auto_stop { response[1] = self.exchange(&Command::new(12, 0, Response::Busy), Data::None)?[0]; }
+        if command.auto_stop { response[1] = self.exchange(&Command { wait_ns: command.wait_ns, ..Command::new(12, 0, Response::Busy) }, Data::None)?[0]; }
         Ok(response)
     }
 
@@ -258,12 +265,13 @@ impl<B: Bus, C: Clock, P: Platform<B>> Sdhci<B, C, P> {
             Data::Write { block, data } => (*block, data.len() - data.len() % block.max(&1), true),
         };
         let blocks = bytes / block.max(1);
+        self.moved = Moved { asked: blocks as u32, handed: 0, left: None, stop: None };
         let busy = command.response == Response::Busy;
         // CMD12 can be the command that releases DAT after a multi-block transfer.
         let stop = command.index == 12 && matches!(data, Data::None);
         let inhibit = COMMAND_INHIBIT | if blocks > 0 || (busy && !stop) { DATA_INHIBIT } else { 0 };
         if self.poll(host::COMMAND_NS, |bus| (bus.read32(PRESENT_STATE) & inhibit == 0).then_some(())).is_none() {
-            return Err(self.fault(What::Deadline(Stage::Command), command.index, command.arg));
+            return Err(self.late(Stage::Command, command.index, command.arg, host::COMMAND_NS));
         }
         self.bus.write32(INT_STATUS, !0);
         let mut flags = (command.index as u16 & 0x3F) << 8;
@@ -291,16 +299,16 @@ impl<B: Bus, C: Clock, P: Platform<B>> Sdhci<B, C, P> {
             let r = [self.bus.read32(RESPONSE), self.bus.read32(RESPONSE + 4), self.bus.read32(RESPONSE + 8), self.bus.read32(RESPONSE + 12)];
             response = [r[0] << 8, r[1] << 8 | r[0] >> 24, r[2] << 8 | r[1] >> 24, r[3] << 8 | r[2] >> 24];
         }
-        let limit = host::DATA_NS + host::BLOCK_NS * blocks as u64;
+        let limit = command.wait_ns + host::BLOCK_NS * blocks as u64;
         match data {
             Data::Read { out, .. } if blocks > 0 => self.read_blocks(command, &mut out[..bytes], block, limit)?,
             Data::Write { data, .. } if blocks > 0 => self.write_blocks(command, &data[..bytes], block, limit)?,
             _ => {}
         }
         // The end of the data, or of a busy response's busy.
-        if blocks > 0 || busy { self.until(command, TRANSFER_COMPLETE, if busy && blocks == 0 { host::BUSY_NS } else { limit }, if blocks > 0 { Stage::Done } else { Stage::Busy })?; }
+        if blocks > 0 || busy { self.until(command, TRANSFER_COMPLETE, limit, if blocks > 0 { Stage::Done } else { Stage::Busy })?; }
         if busy || write {
-            if self.poll(host::BUSY_NS, |bus| (bus.read32(PRESENT_STATE) & DAT0 != 0).then_some(())).is_none() { return Err(self.fault(What::Deadline(Stage::Busy), command.index, command.arg)); }
+            if self.poll(command.wait_ns, |bus| (bus.read32(PRESENT_STATE) & DAT0 != 0).then_some(())).is_none() { return Err(self.late(Stage::Busy, command.index, command.arg, command.wait_ns)); }
         }
         let settle = self.platform.settle_ns();
         if settle > 0 {
@@ -322,10 +330,11 @@ impl<B: Bus, C: Clock, P: Platform<B>> Sdhci<B, C, P> {
                 self.bus.write32(INT_STATUS, READ_READY);
                 for word in out[at..at + block].chunks_exact_mut(4) { word.copy_from_slice(&self.bus.read32(BUFFER).to_le_bytes()); }
                 at += block;
+                self.moved.handed += 1;
                 wait.moved();
                 continue;
             }
-            if wait.over(&mut self.clock) { return Err(self.fault(What::Deadline(Stage::Data), command.index, command.arg)); }
+            if wait.over(&mut self.clock) { return Err(self.late(Stage::Data, command.index, command.arg, limit)); }
         }
         Ok(())
     }
@@ -341,10 +350,11 @@ impl<B: Bus, C: Clock, P: Platform<B>> Sdhci<B, C, P> {
                 self.bus.write32(INT_STATUS, WRITE_READY);
                 for word in data[at..at + block].chunks_exact(4) { self.bus.write32(BUFFER, u32::from_le_bytes([word[0], word[1], word[2], word[3]])); }
                 at += block;
+                self.moved.handed += 1;
                 wait.moved();
                 continue;
             }
-            if wait.over(&mut self.clock) { return Err(self.fault(What::Deadline(Stage::Data), command.index, command.arg)); }
+            if wait.over(&mut self.clock) { return Err(self.late(Stage::Data, command.index, command.arg, limit)); }
         }
         Ok(())
     }
@@ -354,7 +364,7 @@ impl<B: Bus, C: Clock, P: Platform<B>> Sdhci<B, C, P> {
         match self.poll(limit, |bus| { let status = bus.read32(INT_STATUS); (status & (done | ERRORS) != 0).then_some(status) }) {
             Some(status) if status & ERRORS == 0 => { self.bus.write32(INT_STATUS, done); Ok(()) }
             Some(_) => Err(self.fault(What::Errors, command.index, command.arg)),
-            None => Err(self.fault(What::Deadline(stage), command.index, command.arg)),
+            None => Err(self.late(stage, command.index, command.arg, limit)),
         }
     }
 
@@ -369,8 +379,12 @@ impl<B: Bus, C: Clock, P: Platform<B>> Sdhci<B, C, P> {
     /// the first response word and the interrupt status as read.
     pub fn fault(&mut self, what: What, index: u8, arg: u32) -> Fault {
         let raw = self.bus.read32(INT_STATUS);
-        Fault { what, index, arg, rint: errors(raw), status: self.bus.read32(PRESENT_STATE), response: self.bus.read32(RESPONSE), raw }
+        let left = (self.moved.asked > 0).then(|| self.bus.read16(BLOCK_COUNT) as u32);
+        Fault { what, index, arg, rint: errors(raw), status: self.bus.read32(PRESENT_STATE), response: self.bus.read32(RESPONSE), raw, limit_ns: 0, moved: Moved { left, ..self.moved } }
     }
+
+    // A wait of `limit_ns` that ran out at `stage`.
+    fn late(&mut self, stage: Stage, index: u8, arg: u32, limit_ns: u64) -> Fault { Fault { limit_ns, ..self.fault(What::Deadline(stage), index, arg) } }
 
     // What `ready` gives within `limit`, polled; a last poll at the deadline.
     fn poll<T>(&mut self, limit: u64, mut ready: impl FnMut(&mut B) -> Option<T>) -> Option<T> {
