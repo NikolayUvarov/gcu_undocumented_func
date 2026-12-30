@@ -38,7 +38,13 @@ On `claude/205-KRN-0345-the-mmu-off-while-its-attributes-change`, in `mmu::enabl
   - the other CPUs start with the MMU off and set all three before they turn it on (`ap_boot`).
 - **No check that fails when the order regresses.** QEMU has no caches and takes the attributes of an entry when it walks it, so the old order passes there too. The reasoning above is what stands for it.
 - **The kernel's size** is unchanged, 10 178 lines.
-- **Booted to `[INIT] READY`** in QEMU 8.2.2 (TCG, AAVMF, 1 CPU, this session's container), the whole image built from the branch: entered at EL1 on `max` and `cortex-a53` with a GICv3, at EL2 on `max` with a GICv3 and on `cortex-a72` with a GICv2. The suites are to run.
+- **Booted to `[INIT] READY`** in QEMU 8.2.2 (TCG, AAVMF, 1 CPU, this session's container), the whole image built from the branch: entered at EL1 on `max` and `cortex-a53` with a GICv3, at EL2 on `max` with a GICv3 and on `cortex-a72` with a GICv2.
+- **Suites, the same image and container** (aarch64, TCG):
+  - `shell`, `bench` and `devicetree` on 4 CPUs: passed;
+  - `smp` on 4 CPUs entered at EL1 with a GICv2, at EL2 with a GICv3, and at EL2 under U-Boot from a device tree on a `cortex-a53`: passed;
+  - `shell` and `smp` on 1 CPU: passed;
+  - `smp` and `normal` on 4 CPUs with a GICv3 at EL1: every check passed up to the last of `normal`, which asks the image for its branch and commit. This image was built without them.
+- **Still to run** before the landing request: every kernel group on the machines.
 
 ## Related
 
