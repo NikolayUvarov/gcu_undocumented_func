@@ -60,6 +60,15 @@
 
 **In round 260** (`main` ba5a39fcfcda, 2026-12-25; gate `r260`) PCU ran 16 groups in 85 minutes and was the first lane with nothing left: its last group ended at 09:07 UTC, the gate at 10:14. One more group had to go on its list, the Secure Boot group, for a package PCU does not have ([000-KRN-0452](../issues-done/000-KRN-0452-the-secure-boot-group-kept-off-pcu.done)).
 
+**The disk looked at again, reading only, 2026-12-30 12:50 to 12:57 UTC,** at the maintainer's request, after their reboot at 12:16 (the machine's clock, which is 90 s behind and not synchronised). Read as `gater`, without root, so the kernel's log and `smartctl` were refused; the figures are from `/sys` and UDisks' published properties:
+
+- **The disk itself shows no damage.** SMART of the ST2000VX015 (6,662 hours): reallocated, pending, uncorrectable and reported-uncorrectable sectors 0, UDMA CRC errors 0, no attribute failing. A self-test was running, 90 % left. The other two disks are clean too.
+- **Its SATA line failed again after the reboot.** `/sys/class/ata_device/dev5.0/ering` holds `BusError, SystemError` 619.7 s after the kernel's start, 12:26:49 by the machine's clock, and the disk counts 33 commands ended by the error handler (`iotmo_cnt`), a full queue of 32 and one. The other disks have no such entry. This time the disk kept its name and `/work` stayed writable.
+- **ext4's record on `/work` is 6 errors,** the first and last on 2026-11-23 at 16:11 and 17:37 UTC. The kernel counts since the last full check, so no `e2fsck` has completed since.
+- **Link power saving is on for every port** (`med_power_with_dipm`, Intel 200-series AHCI, Gigabyte B250M-D2V). It is a known cause of such errors with some disks; that it is the cause here is a guess, as are the cable, the port and the power plug.
+
+So the reboot did not cure it, and the machine stays out. To try: another cable, port and power plug, the power saving off (`max_performance`), a full `e2fsck` of `/work`, then an hour of reading and writing with these counters read before and after.
+
 ## Related
 
 [000-KRN-0419](../issues-done/000-KRN-0419-the-gate-under-reservations-and-its-stop-at-a-confirmed-failure.done) (the pool and PCU's part), [000-KRN-0435](../issues-done/000-KRN-0435-a-machine-without-java-builds-for-the-gate.done) (PCU in the pool again), [docs/effector.md](../docs/effector.md).
