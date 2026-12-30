@@ -1,10 +1,10 @@
-# 000-APP-0380 — Lines around paragraphs and the ground behind them, in `write`
+# 000-APP-0380 — Lines around paragraphs and the ground behind them, in `write` — done
 
-**Type:** task, tools (`write/`) · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** in progress: written and tested on the host; its check in QEMU is to be run · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-4.1, MC-11.5, MC-12.1, MC-12.3
+**Type:** task, tools (`write/`) · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2026-12-30) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-4.1, MC-11.5, MC-12.1, MC-12.3
 
 ## Problem
 
-The part about paragraphs of the fourth point of [000-APP-0375](000-APP-0375-what-office-files-show-and-write-does-not.md); that about tables is [000-APP-0378](000-APP-0378-lines-and-grounds-of-tables.md). Of 1973 `.docx` files 49 have paragraphs that say lines of their own and 53 a ground, and in 30 a style in use says lines. `write` kept them in the file and showed none, and a warning set in a frame could not be made.
+The part about paragraphs of the fourth point of [000-APP-0375](../issues/000-APP-0375-what-office-files-show-and-write-does-not.md); that about tables is [000-APP-0378](000-APP-0378-lines-and-grounds-of-tables.done). Of 1973 `.docx` files 49 have paragraphs that say lines of their own and 53 a ground, and in 30 a style in use says lines. `write` kept them in the file and showed none, and a warning set in a frame could not be made.
 
 ## Plan
 
@@ -17,10 +17,10 @@ The part about paragraphs of the fourth point of [000-APP-0375](000-APP-0375-wha
 
 - [x] Host tests: what any lines and grounds of any paragraphs become in each kind of file and out of it again; steps back; frames that go over pages and stand in cells.
 - [x] Real files: left as they are and written anew without a loss; a sample of frames of every kind beside LibreOffice's pages.
-- [ ] In QEMU: a frame made by the dialog, seen on the page dot by dot, and what the files have.
+- [x] In QEMU: a frame made by the dialog, seen on the page dot by dot, and what the files have.
 - [x] The pages in `docs/write/` and `docs/tools/` say what is there and what is not.
 
-## What is done
+## Resolution
 
 **For the user:** "Lines and ground" in the menu Paragraph. [docs/tools/README.md](../docs/tools/README.md), section 4.23.
 
@@ -39,11 +39,12 @@ What the rules are is in [docs/write/format.md](../docs/write/format.md), [docx.
 - **`tests/write_walls.rs`, `write_docx_walls.rs` and `write_odt_walls.rs`** (parts of the host tests of `write`): the words in Markdown, in items, headings and cells; the dialog and steps back; frames of neighbours, over pages and in cells; what a style and a paragraph say one over the other; a web page of ours. The random documents of all tests have paragraphs with any lines and grounds now.
 - **All nine host tests of `write`** pass, 378 in all. Longer rounds of random documents: 4000 in Markdown, 4000 `.docx`, 2000 `.odt`, 4000 web pages and 1500 PDF files, without a failure. In `.odt` files with changes that are changed further seed 2273 fails: it is the document of 000-APP-0378's known seed. (That test took a caption's number for a loss where an earlier caption was taken out; it does not any more.)
 - **Real files.** 1969 of 1971 `.docx` files stay as they were and 1966 are the same after they were written anew as a whole; of 362 `.odt` files all in both. Words put in and taken out in them change what they did before, to the file. All Markdown files at hand are left as they were.
-- **Beside LibreOffice 24.2.7.2:** a sample with frames of every kind, as `.docx` and as `.odt`, looks the same on the pages of both, and so do the two files that `write` makes of it. Of twelve real `.docx` files nine have the same frames and grounds in both. In the others: text frames (`w:framePr`), whose place and width `write` does not know; a line between two alike; and a frame with room of 31 pt at some sides, which LibreOffice leaves out.
+- **Beside LibreOffice 24.2.7.2:** a sample with frames of every kind, as `.docx` and as `.odt`, looks the same on the pages of both, and so do the two files that `write` makes of it. Of twelve real `.docx` files five look the same in both. Seven differ, each for a reason that was looked up: in three it is text frames (`w:framePr`), whose place and width `write` does not know; in one each a line between two alike (`w:between`), room of 31 pt at two sides, where LibreOffice leaves the frame out, a row of an exact height, where LibreOffice cuts the lines, and column breaks.
 - **300 random `.docx` files** are valid by the schema. Of 300 random `.odt` files 25 are not, for the reasons told in 000-APP-0378.
+- **QEMU:** `write_frames_check` is new in the `edit` suite: a frame around two paragraphs by the dialog, seen on the page dot by dot, and in the files. It passes, and so do all 29 checks of `write`.
 - **Built** for x86-64 and AArch64, 0 warnings: `write`.
 
-**Not run** with this commit: anything in QEMU, `write_frames_check` too, which is new in the `edit` suite: the processors were busy with a build for AArch64; the whole suites; the group "host tests"; a real machine; Word.
+**Not run:** the whole suites; the group "host tests"; a real machine; Word.
 
 **Known limits:**
 
@@ -55,4 +56,4 @@ What the rules are is in [docs/write/format.md](../docs/write/format.md), [docx.
 
 ## Related
 
-[000-APP-0375](000-APP-0375-what-office-files-show-and-write-does-not.md) · [000-APP-0378](000-APP-0378-lines-and-grounds-of-tables.md)
+[000-APP-0375](../issues/000-APP-0375-what-office-files-show-and-write-does-not.md) · [000-APP-0378](000-APP-0378-lines-and-grounds-of-tables.done)

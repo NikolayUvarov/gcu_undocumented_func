@@ -13,17 +13,19 @@ Each gets a number of its own when it is taken.
 1. **The numbers of headings** ("2.3 Results") that a file's styles give: on the pages, in the text, in a list of contents, in PDF and web pages; and switched on for a document of ours. **Done** (2026-12-30): [000-APP-0376](../issues-done/000-APP-0376-numbers-of-headings.done).
 2. **References in the text:** "see Figure 3" that follows the caption's number, a heading's number or its page. **Done** (2026-12-30): [000-APP-0377](../issues-done/000-APP-0377-references-in-the-text.done).
 3. **Lists of figures and tables,** made from the captions as a list of contents is from the headings.
-4. **Grounds and lines** of paragraphs and cells, and the height of a table's rows. **The tables: written** (2026-12-30), their check in QEMU is left: [000-APP-0378](000-APP-0378-lines-and-grounds-of-tables.md). **The paragraphs: written** (2026-12-30), their check in QEMU is left: [000-APP-0380](000-APP-0380-lines-and-grounds-of-paragraphs.md).
+4. **Grounds and lines** of paragraphs and cells, and the height of a table's rows. **The tables: done** (2026-12-30): [000-APP-0378](../issues-done/000-APP-0378-lines-and-grounds-of-tables.done). **The paragraphs: done** (2026-12-30): [000-APP-0380](../issues-done/000-APP-0380-lines-and-grounds-of-paragraphs.done).
 5. **Paragraphs of one kind without room between them** (`w:contextualSpacing`).
 6. **Sheets of two sizes** in one document.
 7. **Pictures in the middle of a line** with words at both sides, and at a height of their own.
 8. **GIF pictures,** and links that lead right when a document is saved in another directory in an office file.
+9. **Text boxes:** their words are kept in the file and not shown. Added on 2026-12-30, when they were counted.
 
 **The order** goes by how many real files have each. Of the files that the tests of `write` read (2026-12-30), 1973 `.docx` and 362 `.odt`:
 
 | What | `.docx` | `.odt` |
 |------|------|------|
 | tables at all | 471 | 165 |
+| (9) text boxes with words in them | 243 | 6 |
 | (4) lines a table says for itself, or its cells | 181, 148 | 160 |
 | (4) a ground of cells | 54 | 57 |
 | (4) heights of rows | 229 | 31 |
@@ -35,11 +37,11 @@ Each gets a number of its own when it is taken.
 | (8) GIF pictures | 23 | 8 |
 | (3) a list of figures or tables | 1 | 0 |
 
-So tables came first, then the paragraphs' own lines and grounds; then come 7, 6, 5 and 8, and the lists of figures last.
+So tables came first, then the paragraphs' own lines and grounds; then come 7 and 9, which stand on the page in the same way, 6, 5 and 8, and the lists of figures last. In 104 of the 243 files with text boxes, more than half of the text is in them.
 
 ## Acceptance criteria
 
-- [ ] Each of the eight is done in a task of its own, or said not to be wanted, with the reason.
+- [ ] Each of the nine is done in a task of its own, or said not to be wanted, with the reason.
 
 ## Related
 

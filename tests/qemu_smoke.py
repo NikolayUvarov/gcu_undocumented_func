@@ -13688,7 +13688,7 @@ def write_walls_check(args):
     with tempfile.TemporaryDirectory(prefix="smoke-write-walls-", dir=ROOT / IMAGE) as temp:
         image, start, sectors = raw_fat_image(Path(temp), extra={"data/a.md": b"One.\n\n| a | b |\n|---|---|\n| c | d |\n\nTwo.\n"})
         down, right, first, last, copy, over = b"\x1b[B", b"\x1b[C", b"\x1b[H", b"\x1b[F", b"\x1b[14;2~", b"\x7f" * 40
-        dialog = b"\x1b[20~" + right * 5 + down * 15 + b"\r"
+        dialog = b"\x1b[20~" + right * 5 + down * 16 + b"\r"
         vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
         seen = Painted(vm)
         def looks(answers, wanted):
@@ -13705,7 +13705,8 @@ def write_walls_check(args):
             require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
             time.sleep(.1); vm.collect(); vm.output = ""
         head = "cell A1 of 2 by 2, line-above=none line-right=none line-below=1.5pt,#c00000 line-left=none background=#deebf7 stands=middle height=exactly-12mm "
-        grey, blue, red = b"\x80" * 3, b"\xde\xeb\xf7", b"\xc0\x00\x00"
+        # A usual line is of #808080 and half a point thick, less than a dot, so it is drawn paler.
+        grey, blue, red = b"\xa0" * 3, b"\xde\xeb\xf7", b"\xc0\x00\x00"
         try:
             seen.asked(b"write data/a.md\n", "PARAGRAPH=1/6 ", timeout=40)
             seen.asked(b"\x10", "VIEW=PAGES ZOOM=100 PAGE=1/1")
@@ -13718,7 +13719,8 @@ def write_walls_check(args):
             vm.keep("write-walls", vm.screenshot())
             # An inch has 96 dots.
             ground, line = of(rows, blue), of(rows, red)
-            assert not of(rows, grey), "no line of the table is left"
+            # A dot at a letter's edge may have that grey too.
+            assert len(of(rows, grey)) < 5, f"no line of the table is left: {of(rows, grey)}"
             assert abs(len(ground) - 12 / 25.4 * 96) <= 3, f"a row of 12 mm: {len(ground)} dots"
             assert 1 <= len(line) <= 3 and ground[-1][0] - 2 <= line[0][0] and abs(len(line[0][1]) - (ground[5][1][-1] - ground[5][1][0] + 1)) <= 3, f"a line below it: {[(y, len(all)) for y, all in line]}, the ground {ground[5][1][0]}..{ground[5][1][-1]}"
             seen.asked(b"\x1bOS", "SAID=Saved ")
@@ -13750,7 +13752,9 @@ def write_walls_check(args):
         fsck_volume(image, start, sectors)
         raw = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
         text = raw("a.md").decode()
-        assert text.startswith("---\nwrite: 2\n---\n\nOne.\n\n::: table lines=none\n") and "line-below=1.5pt,#c00000 background=#deebf7 stands=middle height=exactly-12mm\n" in text, text
+        # Of two looks that are as frequent the first one is the table's, and the others say what they have otherwise.
+        table = "::: table" + head.split(",", 1)[1].rstrip()
+        assert text.startswith(f"---\nwrite: 2\n---\n\nOne.\n\n{table}\n::: row head\n::: cell\na\n") and "\n::: cell line-above=1.5pt,#c00000 line-below=none background=head stands=top height=own\nc\n" in text, text
         said = {kind: raw(f"{kind}.md").decode() for kind in ("docx", "odt")}
         cells = {kind: re.findall(r"^::: (?:table|row|cell).*$", text, re.M) for kind, text in said.items()}
         assert cells["docx"] == cells["odt"] and "0.75pt,double,#000000" in said["odt"] and "height" not in said["odt"], cells
