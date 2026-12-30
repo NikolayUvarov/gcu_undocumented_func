@@ -147,7 +147,7 @@ fn start(station: &mut dyn Station, ssid: &[u8], passphrase: &str, remember: boo
 // A scan of a join the station has not heard, the `n`th: the line it logs. The first keeps 550-APP-0098's words.
 fn scan(station: &mut dyn Station, ssid: &[u8], n: usize) -> String {
     let name = shown(ssid);
-    let heard = station.scan();
+    let heard = station.scan_for(ssid);
     let among = |h: &[crate::station::Network]| if h.iter().any(|x| x.ssid == ssid) { "IT AMONG THEM" } else { "NOT IT" };
     match (n, heard) {
         (1, Ok(h)) => format!("[WIFI] THE LAST SCAN DID NOT HEAR {}: SCANNED, {} ACCESS POINTS, {}", name, h.len(), among(&h)),

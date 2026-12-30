@@ -30,6 +30,12 @@ fn security(s: wifi::Security) -> Security {
     }
 }
 
+fn networks(heard: &[wifi::Network]) -> Vec<Network> {
+    heard.iter().map(|n| Network {
+        ssid: Vec::from(n.ssid.as_slice()), bssid: n.bssid, channel: n.channel, weakness: n.weakness, security: security(n.security), remembered: n.remembered,
+    }).collect()
+}
+
 fn status(s: &wifi::CountryStatus, o: &wifi::CountryOrigin) -> CountryStatus {
     let state = match s.state { wifi::CountryState::None => CountryState::None, wifi::CountryState::Applied => CountryState::Applied, wifi::CountryState::Failed => CountryState::Failed };
     let origin = match o.origin {
@@ -48,12 +54,8 @@ fn reason(r: wifi::Reason) -> Reason {
 }
 
 impl Station for Service {
-    fn scan(&mut self) -> Result<Vec<Network>, Refusal> {
-        let heard = answer(wifi::scan(self.0))?;
-        Ok(heard.as_slice().iter().map(|n| Network {
-            ssid: Vec::from(n.ssid.as_slice()), bssid: n.bssid, channel: n.channel, weakness: n.weakness, security: security(n.security), remembered: n.remembered,
-        }).collect())
-    }
+    fn scan(&mut self) -> Result<Vec<Network>, Refusal> { Ok(networks(answer(wifi::scan(self.0))?.as_slice())) }
+    fn scan_for(&mut self, ssid: &[u8]) -> Result<Vec<Network>, Refusal> { Ok(networks(answer(wifi::scan_for(self.0, ssid))?.as_slice())) }
     fn join(&mut self, ssid: &[u8], passphrase: &str, remember: bool) -> Result<(), Refusal> { answer(wifi::join(self.0, ssid, passphrase, remember)) }
     fn status(&mut self) -> Result<Link, Refusal> {
         let s = wifi::status(self.0).map_err(|_| Refusal::Lost)?;

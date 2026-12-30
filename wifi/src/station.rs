@@ -119,6 +119,9 @@ impl CountryStatus {
 pub trait Station {
     /// The access points heard: the scan ends before it answers.
     fn scan(&mut self) -> Result<Vec<Network>, Refusal>;
+    /// As `scan`, and asks for `ssid` by its name too, in clear (wifi.wit 1.6): for a network the last scan did not
+    /// hear, a hidden one or one it missed. By default a scan as any other.
+    fn scan_for(&mut self, _ssid: &[u8]) -> Result<Vec<Network>, Refusal> { self.scan() }
     /// Starts joining `ssid` with `passphrase` (empty for an open or a remembered network); `remember`: the station
     /// keeps the key through `keystore`, never in a file (MC-11.9). `status` follows it.
     fn join(&mut self, ssid: &[u8], passphrase: &str, remember: bool) -> Result<(), Refusal>;
