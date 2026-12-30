@@ -99,7 +99,7 @@ fn battery(last: Option<Power>) -> Option<Power> {
             let s = mind::idl::battery::sample(Endpoint(SLOT_BATTERY)).ok()?.ok()?;
             Some(Power { on_ac: s.supply == mind::idl::battery::Supply::External,
                          charging: s.filling == mind::idl::battery::Filling::Yes,
-                         percent: s.percent, to_empty: u16::MAX, to_full: u16::MAX })
+                         percent: s.percent.min(100), to_empty: u16::MAX, to_full: u16::MAX })
         }
         Ok(Err(mind::idl::battery::Error::Unavailable)) => last,
         _ => None,

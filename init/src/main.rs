@@ -43,6 +43,8 @@ mod jr510_gauge;
 mod jr510_nodes;
 #[path = "../../common/jr510_pmic.rs"]
 mod jr510_pmic;
+#[path = "../../common/frost_shell.rs"]
+mod frost_shell;
 #[path = "../../common/sunxi_twi_nodes.rs"]
 mod sunxi_twi_nodes;
 #[path = "../../common/sunxi_i2c_clients.rs"]
@@ -2470,7 +2472,7 @@ impl Init {
             "shell" => {
                 // Only the exact frost platform sends shutdown to init before stopping the PMIC service.
                 if self.nodes.jr510.spmi.is_some() || self.nodes.jr510.dsi.is_some() {
-                    let _ = core::fmt::Write::write_str(&mut args, jr510_pmic::SHELL_OFF);
+                    let _ = core::fmt::Write::write_str(&mut args, frost_shell::SHELL_OFF);
                 }
                 // Application slots plus process control, input injection (UART) and the serial line.
                 flags |= SPAWN_SCREEN;

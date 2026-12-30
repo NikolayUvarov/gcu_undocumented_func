@@ -29,13 +29,18 @@ pub fn poweroff(out: &mut Console, args: &[u8]) {
     down(out, force, true);
 }
 
-#[path = "../../common/jr510_pmic.rs"]
-mod jr510_pmic;
+#[path = "../../common/frost_shell.rs"]
+mod frost_shell;
 
 fn down(out: &mut Console, force: bool, off: bool) {
-    if off && mind::process::args_str().split_ascii_whitespace().any(|s| s == jr510_pmic::SHELL_OFF) {
+    if off && mind::process::args_str().split_ascii_whitespace().any(|s| s == frost_shell::SHELL_OFF) {
         let result = mind::idl::wire::with_timeout(8000, || idl_init::power_off(Endpoint(mind::abi::SLOT_MODE), force));
-        if !matches!(result, Ok(Ok(()))) { let _ = writeln!(out, "PHONE POWER OFF NOT CONFIRMED: {:?}", result); }
+        match result {
+            Ok(Ok(())) => {}
+            Ok(Err(idl_init::Error::Denied)) => { let _ = writeln!(out, "ONLY THE OPERATOR SHELL CAN TURN THE PHONE OFF."); }
+            Ok(Err(_)) => { let _ = writeln!(out, "PMIC DID NOT CONFIRM. THE PHONE STAYS ON."); }
+            Err(_) => { let _ = writeln!(out, "NO ANSWER FROM INIT. THE PHONE MAY BE TURNING OFF."); }
+        }
         return;
     }
     files::flush_all();
