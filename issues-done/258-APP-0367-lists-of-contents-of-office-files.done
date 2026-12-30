@@ -51,7 +51,9 @@ What is a list and what is not, and how its lines are made, is in [docs/write/do
 - **Built** for x86-64 and AArch64, 0 warnings.
 - **The commit before** ([258-APP-0366](258-APP-0366-a-list-of-contents.done), d55d5fbc9): the whole suites `edit,wm,tablet` pass, 100 checks.
 
-**Not run** with this commit: the other checks of `write` in QEMU and the whole suites; the group "host tests"; AArch64 in QEMU; a real machine.
+**All 23 checks of `write` in QEMU** pass at this commit as well, one of them (`write_recording_check`) in its second run, alone on the machine; the first ran out of time beside another.
+
+**Not run** with this commit: the whole suites; the group "host tests"; AArch64 in QEMU; a real machine.
 
 **Known limits:**
 
