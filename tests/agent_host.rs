@@ -48,6 +48,30 @@ mod json;
 #[path = "../libmind/src/llm/mod.rs"]
 mod llm;
 
+#[path = "../mindvm/src/ed25519.rs"]
+mod ed25519;
+#[path = "../mindvm/src/float.rs"]
+mod float;
+#[path = "../mindvm/src/cap.rs"]
+mod cap;
+#[path = "../mindvm/src/ui.rs"]
+mod ui;
+#[path = "../mindvm/src/mapp.rs"]
+mod mapp;
+#[path = "../mindvm/src/state.rs"]
+mod state;
+#[path = "../mindvm/src/wasm_ir.rs"]
+mod wasm_ir;
+#[path = "../mindvm/src/vm.rs"]
+mod vm;
+#[path = "../mindvm/src/wasm_builder.rs"]
+mod wasm_builder;
+#[path = "../mindvm/src/mindc/mod.rs"]
+mod mindc;
+mod mindvm {
+    pub(crate) use crate::{cap, checkpoint, mapp, mindc, state, vm, wasm_ir};
+}
+
 #[path = "../agent/src/args.rs"]
 mod args;
 #[path = "../agent/src/ckpt.rs"]
@@ -56,6 +80,8 @@ mod ckpt;
 mod diff;
 #[path = "../agent/src/mcp.rs"]
 mod mcp;
+#[path = "../agent/src/mindapp.rs"]
+mod mindapp;
 #[path = "../agent/src/tools.rs"]
 mod tools;
 #[path = "../agent/src/session.rs"]
@@ -803,9 +829,10 @@ fn webfetch_url_validation_redirects_and_html_sanitization() {
 #[test]
 fn fetch_url_permission_gating_and_html_prompt_injection_non_escalation() {
     let tools = tool_definitions();
-    assert_eq!(tools.len(), 12);
+    assert_eq!(tools.len(), 13);
     assert!(tools.iter().any(|t| t.name == "fetch_url"));
     assert!(tools.iter().any(|t| t.name == "spawn_readers"));
+    assert!(tools.iter().any(|t| t.name == "run_mindapp"));
     assert_eq!(tools.last().unwrap().cache_control, Some(CacheControl::Ephemeral));
 
     let mut ws = MockWorkspace::new();
@@ -1658,7 +1685,7 @@ fn mcp_config_jsonrpc_handshake_tools_permissions_and_effect_journal() {
     };
     let mcp_tools = vec![ro_tool, discovered[0].clone()];
     let all_tools = tool_definitions_with_mcp(&mcp_tools);
-    assert_eq!(all_tools.len(), 14);
+    assert_eq!(all_tools.len(), 15);
     assert_eq!(all_tools.last().unwrap().cache_control, Some(CacheControl::Ephemeral));
 
     let mut ws = MockWorkspace::new();
@@ -2027,4 +2054,427 @@ fn random_8char_session_ids_move_across_populated_stores_without_collision() {
     assert_eq!(resumed_a1_on_b.session.messages.len(), 1);
     let resumed_b1_on_b = restore_and_claim(&mut store_machine_b, &id_b1, HeldNeeds::ALL, None, &mut parser).unwrap();
     assert_eq!(resumed_b1_on_b.session.id, id_b1);
+}
+
+#[test]
+fn run_mindapp_schema_plan_dry_run_permission_gating_and_effect_journal() {
+    let tools = tool_definitions();
+    let ma_def = tools.iter().find(|t| t.name == "run_mindapp").expect("run_mindapp schema");
+    let props = ma_def.input_schema.get("properties").expect("properties");
+    for key in ["source", "read_dir", "write_dir", "fuel_limit", "max_memory_pages"] {
+        assert!(props.get(key).is_some(), "missing schema property {}", key);
+    }
+    let req_arr = ma_def
+        .input_schema
+        .get("required")
+        .and_then(JsonValue::as_array)
+        .expect("required");
+    assert_eq!(req_arr.len(), 1);
+    assert_eq!(req_arr[0].as_str(), Some("source"));
+
+    // Read-only `spawn_readers` sub-agents must NEVER inherit `run_mindapp` (MC-3.8).
+    let mut ws = MockWorkspace::new();
+    ws.put("inputs/nums.txt", "ABCD");
+    let sub_refused = tools::execute_subagent_readonly_tool_call(
+        "sub_ma",
+        "run_mindapp",
+        &j("{\"source\":\"app \\\"t\\\" version 1\\nfn main(caps: AppCaps) -> i32 { return 0; }\"}"),
+        &ws,
+    );
+    match &sub_refused.result_block {
+        ContentBlock::ToolResult { content, is_error: true, .. } => {
+            assert!(content.contains("(MC-3.8)"), "{}", content);
+        }
+        other => panic!("expected subagent refusal, got {:?}", other),
+    }
+
+    let ro_prog = "\
+app \"agent.ro.calc\" version 1
+require console
+require files \"in\" ro
+fn main(caps: AppCaps) -> i32 {
+    let inp = std::fs::open_ro(caps, \"in\");
+    let mut buf: [u8; 16] = [0; 16];
+    let n = std::fs::read(inp, \"nums.txt\", buf);
+    let mut sum: i32 = 0;
+    for i in 0..n {
+        sum += buf[i] as i32;
+    }
+    std::console::log(caps, std::fmt::concat(\"SUM=\", std::fmt::i32_to_str(sum)));
+    return sum;
+}
+";
+    let mut ro_obj = llm::JsonWriter::new();
+    ro_obj
+        .begin_object()
+        .field_str("source", ro_prog)
+        .field_str("read_dir", "inputs")
+        .end_object();
+    let ro_input = j(&ro_obj.finish());
+
+    let mut tasks = Vec::new();
+    let mut h_app = HeadlessApprover;
+
+    // 1. In `Plan` mode without `write_dir`: compiles & statically verifies `.ma -> .mapp` without executing I/O.
+    let mut plan_pol = PermissionPolicy::new(PermissionMode::Plan, false, Vec::new());
+    let plan_dry = execute_tool_call("ma_p1", "run_mindapp", &ro_input, &mut ws, &mut plan_pol, &mut tasks, &mut h_app);
+    match &plan_dry.result_block {
+        ContentBlock::ToolResult { content, is_error: false, .. } => {
+            assert!(
+                content.contains("plan dry-run ok")
+                    && content.contains("without executing runtime I/O (plan mode)")
+                    && content.contains("app=agent.ro.calc")
+                    && !content.contains("SUM="),
+                "{}",
+                content
+            );
+        }
+        other => panic!("expected plan dry-run ok, got {:?}", other),
+    }
+
+    // 2. In `Ask` (and headless `-p`) mode without `write_dir`: executes deterministically read-only without prompting.
+    let mut ask_ro_pol = PermissionPolicy::new(PermissionMode::Ask, true, Vec::new());
+    let ro_exec = execute_tool_call("ma_ro1", "run_mindapp", &ro_input, &mut ws, &mut ask_ro_pol, &mut tasks, &mut h_app);
+    match &ro_exec.result_block {
+        ContentBlock::ToolResult { content, is_error: false, .. } => {
+            // 'A'(65) + 'B'(66) + 'C'(67) + 'D'(68) = 266
+            assert!(
+                content.contains("exit_code=266") && content.contains("SUM=266"),
+                "{}",
+                content
+            );
+        }
+        other => panic!("expected read-only execution ok, got {:?}", other),
+    }
+
+    // 3. With `write_dir`: refused in `Plan` mode, refused in headless `-p` without `--allow run_mindapp`,
+    //    refused on interactive `Deny`, and journaled (`Outcome::Pending` -> `Outcome::Done`) on approval!
+    let rw_prog = "\
+app \"agent.rw.gen\" version 1
+require console
+require files \"in\" ro
+require files \"out\" rw
+fn main(caps: AppCaps) -> i32 {
+    let inp = std::fs::open_ro(caps, \"in\");
+    let mut buf: [u8; 16] = [0; 16];
+    let n = std::fs::read(inp, \"nums.txt\", buf);
+    let out = std::fs::open_rw(caps, \"out\");
+    let msg = std::fmt::concat(\"LEN=\", std::fmt::i32_to_str(n));
+    std::fs::write_str(out, \"report.txt\", msg);
+    std::console::log(caps, msg);
+    return n;
+}
+";
+    let mut rw_w = llm::JsonWriter::new();
+    rw_w.begin_object()
+        .field_str("source", rw_prog)
+        .field_str("read_dir", "inputs")
+        .field_str("write_dir", "out")
+        .end_object();
+    let rw_input = j(&rw_w.finish());
+
+    let plan_ref = execute_tool_call("ma_p2", "run_mindapp", &rw_input, &mut ws, &mut plan_pol, &mut tasks, &mut h_app);
+    assert!(matches!(plan_ref.result_block, ContentBlock::ToolResult { is_error: true, .. }));
+    assert!(ws.get_str("out/report.txt").is_none());
+    assert!(ws.audits.last().unwrap().contains("REFUSED (PLAN MODE, MC-10.3)"));
+
+    let mut h_deny_pol = PermissionPolicy::new(PermissionMode::Ask, true, Vec::new());
+    let h_ref = execute_tool_call("ma_h1", "run_mindapp", &rw_input, &mut ws, &mut h_deny_pol, &mut tasks, &mut h_app);
+    assert!(matches!(h_ref.result_block, ContentBlock::ToolResult { is_error: true, .. }));
+    assert!(ws.get_str("out/report.txt").is_none());
+    assert!(ws.audits.last().unwrap().contains("REFUSED (HEADLESS WITHOUT --allow, MC-10.3)"));
+
+    let mut ask_pol = PermissionPolicy::new(PermissionMode::Ask, false, Vec::new());
+    let mut deny_app = ScriptedApprover::new(vec![ApprovalDecision::Deny]);
+    let user_no = execute_tool_call("ma_u0", "run_mindapp", &rw_input, &mut ws, &mut ask_pol, &mut tasks, &mut deny_app);
+    assert!(matches!(user_no.result_block, ContentBlock::ToolResult { is_error: true, .. }));
+    assert!(ws.get_str("out/report.txt").is_none());
+    assert!(ws.audits.last().unwrap().contains("USER NO (MC-10.3)"));
+    assert_eq!(deny_app.proposals_seen.len(), 1);
+    assert_eq!(deny_app.proposals_seen[0].tool_name, "run_mindapp");
+    assert_eq!(deny_app.proposals_seen[0].target, "out");
+
+    // Full turn-loop run with `CheckpointPersistence`: approves once (`Y`) -> journals `Pending` -> `Done`!
+    let store = MemBlockStore::default();
+    let mut pers = CheckpointPersistence::create_fresh(store, "s8800009").unwrap();
+    let mut sess = Session::new("s8800009", "data/proj", "claude", "user-model");
+    let mut yes_app = ScriptedApprover::new(vec![ApprovalDecision::AllowOnce]);
+    let mut obs = ApproverObserver::new(&mut yes_app);
+    let mut llm = MockLlm::new(vec![
+        TurnResponse {
+            id: "m1".into(),
+            model: "user-model".into(),
+            content: vec![ContentBlock::tool_use("tu_ma_rw", "run_mindapp", rw_input)],
+            stop_reason: StopReason::ToolUse,
+            usage: Usage::default(),
+        },
+        TurnResponse {
+            id: "m2".into(),
+            model: "user-model".into(),
+            content: vec![ContentBlock::text("Synthesized report.txt.")],
+            stop_reason: StopReason::EndTurn,
+            usage: Usage::default(),
+        },
+    ]);
+    let outcome = run_turn_loop_persistent(
+        &mut sess,
+        "Generate report.txt using MindApp",
+        &tools,
+        &[],
+        1024,
+        128_000,
+        6,
+        &mut ws,
+        &mut ask_pol,
+        &mut llm,
+        &mut obs,
+        &mut pers,
+    )
+    .unwrap();
+    assert_eq!(outcome.final_text, "Synthesized report.txt.");
+    assert_eq!(ws.get_str("out/report.txt"), Some("LEN=4"));
+    assert!(ws.audits.iter().any(|a| a.contains("AUDIT run_mindapp \"out\" -> USER YES (MC-10.3)")));
+    assert_eq!(sess.effect_journal.len(), 1);
+    assert_eq!(sess.effect_journal[0].tool_name, "run_mindapp");
+    assert_eq!(sess.effect_journal[0].status, EffectStatus::Done);
+    assert_eq!(pers.manifest.pending().count(), 0);
+}
+
+#[test]
+fn run_mindapp_escapes_fuel_bomb_ambient_authority_and_multifile_synthesis() {
+    let mut ws = MockWorkspace::new();
+    let mut tasks = Vec::new();
+    let mut allow_pol = PermissionPolicy::new(PermissionMode::AllowSession, false, Vec::new());
+    let mut h_app = HeadlessApprover;
+
+    // 1. Path escape refusals (`..`, `system:`, `/abs`, empty `write_dir`) (`MC-3.1`, `MC-11.4`).
+    for bad_json in [
+        "{\"source\":\"app \\\"x\\\" version 1\\nfn main(caps: AppCaps) -> i32 { return 0; }\",\"read_dir\":\"../outside\"}",
+        "{\"source\":\"app \\\"x\\\" version 1\\nfn main(caps: AppCaps) -> i32 { return 0; }\",\"write_dir\":\"../outside\"}",
+        "{\"source\":\"app \\\"x\\\" version 1\\nfn main(caps: AppCaps) -> i32 { return 0; }\",\"write_dir\":\"system:keystore\"}",
+        "{\"source\":\"app \\\"x\\\" version 1\\nfn main(caps: AppCaps) -> i32 { return 0; }\",\"write_dir\":\"/etc\"}",
+        "{\"source\":\"app \\\"x\\\" version 1\\nfn main(caps: AppCaps) -> i32 { return 0; }\",\"write_dir\":\"\"}",
+    ] {
+        let res = execute_tool_call("esc", "run_mindapp", &j(bad_json), &mut ws, &mut allow_pol, &mut tasks, &mut h_app);
+        assert!(
+            matches!(res.result_block, ContentBlock::ToolResult { is_error: true, .. }),
+            "expected refusal for {}",
+            bad_json
+        );
+    }
+
+    // 2. Infinite-loop fuel bomb deterministically trapped (`VmTrap::OutOfFuel`, `MV-N06`, `MC-5.1`).
+    let bomb = "\
+app \"agent.bomb\" version 1
+fn main(caps: AppCaps) -> i32 {
+    let mut x: i32 = 1;
+    while x > 0 {
+        x += 1;
+        if x > 1000000 { x = 1; }
+    }
+    return x;
+}
+";
+    let mut bomb_w = llm::JsonWriter::new();
+    bomb_w
+        .begin_object()
+        .field_str("source", bomb)
+        .field_uint("fuel_limit", 2500)
+        .end_object();
+    let bomb_res = execute_tool_call(
+        "bomb1",
+        "run_mindapp",
+        &j(&bomb_w.finish()),
+        &mut ws,
+        &mut allow_pol,
+        &mut tasks,
+        &mut h_app,
+    );
+    match &bomb_res.result_block {
+        ContentBlock::ToolResult { content, is_error: true, .. } => {
+            assert!(
+                content.contains("fuel exhausted (MC-5.1)"),
+                "expected OutOfFuel trap, got {}",
+                content
+            );
+        }
+        other => panic!("expected fuel exhaustion trap, got {:?}", other),
+    }
+
+    // 3. Ambient authority / network / store / UI / WASI impossibility (`MC-3.1`, `MV-N01`).
+    for forbidden_src in [
+        // Undeclared network call refused by `mindc` (`MC-3.1`)
+        "app \"bad.net1\" version 1\nfn main(caps: AppCaps) -> i32 { let c = std::net::connect(caps, \"10.0.2.2\", 443); return 0; }\n",
+        // Declared `require net` refused by `agent`'s zero-network `LaunchPlan` (`MC-3.1`)
+        "app \"bad.net2\" version 1\nrequire net\nfn main(caps: AppCaps) -> i32 { let c = std::net::connect(caps, \"10.0.2.2\", 443); return 0; }\n",
+        // Declared `require store` refused by `agent`'s zero-blockstore `LaunchPlan` (`MC-3.1`)
+        "app \"bad.store\" version 1\nrequire store\nfn main(caps: AppCaps) -> i32 { let s = std::ckp::open(caps); return 0; }\n",
+        // Declared `require ui` refused by `agent`'s zero-UI `LaunchPlan` (`MC-3.1`)
+        "app \"bad.ui\" version 1\nrequire ui\nfn main(caps: AppCaps) -> i32 { let w = std::ui::open_window(caps, \"w\", 32, 32); return 0; }\n",
+        // `import "../escape.ma"` refused (`MC-3.1`)
+        "app \"bad.imp\" version 1\nimport \"../escape.ma\"\nfn main(caps: AppCaps) -> i32 { return 0; }\n",
+    ] {
+        let mut fw = llm::JsonWriter::new();
+        fw.begin_object().field_str("source", forbidden_src).end_object();
+        let fres = execute_tool_call("forb", "run_mindapp", &j(&fw.finish()), &mut ws, &mut allow_pol, &mut tasks, &mut h_app);
+        match &fres.result_block {
+            ContentBlock::ToolResult { content, is_error: true, .. } => {
+                assert!(content.contains("MC-3.1") || content.contains("invalid import path"), "{}", content);
+            }
+            other => panic!("expected capability refusal for {}, got {:?}", forbidden_src, other),
+        }
+    }
+
+    // Also verify WASI import rejection directly on `PredecodedModule` (`MV-N01`).
+    let mut wb = wasm_builder::WasmModuleBuilder::new(wasm_ir::ComponentProfile::AppFpV1_1);
+    let _ = wb.add_import("wasi_snapshot_preview1", "fd_write", &[wasm_ir::ValType::I32], &[wasm_ir::ValType::I32]);
+    wb = wb.with_memory(1, Some(2));
+    let (wasi_wasm, _) = wb.finish();
+    assert!(matches!(
+        wasm_ir::PredecodedModule::validate_and_lower(&wasi_wasm, 2),
+        Err(wasm_ir::VmError::ProhibitedWasiImport { .. })
+    ));
+
+    // 4. Multi-file `.ma` synthesis (`import "lib/metrics.ma"`), canonical quiet-NaN check, guest `:ro` / `..`
+    //    confinement checks (`ERR_READ_ONLY = -4`, `ERR_PATH_TRAVERSAL = -5`), file transform, and `MC-11.5` bidi scrubbing!
+    ws.put(
+        "lib/metrics.ma",
+        "\
+struct Stats {
+    lines: i32,
+    checksum: i64,
+}
+
+fn analyze(data: bytes) -> Stats {
+    let mut lines: i32 = 0;
+    let mut csum: i64 = 0i64;
+    let n = data.len();
+    for i in 0..n {
+        let b = data[i];
+        if b == 10 {
+            lines += 1;
+        } else {
+            csum = (csum * 17i64) + (b as i64);
+        }
+    }
+    return Stats { lines: lines, checksum: csum };
+}
+",
+    );
+    ws.put("raw/table.txt", "alpha\nbeta\ngamma\n");
+
+    let synth_multi = "\
+app \"agent.multi.transform\" version 1
+fuel 99000000
+memory_pages 64
+import \"lib/metrics.ma\"
+require console
+require files \"in\" ro
+require files \"out\" rw
+
+fn main(caps: AppCaps) -> i32 {
+    let z: f64 = 0.0;
+    if std::math::f64_bits(z / z) != 0x7ff8000000000000i64 {
+        return -91;
+    }
+    let inp = std::fs::open_ro(caps, \"in\");
+    if std::fs::try_write_ro(inp, \"ro_tamper.txt\", b\"no\") != -4 {
+        return -92;
+    }
+    let mut buf: [u8; 128] = [0; 128];
+    if std::fs::read(inp, \"../outside.txt\", buf) != -5 {
+        return -93;
+    }
+    let n = std::fs::read(inp, \"table.txt\", buf);
+    if n <= 0 {
+        return -94;
+    }
+    let st = analyze(buf.slice(0, n));
+    let scale = (std::math::sqrt(81.0) as i32) * st.lines;
+    let summary = std::fmt::concat3(
+        std::fmt::concat(\"LINES=\", std::fmt::i32_to_str(st.lines)),
+        \" SCALE=\",
+        std::fmt::i32_to_str(scale)
+    );
+    let out = std::fs::open_rw(caps, \"out\");
+    std::fs::write_str(out, \"summary.txt\", summary);
+    std::console::log(caps, std::fmt::concat(summary, \" \u{202e}BIDI\"));
+    return scale;
+}
+";
+    let mut mw = llm::JsonWriter::new();
+    mw.begin_object()
+        .field_str("source", synth_multi)
+        .field_str("read_dir", "raw")
+        .field_str("write_dir", "gen")
+        .field_uint("fuel_limit", 99_000_000) // capped at 5_000_000
+        .field_uint("max_memory_pages", 128) // capped at 32
+        .end_object();
+    let mres = execute_tool_call("multi1", "run_mindapp", &j(&mw.finish()), &mut ws, &mut allow_pol, &mut tasks, &mut h_app);
+    match &mres.result_block {
+        ContentBlock::ToolResult { content, is_error: false, .. } => {
+            assert!(content.contains("exit_code=27"), "{}", content);
+            assert!(content.contains("/5000000"), "fuel ceiling must be capped at 5_000_000: {}", content);
+            assert!(content.contains("/32 "), "memory pages ceiling must be capped at 32: {}", content);
+            assert!(content.contains("audit_refusals=2"), "{}", content);
+            assert!(content.contains("files_written: gen/summary.txt"), "{}", content);
+            assert!(content.contains("LINES=3 SCALE=27"), "{}", content);
+            assert!(!content.contains('\u{202e}'), "bidi control must be scrubbed (MC-11.5): {}", content);
+        }
+        other => panic!("expected multi-file synthesis success, got {:?}", other),
+    }
+    assert_eq!(ws.get_str("gen/summary.txt"), Some("LINES=3 SCALE=27"));
+    assert!(ws.get_str("raw/ro_tamper.txt").is_none());
+
+    // 5. Verify exact QEMU `llm_stub.py` `synth_src` + `helper.ma` fixture (`status = approved\n` -> 18 bytes, SCALE=54).
+    ws.put("hello.txt", "status = approved\n");
+    ws.put(
+        "helper.ma",
+        "fn scale_bytes(n: i32) -> i32 {\n    return (std::math::sqrt(9.0) as i32) * n;\n}\n",
+    );
+    let qemu_synth_src = "\
+app \"agent.qemu.synth\" version 1
+import \"helper.ma\"
+require console
+require files \"in\" ro
+require files \"out\" rw
+fn main(caps: AppCaps) -> i32 {
+    let z: f64 = 0.0;
+    if std::math::f64_bits(z / z) != 0x7ff8000000000000i64 { return -61; }
+    let inp = std::fs::open_ro(caps, \"in\");
+    if std::fs::try_write_ro(inp, \"tamper.txt\", b\"no\") != -4 { return -62; }
+    let mut buf: [u8; 64] = [0; 64];
+    if std::fs::read(inp, \"../escaped.txt\", buf) != -5 { return -63; }
+    let n = std::fs::read(inp, \"hello.txt\", buf);
+    if n <= 0 { return -64; }
+    let sc = scale_bytes(n);
+    let line = std::fmt::concat3(
+        std::fmt::concat(\"MA_SYNTH_OK BYTES=\", std::fmt::i32_to_str(n)),
+        \" SCALE=\",
+        std::fmt::i32_to_str(sc)
+    );
+    let out = std::fs::open_rw(caps, \"out\");
+    std::fs::write_str(out, \"ma_report.txt\", std::fmt::concat(line, \"\\n\"));
+    std::console::log(caps, line);
+    return sc;
+}
+";
+    let mut qw = llm::JsonWriter::new();
+    qw.begin_object()
+        .field_str("source", qemu_synth_src)
+        .field_str("read_dir", ".")
+        .field_str("write_dir", "out")
+        .end_object();
+    let qres = execute_tool_call("qsynth", "run_mindapp", &j(&qw.finish()), &mut ws, &mut allow_pol, &mut tasks, &mut h_app);
+    match &qres.result_block {
+        ContentBlock::ToolResult { content, is_error: false, .. } => {
+            assert!(
+                content.contains("MA_SYNTH_OK BYTES=18 SCALE=54") && content.contains("audit_refusals=2"),
+                "{}",
+                content
+            );
+        }
+        other => panic!("expected qemu_synth_src success, got {:?}", other),
+    }
+    assert_eq!(ws.get_str("out/ma_report.txt"), Some("MA_SYNTH_OK BYTES=18 SCALE=54\n"));
 }

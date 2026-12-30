@@ -1,0 +1,13 @@
+[package]
+name = "mind_libogg"
+version = "1.3.5"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+
+[lib]
+name = "ogg"
+crate-type = ["staticlib"]
+
+[profile.release]
+panic = "abort"
+opt-level = 2

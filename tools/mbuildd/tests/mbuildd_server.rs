@@ -9,7 +9,7 @@
 use mbuildd::auth::{hex_encode, AuthToken, AUTH_HEADER};
 use mbuildd::builder::{verify_pinned_toolchain, BuildEngine, BuilderConfig};
 use mbuildd::protocol::{check_route_version, parse_submit_request, validate_rel_path, MAX_PATCH_BYTES};
-use mbuildd::release_sign::SigningKeys;
+use mbuildd::release_sign::{publish_volume, read_store_layout, sign_volume, SigningKeys};
 use mbuildd::server::{self, ServerOptions};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
@@ -123,6 +123,119 @@ fn pinned_toolchain_check_enforces_mc_9_1() {
     fs::write(dir.join("rust-toolchain.toml"), "[toolchain]\nchannel = \"nightly-2026-09-01\"\n").unwrap();
     assert_eq!(verify_pinned_toolchain(&dir).unwrap(), "nightly-2026-09-01");
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn read_store_layout_reads_real_repo_and_rejects_missing_or_invalid() {
+    // Real repository root has `pub const LAYOUT: u16 = 4;` in `blockstore/src/store.rs`.
+    assert_eq!(read_store_layout(&repo_root()).expect("real repo LAYOUT"), 4);
+
+    let dir = make_temp_dir("store-layout");
+    assert!(read_store_layout(&dir).is_err(), "missing blockstore/src/store.rs must fail");
+
+    let store_rs = dir.join("blockstore/src/store.rs");
+    fs::create_dir_all(store_rs.parent().unwrap()).unwrap();
+
+    // Missing or commented-out declaration must fail.
+    fs::write(&store_rs, "// pub const LAYOUT: u16 = 4;\npub const OTHER: u16 = 4;\n").unwrap();
+    assert!(read_store_layout(&dir).is_err(), "missing LAYOUT declaration must fail");
+
+    // Trailing whitespace and line comments are ignored.
+    fs::write(&store_rs, "/// layout\npub const LAYOUT: u16 = 7;   // next version\r\n").unwrap();
+    assert_eq!(read_store_layout(&dir).unwrap(), 7);
+
+    // Overflowing u16 must fail.
+    fs::write(&store_rs, "pub const LAYOUT: u16 = 65536;\n").unwrap();
+    assert!(read_store_layout(&dir).is_err(), "u16 overflow must fail");
+
+    // Malformed non-decimal value must fail.
+    fs::write(&store_rs, "pub const LAYOUT: u16 = 0x4;\n").unwrap();
+    assert!(read_store_layout(&dir).is_err(), "hex value must fail");
+
+    // Conflicting declarations must fail.
+    fs::write(&store_rs, "pub const LAYOUT: u16 = 4;\npub const LAYOUT: u16 = 5;\n").unwrap();
+    assert!(read_store_layout(&dir).is_err(), "conflicting LAYOUT declarations must fail");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn sign_volume_and_publish_volume_emit_store_header_and_valid_ed25519_sig() {
+    let tmp = make_temp_dir("sign-store");
+    let vol = tmp.join("vol");
+    let rel = tmp.join("releases");
+    fs::create_dir_all(vol.join("EFI/BOOT")).unwrap();
+    fs::write(vol.join("EFI/BOOT/BOOTX64.EFI"), b"MZ-bootloader").unwrap();
+    fs::write(vol.join("kernel.elf"), b"\x7fELF-kernel").unwrap();
+
+    let keys = SigningKeys::test_keys();
+    let commit = "0123456789abcdef0123456789abcdef01234567";
+    let inputs = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+
+    let (manifest_bytes, manifest_sha) =
+        sign_volume(&vol, &keys, commit, "nightly-2026-10-02", inputs, 3, 4).expect("sign_volume");
+    assert_eq!(manifest_sha, hex_encode(&Sha256::digest(&manifest_bytes)));
+    assert_eq!(fs::read(vol.join("MANIFEST")).unwrap(), manifest_bytes);
+
+    let text = std::str::from_utf8(&manifest_bytes).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines[0], "MIND-MANIFEST 1");
+    assert!(lines[1].starts_with("key ") && lines[1].len() == 20);
+    assert_eq!(lines[2], format!("commit {commit}"));
+    assert_eq!(lines[3], "toolchain nightly-2026-10-02");
+    assert_eq!(lines[4], format!("inputs {inputs}"));
+    assert_eq!(lines[5], "version 3");
+    assert_eq!(lines[6], "store 4");
+    assert!(lines[7].starts_with("file EFI/BOOT/BOOTX64.EFI "), "line 7={}", lines[7]);
+    assert!(lines[8].starts_with("file kernel.elf "), "line 8={}", lines[8]);
+
+    let sig_raw = fs::read(vol.join("MANIFEST.SIG")).unwrap();
+    let sig = ed25519_dalek::Signature::from_slice(&sig_raw).expect("64-byte signature");
+    keys.boot
+        .verifying_key()
+        .verify_strict(&manifest_bytes, &sig)
+        .expect("MANIFEST.SIG must verify over exact manifest bytes");
+
+    let (pub_ver, pub_sha) = publish_volume(
+        &vol,
+        &rel,
+        "x86_64",
+        "stable",
+        &keys,
+        commit,
+        "nightly-2026-10-02",
+        inputs,
+        4,
+        None,
+    )
+    .expect("publish_volume");
+    assert_eq!(pub_ver, 1);
+    let pub_manifest = fs::read(rel.join("releases/1/x86_64/MANIFEST")).unwrap();
+    assert_eq!(pub_sha, hex_encode(&Sha256::digest(&pub_manifest)));
+    let pub_lines: Vec<&str> = std::str::from_utf8(&pub_manifest).unwrap().lines().collect();
+    assert_eq!(pub_lines[5], "version 1");
+    assert_eq!(pub_lines[6], "store 4");
+    assert!(pub_lines[7].starts_with("file EFI/BOOT/BOOTX64.EFI "));
+    let pub_sig = ed25519_dalek::Signature::from_slice(&fs::read(rel.join("releases/1/x86_64/MANIFEST.SIG")).unwrap())
+        .expect("published 64-byte signature");
+    keys.boot
+        .verifying_key()
+        .verify_strict(&pub_manifest, &pub_sig)
+        .expect("published MANIFEST.SIG must verify");
+
+    let check_out = Command::new("python3")
+        .arg(repo_root().join("scripts/release.py"))
+        .args(["check", rel.to_str().unwrap(), "--channel", "stable"])
+        .output()
+        .expect("python3 scripts/release.py check");
+    assert!(
+        check_out.status.success(),
+        "release.py check failed:\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&check_out.stdout),
+        String::from_utf8_lossy(&check_out.stderr)
+    );
+
+    let _ = fs::remove_dir_all(&tmp);
 }
 
 #[derive(Debug)]
@@ -269,10 +382,16 @@ fn full_https_submit_build_and_351_signed_release_verified_by_release_py() {
     let data_dir = tmp.join("data");
     let releases_dir = tmp.join("releases");
     fs::create_dir_all(repo_dir.join("app/src")).unwrap();
+    fs::create_dir_all(repo_dir.join("blockstore/src")).unwrap();
 
     fs::write(
         repo_dir.join("rust-toolchain.toml"),
         "[toolchain]\nchannel = \"nightly-2026-09-01\"\n",
+    )
+    .unwrap();
+    fs::write(
+        repo_dir.join("blockstore/src/store.rs"),
+        "pub const LAYOUT: u16 = 4;\n",
     )
     .unwrap();
     fs::write(
@@ -412,7 +531,12 @@ fn full_https_submit_build_and_351_signed_release_verified_by_release_py() {
     assert!(final_json.contains("\"release_version\":1"), "final_json={final_json}");
     assert!(final_json.contains("351-UPD-0009"), "final_json={final_json}");
 
-    // 5. Verify the generated `350`/`351` server layout with MIND Core's authoritative `scripts/release.py check`!
+    // 5. Verify generated MANIFEST carries `store 4` after `version 1` and passes `scripts/release.py check`!
+    let e2e_manifest = fs::read_to_string(releases_dir.join("releases/1/x86_64/MANIFEST")).unwrap();
+    let e2e_lines: Vec<&str> = e2e_manifest.lines().collect();
+    assert_eq!(e2e_lines[5], "version 1");
+    assert_eq!(e2e_lines[6], "store 4");
+    assert!(e2e_lines[7].starts_with("file "));
     let check_out = Command::new("python3")
         .arg(repo_root().join("scripts/release.py"))
         .args(["check", releases_dir.to_str().unwrap(), "--channel", "stable"])
@@ -424,6 +548,38 @@ fn full_https_submit_build_and_351_signed_release_verified_by_release_py() {
         String::from_utf8_lossy(&check_out.stdout),
         String::from_utf8_lossy(&check_out.stderr)
     );
+
+    // 5b. A build tree without `blockstore/src/store.rs` fails the job instead of publishing a manifest without `store <n>`.
+    let del_store_body = format!(
+        "{{\"protocol\":\"mbuild/1\",\"base_commit\":\"{base_commit}\",\"arch\":\"x86_64\",\
+         \"changes\":[{{\"op\":\"delete\",\"path\":\"blockstore/src/store.rs\"}}]}}"
+    );
+    let del_hdr = token.sign_header("POST", "/mbuild/1/submit", del_store_body.as_bytes());
+    let (st_del, _) = tls_request(
+        port,
+        cert_sha256,
+        "POST",
+        "/mbuild/1/submit",
+        &[(AUTH_HEADER, &del_hdr)],
+        del_store_body.as_bytes(),
+    );
+    assert_eq!(st_del, 202);
+    let job2_path = "/mbuild/1/jobs/job-000002";
+    let job2_hdr = token.sign_header("GET", job2_path, b"");
+    let mut job2_json = String::new();
+    let deadline2 = Instant::now() + Duration::from_secs(20);
+    while Instant::now() < deadline2 {
+        let (st_j2, body_j2) = tls_request(port, cert_sha256, "GET", job2_path, &[(AUTH_HEADER, &job2_hdr)], b"");
+        assert_eq!(st_j2, 200);
+        job2_json = String::from_utf8(body_j2).unwrap();
+        if job2_json.contains("\"status\":\"failed\"") {
+            break;
+        }
+        assert!(!job2_json.contains("\"status\":\"ready\""), "missing store.rs must not succeed: {job2_json}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(job2_json.contains("\"status\":\"failed\"") && job2_json.contains("blockstore/src/store.rs"), "job2={job2_json}");
+    assert!(!releases_dir.join("releases/2").exists(), "failed build must not publish release 2");
 
     // 6. Verify `mbuildd` serves `/channels/stable` and `Range: bytes=5-` on `/blobs/<sha256>` over TLS 1.3 (`206 Partial Content`).
     let (st_chan, chan_bytes) = tls_request(port, cert_sha256, "GET", "/channels/stable", &[], b"");

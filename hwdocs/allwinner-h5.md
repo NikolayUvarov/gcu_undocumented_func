@@ -87,6 +87,14 @@ Read at U-Boot's prompt on a `fast-test` afb3a8e54 card, 2026-11-30, firmware be
 
 ## Timer and processor
 
+- [Boot 117](../docs/profile/aarch64-orangepi-zero-plus2/evidence.md#boot-117-on-2026-12-29),
+  release 202612291559 on the bench H5, hw0117.txt SHA-256
+  `f4477c3b62602fb9c6c708bc38882ed77617a38578e93960e7bca20b23dea049`.
+  Four of four CPUs started. The reported CPU (MPIDR 0x80000000) has
+  MIDR 0x410fd034 (Cortex-A53 r0p4), REVIDR 0x180 (bit 8 set) and
+  CTR_EL0 0x84448004 (IDC clear). The build's check_a53.py reported no
+  843419 sequence in 151 AArch64 programs. No inference for an H618.
+
 - Generic counter at 24.000 MHz, the virtual timer on PPI 27; no counter erratum (that is the A64's). *board*, main, `check`.
 - `SHA256H` present; no RNDR; no PAN, so the kernel prints `PROTECTION: PXN`. *board*, main.
 
@@ -137,20 +145,20 @@ Read at U-Boot's prompt on a `fast-test` afb3a8e54 card, 2026-11-30, firmware be
 
 ## RTC
 
-**Sources:** the manual, 4.8 and table 10-6; `rtc/src/sunxi.rs`; [100004-MOB-0016](../issues/100004-MOB-0016-the-boards-clock-so-their-updates-apply.md), [100004-MOB-0021](../issues/100004-MOB-0021-the-boards-rtc-keeps-time.md), [100004-KRN-0312](../issues/100004-KRN-0312-init-starts-rtc-on-the-boards-rtc-or-with-a-clock-in-memory.md).
+**Sources:** the manual, 4.8 and table 10-6; `rtc/src/sunxi.rs`; [100004-MOB-0016](../issues/100004-MOB-0016-the-boards-clock-so-their-updates-apply.md), [100004-MOB-0021](../issues-done/100004-MOB-0021-the-boards-rtc-keeps-time.done), [100004-KRN-0312](../issues-done/100004-KRN-0312-init-starts-rtc-on-the-boards-rtc-or-with-a-clock-in-memory.done).
 
 - `allwinner,sun50i-h5-rtc` at 0x01F00000 (0x400); its page holds the R_INTC too, and `rtc` touches only 0x000–0x014 and 0x11C.
 - **Registers:** LOSC_CTRL 0x00 (power-on 0x4000; key 0x16AA in 31:16 to write bit 0; LOSC_AUTO_SWT_EN bit 14; access bits 9:7; LOSC_SRC_SEL bit 0: 0 the internal 16 MHz RC /32/N, 1 the 32 768 Hz crystal), LOSC_AUTO_SWT_STA 0x04, INTOSC_CLK_PRESCAL 0x08 (N − 1, 0xF at power-on), YY_MM_DD 0x10 (day 4:0, month 11:8, year 21:16, LEAP bit 22), HH_MM_SS 0x14 (weekday 31:29), GP_DATA_REG7 0x11C (0 at power-on, kept while RTC-VIO is above 1.0 V). The counters are undefined at power-on. The H5 has no calibration of its RC. *source*; power-on LOSC_CTRL 0x00004000 and N − 1 = 15 *board* (2026-11-30).
 - **The year is 6 bits; MIND counts it from 2000** (2000–2063). The manual names no base; Linux's driver counts from 1970, so a clock one of them set reads 30 years off in the other. The hardware never changes LEAP: `rtc` writes it at each set and again for the year read, before 29 February. *source*, *main*, *host*.
 - **No battery on RTC-VIO:** the time is lost at power-off and kept across a restart. Until a set writes the mark 0x4D494E44 to GP_DATA_REG7, every reading is none. *main*.
-- **The board has the 32 768 Hz crystal, and it runs:** `ITS 32 KHZ FROM THE 32768 HZ CRYSTAL, SELECTED NOW: A SECOND OF ITS COUNTER TOOK 1000 MS OF THE SYSTEM'S` (2026-11-30, a replaced `rtc`; 2026-12-02 after a power-on, the card's own), and on every later boot `… AS AN EARLIER START SELECTED IT` (main, 2026-12-13). The selection: LOSC_SRC_SEL 1 under the key with the auto switch on, taken only if SRC_SEL_STA says the crystal is in use and a counter second measures 970–1030 ms. *board*.
+- **The board has the 32 768 Hz crystal, and it runs:** `ITS 32 KHZ FROM THE 32768 HZ CRYSTAL, SELECTED NOW: A SECOND OF ITS COUNTER TOOK 1000 MS OF THE SYSTEM'S` (2026-11-30, a replaced `rtc`; 2026-12-02 after a power-on, the card's own), and `… AS AN EARLIER START SELECTED IT` on the observed warm boots (main, 2026-12-13 and boot 117, 2026-12-29). The selection: LOSC_SRC_SEL 1 under the key with the auto switch on, taken only if SRC_SEL_STA says the crystal is in use and a counter second measures 970–1030 ms. *board*.
 - **Its rate:** `timed`'s per-minute corrections drifted from −301 to −243 ms over about 55 min (2026-12-03, a bench build before NET-0107): about **15 ppm**, within the manual's ±40 ppm for the crystal. The constant phase differs per boot. *board* (bench archive), arithmetic.
 - Neither U-Boot v2026.10 nor TF-A v2.15.0 writes the RTC. *source*, *board* (the power-on values).
 
 ## UART1, TWI0, SPI1, THS
 
 - **UART1** (the AP6212's Bluetooth): 0x01C28400, SPI 1, PG6–PG9 function 2. Opening it: gate 0x06C bit 17, reset 0x2D8 bit 17, PG_CFG0 top byte and PG_CFG1 bottom byte 0x22, pull-ups on PG7 and PG9; FCR 0x87, MCR 0x22. At 24 MHz, 115 200 baud uses divisor 13 (+0.16 %), 1.5 Mbaud divisor 1; 3 Mbaud is out of reach. In `main` ([100004-KRN-0378](../issues/100004-KRN-0378-the-h5s-uart1-a-second-console-channel.md)); not run on the board. *source*, *main*.
-- **TWI0** (header pins 3 and 5, PA12/PA11): disabled in Linux's tree and in the card's. `init`'s profile opens 0x06C bit 0 and 0x2D8 bit 0, sets PA11/PA12 to function 2 with pull-ups, 100 kHz; without the node it logs `TWI0 IS NOT OKAY IN THE TREE (U-BOOT'S tree-enable LACKS i2c0)`. The firmware enabling it (`f7111a26…`, 761 277 bytes) is pinned, not on the card ([100004-MOB-0006](../issues/100004-MOB-0006-i2c-and-the-h5s-sensors.md), [100004-KRN-0366](../issues/100004-KRN-0366-the-allwinner-boards-i2c-buses-in-init.md)). *main*, not run.
+- **TWI0** (header pins 3 and 5, PA12/PA11): disabled in Linux's tree and in the card's. `init`'s profile opens 0x06C bit 0 and 0x2D8 bit 0, sets PA11/PA12 to function 2 with pull-ups, 100 kHz; without the node it logs `TWI0 IS NOT OKAY IN THE TREE (U-BOOT'S tree-enable LACKS i2c0)`. The firmware enabling it (`f7111a26…`, 761 277 bytes) is pinned, not on the card ([100004-MOB-0006](../issues/100004-MOB-0006-i2c-and-the-h5s-sensors.md), [100004-KRN-0366](../issues/100004-KRN-0366-the-allwinner-boards-i2c-buses-in-init.md)). [Boot 118](gy-521.md#one-boot-with-an-empty-header) ran the 100 kHz scan with the node enabled in RAM. Both lines idle high, no device attached.
 - **SPI1:** 0x01C69000, SPI 66, disabled; PA13–PA16 shared with UART3. Nothing made ([100004-MOB-0035](../issues/100004-MOB-0035-spi-on-the-boards-and-the-zero-3s-nor-read-only.md)).
 - **THS:** 0x01C25000, SPI 31; calibration at SID +0x234; CTRL0 = 479, CTRL2 = 479 << 16 | 3, data at +0x80 (CPU) and +0x84 (GPU); `init` would open CCU +0x068 bit 8, THS_CLK +0x074 and reset +0x2D0 bit 8. *source* (Linux v6.12's `sun8i_thermal.c`, message `ALL/2026-12-13T1002Z-MOB-the-h5s-thermal-sensor-for-sunxi-ths-and-krn-0371.md`). Nothing in `main`.
 

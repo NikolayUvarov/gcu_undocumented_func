@@ -1,0 +1,48 @@
+# 650-DEV-0004 — Single-threaded C++23 STL containers, Rust `std`-over-POSIX PAL (`ports/rust-std/`), and mixed C++23 + Rust `staticlib` FFI link pipeline — done
+
+**Type:** cross runtime, headers and mixed-language link pipeline (`ports/posix/`, `ports/rust-std/`, `ports/toolchain/`) · **Owner:** `DEV` (`agy/650-DEV-0004-cxx-stl-and-rust-std`) · **Priority:** P1 · **Status:** done (2026-12-11) · **Blocked by:** — (runs on ABI 46 over `650-DEV-0002` Phase A; multi-threaded `std::thread` / `thread_local` and upstream `rust-src` `std::sys::pal::mind` stay tracked in [650-DEV-0002](../issues/650-DEV-0002-rust-posix-layer-core.md) and [650-DEV-0003](../issues/650-DEV-0003-cross-toolchain-and-std-target.md), blocked by [requests-KRN.md](../issues/requests-KRN.md)) · **Main task:** [650](../issues/650-building-on-the-target.md), stages 2–3; prerequisite rehearsal for [264](../issues/264-ladybird-on-mind-core-a-port-kept-outside-the-os.md) (`LBD`) · **Constitution:** MC-3.1, MC-3.11, MC-11.1, MC-12.1, MC-12.3
+
+## Problem
+
+Phase A of [650-DEV-0002](../issues/650-DEV-0002-rust-posix-layer-core.md) (`libmind_posix.a`) and [650-DEV-0003](../issues/650-DEV-0003-cross-toolchain-and-std-target.md) (`ports/toolchain/mind-cc`, `mind-cxx`) established C11 and core freestanding C++23 compilation for `x86_64-unknown-mind` and `aarch64-unknown-mind`. Two practical gaps remained on ABI 46 before `DEV` stages 2–3 could compile non-trivial ported components and rehearse [264](../issues/264-ladybird-on-mind-core-a-port-kept-outside-the-os.md)'s mixed C++23 + Rust architecture (strictly inside `ports/`, with nothing of Ladybird entering the repository before `264`'s prerequisites land):
+
+1. **C++23 standard containers and utilities under `-fno-exceptions -fno-rtti`:** Ported C++23 code relies on standard containers and vocabulary types (`<vector>`, `<string>`, `<string_view>`, `<span>`, `<array>`, `<memory>`, `<optional>`, `<variant>`, `<algorithm>`, `<functional>`, `<type_traits>`, `<initializer_list>`, plus C-locale `<locale.h>` hooks) without leaking host glibc/Linux headers or GPLv3 `libstdc++` runtime dependencies into MIND Core builds.
+2. **Rust `std`-over-POSIX PAL and mixed C++23 + Rust `staticlib` linking:**
+   - Unpatched upstream `rust-src` (`nightly-2026-10-02`) cannot build `-Z build-std=std` for `"os": "none"` / `"os": "mind"` because `library/std/src/sys/alloc/mod.rs` lacks a fallback arm outside `unix`/`windows`/known OS targets and vendored `libc-0.2.189` enumerates fixed `target_os` modules; spoofing another OS's `target_os` would silently couple ABI struct layouts (`MC-12.3`).
+   - Meanwhile, linking one or more Rust `staticlib` crates alongside C++23 translation units and `libmind_posix.a` into a single static-PIE MIND Core ELF collided on Rust's synthetic `__rustc::*` allocator/panic shims (`_RNvCs*_7___rustc*`) unless guest `staticlib` archives weaken those shims and share `libmind_posix.a`'s single unified heap.
+
+## Plan
+
+1. **Self-contained C++23 STL containers & C-locale support (`ports/posix/`):**
+   - Add `"C"` / `"POSIX"` `<locale.h>` (`setlocale`, `localeconv`) in `ports/posix/src/locale_c.rs` and `ports/posix/include/locale.h`.
+   - Provide self-contained, host-independent C++23 headers under `ports/posix/include/c++/` (`<type_traits>`, `<concepts>`, `<initializer_list>`, `<limits>`, `<cerrno>`, `<cassert>`, `<cctype>`, `<climits>`, `<cinttypes>`, `<clocale>`, `<iterator>`, `<utility>` `pair`/sequences, `<memory>` `unique_ptr`/`shared_ptr`, `<array>`, `<span>`, `<string_view>`, `<string>`, `<vector>`, `<optional>` with C++23 monadic ops, `<variant>` + `visit`, `<functional>` `invoke`/`function`, `<algorithm>` + `ranges::*`, `<numeric>`).
+2. **Rust `std`-surface PAL over `libmind_posix.a` (`ports/rust-std/`) & `mind-cargo` (`ports/toolchain/`):**
+   - Implement `mind_std` (`ports/rust-std/`): a first-party `#![no_std]` + `alloc` crate binding directly to `libmind_posix.a`'s C/POSIX FFI (`io`, `fs`, `net`, `time`, `env`, `path`, `sync`, `thread` with honest `Unsupported` on `spawn` per `MC-12.3`, `collections` including SipHash-1-3 `HashMap`/`HashSet`, `process`, `ffi`, `print!`/`println!`/`eprintln!`, and `mind_std::main!` / `mind_std::request!`).
+   - Add `ports/toolchain/mind-cargo` to cross-compile Rust `staticlib` crates (weakening duplicate `_RNvCs*_7___rustc*` / `__rust_alloc*` / `rust_begin_unwind` symbols via `rust-objcopy` so multiple Rust `staticlib`s share `libmind_posix.a`'s single heap cleanly) and standalone `mind_std` Rust binaries into verified MIND Core static-PIE ELFs for `x86_64-unknown-mind` and `aarch64-unknown-mind`.
+   - Document the exact `rust-src` `-Z build-std=std` evaluation and the `650` / `264` toolchain & POSIX readiness matrix in `ports/toolchain/README.md` (introducing zero Ladybird files per `264`).
+3. **Host & QEMU verification (`x86_64` and `aarch64`):**
+   - Build and run a mixed **C++23 STL + Rust `staticlib` (`mind_std`) FFI** binary (`mixffi.elf`) and a standalone **`mind_std` Rust** binary (`rstd.elf`) exercising bidirectional C++23 <-> Rust FFI, C++23 STL containers, `mind_std::{fs, io, net, time, env, collections, sync}`, 64+ arena `mmap`s, VFS directory/file I/O, and `SLOT_NETWORK` TCP sockets in `tests/posix_host.rs` and `tests/qemu_smoke.py --suites posix` on **both** `x86_64` and `aarch64`.
+
+## Acceptance criteria
+
+- [x] Self-contained C++23 standard headers (`<vector>`, `<string>`, `<string_view>`, `<span>`, `<array>`, `<memory>`, `<optional>`, `<variant>`, `<algorithm>`, `<functional>`) compile cleanly under `ports/toolchain/mind-cxx` (`-std=gnu++23 -fno-exceptions -fno-rtti`) for both `x86_64-unknown-mind` and `aarch64-unknown-mind` with zero host glibc/`libstdc++` leakage.
+- [x] `ports/rust-std/` (`mind_std`) and `ports/toolchain/mind-cargo` build both (a) a Rust `staticlib` linked with C++23 STL translation units + `libmind_posix.a` over one shared heap and (b) a standalone `mind_std` Rust binary into symbol-free `RELATIVE`-only static-PIE ELFs passing `ports/toolchain/check_elf.py` on `x86_64` and `aarch64`.
+- [x] Both the mixed C++23 + Rust FFI binary and the standalone `mind_std` binary pass end-to-end in QEMU (`tests/qemu_smoke.py --suites posix`) on `x86_64` and `aarch64` with zero faults and full kernel heap reclamation (`MC-12.1`).
+- [x] `tests/ports_boundary_host.rs` passes (zero C/C++/headers in OS directories; zero Ladybird files anywhere in the tree per `264`; `02_build.sh` remains pure Rust), and Phase B thread/process calls continue to fail explicitly with `ENOSYS` / `Unsupported` (`MC-12.3`).
+
+## Resolution
+
+- **C-locale and self-contained C++23 STL headers (`ports/posix/`):**
+  - Added `"C"` / `"POSIX"` `<locale.h>` (`setlocale`, `localeconv`) in `ports/posix/src/locale_c.rs` and `ports/posix/include/locale.h`.
+  - Added 22 self-contained C++23 headers under `ports/posix/include/c++/` (`type_traits`, `concepts`, `initializer_list`, `limits`, `cassert`, `cerrno`, `cctype`, `climits`, `cinttypes`, `clocale`, `iterator`, `utility`, `memory`, `array`, `span`, `string_view`, `string` with SSO + heap growth, `vector` with `erase`/`erase_if`, `optional` with C++23 monadic `transform`/`and_then`/`or_else`, `variant` + `visit`, `functional` with SBO + heap `std::function`, `algorithm` + `ranges::*`, `numeric`).
+- **Rust `std`-over-POSIX PAL (`ports/rust-std/`) & `mind-cargo` (`ports/toolchain/mind-cargo`):**
+  - Implemented `mind_std` (`io`, `fs`, `net`, `time`, `env`, `path`, `sync`, `thread`, `collections` with `getrandom`-seeded SipHash-1-3 `HashMap`/`HashSet`, `process`, `ffi`, `request!`, `about!`, `main!`, `println!`/`eprintln!`) over `libmind_posix.a` with a stateless `PosixAllocator`.
+  - Implemented `ports/toolchain/mind-cargo` (`staticlib` and `elf` modes), weakening synthetic `_RNvCs*_7___rustc*` and `__rust_alloc*`/`rust_begin_unwind` symbols via `rust-objcopy` so any number of Rust `staticlib` archives link alongside C++23 TUs and `libmind_posix.a` over one shared heap.
+  - Documented the upstream `rust-src` `-Z build-std=std` evaluation and the `650`/`264` readiness matrix in [ports/toolchain/README.md](../ports/toolchain/README.md), and added a check in `tests/ports_boundary_host.rs` enforcing that zero premature Ladybird paths exist in `ports/` or `docs/`.
+- **Verification (`MC-12.1`):**
+  - `tests/ports_boundary_host.rs` and `tests/posix_host.rs` (building and `check_elf.py`-verifying `posix_smoke`, `cxx23_smoke`, `mixed_ffi_smoke`, and `rust_std_smoke` across `x86_64` and `aarch64`): PASS.
+  - `tests/qemu_smoke.py --suites posix` running `psmoke`, `cxx23`, `mixffi` (`ports/posix/tests/mixed_ffi_smoke.cpp` + `ports/posix/tests/rust_ffi_guest`), and `rstd` (`ports/posix/tests/rust_std_smoke`): PASS on both `x86_64` (`OVMF.fd`) and `aarch64` (`AAVMF_CODE.fd`) with zero faults and full kernel heap reclamation.
+
+## Related
+
+[650](../issues/650-building-on-the-target.md), [650-DEV-0002](../issues/650-DEV-0002-rust-posix-layer-core.md), [650-DEV-0003](../issues/650-DEV-0003-cross-toolchain-and-std-target.md), [264](../issues/264-ladybird-on-mind-core-a-port-kept-outside-the-os.md), [requests-KRN.md](../issues/requests-KRN.md).
