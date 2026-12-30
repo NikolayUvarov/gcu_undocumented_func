@@ -53,23 +53,31 @@ fn a_drive_that_stays_busy_fails_at_the_deadline() {
 
 /// A drive that ends its first command `late` ns after it took it: DRQ then stays until its data are read, and a command
 /// written while the drive is busy or offers data is ignored, as QEMU's does (the standard leaves it undefined).
-struct Late { clock: Cell<u64>, late: Cell<u64>, ends: Cell<u64>, lba: Cell<u8>, asked: Cell<u8>, serving: Cell<bool>, resets: Cell<u32> }
+struct Late { clock: Cell<u64>, late: Cell<u64>, ends: Cell<u64>, lba: Cell<u8>, asked: Cell<u8>, command: Cell<u8>, serving: Cell<bool>, resets: Cell<u32> }
 
 impl Late {
-    fn status(&self) -> u8 { if !self.serving.get() { 0 } else if self.clock.get() < self.ends.get() { ide::BSY } else { ide::DRQ } }
+    fn new(late: u64) -> Self {
+        Late { clock: Cell::new(0), late: Cell::new(late), ends: Cell::new(0), lba: Cell::new(0), asked: Cell::new(0), command: Cell::new(0), serving: Cell::new(false), resets: Cell::new(0) }
+    }
+    fn status(&self) -> u8 { if !self.serving.get() { 0x40 } else if self.clock.get() < self.ends.get() { ide::BSY } else { ide::DRQ } }
 }
 
 impl ide::Bus for Late {
-    fn in8(&self, _port: u16) -> u8 { self.status() }
+    fn in8(&self, port: u16) -> u8 { if port == ide::LBA1 || port == ide::LBA2 { 0 } else { self.status() } }
     fn out8(&self, port: u16, value: u8) {
         match port {
             ide::LBA0 => self.asked.set(value),
-            ide::COMMAND if !self.serving.get() => { self.serving.set(true); self.lba.set(self.asked.get()); self.ends.set(self.clock.get() + self.late.replace(1_000)); }
+            ide::COMMAND if !self.serving.get() => { self.serving.set(true); self.command.set(value); self.lba.set(self.asked.get()); self.ends.set(self.clock.get() + self.late.replace(1_000)); }
             ide::CONTROL if value & ide::SRST != 0 => { self.serving.set(false); self.resets.set(self.resets.get() + 1); }
             _ => {}
         }
     }
-    fn read_words(&self, _port: u16, words: &mut [u16]) -> bool { words.fill(self.lba.get() as u16); self.serving.set(false); true }
+    fn read_words(&self, _port: u16, words: &mut [u16]) -> bool {
+        words.fill(self.lba.get() as u16);
+        if self.command.get() == 0xEC { words[60] = 1_000; }
+        self.serving.set(false);
+        true
+    }
     fn write_words(&self, _port: u16, _words: &[u16]) -> bool { self.serving.set(false); true }
     fn now_ns(&self) -> u64 { self.clock.set(self.clock.get() + 1_000); self.clock.get() }
     fn sleep(&self) { self.clock.set(self.clock.get() + 1_000_000); }
@@ -78,7 +86,7 @@ impl ide::Bus for Late {
 #[test]
 fn data_that_come_late_are_never_the_next_reads() {
     for late in [ide::COMMAND_NS + 1_000_000, ide::COMMAND_NS + 3_000_000_000, 60_000_000_000] {
-        let bus = Late { clock: Cell::new(0), late: Cell::new(late), ends: Cell::new(0), lba: Cell::new(0), asked: Cell::new(0), serving: Cell::new(false), resets: Cell::new(0) };
+        let bus = Late::new(late);
         let d = ide::Ide { bus, sectors: 1_000, identify: [0; 256] };
         let mut out = [0u8; 512];
         assert_eq!(d.read(7, 1, &mut out), Err(ide::Fault::Busy));
@@ -88,6 +96,23 @@ fn data_that_come_late_are_never_the_next_reads() {
         }
         assert_eq!(d.bus.resets.get(), 1, "a request that ends needs no reset");
     }
+}
+
+#[test]
+fn a_drive_left_in_the_middle_of_a_command_is_found() {
+    // A read of the last instance's, killed while the drive was at it, or once its data were there (000-DRV-0174).
+    for late in [60_000_000_000, 1] {
+        let bus = Late::new(late);
+        ide::Bus::out8(&bus, ide::LBA0, 7);
+        ide::Bus::out8(&bus, ide::COMMAND, 0x20);
+        let d = ide::Ide::probe(bus).expect("the drive");
+        assert_eq!((d.sectors, d.bus.resets.get()), (1_000, 1));
+        let mut out = [0u8; 512];
+        assert_eq!((d.read(9, 1, &mut out), out[0]), (Ok(()), 9));
+    }
+    // A drive at rest is asked without a reset.
+    let d = ide::Ide::probe(Late::new(1)).expect("the drive");
+    assert_eq!((d.sectors, d.bus.resets.get()), (1_000, 0));
 }
 
 #[test]

@@ -50,6 +50,17 @@ pub fn wait<B: Bus>(bus: &B, deadline_ns: u64, mut done: impl FnMut() -> bool) -
     }
 }
 
+/// A software reset, which ends whatever command the drive was at; one still busy after it is waited for again by the
+/// next command.
+fn reset<B: Bus>(bus: &B) {
+    for value in [NIEN | SRST, NIEN] {
+        bus.out8(CONTROL, value);
+        let start = bus.now_ns();
+        while bus.now_ns().saturating_sub(start) < RESET_HOLD_NS { bus.sleep(); }
+    }
+    wait(bus, COMMAND_NS, || bus.in8(COMMAND) & BSY == 0);
+}
+
 /// `identify`: the drive's IDENTIFY words, for what a flush sends (307-DRV-0055).
 pub struct Ide<B: Bus> { pub bus: B, pub sectors: u64, pub identify: [u16; 256] }
 
@@ -58,7 +69,10 @@ impl<B: Bus> Ide<B> {
     pub fn probe(bus: B) -> Option<Self> {
         bus.out8(CONTROL, NIEN);
         bus.out8(DRIVE, 0xA0);
-        if matches!(bus.in8(COMMAND), 0xFF | 0x00) { return None; } // a floating bus, or no drive
+        let status = bus.in8(COMMAND);
+        if matches!(status, 0xFF | 0x00) { return None; } // a floating bus, or no drive
+        // The last instance ended in the middle of a command: the drive would not take IDENTIFY (000-DRV-0174).
+        if status & (BSY | DRQ) != 0 { reset(&bus); }
         for port in [COUNT, LBA0, LBA1, LBA2] { bus.out8(port, 0); }
         bus.out8(COMMAND, 0xEC);
         if bus.in8(COMMAND) == 0 { return None; }
@@ -91,14 +105,7 @@ impl<B: Bus> Ide<B> {
     // A request that ended without its end: the drive may still offer its data, or take a command only once it has, and the
     // next command's data would be this one's (000-DRV-0174). A software reset ends it before another is sent.
     fn ended(&self, result: Result<(), Fault>) -> Result<(), Fault> {
-        if matches!(result, Err(Fault::Busy | Fault::NoData)) {
-            for value in [NIEN | SRST, NIEN] {
-                self.bus.out8(CONTROL, value);
-                let start = self.bus.now_ns();
-                while self.bus.now_ns().saturating_sub(start) < RESET_HOLD_NS { self.bus.sleep(); }
-            }
-            let _ = self.idle(COMMAND_NS); // one still busy is waited for again by the next command
-        }
+        if matches!(result, Err(Fault::Busy | Fault::NoData)) { reset(&self.bus); }
         result
     }
 

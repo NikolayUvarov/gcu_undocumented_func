@@ -34,6 +34,7 @@ A disk may answer a command after the driver has stopped waiting for it. The com
   - A controller that does not stop or start again is asked nothing more until the service starts again, and the log says so.
 - **`virtio_blk`:** the device is reset and its queue made anew after a request with no answer, with the same rule for a device that does not start again.
 - **`ata`:** after a request that ended without its end the channel gets a software reset (SRST, ATA/ATAPI-6 9.2) before the next command.
+- **`ata`, started again (2026-12-31):** a driver that was killed, or that failed, while the drive was in the middle of a command left it busy or offering data. The next instance sent IDENTIFY to it, took its answer for no drive (`[ATA] NO DISK ON PRIMARY CHANNEL`), and so did every one after it: the system had lost the disk it runs from until a reboot. A drive found so is now reset first. `nvme` and `virtio_blk` reset their device at every start and were not concerned.
 
 No interface, ABI or `init` change.
 
@@ -41,6 +42,7 @@ No interface, ABI or `init` change.
 
 - [x] **Host models:** `tests/nvme_queue_host.rs` (7 cases) and `tests/ata_ahci_waits_host.rs` (a drive that offers its data late, by 1 ms to 50 s past the deadline). With the identifier's comparison or the reset taken out, they fail.
 - [x] **QEMU, x86:** the `block` suite's `late_answer_check`: a read of each of the three disks held back for 14 s is answered failed, once, and the 64 reads done after it each hold the sectors asked for (`ata` 289 right in all, `virtio_blk` 299, `nvme` 476; none of another sector).
+- [x] **QEMU, x86, the driver killed in the middle of a command:** the `block` suite's `killed_in_a_command_check`: the system runs from the disk, whose requests are held back as the system's log is saved, and its driver is killed, three times; each time the disk is found again and a file on it read. `ata`, `nvme` and `virtio_blk` pass (2 CPUs, 2026-12-31); with the `ata` before this change the first kill already loses the disk. On the host, `a_drive_left_in_the_middle_of_a_command_is_found`.
 - [ ] The groups that use the three drivers, on both architectures, and all host tests.
 - [x] **A real controller:** the A733's SSD (HYV128X3(XT)) read by this `nvme` as before. Bench image AM, 2026-12-30 19:02 UTC, `nvme.elf` of 63fa0a717 in a bench image of ABI 57, nothing written: the first MiB's SHA-256 ac459828… and partition 3's 66f1b942… are what Ubuntu's `dd iflag=direct` read just before the boot. The three partitions' MiB took 34, 25 and 35 ms to read and hash; with the driver before this change, in three boots of the same day, 48 to 49, 90 to 115 and 39 to 62 ms. The board's ring: `AM-1.txt`, SHA-256 ab36e8e5…. A late answer of a real disk has not been seen and is not shown here.
 

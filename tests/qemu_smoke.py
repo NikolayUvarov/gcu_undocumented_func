@@ -14874,6 +14874,7 @@ def block_suite(args, block_elf):
           "it writes, flushes and reads back in the blank one, is refused past each window's end; the raw image holds the sectors; the file system is intact", flush=True)
     flush_check(args, block_elf)
     late_answer_check(args, block_elf)
+    killed_in_a_command_check(args)
 
 
 # QEMU's trace events that show a flush, and a write, reach an emulated device (307-DRV-0055): IDE and AHCI commands, the
@@ -15058,6 +15059,55 @@ def late_answer_check(args, block_elf, names=tuple(LATE_READS)):
             assert failed >= 1 and wrong == 0 and after == 64, (name, found, logs[name][-1500:])
     print(f"PASS: a late answer (000-DRV-0174): a read the host held back for {LATE_HELD} s was answered failed by {', '.join(names)}, and the 64 reads done after it "
           f"each held the sectors asked for (failed, right, of another sector, after the first failure: {found}; QEMU's devices)", flush=True)
+
+
+# Requests a second for a disk held slow: `ata` moves a sector a request, the others many.
+KILLED_IN_A_COMMAND = {"ata": ("ide0-hd0", 60, ""), "nvme": ("nvm", 3, ""), "virtio_blk": ("vboot", 3, ",if=none,id=vboot")}
+
+
+def killed_in_a_command_check(args):
+    """000-DRV-0174: a disk driver killed while its disk is in the middle of a command (the disk is held slow as the
+    system's log is saved to it) finds the disk again, three times: a file written before is read back. The disk is the one
+    the system was started from. AHCI is left out: QEMU 8.2.2 itself ends when its port is stopped in a held-back read."""
+    import copy
+    with tempfile.TemporaryDirectory(prefix="smoke-killed-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp))
+        # A second volume on the disk, which vfs_server keeps the system's log on.
+        log_start, log_sectors = image.stat().st_size // 512, 32 << 11
+        with image.open("r+b") as f:
+            f.truncate((log_start + log_sectors) * 512)
+            f.seek(462)
+            f.write(struct.pack("<B3sB3sII", 0, b"\xfe\xff\xff", 0x0E, b"\xfe\xff\xff", log_start, log_sectors))
+        subprocess.run(["mkfs.fat", "-F", "16", "-n", "MIND LOG", "--offset", str(log_start), "-h", str(log_start), str(image), str(log_sectors // 2)], check=True, capture_output=True)
+        for driver, (drive, rate, option) in KILLED_IN_A_COMMAND.items():
+            one = copy.copy(args)
+            one.disk = "nvme" if driver == "nvme" else "default"
+            vm = VM(one, image.relative_to(ROOT).as_posix(), raw=True, drive=option,
+                    extra=["-nic", "none", *(["-device", "virtio-blk-pci,drive=vboot,bootindex=0"] if option else [])])
+
+            def held(iops):
+                vm.qmp("block_set_io_throttle", device=drive, bps=0, bps_rd=0, bps_wr=0, iops=iops, iops_rd=0, iops_wr=0)
+            try:
+                require(vm.service_logs("vfs_server", "GOES TO LOG:"), "GOES TO LOG:")
+                require(vm.command("write log:kept.txt KEPT-ACROSS-THE-KILLS"), "WROTE")
+                require(vm.command("sync"), "OK")
+                for _ in range(3):  # init's budget for a service: 3 restarts in 60 s
+                    held(rate)
+                    require(vm.command("logger IN-A-COMMAND"), "LOGGED")
+                    time.sleep(2.5)  # the log is saved every 2 s in a boot's first two minutes
+                    require(vm.command(f"kill {vm.services()[driver]}", raw=True), "KILLED PID=")
+                    time.sleep(1)
+                    held(0)
+                    require(vm.service_logs("init", f"{driver} RESTARTED"), f"{driver} RESTARTED")
+                    for _ in range(20):  # vfs_server asks a drive that did not answer in time again after 10 s
+                        if "KEPT-ACROSS-THE-KILLS" in (read := vm.command("cat log:kept.txt", raw=True, timeout=30)):
+                            break
+                        time.sleep(1)
+                    assert "KEPT-ACROSS-THE-KILLS" in read, (driver, read, vm.service_logs(driver))
+            finally:
+                vm.close()
+                (Path(tempfile.gettempdir()) / f"mind-core-killed-{driver}-{args.cpus}cpu.log").write_text(vm.log)
+    print(f"PASS: {', '.join(KILLED_IN_A_COMMAND)} killed in the middle of a command, three times each: the disk the system runs from is found again and a file on it read (000-DRV-0174; QEMU's devices)", flush=True)
 
 
 def updater_suite(args, updater_elf):
