@@ -1,6 +1,6 @@
 # 551-DRV-0056 — The MacBook Pro's codec past its speakers: the headphone jack and the internal microphone (551's step 2)
 
-**Type:** driver · **Owner:** `DRV` · **Priority:** P2 · **Status:** in progress (2026-11-13) · **Blocked by:** — ([551-DRV-0010](551-DRV-0010-hda-controller-and-codecs.md)'s run on the MacBook Pro came on 2026-11-13) · **Main task:** [551](551-sound-on-pcs.md) · **Constitution:** MC-6.1, MC-12.1, MC-12.3
+**Type:** driver · **Owner:** `DRV` · **Priority:** P2 · **Status:** in progress (2026-12-30: the microphone gives a signal on the MacBook Pro; a voice into it and headphones in the jack left) · **Blocked by:** — ([551-DRV-0010](551-DRV-0010-hda-controller-and-codecs.md)'s run on the MacBook Pro came on 2026-11-13) · **Main task:** [551](551-sound-on-pcs.md) · **Constitution:** MC-6.1, MC-12.1, MC-12.3
 
 Numbered from the kernel track's request of 2026-10-09 in `requests-DRV.md` ("The MacBook Pro's speakers: more of 551's step 2 if the GPIO is not enough").
 
@@ -88,6 +88,13 @@ On the MacBook Pro, the maintainer's ears and the log:
   - the HD Audio specification 1.0a;
   - Linux 6.1's `patch_cirrus` (sources.debian.org): the Apple quirk table and its GPIO fixups, the GPIO data with headphones in or out, coefficient 4's DMIC bits, the coefficients' names. Facts only; no code is taken;
   - the Mac's dump above, and Launchpad question 274923's dump of another Mac's CS4206.
+
+**2026-12-30: the MacBook Pro's microphone gives a signal** (a bench release of `main`, slot B; the machine alone at night, nobody speaking).
+- `listen --vad 10`, which plays and keeps nothing: `0 UTTERANCES IN 10000 MS, NOISE FLOOR -75 DBFS`. The gateway: `CAPTURE STOPPED: 10005 MS OF SOUND, PEAK 50, 0 OVERFLOWS`.
+- So the path runs and is not digital silence. That it hears the room is not shown: a microphone's own noise would read the same. The criterion waits for a voice.
+- **There is gain left** if speech is too quiet: the pin's boost offers 30 dB, the ADC 12 dB above the 0 dB both are set to.
+- **The log called this `SILENT: THE MICROPHONE GIVES NOTHING`,** for any first second whose peak is under 64. It says that of a peak of 0 alone now, and `QUIET` below 64.
+- The jack was seen empty at start (`HEADPHONES OUT (PIN 0x9, SENSE 00000000)`). Headphones in it, and the ears, are left.
 
 ## Related
 

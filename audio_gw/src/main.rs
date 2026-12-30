@@ -16,6 +16,7 @@ use mind::mem::{self, Mapping};
 
 mod btsink;
 mod codec;
+mod dry;
 mod hda;
 mod levels;
 mod sunxi_codec;

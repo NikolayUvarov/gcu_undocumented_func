@@ -4,6 +4,7 @@
 // and the play position is read from LPIB, by the interrupt or by the gateway's polling.
 use mind::dev::Mmio;
 use mind::mem::Mapping;
+use crate::dry::Dry;
 use crate::levels::{self, Amp};
 use crate::codec::{self, Widget, MIXER, PIN, VENDOR, HEADPHONE, MICROPHONE};
 
@@ -39,7 +40,7 @@ pub struct Hda {
     regs: Mmio, ring: Mapping, physical: u64, codec: u32, afg: u8, rirb_read: usize, corb_entries: usize, rirb_entries: usize,
     out_sd: usize, in_sd: usize,
     // Playback: the next buffer to fill, the buffers queued and not yet played, the last position seen.
-    head: usize, queued: usize, played: usize, started: bool,
+    head: usize, queued: usize, played: usize, started: bool, dry: Dry,
     // Capture: the next buffer to read, buffers ready, the last position seen; whether it overflowed.
     capture: bool, tail: usize, ready: usize, captured: usize, lost: bool,
     pub interrupts: usize, pub has_input: bool, pub summary: [u8; SUMMARY], pub summary_len: usize,
@@ -84,7 +85,7 @@ impl Hda {
         if codecs == 0 { mind::println!("[AUDIO] HDA: NO CODEC"); return None; }
         mind::println!("[AUDIO] HDA: VERSION {}.{}, {} INPUT AND {} OUTPUT STREAMS, CODECS {:#06b}, 64-BIT {}", regs.read8(0x03), regs.read8(0x02), inputs, outputs, codecs, gcap & 1);
         let mut hda = Self { regs, ring, physical, codec: codecs.trailing_zeros(), afg: 1, rirb_read: 0, corb_entries: 256, rirb_entries: 256,
-            out_sd: 0x80 + inputs * 0x20, in_sd: 0x80, head: 0, queued: 0, played: 0, started: false,
+            out_sd: 0x80 + inputs * 0x20, in_sd: 0x80, head: 0, queued: 0, played: 0, started: false, dry: Dry::default(),
             capture: false, tail: 0, ready: 0, captured: 0, lost: false, interrupts: 0, has_input: inputs > 0, summary: [0; SUMMARY], summary_len: 0,
             out_amp: None, in_amp: None, boost_amp: None, out_factor: 1 << 15, in_factor: 1 << 15, jack: None, followers: [None; codec::SPEAKERS] };
         hda.ring.as_mut_slice()[CAPTURE_AT..DMA_BYTES].fill(0);
@@ -154,6 +155,7 @@ impl Hda {
         let waiting = self.regs.read16(RIRBWP) as usize & 0xFF;
         if waiting != self.rirb_read { self.rirb_read = waiting; self.regs.write8(RIRBSTS, 0x5); }
         let write = ((self.regs.read16(CORBWP) as usize & 0xFF) + 1) % self.corb_entries;
+        if write == self.regs.read16(CORBRP) as usize & 0xFF { return None; } // full: the controller reads no commands
         self.dma()[CORB_AT + write * 4..CORB_AT + write * 4 + 4].copy_from_slice(&command.to_le_bytes());
         self.regs.write16(CORBWP, write as u16);
         for spin in 0..300 {
@@ -461,6 +463,7 @@ impl Hda {
     fn update(&mut self) {
         if self.started {
             let now = self.regs.read32(self.out_sd + SD_LPIB) as usize / BUFFER_BYTES % BUFFERS;
+            let before = self.queued;
             while self.played != now {
                 let at = self.played * BUFFER_BYTES;
                 self.dma()[at..at + BUFFER_BYTES].fill(0);
@@ -468,6 +471,9 @@ impl Hda {
                 self.played = (self.played + 1) % BUFFERS;
             }
             if self.queued == 0 { self.head = (now + 1) % BUFFERS; }
+            if let Some(told) = self.dry.played(mind::time::uptime_ms() as u64, before - self.queued, self.queued) {
+                mind::println!("[AUDIO] HDA: PLAYED {} MS, THE RING RAN DRY {} TIMES (THE LONGEST {} MS)", told.buffers as usize * BUFFER_BYTES / (mind::abi::AUDIO_RATE * 4 / 1000), told.gaps, told.longest_ms);
+            }
         }
         if self.capture {
             let now = self.regs.read32(self.in_sd + SD_LPIB) as usize / BUFFER_BYTES % CAPTURE_BUFFERS;
@@ -487,6 +493,7 @@ impl Hda {
         let factor = self.out_factor;
         levels::scale_bytes(&mut self.ring.as_mut_slice()[at..at + bytes], factor);
         self.dma()[at + bytes..at + BUFFER_BYTES].fill(0);
+        self.dry.queued(mind::time::uptime_ms() as u64);
         self.head = (self.head + 1) % BUFFERS; self.queued += 1;
         if !self.started { self.played = 0; self.run(self.out_sd, true); self.started = true; }
     }
@@ -519,7 +526,7 @@ impl Hda {
         self.run(self.out_sd, false);
         self.dma()[..CAPTURE_AT].fill(0);
         self.program(self.out_sd, OUT_LIST, BUFFERS, OUT_TAG, 0);
-        self.head = 0; self.queued = 0; self.played = 0; self.started = false;
+        self.head = 0; self.queued = 0; self.played = 0; self.started = false; self.dry = Dry::default();
     }
     pub fn record_start(&mut self) -> bool {
         if !self.has_input { return false; }

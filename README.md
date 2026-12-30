@@ -308,14 +308,14 @@ What the last four lines add:
 - **`-device virtio-tablet-pci`:** a VirtIO tablet. It tells the system where the host's pointer is (`virtio_input`, issue 161), so the system's pointer follows it exactly and reaches every edge of the screen; QEMU does not have to capture the pointer. Without it the PS/2 mouse reports only movement: the two pointers drift apart, and the host's leaves the window before the system's reaches the edge.
 
 On Linux, `./03_run_qemu.sh` does the same with the VM settings of the other launchers: it uses `OVMF.fd` next to the script or, without it, the distribution's split `OVMF_CODE`/`OVMF_VARS` firmware as pflash (with a private copy of the variables); extra arguments go to QEMU (for example `-display none`). It adds the sound card, the network card, a VirtIO tablet and RDRAND as above:
-- **Sound:** the backend is the first of PipeWire, PulseAudio, ALSA (with `/dev/snd`) and SDL (in a desktop session) that starts on this host. Without any, it starts without sound and says so. `MIND_AUDIO=<driver>` picks the backend, `MIND_AUDIO=none` leaves the card out.
+- **Sound:** the backend is the first of PipeWire, PulseAudio, ALSA (with `/dev/snd`) and SDL (in a desktop session) that starts on this host. Without any, it starts without sound and says so. `MIND_AUDIO=<driver>` picks the backend, `MIND_AUDIO=none` leaves the card out. The card is an AC97; `MIND_AUDIO_HW=hda` makes it Intel HD Audio.
 - **Network:** `MIND_NET=none` leaves the network card out.
 - **Pointer:** a VirtIO tablet (`virtio-tablet-pci`), an absolute device: QEMU does not grab the pointer, which moves freely in and out of the window. `MIND_POINTER=ps2` leaves only the PS/2 mouse, which QEMU grabs on a click (Ctrl+Alt+G releases it); under Wayland, WSLg or Windows that grab may not hold the pointer in the window.
 - **CPU:** `MIND_CPU=<model>` replaces the CPU model.
 - **RAM:** `MIND_MEMORY=<size>` sets it (QEMU `-m`, default `512M`; for example `MIND_MEMORY=6G`). The system uses all of it, above 4 GiB too (issue 171).
 - **Speech models:** `MIND_MODELS_DISK=<image>` attaches a model disk made by `scripts/models.py disk` as a read-only VirtIO disk; the system shows it as `models:` (issue 251, x86 for now).
 
-On Windows, use `03_run_qemu_windows.bat` or `03_run_qemu_windows_msys2.bat`; both enable the UART console with `-serial stdio`, initialize the RTC with the host's local time using `-rtc base=localtime`, and add the AC97 sound card (through DirectSound), the VirtIO network card, the VirtIO tablet and RDRAND. `set MIND_MEMORY=6G` before them gives the machine more RAM (default `512M`).
+On Windows, use `03_run_qemu_windows.bat` or `03_run_qemu_windows_msys2.bat`; both enable the UART console with `-serial stdio`, initialize the RTC with the host's local time using `-rtc base=localtime`, and add the AC97 sound card (through DirectSound; `set MIND_AUDIO_HW=hda` makes it Intel HD Audio), the VirtIO network card, the VirtIO tablet and RDRAND. `set MIND_MEMORY=6G` before them gives the machine more RAM (default `512M`).
 
 From WSL with Windows interop enabled, build and launch Windows QEMU directly:
 
@@ -329,7 +329,7 @@ It locates `OVMF.fd` and `usb_root/` beside the script and converts their paths
 with `wslpath`, so it can be invoked from any directory. To use another Windows
 installation, set `QEMU=/mnt/d/path/to/qemu-system-x86_64.exe`. Any script
 arguments are passed through to QEMU. Sound goes through Windows (DirectSound);
-`MIND_AUDIO`, `MIND_NET`, `MIND_POINTER`, `MIND_CPU` and `MIND_MEMORY` work as with `03_run_qemu.sh`.
+`MIND_AUDIO`, `MIND_AUDIO_HW`, `MIND_NET`, `MIND_POINTER`, `MIND_CPU` and `MIND_MEMORY` work as with `03_run_qemu.sh`.
 
 ### aarch64 (QEMU `virt`, issues 201–204)
 
