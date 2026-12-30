@@ -1,6 +1,6 @@
 # 205-DRV-0166 — A second program reads a camera that another has open
 
-**Type:** driver, interface · **Owner:** `DRV` · **Priority:** P2 · **Status:** in work (2026-12-30) · **Blocked by:** — · **Roadmap:** H / 205 · **Constitution:** MC-11.4, MC-12.1, MC-12.3, MC-12.4
+**Type:** driver, interface · **Owner:** `DRV` · **Priority:** P2 · **Status:** in work (2026-12-30: made and tested in QEMU; a real camera with two readers is open) · **Blocked by:** — · **Roadmap:** H / 205 · **Constitution:** MC-11.4, MC-12.1, MC-12.3, MC-12.4
 
 **Asked by:** APP, 2026-12-16, for step 3 of [205-APP-0195](205-APP-0195-the-native-recorders-integration-checks.md) (formerly a section of [requests-DRV.md](requests-DRV.md))
 
@@ -24,11 +24,18 @@ Whoever may follow holds the gateway's client already, which the shell lends for
 
 ## Acceptance criteria
 
-- [ ] Host tests: the bound, who may follow what, the same frames for all readers and none twice, a dropped Motion JPEG frame never shown.
-- [ ] QEMU x86, the `cameras` suite: beside an owner of 25 s one follower reads and stops; three follow until the owner closes and are told; a fourth is refused; the owner keeps its rate.
-- [ ] The same suite's earlier checks pass unchanged: a second `open` is still `busy`.
-- [ ] The aarch64 build.
+- [x] Host tests: the bound, who may follow what, the same frames for all readers and none twice, a dropped Motion JPEG frame never shown.
+- [x] QEMU x86, the `cameras` suite: beside an owner of 25 s one follower reads and stops; three follow until the owner closes and are told; a fourth is refused; the owner keeps its rate.
+- [x] The same suite's earlier checks pass unchanged: a second `open` is still `busy`.
+- [x] The aarch64 build.
 - [ ] A USB camera on a real machine with two readers (MOB's check on the A733, or the Ryzen).
+
+## Evidence, 2026-12-30 (1f5495794)
+
+- **Host tests:** `video_gw` 16 passed; the new requests are in `idl_fuzz_host`'s list, 3 passed.
+- **QEMU x86-64, 4 CPUs, `cameras`:** passed with no builds beside it. A program followed the first's stream for 4 s (40 frames), three more until it closed, a fourth was refused, and the owner was given 251 frames of 251. Three runs before it failed while builds ran on the same machine: a prompt that came late after `run … &`, 33 frames where 34 were asked, and 24 of 25.
+- **aarch64:** built.
+- **The A733, the same day** (image V, ring SHA-256 `bb8bd33a142745feec4ba3a0ef24682511d994d8ca5d8d977d2c22e07cb3e5b0`): the gateway took a follower of a real camera's owner and told it when the owner closed (`1 FOLLOWING IT TOLD`). The camera gave no frame at that size ([205-DRV-0167](https://github.com/NikolayUvarov/gcu_undocumented_func/blob/claude/205-DRV-0167-a-high-speed-cameras-wide-packets/issues/205-DRV-0167-a-high-speed-cameras-wide-packets.md)), so frames for two readers of a real camera are still to be shown.
 
 ## What it does not do
 
