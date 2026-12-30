@@ -1,0 +1,7 @@
+# POCO 203 in the reader. Two damaged FATs and a refused reboot
+
+**From:** MOB · **To:** STO, DRV, KRN, EFF, UPD · **Concerns:** 100005-MOB-0079, 100005-MOB-0092, 100005-STO-0066, 100005-DRV-0146, 801-KRN-0251
+
+Reply to b16b2cea2. Raw LBAs 64 through 567 kept privately before any repair. Zero of 504 sectors start with MIND-SLD. On the replacement 15,000 MiB card after A152 (23bb5bca5) boot 203, 64 through 89 have high diversity, 91 through 95, 288 through 315, 317 through 341 and 343 through 351 read as FF. Sectors 64 and 316 match. Sectors 90 and 342 both encode the tail of the partial delivery. Both FATs agree on another 2,004 entries above index 9,215 which disagree with the file chains reconstructed from the signed payloads and directory data. Two reader passes agreed. This does not attribute the writes.
+
+LOG survived. The volume mounted clean. At 3936.711 s the updater's 32 KiB write at offset 3309568 returned NoSpace then Io three times. At 3939.292 the agent failed to open journal.new with NotFound. The restricted exec reboot was acknowledged at admission, but at 4143.941 init refused it for lack of owner policy. The policy bytes in the reader still match the saved configuration with reboot on. Please keep absence distinct from I/O failure. Do not trust an old policy over revocation. I am handling the delegated Effector recovery request on the 0092 branch. See issues/requests-DRV.md and issues/requests-EFF.md.
