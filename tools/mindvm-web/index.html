@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>MindVM Web Runner — Portable .mapp v1 Capability Sandbox (RFC 002)</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div>
+      <h1>MindVM Web Runner <span class="badge">.mapp v1 · RFC 002 §5.2</span></h1>
+      <p class="subtitle">Zero-dependency capability-sandboxed WebAssembly 1.0 (`app-fp` v1.1 + `MIND-CKP` v4 CAR checkpoints)</p>
+    </div>
+  </header>
+
+  <main class="grid">
+    <section class="panel">
+      <h2>1. Package &amp; Capability Consent (`MC-3.1`)</h2>
+      <div class="field-row">
+        <label class="file-btn">
+          Load <code>.mapp</code> Package
+          <input type="file" id="mappInput" accept=".mapp,application/octet-stream" />
+        </label>
+        <label class="file-btn secondary">
+          Import <code>.car</code> State
+          <input type="file" id="carInput" accept=".car,application/octet-stream" />
+        </label>
+      </div>
+
+      <div id="manifestBox" class="meta-box">No `.mapp` loaded yet. Select a `.mapp` v1 binary to inspect its `ArtifactCID` and `Needs` before granting capabilities.</div>
+
+      <h3>Explicit LaunchPlan Grants (Default-Deny)</h3>
+      <div class="grants">
+        <label><input type="checkbox" id="grantConsole" checked /> <code>console</code> (`mind:console@1.0`)</label>
+        <label><input type="checkbox" id="grantUi" checked /> <code>ui</code> (`mind:ui@1.0` HTML5 `&lt;canvas&gt;`)</label>
+        <label><input type="checkbox" id="grantStore" checked /> <code>store</code> (`MIND-CKP` v4 + `IndexedDB`/CAR)</label>
+        <label><input type="checkbox" id="grantDocsRo" checked /> <code>docs:ro</code> (Virtual Read-Only Mount)</label>
+        <label><input type="checkbox" id="grantOutRw" checked /> <code>out:rw</code> (Virtual Read-Write Mount)</label>
+      </div>
+
+      <div class="limits-row">
+        <label>Fuel ceiling: <input type="number" id="fuelInput" value="5000000" min="100" step="10000" /></label>
+        <label>Max memory pages: <input type="number" id="pagesInput" value="32" min="1" max="1024" /></label>
+      </div>
+
+      <div class="field-col">
+        <label for="docsFiles">Virtual <code>docs:ro</code> file (<code>guide.txt</code>):</label>
+        <textarea id="docsContent" rows="2">PORTABLE-BYTECODE-V1</textarea>
+      </div>
+
+      <div class="actions">
+        <button id="runBtn" disabled>Verify &amp; Run Turn</button>
+        <button id="exportCarBtn" class="secondary" disabled>Export <code>.car</code> v1 Checkpoint</button>
+        <button id="exportPpmBtn" class="secondary" disabled>Export <code>P6</code> PPM</button>
+      </div>
+    </section>
+
+    <section class="panel">
+      <h2>2. `mind:ui@1.0` Framebuffer &amp; Turn Output</h2>
+      <div class="canvas-wrap">
+        <canvas id="uiCanvas" width="320" height="192"></canvas>
+      </div>
+      <div id="statusBar" class="status-bar">Idle</div>
+
+      <h3>Console &amp; Virtual `out:rw` Files</h3>
+      <pre id="consoleLog" class="log-box"></pre>
+    </section>
+  </main>
+
+  <script type="module">
+    import {
+      MemBlockStore,
+      MemFsBackend,
+      defaultLaunchPlan,
+      executeMappPackage,
+      exportCheckpointCar,
+      hexFromBytes,
+      importCheckpointCar,
+      parseAndVerifyMapp,
+      sha256,
+      validateAndInstrumentWasm,
+    } from "./mindvm.js";
+
+    const mappInput = document.getElementById("mappInput");
+    const carInput = document.getElementById("carInput");
+    const manifestBox = document.getElementById("manifestBox");
+    const runBtn = document.getElementById("runBtn");
+    const exportCarBtn = document.getElementById("exportCarBtn");
+    const exportPpmBtn = document.getElementById("exportPpmBtn");
+    const uiCanvas = document.getElementById("uiCanvas");
+    const statusBar = document.getElementById("statusBar");
+    const consoleLog = document.getElementById("consoleLog");
+
+    let currentMappBytes = null;
+    let liveStore = new MemBlockStore();
+    let liveFs = new MemFsBackend(2);
+    let lastWindow = null;
+    const STORE_NAME = "browser_state";
+
+    function downloadBlob(bytes, filename) {
+      const blob = new Blob([bytes], { type: "application/octet-stream" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      a.click();
+      URL.revokeObjectURL(url);
+    }
+
+    mappInput.addEventListener("change", async (ev) => {
+      const file = ev.target.files[0];
+      if (!file) return;
+      try {
+        currentMappBytes = new Uint8Array(await file.arrayBuffer());
+        const pkg = parseAndVerifyMapp(currentMappBytes);
+        const entry = pkg.components.find((c) => c.name === pkg.manifest.entryComponent);
+        const inst = validateAndInstrumentWasm(entry.wasmBytes, pkg.manifest.maxMemoryPages);
+        const needsTxt = pkg.manifest.requiredNeeds.length
+          ? pkg.manifest.requiredNeeds.map((n) => `${n.binding} (${n.interface}@${n.major}, ${n.mode})`).join(", ")
+          : "none";
+        const schemaTxt = pkg.manifest.stateSchema
+          ? `v${pkg.manifest.stateSchema.version} (${pkg.manifest.stateSchema.schemaId.slice(0, 22)}...)`
+          : "stateless";
+        manifestBox.textContent =
+          `App: ${pkg.manifest.appId} v${pkg.manifest.version} — "${pkg.manifest.title}"\n` +
+          `Profile: ${inst.profile} | Max Pages: ${pkg.manifest.maxMemoryPages} | Fuel: ${pkg.manifest.fuelLimit}\n` +
+          `State Schema: ${schemaTxt}\n` +
+          `Requested Needs (zero authority until granted): ${needsTxt}\n` +
+          `ArtifactCID: ${hexFromBytes(pkg.provenance.artifactCid)}`;
+        runBtn.disabled = false;
+        statusBar.textContent = `Verified ${file.name} (${currentMappBytes.length} bytes)`;
+      } catch (e) {
+        currentMappBytes = null;
+        runBtn.disabled = true;
+        manifestBox.textContent = `Refused: ${e.message}`;
+        statusBar.textContent = "Verification refused";
+      }
+    });
+
+    carInput.addEventListener("change", async (ev) => {
+      const file = ev.target.files[0];
+      if (!file) return;
+      try {
+        const carBytes = new Uint8Array(await file.arrayBuffer());
+        liveStore = new MemBlockStore();
+        const summary = importCheckpointCar(liveStore, carBytes, STORE_NAME);
+        statusBar.textContent = `Imported CAR checkpoint (version=${summary.version}, blocks=${summary.blocks}, ${summary.bytes} bytes)`;
+        exportCarBtn.disabled = false;
+      } catch (e) {
+        statusBar.textContent = `CAR import refused: ${e.message}`;
+      }
+    });
+
+    runBtn.addEventListener("click", async () => {
+      if (!currentMappBytes) return;
+      try {
+        const plan = defaultLaunchPlan();
+        plan.allowConsole = document.getElementById("grantConsole").checked;
+        plan.allowUi = document.getElementById("grantUi").checked;
+        plan.limits.fuelLimit = BigInt(document.getElementById("fuelInput").value || "5000000");
+        plan.limits.maxMemoryPages = Number(document.getElementById("pagesInput").value || "32");
+
+        const mounts = [];
+        liveFs = new MemFsBackend(2);
+        if (document.getElementById("grantDocsRo").checked) {
+          const idx = mounts.length;
+          mounts.push({ alias: "docs", mode: "ReadOnly" });
+          liveFs.insertFile(idx, "guide.txt", document.getElementById("docsContent").value + "\n");
+        }
+        let outIdx = -1;
+        if (document.getElementById("grantOutRw").checked) {
+          outIdx = mounts.length;
+          mounts.push({ alias: "out", mode: "ReadWrite" });
+        }
+        plan.mounts = mounts;
+        if (document.getElementById("grantStore").checked) {
+          plan.storeName = STORE_NAME;
+        }
+
+        const res = await executeMappPackage(currentMappBytes, {
+          plan,
+          fsBackend: liveFs,
+          store: plan.storeName ? liveStore : null,
+        });
+
+        let logTxt = new TextDecoder().decode(res.consoleOutput);
+        if (outIdx >= 0 && liveFs.dirs[outIdx]) {
+          for (const [fname, fbytes] of liveFs.dirs[outIdx].entries()) {
+            logTxt += `\n[out/${fname}] ${new TextDecoder().decode(fbytes)}`;
+          }
+        }
+        consoleLog.textContent = logTxt.trim() || "(no console output)";
+
+        if (res.windows.length > 0) {
+          lastWindow = res.windows[0];
+          lastWindow.renderToHtmlCanvas(uiCanvas);
+          exportPpmBtn.disabled = false;
+          const ppmHash = hexFromBytes(sha256(lastWindow.toPpm())).slice(0, 16);
+          statusBar.textContent =
+            `EXIT=${res.exitCode} | STEPS=${res.stepsExecuted} | FUEL=${res.fuelUsed} | EPOCH=${res.committedEpoch ?? "NONE"} | PPM_SHA256=${ppmHash}...`;
+        } else {
+          statusBar.textContent =
+            `EXIT=${res.exitCode} | STEPS=${res.stepsExecuted} | FUEL=${res.fuelUsed} | EPOCH=${res.committedEpoch ?? "NONE"}`;
+        }
+        if (res.committedEpoch !== null) exportCarBtn.disabled = false;
+      } catch (e) {
+        statusBar.textContent = `Execution refused/trapped: ${e.message}`;
+      }
+    });
+
+    exportCarBtn.addEventListener("click", () => {
+      try {
+        const car = exportCheckpointCar(liveStore, STORE_NAME);
+        downloadBlob(car, "mindvm_state.car");
+      } catch (e) {
+        statusBar.textContent = `CAR export failed: ${e.message}`;
+      }
+    });
+
+    exportPpmBtn.addEventListener("click", () => {
+      if (!lastWindow) return;
+      downloadBlob(lastWindow.toPpm(), "mindvm_frame.ppm");
+    });
+  </script>
+</body>
+</html>

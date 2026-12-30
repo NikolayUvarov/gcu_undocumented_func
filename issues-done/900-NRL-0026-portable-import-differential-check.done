@@ -23,7 +23,7 @@ APP accepted NRL's format/lifetime clarifications, implemented nnpkg/nnd/nn.wit,
 ## Related
 
 - [900-NRL-0017](../issues/900-NRL-0017-native-runtime-and-nnd-integration.md), [900](../issues/900-neural-representation-lab.md).
-- [262-APP-0112](262-APP-0112-nnd-and-nn-wit-stage-0.done), [262-KRN-0178](../issues/262-KRN-0178-nnd-as-a-boot-service.md).
+- [262-APP-0112](262-APP-0112-nnd-and-nn-wit-stage-0.done), [262-KRN-0178](262-KRN-0178-nnd-as-a-boot-service.done).
 - [0025](../issues-done/900-NRL-0025-native-conformance-and-app-handoff.done), [native handoff](../nrl/specs/native-conformance-v0.md).
 
 ## Progress (2026-10-30)

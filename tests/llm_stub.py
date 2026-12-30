@@ -375,6 +375,129 @@ def _script_agent_anthropic(body, model):
             f"Reconcile check: outcome_unknown_present={present}",
         )
 
+    if "[AGENT_MINDAPP_PLAN]" in user_task:
+        plan_src = (
+            'app "agent.qemu.plan" version 1\n'
+            'import "helper.ma"\n'
+            'require console\n'
+            'require files "in" ro\n'
+            'fn main(caps: AppCaps) -> i32 {\n'
+            '    let inp = std::fs::open_ro(caps, "in");\n'
+            '    let mut buf: [u8; 32] = [0; 32];\n'
+            '    let n = std::fs::read(inp, "hello.txt", buf);\n'
+            '    return scale_bytes(n);\n'
+            '}\n'
+        )
+        rw_src = (
+            'app "agent.qemu.plan.rw" version 1\n'
+            'require files "out" rw\n'
+            'fn main(caps: AppCaps) -> i32 { return 0; }\n'
+        )
+        if step == 0:
+            return _anthropic_tool_frames(
+                model,
+                "msg_map_1",
+                [
+                    ("toolu_map1", "run_mindapp", {"source": plan_src, "read_dir": "."}),
+                    ("toolu_map2", "run_mindapp", {"source": rw_src, "write_dir": "out"}),
+                ],
+            )
+        results = _last_tool_results(turn_msgs)
+        dry_ok = (
+            len(results) == 2
+            and not results[0].get("is_error")
+            and "plan dry-run ok" in results[0].get("content", "")
+            and "without executing runtime I/O (plan mode)" in results[0].get("content", "")
+        )
+        w_ref = (
+            len(results) == 2
+            and bool(results[1].get("is_error"))
+            and "plan mode" in results[1].get("content", "")
+        )
+        return _anthropic_text_frames(
+            model,
+            "msg_map_2",
+            f"MindApp plan check: dry_run_ok={dry_ok} write_refused={w_ref}",
+        )
+
+    if "[AGENT_MINDAPP_SYNTH]" in user_task:
+        synth_src = (
+            'app "agent.qemu.synth" version 1\n'
+            'import "helper.ma"\n'
+            'require console\n'
+            'require files "in" ro\n'
+            'require files "out" rw\n'
+            'fn main(caps: AppCaps) -> i32 {\n'
+            '    let z: f64 = 0.0;\n'
+            '    if std::math::f64_bits(z / z) != 0x7ff8000000000000i64 { return -61; }\n'
+            '    let inp = std::fs::open_ro(caps, "in");\n'
+            '    if std::fs::try_write_ro(inp, "tamper.txt", b"no") != -4 { return -62; }\n'
+            '    let mut buf: [u8; 64] = [0; 64];\n'
+            '    if std::fs::read(inp, "../escaped.txt", buf) != -5 { return -63; }\n'
+            '    let n = std::fs::read(inp, "hello.txt", buf);\n'
+            '    if n <= 0 { return -64; }\n'
+            '    let sc = scale_bytes(n);\n'
+            '    let line = std::fmt::concat3(\n'
+            '        std::fmt::concat("MA_SYNTH_OK BYTES=", std::fmt::i32_to_str(n)),\n'
+            '        " SCALE=",\n'
+            '        std::fmt::i32_to_str(sc)\n'
+            '    );\n'
+            '    let out = std::fs::open_rw(caps, "out");\n'
+            '    std::fs::write_str(out, "ma_report.txt", std::fmt::concat(line, "\\n"));\n'
+            '    std::console::log(caps, line);\n'
+            '    return sc;\n'
+            '}\n'
+        )
+        net_src = (
+            'app "agent.qemu.net" version 1\n'
+            'require net\n'
+            'fn main(caps: AppCaps) -> i32 {\n'
+            '    let c = std::net::connect(caps, "10.0.2.2", 443);\n'
+            '    return 0;\n'
+            '}\n'
+        )
+        bomb_src = (
+            'app "agent.qemu.bomb" version 1\n'
+            'fn main(caps: AppCaps) -> i32 {\n'
+            '    let mut k: i32 = 1;\n'
+            '    while k > 0 {\n'
+            '        k += 1;\n'
+            '        if k > 1000000 { k = 1; }\n'
+            '    }\n'
+            '    return k;\n'
+            '}\n'
+        )
+        if step == 0:
+            return _anthropic_tool_frames(
+                model,
+                "msg_mas_1",
+                [
+                    ("toolu_mas1", "run_mindapp", {"source": synth_src, "read_dir": ".", "write_dir": "out"}),
+                    ("toolu_mas2", "run_mindapp", {"source": synth_src, "write_dir": "../escaped_dir"}),
+                    ("toolu_mas3", "run_mindapp", {"source": net_src}),
+                    ("toolu_mas4", "run_mindapp", {"source": bomb_src, "fuel_limit": 2000}),
+                ],
+            )
+        results = _last_tool_results(turn_msgs)
+        synth_ok = (
+            len(results) == 4
+            and not results[0].get("is_error")
+            and "MA_SYNTH_OK BYTES=18 SCALE=54" in results[0].get("content", "")
+            and "audit_refusals=2" in results[0].get("content", "")
+        )
+        esc_ok = len(results) == 4 and bool(results[1].get("is_error")) and ".." in results[1].get("content", "")
+        net_ok = len(results) == 4 and bool(results[2].get("is_error")) and "MC-3.1" in results[2].get("content", "")
+        bomb_ok = (
+            len(results) == 4
+            and bool(results[3].get("is_error"))
+            and "fuel exhausted (MC-5.1)" in results[3].get("content", "")
+        )
+        return _anthropic_text_frames(
+            model,
+            "msg_mas_2",
+            f"MindApp synth check: synth_ok={synth_ok} escape_blocked={esc_ok} net_blocked={net_ok} bomb_trapped={bomb_ok}",
+        )
+
     return None
 
 

@@ -6,7 +6,7 @@ use alloc::collections::BTreeMap;
 use alloc::vec;
 use alloc::vec::Vec;
 use crate::inflate::{self, Input};
-use crate::sha1::{self, git_hash, ObjectId, ObjectKind, DIGEST};
+use crate::sha1::{self, git_hash_checked, CollisionInfo, ObjectId, ObjectKind, DIGEST};
 
 /// Default safety bounds so an untrusted packfile cannot exhaust memory or stack.
 #[derive(Clone, Copy, Debug)]
@@ -54,6 +54,7 @@ pub enum Error {
     DeltaResultSize { expected: usize, actual: usize },
     DeltaDepthExceeded(usize),
     DeltaCycle,
+    Sha1Collision(CollisionInfo),
 }
 
 /// One resolved Git object extracted from a packfile.
@@ -135,7 +136,7 @@ pub fn unpack(
         return Err(Error::TooManyObjects { count: count_u32, max: limits.max_objects });
     }
     let body_end = pack.len() - DIGEST;
-    let computed_trailer = sha1::digest(&pack[..body_end]);
+    let computed_trailer = sha1::digest_checked(&pack[..body_end]).map_err(Error::Sha1Collision)?;
     if computed_trailer != pack[body_end..] {
         return Err(Error::TrailerChecksum);
     }
@@ -250,7 +251,7 @@ pub fn unpack(
     for idx in 0..count {
         let maybe_step = match entries[idx].kind {
             RawKind::Base(obj_kind) => {
-                let oid = git_hash(obj_kind, &entries[idx].payload);
+                let oid = git_hash_checked(obj_kind, &entries[idx].payload).map_err(Error::Sha1Collision)?;
                 Some((obj_kind, oid, 0usize, None))
             }
             RawKind::OfsDelta { base_idx } => {
@@ -267,7 +268,7 @@ pub fn unpack(
                             total: total_bytes.saturating_add(reconstructed.len()),
                             max: limits.max_total_bytes,
                         })?;
-                    let oid = git_hash(base_kind, &reconstructed);
+                    let oid = git_hash_checked(base_kind, &reconstructed).map_err(Error::Sha1Collision)?;
                     Some((base_kind, oid, depth, Some(reconstructed)))
                 } else {
                     None
@@ -347,7 +348,7 @@ pub fn unpack(
                         total: total_bytes.saturating_add(reconstructed.len()),
                         max: limits.max_total_bytes,
                     })?;
-                let oid = git_hash(obj_kind, &reconstructed);
+                let oid = git_hash_checked(obj_kind, &reconstructed).map_err(Error::Sha1Collision)?;
                 entries[idx].payload = reconstructed;
                 entries[idx].resolved = Some((obj_kind, oid, depth));
                 oid_to_idx.entry(oid).or_insert(idx);

@@ -64,9 +64,13 @@ fn package_helper_program_identity() {
     assert_eq!(id("data/bpkg/helper.elf").as_deref(), Some("helper"));
     assert_eq!(id("data/apps/ladybird/RequestServer.elf").as_deref(), Some("ladybird/requestserver"));
     assert_eq!(id("data/apps/ladybird/12/RequestServer.elf").as_deref(), Some("ladybird/requestserver"));
+    assert_eq!(id("apps:ladybird/ladybird.elf").as_deref(), Some("ladybird/ladybird"));
+    assert_eq!(id("apps:ladybird/RequestServer.elf").as_deref(), Some("ladybird/requestserver"));
+    assert_eq!(id("apps:ladybird/1/RequestServer.elf").as_deref(), Some("ladybird/requestserver"));
     assert_eq!(id("data/apps/bpkg/helper").as_deref(), Some("bpkg/helper"));
     assert_eq!(id("data/apps/bpkg/1/other").as_deref(), Some("bpkg/other"));
     for invalid in ["", "abcdefghijklmnopq", "data/apps/", "data/apps/bpkg", "data/apps/bpkg/", "data/apps/-bad/helper",
+                    "apps:", "apps:bpkg", "apps:bpkg/", "apps:-bad/helper", "apps:UPPER/helper", "apps:bpkg/..",
                     "data/apps/UPPER/helper", "data/apps/bpkg/..", "data/apps/bpkg/1/..", "data/apps/bpkg//helper",
                     "data/apps/bpkg/.elf", &format!("data/apps/{}/m", "x".repeat(52))] {
         assert_eq!(id(invalid), None, "{invalid}");
