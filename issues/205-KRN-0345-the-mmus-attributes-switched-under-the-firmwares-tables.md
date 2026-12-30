@@ -1,6 +1,6 @@
 # 205-KRN-0345 — aarch64: the MMU's MAIR and TCR switched while the firmware's tables are live
 
-**Type:** `kernel/src/arch/aarch64/mmu.rs` · **Owner:** `KRN` · **Priority:** P2 · **Status:** open (2026-12-10) · **Blocked by:** — · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-12.1, MC-12.3
+**Type:** `kernel/src/arch/aarch64/mmu.rs` · **Owner:** `KRN` · **Priority:** P2 · **Status:** in progress (2026-12-30) · **Blocked by:** — · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-12.1, MC-12.3
 
 ## Problem
 
@@ -21,6 +21,24 @@ A review point from MOB (`requests-PRT.md` on its branch, 2026-12-10), for [205-
 - [ ] The aarch64 QEMU suites pass (AAVMF, U-Boot, EL1 and EL2 entry).
 - [ ] A host or QEMU check that fails when the order regresses, if one can be made without hardware. If not, the review's reasoning is recorded here.
 - [ ] On the A733 (with MOB), `MIND>` again with the change, recorded with the build ID.
+
+## Progress — 2026-12-30
+
+On `claude/205-KRN-0345-the-mmu-off-while-its-attributes-change`, in `mmu::enable`:
+
+- **The order:** the code's lines written back to memory; every exception masked; translation off; MAIR, TCR and TTBR0; the TLB's entries for EL1 dropped; translation on; the exceptions as they were. Before, MAIR and TCR changed first, and TTBR0 only in the call after.
+- **Why translation goes off.** The alternative is one MAIR valid for both sets of tables. The firmware's indices are its own: the A733's MAIR is `0xffbb4400`, so its index 1 is non-cacheable where ours is write-back. No single value serves both.
+- **Why nothing breaks while it is off:**
+  - the kernel runs at its physical address, so the next instruction is where it was;
+  - between the two writes of SCTLR there is no load, store or call, so no data goes past the cache;
+  - instructions are then fetched without translation, from memory or a cache below it, so the lines that hold them are cleaned first.
+- **The ways in:**
+  - at EL1 with the firmware's MMU on (AAVMF on `virt`, the A733): the case this is for;
+  - at EL2 (`to_el1`), or at EL1 with the MMU off (the Android front end): `to_el1` already runs on tables of our own with the same MAIR and TCR, and `mmu::enable` then only changes to the full map;
+  - the other CPUs start with the MMU off and set all three before they turn it on (`ap_boot`).
+- **No check that fails when the order regresses.** QEMU has no caches and takes the attributes of an entry when it walks it, so the old order passes there too. The reasoning above is what stands for it.
+- **The kernel's size** is unchanged, 10 178 lines.
+- **Booted to `[INIT] READY`** in QEMU 8.2.2 (TCG, AAVMF, 1 CPU, this session's container), the whole image built from the branch: entered at EL1 on `max` and `cortex-a53` with a GICv3, at EL2 on `max` with a GICv3 and on `cortex-a72` with a GICv2. The suites are to run.
 
 ## Related
 
