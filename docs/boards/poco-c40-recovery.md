@@ -75,3 +75,27 @@ Neither the emulator nor the FAT fixture establishes a successful
 recovery on physical media. Retain the original boot ring, the first
 error, the same boot's restoration line and the next successful command
 before claiming a live recovery. Do not remove a mounted card to trigger it.
+
+## A152 recovery failures on 2026-12-30
+
+The [USB result](poco-c40-usb-relay.md#journal-failure-on-a152-2026-12-30)
+was still RECOVERY/Io at 14:33 Tashkent. Boot 203 persisted at 14:48.
+There is no evidence that the card is gone or that a new slot booted.
+
+On LEG9 a local extension of tests/effector_trial_journal_host.rs at
+23bb5bca5 injected a failed old read, a truncated temporary file and
+a truncated promoted file after OpenNew Io. All returned the same Io.
+When the fault was cleared, only the first case tried to recover
+again. The others returned false with no further file accesses. The
+19-case test log SHA-256 was
+`5f90a879080fa0f33c4a9050fe7e94a3bd4f88f1fcfcee8b1d5e2aa638e6608b`.
+These are different possible explanations for one reported symptom.
+
+The diagnostic follow-up separates ReadOld, ReadNew, CheckNew,
+ReadFinal and CheckFinal. Read failures report missing or I/O failure.
+A successful read with different bytes reports Conflict. A mismatch
+in the temporary file precedes removal of the old history. A mismatch
+after promotion has no such guarantee. Neither permits new actions.
+Only the original recoverable open and an exact history on the same
+VFS may resume. Acknowledging a delayed reboot indicates admission.
+Confirm the next boot independently.
