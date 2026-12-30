@@ -21213,7 +21213,8 @@ def usbpolls_suite(args):
     """000-DRV-0177: a keyboard whose polled endpoint failed, though it is still plugged in, types again without a replug:
     usb_hid gives the interface back and claims it anew, and usb_host polls the endpoint again. usb_host is built to take
     each new endpoint for failed after its fourth report, once (QEMU loses no packet of its own). The same keyboard model on
-    QEMU's xHCI, EHCI and OHCI in turn: two keys before the failure and two after it arrive, each once and in order."""
+    QEMU's xHCI, EHCI and OHCI in turn: two keys before the failure and two after it arrive, each once and in order. Then a
+    hub on xHCI, whose own endpoint fails the same way: every keyboard plugged into it after that is still found."""
     if not args.usb_poll_elf:
         print("SKIP: usbpolls: usb_host's lose-a-poll build is not built (scripts/x86_fixtures.sh)", flush=True)
         return
@@ -21247,10 +21248,21 @@ def usbpolls_suite(args):
                 assert again == ["1"], (bus, host)
                 vm.qmp("device_del", id="lost")
                 require(vm.service_logs("usb_hid", "DEVICE GONE"), "[USB_HID] DEVICE GONE")
+            vm.qmp("device_add", driver="usb-hub", bus="xhci.0", port="2", id="hub")
+            host = vm.service_logs("usb_host", " HUB")
+            for plugged in range(1, 5):
+                vm.qmp("device_add", driver="usb-kbd", bus="xhci.0", port="2.1", id="behind")
+                log = vm.service_logs("usb_hid", "LOCK LIGHTS")
+                assert "[USB_HID] 0627:0001 KEYBOARD" in log, (plugged, log, host + vm.service_logs("usb_host"))
+                vm.qmp("device_del", id="behind")
+                require(vm.service_logs("usb_hid", "DEVICE GONE"), "[USB_HID] DEVICE GONE")
+                host += vm.service_logs("usb_host")
+            assert re.search(r"\[USB\] 0409:55AA ON PORT \d+ \(FULL SPEED\) HUB", host), host
+            assert len(re.findall(r"POLLED AGAIN FOR ITS NEXT OWNER AFTER COMPLETION 4 \(ITS TOGGLE KEPT\), 1 TIMES SO FAR", host)) == 1, host
         finally:
             vm.close()
     print("PASS: usbpolls: on QEMU's xHCI, EHCI and OHCI a keyboard whose polled endpoint was taken for failed was given back, claimed and polled again, "
-          "with every key once and in order (000-DRV-0177)", flush=True)
+          "with every key once and in order; a hub on xHCI whose own endpoint failed still told of every keyboard plugged into it (000-DRV-0177)", flush=True)
 
 
 def listen_suite(vm, starts):

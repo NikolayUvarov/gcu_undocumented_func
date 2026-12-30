@@ -419,7 +419,10 @@ impl Controller {
             let mut pending = device.pending;
             if device.status == 0 { pending = 0xFFFE; }
             else if let Some(armed) = self.xhci.armed(device.slot, device.status) {
-                let _ = self.xhci.take_reports(armed, |report| { for (i, &byte) in report.iter().take(2).enumerate() { pending |= (byte as u16) << (8 * i); } });
+                let taken = self.xhci.take_reports(armed, |report| { for (i, &byte) in report.iter().take(2).enumerate() { pending |= (byte as u16) << (8 * i); } });
+                // Its endpoint failed: polled again here, for a hub has no owner to claim it anew, and every port asked for
+                // what was not told meanwhile. It was deaf to every plug from then on (000-DRV-0177).
+                if taken.is_err() { self.revive(hub, device.slot, 0x80 | device.status >> 1); pending = 0xFFFE; }
             }
             if let Some(d) = self.devices[hub].as_mut() { d.pending = 0; }
             for port in (1..=device.hub_ports).filter(|&p| pending & 1 << p != 0) {

@@ -911,7 +911,8 @@ impl Xhci {
     // A completed interrupt transfer: its report goes to the queue (the oldest is dropped when full) and the ring gets
     // a transfer in its place; an error stops the endpoint (the device went away or stalled it).
     fn report(&mut self, index: usize, pointer: u64, status: u32) {
-        let Some(interrupt) = self.interrupts[index].as_mut() else { return };
+        // A failed endpoint is halted and brings nothing more; the usbpolls suite's failure, which halts none, must not either.
+        let Some(interrupt) = self.interrupts[index].as_mut().filter(|i| !i.failed) else { return };
         interrupt.in_flight = interrupt.in_flight.saturating_sub(1);
         let code = status >> 24;
         // The first report and a failure are logged: a keyboard that sends nothing shows which (211-DRV-0003).
