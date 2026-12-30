@@ -10,7 +10,7 @@ use mind::ipc::Endpoint;
 use mind::sys::Error;
 
 // How long the shell waits for `nnd`'s answer to a retirement, in ms: it asks again later rather than hold its loop.
-const WAIT_MS: u32 = 50;
+const WAIT_MS: u32 = 200;
 
 /// Whether the machine runs `nnd`: `init` gave the shell its client (262-KRN-0178).
 pub fn present() -> bool { mind::dev::cap_info(SLOT_NN).0 != 0 }
