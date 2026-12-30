@@ -1,6 +1,6 @@
 # 100005-MOB-0099 — Shut the POCO C40 down cleanly on low charge
 
-**Type:** phone power · **Owner:** MOB · **Priority:** P1 · **Status:** in progress · **Blocked by:** paired loader and handset checks · **Roadmap:** H / 100002, 100005 · **Constitution:** MC-3.1, MC-3.3, MC-3.8, MC-12.1, MC-12.3
+**Type:** phone power · **Owner:** MOB · **Priority:** P1 · **Status:** B154 supervisor running, low threshold untested (2026-12-30 UTC) · **Blocked by:** [KRN-0459](100005-KRN-0459-a-phone-turned-off-on-low-charge.md), [APP](requests-APP.md#poco-c40-low-charge) and controlled handset checks · **Roadmap:** H / 100002, 100005 · **Constitution:** MC-3.1, MC-3.3, MC-3.8, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -39,7 +39,7 @@ The [host decision and tests](../docs/boards/poco-c40-gauge.md#low-charge-on-the
 are on `43cc8f56a`. Eight new decision cases and 35 reader, controller
 and discovery checks passed. The KRN, PRT, UPD and APP requests were
 announced in `14703ed3e` on internal-dev-messages. That first model did not run on the phone.
-Installed A152 and fallback B151 have no automatic low-charge shutdown.
+A152 and fallback B151 had no automatic low-charge shutdown.
 
 ## Runtime candidate, 2026-12-30
 
@@ -69,6 +69,11 @@ The [paired SD56 candidate](../docs/boards/poco-c40-gauge.md#a152-and-the-sd56-m
 contains the reader, supervisor and shutdown request. The KRN and
 UPD decision in 75e319fd2 permits an interrupted inactive slot, subject
 to write settlement. This differs from the original plan above. Keep
-the write safety criterion open until reviewed and measured. The
-paired loader, live source, cancellation and shutdown still need a
-handset check. Do not drain the cell for the test.
+the write safety criterion open until reviewed and measured. Cancellation and shutdown still need a handset check. Do not drain the cell for the test.
+
+## B154 handset, 2026-12-30 UTC
+
+The reader and supervisor started with the paired loader. The connected
+phone was above the threshold. Verify warnings, cancellation, the final
+sample and coordination with update writes before claiming shutdown.
+See [boots 207 and 208](../docs/boards/poco-c40-gauge.md#b154-live-charge-2026-12-30-utc).

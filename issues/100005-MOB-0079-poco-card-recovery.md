@@ -1,6 +1,6 @@
 # 100005-MOB-0079 — Find when the POCO C40 boot volume loses its FAT16 chains
 
-**Type:** hardware investigation · **Owner:** MOB · **Priority:** P1 · **Status:** Busy card at timeout, revised driver paired, hardware check pending (2026-12-30 UTC) · **Blocked by:** first-write trace, second-card comparison, DRV-0176 handset run and [UPD](requests-UPD.md#poco-write-retry-interval-and-vfs-quiet-time-mob-2026-12-30) review · **Roadmap:** H / 100005 · **Constitution:** MC-12.1, MC-12.2, MC-12.3
+**Type:** hardware investigation · **Owner:** MOB · **Priority:** P1 · **Status:** A155 confirmed over USB and restarted, full write by A155 pending (2026-12-30 UTC) · **Blocked by:** first-write trace, second-card comparison, full staging under DRV-0176, cold start and [UPD](requests-UPD.md#poco-write-retry-interval-and-vfs-quiet-time-mob-2026-12-30) review · **Roadmap:** H / 100005 · **Constitution:** MC-12.1, MC-12.2, MC-12.3
 
 ## Problem
 
@@ -169,6 +169,17 @@ waits longer and asks how many sectors the card reports. Keep this
 issue open until the native run and a check after the next cold boot.
 Distinguish the driver installing the next slot from the one in that
 slot. B154 uses the shorter deadline.
+
+## Boots 207 to 210, 2026-12-30 UTC
+
+[Handset results](../docs/boards/poco-c40-cmd25.md#a155-on-the-poco-2026-12-30-utc).
+B154 confirmed and subsequently installed A155 through Effector over
+USB. A155 verified B154, retained the two latest releases and booted
+again on a separate Effector reboot. Both health checks passed. The
+old block store damage counts persist. No long write or journal failure
+was observed with the new driver during these checks. Repeat full slot
+staging under DRV-0176 and check after a cold power cycle. Keep recovery
+after a real storage fault separate from a successful normal boot.
 
 ## Related
 

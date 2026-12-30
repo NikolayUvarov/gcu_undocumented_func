@@ -65,6 +65,39 @@ paired loader deployed with B151 supplies no such handoff.
 The agreed handoff now leaves both clocks enabled and requires the
 empty property `mind,clock-ready` on the enabled node. Init grants
 only the bus page. The shared top_crg page stays out of the reader.
+The reader supplies the partial sample agreed with PRT. Do not display
+the boot percentage in wm.
+
+## B154 live charge, 2026-12-30 UTC
+
+POCO C40 frost BOE, SD56 test build `2cf355a25f`, same microSD and
+slot B on both boots. USB was connected through a hub. The paired
+loader on boot 208 supplies the I2C6 clock handoff. Updating only the
+slot left both processes without a device on boot 207.
+
+| Boot | Observation | Effector ring SHA-256 |
+|---|---|---|
+| 207 | At 2.679 and 2.680 s init reported NO DEVICE for battery and battery#1. | `252f46bd57fd6d19751326b52b32060f4a81dadbd638a0c12a8dfbf15e62caae` |
+| 208 | init started the reader and supervisor. At 0.591 s SH366101 gave 82%, 4216 mV. Supply was Unknown at 0.595 s and External at 3.597 s, PON_RT 0x810 Some(4). | `179f2fe99386c25907260157957817d24d52213b9790271f4a2a99d6a487e50c` |
+
+After verifying the phone and its active firmware slot, the bench
+wrote the 331776-byte paired loader to `boot_a` with FASTBOOT. Its
+SHA-256 is `b64a0ba3b966f379e0f17ea855e98695f09968d3947e72405ebc24b8718bc021`.
+The Android boot partition and the MIND slot on microSD have separate
+namespaces. A camera frame of boot 208 shows the percentage in the
+desktop status area (local JPEG SHA-256
+`04330025581b7156390e9ab8333077b66a4aed1d55b5acb6320598093cf2a3f3`).
+The USB health check completed. The observation covers one orientation.
+External supply alone does not establish charging current or direction.
+
+The paired policy in `battery/src/phone.rs` and
+`jr510_gauge/src/low_charge.rs` differs from the initial host model
+below. Detected external power cancels the countdown. Unknown supply
+does not by itself cancel it when fresh low readings continue. The
+supervisor requests a shutdown from init. Neither boot exercised a
+low threshold, a cable change during countdown, or shutdown during
+an update. Those checks require a controlled test threshold and a
+separate run.
 
 ## Host checks, 2026-12-29
 
@@ -345,3 +378,12 @@ transitions, cancellation and a subsequent clean mount.
 A refused or ambiguous PMIC prepare must never cause an automatic
 retry or reboot. See [MOB-0099](../../issues/100005-MOB-0099-poco-low-charge.md)
 and [KRN-0408](../../issues/100005-KRN-0408-the-pocos-fuel-gauge-in-init.md).
+
+The host model cannot exclude writes or prepare the PMIC itself.
+[MOB-0099](../../issues/100005-MOB-0099-poco-low-charge.md) needs
+separate evidence for supply transitions, update coordination and a
+visible warning. Require explicit liveness
+on every sample, including loss of the reader, and check again while
+holding the write exclusion. Use a controlled elevated threshold for
+hardware tests. A rejected or ambiguous PMIC prepare must never cause
+an automatic retry or reboot.

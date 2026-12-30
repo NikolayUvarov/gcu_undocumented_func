@@ -1,6 +1,6 @@
 # 100005-KRN-0408 — The POCO C40's fuel gauge in `init`
 
-**Type:** init (aarch64) · **Owner:** `KRN`; MOB makes it, delegated (2026-12-16) · **Priority:** P2 · **Status:** runtime candidate, handset checks pending · **Blocked by:** paired loader deployment · **Roadmap:** H / 100005 · **Constitution:** MC-3.1, MC-3.3, MC-12.1, MC-12.3
+**Type:** init (aarch64) · **Owner:** `KRN`; MOB makes it, delegated (2026-12-16) · **Priority:** P2 · **Status:** B154 reader and supervisor started on the phone (2026-12-30 UTC) · **Blocked by:** integration gate and power transition checks · **Roadmap:** H / 100005 · **Constitution:** MC-3.1, MC-3.3, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -60,3 +60,9 @@ four-CPU AArch64 suites passed. The complete gate is outstanding.
 The loader, reader, narrow supply grant and battery 1.1 clients follow
 the agreement in 75e319fd2. The clock witness is mandatory. The A152
 observation and remaining checks are in [the board notes](../docs/boards/poco-c40-gauge.md#a152-and-the-live-reader-candidate).
+
+## B154 handset, 2026-12-30 UTC
+
+With the same slot and a new loader the two services started. The
+reader returned 82% and 4216 mV. Supply changed from Unknown to External.
+See [boots 207 and 208](../docs/boards/poco-c40-gauge.md#b154-live-charge-2026-12-30-utc).
