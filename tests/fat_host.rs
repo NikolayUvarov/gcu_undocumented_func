@@ -959,3 +959,118 @@ fn a_clean_volume_a_read_only_device_and_our_own_change_are_not_left_dirty() {
     v.create(&root, "d.txt", false, STAMP).unwrap();
     assert!(!v.left_dirty(), "our own change, not a last writer's");
 }
+
+// 000-KRN-0456: the power lost after each sector that reaches the medium, during changes as programs make them. The
+// volume that is left holds nothing a write could spread, so its mount check never holds it, and the files the change
+// did not touch are whole. `lines`: the cache writes out everything it holds, in LBA order, once it holds that many.
+struct Recorded { medium: Vec<u8>, pending: BTreeMap<u32, [u8; SECTOR]>, lines: usize, log: Vec<(u32, [u8; SECTOR])> }
+impl Recorded {
+    fn new(medium: Vec<u8>, lines: usize) -> Self { Self { medium, pending: BTreeMap::new(), lines, log: Vec::new() } }
+    fn out(&mut self) {
+        for (lba, sector) in std::mem::take(&mut self.pending) {
+            self.medium[lba as usize * SECTOR..(lba as usize + 1) * SECTOR].copy_from_slice(&sector);
+            self.log.push((lba, sector));
+        }
+    }
+}
+impl Sectors for Recorded {
+    fn read(&mut self, lba: u32, out: &mut [u8; SECTOR]) -> bool {
+        match self.pending.get(&lba) { Some(s) => out.copy_from_slice(s), None => out.copy_from_slice(&self.medium[lba as usize * SECTOR..(lba as usize + 1) * SECTOR]) }
+        true
+    }
+    fn write(&mut self, lba: u32, data: &[u8; SECTOR]) -> bool {
+        if self.pending.len() >= self.lines { self.out(); }
+        self.pending.insert(lba, *data);
+        true
+    }
+    fn flush(&mut self) -> bool { self.out(); true }
+    fn sectors(&self) -> u64 { (self.medium.len() / SECTOR) as u64 }
+    fn writable(&self) -> bool { true }
+}
+
+// A medium as the power loss left it: writable, but a mount check writes nothing.
+struct Left<'a>(&'a [u8]);
+impl Sectors for Left<'_> {
+    fn read(&mut self, lba: u32, out: &mut [u8; SECTOR]) -> bool {
+        match self.0.get(lba as usize * SECTOR..(lba as usize + 1) * SECTOR) { Some(s) => { out.copy_from_slice(s); true } None => false }
+    }
+    fn write(&mut self, _: u32, _: &[u8; SECTOR]) -> bool { panic!("a check wrote") }
+    fn flush(&mut self) -> bool { panic!("a check flushed") }
+    fn sectors(&self) -> u64 { (self.0.len() / SECTOR) as u64 }
+    fn writable(&self) -> bool { true }
+}
+
+fn power_cut_change(v: &mut Volume<Recorded>, kind: &str) -> fat::Result<()> {
+    let root = v.root();
+    let dir = v.lookup(&root, "dir")?;
+    for i in 0..3 {
+        let name = format!("old{}.dat", i);
+        for at in [root, dir] {
+            match kind {
+                "write" => { let mut n = v.create(&at, &format!("new{}.dat", i), false, STAMP)?; v.write(&mut n, 0, &content(3, 90 << 10), STAMP)?; }
+                "append" => for _ in 0..3 { let mut n = v.lookup(&at, &name)?; let end = n.size; v.write(&mut n, end, &content(3, 70 << 10), STAMP)?; },
+                "remove" => v.remove(&at, &name)?,
+                "rewrite" => { let mut n = v.lookup(&at, &name)?; v.truncate(&mut n, 0, STAMP)?; v.write(&mut n, 0, &content(4, 30 << 10), STAMP)?; }
+                "shorten" => { let mut n = v.lookup(&at, &name)?; v.truncate(&mut n, 5000, STAMP)?; }
+                "replace" => { v.remove(&at, &name)?; let mut n = v.create(&at, &name, false, STAMP)?; v.write(&mut n, 0, &content(4, 30 << 10), STAMP)?; }
+                "directories" => { let d = v.create(&at, &format!("a new directory {}", i), true, STAMP)?; v.create(&d, "in it", true, STAMP)?; }
+                _ => for k in if at.entry.is_some() { 0..12 } else { 0..0 } { v.create(&dir, &format!("a long name that fills the directory {} {}", i, k), false, STAMP)?; },
+            }
+            v.flush()?;
+        }
+    }
+    Ok(())
+}
+
+fn power_cuts(empty: Vec<u8>, lines: usize, what: &str) {
+    let start = |data: Vec<u8>| Volume::mount(Recorded::new(data, lines)).ok().unwrap();
+    // The free clusters hold old directory entries: what a directory's new cluster shows until it is cleared.
+    let base = {
+        let mut v = start(empty);
+        let root = v.root();
+        let dir = v.create(&root, "dir", true, STAMP).unwrap();
+        for at in [root, dir] {
+            for i in 0..3 { let mut n = v.create(&at, &format!("old{}.dat", i), false, STAMP).unwrap(); v.write(&mut n, 0, &content(1, 50 << 10), STAMP).unwrap(); }
+            let mut n = v.create(&at, "kept.dat", false, STAMP).unwrap(); v.write(&mut n, 0, &content(2, 20 << 10), STAMP).unwrap();
+        }
+        let names: Vec<u8> = (0..8192u32).flat_map(|i| { let mut e = [0u8; 32]; e[..11].copy_from_slice(format!("OLD{:05}TXT", i).as_bytes()); e[11] = 0x20; e[26..28].copy_from_slice(&(2 + i as u16).to_le_bytes()); e }).collect();
+        let mut n = v.create(&root, "names", false, STAMP).unwrap(); v.write(&mut n, 0, &names, STAMP).unwrap();
+        v.flush().unwrap();
+        v.remove(&root, "names").unwrap();
+        v.flush().unwrap();
+        v.disk.medium
+    };
+    for kind in ["write", "append", "remove", "rewrite", "shorten", "replace", "directories", "names"] {
+        let mut v = start(base.clone());
+        power_cut_change(&mut v, kind).unwrap();
+        assert!(Volume::mount(Left(&v.disk.medium)).ok().unwrap().check().unwrap().clean());
+        let (log, mut medium) = (v.disk.log, base.clone());
+        let mut held = 0;
+        for (cut, (lba, sector)) in log.iter().enumerate() {
+            medium[*lba as usize * SECTOR..(*lba as usize + 1) * SECTOR].copy_from_slice(sector);
+            let mut left = Volume::mount(Left(&medium)).ok().unwrap();
+            let report = left.check_at_mount().unwrap();
+            if report.spreads() || left.held() { held += 1; if held == 1 { println!("{}, {} lines, {}: power lost after {} of {} sectors: {:?}", what, lines, kind, cut + 1, log.len(), report); } continue; }
+            for path in ["kept.dat", "dir/kept.dat"] {
+                let node = left.lookup(&left.root(), path).unwrap();
+                let mut back = vec![0u8; node.size as usize];
+                assert!(left.read(&node, 0, &mut back) == Ok(20 << 10) && back == content(2, 20 << 10), "{}: {} at {}", kind, path, cut);
+            }
+        }
+        assert_eq!(held, 0, "{}, {} lines, {}: cuts that hold the volume, of {}", what, lines, kind, log.len());
+    }
+}
+
+#[test]
+fn a_power_loss_during_a_change_never_holds_the_volume() {
+    for lines in [1, 3, 64] { power_cuts(formatted(4400), lines, "FAT16"); }
+}
+
+#[test]
+fn a_power_loss_during_a_change_never_holds_a_fat32_volume() {
+    if !tools() { return; }
+    let path = temp("cuts32");
+    let image = mkfs(&path, 32, 40);
+    std::fs::remove_dir_all(path.parent().unwrap()).ok();
+    power_cuts(image.data, 64, "FAT32");
+}
