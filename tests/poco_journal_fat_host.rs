@@ -281,7 +281,7 @@ fn cached_open(fault: Fault, slow: bool, swapped: bool, acknowledged: bool) {
         }
         t.slow = slow;
     }
-    assert_eq!(gate.rewrite(&mut card, &s), Err(Error::Replace(trial_journal::Step::OpenNew, fat::Error::Io)));
+    assert_eq!(gate.rewrite(&mut card, &s), Err(Error::Replace(trial_journal::Step::OpenNew, fs::Error::Io)));
     assert_eq!(s.stored(store, false), Err(session::Error::Journal));
     assert!(!gate.writable());
     if acknowledged {
@@ -366,7 +366,7 @@ fn cached_journal_waits_for_the_original_parent_and_history() {
         card.v.rename(&root, "effector", &root, "saved").unwrap();
         card.v.flush().unwrap();
         trace.borrow_mut().writes.clear();
-        assert_eq!(gate.rewrite(&mut card, &s), Err(Error::Replace(trial_journal::Step::OpenNew, fat::Error::NotFound)));
+        assert_eq!(gate.rewrite(&mut card, &s), Err(Error::Replace(trial_journal::Step::OpenNew, fs::Error::NotFound)));
         assert_eq!(s.stored(store, false), Err(session::Error::Journal));
         if acknowledged {
             let ack = s.next_ack(Time { monotonic_ms: 2, unix_seconds: Some(101) }).unwrap().unwrap();
