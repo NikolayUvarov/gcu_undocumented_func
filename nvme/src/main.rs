@@ -42,7 +42,8 @@ fn wait(mut done: impl FnMut() -> bool) -> bool {
 }
 
 impl Nvme {
-    fn probe(tag: Tag, mode: Mode) -> Option<Self> {
+    // `pci`: the device's index where init lent its registers alone (205-DRV-0163).
+    fn probe(tag: Tag, mode: Mode, pci: Option<usize>) -> Option<Self> {
         let writes = mode.writes();
         if cap_info(SLOT_DEV0).0 != CAP_KIND_MMIO { return None; }
         let (regs, mut dma) = (Mmio::map(SLOT_DEV0).ok()?, Dma::map(SLOT_MEM).ok()?);
@@ -53,7 +54,15 @@ impl Nvme {
         let timeout_ms = (cap >> 24 & 0xFF) as usize * 500; // CAP.TO, in 500 ms units
         // Disable, set the admin queues, enable with 4 KiB pages and the standard entry sizes.
         regs.write32(CC, 0);
-        if !wait_ms(timeout_ms, || regs.read32(CSTS) & 1 == 0) { return None; }
+        if !wait_ms(timeout_ms, || regs.read32(CSTS) & 1 == 0) {
+            mind::println!("{} THE CONTROLLER DID NOT STOP WITHIN {} MS (CC.EN 0, CSTS {:#010x}){}: NO DISK SERVED", tag, timeout_ms, regs.read32(CSTS), if pci.is_some() { ", SO IT IS NOT LET MASTER" } else { "" });
+            return None;
+        }
+        // Only now may it master: it holds no queue of the driver that ended (205-KRN-0449).
+        if let Some((index, Err(why))) = pci.map(|index| (index, mind::platform::resume(index))) {
+            mind::println!("{} THE CONTROLLER STOPPED, BUT THE KERNEL DID NOT LET PCI DEVICE {} MASTER ({:?}): NO DISK SERVED", tag, index, why);
+            return None;
+        }
         regs.write32(AQA, (ENTRIES as u32 - 1) << 16 | (ENTRIES as u32 - 1));
         regs.write64(ASQ, dma.physical(ADMIN_SQ)); regs.write64(ACQ, dma.physical(ADMIN_CQ));
         regs.write32(CC, 1 | 6 << 16 | 4 << 20); // EN, IOSQES 64 bytes, IOCQES 16 bytes
@@ -305,7 +314,10 @@ fn main(_info: &'static BootInfo) {
         Some(n) if !writes => mind::println!("{} INSTANCE {}: THE DISK IS READ-ONLY AT THE TESTING STAGE (213-DRV-0060): ONLY IDENTIFY, THE I/O QUEUES' CREATION AND READS REACH ITS CONTROLLER; EVERY WRITE AND FLUSH IS REFUSED", tag, n),
         Some(_) => {}
     }
-    let mut disk = Nvme::probe(tag, mode);
+    let mut disk = match guard::pci(args) {
+        Ok(pci) => Nvme::probe(tag, mode, pci),
+        Err(()) => { mind::println!("{} THE ARGUMENT {:?} HAS NO ONE PCI INDEX: THE CONTROLLER IS NOT TOUCHED", tag, args); None }
+    };
     match &disk {
         Some(d) => mind::println!("{} NAMESPACE 1: {} SECTORS{}{}", tag, d.sectors, match d.cache { Cache::Absent => "", Cache::Off => ", WRITE CACHE OFF", Cache::On => ", WRITE CACHE" },
                                   if writes { "" } else { ", READ-ONLY" }),

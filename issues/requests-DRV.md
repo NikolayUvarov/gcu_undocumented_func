@@ -39,21 +39,9 @@ The drivers track numbers its own tasks (`NNN-DRV-MMMM`), so requests from other
   - the A733's primary NVMe read-only (MOB's, for 205-PRT-0023 and 205-MOB-0023; init's side KRN's 205-KRN-0350): [205-DRV-0137](205-DRV-0137-nvme-read-only-by-inits-word.md). The word is `read-only` (`read-only` or `0 read-only`): the first instance stays the first and keeps `nvme#1`'s allow-list.
 - **2026-12-30:**
   - a card's status after a write (STO's, for 100005-STO-0066): [100005-DRV-0162](100005-DRV-0162-a-cards-status-after-a-write.md).
+  - `nvme` disabling its controller before it is let master (KRN's, 2026-12-25, for 205-KRN-0449): [205-DRV-0163](205-DRV-0163-nvme-stops-its-controller-before-it-masters.md), made by DRV; init's part stays KRN's.
 
 ## Requests
-
-### `nvme` disables its controller before it is let master (KRN's, 2026-12-25)
-
-**For:** [205-KRN-0449](205-KRN-0449-an-nvme-restart-on-the-a733-keeps-the-ssd.md) · **Priority:** P2 · **Roadmap:** H / 205 · **Constitution:** MC-6.3, MC-3.5
-
-On the A733 the SSD is lost when `nvme` starts again: the controller is still enabled, and the kernel does not let such a one master. The issue has the shape and why. Asked of `nvme`:
-
-- A last word `pci=<index>` in its arguments, after today's (none, `read-only`, or the instance). Without it, nothing changes.
-- With it: after CC.EN = 0 and CSTS.RDY = 0, and before AQA, ASQ and ACQ are written, `mind::platform::resume(index)`. An error there is said in the log, and the driver serves no disk.
-- When RDY does not clear within CAP.TO, one line that says so. Today the log has only `NO USABLE NAMESPACE`, as for every other failed start.
-- `guard::instance` and `guard::mode` leave the new word aside: today an argument they do not know makes the disk read-only.
-
-It works with today's init, where the device masters already, so it may land before init's part. If DRV would rather have KRN make both in one change, a word in `KRN/` is enough.
 
 ### A733 NPU driver boundary (MOB's, 2026-12-09)
 
