@@ -116,7 +116,7 @@ fn counting(content: String, (shown, others): (&[Shown], usize), named: &str, ma
     if document.things.contains(&Thing::Count(Count::Page)) { let otherwise = ends::numbered(&content[all.main.clone()], named); if otherwise > 0 { beside.push(("other numbers of pages, or other digits for them".into(), otherwise)); } }
     let kept = document.things.iter().filter(|thing| matches!(thing, Thing::Kept(kept) if kept.what != CHANGE && kept.file.contains("<text:change"))).count();
     if kept > 0 { beside.push(("changes in contents, pictures and other things that are kept as they are".into(), kept)); }
-    if odd > 0 { beside.push(("paragraphs with lines around them or shading".into(), odd)); }
+    if odd > 0 { beside.push(("paragraphs with looks that are not shown".into(), odd)); }
     (document.source.format, document.source.beside, document.source.text) = (Format::Odt, beside, content);
     document.source.dressed = true;
     Ok(document)

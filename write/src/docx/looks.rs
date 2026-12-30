@@ -1,11 +1,13 @@
 //! How the styles of a `.docx` file make paragraphs look, and a style with something else said in it (258-APP-0356).
+use super::cells;
 use super::styles::{inside, on};
-use super::writing::{drop, joined, put, told, Said, PARAGRAPH, WORDS};
+use super::writing::{around, drop, joined, put, told, Said, PARAGRAPH, WORDS};
 use crate::doc::Align;
 use crate::office::looks::{letters, Own, Put, Puts};
 use crate::office::xml::{attributes, children, escaped, first, past, text, value, Attributes};
 use crate::stops::{Lead, Side, Stop, AT, MOST};
 use crate::styles::{Font, Line, Says};
+use crate::walls::{Ground, Stroke, Walls, PLAIN};
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -57,6 +59,50 @@ pub fn tenths(n: f32) -> i16 { let n = n.clamp(-200_000.0, 180_000.0) as i32 * 2
 pub fn typeface(tag: &Tag) -> Option<String> { said(tag, "asciiTheme").or(said(tag, "hAnsiTheme")).map(|theme| format!("+{theme}")).or_else(|| Some(owned(tag, if said(tag, "ascii").is_some() { "ascii" } else { "hAnsi" })).filter(|name| !name.is_empty())) }
 /// The size a `w:sz` gives, in 20ths of a point.
 pub fn size(tag: &Tag) -> Option<u16> { number(tag, "val").map(|n| twips(n * 10.0)) }
+
+/// What a `w:pPr` says of the lines around a paragraph, with the room of each, and of what is behind it.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Edges { lines: [Option<(Stroke, u16)>; 4], ground: Option<Option<[u8; 3]>> }
+impl Edges {
+    /// Beside what is known already, which says less.
+    pub fn take(&mut self, block: &str) {
+        for (name, whole) in children(block) {
+            match name {
+                "w:pBdr" => for (name, whole) in children(inside(whole)) {
+                    let (Some(side), Some(tag)) = (cells::SIDES.iter().position(|names| names.contains(&name)), first(whole)) else { continue };
+                    let Some(line) = cells::stroke(&tag) else { continue };
+                    self.lines[side] = Some((line, (number(&tag, "space").unwrap_or(0.0).clamp(0.0, ASIDE.into()) * 254.0 / 72.0 + 0.5) as u16));
+                },
+                "w:shd" => if let Some(tag) = first(whole) { self.ground = Some(cells::shade(&tag)); },
+                _ => {}
+            }
+        }
+    }
+    pub fn over(self, under: Edges) -> Edges { Edges { lines: core::array::from_fn(|side| self.lines[side].or(under.lines[side])), ground: self.ground.or(under.ground) } }
+    pub fn walls(&self) -> Walls {
+        let mut walls = PLAIN;
+        for (side, (line, room)) in self.lines.iter().enumerate().filter_map(|(side, own)| Some((side, (*own)?))) { (walls.lines[side], walls.room[side]) = (line, room); }
+        if let Some(ink) = self.ground.flatten() { walls.ground = Ground::Ink(ink); }
+        walls.around()
+    }
+}
+/// How many points a line can be from the words.
+const ASIDE: u8 = 31;
+fn aside(room: u16) -> u16 { ((u32::from(room) * 72 + 127) / 254).min(ASIDE.into()) as u16 }
+/// The same as far as a file can say it.
+pub fn edged(walls: Walls) -> Walls { let walls = walls.around(); Walls { room: walls.room.map(|room| ((u32::from(aside(room)) * 254 + 36) / 72) as u16), ..walls }.around() }
+/// A paragraph that has these. `known`: those of its style, and those it has; without them all is said.
+pub fn walled(block: &mut Said, known: Option<(Walls, Walls)>, ground: Ground, want: &Walls) {
+    let mut all = block.iter().find(|(name, _)| name == "w:pBdr").map(|(_, whole)| told(inside(whole))).unwrap_or_default();
+    for side in 0..4 {
+        let as_wanted = |walls: Walls| (walls.lines[side], walls.room[side]) == (want.lines[side], want.room[side]);
+        if known.is_some_and(|(_, is)| as_wanted(is)) { continue; }
+        drop(&mut all, &cells::SIDES[side]);
+        if !known.is_some_and(|(style, _)| as_wanted(style)) { put(&mut all, cells::SIDES[side][0], &["w:top", "w:left", "w:start", "w:bottom", "w:right", "w:end", "w:between", "w:bar"], cells::line(cells::SIDES[side][0], want.lines[side], aside(want.room[side]))); }
+    }
+    if all.is_empty() { drop(block, &["w:pBdr"]); } else { put(block, "w:pBdr", &PARAGRAPH, around("w:pBdr", &joined(&all))); }
+    if ground != want.ground { if known.is_some_and(|(style, _)| style.ground == want.ground) { drop(block, &["w:shd"]); } else { put(block, "w:shd", &PARAGRAPH, cells::behind(want.ground)); } }
+}
 
 /// The stops of tabs by how many twips from the text's edge they are; one that is none is not there though the style has it.
 pub type Tabs = BTreeMap<i32, Option<(Side, Lead)>>;

@@ -2,7 +2,7 @@
 //! footnotes of GitHub's Markdown and, in a file of `write`'s own, what docs/write/format.md adds (258-APP-0338).
 use crate::attributes::{self, Attributes};
 use crate::doc::*;
-use crate::walls::{Known, Walls};
+use crate::walls::{self, Known, Told, Walls};
 use crate::inline::{self, blank, folded, Context};
 use crate::ends::End;
 use crate::paper::Paper;
@@ -547,7 +547,7 @@ pub fn read(text: &str) -> Result<Document, String> {
     crate::tables::narrowed(&mut document, &BTreeMap::new());
     crate::refers::followed(&mut document);
     // Only now it is known which have no words.
-    for paragraph in &mut document.paragraphs { paragraph.own = allowed(paragraph, paragraph.own); if !stops::takes(paragraph) { paragraph.stops = None; } }
+    for paragraph in &mut document.paragraphs { paragraph.own = allowed(paragraph, paragraph.own); if !stops::takes(paragraph) { paragraph.stops = None; } if !walls::takes(paragraph) { paragraph.walls = 0; } }
     document.source.definitions = reader.definitions.iter().zip(&reader.lines).map(|((name, to, title, line), lines)| Definition { name: name.clone(), to: to.clone(), title: title.clone(), bytes: starts[line - 1]..starts[(line - 1 + lines).min(starts.len() - 1)] }).collect();
     for paragraph in &mut document.paragraphs { paragraph.rich.text.shrink_to_fit(); paragraph.rich.runs.shrink_to_fit(); paragraph.within.shrink_to_fit(); }
     (document.source.own, document.source.recording, document.source.paper, document.source.styles) = (document.own, document.recording, document.paper, document.styles);
@@ -601,7 +601,8 @@ impl<'a, 'b> Flat<'a, 'b> {
         let kind = if kind != Kind::Body { kind } else if attributes.contents > 0 && crate::contents::allowed(&self.within) { Kind::Contents(attributes.contents) } else if attributes.title { Kind::Title } else if attributes.caption { Kind::Caption } else { kind };
         // The size of an empty one is said as that of words is.
         let own = Says { size: attributes.size, ..attributes.own };
-        self.document.paragraphs.push(Paragraph { kind, rich, within: self.within.clone(), align: attributes.align, page: attributes.page, own, stops: attributes.stops.clone(), info, name: attributes.name.clone().into(), ..Paragraph::default() });
+        let walls = self.walls.boxed(self.document, attributes.walls.on(&walls::PLAIN));
+        self.document.paragraphs.push(Paragraph { kind, rich, within: self.within.clone(), align: attributes.align, page: attributes.page, own, stops: attributes.stops.clone(), walls, info: info.into(), name: attributes.name.clone().into(), ..Paragraph::default() });
     }
 
     fn inside(&mut self, frame: Frame, children: &[usize]) {
@@ -674,7 +675,7 @@ impl<'a, 'b> Flat<'a, 'b> {
                         let text = if text.contains("\\|") { text.replace("\\|", "|") } else { text.to_string() };
                         let rich = self.words(&text);
                         self.within.push(Frame::Cell(Cell { table, row: nth as u32, column: column as u16, down: 1, across: 1, head: nth == 0, align: *align, face: 0, spread, walls }));
-                        self.add(Kind::Body, rich, String::new(), &if (nth, column) == (0, 0) { Attributes { align: Align::Own, ..node.attributes.clone() } } else { Attributes::default() });
+                        self.add(Kind::Body, rich, String::new(), &if (nth, column) == (0, 0) { Attributes { align: Align::Own, walls: Told::default(), ..node.attributes.clone() } } else { Attributes::default() });
                         self.within.pop();
                     }
                 }

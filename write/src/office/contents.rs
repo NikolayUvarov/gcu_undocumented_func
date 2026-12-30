@@ -66,7 +66,7 @@ fn typed<'a>(text: &str, words: &'a str) -> Option<(&'a str, &'a str)> {
 /// A list without a title has no paragraph that could say how it stands; there may be marks of comments.
 pub fn untitled(document: &Document, paragraph: &mut Paragraph) {
     if !matches!(paragraph.kind, Kind::Contents(_)) || paragraph.rich.runs.iter().any(|run| !matches!(document.get(run.look.object), Some(Thing::Kept(kept)) if kept.what == COMMENT)) { return; }
-    (paragraph.own, paragraph.align, paragraph.stops, paragraph.end) = (Default::default(), Align::Own, None, 0);
+    (paragraph.own, paragraph.align, paragraph.stops, paragraph.walls, paragraph.end) = (Default::default(), Align::Own, None, 0, 0);
 }
 
 /// The places a document has names for, and what the next new one gets.

@@ -7,6 +7,7 @@ use crate::office::own::{Counted, Stood};
 use crate::office::xml::{attributes, escaped, value, Attributes};
 use crate::office::{colour, mono, Says};
 use crate::stops::Stop;
+use crate::walls::Walls;
 use crate::styles::{Font, BODY, CAPTION, CODE as CODES, HEADING, QUOTE, TITLE};
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
@@ -73,6 +74,8 @@ pub struct Styles {
     pub lifted: BTreeSet<String>,
     /// The stops of tabs are counted from the edge of the text, and not from where a paragraph's lines begin.
     pub edge: bool,
+    /// The lines around paragraphs stand outside of their margins, as Word has them, and not within.
+    outside: bool,
 }
 
 /// A style's name as it is meant: `Text_20_body` is `text body`.
@@ -160,11 +163,13 @@ impl Styles {
     }
 
     /// With what the package's settings say of them all.
-    pub fn set(self, settings: &str) -> Styles {
+    pub fn set(mut self, settings: &str) -> Styles {
         let mut reader = Reader::new(settings.as_bytes());
         while let Some(event) = reader.next() {
             let Event::Start(tag) = event else { continue };
-            if local(tag.name) == b"config-item" && said(&tag, "name") == Some("TabsRelativeToIndent") { return Styles { edge: settings[reader.at()..].trim_start().starts_with("false"), ..self }; }
+            if local(tag.name) != b"config-item" { continue; }
+            let is = settings[reader.at()..].trim_start();
+            match said(&tag, "name") { Some("TabsRelativeToIndent") => self.edge = is.starts_with("false"), Some("InvertBorderSpacing") => self.outside = is.starts_with("true"), _ => {} }
         }
         self
     }
@@ -308,8 +313,21 @@ impl Styles {
             let (is, shown) = (self.begins(parent, false), self.begins(parent, true));
             (own.says.left, own.says.first) = (own.says.left.or(Some(is[0]).filter(|is| *is != shown[0])), own.says.first.or(Some(is[1]).filter(|is| *is != shown[1])));
         }
-        Stood { counted: self.counted(), name: self.of(parent).0, own, close: close == Some("true"), stops }
+        let walls = self.around(parts);
+        // The words of one with lines at its sides stand farther in than it says.
+        for (side, more) in self.aside(parts).into_iter().enumerate().filter(|(_, more)| *more != 0) {
+            let says = if side == 0 { &mut own.says.left } else { &mut own.says.right };
+            let usual = if side == 0 { self.begins(parent, true)[0] } else { self.chain(Family::Paragraph, parent).find_map(|(_, style, _)| looks::own(&style.parts).says.right).unwrap_or(0) };
+            *says = Some(says.unwrap_or(usual).saturating_add(more)).filter(|is| *is != usual);
+        }
+        Stood { counted: self.counted(), name: self.of(parent).0, own, close: close == Some("true"), stops, walls }
     }
+    /// The first of these properties that a style of the document alone says, by its parts, or one it is made from.
+    pub fn told(&self, parts: &Parts, names: &[&str]) -> Option<String> { names.iter().find_map(|name| value(&parts.block, name)).map(String::from).or_else(|| self.first(Family::Paragraph, value(&parts.own, "style:parent-style-name")?, names).map(|(_, said)| said)) }
+    /// How much farther in the words of such a paragraph begin and end than it says.
+    pub fn aside(&self, parts: &Parts) -> [i16; 2] { if self.outside { [0; 2] } else { super::cells::aside(&self.around(parts)) } }
+    /// The lines around paragraphs of such a style, and what is behind them.
+    pub fn around(&self, parts: &Parts) -> Walls { super::cells::around(&|names| self.told(parts, names)) }
     /// What is said of words by the styles they stand in, and by the paragraph's.
     pub fn words(&self, paragraph: &str, names: &str) -> Says { names.split(' ').filter(|name| !name.is_empty()).fold(self.dress(paragraph).says, |says, name| says.with(self.look(name))) }
     /// How they make the kinds of paragraphs look.
@@ -391,10 +409,9 @@ impl Styles {
     /// Whether a page begins with a table of this style.
     pub fn page(&self, name: &str) -> bool { self.get(Family::Table, name).is_some_and(|(style, _)| value(&style.parts.block, "fo:break-before") == Some("page") || value(&style.parts.own, "style:master-page-name").is_some_and(|name| !name.is_empty())) }
 
-    /// Whether a style of the document alone gives what a document here has no place for: letters apart, lines around it.
+    /// Whether a style of the document alone gives what a document here has no place for: letters apart and the like.
     pub fn more(&self, family: Family, name: &str) -> bool {
-        self.auto.get(&(family, String::from(name))).is_some_and(|style| style.parts.words.iter().any(|(name, _)| matches!(name.as_str(), "fo:letter-spacing" | "fo:text-transform" | "fo:font-variant"))
-            || style.parts.block.iter().any(|(name, value)| matches!(name.as_str(), "fo:border" | "fo:border-top" | "fo:border-bottom" | "fo:border-left" | "fo:border-right" | "fo:background-color") && value != "none" && value != "transparent"))
+        self.auto.get(&(family, String::from(name))).is_some_and(|style| style.parts.words.iter().any(|(name, _)| matches!(name.as_str(), "fo:letter-spacing" | "fo:text-transform" | "fo:font-variant")))
     }
 }
 

@@ -5,6 +5,7 @@ use super::spots::{Caret, Under};
 use super::Scale;
 use crate::doc::*;
 use crate::editing::Place;
+use crate::pages::around::Rounds;
 use crate::pages::flow::{Piece, Sign, Signed, What};
 use crate::pages::paging::Page;
 use crate::pages::tabs::{signs, Tab};
@@ -62,6 +63,8 @@ impl Easel<'_, '_> {
         self.to.fill(self.left, self.top, wide, high, self.paper.sheet);
         for under in [true, false] {
             if !under { for &([x, y, wide, high], colour) in grounds { self.fill(x, y, wide, high, colour); } }
+            for part in [&page.pieces, &page.notes] { self.rounds(sheet.left, page.top, part.iter().map(|(y, piece)| (*y, piece)), under); }
+            self.rounds(sheet.left, 0, page.ends.iter().map(|(y, piece)| (*y, piece)), under);
             for (y, piece) in page.pieces.iter().chain(&page.notes) { self.piece(sheet.left, page.top + y, piece, under); }
             for (y, piece) in &page.ends { self.piece(sheet.left, *y, piece, under); }
         }
@@ -83,6 +86,13 @@ impl Easel<'_, '_> {
         for at in from..to.max(from + 2) { self.to.fill(self.left + at * dot, self.top + top + [0, 1, 2, 1][at as usize % 4] * dot, dot, dot, self.paper.wrong); }
     }
 
+    // The lines around paragraphs, or what is behind these.
+    fn rounds<'p>(&mut self, left: i32, top: i32, pieces: impl Iterator<Item = (i32, &'p Piece)>, under: bool) {
+        let all = Rounds::of(pieces);
+        if under { for ([x, y, wide, high], ground) in all.grounds { self.fill(left + x, top + y, wide, high, self.paper.colour(ground, Some(ground))); } }
+        else { for ([x0, y0, x1, y1], line) in all.lines { self.rule([left + x0, top + y0, left + x1, top + y1], line); } }
+    }
+
     // What is behind the words, or the words.
     fn piece(&mut self, left: i32, y: i32, piece: &Piece, under: bool) {
         // Nothing of it is seen.
@@ -92,11 +102,14 @@ impl Easel<'_, '_> {
             for sign in &piece.signs { self.sign(left, y + line, sign); }
         }
         match &piece.what {
-            What::Space | What::Page => {}
+            What::Space | What::Edge(_) | What::Page => {}
             What::Rule { x, wide, .. } => if !under { self.thin(left + x, y + piece.high / 2, *wide, POINT * 3 / 4, self.paper.colour(BAR, None)); },
             What::Line { text, nth, x } => {
                 if *nth == 0 && !under { for picture in text.pictures.iter().filter(|picture| picture.aside()) { self.picture(picture.thing, left + x + picture.x, y + picture.y, picture.wide, picture.high); } }
+                let around = self.ground;
+                self.ground = piece.round.as_ref().and_then(|round| round.ground).or(around);
                 self.line(text, &text.lines[*nth], left + x, y + text.lines[*nth].up, under);
+                self.ground = around;
             }
             What::Rows(band) => for cell in &band.cells {
                 let (down, high) = band.span(cell);
@@ -104,6 +117,7 @@ impl Easel<'_, '_> {
                 if let (true, Some(behind)) = (under, cell.behind) { self.fill(left + cell.x, y + down, cell.wide, high, self.paper.colour(behind, ground)); }
                 let around = self.ground;
                 self.ground = ground.or(around.filter(|_| cell.behind.is_none()));
+                self.rounds(left, y + down, cell.placed(), under);
                 for (own, piece) in cell.placed() { self.piece(left, y + down + own, piece, under); }
                 self.ground = around;
                 if under || band.lines.is_some() { continue; }

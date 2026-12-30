@@ -255,8 +255,10 @@ const SMALL: Paper = Paper { wide: 917, high: 600, margins: [85, 88, 85, 106], e
 fn said(page: &Page) -> String {
     fn of(out: &mut String, (y, piece): &(i32, Piece), depth: usize) {
         out.push_str(&format!("\n{:depth$}{y}+{} {:?} {:?}", "", piece.high, piece.sides, piece.signs));
+        if let Some(round) = &piece.round { out.push_str(&format!(" {round:?}")); }
         match &piece.what {
             What::Space | What::Page => {}
+            What::Edge(above) => out.push_str(if *above { " edge above" } else { " edge below" }),
             What::Rule { nth, x, wide } => out.push_str(&format!(" rule {nth} {x} {wide}")),
             What::Line { text, nth, x } => { let line = &text.lines[*nth]; out.push_str(&format!(" {} {x}+{} {} {} {:?}", text.paragraph, line.x, line.wide, line.up, text.chars[line.from..line.to].iter().collect::<String>())); }
             What::Rows(band) => for cell in &band.cells { out.push_str(&format!("\n{:depth$} cell {:?} {} {}", "", band.span(cell), cell.x, cell.wide)); for (y, piece) in cell.placed() { one(out, y, piece, depth + 2); } },

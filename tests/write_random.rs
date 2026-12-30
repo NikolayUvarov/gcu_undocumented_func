@@ -66,7 +66,7 @@ pub fn grown(dice: &mut Dice, document: &mut Document, within: &[Frame], own: bo
                 if own { match dice.roll(8) { 0 => paragraph.kind = listed.unwrap_or(Kind::Title), 1 => paragraph.align = Align::Centre, 2 => paragraph.page = true, _ => {} } } }
             5 | 6 => { paragraph.kind = Kind::Heading(1 + dice.roll(6) as u8); paragraph.rich = dressed(dice, document, own, notes); if own && dice.roll(6) == 0 { paragraph.align = Align::Right; } }
             7 => paragraph.kind = Kind::Rule,
-            8 => { paragraph.kind = Kind::Code; paragraph.rich = Rich::plain(&(0..dice.roll(4)).map(|_| words(dice, 4)).collect::<Vec<_>>().join("\n")); paragraph.info = ["", "rust", "a`b", "x &amp; y"][dice.roll(4)].into(); }
+            8 => { paragraph.kind = Kind::Code; paragraph.rich = Rich::plain(&(0..dice.roll(4)).map(|_| words(dice, 4)).collect::<Vec<_>>().join("\n")); paragraph.info = ["", "rust", "a`b", "x &amp; y"][dice.roll(4)].to_string().into(); }
             9 => { let id = document.number(); grown(dice, document, &inside(Frame::Quote(id)), own, notes, depth + 1); continue; }
             10..=12 => {
                 let (list, from, loose) = (document.number(), [None, Some(1), Some(0), Some(7)][dice.roll(4)], dice.roll(2) == 0);
@@ -108,6 +108,19 @@ pub fn look(dice: &mut Dice) -> Walls {
     walls.high = match dice.roll(6) { 0 => High::Least(50 + dice.roll(300) as u16), 1 => High::Exact(30 + dice.roll(200) as u16), _ => High::Own };
     if dice.roll(4) == 0 { walls.room = [dice.roll(40) as u16, dice.roll(60) as u16, dice.roll(40) as u16, dice.roll(60) as u16]; }
     walls
+}
+/// Lines around some paragraphs, and grounds behind some, neighbours often alike; room is what all kinds of files can say.
+pub fn boxed(dice: &mut Dice, document: &mut Document) {
+    let (mut known, mut last) = (Known::default(), crate::walls::PLAIN);
+    for nth in 0..document.paragraphs.len() {
+        if !crate::walls::takes(&document.paragraphs[nth]) { continue; }
+        match dice.roll(8) {
+            0 => { let look = look(dice); last = Walls { room: std::array::from_fn(|_| [0, 4, 14, 14, 35, 71][dice.roll(6)]), ..look }; if dice.roll(3) == 0 { last.lines = [NONE; 4]; last.lines[dice.roll(4)] = line(dice); } }
+            1 | 2 => {}
+            _ => continue,
+        }
+        document.paragraphs[nth].walls = known.boxed(document, last);
+    }
 }
 /// Some tables of a document get cells that look otherwise than usual.
 pub fn walled(dice: &mut Dice, document: &mut Document) {
@@ -300,6 +313,7 @@ pub fn any(seed: u64) -> Document {
     if own && seed % 4 == 1 { referring(&mut Dice(seed.wrapping_mul(0xE703_7ED1_A0B4_28DB) | 1), &mut document); }
     if own && seed % 9 == 2 { document.styles.step = [100, 127, 200, 333][dice.roll(4)]; }
     if own { for paragraph in document.paragraphs.iter_mut().filter(|p| stops::takes(p)) { if dice.roll(5) == 0 { paragraph.stops = stopped(&mut dice); } } }
+    if own && seed % 2 == 0 { boxed(&mut Dice(seed.wrapping_mul(0x9FB2_1C65_1E98_DF25) | 1), &mut document); }
     document
 }
 
@@ -397,7 +411,7 @@ pub fn said(document: &Document, nth: usize) -> String {
     let Some(p) = document.paragraphs.get(nth) else { return "nothing".into() };
     let within: Vec<String> = p.within.iter().map(|frame| match frame { Frame::Quote(id) => format!("quote {id}"), Frame::Note(id) => format!("note {id}"), Frame::End(end) => end.name().to_string(), Frame::Item(i) => format!("item {} of {} from {:?} loose {} ticked {:?}", i.item, i.list, i.from, i.loose, i.ticked), Frame::Cell(c) => format!("cell {}:{} of {} {}x{} head {} {:?}{}", c.row, c.column, c.table, c.down, c.across, c.head, c.align, document.spread(c.spread).map_or(String::new(), |spread| format!(" {}", crate::attributes::written(&crate::attributes::Attributes::of_table(spread)))) + &if c.walls == 0 { String::new() } else { let mut words = Vec::new(); crate::walls::Told::between(&Walls::default(), &document.walls(c.walls)).words(&mut words); format!(" {}", words.join(" ")) }) }).collect();
     let words: Vec<String> = p.rich.spans().map(|(range, look)| format!("{:?}{}{}{}{}{}{}{}", &p.rich.text[range], done(document, look.change), if look.said != 0 { format!(" said {:?}", document.said(look.said).iter().map(|id| document.comments.get(id).map(|c| c.said.iter().map(|r| r.words.as_str()).collect::<Vec<_>>())).collect::<Vec<_>>()) } else { String::new() }, if look.marks > 0 { format!(" {:x}", look.marks) } else { String::new() }, look.colour.map_or(String::new(), |c| format!(" ink {c:?}")), look.behind.map_or(String::new(), |c| format!(" on {c:?}")), document.get(look.link).map_or(String::new(), |t| format!(" {t:?}")), document.get(look.object).map_or(String::new(), |t| format!(" {t:?}")))).collect();
-    let own = crate::attributes::written(&crate::attributes::Attributes { own: p.own, stops: p.stops.clone(), ..Default::default() });
+    let own = crate::attributes::written(&crate::attributes::Attributes { own: p.own, stops: p.stops.clone(), walls: crate::walls::Told::between(&crate::walls::PLAIN, &document.boxed(p.walls)), ..Default::default() });
     format!("{:?} {:?}{} page {} [{}] {}{}", p.kind, p.align, if own.is_empty() { own } else { format!(" {own}") }, p.page, within.join(", "), words.join(" | "), if p.end == 0 { String::new() } else { format!(" end{}", done(document, p.end)) })
 }
 /// Who put something in and took it out: ` +Ann -Bob`.

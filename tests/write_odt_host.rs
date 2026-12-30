@@ -739,15 +739,22 @@ fn comments_of_dice_come_back() {
     assert!(met > 300 || rounds(1200) < 1200, "{met}");
 }
 
+/// Without what the numbers of captions and references to them say: they follow those before them, which may be gone.
+fn uncounted(text: &str) -> String {
+    let mut parts = text.split("<text:sequence");
+    let first = parts.next().unwrap_or("").to_string();
+    parts.fold(first, |all, part| match part.split_once("</text:sequence") { Some((tag, rest)) => all + tag.split('>').next().unwrap_or("") + rest, None => all + part })
+}
+
 /// What was changed is there, and the blocks nobody touched are the file's own; a section without its other end goes, of two signs of one note one, a program's text beside another says where it ends, and the second part of a list where it goes on.
 fn kept(document: &Document) -> Result<Vec<u8>, String> {
     let fitted = odt::fitted(document);
     let written = odt::write(document, None, NONE, NOWHERE).map_err(String::from)?;
     // The heads and feet of pages stand in the other part, and what is read has the usual names for the spaces of names.
-    let content = odt::read(&written.bytes)?.source.text.replace('\u{FDD0}', "");
+    let content = uncounted(&odt::read(&written.bytes)?.source.text.replace('\u{FDD0}', ""));
     if let Some(nth) = written.lost { let wanted = fitted.wanted(); let other = odt::read(&written.bytes)?; return Err(format!("paragraph {nth} of {}/{}\n  WANT {}\n  GOT  {}", wanted.paragraphs.len(), other.paragraphs.len(), said(&wanted, nth), said(&other, nth))); }
     let twice = fitted.left.iter().any(|(what, _)| what.starts_with("second signs"));
-    for &block in fitted.intact.iter().filter(|_| !twice) { let bytes = &document.source.text[document.source.blocks[block].bytes.clone()].replace('\u{FDD0}', ""); if !content.contains(bytes.as_str()) && !bytes.contains("\"Preformatted_20_Text\"") && !bytes.starts_with("<text:section") && !bytes.starts_with("<text:list") && !bytes.starts_with("</") { return Err(format!("block {block} is another one: {bytes}")); } }
+    for &block in fitted.intact.iter().filter(|_| !twice) { let bytes = &uncounted(&document.source.text[document.source.blocks[block].bytes.clone()].replace('\u{FDD0}', "")); if !content.contains(bytes.as_str()) && !bytes.contains("\"Preformatted_20_Text\"") && !bytes.starts_with("<text:section") && !bytes.starts_with("<text:list") && !bytes.starts_with("</") { return Err(format!("block {block} is another one: {bytes}")); } }
     Ok(written.bytes)
 }
 

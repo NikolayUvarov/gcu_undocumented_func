@@ -25,7 +25,7 @@ use crate::tables::guessed;
 use crate::styles::{allowed, sort, Says, Styles as Looks, BODY, CAPTION, CODE as CODES, HEADING, QUOTE, TITLE};
 use crate::usual;
 use crate::pictures::{Heads, Load, Pictures, Sizes, ROOMLESS};
-use crate::walls::{High, Told, Walls};
+use crate::walls::{self, High, Told, Walls};
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::rc::Rc;
@@ -122,6 +122,7 @@ fn written(document: &Document, when: Option<((u32, u32, u32), u32)>, load: Load
     for (all, own) in leads.all.iter_mut().zip(&texts.parts).skip(PARTS - 6) { if own.is_empty() { all.clear(); } }
     let mut fitted = fitted_beside(document, Format::Docx, &around.comments, &pictures.names, &|other| for (end, of) in &ends.more { match of { Some(of) => copy(other, *of, *end), None => other.paragraphs.push(Paragraph { within: alloc::vec![Frame::End(*end)], ..Paragraph::default() }) } }, (&|raw| contents::known(raw, false).map(|list| list.levels), pages));
     carried(&mut fitted, &around, &mut leads);
+    rounded(&mut fitted.document);
     let series = had(&fitted.document);
     // How the kinds look is said in their styles, before anything else is made of those.
     let text = if ours { document.source.text.as_str() } else { "" };
@@ -298,6 +299,17 @@ fn carried(of: &mut Fitted, around: &Around, leads: &mut Leads) {
             of.document.originals.insert(id, part.to_string());
             of.document.paragraphs[at].rich.runs[nth].look.object = id;
         }
+    }
+}
+
+/// The lines around paragraphs as far from their words as a file can say it: in whole points.
+fn rounded(document: &mut Document) {
+    let mut known = walls::Known::default();
+    for at in 0..document.paragraphs.len() {
+        let id = document.paragraphs[at].walls;
+        if id == 0 { continue; }
+        let (own, said) = (document.boxed(id), looks::edged(document.boxed(id)));
+        if own != said { document.paragraphs[at].walls = known.boxed(document, said); }
     }
 }
 
@@ -642,6 +654,7 @@ impl<'a> Writer<'a> {
         let Framed { mut own, name, shown } = framed;
         if begins { let left = self.styles.dress(&own, &self.numbers).left; if let Some(item) = mine.last() { self.lefts.insert(item.item, left); } }
         if let Some(stops) = led(here) { own = self.led(own, here, stops); }
+        if walls::takes(here) { own = self.walled(own, of.document.boxed(here.walls), here.kind == Kind::Body && here.text().is_empty()); }
         if let Some(raw) = here.rich.runs.last().and_then(|run| of.document.get(run.look.object)).and_then(|thing| match thing { Thing::Kept(kept) if kept.what == "section" => Some(&kept.file), _ => None }) { let mut all = told(&own); put(&mut all, "w:sectPr", &PARAGRAPH, raw.clone()); own = joined(&all); }
         if let Some(change) = of.document.change(here.end) {
             // What was done to its end is said first of the end's look.
@@ -769,7 +782,6 @@ impl<'a> Writer<'a> {
         }
         // A line alone.
         if want.kind == Kind::Rule && !(now.kind == Kind::Rule || now.ruled) { put(own, "w:pBdr", &PARAGRAPH, "<w:pBdr><w:bottom w:val=\"single\" w:sz=\"6\" w:space=\"1\" w:color=\"auto\"/></w:pBdr>".into()); }
-        if want.kind == Kind::Body && want.empty && now.ruled { drop(own, &["w:pBdr"]); }
         // Its list.
         match want.list {
             Some((list, level)) if now.list != Some((list, level)) || self.nums.values().any(|num| *num == list) && own.iter().any(|(name, _)| name == "w:ind") => {
@@ -821,6 +833,17 @@ impl<'a> Writer<'a> {
         if stops::sound(stops::shifted(&stood.stops, -by)) == stops { return own; }
         let mut all = told(&own);
         looks::led(&mut all, &self.styles.tabs(&stood.name), stops::shifted(stops::all(&stops), by), by);
+        joined(&all)
+    }
+    // The lines around it and what is behind it, if its style has them otherwise.
+    fn walled(&self, own: String, want: Walls, empty: bool) -> String {
+        let stood = self.styles.stood(&own, &self.numbers);
+        // Without words it would be a line alone: each side is said, with its colour.
+        let ruled = empty && self.styles.dress(&own, &self.numbers).ruled;
+        if looks::edged(stood.walls) == want && !ruled { return own; }
+        let mut all = told(&own);
+        let sides = (!ruled).then(|| (looks::edged(self.styles.edges(&stood.name).walls()), looks::edged(stood.walls)));
+        looks::walled(&mut all, sides, stood.walls.ground, &want);
         joined(&all)
     }
     // What a paragraph says itself is said beside its style, if that has it otherwise.

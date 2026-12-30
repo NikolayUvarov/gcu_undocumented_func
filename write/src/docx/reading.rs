@@ -84,7 +84,7 @@ fn counting(content: String, parts: &Stretches, around: &Around, series: &Series
     let inside = |file: &str| ["<w:ins ", "<w:del ", "<w:moveFrom ", "<w:moveTo "].iter().any(|one| file.contains(one));
     let kept = if inside(&content) { document.things.iter().filter(|thing| matches!(thing, Thing::Kept(kept) if inside(&kept.file))).count() } else { 0 };
     if kept > 0 { beside.push(("changes in contents, pictures and other things that are kept as they are".into(), kept)); }
-    if odd > 0 { beside.push(("paragraphs with lines around them or shading".into(), odd)); }
+    if odd > 0 { beside.push(("paragraphs with looks that are not shown".into(), odd)); }
     (document.source.format, document.source.beside, document.source.text) = (Format::Docx, beside, content);
     document.source.dressed = true;
     document.source.ahead.extend_from_slice(&parts[1..]);

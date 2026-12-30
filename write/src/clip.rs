@@ -135,7 +135,7 @@ impl Editor {
             }
             paragraph.rich = rich;
             let mut style = |id: Id| clip.get(id).map_or(0, |thing| *things.entry(id).or_insert_with(|| self.document.things.iter().rposition(|other| other == thing).map_or_else(|| self.document.thing(thing.clone()), |at| at as Id + 1)));
-            paragraph.face = style(paragraph.face);
+            (paragraph.face, paragraph.walls) = (style(paragraph.face), style(paragraph.walls));
             for frame in &mut paragraph.within { if let Frame::Cell(cell) = frame { (cell.face, cell.spread, cell.walls) = (style(cell.face), style(cell.spread), style(cell.walls)); } }
             let mut number = |id: Id| *ids.entry(id).or_insert_with(|| self.document.number());
             // A note is not copied as one: its words are.
@@ -154,7 +154,7 @@ impl Editor {
     fn pasted(&mut self, mut by: Vec<Paragraph>) -> Done {
         let Place { paragraph: nth, at } = self.selected.cursor;
         let here = self.here().clone();
-        let bare = |p: &Paragraph| p.within.is_empty() && p.kind == Kind::Body && p.align == Align::Own && !p.page && p.own == Says::default() && p.stops.is_none();
+        let bare = |p: &Paragraph| p.within.is_empty() && p.kind == Kind::Body && p.align == Align::Own && !p.page && p.own == Says::default() && p.stops.is_none() && p.walls == 0;
         if fixed(&here) { return Err("This is kept as the file has it"); }
         // What is put in the midst of a comment's words is one of them.
         let around = self.document.around(self.selected.cursor);

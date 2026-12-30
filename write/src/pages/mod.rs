@@ -1,6 +1,7 @@
 //! A document as pages of paper (258-APP-0343): its paragraphs as lines of a width, set in fonts; what they stand in beside
 //! them; and lines put on pages with their notes at the foot. Lengths are in parts of a point, whatever they are shown on, so
 //! that a page is the same on a screen and on paper. No system calls: tested on the host by tests/write_pdf_host.rs.
+pub mod around;
 pub mod flow;
 pub mod margins;
 pub mod paging;

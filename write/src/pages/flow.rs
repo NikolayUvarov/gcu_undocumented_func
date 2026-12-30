@@ -1,6 +1,7 @@
 //! What stands one below another (258-APP-0343): lines of paragraphs with the room between them, beside them what they stand
 //! in, and the rows of tables. They are made as they are asked for, so that a long document is never set as a whole. No system
 //! calls: tested on the host by tests/write_pdf_host.rs.
+use super::around::Round;
 use super::table::{Band, Table};
 use super::text::{Notch, Stand, Text, BELOW, GAP};
 use super::*;
@@ -9,6 +10,7 @@ use crate::contents;
 use crate::ends;
 use crate::styles::allowed;
 use crate::usual::{self, Around};
+use crate::walls;
 use alloc::boxed::Box;
 use alloc::collections::VecDeque;
 use alloc::format;
@@ -56,6 +58,7 @@ pub enum Sign { Bullet(char), Number(String), Box(bool), Note(String) }
 pub enum What {
     Space,
     /** What follows begins a page. */ Page,
+    /** The line above a paragraph with its room, or the one below. */ Edge(bool),
     /** A line of a paragraph, whose left edge is at `x`. */ Line { text: Rc<Text>, nth: usize, x: i32 },
     /** The paragraph that is a line across the page. */ Rule { nth: usize, x: i32, wide: i32 },
     /** Rows of a table that belong together. */ Rows(Box<Band>),
@@ -63,12 +66,18 @@ pub enum What {
 
 /// `holds`: the next one is to stand on the same page.
 #[derive(Clone)]
-pub struct Piece { pub high: i32, pub what: What, pub sides: Vec<Side>, pub signs: Vec<Signed>, pub holds: bool, pub notes: Vec<Id> }
+pub struct Piece { pub high: i32, pub what: What, pub sides: Vec<Side>, pub signs: Vec<Signed>, pub holds: bool, pub notes: Vec<Id>, /** The lines and the ground of its paragraph. */ pub round: Option<Rc<Round>> }
 
 impl Piece {
     /// How much of a page it needs at the least: a line with pictures beside it that go on beside the next ones has room for them.
     pub fn needs(&self) -> i32 { match &self.what { What::Line { text, nth: 0, .. } => text.hangs().max(self.high), _ => self.high } }
-    pub fn space(high: i32, sides: Vec<Side>, holds: bool) -> Self { Self { high, what: What::Space, sides, signs: Vec::new(), holds, notes: Vec::new() } }
+    pub fn space(high: i32, sides: Vec<Side>, holds: bool) -> Self { Self { high, what: What::Space, sides, signs: Vec::new(), holds, notes: Vec::new(), round: None } }
+    /// The line of a frame above what stands in it, or below.
+    pub fn edge(opens: bool, round: &Rc<Round>, sides: Vec<Side>, holds: bool) -> Self { Self { high: if opens { round.above() } else { round.below() }, what: What::Edge(opens), round: Some(round.clone()), ..Self::space(0, sides, holds) } }
+    /// Room, and nothing that is seen on its own.
+    pub fn bare(&self) -> bool { matches!(self.what, What::Space | What::Edge(_)) }
+    /// What must have room below it on its page: the line that closes its frame.
+    pub fn closes(&self) -> i32 { match &self.round { Some(round) if !matches!(self.what, What::Edge(false)) => round.below(), _ => 0 } }
     /// The notes its words name.
     pub fn named(&self) -> Vec<Id> { if let What::Rows(band) = &self.what { band.notes() } else { self.notes.clone() } }
 }
@@ -80,7 +89,7 @@ pub struct Place { pub range: Range<usize>, pub depth: usize, pub x: i32, pub wi
 impl Place { /** It is a cell of a table or a page's head or foot: the room of its first and its last paragraph is within it. */ fn cell(&self, set: &Setting) -> bool { self.depth.checked_sub(1).is_some_and(|depth| matches!(set.document.paragraphs[self.range.start].within.get(depth), Some(Frame::Cell(_) | Frame::End(_)))) } }
 
 #[derive(Clone)]
-pub struct Flow { place: Place, /** The next paragraph. */ at: usize, /** The one before it that is seen, the room below it, and whether it holds the next. */ before: Option<(usize, i32, bool)>, table: Option<Table>, /** The list of contents that goes on: its paragraph, and the heading from which on its next line is. */ list: Option<(usize, usize)>, ready: VecDeque<Piece>, /** Signs whose line is still to come. */ signs: Vec<Signed>, /** Pictures at the edges of the text that what comes next stands beside. */ hung: Vec<Hung>, /** How far that is below where the first of them was met. */ down: i32 }
+pub struct Flow { place: Place, /** The next paragraph. */ at: usize, /** The one before it that is seen, the room below it, and whether it holds the next. */ before: Option<(usize, i32, bool)>, table: Option<Table>, /** The list of contents that goes on: its paragraph, and the heading from which on its next line is. */ list: Option<(usize, usize)>, /** The frame the last paragraph stands in, and the bars beside it. */ round: Option<(Rc<Round>, Vec<Side>)>, ready: VecDeque<Piece>, /** Signs whose line is still to come. */ signs: Vec<Signed>, /** Pictures at the edges of the text that what comes next stands beside. */ hung: Vec<Hung>, /** How far that is below where the first of them was met. */ down: i32 }
 
 /// A picture at an edge of the text: where it begins, up to where words come near it, and from where to where it goes down.
 #[derive(Clone, Copy)]
@@ -143,6 +152,15 @@ pub fn leads(document: &Document, paragraph: &Paragraph) -> bool {
     !picture && paragraph.kind != Kind::Code
 }
 
+/// Where the lines around a paragraph are: around all of it, with a first line that begins before the others and an item's sign.
+fn round(set: &Setting, paragraph: &Paragraph, inner: &Inner) -> Round {
+    let [left, right, first] = set_in(set, paragraph);
+    let left = left.min((inner.wide - 12 * POINT).max(0));
+    let from = inner.signs.iter().map(|sign| sign.x).last().into_iter().chain([inner.x + left + first.min(0).max(-left)]).min().unwrap_or(inner.x);
+    let to = inner.x + left + (inner.wide - left - right).max(12 * POINT);
+    Round::new(&set.document.boxed(paragraph.walls), from, to - from)
+}
+
 /// How far a paragraph is set in: from the left, the right, and its first line.
 fn set_in(set: &Setting, paragraph: &Paragraph) -> [i32; 3] {
     let stands = usual::stands(&set.document.styles, paragraph);
@@ -151,7 +169,7 @@ fn set_in(set: &Setting, paragraph: &Paragraph) -> [i32; 3] {
 }
 
 impl Flow {
-    pub fn new(place: Place) -> Self { Self { at: place.range.start, place, before: None, table: None, list: None, ready: VecDeque::new(), signs: Vec::new(), hung: Vec::new(), down: 0 } }
+    pub fn new(place: Place) -> Self { Self { at: place.range.start, place, before: None, table: None, list: None, round: None, ready: VecDeque::new(), signs: Vec::new(), hung: Vec::new(), down: 0 } }
 
     /// What it has taken of the document: the paragraphs before this one.
     pub fn used(&self) -> usize { self.table.as_ref().map_or(self.at, Table::end) }
@@ -188,11 +206,17 @@ impl Flow {
                 continue;
             }
             if let Some((nth, from)) = self.list { self.listed(set, nth, from, fonts); continue; }
+            if self.at >= self.place.range.end && self.round.is_some() { self.shut(); continue; }
             if self.at >= self.place.range.end { if self.hung.is_empty() { return None; } self.clear(); continue; }
             self.paragraph(set, fonts);
         }
     }
 
+    // What comes next is not in the frame of the last paragraph.
+    fn shut(&mut self) {
+        let Some((round, sides)) = self.round.take() else { return };
+        if round.below() > 0 { self.ready.push_back(Piece::edge(false, &round, sides, self.before.is_some_and(|before| before.2))); }
+    }
     // Where the next piece will be, from where the first picture beside it was met.
     fn below(&self) -> i32 { self.down + self.ready.iter().map(|piece| piece.high).sum::<i32>() }
     // What comes next has no pictures beside it: it is below them.
@@ -282,9 +306,14 @@ impl Flow {
         if self.place.depth == 0 && (ends::of(paragraph).is_some() || !self.place.small && set.is_note(nth)) { self.at += 1; return; }
         let mut inner = inner(set, nth, &self.place);
         let own = inner.signs.len();
+        let round = (paragraph.walls != 0 && inner.cell.is_none() && walls::takes(paragraph)).then(|| Rc::new(round(set, paragraph, &inner)));
         self.signs.append(&mut inner.signs);
         let style = Style::of(&set.document.styles, paragraph, self.place.small);
-        let page = |flow: &mut Self| if paragraph.page || style.page && inner.cell.is_none() && paragraph.kind != Kind::Rule { flow.clear(); flow.ready.push_back(Piece { what: What::Page, ..Piece::space(0, Vec::new(), false) }) };
+        let begins = paragraph.page || style.page && inner.cell.is_none() && paragraph.kind != Kind::Rule;
+        // Whether it goes on with the frame of the one before it.
+        let goes = !begins && self.round.as_ref().zip(round.as_ref()).is_some_and(|((was, _), now)| was.same(now));
+        if !goes && (inner.cell.is_some() || !unseen(paragraph)) { self.shut(); }
+        let page = |flow: &mut Self| if begins { flow.clear(); flow.ready.push_back(Piece { what: What::Page, ..Piece::space(0, Vec::new(), false) }) };
         if let Some(depth) = inner.cell {
             page(self);
             self.clear();
@@ -308,7 +337,13 @@ impl Flow {
                 return;
             }
         }
+        let count = self.ready.len();
         self.space(set, nth, style.before, &inner);
+        if let (true, Some((was, _)), Some(now), Some(gap)) = (goes && self.ready.len() > count, &self.round, &round, self.ready.back_mut()) { gap.round = Some(if was.ground == now.ground { now.clone() } else { Rc::new(now.between(was)) }); }
+        if let Some(round) = &round {
+            if !goes && round.above() > 0 { self.ready.push_back(Piece::edge(true, round, inner.sides.clone(), true)); }
+            self.round = Some((round.clone(), inner.sides.clone()));
+        }
         let heading = listed || matches!(paragraph.kind, Kind::Heading(_)) || crate::series::stays(set.document, nth);
         self.before = Some((nth, style.after, heading));
         let around = (inner.x, inner.wide);
@@ -316,7 +351,7 @@ impl Flow {
         let mut signs = core::mem::take(&mut self.signs);
         for sign in &mut signs { sign.like(set, paragraph, self.place.small, fonts); }
         if paragraph.kind == Kind::Rule {
-            self.ready.push_back(Piece { high: style.up + style.down, what: What::Rule { nth, x, wide }, sides, signs, holds: false, notes: Vec::new() });
+            self.ready.push_back(Piece { high: style.up + style.down, what: What::Rule { nth, x, wide }, sides, signs, holds: false, notes: Vec::new(), round: None });
             return;
         }
         let align = [paragraph.align, self.place.align].into_iter().find(|align| *align != Align::Own).unwrap_or(style.align);
@@ -339,10 +374,10 @@ impl Flow {
         if over > 0 {
             let count = signs.len();
             for sign in &mut signs[count - own.min(count)..].iter_mut().skip(own_signs) { sign.x += over; }
-            if let Some(Piece { what: What::Space, sides, .. }) = self.ready.back_mut() { for side in sides.iter_mut().skip(bars) { side.x += over; } }
+            for piece in self.ready.iter_mut().rev().take_while(|piece| matches!(piece.what, What::Space | What::Edge(true))).take(1 + usize::from(!goes && round.is_some())) { for side in piece.sides.iter_mut().skip(bars) { side.x += over; } }
         }
         if paragraph.kind == Kind::Code { self.ready.push_back(Piece::space(PAD, shaded.clone(), true)); }
-        self.lines(text, (left, first), (&shaded, bars), signs, heading);
+        self.lines(text, (left, first), (&shaded, bars), signs, heading, round);
         if paragraph.kind == Kind::Code { self.ready.push_back(Piece::space(PAD, shaded, false)); }
     }
 
@@ -368,19 +403,19 @@ impl Flow {
         let mut text = Text::listed(set, nth, head, &line, self.place.small, room);
         text.stand = Stand { x, wide, left, right, first: 0 };
         text.lay(set, room, 0, Align::Left, fonts);
-        self.lines(text, (x + left, 0), (&sides, usize::MAX), Vec::new(), false);
+        self.lines(text, (x + left, 0), (&sides, usize::MAX), Vec::new(), false, None);
     }
 
     // The lines of a paragraph: where they begin, and how much farther the first one does; and what is behind them, of which the first
     // `bars` stand before pictures at their left.
-    fn lines(&mut self, text: Text, (left, first): (i32, i32), (sides, bars): (&[Side], usize), mut signs: Vec<Signed>, heading: bool) {
+    fn lines(&mut self, text: Text, (left, first): (i32, i32), (sides, bars): (&[Side], usize), mut signs: Vec<Signed>, heading: bool, round: Option<Rc<Round>>) {
         let text = Rc::new(text);
         let count = text.lines.len();
         for (nth, line) in text.lines.iter().enumerate() {
             // Neither the first line nor the last one stands alone on a page.
             let holds = heading || count > 1 && (nth == 0 || nth + 2 == count);
             let notes = text.notes.iter().filter(|note| (line.from..line.to).contains(&note.0)).map(|note| note.1).collect();
-            self.ready.push_back(Piece { high: line.up + line.down, what: What::Line { text: text.clone(), nth, x: if nth == 0 { left + first } else { left } }, sides: sides.iter().enumerate().map(|(nth, side)| Side { x: side.x + if nth < bars { 0 } else { line.over }, ..*side }).collect(), signs: core::mem::take(&mut signs), holds, notes });
+            self.ready.push_back(Piece { high: line.up + line.down, what: What::Line { text: text.clone(), nth, x: if nth == 0 { left + first } else { left } }, sides: sides.iter().enumerate().map(|(nth, side)| Side { x: side.x + if nth < bars { 0 } else { line.over }, ..*side }).collect(), signs: core::mem::take(&mut signs), holds, notes, round: round.clone() });
         }
     }
 }

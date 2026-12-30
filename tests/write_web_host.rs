@@ -149,7 +149,7 @@ fn shown(document: &Document) -> Document {
     }
     goes(&mut document.paragraphs, |p| matches!(p.kind, Kind::Html | Kind::Matter | Kind::Kept));
     for p in &mut document.paragraphs {
-        if p.kind == Kind::Code { p.info = p.info.split_ascii_whitespace().next().unwrap_or("").into(); p.rich = Rich::plain(if p.text() == "\n" { "" } else { &p.rich.text }); continue; }
+        if p.kind == Kind::Code { p.info = p.info.split_ascii_whitespace().next().unwrap_or("").to_string().into(); p.rich = Rich::plain(if p.text() == "\n" { "" } else { &p.rich.text }); continue; }
         let mut rich = Rich::default();
         for (range, mut look) in p.rich.spans() {
             if look.object != 0 { look.marks &= !CODE; match thing(look.object) { Some(Thing::Note(_)) => look.marks &= !RAISED, Some(Thing::Image { .. }) => {} _ => continue } }

@@ -27,6 +27,12 @@ How the program is used is in [docs/tools](../tools/README.md), section 4.23. Ho
   if it would not have the room.
 - **Single paragraphs** have room, lines and indents of their own (258-APP-0358): "Room, lines, indents" in the menu Paragraph, or Shift+F6. In a
   `.docx` or `.odt` file they are what the paragraph or its style says there. The room between two paragraphs is the larger of what both ask for.
+- **Lines and a ground of single paragraphs** (000-APP-0380): "Lines and ground" in the menu Paragraph. How they are drawn:
+  - The lines stand outside of the paragraph's left and right indents, as far from the words as is said, and take room above and below. A ground goes up to the lines; at a side without a line it ends where the words may.
+  - Paragraphs one after another with the same lines, room and indents stand in one frame, and the room between them is in it. Their grounds may differ; then nothing is behind that room.
+  - The first line's indent does not move the frame, unless that line stands out to the left: then the frame goes around it.
+  - A frame is closed at the end of a page and begins again on the next one, with its line below and its line above.
+  - So LibreOffice has it, with a file of each kind of frame side by side. Words without a colour are white on a dark ground.
 - **A table is as wide as its columns say** (258-APP-0359): "Widths, where it stands" in the menu Table, or Alt+T. It stands at the left, in the middle or
   at the right of the text, or so far in or out. In a `.docx` or `.odt` file that is what the file says. It may stand out of the text into the
   margins, to 5 mm from the paper's edge; one that would be wider has all its columns made less wide. A table that says no widths has columns as wide as their words need.

@@ -1,4 +1,5 @@
-//! How the cells of a table look in `.docx` files (000-APP-0378): read from the cells, the table and its style, and written.
+//! How the cells of a table look in `.docx` files (000-APP-0378): read from the cells, the table and its style, and written; and the
+//! lines and grounds of paragraphs (000-APP-0380).
 use super::*;
 use crate::attributes;
 use crate::walls::Walls;
@@ -99,4 +100,58 @@ fn a_table_of_ours_says_what_most_cells_have() {
     for side in ["top", "left", "bottom", "right", "insideH", "insideV"] { assert!(own.contains(&format!("<w:{side} {LINE}/>")), "{own}"); }
     // Only two cells differ from it, and one row.
     assert_eq!((text.matches("<w:tcBorders>").count(), text.matches("<w:trHeight ").count(), text.matches("<w:vAlign ").count()), (1, 1, 1));
+}
+
+// --- Paragraphs ---
+
+/// The lines and grounds of all paragraphs in words.
+fn boxes(document: &Document) -> Vec<String> { document.paragraphs.iter().map(|p| { let mut words = Vec::new(); document.said_box(p).words(&mut words); words.join(" ") }).collect() }
+fn paragraph(own: &str, words: &str) -> String { format!("<w:p><w:pPr>{own}</w:pPr><w:r><w:t>{words}</w:t></w:r></w:p>") }
+/// Other lines and another ground are said of a paragraph, and it is no longer the file's own.
+fn boxed(document: &mut Document, nth: usize, all: &str) {
+    let id = walls::Known::default().boxed(document, attributes::read(&format!("{{{all}}}")).unwrap().0.walls.on(&walls::PLAIN));
+    (document.paragraphs[nth].walls, document.paragraphs[nth].origin) = (id, None);
+}
+const AROUND: &str = "<w:pBdr><w:top w:val=\"single\" w:sz=\"8\" w:space=\"1\" w:color=\"000000\"/><w:left w:val=\"single\" w:sz=\"8\" w:space=\"4\" w:color=\"000000\"/><w:bottom w:val=\"single\" w:sz=\"8\" w:space=\"1\" w:color=\"000000\"/><w:right w:val=\"single\" w:sz=\"8\" w:space=\"4\" w:color=\"000000\"/></w:pBdr>";
+
+#[test]
+fn a_paragraph_says_its_lines_and_its_ground() {
+    let body = [
+        paragraph(AROUND, "a"),
+        paragraph("<w:pBdr><w:top w:val=\"nil\"/><w:bottom w:val=\"double\" w:sz=\"6\" w:space=\"10\" w:color=\"auto\"/><w:between w:val=\"single\" w:sz=\"4\" w:space=\"1\" w:color=\"auto\"/></w:pBdr>", "b"),
+        paragraph("<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"FFF2CC\"/>", "c"), paragraph("<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"auto\"/>", "d"),
+        // What Word makes of `---` is a rule; a line with a colour of its own is one of an empty paragraph.
+        "<w:p><w:pPr><w:pBdr><w:bottom w:val=\"single\" w:sz=\"6\" w:space=\"1\" w:color=\"auto\"/></w:pBdr></w:pPr></w:p>".into(), "<w:p><w:pPr><w:pBdr><w:bottom w:val=\"single\" w:sz=\"6\" w:space=\"1\" w:color=\"C00000\"/></w:pBdr></w:pPr></w:p>".into(),
+    ].concat();
+    let document = opened(&holding(&body)).unwrap();
+    assert_eq!(boxes(&document), ["lines=1pt,#000000", "line-below=0.75pt,double,#000000 room=0.4,1.4,3.5,1.4mm", "background=#fff2cc", "", "", "line-below=0.75pt,#c00000"]);
+    assert_eq!((document.paragraphs[4].kind, document.paragraphs[5].kind), (Kind::Rule, Kind::Body));
+    // Only the line between two is one that is not shown.
+    assert_eq!(document.source.beside, [("paragraphs with looks that are not shown".to_string(), 1)]);
+}
+
+#[test]
+fn its_style_and_those_behind_it_say_the_rest() {
+    let style = |name: &str, base: &str, own: &str| format!("<w:style w:type=\"paragraph\" w:customStyle=\"1\" w:styleId=\"{name}\"><w:name w:val=\"{name}\"/>{base}<w:pPr>{own}</w:pPr></w:style>");
+    let styles = [style("Frame", "", &format!("{AROUND}<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"DEEBF7\"/>")), style("Open", "<w:basedOn w:val=\"Frame\"/>", "<w:pBdr><w:top w:val=\"nil\"/></w:pBdr>")].concat();
+    let of = |name: &str, own: &str| format!("<w:pStyle w:val=\"{name}\"/>{own}");
+    let body = [paragraph(&of("Frame", ""), "a"), paragraph(&of("Open", ""), "b"), paragraph(&of("Open", "<w:pBdr><w:left w:val=\"dotted\" w:sz=\"4\" w:space=\"0\" w:color=\"C00000\"/></w:pBdr><w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"auto\"/>"), "c")].concat();
+    let bytes = styled(&styles, &body);
+    let mut document = opened(&bytes).unwrap();
+    assert_eq!(boxes(&document), ["lines=1pt,#000000 background=#deebf7", "line-right=1pt,#000000 line-below=1pt,#000000 line-left=1pt,#000000 background=#deebf7", "line-right=1pt,#000000 line-below=1pt,#000000 line-left=0.5pt,dotted,#c00000 room=0.4,1.4,0.4,0mm"]);
+    // What the style says is not said again, and what it says otherwise is said beside it.
+    boxed(&mut document, 0, "line-above=1pt,#000000 line-right=1pt,#000000 line-left=1pt,#000000");
+    boxed(&mut document, 2, "line-right=1pt,#000000 line-below=1pt,#000000 line-left=1pt,#000000 background=#deebf7");
+    let want = boxes(&document);
+    let written = made(&document);
+    let text = part(&written.bytes, "word/document.xml");
+    assert_eq!(boxes(&opened(&written.bytes).unwrap()), want, "{text}");
+    assert!(written.lost.is_none() && written.left.is_empty(), "{:?} {:?}", written.lost, written.left);
+    for there in ["<w:pStyle w:val=\"Frame\"/><w:pBdr><w:bottom w:val=\"nil\"/></w:pBdr><w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"auto\"/></w:pPr>", "<w:pPr><w:pStyle w:val=\"Open\"/></w:pPr><w:r><w:t>c</w:t>"] { assert!(text.contains(there), "{there}\n{text}"); }
+    // In a list, a title and a cell as well.
+    let document = blocks::read("---\nwrite: 2\n---\n\n{lines=1.5pt,double,#c00000 background=#102030 room=2,5,2,5mm}\n# one\n\n- {line-left=3pt,#000000}\n  two\n\n::: table\n::: row\n::: cell\n{background=#fff2cc}\nthree\n:::\n\n{line-below=0.75pt,#000000}\n&nbsp;\n").unwrap();
+    let written = made(&document);
+    assert!(written.lost.is_none() && written.left.is_empty(), "{:?} {:?}", written.lost, written.left);
+    // Room is told in whole points there.
+    assert_eq!(boxes(&opened(&written.bytes).unwrap()), ["lines=1.5pt,double,#c00000 background=#102030 room=2.1,4.9,2.1,4.9mm", "line-left=3pt,#000000", "background=#fff2cc", "line-below=0.75pt,#000000"]);
 }

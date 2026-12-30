@@ -68,12 +68,13 @@ impl Set {
                 "w:contextualSpacing" => set.close = Some(on(&tag)),
                 "w:ind" => { set.left = number(&tag, "left").or(number(&tag, "start")); }
                 "w:pBdr" => {
-                    let sides: Vec<&str> = children(inside(whole)).into_iter().filter(|(_, side)| first(side).is_some_and(|tag| !matches!(said(&tag, "val"), None | Some("nil" | "none")))).map(|(name, _)| name).collect();
-                    set.ruled = Some(matches!(sides[..], ["w:top"] | ["w:bottom"]));
-                    set.odd |= !sides.is_empty();
+                    let sides: Vec<(&str, bool)> = children(inside(whole)).into_iter().filter_map(|(name, side)| first(side).filter(|tag| !matches!(said(tag, "val"), None | Some("nil" | "none"))).map(|tag| (name, matches!(said(&tag, "color"), None | Some("auto"))))).collect();
+                    // One line that says no colour is what Word makes of `---`; one with a colour stays as it looks.
+                    set.ruled = Some(matches!(sides[..], [("w:top" | "w:bottom", true)]));
+                    set.odd |= sides.iter().any(|(name, _)| matches!(*name, "w:between" | "w:bar"));
                 }
                 "w:framePr" => { set.odd = true; set.framed = match said(&tag, "xAlign").unwrap_or("") { "center" => Some(Align::Centre), "right" | "outside" => Some(Align::Right), _ => None }; }
-                "w:shd" | "w:textDirection" => set.odd = true,
+                "w:textDirection" => set.odd = true,
                 _ => {}
             }
         }
@@ -148,7 +149,7 @@ pub struct Dress {
 pub enum Family { Paragraph, Words, Other }
 
 #[derive(Clone, Default)]
-struct Style { name: String, based: String, set: Set, /** It says itself which list it is of, or which level of one. */ counts: bool, words: Words, own: Own, tabs: Tabs, kind: Kind, quote: bool, /** What its words look like, with those it is based on. */ look: Says, hidden: Option<bool>, link: bool }
+struct Style { name: String, based: String, set: Set, /** It says itself which list it is of, or which level of one. */ counts: bool, words: Words, own: Own, tabs: Tabs, edges: looks::Edges, kind: Kind, quote: bool, /** What its words look like, with those it is based on. */ look: Says, hidden: Option<bool>, link: bool }
 
 #[derive(Default)]
 pub struct Styles {
@@ -249,7 +250,7 @@ impl Styles {
             let val = || first(whole).map_or(String::new(), |tag| owned(&tag, "val"));
             match name { "w:name" => style.name = val().to_lowercase(), "w:basedOn" => style.based = val(), "w:pPr" => { block = inside(whole); style.set = Set::of(block).0; style.counts = (style.set.list, style.set.level) != (None, None); } "w:rPr" => { words = inside(whole); style.words = Words::of(words, &self.letters); } _ => {} }
         }
-        if family == Family::Paragraph { style.own = looks::own(block, words); looks::stops(block, &mut style.tabs); }
+        if family == Family::Paragraph { style.own = looks::own(block, words); looks::stops(block, &mut style.tabs); style.edges.take(block); }
         if family == Family::Paragraph && matches!(said(tag, "default"), Some("1" | "true" | "on")) { self.usual = id.clone(); }
         self.names.entry((family, style.name.clone())).or_insert(id.clone());
         self.all.entry((family, id)).or_insert(style);
@@ -339,7 +340,7 @@ impl Styles {
             let [left, first] = core::array::from_fn(|nth| Some(if set.list.is_some() { by[nth].or(style[nth]) } else { style[nth].or(by[nth]) }).filter(|is| *is != shown[nth]).map(Option::unwrap_or_default));
             (own.says.left, own.says.first) = (own.says.left.or(left), own.says.first.or(first));
         }
-        Stood { own, close: set.close.or(self.get(Family::Paragraph, &name).and_then(|style| style.set.close)).unwrap_or(false), stops: { let mut tabs = self.tabs(&name); looks::stops(raw, &mut tabs); looks::stand(&tabs) }, counted: Counted::Text(looks::tenths(dress.left as f32)), name }
+        Stood { own, close: set.close.or(self.get(Family::Paragraph, &name).and_then(|style| style.set.close)).unwrap_or(false), stops: { let mut tabs = self.tabs(&name); looks::stops(raw, &mut tabs); looks::stand(&tabs) }, counted: Counted::Text(looks::tenths(dress.left as f32)), walls: { let mut own = looks::Edges::default(); own.take(raw); own.over(self.edges(&name)).walls() }, name }
     }
     // How far in a style says its lines stand, and how much further the first one, with those it is based on.
     fn indents(&self, name: &str) -> [Option<i16>; 2] {
@@ -377,6 +378,11 @@ impl Styles {
         let mut next = self.get(Family::Paragraph, name);
         let chain: Vec<&Style> = core::iter::from_fn(|| { let style = next?; next = self.get(Family::Paragraph, &style.based).filter(|_| !style.based.is_empty()); Some(style) }).take(BASED).collect();
         chain.into_iter().rev().fold(Tabs::new(), |mut all, style| { all.extend(style.tabs.iter().map(|(at, what)| (*at, *what))); all })
+    }
+    /// The lines and the ground of a style, with those it is based on.
+    pub fn edges(&self, name: &str) -> looks::Edges {
+        let mut next = self.get(Family::Paragraph, name);
+        core::iter::from_fn(|| { let style = next?; next = self.get(Family::Paragraph, &style.based).filter(|_| !style.based.is_empty()); Some(style.edges) }).take(BASED).fold(looks::Edges::default(), |all, under| all.over(under))
     }
     /// The style of each kind by its name, whatever the text has.
     pub fn standard(&self) -> Names {

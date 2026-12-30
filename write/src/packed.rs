@@ -13,7 +13,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 /// The edition of this form; a record of another one is not read.
-pub const FORM: u32 = 19;
+pub const FORM: u32 = 20;
 
 pub(crate) fn number(out: &mut Vec<u8>, mut n: u64) { while n > 127 { out.push(n as u8 | 128); n >>= 7; } out.push(n as u8); }
 pub(crate) fn text(out: &mut Vec<u8>, text: &str) { number(out, text.len() as u64); out.extend_from_slice(text.as_bytes()); }
@@ -97,6 +97,7 @@ pub fn pack(document: &Document, cursor: Place) -> Vec<u8> {
         for id in [p.face, p.end] { if id != 0 { number(&mut out, u64::from(id)); } }
         if own { spoken(&mut out, &p.own); }
         if let Some(stops) = &p.stops { number(&mut out, stops.len() as u64); for stop in stops.iter() { number(&mut out, stop.at as u64); out.push(stop.side as u8 | (stop.lead as u8) << 2); } }
+        number(&mut out, u64::from(p.walls));
         number(&mut out, p.within.len() as u64);
         for frame in &p.within {
             match frame {
@@ -239,6 +240,7 @@ pub fn unpack(bytes: &[u8]) -> Option<(Document, Place)> {
         let (face, end) = (if flags & 64 != 0 { style(from.small()?)? } else { 0 }, if flags & 128 != 0 { change(from.small()?)? } else { 0 });
         let own = if first & 16 != 0 { from.says().filter(Says::sound)? } else { Says::default() };
         let stops = if first & 32 != 0 { Some(from.stops()?) } else { None };
+        let around = walls(from.small()?)?;
         let frames = from.count(2)?;
         let mut within = Vec::with_capacity(frames);
         for _ in 0..frames {
@@ -271,7 +273,7 @@ pub fn unpack(bytes: &[u8]) -> Option<(Document, Place)> {
             runs.push(Run { len, look: Look { marks, colour, behind, font, size, link, object, face, said, change } });
         }
         if at != text.len() { return None; }
-        paragraphs.push(Paragraph { kind, rich: Rich { text, runs }, within, align, page, own, stops, info, origin, face, end, name: name.into() });
+        paragraphs.push(Paragraph { kind, rich: Rich { text, runs }, within, align, page, own, stops, walls: around, info: info.into(), origin, face, end, name: name.into() });
     }
     if !from.bytes.is_empty() || !paragraphs.get(cursor.paragraph).is_some_and(|p: &Paragraph| p.text().is_char_boundary(cursor.at)) { return None; }
     Some((Document { paragraphs, things, own, recording, paper, styles, last, containers, originals, comments, ..Document::default() }, cursor))

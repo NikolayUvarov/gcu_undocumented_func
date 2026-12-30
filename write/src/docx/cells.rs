@@ -15,7 +15,7 @@ use mind::package::said;
 use mind::xml::Tag;
 
 /// The names of the sides, in the order of a cell's lines; strict files say `start` and `end`.
-const SIDES: [[&str; 2]; 4] = [["w:top", "w:top"], ["w:right", "w:end"], ["w:bottom", "w:bottom"], ["w:left", "w:start"]];
+pub const SIDES: [[&str; 2]; 4] = [["w:top", "w:top"], ["w:right", "w:end"], ["w:bottom", "w:bottom"], ["w:left", "w:start"]];
 const LINES: [&str; 10] = ["w:top", "w:start", "w:left", "w:bottom", "w:end", "w:right", "w:insideH", "w:insideV", "w:tl2br", "w:tr2bl"];
 /// The parts of a table that its style tells of, in the order in which one goes over the other.
 const PARTS: [&str; 12] = ["band1Vert", "band2Vert", "band1Horz", "band2Horz", "firstRow", "lastRow", "firstCol", "lastCol", "nwCell", "neCell", "swCell", "seCell"];
@@ -49,7 +49,7 @@ impl Layer {
     }
 }
 fn ink(text: Option<&str>) -> Option<[u8; 3]> { colour(&format!("#{}", text?)) }
-fn stroke(tag: &Tag) -> Option<Stroke> {
+pub fn stroke(tag: &Tag) -> Option<Stroke> {
     let thick = said(tag, "sz").and_then(|text| text.trim().parse::<f32>().ok()).unwrap_or(4.0).clamp(1.0, f32::from(walls::THICKEST)) as u8;
     let drawn = match said(tag, "val")? {
         "nil" | "none" => return Some(NONE),
@@ -61,7 +61,7 @@ fn stroke(tag: &Tag) -> Option<Stroke> {
     Some(Stroke { thick, drawn, ink: ink(said(tag, "color")).unwrap_or_default() })
 }
 // The colour that a ground has all in all; none if it is seen through.
-fn shade(tag: &Tag) -> Option<[u8; 3]> {
+pub fn shade(tag: &Tag) -> Option<[u8; 3]> {
     let (fill, colour) = (ink(said(tag, "fill")), ink(said(tag, "color")).unwrap_or_default());
     let part = match said(tag, "val").unwrap_or("clear") {
         "clear" | "nil" => return fill,
@@ -195,18 +195,23 @@ pub fn lacks(is: &Walls, want: &Walls, head: bool) -> Told {
     }
 }
 
-fn line(name: &str, line: Stroke) -> String {
+pub fn line(name: &str, line: Stroke, room: u16) -> String {
     if line.thick == 0 { return format!("<{name} w:val=\"nil\"/>"); }
     let [r, g, b] = line.ink;
-    format!("<{name} w:val=\"{}\" w:sz=\"{}\" w:space=\"0\" w:color=\"{r:02X}{g:02X}{b:02X}\"/>", match line.drawn { Drawn::Solid => "single", Drawn::Dotted => "dotted", Drawn::Dashed => "dashed", Drawn::Double => "double" }, line.thick)
+    format!("<{name} w:val=\"{}\" w:sz=\"{}\" w:space=\"{room}\" w:color=\"{r:02X}{g:02X}{b:02X}\"/>", match line.drawn { Drawn::Solid => "single", Drawn::Dotted => "dotted", Drawn::Dashed => "dashed", Drawn::Double => "double" }, line.thick)
 }
 fn wide(name: &str, room: u16) -> String { format!("<{name} w:w=\"{}\" w:type=\"dxa\"/>", super::section::twips(room)) }
 /// What a table says of itself in which most cells look so.
 pub fn table(most: &Walls) -> String {
     let [above, right, below, left] = most.lines;
-    let lines: String = [("w:top", above), ("w:left", left), ("w:bottom", below), ("w:right", right), ("w:insideH", below), ("w:insideV", right)].into_iter().map(|(name, own)| line(name, own)).collect();
+    let lines: String = [("w:top", above), ("w:left", left), ("w:bottom", below), ("w:right", right), ("w:insideH", below), ("w:insideV", right)].into_iter().map(|(name, own)| line(name, own, 0)).collect();
     let room: String = [("w:top", ABOVE), ("w:left", LEFT), ("w:bottom", BELOW), ("w:right", RIGHT)].into_iter().map(|(name, side)| wide(name, most.room[side])).collect();
     format!("<w:tblBorders>{lines}</w:tblBorders><w:tblCellMar>{room}</w:tblCellMar>")
+}
+/// A ground, or none.
+pub fn behind(ground: Ground) -> String {
+    let fill = match ground { Ground::Ink([r, g, b]) => format!("{r:02X}{g:02X}{b:02X}"), _ => "auto".into() };
+    format!("<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"{fill}\"/>")
 }
 /// Says it in what is said of a cell.
 pub fn say(own: &mut super::writing::Said, more: &Told) {
@@ -215,9 +220,9 @@ pub fn say(own: &mut super::writing::Said, more: &Told) {
         for (side, new) in new.into_iter().enumerate() { if let Some(new) = new { super::writing::drop(&mut all, &SIDES[side]); put(&mut all, SIDES[side][0], &LINES, new); } }
         around(name, &joined(&all))
     };
-    if more.lines.iter().any(Option::is_some) { let all = sides(own, "w:tcBorders", core::array::from_fn(|side| more.lines[side].map(|own| line(SIDES[side][0], own)))); put(own, "w:tcBorders", &CELL, all); }
+    if more.lines.iter().any(Option::is_some) { let all = sides(own, "w:tcBorders", core::array::from_fn(|side| more.lines[side].map(|own| line(SIDES[side][0], own, 0)))); put(own, "w:tcBorders", &CELL, all); }
     if more.room.iter().any(Option::is_some) { let all = sides(own, "w:tcMar", core::array::from_fn(|side| more.room[side].map(|own| wide(SIDES[side][0], own)))); put(own, "w:tcMar", &CELL, all); }
-    match more.ground { None => {} Some(ground) => { let fill = match ground { Ground::Ink([r, g, b]) => format!("{r:02X}{g:02X}{b:02X}"), _ => "auto".into() }; put(own, "w:shd", &CELL, format!("<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"{fill}\"/>")); } }
+    match more.ground { None => {} Some(ground) => put(own, "w:shd", &CELL, behind(ground)) }
     if let Some(stand) = more.stand { put(own, "w:vAlign", &CELL, format!("<w:vAlign w:val=\"{}\"/>", ["top", "center", "bottom"][stand as usize])); }
 }
 /// What is said of a row, with another height.

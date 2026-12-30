@@ -191,6 +191,21 @@ From the 1986 files, of which 1949 could be asked (2026-12-27, [258-APP-0356](..
 - **LibreOffice 24.2.7.2** shows five files with many such tables as `write` does: lines, grounds, heights, places of words.
 - **The first words of a row's cells stand equally low** in LibreOffice, below the largest room above that one of the cells asks for, whatever the others say.
 
+## Lines and grounds of paragraphs
+
+2026-12-30, [000-APP-0380](../issues/000-APP-0380-lines-and-grounds-of-paragraphs.md). ECMA-376-1, 17.3.1.24 (`w:pBdr`) and 17.3.1.31 (`w:shd`). From 1973 files.
+
+- **Lines** are said by 146 paragraphs themselves (49 files) and by a style that is in use in 30 files; **a ground** by 208 paragraphs (53 files) and by such a style in 8.
+- **Which:** `single` 389 times, `none` 44, `nil` 5. All four sides in 31 files, the bottom alone in 6, top and bottom in 4, the left alone in 1. A line between two alike (`w:between`) is in 3 files.
+- **How far from the words:** mostly 1 pt above and below and 4 pt beside them, up to 31 pt.
+- **An empty paragraph with one line above or below** is a rule by its look. In one file it has a colour of its own (`000000`), in others `auto`.
+- **How LibreOffice 24.2.7.2 shows them,** from a sample with frames of every kind:
+  - neighbours with the same lines and the same edges stand in one frame, with the room between them inside; so do neighbours with a ground alone. Other indents part them. The same lines with other grounds are one frame, each with its own ground;
+  - a first line that stands out is in the frame; one that is set in does not move it;
+  - a line below that two neighbours say is seen once, under the second;
+  - at a side without a line the ground ends exactly at the text's edge: the room there counts for nothing;
+  - at the end of a page the frame is closed, and it begins again on the next.
+
 ## References in the text
 
 2026-12-30, [000-APP-0377](../issues-done/000-APP-0377-references-in-the-text.done). The fields are those of ECMA-376-1, 17.16.5.45 (`PAGEREF`) and 17.16.5.51 (`REF`).
