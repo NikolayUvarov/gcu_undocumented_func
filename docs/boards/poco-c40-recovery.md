@@ -379,8 +379,61 @@ The loader checked 63 images. The final file system check passed.
 | With no confirmation, the next boot selected A152, manifest fdf1f4f5160205c4 | `cf766d55da7d5f75a844bdbfd874d096891ab3e1c9e0e8b11106ea3d1c073e97` |
 | A fresh B trial with one wrong byte in effector.elf selected A152 | `f1b85c2397e9bb6c802b88834057ac8dd6e8e69de7131aadb383e5f383f9bfb0` |
 
-No handset installation follows from these checks. A152 must still
-mount the repaired volume, serve a new log and complete an authorized
-reboot. Use a fresh boot log for the two-version jump. After delivery,
-verify the server receipt, the B154 trial record and the fallback
-readback independently. Leave the gauge loader unchanged until then.
+The loader checks were insufficient to qualify this bundle. On LEG9
+the first native reboot command in the four-CPU ARM64 AAVMF guest
+failed after a successful connection. Init logged fault vector 36 and
+three restarts in 60 s, then quarantined the agent. Diagnostic capture
+SHA-256 `5c622beacdb5a2fb9e7452603d6178f1c691f1789c04612b662b774d0d3959cb`.
+The first B154 bundle was discarded before upload.
+
+### A152 handset reboot, 2026-12-30
+
+On the repaired microSD the signed A152 manifest fdf1f4f5160205c4
+booted as 204. The boot ring had SHA-256
+`4e5b4a30868ab4abb526b72abc40abb7d197e339a8a283cb21a9aef6f7ac7e99`.
+After a successful health check the operator sent one native reboot
+over Wi-Fi at 23:09:39 Tashkent. At 23:11:05 the client observed
+a completed result naming old boot 204 and new boot 205. Local receipt
+SHA-256 `01472669e1837cdd408afda6d5e5a287b845deacd203c0e46c0a109d0326b169`.
+No policy change was needed.
+
+The independent log of boot 205 (SHA-256
+`b7c699a1fa037384c334ce043c8e2886f021cae428b7ef9cd51418be2c7067d0`)
+shows both FAT copies equal and clean at 0.351 s, A152 confirmed at
+5.808 s and versions 152 and 151 retained at 31.184 s. The battery
+service had no device at 0.509 s. Wi-Fi worked but dropped
+transmissions. In minute 7 the driver counted 12 successful sends and
+31 without an ACK. A 98,110-byte ring requested at 23:23:05 reached
+the client at 23:24:50. An occasional offline indication does not by
+itself establish a crash or a reboot. This is evidence of service
+after storage repair. It does not cover recovery from a live failed
+rewrite without restarting.
+
+### B154 command regression and replacement, 2026-12-30
+
+On the paired SD56 branch `2cf355a25f`, the agent isolates its VFS PID
+lookup in a separate frame. The agent and shell request 256 KiB each
+instead of using 64 KiB when handling the 96-entry service list.
+`aarch64-linux-gnu-readelf -lW` reported GNU_STACK with a memory size
+of 0x40000 and RW flags for both. Only the combined change was tried.
+The host suites passed for updater (27), session (28), gateway (27),
+wire (24), trial journal (19) and shell (53).
+
+The paired programs ran with the native reboot fixture from 066901c96,
+a local test server and a disposable guest configuration. On AAVMF
+with four CPUs the first request advanced boot 1 to 2. After stopping
+virtio_blk, a native reboot advanced 2 to 3. Removing the test owner
+policy then caused an explicit failure on boot 3. Serial log SHA-256
+`cd9a95b1683e5daff0adc2601becf52400252155307fa2d3c0e43659caeb972e`.
+
+The replacement test bundle contains a new init, shell and agent.
+The eight other changed programs match the rejected candidate.
+Two publications gave the same 42,686,855 bytes with SHA-256
+`08c29b8908a84d60a2d7d02b6c92ce23a6655087ab4ee586f99a6fce6e53c28e`.
+Both offline transport checks passed. All 19 altered bundles failed.
+The separate single-CPU AAVMF trial reached init with manifest
+1d92bcc242a239a7 (serial SHA-256
+`97af27019682a22ae51731ba6733452139219cfa44da491b506a6fa85e5ad85f`).
+The two rollback logs matched the hashes in the table and fsck passed.
+These runs use a virtual disk. The phone still needs an independent
+check of the new slot, server receipt and fallback readback.
