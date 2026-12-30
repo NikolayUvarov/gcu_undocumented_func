@@ -241,9 +241,9 @@ def journal_step(result):
     if not failure:
         return "unknown step"
     detail = line[failure.end():]
-    step = re.match(r"Replace\((OpenNew|WriteNew|ShortWrite|FlushNew|RemoveOld|Promote), ", detail)
+    step = re.match(r"Replace\((ReadOld|OpenNew|WriteNew|ShortWrite|FlushNew|ReadNew|CheckNew|RemoveOld|Promote|ReadFinal|CheckFinal), ", detail)
     if step:
-        cause = re.match(r"(Io|NotFound)\)\)(?:$|:)", detail[step.end():])
+        cause = re.match(r"(Io|NotFound|Conflict)\)\)(?:$|:)", detail[step.end():])
         return failure[1] + "/" + step[1] + ("/" + cause[1] if cause else "")
     if failure[1] == "RECOVERY":
         cause = re.match(r"(Io|Bounds|Journal\(Conflict\))\)(?:$|:)", detail)

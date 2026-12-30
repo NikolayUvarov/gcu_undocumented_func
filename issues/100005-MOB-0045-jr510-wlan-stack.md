@@ -435,3 +435,10 @@ station and lease checks. Reconnection and AP loss remain separate.
 - 100005-MOB-0042 (branch `claude/100005-MOB-0042-poco-c40-tee`): the TEE and the modem's start.
 - [100005-MOB-0030](100005-MOB-0030-poco-c40-pmic-service.md): `spmi_pmic`, the pattern for the phone's services.
 - `bcm_fmac`, `wlan/src/fullmac.rs`, `idl/wlanfm.wit`: the station's path for a radio that keeps its own MAC.
+
+## A152 recovery diagnostics, 2026-12-30
+
+The host preflight distinguishes the five named read and comparison
+steps from the agent's 0092 follow-up. Only fixed names are returned.
+The A152 health result from boot 203 lacks that detail. Do not infer a
+specific card failure or issue a second installation from the error.
