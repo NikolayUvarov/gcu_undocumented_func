@@ -202,9 +202,9 @@ impl Board {
         self.regs.insert((node, offset), now);
         Ok(now)
     }
-    fn open(&mut self, again: bool) -> Result<usize, Fault<()>> {
+    fn open(&mut self) -> Result<usize, Fault<()>> {
         let mut waits = 0;
-        B.open(again, |n, o, m, v| self.update(n, o, m, v), || waits += 1).map(|()| waits)
+        B.open(|n, o, m, v| self.update(n, o, m, v), || waits += 1).map(|()| waits)
     }
     /// What Linux leaves in these registers while it plays 48 kHz, as read on the board.
     fn as_linux_has_it(&self) {
@@ -217,7 +217,7 @@ impl Board {
 #[test]
 fn the_clocks_and_pins_end_as_linux_has_them_and_no_other_pin_changes() {
     let mut board = Board::cold();
-    assert!(board.open(false).unwrap() > 0, "the PLL's lock is waited for");
+    assert!(board.open().unwrap() > 0, "the PLL's lock is waited for");
     board.as_linux_has_it();
     assert_eq!((board.at(2, 0x580) >> 20, board.at(2, 0x5A0) >> 20, board.at(2, 0x5B0) >> 10), (0xFFF, 0xFFF, 0x3F_FFFF), "PK5 and on");
     let order = |reg: usize, bit: u32| board.writes.iter().position(|w| w.1 == reg && w.2 == bit && w.3 == bit).unwrap();
@@ -225,36 +225,26 @@ fn the_clocks_and_pins_end_as_linux_has_them_and_no_other_pin_changes() {
     assert!(order(0x124C, 1 << 16) < order(0x124C, 1) && order(0x704, 1 << 16) < order(0x704, 1), "reset before the gate");
     // A running PLL and an open MBUS gate are left alone, as another user of either must not see them move.
     let mut warm = Board::new(&[((1, 0x280), 0xF914_7F00), ((1, 0x28C), 0x3000_0000), ((1, 0x5E4), 0x805)]);
-    assert_eq!(warm.open(false), Ok(0));
+    assert_eq!(warm.open(), Ok(0));
     warm.as_linux_has_it();
     assert!(warm.writes.iter().all(|w| ![0x280, 0x288, 0x28C, 0x5E4].contains(&w.1)));
-}
-
-#[test]
-fn a_restart_stops_the_engine_before_anything_else() {
-    let mut board = Board::cold();
-    board.open(false).unwrap();
-    board.writes.clear();
-    board.open(true).unwrap();
-    assert_eq!(board.writes[..2], [(1, 0x704, 1 << 16, 0), (1, 0x124C, 1 << 16, 0)]);
-    board.as_linux_has_it();
 }
 
 #[test]
 fn a_clock_that_does_not_lock_and_a_bit_that_does_not_hold_are_refused() {
     let mut never = Board::cold();
     never.reads_to_lock = usize::MAX;
-    let Err(Fault::Lock(now)) = never.open(false) else { panic!("opened without a lock") };
+    let Err(Fault::Lock(now)) = never.open() else { panic!("opened without a lock") };
     assert_eq!(now & 0x1800_0000, 0, "no output without a lock");
     assert!(never.writes.iter().all(|w| w.1 != 0x1240), "nothing after it");
     for (node, reg, bit) in [(1, 0x28C, 1 << 28), (1, 0x280, 1 << 30), (1, 0x5E4, 1), (1, 0x1240, 1 << 25), (1, 0x124C, 1), (1, 0x704, 1 << 16), (2, 0x5A0, 1), (2, 0x580, 1 << 18)] {
         let mut board = Board::cold();
         board.stuck = Some((node, reg, bit));
-        let Err(Fault::Readback(block, offset, _)) = board.open(false) else { panic!("{reg:#x} opened") };
+        let Err(Fault::Readback(block, offset, _)) = board.open() else { panic!("{reg:#x} opened") };
         assert_eq!((block, offset), (if node == 1 { Block::Ccu } else { Block::Pins }, reg));
         assert_eq!(board.writes.last().unwrap().1, reg, "nothing after the refusal");
     }
-    assert_eq!(B.open(false, |_, _, _, _| Err("the page is lent"), || ()), Err(Fault::Io("the page is lent")));
+    assert_eq!(B.open(|_, _, _, _| Err("the page is lent"), || ()), Err(Fault::Io("the page is lent")));
 }
 
 #[test]

@@ -147,8 +147,6 @@ const DMA_BUS: usize = 0x704;
 pub const DMA_MBUS: usize = 0x5E4;
 pub const DMA_MBUS_GATE: u32 = 1;
 const MBUS_KEY: u32 = 0x4_0302;
-/// The DMA engine and I2S4 into reset: its channels run in a circle until then.
-pub const CLOSE: [Write; 2] = [(Ccu, DMA_BUS, 1 << 16, 0), (Ccu, I2S_BUS, 1 << 16, 0)];
 /// I2S4's module clock (the PLL's fifth output divided by 25: 24.576 MHz), both resets and gates, PK0 to PK4 at
 /// function 4, 20 mA, no pull.
 pub const OPEN: [Write; 9] = [
@@ -182,10 +180,10 @@ impl Binding {
         Ok(())
     }
 
-    /// The PLL, the clocks and the pins before I2S4's page and the DMA engine's are lent; `again` first puts both into
-    /// reset, as the gateway's region is used again. A PLL that already runs with this word is left as it is.
-    pub fn open<E>(&self, again: bool, mut update: impl FnMut(usize, usize, u32, u32) -> Result<u32, E>, mut wait: impl FnMut()) -> Result<(), Fault<E>> {
-        if again { for w in CLOSE { self.step(&mut update, w)?; } }
+    /// The PLL, the clocks and the pins before I2S4's page and the DMA engine's are lent, once a boot: init holds no
+    /// platform privilege after READY, so a gateway that starts again finds them open and stops its channels itself. A PLL
+    /// that already runs with this word is left as it is.
+    pub fn open<E>(&self, mut update: impl FnMut(usize, usize, u32, u32) -> Result<u32, E>, mut wait: impl FnMut()) -> Result<(), Fault<E>> {
         if update(self.ccu, PLL, 0, 0).map_err(Fault::Io)? != PLL_RUNNING {
             for w in PLL_START { self.step(&mut update, w)?; }
             let mut now = 0;

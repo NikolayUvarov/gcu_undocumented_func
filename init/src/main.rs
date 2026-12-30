@@ -924,15 +924,6 @@ impl Init {
         Ok(())
     }
 
-    // The A733's audio PLL, clocks and pins for I2S4 and the DMA engine (205-KRN-0399), each masked write read back;
-    // `again` first puts both into reset, as the gateway's region is used again. False: not opened, and why is said.
-    fn board_audio(&self, b: &a733_audio::Binding, again: bool) -> bool {
-        match b.open(again, node_update, || { mind::time::sleep(1); }) {
-            Ok(()) => true,
-            Err(why) => { mind::println!("[INIT] audio_gw: THE A733'S AUDIO CLOCKS AND PINS NOT OPENED ({:X?}): NO CODEC", why); false }
-        }
-    }
-
     // The bytes of the H5's back buffers for sunxi_display's flip (100004-KRN-0319, 0323), when its nodes and a screen are there.
     fn flip_bytes(&self) -> Option<usize> {
         (self.nodes.de2_mixer.is_some() && self.nodes.tcon_tv.is_some() && self.screen())
@@ -1178,8 +1169,6 @@ impl Init {
             if services::base(name) == "sun8i_emac" { let emac = self.emac_tree()?; self.emac_open(&emac, true)?; }
             // The H5 codec's DMA engine runs in a circle until reset: reset, then opened again (100004-KRN-0316).
             if services::base(name) == "audio_gw" && self.nodes.codec.is_some() { self.codec_open(true)?; }
-            // The A733's the same (205-KRN-0399); without it the gateway still serves a USB device.
-            if let (Some(b), "audio_gw") = (&self.nodes.a733_audio, services::base(name)) { self.board_audio(b, true); }
             // The H616's DE reads the region until its reset: reset, then opened again (100004-KRN-0320).
             if services::base(name) == "sunxi_display" && self.nodes.h616_display.iter().all(Option::is_some) { self.display_open(true)?; }
             self.late_flow(index, &mut plan);
@@ -2164,11 +2153,12 @@ impl Init {
                     let _ = core::fmt::Write::write_fmt(&mut args, format_args!("{} reg={:#x}", core::str::from_utf8(sunxi_codec_setup::CODEC).unwrap_or(""), base));
                 }
                 // The A733's ES8389 behind I2S4 (205-KRN-0399, for 205-DRV-0156): the codec's bus first, which starts before
-                // this; then the clocks and pins, I2S4's page, the DMA engine's and a region; it polls, no line. Whatever is
-                // missing costs the codec alone: the gateway still serves a USB device.
+                // this; then the audio PLL, clocks and pins, each masked write read back, I2S4's page, the DMA engine's and a
+                // region; it polls, no line. Whatever is missing costs the codec alone: the gateway still serves a USB device.
                 else if let Some(b) = self.nodes.a733_audio {
                     if !self.running(service_index("sunxi_i2c#2")) { mind::println!("[INIT] audio_gw: NO SERVICE ON THE CODEC'S I2C BUS: NO CODEC"); }
-                    else if self.board_audio(&b, false) {
+                    else if let Err(why) = b.open(node_update, || { mind::time::sleep(1); }) { mind::println!("[INIT] audio_gw: THE A733'S AUDIO CLOCKS AND PINS NOT OPENED ({:X?}): NO CODEC", why); }
+                    else {
                         grants.add(SLOT_DEV0, minted.mint(PLATFORM_MMIO, b.i2s, 0)?, 0);
                         grants.add(SLOT_DEV1, minted.mint(PLATFORM_MMIO, b.dma, 0)?, 0);
                         grants.copy(SLOT_MEM, self.dma(index, AUDIO_DMA_BYTES)?, 0);
