@@ -10,8 +10,8 @@ use crate::mapp::{
 };
 use crate::wasm_ir::{
     encode_component_custom_section_payload, push_leb_i32, push_leb_i64, push_leb_u32,
-    ComponentProfile, ExportKind, FuncType, MemoryLimits, ValType, COMPONENT_CUSTOM_SECTION,
-    WASM_MAGIC, WASM_VERSION,
+    ComponentProfile, ExportKind, FuncType, MemoryLimits, TableLimits, ValType,
+    COMPONENT_CUSTOM_SECTION, WASM_MAGIC, WASM_VERSION,
 };
 
 #[derive(Default)]
@@ -96,6 +96,13 @@ impl CodeEmitter {
         self
     }
 
+    pub fn call_indirect(&mut self, type_idx: u32) -> &mut Self {
+        self.buf.push(0x11);
+        push_leb_u32(&mut self.buf, type_idx);
+        self.buf.push(0x00);
+        self
+    }
+
     pub fn drop_(&mut self) -> &mut Self {
         self.raw(0x1a)
     }
@@ -146,8 +153,35 @@ impl CodeEmitter {
     pub fn f64_load(&mut self, offset: u32) -> &mut Self {
         self.mem_op(0x2b, 3, offset)
     }
+    pub fn i32_load8_s(&mut self, offset: u32) -> &mut Self {
+        self.mem_op(0x2c, 0, offset)
+    }
     pub fn i32_load8_u(&mut self, offset: u32) -> &mut Self {
         self.mem_op(0x2d, 0, offset)
+    }
+    pub fn i32_load16_s(&mut self, offset: u32) -> &mut Self {
+        self.mem_op(0x2e, 1, offset)
+    }
+    pub fn i32_load16_u(&mut self, offset: u32) -> &mut Self {
+        self.mem_op(0x2f, 1, offset)
+    }
+    pub fn i64_load8_s(&mut self, offset: u32) -> &mut Self {
+        self.mem_op(0x30, 0, offset)
+    }
+    pub fn i64_load8_u(&mut self, offset: u32) -> &mut Self {
+        self.mem_op(0x31, 0, offset)
+    }
+    pub fn i64_load16_s(&mut self, offset: u32) -> &mut Self {
+        self.mem_op(0x32, 1, offset)
+    }
+    pub fn i64_load16_u(&mut self, offset: u32) -> &mut Self {
+        self.mem_op(0x33, 1, offset)
+    }
+    pub fn i64_load32_s(&mut self, offset: u32) -> &mut Self {
+        self.mem_op(0x34, 2, offset)
+    }
+    pub fn i64_load32_u(&mut self, offset: u32) -> &mut Self {
+        self.mem_op(0x35, 2, offset)
     }
     pub fn i32_store(&mut self, offset: u32) -> &mut Self {
         self.mem_op(0x36, 2, offset)
@@ -163,6 +197,31 @@ impl CodeEmitter {
     }
     pub fn i32_store8(&mut self, offset: u32) -> &mut Self {
         self.mem_op(0x3a, 0, offset)
+    }
+    pub fn i32_store16(&mut self, offset: u32) -> &mut Self {
+        self.mem_op(0x3b, 1, offset)
+    }
+    pub fn i64_store8(&mut self, offset: u32) -> &mut Self {
+        self.mem_op(0x3c, 0, offset)
+    }
+    pub fn i64_store16(&mut self, offset: u32) -> &mut Self {
+        self.mem_op(0x3d, 1, offset)
+    }
+    pub fn i64_store32(&mut self, offset: u32) -> &mut Self {
+        self.mem_op(0x3e, 2, offset)
+    }
+    pub fn memory_copy(&mut self) -> &mut Self {
+        self.buf.extend_from_slice(&[0xfc, 10, 0x00, 0x00]);
+        self
+    }
+    pub fn memory_fill(&mut self) -> &mut Self {
+        self.buf.extend_from_slice(&[0xfc, 11, 0x00]);
+        self
+    }
+    pub fn misc_fc(&mut self, sub: u8) -> &mut Self {
+        self.buf.push(0xfc);
+        self.buf.push(sub);
+        self
     }
 
     fn mem_op(&mut self, op: u8, align: u32, offset: u32) -> &mut Self {
@@ -485,6 +544,8 @@ pub struct WasmModuleBuilder {
     types: Vec<FuncType>,
     imports: Vec<(String, String, u32)>,
     funcs: Vec<(u32, Vec<ValType>, Vec<u8>)>,
+    table: Option<TableLimits>,
+    elems: Vec<(u32, Vec<u32>)>,
     memory: Option<MemoryLimits>,
     globals: Vec<(ValType, bool, u64)>,
     exports: Vec<(String, ExportKind, u32)>,
@@ -500,6 +561,8 @@ impl WasmModuleBuilder {
             types: Vec::new(),
             imports: Vec::new(),
             funcs: Vec::new(),
+            table: None,
+            elems: Vec::new(),
             memory: Some(MemoryLimits {
                 min_pages: 1,
                 max_pages: Some(16),
@@ -532,6 +595,18 @@ impl WasmModuleBuilder {
             max_pages,
         });
         self
+    }
+
+    pub fn with_table(mut self, min_elems: u32, max_elems: Option<u32>) -> Self {
+        self.table = Some(TableLimits {
+            min_elems,
+            max_elems,
+        });
+        self
+    }
+
+    pub fn add_elem(&mut self, offset: u32, func_indices: Vec<u32>) {
+        self.elems.push((offset, func_indices));
     }
 
     pub fn with_code_id(mut self, code_id: &str) -> Self {
@@ -639,6 +714,25 @@ impl WasmModuleBuilder {
             write_wasm_sec(&mut wasm, 3, &s);
         }
 
+        // Section 4: Table
+        if let Some(tbl) = self.table {
+            let mut s = Vec::new();
+            push_leb_u32(&mut s, 1);
+            s.push(0x70); // funcref
+            match tbl.max_elems {
+                None => {
+                    s.push(0x00);
+                    push_leb_u32(&mut s, tbl.min_elems);
+                }
+                Some(max) => {
+                    s.push(0x01);
+                    push_leb_u32(&mut s, tbl.min_elems);
+                    push_leb_u32(&mut s, max);
+                }
+            }
+            write_wasm_sec(&mut wasm, 4, &s);
+        }
+
         // Section 5: Memory
         if let Some(mem) = self.memory {
             let mut s = Vec::new();
@@ -706,6 +800,23 @@ impl WasmModuleBuilder {
                 push_leb_u32(&mut s, *idx);
             }
             write_wasm_sec(&mut wasm, 7, &s);
+        }
+
+        // Section 9: Elements
+        if !self.elems.is_empty() {
+            let mut s = Vec::new();
+            push_leb_u32(&mut s, self.elems.len() as u32);
+            for (off, fidxs) in &self.elems {
+                push_leb_u32(&mut s, 0);
+                s.push(0x41);
+                push_leb_i32(&mut s, *off as i32);
+                s.push(0x0b);
+                push_leb_u32(&mut s, fidxs.len() as u32);
+                for &fi in fidxs {
+                    push_leb_u32(&mut s, fi);
+                }
+            }
+            write_wasm_sec(&mut wasm, 9, &s);
         }
 
         // Section 10: Code

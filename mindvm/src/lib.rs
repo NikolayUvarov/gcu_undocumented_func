@@ -40,6 +40,7 @@ pub mod checkpoint;
 #[path = "../../libmind/src/car.rs"]
 pub mod car;
 
+pub mod aot;
 pub mod cap;
 pub mod ed25519;
 pub mod float;
