@@ -92,7 +92,7 @@ X86_GROUPS=(
     "x86: the updater and an update through the link|$X86 --suites updater,linkupdate"
     "x86: the cable with no words|$X86 --suites cable"
     "x86: an update from the previous release|OVMF=$OVMF scripts/previous_release.sh x86_64"
-    "x86: NVMe boot disk|$X86 --disk nvme --suites vfs,nvme2"
+    "x86: NVMe boot disk|$X86 --disk nvme --suites vfs,nvme2,nvmeagain"
     "x86: 16 CPUs|$X86 --cpus 16 --suites normal"
     "x86: RAM above 4 GiB|$X86 --memory 6G --suites normal,display,net,vfs,fill"
     "x86: one CPU|$X86 --cpus 1 --suites smp,isolation,heap,services,ladybird_kernel"
@@ -139,7 +139,7 @@ A64_GROUPS=(
     # phone's core: no PAN, and no RNDR, so no device key for net's SFTP login (net runs on the other groups). At EL2, where
     # U-Boot starts EFI applications on the Allwinner boards and the phone (100004-PRT-0014).
     "aarch64: the board from a device tree, under U-Boot|$A64 --suites normal,smp --uboot \$(scripts/fetch_uboot.sh) --machine virt,acpi=off,gic-version=2,highmem=off,virtualization=on --cpu-model cortex-a53"
-    "aarch64: NVMe boot disk|$A64 --suites vfs --disk nvme"
+    "aarch64: NVMe boot disk|$A64 --suites vfs,nvmeagain --disk nvme"
     "aarch64: 16 CPUs|$A64 --cpus 16 --suites normal"
 )
 
