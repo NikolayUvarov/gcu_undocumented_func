@@ -240,6 +240,34 @@ fn lease_file(dir: &Path, agent: &str) -> PathBuf {
     dir.join(if agent == "link" { "reservation.json".to_string() } else { format!("reservation-{agent}.json") })
 }
 
+/// Writes `file` whole: a new file put on the disk, then renamed over the old, so neither a crash nor a power cut leaves
+/// a part of one (800-LNK-0070: without the flush a restart of the PC left the new name on a file of zeros).
+fn write_whole(file: &Path, text: &str) -> std::io::Result<()> {
+    let part = file.with_extension("json.part");
+    let mut out = std::fs::File::create(&part)?;
+    std::io::Write::write_all(&mut out, text.as_bytes())?;
+    out.sync_all()?;
+    drop(out);
+    std::fs::rename(&part, file)
+}
+
+/// What `read` makes of the JSON in `file`; none when there is no such file. A damaged file is set aside under a name of
+/// its own and said, not a reason to refuse the start: the cable is a machine's way back (800-LNK-0070).
+fn read_kept<T>(file: &Path, lost: &str, read: impl Fn(&Value) -> Option<T>) -> Result<Option<T>, String> {
+    let bytes = match std::fs::read(file) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("{}: {e}", file.display())),
+    };
+    let parsed = std::str::from_utf8(&bytes).map_err(|e| e.to_string()).and_then(|t| crate::json::parse(t))
+        .and_then(|v| read(&v).ok_or_else(|| "not what is kept there".to_string()));
+    let why = match parsed { Ok(v) => return Ok(Some(v)), Err(why) => why };
+    let aside = file.with_extension(format!("damaged-{}", crate::ops::now()));
+    std::fs::rename(file, &aside).map_err(|e| format!("{}: damaged ({why}), and not set aside: {e}", file.display()))?;
+    eprintln!("effector485: {}: damaged ({why}); kept as {}. {lost}", file.display(), aside.display());
+    Ok(None)
+}
+
 #[derive(Debug)]
 pub enum Submitted { New(usize), Again(usize) }
 
@@ -250,12 +278,10 @@ impl State {
     pub fn load(dir: &Path, port: &str, addresses: &[u8]) -> Result<State, String> {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         let file = dir.join("operations.json");
-        let mut ops = Vec::new();
-        if file.exists() {
-            let text = std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
-            let Value::Arr(items) = crate::json::parse(&text).map_err(|e| format!("{}: {e}", file.display()))? else { return Err(format!("{}: not a list", file.display())) };
-            ops = items.iter().filter_map(Op::from_json).collect();
-        }
+        let mut ops = read_kept(&file, "The queue and the results start empty: an idempotency key used before is new again", |v| match v {
+            Value::Arr(items) => Some(items.iter().filter_map(Op::from_json).collect::<Vec<Op>>()),
+            _ => None,
+        })?.unwrap_or_default();
         for op in ops.iter_mut().filter(|o| o.status == "running" && o.run.is_none()) {
             op.fail("the daemon stopped while this ran; whether it finished on the other end is not known");
             op.status = "lost".into();
@@ -270,11 +296,8 @@ impl State {
         // A lease outlives a restart; one whose time is up ends at the first look.
         let mut leases = Vec::new();
         for link in &links {
-            let leased = lease_file(dir, &link.agent);
-            if !leased.exists() { continue; }
-            let text = std::fs::read_to_string(&leased).map_err(|e| format!("{}: {e}", leased.display()))?;
-            let v = crate::json::parse(&text).map_err(|e| format!("{}: {e}", leased.display()))?;
-            let mut l = Lease::from_json(&v).ok_or_else(|| format!("{}: not a reservation", leased.display()))?;
+            let lost = "The lease it held is gone: its holder reserves the machine again";
+            let Some(mut l) = read_kept(&lease_file(dir, &link.agent), lost, Lease::from_json)? else { continue };
             l.agent = link.agent.clone();
             leases.push(l);
         }
@@ -282,12 +305,11 @@ impl State {
         Ok(State { ops, next, file, links, dirty: false, changes: Arc::default(), leases, consoles, hello_held: None })
     }
 
-    /// Writes the state file when something changed: a new file renamed over the old, so a crash leaves one whole.
+    /// Writes the state file when something changed.
     pub fn save(&mut self) {
         if !self.dirty { return; }
         let text = Value::Arr(self.ops.iter().map(|o| o.json(None, true)).collect()).text();
-        let part = self.file.with_extension("json.part");
-        if std::fs::write(&part, text).and_then(|_| std::fs::rename(&part, &self.file)).is_ok() { self.dirty = false; }
+        if write_whole(&self.file, &text).is_ok() { self.dirty = false; }
         else { eprintln!("effector485: {} could not be written", self.file.display()); }
     }
 
@@ -491,8 +513,7 @@ impl State {
                 let mut v = l.json(l.created);
                 if let Value::Obj(fields) = &mut v { fields.retain(|(k, _)| k != "remaining_seconds"); }
                 v.set("pin", s(&l.pin));
-                let part = file.with_extension("json.part");
-                std::fs::write(&part, v.text()).and_then(|_| std::fs::rename(&part, &file))
+                write_whole(&file, &v.text())
             }
             None => std::fs::remove_file(&file).or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) }),
         };
@@ -600,6 +621,28 @@ mod tests {
         let fewer = State::load(&dir, "test", &[1]).unwrap();
         assert_eq!((fewer.ops[one].status.as_str(), fewer.ops[two].status.as_str()), ("queued", "lost"));
         assert!(fewer.leases.is_empty());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    // What a power cut left on 2026-12-30: the file at its length, all zeros. The daemon starts, with the file kept aside.
+    #[test]
+    fn a_damaged_file_is_set_aside() {
+        let dir = std::env::temp_dir().join(format!("effector485-damaged-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        let request = parse(r#"{"kind":"mkdir","name":"x","idempotency_key":"k","reason":"test"}"#).unwrap();
+        for damage in [&[0u8; 300][..], b"[{", b"{}", b"\xFF\xFE", b""] {
+            let mut st = State::load(&dir, "test", &[0]).unwrap();
+            assert!(st.ops.is_empty() && st.leases.is_empty(), "{damage:?}");
+            assert!(matches!(st.submit(&request, None), Ok(Submitted::New(_))));
+            st.reserve("link", 5, "test", "LNK", super::now()).unwrap();
+            st.save();
+            assert_eq!(State::load(&dir, "test", &[0]).map(|s| (s.ops.len(), s.leases.len())), Ok((1, 1)));
+            for file in ["operations.json", "reservation.json"] { std::fs::write(dir.join(file), damage).unwrap(); }
+        }
+        State::load(&dir, "test", &[0]).unwrap();
+        let mut kept: Vec<String> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        kept.retain(|n| !n.contains(".damaged-"));
+        assert_eq!(kept, Vec::<String>::new(), "only the files set aside are left");
         std::fs::remove_dir_all(&dir).ok();
     }
 
