@@ -9,7 +9,8 @@ use crate::pages::flow::{Piece, Sign, Signed, What};
 use crate::pages::paging::Page;
 use crate::pages::tabs::{signs, Tab};
 use crate::pages::text::{Line, Text};
-use crate::pages::{lead, Setting, Style, BAR, INK, LINK, NUMBER, POINT, SHADE};
+use crate::pages::{bright, lead, readable, Setting, Style, BAR, INK, LINK, NUMBER, POINT, SHADE};
+use crate::walls::{Drawn, Stroke, USUAL};
 use crate::stops::Lead;
 use alloc::format;
 use alloc::vec::Vec;
@@ -21,7 +22,8 @@ pub struct Paper { pub night: bool, pub sheet: u32, pub ground: u32, pub edge: u
 pub const DAY: Paper = Paper { night: false, sheet: 0xFF_FFFF, ground: 0xC9_CCD1, edge: 0x9A_9FA8, selected: 0xB4_D5FE, cursor: 0, wrong: 0xE0_2020, said: 0xFF_F0B8, saying: 0xFF_DA6E, spot: 0xD0_7A00 };
 pub const NIGHT: Paper = Paper { night: true, sheet: 0x1B_2028, ground: 0x0B_0E12, edge: 0x3A_424E, selected: 0x26_4F78, cursor: 0xFF_FFFF, wrong: 0xFF_6B6B, said: 0x4A_4020, saying: 0x6A_551A, spot: 0xF6_AD55 };
 
-fn bright(colour: u32) -> u32 { ((colour >> 16 & 255) * 299 + (colour >> 8 & 255) * 587 + (colour & 255) * 114) / 1000 }
+/// Where a table has no line, one as pale as this is on the screen alone, by day and by night.
+const PALE: [u32; 2] = [0xE6_E8EB, 0x2C_333D];
 
 impl Paper {
     /// A colour of the page as it is on this paper; `behind`: a colour the document has there.
@@ -37,7 +39,7 @@ impl Paper {
 }
 
 /// What a page is drawn on: `left` and `top` are the sheet's corner among the dots.
-pub struct Easel<'a, 'd> { pub to: &'a mut Dots<'d>, pub fonts: &'a mut Fonts, pub shelf: &'a mut Shelf, pub set: &'a Setting<'a>, pub scale: Scale, pub paper: Paper, pub left: i32, pub top: i32 }
+pub struct Easel<'a, 'd> { pub to: &'a mut Dots<'d>, pub fonts: &'a mut Fonts, pub shelf: &'a mut Shelf, pub set: &'a Setting<'a>, pub scale: Scale, pub paper: Paper, pub left: i32, pub top: i32, /** What is behind the cell that is drawn. */ pub ground: Option<u32> }
 
 impl Easel<'_, '_> {
     // A box in the lengths of a page: beside or below another one there is no seam.
@@ -98,14 +100,39 @@ impl Easel<'_, '_> {
             }
             What::Rows(band) => for cell in &band.cells {
                 let (down, high) = band.span(cell);
-                if under && cell.cell.head { self.fill(left + cell.x, y + down, cell.wide, high, self.paper.colour(SHADE, None)); }
+                let ground = cell.behind.filter(|&ground| ground != SHADE);
+                if let (true, Some(behind)) = (under, cell.behind) { self.fill(left + cell.x, y + down, cell.wide, high, self.paper.colour(behind, ground)); }
+                let around = self.ground;
+                self.ground = ground.or(around.filter(|_| cell.behind.is_none()));
                 for (own, piece) in cell.placed() { self.piece(left, y + down + own, piece, under); }
-                if under { continue; }
+                self.ground = around;
+                if under || band.lines.is_some() { continue; }
                 let (x0, x1) = (self.left + self.scale.px(left + cell.x), self.left + self.scale.px(left + cell.x + cell.wide));
                 let (y0, y1) = (self.top + self.scale.px(y + down), self.top + self.scale.px(y + down + high));
                 let bar = self.paper.colour(BAR, None);
                 for (x, y, wide, high) in [(x0, y0, x1 - x0 + 1, 1), (x0, y1, x1 - x0 + 1, 1), (x0, y0, 1, y1 - y0 + 1), (x1, y0, 1, y1 - y0 + 1)] { self.to.fill(x, y, wide, high, bar); }
             },
+        }
+        // Lines that are said one by one, over all that stands in the cells.
+        if let (What::Rows(band), false) = (&piece.what, under) { for ([x0, y0, x1, y1], line) in band.ruled() { self.rule([left + x0, y + y0, left + x1, y + y1], line); } }
+    }
+    // A line of a table; a little longer at both ends than between them, so that corners are whole.
+    fn rule(&mut self, [x0, y0, x1, y1]: [i32; 4], line: Stroke) {
+        let across = y0 == y1;
+        let usual = line == USUAL || line.thick == 0;
+        let colour = match line { USUAL => self.paper.colour(BAR, None), _ if line.thick == 0 => PALE[usize::from(self.paper.night)], _ => { let [r, g, b] = line.ink; self.paper.colour(u32::from_be_bytes([0, r, g, b]), None) } };
+        let (from, to, at) = if across { (self.left + self.scale.px(x0), self.left + self.scale.px(x1), self.top + self.scale.px(y0)) } else { (self.top + self.scale.px(y0), self.top + self.scale.px(y1), self.left + self.scale.px(x0)) };
+        let thick = if usual { 1 } else { self.scale.px(i32::from(line.thick) * POINT / 8).max(1) };
+        let mut lay = |from: i32, to: i32, at: i32| { if across { self.to.fill(from, at, to - from, thick, colour); } else { self.to.fill(at, from, thick, to - from, colour); } };
+        let (before, after) = (thick / 2, thick - thick / 2);
+        match line.drawn {
+            Drawn::Solid => lay(from - before, to + after, at - before),
+            Drawn::Double => for own in [at - before - thick, at - before + thick] { lay(from - before - thick, to + after + thick, own); },
+            Drawn::Dotted | Drawn::Dashed => {
+                let (long, gap) = if line.drawn == Drawn::Dotted { (thick, thick.max(2)) } else { ((3 * thick).max(4), (2 * thick).max(3)) };
+                let mut own = from;
+                while own < to { lay(own, (own + long).min(to + after), at - before); own += long + gap; }
+            }
         }
     }
 
@@ -119,11 +146,11 @@ impl Easel<'_, '_> {
             Sign::Number(text) => text.chars().collect(),
             Sign::Note(text) => { (way.size, up) = (way.size * 5 / 8, way.size as i32 * PIXEL * 27 / 100); text.chars().collect() }
         };
-        self.words(&chars, way, left + sign.x, y - up, body.ink);
+        self.words(&chars, way, left + sign.x, y - up, readable(body.ink, self.ground));
     }
     // Some words by themselves.
     fn words(&mut self, chars: &[char], way: Way, x: i32, y: i32, ink: u32) {
-        let ink = self.paper.colour(ink, None);
+        let ink = self.paper.colour(ink, self.ground);
         for set in self.fonts.set(chars, &|_| way).0 { self.glyph(&set, x + set.x, y - set.up, ink); }
     }
     fn glyph(&mut self, set: &Set, x: i32, y: i32, ink: u32) {
@@ -153,7 +180,7 @@ impl Easel<'_, '_> {
                 if let Some(colour) = dress.behind { self.fill(from, y - up, wide, up + below, colour); }
                 continue;
             }
-            let ink = self.paper.colour(dress.ink, dress.behind);
+            let ink = self.paper.colour(if dress.behind.is_some() { dress.ink } else { readable(dress.ink, self.ground) }, dress.behind.or(self.ground));
             let stands = y - dress.up;
             for set in run {
                 let at = line.from + set.at;

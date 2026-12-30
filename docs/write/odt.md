@@ -149,7 +149,17 @@ named style that is not the one of its kind. What differs:
 - **Where it stands** is `table:align` (`center`, `right`, else the left) and `fo:margin-left`.
 - **Written:** the table gets a new automatic style with all the old one said besides, and each column one. The widths are said in millimetres always, since
   LibreOffice needs them so, and `style:rel-width` beside them for parts. A table nobody spread out otherwise keeps its bytes.
-- `style:rel-column-width` is not read: of 373 tables with widths in the files at hand 262 have it, and it says the same in all of them.
+- `style:rel-column-width` counts only where columns say nothing else: they are those parts of the table's width, or of the text's if the table says none. Of the files at hand 28 have such tables, 42 in all; 262 other tables say both, and the two agree.
+
+**How the cells of a table look** (000-APP-0378) is in the styles of the cells, the rows and the table:
+
+- **The style of a cell** is its own, else the one its row or its column names for cells without (`table:default-cell-style-name`). It says the lines (`fo:border`, `fo:border-top`…), the ground (`fo:background-color`), where the words
+  stand (`style:vertical-align`) and the room around them (`fo:padding`…). What it does not say is not there: no line, no room.
+- **A cell without a ground** shows that of its row, and a row without one the table's.
+- **Lines** are read in all words and units that XSL-FO has. A double line is as thick as `style:border-line-width` says of its two, else a third of the whole.
+- **The height of a row** is `style:min-row-height`, the least, or `style:row-height`.
+- **Written:** a cell that was changed gets a new automatic style with all the old one said besides; the sides that stay keep their words. The other cells keep the style they had. Between two cells both say the line, as LibreOffice writes it.
+- **A cell that is to have no ground** in a row or a table with one gets a white one, for nothing else hides it.
 
 **The paper** (258-APP-0354) is that of the kind of pages (`style:master-page`) that the first paragraph is on, by its style or as `Standard`:
 the size and the margins of its `style:page-layout` in `styles.xml`. A first page of a kind that another one follows (`style:next-style-name`)

@@ -3,12 +3,13 @@
 use crate::doc::*;
 use crate::stops::Stops;
 use crate::styles::{from_points, millimetres, points, Font, Says, FONTS, SIZES};
+use crate::walls::{Told, Walls};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Attributes { /** What references call the paragraph. */ pub name: String, pub title: bool, pub caption: bool, /** It is the title of a list of the headings down to this level; 0: it is none. */ pub contents: u8, pub page: bool, pub align: Align, pub marks: u8, pub colour: Option<[u8; 3]>, pub behind: Option<[u8; 3]>, pub font: Option<Font>, pub size: Option<u16>, pub width: u8, pub down: u16, pub across: u16, /** What a paragraph says of itself. */ pub own: Says, /** And where its tabs lead to. */ pub stops: Stops, /** How wide a table's columns are, and how far in it stands: `Spread`. */ pub columns: Vec<u16>, pub part: bool, pub indent: i16 }
+pub struct Attributes { /** What references call the paragraph. */ pub name: String, pub title: bool, pub caption: bool, /** It is the title of a list of the headings down to this level; 0: it is none. */ pub contents: u8, pub page: bool, pub align: Align, pub marks: u8, pub colour: Option<[u8; 3]>, pub behind: Option<[u8; 3]>, pub font: Option<Font>, pub size: Option<u16>, pub width: u8, pub down: u16, pub across: u16, /** What a paragraph says of itself. */ pub own: Says, /** And where its tabs lead to. */ pub stops: Stops, /** How wide a table's columns are, and how far in it stands: `Spread`. */ pub columns: Vec<u16>, pub part: bool, pub indent: i16, /** How the cells of a table look, or one of them. */ pub walls: Told }
 impl Attributes {
     /// What is said of a table.
     pub fn spread(&self) -> Spread { Spread { columns: self.columns.clone(), part: self.part, align: self.align, indent: self.indent }.sound().unwrap_or_default() }
@@ -38,6 +39,9 @@ pub fn tenths(text: &str) -> Option<i32> {
 /// How a table is spread out, by these words without their braces.
 pub fn spread(words: &str) -> Spread { read(&format!("{{{words}}}")).map_or(Spread::default(), |(found, _)| found.spread()) }
 
+/// How a cell looks by words like those of braces.
+pub fn walls(words: &str) -> Walls { read(&format!("{{{words}}}")).map_or(Walls::default(), |(found, _)| found.walls.on(&Walls::default())) }
+
 /// The attributes a text begins with, and the bytes they take.
 pub fn read(text: &str) -> Option<(Attributes, usize)> {
     let end = text.strip_prefix('{')?.bytes().take(LONGEST).position(|byte| matches!(byte, b'}' | b'{')).filter(|&end| text.as_bytes()[end + 1] == b'}')? + 1;
@@ -53,7 +57,9 @@ pub fn read(text: &str) -> Option<(Attributes, usize)> {
             "levels" => levels = Some(value.parse().ok().filter(|levels| (1..=6).contains(levels))?),
             "align" => found.align = ALIGNS.iter().find(|(name, _)| *name == value)?.1,
             "color" => found.colour = Some(colour(value)?),
-            "background" => found.behind = Some(colour(value)?),
+            // Of words, or of cells.
+            "background" => { found.walls.takes(name, value)?; found.behind = colour(value); }
+            "lines" | "line-above" | "line-right" | "line-below" | "line-left" | "stands" | "height" | "room" => found.walls.takes(name, value)?,
             // Letters of one width are code, which has signs of its own.
             "font" => found.font = Some(FONTS.iter().find(|(font, _, name)| *name == value && *font != Font::Mono)?.0),
             "size" => found.size = Some(from_points(value.strip_suffix("pt")?).filter(|size| SIZES.contains(size))?),
@@ -228,6 +234,7 @@ pub fn written(attributes: &Attributes) -> String {
     if let Some(stops) = &attributes.stops { words.push(format!("tabs={}", crate::stops::written(stops))); }
     if !attributes.columns.is_empty() { words.push(format!("columns={}{}", attributes.columns.iter().map(|&wide| millimetres(wide as i16)).collect::<Vec<_>>().join(","), if attributes.part { "%" } else { "mm" })); }
     if attributes.indent != 0 { words.push(format!("indent={}mm", millimetres(attributes.indent))); }
+    attributes.walls.words(&mut words);
     if attributes.page { words.push("page-break".into()); }
     words.join(" ")
 }

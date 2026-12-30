@@ -12,6 +12,7 @@ use mind::xml::{local, Event, Reader};
 
 const WIDE: &str = "style:column-width";
 const OPTIMAL: &str = "style:use-optimal-column-width";
+const RELATIVE: &str = "style:rel-column-width";
 
 /// What is said of each column in the elements before a table's rows, `count` of them.
 pub fn columns(ahead: &str, count: usize) -> Vec<Attributes> {
@@ -38,13 +39,22 @@ pub fn read(styles: &Styles, style: &str, columns: &[Attributes]) -> Spread {
     // As wide as the text, but for what is told to be left beside it.
     let whole = matches!(align.as_str(), "margins" | "") && (left + right).abs() < 0.004;
     // The nearer style of those that say one or the other.
-    let part = if whole { Some(1.0) } else { styles.parted(style).and_then(|part| percent(&part)).map(|part| part / 100.0) };
+    let mut part = if whole { Some(1.0) } else { styles.parted(style).and_then(|part| percent(&part)).map(|part| part / 100.0) };
     let mut optimal = !columns.is_empty();
-    let wide: Vec<f32> = columns.iter().map(|own| {
+    let mut wide: Vec<f32> = columns.iter().map(|own| {
         let name = value(own, "table:style-name").unwrap_or("");
         optimal &= styles.first(Family::Column, name, &[OPTIMAL]).is_some_and(|(_, said)| said == "true");
         styles.first(Family::Column, name, &[WIDE]).map_or(0.0, |(_, wide)| inches(&wide)).max(0.0)
     }).collect();
+    // Parts of the table's width, where nothing else is told.
+    if wide.iter().any(|&own| own <= 0.0) {
+        let parts: Vec<f32> = columns.iter().filter_map(|own| styles.first(Family::Column, value(own, "table:style-name").unwrap_or(""), &[RELATIVE])?.1.trim().strip_suffix('*')?.trim().parse().ok().filter(|part: &f32| part.is_finite() && *part > 0.0)).collect();
+        if parts.len() == columns.len() {
+            let all = of(&["style:width"]).map_or(0.0, |(_, wide)| inches(&wide)) / parts.iter().sum::<f32>();
+            if part.is_none() && all <= 0.0 { part = Some(1.0); }
+            wide = parts.into_iter().map(|part| if all > 0.0 { part * all } else { part }).collect();
+        }
+    }
     let bounded = |columns: Vec<u16>, range: core::ops::RangeInclusive<u16>| columns.into_iter().map(|own| own.clamp(*range.start(), *range.end())).collect::<Vec<u16>>();
     let (columns, part) = if optimal || wide.len() > COLUMNS || wide.iter().any(|&own| own <= 0.0) { (Vec::new(), false) } else { match part {
         Some(part) => (bounded(Spread::shares(&wide, part * 1000.0), PART), true),

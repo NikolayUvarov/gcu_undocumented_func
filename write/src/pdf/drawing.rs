@@ -11,7 +11,8 @@ use crate::pages::flow::{Piece, Sign, Signed, What};
 use crate::pages::paging::Page;
 use crate::pages::tabs::{signs, Tab};
 use crate::pages::text::{Dress, Line, Text};
-use crate::pages::{lead, Setting, Style, BAR, INK, NUMBER, POINT, SHADE};
+use crate::pages::{lead, readable, Setting, Style, BAR, INK, NUMBER, POINT};
+use crate::walls::{Drawn, Stroke, USUAL};
 use crate::stops::Lead;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
@@ -48,9 +49,23 @@ enum Font { Own(u8, bool), Cells { nth: usize, wide: i32, joins: bool } }
 struct Run { font: Font, dress: Dress, size: u16, up: i32, x: i32, /** How far it reached, in thousandths. */ pen: i64, end: i32, shown: String, open: bool }
 
 /// A page as it is being drawn; `y` goes down from its top.
-struct Canvas { number: u32, high: i32, /** Boxes under the words: x, y, how wide, how high, the colour. */ boxes: Vec<(i32, i32, i32, i32, u32)>, lines: String, /** What fills the ways of tabs. */ leads: String, over: String, /** What is open in it: an element, or none for what is of no part of the text. */ mark: Option<Option<u32>>, texts: bool, ink: Option<u32>, font: Option<(Font, u16)>, elements: Vec<u32>, notes: Vec<u32>, shown: BTreeSet<u32> }
+struct Canvas { number: u32, high: i32, /** Boxes under the words: x, y, how wide, how high, the colour. */ boxes: Vec<(i32, i32, i32, i32, u32)>, lines: String, /** Lines of tables that say how they are. */ rules: String, /** What fills the ways of tabs. */ leads: String, /** What is behind the cell that is drawn. */ ground: Option<u32>, over: String, /** What is open in it: an element, or none for what is of no part of the text. */ mark: Option<Option<u32>>, texts: bool, ink: Option<u32>, font: Option<(Font, u16)>, elements: Vec<u32>, notes: Vec<u32>, shown: BTreeSet<u32> }
 
 impl Canvas {
+    /// A line of a table.
+    fn rule(&mut self, [x0, y0, x1, y1]: [i32; 4], line: Stroke) {
+        if line.thick == 0 { return; }
+        let ([r, g, b], thick) = (line.ink, i32::from(line.thick) * POINT / 8);
+        let (colour, wide) = if line == USUAL { (BAR, decimal(THIN, 2)) } else { (u32::from_be_bytes([0, r, g, b]), points(thick)) };
+        // Whole lines reach over their corners by half their thickness.
+        let dash = match line.drawn { Drawn::Solid | Drawn::Double => String::from("[] 0 d 2 J"), Drawn::Dotted => format!("[{0} {0}] 0 d 0 J", points(thick)), Drawn::Dashed => format!("[{} {}] 0 d 0 J", points(thick * 3), points(thick * 2)) };
+        self.rules.push_str(&format!("{}{wide} w {dash}\n", stroke(colour)));
+        let high = self.high;
+        for aside in if line.drawn == Drawn::Double { &[-1, 1][..] } else { &[0][..] } {
+            let (x, y) = if y0 == y1 { (0, aside * thick) } else { (aside * thick, 0) };
+            self.rules.push_str(&format!("{} {} m {} {} l S\n", points(x0 + x), points(high - y0 - y), points(x1 + x), points(high - y1 - y)));
+        }
+    }
     fn fill(&mut self, x: i32, y: i32, wide: i32, high: i32, colour: u32) {
         if wide <= 0 || high <= 0 { return; }
         // One that goes on below or beside another makes it longer: there is no seam between them.
@@ -93,7 +108,7 @@ impl<'a, 'f> Drawing<'a, 'f> {
 
     pub fn page(&mut self, page: &Page) -> Result<(), String> {
         let sheet = self.set.sheet;
-        let mut to = Canvas { number: self.file.number(), high: sheet.height, boxes: Vec::new(), lines: String::new(), leads: String::new(), over: String::new(), mark: None, texts: false, ink: None, font: None, elements: Vec::new(), notes: Vec::new(), shown: BTreeSet::new() };
+        let mut to = Canvas { number: self.file.number(), high: sheet.height, boxes: Vec::new(), lines: String::new(), rules: String::new(), leads: String::new(), ground: None, over: String::new(), mark: None, texts: false, ink: None, font: None, elements: Vec::new(), notes: Vec::new(), shown: BTreeSet::new() };
         for (nth, (y, piece)) in page.pieces.iter().enumerate() { self.piece(&mut to, sheet.left, page.top + y, piece, nth < page.again)?; }
         if let Some(y) = page.line { to.fill(sheet.left, page.top + y, sheet.wide() / 3, POINT / 2, BAR); }
         for (y, piece) in &page.notes { self.piece(&mut to, sheet.left, page.top + y, piece, false)?; }
@@ -107,7 +122,7 @@ impl<'a, 'f> Drawing<'a, 'f> {
         }
         to.ends();
         let mut under = String::new();
-        if !to.boxes.is_empty() || !to.lines.is_empty() || !to.leads.is_empty() {
+        if !to.boxes.is_empty() || !to.lines.is_empty() || !to.rules.is_empty() || !to.leads.is_empty() {
             under.push_str("/Artifact BMC\n");
             let mut colour = None;
             for (x, y, wide, high, own) in &to.boxes {
@@ -115,6 +130,7 @@ impl<'a, 'f> Drawing<'a, 'f> {
                 under.push_str(&format!("{} {} {} {} re f\n", points(*x), points(sheet.height - y - high), points(*wide), points(*high)));
             }
             if !to.lines.is_empty() { under.push_str(&format!("{} w {} G\n{}S\n", decimal(THIN, 2), decimal((BAR & 255) as i64 * 1000 / 255, 3), to.lines)); }
+            if !to.rules.is_empty() { under.push_str(&to.rules); under.push_str("[] 0 d 0 J\n"); }
             under.push_str(&to.leads);
             if !to.leads.is_empty() { under.push_str("[] 0 d\n"); }
             under.push_str("EMC\n");
@@ -149,12 +165,18 @@ impl<'a, 'f> Drawing<'a, 'f> {
                 if *nth == 0 { for picture in text.pictures.iter().filter(|picture| picture.aside()) { self.picture(to, text.paragraph, picture.thing, (left + x + picture.x, y + picture.y + picture.high, picture.wide, picture.high), again)?; } }
                 self.line(to, text, &text.lines[*nth], left + x, y + text.lines[*nth].up, again)?;
             }
-            What::Rows(band) => for cell in &band.cells {
+            What::Rows(band) => {
+              for ([x0, y0, x1, y1], line) in band.ruled() { to.rule([left + x0, y + y0, left + x1, y + y1], line); }
+              for cell in &band.cells {
                 let (down, high) = band.span(cell);
-                if cell.cell.head { to.fill(left + cell.x, y + down, cell.wide, high, SHADE); }
-                to.lines.push_str(&format!("{} {} {} {} re\n", points(left + cell.x), points(to.high - y - down - high), points(cell.wide), points(high)));
+                if let Some(behind) = cell.behind { to.fill(left + cell.x, y + down, cell.wide, high, behind); }
+                if band.lines.is_none() { to.lines.push_str(&format!("{} {} {} {} re\n", points(left + cell.x), points(to.high - y - down - high), points(cell.wide), points(high))); }
+                let around = to.ground;
+                to.ground = cell.behind.or(around);
                 for (own, piece) in cell.placed() { self.piece(to, left, y + down + own, piece, again)?; }
-            },
+                to.ground = around;
+              }
+            }
         }
         Ok(())
     }
@@ -170,7 +192,8 @@ impl<'a, 'f> Drawing<'a, 'f> {
             Sign::Note(text) => { (way.size, up) = (way.size * 5 / 8, way.size as i32 * PIXEL * 27 / 100); text.chars().collect() }
         };
         let element = if again { None } else { Some(self.tree.sign(sign.of, &mut self.file)) };
-        self.words(to, &chars, (way, body.ink), x, y - up, element.map(|number| ("Lbl", number)));
+        let ink = readable(body.ink, to.ground);
+        self.words(to, &chars, (way, ink), x, y - up, element.map(|number| ("Lbl", number)));
         if element.is_some() { self.tree.marks_sign(sign.of, to.number, to.elements.len() as u32 - 1); }
     }
 
@@ -260,7 +283,8 @@ impl<'a, 'f> Drawing<'a, 'f> {
         let tall = (line.up, line.down);
         for (nth, set) in sets.iter().enumerate() {
             let at = line.from + set.at;
-            let dress = text.dress(at.min(line.to.saturating_sub(1)));
+            let mut dress = text.dress(at.min(line.to.saturating_sub(1)));
+            if dress.behind.is_none() { dress.ink = readable(dress.ink, to.ground); }
             // Links are elements of their own.
             if link.map_or(0, |link| link.0) != dress.link {
                 self.shows(to, run.take(), y, tall);

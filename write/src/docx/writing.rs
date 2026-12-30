@@ -1,7 +1,7 @@
 //! A document written as a `.docx` text: the blocks nobody changed are the file's own, byte for byte, and the others are written
 //! anew with what the file says of them. What was written is read again and compared; what says something else then is written
 //! with less of the file's own.
-use super::{blank, captions, contents, looks, refers};
+use super::{blank, captions, cells, contents, looks, refers};
 use super::ends::{Plan, Shown as Which};
 use super::package::{packed, program, spaces, Leads, Stretches, Texts, PARTS};
 use super::reading::{deleted, edge, image, noted, parsed, sides, stated, styled, EMUS};
@@ -25,6 +25,7 @@ use crate::tables::guessed;
 use crate::styles::{allowed, sort, Says, Styles as Looks, BODY, CAPTION, CODE as CODES, HEADING, QUOTE, TITLE};
 use crate::usual;
 use crate::pictures::{Heads, Load, Pictures, Sizes, ROOMLESS};
+use crate::walls::{High, Told, Walls};
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::rc::Rc;
@@ -64,7 +65,7 @@ pub const WORDS: [&str; 42] = [
     "w:rStyle", "w:rFonts", "w:b", "w:bCs", "w:i", "w:iCs", "w:caps", "w:smallCaps", "w:strike", "w:dstrike", "w:outline", "w:shadow", "w:emboss", "w:imprint", "w:noProof", "w:snapToGrid", "w:vanish", "w:webHidden", "w:color", "w:spacing", "w:w", "w:kern", "w:position", "w:sz", "w:szCs", "w:highlight", "w:u", "w:effect", "w:bdr", "w:shd",
     "w:fitText", "w:vertAlign", "w:rtl", "w:cs", "w:em", "w:lang", "w:eastAsianLayout", "w:specVanish", "w:oMath", "w:rPrChange", "", "",
 ];
-const CELL: [&str; 17] = ["w:cnfStyle", "w:tcW", "w:gridSpan", "w:hMerge", "w:vMerge", "w:tcBorders", "w:shd", "w:noWrap", "w:tcMar", "w:textDirection", "w:tcFitText", "w:vAlign", "w:hideMark", "w:headers", "w:cellIns", "w:cellDel", "w:tcPrChange"];
+pub const CELL: [&str; 17] = ["w:cnfStyle", "w:tcW", "w:gridSpan", "w:hMerge", "w:vMerge", "w:tcBorders", "w:shd", "w:noWrap", "w:tcMar", "w:textDirection", "w:tcFitText", "w:vAlign", "w:hideMark", "w:headers", "w:cellIns", "w:cellDel", "w:tcPrChange"];
 
 /// What is said of something, element by element.
 pub type Said = Vec<(String, String)>;
@@ -844,7 +845,7 @@ impl<'a> Writer<'a> {
 
     fn table(&mut self, range: Range<usize>, depth: usize) {
         let of = self.of;
-        let cell = |at: usize| match of.document.paragraphs[at].within[depth] { Frame::Cell(cell) => cell, _ => Cell { table: 0, row: 0, column: 0, down: 1, across: 1, head: false, align: Align::Own, face: 0, spread: 0 } };
+        let cell = |at: usize| match of.document.paragraphs[at].within[depth] { Frame::Cell(cell) => cell, _ => Cell { table: 0, row: 0, column: 0, down: 1, across: 1, head: false, align: Align::Own, face: 0, spread: 0, walls: 0 } };
         let mut cells: Vec<(Cell, Range<usize>)> = Vec::new();
         for at in range.clone() { let here = cell(at); match cells.last_mut() { Some((last, of)) if (last.row, last.column) == (here.row, here.column) => of.end = at + 1, _ => cells.push((here, at..at + 1)) } }
         let (rows, columns) = cells.iter().fold((0, 0), |(rows, columns), (cell, _)| (rows.max(cell.row + u32::from(cell.down)), columns.max(cell.column + cell.across)));
@@ -852,6 +853,9 @@ impl<'a> Writer<'a> {
         let mut said_there = raw.split('\0');
         let (own, grid, words) = (said_there.next().unwrap_or(""), said_there.next().unwrap_or(""), said_there.next());
         let new = raw.is_empty();
+        // A new one looks as most of its cells do, and those that look otherwise say so.
+        let usual = if new { cells::table(&of.document.walls(crate::walls::most(cells.iter().map(|(cell, _)| cell.walls)))) } else { String::new() };
+        let own = if new { &usual } else { own };
         // How it is spread out: as the file says it, if that is how it is.
         let none = Spread::default();
         let spread = of.document.spread(cells[0].0.spread).filter(|own| own.columns.is_empty() || own.columns.len() == usize::from(columns)).unwrap_or(&none);
@@ -859,9 +863,7 @@ impl<'a> Writer<'a> {
         let out = self.beside && !of.document.paragraphs[range.start].within[..depth].iter().any(|frame| matches!(frame, Frame::Cell(_)));
         self.out.push_str("<w:tbl>");
         if new {
-            let sides: String = ["top", "left", "bottom", "right", "insideH", "insideV"].iter().map(|side| format!("<w:{side} w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"808080\"/>")).collect();
-            let own = format!("<w:tblBorders>{sides}</w:tblBorders><w:tblCellMar><w:left w:w=\"108\" w:type=\"dxa\"/><w:right w:w=\"108\" w:type=\"dxa\"/></w:tblCellMar>");
-            let _ = write!(self.out, "<w:tblPr>{}</w:tblPr>", spread::dressed(&own, spread, out));
+            let _ = write!(self.out, "<w:tblPr>{}</w:tblPr>", spread::dressed(own, spread, out));
         } else if there { let _ = write!(self.out, "<w:tblPr>{own}</w:tblPr>"); } else { let _ = write!(self.out, "<w:tblPr>{}</w:tblPr>", spread::dressed(own, spread, out)); }
         let same = there && children(grid).iter().filter(|(name, _)| *name == "w:gridCol").count() == usize::from(columns);
         if same { let _ = write!(self.out, "<w:tblGrid>{grid}</w:tblGrid>"); } else {
@@ -876,15 +878,26 @@ impl<'a> Writer<'a> {
         // How the cells of a column were before, for new ones; and the cells that reach further down.
         let mut faces: Vec<Id> = alloc::vec![0; usize::from(columns)];
         let usual = cells.iter().map(|(cell, _)| cell.face).find(|&face| face != 0).unwrap_or(0);
-        let mut above: BTreeMap<u16, (u32, u16, Id)> = BTreeMap::new();
+        let mut row_faces: Vec<Id> = alloc::vec![0; rows as usize];
+        for (cell, _) in cells.iter().rev() { if cell.face != 0 { row_faces[cell.row as usize] = cell.face; } }
+        let faces: Vec<Id> = cells.iter().map(|(cell, _)| {
+            let column = &mut faces[usize::from(cell.column)];
+            *column = if cell.face != 0 { cell.face } else if *column != 0 { *column } else { usual };
+            *column
+        }).collect();
+        // What is to be said for the cells to look as they do.
+        let said: Vec<cells::One> = cells.iter().zip(&faces).map(|((cell, _), &face)| { let own = self.face(face).split_once('\0').map_or("", |(_, own)| own); cells::One { cell: *cell, row: self.face(row_faces[cell.row as usize]).split_once('\0').map_or("", |(own, _)| own), own, foot: own, there: true } }).collect();
+        let looks: Vec<(Walls, Walls)> = cells::given(self.styles, own, &said).into_iter().zip(&cells).map(|(is, (cell, _))| (is, of.document.walls(cell.walls))).collect();
+        let looks: Vec<(Told, Option<High>)> = looks.iter().zip(&cells).map(|((is, want), (cell, _))| (cells::lacks(is, want, cell.head), Some(want.high).filter(|high| *high != is.high))).collect();
+        let mut above: BTreeMap<u16, (u32, usize)> = BTreeMap::new();
         let mut nth = 0;
         for row in 0..rows {
             let end = nth + cells[nth..].iter().take_while(|(cell, _)| cell.row == row).count();
-            let row_face = cells[nth..end].iter().map(|(cell, _)| cell.face).find(|&face| face != 0).unwrap_or(0);
-            let own = self.face(row_face).split_once('\0').map_or("", |(own, _)| own);
+            let own = self.face(row_faces[row as usize]).split_once('\0').map_or("", |(own, _)| own);
             self.out.push_str("<w:tr>");
             let mut more = String::new();
             for (name, whole) in children(own) { if name == "w:trPr" { more.push_str(inside(whole)); } else { self.out.push_str(whole); } }
+            if let Some(high) = looks[nth..end].first().and_then(|look| look.1) { more = cells::tall(&more, high); }
             if row < heads { more.insert_str(0, "<w:tblHeader/>"); }
             if let Some((what, hand)) = cells[nth..end].first().and_then(|first| self.told_of(first.1.start..cells[end - 1].1.end)).filter(|(what, _)| !more.contains(&format!("<w:{what} "))) {
                 self.turns += 1;
@@ -895,27 +908,27 @@ impl<'a> Writer<'a> {
             let mut column = 0u16;
             while column < columns {
                 let mut ends = String::new();
-                if let Some(&(until, across, face)) = above.get(&column) {
+                if let Some(&(until, of)) = above.get(&column) {
                     if until > row {
-                        self.cell(face, usize::from(column)..usize::from(column + across), Some(false), same, new, row < heads);
+                        let across = cells[of].0.across;
+                        self.cell(faces[of], usize::from(column)..usize::from(column + across), Some(false), same, &looks[of].0);
                         self.out.push_str("<w:p/></w:tc>");
                         column += across;
                         continue;
                     }
                 }
+                let own = nth;
                 let Some((cell, inside)) = cells[nth..end].first().filter(|(cell, _)| cell.column == column).cloned() else {
                     // One that is nowhere.
-                    self.cell(usual, usize::from(column)..usize::from(column) + 1, None, same, new, row < heads);
+                    self.cell(usual, usize::from(column)..usize::from(column) + 1, None, same, &Told::default());
                     ends.push_str("<w:p/></w:tc>");
                     self.out.push_str(&ends);
                     column += 1;
                     continue;
                 };
                 nth += 1;
-                let face = if cell.face != 0 { cell.face } else if faces[usize::from(column)] != 0 { faces[usize::from(column)] } else { usual };
-                faces[usize::from(column)] = face;
-                if cell.down > 1 { above.insert(column, (row + u32::from(cell.down), cell.across, face)); }
-                self.cell(face, usize::from(column)..usize::from(column + cell.across), Some(true).filter(|_| cell.down > 1), same, new, row < heads);
+                if cell.down > 1 { above.insert(column, (row + u32::from(cell.down), own)); }
+                self.cell(faces[own], usize::from(column)..usize::from(column + cell.across), Some(true).filter(|_| cell.down > 1), same, &looks[own].0);
                 self.blocks(inside, depth + 1, In::Cell);
                 self.out.push_str("</w:tc>");
                 column += cell.across;
@@ -939,14 +952,14 @@ impl<'a> Writer<'a> {
         first.map(|(gone, hand)| (if gone { "del" } else { "ins" }, Hand { moved: false, ..hand.clone() }))
     }
     // A cell begins that takes these columns. `down`: it begins or goes on through several rows; `spread`: how the table is
-    // spread out now, if the cells do not say it.
-    fn cell(&mut self, face: Id, columns: Range<usize>, down: Option<bool>, spread: Option<&Spread>, new: bool, head: bool) {
+    // spread out now, if the cells do not say it; `looks`: what else is to be said of how it looks.
+    fn cell(&mut self, face: Id, columns: Range<usize>, down: Option<bool>, spread: Option<&Spread>, looks: &Told) {
         let across = columns.len();
         let mut own = told(self.face(face).split_once('\0').map_or("", |(_, own)| own));
         if let Some(spread) = spread { put(&mut own, "w:tcW", &CELL, spread::wide("w:tcW", spread, columns)); }
         if across > 1 { put(&mut own, "w:gridSpan", &CELL, format!("<w:gridSpan w:val=\"{across}\"/>")); }
         if let Some(begins) = down { put(&mut own, "w:vMerge", &CELL, if begins { "<w:vMerge w:val=\"restart\"/>" } else { "<w:vMerge/>" }.into()); }
-        if new && head { put(&mut own, "w:shd", &CELL, "<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"F2F2F2\"/>".into()); }
+        cells::say(&mut own, looks);
         self.out.push_str("<w:tc>");
         self.out.push_str(&around("w:tcPr", &joined(&own)));
     }

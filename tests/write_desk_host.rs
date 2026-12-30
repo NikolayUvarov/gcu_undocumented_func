@@ -121,6 +121,8 @@ mod settled;
 mod spelling;
 #[path = "../write/src/tables.rs"]
 mod tables;
+#[path = "../write/src/walls.rs"]
+mod walls;
 #[path = "../write/src/wire.rs"]
 mod wire;
 #[path = "../write/src/writing.rs"]

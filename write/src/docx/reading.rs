@@ -1,5 +1,6 @@
 //! A `.docx` file's text read (258-APP-0342). What a document here has no place for is kept as the file has it, or is told of
 //! the block it stands in: that block stays as it is while nobody changes it.
+use super::cells::{given, One};
 use super::{captions, contents, refers};
 use super::fields::{stretch, Fields, Place};
 use super::package::{Stretches, PARTS};
@@ -16,6 +17,7 @@ use crate::office::xml::{children, find, first, past};
 use crate::office::{beginning, boxed, ending, narrowed, spaced, without};
 use crate::paper::Paper;
 use crate::pictures::{nearer, Wide};
+use crate::walls::Known;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::String;
@@ -56,7 +58,7 @@ pub fn parsed(mut content: String, parts: &Stretches, around: &Around) -> Result
 fn counting(content: String, parts: &Stretches, around: &Around, series: &Series) -> Result<Document, &'static str> {
     let mut reader = Reader {
         xml: Xml::within(content.as_bytes(), parts[0].start, parts[0].end), text: &content, around, part: 0, end: parts[0].end, damaged: 0, document: Document::default(), within: Vec::new(), rich: Rich::default(),
-        fields: fields::find(&content, parts[0].clone()), numbers: around.numbers.clone(), lists: Vec::new(), dresses: BTreeMap::new(), looks: BTreeMap::new(), linked: Vec::new(), notes: Vec::new(), changes: Changes::default(),
+        fields: fields::find(&content, parts[0].clone()), numbers: around.numbers.clone(), lists: Vec::new(), dresses: BTreeMap::new(), looks: BTreeMap::new(), walls: Known::default(), linked: Vec::new(), notes: Vec::new(), changes: Changes::default(),
         page: None, code: false, coded: false, sign: None, fragile: Vec::new(), odd: 0, strange: false, floats: 0, spaces: false, waiting: Vec::new(), codes: false, listing: None, there: [noted(&content, parts[1].clone()), noted(&content, parts[2].clone())], met: BTreeSet::new(),
         columns: section::columns(&content[parts[0].clone()]), series,
     };
@@ -117,6 +119,8 @@ struct Reader<'a> {
     /// What was found out about paragraphs and words already, by what the file says of them.
     dresses: BTreeMap<String, (Id, Dress)>,
     looks: BTreeMap<(String, String), (Id, Words, bool)>,
+    /// The numbers of cells' looks.
+    walls: Known,
     /// What was done to words and ends of paragraphs.
     changes: Changes,
     /// Links made of fields: where each ends.
@@ -577,9 +581,29 @@ impl<'a> Reader<'a> {
         for paragraph in &mut whole { if let Some(Frame::Cell(cell)) = paragraph.within.get_mut(depth) { cell.spread = own; } }
         for paragraph in &mut whole { if let Some(Frame::Cell(cell)) = paragraph.within.get_mut(depth) { if let Some(down) = rows.down.get(&(cell.row, cell.column)) { cell.down = *down; } } }
         let mut whole = crate::tables::filled(whole, depth);
+        self.looking(&mut whole, depth, &rows);
         narrowed(&mut whole, depth);
         self.document.paragraphs.extend(whole);
         Ok(())
+    }
+
+    // How the cells of a table look by all that is said of them.
+    fn looking(&mut self, whole: &mut [Paragraph], depth: usize, rows: &Rows) {
+        // Rows and columns before the first cells are not there.
+        let (row, column) = rows.feet.keys().fold((u32::MAX, u16::MAX), |(row, column), own| (row.min(own.0), column.min(own.1)));
+        let cells = crate::walls::cells(whole, 0..whole.len(), depth);
+        let own = |face: Id| match self.document.get(face) { Some(Thing::Style(both)) => both.split_once('\0').unwrap_or_default(), _ => ("", "") };
+        let mut said: BTreeMap<u32, &str> = BTreeMap::new();
+        for (cell, _) in &cells { if cell.face != 0 { said.entry(cell.row).or_insert(own(cell.face).0); } }
+        let all: Vec<One> = cells.iter().map(|(cell, _)| {
+            let foot = cell.row.checked_add(row).zip(cell.column.checked_add(column)).and_then(|at| rows.feet.get(&at));
+            One { cell: *cell, row: said.get(&cell.row).copied().unwrap_or(""), own: own(cell.face).1, foot: foot.filter(|foot| !foot.is_empty()).map_or("", |foot| inside(&self.text[foot.clone()])), there: foot.is_some() }
+        }).collect();
+        let walls = given(&self.around.styles, &rows.own, &all);
+        for ((_, range), walls) in cells.into_iter().zip(walls) {
+            let id = self.walls.id(&mut self.document, walls);
+            for paragraph in &mut whole[range] { if let Some(Frame::Cell(cell)) = paragraph.within.get_mut(depth) { cell.walls = id; } }
+        }
     }
 
     fn rows(&mut self, name: &'a [u8], rows: &mut Rows, deep: usize) -> Done {
@@ -661,7 +685,7 @@ impl<'a> Reader<'a> {
     fn cell(&mut self, tag: Tag<'a>, rows: &mut Rows, own: &str, head: bool, deep: usize) -> Done {
         rows.cells += 1;
         if rows.cells > CELLS { return Err("the file has too large a table"); }
-        let (mut across, mut merged, mut kept) = (1usize, None, String::new());
+        let (mut across, mut merged, mut kept, mut said_of) = (1usize, None, String::new(), 0..0);
         let begins = self.xml.at();
         // What is said of it comes first.
         if !tag.empty {
@@ -670,6 +694,7 @@ impl<'a> Reader<'a> {
                 if tag.name == b"w:tcPr" && !tag.empty {
                     let from = ahead.start;
                     past(&mut ahead, b"w:tcPr");
+                    said_of = from..ahead.at();
                     for (name, whole) in children(inside(&self.text[from..ahead.at()])) {
                         let Some(tag) = first(whole) else { continue };
                         match name { "w:gridSpan" => across = number(&tag, "val").unwrap_or(1usize).clamp(1, 1000), "w:vMerge" => merged = Some(said(&tag, "val") == Some("restart")), "w:hMerge" => self.fragile("cells joined in the old way"), _ => kept.push_str(whole) }
@@ -686,14 +711,16 @@ impl<'a> Reader<'a> {
         if let (Some(false), Some((from, until, wider))) = (merged, rows.above.get(&at).copied()) {
             if until == rows.row && wider == wide && rows.down.get(&(from, at)).copied().unwrap_or(1) < u16::MAX {
                 *rows.down.entry((from, at)).or_insert(1) += 1;
+                rows.feet.insert((from, at), said_of);
                 rows.above.insert(at, (from, rows.row + 1, wide));
                 if !tag.empty { past(&mut self.xml, b"w:tc"); if !short(&self.text[begins..self.xml.at()]).is_empty() { self.fragile("words in cells that others cover"); } }
                 return Ok(());
             }
         }
+        rows.feet.insert((rows.row, at), said_of);
         if merged.is_some() { rows.above.insert(at, (rows.row, rows.row + 1, wide)); } else { rows.above.remove(&at); }
         let face = if own.is_empty() && kept.is_empty() { 0 } else { let both = format!("{own}\0{kept}"); match rows.faces.get(&both) { Some(&id) => id, None => { let id = self.document.thing(Thing::Style(both.clone())); rows.faces.insert(both, id); id } } };
-        self.within.push(Frame::Cell(Cell { table: rows.id, row: rows.row, column: at, down: 1, across: wide, head, align: Align::Own, face, spread: 0 }));
+        self.within.push(Frame::Cell(Cell { table: rows.id, row: rows.row, column: at, down: 1, across: wide, head, align: Align::Own, face, spread: 0, walls: 0 }));
         self.lists.clear();
         self.code = false;
         if !tag.empty { self.content(tag.name, deep + 1)?; }
@@ -1066,7 +1093,7 @@ impl<'a> Reader<'a> {
 /// A table that is being read: what is said of it and of its columns, where the next cell stands, the cells above that may go
 /// on, by their columns: from which row, until which one, and how wide; and how far down they reach.
 #[derive(Default)]
-struct Rows { id: Id, own: String, grid: String, row: u32, column: usize, heads: bool, cells: usize, above: BTreeMap<u16, (u32, u32, u16)>, down: BTreeMap<(u32, u16), u16>, faces: BTreeMap<String, Id> }
+struct Rows { id: Id, own: String, grid: String, row: u32, column: usize, heads: bool, cells: usize, above: BTreeMap<u16, (u32, u32, u16)>, down: BTreeMap<(u32, u16), u16>, faces: BTreeMap<String, Id>, /** The cells there are, each with what is said of it in the last row it takes. */ feet: BTreeMap<(u32, u16), Range<usize>> }
 
 /// The notes of a part by their names there, without those that only draw lines.
 pub fn noted(text: &str, part: Range<usize>) -> BTreeMap<&str, Range<usize>> {

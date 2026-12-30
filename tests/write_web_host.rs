@@ -107,6 +107,8 @@ mod settled;
 mod tables;
 #[path = "../write/src/web/mod.rs"]
 mod web;
+#[path = "../write/src/walls.rs"]
+mod walls;
 #[path = "../write/src/wire.rs"]
 mod wire;
 #[path = "../write/src/writing.rs"]

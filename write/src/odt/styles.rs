@@ -16,7 +16,7 @@ use mind::package::{owned, said};
 use mind::xml::{local, Event, Reader, Tag};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Family { Paragraph, Text, Table, Column, /** Of what is drawn: a frame. */ Frame }
+pub enum Family { Paragraph, Text, Table, Column, Row, Cell, /** Of what is drawn: a frame. */ Frame }
 
 /// A style as the file has it: its own attributes, those of its paragraphs (or its table) with what stands in them, those of
 /// its words, and everything else.
@@ -115,7 +115,7 @@ impl Styles {
                     b"default-style" if region == Some(false) => { let parts = parts(&mut reader, xml, &tag); if value(&parts.own, "style:family") == Some("paragraph") { (self.ground, self.stops) = (Some(looks::own(&parts)), looks::stops(&parts)); } }
                     b"style" if region.is_some() => {
                         let parts = parts(&mut reader, xml, &tag);
-                        let family = match value(&parts.own, "style:family") { Some("paragraph") => Family::Paragraph, Some("text") => Family::Text, Some("table") => Family::Table, Some("table-column") => Family::Column, Some("graphic") => Family::Frame, _ => continue };
+                        let family = match value(&parts.own, "style:family") { Some("paragraph") => Family::Paragraph, Some("text") => Family::Text, Some("table") => Family::Table, Some("table-column") => Family::Column, Some("table-row") => Family::Row, Some("table-cell") => Family::Cell, Some("graphic") => Family::Frame, _ => continue };
                         let Some(name) = value(&parts.own, "style:name").map(String::from) else { continue };
                         if let Some(level) = level(&parts).filter(|_| !auto && family == Family::Paragraph && value(&parts.own, LISTED).is_none_or(|list| list == OUTLINE)) { self.first.entry(level).or_insert_with(|| name.clone()); }
                         let style = Style { says: self.says(&parts), parts };
@@ -415,7 +415,7 @@ pub fn parts(reader: &mut Reader, xml: &str, tag: &Tag) -> Parts {
     // Where a properties element's contents begin, or another one itself, and how deep one is.
     let (mut from, mut depth) = (0, 0);
     while let Some(event) = reader.next() {
-        let block = |name: &[u8]| if frame { local(name) == b"graphic-properties" } else { matches!(local(name), b"paragraph-properties" | b"table-properties" | b"table-column-properties") };
+        let block = |name: &[u8]| if frame { local(name) == b"graphic-properties" } else { matches!(local(name), b"paragraph-properties" | b"table-properties" | b"table-column-properties" | b"table-row-properties" | b"table-cell-properties") };
         let words = |name: &[u8]| !frame && local(name) == b"text-properties";
         match event {
             Event::Start(tag) => {

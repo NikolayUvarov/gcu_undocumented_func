@@ -2,6 +2,7 @@
 use crate::containers::{span, whole};
 use crate::doc::*;
 use crate::editing::{fixed, Done, Editor, Place};
+use crate::walls::{self, over, High, Known, Stand, Stroke, Walls, ABOVE, BELOW, LEFT, RIGHT};
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 use core::ops::Range;
@@ -21,9 +22,20 @@ struct Table { range: Range<usize>, depth: usize, around: Vec<Frame>, cells: Vec
 impl Table {
     fn size(&self) -> (u32, u16) { self.cells.iter().fold((0, 0), |(rows, columns), (cell, _)| (rows.max(cell.row + u32::from(cell.down)), columns.max(cell.column + cell.across))) }
     fn heads(&self) -> u32 { (0..).take_while(|&row| self.cells.iter().any(|(cell, _)| cell.row == row && cell.head)).count() as u32 }
-    fn new(&self, row: u32, column: u16, align: Align) -> (Cell, Vec<Paragraph>) { (Cell { table: self.cells[0].0.table, row, column, down: 1, across: 1, head: false, align, face: 0, spread: self.cells[0].0.spread }, alloc::vec![Paragraph::default()]) }
+    fn new(&self, row: u32, column: u16, align: Align, walls: Id) -> (Cell, Vec<Paragraph>) { (Cell { table: self.cells[0].0.table, row, column, down: 1, across: 1, head: false, align, face: 0, spread: self.cells[0].0.spread, walls }, alloc::vec![Paragraph::default()]) }
     /// How a column's words stand.
     fn align(&self, column: u16) -> Align { self.cells.iter().rev().find(|(cell, _)| cell.column == column).map_or(Align::Own, |(cell, _)| cell.align) }
+    /// The cell that takes a place.
+    fn at(&self, row: u32, column: u16) -> Option<&Cell> { self.cells.iter().map(|(cell, _)| cell).find(|cell| (cell.row..cell.row + u32::from(cell.down)).contains(&row) && (cell.column..cell.column + cell.across).contains(&column)) }
+    /// The looks of the cells along a line, which new ones there take over: of row `row`, or of column `column`.
+    fn looks(&self, row: Option<u32>, column: Option<u16>) -> BTreeMap<u32, Id> {
+        let mut all = BTreeMap::new();
+        for (cell, _) in &self.cells {
+            if let Some(row) = row { if (cell.row..cell.row + u32::from(cell.down)).contains(&row) { all.extend((cell.column..cell.column + cell.across).map(|at| (u32::from(at), cell.walls))); } }
+            if let Some(column) = column { if (cell.column..cell.column + cell.across).contains(&column) { all.extend((cell.row..cell.row + u32::from(cell.down)).map(|at| (at, cell.walls))); } }
+        }
+        all
+    }
     /// The paragraphs of all cells, one after another.
     fn whole(mut self, heads: u32) -> Vec<Paragraph> {
         self.cells.sort_by_key(|(cell, _)| (cell.row, cell.column));
@@ -55,22 +67,37 @@ pub fn shared_out(columns: &[(i32, i32)], wide: i32) -> Vec<i32> {
 }
 
 /// How wide the columns of a table are where the text is so many inches wide, in tenths of a millimetre; those that are as wide
-/// as their words need by the count of the letters, more or less.
+/// as their words need by what letters are wide in most fonts, more or less.
 pub fn guessed(document: &Document, cells: &[(Cell, Range<usize>)], spread: &Spread, count: usize, room: f32) -> Vec<u16> {
     let most = (room * 254.0).clamp(100.0, 30_000.0);
     let narrow = |wide: i32| wide.clamp(i32::from(*COLUMN.start()), i32::from(*COLUMN.end())) as u16;
     if !spread.columns.is_empty() { return spread.columns.iter().map(|&own| if spread.part { narrow((f32::from(own) * most / 1000.0 + 0.5) as i32) } else { own }).collect(); }
-    // A letter is half as wide as high; beside a cell's words are 1.9 mm.
-    let letter = i32::from(document.styles.of(crate::styles::BODY).size) * 127 / 1440;
     let mut all = alloc::vec![(80, 80); count];
     for (cell, range) in cells.iter().filter(|(cell, _)| cell.across == 1) {
         let Some(own) = all.get_mut(usize::from(cell.column)) else { continue };
+        let walls = document.walls(cell.walls);
+        let beside = i32::from(walls.room[walls::LEFT] + walls.room[walls::RIGHT]);
         for paragraph in &document.paragraphs[range.clone()] {
-            let long = |pieces: &mut dyn Iterator<Item = &str>| pieces.map(|piece| piece.chars().take(400).count()).max().unwrap_or(0) as i32 * letter + 38;
+            let manner = document.styles.manner(paragraph);
+            let size = paragraph.rich.spans().filter_map(|(_, look)| look.size).max().unwrap_or(0).max(manner.size);
+            // Other fonts are wider than the one it is reckoned by; so are bold letters.
+            let em = i64::from(size) * 254 / 1440 * if manner.bold { 114 } else { 106 } / 100;
+            let long = |pieces: &mut dyn Iterator<Item = &str>| (pieces.map(|piece| piece.chars().take(400).map(breadth).sum::<i64>()).max().unwrap_or(0) * em / 1000) as i32 + beside + 2;
             *own = (long(&mut paragraph.text().split([' ', SOFT, HARD])).max(own.0), long(&mut paragraph.text().split([SOFT, HARD])).max(own.1));
         }
     }
     shared_out(&all, most as i32).into_iter().map(narrow).collect()
+}
+
+/// How wide a letter is, in thousandths of how high its line is.
+fn breadth(c: char) -> i64 {
+    match c {
+        'i' | 'j' | 'l' | 't' | 'f' | 'r' | 'I' | ' ' | '.' | ',' | ':' | ';' | '!' | '|' | '\'' | '(' | ')' | '[' | ']' | '-' => 330,
+        'm' | 'w' | 'M' | 'W' | '@' | '%' | '\u{2014}' | 'ж' | 'м' | 'ш' | 'щ' | 'ы' | 'ю' | 'Ж' | 'М' | 'Ф' | 'Ш' | 'Щ' | 'Ы' | 'Ю' => 890,
+        '\u{2E80}'.. => 1000,
+        c if c.is_uppercase() => 730,
+        _ => 540,
+    }
 }
 
 /// Whether the cells of a table stand in their order and take every place of it once.
@@ -101,8 +128,9 @@ pub fn filled(paragraphs: Vec<Paragraph>, depth: usize) -> Vec<Paragraph> {
         let mut same = alloc::vec![first];
         while let Some(next) = rest.next_if(|next| next.within.get(depth).is_some_and(|other| if matches!(frame, Frame::Cell(_)) { other.akin(&frame) } else { other.joins(&frame) })) { same.push(next); }
         let Frame::Cell(Cell { table, .. }) = frame else { all.extend(filled(same, depth + 1)); continue };
-        let cell = |p: &Paragraph| match p.within.get(depth) { Some(Frame::Cell(cell)) => *cell, _ => Cell { table, row: 0, column: 0, down: 1, across: 1, head: false, align: Align::Own, face: 0, spread: 0 } };
+        let cell = |p: &Paragraph| match p.within.get(depth) { Some(Frame::Cell(cell)) => *cell, _ => Cell { table, row: 0, column: 0, down: 1, across: 1, head: false, align: Align::Own, face: 0, spread: 0, walls: 0 } };
         let spread = cell(&same[0]).spread;
+        let walls = walls::most(same.iter().map(|p| cell(p).walls));
         let (row, column) = same.iter().map(cell).fold((u32::MAX, u16::MAX), |(row, column), cell| (row.min(cell.row), column.min(cell.column)));
         // A row is one of the head if all that is in it is; a cell that reached down from the head may now stand in another.
         let (mut holes, mut heads, mut plain) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
@@ -111,7 +139,7 @@ pub fn filled(paragraphs: Vec<Paragraph>, depth: usize) -> Vec<Paragraph> {
         for cell in same.iter().map(cell) { for row in cell.row..cell.row + u32::from(cell.down) { for column in cell.column..cell.column + cell.across { holes.remove(&(row, column)); } } if cell.head { heads.insert(cell.row); } else { plain.insert(cell.row); } }
         heads.retain(|row| !plain.contains(row));
         let around = same[0].within[..depth].to_vec();
-        same.extend(holes.into_iter().map(|(row, column)| Paragraph { within: around.iter().copied().chain([Frame::Cell(Cell { table, row, column, down: 1, across: 1, head: heads.contains(&row), align: Align::Own, face: 0, spread })]).collect(), ..Paragraph::default() }));
+        same.extend(holes.into_iter().map(|(row, column)| Paragraph { within: around.iter().copied().chain([Frame::Cell(Cell { table, row, column, down: 1, across: 1, head: heads.contains(&row), align: Align::Own, face: 0, spread, walls })]).collect(), ..Paragraph::default() }));
         same.sort_by_key(|p| { let cell = cell(p); (cell.row, cell.column) });
         for paragraph in &mut same { if let Some(Frame::Cell(cell)) = paragraph.within.get_mut(depth) { (cell.head, cell.row, cell.column) = (heads.contains(&cell.row), cell.row - row, cell.column - column); } }
         // What stands within a cell, the same way.
@@ -132,7 +160,8 @@ pub fn firsts(paragraphs: &[Paragraph]) -> BTreeMap<Id, u16> {
     for frame in paragraphs.iter().flat_map(|p| &p.within) { if let Frame::Cell(cell) = frame { all.entry(cell.table).and_modify(|first: &mut u16| *first = cell.column.min(*first)).or_insert(cell.column); } }
     all
 }
-/// Tables that have not all their columns any more get the widths of those they have; `firsts`: where each began.
+/// Tables that have not all their columns any more get the widths of those they have, and cells that stand beside each other now
+/// say the same of the line between them; `firsts`: where each began.
 pub fn narrowed(document: &mut Document, firsts: &BTreeMap<Id, u16>) {
     let mut paragraphs = core::mem::take(&mut document.paragraphs);
     narrowed_in(document, &mut paragraphs, firsts);
@@ -140,6 +169,7 @@ pub fn narrowed(document: &mut Document, firsts: &BTreeMap<Id, u16>) {
 }
 /// The same of some paragraphs that are to be of the document.
 pub fn narrowed_in(document: &mut Document, paragraphs: &mut [Paragraph], firsts: &BTreeMap<Id, u16>) {
+    walls::settled(document, paragraphs);
     let mut wide: BTreeMap<Id, (Id, u16)> = BTreeMap::new();
     for frame in paragraphs.iter().flat_map(|p| &p.within) { if let Frame::Cell(cell) = frame { if cell.spread != 0 { let end = cell.column + cell.across; wide.entry(cell.table).and_modify(|(_, most)| *most = end.max(*most)).or_insert((cell.spread, end)); } } }
     let mut new: BTreeMap<Id, Id> = BTreeMap::new();
@@ -164,7 +194,68 @@ impl Spread {
     }
 }
 
+/// Which cells of a table something is said of, by those selected or the one at the cursor; and which of their lines.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Whose { Here, Rows, Columns, Table }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Edges { All, Around, Between, Above, Below, Left, Right }
+/// How cells are to look from now on; what is not said stays as each of them has it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Walling { pub of: Whose, pub lines: Option<(Edges, Stroke)>, /** A colour, or nothing. */ pub ground: Option<Option<[u8; 3]>>, pub stand: Option<Stand>, pub high: Option<High>, pub room: Option<[u16; 4]> }
+
 impl Editor {
+    /// How the first of the cells selected looks, whether it is of the table's head, and whether they are several.
+    pub fn walls(&self) -> Option<(Walls, bool, bool)> {
+        let (table, here) = self.apart()?;
+        let (rows, columns) = self.chosen(&table, here);
+        let first = table.at(rows.start, columns.start)?;
+        Some((self.document.walls(first.walls), first.head, table.cells.iter().filter(|(cell, _)| rows.contains(&cell.row) && columns.contains(&cell.column)).count() > 1))
+    }
+    /// The cells selected, or more of their table, look so. What touches them from outside gets their lines too.
+    pub fn walled(&mut self, wish: Walling) -> Done {
+        let Some((table, here)) = self.apart() else { return Err("The cursor is in no table") };
+        let (mut rows, mut columns) = self.chosen(&table, here);
+        let (height, width) = table.size();
+        if matches!(wish.of, Whose::Rows | Whose::Table) { columns = 0..width; }
+        if matches!(wish.of, Whose::Columns | Whose::Table) { rows = 0..height; }
+        let (range, depth, mut known) = (table.range.clone(), table.depth, Known::default());
+        let mut looks = BTreeMap::new();
+        for (cell, _) in &table.cells {
+            let was = self.document.walls(cell.walls);
+            let mut walls = was;
+            let (down, across) = (cell.row..cell.row + u32::from(cell.down), cell.column..cell.column + cell.across);
+            let within = rows.contains(&cell.row) && columns.contains(&cell.column);
+            if let Some((edges, line)) = wish.lines {
+                // Whether each side of it is at an edge of those, from within or from outside.
+                let along = (rows.start <= down.start && down.end <= rows.end, columns.start <= across.start && across.end <= columns.end);
+                let edge = if within { [down.start == rows.start, across.end == columns.end, down.end == rows.end, across.start == columns.start] } else { [along.1 && down.start == rows.end, along.0 && across.end == columns.start, along.1 && down.end == rows.start, along.0 && across.start == columns.end] };
+                for side in [ABOVE, RIGHT, BELOW, LEFT] {
+                    let named = match edges { Edges::Above => Some(ABOVE), Edges::Right => Some(RIGHT), Edges::Below => Some(BELOW), Edges::Left => Some(LEFT), _ => None };
+                    // Seen from the cells, the side of one outside is the one over against it.
+                    let own = if within { side } else { over(side) };
+                    let meant = match edges { Edges::All => within || edge[side], Edges::Around => edge[side], Edges::Between => within && !edge[side], _ => edge[side] && named == Some(own) };
+                    if meant { walls.lines[side] = line; }
+                }
+            }
+            if let (Some(high), true) = (wish.high, rows.contains(&cell.row)) { walls.high = high; }
+            if within {
+                if let Some(ink) = wish.ground { walls.ground = Walls::grounded(ink, cell.head); }
+                if let Some(stand) = wish.stand { walls.stand = stand; }
+                if let Some(room) = wish.room { walls.room = room; }
+            }
+            if walls != was { looks.insert((cell.row, cell.column), walls); }
+        }
+        if looks.is_empty() { return Ok(()); }
+        let selected = self.selected;
+        self.step(|editor| {
+            let looks: BTreeMap<(u32, u16), Id> = looks.into_iter().map(|(at, walls)| (at, known.id(&mut editor.document, walls))).collect();
+            let mut by: Vec<Paragraph> = editor.document.paragraphs[range.clone()].iter().cloned().map(|mut p| { if let Some(Frame::Cell(cell)) = p.within.get_mut(depth) { if let Some(&id) = looks.get(&(cell.row, cell.column)) { cell.walls = id; } } p.origin = None; p }).collect();
+            walls::agree(&mut editor.document, &mut by, depth);
+            editor.put(range, by);
+            editor.selected = selected;
+            Ok(())
+        })
+    }
     /// How the table is spread out that a paragraph stands in, and its columns.
     pub fn spread(&self, nth: usize) -> Option<(Spread, usize)> {
         let (depth, cell) = self.cell(nth)?;
@@ -239,7 +330,7 @@ impl Editor {
             let mut by = Vec::new();
             for row in 0..rows as u32 { for column in 0..columns as u16 {
                 let mut within = here.within.clone();
-                within.push(Frame::Cell(Cell { table, row, column, down: 1, across: 1, head: head && row == 0, align: Align::Own, face: 0, spread: 0 }));
+                within.push(Frame::Cell(Cell { table, row, column, down: 1, across: 1, head: head && row == 0, align: Align::Own, face: 0, spread: 0, walls: 0 }));
                 by.push(Paragraph { within, ..Paragraph::default() });
             } }
             // Where changes are recorded, what was here stays.
@@ -278,11 +369,14 @@ impl Editor {
         match what {
             Cells::Above | Cells::Below => {
                 let row = if what == Cells::Above { rows.start } else { rows.end };
+                // They look as the row beside them; one after the head as the next.
+                let beside = if what == Cells::Below && row == heads && row < height { row } else if what == Cells::Below { row - 1 } else { row };
+                let looks = self.copied(&mut table, true, beside, row, heads);
                 let mut covered = BTreeSet::new();
                 for (cell, _) in &mut table.cells {
                     if cell.row >= row { cell.row += 1; } else if cell.row + u32::from(cell.down) > row { cell.down = cell.down.saturating_add(1); covered.extend(cell.column..cell.column + cell.across); }
                 }
-                for column in (0..width).filter(|column| !covered.contains(column)) { let mut new = table.new(row, column, table.align(column)); for paragraph in &mut new.1 { paragraph.end = mine; } table.cells.push(new); }
+                for column in (0..width).filter(|column| !covered.contains(column)) { let mut new = table.new(row, column, table.align(column), looks.get(&u32::from(column)).copied().unwrap_or(0)); for paragraph in &mut new.1 { paragraph.end = mine; } table.cells.push(new); }
                 to = (row, here.column);
                 // A row before the head is one of the head as well, or the head would have changed.
                 if mine != 0 && row < heads { heads += 1; }
@@ -290,16 +384,18 @@ impl Editor {
             Cells::Before | Cells::After => {
                 if usize::from(width) >= 256 { return Err("A table has 256 columns at most"); }
                 let column = if what == Cells::Before { columns.start } else { columns.end };
+                let looks = self.copied(&mut table, false, u32::from(if what == Cells::Before { column } else { column - 1 }), column.into(), 0);
                 let mut covered = BTreeSet::new();
                 for (cell, _) in &mut table.cells {
                     if cell.column >= column { cell.column += 1; } else if cell.column + cell.across > column { cell.across += 1; covered.extend(cell.row..cell.row + u32::from(cell.down)); }
                 }
-                for row in (0..height).filter(|row| !covered.contains(row)) { let new = table.new(row, column, Align::Own); table.cells.push(new); }
+                for row in (0..height).filter(|row| !covered.contains(row)) { let new = table.new(row, column, Align::Own, looks.get(&row).copied().unwrap_or(0)); table.cells.push(new); }
                 spread.with(usize::from(column), usize::from(if what == Cells::Before { column } else { column - 1 }), most);
                 to = (here.row, column);
             }
             Cells::RowsOut => {
                 if rows == (0..height) { return self.change_table(Cells::Out); }
+                self.edged(&mut table, &rows, &(0..width), (height, width));
                 for row in rows.clone().rev() {
                     table.cells.retain(|(cell, _)| cell.row != row || cell.down > 1);
                     for (cell, _) in &mut table.cells { if cell.row > row { cell.row -= 1; } else if cell.row + u32::from(cell.down) > row { cell.down -= 1; } }
@@ -309,6 +405,7 @@ impl Editor {
             }
             Cells::ColumnsOut => {
                 if columns == (0..width) { return self.change_table(Cells::Out); }
+                self.edged(&mut table, &(0..height), &columns, (height, width));
                 for column in columns.clone().rev() {
                     table.cells.retain(|(cell, _)| cell.column != column || cell.across > 1);
                     for (cell, _) in &mut table.cells { if cell.column > column { cell.column -= 1; } else if cell.column + cell.across > column { cell.across -= 1; } }
@@ -331,6 +428,8 @@ impl Editor {
             Cells::Join => {
                 if table.cells.iter().filter(|(cell, _)| rows.contains(&cell.row) && columns.contains(&cell.column)).count() < 2 { return Err("Select from one cell into another one first"); }
                 if rows.len() > usize::from(u16::MAX) { return Err("These are too many rows for one cell"); }
+                // The one has the lines that ran around all.
+                let sides = [(rows.start, columns.start), (rows.start, columns.end - 1), (rows.end - 1, columns.start)].map(|(row, column)| self.document.walls(table.at(row, column).map_or(0, |cell| cell.walls)).lines);
                 let mut whole: Option<(Cell, Vec<Paragraph>)> = None;
                 table.cells.sort_by_key(|(cell, _)| (cell.row, cell.column));
                 table.cells.retain_mut(|(cell, paragraphs)| {
@@ -340,7 +439,9 @@ impl Editor {
                     match &mut whole { None => whole = Some((*cell, words)), Some((_, all)) => all.extend(words) }
                     false
                 });
-                if let Some((cell, mut words)) = whole {
+                if let Some((mut cell, mut words)) = whole {
+                    let was = self.document.walls(cell.walls);
+                    cell.walls = Known::default().id(&mut self.document, Walls { lines: [sides[0][ABOVE], sides[1][RIGHT], sides[2][BELOW], sides[0][LEFT]], ..was });
                     if words.is_empty() { words.push(Paragraph::default()); }
                     table.cells.push((Cell { row: rows.start, column: columns.start, down: rows.len() as u16, across: columns.len() as u16, ..cell }, words));
                 }
@@ -349,7 +450,7 @@ impl Editor {
             Cells::Part => {
                 if here.down == 1 && here.across == 1 { return Err("This is one cell"); }
                 for (cell, _) in &mut table.cells { if (cell.row, cell.column) == (here.row, here.column) { (cell.down, cell.across) = (1, 1); } }
-                for row in here.row..here.row + u32::from(here.down) { for column in here.column..here.column + here.across { if (row, column) != (here.row, here.column) { let new = table.new(row, column, here.align); table.cells.push(new); } } }
+                for row in here.row..here.row + u32::from(here.down) { for column in here.column..here.column + here.across { if (row, column) != (here.row, here.column) { let new = table.new(row, column, here.align, here.walls); table.cells.push(new); } } }
             }
             Cells::Head => heads = if heads > 0 { 0 } else { 1 },
         }
@@ -357,10 +458,52 @@ impl Editor {
         self.built(table, heads, to, mine != 0)
     }
 
+    // A row (`flat`) or a column comes at the edge `at` beside one that it is to look as, and those get between them what runs
+    // on the other side of that one; beyond the new one the line stays that was there. `heads`: the rows of the table's head,
+    // whose edge is no line between two alike. The looks of the new cells, by the place along it.
+    fn copied(&mut self, table: &mut Table, flat: bool, own: u32, at: u32, heads: u32) -> BTreeMap<u32, Id> {
+        let (rows, columns) = table.size();
+        let inner = |edge: u32| edge > 0 && edge < if flat { rows } else { u32::from(columns) } && !(flat && edge == heads);
+        let to = match (flat, at > own) { (true, true) => BELOW, (true, false) => ABOVE, (false, true) => RIGHT, _ => LEFT };
+        let (mut known, mut looks) = (Known::default(), BTreeMap::new());
+        for (cell, _) in &mut table.cells {
+            let (from, end, along) = if flat { (cell.row, cell.row + u32::from(cell.down), u32::from(cell.column)..u32::from(cell.column + cell.across)) } else { (u32::from(cell.column), u32::from(cell.column + cell.across), cell.row..cell.row + u32::from(cell.down)) };
+            if !(from..end).contains(&own) { continue; }
+            let mut walls = self.document.walls(cell.walls);
+            let (beyond, other, edge) = (walls.lines[to], walls.lines[over(to)], if at > own { from } else { end });
+            let line = if inner(edge) { other } else if inner(at) || other == beyond { beyond } else if other.heavier(beyond) == other { beyond } else { other };
+            let new = known.id(&mut self.document, Walls { lines: core::array::from_fn(|side| if side == to { beyond } else if side == over(to) { line } else { walls.lines[side] }), ..walls });
+            looks.extend(along.map(|place| (place, new)));
+            if at == if at > own { end } else { from } { walls.lines[to] = line; cell.walls = known.id(&mut self.document, walls); }
+        }
+        looks
+    }
+    // Rows or columns go, and those that come to the table's edge by that get the line that ran there.
+    fn edged(&mut self, table: &mut Table, rows: &Range<u32>, columns: &Range<u16>, (height, width): (u32, u16)) {
+        if table.cells.iter().all(|(cell, _)| cell.walls == 0) { return; }
+        let mut known = Known::default();
+        for side in [ABOVE, RIGHT, BELOW, LEFT] {
+            // Whether what goes takes this edge, and which row or column comes there.
+            let (goes, next) = match side { ABOVE => (rows.start == 0 && rows.end < height, rows.end), BELOW => (rows.end == height && rows.start > 0, rows.start.wrapping_sub(1)), LEFT => (columns.start == 0 && columns.end < width, u32::from(columns.end)), _ => (columns.end == width && columns.start > 0, u32::from(columns.start).wrapping_sub(1)) };
+            if !goes { continue; }
+            let flat = matches!(side, ABOVE | BELOW);
+            let edge = match side { ABOVE | LEFT => 0, BELOW => height - 1, _ => u32::from(width) - 1 };
+            let was = if flat { table.looks(Some(edge), None) } else { table.looks(None, Some(edge as u16)) };
+            for (cell, _) in &mut table.cells {
+                let (from, to, along) = if flat { (cell.row, cell.row + u32::from(cell.down), u32::from(cell.column)) } else { (u32::from(cell.column), u32::from(cell.column + cell.across), cell.row) };
+                if !(from..to).contains(&next) { continue; }
+                let mut walls = self.document.walls(cell.walls);
+                walls.lines[side] = self.document.walls(was.get(&along).copied().unwrap_or(0)).lines[side];
+                cell.walls = known.id(&mut self.document, walls);
+            }
+        }
+    }
+
     // The table with its cells as they are now; the cursor goes into the one at a row and a column. `told`: its changes say it.
     fn built(&mut self, table: Table, heads: u32, to: (u32, u16), told: bool) -> Done {
         let (range, depth) = (table.range.clone(), table.depth);
-        let by = table.whole(heads);
+        let mut by = table.whole(heads);
+        walls::agree(&mut self.document, &mut by, depth);
         let into = |cell: &Cell| (cell.row..cell.row + u32::from(cell.down)).contains(&to.0) && (cell.column..cell.column + cell.across).contains(&to.1);
         let at = by.iter().position(|p| matches!(p.within.get(depth), Some(Frame::Cell(cell)) if into(cell))).unwrap_or(0);
         self.step(|editor| { if told { editor.lay(range.clone(), by) } else { editor.put(range.clone(), by) } editor.put_cursor(range.start + at, 0); Ok(()) })

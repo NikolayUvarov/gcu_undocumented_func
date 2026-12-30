@@ -50,6 +50,8 @@ pub mod styles;
 pub mod usual;
 pub mod tables;
 pub mod view;
+pub mod walling;
+pub mod walls;
 pub mod web;
 pub mod wire;
 pub mod writing;

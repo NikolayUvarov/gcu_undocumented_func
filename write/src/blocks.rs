@@ -2,6 +2,7 @@
 //! footnotes of GitHub's Markdown and, in a file of `write`'s own, what docs/write/format.md adds (258-APP-0338).
 use crate::attributes::{self, Attributes};
 use crate::doc::*;
+use crate::walls::{Known, Walls};
 use crate::inline::{self, blank, folded, Context};
 use crate::ends::End;
 use crate::paper::Paper;
@@ -561,13 +562,13 @@ fn ticked(text: &str) -> Option<bool> {
 }
 
 /// The tree of blocks laid out as paragraphs.
-struct Flat<'a, 'b> { nodes: &'a [Node], context: Context<'a>, document: &'b mut Document, within: Vec<Frame>, cells: usize, /** The bytes of the box an item's text begins with. */ skip: usize, /** The notes whose words were read. */ said: BTreeSet<Id>, ends: Vec<End> }
+struct Flat<'a, 'b> { nodes: &'a [Node], context: Context<'a>, document: &'b mut Document, within: Vec<Frame>, cells: usize, /** The bytes of the box an item's text begins with. */ skip: usize, /** The notes whose words were read. */ said: BTreeSet<Id>, ends: Vec<End>, walls: Known }
 
 impl<'a, 'b> Flat<'a, 'b> {
     fn new(reader: &'a Reader, document: &'b mut Document) -> Self {
         let mut notes = BTreeMap::new();
         for node in &reader.nodes { if let Is::Note(name) = &node.is { let folded = folded(name); if !notes.contains_key(&folded) && !(reader.own && End::named(name).is_some()) { notes.insert(folded, document.thing(Thing::Note(name.clone()))); } } }
-        Self { nodes: &reader.nodes, context: Context { definitions: &reader.definitions, known: &reader.known, notes, own: reader.own }, document, within: Vec::new(), cells: 0, skip: 0, said: BTreeSet::new(), ends: Vec::new() }
+        Self { nodes: &reader.nodes, context: Context { definitions: &reader.definitions, known: &reader.known, notes, own: reader.own }, document, within: Vec::new(), cells: 0, skip: 0, said: BTreeSet::new(), ends: Vec::new(), walls: Known::default() }
     }
 
     fn all(mut self, matter: &str, starts: &[usize]) {
@@ -661,6 +662,7 @@ impl<'a, 'b> Flat<'a, 'b> {
             Is::Table(columns) => {
                 let table = self.document.number();
                 let spread = self.document.spreads(node.attributes.spread());
+                let walls = self.walls.id(self.document, node.attributes.walls.on(&Walls::default()));
                 let mut lines = 0u32;
                 for (nth, line) in node.text.lines().enumerate() {
                     let cells = row(line);
@@ -671,7 +673,7 @@ impl<'a, 'b> Flat<'a, 'b> {
                         let text = cells.get(column).copied().unwrap_or("");
                         let text = if text.contains("\\|") { text.replace("\\|", "|") } else { text.to_string() };
                         let rich = self.words(&text);
-                        self.within.push(Frame::Cell(Cell { table, row: nth as u32, column: column as u16, down: 1, across: 1, head: nth == 0, align: *align, face: 0, spread }));
+                        self.within.push(Frame::Cell(Cell { table, row: nth as u32, column: column as u16, down: 1, across: 1, head: nth == 0, align: *align, face: 0, spread, walls }));
                         self.add(Kind::Body, rich, String::new(), &if (nth, column) == (0, 0) { Attributes { align: Align::Own, ..node.attributes.clone() } } else { Attributes::default() });
                         self.within.pop();
                     }
@@ -680,16 +682,19 @@ impl<'a, 'b> Flat<'a, 'b> {
                 let left: Vec<&str> = node.text.lines().skip(lines as usize).collect();
                 if !left.is_empty() { self.add(Kind::Code, Rich::plain(&left.join("\n")), String::new(), &Attributes::default()); }
             }
-            Is::Grid => { let spread = self.document.spreads(node.attributes.spread()); self.grid(children, spread); }
+            Is::Grid => { let spread = self.document.spreads(node.attributes.spread()); self.grid(children, spread, node.attributes.walls.on(&Walls::default())); }
             Is::Document | Is::Item(_) | Is::Row(_) | Is::Cell(_) => {}
         }
     }
 
-    fn grid(&mut self, rows: &[usize], spread: Id) {
+    // `usual`: how its cells look that do not say it themselves.
+    fn grid(&mut self, rows: &[usize], spread: Id, usual: Walls) {
         let table = self.document.number();
         // The columns still taken by cells of the rows above.
         let mut taken: Vec<u16> = Vec::new();
-        let mut any = false;
+        // The cells by their places, each with its node; those that rows lack, up to the longest of them, are empty.
+        let mut all: BTreeMap<(u32, u16), (Cell, Option<usize>)> = BTreeMap::new();
+        let mut holes: Vec<(u32, u16, u16)> = Vec::new();
         for (nth, &row) in rows.iter().enumerate() {
             let head = self.nodes[row].is == Is::Row(true);
             let mut column = 0;
@@ -702,12 +707,26 @@ impl<'a, 'b> Flat<'a, 'b> {
                 let down = attributes.down.max(1).min((rows.len() - nth).min(u16::MAX as usize) as u16);
                 if taken.len() < column + across { taken.resize(column + across, 0); }
                 taken[column..column + across].fill(down);
-                self.inside(Frame::Cell(Cell { table, row: nth as u32, column: column as u16, down, across: across as u16, head, align: attributes.align, face: 0, spread }), &self.nodes[cell].children);
-                any = true;
+                let walls = self.walls.id(self.document, attributes.walls.on(&usual));
+                all.insert((nth as u32, column as u16), (Cell { table, row: nth as u32, column: column as u16, down, across: across as u16, head, align: attributes.align, face: 0, spread, walls }, Some(cell)));
                 column += across;
             }
+            // From where on nothing stands in the row, and what is free before that.
+            let mut from = 0;
+            for column in 0..=COLUMNS.min(taken.len()) { if taken.get(column).is_none_or(|&left| left > 0) { if column > from { holes.push((nth as u32, from as u16, column as u16)); } from = column + 1; } }
+            holes.push((nth as u32, taken.len() as u16, u16::MAX));
             for left in &mut taken { *left = left.saturating_sub(1); }
         }
-        if !any { self.add(Kind::Body, Rich::default(), String::new(), &Attributes::default()); }
+        let columns = taken.len() as u16;
+        let empty = self.walls.id(self.document, usual);
+        // Not where a few cells would make a table of very many.
+        let most = CELLS.saturating_sub(all.len());
+        if holes.iter().map(|&(_, from, to)| usize::from(to.min(columns).saturating_sub(from))).sum::<usize>() > most { holes.clear(); }
+        for (row, from, to) in holes {
+            let head = self.nodes[rows[row as usize]].is == Is::Row(true);
+            for column in from..to.min(columns) { all.insert((row, column), (Cell { table, row, column, down: 1, across: 1, head, align: Align::Own, face: 0, spread, walls: empty }, None)); }
+        }
+        if all.is_empty() { self.add(Kind::Body, Rich::default(), String::new(), &Attributes::default()); }
+        for (cell, node) in all.into_values() { self.inside(Frame::Cell(cell), node.map_or(&[], |node| &self.nodes[node].children)); }
     }
 }

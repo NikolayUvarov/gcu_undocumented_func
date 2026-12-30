@@ -143,7 +143,7 @@ fn what_is_moved_keeps_its_look() {
     let (now, again) = after(&document);
     assert_eq!(told(&again)[0], "page-head: one|cell|Head bold");
     let heads = heads(&now);
-    for name in ["WL1", "WTable1", "WColumn1", "WCell"] { assert!(heads.contains(&format!("style:name=\"{name}\"")) && heads.matches(&format!("\"{name}\"")).count() == 2, "{name} {heads}"); }
+    for name in ["WL1", "WTable1", "WColumn1", "WCell1"] { assert!(heads.contains(&format!("style:name=\"{name}\"")) && heads.matches(&format!("\"{name}\"")).count() == 2, "{name} {heads}"); }
     assert_eq!(others(&now, &bytes), ["styles.xml"]);
 }
 

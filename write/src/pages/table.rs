@@ -4,20 +4,22 @@ use super::flow::{self, Flow, Piece, Place, Side, What};
 use super::*;
 use crate::settled::parts;
 use crate::tables::shared_out;
+use crate::walls::{self, High, Rule, Ruled, Stand, Stroke, Walls};
 use alloc::boxed::Box;
 use alloc::rc::Rc;
 use alloc::vec::Vec;
 use mind::faces::Fonts;
 
-/// The room beside a cell's text, and above and below it.
+/// The room beside a cell's text, and above and below it, where nothing else is said.
 const ASIDE: i32 = twips(108);
 const ABOVE: i32 = 3 * POINT;
+fn room(walls: &Walls) -> [i32; 4] { core::array::from_fn(|side| if walls.room[side] == walls::ROOM[side] { [ABOVE, ASIDE][side % 2] } else { long(walls.room[side].into()) }) }
 /// How near to the paper's edges a table may come that stands out into the margins: 5 mm.
 const EDGE: i32 = long(50);
 
 /// A cell with its place among the rows of its band.
 #[derive(Clone)]
-pub struct Boxed { pub cell: Cell, pub row: usize, pub down: usize, pub x: i32, pub wide: i32, pub pieces: Vec<Piece> }
+pub struct Boxed { pub cell: Cell, pub row: usize, pub down: usize, pub x: i32, pub wide: i32, pub pieces: Vec<Piece>, /** The colour behind it. */ pub behind: Option<u32>, /** The room above and below its words, and where they stand if it is higher. */ room: [i32; 2], stand: Stand, /** How far below its top they begin. */ top: i32, /** Its lines above and below, for a part of it that stands on another page. */ edges: [Stroke; 2] }
 
 /// The columns of a table: the paragraph it begins with and which of its containers it is, the columns' edges, and between which
 /// two places the table has room; `x`: where it would begin that is not set in.
@@ -26,13 +28,16 @@ pub struct Columns { pub first: usize, pub depth: usize, pub edges: Vec<i32>, pu
 
 /// Rows of a table that cells of several rows join; mostly it is one row.
 #[derive(Clone)]
-pub struct Band { pub rows: Vec<i32>, pub cells: Vec<Boxed>, pub columns: Rc<Columns>, pub head: bool, /** The rows of the table's head, which every page of it begins with. */ pub heads: Option<Rc<Vec<Piece>>> }
+pub struct Band { pub rows: Vec<i32>, pub cells: Vec<Boxed>, pub columns: Rc<Columns>, pub head: bool, /** The rows of the table's head, which every page of it begins with. */ pub heads: Option<Rc<Vec<Piece>>>, /** How high the rows are at the least, and whether that is all they are. */ least: Vec<(i32, bool)>, /** The lines, the heavier ones last; none: there is a usual one around each cell. */ pub lines: Option<Vec<Rule>> }
 
 impl Boxed {
-    // Down to its last line and to the end of its pictures, which may be lower.
-    fn needs(&self) -> i32 { self.placed().map(|(y, piece)| y + piece.high.max(piece.needs())).max().unwrap_or(ABOVE) + ABOVE }
+    // Down to its last line and to the end of its pictures, which may be lower; `seen`: only what is to be seen, without room.
+    fn needs(&self, seen: bool) -> i32 {
+        let own = self.placed().filter(|(_, piece)| !seen || shown(piece)).map(|(y, piece)| y - self.top + piece.high.max(piece.needs())).max().unwrap_or(0);
+        if seen { own } else { self.room[0] + own + self.room[1] }
+    }
     /// The pieces with how far below the cell's top they begin.
-    pub fn placed(&self) -> impl Iterator<Item = (i32, &Piece)> { self.pieces.iter().scan(ABOVE, |y, piece| { let own = *y; *y += piece.high; Some((own, piece)) }) }
+    pub fn placed(&self) -> impl Iterator<Item = (i32, &Piece)> { self.pieces.iter().scan(self.top, |y, piece| { let own = *y; *y += piece.high; Some((own, piece)) }) }
 }
 
 impl Band {
@@ -41,17 +46,33 @@ impl Band {
     pub fn span(&self, cell: &Boxed) -> (i32, i32) { (self.rows[..cell.row].iter().sum(), self.rows[cell.row..cell.row + cell.down].iter().sum()) }
     pub fn notes(&self) -> Vec<Id> { self.cells.iter().flat_map(|cell| &cell.pieces).flat_map(Piece::named).collect() }
 
-    // The rows are as high as their cells need; the last row of a cell of several takes what they lack.
+    // The rows are as high as their cells need, or as is said of them; the last row of a cell of several takes what they lack.
     fn settle(&mut self) {
-        for row in &mut self.rows { *row = 0; }
+        for (row, (least, _)) in self.rows.iter_mut().zip(&self.least) { *row = *least; }
         let mut order: Vec<usize> = (0..self.cells.len()).collect();
         order.sort_by_key(|&nth| (self.cells[nth].down, self.cells[nth].row));
         for nth in order {
             let cell = &self.cells[nth];
-            let rows = &mut self.rows[cell.row..cell.row + cell.down];
-            let lacks = cell.needs() - rows.iter().sum::<i32>();
-            if let Some(last) = rows.last_mut().filter(|_| lacks > 0) { *last += lacks; }
+            let own = cell.row..cell.row + cell.down;
+            // A row that is to be so high grows only for words that would not be seen.
+            let free = own.clone().rev().find(|&row| !self.least[row].1);
+            let lacks = cell.needs(free.is_none()) - self.rows[own.clone()].iter().sum::<i32>();
+            if lacks > 0 { if let Some(row) = free.or(own.last()) { self.rows[row] += lacks; } }
         }
+        for nth in 0..self.cells.len() {
+            let (_, high) = self.span(&self.cells[nth]);
+            let cell = &self.cells[nth];
+            let free = high - cell.needs(false);
+            let top = if free < 0 { (high - cell.needs(true)).clamp(0, cell.room[0]) } else { cell.room[0] + match cell.stand { Stand::Top => 0, Stand::Middle => free / 2, Stand::Bottom => free } };
+            self.cells[nth].top = top;
+        }
+    }
+    /// The lines as they lie from the band's own corner: from where to where, and how each is; those that are not there too.
+    pub fn ruled(&self) -> impl Iterator<Item = ([i32; 4], Stroke)> + '_ {
+        let edges = &self.columns.edges;
+        let row = |at: usize| self.rows[..at.min(self.rows.len())].iter().sum::<i32>();
+        let column = move |at: usize| edges[at.min(edges.len() - 1)];
+        self.lines.iter().flatten().map(move |rule| (if rule.across { [column(rule.from), row(rule.at), column(rule.to), row(rule.at)] } else { [column(rule.at), row(rule.from), column(rule.at), row(rule.to)] }, rule.line))
     }
 
     /// Parts it where `room` ends: it keeps what fits, and the rest is given; none if nothing of it does.
@@ -67,11 +88,20 @@ impl Band {
     // A rest that has no cells: only room below their text was cut off.
     fn cut(&mut self, cut: usize, y: i32, begins: usize) -> Option<Band> {
         let (mut first, mut rest, mut any, mut left) = (Vec::new(), Vec::new(), false, false);
+        // The lines where it is cut: those of the cells that go on, below and above.
+        let mut ends = self.lines.as_ref().map(|_| [Vec::new(), Vec::new()]);
         for mut cell in self.cells.iter().cloned() {
             if cell.row >= cut { cell.row -= begins; rest.push(cell); left = true; continue; }
             let shows = |cell: &Boxed| cell.pieces.iter().any(|piece| !matches!(piece.what, What::Space));
-            if cell.row + cell.down <= begins { any |= shows(&cell); first.push(cell); continue; }
-            let own = y - self.rows[..cell.row].iter().sum::<i32>() - 2 * ABOVE;
+            let whole = cell.row + cell.down <= begins;
+            if let (Some([above, below]), false) = (&mut ends, whole) {
+                let (from, until) = (usize::from(cell.cell.column), usize::from(cell.cell.column + cell.cell.across.max(1)));
+                for (all, at, line) in [(above, cut, cell.edges[1]), (below, 0, cell.edges[0])] {
+                    match all.last_mut() { Some(Rule { to, line: last, .. }) if *to == from && *last == line => *to = until, _ => all.push(Rule { across: true, at, from, to: until, line }) }
+                }
+            }
+            if whole { any |= shows(&cell); first.push(cell); continue; }
+            let own = y - self.rows[..cell.row].iter().sum::<i32>() - cell.room[0] - cell.room[1];
             let other = parted(&mut cell.pieces, own);
             any |= shows(&cell);
             left |= !other.is_empty();
@@ -81,13 +111,29 @@ impl Band {
         }
         if !any { return None; }
         if !left { rest.clear(); }
-        let mut other = Band { rows: alloc::vec![0; self.rows.len() - begins], cells: rest, columns: self.columns.clone(), head: self.head, heads: self.heads.clone() };
+        let mut least = self.least.split_off(begins);
+        // A row that is parted is as high above as there is room, and below as its words need.
+        if cut > begins { self.least.push((least[0].0.min(y - self.rows[..begins].iter().sum::<i32>()).max(0), false)); least[0] = (0, false); }
+        let lines = self.lines.take().zip(ends).map(|(all, [above, below])| {
+            let mut under: Vec<Rule> = all.iter().filter_map(|rule| if rule.across { (rule.at >= begins + usize::from(cut > begins)).then(|| Rule { at: rule.at - begins, ..*rule }) } else { (rule.to > begins).then(|| Rule { from: rule.from.saturating_sub(begins), to: rule.to - begins, ..*rule }) }).collect();
+            let mut over: Vec<Rule> = all.into_iter().filter_map(|rule| if rule.across { (rule.at < cut + usize::from(cut == begins)).then_some(rule) } else { (rule.from < cut).then(|| Rule { to: rule.to.min(cut), ..rule }) }).collect();
+            over.extend(above);
+            under.extend(below);
+            for lines in [&mut over, &mut under] { lines.sort_by_key(|rule| rule.line.weight()); }
+            (over, under)
+        });
+        let (over, under) = lines.unzip();
+        self.lines = over;
+        let mut other = Band { rows: alloc::vec![0; self.rows.len() - begins], cells: rest, columns: self.columns.clone(), head: self.head, heads: self.heads.clone(), least, lines: under };
         (self.rows, self.cells) = (alloc::vec![0; cut], first);
         self.settle();
         other.settle();
         Some(other)
     }
 }
+
+// Whether something of a piece is to be seen.
+fn shown(piece: &Piece) -> bool { match &piece.what { What::Space | What::Page => false, What::Line { text, nth, .. } => text.lines[*nth].to > text.lines[*nth].from || !piece.signs.is_empty() || !text.pictures.is_empty(), _ => true } }
 
 // What of some pieces does not fit in `room`; the others stay.
 fn parted(pieces: &mut Vec<Piece>, room: i32) -> Vec<Piece> {
@@ -114,7 +160,12 @@ impl Piece {
     pub fn least(&self) -> i32 {
         let What::Rows(band) = &self.what else { return self.needs() };
         let line = |pieces: &[Piece]| { let at = pieces.iter().position(|piece| !matches!(piece.what, What::Space))?; Some(pieces[..at].iter().map(|piece| piece.high).sum::<i32>() + pieces[at].least()) };
-        band.cells.iter().filter_map(|cell| Some(band.rows[..cell.row].iter().sum::<i32>() + 2 * ABOVE + line(&cell.pieces)?)).min().unwrap_or(self.high)
+        band.cells.iter().filter_map(|cell| Some(band.rows[..cell.row].iter().sum::<i32>() + cell.room[0] + cell.room[1] + line(&cell.pieces)?)).min().unwrap_or(self.high)
+    }
+    /// Whether only the height that is said of its rows goes beyond `room`, and none of their words.
+    pub fn spare(&self, room: i32) -> bool {
+        let What::Rows(band) = &self.what else { return false };
+        band.least.iter().any(|(least, _)| *least > 0) && band.cells.iter().all(|cell| band.rows[..cell.row].iter().sum::<i32>() + cell.needs(false) <= room)
     }
     /// Parts a table's rows where `room` ends, if some of them can stand there: gives what goes over leaf, if there is any.
     pub fn part(&mut self, room: i32) -> Option<Option<Piece>> {
@@ -129,7 +180,7 @@ impl Piece {
 
 /// A table that is set row by row.
 #[derive(Clone)]
-pub struct Table { cells: Rc<[(Cell, Range<usize>)]>, at: usize, columns: Rc<Columns>, sides: Vec<Side>, small: bool, heads: Option<Rc<Vec<Piece>>>, begun: Vec<Piece>, end: usize }
+pub struct Table { cells: Rc<[(Cell, Range<usize>)]>, at: usize, columns: Rc<Columns>, sides: Vec<Side>, small: bool, heads: Option<Rc<Vec<Piece>>>, begun: Vec<Piece>, end: usize, /** Its lines, if some cell looks otherwise than usual. */ ruled: Option<Rc<Ruled>> }
 
 fn cells(set: &Setting, range: Range<usize>, depth: usize) -> (Vec<(Cell, Range<usize>)>, usize) {
     let paragraphs = &set.document.paragraphs;
@@ -142,11 +193,13 @@ fn cells(set: &Setting, range: Range<usize>, depth: usize) -> (Vec<(Cell, Range<
 /// What each column needs: the least, and to be on whole lines.
 fn columns(set: &Setting, cells: &[(Cell, Range<usize>)], depth: usize, wide: i32, small: bool, fonts: &mut Fonts) -> Vec<(i32, i32)> {
     let count = cells.iter().map(|(cell, _)| cell.column as usize + cell.across as usize).max().unwrap_or(1);
-    let mut all = alloc::vec![(2 * ASIDE, 2 * ASIDE); count];
+    let usual = cells.iter().all(|(cell, _)| cell.walls == 0);
+    let mut all = alloc::vec![if usual { (2 * ASIDE, 2 * ASIDE) } else { (2 * POINT, 2 * POINT) }; count];
     let mut several = Vec::new();
     for (cell, range) in cells {
-        let own = flow::widths(set, &Place { range: range.clone(), depth: depth + 1, x: 0, wide: wide - 2 * ASIDE, small, align: Align::Own }, fonts);
-        let own = (own.0 + 2 * ASIDE, own.1 + 2 * ASIDE);
+        let [_, right, _, left] = room(&set.document.walls(cell.walls));
+        let own = flow::widths(set, &Place { range: range.clone(), depth: depth + 1, x: 0, wide: wide - left - right, small, align: Align::Own }, fonts);
+        let own = (own.0 + left + right, own.1 + left + right);
         if cell.across > 1 { several.push((cell.column as usize, cell.across as usize, own)); continue; }
         let column = &mut all[cell.column as usize];
         *column = (column.0.max(own.0), column.1.max(own.1));
@@ -193,7 +246,10 @@ impl Table {
         let begins = x;
         let x = match spread.align { Align::Centre => x + (wide - whole) / 2, Align::Right => x + wide - whole, _ => x + indent }.min(to - whole).max(from);
         let edges = core::iter::once(x).chain(widths.iter().scan(x, |x, wide| { *x += wide; Some(*x) })).collect();
-        Self { cells: cells.into(), at: 0, columns: Rc::new(Columns { first, depth, edges, x: begins, room: [from, to] }), sides: sides.to_vec(), small, heads: None, begun: Vec::new(), end }
+        // One of too many places is drawn with the usual lines.
+        let few = || walls::places(&cells.iter().map(|(cell, _)| *cell).collect::<Vec<_>>()) <= walls::PLACES;
+        let ruled = (cells.iter().any(|(cell, _)| cell.walls != 0) && few()).then(|| Rc::new(Ruled::new(&cells.iter().map(|(cell, _)| (*cell, set.document.walls(cell.walls))).collect::<Vec<_>>())));
+        Self { ruled, cells: cells.into(), at: 0, columns: Rc::new(Columns { first, depth, edges, x: begins, room: [from, to] }), sides: sides.to_vec(), small, heads: None, begun: Vec::new(), end }
     }
     pub fn end(&self) -> usize { self.end }
 
@@ -213,20 +269,37 @@ impl Table {
         let (top, head) = (first.row, first.head);
         let (mut below, mut last) = (top + 1, self.at);
         while let Some((cell, _)) = self.cells.get(last).filter(|(cell, _)| cell.row < below) { below = below.max(cell.row + cell.down.max(1) as u32); last += 1; }
-        let cells = self.cells[self.at..last].iter().map(|(cell, range)| {
+        let mut least = alloc::vec![(0, false); (below - top) as usize];
+        let mut cells: Vec<Boxed> = self.cells[self.at..last].iter().map(|(cell, range)| {
+            let walls = set.document.walls(cell.walls);
+            let [over, beside, under, before] = room(&walls);
+            let row = (cell.row - top) as usize;
+            match walls.high { High::Own => {} High::Least(high) => least[row] = (long(high.into()).max(least[row].0), false), High::Exact(high) => least[row] = (long(high.into()).max(least[row].0), true) }
             let from = cell.column as usize;
             let edges = &self.columns.edges;
             let (left, right) = (edges[from], edges[(from + cell.across.max(1) as usize).min(edges.len() - 1)]);
-            let aside = ASIDE.min((right - left) / 4);
-            let place = Place { range: range.clone(), depth: self.columns.depth + 1, x: left + aside, wide: (right - left - 2 * aside).max(POINT), small: self.small, align: cell.align };
-            Boxed { cell: *cell, row: (cell.row - top) as usize, down: cell.down.max(1) as usize, x: left, wide: right - left, pieces: Flow::whole(set, place, fonts) }
+            // Of a narrow cell no more than its half is room, or five of six parts if it is said for it.
+            let (wide, usual) = (right - left, (before, beside) == (ASIDE, ASIDE));
+            let most = if usual { wide / 4 * 2 } else { wide / 6 * 5 };
+            let (before, beside) = if usual { (before.min(wide / 4), beside.min(wide / 4)) } else if before + beside > most { (most * (before / 64) / ((before + beside) / 64).max(1), most * (beside / 64) / ((before + beside) / 64).max(1)) } else { (before, beside) };
+            let place = Place { range: range.clone(), depth: self.columns.depth + 1, x: left + before, wide: (right - left - before - beside).max(POINT), small: self.small, align: cell.align };
+            let behind = walls.behind(cell.head).map(|[r, g, b]| u32::from_be_bytes([0, r, g, b]));
+            Boxed { cell: *cell, row, down: cell.down.max(1) as usize, x: left, wide: right - left, pieces: Flow::whole(set, place, fonts), behind, room: [over, under], stand: walls.stand, top: over, edges: [walls.lines[walls::ABOVE], walls.lines[walls::BELOW]] }
         }).collect();
+        // The words of a row's cells begin as low as those of the one with the most room above them, as in office programs.
+        let mut over = alloc::vec![0; (below - top) as usize];
+        for cell in &cells { over[cell.row] = cell.room[0].max(over[cell.row]); }
+        for cell in &mut cells { cell.room[0] = over[cell.row]; }
         self.at = last;
-        let mut band = Band { rows: alloc::vec![0; (below - top) as usize], cells, columns: self.columns.clone(), head, heads: None };
+        let mut band = Band { rows: alloc::vec![0; (below - top) as usize], cells, columns: self.columns.clone(), head, heads: None, least, lines: None };
+        band.lines = self.ruled.as_ref().map(|ruled| { let mut lines = ruled.of(top as usize..below as usize); lines.sort_by_key(|rule| rule.line.weight()); lines });
         band.settle();
         if !head && !self.begun.is_empty() { self.heads = Some(Rc::new(core::mem::take(&mut self.begun))); }
         band.heads = self.heads.clone();
-        let piece = Piece { high: band.high(), what: What::Rows(Box::new(band)), sides: self.sides.clone(), signs: Vec::new(), holds: head && self.at < self.cells.len(), notes: Vec::new() };
+        // A head goes over leaf with what follows it, unless it takes more than half a page.
+        let sheet = &set.sheet;
+        let holds = head && self.at < self.cells.len() && self.begun.iter().map(|piece| piece.high).sum::<i32>() + band.high() <= (sheet.height - sheet.top - sheet.bottom) / 2;
+        let piece = Piece { high: band.high(), what: What::Rows(Box::new(band)), sides: self.sides.clone(), signs: Vec::new(), holds, notes: Vec::new() };
         if head && self.heads.is_none() { self.begun.push(piece.clone()); }
         Some(piece)
     }

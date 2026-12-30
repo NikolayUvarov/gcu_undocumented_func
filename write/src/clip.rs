@@ -136,7 +136,7 @@ impl Editor {
             paragraph.rich = rich;
             let mut style = |id: Id| clip.get(id).map_or(0, |thing| *things.entry(id).or_insert_with(|| self.document.things.iter().rposition(|other| other == thing).map_or_else(|| self.document.thing(thing.clone()), |at| at as Id + 1)));
             paragraph.face = style(paragraph.face);
-            for frame in &mut paragraph.within { if let Frame::Cell(cell) = frame { (cell.face, cell.spread) = (style(cell.face), style(cell.spread)); } }
+            for frame in &mut paragraph.within { if let Frame::Cell(cell) = frame { (cell.face, cell.spread, cell.walls) = (style(cell.face), style(cell.spread), style(cell.walls)); } }
             let mut number = |id: Id| *ids.entry(id).or_insert_with(|| self.document.number());
             // A note is not copied as one: its words are.
             paragraph.within.retain(|frame| !matches!(frame, Frame::Note(_) | Frame::End(_)));

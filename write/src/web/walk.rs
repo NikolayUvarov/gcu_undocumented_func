@@ -7,12 +7,13 @@ use super::lists::{self, Lead};
 use super::tags::{spoken, value, Name, Tag, Token, Tokens};
 use crate::doc::*;
 use crate::editing::{weight, ROOM};
-use crate::attributes::{spread, Attributes};
+use crate::attributes::{spread, walls, Attributes};
 use crate::hypertext::{harmless, standing, HEAD, NUMBER, REFER, STANDS};
 use crate::office;
 use crate::pictures::{self, Wide};
 use crate::stops::Stops;
 use crate::styles::{allowed, from_points, Font, Says as Stands, SIZES};
+use crate::walls::Known;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -103,7 +104,7 @@ struct Foreign { name: Name, same: usize, inside: Option<(Name, usize)>, /** Its
 
 pub struct Walk<'a> {
     pub document: Document, pub drafts: Vec<Draft>,
-    open: Vec<Open>, within: Vec<Frame>, current: Option<Current>, lists: Vec<List>, tables: Vec<Table>,
+    /** The numbers of cells' looks. */ looks: Known, open: Vec<Open>, within: Vec<Frame>, current: Option<Current>, lists: Vec<List>, tables: Vec<Table>,
     /** The stops of tabs that paragraphs have; the first are none. */ stops: Vec<Stops>, /** What references call them, in the same way. */ names: Vec<String>,
     sheets: Sheets, active: Vec<u16>, /** The next text is a sheet of styles. */ sheet: bool, mono: Vec<u32>,
     /** The names of places that no paragraph has yet. */ pending: Vec<String>, page: bool, foreign: Option<Foreign>, /** Elements deeper than are known of. */ deeper: usize,
@@ -123,7 +124,7 @@ fn blank(text: &str) -> bool { text.chars().all(|c| c == ' ' || c == '\u{A0}') }
 impl<'a> Walk<'a> {
     pub fn new() -> Self {
         Self {
-            document: Document::default(), drafts: Vec::new(), open: Vec::new(), within: Vec::new(), current: None, lists: Vec::new(), tables: Vec::new(), stops: alloc::vec![None], names: alloc::vec![String::new()], sheets: Sheets::default(), active: Vec::new(), sheet: false,
+            document: Document::default(), drafts: Vec::new(), looks: Known::default(), open: Vec::new(), within: Vec::new(), current: None, lists: Vec::new(), tables: Vec::new(), stops: alloc::vec![None], names: alloc::vec![String::new()], sheets: Sheets::default(), active: Vec::new(), sheet: false,
             mono: MONO.iter().map(|name| number(0, name.as_bytes())).collect(), pending: Vec::new(), page: false, foreign: None, deeper: 0, count: 0, weight: 0, titled: false, exact: false, base: None, russian: false, loose: BTreeSet::new(), noted: BTreeSet::new(), leading: BTreeSet::new(), leads: BTreeMap::new(), lead: None, first: false, known: BTreeMap::new(), pictures: Vec::new(), held: 0,
         }
     }
@@ -542,6 +543,7 @@ impl<'a> Walk<'a> {
         self.push(tag.name, role, element, own);
         if hidden || own.hidden { return; }
         let whole = self.open[table].whole;
+        let looks = tag.get(STANDS).filter(|_| self.exact && matches!(role, Role::Cell(_))).map_or(0, |words| self.looks.id(&mut self.document, walls(&words)));
         let Some(table) = self.tables.last_mut().filter(|_| whole) else { return };
         match role {
             Role::Part(part) => table.grid.part(part),
@@ -549,10 +551,10 @@ impl<'a> Walk<'a> {
             Role::Cell(strong) => {
                 let span = |name: &str| tag.get(name).as_deref().and_then(digits).map(|n| n.min(65534) as u16);
                 table.told |= strong;
-                table.grid.cell(span("rowspan").unwrap_or(1), span("colspan").unwrap_or(1), strong, align);
+                table.grid.cell(span("rowspan").unwrap_or(1), span("colspan").unwrap_or(1), strong, align, looks);
                 // Which of the grid's it is; its place is known when the table ends.
                 let nth = table.grid.spots.len() as u32 - 1;
-                let frame = Frame::Cell(Cell { table: table.id, row: nth, column: 0, down: 1, across: 1, head: false, align: Align::Own, face: 0, spread: 0 });
+                let frame = Frame::Cell(Cell { table: table.id, row: nth, column: 0, down: 1, across: 1, head: false, align: Align::Own, face: 0, spread: 0, walls: 0 });
                 let room = self.within.len() < CONTAINERS;
                 if let Some(open) = self.open.last_mut() { open.whole = true; }
                 if room { self.within.push(frame); }
@@ -581,7 +583,7 @@ impl<'a> Walk<'a> {
             for mut draft in own { if draft.blank && draft.paragraph.within.len() == depth + 1 { self.pending.extend(draft.marks.into_iter().map(|(_, name)| name)); continue; } draft.paragraph.within.remove(depth); self.drafts.push(draft); }
             return;
         };
-        let frame = |spot: &Spot| Frame::Cell(Cell { table: id, row: spot.row, column: spot.column, down: spot.down, across: spot.across, head: spot.head, align: spot.align, face: 0, spread });
+        let frame = |spot: &Spot| Frame::Cell(Cell { table: id, row: spot.row, column: spot.column, down: spot.down, across: spot.across, head: spot.head, align: spot.align, face: 0, spread, walls: spot.walls });
         for draft in &mut own {
             let Some(spot) = cell(draft).and_then(|nth| spots.get(nth)) else { continue };
             draft.paragraph.within[depth] = frame(spot);
@@ -650,7 +652,7 @@ impl<'a> Walk<'a> {
         }
         // Colours of the page's design are none of the text's; those given to some of its words are.
         let dressed = matches!(name, "span" | "font" | "b" | "strong" | "i" | "em" | "u" | "ins" | "s" | "del" | "mark" | "small" | "big" | "q" | "cite" | "var");
-        let colours = if dressed { says } else if name == "a" { Says::default() } else { own };
+        let colours = if dressed { says } else if name == "a" || self.exact && matches!(role, Role::Cell(_)) { Says::default() } else { own };
         it.colour = colours.colour.map(painted);
         if name == "mark" { it.behind = Some(Some([255, 255, 0])); }
         if line { if let Some(behind) = colours.behind { it.behind = Some(behind.filter(|&colour| !pale(colour))); } }

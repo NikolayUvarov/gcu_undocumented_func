@@ -158,8 +158,9 @@ impl Pager {
                 if used < hangs { continue; }
                 break;
             }
-            // Rows that are higher than a third of a page are parted, and so are those no page has room for.
-            if piece.high > room / 3 || !begun {
+            // Rows that are higher than a third of a page are parted, and so are those no page has room for; but not where all
+            // words of one have room that is to be so high.
+            if (piece.high > room / 3 || !begun) && !(begun && piece.high <= room && piece.spare(left)) {
                 let whole = if begun && piece.holds { Some(piece.clone()) } else { None };
                 let rest = piece.part(left);
                 // A table's head goes over leaf with what follows it, and as it was, if but the room below its words has no place.

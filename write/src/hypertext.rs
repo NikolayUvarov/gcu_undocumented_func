@@ -13,6 +13,7 @@ use alloc::format;
 use crate::pictures::within;
 use crate::styles::{self as looks, allowed, millimetres, points, Font, Line, Manner, Says, Styles, BODY, HEADING, QUOTE, TITLE};
 use crate::usual;
+use crate::walls::{self, Drawn, Ground, High, Stand, Told, Walls, USUAL};
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -154,7 +155,9 @@ impl<'a> Html<'a> {
                     // Rows that only cells of those above stand in.
                     for _ in before.map_or(0, |before| before.row + 1)..cell.row { self.out.push_str("<tr></tr>\n"); }
                     if before.is_none_or(|before| before.row != cell.row) { self.out.push_str("<tr>\n"); }
-                    let align = side(cell.align).map_or(String::new(), |side| format!(" style=\"text-align:{side}\""));
+                    let walls = self.document.walls(cell.walls);
+                    let style: Vec<String> = side(cell.align).map(|side| format!("text-align:{side}")).into_iter().chain(walled(&walls)).collect();
+                    let align = if style.is_empty() { String::new() } else { format!(" style=\"{}\"", style.join(";")) } + &if cell.walls == 0 { String::new() } else { format!(" {STANDS}=\"{}\"", attributes::written(&Attributes { walls: Told::between(&Walls::default(), &walls), ..Attributes::default() })) };
                     let across = if cell.across > 1 { format!(" colspan=\"{}\"", cell.across) } else { String::new() };
                     let down = if cell.down > 1 { format!(" rowspan=\"{}\"", cell.down) } else { String::new() };
                     self.out.push_str(&format!("<{}{align}{across}{down}>", if cell.head { "th" } else { "td" }));
@@ -324,6 +327,26 @@ fn stands(own: &Says, manner: &Manner) -> Vec<String> {
     let (pt, mm) = (|name: &str, n: Option<u16>| n.map(|n| format!("{name}:{}pt", points(n))), |name: &str, n: Option<i16>| n.map(|n| format!("{name}:{}mm", millimetres(n))));
     let not = |name: &str, on: Option<bool>| on.map(|_| format!("{name}:normal"));
     [page, pt("margin-top", own.above), pt("margin-bottom", own.below), mm("margin-left", own.left), mm("margin-right", own.right), mm("text-indent", own.first), own.line.map(|_| format!("line-height:{}", high(manner))), pt("font-size", own.size), not("font-weight", own.bold), not("font-style", own.italic)].into_iter().flatten().collect()
+}
+
+// How a cell looks, where that is not what the page's own style says of all.
+fn walled(walls: &Walls) -> Vec<String> {
+    let mm = |n: u16| format!("{}mm", tenths(n));
+    let mut all = Vec::new();
+    for (line, side) in walls.lines.iter().zip(["top", "right", "bottom", "left"]) {
+        let ([r, g, b], double) = (line.ink, line.drawn == Drawn::Double);
+        if line.thick == 0 { all.push(format!("border-{side}:none")); }
+        else if *line != USUAL { all.push(format!("border-{side}:{}pt {} #{r:02x}{g:02x}{b:02x}", walls::points(line.thick.saturating_mul(if double { 3 } else { 1 })), ["solid", "dotted", "dashed", "double"][line.drawn as usize])); }
+    }
+    match walls.ground {
+        Ground::Own => {}
+        Ground::Bare => all.push("background:none".into()),
+        Ground::Ink([r, g, b]) => { all.push(format!("background:#{r:02x}{g:02x}{b:02x}")); if walls::dark([r, g, b]) { all.push("color:#fff".into()); } }
+    }
+    match walls.stand { Stand::Top => {} Stand::Middle => all.push("vertical-align:middle".into()), Stand::Bottom => all.push("vertical-align:bottom".into()) }
+    if let High::Least(high) | High::Exact(high) = walls.high { all.push(format!("height:{}", mm(high))); }
+    if walls.room != walls::ROOM { all.push(format!("padding:{}", walls.room.map(mm).join(" "))); }
+    all
 }
 
 // A table begins that is spread out so.

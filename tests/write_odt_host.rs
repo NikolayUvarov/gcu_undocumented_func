@@ -108,10 +108,14 @@ mod ended;
 mod contents_there;
 #[path = "write_odt_headings.rs"]
 mod counted;
+#[path = "write_odt_walls.rs"]
+mod walled;
 #[path = "../write/src/settled.rs"]
 mod settled;
 #[path = "../write/src/tables.rs"]
 mod tables;
+#[path = "../write/src/walls.rs"]
+mod walls;
 #[path = "../write/src/wire.rs"]
 mod wire;
 #[path = "../write/src/writing.rs"]
@@ -169,11 +173,11 @@ fn a_file_of_libreoffice_is_read() {
         "Body Own page false [item 2 of 1 from Some(1) loose true ticked None] \"one\"",
         "Body Own page false [item 2 of 1 from Some(1) loose true ticked None, item 4 of 3 from None loose true ticked None] \"within one\"",
         "Body Own page false [item 5 of 1 from Some(1) loose true ticked None] \"two\"",
-        "Body Own line=100% page false [cell 0:0 of 6 1x2 head false Own columns=42.3,28.2,56.4mm] \"across two\"",
-        "Body Own line=100% page false [cell 0:2 of 6 2x1 head false Own columns=42.3,28.2,56.4mm] \"down two\"",
-        "Body Own line=100% page false [cell 1:0 of 6 1x1 head false Own columns=42.3,28.2,56.4mm] \"a\"",
-        "Body Own line=100% page false [cell 1:1 of 6 1x1 head false Own columns=42.3,28.2,56.4mm] \"b\"",
-        "Body Own line=100% page false [cell 1:1 of 6 1x1 head false Own columns=42.3,28.2,56.4mm] \"c\"",
+        "Body Own line=100% page false [cell 0:0 of 6 1x2 head false Own columns=42.3,28.2,56.4mm lines=0.5pt,#000000 background=#eeeeee room=1.3,1.3,1.3,1.3mm] \"across two\"",
+        "Body Own line=100% page false [cell 0:2 of 6 2x1 head false Own columns=42.3,28.2,56.4mm lines=0.5pt,#000000 background=#eeeeee room=1.3,1.3,1.3,1.3mm] \"down two\"",
+        "Body Own line=100% page false [cell 1:0 of 6 1x1 head false Own columns=42.3,28.2,56.4mm lines=0.5pt,#000000 background=#eeeeee room=1.3,1.3,1.3,1.3mm] \"a\"",
+        "Body Own line=100% page false [cell 1:1 of 6 1x1 head false Own columns=42.3,28.2,56.4mm lines=0.5pt,#000000 background=#eeeeee room=1.3,1.3,1.3,1.3mm] \"b\"",
+        "Body Own line=100% page false [cell 1:1 of 6 1x1 head false Own columns=42.3,28.2,56.4mm lines=0.5pt,#000000 background=#eeeeee room=1.3,1.3,1.3,1.3mm] \"c\"",
         "Heading(1) Own page true [] \"The second part\"",
         "Body Own page false [quote 7] \"Said by somebody.\"",
         "Code Own page false [] \"fn main() {\\n    x;\\n}\"",

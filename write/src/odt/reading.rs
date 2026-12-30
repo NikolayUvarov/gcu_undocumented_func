@@ -5,7 +5,7 @@ use super::styles::{Counts, bare, Dress, Family, Styles, NUMBERS};
 use super::changes::{named, regions, rooms, solid, stands_there, ticked, Region};
 use super::{captions, contents, refers};
 use super::ends::{self, joined, parts, Shown};
-use super::{address, spread, DOCUMENT};
+use super::{address, cells, spread, DOCUMENT};
 use crate::attributes;
 use crate::changes::{caged, unseen, Changes, CHANGE};
 use crate::comments::COMMENT;
@@ -102,7 +102,7 @@ fn counting(content: String, (shown, others): (&[Shown], usize), named: &str, ma
     styles.held(&content);
     let mut reader = Reader {
         xml: Xml::within(content.as_bytes(), 0, all.main.end), series, refers, text: &content, styles: &styles, has, document: Document::default(), within: Vec::new(), notes: Vec::new(), rich: Rich::default(), gap: true,
-        met: BTreeMap::new(), dresses: BTreeMap::new(), kinds: kinds(manifest), numbered: BTreeMap::new(), deepest: 0, bare: Vec::new(), spare: 4 << 20, away: false, torn: false, quote: None, code: false, coded: false, note: false, fragile: Vec::new(), odd: 0,
+        met: BTreeMap::new(), dresses: BTreeMap::new(), walls: Default::default(), kinds: kinds(manifest), numbered: BTreeMap::new(), deepest: 0, bare: Vec::new(), spare: 4 << 20, away: false, torn: false, quote: None, code: false, coded: false, note: false, fragile: Vec::new(), odd: 0,
         regions: BTreeMap::new(), ends: BTreeSet::new(), open: Vec::new(), came: 0, splits: Vec::new(), changes: Changes::default(), removed: BTreeSet::new(), lists: BTreeMap::new(), known: BTreeMap::new(), near: BTreeSet::new(), signs: BTreeMap::new(),
     };
     reader.whole()?;
@@ -161,6 +161,8 @@ struct Reader<'a> {
     /// Styles by their names, and what they make of a paragraph.
     met: BTreeMap<String, Id>,
     dresses: BTreeMap<String, Dress>,
+    /// The numbers of cells' looks.
+    walls: crate::walls::Known,
     kinds: BTreeMap<String, String>,
     /// The last number of the lists with a style, by its name and the level, and of the lists with a name of their own.
     numbered: BTreeMap<(String, usize), u32>,
@@ -918,12 +920,31 @@ impl<'a> Reader<'a> {
         let mut whole = to.split_off(first);
         // No cell reaches further down than there are rows.
         for paragraph in &mut whole { if let Some(Frame::Cell(cell)) = paragraph.within.get_mut(depth) { cell.down = u32::from(cell.down).min(table.row - cell.row).max(1) as u16; } }
+        // The cells there are: the others are room between them.
+        let there: BTreeSet<(u32, u16)> = whole.iter().filter_map(|p| if let Some(Frame::Cell(cell)) = p.within.get(depth) { Some((cell.row, cell.column)) } else { None }).collect();
         let mut whole = crate::tables::filled(whole, depth);
+        self.looking(&mut whole, depth, value(&own, "table:style-name").unwrap_or(""), &columns, &there);
         narrowed(&mut whole, depth);
         if page { whole[0].page = true; }
         self.to().extend(whole);
         (self.quote, self.code) = (None, false);
         Ok(())
+    }
+
+    // How the cells of a table look by the styles of the file.
+    fn looking(&mut self, whole: &mut [Paragraph], depth: usize, style: &str, columns: &[Attributes], there: &BTreeSet<(u32, u16)>) {
+        // Rows and columns before the first cells are gone.
+        let (row, column) = there.iter().fold((u32::MAX, u16::MAX), |(row, column), own| (row.min(own.0), column.min(own.1)));
+        let all = crate::walls::cells(whole, 0..whole.len(), depth);
+        let own = |face: Id| match self.document.get(face) { Some(Thing::Style(both)) => both.split_once('\n').unwrap_or((both, "")), _ => ("", "") };
+        let mut said: BTreeMap<u32, &str> = BTreeMap::new();
+        for (cell, _) in &all { if cell.face != 0 { said.entry(cell.row).or_insert(own(cell.face).0); } }
+        let ones: Vec<cells::One> = all.iter().map(|(cell, _)| cells::One { cell: *cell, row: said.get(&cell.row).copied().unwrap_or(""), own: own(cell.face).1, there: there.contains(&(cell.row.saturating_add(row), cell.column.saturating_add(column))) }).collect();
+        let walls = cells::given(self.styles, style, columns.get(usize::from(column)..).unwrap_or(&[]), &ones);
+        for ((_, range), walls) in all.into_iter().zip(walls) {
+            let id = self.walls.id(&mut self.document, walls);
+            for paragraph in &mut whole[range] { if let Some(Frame::Cell(cell)) = paragraph.within.get_mut(depth) { cell.walls = id; } }
+        }
     }
 
     fn rows(&mut self, name: &'a [u8], table: &mut Rows, head: bool, deep: usize) -> Done {
@@ -981,7 +1002,7 @@ impl<'a> Reader<'a> {
                     let across = (0..usize::from(across)).take_while(|more| table.taken.get(column + more).is_none_or(|&until| until <= table.row)).count().max(1);
                     let begins = self.to().len();
                     let of = |column: usize| u16::try_from(column).map_err(|_| "the file has too large a table");
-                    self.within.push(Frame::Cell(Cell { table: table.id, row: table.row, column: of(column)?, down, across: of(across)?, head, align: Align::Own, face, spread: 0 }));
+                    self.within.push(Frame::Cell(Cell { table: table.id, row: table.row, column: of(column)?, down, across: of(across)?, head, align: Align::Own, face, spread: 0, walls: 0 }));
                     if !cell.empty { self.content(cell.name, deep + 1)?; }
                     if self.to().len() == begins { let within = self.within.clone(); let end = self.came; self.add(Paragraph { within, end, ..Paragraph::default() }); }
                     self.within.pop();

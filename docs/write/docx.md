@@ -174,7 +174,7 @@ is one of the body here, with the room and the letters of `Address` as its own.
 - **In a list** the room between items whose list stands close is not shown, as in Word (`w:contextualSpacing`). Elsewhere that word is
   not looked at: of 1973 files 24 have such paragraphs.
 - **How far items stand in** stays in the file and is not shown: a list here has steps of its own.
-- **What a style of tables says of the paragraphs in its cells** (`w:tblStylePr` and the style's `w:pPr`, `w:rPr`) is not looked at, and neither is the style that a note's
+- **What a style of tables says of the paragraphs and the words in its cells** (the `w:pPr` and `w:rPr` of the style and of its `w:tblStylePr`) is not looked at, and neither is the style that a note's
   paragraph has: notes look as the document's kinds have them, smaller, with what the paragraph and its words say themselves.
 - A tenth of a millimetre and a twentieth of a point are the least that is told apart.
 
@@ -199,6 +199,22 @@ is one of the body here, with the room and the letters of `Address` as its own.
   `w:tcW` in its cells, and keeps the rest: its style, borders and colours. If its columns are to be as wide as their words need, the width is `auto`, and the grid is a guess by the
   number of letters, for programs that do not reckon it.
 - What a table's style says of its indent, tables that text flows around (`w:tblpPr`) and those that run from right to left are not looked at.
+
+**How the cells of a table look** (000-APP-0378) is said in up to five places, each over the ones before it (17.7.6):
+
+1. the table's style and those it is based on, for all cells;
+2. the parts of that style (`w:tblStylePr`) which the table shows (`w:tblLook`): bands of columns, bands of rows, the first and the last row, the first and the last column, the four corners;
+3. the table (`w:tblBorders`, `w:tblCellMar`, `w:shd`);
+4. the row, for a table within the table (`w:tblPrEx`);
+5. the cell (`w:tcBorders`, `w:tcMar`, `w:shd`, `w:vAlign`).
+
+- **All rows of a head that comes again on each page are the first row** for the style, and the bands begin after them. The standard speaks of one row, but so Word tells of them itself (`w:cnfStyle`; [knowledge/59](../../knowledge/59-docx-files-changed-in-place.md)).
+- **Where nothing says a line there is none.** A table of a library that names no style has no lines in Word, and none here.
+- **Between two cells** a line that a cell says goes before that of the style's part, and this before the table's; of two that are said in the same place the heavier is seen.
+- **Kinds of lines:** `single`, `dotted`, `dashed` and `double`. Other dashes are dashed ones here, `triple` and those of a thin and a thick one are double, waves and the like whole lines. Thicker than 12 pt is none. A pattern behind a cell (`pct25`) is the colour it makes all in all.
+- **The height of a row** is `w:trHeight`: the least, or with `w:hRule="exact"` the height itself. Word cuts words that find no room in it; here they are seen, and the row is higher.
+- **Written** into the cell that was changed, side by side with what it says already, and the height into its row. The table and its style keep what they say. A new table says for all cells what most of them have.
+- **Not looked at**, and kept: lines across a cell (`w:tl2br`), room between cells (`w:tblCellSpacing`), words that run upwards (`w:textDirection`), rows that may not be parted (`w:cantSplit`).
 
 **Heads and feet of pages** (258-APP-0363) stand in parts of their own (`w:hdr`, `w:ftr`), which each section names with `w:headerReference` and `w:footerReference`:
 
