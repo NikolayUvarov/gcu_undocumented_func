@@ -16,6 +16,7 @@ mod dwc3;
 mod ehci;
 mod hub;
 mod iso_ring;
+mod isoch;
 mod ohci;
 mod pending;
 mod revive;

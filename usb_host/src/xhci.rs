@@ -3,6 +3,7 @@
 // isochronous endpoints streaming, IN and OUT (000-DRV-0073).
 use core::sync::atomic::{fence, Ordering};
 use crate::close::{self, Counted};
+use crate::isoch;
 use crate::revive;
 use crate::spill::Spill;
 use mind::dev::{Dma, Mmio};
@@ -29,7 +30,7 @@ const TYPE_EVALUATE: u32 = 13; const TYPE_RESET_ENDPOINT: u32 = 14; const TYPE_S
 const TYPE_ISOCH: u32 = 5;
 // An isochronous TD names the 1 ms frame it runs in (Frame ID, bits 20-30), as Linux does on a host with contiguous frame
 // IDs.
-const FRAME_ID_SHIFT: u32 = 20;
+const FRAME_ID_SHIFT: u32 = 20; const LAST_BURST_SHIFT: u32 = 16;
 const EVENT_TRANSFER: u32 = 32; const EVENT_COMMAND: u32 = 33;
 pub const IOC: u32 = 1 << 5; const IDT: u32 = 1 << 6; pub const ISP: u32 = 1 << 2;
 pub const SUCCESS: u32 = 1; pub const STALL: u32 = 6; pub const SHORT_PACKET: u32 = 13;
@@ -58,7 +59,8 @@ pub struct Interrupt { pub slot: u8, pub dci: u8, ring: Ring, length: u32, queue
 
 const MAX_INTERRUPTS: usize = 8; const MAX_DONE: usize = 8;
 
-/// An isochronous stream's TDs: each one TRB, one service interval's packet, in a buffer of its own, in ISO_PAGES pages.
+/// An isochronous stream's TDs: each one TRB, one service interval's packets, in a buffer of its own, in ISO_PAGES pages;
+/// a wide one's in more, so that its ring lasts from one look at it to the next (isoch.rs, 205-DRV-0167).
 /// A bulk stream's (158-DRV-0082): each a page, as many as leave POOL_KEPT pages of the pool free, BULK_LEAST at least.
 pub const STREAM_TDS: usize = 32; const STREAM_PAGES: usize = 32; const ISO_PAGES: usize = 4; const MAX_STREAMS: usize = 4;
 const POOL_KEPT: usize = 12; const BULK_LEAST: usize = 8;
@@ -86,7 +88,7 @@ enum Td { Free, Armed(u64), Done(u16, bool) } // Armed: its TRB's address; Done 
 /// finished TDs are moved into `spill` every STREAM_MS and go back on the ring at once, so the camera waits on the client
 /// only when SPILL_BYTES wait.
 pub struct Stream {
-    pub slot: u8, pub dci: u8, pub interface: u8, input: bool, pub bulk: bool, halted: bool, ring: Ring, packet: usize, size: usize, pages: [usize; STREAM_PAGES],
+    pub slot: u8, pub dci: u8, pub interface: u8, input: bool, pub bulk: bool, halted: bool, ring: Ring, packet: usize, single: usize, size: usize, pages: [usize; STREAM_PAGES],
     tds: usize, state: [Td; STREAM_TDS], next: usize, oldest: usize,
     /// TDs the controller missed, times its ring ran dry, packets that came with an error.
     missed: u32, dry: u32, damaged: u32, moved: u64, reported: bool,
@@ -160,6 +162,8 @@ pub struct Xhci {
     soonest: u32, ahead: u32,
     // A DWC3's xHC (205-DRV-0136): ERSTBA's high half written first, and a start step that gives up named.
     dwc3: bool,
+    // HCIVERSION: 1.0 and later take an isochronous TRB's packets of its last burst (205-DRV-0167).
+    version: u16,
 }
 
 /// A log line's controller: nothing for the first, so its lines read as before; `XHCI n: ` for a further one.
@@ -194,7 +198,7 @@ const SPIN_NS: u64 = 20_000_000;
 impl Xhci {
     pub fn init(mmio: Mmio, mut dma: Dma, number: u8, dwc3: bool) -> Option<Self> {
         if dma.len() < DMA_BYTES { mind::println!("[USB] {}DMA REGION TOO SMALL", Tag(number)); return None; }
-        let caplength = mmio.read8(0) as usize; let hcs1 = mmio.read32(0x04); let hcs2 = mmio.read32(0x08); let hcc1 = mmio.read32(0x10);
+        let caplength = mmio.read8(0) as usize; let version = (mmio.read32(0) >> 16) as u16; let hcs1 = mmio.read32(0x04); let hcs2 = mmio.read32(0x08); let hcc1 = mmio.read32(0x10);
         let (doorbells, runtime) = ((mmio.read32(0x14) & !3) as usize, (mmio.read32(0x18) & !0x1F) as usize);
         let context = if hcc1 & 4 != 0 { 64 } else { 32 };
         // HCSPARAMS2's IST: microframes, or frames with bit 3 (xHCI 1.2, 5.3.4); a TD's frame comes after it, as Linux
@@ -236,7 +240,7 @@ impl Xhci {
         mmio.write64(op + 0x30, dma.physical(DCBAA));
         let mut xhci = Self { mmio, dma, op, runtime, doorbells, context, ports: (hcs1 >> 24) as usize, slots,
             command: Ring { page: COMMAND_RING, trbs: RING_TRBS, index: 0, cycle: 1 }, event: Ring { page: EVENT_RING, trbs: RING_TRBS, index: 0, cycle: 1 },
-            free: u64::MAX << pooled, completion: None, done: [None; MAX_DONE], interrupts: [const { None }; MAX_INTERRUPTS], streams: [const { None }; MAX_STREAMS], last: 0, stuck: false, number, wait: None, waited: None, spilled_ns: 0, soonest, ahead, dwc3 };
+            free: u64::MAX << pooled, completion: None, done: [None; MAX_DONE], interrupts: [const { None }; MAX_INTERRUPTS], streams: [const { None }; MAX_STREAMS], last: 0, stuck: false, number, wait: None, waited: None, spilled_ns: 0, soonest, ahead, dwc3, version };
         xhci.link(xhci.command);
         xhci.mmio.write64(op + 0x18, xhci.dma.physical(COMMAND_RING) | 1);
         let event = xhci.dma.physical(EVENT_RING); xhci.dma.write64(ERST, event); xhci.dma.write32(ERST + 8, RING_TRBS as u32);
@@ -532,15 +536,18 @@ impl Xhci {
         let bytes = (packet & 0x7FF) as usize * ((packet >> 11 & 3) as usize + 1);
         let size = bytes.max(64).next_power_of_two().min(PAGE);
         if bytes > PAGE { return None; }
-        let tds = (ISO_PAGES * PAGE / size).min(STREAM_TDS);
+        let step = 1u32 << interval.min(15);
+        // The room for a wide one: what leaves POOL_KEPT pages, its ring's page off as well.
+        let room = (self.free.count_ones() as usize).saturating_sub(POOL_KEPT + 1);
+        let tds = isoch::tds(size, step as usize, PAGE, ISO_PAGES, room, STREAM_TDS);
         let ring = self.ring(false)?;
         let mut pages = [0usize; STREAM_PAGES];
         for n in 0..(tds * size).div_ceil(PAGE) {
             match self.alloc() { Some(page) => pages[n] = page, None => { pages.iter().filter(|&&p| p != 0).for_each(|&p| self.release(p)); self.release(ring.page); return None } }
         }
         let now = mind::time::uptime_ms() as u64;
-        self.streams[at] = Some(Stream { slot, dci, interface, input, bulk: false, halted: false, ring, packet: bytes, size, pages, tds, state: [Td::Free; STREAM_TDS], next: 0, oldest: 0,
-            missed: 0, dry: 0, damaged: 0, moved: 0, reported: false, ended_ms: now, codes: 0, said_ms: 0, uframe: None, step: 1 << interval.min(15), spill: input.then(|| Spill::new(ISO_SPILL_BYTES)),
+        self.streams[at] = Some(Stream { slot, dci, interface, input, bulk: false, halted: false, ring, packet: bytes, single: (packet & 0x7FF) as usize, size, pages, tds, state: [Td::Free; STREAM_TDS], next: 0, oldest: 0,
+            missed: 0, dry: 0, damaged: 0, moved: 0, reported: false, ended_ms: now, codes: 0, said_ms: 0, uframe: None, step, spill: input.then(|| Spill::new(isoch::spill(bytes, step as usize, ISO_SPILL_BYTES))),
             end_ns: mind::time::monotonic_ns(), call_ns: mind::time::monotonic_ns(), dry_seen: None, empty_ns: 0, longest_ns: 0, said: 0, closing: false, in_close: 0, close_code: 0 });
         Some(ring)
     }
@@ -555,7 +562,7 @@ impl Xhci {
             match self.alloc() { Some(page) => pages[n] = page, None => { pages[..n].iter().for_each(|&p| self.release(p)); return None } }
         }
         let now = mind::time::uptime_ms() as u64;
-        self.streams[at] = Some(Stream { slot, dci, interface, input: true, bulk: true, halted: false, ring, packet: PAGE, size: PAGE, pages, tds, state: [Td::Free; STREAM_TDS],
+        self.streams[at] = Some(Stream { slot, dci, interface, input: true, bulk: true, halted: false, ring, packet: PAGE, single: PAGE, size: PAGE, pages, tds, state: [Td::Free; STREAM_TDS],
             next: 0, oldest: 0, missed: 0, dry: 0, damaged: 0, moved: 0, reported: false, ended_ms: now, codes: 0, said_ms: 0, uframe: None, step: 1, spill: Some(Spill::new(SPILL_BYTES)),
             end_ns: mind::time::monotonic_ns(), call_ns: mind::time::monotonic_ns(), dry_seen: None, empty_ns: 0, longest_ns: 0, said: 0, closing: false, in_close: 0, close_code: 0 });
         self.take_stream(at, &mut []);
@@ -695,7 +702,7 @@ impl Xhci {
                     Ms(now.saturating_sub(d.at_ns)), During(d.wait, d.at_ns, false));
             }
         }
-        let control = TYPE_ISOCH << 10 | IOC | ((uframe >> 3) & 0x7FF) << FRAME_ID_SHIFT | if input { ISP } else { 0 };
+        let control = TYPE_ISOCH << 10 | IOC | isoch::last_burst(self.version, t.single, length) << LAST_BURST_SHIFT | ((uframe >> 3) & 0x7FF) << FRAME_ID_SHIFT | if input { ISP } else { 0 };
         let first = t.next == 0 && t.state.iter().all(|s| *s == Td::Free);
         let trb = Self::enqueue(&mut self.dma, &mut t.ring, address, length as u32, control);
         t.state[k] = Td::Armed(trb);
