@@ -23400,9 +23400,12 @@ def mgit_check(args, disk):
     server = git_smart_stub.serve(certificates / "server.pem", certificates / "server.key")
     port = server.server_address[1]
     repo = server.repo
+    ssh_server = git_smart_stub.serve_ssh(repo)
+    ssh_port = ssh_server.server_address[1]
     (disk / "netpolicy.txt").write_text(
-        f"# mgit reaches the Smart Git stand-in on the host (650-DEV-0001)\n"
+        f"# mgit reaches the Smart Git HTTPS and SSH stand-ins on the host (650-DEV-0001, 650-DEV-0008)\n"
         f"mgit 10.0.2.2 tcp {port} 600 {32 << 20}\n"
+        f"mgit 10.0.2.2 tcp {ssh_port} 600 {32 << 20}\n"
     )
     cpu = ["-cpu", "qemu64,+rdrand"] if args.arch == "x86_64" else []
     vm = VM(args, disk.relative_to(ROOT).as_posix(), ahci=args.arch == "x86_64", rtc="utc",
@@ -23474,15 +23477,617 @@ def mgit_check(args, disk):
         code, plain_refused = mgit_status(f"ls-remote http://10.0.2.2:{port}/repo.git")
         assert code == 1 and "ADD --insecure-http" in plain_refused, (code, plain_refused)
 
-        print("PASS: mgit (650-DEV-0001): Smart HTTPS v1 and v2 shallow `--depth 1` clone and incremental `fetch` into "
-              "directory-scoped VFS (`ram:`), every checked-out file verified against its Git blob SHA-1 and SHA-256, "
-              "removed files cleaned up, FAT `100755` notice printed, and tampered PACK SHA-1 trailer, corrupt Adler-32 "
-              "and `120000` symlink refused with nothing written", flush=True)
+        # 5. Smart-Git over SSH (`mind:ssh@1.1.0`, `650-DEV-0008`): `ssh-key` host-key discovery, explicit `--ssh-pin`
+        # enforcement (MC-11.6), unauthorized device-key refusal, then authorized v1 clone + persisted-pin incremental
+        # fetch + v2 clone over non-PTY `git-upload-pack`.
+        key_out = vm.command(f"mgit ssh-key 10.0.2.2:{ssh_port}", timeout=60)
+        require(key_out, f"MGIT: SSH HOST KEY 10.0.2.2:{ssh_port} ED25519 {ssh_server.fingerprint} --ssh-pin {ssh_server.pin}")
+
+        code, no_pin = mgit_status(f"ls-remote ssh://git@10.0.2.2:{ssh_port}/repo.git")
+        assert code == 60 and "MC-11.6" in no_pin, (code, no_pin)
+
+        code, bad_pin = mgit_status(f"ls-remote --ssh-pin {'0' * 64} ssh://git@10.0.2.2:{ssh_port}/repo.git")
+        assert code == 60 and "SSH HOST KEY DOES NOT MATCH --ssh-pin" in bad_pin, (code, bad_pin)
+
+        code, unauth = mgit_status(f"ls-remote --ssh-pin {ssh_server.pin} ssh://git@10.0.2.2:{ssh_port}/repo.git")
+        assert code == 7 and "SSH Refused" in unauth, (code, unauth)
+
+        device_key = re.search(
+            r"\[KEYSTORE\] PUBLIC KEY (ssh-ed25519 [A-Za-z0-9+/=]+)",
+            vm.service_logs("keystore", "PUBLIC KEY"),
+        )
+        assert device_key is not None
+        ssh_server.allow_openssh_pubkey(device_key[1])
+
+        ssh_ls = vm.command(f"mgit ls-remote --ssh-pin {ssh_server.pin} ssh://git@10.0.2.2:{ssh_port}/repo.git", timeout=60)
+        require_all(ssh_ls, f"{repo.c1}\trefs/heads/v1", f"{repo.c2}\trefs/heads/main")
+
+        ssh_clone = vm.command(
+            f"mgit clone --depth 1 -b v1 --ssh-pin {ssh_server.pin} ssh://git@10.0.2.2:{ssh_port}/repo.git ram:sshrepo",
+            timeout=120,
+        )
+        require(ssh_clone, f"MGIT: CHECKED OUT {repo.c1}")
+        require(vm.command("mgit verify ram:sshrepo", timeout=60), f"MGIT: VERIFIED {repo.c1} (3 FILES MATCH THEIR GIT BLOB SHA-1)")
+        require(vm.command("cat ram:sshrepo/.mgit/config"), f"ssh-pin {ssh_server.pin}")
+
+        ssh_fetch = vm.command("mgit fetch --depth 1 ram:sshrepo main", timeout=120)
+        require(ssh_fetch, f"MGIT: CHECKED OUT {repo.c2}")
+        require(vm.command("mgit verify ram:sshrepo", timeout=60), f"MGIT: VERIFIED {repo.c2} (4 FILES MATCH THEIR GIT BLOB SHA-1)")
+
+        ssh_v2 = vm.command(
+            f"mgit clone --depth 1 --ssh-pin {ssh_server.pin} ssh://git@10.0.2.2:{ssh_port}/repo-v2.git ram:sshv2",
+            timeout=120,
+        )
+        require(ssh_v2, f"MGIT: CHECKED OUT {repo.c2}")
+        require(vm.command("mgit verify ram:sshv2", timeout=60), f"MGIT: VERIFIED {repo.c2} (4 FILES MATCH THEIR GIT BLOB SHA-1)")
+
+        print("PASS: mgit (650-DEV-0001, 650-DEV-0008): Smart HTTPS and pinned Smart SSH (`mind:ssh@1.1.0`) v1 and v2 "
+              "shallow `--depth 1` clone and incremental `fetch` into directory-scoped VFS (`ram:`), `mgit ssh-key`, "
+              "every checked-out file verified against its `sha1dc` Git blob SHA-1 and SHA-256, removed files cleaned up, "
+              "FAT `100755` notice printed, and unpinned/wrong-pin SSH hosts, tampered PACK SHA-1 trailer, corrupt "
+              "Adler-32 and `120000` symlink refused with nothing written", flush=True)
     finally:
         vm.close()
         server.shutdown()
+        ssh_server.shutdown()
+        ssh_server.server_close()
         shutil.rmtree(certificates, ignore_errors=True)
         (Path(tempfile.gettempdir()) / f"mind-core-mgit-{args.cpus}cpu.log").write_text(vm.log)
+
+
+def posix_check(args, disk):
+    """650-DEV-0002, 650-DEV-0003 & 650-DEV-0004 Phase A: freestanding C11 (`posix_smoke.c`), C++23 (`cxx23_smoke.cpp`),
+    mixed C++23 STL + Rust `mind_std` `staticlib` FFI (`mixed_ffi_smoke.cpp` + `rust_ffi_guest`), and standalone Rust
+    `mind_std` (`rust_std_smoke`) programs cross-compiled outside `02_build.sh` via `ports/toolchain/{mind-cc,mind-cxx,
+    mind-cargo}` against `ports/posix/` (`libmind_posix.a`), signed into the volume manifest, and run end-to-end on
+    MIND Core."""
+    subprocess.run(
+        [str(ROOT / "ports/toolchain/mind-cc"), "--arch", args.arch, "-O2",
+         str(ROOT / "ports/posix/tests/posix_smoke.c"), "-o", str(disk / "psmoke.elf")],
+        check=True,
+    )
+    subprocess.run(
+        [str(ROOT / "ports/toolchain/mind-cxx"), "--arch", args.arch, "-O2",
+         str(ROOT / "ports/posix/tests/cxx23_smoke.cpp"), "-o", str(disk / "cxx23.elf")],
+        check=True,
+    )
+    with tempfile.TemporaryDirectory(prefix="mind-posix-guest-") as guest_tmp:
+        guest_a = Path(guest_tmp) / f"librust_ffi_guest_{args.arch}.a"
+        subprocess.run(
+            [str(ROOT / "ports/toolchain/mind-cargo"), "staticlib", "--arch", args.arch,
+             "--manifest-path", str(ROOT / "ports/posix/tests/rust_ffi_guest/Cargo.toml"),
+             "-o", str(guest_a)],
+            check=True,
+        )
+        subprocess.run(
+            [str(ROOT / "ports/toolchain/mind-cxx"), "--arch", args.arch, "-O2",
+             str(ROOT / "ports/posix/tests/mixed_ffi_smoke.cpp"), str(guest_a),
+             "-o", str(disk / "mixffi.elf")],
+            check=True,
+        )
+    subprocess.run(
+        [str(ROOT / "ports/toolchain/mind-cargo"), "elf", "--arch", args.arch,
+         "--manifest-path", str(ROOT / "ports/posix/tests/rust_std_smoke/Cargo.toml"),
+         "-o", str(disk / "rstd.elf")],
+        check=True,
+    )
+    subprocess.run(
+        [str(ROOT / "ports/toolchain/mind-cargo"), "std-elf", "--arch", args.arch,
+         "--manifest-path", str(ROOT / "ports/posix/tests/build_std_guest/Cargo.toml"),
+         "-o", str(disk / "bstdsmk.elf")],
+        check=True,
+    )
+    with tempfile.TemporaryDirectory(prefix="mind-cmake-guest-") as cmake_tmp:
+        subprocess.run(
+            ["cmake", "-G", "Ninja",
+             "-S", str(ROOT / "ports/posix/tests/cmake_guest"),
+             "-B", cmake_tmp,
+             f"-DCMAKE_TOOLCHAIN_FILE={ROOT / 'ports/toolchain/cmake' / (args.arch + '-unknown-mind.cmake')}",
+             "-DCMAKE_BUILD_TYPE=Release"],
+            check=True,
+        )
+        subprocess.run(["cmake", "--build", cmake_tmp, "--parallel", "6"], check=True)
+        shutil.copy2(Path(cmake_tmp) / "cmkguest.elf", disk / "cmkguest.elf")
+
+    # 650-DEV-0018: >12.5 MiB piecewise C++23 ELF (`bigcxx.elf`, >70 sections, PT_TLS, PT_NOTE .mind_request) +
+    # signed `MIND-APP-MANIFEST 2` package (`p650pkg`: `pkghub.elf` + listed `phelper.elf` + unlisted `unlisted.elf`).
+    with tempfile.TemporaryDirectory(prefix="mind-bigcxx-") as big_tmp:
+        big_dir = Path(big_tmp)
+        blob_path = big_dir / "big_rodata.bin"
+        blob = bytearray(b"\x5a" * (12 * 1024 * 1024 + 512 * 1024))
+        blob[:8] = b"BIG12M5!"
+        blob[-8:] = b"!END12M5"
+        blob_path.write_bytes(blob)
+        sec_decls = "\n".join(
+            f'__asm__(".section .mind_meta_{i:02d},\\"\\",@progbits\\n.quad {i}\\n.previous\\n");\n'
+            f'__attribute__((section(".rodata.mind_sec_{i:02d}"), used)) static const std::uint64_t kSec{i} = {i + 1}ULL;'
+            for i in range(72)
+        )
+        sec_sums = " + ".join(f"kSec{i}" for i in range(72))
+        (big_dir / "bigcxx.cpp").write_text(
+            "#include <cstdint>\n#include <cstdio>\n#include <cstring>\n#include <thread>\n#include <mind/request.h>\n"
+            "MIND_REQUEST(MIND_REQUEST_CONSOLE, 48);\n"
+            "MIND_ABOUT(\"bigcxx — >12.5 MiB >70-section C++23 piecewise ELF & PT_TLS test (650-DEV-0018)\");\n"
+            "thread_local std::uint64_t t_big_magic = 0x12500000ULL;\n"
+            f"{sec_decls}\n"
+            "extern \"C\" __attribute__((visibility(\"hidden\"))) const unsigned char kBigBlobStart[];\n"
+            "extern \"C\" __attribute__((visibility(\"hidden\"))) const unsigned char kBigBlobEnd[];\n"
+            f'__asm__(".section .rodata.bigblob,\\"a\\",@progbits\\n.global kBigBlobStart\\n.hidden kBigBlobStart\\nkBigBlobStart:\\n.incbin \\"{blob_path.as_posix()}\\"\\n.global kBigBlobEnd\\n.hidden kBigBlobEnd\\nkBigBlobEnd:\\n.previous\\n");\n'
+            "int main() {\n"
+            "    std::size_t len = static_cast<std::size_t>(kBigBlobEnd - kBigBlobStart);\n"
+            "    if (len != 13107200U || std::memcmp(kBigBlobStart, \"BIG12M5!\", 8) != 0 || std::memcmp(kBigBlobEnd - 8, \"!END12M5\", 8) != 0) return 1;\n"
+            "    std::uint64_t worker_val = 0;\n"
+            "    std::thread th([&] { t_big_magic += 42; worker_val = t_big_magic; });\n"
+            "    th.join();\n"
+            f"    std::uint64_t sec_total = {sec_sums};\n"
+            "    if (worker_val != 0x1250002aULL || t_big_magic != 0x12500000ULL || sec_total != 2628ULL) return 2;\n"
+            "    std::printf(\"BIG_CXX23_12MIB PASS\\n\");\n"
+            "    return 0;\n"
+            "}\n"
+        )
+        subprocess.run(
+            [str(ROOT / "ports/toolchain/mind-cxx"), "--arch", args.arch, "-O1",
+             "-ffunction-sections", "-fdata-sections", "-Wl,--no-gc-sections",
+             str(big_dir / "bigcxx.cpp"), "-o", str(disk / "bigcxx.elf")],
+            check=True,
+        )
+        assert (disk / "bigcxx.elf").stat().st_size > 12 * 1024 * 1024
+
+        import app_package
+        pkg_arch = "aarch64" if args.arch == "aarch64" else "x86_64"
+        pkg_pub = sign_manifest.public_key(app_package.TEST_SEED)
+        pkg_dir = disk / "data/apps/p650pkg/1"
+        if (disk / "data/apps/p650pkg").exists():
+            shutil.rmtree(disk / "data/apps/p650pkg")
+        pkg_dir.mkdir(parents=True, exist_ok=True)
+        subprocess.run(
+            [str(ROOT / "ports/toolchain/mind-cc"), "--arch", args.arch, "-O2",
+             str(ROOT / "ports/posix/tests/pkg_hub_smoke.c"), "-o", str(pkg_dir / "pkghub.elf")],
+            check=True,
+        )
+        subprocess.run(
+            [str(ROOT / "ports/toolchain/mind-cc"), "--arch", args.arch, "-O2",
+             str(ROOT / "ports/posix/tests/pkg_helper_smoke.c"), "-o", str(pkg_dir / "phelper.elf")],
+            check=True,
+        )
+        shutil.copy2(pkg_dir / "phelper.elf", pkg_dir / "unlisted.elf")
+        pkg_manifest = app_package.manifest(pkg_dir, "p650pkg", 1, pkg_arch, 0, pkg_pub, helpers=("phelper.elf",))
+        (pkg_dir / "MANIFEST").write_bytes(pkg_manifest)
+        (pkg_dir / "MANIFEST.SIG").write_bytes(sign_manifest.sign(app_package.TEST_SEED, app_package.PREFIX + pkg_manifest))
+        (disk / "data/apps/p650pkg/current").write_bytes(b"1\n")
+
+    eff_policy_path = disk / "data/effector/policy"
+    prev_eff_policy = eff_policy_path.read_bytes() if eff_policy_path.is_file() else None
+    eff_policy_path.parent.mkdir(parents=True, exist_ok=True)
+    eff_policy_path.write_bytes(f"effector-policy 1\nagent off\npackage-key p650pkg {pkg_pub.hex()}\n".encode())
+
+    certificates = Path(tempfile.mkdtemp(prefix="mind-posix-tls-"))
+    _certificates(certificates)
+    _roots_with_test_ca(certificates, disk)
+    (disk / "data/home").mkdir(parents=True, exist_ok=True)
+    shutil.copy2(certificates / "ca.pem", disk / "data/home/test_ca.pem")
+    sign_manifest.sign_volume(disk)
+
+    seen_pings = []
+    uploaded_assets = {"woff2": b"", "br": b""}
+
+    class _EchoHandler(socketserver.StreamRequestHandler):
+        def handle(self):
+            line = self.rfile.readline(256)
+            if line.startswith(b"PING "):
+                tag = line[5:].strip().decode("ascii", errors="replace")
+                seen_pings.append(tag)
+                self.wfile.write(f"PONG {tag}\n".encode("ascii"))
+                self.wfile.flush()
+
+    class _ReusableTCPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
+        allow_reuse_address = True
+        daemon_threads = True
+
+    class _PosixHttpsHandler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, format, *args):
+            pass
+
+        def do_POST(self):
+            clen = int(self.headers.get("Content-Length", "0"))
+            body = self.rfile.read(clen) if clen > 0 else b""
+            if self.path == "/upload-woff2":
+                uploaded_assets["woff2"] = body
+            elif self.path == "/upload-br":
+                uploaded_assets["br"] = body
+            resp = b"OK"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Content-Length", str(len(resp)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(resp)
+
+        def do_GET(self):
+            if self.path == "/redirect-gzip":
+                self.send_response(302)
+                self.send_header("Location", "/compressed-gzip")
+                self.send_header("Content-Length", "0")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                return
+            if self.path == "/compressed-gzip":
+                gz_comp = zlib.compressobj(6, zlib.DEFLATED, 16 + 15)
+                gz_bytes = gz_comp.compress(b"MIND-HTTPS-GZIP-CHUNKED-OK") + gz_comp.flush()
+                mid = max(1, len(gz_bytes) // 2)
+                c1, c2 = gz_bytes[:mid], gz_bytes[mid:]
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain")
+                self.send_header("Content-Encoding", "gzip")
+                self.send_header("Transfer-Encoding", "chunked")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                for part in (c1, c2):
+                    if part:
+                        self.wfile.write(f"{len(part):x}\r\n".encode("ascii") + part + b"\r\n")
+                self.wfile.write(b"0\r\n\r\n")
+                return
+            if self.path == "/compressed-br":
+                data = uploaded_assets["br"]
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Encoding", "br")
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.wfile.write(data)
+                return
+            if self.path == "/webfont.woff2":
+                data = uploaded_assets["woff2"]
+                self.send_response(200)
+                self.send_header("Content-Type", "font/woff2")
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.wfile.write(data)
+                return
+            self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.send_header("Connection", "close")
+            self.end_headers()
+
+    class _QuietHttpsServer(http.server.ThreadingHTTPServer):
+        allow_reuse_address = True
+        daemon_threads = True
+
+        def handle_error(self, request, client_address):
+            pass
+
+    def _start_tls13_server(cert_file, key_file):
+        srv = _QuietHttpsServer(("127.0.0.1", 0), _PosixHttpsHandler)
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+        ctx.load_cert_chain(certfile=str(cert_file), keyfile=str(key_file))
+        srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        return srv
+
+    server = _ReusableTCPServer(("127.0.0.1", 0), _EchoHandler)
+    port = server.server_address[1]
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    https_valid = _start_tls13_server(certificates / "server.pem", certificates / "server.key")
+    https_port = https_valid.server_address[1]
+    https_rogue = _start_tls13_server(certificates / "rogue.pem", certificates / "rogue.key")
+    rogue_port = https_rogue.server_address[1]
+
+    (disk / "netpolicy.txt").write_text(
+        f"# posix C11/C++23/mixed-FFI/Rust-std/CMake programs reach the host TCP & HTTPS stubs (650-DEV-0002..0016)\n"
+        f"psmoke 10.0.2.2 tcp {port} 600 {4 << 20}\n"
+        f"cxx23 10.0.2.2 tcp {port} 600 {4 << 20}\n"
+        f"mixffi 10.0.2.2 tcp {port} 600 {4 << 20}\n"
+        f"rstd 10.0.2.2 tcp {port} 600 {4 << 20}\n"
+        f"cmkguest 10.0.2.2 tcp {https_port} 600 {16 << 20}\n"
+        f"cmkguest 10.0.2.2 tcp {rogue_port} 600 {16 << 20}\n"
+    )
+    cpu = ["-cpu", "qemu64,+rdrand"] if args.arch == "x86_64" else []
+    vm = VM(args, disk.relative_to(ROOT).as_posix(), ahci=args.arch == "x86_64", rtc="utc",
+            extra=[*cpu, "-nic", "none", "-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0"])
+    try:
+        baseline = heap_used(vm)
+        require(vm.command("help psmoke"), "C11/POSIX end-to-end test over libmind_posix")
+        require(vm.command("help cxx23"), "C++23 runtime & POSIX check over libmind_posix")
+        require(vm.command("help mixffi"), "C++23 STL + Rust mind_std staticlib mixed FFI test")
+        require(vm.command("help rstd"), "standalone Rust mind_std POSIX verification program")
+        require(vm.command("help cmkguest"), "CMake+Ninja C11 + ZLIB/PNG/SQLite3 + C++23 chrono/streams/filesystem check")
+
+        c_out = vm.command(f"psmoke --tcp 10.0.2.2 {port}", timeout=90)
+        require_all(
+            c_out,
+            "POSIX_ABI54_MMAP_SHM_WX PASS",
+            "POSIX_SETJMP_HELPERS PASS",
+            "POSIX_TCP PASS",
+            "POSIX_SMOKE PASS",
+            "POSIX_KEY_DTOR tag=777 PASS",
+            "POSIX_ATEXIT PASS",
+        )
+
+        cxx_out = vm.command(f"cxx23 --tcp 10.0.2.2 {port}", timeout=90)
+        require_all(
+            cxx_out,
+            "CXX23_STL_EXT PASS",
+            "CXX23_THREADS_TLS PASS",
+            "CXX23_TCP PASS",
+            "CXX23_SMOKE PASS",
+            "CXX23_GLOBAL_DTOR magic=c0de2023 PASS",
+        )
+
+        require(vm.command("bigcxx", timeout=60), "BIG_CXX23_12MIB PASS")
+        require(vm.command("bigcxx", timeout=60), "BIG_CXX23_12MIB PASS")
+        require(vm.command("run data/apps/p650pkg/pkghub.elf", timeout=60), "PKG_HELPER_SPAWN_IPC PASS")
+
+        mix_out = vm.command(f"mixffi --tcp 10.0.2.2 {port}", timeout=90)
+        require_all(
+            mix_out,
+            "MIXED_FFI_TCP PASS",
+            "MIXED_FFI_SMOKE PASS",
+        )
+
+        rstd_out = vm.command(f"rstd --tcp 10.0.2.2 {port}", timeout=90)
+        require_all(
+            rstd_out,
+            "RUST_STD_TCP PASS",
+            "RUST_STD_SMOKE PASS",
+        )
+
+        bstd_out = vm.command("bstdsmk --check-args", timeout=90)
+        require(bstd_out, "BUILD_STD_SMOKE PASS")
+
+        cmk_out = vm.command(
+            f"cmkguest --https {https_port} {rogue_port} /data/home/test_ca.pem",
+            timeout=120,
+        )
+        require_all(
+            cmk_out,
+            "CMAKE_C11_WIDE_POSIX PASS",
+            "CMAKE_ZLIB_SYSROOT PASS",
+            "CMAKE_PNG_SQLITE PASS",
+            "CMAKE_CODECS_FONT PASS",
+            "CMAKE_ICU_HARFBUZZ PASS",
+            "CMAKE_FC_UNWIND_AUDIO PASS",
+            "CMAKE_OPENSSL_BROTLI_WOFF2 PASS",
+            "CMAKE_HTTPS_CURL_WOFF2 PASS",
+            "CMAKE_CXX23_STREAMS_FS PASS",
+            "CMAKE_SKIA_POSIX_EXT PASS",
+            "CMAKE_GUEST_SMOKE PASS",
+        )
+
+        assert seen_pings == ["posix_c11", "cxx23", "mix_ffi", "rust_std"], seen_pings
+        assert len(uploaded_assets["woff2"]) >= 48 and uploaded_assets["woff2"][:4] == b"wOF2", len(uploaded_assets["woff2"])
+        assert "FAULT PID=" not in vm.command("faults")
+        assert heap_used(vm) == baseline
+        print("PASS: posix (650-DEV-0002..0007, 650-DEV-0009..0013, 650-DEV-0015..0016): C11 (`psmoke`), C++23 (`cxx23`), mixed C++23 STL + Rust "
+              "`mind_std` `staticlib` FFI (`mixffi`), standalone Rust `mind_std` (`rstd`), and CMake+Ninja multi-library "
+              "guest (`cmkguest` linking `ZLIB::ZLIB`, `PNG::PNG`, `SQLite::SQLite3`, `EXPAT::EXPAT`, `JPEG::JPEG`, "
+              "`WebP::webp`, `Freetype::Freetype`, `ICU::uc`/`ICU::i18n`/`ICU::data`, `harfbuzz::harfbuzz`, "
+              "`Fontconfig::Fontconfig`, `libunwind::unwind`, `Ogg::ogg`, `Vorbis::vorbisfile`/`Vorbis::vorbis`, "
+              "`OpenSSL::SSL`/`OpenSSL::Crypto`, `CURL::libcurl`, `Brotli::brotlidec`/`Brotli::brotlienc` and `WOFF2::woff2dec` via "
+              "`find_package` + `mind-pkg-config` from `ports/target/sysroot`) "
+              "cross-compiled via `ports/toolchain/` against `libmind_posix.a`, `libz.a`, `libpng16.a`, `libsqlite3.a`, "
+              "`libexpat.a`, `libjpeg.a`, `libwebp.a`, `libfreetype.a`, `libicuuc.a`/`libicui18n.a`/`libicudata.a`, "
+              "`libharfbuzz.a`, `libfontconfig.a`, `libunwind.a`, `libogg.a`, `libvorbis.a`/`libvorbisfile.a`, "
+              "`libcrypto.a`/`libssl.a`, `libcurl.a`, `libbrotlicommon.a`/`libbrotlidec.a`/`libbrotlienc.a` and `libwoff2common.a`/`libwoff2dec.a`, "
+              "arena, `MAP_PRIVATE` CoW & hardware `PROT_READ` "
+              "file `mmap`, `shm_open`/`SCM_RIGHTS` & W^X `mprotect`, VFS (`ftruncate`/`fdatasync`/`fcntl` locks/`uname`/`gzopen`), `stdio`/`math`/`locale`, "
+              "`<wchar.h>`/`<wctype.h>`/`<uchar.h>` UTF-8/16/32, `setjmp`/`longjmp`/`sigsetjmp` GP+FP preservation, "
+              "`<signal.h>` + `abort()` `SIGABRT`, `getopt_long`, `fnmatch`, `mktime`/`strftime`, `mkstemp`/`realpath`/"
+              "`tmpfile`, `<dlfcn.h>` refusal, `pipe2` + `poll`/`select`, clocks + `getrandom`, C++23 STL (`tuple`, "
+              "`unordered_map`/`set`, AVL `map`/`set`, `deque`/`queue`/`stack`, `bit`, `charconv`, `chrono`, "
+              "`iostream`/`sstream`/`fstream`, `filesystem`), shared-heap FFI, OpenSSL 3.3 EVP + TLS 1.3 (`SLOT_TLS` & `CURLOPT_CAINFO`), "
+              "HTTPS `libcurl` (`easy` + `multi`, `br`/`gzip` decompression, rogue-CA & wrong-host `CURLE_PEER_FAILED_VERIFICATION`, "
+              "and `.woff2` WebFont fetch -> `ConvertWOFF2ToTTF` -> HarfBuzz -> FreeType rendering), ABI-54 `PT_TLS` + preemptive `pthread`/"
+              "`std::thread`/`-Z build-std` + `> 12 MiB` `PT_NOTE` ELF + `<sys/mind_helper.h>` package helpers, honest `ENOSYS` on "
+              "`fork`/`execve`/cross-PID `kill`, and `SLOT_NETWORK` TCP sockets", flush=True)
+    finally:
+        vm.close()
+        server.shutdown()
+        server.server_close()
+        https_valid.shutdown()
+        https_valid.server_close()
+        https_rogue.shutdown()
+        https_rogue.server_close()
+        shutil.rmtree(certificates, ignore_errors=True)
+        shutil.rmtree(disk / "data/apps/p650pkg", ignore_errors=True)
+        (disk / "bigcxx.elf").unlink(missing_ok=True)
+        if prev_eff_policy is None:
+            eff_policy_path.unlink(missing_ok=True)
+        else:
+            eff_policy_path.write_bytes(prev_eff_policy)
+        sign_manifest.sign_volume(disk)
+        (Path(tempfile.gettempdir()) / f"mind-core-posix-{args.cpus}cpu.log").write_text(vm.log)
+
+
+def ladybird_check(args, disk):
+    """264-LBD-0001 (Milestone 5.1 of issue 264): Ladybird base layers (AK, LibCore Core::System for MIND,
+    LibThreading, LibGC + libgc_rust, LibUnicode bridge over ports/icu, LibMain, LibJS libjs_rust ahead-of-time
+    flapc interpreter) cross-compiled strictly outside 02_build.sh into standalone `js.elf` and
+    `test262-runner.elf`, running ES2024 + LibGC + Unicode/Intl + Test262 suites on MIND Core."""
+    lbd_out = ROOT / "ports/target/ladybird" / args.arch
+    js_bin = lbd_out / "js.elf"
+    t262_bin = lbd_out / "test262-runner.elf"
+    if not (js_bin.is_file() and t262_bin.is_file()):
+        subprocess.run([str(ROOT / "ports/ladybird/build.sh"), args.arch], check=True)
+    shutil.copy2(js_bin, disk / "js.elf")
+    shutil.copy2(t262_bin, disk / "t262run.elf")
+
+    lbd_dir = disk / "data/lbd"
+    t262_harness = lbd_dir / "t262/harness"
+    t262_tests = lbd_dir / "t262/test"
+    t262_harness.mkdir(parents=True, exist_ok=True)
+    t262_tests.mkdir(parents=True, exist_ok=True)
+
+    (lbd_dir / "suite.js").write_text(
+        """function must(cond, label) {
+    if (!cond) throw new Error("FAIL: " + label);
+}
+
+// 1. Classes, private fields, closures, generators
+class CounterBox {
+    #value;
+    constructor(seed) { this.#value = seed; }
+    add(delta) { this.#value += delta; return this.#value; }
+    get current() { return this.#value; }
+}
+const box = new CounterBox(10);
+must(box.add(32) === 42 && box.current === 42, "private-fields");
+
+function* fib(n) {
+    let a = 0n, b = 1n;
+    for (let i = 0; i < n; ++i) {
+        yield a;
+        [a, b] = [b, a + b];
+    }
+}
+const fibs = Array.from(fib(12));
+must(fibs[11] === 89n, "generator-bigint");
+must(((1n << 100n) + 7n) - (1n << 100n) === 7n, "bigint-100bit");
+
+// 2. TypedArrays & DataView in LibGC 16 MiB PrimitiveStorage cage
+const ab = new ArrayBuffer(64);
+const dv = new DataView(ab);
+dv.setFloat64(8, Math.PI, true);
+const f64 = new Float64Array(ab);
+must(Math.abs(f64[1] - Math.PI) < 1e-12, "typedarray-cage");
+
+// 3. Map, Set, Proxy, JSON
+const mp = new Map([["os", "mind"], ["engine", "libjs"]]);
+const px = new Proxy({ hits: 0 }, {
+    get(t, k) { t.hits += 1; return t[k]; }
+});
+void px.hits;
+must(mp.get("os") === "mind" && px.hits === 2, "map-proxy");
+must(JSON.parse(JSON.stringify({ ok: [1, 2, 3] })).ok[2] === 3, "json");
+
+// 4. Unicode case, NFC/NFD normalization, RegExp Unicode properties, Intl over ports/icu
+must("e\\u0301".normalize("NFC") === "\\u00e9", "nfc");
+must("\\u00e9".normalize("NFD") === "e\\u0301", "nfd");
+must("stra\\u00dfe".toUpperCase() === "STRASSE", "case-eszett");
+must(/^\\p{Script=Greek}+$/u.test("\\u03bb\\u03bc\\u03bd"), "regexp-greek");
+must(/^\\p{Alpha}+$/u.test("MindCore"), "regexp-alpha");
+
+const formattedUsd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(1234.5);
+must(formattedUsd.includes("1,234.5"), "intl-number:" + formattedUsd);
+const listed = new Intl.ListFormat("en-US", { type: "conjunction" }).format(["AK", "LibGC", "LibJS"]);
+must(listed === "AK, LibGC, and LibJS", "intl-list:" + listed);
+const segs = Array.from(new Intl.Segmenter("en-US", { granularity: "word" }).segment("MIND Core JS"))
+    .filter(s => s.isWordLike).map(s => s.segment);
+must(segs.join("|") === "MIND|Core|JS", "intl-segmenter:" + segs.join("|"));
+
+// 5. LibGC 32 MiB compressed-pointer heap churn
+let retained = [];
+for (let i = 0; i < 12000; ++i) {
+    const node = { idx: i, tag: "n" + (i & 15), nested: { v: i * 3 } };
+    if ((i & 255) === 0) retained.push(node);
+}
+if (typeof gc === "function") gc();
+must(retained.length === 47 && retained[10].nested.v === 2560 * 3, "libgc-churn");
+
+// 6. Promise microtask & async/await
+let asyncResult = 0;
+(async () => {
+    const a = await Promise.resolve(19);
+    const b = await new Promise(r => r(23));
+    asyncResult = a + b;
+    console.log("LADYBIRD_JS_ASYNC=" + asyncResult);
+    console.log("LADYBIRD_JS_SUITE PASS");
+})();
+""",
+        encoding="utf-8",
+    )
+
+    (t262_harness / "sta.js").write_text(
+        "function Test262Error(message) { this.message = message || ''; }\n"
+        "Test262Error.prototype.toString = function () { return 'Test262Error: ' + this.message; };\n"
+        "function $DONOTEVALUATE() { throw 'Test262: This statement should not be evaluated.'; }\n",
+        encoding="utf-8",
+    )
+    (t262_harness / "assert.js").write_text(
+        "function assert(mustBeTrue, message) {\n"
+        "  if (mustBeTrue === true) return;\n"
+        "  throw new Test262Error(message || 'Expected true');\n"
+        "}\n"
+        "assert.sameValue = function (actual, expected, message) {\n"
+        "  if (Object.is(actual, expected)) return;\n"
+        "  throw new Test262Error((message || '') + ' (' + actual + ' vs ' + expected + ')');\n"
+        "};\n",
+        encoding="utf-8",
+    )
+    (t262_harness / "doneprintHandle.js").write_text(
+        "function __consolePrintHandle__(msg) { print(msg); }\n"
+        "function $DONE(error) {\n"
+        "  if (error) {\n"
+        "    if (typeof error === 'object' && error !== null && 'name' in error) {\n"
+        "      __consolePrintHandle__('Test262:AsyncTestFailure:' + error.name + ': ' + error.message);\n"
+        "    } else {\n"
+        "      __consolePrintHandle__('Test262:AsyncTestFailure:Test262Error: ' + String(error));\n"
+        "    }\n"
+        "  } else {\n"
+        "    __consolePrintHandle__('Test262:AsyncTestComplete');\n"
+        "  }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (t262_tests / "t1_closures.js").write_text(
+        "/*---\ndescription: lexical closure and arrow capture\n---*/\n"
+        "const make = (x) => (y) => x * y + 1;\n"
+        "assert.sameValue(make(6)(7), 43);\n",
+        encoding="utf-8",
+    )
+    (t262_tests / "t2_async.js").write_text(
+        "/*---\ndescription: async test262 completion via $DONE\nflags: [async]\n---*/\n"
+        "Promise.resolve(21).then(v => v * 2).then(v => {\n"
+        "  assert.sameValue(v, 42);\n"
+        "  $DONE();\n"
+        "}, $DONE);\n",
+        encoding="utf-8",
+    )
+    (t262_tests / "t3_neg_parse.js").write_text(
+        "/*---\ndescription: negative early SyntaxError check\nnegative:\n  phase: parse\n  type: SyntaxError\n---*/\n"
+        "$DONOTEVALUATE();\n"
+        "const const = 1;\n",
+        encoding="utf-8",
+    )
+    (lbd_dir / "t262/list.txt").write_text(
+        "/data/lbd/t262/test/t1_closures.js\n"
+        "/data/lbd/t262/test/t2_async.js\n"
+        "/data/lbd/t262/test/t3_neg_parse.js\n",
+        encoding="utf-8",
+    )
+
+    sign_manifest.sign_volume(disk)
+    cpu = ["-cpu", "qemu64,+rdrand"] if args.arch == "x86_64" else []
+    vm = VM(args, disk.relative_to(ROOT).as_posix(), ahci=args.arch == "x86_64", rtc="utc", extra=cpu)
+    try:
+        baseline = heap_used(vm)
+        require(vm.command("help js"), "Ladybird LibJS standalone JavaScript shell (Milestone 5.1)")
+        require(vm.command("help t262run"), "Ladybird LibJS test262 runner (Milestone 5.1)")
+
+        js_out = vm.command("js /data/lbd/suite.js", timeout=60)
+        require(js_out, "LADYBIRD_JS_ASYNC=42")
+        require(js_out, "LADYBIRD_JS_SUITE PASS")
+
+        t262_out = vm.command("t262run -l /data/lbd/t262/harness -i /data/lbd/t262/list.txt", timeout=60)
+        require(t262_out, '"test":"/data/lbd/t262/test/t1_closures.js"')
+        require(t262_out, '"test":"/data/lbd/t262/test/t2_async.js"')
+        require(t262_out, '"test":"/data/lbd/t262/test/t3_neg_parse.js"')
+        assert t262_out.count('"result":"passed"') == 3, t262_out
+        require(t262_out, "DONE 3")
+
+        assert "FAULT PID=" not in vm.command("faults")
+        assert heap_used(vm) == baseline
+        print(f"PASS: ladybird (264-LBD-0001, arch={args.arch}): Milestone 5.1 `js.elf` and `test262-runner.elf` "
+              f"cross-compiled outside `02_build.sh` ran ES2024, LibGC 32 MiB region, 16 MiB PrimitiveStorage cage, "
+              f"Unicode/Intl over `ports/icu`, and Test262 batch harness with zero faults and full heap reclamation",
+              flush=True)
+    finally:
+        vm.close()
+        (Path(tempfile.gettempdir()) / f"mind-core-ladybird-{args.cpus}cpu.log").write_text(vm.log)
 
 
 def download_runs(vm, release, port, big, small, cut, rules):
@@ -36057,6 +36662,12 @@ def main():
                 continue
             if suite == "mgit":  # 650-DEV-0001: Smart HTTPS git clone, incremental fetch, blob SHA-1 check and tamper refusals
                 mgit_check(args, disk)
+                continue
+            if suite == "posix":  # 650-DEV-0002 & 650-DEV-0003: C11 and C++23 over ports/posix/ libmind_posix.a
+                posix_check(args, disk)
+                continue
+            if suite == "ladybird":  # 264-LBD-0001: Ladybird Milestone 5.1 js.elf and test262-runner.elf
+                ladybird_check(args, disk)
                 continue
             if suite == "netbench":
                 netbench_suite(args, disk)

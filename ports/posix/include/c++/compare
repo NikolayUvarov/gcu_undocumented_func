@@ -1,0 +1,107 @@
+#ifndef _MIND_POSIX_CXX_COMPARE
+#define _MIND_POSIX_CXX_COMPARE
+
+namespace std {
+struct _CmpUnspecified {
+    consteval _CmpUnspecified(int _CmpUnspecified::*) noexcept {}
+};
+
+class partial_ordering {
+    signed char _v;
+    constexpr explicit partial_ordering(signed char v) noexcept : _v(v) {}
+public:
+    static const partial_ordering less;
+    static const partial_ordering equivalent;
+    static const partial_ordering greater;
+    static const partial_ordering unordered;
+
+    friend constexpr bool operator==(partial_ordering, partial_ordering) noexcept = default;
+    friend constexpr bool operator==(partial_ordering v, _CmpUnspecified) noexcept { return v._v == 0; }
+    friend constexpr bool operator<(partial_ordering v, _CmpUnspecified) noexcept { return v._v == -1; }
+    friend constexpr bool operator>(partial_ordering v, _CmpUnspecified) noexcept { return v._v == 1; }
+    friend constexpr bool operator<=(partial_ordering v, _CmpUnspecified) noexcept { return v._v <= 0 && v._v >= -1; }
+    friend constexpr bool operator>=(partial_ordering v, _CmpUnspecified) noexcept { return v._v >= 0; }
+    friend constexpr bool operator<(_CmpUnspecified, partial_ordering v) noexcept { return v._v == 1; }
+    friend constexpr bool operator>(_CmpUnspecified, partial_ordering v) noexcept { return v._v == -1; }
+    friend constexpr bool operator<=(_CmpUnspecified, partial_ordering v) noexcept { return v._v >= 0; }
+    friend constexpr bool operator>=(_CmpUnspecified, partial_ordering v) noexcept { return v._v <= 0 && v._v >= -1; }
+    friend constexpr partial_ordering operator<=>(partial_ordering v, _CmpUnspecified) noexcept { return v; }
+    friend constexpr partial_ordering operator<=>(_CmpUnspecified, partial_ordering v) noexcept {
+        return v._v == -1 ? partial_ordering::greater : (v._v == 1 ? partial_ordering::less : v);
+    }
+};
+inline constexpr partial_ordering partial_ordering::less(-1);
+inline constexpr partial_ordering partial_ordering::equivalent(0);
+inline constexpr partial_ordering partial_ordering::greater(1);
+inline constexpr partial_ordering partial_ordering::unordered(-127);
+
+class weak_ordering {
+    signed char _v;
+    constexpr explicit weak_ordering(signed char v) noexcept : _v(v) {}
+public:
+    static const weak_ordering less;
+    static const weak_ordering equivalent;
+    static const weak_ordering greater;
+
+    constexpr operator partial_ordering() const noexcept {
+        return _v < 0 ? partial_ordering::less : (_v > 0 ? partial_ordering::greater : partial_ordering::equivalent);
+    }
+    friend constexpr bool operator==(weak_ordering, weak_ordering) noexcept = default;
+    friend constexpr bool operator==(weak_ordering v, _CmpUnspecified) noexcept { return v._v == 0; }
+    friend constexpr bool operator<(weak_ordering v, _CmpUnspecified) noexcept { return v._v < 0; }
+    friend constexpr bool operator>(weak_ordering v, _CmpUnspecified) noexcept { return v._v > 0; }
+    friend constexpr bool operator<=(weak_ordering v, _CmpUnspecified) noexcept { return v._v <= 0; }
+    friend constexpr bool operator>=(weak_ordering v, _CmpUnspecified) noexcept { return v._v >= 0; }
+    friend constexpr bool operator<(_CmpUnspecified, weak_ordering v) noexcept { return 0 < v._v; }
+    friend constexpr bool operator>(_CmpUnspecified, weak_ordering v) noexcept { return 0 > v._v; }
+    friend constexpr bool operator<=(_CmpUnspecified, weak_ordering v) noexcept { return 0 <= v._v; }
+    friend constexpr bool operator>=(_CmpUnspecified, weak_ordering v) noexcept { return 0 >= v._v; }
+    friend constexpr weak_ordering operator<=>(weak_ordering v, _CmpUnspecified) noexcept { return v; }
+    friend constexpr weak_ordering operator<=>(_CmpUnspecified, weak_ordering v) noexcept { return weak_ordering(static_cast<signed char>(-v._v)); }
+};
+inline constexpr weak_ordering weak_ordering::less(-1);
+inline constexpr weak_ordering weak_ordering::equivalent(0);
+inline constexpr weak_ordering weak_ordering::greater(1);
+
+class strong_ordering {
+    signed char _v;
+    constexpr explicit strong_ordering(signed char v) noexcept : _v(v) {}
+public:
+    static const strong_ordering less;
+    static const strong_ordering equal;
+    static const strong_ordering equivalent;
+    static const strong_ordering greater;
+
+    constexpr operator partial_ordering() const noexcept {
+        return _v < 0 ? partial_ordering::less : (_v > 0 ? partial_ordering::greater : partial_ordering::equivalent);
+    }
+    constexpr operator weak_ordering() const noexcept {
+        return _v < 0 ? weak_ordering::less : (_v > 0 ? weak_ordering::greater : weak_ordering::equivalent);
+    }
+    friend constexpr bool operator==(strong_ordering, strong_ordering) noexcept = default;
+    friend constexpr bool operator==(strong_ordering v, _CmpUnspecified) noexcept { return v._v == 0; }
+    friend constexpr bool operator<(strong_ordering v, _CmpUnspecified) noexcept { return v._v < 0; }
+    friend constexpr bool operator>(strong_ordering v, _CmpUnspecified) noexcept { return v._v > 0; }
+    friend constexpr bool operator<=(strong_ordering v, _CmpUnspecified) noexcept { return v._v <= 0; }
+    friend constexpr bool operator>=(strong_ordering v, _CmpUnspecified) noexcept { return v._v >= 0; }
+    friend constexpr bool operator<(_CmpUnspecified, strong_ordering v) noexcept { return 0 < v._v; }
+    friend constexpr bool operator>(_CmpUnspecified, strong_ordering v) noexcept { return 0 > v._v; }
+    friend constexpr bool operator<=(_CmpUnspecified, strong_ordering v) noexcept { return 0 <= v._v; }
+    friend constexpr bool operator>=(_CmpUnspecified, strong_ordering v) noexcept { return 0 >= v._v; }
+    friend constexpr strong_ordering operator<=>(strong_ordering v, _CmpUnspecified) noexcept { return v; }
+    friend constexpr strong_ordering operator<=>(_CmpUnspecified, strong_ordering v) noexcept { return strong_ordering(static_cast<signed char>(-v._v)); }
+};
+inline constexpr strong_ordering strong_ordering::less(-1);
+inline constexpr strong_ordering strong_ordering::equal(0);
+inline constexpr strong_ordering strong_ordering::equivalent(0);
+inline constexpr strong_ordering strong_ordering::greater(1);
+
+constexpr bool is_eq(partial_ordering cmp) noexcept { return cmp == 0; }
+constexpr bool is_neq(partial_ordering cmp) noexcept { return cmp != 0; }
+constexpr bool is_lt(partial_ordering cmp) noexcept { return cmp < 0; }
+constexpr bool is_lteq(partial_ordering cmp) noexcept { return cmp <= 0; }
+constexpr bool is_gt(partial_ordering cmp) noexcept { return cmp > 0; }
+constexpr bool is_gteq(partial_ordering cmp) noexcept { return cmp >= 0; }
+} // namespace std
+
+#endif

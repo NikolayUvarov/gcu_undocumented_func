@@ -1,0 +1,212 @@
+#ifndef _MIND_POSIX_CXX_OPTIONAL
+#define _MIND_POSIX_CXX_OPTIONAL
+
+#include <cstdlib>
+#include <functional>
+#include <memory>
+#include <new>
+#include <type_traits>
+#include <utility>
+
+namespace std {
+
+struct nullopt_t {
+    explicit constexpr nullopt_t(int) {}
+};
+inline constexpr nullopt_t nullopt{ 0 };
+
+template <class T>
+class optional {
+    alignas(T) unsigned char _storage[sizeof(T)]{};
+    bool _engaged = false;
+
+    T *_ptr() noexcept { return reinterpret_cast<T *>(_storage); }
+    const T *_ptr() const noexcept { return reinterpret_cast<const T *>(_storage); }
+public:
+    using value_type = T;
+
+    constexpr optional() noexcept = default;
+    constexpr optional(nullopt_t) noexcept {}
+
+    optional(const optional &other) {
+        if (other._engaged) {
+            std::construct_at(_ptr(), *other._ptr());
+            _engaged = true;
+        }
+    }
+
+    optional(optional &&other) noexcept {
+        if (other._engaged) {
+            std::construct_at(_ptr(), std::move(*other._ptr()));
+            _engaged = true;
+        }
+    }
+
+    template <class... Args>
+    explicit optional(in_place_t, Args &&...args) {
+        std::construct_at(_ptr(), std::forward<Args>(args)...);
+        _engaged = true;
+    }
+
+    template <class U = T, enable_if_t<
+        !is_same_v<remove_cvref_t<U>, optional> &&
+        !is_same_v<remove_cvref_t<U>, in_place_t> &&
+        !is_same_v<remove_cvref_t<U>, nullopt_t> &&
+        is_constructible_v<T, U>, int> = 0>
+    optional(U &&value) {
+        std::construct_at(_ptr(), std::forward<U>(value));
+        _engaged = true;
+    }
+
+    optional &operator=(nullopt_t) noexcept {
+        reset();
+        return *this;
+    }
+
+    optional &operator=(const optional &other) {
+        if (this != &other) {
+            if (other._engaged) {
+                if (_engaged) *_ptr() = *other._ptr();
+                else emplace(*other._ptr());
+            } else {
+                reset();
+            }
+        }
+        return *this;
+    }
+
+    optional &operator=(optional &&other) noexcept {
+        if (this != &other) {
+            if (other._engaged) {
+                if (_engaged) *_ptr() = std::move(*other._ptr());
+                else emplace(std::move(*other._ptr()));
+            } else {
+                reset();
+            }
+        }
+        return *this;
+    }
+
+    template <class U = T, enable_if_t<
+        !is_same_v<remove_cvref_t<U>, optional> &&
+        is_constructible_v<T, U>, int> = 0>
+    optional &operator=(U &&value) {
+        if (_engaged) *_ptr() = std::forward<U>(value);
+        else emplace(std::forward<U>(value));
+        return *this;
+    }
+
+    ~optional() { reset(); }
+
+    void reset() noexcept {
+        if (_engaged) {
+            std::destroy_at(_ptr());
+            _engaged = false;
+        }
+    }
+
+    template <class... Args>
+    T &emplace(Args &&...args) {
+        reset();
+        std::construct_at(_ptr(), std::forward<Args>(args)...);
+        _engaged = true;
+        return *_ptr();
+    }
+
+    constexpr bool has_value() const noexcept { return _engaged; }
+    constexpr explicit operator bool() const noexcept { return _engaged; }
+
+    T *operator->() noexcept { return _ptr(); }
+    const T *operator->() const noexcept { return _ptr(); }
+    T &operator*() & noexcept { return *_ptr(); }
+    const T &operator*() const & noexcept { return *_ptr(); }
+    T &&operator*() && noexcept { return std::move(*_ptr()); }
+
+    T &value() & {
+        if (!_engaged) ::abort();
+        return *_ptr();
+    }
+    const T &value() const & {
+        if (!_engaged) ::abort();
+        return *_ptr();
+    }
+    T &&value() && {
+        if (!_engaged) ::abort();
+        return std::move(*_ptr());
+    }
+
+    template <class U>
+    T value_or(U &&default_value) const & {
+        return _engaged ? *_ptr() : static_cast<T>(std::forward<U>(default_value));
+    }
+    template <class U>
+    T value_or(U &&default_value) && {
+        return _engaged ? std::move(*_ptr()) : static_cast<T>(std::forward<U>(default_value));
+    }
+
+    /* C++23 monadic operations */
+    template <class F>
+    auto and_then(F &&f) & {
+        using Ret = remove_cvref_t<invoke_result_t<F, T &>>;
+        return _engaged ? std::invoke(std::forward<F>(f), *_ptr()) : Ret{};
+    }
+    template <class F>
+    auto and_then(F &&f) const & {
+        using Ret = remove_cvref_t<invoke_result_t<F, const T &>>;
+        return _engaged ? std::invoke(std::forward<F>(f), *_ptr()) : Ret{};
+    }
+    template <class F>
+    auto and_then(F &&f) && {
+        using Ret = remove_cvref_t<invoke_result_t<F, T &&>>;
+        return _engaged ? std::invoke(std::forward<F>(f), std::move(*_ptr())) : Ret{};
+    }
+
+    template <class F>
+    auto transform(F &&f) & {
+        using U = remove_cv_t<invoke_result_t<F, T &>>;
+        return _engaged ? optional<U>(std::invoke(std::forward<F>(f), *_ptr())) : optional<U>{};
+    }
+    template <class F>
+    auto transform(F &&f) const & {
+        using U = remove_cv_t<invoke_result_t<F, const T &>>;
+        return _engaged ? optional<U>(std::invoke(std::forward<F>(f), *_ptr())) : optional<U>{};
+    }
+    template <class F>
+    auto transform(F &&f) && {
+        using U = remove_cv_t<invoke_result_t<F, T &&>>;
+        return _engaged ? optional<U>(std::invoke(std::forward<F>(f), std::move(*_ptr()))) : optional<U>{};
+    }
+
+    template <class F>
+    optional or_else(F &&f) const & {
+        return _engaged ? *this : std::forward<F>(f)();
+    }
+    template <class F>
+    optional or_else(F &&f) && {
+        return _engaged ? std::move(*this) : std::forward<F>(f)();
+    }
+
+    friend bool operator==(const optional &a, const optional &b) {
+        if (a._engaged != b._engaged) return false;
+        return !a._engaged || (*a._ptr() == *b._ptr());
+    }
+    friend bool operator==(const optional &a, nullopt_t) noexcept { return !a._engaged; }
+    friend bool operator==(nullopt_t, const optional &a) noexcept { return !a._engaged; }
+    friend bool operator==(const optional &a, const T &v) { return a._engaged && (*a._ptr() == v); }
+    friend bool operator!=(const optional &a, const optional &b) { return !(a == b); }
+    friend bool operator!=(const optional &a, nullopt_t) noexcept { return a._engaged; }
+};
+
+template <class T>
+optional<decay_t<T>> make_optional(T &&value) {
+    return optional<decay_t<T>>(std::forward<T>(value));
+}
+
+template <class T, class... Args>
+optional<T> make_optional(Args &&...args) {
+    return optional<T>(in_place, std::forward<Args>(args)...);
+}
+
+} // namespace std
+
+#endif
