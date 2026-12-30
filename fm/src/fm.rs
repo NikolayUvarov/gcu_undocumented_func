@@ -63,6 +63,8 @@ pub trait Disk {
     /// Asks the shell to run a script in its window, on its authority, once the user agrees there (000-APP-0067): what
     /// it printed, or why it did not run.
     fn script(&mut self, path: &str) -> Result<String, String>;
+    /// Asks the shell to start a portable package in its window, once the user agrees there (105000-APP-0370), or why not.
+    fn package(&mut self, path: &str) -> Result<(), String>;
     /// A file to write: an existing one is emptied if `replace`, else `Failure::Exists`.
     fn create(&mut self, path: &str, replace: bool) -> Result<Box<dyn Sink>, Failure>;
     /// Makes a directory and missing parents (an existing one is fine).
@@ -674,7 +676,7 @@ impl<'b> Fm<'b> {
         self.load(side, &up, Some(&name), disk);
     }
 
-    /// Enter: a directory is opened, a program started, a script run by the shell, a sound or a playlist played by
+    /// Enter: a directory is opened, a program started, a script run and a package started by the shell, a sound or a playlist played by
     /// `play` (268-APP-0259), a text, a picture and a table shown by `read`, `gallery` and `calc`, any other file viewed.
     /// A file of the block store is viewed: `play` gets no client of it.
     fn open(&mut self, disk: &mut dyn Disk) {
@@ -694,6 +696,8 @@ impl<'b> Fm<'b> {
                 },
                 Err(why) => why,
             });
+        } else if entry.is_package() {
+            self.notice = Some(disk.package(&path).map_or_else(|why| why, |()| format!("{} runs in the shell's window", entry.name)));
         } else if (entry.is_sound() || entry.is_text() || entry.is_picture() || entry.is_table() || entry.is_document()) && !Self::in_store(&path, disk) {
             let program = if entry.is_sound() { "play" } else if entry.is_picture() { "gallery" } else if entry.is_table() { "calc" } else if entry.is_document() { "write" } else { "read" };
             self.starts(program, &path, disk);

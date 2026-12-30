@@ -140,6 +140,26 @@ impl Store for Remote {
     }
 }
 
+// `word FILE after` in the shell's window, from the boot disk's root whatever the window's current directory is; `what`,
+// what the shell may refuse.
+fn in_the_shell(word: &str, path: &str, after: &str, what: &str) -> Result<String, String> {
+    let full = if fs::split(path).0.is_empty() { alloc::format!("/{}", path) } else { String::from(path) };
+    if mind::dev::cap_info(SLOT_SHELL).0 != CAP_KIND_ENDPOINT {
+        return Err(alloc::format!("Type {} {}{} in the shell: fm here holds no shell's commands (in wm it does)", word, full, after));
+    }
+    if full.contains(char::is_whitespace) { return Err(if word == "msh" { alloc::format!("A name with spaces: type msh \"{}\" in the shell", full) } else { alloc::format!("{}: a name with spaces cannot be started so", full) }); }
+    let mut out = alloc::vec![0u8; 7000];
+    use mind::idl::shell::{self as commands, Error as Why};
+    match commands::run(Endpoint(SLOT_SHELL), &alloc::format!("{} {}{}", word, full, after), &mut out) {
+        Ok(Ok(len)) => Ok(String::from(String::from_utf8_lossy(&out[..len]))),
+        Ok(Err(Why::Declined)) => Err(alloc::format!("{}: not run: the answer in the shell's window was no, or none came", full)),
+        Ok(Err(Why::Busy)) => Err(alloc::format!("{}: the shell's window is running a program; try again when it ends", full)),
+        Ok(Err(Why::Refused)) => Err(alloc::format!("{}: the shell does not {} from fm; type {} {}{} in it", full, what, word, full, after)),
+        Ok(Err(_)) => Err(alloc::format!("{}: the shell could not open its window to ask", full)),
+        Err(_) => Err(alloc::format!("{}: the shell does not answer", full)),
+    }
+}
+
 impl Disk for Vfs {
     fn stamp(&mut self, path: &str) -> Option<Stamp> { own::stamp(path) }
     fn list(&mut self, path: &str) -> Result<Vec<Entry>, String> {
@@ -153,24 +173,9 @@ impl Disk for Vfs {
     fn tell(&mut self, text: &str) { self.progress.show(&mut self.term.borrow_mut(), text); }
     // A script runs in the shell's window, on its authority, once the user agrees there (shell.wit `run`); without
     // the shell's commands (fm on the shell's screen) Enter says how to run it.
-    fn script(&mut self, path: &str) -> Result<String, String> {
-        // From the boot disk's root whatever the window's current directory is.
-        let full = if fs::split(path).0.is_empty() { alloc::format!("/{}", path) } else { String::from(path) };
-        if mind::dev::cap_info(SLOT_SHELL).0 != CAP_KIND_ENDPOINT {
-            return Err(alloc::format!("Type msh {} in the shell: fm here holds no shell's commands (in wm it does)", full));
-        }
-        if full.contains(char::is_whitespace) { return Err(alloc::format!("A name with spaces: type msh \"{}\" in the shell", full)); }
-        let mut out = alloc::vec![0u8; 7000];
-        use mind::idl::shell::{self as commands, Error as Why};
-        match commands::run(Endpoint(SLOT_SHELL), &alloc::format!("msh {}", full), &mut out) {
-            Ok(Ok(len)) => Ok(String::from(String::from_utf8_lossy(&out[..len]))),
-            Ok(Err(Why::Declined)) => Err(alloc::format!("{}: not run: the answer in the shell's window was no, or none came", full)),
-            Ok(Err(Why::Busy)) => Err(alloc::format!("{}: the shell's window is running a program; try again when it ends", full)),
-            Ok(Err(Why::Refused)) => Err(alloc::format!("{}: the shell does not take scripts from fm; type msh {} in it", full, full)),
-            Ok(Err(_)) => Err(alloc::format!("{}: the shell could not open its window to ask", full)),
-            Err(_) => Err(alloc::format!("{}: the shell does not answer", full)),
-        }
-    }
+    fn script(&mut self, path: &str) -> Result<String, String> { in_the_shell("msh", path, "", "take scripts") }
+    // A portable package, which draws as text there (105000-APP-0370); what it is lent the shell says.
+    fn package(&mut self, path: &str) -> Result<(), String> { in_the_shell("run", path, " --tui", "start packages").map(drop) }
     // As the shell and wm do: of what the program asks for, what fm holds. In a window of wm fm lends its broker client,
     // so the program opens a window of its own next to fm's instead of a screen in the background (issue 099).
     fn run(&mut self, path: &str, args: &str) -> Result<Started, String> {

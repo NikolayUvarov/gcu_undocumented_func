@@ -532,7 +532,7 @@ Please review [100005-MOB-0098](100005-MOB-0098-continuous-steering.md) on `code
 
 ## Direct `.mapp` launch convenience in `shell` and `wm`, and `MindApp` (`.ma`) syntax support in `edit`
 
-Numbered on 2026-12-30 as [105000-APP-0370](105000-APP-0370-mapp-packages-started-and-ma-coloured.md).
+Numbered on 2026-12-30 as [105000-APP-0370](../issues-done/105000-APP-0370-mapp-packages-started-and-ma-coloured.done).
 
 ## POCO C40 low charge
 

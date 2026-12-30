@@ -21711,6 +21711,144 @@ def mindvm_check(args, disk):
           f"host->MIND Core CAR v1 Turn 3 + Rust SDK Turn 2 ({bench_line}) (105000-MVM-0001..0007)", flush=True)
 
 
+# 105000-APP-0370: what the check of portable packages runs, in MindApp; `mindc` compiles them on the system.
+PACKAGES = {
+    "hello": b"""app "mind.check.hello" version 1
+title "Hello"
+fuel 200000
+require console
+require ui
+fn main(caps: AppCaps) -> i32 {
+    std::console::log(caps, "HELLO FROM A PACKAGE");
+    let win = std::ui::open_window(caps, "Hello", 64, 32);
+    std::ui::clear(win, 0x102030);
+    std::ui::draw_text(win, 4, 8, "HELLO", 0xffffff);
+    std::ui::present(win);
+    return 7;
+}
+""",
+    "files": b"""app "mind.check.files" version 1
+title "Files"
+require console
+require files "docs" ro
+require files "out" rw
+fn main(caps: AppCaps) -> i32 {
+    let mut buf: [u8; 64] = [0; 64];
+    let docs = std::fs::open_ro(caps, "docs");
+    let n = std::fs::read(docs, "guide.txt", buf);
+    if n > 0 { std::console::log(caps, buf.as_str(n)); }
+    std::console::log(caps, std::fmt::concat("UP=", std::fmt::i32_to_str(std::fs::read(docs, "../secret.txt", buf))));
+    std::console::log(caps, std::fmt::concat(" WRITE=", std::fmt::i32_to_str(std::fs::try_write_ro(docs, "new.txt", b"x"))));
+    let out = std::fs::open_rw(caps, "out");
+    std::console::log(caps, std::fmt::concat(" OUT=", std::fmt::i32_to_str(std::fs::write_str(out, "made.txt", "MADE BY A PACKAGE\\n"))));
+    return 3;
+}
+""",
+    "spin": b"""app "mind.check.spin" version 1
+title "Spin"
+fuel 900000000000
+require console
+fn main(caps: AppCaps) -> i32 {
+    let mut i: i64 = 0i64;
+    while i < 900000000000i64 { i += 1i64; }
+    return 0;
+}
+""",
+}
+
+
+def packages_check(args):
+    """105000-APP-0370: `run PATH.mapp` starts a portable package in `mindvm`, which holds what the line names and nothing
+    else: the package's directory to read, or the user's files with `--dir`; the block store only after `--store`; never
+    the network or TLS. A file that is no package, and a version `mindvm` does not know, are refused. In `wm`, Enter on a
+    package in `fm` starts it in the shell's window after the user's yes."""
+    with tempfile.TemporaryDirectory(prefix="smoke-packages-", dir=ROOT / IMAGE) as temp:
+        extra = {f"data/pk/{name}.ma": text for name, text in PACKAGES.items()}
+        extra |= {"data/pk/docs/guide.txt": b"THE GUIDE", "data/pk/secret.txt": b"OUTSIDE", "data/pk/text.mapp": b"no package at all\n",
+                  "data/pk/later.mapp": b"MIND-APP\0\x02\0\0\0" + bytes(64)}
+        image, _, _ = raw_fat_image(Path(temp), extra=extra)
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, extra=["-cpu", "qemu64,+rdrand"] if args.arch == "x86_64" else [])
+        try:
+            for name in PACKAGES:
+                require(vm.command(f"mindc compile data/pk/{name}.ma -o data/pk/{name}.mapp", timeout=60), f"MINDC COMPILED data/pk/{name}.ma")
+            store = "blockstore" in vm.services()
+            alone = "RUNS IN MINDVM WITH ITS OWN DIRECTORY TO READ, NO BLOCK STORE AND NO NETWORK"
+            # From its directory by its name, from elsewhere by its path, with and without `run`.
+            require_all(vm.command("run data/pk/hello.mapp", timeout=30), "HELLO FROM A PACKAGE", "MINDVM EXIT=7 ")
+
+            def at(line, prompt="MIND data/pk> ", timeout=60):
+                vm.send(line + "\n")
+                return vm.expect(prompt, timeout=timeout, after=to_ordinal(to_real(line)) + "\n")
+
+            at("cd data/pk")
+            require_all(at("hello.mapp --tui"), "HELLO FROM A PACKAGE", "MINDVM EXIT=7 ")
+            told = at("dmesg -s shell")
+            assert told.count(f"data/pk/hello.mapp {alone}") == 2, told[-1500:]
+            # Directories are named from the current one; what is lent to read is not written to, and nothing is above it.
+            require_all(at("run files.mapp --dir docs=docs:ro --dir out=ram:made:rw"), "THE GUIDE", "UP=-5", "WRITE=-4", "OUT=18", "MINDVM EXIT=3 ")
+            require(at("cat ram:made/made.txt"), "MADE BY A PACKAGE")
+            require(at("dmesg -s shell"), "RUNS IN MINDVM WITH THE USER'S FILES FOR WHAT THE LINE NAMES, NO BLOCK STORE AND NO NETWORK")
+            require(at("run files.mapp"), "required Need `docs` (mode Refuse) not granted")
+            # What `mindvm` holds while a package runs: SLOT_FILE (7) badged as a scope, no network (18), TLS (20) or store (25).
+            held = {}
+            for line in ("spin.mapp", "spin.mapp --store kept"):
+                shown = int(re.search(r"PID=(\d+) NAME=mindvm BACKGROUND", at(f"run {line} &"))[1])
+                caps = at(f"stat caps {shown}")
+                require(caps, "STAT CAPS VERSION=")
+                held[line] = {int(slot): int(badge) for slot, badge in re.findall(r"^SLOT=(\d+) GEN=\d+ KIND=1 .*BADGE=(\d+)", caps, re.M)}
+                require(at(f"kill {shown}"), f"KILLED PID={shown}")
+            first, second = held.values()
+            assert 7 in first and not first.keys() & {8, 16, 17, 18, 19, 20, 25, 30}, first
+            assert 7 in second and not second.keys() & {8, 16, 17, 18, 19, 20, 30}, second
+            assert (25 in second) == store, (store, second)
+            require(at("run text.mapp"), "data/pk/text.mapp: NOT A .MAPP PACKAGE")
+            require(at("run nothing.mapp"), "data/pk/nothing.mapp: ")
+            require_all(at("run later.mapp"), "mindvm run refused", "MC-12.4")
+            at("cd /", "MIND> ")
+
+            # In wm: fm's Enter, the shell's question, and the package in the shell's window.
+            def keys(*names):
+                for name in names:
+                    vm.hmp(f"sendkey {name}")
+                    time.sleep(.08)
+                vm.serial(enter=False)
+
+            def shown(*texts, wait=40):
+                deadline = time.monotonic() + wait
+                while True:
+                    screen = screen_text(vm)
+                    vm.serial(enter=False)
+                    if all(any(canon(text) in row for row in screen) for text in texts):
+                        return screen
+                    assert time.monotonic() < deadline, (texts, screen)
+                    time.sleep(.3)
+
+            since = len(vm.log)
+            vm.send_bytes(b"wm\n")
+            vm.expect("[WM] READY", timeout=180)
+            keys("alt-r", *({" ": "spc", "/": "slash", ".": "dot"}.get(c, c) for c in "fm data/pk/hello.mapp"), "ret")
+            vm.logged("[WM] STARTED fm PID", since, timeout=40)
+            shown("hello.mapp", "docs")
+            time.sleep(1)
+            for answer, told in (("n", 'THE SHELL DECLINED "run /data/pk/hello.mapp --tui"'), ("y", 'THE SHELL RAN "run /data/pk/hello.mapp --tui"')):
+                since = len(vm.log)
+                keys("ret")
+                shown("run /data/pk/hello.mapp --tui    (ASKED BY PID", "RUN IT? (Y/N)")
+                keys(answer)
+                vm.logged(told, since, timeout=40)
+                if answer == "y":
+                    shown("HELLO FROM A PACKAGE", "MINDVM EXIT=7")
+                vm.keep(f"packages-{answer}", vm.screenshot())
+                vm.serial(enter=False)
+                keys("alt-w")
+                shown("not run: the answer in the shell's window was no" if answer == "n" else "hello.mapp runs in the shell's window")
+        finally:
+            vm.close()
+    print("PASS: portable packages (105000-APP-0370): run and started by their file with their own directory to read, or with the directories named; "
+          "no network or TLS client in mindvm, the block store's only for --store; a file that is no package and one of version 2.0 refused; "
+          "in wm, Enter in fm asks in the shell's window and starts one there", flush=True)
+
+
 def tone_power(samples, rate, start, hz, seconds=0.04):
     """How much of `hz` the `seconds` (40 ms) of `samples` from `start` hold."""
     window = samples[start:start + int(rate * seconds)]
@@ -39485,6 +39623,7 @@ def main():
                 svc_boot_check(args)
                 telnet_check(args, disk)
                 sshc_check(args, disk)  # 265-APP-0169: skipped without OpenSSH's server on the host
+                packages_check(args)
             if suite == "linux" and args.cpu_model is None:  # one more boot, in one of the group's three runs
                 linux_missing_check(args, disk)
             if suite == "store":  # its own machine with two store disks, booted twice (309-KRN-0209)
