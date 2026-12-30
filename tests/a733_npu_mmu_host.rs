@@ -28,8 +28,10 @@ fn reached(pool: &[u8], base: u64, tables: &mmu::Tables) -> Vec<(u64, u64, bool)
         let entry = word(pool, base, directory + 4 * section);
         if entry & 1 == 0 { assert_eq!(entry, 2, "section {section}"); continue; }
         assert_eq!(entry & 0x3f, 1, "4 KiB pages, present");
+        // Whether a core adds an entry's place to the table's address or joins the bits, it finds the same one.
+        assert_eq!((entry & !0x3f) % 0x4000, 0, "a table on a multiple of its size");
         for index in 0..4096u64 {
-            let page = word(pool, base, (entry & !0x3f) as u64 + 4 * index);
+            let page = word(pool, base, (entry & !0x3f) as u64 | 4 * index);
             if page & 1 == 0 { assert_eq!(page, 2, "section {section} page {index}"); continue; }
             assert_eq!(page & 0xffa, 2, "no address above 4 GiB, a fault where refused");
             out.push((section << 24 | index << 12, (page & !0xfff) as u64, page & 4 != 0));
@@ -43,8 +45,9 @@ fn expected(base: u64) -> Vec<(u64, u64, bool)> {
 
 #[test]
 fn the_core_reaches_its_pages_at_their_own_addresses_and_nothing_else() {
-    // The board's pool; one at a section's start; one whose job part, and one whose tables, cross into the next section.
-    for base in [0xef40_0000u64, 0x4000_0000, 0x40ff_8000, 0x40ff_0000, 0x40fe_f000, (1 << 32) - (AT + BYTES) as u64] {
+    // The board's pool; one at a section's start; one whose job part, and one whose tables, cross into the next section; every
+    // place of the pool within 16 KiB.
+    for base in [0xef40_0000u64, 0x4000_0000, 0x40ff_8000, 0x40ff_0000, 0x40fe_f000, 0x40f8_1000, 0x40f8_2000, 0x40f8_3000, (1 << 32) - (AT + BYTES) as u64] {
         let (pool, tables) = build(base, &REACH);
         let tables = tables.unwrap();
         assert_eq!(reached(&pool, base, &tables), expected(base), "{base:#x}");

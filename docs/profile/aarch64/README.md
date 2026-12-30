@@ -50,7 +50,7 @@ Subsequent A733 trials have separate evidence for each build.
 
 The A733 NPU (178-KRN-0341 part B, 178-DRV-0154) is lent only with link.conf's
 `npu-job`, which is off by default. init powers it by a checked list, lends
-`a733_npu` its page, its line SPI 65 (205-KRN-0398) and a 104 KiB pool below
+`a733_npu` its page, its line SPI 65 (205-KRN-0398) and a 116 KiB pool below
 4 GiB, and stops it before a restart. After READY, without the platform
 privilege, init stops the DMA through the one page it retains, and the NPU's
 clocks and domain stay on; on the board a restart and a kill within a job each

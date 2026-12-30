@@ -662,10 +662,10 @@ fn place_inputs(pool: *mut u8, conv: &job::Conv, places: &[Place; 3]) {
     }
 }
 
-/// Jobs aimed past what the core may reach: the output in the page tables, the output over the page the coefficients end
+/// Jobs aimed past what the core may reach: the output in the page tables (whose first starts within five pages of theirs), the output over the page the coefficients end
 /// in, and the input in the page tables.
-pub const REACH_JOBS: [(&str, usize, usize, u32); 3] = [("OUTPUT IN THE TABLES", 7, POOL_NEEDED + 2 * mmu::PAGE, 2), ("OUTPUT OVER A PAGE ONLY READ", 7, 0x3000, 3),
-    ("INPUT IN THE TABLES", 6, POOL_NEEDED + 2 * mmu::PAGE, 2)];
+pub const REACH_JOBS: [(&str, usize, usize, u32); 3] = [("OUTPUT IN THE TABLES", 7, POOL_NEEDED + 5 * mmu::PAGE, 2), ("OUTPUT OVER A PAGE ONLY READ", 7, 0x3000, 3),
+    ("INPUT IN THE TABLES", 6, POOL_NEEDED + 5 * mmu::PAGE, 2)];
 // Each is the first job with one address of its descriptor moved: a refused access must end it, with nothing written past its own output.
 fn reach_run(dev: &mut impl Device, e: &mut fe::Engine, pool: *mut u8, base: u64, c: &job::Conv, r: &mut Report, say: &mut Say) {
     // The pool but the job's own output region, which it may have begun to write.
