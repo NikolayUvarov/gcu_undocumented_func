@@ -13,8 +13,8 @@ A layer of 64×64 takes a client 6.2 ms on the A733, of which the core works 0.4
 
 ## Acceptance criteria
 
-- [ ] Host tests: `read` gives the output's bytes from every offset around a boundary of 32 and at its end, and nothing past what was asked.
-- [ ] On the A733: `tests/npu_stub`'s jobs exact, with `read`'s time beside the one above.
+- [x] Host tests (`tests/a733_npu_serve_host.rs`, 13): `read` gives the output's bytes from every offset around a boundary of 32 and at its end, and nothing past what was asked.
+- [x] On the A733 (image AH, bench commit 6337a09f6, ring `b6605f3f…`): `tests/npu_stub`'s jobs exact; `read` of 256 KiB took 1.9 ms where it took 5.4, and the 64×64 layer 2.9 ms from the call to the answer where it took 6.2.
 - [ ] The aarch64 build.
 
 ## Related

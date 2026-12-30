@@ -97,6 +97,7 @@ Seven jobs of up to 64 channels a side and up to 75 million multiplications, uin
 
 - `load` took 3.4 ms for 18688 bytes of weights and biases and 1.2 to 1.4 ms for 3680 and 5184: once for a job.
 - Writing the pool costs next to nothing; reading it, by words of 8 bytes, is most of a run: 1.3 ms for 64 KiB, as elsewhere on this board ([a733-usb.md](a733-usb.md)).
+- Read by pairs of vector registers (178-DRV-0173, image AH, ring `b6605f3f…`), the same outputs took 1.94, 1.82 and 0.15 ms, and the three calls 2.85, 2.76 and 0.56 ms.
 
 ## The NN descriptor as this core reads it (Mesa's `etna_nn_params`, 34 words)
 

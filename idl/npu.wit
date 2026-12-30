@@ -57,7 +57,7 @@ interface npu {
     wait: func(run: u32, timeout-ms: u32) -> result<run, error>;
     /// The finished run's output (the last layer's tensor, planar uint8) from `offset`, at most `capacity` bytes, into
     /// memory lent with the right to write (such a capability is copied with the right to grant only, else it is moved
-    /// or refused); the bytes copied. Reading uncached memory is slow: it holds the service 5.3 ms for 256 KiB.
+    /// or refused); the bytes copied. Reading uncached memory is slow: it holds the service 1.9 ms for 256 KiB.
     read: func(run: u32, offset: u32, capacity: u32, output: borrow<memory>) -> result<u32, error>;
     status: func() -> status;
 }

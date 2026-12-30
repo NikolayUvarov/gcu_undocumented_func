@@ -153,7 +153,7 @@ pub fn wait(endpoint: Endpoint, run: u32, timeout_ms: u32) -> Result<core::resul
 
 /// The finished run's output (the last layer's tensor, planar uint8) from `offset`, at most `capacity` bytes, into
 /// memory lent with the right to write (such a capability is copied with the right to grant only, else it is moved
-/// or refused); the bytes copied. Reading uncached memory is slow: it holds the service 5.3 ms for 256 KiB.
+/// or refused); the bytes copied. Reading uncached memory is slow: it holds the service 1.9 ms for 256 KiB.
 pub fn read(endpoint: Endpoint, run: u32, offset: u32, capacity: u32, output: usize) -> Result<core::result::Result<u32, Error>> {
     let words = [5 | MAJOR << 8 | ((run) as usize) << 16, ((offset) as usize) << 0 | ((capacity) as usize) << 32];
     let reply = wire::call(endpoint, words, Some((output, false)))?;
