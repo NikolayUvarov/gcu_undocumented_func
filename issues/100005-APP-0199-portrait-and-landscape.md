@@ -25,4 +25,4 @@ The maintainer asked for portrait and landscape modes on the phone, switched fro
 
 ## Related
 
-- [100005-APP-0197](100005-APP-0197-wms-touch-mode.md), [100005-APP-0198](100005-APP-0198-the-screens-safe-areas.md), [100005-KRN-0382](100005-KRN-0382-a-menu-key-code.md).
+- [100005-APP-0197](100005-APP-0197-wms-touch-mode.md), [100005-APP-0198](100005-APP-0198-the-screens-safe-areas.md), [100005-KRN-0382](../issues-done/100005-KRN-0382-a-menu-key-code.done).
