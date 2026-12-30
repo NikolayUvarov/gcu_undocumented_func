@@ -47,3 +47,23 @@ On each of be51378a7 and 6744b8d42, all 47 JR510 tools tests, 14 JR510 node test
 ## Recovery
 
 Use the paired private image for this handset only. Keep the original matching image and its hash on the bench. To recover, use stock fastboot, check the enrolled serial, product frost, unlocked state and current partition a before writing the matching boot_a. Leave the card and the other boot partition intact. No private image, identity, log or photo is distributed here.
+
+## PMIC review, 2026-12-30
+
+On the release 26 and 27 bench a change from e4 to a4 did not prevent
+a cable start. The next boot read e4 again (see the logs in
+[0072](../../issues/100005-MOB-0072-poco-power-off.md)). The paired loader
+selects the charger screen. Following DRV review fa7ce12d4, the new service
+leaves 0x880 intact and still requires Power wake enabled. An unwritable
+cable mask cannot veto low-charge shutdown. The four timer bytes at 0x840,
+0x841, 0x848 and 0x849 are observations only. They do not establish which
+action wins if both timers run.
+
+If either key is down at startup, the next released key sample from
+pmic_keys prompts a fresh hardware check before arming Power alone.
+No timer or recovery action is changed. A failed prepare reply to init
+now causes a verified attempt to restore the previous PS_HOLD action.
+The service logs the result and reads back 0x85a, 0x85b and 0x880 after
+a hardware refusal or lost reply. A bus error may prevent restoration.
+Repeat both power-off routes and the recovery chord on a corresponding
+handset build before treating this as physical evidence.

@@ -11,7 +11,6 @@ const STATUS: u16 = 0x810;
 const PS_HOLD: u16 = 0x85a;
 const TRIGGER_EN: u16 = 0x880;
 const KEY_WAKE: u8 = 1 << 7;
-const CABLE_WAKE: u8 = (1 << 6) | (1 << 4);
 const POWER: u16 = 0x842;
 const ENABLE: u8 = 0x80;
 const MASK: u8 = 0x0f;
@@ -52,15 +51,15 @@ fn verified(p: &mut impl Port, addr: u16, value: u8) -> Result<(), Error> {
 }
 
 // A failed write can still have reached the device. Always try to put the original enable byte back.
-fn shutdown(p: &mut impl Port, at: u16) -> Result<(), Error> {
+fn set_action(p: &mut impl Port, at: u16, action: u8) -> Result<u8, Error> {
     let old = p.read(at)?;
     let control = p.read(at + 1)?;
     if control & ENABLE == 0 || !matches!(old & MASK, 1 | SHUTDOWN | 7 | 8) {
         return Err(Error::Failed);
     }
-    let value = (old & !MASK) | SHUTDOWN;
+    let value = (old & !MASK) | (action & MASK);
     if value == old {
-        return Ok(());
+        return Ok(old);
     }
     let off = control & !ENABLE;
     let result = (|| {
@@ -82,37 +81,53 @@ fn shutdown(p: &mut impl Port, at: u16) -> Result<(), Error> {
             let _ = verified(p, at + 1, control);
         }
     }
-    result
+    result.map(|()| old)
 }
 
-// Gen2 PON controls wake sources separately from the charger. Preserve the physical Power key.
-fn shutdown_without_cable_wake(p: &mut impl Port, at: u16) -> Result<(), Error> {
-    let old = p.read(TRIGGER_EN)?;
-    if old & KEY_WAKE == 0 {
+// The paired loader handles charger starts. Never change the wake sources.
+fn can_wake(p: &mut impl Port) -> Result<(), Error> {
+    if p.read(TRIGGER_EN)? & KEY_WAKE == 0 {
         return Err(Error::Failed);
     }
-    let value = old & !CABLE_WAKE;
-    if value == old {
-        return shutdown(p, at);
-    }
-    let result = verified(p, TRIGGER_EN, value).and_then(|()| shutdown(p, at));
-    if result.is_err() && verified(p, TRIGGER_EN, old).is_err() {
-        let _ = verified(p, TRIGGER_EN, old);
-    }
-    result
+    Ok(())
 }
 
-// The second-stage key action is independent of PS_HOLD. Leave timing, RESIN and combination controls alone.
-pub fn long_power(p: &mut impl Port) -> Result<(), Error> {
+#[derive(Debug, PartialEq, Eq)]
+pub enum KeyAction { Armed, Held }
+
+pub fn long_power(p: &mut impl Port) -> Result<KeyAction, Error> {
     check(p)?;
-    // Require the observed independent Power + Volume Down warm reset before changing Power alone.
-    if p.read(STATUS)? & 3 != 0 || p.read(0x84a)? & MASK != 1 || p.read(0x84b)? & ENABLE == 0 {
+    if p.read(STATUS)? & 3 != 0 {
+        return Ok(KeyAction::Held);
+    }
+    // Preserve the independent Power + Volume Down warm reset.
+    if p.read(0x84a)? & MASK != 1 || p.read(0x84b)? & ENABLE == 0 {
         return Err(Error::Failed);
     }
-    shutdown_without_cable_wake(p, POWER)
+    can_wake(p)?;
+    set_action(p, POWER, SHUTDOWN)?;
+    Ok(KeyAction::Armed)
 }
 
-pub fn prepare(p: &mut impl Port, badge: u16, sender: u64) -> Result<(), Error> {
+// Only a successful read by pmic_keys can schedule another attempt. Recheck the keys in long_power.
+pub fn released(badge: u16, slave: u8, address: u16, value: Result<u8, Error>) -> bool {
+    badge == jr510_pmic::BADGE_KEYS && slave == 0 && address == STATUS
+        && matches!(value, Ok(v) if v & 3 == 0)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Prepared(u8);
+
+impl Prepared {
+    pub fn restore(self, p: &mut impl Port) -> Result<(), Error> {
+        if self.0 & MASK != SHUTDOWN {
+            set_action(p, PS_HOLD, self.0)?;
+        }
+        Ok(())
+    }
+}
+
+pub fn prepare(p: &mut impl Port, badge: u16, sender: u64) -> Result<Prepared, Error> {
     if badge != jr510_pmic::BADGE_OFF || sender != 1 {
         return Err(Error::Denied);
     }
@@ -122,7 +137,8 @@ pub fn prepare(p: &mut impl Port, badge: u16, sender: u64) -> Result<(), Error> 
     for _ in 0..121 {
         let released = p.read(STATUS)? & 3 == 0;
         if up && released {
-            return shutdown_without_cable_wake(p, PS_HOLD);
+            can_wake(p)?;
+            return set_action(p, PS_HOLD, SHUTDOWN).map(Prepared);
         }
         up = released;
         p.wait(20);
