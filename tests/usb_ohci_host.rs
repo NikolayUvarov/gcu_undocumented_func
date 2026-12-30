@@ -267,6 +267,9 @@ struct Model {
     control: u32, command: u32, status: u32, enable: u32, hcca: u32, control_head: u32, control_current: u32, bulk_head: u32, bulk_current: u32,
     fm_interval: u32, fm_number: u32, periodic_start: u32, ls_threshold: u32, smm: bool,
     now: u64, reset_at: Option<u64>, done: u32, links: Vec<(u32, u32)>, started: HashSet<u32>, lose: u32, lists_off: u32, wrong: Vec<String>,
+    // A device pulled out at this time, from this port; and a controller that never ends a TD to a device that is gone, as
+    // QEMU's (211-DRV-0021).
+    pull: Option<(u64, usize)>, silent: bool,
 }
 
 impl Model {
@@ -278,7 +281,7 @@ impl Model {
         let model = Self { mem: at, len, base, ports: (0..ports).map(|_| Port::default()).collect(), nps, ppcm: ((2u32 << ports) - 1) & !3, reset_since_firmware: false, on_lists: Default::default(),
             control: OPERATIONAL | PLE | IE | 3, command: 0, status: 0, enable: 0, hcca: 0, control_head: 0, control_current: 0, bulk_head: 0, bulk_current: 0,
             fm_interval: 0x2778_2EDF, fm_number: 0, periodic_start: 0x2A2F, ls_threshold: 0x628, smm: false,
-            now: 0, reset_at: None, done: 0, links: Vec::new(), started: HashSet::new(), lose: 0, lists_off: 0, wrong: Vec::new() };
+            now: 0, reset_at: None, done: 0, links: Vec::new(), started: HashSet::new(), lose: 0, lists_off: 0, wrong: Vec::new(), pull: None, silent: false };
         (model, dev::Dma { at, len, physical: base })
     }
     fn running(&self) -> bool { self.control & HCFS == OPERATIONAL }
@@ -394,6 +397,7 @@ impl Model {
     // the control and bulk lists while they are filled.
     fn frame(&mut self) {
         self.now += 1;
+        if let Some((_, port)) = self.pull.filter(|p| p.0 <= self.now) { self.pull = None; self.unplug(port); }
         for p in &mut self.ports {
             if p.resetting > 0 { p.resetting -= 1; if p.resetting == 0 { p.prsc = true; p.enabled = p.device.is_some(); } }
         }
@@ -486,7 +490,7 @@ impl Model {
         if cbp != 0 && ((be & !0xFFF).wrapping_sub(cbp & !0xFFF) > 0x1000 || be < cbp) { self.wrong.push(format!("TD {:#X}: a buffer {:#X}..{:#X} past two pages", td, cbp, be)); }
         // A TD the driver queued is NotAccessed until the controller begins it.
         if self.started.insert(td) && word >> 28 < 0xE { self.wrong.push(format!("TD {:#X} queued with condition code {} (not NotAccessed)", td, word >> 28)); }
-        let Some(speed) = self.device_at(address).map(|d| d.speed) else { return self.error(ed, td, word, 5) };
+        let Some(speed) = self.device_at(address).map(|d| d.speed) else { return if self.silent { Step::Wait } else { self.error(ed, td, word, 5) } };
         if (speed == Speed::Low) != low { self.wrong.push(format!("ED {:#X}: speed bit {} for a {:?}-speed device", ed, low as u8, speed)); }
         if self.lose > 0 { self.lose -= 1; return self.error(ed, td, word, 1); }
         match pid {
@@ -760,6 +764,35 @@ fn a_low_speed_mouse_with_short_reports() {
     assert_eq!(bus.hc.take_reports(armed, |r| got.push(r.to_vec())), Ok(5));
     assert_eq!(got, (0..5u8).map(|k| vec![k, 1, 0xFF, 0]).collect::<Vec<_>>());
     nothing_wrong();
+}
+
+#[test]
+fn a_transfer_ends_with_its_device() {
+    // 211-DRV-0021, as the EHCI's test: a stick pulled out while a transfer waits for it.
+    for silent in [false, true] {
+        for control in [false, true] {
+            let mut bus = bus_with(1, Device::stick());
+            let index = index_of(&bus, 1);
+            let bulk_in = bus.pipe_of(index, 0x81).unwrap();
+            with(|m| { m.silent = silent; m.pull = Some((m.now + 700, 1)); });
+            let from = with(|m| m.now);
+            if control { on_port(1, |d| d.nak_control = true); }
+            let end = if control { bus.control(index, 0x80, 6, 0x0100, 0, 18).unwrap_err() } else { bus.bulk(index, bulk_in, true, 2048).unwrap_err() };
+            let took = with(|m| m.now) - from;
+            assert!((700..760).contains(&took), "{took} ms, silent {silent}, control {control}");
+            assert!(end == classes::GONE || !silent && end == 4, "{end}"); // whichever is seen first
+            if control { bus.scan(); } // a bulk transfer's end has the port asked at once
+            assert!(said("DEVICE 1 GONE") && bus.pipe_of(index, 0x81).is_none());
+            with(|m| m.silent = false);
+            plug(1, Device::stick());
+            bus.scan();
+            let index = index_of(&bus, 1);
+            let pipe = bus.pipe_of(index, 0x81).unwrap();
+            on_port(1, |d| d.bulk_in.extend(std::iter::repeat(9u8).take(640)));
+            assert_eq!(bus.bulk(index, pipe, true, 640), Ok(640));
+            nothing_wrong();
+        }
+    }
 }
 
 #[test]

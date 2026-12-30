@@ -24,7 +24,7 @@ mod spill;
 mod words;
 mod xhci;
 
-use classes::{speed_name, Iface, CLASS_HUB, MAX_INTERFACES, SERVED};
+use classes::{speed_name, Iface, CLASS_HUB, GONE, MAX_INTERFACES, SERVED};
 use mind::abi::{BootInfo, SLOT_DEV0, SLOT_MEM, ERR_TIMEOUT};
 use mind::dev::{Dma, Mmio};
 use mind::idl::{usb, wire};
@@ -91,6 +91,9 @@ const MAX_PENDING: usize = 8;
 const BULK_SPIN_NS: u64 = if cfg!(feature = "defer-every-bulk") { 0 } else { 2_000_000 };
 // A transfer with no completion for this long is stopped and answered as timed out, as `transfer` waits.
 const BULK_TIMEOUT_MS: u64 = 30_000;
+
+// What a client is answered for a transfer's completion code: no answer in time, its device gone (211-DRV-0021), an error.
+fn refused(code: u32) -> Error { match code { 0 => Error::Other(ERR_TIMEOUT), GONE => Error::NotFound, _ => Error::Invalid } }
 
 const XHCI_MAX: usize = 1 + mind::usb::XHCI.len();
 const EHCI_MAX: usize = mind::usb::EHCI.len();
@@ -798,7 +801,7 @@ impl Host {
         if length as usize > CONTROL_MAX { return Err(Error::Invalid); }
         let input = request_type & 0x80 != 0;
         if !input { let data: [u8; CONTROL_MAX] = { let mut d = [0; CONTROL_MAX]; d[..length as usize].copy_from_slice(&self.buffer(badge)?[..length as usize]); d }; self.root(c)?.small(length as usize).copy_from_slice(&data[..length as usize]); }
-        let got = self.root(c)?.control(device, request_type, request, value, index, length).map_err(|code| if code == 0 { Error::Other(ERR_TIMEOUT) } else { Error::Invalid })?;
+        let got = self.root(c)?.control(device, request_type, request, value, index, length).map_err(refused)?;
         if input { let mut data = [0u8; CONTROL_MAX]; data[..got].copy_from_slice(self.root(c)?.small(got)); self.buffer(badge)?[..got].copy_from_slice(&data[..got]); }
         Ok(got as u16)
     }
@@ -1021,7 +1024,7 @@ impl Host {
         let buffer = buffers.get_mut(badge as usize).and_then(Option::as_mut).ok_or(Error::NotFound)?.as_mut_slice();
         let input = request_type & 0x80 != 0;
         if !input { bus.hc.small(length as usize).copy_from_slice(&buffer[..length as usize]); }
-        let got = bus.control(device, request_type, request, value, index, length).map_err(|code| if code == 0 { Error::Other(ERR_TIMEOUT) } else { Error::Invalid })?;
+        let got = bus.control(device, request_type, request, value, index, length).map_err(refused)?;
         if input { buffer[..got].copy_from_slice(bus.hc.small(got)); }
         Ok(got as u16)
     }
@@ -1037,11 +1040,10 @@ impl Host {
         let qh = bus.pipe_of(index, address).ok_or(Error::Invalid)?;
         if bus.hc.polled(qh) { return Err(Error::Invalid); } // `isochronous` gives its transfers
         if !endpoint.is_in() { bus.hc.data(length).copy_from_slice(&buffer[offset..offset + length]); }
-        match bus.hc.bulk(qh, endpoint.is_in(), length) {
+        match bus.bulk(index, qh, endpoint.is_in(), length) {
             Ok(got) => { if endpoint.is_in() { buffer[offset..offset + got].copy_from_slice(bus.hc.data(got)); } Ok(got as u32) }
             Err(STALL) => { let _ = bus.control(index, 0x02, 1, 0, address as u16, 0); Err(Error::Invalid) } // CLEAR_FEATURE ENDPOINT_HALT
-            Err(0) => Err(Error::Other(ERR_TIMEOUT)),
-            Err(_) => Err(Error::Invalid),
+            Err(code) => Err(refused(code)),
         }
     }
 
@@ -1093,7 +1095,6 @@ impl Host {
             mind::println!("[USB] {}SLOT {} INTERFACE {} SETTING {}: REFUSED: THIS CONTROLLER TAKES NO STREAM (IT STOPPED WITH AN ERROR WHILE IT STREAMED)", Tag(root.xhci.number), device.slot, info.number, alternate);
             return Err(Error::Invalid);
         }
-        let refused = |code: u32| if code == 0 { Error::Other(ERR_TIMEOUT) } else { Error::Invalid };
         match close::order(root.xhci.streams_of(device.slot, Some(info.number)) != 0, streams.iter().any(EndpointInfo::is_isochronous)) {
             close::Order::RequestFirst => root.close_streams(index, info.number, alternate).map_err(refused)?,
             order => {
@@ -1132,7 +1133,7 @@ impl Host {
             let why = if bus.streams.iter().all(Option::is_some) { Some("TWO STREAMS RUN ON THIS CONTROLLER") } else if info.speed != 3 { Some("NOT A HIGH-SPEED DEVICE (SPLIT ISOCHRONOUS IS NOT DONE)") } else { None };
             if let Some(why) = why { mind::println!("[USB] EHCI {} DEVICE {} ENDPOINT {:02X}: NO STREAM: {}", b, address, e.address, why); return Err(Error::Invalid); }
         }
-        bus.control(index, 0x01, 11, alternate as u16, info.number as u16, 0).map_err(|code| if code == 0 { Error::Other(ERR_TIMEOUT) } else { Error::Invalid })?;
+        bus.control(index, 0x01, 11, alternate as u16, info.number as u16, 0).map_err(refused)?;
         if let Some(e) = stream {
             match bus.hc.start_iso(address, e.address & 0xF, e.packet, e.interval) {
                 Ok(frames) => {
@@ -1163,7 +1164,7 @@ impl Host {
         let buffer = buffers.get_mut(badge as usize).and_then(Option::as_mut).ok_or(Error::NotFound)?.as_mut_slice();
         let input = request_type & 0x80 != 0;
         if !input { bus.hc.small(length as usize).copy_from_slice(&buffer[..length as usize]); }
-        let got = bus.control(device, request_type, request, value, index, length).map_err(|code| if code == 0 { Error::Other(ERR_TIMEOUT) } else { Error::Invalid })?;
+        let got = bus.control(device, request_type, request, value, index, length).map_err(refused)?;
         if input { buffer[..got].copy_from_slice(bus.hc.small(got)); }
         Ok(got as u16)
     }
@@ -1179,11 +1180,10 @@ impl Host {
         let ed = bus.pipe_of(index, address).ok_or(Error::Invalid)?;
         if bus.hc.armed(ed).is_some() { return Err(Error::Invalid); } // `reports` polls it
         if !endpoint.is_in() { bus.hc.data(length).copy_from_slice(&buffer[offset..offset + length]); }
-        match bus.hc.bulk(ed, endpoint.is_in(), length) {
+        match bus.bulk(index, ed, endpoint.is_in(), length) {
             Ok(got) => { if endpoint.is_in() { buffer[offset..offset + got].copy_from_slice(bus.hc.data(got)); } Ok(got as u32) }
             Err(STALL) => { let _ = bus.control(index, 0x02, 1, 0, address as u16, 0); Err(Error::Invalid) } // CLEAR_FEATURE ENDPOINT_HALT
-            Err(0) => Err(Error::Other(ERR_TIMEOUT)),
-            Err(_) => Err(Error::Invalid),
+            Err(code) => Err(refused(code)),
         }
     }
 
@@ -1226,7 +1226,7 @@ impl Host {
             mind::println!("[USB] OHCI {} DEVICE {} INTERFACE {} SETTING {}: NO STREAM: OHCI KEEPS NO ISOCHRONOUS STREAM", o, bus.address_of(index), info.number, alternate);
             return Err(Error::Invalid);
         }
-        bus.control(index, 0x01, 11, alternate as u16, info.number as u16, 0).map_err(|code| if code == 0 { Error::Other(ERR_TIMEOUT) } else { Error::Invalid })?;
+        bus.control(index, 0x01, 11, alternate as u16, info.number as u16, 0).map_err(refused)?;
         (info.endpoints, info.count) = (endpoints, count);
         info.encode(buffers.get_mut(badge as usize).and_then(Option::as_mut).ok_or(Error::NotFound)?.as_mut_slice());
         Ok(())
@@ -1243,7 +1243,7 @@ impl Host {
         let buffer = buffers.get_mut(badge as usize).and_then(Option::as_mut).ok_or(Error::NotFound)?.as_mut_slice();
         let input = request_type & 0x80 != 0;
         if !input { bus.hc.small(length as usize).copy_from_slice(&buffer[..length as usize]); }
-        let got = bus.control(device, request_type, request, value, index, length).map_err(|code| if code == 0 { Error::Other(ERR_TIMEOUT) } else { Error::Invalid })?;
+        let got = bus.control(device, request_type, request, value, index, length).map_err(refused)?;
         if input { buffer[..got].copy_from_slice(bus.hc.small(got)); }
         Ok(got as u16)
     }
@@ -1261,8 +1261,7 @@ impl Host {
         match bus.hc.bulk(p, endpoint.is_in(), length) {
             Ok(got) => { if endpoint.is_in() { buffer[offset..offset + got].copy_from_slice(bus.hc.data(got)); } Ok(got as u32) }
             Err(dwc2::STALL) => { let _ = bus.control(index, 0x02, 1, 0, address as u16, 0); Err(Error::Invalid) } // CLEAR_FEATURE ENDPOINT_HALT
-            Err(0) => Err(Error::Other(ERR_TIMEOUT)),
-            Err(_) => Err(Error::Invalid),
+            Err(code) => Err(refused(code)),
         }
     }
 
@@ -1304,7 +1303,7 @@ impl Host {
             mind::println!("[USB] DWC2 DEVICE {} INTERFACE {} SETTING {}: NO STREAM: THE DWC2 DRIVER KEEPS NO ISOCHRONOUS STREAM", bus.address_of(index), info.number, alternate);
             return Err(Error::Invalid);
         }
-        bus.control(index, 0x01, 11, alternate as u16, info.number as u16, 0).map_err(|code| if code == 0 { Error::Other(ERR_TIMEOUT) } else { Error::Invalid })?;
+        bus.control(index, 0x01, 11, alternate as u16, info.number as u16, 0).map_err(refused)?;
         (info.endpoints, info.count) = (endpoints, count);
         info.encode(buffers.get_mut(badge as usize).and_then(Option::as_mut).ok_or(Error::NotFound)?.as_mut_slice());
         Ok(())

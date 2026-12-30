@@ -10,6 +10,10 @@ pub const SERVED: [u8; 4] = [1, 3, 8, 0x0E]; // audio, HID, mass storage, video:
 #[derive(Clone, Copy, Default)]
 pub struct Iface { pub info: Interface, pub owner: u16 }
 
+/// The code of a transfer that ended because nothing is connected to its device's root port any more (211-DRV-0021); 0 is
+/// no answer in time, any other the controller's, as xHCI names it.
+pub const GONE: u32 = 256;
+
 pub fn speed_name(speed: u8) -> &'static str { match speed { 1 => "FULL", 2 => "LOW", 3 => "HIGH", 4 => "SUPER", _ => "?" } }
 
 /// Descriptors written before the register write that hands them to a controller, and a controller's writes seen

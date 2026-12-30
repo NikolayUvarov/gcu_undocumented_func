@@ -50,6 +50,8 @@ def main():
         store_partition_check(args, work)
         gpt_log_check(args, work)
         slots_check(args, work)
+        if args.arch == "x86_64":
+            gone_on_ehci_check(args, work)
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
@@ -374,6 +376,43 @@ def slots_check(args, work):
         log.write_text(vm.log)
     print(f"PASS ({args.arch}): the image packed with slots boots from slot A; the update zone is slot B; the updater reads "
           "the running version from the release channel kept in slot A; its applications run from slot A; files reads slot A's kernel whole", flush=True)
+
+
+def gone_on_ehci_check(args, work):
+    """211-DRV-0021: the boot stick unplugged from an EHCI controller, whose QEMU model never ends a transfer to a device that
+    is gone: usb_host ends it itself and removes the device at once, so a program on the stick is refused as soon as on xHCI
+    (`unplugged`), not after 40 s; the stick plugged in again is read as before."""
+    stick = work / "stick-on-ehci.img"
+    shutil.copyfile(args.image, stick)
+    path = qemu_path(stick, args.qemu)
+    vm = VM(args, path, raw=True, snapshot=False, drive=",if=none,id=usbdisk", extra=(
+        "-device", "usb-ehci,id=ehci", "-device", "usb-storage,drive=usbdisk,bus=ehci.0,bootindex=1,id=usbstick"))
+    try:
+        require(vm.command("dmesg -s vfs_server", raw=True), "[VFS] MOUNTED FAT16 FROM USB")
+        assert vm.hmp("device_del usbstick").strip() == ""
+        # Under the 30 s one transfer waited before; each client whose request stands before the shell's costs CLAIM_WAIT.
+        started = time.monotonic()
+        require(vm.command("run memmap", timeout=25), "CANNOT READ THE PROGRAM")
+        took = time.monotonic() - started
+        host = vm.service_logs("usb_host", "DEVICE 1 GONE").replace("\r", "")
+        assert re.search(r"\[USB\] EHCI 0 PORT \d+: DISCONNECTED .*\n\[USB\] EHCI 0 DEVICE 1 GONE\n", host), host[-2000:]
+        # Not removed at once, the stick was claimed again and passed for one that is back: 10 s more.
+        vfs = vm.service_logs("vfs_server", "DRIVE DOES NOT ANSWER")
+        assert "ANSWERED NOT FOUND" not in vfs, vfs[-1500:]
+        for command in (f"drive_add 0 if=none,id=usbagain,format=raw,file={path}", "device_add usb-storage,drive=usbagain,bus=ehci.0,id=again"):
+            answer = vm.hmp(command)
+            assert answer.strip() in ("", "OK"), (command, answer)
+        for _ in range(40):  # vfs_server asks the drive again after its quiet time
+            time.sleep(2)
+            if "NAME=memmap" in vm.command("run memmap &"):
+                break
+        else:
+            raise AssertionError("memmap does not start after the stick is plugged in again")
+        require(vm.service_logs("vfs_server", "DRIVE ANSWERS AGAIN"), "DRIVE ANSWERS AGAIN WITH THE SAME MEDIUM")
+    finally:
+        vm.close()
+        (Path(tempfile.gettempdir()) / "mind-core-usb-ehci-gone.log").write_text(vm.log)
+    print(f"PASS ({args.arch}): the boot stick unplugged from an EHCI controller: run memmap refused in {took:.1f} s; plugged in again, it runs (211-DRV-0021)", flush=True)
 
 
 def saved_line(vm, name, text):

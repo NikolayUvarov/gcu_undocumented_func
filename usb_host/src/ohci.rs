@@ -5,7 +5,7 @@
 // and full-speed hubs behind them. Written from the OpenHCI specification 1.0a; tests/usb_ohci_host.rs runs this file
 // against a model of the controller.
 use alloc::vec::Vec;
-use crate::classes::barrier;
+use crate::classes::{barrier, GONE};
 use crate::revive;
 use crate::xhci::wait_for;
 use crate::{speed_name, Iface, CLASS_HUB, MAX_INTERFACES, SERVED};
@@ -88,6 +88,8 @@ pub struct Ohci {
     eds: u64, kinds: [Kind; MAX_EDS], tails: [usize; MAX_EDS], tds: [u64; MAX_TDS / 64], freed: [u16; MAX_TDS],
     control: usize, bulk: usize, chain: usize,
     interrupts: [Option<Interrupt>; MAX_INTERRUPTS], pub last: u32, pub stopped: bool,
+    // The root port of the device whose transfer is waited for (0: not looked at), so that the wait ends with it.
+    root: usize,
 }
 
 impl Ohci {
@@ -99,7 +101,7 @@ impl Ohci {
         if dma.physical(from + DMA_BYTES - 1) >> 32 != 0 { return Err("DMA AREA ABOVE 4 GIB"); }
         let revision = mmio.read32(at + REVISION);
         let mut hc = Self { mmio, at, dma, from, ports: 0, revision, eds: 0, kinds: [Kind::Control; MAX_EDS], tails: [0; MAX_EDS], tds: [0; MAX_TDS / 64],
-            freed: [0; MAX_TDS], control: 0, bulk: 0, chain: 0, interrupts: [const { None }; MAX_INTERRUPTS], last: 0, stopped: false };
+            freed: [0; MAX_TDS], control: 0, bulk: 0, chain: 0, interrupts: [const { None }; MAX_INTERRUPTS], last: 0, stopped: false, root: 0 };
         if revision & 0xFF != 0x10 { return Err("NO OHCI 1.0 THERE (ITS REVISION REGISTER)"); }
         // An SMM driver gives the controller up when asked (5.1.1.3.3); a firmware driver's state goes with the reset.
         if hc.reg(CONTROL) & IR != 0 {
@@ -254,6 +256,10 @@ impl Ohci {
         self.eds &= !(1 << ed);
     }
 
+    // Whether nothing is connected any more to the root port of the device waited for. A controller retires a TD to a
+    // device that is gone by itself after three tries (OHCI 1.0a, 4.3.3: no response); QEMU's leaves it.
+    fn unplugged(&self) -> bool { self.root != 0 && !self.connected(self.root) }
+
     // Where the ED's head is among `tds`: how many of them the controller has retired.
     fn retired(&self, ed: usize, tds: &[usize]) -> usize {
         let head = self.rd(ed_at(ed) + 8) & !0xF;
@@ -261,20 +267,20 @@ impl Ohci {
     }
 
     // Puts `parts` on `ed`, tells the controller its list (CLF or BLF) has them, and waits until it retired them all or
-    // halted the ED at one; Ok(bytes the TDs `data` flags did not move), Err(code as xHCI names it; 0: no answer).
+    // halted the ED at one; Ok(bytes the TDs `data` flags did not move), Err(code as xHCI names it; 0: no answer; GONE).
     fn run(&mut self, ed: usize, parts: &[(u32, usize, usize)], data: &[bool], filled: u32, attempts: usize) -> Result<u32, u32> {
         let Some(tds) = self.queue(ed, parts) else { return Err(0) };
         let tds = &tds[..parts.len()];
         self.set(COMMAND, filled);
         let (at, tail) = (ed_at(ed), self.phys(td_at(self.tails[ed])));
-        let done = wait_for(attempts, || { let head = self.rd(at + 8); head & HALTED != 0 || head & !0xF == tail });
+        let done = wait_for(attempts, || { let head = self.rd(at + 8); head & HALTED != 0 || head & !0xF == tail || self.unplugged() });
         barrier();
         let head = self.rd(at + 8);
         let retired = self.retired(ed, tds);
         let code = if !done { Some(0) } else if head & HALTED != 0 {
             // The TD that halted it is the last retired: its condition code says why.
             Some(retired.checked_sub(1).map_or(4, |k| code_of(self.rd(td_at(tds[k])) >> 28)))
-        } else { None };
+        } else if head & !0xF != tail { Some(GONE) } else { None };
         self.last = code.unwrap_or(1);
         let mut residue = 0;
         for (&td, _) in tds.iter().zip(data).filter(|(_, &d)| d) {
@@ -282,8 +288,8 @@ impl Ohci {
             if cbp != 0 { residue += end + 1 - cbp; }
         }
         match code {
-            // No answer in time: the ED skipped for a frame and emptied; its toggle is the one the TD it was at holds.
-            Some(0) => {
+            // No answer, in time or ever: the ED skipped for a frame and emptied; its toggle is the one the TD it was at holds.
+            Some(0 | GONE) => {
                 let word = self.rd(at); self.wr(at, word | SKIP);
                 self.next_frame();
                 let head = self.rd(at + 8);
@@ -513,8 +519,28 @@ impl Bus {
 
     pub fn control(&mut self, index: usize, request_type: u8, request: u8, value: u16, windex: u16, length: u16) -> Result<usize, u32> {
         let Some(device) = self.devices[index] else { return Err(0) };
+        self.hc.root = device.root as usize;
         let result = self.hc.control(device.ep0, request_type, request, value, windex, length);
-        if let Err(code) = result { mind::println!("[USB] OHCI {} DEVICE {} REQUEST {:02X} {:02X} {:04X}: COMPLETION {}", self.name, device.address, request_type, request, value, code); }
+        self.hc.root = 0;
+        if let Some(code) = result.err().filter(|&code| code != GONE) { mind::println!("[USB] OHCI {} DEVICE {} REQUEST {:02X} {:02X} {:04X}: COMPLETION {}", self.name, device.address, request_type, request, value, code); }
+        result
+    }
+
+    /// A bulk transfer on pipe `ed` of device `index` (the controller's `bulk`), given up once its root port is empty. After
+    /// any end but a stall the device's port is asked at once: claimed again before the next look at the ports, a device
+    /// that is gone would pass for one that only missed a transfer (211-DRV-0021).
+    pub fn bulk(&mut self, index: usize, ed: usize, input: bool, length: usize) -> Result<usize, u32> {
+        self.hc.root = self.devices[index].map_or(0, |d| d.root as usize);
+        let result = self.hc.bulk(ed, input, length);
+        self.hc.root = 0;
+        if result.is_err_and(|code| code != STALL) {
+            let mut at = index;
+            while let Some((hub, port)) = self.devices[at].and_then(|d| d.parent) {
+                if let Some(d) = self.devices[hub].as_mut() { d.pending |= 1 << port; }
+                at = hub;
+            }
+            self.scan();
+        }
         result
     }
 

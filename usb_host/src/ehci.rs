@@ -9,7 +9,7 @@
 // SoCs' OHCI, ohci.rs, which takes the tail of this controller's DMA region). tests/usb_ehci_host.rs runs this file
 // against a model of the controller.
 use alloc::vec::Vec;
-use crate::classes::barrier;
+use crate::classes::{barrier, GONE};
 use crate::iso_ring::{Descriptors, Ring};
 use crate::revive;
 use crate::spill::Spill;
@@ -208,7 +208,8 @@ pub enum Root { High, Full, Low, Nothing }
 pub struct Ehci {
     mmio: Mmio, dma: Dma, op: usize, pub ports: usize, high: u32, pub companions: u8, pub per_companion: u8,
     qhs: u64, tds: [u64; MAX_TDS / 64], head: usize, chain: usize,
-    interrupts: [Option<Interrupt>; MAX_INTERRUPTS], pub last: u32, iso: [Option<Iso>; STREAMS], iso_end: usize,
+    // `root`: the root port of the device whose transfer is waited for (0: not looked at), so that the wait ends with it.
+    interrupts: [Option<Interrupt>; MAX_INTERRUPTS], pub last: u32, root: usize, iso: [Option<Iso>; STREAMS], iso_end: usize,
     polled: [Option<Polled>; MAX_POLLED],
 }
 
@@ -241,7 +242,7 @@ impl Ehci {
         dma.zero(0, LONG_AREA + LONG_SLOTS * RING * LONG);
         let (companions, per_companion) = ((hcs >> 12 & 0xF) as u8, (hcs >> 8 & 0xF) as u8);
         let mut ehci = Self { mmio, dma, op, ports: (hcs & 0xF) as usize, high: (base >> 32) as u32, companions, per_companion, qhs: 0, tds: [0; MAX_TDS / 64], head: 0, chain: 0,
-            interrupts: [const { None }; MAX_INTERRUPTS], last: 0, iso: [const { None }; STREAMS], iso_end: DMA_BYTES, polled: [const { None }; MAX_POLLED] };
+            interrupts: [const { None }; MAX_INTERRUPTS], last: 0, root: 0, iso: [const { None }; STREAMS], iso_end: DMA_BYTES, polled: [const { None }; MAX_POLLED] };
         // The asynchronous list's head (H, halted, linked to itself) and the periodic chain's head every frame names.
         ehci.head = ehci.qh_alloc().ok_or("NO QUEUE HEAD")?; ehci.chain = ehci.qh_alloc().ok_or("NO QUEUE HEAD")?;
         let (head, chain) = (qh_at(ehci.head), qh_at(ehci.chain));
@@ -388,8 +389,12 @@ impl Ehci {
         mmio.write32(op + 4, 1 << 5);
     }
 
+    // Whether nothing is connected any more to the root port of the device waited for. A controller ends a transfer to a
+    // device that is gone by itself after three tries (EHCI 1.0, 3.5.3: CERR); QEMU's does not.
+    fn unplugged(&self) -> bool { self.root != 0 && !self.connected(self.root) }
+
     // Starts descriptors `tds` (linked, the first at index 0) on idle queue head `qh` and waits for all of them, or a
-    // halt; Ok(bytes not moved by the data descriptors in `data`), Err(code as xHCI names it; 0: no answer).
+    // halt; Ok(bytes not moved by the data descriptors in `data`), Err(code as xHCI names it; 0: no answer; GONE).
     fn run(&mut self, qh: usize, tds: &[usize], data: &[usize], attempts: usize) -> Result<u32, u32> {
         let at = qh_at(qh);
         let toggle = self.dma.read32(at + 24) & TOGGLE; // bulk endpoints keep their data toggle in the queue head
@@ -401,9 +406,10 @@ impl Ehci {
         let done = wait_for(attempts, || {
             self.pump_polled(); // a camera's transfers do not wait for this one
             if let Some(&td) = tds.iter().find(|&&td| self.token(td) & HALTED != 0) { halted = self.token(td); return true; }
-            tds.iter().all(|&td| self.token(td) & ACTIVE == 0)
+            tds.iter().all(|&td| self.token(td) & ACTIVE == 0) || self.unplugged()
         });
-        let code = if !done { Some(0) } else if halted == 0 { None } else { Some(code_of(halted)) };
+        let ended = tds.iter().all(|&td| self.token(td) & ACTIVE == 0);
+        let code = if halted != 0 { Some(code_of(halted)) } else if ended { None } else if done { Some(GONE) } else { Some(0) };
         self.last = code.unwrap_or(1);
         let residue = data.iter().map(|&td| (self.token(td) >> 16) & 0x7FFF).sum();
         if let Some(code) = code { self.reset(qh, tds, (code == STALL).then_some(0)); }
@@ -802,8 +808,10 @@ impl Bus {
 
     pub fn control(&mut self, index: usize, request_type: u8, request: u8, value: u16, windex: u16, length: u16) -> Result<usize, u32> {
         let Some(device) = self.devices[index] else { return Err(0) };
+        self.hc.root = device.root as usize;
         let result = self.hc.control(device.ep0, request_type, request, value, windex, length);
-        if let Err(code) = result { mind::println!("[USB] EHCI {} DEVICE {} REQUEST {:02X} {:02X} {:04X}: COMPLETION {}", self.name, device.address, request_type, request, value, code); return result; }
+        self.hc.root = 0;
+        if let Some(code) = result.err().filter(|&code| code != GONE) { mind::println!("[USB] EHCI {} DEVICE {} REQUEST {:02X} {:02X} {:04X}: COMPLETION {}", self.name, device.address, request_type, request, value, code); return result; }
         // The device's data toggles begin again with these two (USB 2.0, 9.4.5 and 9.4.10): the host's with them.
         match (request_type, request, value) {
             (0x02, 1, 0) => if let Some(qh) = self.pipe_of(index, windex as u8) { self.hc.rewind(qh); },
@@ -811,6 +819,24 @@ impl Bus {
                 for e in iface.info.endpoints() { if let Some(qh) = self.pipe_of(index, e.address) { self.hc.rewind(qh); } }
             },
             _ => {}
+        }
+        result
+    }
+
+    /// A bulk transfer on pipe `qh` of device `index` (the controller's `bulk`), given up once its root port is empty. After
+    /// any end but a stall the device's port is asked at once: claimed again before the next look at the ports, a device
+    /// that is gone would pass for one that only missed a transfer (211-DRV-0021).
+    pub fn bulk(&mut self, index: usize, qh: usize, input: bool, length: usize) -> Result<usize, u32> {
+        self.hc.root = self.devices[index].map_or(0, |d| d.root as usize);
+        let result = self.hc.bulk(qh, input, length);
+        self.hc.root = 0;
+        if result.is_err_and(|code| code != STALL) {
+            let mut at = index;
+            while let Some((hub, port)) = self.devices[at].and_then(|d| d.parent) {
+                if let Some(d) = self.devices[hub].as_mut() { d.pending |= 1 << port; }
+                at = hub;
+            }
+            self.scan();
         }
         result
     }
