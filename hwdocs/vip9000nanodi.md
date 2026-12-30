@@ -69,6 +69,24 @@ Formats from vipcore (`memory/vip_drv_mmu.c`, `vip_drv_hardware.c`, `vip_drv_deb
 - **A refused access** raises bit 30 of the acknowledge register; +0x384 says why, four bits a unit (1 no table, 2 no page, 3 a write to a page only read; vipcore's names), +0x380 where. Seen: 2 for a read and for a write of an absent page, 3 for a write to a read-only page, each with the first address of the region the job named. Nothing was written. The soft reset takes the core out of it.
 - **Cost:** about 8 µs a job (median 29–30 µs from submit to event in four runs, against 21–22 µs in four of the five runs without it and 46 µs in one).
 
+## Layers of 64×64 (2026-12-30, image AD, rings `518ed5b9…` and `3ba93710…`; 178-DRV-0155)
+
+Seven jobs of up to 64 channels a side and up to 75 million multiplications, uint8, planar, as Mesa's encoder lays them out (one superblock, tiles of up to 64×4), each exact at every output in four checks of five runs. The firmware's clocks, the pool uncached for the CPU, nothing else using the NPU.
+
+| Job | Bytes in, out | Submit to event, least |
+|---|---|---|
+| 3×3 same, 32→64, relu | 131072, 262144 | 480 µs |
+| 1×1, 64→64 | 262144, 262144 | 290 µs |
+| depthwise 3×3 same, 64 | 262144, 262144 | 377 µs |
+| 3×3 stride 2 as Mesa lowers it: 2×2 valid, 64→64 on 33×33 | 69696, 65536 | 145 µs |
+| 5×5 same, 16→32 | 65536, 131072 | 344 µs |
+| 3×3 valid, 3→64 | 12288, 246016 | 271 µs |
+| depthwise 3×3 then 1×1, 64→64, one submit | 262144, 262144 and again | 647 µs |
+
+- The most was 157 multiplications a nanosecond (the first job). The hwdb row's 8 cores of 64 MADs make 512 a clock at most; the NPU's clock was not read in this run.
+- Two jobs in one submit took 20 µs less than the two alone.
+- A coefficient stream of 19776 bytes was read whole.
+
 ## The NN descriptor as this core reads it (Mesa's `etna_nn_params`, 34 words)
 
 | Field | What this core does | Evidence |
