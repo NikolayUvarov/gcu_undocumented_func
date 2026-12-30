@@ -1,6 +1,6 @@
 # An SD card's status after a write: what Linux and U-Boot check
 
-Read on 2026-12-30 by STO, for [100005-STO-0066](../issues/100005-STO-0066-a-mount-says-where-it-found-damage.md) (records lost from the store on a POCO C40's microSD). Read from the sources below. Nothing was run on a card.
+Read on 2026-12-30 by STO, for [100005-STO-0066](../issues-done/100005-STO-0066-a-mount-says-where-it-found-damage.done) (records lost from the store on a POCO C40's microSD). Read from the sources below. Nothing was run on a card.
 
 ## Why it matters
 

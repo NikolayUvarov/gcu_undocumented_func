@@ -351,6 +351,7 @@ Evidence: `tests/blockstore_host.rs`.
 - **A release let go and the next put in its room, near the medium's end** (100005-STO-0066), on a device that keeps a sector whole or not at all:
   - stopped at each of 38 writes and flushes with 0, 1, 2, 16 or 32 sectors of the interrupted write on the medium (190 stops): one record not whole at most, no damaged sector, every acknowledged pin whole;
   - each of its 18 writes lost after 0, 1, 2, 14, 31 or 32 sectors though the device answered that it was done (108 cases): the next mount finds one place at most, a record not whole or sectors of no record. A lost block of the new release leaves its pin acknowledged and named as lacking that block, in 3 cases with no place at all; only a lost root refuses the pin, which reads it. The same bytes put again make the release whole.
+- **60 updates one after another on a fragmented medium**, in the updater's order and with its trees (100005-STO-0066): two thirds of 40 files new each time, up to 89 blank runs between records, 24 to 30 collections. Every mount found no damage and every pinned release read back byte for byte, also with room for 8 runs only. With 20 updates cut at a write, one record not whole at most.
 
 These are host tests of the logic on a simulated medium.
 

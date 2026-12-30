@@ -173,7 +173,7 @@ The cause of the earlier record loss remains unknown.
 ## A reuse near the medium's end on a fixture, 2026-12-30 (STO)
 
 `tests/blockstore_host.rs` for
-[100005-STO-0066](../../issues/100005-STO-0066-a-mount-says-where-it-found-damage.md),
+[100005-STO-0066](../../issues-done/100005-STO-0066-a-mount-says-where-it-found-damage.done),
 on a memory medium of 210 sectors that keeps a sector whole or not at
 all. Two releases of 40,000 bytes are pinned, the first is let go, and
 a third takes the room a collection makes.
