@@ -121,14 +121,15 @@ const HOLDS: [&str; BOOT_IMAGES] = [
     "the POCO C40's ssi1 page and GPIO block page (U-Boot opened ssi1's clocks and pins); data/firmware/novatek/ read-only; input; polled",
     "the flow of program unred (its lines and a proxy-only line's loopback listening grant); a TLS client with the right to the device certificate when tls runs; a read-only scope of data/unred/",
     "the flow of program msgd (its listening grant); a TLS client with the right to the device certificate; the parser; a read-only scope of data/msgd/; its private directory in SLOT_OWN",
-    "with npu-job only: the A733 NPU's page after init powered, reset and clocked it; its line, SPI 65; a 64 KiB pool below 4 GiB; its own endpoint for npu.wit",
+    "with npu-job only: the A733 NPU's page after init powered, reset and clocked it; its line, SPI 65; a 104 KiB pool below 4 GiB, its page tables in it; its own endpoint for npu.wit",
     "its wlanfm 1.1 endpoint, for wlan; the A733's SDC1 registers (its radio, after init read its rails and set its clock, pins and WLAN_REG_ON); a read-only scope of data/firmware/aic8800d80; a client of sunxi_i2c#1 for the AXP8191's three rail registers, read only; polled",
     "screen; process control; input; the serial line"];
 const CLIENT: u8 = CAP_WRITE | CAP_GRANT;
 // Whether the A733's R_PPU gate was off before init powered the NPU, to put it back so at the stop (178-KRN-0341).
 static NPU_R_PPU_OFF: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
-// a733_npu's pool: commands, descriptor, coefficients, input and output regions, a guard (178-DRV-0154).
-const A733_NPU_POOL_BYTES: usize = 0x10000;
+// a733_npu's pool: commands, descriptor, coefficients, input and output regions, a guard; then 40 KiB for the NPU's page
+// tables, which give the core the first 64 KiB alone (178-DRV-0154).
+const A733_NPU_POOL_BYTES: usize = 0x1a000;
 // DMA buffer sizes of the drivers; the regions are minted once and survive driver restarts.
 const SERVICE_QUOTA: u16 = 256; // tasks and endpoints init keeps for the services and their restarts (issue 171)
 const AHCI_DMA_BYTES: usize = 128 * 1024; // commands, FIS and a 64 KiB data buffer
@@ -2397,9 +2398,9 @@ impl Init {
                 self.lend(&mut grants, SLOT_PARSE, "parse")?;
             }
             // The A733's NPU (178-KRN-0341 part B, for 178-DRV-0154's service), only with link.conf's `npu-job`: init powers,
-            // resets and clocks it by a733_npu's checked list, then lends its page, its line (SPI 65, 205-KRN-0398) and a 64 KiB
+            // resets and clocks it by a733_npu's checked list, then lends its page, its line (SPI 65, 205-KRN-0398) and a 104 KiB
             // pool below 4 GiB (uncached: the tree has no dma-coherent), and keeps its endpoint for idl/npu.wit. A grant that
-            // fails stops the NPU again. Its MMU stays off, so a733_npu is in the TCB for memory (the A733 profile).
+            // fails stops the NPU again. a733_npu writes the NPU's page tables and holds its registers, so it is in the TCB for memory.
             "a733_npu" => {
                 let b = self.nodes.a733_npu.filter(|_| self.link_word("npu-job")).ok_or(Error::NotFound)?;
                 if self.npu_power(true).is_err() { return Err(Error::NotFound); }

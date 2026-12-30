@@ -2,6 +2,7 @@
 //! wait, read, and the errors, including a run reset at its deadline.
 #![allow(dead_code)]
 mod fe { include!("../a733_npu/src/fe.rs"); }
+mod mmu { include!("../a733_npu/src/mmu.rs"); }
 mod job { include!("../a733_npu/src/job.rs"); }
 mod first { include!("../a733_npu/src/first.rs"); }
 mod serve { include!("../a733_npu/src/serve.rs"); }
@@ -27,9 +28,9 @@ fn image(s: &first::Shape) -> Vec<u8> { (0..(s.side * s.side * s.in_ch) as usize
 
 #[test]
 fn a_client_loads_runs_waits_and_reads_two_layers() {
-    let mut pool = vec![0u8; first::POOL_NEEDED];
+    let mut pool = vec![0u8; first::POOL_BYTES];
     let mut e = Exec::new(pool.as_mut_ptr(), 0x4000_0000);
-    let mut s = serve::Service::new(&mut e, Some(1));
+    let mut s = serve::Service::new(&mut e, pool.as_mut_ptr(), 0x4000_0000, Some(1));
     assert_eq!(s.status(), ([0x9000, 0x9202, 0x1000_003b], false));
     let (layers, params) = client(&first::TWO_LAYERS);
     assert_eq!(s.submit(1, &mut e, pool.as_mut_ptr(), 0x4000_0000, &image(&first::TWO_LAYERS[0])), Err(serve::Error::NotFound));
@@ -52,9 +53,9 @@ fn a_client_loads_runs_waits_and_reads_two_layers() {
 
 #[test]
 fn a_stride_two_layer_is_reshuffled_by_the_service() {
-    let mut pool = vec![0u8; first::POOL_NEEDED];
+    let mut pool = vec![0u8; first::POOL_BYTES];
     let mut e = Exec::new(pool.as_mut_ptr(), 0x4000_0000);
-    let mut s = serve::Service::new(&mut e, Some(1));
+    let mut s = serve::Service::new(&mut e, pool.as_mut_ptr(), 0x4000_0000, Some(1));
     let shape = first::SHAPES[5];
     assert_eq!(shape.stride, 2);
     let (layers, params) = client(&[shape]);
@@ -65,9 +66,9 @@ fn a_stride_two_layer_is_reshuffled_by_the_service() {
 
 #[test]
 fn a_run_past_its_deadline_is_reset_and_gives_no_output() {
-    let mut pool = vec![0u8; first::POOL_NEEDED];
+    let mut pool = vec![0u8; first::POOL_BYTES];
     let mut e = Exec::new(pool.as_mut_ptr(), 0x4000_0000);
-    let mut s = serve::Service::new(&mut e, Some(1));
+    let mut s = serve::Service::new(&mut e, pool.as_mut_ptr(), 0x4000_0000, Some(1));
     let (layers, params) = client(&first::TWO_LAYERS);
     s.load(1, pool.as_mut_ptr(), 0x4000_0000, &layers, &params).unwrap();
     e.never = true;
@@ -85,9 +86,9 @@ fn a_run_past_its_deadline_is_reset_and_gives_no_output() {
 
 #[test]
 fn malformed_and_too_large_jobs_are_refused() {
-    let mut pool = vec![0u8; first::POOL_NEEDED];
+    let mut pool = vec![0u8; first::POOL_BYTES];
     let mut e = Exec::new(pool.as_mut_ptr(), 0x4000_0000);
-    let mut s = serve::Service::new(&mut e, Some(1));
+    let mut s = serve::Service::new(&mut e, pool.as_mut_ptr(), 0x4000_0000, Some(1));
     let (layers, params) = client(&first::TWO_LAYERS);
     assert_eq!(s.load(1, pool.as_mut_ptr(), 0x4000_0000, &layers, &params[..params.len() - 1]), Err(serve::Error::Malformed), "parameters short");
     let mut unchained = layers.clone();
@@ -107,11 +108,23 @@ fn malformed_and_too_large_jobs_are_refused() {
 }
 
 #[test]
+fn a_pool_the_tables_cannot_describe_is_unavailable() {
+    let mut pool = vec![0u8; first::POOL_BYTES];
+    let base = 0x1_0000_0000 - first::POOL_NEEDED as u64; // the tables would lie above 4 GiB
+    let mut e = Exec::new(pool.as_mut_ptr(), base);
+    let mut s = serve::Service::new(&mut e, pool.as_mut_ptr(), base, Some(1));
+    let (layers, params) = client(&first::TWO_LAYERS);
+    s.load(1, pool.as_mut_ptr(), base, &layers, &params).unwrap();
+    assert_eq!(s.submit(1, &mut e, pool.as_mut_ptr(), base, &image(&first::TWO_LAYERS[0])), Err(serve::Error::Unavailable));
+    assert_eq!((e.starts, e.flushes), (0, 0));
+}
+
+#[test]
 fn another_npu_is_unavailable() {
-    let mut pool = vec![0u8; first::POOL_NEEDED];
+    let mut pool = vec![0u8; first::POOL_BYTES];
     let mut e = Exec::new(pool.as_mut_ptr(), 0x4000_0000);
     e.identity[1] = 0x9003;
-    let mut s = serve::Service::new(&mut e, Some(1));
+    let mut s = serve::Service::new(&mut e, pool.as_mut_ptr(), 0x4000_0000, Some(1));
     let (layers, params) = client(&first::TWO_LAYERS);
     s.load(1, pool.as_mut_ptr(), 0x4000_0000, &layers, &params).unwrap();
     assert_eq!(s.submit(1, &mut e, pool.as_mut_ptr(), 0x4000_0000, &image(&first::TWO_LAYERS[0])), Err(serve::Error::Unavailable));
@@ -119,9 +132,9 @@ fn another_npu_is_unavailable() {
 
 #[test]
 fn only_the_served_badge_is_answered_and_runs_are_their_callers() {
-    let mut pool = vec![0u8; first::POOL_NEEDED];
+    let mut pool = vec![0u8; first::POOL_BYTES];
     let mut e = Exec::new(pool.as_mut_ptr(), 0x4000_0000);
-    let mut s = serve::Service::new(&mut e, Some(1));
+    let mut s = serve::Service::new(&mut e, pool.as_mut_ptr(), 0x4000_0000, Some(1));
     let (layers, params) = client(&first::TWO_LAYERS);
     assert_eq!(s.load(2, pool.as_mut_ptr(), 0x4000_0000, &layers, &params), Err(serve::Error::Denied));
     s.load(1, pool.as_mut_ptr(), 0x4000_0000, &layers, &params).unwrap();
@@ -133,7 +146,7 @@ fn only_the_served_badge_is_answered_and_runs_are_their_callers() {
     assert_eq!(s.read(2, pool.as_mut_ptr(), run, 0, &mut out), Err(serve::Error::Denied));
     assert_eq!(s.read(1, pool.as_mut_ptr(), run, r.bytes as usize, &mut out), Err(serve::Error::Malformed), "an offset at the end");
     // A service with no client refuses everything.
-    let mut none = serve::Service::new(&mut e, None);
+    let mut none = serve::Service::new(&mut e, pool.as_mut_ptr(), 0x4000_0000, None);
     assert_eq!(none.load(1, pool.as_mut_ptr(), 0x4000_0000, &layers, &params), Err(serve::Error::Denied));
     assert!(!s.quarantined());
 }

@@ -1,7 +1,7 @@
 // The NPU service's jobs for its client (idl/npu.wit 1.0): one loaded job of one or two layers, built at the board
 // check's shape layout, and one run kept at a time. It serves one badge, and each job and run answers only the badge
 // that made it (KRN's review of 2026-12-16). Generic over the device: a host model runs it too.
-use crate::{fe, first, job};
+use crate::{fe, first, job, mmu};
 
 pub const MAX_LAYERS: usize = 2;
 pub const MAX_TENSOR: usize = 8192;
@@ -40,12 +40,14 @@ fn rd(pool: *mut u8, at: usize) -> u8 { unsafe { core::ptr::read_volatile(pool.a
 fn wr(pool: *mut u8, at: usize, v: u8) { unsafe { core::ptr::write_volatile(pool.add(at), v) } }
 
 impl Service {
-    /// A service for the core behind `dev`, serving the badge `client` (none: it refuses every call): reset and
-    /// initialised, or unavailable when that fails.
-    pub fn new(dev: &mut impl first::Device, client: Option<u64>) -> Service {
-        let mut engine = fe::Engine::new();
+    /// A service for the core behind `dev`, serving the badge `client` (none: it refuses every call): its page tables
+    /// written past the job's part of the pool (`first::POOL_BYTES`, device address `base`), reset and initialised, or
+    /// unavailable when that fails.
+    pub fn new(dev: &mut impl first::Device, pool: *mut u8, base: u64, client: Option<u64>) -> Service {
+        let tables = mmu::build(pool, base, first::POOL_NEEDED, &first::REACH);
+        let mut engine = fe::Engine::new(tables.unwrap_or(mmu::Tables { descriptor: 0, flush: 0 }));
         let identity = first::IDENTITY.map(|(offset, _)| dev.read(offset));
-        let ready = identity.iter().zip(first::IDENTITY).all(|(&v, (_, want))| v == want) && engine.reset(dev).is_ok() && fe::init(dev) == first::START_IDLE;
+        let ready = tables.is_ok() && identity.iter().zip(first::IDENTITY).all(|(&v, (_, want))| v == want) && engine.reset(dev).is_ok() && engine.init(dev).is_ok();
         Service { engine, ready, identity, client, owner: 0, layers: [None; MAX_LAYERS], parameters: [0; MAX_PARAMETERS], biases: [[0; MAX_CHANNELS]; MAX_LAYERS], command_bytes: 0,
             run: 0, in_flight: None, finished: None, runs: 0, resets: 0, faults: 0 }
     }
@@ -169,7 +171,7 @@ impl Service {
                 fe::Outcome::Reset { faults, .. } => {
                     self.in_flight = None;
                     self.resets += 1;
-                    let _ = fe::init(dev);
+                    self.ready = self.engine.init(dev).is_ok();
                     if faults != 0 { self.faults += 1; return Err(Error::Fault); }
                     return Err(Error::Reset);
                 }

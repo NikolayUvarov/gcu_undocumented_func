@@ -1,7 +1,8 @@
 #![no_std]
 #![no_main]
 // The A733's NPU service (178-DRV-0154): init has powered, reset and clocked the VIP9000NANODI and lends its page, its
-// line (SPI 65) and a pool below 4 GiB. With `test` it runs the board check (first.rs): the first job against the CPU, the
+// line (SPI 65) and a pool below 4 GiB. The core runs behind page tables of the service's own (mmu.rs), which give it the
+// job's part of that pool alone. With `test` it runs the board check (first.rs): the first job against the CPU, the
 // probes and shapes, a forced timeout and the job again; then it holds the core reset and idle. No client interface
 // yet: 178's accelerator contract is KRN's.
 use mind::abi::{BootInfo, CAP_KIND_DMA, CAP_KIND_IRQ, CAP_KIND_MMIO, SLOT_DEV0, SLOT_IRQ, SLOT_MEM};
@@ -10,6 +11,7 @@ use mind::ipc::Endpoint;
 mod fe;
 mod first;
 mod job;
+mod mmu;
 mod serve;
 use mind::idl::npu as idl;
 
@@ -65,9 +67,9 @@ fn main(_info: &'static BootInfo) {
             mind::println!("[A733_NPU] SUBMIT TO EVENT, {} JOBS: LINE MIN {} MEDIAN {} MAX {} US; POLLED MIN {} MEDIAN {} MAX {} US", TIMED_JOBS,
                 times[0][0] / 1000, times[0][1] / 1000, times[0][2] / 1000, times[1][0] / 1000, times[1][1] / 1000, times[1][2] / 1000);
         }
-        let complete = report.passed && report.hang_reset && report.rerun_identical && report.shapes_passed == report.shapes && report.shapes > 0;
-        mind::println!("[A733_NPU] TEST {}: FIRST JOB {}, SHAPES {}/{}, TIMEOUT RESET {}, AFTER THE RESET {}", if complete { "COMPLETE" } else { "INCOMPLETE" },
-            if report.passed { "PASS" } else if report.done { "FAIL" } else { "NOT DONE" }, report.shapes_passed, report.shapes, report.hang_reset, report.rerun_identical);
+        let complete = report.passed && report.confined == first::REACH_JOBS.len() as u32 && report.hang_reset && report.rerun_identical && report.shapes_passed == report.shapes && report.shapes > 0;
+        mind::println!("[A733_NPU] TEST {}: FIRST JOB {}, SHAPES {}/{}, CONFINED {}/{}, TIMEOUT RESET {}, AFTER THE RESET {}", if complete { "COMPLETE" } else { "INCOMPLETE" },
+            if report.passed { "PASS" } else if report.done { "FAIL" } else { "NOT DONE" }, report.shapes_passed, report.shapes, report.confined, first::REACH_JOBS.len(), report.hang_reset, report.rerun_identical);
     }
     // `client=N`: the badge init gave the one client (none on main yet, so every call is denied).
     let client = args.split_ascii_whitespace().find_map(|w| w.strip_prefix("client=")).and_then(|v| v.parse::<u64>().ok());
@@ -91,8 +93,8 @@ fn layer(l: &idl::Layer) -> serve::Layer {
 // Serves idl/npu.wit 1.0, a draft under review (178-DRV-0154): requests are checked against it before they are served
 // (MC-2.4); the line is acknowledged when it fires. Without a pool of the board check's size it serves nothing.
 fn serve(npu: &mut Npu, pool: *mut u8, len: usize, base: u64, client: Option<u64>) -> ! {
-    if len < first::POOL_NEEDED { idle(npu.irq.take().map(|(i, _)| i)); }
-    let mut service = serve::Service::new(npu, client);
+    if len < first::POOL_BYTES { idle(npu.irq.take().map(|(i, _)| i)); }
+    let mut service = serve::Service::new(npu, pool, base, client);
     mind::println!("[A733_NPU] SERVING mind:npu 1.0 TO BADGE {:?}: {}", client, if service.status().0 == first::IDENTITY.map(|(_, v)| v) { "READY" } else { "NOT THIS NPU" });
     let mut out = [0u8; serve::MAX_TENSOR];
     let (mut failures, mut served) = (0u32, 0u32);
