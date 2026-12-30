@@ -39,7 +39,7 @@ So one burst of noise on the bus could end a keyboard or the `link` cable's conv
 - a failure of this kind on a real controller of any of the four. In QEMU the endpoint is only taken for failed: the controller itself has not halted it;
 - the xHCI order after a stall, which has no host model: by reading and by the build only.
 
-**Left as it is:** `bt_hci` stops for good when its controller's endpoint fails (`THE CONTROLLER IS GONE: STOPPED`). Its radio has to be brought up again from the start: 700-BLT-0018, on this branch's next.
+**Left as it is:** `bt_hci` stops for good when its controller's endpoint fails (`THE CONTROLLER IS GONE: STOPPED`). Its radio has to be brought up again from the start, which is 700-BLT-0018.
 
 ## Related
 

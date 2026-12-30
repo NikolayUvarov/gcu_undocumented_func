@@ -119,6 +119,7 @@ fn pinned((path, size, sha): (&'static str, usize, [u8; 32]), out: &mut [u8]) ->
 }
 
 impl Port for Usb {
+    fn give_back(&mut self) { let _ = self.host.release(self.handle); }
     fn now(&mut self) -> u64 { now() }
     fn sleep(&mut self, ms: u64) { let _ = mind::time::sleep(ms.min(60_000) as usize); }
     fn command(&mut self, packet: &[u8]) -> Result<(), PortError> {
@@ -395,6 +396,19 @@ fn serve(port: &mut dyn Port, mut bring: Bring, local: Addr, acl: Acl) -> ! {
         // A trackpad's one-finger tap is clicked once no touch followed it (700-BLT-0013).
         trackpad.tick(t, &mut |e| reports.call(mind::dev::input_key(e, e, false)));
         reports.tick(t);
-        match next { Next::Sleep(ms) => port.sleep(ms), Next::Idle => idle() }
+        match next {
+            Next::Sleep(ms) => port.sleep(ms),
+            Next::Idle => idle(),
+            // Its endpoint may have failed with the controller still there (000-DRV-0177), and the controller's own state is lost
+            // either way: init starts this program again within its budget, which claims it, or finds none (700-BLT-0018).
+            Next::Gone => {
+                keyboard.release_all(&mut |byte| if let Some(e) = decoder.feed(byte) { mind::keyboard::deliver("BT", &decoder, e); });
+                trackpad.reset(&mut |e| reports.call(mind::dev::input_key(e, e, false)));
+                if held { let _ = mind::audio::sink(false); }
+                port.give_back();
+                say(format_args!("ENDS, TO BE STARTED AGAIN BY init AND CLAIM THE CONTROLLER ANEW"));
+                mind::process::exit()
+            }
+        }
     }
 }
