@@ -390,3 +390,13 @@ fn only_the_live_ring_repeats_the_current_native_identity() {
         assert_eq!(ring_boot_id("ring", invalid), None);
     }
 }
+
+#[test]
+fn only_the_exact_accepted_result_for_this_boot_can_arm_a_restart() {
+    let json = r#"{"status":"accepted","boot_id":"mind-boot-203"}"#;
+    assert!(restart_ack_matches(json, "mind-boot-203"));
+    assert!(!restart_ack_matches(json, "mind-boot-204"));
+    assert!(!restart_ack_matches(r#"{"status":"failed","error":"io"}"#, "mind-boot-203"));
+    assert!(!restart_ack_matches(r#"{"status":"accepted","boot_id":""}"#, ""));
+    assert!(!restart_ack_matches(&format!("{json}junk"), "mind-boot-203"));
+}

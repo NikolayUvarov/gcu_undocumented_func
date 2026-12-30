@@ -29,6 +29,7 @@ struct Fake {
     screen: Vec<u8>,
     screens: usize,
     reboots: usize,
+    reboot_denied: bool,
     published_differs: bool,
     checks: usize,
     discovery: Option<Result<(u64, u64), Fail>>,
@@ -90,7 +91,7 @@ impl Machine for Fake {
         if self.screen.len() as u64 > max { Err(Fail::Bounds) } else { Ok(self.screen.clone()) }
     }
     fn load(&mut self) -> u32 { 150 }
-    fn reboot(&mut self) -> Result<(), Fail> { self.reboots += 1; Ok(()) }
+    fn reboot(&mut self) -> Result<(), Fail> { self.reboots += 1; if self.reboot_denied { Err(Fail::Denied) } else { Ok(()) } }
     fn remote_update(&mut self) -> bool { self.remote_update }
     // The updater: install-begin denied while remote-update is off (as it reads it), a second begin drops the first.
     fn install_begin(&mut self, size: u64, sha256: &str, command: &str) -> Result<u32, Fail> {
@@ -664,4 +665,24 @@ fn a_bench_line_goes_to_the_bench_program_and_its_answer_back() {
     assert_eq!(g.bench_result(&mut m, Badge::Session, late), Err(Fail::Expired));
     let later = Origin { deadline_ms: m.now + 10_000, ..origin("c7") };
     assert!(g.bench_put(&mut m, Badge::Session, &later, "status").is_ok(), "the expired line no longer blocks");
+}
+
+#[test]
+fn immediate_reboot_reports_inits_decision_even_when_audit_storage_fails() {
+    let (mut g, mut m) = ready();
+    assert_eq!(g.reboot(&mut m, Badge::Session, &origin("off"), 0), Err(Fail::Denied));
+    m.policy = Some(format!("{}reboot on\n", POLICY).into_bytes());
+    g.reload_policy(&mut m, Badge::Owner).unwrap();
+    assert_eq!(g.reboot(&mut m, Badge::Other, &origin("other"), 0), Err(Fail::Denied));
+    assert_eq!(m.reboots, 0);
+    m.reboot_denied = true;
+    assert_eq!(g.reboot(&mut m, Badge::Session, &origin("refuse"), 0), Err(Fail::Denied));
+    assert!(m.audit.last().unwrap().contains(" refuse reboot done denied "));
+    assert_eq!(m.reboots, 1);
+    m.audit_fails = true;
+    assert_eq!(g.reboot(&mut m, Badge::Session, &origin("media"), 0), Err(Fail::Denied));
+    assert_eq!(m.reboots, 2);
+    m.reboot_denied = false;
+    assert_eq!(g.reboot(&mut m, Badge::Session, &origin("allow"), 0), Ok(0));
+    assert_eq!(m.reboots, 3);
 }

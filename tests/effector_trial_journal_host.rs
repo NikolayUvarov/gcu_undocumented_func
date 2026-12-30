@@ -33,7 +33,11 @@ fn replace_fault(fault: &str) -> Error {
 impl Files for Disk {
     fn read(&mut self, name: Name, _: usize) -> Result<Option<Vec<u8>>, Error> {
         self.operations.push(if name == Name::Journal { "read-journal" } else { "read-new" });
-        if self.fault == Some("read") { return Err(Error::Io); }
+        if self.fault == Some("read")
+            || self.fault == Some("read-new") && name == Name::New
+            || self.fault == Some("read-final") && self.operations.contains(&"promote") {
+            return Err(Error::Io);
+        }
         Ok(if name == Name::Journal { self.journal.clone() } else { self.new.clone() })
     }
     fn write_new(&mut self, bytes: &[u8]) -> Result<(), Error> {
@@ -377,7 +381,7 @@ fn a142_resume_before_or_after_ack_without_dispatching_twice() {
 fn a142_missing_parent_waits_for_exact_history_before_resuming() {
     let (mut disk, mut gate, mut s, store) = failed_with("open-missing");
     let saved = disk.journal.take().unwrap();
-    assert_eq!(gate.recover_open(&mut disk, &mut s, 8, 8), Err(Error::Io));
+    assert_eq!(gate.recover_open(&mut disk, &mut s, 8, 8), Err(Error::Replace(Step::ReadOld, fs::Error::NotFound)));
     assert_eq!(disk.operations, ["read-journal"]);
     let mut different = saved.clone();
     different.extend_from_slice(b"truncated");
@@ -449,5 +453,33 @@ fn once_replacement_is_uncertain_do_not_start_over() {
         assert_eq!(gate.recover_open(&mut disk, &mut s, 8, 8), Ok(false));
         assert!(disk.operations.is_empty());
         assert!(s.journal_failed() && !gate.writable());
+    }
+}
+
+#[test]
+fn a152_identifies_recovery_reads_and_mismatches_without_replaying_an_action() {
+    for (fault, step, error) in [
+        ("read", Step::ReadOld, fs::Error::Io),
+        ("read-new", Step::ReadNew, fs::Error::Io),
+        ("bad-new", Step::CheckNew, fs::Error::Conflict),
+        ("read-final", Step::ReadFinal, fs::Error::Io),
+        ("bad-final", Step::CheckFinal, fs::Error::Conflict),
+    ] {
+        let (mut disk, mut gate, mut s, _) = failed_open();
+        let old = disk.journal.clone();
+        let failure = gate.recover_open(&mut disk, &mut s, 8, 8);
+        assert_eq!(failure, Err(Error::Replace(step, error)));
+        assert!(!format!("{failure:?}").contains("run-once"));
+        assert!(s.journal_failed() && !gate.writable());
+        let replaced = matches!(step, Step::ReadFinal | Step::CheckFinal);
+        assert_eq!(disk.operations.contains(&"remove-journal"), replaced);
+        if !replaced { assert_eq!(disk.journal, old); }
+        disk.operations.clear();
+        disk.fault = None;
+        let retry = step == Step::ReadOld;
+        assert_eq!(gate.recover_open(&mut disk, &mut s, 8, 8), Ok(retry));
+        assert_eq!(gate.writable(), retry);
+        assert_eq!(s.journal_failed(), !retry);
+        if !retry { assert!(disk.operations.is_empty()); }
     }
 }

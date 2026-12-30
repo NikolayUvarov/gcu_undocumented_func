@@ -392,3 +392,57 @@ fn an_action_runs_once_and_its_result_is_what_is_saved_and_repeated() {
     let Accepted::Store(late) = t.receive_with(old, time(0), Final::Completed).unwrap() else { panic!() };
     assert_eq!(late.record.result, Final::Expired);
 }
+
+#[test]
+fn recovery_restart_needs_a_fresh_native_request_and_a_positive_ack_in_time() {
+    let c = Command { action: "reboot", program: "", payload: "", expires_unix: Some(1010), ..command("reset.203") };
+    let now = time(0);
+    let mut s = online(&[]);
+    assert!(!s.recovery_candidate(&c, now));
+    s.fail_journal();
+    for bad in [Command { action: "exec_v1", ..c }, Command { payload: "x", ..c },
+                Command { program: "x", ..c }, Command { agent_id: "other", ..c },
+                Command { id: ".bad", ..c }, Command { expires_unix: Some(1000), ..c }] {
+        assert!(!s.recovery_candidate(&bad, now));
+        assert!(!s.recovery_ack(&bad, now, Outcome::Accepted));
+    }
+    assert!(!s.recovery_candidate(&c, Time { unix_seconds: None, ..now }));
+    s.hold_journal(true);
+    assert!(!s.recovery_candidate(&c, now));
+    s.hold_journal(false);
+    assert!(s.recovery_candidate(&c, now));
+    assert!(!s.recovery_ack(&c, now, outcome(200, false)));
+    assert!(!s.recovery_ack(&c, now, outcome(503, true)));
+    assert!(!s.recovery_ack(&c, time(10000), Outcome::Accepted));
+    assert!(s.recovery_ack(&c, now, outcome(200, true)));
+    assert!(!s.recovery_ack(&c, now, Outcome::Accepted));
+    assert!(!s.recovery_candidate(&Command { id: "again", ..c }, now));
+    assert_eq!(s.fresh(&c), Err(Error::Conflict));
+    assert_eq!(s.journal().count(), 0);
+}
+
+#[test]
+fn recovery_restart_never_overtakes_an_answer_or_reuses_the_evicted_id() {
+    let mut s = online(&[]);
+    for i in 0..RECORDS_MAX {
+        let id = format!("id-{i}");
+        store(&mut s, Command { expires_unix: Some(1001), ..command(&id) }, time(0));
+        acknowledge(&mut s, time(0));
+    }
+    let now = time(2000);
+    let c = Command { action: "reboot", program: "", payload: "", ..command("restart") };
+    let Accepted::Store(write) = s.receive(command("failed"), now).unwrap() else { panic!() };
+    assert_eq!(s.stored(write, false), Err(Error::Journal));
+    assert!(!s.recovery_candidate(&c, now));
+    acknowledge(&mut s, now);
+    for id in ["id-0", "id-1", "failed"] {
+        assert!(!s.recovery_candidate(&Command { id, ..c }, now));
+    }
+    assert!(s.recovery_ack(&c, now, Outcome::Accepted));
+    s.recovered(write.slot).unwrap();
+    assert!(!s.runnable(&c, now));
+    assert_eq!(s.receive(c, now), Err(Error::Conflict));
+    s.fail_journal();
+    s.stop(2100);
+    assert!(!s.recovery_candidate(&Command { id: "later", ..c }, time(2200)));
+}
