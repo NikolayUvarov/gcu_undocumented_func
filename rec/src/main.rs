@@ -41,7 +41,7 @@ use view::{Act, Doing, Kept, View};
 use wav::State;
 
 // The user's files, of which it keeps its own directory alone before it does anything (`confine`).
-mind::request!(REQUEST_FILES);
+mind::request!(REQUEST_FILES, more: more::MICROPHONE);
 
 /// Where recordings are kept, and all of the disk `rec` reaches.
 const PLACE: &str = "data/recordings";
@@ -104,6 +104,7 @@ impl Input {
         match self {
             Input::Microphone => mind::audio::record_start().map_err(|error| match error {
                 Error::NotFound => String::from("no microphone"),
+                Error::Rights => String::from("rec was lent no microphone"),
                 Error::Other(ERR_BUSY) => String::from("another program has the microphone"),
                 error => format!("the microphone does not start: {:?}", error),
             }),
