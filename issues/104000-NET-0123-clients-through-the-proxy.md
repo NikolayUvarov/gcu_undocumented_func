@@ -36,7 +36,7 @@
 - [x] **Host tests** of the `CONNECT` exchange and the absolute form:
   - answers 2xx, 403 and 407;
   - an answer cut short, one with a body, and a header line too long;
-  - the timeout.
+  - the timeout. It is one bound over the tunnel and the handshake, kept in `tls`'s loop, so it is tested in QEMU: a server behind the proxy that never speaks. A proxy that itself never answers `CONNECT` is not tested.
 - [ ] **The `tls` and `net` suites with the mode on**, x86_64 and aarch64, through a fixture proxy until [104000-PRX-0001](104000-PRX-0001-the-forward-proxy.md) is in `main`:
   - `get https://…` and `download` reach their server;
   - a wrong pin is still refused;
