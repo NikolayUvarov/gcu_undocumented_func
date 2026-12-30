@@ -1,6 +1,6 @@
 # A short TCP upload over a radio that loses frames
 
-Learned in [000-NET-0140](../issues/000-NET-0140-what-tcp-sent-again.md) and [000-NET-0141](../issues-done/000-NET-0141-tcps-smallest-timeout.done), 2026-12-25.
+Learned in [000-NET-0140](../issues-done/000-NET-0140-what-tcp-sent-again.done) and [000-NET-0141](../issues-done/000-NET-0141-tcps-smallest-timeout.done), 2026-12-25.
 
 ## What smoltcp does (0.14.0, `src/socket/tcp.rs`, 0BSD)
 

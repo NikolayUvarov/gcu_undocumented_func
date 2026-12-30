@@ -80,6 +80,13 @@ def check_boot(log, slot, version, digest, previous):
     require(b"[INIT] TRIAL BOOT CONFIRMED: THE EFFECTOR SERVER ACCEPTED" in log, "heartbeat missing")
 
 
+def card_unavailable(event, index):
+    return event.startswith(b"EVERY CARD OUT OF USE ") or any(
+        event.startswith(b"CARD " + index + b" " + reason) for reason in
+        (b"LINK DOWN", b"LINK STILL DOWN", b"OUT OF USE", b"IN USE AGAIN",
+         b"HAS NO LEASE", b"LEASE OF ", b"LINK UP, OUT OF USE"))
+
+
 def check_route(log, via, trial=False):
     if via is None:
         return
@@ -93,7 +100,8 @@ def check_route(log, via, trial=False):
             return False
         return usb == b"true" if via == "usb" else usb == b"false" and radio and leased
 
-    owners = {b"USB_NET": b"usb_serial", b"NETSTACK": b"netstack", b"WCN_WIFI": b"wcn_wifi", b"INIT": b"init"}
+    owners = {b"USB_NET": b"usb_serial", b"NETSTACK": b"netstack", b"WCN_WIFI": b"wcn_wifi",
+              b"WLAN": b"wlan", b"INIT": b"init"}
     for line in log.splitlines():
         msg = re.fullmatch(rb"\[ *[0-9]+\.[0-9]+\] ([a-z_]+)\([0-9]+\) \[([A-Z_]+)\] (.*)", line)
         if not msg or owners.get(msg[2]) != msg[1]:
@@ -101,14 +109,25 @@ def check_route(log, via, trial=False):
         source, event = msg[2], msg[3]
         if source == b"USB_NET":
             if event == b"JR510 ACM ETHERNET V1":
-                wired, usb = True, None
+                wired, usb, route = True, None, None
             elif event.startswith(b"LINK "):
-                usb = event[5:].partition(b" ")[0]
+                link = re.fullmatch(rb"LINK (true|false) TX=\d+ RX=\d+ DROP=\d+", event)
+                require(link, "malformed USB link observation")
+                usb, route = link[1], None
         elif source == b"NETSTACK":
             if event.startswith(b"DEFAULT ROUTE: "):
                 route = event.split(b": ", 1)[1]
-            elif event.startswith(b"CARD 2 LINK DOWN"):
-                radio = leased = False
+            if card_unavailable(event, b"0"):
+                if route == b"CARD 0":
+                    route = None
+                if usb == b"true" and event.startswith(b"CARD 0 LINK "):
+                    usb = None
+            if card_unavailable(event, b"2"):
+                leased = False
+                if route == b"CARD 2":
+                    route = None
+                if event.startswith((b"CARD 2 LINK DOWN", b"CARD 2 LINK STILL DOWN")):
+                    radio = False
             elif event.startswith(b"DHCP ") and event.endswith(b" ON CARD 2"):
                 lease = re.fullmatch(rb"DHCP ([0-9.]+/[0-9]+) GATEWAY ([0-9.]+) DNS [0-9.]+ ON CARD 2", event)
                 leased = bool(radio and lease and int(ipaddress.IPv4Interface(lease[1].decode()).ip)
@@ -116,13 +135,23 @@ def check_route(log, via, trial=False):
         elif source == b"WCN_WIFI":
             if event == b"W8: PEER AND BOTH KEYS CONFIRMED":
                 radio, leased = True, False
-            elif event.startswith((b"W8: JOIN FAILED", b"W8: WLANFM ")):
+            elif event.startswith((b"W8: JOIN FAILED", b"W8: WLANFM ", b"W8: SESSION STOPPED",
+                                   b"W8: LINK DOWN", b"W8: MODEM ENDED", b"W8: NO RANDOM INPUT",
+                                   b"W8: AUTHENTICATION")) or event.endswith(b"RESET REQUIRED"):
                 radio = leased = False
-        elif trial and event.startswith(b"TRIAL BOOT CONFIRMED: THE EFFECTOR SERVER ACCEPTED"):
+        elif source == b"WLAN" and event.startswith((b"LINK DOWN:", b"THE RADIO HAS NOT ANSWERED ")):
+            radio = leased = False
+        elif source == b"INIT" and event.startswith(b"WCN STOPPED (REASON "):
+            radio = leased = False
+        elif source == b"INIT" and trial and event.startswith(b"TRIAL BOOT CONFIRMED: THE EFFECTOR SERVER ACCEPTED"):
             require(selected(), "requested route missing at trial heartbeat")
             accepted = True
         if trial and via == "wifi":
             require(usb != b"true" and route in (None, b"NONE", expected), "mixed paths in wireless trial")
+        if route == b"CARD 2" and not (radio and leased):
+            route = None
+        if route == b"CARD 0" and usb != b"true":
+            route = None
     require(not trial or accepted, "no trial heartbeat")
     require(selected(), f"missing or stale {via} link, lease or route evidence")
 
@@ -130,6 +159,36 @@ def check_route(log, via, trial=False):
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args):
         raise ValueError("refusing API redirect")
+
+
+class PhoneNotReady(ValueError):
+    """An idle phone has no fresh heartbeat or is not ready for operations."""
+
+
+class RingFailure(ValueError):
+    """The agent refused or could not save the requested ring."""
+
+
+def journal_step(result):
+    if not isinstance(result, dict) or result.get("error") != "journal" or result.get("exit_code") != 1:
+        return None
+    line = result.get("stdout")
+    if not isinstance(line, str) or not line.startswith("unhealthy:"):
+        return None
+    # Never echo arbitrary text from the remote health response.
+    failure = re.search(r"the agent's journal cannot be written \((OPEN|HEADER|WRITE|FLUSH|STARTUP MAINTENANCE|REWRITE|RECOVERY): ", line)
+    if not failure:
+        return "unknown step"
+    detail = line[failure.end():]
+    step = re.match(r"Replace\((OpenNew|WriteNew|ShortWrite|FlushNew|RemoveOld|Promote), ", detail)
+    if step:
+        cause = re.match(r"(Io|NotFound)\)\)(?:$|:)", detail[step.end():])
+        return failure[1] + "/" + step[1] + ("/" + cause[1] if cause else "")
+    if failure[1] == "RECOVERY":
+        cause = re.match(r"(Io|Bounds|Journal\(Conflict\))\)(?:$|:)", detail)
+        if cause:
+            return "RECOVERY/" + cause[1]
+    return failure[1]
 
 
 class Client:
@@ -141,6 +200,7 @@ class Client:
             self.key = f.read(1024).strip()
         require(re.fullmatch(rb"[!-~]{16,512}", self.key), "invalid API key file")
         self.agent = agent
+        self.last_ring_id = None
         self.open = urllib.request.build_opener(NoRedirect).open
 
     def call(self, path, body=None, binary=False):
@@ -161,9 +221,12 @@ class Client:
         require(len(peers) == 1 and peers[0]["platform"] == "mindcore"
                 and "poco" in peers[0]["hostname"].lower(), "expected one enrolled MIND POCO")
         peer = peers[0]
-        require(peer["online"] and peer["operations_ready"] and not peer["busy"], "phone offline or busy")
+        require(peer["busy"] is False, "phone busy")
+        if not (peer["online"] and peer["operations_ready"]):
+            raise PhoneNotReady("phone offline or not ready")
         query = urllib.parse.urlencode({"agent_id": self.agent, "status": "active"})
         require(self.call("operations?" + query)["total"] == 0, "another operation is active")
+        return peer.get("boot_id")
 
     def wait(self, op, kind, seconds):
         require(op["agent_id"] == self.agent and op["kind"] == kind, "operation mismatch")
@@ -173,18 +236,48 @@ class Client:
             item = self.call(path)
             require((item["id"], item["agent_id"], item["kind"]) == (op["id"], self.agent, kind), "poll mismatch")
             if item["status"] in FINAL:
+                if kind == "health_check" and item["status"] == "failed":
+                    return item
+                if kind == "collect_logs" and item["status"] == "failed":
+                    result = item.get("result")
+                    if isinstance(result, dict) and result.get("error") in ("io", "journal"):
+                        raise RingFailure("ring collection failed: " + result["error"])
                 require(item["status"] == "completed", f"{kind} ended with {item['status']}")
                 return item
             time.sleep(4)
         raise TimeoutError(f"{kind} still pending")
 
+    def diagnose_ring(self, boot):
+        if not boot or self.ready() != boot:
+            return None
+        op = self.call("operations", dict(agent_id=self.agent, kind="health_check", program_name="MIND Core",
+                       timeout_seconds=45, queue_ttl_seconds=40, reason="801-EFF-0048 POCO ring failure",
+                       idempotency_key=uuid.uuid4().hex))
+        item = self.wait(op, "health_check", 100)
+        if self.ready() == boot and item["status"] == "failed":
+            return journal_step(item.get("result"))
+        return None
+
     def ring(self):
+        self.last_ring_id = None
         op = self.call("operations", dict(agent_id=self.agent, kind="collect_logs", name="ring",
                        program_name="MIND Core", timeout_seconds=120, queue_ttl_seconds=60,
                        reason="100005-MOB-0081 check POCO boot record", idempotency_key=uuid.uuid4().hex))
-        result = self.wait(op, "collect_logs", 200)["result"]
-        handle = result.get("artifact_id") or result["artifact"]["id"]
-        return self.call("artifacts/" + urllib.parse.quote(handle, safe=""), binary=True)
+        data = self.ring_bytes(self.wait(op, "collect_logs", 200), op["id"])
+        self.last_ring_id = op["id"]
+        return data
+
+    def ring_bytes(self, op, operation):
+        require((op["id"], op["agent_id"], op["kind"], op["status"], op["parameters"]["path"])
+                == (operation, self.agent, "collect_logs", "completed", "ring"), "wrong ring operation")
+        result = op["result"]
+        art = result["artifact"]
+        require(result["exit_code"] == 0 and result["truncated"] is False
+                and (art["agent_id"], art["operation_id"], art["name"]) == (self.agent, operation, "ring.log")
+                and 0 < art["size"] <= MAX, "missing or incomplete ring")
+        data = self.call("artifacts/" + urllib.parse.quote(art["id"], safe=""), binary=True)
+        require(len(data) == art["size"] and hashlib.sha256(data).hexdigest() == art["sha256"], "ring bytes differ")
+        return data
 
 
 def current(log, version):
@@ -204,11 +297,111 @@ def bind(op, agent, version, size, digest):
             "operation for another target or bundle")
 
 
-def submit(client, raw, version, slot, digest, via=None):
-    client.ready()
-    before = client.ring()
-    check_route(before, via)
-    require(current(before, version) == slot, "the phone no longer runs the expected slot")
+def check_usb_continuity(early, live, boot, slot, version):
+    """After ring rollover reuse only the boot facts, never the old route."""
+    require(isinstance(boot, str) and re.fullmatch(r"mind-boot-[1-9][0-9]*", boot), "no persistent boot ID")
+    for log in (early, live):
+        ids = re.findall(rb"^\[ *[0-9]+\.[0-9]+\] effector\([0-9]+\) EFFECTOR: BOOT ID (\S+) \(NATIVE CONTRACT 1\.6\)$", log, re.M)
+        require(set(ids) == {boot.encode()}, "inconsistent ring boot ID")
+    events = rb"^\[ *[0-9]+\.[0-9]+\] "
+    trusted = b"\n".join(line for line in early.splitlines() if re.match(
+        events + rb"(?:init\(1\) \[INIT\]|updater\([0-9]+\) \[UPDATER\]) ", line))
+    slots = re.findall(events + rb"updater\([0-9]+\) \[UPDATER\] SLOT ([AB]) ON TRIAL, VERSION (\d+);", trusted, re.M)
+    require(slots == [(slot.encode(), str(version - 1).encode())] and current(trusted, version) == slot,
+            "unexpected source slot")
+    launch = re.findall(events + rb"init\(1\) \[INIT\] LAUNCH: MANIFEST ([a-f0-9]{16}) .* VERIFIED, .*; SLOT ([AB]) ON TRIAL$", trusted, re.M)
+    require(len(launch) == 1 and launch[0][1] == slot.encode(), "source manifest missing")
+    check_boot(trusted, slot, version - 1, launch[0][0].decode(), {"A": "B", "B": "A"}[slot])
+    ports = re.findall(events + rb"usb_serial\(([0-9]+)\) \[USB_NET\] JR510 ACM ETHERNET V1$", early, re.M)
+    require(len(ports) == 1, "missing or ambiguous USB service")
+    require(not re.search(events + rb"(?:init\(1\) \[INIT\] (?:JR510 NODES|LAUNCH: MANIFEST|REMOTE UPDATE)|updater\([0-9]+\) \[UPDATER\] (?:SLOT|RECORD))", live, re.M),
+            "live boot or slot record present, inspect it directly")
+    previous = -1
+    linked = routed = False
+    for line in live.splitlines():
+        entry = re.fullmatch(rb"\[ *([0-9]+)\.([0-9]{3})\] (.*)", line)
+        require(entry, "malformed live ring")
+        stamp = int(entry[1]) * 1000 + int(entry[2])
+        require(stamp >= previous, "live clock went backwards")
+        previous = stamp
+        usb = re.fullmatch(rb"usb_serial\(([0-9]+)\) \[USB_NET\] (.*)", entry[3])
+        if usb:
+            require(usb[1] == ports[0] and usb[2] != b"JR510 ACM ETHERNET V1", "USB service changed")
+            if usb[2].startswith(b"LINK "):
+                linked = bool(re.fullmatch(rb"LINK true TX=\d+ RX=\d+ DROP=\d+", usb[2]))
+                routed = False
+        route = re.fullmatch(rb"netstack\([0-9]+\) \[NETSTACK\] (.*)", entry[3])
+        if route and route[1].startswith(b"DEFAULT ROUTE: "):
+            routed = linked and route[1] == b"DEFAULT ROUTE: CARD 0"
+        if route and card_unavailable(route[1], b"0"):
+            routed = False
+            if route[1].startswith(b"CARD 0 LINK "):
+                linked = False
+    end = re.fullmatch(rb"\[ *([0-9]+)\.([0-9]{3})\] .*", early.splitlines()[-1])
+    require(end and previous > int(end[1]) * 1000 + int(end[2]), "no advance since boot evidence")
+    require(linked and routed, "no renewed live USB link and route, restore the USB relay and collect a fresh ring")
+
+
+def source_ring(client, boot):
+    try:
+        return client.ring()
+    except RingFailure as failure:
+        try:
+            step = client.diagnose_ring(boot)
+        except (ValueError, OSError, KeyError, TypeError):
+            raise RingFailure(f"{failure}, health check unavailable") from None
+        if step:
+            raise RingFailure(f"{failure}, agent journal not writable at {step}") from None
+        raise
+
+
+def check_source(client, boot, version, slot, via, boot_ring):
+    if boot_ring is not None:
+        require(via == "usb" and boot_ring, "a saved boot ring requires USB")
+        item = client.call("operations?" + urllib.parse.urlencode({"id": boot_ring}))
+        early = client.ring_bytes(item, boot_ring)
+        check_usb_continuity(early, source_ring(client, boot), boot, slot, version)
+    else:
+        before = source_ring(client, boot)
+        if via == "usb" and b"[INIT] LAUNCH: MANIFEST" not in before and b"[INIT] JR510" not in before:
+            raise ValueError("initial slot messages missing, supply --boot-ring from this confirmed boot")
+        check_route(before, via)
+        require(current(before, version) == slot, "the phone no longer runs the expected slot")
+    if via is not None:
+        require(client.ready() == boot, "boot changed while reading logs")
+
+
+def preflight(client, version, slot, via, boot_ring=None):
+    boot = client.ready()
+    if via is not None:
+        require(isinstance(boot, str) and boot, "no boot ID for the requested route")
+    check_source(client, boot, version, slot, via, boot_ring)
+    return boot
+
+
+def after_upload(client, boot, version, slot, via, boot_ring=None):
+    # A long upload can span a missed radio heartbeat. Only retry the read.
+    until = time.monotonic() + 75
+    delayed = False
+    while True:
+        try:
+            observed = client.ready()
+        except PhoneNotReady:
+            if via != "wifi" or not isinstance(boot, str) or not boot or time.monotonic() + 3 >= until:
+                raise
+            delayed = True
+            time.sleep(3)
+            continue
+        require(observed == boot, "boot changed during upload")
+        break
+    if delayed:
+        require(time.monotonic() < until, "phone readiness timeout")
+    if via is not None:
+        check_source(client, boot, version, slot, via, boot_ring)
+
+
+def submit(client, raw, version, slot, digest, via=None, boot_ring=None):
+    boot = preflight(client, version, slot, via, boot_ring)
     query = urllib.parse.urlencode({"name": f"mind-poco-c40-{version}.zip", "sha256": digest})
     # Effector already subtracts its reserve, outstanding writes and per-file overhead.
     space = client.call("artifacts?limit=1")
@@ -225,7 +418,7 @@ def submit(client, raw, version, slot, digest, via=None):
         raise ValueError("Effector refused the upload (HTTP 507), check available storage again") from None
     require(art["size"] == len(raw) and art["sha256"] == digest and not art["metadata"]["truncated"],
             "uploaded bytes differ")
-    client.ready()
+    after_upload(client, boot, version, slot, via, boot_ring)
     job = dict(agent_id=client.agent, kind="update_agent", artifact_id=art["id"], version=version,
                queue_ttl_seconds=90, timeout_seconds=2000, reason="100005-MOB-0081 POCO signed slot update",
                idempotency_key="poco-" + hashlib.sha256((client.agent + ":" + digest).encode()).hexdigest())
@@ -245,20 +438,36 @@ def confirm(client, op, version, previous, digest, manifest, size, via=None):
     check_boot(after, slot, version, manifest, previous)
     check_route(after, via, trial=True)
     print(f"Confirmed {version} in {slot}, fallback {previous}, manifest {manifest}")
+    receipt = client.last_ring_id
+    if isinstance(receipt, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", receipt):
+        print(f"Confirmed boot ring operation: {receipt}", flush=True)
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("bundle", type=Path)
+    p.add_argument("bundle", type=Path, nargs="?")
     p.add_argument("--version", required=True, type=int)
     p.add_argument("--agent")
     p.add_argument("--key", type=Path)
     p.add_argument("--from-slot", choices=["A", "B"])
     p.add_argument("--via", choices=["usb", "wifi"], help="also require the selected path in the handset log")
+    p.add_argument("--boot-ring", metavar="OPERATION", help="same-boot Effector ring operation after USB log rollover")
     action = p.add_mutually_exclusive_group()
+    action.add_argument("--preflight", action="store_true", help="check the phone for the proposed version without uploading")
     action.add_argument("--apply", action="store_true")
     action.add_argument("--resume", metavar="OPERATION")
     args = p.parse_args()
+    if args.boot_ring is not None and (not (args.apply or args.preflight) or args.via != "usb"):
+        p.error("--boot-ring requires --apply or --preflight with --via usb")
+    if args.preflight:
+        if args.bundle or not (args.agent and args.key and args.from_slot and args.via and args.version > 0):
+            p.error("--preflight requires --agent, --key, --from-slot, --via and a positive --version, without a bundle")
+        client = Client(args.key, args.agent)
+        preflight(client, args.version, args.from_slot, args.via, args.boot_ring)
+        print(f"Confirmed source slot {args.from_slot} and {args.via} for version {args.version}. No upload or update requested.")
+        return
+    if args.bundle is None:
+        p.error("a bundle is required")
     require(args.bundle.stat().st_size <= MAX, "bundle too large")
     raw = args.bundle.read_bytes()
     digest = hashlib.sha256(raw).hexdigest()
@@ -270,7 +479,7 @@ def main():
         p.error("supply --agent, --key and --from-slot")
     client = Client(args.key, args.agent)
     if args.apply:
-        op = submit(client, raw, args.version, args.from_slot, digest, args.via)
+        op = submit(client, raw, args.version, args.from_slot, digest, args.via, args.boot_ring)
     else:
         op = client.call("operations?" + urllib.parse.urlencode({"id": args.resume}))
         require(op["id"] == args.resume, "wrong operation")

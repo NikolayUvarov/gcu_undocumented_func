@@ -1,6 +1,6 @@
 # 950-COM-0003 — The MIND Core console client, `msg`, and its QEMU end-to-end suite against `msgd`
 
-**Type:** program (MIND Core, `no_std`) · **Owner:** communication clients track (`COM`) · **Priority:** P2 · **Status:** in progress (2026-12-20) · **Blocked by:** real-machine run ([950](950-our-own-micro-messenger.md), MC-12.1) · **Main task:** [950](950-our-own-micro-messenger.md), stage 2 · **Roadmap:** track G (user services), track D (session parsers) · **Constitution:** MC-3.1, MC-6.6, MC-10.3, MC-11.5, MC-11.6, MC-11.9, MC-11.11, MC-12.1, MC-12.3, MC-12.4
+**Type:** program (MIND Core, `no_std`) · **Owner:** communication clients track (`COM`) · **Priority:** P2 · **Status:** in progress (2026-12-29) · **Blocked by:** RS-485 cable + LAN run ([950](950-our-own-micro-messenger.md), harness [650-DEV-0021](../issues-done/650-DEV-0021-hardware-cable-verification-harness.done), MC-12.1) · **Main task:** [950](950-our-own-micro-messenger.md), stage 2 · **Roadmap:** track G (user services), track D (session parsers) · **Constitution:** MC-3.1, MC-6.6, MC-10.3, MC-11.5, MC-11.6, MC-11.9, MC-11.11, MC-12.1, MC-12.3, MC-12.4
 
 ## Problem
 
@@ -43,6 +43,21 @@ MIND Core needs the console micro-messenger client `msg` ([950](950-our-own-micr
 - **`msg_check` (`--suites msg` in `tests/qemu_smoke.py`)** passed on both `x86_64` and `aarch64` QEMU against the real `tools/msgd` over TLS 1.3 (test CA in `tlsroots.pem` for `alice`, SPKI pin for `bob`), verifying `help msg` / `msg --help` (`MC-12.3`), ungranted host refusal (exit 4, `MC-11.6`), untrusted CA and wrong pin refusal (exit 5), contacts, `#lab` room creation and messaging, offline message queuing, piped stdin and `--client-id` idempotency (`MC-6.6`), SSE `msg wait` (`delivered` mark), `msg read` history ordering and `read` mark, SSE `msg read --follow`, >4096-byte message refusal (exit 2), and zero message text in `msgd`'s `audit.log` (`MC-10.2`, `MC-10.3`).
 - **Remaining:** named real-machine run ([950](950-our-own-micro-messenger.md), `MC-12.1`; CI gate group registration landed in [000-KRN-0364](../issues-done/000-KRN-0364-the-communication-clients-in-the-gate.done) and `init` `msgd` boot service in [950-KRN-0425](../issues-done/950-KRN-0425-msgd-as-a-boot-service.done)).
 
+## Progress (2026-12-29 — MacBook Pro `mind_353abc18de2dbd0e` preflight & `effector485` harness `650-DEV-0021`)
+
+- **Live read-only Effector preflight on `mind_353abc18de2dbd0e` (`mind-core-i7-3615qm`, MacBook Pro A1398):**
+  - `health_check` (`20261229050955.409728301_003243`, `2026-12-29T05:10:04Z`): `healthy: up 1371223 s, 39 services running`; `collect_logs` `ring` (`20261229051008.093120117_003244`, `2026-12-29T05:10:21Z`): `ring.log` `358,022` B, SHA-256 `3b4a08b16214414730311199a3fda9c5741645d205a067283afbaed77ec1bb45`.
+  - Confirmed the booted release `202612130732` (`e1dca78729d1cf18705b77d36b2147ac1ed9b970`, Slot A) already includes `msg.elf` (`mmp/2` E2EE + `<= 256 KiB` E2EE file attachments, `950-COM-0014`/`0016`) and `keystore`/`tls`/`parse`/`netpolicy`/`link` running cleanly. Note: on `e1dca78729d1` (prior to `950-KRN-0425` `a8e867b2d`), `msg --pin` uses `tls::connect_pins`, so `scripts/hardware/verify_dev_com_cable.py` mints its ephemeral TLS 1.3 leaf certificate with explicit `subjectAltName = IP:<LAN_IP>` and `extendedKeyUsage = serverAuth`, and `msg` requires an active `netpolicy` flow rule for `msg <LAN_IP> tcp <PORT>` (`MC-11.6`).
+- **Cable harness ([650-DEV-0021](../issues-done/650-DEV-0021-hardware-cable-verification-harness.done)):** prepared `scripts/hardware/verify_dev_com_cable.py` (tested end-to-end against `effector485` + `tools/msgd` in `tests/hardware_cable_harness_host.rs`) so a host on the same LAN holding the `effector485` cable can execute:
+  ```bash
+  python3 scripts/hardware/verify_dev_com_cable.py \
+    --effector485 http://127.0.0.1:8485 \
+    --msgd-bind 0.0.0.0:<GRANTED_PORT> \
+    --msgd-public-ip <HOST_LAN_IP> \
+    --report-out msg-mbp-evidence.json
+  ```
+  (Starts ephemeral TLS 1.3 `tools/msgd`, exchanges an E2EE `mmp/2` message + `12,345`-byte file between `hwtest1` and `hwtest2`, verifies `[delivered]` and `[read]` marks plus saved-file SHA-256 and `0` plaintext/filename bytes on `msgd`, cleans up all staged files, and releases the `effector485` lease.) Kept open until the physical cable run completes (`MC-12.1`, `MC-12.3`).
+
 ## Related
 
-[950](950-our-own-micro-messenger.md), [950-COM-0001](../issues-done/950-COM-0001-mmp-protocol-crate.done), [950-COM-0002](../issues-done/950-COM-0002-msgd-server.done), [000-KRN-0170](../issues-done/000-KRN-0170-a-programs-own-data-directory.done), [000-NET-0045](../issues-done/000-NET-0045-secrets-per-program-in-keystore.done), [000-NET-0047](../issues-done/000-NET-0047-http-for-api-clients.done), [109-NET-0010](../issues-done/109-NET-0010-a-parser-per-session.done).
+[950](950-our-own-micro-messenger.md), [650-DEV-0021](../issues-done/650-DEV-0021-hardware-cable-verification-harness.done), [950-COM-0001](../issues-done/950-COM-0001-mmp-protocol-crate.done), [950-COM-0002](../issues-done/950-COM-0002-msgd-server.done), [000-KRN-0170](../issues-done/000-KRN-0170-a-programs-own-data-directory.done), [000-NET-0045](../issues-done/000-NET-0045-secrets-per-program-in-keystore.done), [000-NET-0047](../issues-done/000-NET-0047-http-for-api-clients.done), [109-NET-0010](../issues-done/109-NET-0010-a-parser-per-session.done).

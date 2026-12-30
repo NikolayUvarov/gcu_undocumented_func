@@ -22,16 +22,54 @@ mod fs;
 mod chooser;
 #[path = "../edit/src/buffer.rs"]
 mod buffer;
+#[path = "../edit/src/origin.rs"]
+mod origin;
 #[path = "../edit/src/document.rs"]
 mod document;
 #[path = "../edit/src/editor.rs"]
 mod editor;
 #[path = "../edit/src/across.rs"]
 mod across;
+#[path = "../edit/src/commands.rs"]
+mod commands;
+#[path = "../edit/src/macros.rs"]
+mod macros;
+#[path = "../edit/src/rows.rs"]
+mod rows;
+#[path = "../edit/src/outline.rs"]
+mod outline;
+#[path = "../edit/src/named.rs"]
+mod named;
+#[path = "../libmind/src/path.rs"]
+mod path;
+#[path = "../edit/src/settings.rs"]
+mod settings;
+#[path = "../edit/src/cursors.rs"]
+mod cursors;
+#[path = "../edit/src/lines.rs"]
+mod lines;
+#[path = "../edit/src/hex.rs"]
+mod hex;
+#[path = "../edit/src/forms.rs"]
+mod forms;
+#[path = "../libmind/src/charset.rs"]
+mod charset;
 #[path = "../edit/src/find.rs"]
 mod find;
+#[path = "../edit/src/kept.rs"]
+mod kept;
+#[path = "../edit/src/places.rs"]
+mod places;
+#[path = "../edit/src/versions.rs"]
+mod versions;
+#[path = "../edit/src/watch.rs"]
+mod watch;
 #[path = "../libmind/src/regex.rs"]
 mod regex;
+#[path = "../libmind/src/spell.rs"]
+mod spell;
+#[path = "../edit/src/spelling.rs"]
+mod spelling;
 #[path = "../fm/src/panel.rs"]
 mod panel;
 #[path = "../fm/src/fm.rs"]
@@ -85,14 +123,14 @@ impl Sink for MemSink {
     }
 }
 
-struct Mem { files: Vec<(String, Data, u32, u8)>, dirs: Vec<String>, runs: Vec<String>, args: Vec<String>, lists: usize, flushes: usize, space: Rc<Counter<u64>>, broken: Vec<String>,
+struct Mem { told: Vec<String>, files: Vec<(String, Data, u32, u8)>, dirs: Vec<String>, runs: Vec<String>, args: Vec<String>, lists: usize, flushes: usize, space: Rc<Counter<u64>>, broken: Vec<String>,
              log: Vec<String>, fail_flushes: usize, pass_flushes: usize, scripts: Vec<String>, shell: bool, clip: Option<Vec<u8>>, stores: Vec<String> } // removals and flushes in order; flushes that fail after those that pass; scripts run, the shell's commands held; storefs's volumes
 
 const RAM: u64 = 64 * 1024;
 
 impl Mem {
     fn sample() -> Self {
-        let mut disk = Mem { files: Vec::new(), dirs: Vec::new(), runs: Vec::new(), args: Vec::new(), lists: 0, flushes: 0, space: Rc::new(Counter::new(RAM)), broken: Vec::new(), log: Vec::new(), fail_flushes: 0, pass_flushes: 0, scripts: Vec::new(), shell: true, clip: None, stores: Vec::new() };
+        let mut disk = Mem { told: Vec::new(), files: Vec::new(), dirs: Vec::new(), runs: Vec::new(), args: Vec::new(), lists: 0, flushes: 0, space: Rc::new(Counter::new(RAM)), broken: Vec::new(), log: Vec::new(), fail_flushes: 0, pass_flushes: 0, scripts: Vec::new(), shell: true, clip: None, stores: Vec::new() };
         disk.dirs = vec!["EFI".into(), "EFI/BOOT".into(), "docs".into(), "docs/old".into()];
         for (path, bytes, time) in [("kernel.elf", vec![0x7F, b'E', b'L', b'F'], STAMP), ("top.elf", vec![1; 3000], STAMP - 1), ("readme.txt", "Hello\nПривет, мир\n".as_bytes().to_vec(), STAMP + 1),
                                     ("EFI/BOOT/BOOTX64.EFI", vec![b'M', b'Z'], 0), ("docs/notes.txt", b"notes".to_vec(), 0), ("docs/old/notes.md", b"old".to_vec(), 0),
@@ -182,6 +220,7 @@ impl Disk for Mem {
         if found { Ok(()) } else { Err(Failure::NotFound) }
     }
     fn writable(&mut self, path: &str) -> bool { Self::allowed(path) && self.file(path).is_some() }
+    fn tell(&mut self, text: &str) { self.told.push(text.into()); }
     fn volume(&mut self, path: &str) -> Option<VolumeInfo> {
         if path.starts_with("models:") { return None; } // no model disk
         Some(if path.starts_with("ram:") { VolumeInfo { label: "MIND RAM".into(), fat_bits: 16, bytes: RAM, free: self.space.get() } }
@@ -191,7 +230,8 @@ impl Disk for Mem {
     fn store_volumes(&mut self) -> Vec<String> { self.stores.clone() }
     // A stand-in system clipboard where the test gives one (000-APP-0032).
     fn clipboard(&mut self) -> bool { self.clip.is_some() }
-    fn copy(&mut self, text: &[u8]) -> Result<(), String> { match self.clip.as_mut() { Some(clip) => { *clip = text.to_vec(); Ok(()) } None => Err("no clipboard".into()) } }
+    fn stamp(&mut self, path: &str) -> Option<watch::Stamp> { Some(self.files.iter().find(|file| file.0 == path).map(|file| (file.1.borrow().len() as u32, file.2))) }
+    fn copy(&mut self, text: &[u8]) -> Result<(), String> { match self.clip.as_mut() { Some(_) if std::str::from_utf8(text).is_err() => Err("not UTF-8".into()), Some(clip) => { *clip = text.to_vec(); Ok(()) } None => Err("no clipboard".into()) } }
     fn paste(&mut self) -> Result<Vec<u8>, String> { self.clip.clone().ok_or_else(|| String::from("no clipboard")) }
     fn flush(&mut self, path: &str) -> Result<(), Failure> {
         self.flushes += 1;
@@ -365,7 +405,7 @@ fn navigation_open_run_and_view() {
     fm.key(code(KEY_ENTER), &mut disk);
     assert!(!fm.viewing());
     assert_eq!((disk.runs.last().map(String::as_str), disk.args.last().map(String::as_str)), (Some("read"), Some("readme.txt")));
-    for (name, is) in [("Книга.FB2", true), ("a.fb2.zip", true), ("a.fbz", true), ("a.zip", false), ("fb2.zip", false), (".txt", false)] {
+    for (name, is) in [("Книга.FB2", true), ("a.fb2.zip", true), ("a.fbz", true), ("Счёт.PDF", true), ("a.zip", false), ("fb2.zip", false), (".txt", false)] {
         assert_eq!(panel::Entry { name: String::from(name), ..Default::default() }.is_text(), is, "{}", name);
     }
     // A picture or a video is gallery's (267-APP-0281, 267-APP-0283).
@@ -763,9 +803,9 @@ fn the_mouse_in_panels_viewer_and_key_bar() {
     assert_eq!(fm.pointer(3, 29, POINTER_LEFT, 0, 8000, &mut disk), Outcome::Redraw);
     assert!(fm.status().contains("DIALOG=HELP"), "{}", fm.status());
     fm.pointer(3, 29, 0, 0, 8010, &mut disk);
-    assert_eq!(fm.pointer(40, 10, POINTER_LEFT, 0, 8100, &mut disk), Outcome::Ignored, "a dialog is open");
+    assert_eq!(fm.pointer(40, 10, POINTER_LEFT, 0, 8100, &mut disk), Outcome::Redraw, "a press closes the help (000-APP-0304)");
     fm.pointer(40, 10, 0, 0, 8110, &mut disk);
-    fm.key(code(KEY_ESC), &mut disk);
+    assert_eq!((fm.dialog.is_none(), fm.active), (true, 1), "and does nothing to the panel under it");
     fm.modifiers = MOD_ALT;
     fm.pointer(3, 29, POINTER_LEFT, 0, 8200, &mut disk);
     fm.pointer(3, 29, 0, 0, 8210, &mut disk);
@@ -1112,6 +1152,39 @@ fn draws_jobs_and_dialogs_on_any_screen() {
 // The first cell of `text` anywhere on the screen.
 fn cell(screen: &[String], text: &str) -> (usize, usize) {
     screen.iter().enumerate().find_map(|(y, line)| line.find(text).map(|at| (line[..at].chars().count(), y))).unwrap_or_else(|| panic!("{} not on the screen: {:#?}", text, screen))
+}
+
+// A file over 8 MiB stays on the disk while it is edited, and after a save the new one is read (257-APP-0309).
+#[test]
+fn a_large_file_in_the_editor() {
+    let mut disk = Mem::sample();
+    disk.dirs.push("data".into());
+    let line = b"one line of a log\n";
+    let whole = line.repeat(600_000);
+    disk.add_file("data/a.log", &whole);
+    let mut window = vec![0u8; 4096];
+    let mut fm = Fm::new(&mut window, &mut disk);
+    fm.load(0, "data", Some("a.log"), &mut disk);
+    fm.key(f(4), &mut disk);
+    assert!(fm.status().starts_with("EDITOR LINE=1 COL=1 BYTES=10800000 LINES=600001 MODIFIED=0") && fm.status().ends_with("BY=WINDOW"), "{}", fm.status());
+    assert_eq!((disk.told.first().unwrap().as_str(), disk.told.last().unwrap().as_str()), ("Reading A:/data/a.log: 0 %   Esc stops it", "Reading A:/data/a.log: 99 %   Esc stops it"));
+    assert!(fm.editor.as_ref().unwrap().file().buffer.memory() < 1 << 20);
+    fm.key(Key(event(KEY_END, 0, MOD_CTRL)), &mut disk);
+    typed(&mut fm, &mut disk, "end");
+    disk.told.clear();
+    fm.key(f(2), &mut disk);
+    assert!(disk.file("data/a.log").unwrap() == [whole.as_slice(), b"end"].concat() && disk.file("data/a.log.tmp").is_none(), "{}", fm.status());
+    assert_eq!((disk.told.len(), disk.told.last().unwrap().as_str()), (12, "Saving A:/data/a.log: 100 %   Esc stops it"));
+    fm.key(Key(event(0, 'u' as u32, MOD_CTRL)), &mut disk);
+    assert!(fm.status().contains("BYTES=10800000 LINES=600001 MODIFIED=1"), "{}", fm.status());
+    // Stopped, it stays as it was, on the disk too.
+    fm.stop = || true;
+    fm.editor.as_mut().unwrap().stop = || true;
+    fm.key(f(2), &mut disk);
+    assert!(fm.editor.as_ref().unwrap().notice.as_deref() == Some("Not saved: stopped") && disk.file("data/a.log.tmp").is_none() && disk.file("data/a.log").unwrap().ends_with(b"end"));
+    fm.editor = None;
+    fm.key(f(4), &mut disk);
+    assert!(fm.editor.is_none() && fm.notice.as_deref().unwrap().contains("a.log: Stopped"), "{:?}", fm.notice);
 }
 
 #[test]
@@ -1529,6 +1602,35 @@ fn the_system_clipboard_in_fms_editor_and_command_line() {
 }
 
 #[test]
+fn a_file_of_bytes_in_the_editor() {
+    // 257-APP-0310: fm's editor shows a file with a zero as bytes, and pastes a copy the system clipboard has no text for.
+    let mut disk = Mem::sample();
+    disk.clip = Some(b"older".to_vec());
+    disk.add_file("ram:a.bin", b"\x7FELF\0\xFF");
+    let mut window = vec![0u8; 4096];
+    let mut fm = Fm::new(&mut window, &mut disk);
+    draw(&mut fm, 100, 30);
+    fm.edit("ram:a.bin", false, &mut disk);
+    let screen = draw(&mut fm, 100, 30);
+    assert!(screen_has(&screen, "00000000: 7F 45 4C 46 00 FF ") && screen_has(&screen, "·ELF··") && screen_has(&screen, "Not a text"));
+    fm.key(ctrl('a'), &mut disk);
+    fm.key(ctrl('c'), &mut disk);
+    assert_eq!(disk.clip.as_deref(), Some(&b"7F 45 4C 46 00 FF"[..]));
+    fm.key(code(KEY_TAB), &mut disk);
+    fm.key(ctrl('c'), &mut disk);
+    let editor = |fm: &Fm| fm.editor.as_ref().unwrap().file().buffer.text();
+    assert!(fm.editor.as_ref().unwrap().notice.as_ref().unwrap().contains("not UTF-8"));
+    fm.key(code(KEY_RIGHT), &mut disk);
+    fm.key(ctrl('v'), &mut disk);
+    assert_eq!(editor(&fm), b"\x7FELF\0\xFF\x7FELF\0\xFF");
+    disk.clip = Some(b"new".to_vec());
+    fm.key(ctrl('v'), &mut disk);
+    assert_eq!(editor(&fm), b"\x7FELF\0\xFF\x7FELF\0\xFFnew");
+    fm.key(shift_f(4), &mut disk);
+    assert!(fm.editor.as_ref().unwrap().status().starts_with("LINE=1 "));
+}
+
+#[test]
 fn files_searched_from_the_editor() {
     // 257-APP-0287: Shift+F3 in fm's editor searches the files of a directory, on every volume fm reads.
     let mut disk = Mem::sample();
@@ -1569,4 +1671,411 @@ fn files_searched_from_the_editor() {
     run(&mut fm, &mut disk);
     let screen = draw(&mut fm, 100, 30);
     assert!(screen_has(&screen, " docs/old/notes.md:1: old") && screen_has(&screen, "1 line in 1 of "), "{:#?}", screen);
+}
+
+// A press on words of the screen, the lowest of them, and the button let go.
+fn on(fm: &mut Fm, disk: &mut dyn Disk, words: &str) -> Outcome {
+    let screen = draw(fm, 100, 30);
+    let (x, y) = screen.iter().enumerate().rev().find_map(|(y, line)| line.find(words).map(|at| (line[..at].chars().count() + 1, y))).unwrap_or_else(|| panic!("no {words}: {screen:#?}"));
+    let outcome = fm.pointer(x, y, POINTER_LEFT, 0, 0, disk);
+    fm.pointer(x, y, 0, 0, 0, disk);
+    outcome
+}
+
+#[test]
+fn dialogs_and_jobs_are_answered_by_the_mouse() {
+    // 000-APP-0304: fm without a key pressed once a dialog is open.
+    let mut disk = Mem::sample();
+    disk.dirs.push("data".into());
+    disk.add_file("data/big.bin", &vec![7u8; 200 * 1024]);
+    disk.add_file("data/half.bin", &vec![9u8; 100 * 1024]);
+    disk.add_file("data/note.txt", b"note");
+    disk.broken.push("data/half.bin".into());
+    disk.space.set(1 << 30);
+    let mut window = vec![0u8; 4096];
+    let mut fm = Fm::new(&mut window, &mut disk);
+    // The volumes: a press takes one, the words at the foot close the list.
+    fm.key(alt_f2(), &mut disk);
+    on(&mut fm, &mut disk, "Esc: close");
+    assert!(fm.dialog.is_none() && fm.panels[1].path.is_empty());
+    fm.key(alt_f2(), &mut disk);
+    on(&mut fm, &mut disk, "RAM");
+    assert_eq!((fm.dialog.is_none(), fm.panels[1].path.as_str()), (true, "ram:"));
+    // Help and what fm says: a press anywhere.
+    fm.key(f(1), &mut disk);
+    draw(&mut fm, 100, 30);
+    assert_eq!((fm.pointer(3, 3, POINTER_LEFT, 0, 0, &mut disk), fm.dialog.is_none()), (Outcome::Redraw, true));
+    fm.pointer(3, 3, 0, 0, 0, &mut disk);
+    // A copy: where to, its stop asked and taken back, then stopped; the panels under it take no press.
+    fm.load(0, "data", Some("big.bin"), &mut disk);
+    fm.key(f(5), &mut disk);
+    on(&mut fm, &mut disk, "[ Cancel ]");
+    assert!(fm.dialog.is_none() && fm.job.is_none());
+    fm.key(f(5), &mut disk);
+    on(&mut fm, &mut disk, "[ OK ]");
+    fm.work(&mut disk);
+    draw(&mut fm, 100, 30);
+    assert_eq!((fm.pointer(2, 2, POINTER_LEFT, 0, 0, &mut disk), fm.busy()), (Outcome::Ignored, true));
+    fm.pointer(2, 2, 0, 0, 0, &mut disk);
+    on(&mut fm, &mut disk, "Esc: stop");
+    assert!(!fm.busy() && fm.status().contains(":ASKING"), "{}", fm.status());
+    on(&mut fm, &mut disk, "[ Continue ]");
+    assert!(fm.busy());
+    on(&mut fm, &mut disk, "Esc: stop");
+    on(&mut fm, &mut disk, "[ Stop ]");
+    assert!(fm.job.is_none() && fm.notice.as_deref().unwrap().starts_with("Stopped:"), "{:?}", fm.notice);
+    // What is there already: not written over, then written over.
+    let whole = || vec![7u8; 200 * 1024];
+    fm.key(f(5), &mut disk);
+    on(&mut fm, &mut disk, "[ OK ]");
+    on(&mut fm, &mut disk, "[ Cancel ]");
+    assert!(fm.dialog.is_none() && fm.job.is_none());
+    fm.key(f(5), &mut disk);
+    on(&mut fm, &mut disk, "[ OK ]");
+    on(&mut fm, &mut disk, "[ Overwrite ]");
+    run(&mut fm, &mut disk);
+    assert_eq!(disk.file("ram:big.bin").unwrap(), whole());
+    // A file that cannot be read: once more, then left out.
+    fm.panels[0].arrange(Some("half.bin"));
+    fm.key(f(5), &mut disk);
+    on(&mut fm, &mut disk, "[ OK ]");
+    run(&mut fm, &mut disk);
+    on(&mut fm, &mut disk, "[ Retry ]");
+    run(&mut fm, &mut disk);
+    assert!(fm.status().contains(":FAILED"), "{}", fm.status());
+    on(&mut fm, &mut disk, "[ Skip ]");
+    run(&mut fm, &mut disk);
+    assert!(fm.job.is_none() && disk.file("ram:half.bin").is_none());
+    // Files found: the wheel, a press on a word, one that goes to a file and one that takes it; the results stay under the file viewed from them.
+    fm.key(alt_f(7), &mut disk);
+    clear_line(&mut fm, &mut disk);
+    typed(&mut fm, &mut disk, "*.txt *.bin");
+    on(&mut fm, &mut disk, "[ OK ]");
+    assert!(fm.status().contains("DIALOG=RESULTS"), "{}", fm.status());
+    draw(&mut fm, 100, 30);
+    while !matches!(&fm.dialog, Some(fm::Dialog::Results { found, list, .. }) if found[list.selected].ends_with("note.txt")) { assert_eq!(fm.pointer(50, 12, 0, 1, 0, &mut disk), Outcome::Redraw); }
+    on(&mut fm, &mut disk, "F3: view");
+    assert!(fm.viewing() && screen_has(&draw(&mut fm, 100, 30), "note"));
+    assert_eq!(fm.pointer(5, 5, POINTER_LEFT, 0, 0, &mut disk), Outcome::Ignored);
+    fm.pointer(5, 5, 0, 0, 0, &mut disk);
+    fm.key(code(KEY_ESC), &mut disk);
+    assert!(fm.status().contains("DIALOG=RESULTS"));
+    on(&mut fm, &mut disk, "data/big.bin");
+    assert!(matches!(&fm.dialog, Some(fm::Dialog::Results { found, list, .. }) if found[list.selected].ends_with("big.bin")), "{}", fm.status());
+    on(&mut fm, &mut disk, "data/big.bin");
+    assert_eq!((fm.dialog.is_none(), fm.panels[0].current().unwrap().name.as_str()), (true, "big.bin"));
+    // A new directory, and what was made taken away.
+    fm.key(f(7), &mut disk);
+    typed(&mut fm, &mut disk, "made");
+    on(&mut fm, &mut disk, "[ OK ]");
+    assert!(disk.dirs.iter().any(|dir| dir == "data/made"), "{:?}", disk.dirs);
+    fm.panels[0].arrange(Some("made"));
+    fm.key(f(8), &mut disk);
+    on(&mut fm, &mut disk, "[ Cancel ]");
+    assert!(fm.dialog.is_none() && fm.job.is_none());
+    fm.key(f(8), &mut disk);
+    on(&mut fm, &mut disk, "[ Delete ]");
+    run(&mut fm, &mut disk);
+    assert!(!disk.dirs.iter().any(|dir| dir == "data/made"));
+}
+
+/// fm's own directory: its files by name.
+#[derive(Default)]
+struct Kept(std::collections::BTreeMap<String, Vec<u8>>, String, std::collections::BTreeMap<String, Vec<u8>>);
+impl kept::Own for Kept {
+    fn names(&mut self) -> Vec<(String, bool)> { self.0.keys().map(|name| (name.clone(), true)).collect() }
+    fn read(&mut self, name: &str, at: usize, out: &mut [u8]) -> usize {
+        let bytes = self.2.get(name).or(self.0.get(name)).map_or(&[][..], |bytes| &bytes[at.min(bytes.len())..]);
+        let n = out.len().min(bytes.len());
+        out[..n].copy_from_slice(&bytes[..n]);
+        n
+    }
+    fn create(&mut self, name: &str) -> Result<(), String> { self.1 = String::from(name); self.0.insert(self.1.clone(), Vec::new()); Ok(()) }
+    fn write(&mut self, at: usize, part: &[u8]) -> Result<(), String> { let file = self.0.get_mut(&self.1).unwrap(); assert_eq!(file.len(), at); file.extend_from_slice(part); Ok(()) }
+    fn finish(&mut self) -> Result<(), String> { Ok(()) }
+    fn remove(&mut self, name: &str) { self.0.remove(name); }
+    fn put(&mut self, name: &str, text: &[u8]) -> Result<(), String> { self.2.insert(String::from(name), text.to_vec()); Ok(()) }
+    fn stamp(&mut self, _path: &str) -> Option<watch::Stamp> { None }
+    fn now(&mut self) -> u32 { 0 }
+}
+
+#[test]
+fn what_is_typed_in_the_editor_is_kept() {
+    let (mut disk, mut own) = (Mem::sample(), Kept::default());
+    let edited = |disk: &mut Mem, own: &mut Kept, writer: u64| {
+        let window: &'static mut [u8] = Box::leak(vec![0u8; 64 * 1024].into_boxed_slice());
+        let mut fm = Fm::new(window, disk);
+        fm.writer = writer;
+        assert!(!fm.asks_kept());
+        disk.add_file("data/kept.txt", b"kept\n");
+        fm.edit("data/kept.txt", false, disk);
+        assert!(fm.asks_kept());
+        fm.keep(0, own);
+        fm
+    };
+    let mut first = edited(&mut disk, &mut own, 1);
+    typed(&mut first, &mut disk, "typed ");
+    let passes = |fm: &mut Fm, own: &mut Kept, now: usize| while fm.keep(now, own).again == Some(0) {};
+    passes(&mut first, &mut own, 0);
+    passes(&mut first, &mut own, 2000);
+    assert_eq!(own.0.len(), 1);
+    drop(first);
+    let mut fm = edited(&mut disk, &mut own, 2);
+    assert!(fm.status().contains("DIALOG=KEPT"), "{}", fm.status());
+    fm.key(code(KEY_ENTER), &mut disk);
+    passes(&mut fm, &mut own, 0);
+    assert!(screen_has(&draw(&mut fm, 100, 30), "typed "));
+    // Left without a save: nothing stays of it.
+    fm.key(f(10), &mut disk);
+    fm.key(code(KEY_RIGHT), &mut disk);
+    fm.key(code(KEY_ENTER), &mut disk);
+    assert!(fm.editor.is_none() && fm.asks_kept());
+    fm.keep(0, &mut own);
+    assert!(own.0.is_empty() && !fm.asks_kept());
+}
+
+#[test]
+fn a_file_changed_under_the_editor() {
+    let mut disk = Mem::sample();
+    disk.dirs.push("data".into());
+    disk.add_file("data/note.txt", b"one\n");
+    let mut window = vec![0u8; 4096];
+    let mut fm = Fm::new(&mut window, &mut disk);
+    fm.edit("data/note.txt", false, &mut disk);
+    let change = |disk: &mut Mem, text: &[u8]| { let file = disk.files.iter_mut().find(|file| file.0 == "data/note.txt").unwrap(); (file.1, file.2) = (data(text), file.2 + 1); };
+    let settle = |fm: &mut Fm, disk: &mut Mem, from: usize| (0..3).flat_map(|n| fm.watch(from + 1000 * n, disk).told).collect::<Vec<_>>();
+    assert!(settle(&mut fm, &mut disk, 0).is_empty());
+    change(&mut disk, b"one\ntwo\n");
+    assert_eq!(settle(&mut fm, &mut disk, 5000), ["CHANGED BY ANOTHER PROGRAM: data/note.txt"]);
+    assert!(fm.status().contains("BYTES=8 LINES=3 MODIFIED=0"), "{}", fm.status());
+    // With changes here too: the save asks, and either text can stay.
+    typed(&mut fm, &mut disk, "my ");
+    change(&mut disk, b"theirs\n");
+    settle(&mut fm, &mut disk, 9000);
+    fm.key(f(2), &mut disk);
+    assert!(fm.status().contains("DIALOG=CHANGED") && disk.file("data/note.txt").unwrap() == b"theirs\n", "{}", fm.status());
+    fm.key(code(KEY_RIGHT), &mut disk);
+    fm.key(code(KEY_ENTER), &mut disk);
+    assert!(fm.status().contains("BYTES=7 LINES=2 MODIFIED=0 DIALOG=NONE"), "{}", fm.status());
+    fm.key(ctrl('u'), &mut disk);
+    fm.key(f(2), &mut disk);
+    assert_eq!(disk.file("data/note.txt").unwrap(), b"my one\ntwo\n");
+    // Under the name of a file that is there.
+    disk.add_file("data/other.txt", b"other\n");
+    fm.key(shift_f(2), &mut disk);
+    clear_line(&mut fm, &mut disk);
+    typed(&mut fm, &mut disk, "data/other.txt");
+    fm.key(code(KEY_ENTER), &mut disk);
+    assert!(fm.status().contains("DIALOG=EXISTS") && disk.file("data/other.txt").unwrap() == b"other\n", "{}", fm.status());
+    fm.key(code(KEY_ENTER), &mut disk);
+    assert_eq!(disk.file("data/other.txt").unwrap(), b"my one\ntwo\n");
+}
+
+#[test]
+fn the_editor_goes_where_a_file_was_left() {
+    let (mut disk, mut own) = (Mem::sample(), Kept::default());
+    for (path, text) in [("data/a.txt", &b"1\n2\n3\n4\n"[..]), ("data/b.txt", b"b\n")] { disk.add_file(path, text); }
+    let mut window = vec![0u8; 4096];
+    let mut fm = Fm::new(&mut window, &mut disk);
+    fm.writer = 1;
+    fm.edit("data/a.txt", false, &mut disk);
+    fm.keep(0, &mut own);
+    for _ in 0..2 { fm.key(code(KEY_DOWN), &mut disk); }
+    fm.key(f(10), &mut disk);
+    fm.keep(100, &mut own);
+    fm.edit("data/b.txt", false, &mut disk);
+    fm.keep(200, &mut own);
+    fm.key(f(10), &mut disk);
+    fm.keep(300, &mut own);
+    // One after the other: only the last one was open last.
+    assert_eq!(String::from_utf8(own.2[places::NAME].clone()).unwrap(), "00000000\t1\t1\t0\tT\tdata/b.txt\n00000000\t0\t3\t0\tT\tdata/a.txt\n");
+    fm.edit("data/a.txt", false, &mut disk);
+    assert!(fm.keep(400, &mut own).shown);
+    assert!(fm.status().contains("LINE=3 COL=1"), "{}", fm.status());
+    // The other one from the list.
+    fm.key(f(9), &mut disk);
+    for _ in 0..5 { fm.key(code(KEY_DOWN), &mut disk); }
+    fm.key(code(KEY_ENTER), &mut disk);
+    fm.keep(500, &mut own);
+    assert!(fm.status().contains("DIALOG=PLACES"), "{}", fm.status());
+    fm.key(code(KEY_ENTER), &mut disk);
+    assert!(fm.status().contains("BYTES=2 LINES=2 MODIFIED=0 DIALOG=NONE MENU=0 FILE=2/2"), "{}", fm.status());
+}
+
+#[test]
+fn the_editor_keeps_what_a_save_writes_over() {
+    let (mut disk, mut own) = (Mem::sample(), Kept::default());
+    disk.dirs.push("data".into());
+    disk.add_file("data/note.txt", b"one\n");
+    let mut window = vec![0u8; 4096];
+    let mut fm = Fm::new(&mut window, &mut disk);
+    fm.writer = 1;
+    fm.edit("data/note.txt", false, &mut disk);
+    let mut settle = |fm: &mut Fm, disk: &mut Mem| { fm.watch(0, disk); while fm.keep(0, &mut own).again == Some(0) {} own.0.keys().filter(|name| name.ends_with(".was")).count() };
+    assert_eq!(settle(&mut fm, &mut disk), 0);
+    typed(&mut fm, &mut disk, "my ");
+    fm.key(f(2), &mut disk);
+    assert_eq!((disk.file("data/note.txt").unwrap(), settle(&mut fm, &mut disk)), (b"my one\n".to_vec(), 1));
+    // From the menu, put back.
+    fm.key(f(9), &mut disk);
+    for _ in 0..7 { fm.key(code(KEY_DOWN), &mut disk); }
+    fm.key(code(KEY_ENTER), &mut disk);
+    settle(&mut fm, &mut disk);
+    assert!(fm.status().contains("DIALOG=VERSIONS"), "{}", fm.status());
+    fm.key(code(KEY_ENTER), &mut disk);
+    settle(&mut fm, &mut disk);
+    assert!(fm.status().contains("BYTES=4 LINES=2 MODIFIED=1 DIALOG=NONE"), "{}", fm.status());
+}
+
+#[test]
+fn the_editors_settings_hold_for_the_next_file() {
+    let (mut disk, mut own) = (Mem::sample(), Kept::default());
+    disk.dirs.push("data".into());
+    for (path, text) in [("data/a.txt", &b"one\n"[..]), ("data/b.txt", b"two\n")] { disk.add_file(path, text); }
+    let mut window = vec![0u8; 4096];
+    let mut fm = Fm::new(&mut window, &mut disk);
+    fm.writer = 1;
+    fm.edit("data/a.txt", false, &mut disk);
+    fm.keep(0, &mut own);
+    // F9, Options, Settings: the width of a tab.
+    fm.key(f(9), &mut disk);
+    fm.key(code(KEY_LEFT), &mut disk);
+    for _ in 0..3 { fm.key(code(KEY_DOWN), &mut disk); }
+    fm.key(code(KEY_ENTER), &mut disk);
+    assert!(fm.status().contains("DIALOG=SETTINGS"), "{}", fm.status());
+    fm.key(code(KEY_RIGHT), &mut disk);
+    fm.key(code(KEY_ESC), &mut disk);
+    fm.key(f(10), &mut disk);
+    assert!(fm.editor.is_none());
+    fm.keep(10, &mut own);
+    assert!(String::from_utf8_lossy(&own.2[settings::NAME]).contains("tab = 8 "));
+    // A key of the user's own goes before fm's editor's.
+    let text = String::from_utf8(own.2[settings::NAME].clone()).unwrap() + "key Ctrl+S = save\n";
+    own.2.insert(String::from(settings::NAME), text.into_bytes());
+    fm.edit("data/b.txt", false, &mut disk);
+    fm.keep(20, &mut own);
+    assert!(screen_has(&draw(&mut fm, 100, 30), "TAB 8"));
+    typed(&mut fm, &mut disk, "x");
+    fm.key(ctrl('s'), &mut disk);
+    assert_eq!(disk.file("data/b.txt").unwrap(), b"xtwo\n");
+    // A macro (257-APP-0317): what its keys ask of the disk is done between them.
+    for key in [ctrl('r'), chr('y'), f(2), code(KEY_DOWN), ctrl('r'), ctrl('u'), ctrl('e')] { fm.key(key, &mut disk); }
+    assert!(fm.playing() && !fm.wants());
+    while fm.playing() { assert_eq!(fm.play(&mut disk), Outcome::Redraw); }
+    assert_eq!(disk.file("data/b.txt").unwrap(), b"xytwo\n");
+}
+
+// 257-APP-0320: Shift+F8 in fm's editor opens the file that a line names, on any volume.
+#[test]
+fn a_file_named_in_the_editor() {
+    let mut disk = Mem::sample();
+    disk.dirs.push("ram:out".into());
+    disk.add_file("ram:out/list.txt", b"A:docs/old/notes.md\n../b.txt:2:3: here\nnone.txt:1\n");
+    disk.add_file("ram:b.txt", b"one\ntwo\n");
+    let mut window = vec![0u8; 4096];
+    let mut fm = Fm::new(&mut window, &mut disk);
+    fm.load(0, "ram:out", Some("list.txt"), &mut disk);
+    fm.key(f(4), &mut disk);
+    fm.key(code(KEY_DOWN), &mut disk);
+    fm.key(shift_f(8), &mut disk);
+    let file = fm.editor.as_ref().unwrap().file();
+    assert_eq!((file.path.as_str(), file.cursor), ("ram:b.txt", 6));
+    // Back to the list, and a name of no file.
+    fm.key(Key(event(KEY_PAGE_UP, 0, MOD_CTRL)), &mut disk);
+    fm.key(code(KEY_DOWN), &mut disk);
+    fm.key(shift_f(8), &mut disk);
+    assert_eq!(fm.editor.as_ref().unwrap().file().path, "ram:out/list.txt");
+    assert!(screen_has(&draw(&mut fm, 120, 30), "No file named in this line is there: not ram:out/none.txt either"));
+}
+
+// 257-APP-0321: the spelling in fm's editor, and the words kept for the next file.
+#[test]
+fn the_spelling_in_the_editor() {
+    let (mut disk, mut own) = (Mem::sample(), Kept::default());
+    disk.dirs.push("data".into());
+    for (path, text) in [("data/a.txt", "teh qwrtz"), ("data/b.txt", "Qwrtz и ашибка")] { disk.add_file(path, text.as_bytes()); }
+    let mut window = vec![0u8; 4096];
+    let mut fm = Fm::new(&mut window, &mut disk);
+    fm.edit("data/a.txt", false, &mut disk);
+    fm.keep(0, &mut own);
+    fm.key(shift_f(1), &mut disk);
+    assert!(fm.status().contains(" WORD=teh PLACE=1/"), "{}", fm.status());
+    fm.key(code(KEY_ENTER), &mut disk);
+    // F2 is the dialog's here: the word is kept.
+    fm.key(f(2), &mut disk);
+    fm.keep(10, &mut own);
+    assert!(String::from_utf8_lossy(&own.2[settings::NAME]).contains("\nwords = qwrtz\n"));
+    fm.key(f(2), &mut disk);
+    assert_eq!(disk.file("data/a.txt").unwrap(), b"the qwrtz");
+    fm.key(f(10), &mut disk);
+    fm.edit("data/b.txt", false, &mut disk);
+    fm.keep(20, &mut own);
+    fm.key(shift_f(1), &mut disk);
+    assert!(fm.status().contains("WORD=ашибка"), "{}", fm.status());
+}
+
+// 257-APP-0322: a file in another encoding is saved in it, and its earlier version is the bytes it had.
+#[test]
+fn a_file_in_another_encoding_in_the_editor() {
+    let coder = charset::Charset::Koi8R.coder();
+    let koi = |text: &str| -> Vec<u8> { text.chars().map(|ch| coder.bytes(ch).unwrap().0[0]).collect() };
+    let (mut disk, mut own) = (Mem::sample(), Kept::default());
+    disk.dirs.push("data".into());
+    disk.add_file("data/a.txt", &koi("Туман над морем, маяк горит.\n"));
+    let mut window = vec![0u8; 4096];
+    let mut fm = Fm::new(&mut window, &mut disk);
+    fm.writer = 1;
+    fm.edit("data/a.txt", false, &mut disk);
+    fm.watch(0, &mut disk);
+    fm.keep(0, &mut own);
+    assert!(fm.status().contains(" CHARSET=KOI8-R"), "{}", fm.status());
+    fm.key(chr('Э'), &mut disk);
+    fm.key(f(2), &mut disk);
+    assert_eq!(disk.file("data/a.txt").unwrap(), koi("ЭТуман над морем, маяк горит.\n"));
+    while fm.keep(100, &mut own).again == Some(0) {}
+    let was = koi("Туман над морем, маяк горит.\n");
+    assert!(own.0.iter().any(|(name, kept)| name.ends_with(".was") && kept.windows(was.len()).any(|part| part == was)), "the version has the file's bytes: {:?}", own.0.keys());
+}
+
+#[test]
+fn a_closed_window_asks_before_fm_ends() {
+    let mut disk = Mem::sample();
+    let mut window = vec![0u8; 4096];
+    let mut fm = Fm::new(&mut window, &mut disk);
+    // Nothing goes on: it ends, a dialog open or not.
+    assert_eq!((fm.closes(&mut disk), fm.waits()), (Outcome::Quit, false));
+    fm.key(f(7), &mut disk);
+    assert_eq!(fm.closes(&mut disk), Outcome::Quit);
+    fm.key(code(KEY_ESC), &mut disk);
+    // A copy goes on until the user says to stop it.
+    ram_panel(&mut fm, &mut disk);
+    fm.panels[0].arrange(Some("big.bin"));
+    fm.key(f(5), &mut disk);
+    fm.key(code(KEY_ENTER), &mut disk);
+    fm.work(&mut disk);
+    for _ in 0..2 { assert_eq!((fm.closes(&mut disk), fm.waits(), fm.busy_with()), (Outcome::Redraw, true, true)); }
+    fm.key(code(KEY_ENTER), &mut disk); // Continue
+    assert!(fm.busy() && !fm.waits());
+    fm.closes(&mut disk);
+    fm.key(code(KEY_LEFT), &mut disk);
+    fm.key(code(KEY_ENTER), &mut disk); // Stop
+    assert!(!fm.busy_with());
+    // The editor asks about a changed text; an unchanged one is closed.
+    fm.panels[0].arrange(Some("readme.txt"));
+    fm.key(f(4), &mut disk);
+    assert!(fm.busy_with());
+    assert_eq!((fm.closes(&mut disk), fm.busy_with()), (Outcome::Quit, false));
+    fm.key(code(KEY_TAB), &mut disk);
+    fm.key(shift_f(4), &mut disk);
+    typed(&mut fm, &mut disk, "new.txt");
+    fm.key(code(KEY_ENTER), &mut disk);
+    typed(&mut fm, &mut disk, "x");
+    assert_eq!((fm.closes(&mut disk), fm.waits()), (Outcome::Redraw, true));
+    assert!(fm.status().contains("DIALOG=UNSAVED"));
+    fm.key(code(KEY_ESC), &mut disk);
+    assert!(fm.busy_with() && !fm.waits());
+    fm.closes(&mut disk);
+    fm.key(code(KEY_RIGHT), &mut disk);
+    fm.key(code(KEY_ENTER), &mut disk);
+    assert!(!fm.busy_with());
 }

@@ -1,0 +1,102 @@
+#ifndef _MIND_POSIX_CXX_QUEUE
+#define _MIND_POSIX_CXX_QUEUE
+
+#include <algorithm>
+#include <deque>
+#include <functional>
+#include <utility>
+#include <vector>
+
+namespace std {
+
+template <class T, class Container = deque<T>>
+class queue {
+protected:
+    Container c{};
+public:
+    using container_type  = Container;
+    using value_type      = typename Container::value_type;
+    using size_type       = typename Container::size_type;
+    using reference       = typename Container::reference;
+    using const_reference = typename Container::const_reference;
+
+    queue() = default;
+    [[nodiscard]] bool empty() const { return c.empty(); }
+    size_type size() const { return c.size(); }
+    reference front() { return c.front(); }
+    const_reference front() const { return c.front(); }
+    reference back() { return c.back(); }
+    const_reference back() const { return c.back(); }
+    void push(const value_type &v) { c.push_back(v); }
+    void push(value_type &&v) { c.push_back(std::move(v)); }
+    template <class... Args>
+    decltype(auto) emplace(Args &&...args) { return c.emplace_back(std::forward<Args>(args)...); }
+    void pop() { c.pop_front(); }
+};
+
+template <class T, class Container = vector<T>, class Compare = less<typename Container::value_type>>
+class priority_queue {
+protected:
+    Container c{};
+    [[no_unique_address]] Compare comp{};
+
+    void _sift_up(size_t idx) {
+        while (idx > 0) {
+            size_t p = (idx - 1) / 2;
+            if (!comp(c[p], c[idx])) break;
+            std::swap(c[p], c[idx]);
+            idx = p;
+        }
+    }
+
+    void _sift_down(size_t idx) {
+        size_t n = c.size();
+        for (;;) {
+            size_t l = 2 * idx + 1;
+            if (l >= n) break;
+            size_t best = idx;
+            if (comp(c[best], c[l])) best = l;
+            if (l + 1 < n && comp(c[best], c[l + 1])) best = l + 1;
+            if (best == idx) break;
+            std::swap(c[idx], c[best]);
+            idx = best;
+        }
+    }
+public:
+    using container_type  = Container;
+    using value_type      = typename Container::value_type;
+    using size_type       = typename Container::size_type;
+    using const_reference = typename Container::const_reference;
+
+    priority_queue() = default;
+    [[nodiscard]] bool empty() const { return c.empty(); }
+    size_type size() const { return c.size(); }
+    const_reference top() const { return c.front(); }
+
+    void push(const value_type &v) {
+        c.push_back(v);
+        _sift_up(c.size() - 1);
+    }
+    void push(value_type &&v) {
+        c.push_back(std::move(v));
+        _sift_up(c.size() - 1);
+    }
+    template <class... Args>
+    void emplace(Args &&...args) {
+        c.emplace_back(std::forward<Args>(args)...);
+        _sift_up(c.size() - 1);
+    }
+    void pop() {
+        if (c.size() > 1) {
+            c.front() = std::move(c.back());
+            c.pop_back();
+            _sift_down(0);
+        } else {
+            c.pop_back();
+        }
+    }
+};
+
+} // namespace std
+
+#endif

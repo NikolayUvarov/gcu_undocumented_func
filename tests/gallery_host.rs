@@ -10,6 +10,8 @@ mod inflate;
 mod jpeg;
 #[path = "../libmind/src/jpegdec.rs"]
 mod jpegdec;
+#[path = "../libmind/src/movie.rs"]
+mod movie;
 #[path = "../libmind/src/picture.rs"]
 mod picture;
 #[path = "../libmind/src/png.rs"]
@@ -31,11 +33,14 @@ mod names;
 mod shelf;
 #[path = "../gallery/src/turn.rs"]
 mod turn;
+#[path = "../gallery/src/wire.rs"]
+mod wire;
 
 use album::{groups, File, Layout, Order, GAP, HEAD, TILE};
 use look::{paint, Look};
 use picture::{shrunk, Picture};
 use turn::Turn;
+use wire::Ask;
 
 fn data(name: &str) -> Vec<u8> { std::fs::read(format!("tests/data/images/{name}")).unwrap() }
 fn stamp(year: u32, month: u32, day: u32, hour: u32) -> u32 { ((year - 1980) << 9 | month << 5 | day) << 16 | hour << 11 }
@@ -375,4 +380,83 @@ fn the_trash_keeps_a_pictures_name() {
     assert_eq!(shelf::free("a.JPG", |name| ["a.JPG", "a (2).JPG"].contains(&name)), "a (3).JPG");
     assert_eq!(shelf::title("Лето", ".JPG").unwrap(), "Лето.JPG");
     assert!(shelf::title(" ", ".jpg").is_err() && shelf::title("a/b", ".jpg").is_err());
+}
+
+// What a worker answers about `data`, in memory that begins where a dot may.
+fn answered(ask: Ask, data: &[u8]) -> Vec<u32> {
+    let answer = wire::answer(Ask::of_word(ask.word()), data, 0x123456, |length| movie::Movie::open(length, &mut |at, buffer| {
+        let there = data.get(at..).unwrap_or(&[]);
+        let got = there.len().min(buffer.len());
+        buffer[..got].copy_from_slice(&there[..got]);
+        got
+    }));
+    let mut out = vec![0u32; answer.length().div_ceil(4)];
+    answer.put(&mut bytes_mut(&mut out)[..answer.length()]);
+    out
+}
+fn bytes(words: &[u32]) -> &[u8] { unsafe { core::slice::from_raw_parts(words.as_ptr().cast(), words.len() * 4) } }
+fn bytes_mut(words: &mut [u32]) -> &mut [u8] { unsafe { core::slice::from_raw_parts_mut(words.as_mut_ptr().cast(), words.len() * 4) } }
+
+#[test]
+fn a_worker_answers_what_the_decoder_reads() {
+    for ask in [Ask::Picture { most: (1, 65_535), upright: true }, Ask::Picture { most: (4898, 4899), upright: false }, Ask::Index { length: 0 }, Ask::Index { length: u32::MAX as usize }] { assert_eq!(Ask::of_word(ask.word()), ask); }
+    let (mut read, mut refused) = (0, 0);
+    for entry in std::fs::read_dir("tests/data/images").unwrap() {
+        let name = entry.unwrap().file_name().into_string().unwrap();
+        let file = data(&name);
+        for most in [(1, 1), (30, 17), (160, 120), (1280, 700), (16_384, 16_384)] {
+            let answer = answered(Ask::Picture { most, upright: false }, &file);
+            match (wire::picture(bytes(&answer)), Picture::decode(&file, 0x123456, most, &mut || {})) {
+                (Ok(seen), Ok(picture)) => {
+                    assert_eq!((seen.kind, seen.stored, seen.coarse, seen.width, seen.height), (picture.kind, picture.stored, picture.coarse, picture.width, picture.height), "{name}");
+                    assert!(wire::dots(bytes(&answer), &seen) == picture.dots, "{name} in {most:?}");
+                    assert_eq!(seen.exif, exif::read(&file), "{name}");
+                    read += 1;
+                }
+                (Err(told), Err(why)) => { assert_eq!(told, why, "{name}"); refused += 1; }
+                (told, why) => panic!("{name}: {told:?} and not {:?}", why.err()),
+            }
+        }
+    }
+    assert!(read > 150 && refused > 50, "{read} read, {refused} refused");
+    // Asked for as it is seen, one taken on its side fits the other way round.
+    let answer = answered(Ask::Picture { most: (12, 700), upright: true }, &data("exif.jpg"));
+    let seen = wire::picture(bytes(&answer)).unwrap();
+    assert_eq!((seen.exif.turn.size((seen.width, seen.height)), &seen.exif.camera[..], seen.exif.taken), ((12, 20), "MIND Phone 1", Some(((2026, 11, 30), (9, 8, 7)))));
+    // A video's index, and what is no video.
+    let file = std::fs::read("tests/data/video/ntsc24.avi").unwrap();
+    let movie = wire::index(bytes(&answered(Ask::Index { length: file.len() }, &file))).unwrap();
+    assert_eq!(Some(&movie), movie::Movie::unpacked(&movie.packed()).as_ref());
+    assert_eq!(wire::index(bytes(&answered(Ask::Index { length: 9 }, b"no video."))), Err("not an AVI file".into()));
+    // One answer is not another.
+    assert_eq!(wire::index(bytes(&answer)), Err(wire::BROKEN.into()));
+}
+
+#[test]
+fn an_answer_is_trusted_no_more_than_a_file() {
+    let mut seed = 0x1234_5678_9ABC_DEF1u64;
+    let mut random = |below: usize| { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; (seed >> 11) as usize % below };
+    let answers = [answered(Ask::Picture { most: (160, 120), upright: true }, &data("exif.jpg")), answered(Ask::Picture { most: (9, 9), upright: true }, b"nothing")];
+    let (mut taken, mut refused) = (0, 0);
+    for answer in &answers {
+        for len in 0..wire::HEAD { assert_eq!(wire::picture(&bytes(answer)[..len]), Err(wire::BROKEN.into())); }
+        for _ in 0..50_000 {
+            let mut bad = answer.clone();
+            for _ in 0..1 + random(3) {
+                let among = if random(4) == 0 { 64 } else { 16 };
+                let at = random(among);
+                bad[at] = [0, 1, 7, 200, u32::MAX, answer[at] ^ 1 << random(32), random(1 << 16) as u32][random(7)];
+            }
+            if random(4) == 0 { let len = 64 + random(bad.len() - 63); bad.truncate(len); }
+            match wire::picture(bytes(&bad)) {
+                Ok(seen) => {
+                    taken += 1;
+                    assert_eq!(wire::dots(bytes(&bad), &seen).len(), seen.width * seen.height);
+                    assert!(seen.width <= seen.stored.0 && seen.height <= seen.stored.1 && seen.stored.0 <= 16_384 && seen.stored.1 <= 16_384 && !seen.exif.camera.contains(char::is_control) && seen.exif.turn.quarters < 4);
+                }
+                Err(why) => { refused += 1; assert!(!why.is_empty() && why.len() <= 160 && !why.contains(char::is_control)); }
+            }
+        }
+    }
+    assert!(taken > 10_000 && refused > 10_000, "{taken} taken, {refused} refused");
 }

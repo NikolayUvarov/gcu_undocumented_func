@@ -66,9 +66,11 @@ mod latency;
 mod bands;
 #[path = "../wm/src/cellpaint.rs"]
 mod cellpaint;
+#[path = "../wm/src/closing.rs"]
+mod closing;
 
 use abi::*;
-use desk::{Action, Content, Desk, Hit, Mode, Win, Wm};
+use desk::{is_unset, Action, Content, Desk, Hit, Mode, Win, Wm, UNSET_MS};
 use menu::{catalogue, Item, Kind};
 use keys::{event, Key};
 use tui::{Cell, Grid, Rect, DARK};
@@ -113,6 +115,15 @@ fn new_windows_take_the_quarters_then_cascade() {
     let mut small = Desk::new(80, 25);
     small.add(pixels(1, "dzen-clock", 400, 320));
     assert_eq!(rect(&small, 1), (0, 1, 40, 11));
+}
+
+// 000-APP-0302, 0334: a window just made is not placed before its program says its title, which it does after its size.
+#[test]
+fn a_new_window_waits_for_its_programs_title_and_size() {
+    assert!(is_unset("", 0));
+    assert!(is_unset("", UNSET_MS - 1));
+    assert!(!is_unset("", UNSET_MS), "a program that says none gets its window all the same");
+    assert!(!is_unset("clock", 0));
 }
 
 #[test]
@@ -5398,4 +5409,26 @@ fn a_finger_swipes_in_from_an_edge_or_holds_for_the_second_button() {
     assert!(matches!(wm.pointer(inner.x + 1, inner.y + 1, 1, 0), Action::Pointer { id: 1, buttons: 1, .. }));
     wm.pointer(0, 50, 1, 0);
     assert!(!wm.status().contains("FINGER"), "{}", wm.status());
+}
+
+#[test]
+fn a_program_may_ask_before_its_window_closes() {
+    use closing::{Closing, Turn, TAKEN_MS};
+    use window::{STATE_ASKS, STATE_CLOSE, STATE_SHOWN};
+    // Told, taken, asking, answered: each is seen once, and one that took the close is not one that asks yet.
+    let mut one = Closing::Told;
+    let last = TAKEN_MS + 100;
+    let turns: Vec<_> = [(STATE_CLOSE, 0), (STATE_CLOSE, 90), (STATE_ASKS, 100), (STATE_ASKS, last - 1), (STATE_ASKS, last), (STATE_ASKS, last + 9), (STATE_SHOWN, 900), (STATE_SHOWN, 910)]
+        .iter().map(|&(state, now)| one.step(state, now, true)).collect();
+    assert_eq!((turns, one), (vec![None, None, None, None, Some(Turn::Asks), None, Some(Turn::Stays), None], Closing::No));
+    // Its program has ended, and its window goes a moment later.
+    let mut one = Closing::Took(0);
+    assert_eq!((one.step(STATE_ASKS, 9000, false), one), (None, Closing::Took(0)));
+    // It may stay before wm saw it ask, and is told again while it asks.
+    for mut one in [Closing::Told, Closing::Took(5)] { assert_eq!((one.step(STATE_SHOWN, 6, true), one), (Some(Turn::Stays), Closing::No)); }
+    let mut one = Closing::Asks;
+    assert_eq!((one.step(STATE_CLOSE, 0, true), one.step(STATE_ASKS, 1, true), one), (None, None, Closing::Asks));
+    // One that wm did not close asks nothing, whatever it writes.
+    let mut one = Closing::No;
+    for state in [STATE_ASKS, STATE_CLOSE, STATE_ASKS, 77, STATE_SHOWN] { assert_eq!((one.step(state, 9000, true), one), (None, Closing::No)); }
 }

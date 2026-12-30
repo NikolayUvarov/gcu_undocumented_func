@@ -14,7 +14,8 @@ use crate::xlsx_rules::{self, text, Raw};
 use crate::xlsx_styles::{inner, is_true, skip, Colours, Looks, Written};
 use crate::xlsx_tables::{without_tables, Table};
 use crate::xml::{local, Event, Reader, Tag};
-use crate::{maths, ods};
+use crate::ods::{SHAPES, TOO_MANY};
+use crate::{chart, maths, ods, xlsx_charts};
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::rc::Rc;
@@ -27,7 +28,7 @@ use core::fmt::Write;
 pub struct Sort { pub macros: bool, pub template: bool }
 
 /// What a column has beside its characters: at the usual 8.43 characters Excel says 9.140625, which are ten of `calc`'s.
-const MARGIN: f64 = 0.859375;
+pub(crate) const MARGIN: f64 = 0.859375;
 /// The days from 1900's first to 1904's, from which some workbooks count.
 const YEARS_1904: f64 = 1462.0;
 /// A usual width that is no more than this away from `calc`'s is taken for it.
@@ -36,11 +37,10 @@ const NEAR: u16 = 2;
 const LONGEST: usize = 32_767;
 
 const CONDITIONS: &str = "formats by conditions";
-const DRAWN: &str = "charts, pictures and shapes";
 
 // --- The package ---
 
-struct Relation { id: String, /** The last part of its type. */ kind: String, target: String }
+pub(crate) struct Relation { pub id: String, /** The last part of its type. */ pub kind: String, pub target: String }
 
 /// `../styles.xml` as `from`, a document in the package, means it.
 fn resolved(from: &str, target: &str) -> String {
@@ -202,7 +202,7 @@ pub fn read(bytes: &[u8], locale: Locale) -> Result<Opened, &'static str> {
     looks.begin(&mut book);
     book.loading = true;
 
-    let mut read = Read { book, looks, colours, texts, left, tables: Vec::new(), cursors: BTreeMap::new(), value: String::new(), cells: 0, since_1904: workbook.since_1904 };
+    let mut read = Read { book, looks, colours, texts, left, tables: Vec::new(), drawings: Vec::new(), cursors: BTreeMap::new(), value: String::new(), cells: 0, since_1904: workbook.since_1904 };
     // The tables first: a formula may name one of a sheet that comes after it.
     let mut own = Vec::new();
     for (sheet, part) in parts.iter().flatten().enumerate() { own.push(read.around(&package, sheet as u32, part)?); }
@@ -216,6 +216,8 @@ pub fn read(bytes: &[u8], locale: Locale) -> Result<Opened, &'static str> {
     // The book's numbers of the sheets that have cells.
     let numbers: Vec<Option<u32>> = parts.iter().scan(0, |next, part| Some(part.map(|_| { *next += 1; *next - 1 }))).collect();
     read.named(&workbook.names, &numbers);
+    // Last what is over the sheets: a chart may ask for the cells of any, by a name too.
+    for (sheet, part) in core::mem::take(&mut read.drawings) { read.drawing(&package, sheet, &part)?; }
     let Read { mut book, left, cursors, .. } = read;
     let sheet = numbers.get(workbook.active).copied().flatten().unwrap_or(book.sheets()[0]);
     let (column, row) = cursors.get(&sheet).copied().unwrap_or((0, 0));
@@ -224,7 +226,7 @@ pub fn read(bytes: &[u8], locale: Locale) -> Result<Opened, &'static str> {
     Ok(Opened { book, left, at })
 }
 
-struct Read { book: Book, looks: Looks, colours: Colours, texts: Texts, left: Left, tables: Vec<Table>, /** Each sheet's cell with the cursor. */ cursors: BTreeMap<u32, (u32, u32)>, /** The last value read, kept for its room. */ value: String, cells: usize, since_1904: bool }
+struct Read { book: Book, looks: Looks, colours: Colours, texts: Texts, left: Left, tables: Vec<Table>, /** Those over the sheets, by their names in the package. */ drawings: Vec<(u32, String)>, /** Each sheet's cell with the cursor. */ cursors: BTreeMap<u32, (u32, u32)>, /** The last value read, kept for its room. */ value: String, cells: usize, since_1904: bool }
 
 /// A sheet being read.
 struct Sheet { number: u32, /** But for its columns' and rows' styles, which the book has at once. */ look: Look, /** The next row, and the next column in it. */ row: u32, column: u32, /** Formulas that several cells share. */ shared: BTreeMap<u32, Rc<Formula>>, usual: u16, grouped: bool, pane: String, found: Option<Found>, rules: Vec<Raw>, /** Those of Excel's extension. */ more: Vec<Raw> }
@@ -247,8 +249,8 @@ impl Read {
             };
             let (what, times) = match relation.kind.as_str() {
                 "comments" => ("notes", count(&[b"comment"])?),
-                "drawing" => (DRAWN, count(&[b"twoCellAnchor", b"oneCellAnchor", b"absoluteAnchor"])?),
-                "pivotTable" => ("pivot tables", 1), "ctrlProp" | "control" => ("forms", 1), "oleObject" | "package" | "image" => (DRAWN, 1), "queryTable" => ("data from other files", 1), "slicer" | "timeline" => ("filters as buttons", 1),
+                "drawing" => { self.drawings.push((sheet, relation.target)); continue; }
+                "pivotTable" => ("pivot tables", 1), "ctrlProp" | "control" => ("forms", 1), "oleObject" | "package" | "image" => (SHAPES, 1), "queryTable" => ("data from other files", 1), "slicer" | "timeline" => ("filters as buttons", 1),
                 "table" => {
                     let Some(bytes) = package.read(&relation.target)? else { continue };
                     if let Some(table) = Table::read(&bytes, self.book.sheet_name(sheet).unwrap_or(""), &|text| area(text, sheet)) { self.tables.push(table); }
@@ -261,6 +263,28 @@ impl Read {
             for _ in 0..times { note(&mut self.left, what); }
         }
         Ok(filter)
+    }
+
+    // What is drawn over a sheet: its charts, and the rest is told.
+    fn drawing(&mut self, package: &Package, sheet: u32, part: &str) -> Result<(), &'static str> {
+        let Some(bytes) = package.read(part)? else { return Ok(()) };
+        let (frames, newer, others) = xlsx_charts::placed(&bytes, &package.relations(part)?, sheet, &self.book);
+        for _ in 0..newer { note(&mut self.left, xlsx_charts::OTHERS); }
+        for _ in 0..others { note(&mut self.left, SHAPES); }
+        for mut frame in frames {
+            if frame.name.is_empty() { frame.name = format!("Chart {}", self.book.sheet(sheet).map_or(0, |held| held.look.charts.len()) + 1); }
+            let Some(document) = package.read(&frame.object)? else { note(&mut self.left, SHAPES); continue };
+            let mut beside = Vec::new();
+            for relation in package.relations(&frame.object)? { if let (Some(kind), Some(bytes)) = (xlsx_charts::BESIDE.iter().find(|kind| kind.0 == relation.kind), package.read(&relation.target)?) { beside.push((kind.0, bytes)); } }
+            let chart = xlsx_charts::read(&document, beside, &frame, &self.book, &self.colours);
+            match (chart, self.book.sheet_mut(sheet)) {
+                (Some(Ok((chart, lost))), Some(held)) if held.look.charts.len() < chart::CHARTS => { held.look.charts.push(Rc::new(chart)); for what in lost { note(&mut self.left, what); } }
+                (Some(Ok(_)), _) => note(&mut self.left, TOO_MANY),
+                (Some(Err(why)), _) => note(&mut self.left, why),
+                (None, _) => note(&mut self.left, SHAPES),
+            }
+        }
+        Ok(())
     }
 
     // A part of a sheet's document, to the end of one of its rows.
@@ -508,10 +532,12 @@ pub fn write(book: &Book, at: At, sort: Sort, when: Option<((u32, u32, u32), u32
     let titles = Titles::of(book);
     let mut out = Out::new(when);
     let numbers = 1..=book.sheets().len();
+    let drawn = Drawn::of(book, &titles);
     let main = match (sort.macros, sort.template) { (false, false) => format!("{}.sheet.main+xml", KINDS), (false, true) => format!("{}.template.main+xml", KINDS), (true, false) => "application/vnd.ms-excel.sheet.macroEnabled.main+xml".into(), (true, true) => "application/vnd.ms-excel.template.macroEnabled.main+xml".into() };
     out.file("[Content_Types].xml", true);
     let _ = write!(out, "{}<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/xl/workbook.xml\" ContentType=\"{}\"/>", FIRST, main);
     for number in numbers.clone() { let _ = write!(out, "<Override PartName=\"/xl/worksheets/sheet{}.xml\" ContentType=\"{}.worksheet+xml\"/>", number, KINDS); }
+    for (name, kind, _) in &drawn.parts { let _ = write!(out, "<Override PartName=\"/{}\" ContentType=\"{}\"/>", name, kind); }
     let _ = write!(out, "<Override PartName=\"/xl/styles.xml\" ContentType=\"{0}.styles+xml\"/><Override PartName=\"/xl/sharedStrings.xml\" ContentType=\"{0}.sharedStrings+xml\"/><Override PartName=\"/docProps/app.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.extended-properties+xml\"/></Types>", KINDS);
     out.file("_rels/.rels", true);
     let _ = write!(out, "{0}<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"{1}/officeDocument\" Target=\"xl/workbook.xml\"/><Relationship Id=\"rId2\" Type=\"{1}/extended-properties\" Target=\"docProps/app.xml\"/></Relationships>", FIRST, RELATIONS);
@@ -527,7 +553,12 @@ pub fn write(book: &Book, at: At, sort: Sort, when: Option<((u32, u32, u32), u32
     let (mut styles, mut strings) = (Written::new(), Strings::default());
     for (number, &sheet) in numbers.zip(book.sheets()) {
         out.file(&format!("xl/worksheets/sheet{}.xml", number), true);
-        self::sheet(book, &titles, sheet, at, &mut styles, &mut strings, &mut out);
+        self::sheet(book, &titles, sheet, at, drawn.sheets.contains(&sheet), &mut styles, &mut strings, &mut out);
+    }
+    for (name, _, bytes) in &drawn.parts { out.file(name, true); out.write(bytes); }
+    for (name, relations) in &drawn.relations {
+        out.file(name, true);
+        let _ = write!(out, "{}<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">{}</Relationships>", FIRST, relations);
     }
     out.file("xl/styles.xml", true);
     out.write(styles.document(book).as_bytes());
@@ -536,6 +567,39 @@ pub fn write(book: &Book, at: At, sort: Sort, when: Option<((u32, u32, u32), u32
     for text in &strings.all { out.write(b"<si>"); written(text, "t", &mut out); out.write(b"</si>"); }
     out.write(b"</sst>");
     out.finish()
+}
+
+/// What is over the sheets: which of them have a drawing, the parts of the package with what each is, and which part goes
+/// with which.
+#[derive(Default)]
+struct Drawn { sheets: Vec<u32>, parts: Vec<(String, &'static str, Vec<u8>)>, relations: Vec<(String, String)> }
+impl Drawn {
+    fn of(book: &Book, titles: &Titles) -> Self {
+        let (mut all, mut number) = (Self::default(), 0);
+        for (place, &sheet) in (1..).zip(book.sheets()) {
+            let charts = book.sheet(sheet).map_or(&[][..], |sheet| &sheet.look.charts);
+            let charts: Vec<_> = charts.iter().filter_map(|chart| Some((&**chart, xlsx_charts::write(chart, book, titles)?))).collect();
+            if charts.is_empty() { continue; }
+            let drawing = all.sheets.len() + 1;
+            all.sheets.push(sheet);
+            all.relations.push((format!("xl/worksheets/_rels/sheet{}.xml.rels", place), format!("<Relationship Id=\"rId1\" Type=\"{}/drawing\" Target=\"../drawings/drawing{}.xml\"/>", RELATIONS, drawing)));
+            all.parts.push((format!("xl/drawings/drawing{}.xml", drawing), "application/vnd.openxmlformats-officedocument.drawing+xml", book.sheet(sheet).map_or(String::new(), |held| xlsx_charts::drawing(charts.iter().map(|(chart, _)| *chart), &held.look)).into_bytes()));
+            let mut within = String::new();
+            for (id, (_, parts)) in (1..).zip(charts) {
+                number += 1;
+                let _ = write!(within, "<Relationship Id=\"rId{}\" Type=\"{}/chart\" Target=\"../charts/chart{}.xml\"/>", id, RELATIONS, number);
+                let mut beside = String::new();
+                for (at, (what, bytes)) in parts.into_iter().enumerate() {
+                    let kind = xlsx_charts::BESIDE.iter().find(|kind| kind.0 == what);
+                    let (name, kind) = match kind { Some((_, relation, kind)) => { let name = format!("{}{}_{}.xml", what, number, at); let _ = write!(beside, "<Relationship Id=\"rId{}\" Type=\"{}\" Target=\"{}\"/>", at, relation, name); (name, *kind) } None => (format!("chart{}.xml", number), "application/vnd.openxmlformats-officedocument.drawingml.chart+xml") };
+                    all.parts.push((format!("xl/charts/{}", name), kind, bytes));
+                }
+                if !beside.is_empty() { all.relations.push((format!("xl/charts/_rels/chart{}.xml.rels", number), beside)); }
+            }
+            all.relations.push((format!("xl/drawings/_rels/drawing{}.xml.rels", drawing), within));
+        }
+        all
+    }
 }
 
 /// The texts of cells, each once, in the order they are met.
@@ -568,7 +632,7 @@ fn coded(text: &str, out: &mut Out) {
 }
 
 /// `Sheet2!$A$1:$C$3`.
-fn address(titles: &Titles, area: Area) -> Option<String> {
+pub(crate) fn address(titles: &dyn Names, area: Area) -> Option<String> {
     let corner = |column: u32, row: u32| format!("${}${}", column_name(column), row + 1);
     let first = format!("{}{}", office_prefix(titles.sheet_name(area.sheet)?), corner(area.columns.0, area.rows.0));
     Some(if area.single().is_some() { first } else { format!("{}:{}", first, corner(area.columns.1, area.rows.1)) })
@@ -590,7 +654,7 @@ fn workbook(book: &Book, titles: &Titles, at: At, out: &mut Out) {
     out.write(b"<calcPr calcId=\"0\" fullCalcOnLoad=\"1\"/></workbook>");
 }
 
-fn sheet<'a>(book: &'a Book, titles: &Titles, number: u32, at: At, styles: &mut Written, strings: &mut Strings<'a>, out: &mut Out) {
+fn sheet<'a>(book: &'a Book, titles: &Titles, number: u32, at: At, drawn: bool, styles: &mut Written, strings: &mut Strings<'a>, out: &mut Out) {
     let Some(sheet) = book.sheet(number) else { return };
     let look = &sheet.look;
     let filtered = look.filter.as_ref().is_some_and(|filter| !filter.tests.is_empty());
@@ -644,6 +708,7 @@ fn sheet<'a>(book: &'a Book, titles: &Titles, number: u32, at: At, styles: &mut 
     if let Some(filter) = &look.filter { out.write(xlsx_filters::write(filter, &reference(Area { sheet: number, columns: filter.columns, rows: filter.rows }), number, book).as_bytes()); }
     let (rules, more) = xlsx_rules::write(book, number, titles, styles);
     out.write(rules.as_bytes());
+    if drawn { out.write(b"<drawing r:id=\"rId1\"/>"); }
     if !more.is_empty() { let _ = write!(out, "<extLst><ext xmlns:x14=\"http://schemas.microsoft.com/office/spreadsheetml/2009/9/main\" uri=\"{{78C0D931-6437-407d-A8EE-F0AAD7539E65}}\"><x14:conditionalFormattings>{}</x14:conditionalFormattings></ext></extLst>", more); }
     out.write(b"</worksheet>");
 }

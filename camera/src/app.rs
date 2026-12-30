@@ -223,7 +223,8 @@ impl App<'_> {
         self.canvas.text(8, top + 2, width.saturating_sub(tail + 24), &shown.0, colour);
         self.canvas.text(width.saturating_sub(tail + 8), top + 2, tail, &shown.1, DIM);
         self.canvas.text(8, top + TEXT_LINE + 2, width.saturating_sub(16), &shown.2, if self.said.is_empty() { DIM } else { BRIGHT });
-        self.canvas.buttons(self.buttons());
+        let buttons = self.buttons();
+        self.canvas.buttons(buttons);
         self.drawn = shown;
         self.canvas.show(0, top, width, height - top);
     }

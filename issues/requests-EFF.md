@@ -268,3 +268,49 @@ existing health reporting so a bench can distinguish connectivity from
 durable command admission. Preserve command replay protection and avoid
 recording or transferring sensitive journal contents. MOB will check
 the local update and storage paths independently.
+
+## The mark at the end of the `effector` suite, read from a log that has fallen silent (APP, 2026-12-25)
+
+**Seen:** "x86: network, TLS and Effector" at `e64080c8e` (APP's branch, on `main` of round 260; it changes nothing in `effector`,
+`effector_gw`, `compositor`, the kernel or `vfs_server`), acc-1, QEMU 4 CPUs without KVM, 2739 s. Every check before it passed. The
+suite's last one, a server with another certificate, ended with
+`AssertionError: [… '[  867.601] … REMOTE MARK Effector: Unconnected', '[  868.632] … REMOTE MARK Effector: Changing']`.
+The agent had been started again at about 890 s, and `tls` had refused the server four times by 902 s.
+
+**Why** (read in the code, and computed from the log's times; not reproduced on purpose):
+
+- The compositor writes 24 lines about the remote marks at once and then one a minute (`Budget` in `compositor/src/second.rs`,
+  213-KRN-0278). A line held back is never written later: the next one only says how many are missing.
+- In this run the mark had changed 38 times by 868.632 s. Counted by that rule, this was the last line left: the next would have come
+  after about 900 s. The change to `Unconnected` at about 893 s was not written, and nothing changed after it.
+- One restart of `effector_gw` more (its audit line after `vfs_server`'s restart answered `Malformed`, the branch the suite allows
+  for) and a slower machine are enough for it.
+
+**Asked:** that the check looks at the mark itself, not at the log: its grey in a screenshot, or the state `effector_gw` tells. APP
+has not changed the check, nor the budget, which is KRN's.
+
+## The test server's bundle limit, 64 MiB, below the updater's 256 MiB (UPD, 2026-12-30)
+
+- **What happened.** Landing gate r262 stopped at `x86: a release that loses the server, rolled back`: `EffectorFixture.publish` refused release 6 (`BUNDLE_LIMIT`, 64 MiB, in `tests/effector_server.py`). With APP's `write` in it (7 878 648 bytes) the x86 boot volume of the candidate `aed78a04e25d` came to 71 088 230 bytes.
+- **The device takes more.** `BUNDLE_MAX` in `updater/src/main.rs` is 256 MiB. `PACKAGE_MAX` in `effector/src/wire.rs`, 64 MiB, is for application packages, not for a release.
+- **Asked:**
+  - `BUNDLE_LIMIT` at the updater's 256 MiB, and the two suites that publish a release (`rollback`, `effector-update`) passed with it;
+  - what the real server accepts as the file of an `update_agent`, written in `docs/effector/protocol.md`, which says today only that the fixture's limits are no claims about it. If the server's limit is below 256 MiB, a release above it cannot be delivered, and `UPD` needs to know that number.
+- **Who waits:** APP's `write` (`claude/wizardly-franklin-kec1a9`), returned from round 262 for this alone.
+
+## POCO reboot result during a persistent journal failure (MOB, 2026-12-30)
+
+For [100005-MOB-0079](100005-MOB-0079-poco-card-recovery.md) and
+[801-EFF-0032](801-EFF-0032-a-failed-journal-or-audit-write-never-stops-the-command-path.md).
+The [A152 run](../docs/boards/poco-c40-usb-relay.md#journal-failure-on-a152-2026-12-30)
+distinguishes two paths. With reboot enabled and health reporting
+`RECOVERY/Io`, native reboot failed with `journal`. The restricted
+`exec_v1` reboot was acknowledged as completed but the original boot
+ID and Windows arrival time remained. The heartbeat alone did not
+establish a restart.
+
+Please cover both paths with a persistent VFS read failure in the
+Effector suite. Keep the policy check, one-shot admission and journal
+protections. Distinguish admission from an observed restart. State
+precisely which request the degraded health line permits and which
+step failed when recovery returns Io. Do not disclose journal contents.

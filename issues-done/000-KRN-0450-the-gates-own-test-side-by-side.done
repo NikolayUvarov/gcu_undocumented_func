@@ -33,4 +33,4 @@ Landed in round 260 (`main` ba5a39fcfcda, 2026-12-25). "host tests" took 661 s o
 
 ## Related
 
-[000-KRN-0405](../issues/000-KRN-0405-host-tests-in-two-gate-groups.md) (the two groups), [knowledge/19](../knowledge/19-the-gates-host-tests-group-and-a-silent-gate.md).
+[000-KRN-0405](000-KRN-0405-host-tests-in-two-gate-groups.done) (the two groups), [knowledge/19](../knowledge/19-the-gates-host-tests-group-and-a-silent-gate.md).

@@ -36,10 +36,10 @@ impl Entry {
     pub fn is_sound(&self) -> bool {
         !self.dir && ["wav", "flac", "mp3", "ogg", "oga", "opus", "m4a", "m3u8", "m3u"].iter().any(|kind| self.extension().eq_ignore_ascii_case(kind))
     }
-    /// A text or a book `read` shows (266-APP-0274, 266-APP-0275, 266-APP-0278 to 266-APP-0280).
+    /// A text or a book `read` shows (266-APP-0274, 266-APP-0275, 266-APP-0278 to 266-APP-0280, 266-APP-0331).
     pub fn is_text(&self) -> bool {
         let ends = |with: &str| self.name.len() > with.len() && self.name.as_bytes()[self.name.len() - with.len()..].eq_ignore_ascii_case(with.as_bytes());
-        !self.dir && [".txt", ".fb2", ".fb2.zip", ".fbz", ".epub", ".docx", ".docm", ".dotx", ".doc", ".dot"].into_iter().any(ends)
+        !self.dir && [".txt", ".fb2", ".fb2.zip", ".fbz", ".epub", ".docx", ".docm", ".dotx", ".doc", ".dot", ".pdf"].into_iter().any(ends)
     }
     /// A table `calc` opens (259-APP-0291, 259-APP-0297).
     pub fn is_table(&self) -> bool { !self.dir && ["ods", "xlsx", "xlsm", "xltx", "xltm", "csv", "tsv"].iter().any(|kind| self.extension().eq_ignore_ascii_case(kind)) }

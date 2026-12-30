@@ -1,0 +1,117 @@
+#ifndef _MIND_POSIX_CXX_EXCEPTION
+#define _MIND_POSIX_CXX_EXCEPTION
+
+#include <cstddef>
+#include <type_traits>
+#include <utility>
+
+extern "C" {
+void *__cxa_current_primary_exception() noexcept;
+void __cxa_increment_exception_refcount(void *) noexcept;
+void __cxa_decrement_exception_refcount(void *) noexcept;
+void __cxa_rethrow_primary_exception(void *);
+}
+
+namespace std {
+
+class exception {
+public:
+    constexpr exception() noexcept = default;
+    constexpr exception(const exception &) noexcept = default;
+    constexpr exception &operator=(const exception &) noexcept = default;
+    virtual ~exception() noexcept = default;
+    virtual const char *what() const noexcept { return "std::exception"; }
+};
+
+class bad_exception : public exception {
+public:
+    constexpr bad_exception() noexcept = default;
+    ~bad_exception() noexcept override = default;
+    const char *what() const noexcept override { return "std::bad_exception"; }
+};
+
+using terminate_handler = void (*)();
+terminate_handler set_terminate(terminate_handler f) noexcept;
+terminate_handler get_terminate() noexcept;
+[[noreturn]] void terminate() noexcept;
+
+int uncaught_exceptions() noexcept;
+bool uncaught_exception() noexcept;
+
+class exception_ptr;
+exception_ptr current_exception() noexcept;
+[[noreturn]] void rethrow_exception(exception_ptr);
+
+class exception_ptr {
+    void *_ptr = nullptr;
+    explicit exception_ptr(void *p) noexcept : _ptr(p) {}
+    friend exception_ptr current_exception() noexcept;
+    friend void rethrow_exception(exception_ptr);
+public:
+    constexpr exception_ptr() noexcept = default;
+    constexpr exception_ptr(nullptr_t) noexcept : _ptr(nullptr) {}
+    exception_ptr(const exception_ptr &other) noexcept : _ptr(other._ptr) {
+        if (_ptr) ::__cxa_increment_exception_refcount(_ptr);
+    }
+    exception_ptr(exception_ptr &&other) noexcept : _ptr(other._ptr) {
+        other._ptr = nullptr;
+    }
+    exception_ptr &operator=(const exception_ptr &other) noexcept {
+        if (this != &other) {
+            if (other._ptr) ::__cxa_increment_exception_refcount(other._ptr);
+            if (_ptr) ::__cxa_decrement_exception_refcount(_ptr);
+            _ptr = other._ptr;
+        }
+        return *this;
+    }
+    exception_ptr &operator=(exception_ptr &&other) noexcept {
+        if (this != &other) {
+            if (_ptr) ::__cxa_decrement_exception_refcount(_ptr);
+            _ptr = other._ptr;
+            other._ptr = nullptr;
+        }
+        return *this;
+    }
+    exception_ptr &operator=(nullptr_t) noexcept {
+        if (_ptr) ::__cxa_decrement_exception_refcount(_ptr);
+        _ptr = nullptr;
+        return *this;
+    }
+    ~exception_ptr() noexcept {
+        if (_ptr) ::__cxa_decrement_exception_refcount(_ptr);
+    }
+    explicit operator bool() const noexcept { return _ptr != nullptr; }
+    friend bool operator==(const exception_ptr &a, const exception_ptr &b) noexcept { return a._ptr == b._ptr; }
+    friend bool operator!=(const exception_ptr &a, const exception_ptr &b) noexcept { return a._ptr != b._ptr; }
+    friend bool operator==(const exception_ptr &a, nullptr_t) noexcept { return a._ptr == nullptr; }
+    friend bool operator==(nullptr_t, const exception_ptr &a) noexcept { return a._ptr == nullptr; }
+    friend bool operator!=(const exception_ptr &a, nullptr_t) noexcept { return a._ptr != nullptr; }
+    friend bool operator!=(nullptr_t, const exception_ptr &a) noexcept { return a._ptr != nullptr; }
+};
+
+inline exception_ptr current_exception() noexcept {
+    return exception_ptr(::__cxa_current_primary_exception());
+}
+
+[[noreturn]] inline void rethrow_exception(exception_ptr p) {
+    ::__cxa_rethrow_primary_exception(p._ptr);
+    terminate();
+}
+
+template <class E>
+exception_ptr make_exception_ptr(E e) noexcept {
+#if defined(__EXCEPTIONS) || defined(__cpp_exceptions)
+    try {
+        throw std::move(e);
+    } catch (...) {
+        return current_exception();
+    }
+#else
+    (void)e;
+    return exception_ptr();
+#endif
+}
+
+} // namespace std
+
+#endif

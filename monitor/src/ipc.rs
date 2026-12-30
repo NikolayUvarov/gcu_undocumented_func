@@ -4,6 +4,7 @@ use crate::abi::*;
 use crate::keys::{Code, Key};
 use crate::model::*;
 use crate::text;
+use crate::touch::{Does, Places, Word};
 use crate::tui::widgets::{dialog, ListState};
 use crate::tui::{Grid, Rect, Theme};
 use alloc::format;
@@ -17,7 +18,12 @@ pub enum View { Endpoints, Waits }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Sort { Index, Messages, Queue }
 
-const VIEWS: [(View, &str); 2] = [(View::Endpoints, "1 Endpoints"), (View::Waits, "2 Waits")];
+const VIEWS: [View; 2] = [View::Endpoints, View::Waits];
+const TITLES: [&str; 2] = ["1 Endpoints", "2 Waits"];
+const HEAD: &str = "  EP  SERVER                  HOLDERS  QUEUE  RECV   MESSAGES    BUSY  TIMEOUTS  IRQ  CREATOR";
+/// The words at the foot; the titles EP, MESSAGES and QUEUE sort as well.
+const WORDS: [Word; 7] = [("Tab/1-2 view", Does::Key(KEY_TAB)), ("↑↓ move", Does::Nothing), ("PgUp", Does::Key(KEY_PAGE_UP)), ("PgDn", Does::Key(KEY_PAGE_DOWN)), ("Enter holders", Does::Key(KEY_ENTER)),
+    ("i/m/w sort by index/messages/waiting", Does::Nothing), ("q quit", Does::Types('q'))];
 
 /// An edge of the wait-for graph: `from` waits for `to` — the server of the endpoint it sends to, or the task it waits
 /// for a reply from. `to` is 0 for an endpoint without a server.
@@ -72,11 +78,12 @@ pub struct Ipc {
     pub holders: Option<(u32, Vec<Holder>)>,
     pub notice: Option<String>,
     height: usize,
+    places: Places,
 }
 
 impl Ipc {
     pub fn new() -> Self {
-        Self { view: View::Endpoints, sort: Sort::Index, endpoints: Vec::new(), tasks: Vec::new(), list: ListState::default(), holders: None, notice: None, height: 10 }
+        Self { view: View::Endpoints, sort: Sort::Index, endpoints: Vec::new(), tasks: Vec::new(), list: ListState::default(), holders: None, notice: None, height: 10, places: Places::default() }
     }
 
     /// The endpoints in the chosen order (busy ones first for the counters).
@@ -89,6 +96,9 @@ impl Ipc {
         }
         rows
     }
+
+    // Lines of the view.
+    fn len(&self) -> usize { match self.view { View::Endpoints => self.endpoints.len(), View::Waits => self.wait_lines().len() } }
 
     /// "name (PID n)", or "—" for no task.
     pub fn who(&self, pid: u64) -> String {
@@ -126,25 +136,14 @@ impl Ipc {
         }
     }
 
-    fn tabs(&self, grid: &mut Grid, theme: &Theme) {
+    fn endpoints_view(&mut self, grid: &mut Grid, bottom: usize, theme: &Theme) {
         let w = grid.cols;
-        grid.fill(Rect::new(0, 0, w, 1), ' ', theme.status);
-        grid.text(1, 0, "ipc", theme.status);
-        let mut x = 6;
-        for (view, title) in VIEWS {
-            let style = if view == self.view { theme.menu_selected } else { theme.status };
-            grid.text(x, 0, &format!(" {} ", title), style);
-            x += title.chars().count() + 3;
-        }
-    }
-
-    fn endpoints_view(&mut self, grid: &mut Grid, theme: &Theme) {
-        let (w, h) = (grid.cols, grid.rows);
         let total: u64 = self.endpoints.iter().map(|e| e.messages).sum();
         grid.text(1, 2, &format!("{} endpoints, {} messages, senders wait in order (ABI 3)", self.endpoints.len(), text::count(total)), theme.header);
         grid.fill(Rect::new(0, 4, w, 1), ' ', theme.menu);
-        grid.text(1, 4, "  EP  SERVER                  HOLDERS  QUEUE  RECV   MESSAGES    BUSY  TIMEOUTS  IRQ  CREATOR", theme.menu);
-        self.height = h.saturating_sub(7);
+        grid.text(1, 4, HEAD, theme.menu);
+        for (title, ch) in [("  EP", 'i'), ("QUEUE", 'w'), ("MESSAGES", 'm')] { if let Some(at) = HEAD.find(title) { self.places.note(Rect::new(1 + at, 4, title.len(), 1), Does::Types(ch)); } }
+        self.height = bottom.saturating_sub(6);
         let rows = self.rows();
         let mut list = self.list;
         list.scroll(rows.len(), self.height);
@@ -157,20 +156,22 @@ impl Ipc {
                                          e.receiving, text::count(e.messages), text::count(e.busy), text::count(e.timeouts), irq, self.who(e.creator)), w.saturating_sub(2), style);
         }
         drop(rows);
+        self.places.list(Rect::new(0, 5, w, self.height), list.top);
         self.list = list;
     }
 
-    fn waits_view(&mut self, grid: &mut Grid, theme: &Theme) {
-        let (w, h) = (grid.cols, grid.rows);
+    fn waits_view(&mut self, grid: &mut Grid, bottom: usize, theme: &Theme) {
+        let w = grid.cols;
         grid.text(1, 2, "Who waits for whom: blocked senders and callers (a cycle is a deadlock)", theme.header);
         let lines = self.wait_lines();
-        self.height = h.saturating_sub(5);
+        self.height = bottom.saturating_sub(4);
         let mut list = self.list;
         list.scroll(lines.len(), self.height);
         for (i, line) in lines.iter().enumerate().skip(list.top).take(self.height) {
             let style = if line.starts_with("DEADLOCK") { theme.accent } else { theme.panel };
             grid.text_max(1, 4 + i - list.top, line, w.saturating_sub(2), style);
         }
+        self.places.list(Rect::new(0, 4, w, self.height), list.top);
         self.list = list;
     }
 }
@@ -190,11 +191,11 @@ impl Tool for Ipc {
     fn draw(&mut self, grid: &mut Grid, theme: &Theme) {
         let (w, h) = (grid.cols, grid.rows);
         grid.clear(theme.panel);
-        self.tabs(grid, theme);
-        match self.view { View::Endpoints => self.endpoints_view(grid, theme), View::Waits => self.waits_view(grid, theme) }
-        let hint = self.notice.clone().unwrap_or_else(|| String::from("Tab/1-2 view  ↑↓ move  Enter holders  i/m/w sort by index/messages/waiting  q quit"));
-        grid.fill(Rect::new(0, h - 1, w, 1), ' ', theme.status);
-        grid.text(1, h - 1, &hint, theme.status);
+        self.places.begin();
+        self.places.tabs(grid, "ipc", &TITLES, (self.view == View::Waits) as usize, theme);
+        let bottom = h - Places::foot_lines(grid, &WORDS);
+        match self.view { View::Endpoints => self.endpoints_view(grid, bottom, theme), View::Waits => self.waits_view(grid, bottom, theme) }
+        self.places.foot(grid, &WORDS, self.notice.as_deref(), theme);
         if let Some((index, holders)) = &self.holders {
             let server = self.endpoints.iter().find(|e| e.index == *index).map_or(0, |e| e.server);
             let mut lines = vec![format!("Server: {}", self.who(server)), String::new(), String::from("HOLDER                     SLOT  RIGHTS  BADGE")];
@@ -205,6 +206,7 @@ impl Tool for Ipc {
             let width = (lines.iter().map(|l| l.chars().count()).max().unwrap_or(0) + 4).min(w);
             let inner = dialog(grid, &format!("Endpoint {}: {} holders", index, holders.len()), width, (lines.len() + 4).min(h), theme);
             for (i, line) in lines.iter().enumerate().take(inner.h.saturating_sub(2)) { grid.text_max(inner.x + 1, inner.y + 1 + i, line, inner.w.saturating_sub(2), theme.dialog); }
+            self.places.over(Does::Key(KEY_ESC));
         }
     }
 
@@ -214,13 +216,13 @@ impl Tool for Ipc {
             if matches!(key.code(), Code::Esc | Code::Enter | Code::F(10)) || matches!(key.latin(), Some('q')) { self.holders = None; return Flow::Redraw; }
             return Flow::Ignored;
         }
-        let len = match self.view { View::Endpoints => self.endpoints.len(), View::Waits => self.wait_lines().len() };
+        let len = self.len();
         if self.list.key(key, len, self.height) { return Flow::Redraw; }
-        let index = VIEWS.iter().position(|v| v.0 == self.view).unwrap_or(0);
+        let index = VIEWS.iter().position(|v| *v == self.view).unwrap_or(0);
         let switch = |this: &mut Self, view: View| { this.view = view; this.list = ListState::default(); Flow::Redraw };
         match key.code() {
             Code::Esc | Code::F(10) => return Flow::Quit,
-            Code::Tab => return switch(self, VIEWS[(index + 1) % VIEWS.len()].0),
+            Code::Tab => return switch(self, VIEWS[(index + 1) % VIEWS.len()]),
             Code::Enter if self.view == View::Endpoints => { self.open_holders(source); return Flow::Redraw; }
             _ => {}
         }
@@ -237,6 +239,10 @@ impl Tool for Ipc {
     }
 
     fn interval_ms(&self) -> u64 { 2000 }
+
+    fn places(&mut self) -> &mut Places { &mut self.places }
+    fn list(&mut self) -> Option<(&mut ListState, usize, usize)> { let len = self.len(); Some((&mut self.list, len, self.height)) }
+    fn chosen(&mut self, _source: &mut dyn Source) { self.notice = None; }
 
     fn status(&self) -> String {
         let view = match self.view { View::Endpoints => "ENDPOINTS", View::Waits => "WAITS" };

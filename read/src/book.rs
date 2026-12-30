@@ -18,7 +18,12 @@ pub enum Align { #[default] Own, Middle, Right }
 
 /// How some of a block's characters are shown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Tone { Strong, Emphasis, Code, Struck, /** What `Book::follow` is asked for. */ Link(usize) }
+pub enum Tone { Strong, Emphasis, Code, Struck, /** A family of the book's own fonts, by the number of its name. */ Family(u32), /** What `Book::follow` is asked for. */ Link(usize) }
+
+/// What a font a book brings is said to be: the number of its family's name, how bold it is (400: plain), and whether it is
+/// slanted.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Typeface { pub family: u32, pub weight: u16, pub slanted: bool }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Span { pub from: usize, pub to: usize, pub tone: Tone }
@@ -77,9 +82,18 @@ pub trait Book {
     /// Its title and author, if it says them.
     fn name(&self) -> String { String::new() }
     fn contents(&self) -> &[Entry] { &[] }
+    /// Where an entry of the contents leads, looked for when it is gone to.
+    fn entry(&self, nth: usize) -> Option<Place> { self.contents().get(nth).map(|entry| entry.place) }
+    /// The part of the text a place is in, for the head of its page.
+    fn part(&self, place: Place) -> String { self.contents().iter().take_while(|entry| entry.place <= place).last().map_or(String::new(), |entry| entry.title.clone()) }
+    /// What a place is called in a list, `far` thousandths through the text.
+    fn called(&self, _place: Place, far: usize) -> String { alloc::format!("{:>3}.{} %", far / 10, far % 10) }
     fn follow(&self, _link: usize) -> Target { Target::Nowhere }
     /// The file of the picture a link leads to, as it is in the book.
     fn picture(&self, _link: usize) -> Option<Vec<u8>> { None }
+    /// The fonts the book brings (266-APP-0326), and the file of one of them, or why there is none.
+    fn fonts(&self) -> &[Typeface] { &[] }
+    fn font(&self, _nth: usize) -> Result<Vec<u8>, &'static str> { Err("is not there") }
     /// What the format is called, and what of the file could not be read as it.
     fn format(&self) -> &'static str { "TEXT" }
     fn damaged(&self) -> usize { 0 }

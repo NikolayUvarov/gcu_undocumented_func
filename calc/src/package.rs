@@ -4,6 +4,7 @@ use crate::book::Book;
 use crate::formula::At;
 use crate::xml::{local, unescape, Tag};
 use crate::zip;
+use alloc::borrow::Cow;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -14,12 +15,12 @@ const WHOLE: u64 = 1 << 30;
 const PART: usize = 1 << 20;
 
 /// What a file has that the book has not: what, and how many.
-pub type Left = Vec<(&'static str, usize)>;
+pub type Left = Vec<(Cow<'static, str>, usize)>;
 
 /// A book read from a file.
 pub struct Opened { pub book: Book, pub left: Left, /** The cell the cursor was at, in the sheet shown. */ pub at: At }
 
-pub(crate) fn note(left: &mut Left, what: &'static str) { match left.iter_mut().find(|(other, _)| *other == what) { Some((_, count)) => *count += 1, None => left.push((what, 1)) } }
+pub(crate) fn note(left: &mut Left, what: &'static str) { match left.iter_mut().find(|(other, _)| *other == what) { Some((_, count)) => *count += 1, None => left.push((what.into(), 1)) } }
 
 /// Whether these are the first bytes of a ZIP archive.
 pub fn is(bytes: &[u8]) -> bool { bytes.starts_with(b"PK\x03\x04") }

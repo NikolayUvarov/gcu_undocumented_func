@@ -1,5 +1,5 @@
 {
-  "budget": 10043,
+  "budget": 10178,
   "unit": "lines of Rust in kernel/src, without blank lines and comments, every architecture (scripts/kernel_budget.py)",
   "measured": {
     "date": "2026-10-21",
@@ -180,6 +180,31 @@
       "date": "2026-12-24",
       "to": 10043,
       "why": "000-KRN-0445 (14 lines fewer): the kernel's memset, memcpy and memcmp, 29 lines, moved to common/mem_words.rs, where they work by words and serve the programs too; this count does not take common/ in, and they are still part of the kernel's image. 15 lines are user_heap.rs's own unit test of a large block that finds no place. 10043 lines after it, no spare room added."
+    },
+    {
+      "date": "2026-12-22",
+      "to": 10063,
+      "why": "100005-KRN-0420 (20 aarch64 lines). Only the kernel installs its initial EL1 translation, chooses secondary CPUs and can time a test return before interrupts or userspace exist. The milestone is compiled out of production kernels. 10063 lines after recount, no spare room added (MC-1.2)."
+    },
+    {
+      "date": "2026-12-22",
+      "to": 10114,
+      "why": "100005-KRN-0421 (51 aarch64 lines). Only the kernel initializes the GIC distributor and wakes each redistributor before it can deliver IRQs. Waiting for completion, checking the PPI and SGI grants and stopping on failure must precede normal scheduling. The timed probe and stuck-RWP injection are absent from production kernels. 10114 lines after recount, no spare room added (MC-1.2)."
+    },
+    {
+      "date": "2026-12-23",
+      "to": 10119,
+      "why": "100005-KRN-0420 review (5 more aarch64 lines, 25 in all). The privileged identity map, cache invalidation for the first table walk and switching translation on before the first kernel lock belong at CPU entry. No task exists yet (MC-1.2). 10119 lines after recount, no spare room added."
+    },
+    {
+      "date": "2026-12-24",
+      "to": 10172,
+      "why": "100005-KRN-0421 (50 aarch64 and 3 common lines). Only EL1 can handle the first IRQ before scheduling, restore its frame and distinguish returns from missing PPIs or an exception. The milestone-vector probe is absent from ordinary kernels. 10172 lines after recount, no spare room added (MC-1.2)."
+    },
+    {
+      "date": "2026-12-24",
+      "to": 10178,
+      "why": "100005-KRN-0421 review (+6 aarch64). Selecting SP_EL1, clearing inherited GICv3 private enables and selecting combined EOI require privileged access before the first interrupt. 10178 lines after recount, no spare room added (MC-1.2)."
     }
   ]
 }

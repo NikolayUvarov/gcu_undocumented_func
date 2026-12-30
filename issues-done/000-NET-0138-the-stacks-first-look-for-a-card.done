@@ -50,7 +50,7 @@ Made on `claude/000-KRN-0446-a-windows-size-before-its-title` (522ce4ac37): `tur
 
 ## Resolution
 
-Landed in round 260 (`main` ba5a39fcfcda, 2026-12-25). "aarch64: network, TLS and Effector", which stopped round 259, passed on acc1 in 2173 s in the landing gate `r260` of ba5a39fcfcda, where all 57 groups passed. One group ran a second time there, for a package PCU does not have ([000-KRN-0452](../issues/000-KRN-0452-the-secure-boot-group-kept-off-pcu.md)). A name whose lookup had no answer is [000-NET-0139](../issues/000-NET-0139-a-name-whose-lookup-had-no-answer.md).
+Landed in round 260 (`main` ba5a39fcfcda, 2026-12-25). "aarch64: network, TLS and Effector", which stopped round 259, passed on acc1 in 2173 s in the landing gate `r260` of ba5a39fcfcda, where all 57 groups passed. One group ran a second time there, for a package PCU does not have ([000-KRN-0452](000-KRN-0452-the-secure-boot-group-kept-off-pcu.done)). A name whose lookup had no answer is [000-NET-0139](000-NET-0139-a-name-whose-lookup-had-no-answer.done).
 
 **Not measured:** a board.
 

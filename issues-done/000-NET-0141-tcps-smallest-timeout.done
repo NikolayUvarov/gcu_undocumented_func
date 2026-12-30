@@ -52,4 +52,4 @@ Two smoltcp stacks in virtual time over a radio with the POCO's losses, a 40 KB 
 
 ## Related
 
-[100005-NET-0136](../issues/100005-NET-0136-a-held-frame-offered-to-a-busy-radio-once-a-millisecond.md), 100005-MOB-0057.
+[100005-NET-0136](100005-NET-0136-a-held-frame-offered-to-a-busy-radio-once-a-millisecond.done), 100005-MOB-0057.

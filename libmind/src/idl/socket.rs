@@ -73,6 +73,10 @@
 //! `resolver` line, else the default card's DNS server on 53), while raw UDP (`udp-open`, `udp-send`) stays `denied`
 //! unless granted by its own rule. The broker ties a grant to its task (`policy-bind`, 0 while a package helper's grant
 //! waits for its PID), and a service taking a lent flow (`tls`) checks its owner (`grant-owner`).
+//! 2.17 (264-LBD-0003): verified `<package>/<helper>` grant binding across a package's hub. The broker names the
+//! `<package>/<helper>` identity a helper grant was issued for (`policy-program`); on first direct use or `grant-admit`
+//! (`tls::attach`), the stack checks `loader::program-of(pid)` so the package's entry hub and other helpers are refused
+//! (`denied`) without poisoning the latch, and only the matching helper task latches its PID (`MC-3.1`, `MC-3.8`).
 #![allow(clippy::all, unused_imports, unused_mut, unused_variables)]
 use crate::abi::*;
 use crate::ipc::{Endpoint, Received};
@@ -82,7 +86,7 @@ use super::codec::{self, List, Reader, Text, Wire, Writer};
 use super::wire::{self, Call, Reject};
 
 pub const PACKAGE: &str = "mind:socket";
-pub const VERSION: (u8, u8, u8) = (2, 16, 0);
+pub const VERSION: (u8, u8, u8) = (2, 17, 0);
 const MAJOR: usize = 2;
 
 /// Why a request failed.
@@ -812,6 +816,35 @@ pub fn grant_owner(endpoint: Endpoint) -> Result<core::result::Result<u64, Error
     Ok(Ok(wire::field(&reply, 1, 0, 64) as u64))
 }
 
+/// Binds grant `badge` to verified `<package>/<helper>` program identity `program` (policy badge, 2.17, 264-LBD-0003):
+/// only a live task whose `loader::program-of(pid)` matches `program` is admitted and latched to its PID.
+/// `not-found`: no grant with that badge; `invalid`: empty or malformed `program`.
+pub fn policy_program(endpoint: Endpoint, badge: u16, program: &str) -> Result<core::result::Result<(), Error>> {
+    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let length = {
+        let mut w = Writer::new(buffer.as_mut_slice());
+        badge.encode(&mut w).ok_or(SysError::Invalid)?;
+        codec::encode_str::<64>(program, &mut w).ok_or(SysError::Invalid)?;
+        w.len()
+    };
+    let reply = wire::call_buffer(endpoint, 40 | MAJOR << 8, &buffer, length)?;
+    if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
+    let length = wire::buffer_reply(&reply, 0, false, false)?;
+    if length != Some(0) { return Err(SysError::Invalid); }
+    Ok(Ok(()))
+}
+
+/// Checks and, if waiting on `policy-program` or `policy-bind(0)`, latches task `pid` as the direct owner of the
+/// caller's grant (2.17, 264-LBD-0003), so `tls::attach` enforces `<package>/<helper>` identity even before any raw
+/// `netstack` call. `denied`: not a live grant, or `pid` is not the grant's permitted task.
+pub fn grant_admit(endpoint: Endpoint, pid: u64) -> Result<core::result::Result<(), Error>> {
+    let words = [41 | MAJOR << 8, ((pid) as usize) << 0];
+    let reply = wire::call(endpoint, words, None)?;
+    if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
+    wire::check_reply(&reply, [0, 0], false)?;
+    Ok(Ok(()))
+}
+
 /// Size of the scratch buffer `decode` copies a request into (the largest request).
 pub const REQUEST_MAX: usize = 4102;
 
@@ -857,6 +890,8 @@ pub enum Request<'a> {
     PolicyResolver { address: u32, port: u16 },
     PolicyBind { badge: u16, pid: u64 },
     GrantOwner,
+    PolicyProgram { badge: u16, program: Text<64> },
+    GrantAdmit { pid: u64 },
 }
 
 /// Checks a received message against the schema (MC-2.4): method, major version, unused bits, capability kind, and
@@ -1128,6 +1163,19 @@ pub fn decode<'a>(request: &Received, cap: usize, scratch: &'a mut [u8; REQUEST_
             wire::body(request, cap, [0x0, 0x0], CAP_KIND_NONE, false)?;
             Ok((Request::GrantOwner, Call::words(request, cap)))
         }
+        40 => {
+            let (call, length) = wire::take_buffer(request, cap, 0, &mut *scratch)?;
+            let copy: &'a [u8; REQUEST_MAX] = scratch;
+            let mut r = Reader::new(&copy[..length]);
+            let badge = <u16 as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
+            let program = <Text<64> as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
+            if !r.done() { return Err(Reject::Invalid); }
+            Ok((Request::PolicyProgram { badge, program }, call))
+        }
+        41 => {
+            wire::body(request, cap, [0x0, 0xffffffffffffffff], CAP_KIND_NONE, false)?;
+            Ok((Request::GrantAdmit { pid: wire::field(&words, 1, 0, 64) as u64 }, Call::words(request, cap)))
+        }
         _ => { wire::discard(request, cap); Err(Reject::Invalid) }
     }
 }
@@ -1287,4 +1335,12 @@ pub fn reply_policy_bind(call: Call, value: core::result::Result<(), Error>) -> 
 pub fn reply_grant_owner(call: Call, value: core::result::Result<u64, Error>) -> Result<()> {
     let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
     wire::finish(call, [0, ((value) as usize) << 0])
+}
+pub fn reply_policy_program(call: Call, value: core::result::Result<(), Error>) -> Result<()> {
+    let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
+    wire::reply_buffer(call, |_| Some(()))
+}
+pub fn reply_grant_admit(call: Call, value: core::result::Result<(), Error>) -> Result<()> {
+    let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
+    wire::finish(call, [0, 0])
 }

@@ -16,6 +16,8 @@ pub const COLUMNS: u32 = 1 << 14;
 /// Characters in a formula, and how deep its parentheses, signs and functions go.
 pub const LENGTH: usize = 8192;
 pub const DEPTH: usize = 64;
+/// How many % signs may follow one another: each makes the tree of the formula one deeper.
+pub const PERCENTS: usize = 4;
 
 /// A cell of a book: the sheet's number, which it keeps under another name or place, the column and the row from 0.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -494,12 +496,12 @@ impl Parser<'_> {
             Some('+') => { self.at += 1; return self.deeper(Self::signed).map(|inner| Expression::Plus(Box::new(inner))); }
             _ => self.one()?,
         };
+        let mut signs = 0;
         loop {
             self.spaces();
             if !self.next_is("%") { return Ok(expression); }
-            self.at += 1;
-            // Each sign makes the tree one deeper.
-            if self.text[..self.at].iter().rev().take_while(|c| matches!(c, '%' | ' ')).count() > DEPTH { return Err(self.wrong("too many % signs")); }
+            if signs == PERCENTS { return Err(self.wrong("too many % signs")); }
+            (self.at, signs) = (self.at + 1, signs + 1);
             expression = Expression::Percent(Box::new(expression));
         }
     }

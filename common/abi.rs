@@ -167,7 +167,8 @@ pub const ABI_VERSION: u32 = 57;
 // 178-DRV-0154), adds one image (first written as 53; renumbered above 0371's and 0425's, which landed first).
 // Handoff 56: `aic8800`, the A733's Wi-Fi on SDC1, after `a733_npu` and last before the shell (205-DRV-0141,
 // 205-KRN-0400), adds one image (first written as 52 on the A733 bench branch; renumbered above those landed since).
-pub const BOOT_HANDOFF_VERSION: u32 = 56;
+// Handoff 57: cpu_count is the AArch64 limit including the boot CPU. On x86 it counts the supplied APIC IDs (100005-KRN-0420).
+pub const BOOT_HANDOFF_VERSION: u32 = 57;
 // BootInfo.boot_flags: BOOT_SAFE, a safe start asked at the bootloader (a key held), in which init ignores
 // data/services.txt (173-KRN-0036).
 pub const BOOT_SAFE: u32 = 1;

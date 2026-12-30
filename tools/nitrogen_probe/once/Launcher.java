@@ -38,13 +38,21 @@ public final class Launcher extends Activity {
             boolean ready = shown != null && !shown.approved;
             if (ready) sent = false;
             boolean preview = ready && Ticket.PREVIEW.equals(shown.mode);
+            boolean timer = ready && Ticket.TIMER.equals(shown.mode);
+            boolean vector = ready && Ticket.VECTOR.equals(shown.mode);
+            boolean init = ready && Ticket.INIT.equals(shown.mode);
+            boolean kernel = ready && (init || vector || timer || Ticket.MILESTONE.equals(shown.mode));
             status.setText(ready ? (preview ? "Проверка связи с ПК. Телефон останется в Android."
+                    : init ? "Проверка ядра и первой программы MIND из памяти. Оставьте USB подключённым. Рабочий стол не запустится."
+                    : vector ? "Проверка прерываний таймера MIND. Экран может оставаться чёрным. Оставьте кабель подключённым."
+                    : timer ? "Проверка таймера MIND из памяти. Экран может оставаться чёрным. Оставьте кабель подключённым."
+                    : kernel ? "Пробный запуск ядра MIND из памяти. Экран может оставаться чёрным. Рабочий стол не запустится."
                     : "ПК готов запустить проверку контактов microSD из памяти. Это диагностический образ.")
                     : sent ? "Подтверждение отправлено. Результат проверки доступен на ПК."
                     : "Подключите телефон по USB и запустите программу на доверенном ПК.");
             go.setEnabled(ready);
             go.setAlpha(ready ? 1f : .48f);
-            go.setText(!ready ? "Ожидание ПК" : preview ? "Проверить связь" : "Запустить проверку");
+            go.setText(!ready ? "Ожидание ПК" : preview ? "Проверить связь" : init ? "Проверить запуск MIND" : kernel ? "Запустить ядро MIND" : "Запустить проверку");
             go.postDelayed(this, 400);
         }
     };
@@ -64,7 +72,7 @@ public final class Launcher extends Activity {
         TextView brand = line(stack, "MIND CORE    /    MI MAX 3", 13, MINT, 0);
         brand.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
         line(stack, "Разовый запуск", 32, Color.WHITE, 24).setTypeface(Typeface.DEFAULT_BOLD);
-        line(stack, "После перезагрузки откроется Android. Загрузочный раздел останется без изменений.", 17, 0xffb8cedc, 12);
+        line(stack, "Android остаётся основной системой. Для разового запуска нужен компьютер с USB.", 17, 0xffb8cedc, 12);
         status = line(stack, "", 17, Color.WHITE, 38);
         go = new Button(this);
         go.setAllCaps(false);
@@ -86,9 +94,17 @@ public final class Launcher extends Activity {
     private void confirm(Ticket.Request seen) {
         if (seen == null || seen != Ticket.active()) return;
         boolean preview = Ticket.PREVIEW.equals(seen.mode);
+        boolean timer = Ticket.TIMER.equals(seen.mode);
+        boolean vector = Ticket.VECTOR.equals(seen.mode);
+        boolean init = Ticket.INIT.equals(seen.mode);
+        boolean kernel = init || vector || timer || Ticket.MILESTONE.equals(seen.mode);
         AlertDialog dialog = new AlertDialog.Builder(this)
-            .setTitle(preview ? "Проверить связь с ПК?" : "Перезагрузить телефон?")
+            .setTitle(preview ? "Проверить связь с ПК?" : kernel ? "Запустить ядро один раз?" : "Перезагрузить телефон?")
             .setMessage(preview ? "Проверка завершится в Android." :
+                init ? "Сохраните работу. ПК один раз запустит ядро и первую программу MIND без прошивки. Экран может погаснуть. Оставьте кабель подключённым. Если через 100 секунд экран всё ещё чёрный, удерживайте питание до перезапуска." :
+                vector ? "Сохраните работу и оставьте кабель подключённым. ПК один раз запустит ядро MIND из памяти без прошивки. Проверка прерываний займёт от 21 до 66 секунд. Если через 100 секунд экран останется чёрным, удерживайте питание для возврата в Android." :
+                timer ? "Сохраните работу и оставьте кабель подключённым. ПК запустит ядро MIND из памяти для проверки таймера. Прошивки не будет. До перезапуска пройдёт от 18 до 60 секунд. Если через 90 секунд экран останется чёрным, удерживайте питание для возврата в Android." :
+                kernel ? "Сохраните работу и оставьте кабель подключённым. ПК загрузит тестовое ядро через FASTBOOT без прошивки. Через 12 секунд после запуска таймера ядро запросит перезагрузку в Android. Если телефон зависнет, понадобится ручная перезагрузка." :
                 "Сохраните работу. Телефон перейдёт в FASTBOOT для одной проверки microSD. Оставьте кабель подключённым.")
             .setNegativeButton("Отмена", null)
             .setPositiveButton(preview ? "Проверить" : "Перезагрузить", (d, w) -> {

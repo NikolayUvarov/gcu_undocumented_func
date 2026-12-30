@@ -6,8 +6,13 @@
 // run in the background.
 extern crate alloc;
 use alloc::boxed::Box;
+use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::cell::RefCell;
+use edit::disk::{self, Came, Lying, Progress};
+use edit::kept::Kept;
+use fm::origin::Origin;
 use fm::fm::{Disk, Failure, Fm, Outcome, Place, Sink, Started, VolumeInfo};
 use fm::store::{Store, Volume, WithStore};
 use mind::cid::{Cid, Codec};
@@ -18,15 +23,17 @@ use fm::panel::{self, Entry};
 use mind::abi::*;
 use mind::fs::{self, Error, File};
 use mind::idl::loader;
-use mind::input::KeyOrPointer;
+use mind::input::{Input, KeyOrPointer};
 use mind::ipc::Endpoint;
+use mind::keys::Key;
+use fm::watch::Stamp;
 use mind::tui::viewer::Source;
 use mind::tui::{Terminal, CLASSIC};
 
 // The user's files to work on; system information only to lend to the monitors it starts; the block store as the
 // volume `store:` (300-APP-0038); the shell's commands, to run a script in the shell's window (000-APP-0067).
-// Memory for the files open in its editor, as `edit` has it.
-mind::request!(REQUEST_FILES | REQUEST_SYSINFO | REQUEST_BLOCKSTORE | REQUEST_SHELL | REQUEST_CLIPBOARD, memory: 96);
+// Memory for the files open in its editor, as `edit` has it, and a directory of its own for what is typed there and not saved.
+mind::request!(REQUEST_FILES | REQUEST_SYSINFO | REQUEST_BLOCKSTORE | REQUEST_SHELL | REQUEST_CLIPBOARD | REQUEST_OWN, memory: 96);
 
 struct DiskFile(File);
 impl Source for DiskFile {
@@ -46,7 +53,8 @@ fn failure(error: Error) -> Failure {
     }
 }
 
-struct Vfs;
+// The screen is lent to it for how far long work is.
+struct Vfs { term: Rc<RefCell<Terminal>>, progress: Progress }
 
 // The most pages of 16 names the store: panel lists: 4096 names.
 const NAME_PAGES: usize = 256;
@@ -128,6 +136,7 @@ impl Store for Remote {
 }
 
 impl Disk for Vfs {
+    fn stamp(&mut self, path: &str) -> Option<Stamp> { disk::stamp(path) }
     fn list(&mut self, path: &str) -> Result<Vec<Entry>, String> {
         let mut entries = Vec::new();
         fs::list(path, |e| entries.push(Entry { name: String::from_utf8_lossy(e.name).into(), size: e.size as u64, dir: e.is_dir, flags: e.flags, modified: e.modified }))
@@ -135,6 +144,8 @@ impl Disk for Vfs {
         Ok(entries)
     }
     fn open(&mut self, path: &str) -> Option<Box<dyn Source>> { File::open(path).ok().map(|file| Box::new(DiskFile(file)) as Box<dyn Source>) }
+    fn window(&mut self, path: &str) -> Option<Box<dyn Origin>> { Lying::open(path).ok().map(|file| Box::new(file) as Box<dyn Origin>) }
+    fn tell(&mut self, text: &str) { self.progress.show(&mut self.term.borrow_mut(), text); }
     // A script runs in the shell's window, on its authority, once the user agrees there (shell.wit `run`); without
     // the shell's commands (fm on the shell's screen) Enter says how to run it.
     fn script(&mut self, path: &str) -> Result<String, String> {
@@ -216,17 +227,31 @@ impl Disk for Vfs {
     }
 }
 
+// What other programs did with the editor's files, and a little of what is to be kept for a crash.
+fn keep(fm: &mut Fm, own: &mut Option<disk::Kept>, disk: &mut dyn Disk) -> Kept {
+    let now = mind::time::uptime_ms();
+    let mut kept = fm.watch(now, disk);
+    if let Some(own) = own { kept = kept.and(fm.keep(now, own)); }
+    for told in &kept.told { mind::println!("[FM] {}", told); }
+    if kept.shown { mind::println!("[FM] {}", fm.status()); }
+    kept
+}
+
 mind::entry!(main);
 fn main(info: &'static mind::BootInfo) {
     mind::about!("fm — file manager (Norton Commander keys): two panels over the boot disk (A:), the RAM disk (ram:) and, where mounted, log:, models:\nand the block store (store:: names as files, a copy there publishes one, a delete unpublishes it).\nUsage: fm [directory] (A:/data when it exists, else A:/; fm / for the root)\nEnter open, run, play a sound, read a text or a book or show a picture, F3 view, F4 edit, Shift+F4 new file, F5 copy, F6 move or rename, F7 new directory, F8 delete,\nF9 menu, F1 keys, F10 or Esc quit; Tab other panel, Ins mark, Alt+F1/F2 volume, Alt+F7 find, Ctrl+F3-F6 sort.\nTyping goes to the command line: Enter runs it (cd, edit, view, a program with arguments). Ctrl+O hides the panels,\nCtrl+F1/F2 the left/right one, Ctrl+P the other one. The mouse: a click puts the cursor on an entry, a double click\nopens it, a right click marks it, the wheel scrolls, a click on the key bar presses that key.\nIt may change ram:, log: and data/; other files open read-only. Hold Shift, Ctrl or Alt to see what F1-F10 do with it.");
     if mind::dev::cap_info(SLOT_FILE).0 == CAP_KIND_ENDPOINT { fs::use_endpoint(Endpoint(SLOT_FILE)); }
-    let Some(mut term) = Terminal::open(info, "fm") else { return };
+    let Some(term) = Terminal::open(info, "fm") else { return };
+    let term = Rc::new(RefCell::new(term));
     let store = (mind::dev::cap_info(SLOT_BLOCKSTORE).0 == CAP_KIND_ENDPOINT).then(|| Volume::new(Remote));
-    let mut disk = WithStore { disk: Vfs, store };
+    let mut disk = WithStore { disk: Vfs { term: term.clone(), progress: Progress::default() }, store };
     // The viewer's window lives as long as the program; the viewer gives it back when it closes.
     let window: &'static mut [u8] = Box::leak(alloc::vec![0u8; 64 * 1024].into_boxed_slice());
     let mut fm = Fm::new(window, &mut disk);
     fm.stop = edit::escaped;
+    // What is typed in the editor and not saved is kept (257-APP-0311).
+    let mut own = disk::Kept::open();
+    if own.is_some() { fm.writer = disk::Kept::writer(); }
     // `fm <directory>` opens the left panel there (`fm /` at the boot disk's root), `fm <file>` its directory with the
     // cursor on it (000-APP-0067); `fm` alone in data/, where the user may write, when it exists (000-APP-0062).
     let args = mind::process::args_str().trim();
@@ -239,36 +264,58 @@ fn main(info: &'static mind::BootInfo) {
     mind::println!("[FM] READY {}", fm.status());
     // The mouse (issue u001): on a screen the cell under it is shown inverted; in a window wm draws the pointer.
     mind::input::pointer(true);
-    term.show_pointer(true);
+    term.borrow_mut().show_pointer(true);
+    // A closed window does not end it before the editor asked about what is not saved (000-APP-0323).
+    mind::windowed::closes_itself();
+    let (mut close, mut closed) = (false, false);
     loop {
         fm.modifiers = mind::input::modifiers();
+        let mut term = term.borrow_mut();
         let cursor = { let mut grid = term.grid(); fm.draw(&mut grid, &CLASSIC) };
         term.set_cursor(cursor);
         // In a window (wm, issue 088) the title says where the active panel is.
         term.set_title(&alloc::format!("fm {}", panel::display(&fm.panels[fm.active].path)));
         term.present();
-        // While a job runs, keys are only looked at between slices, and the screen is drawn about every 100 ms.
-        let input = if fm.busy() {
-            let since = mind::time::uptime_ms();
-            while fm.busy() && mind::time::uptime_ms() - since < 100 { fm.work(&mut disk); }
-            if !fm.busy() { mind::println!("[FM] {}", fm.status()); } // finished, or waiting for an answer
-            match mind::input::read_key() { Some(key) => KeyOrPointer::Key(key), None => continue }
+        drop(term);
+        let outcome = if close || mind::windowed::closing() {
+            (close, closed) = (false, true);
+            mind::println!("[FM] ITS WINDOW IS CLOSED");
+            fm.closes(&mut disk)
+        } else if fm.playing() && !fm.busy() {
+            // A macro's keys, a part of them at a time (257-APP-0317): what they ask for is done as for the user's.
+            if fm.wants() { keep(&mut fm, &mut own, &mut disk); }
+            fm.play(&mut disk)
         } else {
-            // Shift, Ctrl or Alt going down or up changes the key bar: drawn again.
-            match mind::input::wait_key_pointer_or_modifiers(fm.modifiers) { Some(input) => input, None => continue }
-        };
-        let outcome = match input {
-            KeyOrPointer::Key(key) => fm.key(key, &mut disk),
-            KeyOrPointer::Pointer(p) => {
-                let outcome = fm.pointer(p.x, p.y, p.buttons, p.wheel, mind::time::uptime_ms(), &mut disk);
-                // Moves of the mouse are not logged.
-                if outcome == Outcome::Ignored { continue; }
-                mind::println!("[FM] POINTER {},{} BUTTONS={} WHEEL={}", p.x, p.y, p.buttons, p.wheel);
-                outcome
+            // While a job runs, keys are only looked at between slices, and the screen is drawn about every 100 ms.
+            let input = if fm.busy() {
+                let since = mind::time::uptime_ms();
+                while fm.busy() && mind::time::uptime_ms() - since < 100 { fm.work(&mut disk); }
+                if !fm.busy() { mind::println!("[FM] {}", fm.status()); } // finished, or waiting for an answer
+                // A press stops the job as Esc does (000-APP-0304).
+                match mind::input::read_input() {
+                    Some(Input::Key(event)) => match Key::from_event(event.to_word()) { Some(key) => KeyOrPointer::Key(key), None => continue },
+                    Some(Input::Pointer(pointer)) => KeyOrPointer::Pointer(pointer),
+                    None => continue,
+                }
+            } else {
+                // Shift, Ctrl or Alt going down or up changes the key bar: drawn again.
+                match disk::waited(fm.modifiers, || keep(&mut fm, &mut own, &mut disk)) { Some(Came::Input(input)) => input, Some(Came::Close) => { close = true; continue } None => continue }
+            };
+            match input {
+                KeyOrPointer::Key(key) => fm.key(key, &mut disk),
+                KeyOrPointer::Pointer(p) => {
+                    let outcome = fm.pointer(p.x, p.y, p.buttons, p.wheel, mind::time::uptime_ms(), &mut disk);
+                    // Moves of the mouse are not logged.
+                    if outcome == Outcome::Ignored { continue; }
+                    mind::println!("[FM] POINTER {},{} BUTTONS={} WHEEL={}", p.x, p.y, p.buttons, p.wheel);
+                    outcome
+                }
             }
         };
-        mind::println!("[FM] {}", fm.status());
-        if outcome == Outcome::Quit { break; }
+        if !fm.playing() { mind::println!("[FM] {}", fm.status()); }
+        if fm.asks_kept() { keep(&mut fm, &mut own, &mut disk); }
+        if outcome == Outcome::Quit || closed && !fm.busy_with() { break; }
+        if closed && !fm.waits() { closed = false; mind::windowed::stays(); mind::println!("[FM] STAYS"); }
     }
     mind::println!("[FM] DONE");
 }

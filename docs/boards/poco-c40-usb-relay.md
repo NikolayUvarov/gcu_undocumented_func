@@ -67,3 +67,41 @@ returned a ring through 129256.596 s with SHA-256
 The ring had no early boot record. No slot version can be inferred
 from this ring. There was no usable Wi-Fi fallback during the gap.
 A real Windows inventory timeout has not been induced on the phone.
+
+### B129 retry bound (2026-12-24)
+
+With the cable attached and only the Windows relay paused for 95 s,
+the SD56 POCO used card 2 throughout [360,420) s of uptime. In that
+minute on B129 (42b0ed653), WCN reported 3,212 busy replies, 28 within
+the same millisecond as the preceding one. Thus at most 0.872% of
+those replies could be avoided by suppressing repeat offers in that
+millisecond on the recorded trace. This does not measure CPU savings.
+There were 82 completed posts (32 ACK, 50 no ACK), mean 160.293 ms,
+maximum 347.041 ms and zero unanswered stack calls. Two A130 trials
+lost a transmit completion before a full wireless minute elapsed.
+
+[Trial conditions and private log hashes at 1eb287b12](https://github.com/NikolayUvarov/gcu_undocumented_func/blob/1eb287b12/docs/boards/poco-c40-wifi.md#b129-paired-timing-baseline-2026-12-24-utc).
+Full B129 log SHA-256
+`3fb7d07fa5fa5df1bfcd11009125bf00e2b9af11199ef1845d34c0c2898ade23`.
+
+## Journal failure on A152, 2026-12-30
+
+POCO C40, SD56, renewed 16 GB card, USB Ethernet, slot A version
+152 (23bb5bca5), boot 203. Effector operations in Tashkent time,
+with the first 14 SHA-256 digits of the locally saved JSON results:
+
+- 14:12:18, B153 package delivery ended `io` (1adceb5d5cef90).
+  Health repeatedly returned `RECOVERY/Io`. Ring collection failed.
+- 14:14:31, reboot enabled, no trial reported, native reboot failed
+  with `journal` (36c09b409366d5).
+- 14:15:32, the allowed gateway reboot returned completed
+  (04b5ba3359fc73). The endpoint briefly disappeared. At 14:17
+  Windows still gave 13:06:37 for the last USB arrival, and at
+  14:19 the boot ID was still 203. The new boot was not observed.
+
+At 23bb5bca5, effector/src/main.rs unjournaled accepts the exact
+exec reboot and health commands. The gateway acknowledges before
+asking init after a delay. The unavailable ring leaves the result of
+that last request unknown. The observations do not identify the cause
+of the I/O error or by themselves establish card damage. Check the
+actual boot, active slot, volume and journal before retrying delivery.
