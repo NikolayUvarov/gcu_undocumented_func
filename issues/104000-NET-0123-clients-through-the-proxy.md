@@ -47,7 +47,7 @@
 
 ## Progress — 2026-12-30
 
-Made on `claude/104000-NET-0123-clients-through-the-proxy`:
+Made on `claude/104000-NET-0123-proxied-clients` (the same changes as on `claude/104000-NET-0123-clients-through-the-proxy`, set on the candidate that landed as round 262):
 
 - **`tls` 2.2:** `start` and its kin ask the lent flow for its proxy, connect to it and send `CONNECT name:port`; `connected` takes the proxy's answer as it takes TCP, waiting for nothing. `tls/src/tunnel.rs` builds the request and reads the answer. The name is always the client's, since `tls.wit` requires one.
 - **`netstack`, `socket.wit` 2.18:**
