@@ -1,6 +1,6 @@
 # 650-DEV-0001 — `mgit`: a read-only Smart HTTPS git client on MIND Core
 
-**Type:** user tool (`mgit/`) · **Owner:** `DEV` (`agy/DEV-target`) · **Priority:** P1 · **Status:** in progress (2026-12-12; Smart HTTPS + pinned Smart SSH `mind:ssh@1.1.0` + `sha1dc` done and verified in QEMU on `x86_64` and `aarch64` via [650-DEV-0008](../issues-done/650-DEV-0008-mgit-ssh-and-sha1dc.done)) · **Blocked by:** real-hardware GitHub run on an available MIND Core machine (MacBook Pro; Ryzen retired 2026-12-20) · **Main task:** [650](650-building-on-the-target.md), stage 1 · **Constitution:** MC-3.1, MC-3.4, MC-9.1, MC-9.2, MC-11.5, MC-11.6, MC-11.9, MC-12.1, MC-12.3
+**Type:** user tool (`mgit/`) · **Owner:** `DEV` (`agy/DEV-target`) · **Priority:** P1 · **Status:** in progress (2026-12-29) · **Blocked by:** RS-485 cable run on `mind-core-i7-3615qm` via `effector485` (`LNK`, harness [650-DEV-0021](../issues-done/650-DEV-0021-hardware-cable-verification-harness.done); Ryzen retired 2026-12-20; SSH transport done in [650-DEV-0008](../issues-done/650-DEV-0008-mgit-ssh-and-sha1dc.done)) · **Main task:** [650](650-building-on-the-target.md), stage 1 · **Constitution:** MC-3.1, MC-3.4, MC-9.1, MC-9.2, MC-11.5, MC-11.6, MC-11.9, MC-12.1, MC-12.3
 
 ## Problem
 

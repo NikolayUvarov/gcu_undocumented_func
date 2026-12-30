@@ -1,6 +1,6 @@
 # 100005-KRN-0408 — The POCO C40's fuel gauge in `init`
 
-**Type:** init (aarch64) · **Owner:** `KRN`; MOB makes it, delegated (2026-12-16) · **Priority:** P2 · **Status:** I2C6 discovery and gauge transfer model tested (2026-12-29) · **Blocked by:** I2C6 clock owner and [PRT service](requests-PRT.md#poco-c40-battery-status) · **Roadmap:** H / 100005 · **Constitution:** MC-3.1, MC-3.3, MC-12.1, MC-12.3
+**Type:** init (aarch64) · **Owner:** `KRN`; MOB makes it, delegated (2026-12-16) · **Priority:** P2 · **Status:** I2C6 discovery and gauge transfer model tested (2026-12-29) · **Blocked by:** I2C6 clock owner and [100005-PRT-0026](100005-PRT-0026-a-battery-sample-with-its-unknowns.md) · **Roadmap:** H / 100005 · **Constitution:** MC-3.1, MC-3.3, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -14,9 +14,9 @@ MOB's request in `issues/requests-KRN.md`, POCO C40 fuel gauge access (2026-12-1
 KRN's decisions of 2026-12-16:
 
 1. **One board-only reader of I2C6.** `init` starts it on the JR510 alone, with I2C6's register page and its interrupt, and nothing else.
-2. **The clock through a narrow call.** I2C6's clock gate is shared, so the reader asks the clock's owner to enable that one gate, as agreed with MOB. It gets no clock register.
+2. **The clock is the loader's** (KRN, 2026-12-30, in place of a narrow call to a clock's owner). The loader opens I2C6's two gates, reads them back, and only then sets the node to `okay`. It leaves them open, as it does for I2C5, the touch panel's bus and the SD host. Nobody changes them at run time, and no clock page or call goes to anyone. A node that is not `okay` gets no grant and no access, since a register read with the gate shut may hang the bus.
 3. **Only the reading leaves it.**
-   - Its clients get a read-only call: the charge, whether it is known, and its age. The interface is PRT's (requests-PRT.md, POCO C40 battery status).
+   - Its clients get a read-only call: the charge, whether it is known, and its age. The interface is PRT's ([100005-PRT-0026](100005-PRT-0026-a-battery-sample-with-its-unknowns.md)).
    - The shell and `wm` get that client, and no bus, address or register (MC-3.3).
    - Reads are bounded in rate, no faster than once every few seconds, never once a frame.
    - A reader that stops leaves no old charge behind: its clients get `unknown`, not the last value.

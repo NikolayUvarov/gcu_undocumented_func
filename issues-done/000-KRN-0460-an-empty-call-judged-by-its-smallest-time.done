@@ -1,6 +1,5 @@
-# 000-KRN-0460 — `kbench`'s check judges an empty call by its smallest time, not its median
-
-**Type:** test · **Owner:** `KRN` · **Priority:** P2 · **Status:** in progress (2026-12-30) · **Blocked by:** — · **Roadmap:** the landing queue ([AGENTS.md](../AGENTS.md), section 4) · **Constitution:** MC-12.2, MC-12.9
+# 000-KRN-0460 — `kbench`'s check judges an empty call by its smallest time, not its median — done
+**Type:** test · **Owner:** `KRN` · **Priority:** P2 · **Status:** done (2026-12-30) · **Blocked by:** — · **Roadmap:** the landing queue ([AGENTS.md](../AGENTS.md), section 4) · **Constitution:** MC-12.2, MC-12.9
 
 ## Problem
 
@@ -18,8 +17,12 @@
 ## Acceptance criteria
 
 - [x] `kbench_check` passes with the new bound.
-- [ ] The `tools` suites pass in a landing gate, PCU among its machines.
+- [x] The `tools` suites pass in a landing gate, PCU among its machines.
+
+## Resolution
+
+Landed in round 262 (`main` 5610d831903c, 2026-12-30). "x86: keys, shell, tools" ran on PCU in the landing gate `r262b` of ffaef0767464, where all 56 groups passed. No group needed a second run.
 
 ## Related
 
-- [000-KRN-0419](../issues-done/000-KRN-0419-the-gate-under-reservations-and-its-stop-at-a-confirmed-failure.done): a failed group runs again alone.
+- [000-KRN-0419](000-KRN-0419-the-gate-under-reservations-and-its-stop-at-a-confirmed-failure.done): a failed group runs again alone.
