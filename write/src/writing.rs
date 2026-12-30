@@ -222,7 +222,7 @@ impl<'a> Writer<'a> {
     }
 
     fn dress(&mut self, paragraph: &Paragraph) {
-        let words = attributes::written(&Attributes { title: paragraph.kind == Kind::Title, page: paragraph.page, align: paragraph.align, own: allowed(paragraph, paragraph.own), stops: paragraph.stops.clone().filter(|_| stops::takes(paragraph)), ..Attributes::default() });
+        let words = attributes::written(&Attributes { title: paragraph.kind == Kind::Title, contents: crate::contents::levels(paragraph).unwrap_or(0), page: paragraph.page, align: paragraph.align, own: allowed(paragraph, paragraph.own), stops: paragraph.stops.clone().filter(|_| stops::takes(paragraph)), ..Attributes::default() });
         if !words.is_empty() { self.line(&format!("{{{words}}}")); }
     }
 
@@ -231,7 +231,7 @@ impl<'a> Writer<'a> {
         let paragraph = &of.paragraphs[at];
         self.dress(paragraph);
         match paragraph.kind {
-            Kind::Body | Kind::Title => {
+            Kind::Body | Kind::Title | Kind::Contents(_) => {
                 let mut text = ended(of, paragraph, words(of, &paragraph.rich, Place::Body));
                 if let Some(ticked) = ticked { text = format!("{} {text}", if ticked { "[x]" } else { "[ ]" }).trim_end_matches(space).to_string(); }
                 // Alone in its container it is the container that is empty.

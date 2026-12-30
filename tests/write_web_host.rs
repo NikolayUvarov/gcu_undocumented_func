@@ -61,6 +61,8 @@ mod comments;
 mod containers;
 #[path = "../write/src/paper.rs"]
 mod paper;
+#[path = "../write/src/contents.rs"]
+mod contents;
 #[path = "../write/src/ends.rs"]
 mod ends;
 #[path = "../write/src/stops.rs"]
@@ -194,6 +196,23 @@ fn pages_of_our_own_are_read_back() {
         let part = |text: &str| text.lines().skip(at.saturating_sub(4)).take(9).map(|line| format!(" {line}")).collect::<Vec<_>>().join("\n");
         panic!("seed {seed}, line {at} of {}\nWAS\n{}\nREAD\n{}", was.lines().count(), part(&was), part(&read));
     }
+}
+/// A list of contents (258-APP-0366) has its lines on a page as links to the headings, and is the list again when the page is read.
+#[test]
+fn a_list_of_contents_is_links() {
+    let text = "---\nwrite: 2\n---\n\n{.contents levels=2}\nAll of *it*\n\n# One & two\n\n[there](#one--two), [and there](#three)\n\n## Part\n\n## Part\n\n### Three\n\n{.contents levels=1 align=center}\n\u{200B}\n".replace('\u{200B}', "x");
+    let (document, _) = files::read(text.as_bytes()).unwrap();
+    let page = page(&document);
+    let list = "<nav class=\"contents\">\n<p><a href=\"#one--two\">One &amp; two</a></p>\n<p style=\"margin-left:3.9mm\"><a href=\"#part\">Part</a></p>\n<p style=\"margin-left:3.9mm\"><a href=\"#part-1\">Part</a></p>\n</nav>\n";
+    for part in ["<p class=\"contents\" data-write=\".contents levels=2\">All of <em>it</em></p>\n", list, "<h1 id=\"one--two\">One &amp; two</h1>", "<h2 id=\"part\">Part</h2>\n<h2 id=\"part-1\">Part</h2>\n<h3 id=\"three\">", "<nav class=\"contents\">\n<p><a href=\"#one--two\">One &amp; two</a></p>\n</nav>", "p.contents{"] { assert!(page.contains(part), "{part}\nin\n{page}"); }
+    let other = read(&page);
+    assert_eq!(self::text(&other), text);
+    // Without a list nothing is said of one, and only the headings that a link leads to have a place.
+    let plain = self::page(&files::read(b"---\nwrite: 2\n---\n\n# One\n\n## Two\n\n[to](#two)\n").unwrap().0);
+    assert!(!plain.contains("contents") && plain.contains("<h1>One</h1>") && plain.contains("<h2 id=\"two\">Two</h2>"), "{plain}");
+    // On a page of others such words are what they are there.
+    let foreign = read(&page.replace("write", "other"));
+    assert!(foreign.paragraphs.iter().all(|p| !matches!(p.kind, Kind::Contents(_))));
 }
 fn from_seed() -> u64 { std::env::var("MIND_SEED").ok().and_then(|seed| seed.parse().ok()).unwrap_or(0) }
 

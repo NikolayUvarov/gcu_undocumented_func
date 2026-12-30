@@ -1,0 +1,85 @@
+//! A list of contents (258-APP-0366): a paragraph whose words are its title, with a line below it for each heading of the text down
+//! to a level. The lines are made from the headings wherever they are shown, and nothing of them is kept, so they are never old. No
+//! system calls: tested on the host by tests/write_contents.rs.
+use crate::doc::*;
+use alloc::rc::Rc;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+/// Headings down to this level are in a new one.
+pub const USUAL: u8 = 3;
+/// How much farther in the lines of the next level stand, and how far before the pages' numbers their words end, in tenths of a
+/// millimetre: so a number that is known later parts no line otherwise. The room below a line is in 20ths of a point.
+pub const STEP: i32 = 39;
+pub const APART: i32 = 100;
+pub const BELOW: i32 = 60;
+
+/// A heading of the text: where it is, its level and its words on one line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Head { pub paragraph: usize, pub level: u8, pub words: String }
+impl Head { /** Whether a list has the same line for both. */ pub fn like(&self, other: &Head) -> bool { self.level == other.level && self.words == other.words } }
+
+/// Down to which level the list of a paragraph has the headings; where none can stand it has no list.
+pub fn levels(paragraph: &Paragraph) -> Option<u8> { match paragraph.kind { Kind::Contents(levels) if allowed(&paragraph.within) => Some(levels.clamp(1, 6)), _ => None } }
+/// Where one can stand: in the text, a quote or an item.
+pub fn allowed(within: &[Frame]) -> bool { !within.iter().any(|frame| matches!(frame, Frame::Cell(_) | Frame::Note(_) | Frame::End(_))) }
+
+// The words of a heading that its line has: neither the marks of notes nor pictures, nor what was taken out.
+fn words(document: &Document, paragraph: &Paragraph) -> String {
+    let mut out = String::new();
+    for (range, _) in paragraph.rich.spans().filter(|(_, look)| look.object == 0 && !document.gone(look.change)) {
+        for c in paragraph.rich.text[range].chars().map(|c| if c == SOFT || c == HARD || c.is_control() { ' ' } else { c }) { if c != ' ' || !out.ends_with(' ') { out.push(c); } }
+    }
+    out.trim().into()
+}
+
+/// The headings of a document that a list can have.
+pub fn heads(document: &Document) -> Vec<Head> {
+    document.paragraphs.iter().enumerate().filter_map(|(nth, p)| {
+        let Kind::Heading(level) = p.kind else { return None };
+        if p.within.iter().any(|frame| matches!(frame, Frame::Note(_) | Frame::End(_))) { return None; }
+        Some(Head { paragraph: nth, level: level.clamp(1, 6), words: words(document, p) }).filter(|head| !head.words.is_empty())
+    }).collect()
+}
+
+/// The lists of a document and what they are made of; no headings are gathered where there is no list.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Contents { pub places: Vec<usize>, pub heads: Vec<Head> }
+impl Contents {
+    pub fn new(document: &Document) -> Self {
+        let places: Vec<usize> = document.paragraphs.iter().enumerate().filter(|(_, p)| levels(p).is_some()).map(|(nth, _)| nth).collect();
+        Self { heads: if places.is_empty() { Vec::new() } else { heads(document) }, places }
+    }
+    pub fn any(&self) -> bool { !self.places.is_empty() }
+    /// Whether lists made of these headings have the same lines.
+    pub fn same(&self, other: &Contents) -> bool { self.heads.len() == other.heads.len() && self.heads.iter().zip(&other.heads).all(|(a, b)| a.like(b)) }
+    /// The next line of a list from this heading on: which of the headings it is of.
+    pub fn next(&self, from: usize, levels: u8) -> Option<usize> { (from..self.heads.len()).find(|&nth| self.heads[nth].level <= levels) }
+    /// The heading a paragraph is, by its place among them.
+    pub fn of(&self, paragraph: usize) -> Option<usize> { self.heads.binary_search_by_key(&paragraph, |head| head.paragraph).ok() }
+
+    /// The pages of the headings after some change, as far as they are the same ones: those before it and after it, and those within
+    /// it if there are as many as before.
+    pub fn follow(&self, old: &Contents, pages: &[usize]) -> Rc<[usize]> {
+        let (new, old) = (&self.heads, &old.heads);
+        let first = new.iter().zip(old).take_while(|(a, b)| a.like(b)).count();
+        let last = new[first..].iter().rev().zip(old[first..].iter().rev()).take_while(|(a, b)| a.like(b)).count();
+        let page = |nth: usize| pages.get(nth).copied().unwrap_or(0);
+        (0..new.len()).map(|nth| if nth < first || new.len() == old.len() { page(nth) } else if nth >= new.len() - last { page(nth + old.len() - new.len()) } else { 0 }).collect()
+    }
+}
+
+/// For a file that has no place for such lists yet: their titles stay as paragraphs.
+pub fn without(paragraphs: &mut [Paragraph], left: &mut Left) {
+    for paragraph in paragraphs.iter_mut().filter(|p| matches!(p.kind, Kind::Contents(_))) {
+        (paragraph.kind, paragraph.origin) = (Kind::Body, None);
+        leave(left, "lists of contents, of which the titles stay");
+    }
+}
+
+/// What a new list is called: as the text's own tongue has it, if that is known here by its letters.
+pub fn named(document: &Document) -> &'static str {
+    let (mut all, mut cyrillic) = (0usize, 0usize);
+    for c in document.paragraphs.iter().filter(|p| !p.raw()).flat_map(|p| p.text().chars()).filter(|c| c.is_alphabetic()).take(20_000) { all += 1; cyrillic += usize::from(('А'..='я').contains(&c)); }
+    if cyrillic * 2 > all { "Содержание" } else { "Contents" }
+}

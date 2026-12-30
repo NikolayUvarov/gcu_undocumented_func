@@ -69,6 +69,8 @@ pub struct Desk {
     styles: crate::styles::Styles,
     known: Known,
     version: u64,
+    // How often the pages of headings became others.
+    leaded: u32,
     pub(crate) main: Run,
     // Pages begun before a place that the others have not come to yet; they are the ones seen.
     pub(crate) near: Option<Run>,
@@ -94,12 +96,17 @@ pub struct Desk {
 
 // All that makes one picture of a desk another one than the last.
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct Drawn { version: u64, cursor: Place, selection: Option<(Place, Place)>, top: (usize, i32), origin: Option<usize>, left: i32, scale: Scale, size: (i32, i32), sizing: Option<i32>, guide: Option<ruler::Guide>, numbered: bool, total: Option<usize>, night: bool, caret: bool, words: Option<(u32, Option<Place>)>, talks: (usize, Option<(usize, u32)>) }
+struct Drawn { version: u64, leaded: u32, cursor: Place, selection: Option<(Place, Place)>, top: (usize, i32), origin: Option<usize>, left: i32, scale: Scale, size: (i32, i32), sizing: Option<i32>, guide: Option<ruler::Guide>, numbered: bool, total: Option<usize>, night: bool, caret: bool, words: Option<(u32, Option<Place>)>, talks: (usize, Option<(usize, u32)>) }
 
 /// What the comments show on the pages: where they are and whether it is the one at the cursor, and how far down the line to its
 /// card is.
 #[derive(Default)]
 pub struct Talks { pub tints: Vec<(Id, Extent, bool)>, pub thread: Option<(usize, u32)> }
+
+/// A line of a page, whatever page it comes to: by its first place, or that of a list of contents by the list's title, the heading and which
+/// of its lines it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Held { Place(Place), Listed(usize, usize, usize) }
 
 /// A page on the screen: which one, and where its sheet's upper left corner is.
 pub(crate) struct Seen { pub(crate) nth: usize, pub(crate) x: i32, pub(crate) y: i32, pub(crate) leaf: Rc<Leaf> }
@@ -112,14 +119,21 @@ impl Desk {
         let sheet = Sheet::of(&document.paper);
         let mut fonts = Fonts::new();
         let main = { let size = shelf.sizes(document); let set = Setting::of(document, sheet, &size, known.clone()).roomed(&mut fonts); known.rooms = set.rooms; Run::new(&set, 0) };
-        Self { zoom: Zoom::Text, scale: Scale(100), size: (640, 400), sheet, styles: document.styles, known, version: editor.version, main, near: None, top: (0, -GAP), aside: None, follow: true, wished: None, ended: (0, Place::default()), fonts, shelf, sizing: None, guide: None, drawn: None }
+        Self { zoom: Zoom::Text, scale: Scale(100), size: (640, 400), sheet, styles: document.styles, known, version: editor.version, leaded: 0, main, near: None, top: (0, -GAP), aside: None, follow: true, wished: None, ended: (0, Place::default()), fonts, shelf, sizing: None, guide: None, drawn: None }
     }
 
     // The document as it is set, for as long as `make` needs it.
     pub(crate) fn with<R>(&mut self, document: &Document, make: impl FnOnce(&mut Self, &Setting) -> R) -> R {
         let size = self.shelf.sizes(document);
         let set = Setting::of(document, self.sheet, &size, self.known.clone());
-        make(self, &set)
+        let made = make(self, &set);
+        // All pages are made: where the headings are is known, and lines that say it are set again. No line gets another place by that.
+        if let Some(leads) = self.main.leads.take().filter(|leads| *leads != self.known.leads) {
+            self.known.leads = leads;
+            self.leaded = self.leaded.wrapping_add(1);
+            for run in core::iter::once(&mut self.main).chain(&mut self.near) { run.redressed(); }
+        }
+        made
     }
     // The same once the changes since are known.
     fn on<R>(&mut self, editor: &Editor, make: impl FnOnce(&mut Self, &Setting) -> R) -> R { self.with_changes(editor); self.with(&editor.document, make) }
@@ -167,6 +181,10 @@ impl Desk {
         // A list whose numbers have more figures now is set anew from its beginning.
         let wider = self.known.numbers.otherwise(&known.numbers);
         if !wider.is_empty() { first = document.paragraphs[..first].iter().position(|p| p.within.iter().any(|frame| matches!(frame, Frame::Item(item) if wider.contains(&item.list)))).unwrap_or(first); }
+        // A list of contents is made anew if its headings are others now; what is seen of the text stays where it is.
+        let lists = if !known.contents.any() { None } else if !self.known.contents.any() { Some(0) } else { known.contents.places.first().copied().filter(|_| !known.contents.same(&self.known.contents)) };
+        let listed = lists.filter(|&list| list < first);
+        let held = if listed.is_some() && self.near.is_none() { self.shows_still(first) } else { None };
         let old = core::mem::replace(&mut self.known, known);
         let notes = self.known.notes.clone();
         // The notes that are another one now, and those that name them.
@@ -194,9 +212,14 @@ impl Desk {
         // Heads and feet of the same height leave the pages as they are.
         let others = *old.ends != *self.known.ends || self.known.ends.meets(&changed);
         self.with(document, |desk, set| {
-            desk.main.changed(first, &another, moved, set);
+            desk.main.changed(listed.unwrap_or(first), &another, moved, set);
             if others { for run in core::iter::once(&mut desk.main).chain(&mut desk.near) { run.redressed(); } }
-            let Some(near) = &mut desk.near else { return };
+            let Some(near) = &mut desk.near else {
+                let Some((place, _)) = held else { return };
+                if desk.top.0 > AHEAD { desk.near = Some(Run::new(set, Self::begins(set, place.paragraph))); }
+                desk.holds(set, held.map(|(place, y)| (Held::Place(place), y)));
+                return;
+            };
             // Pages that began after the change are where they were no more.
             if first <= near.origin { desk.near = None; desk.top = (desk.main.count().saturating_sub(1), 0); desk.follow = true; return; }
             near.changed(first, &another, moved, set);
@@ -280,18 +303,35 @@ impl Desk {
         self.near = (from > 0).then(|| Run::new(set, from));
     }
     // The first line on the screen, and how far down it is.
-    pub(crate) fn held(&mut self, set: &Setting) -> Option<(Place, i32)> {
-        let scale = self.scale;
-        self.seen(set).into_iter().find_map(|seen| seen.leaf.spots.iter().filter(|spot| spot.part == Part::Text).map(|spot| (spot, seen.y + scale.px(spot.y))).find(|(_, y)| *y >= 0).map(|(spot, y)| (spot.first(), y)))
+    pub(crate) fn held(&mut self, set: &Setting) -> Option<(Held, i32)> {
+        let seen = self.seen(set);
+        seen.iter().find_map(|seen| self.first_line(seen))
     }
-    fn holds(&mut self, set: &Setting, held: Option<(Place, i32)>) {
+    fn first_line(&self, seen: &Seen) -> Option<(Held, i32)> {
+        let scale = self.scale;
+        let texts = seen.leaf.spots.iter().filter(|spot| spot.part == Part::Text).map(|spot| (Held::Place(spot.first()), seen.y + scale.px(spot.y))).find(|(_, y)| *y >= 0);
+        let listed = seen.leaf.listed.iter().map(|one| (Held::Listed(one.paragraph, one.head, one.line), seen.y + scale.px(one.y))).find(|(_, y)| *y >= 0);
+        match (texts, listed) { (Some(a), Some(b)) => Some(if a.1 <= b.1 { a } else { b }), (a, b) => a.or(b) }
+    }
+    // The first line on the screen of a paragraph before this one, by the pages that were made already.
+    fn shows_still(&mut self, before: usize) -> Option<(Place, i32)> {
+        let (step, mut y, mut nth) = (self.step(), -self.top.1, self.top.0);
+        while y < self.size.1 {
+            let seen = Seen { nth, x: 0, y, leaf: self.main.kept(nth)? };
+            if let Some((Held::Place(place), y)) = self.first_line(&seen) { return Some((place, y)).filter(|(place, _)| place.paragraph <= before); }
+            (nth, y) = (nth + 1, y + step);
+        }
+        None
+    }
+    fn holds(&mut self, set: &Setting, held: Option<(Held, i32)>) {
         let apart = self.ended.0 as i64 - self.top.0 as i64;
         self.top = (0, -GAP);
-        let Some((place, y)) = held else { return };
+        let Some((held, y)) = held else { return };
         let run = self.near.as_mut().unwrap_or(&mut self.main);
-        let Some((page, spot)) = run.find(place, set, &mut self.fonts) else { return };
+        let found = match held { Held::Place(place) => run.find(place, set, &mut self.fonts), Held::Listed(paragraph, head, line) => run.find_listed((paragraph, head, line), set, &mut self.fonts) };
+        let Some((page, nth)) = found else { return };
         let Some(leaf) = self.leaf(page, set) else { return };
-        self.top = (page, self.scale.px(leaf.spots[spot].y) - y);
+        self.top = (page, self.scale.px(if matches!(held, Held::Place(_)) { leaf.spots[nth].y } else { leaf.listed[nth].y }) - y);
         self.ended.0 = (page as i64 + apart).max(0) as usize;
         self.settles(set);
     }
@@ -435,7 +475,7 @@ impl Desk {
         if self.version != editor.version { return None; }
         self.on(editor, |desk, set| {
             if !desk.main.more(set, &mut desk.fonts) { if desk.near.is_none() { return None; } desk.joins(set); return Some(true); }
-            if desk.near.is_some() && desk.held(set).is_some_and(|(place, _)| desk.main.passed(place)) { desk.joins(set); return Some(true); }
+            if desk.near.is_some() && desk.held(set).is_some_and(|(held, _)| desk.main.passed(match held { Held::Place(place) => place, Held::Listed(paragraph, ..) => Place { paragraph, at: usize::MAX } })) { desk.joins(set); return Some(true); }
             Some(false)
         })
     }
@@ -559,6 +599,9 @@ impl Desk {
     // The place at a point of the screen, and whether a sheet is there.
     fn at(&mut self, set: &Setting, x: i32, y: i32, among: &dyn Fn(&Spot) -> bool) -> Option<(Place, bool)> {
         let (seen, x, y, on) = self.point(set, x, y)?;
+        // A line of a list of contents is a part of its title.
+        let title = seen.leaf.listed_at(x, y).map(|one| one.paragraph).filter(|&paragraph| among(&Spot { paragraph, line: None, x, y, high: 0, from: x, to: x, above: y, below: y, part: Part::Text }));
+        if let Some(paragraph) = title { return Some((Place { paragraph, at: set.document.paragraphs[paragraph].text().len() }, on)); }
         let spot = seen.leaf.spot_at(x, y, among)?;
         self.ended = (seen.nth, self.run().first(seen.nth));
         Some((seen.leaf.spots[spot].place(x, &mut self.fonts), on))
@@ -577,6 +620,8 @@ impl Desk {
         let end = |paragraph: usize| ends::of(&editor.document.paragraphs[paragraph]);
         self.on(editor, |desk, set| desk.at(set, x, y, &|spot| from.is_none_or(|from| end(from.paragraph) == end(spot.paragraph))).map(|at| at.0))
     }
+    /// The heading that a line of a list of contents at a point is of.
+    pub fn listed_at(&mut self, editor: &Editor, x: i32, y: i32) -> Option<usize> { self.on(editor, |desk, set| { let (seen, x, y, _) = desk.point(set, x, y)?; seen.leaf.listed_at(x, y).and_then(|one| set.contents.heads.get(one.head)).map(|head| head.paragraph) }) }
     /// The item whose box is at a point.
     pub fn box_at(&mut self, editor: &Editor, x: i32, y: i32) -> Option<usize> { self.on(editor, |desk, set| { let (seen, x, y, _) = desk.point(set, x, y)?; seen.leaf.box_at(x, y) }) }
     /// The picture at a point: where it is in the text.
@@ -636,7 +681,7 @@ impl Desk {
     /// Whether it is to be drawn again: something is another one than at the last call.
     pub fn changed(&mut self, editor: &Editor, night: bool, caret: bool, words: Option<&Spelling>, talks: &Talks) -> bool {
         let words = words.map(|words| (words.stamp, editor.typing_at()));
-        let now = Some(Drawn { version: editor.version, cursor: editor.cursor(), selection: editor.selection(), top: self.top, origin: self.near.as_ref().map(|near| near.origin), left: self.left(), scale: self.scale, size: self.size, sizing: self.sizing, guide: self.guide, numbered: self.numbered(editor), total: self.main.total.filter(|_| self.known.ends.counts), night, caret, words, talks: (talks.tints.len(), talks.thread) });
+        let now = Some(Drawn { version: editor.version, leaded: self.leaded, cursor: editor.cursor(), selection: editor.selection(), top: self.top, origin: self.near.as_ref().map(|near| near.origin), left: self.left(), scale: self.scale, size: self.size, sizing: self.sizing, guide: self.guide, numbered: self.numbered(editor), total: self.main.total.filter(|_| self.known.ends.counts), night, caret, words, talks: (talks.tints.len(), talks.thread) });
         core::mem::replace(&mut self.drawn, now) != now
     }
     /// Draws what is seen. `cursor`: whether it is to be seen too; `words`: what is known of the words, if those that are not

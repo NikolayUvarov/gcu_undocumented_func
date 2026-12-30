@@ -81,6 +81,8 @@ mod comments;
 mod containers;
 #[path = "../write/src/paper.rs"]
 mod paper;
+#[path = "../write/src/contents.rs"]
+mod contents;
 #[path = "../write/src/ends.rs"]
 mod ends;
 #[path = "../write/src/stops.rs"]
@@ -229,6 +231,8 @@ fn pages_of(editor: &Editor) -> Vec<(String, String)> {
     let (mut pager, mut all) = (Pager::new(&set), Vec::new());
     while let Some(page) = pager.next(&set, &mut fonts) { all.push(page); }
     let count = all.len();
+    let heads: Vec<Vec<usize>> = all.iter().map(|page| page.heads(&set)).collect();
+    let set = Setting { leads: pages::paging::leads(&set, heads.iter()), ..set };
     all.into_iter().map(|page| { let page = page.dressed(&set, Some(count), &mut fonts); (said(&page), ends_said(&page)) }).collect()
 }
 
@@ -253,10 +257,10 @@ fn pages_after_changes_are_those_made_anew() {
             let mut nths: Vec<usize> = (0..wanted.len() + 1).collect();
             for at in 0..nths.len() { let other = dice.roll(nths.len()); nths.swap(at, other); }
             // How many pages there are is said in the text itself once they are counted.
-            let counts = ends::Ends::new(&editor.document);
+            let (counts, lists) = (ends::Ends::new(&editor.document), contents::Contents::new(&editor.document).any());
             for nth in nths {
                 let found = desk.with(&editor.document, |desk, set| desk.main.leaf(nth, set, &mut desk.fonts).map(|leaf| said(&leaf.page)));
-                if counts.within && counts.counts { assert_eq!(found.is_some(), nth < wanted.len()); } else { assert_eq!(found.as_ref(), wanted.get(nth).map(|page| &page.0), "seed {seed}, step {step}, page {nth}: {log:?}"); }
+                if counts.within && counts.counts || lists { assert_eq!(found.is_some(), nth < wanted.len()); } else { assert_eq!(found.as_ref(), wanted.get(nth).map(|page| &page.0), "seed {seed}, step {step}, page {nth}: {log:?}"); }
             }
             assert!(desk.main.complete && desk.main.count() == wanted.len());
             // Now that they are counted the heads and feet are as they stay.
@@ -415,7 +419,7 @@ fn long(count: usize) -> doc::Document {
     files::read(text.as_bytes()).unwrap().0
 }
 /// The first line that is seen, and how far down it is.
-fn top_line(desk: &mut Desk, editor: &Editor) -> (Place, i32) { desk.with(&editor.document, |desk, set| desk.held(set).unwrap()) }
+fn top_line(desk: &mut Desk, editor: &Editor) -> (Place, i32) { let (desk::Held::Place(place), y) = desk.with(&editor.document, |desk, set| desk.held(set).unwrap()) else { panic!("a line of a list") }; (place, y) }
 
 /// A far place is seen before the pages up to it are made, and stays where it is on the screen once they are.
 #[test]

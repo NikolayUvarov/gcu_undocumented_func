@@ -170,7 +170,7 @@ impl Screen {
         self.points(dot.0 / CELL.0, dot.1 / CELL.1, buttons, wheel, across)
     }
     // The dot on the pages; one above them is on the ruler.
-    fn on_sheets(&self) -> (i32, i32) { let (x, y, ..) = self.area_dots(); (self.dot.0 as i32 - x as i32, self.dot.1 as i32 - (y + self.ruler()) as i32) }
+    pub(crate) fn on_sheets(&self) -> (i32, i32) { let (x, y, ..) = self.area_dots(); (self.dot.0 as i32 - x as i32, self.dot.1 as i32 - (y + self.ruler()) as i32) }
 
     pub(crate) fn wheels(&mut self, wheel: i32, across: i32) -> Outcome {
         if wheel != 0 && self.modifiers & MOD_CTRL != 0 { return self.zooms(if wheel < 0 { Size::Larger } else { Size::Smaller }); }

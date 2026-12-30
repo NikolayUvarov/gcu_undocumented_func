@@ -89,6 +89,7 @@ pub fn fitted_beside(document: &Document, to: Format, taken: &BTreeSet<String>, 
     let mut told = Tells { to, ours, names: Some(names), ..Tells::default() };
     let mut other = Document { paragraphs: document.paragraphs.clone(), things: document.things.clone(), last: document.last, containers: document.containers.clone(), originals: document.originals.clone(), comments: document.comments.clone(), recording: document.recording, paper: document.paper, styles: document.styles, ..Document::default() };
     more(&mut other);
+    crate::contents::without(&mut other.paragraphs, &mut told.left);
     if !ours {
         other = other.loosened(false);
         for paragraph in &mut other.paragraphs { paragraph.origin = None; }

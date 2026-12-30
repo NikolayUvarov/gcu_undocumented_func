@@ -254,7 +254,7 @@ impl<'a, 'f> Drawing<'a, 'f> {
     fn line(&mut self, to: &mut Canvas, text: &Text, line: &Line, x: i32, y: i32, again: bool) -> Result<(), String> {
         let (chars, sets) = text.glyphs(line, &mut self.fonts);
         let x = x + line.x;
-        let tag = tag_of(self.set.document.paragraphs[text.paragraph].kind);
+        let of = Element { paragraph: text.paragraph, head: text.head, tag: tag_of(self.set.document.paragraphs[text.paragraph].kind), again };
         let (mut run, mut link): (Option<Run>, Option<(Id, i32, i32)>) = (None, None);
         let tall = (line.up, line.down);
         for (nth, set) in sets.iter().enumerate() {
@@ -267,7 +267,7 @@ impl<'a, 'f> Drawing<'a, 'f> {
             }
             let picture = text.pictures.iter().find(|picture| picture.at == at);
             if let Some(tab) = text.tab(at) {
-                self.of(to, text.paragraph, dress.link, tag, again);
+                self.of(to, of, dress.link);
                 self.leads(to, tab, dress, x + set.x, y - dress.up);
                 // Words with a tab between them are two words for whoever copies them.
                 let space = self.fonts.set(&[' '], &|_| dress.way).0;
@@ -276,7 +276,7 @@ impl<'a, 'f> Drawing<'a, 'f> {
                 self.shows(to, run.take(), y, tall);
                 self.picture(to, text.paragraph, picture.thing, (x + set.x, y, picture.wide, picture.high), again)?;
             } else {
-                self.of(to, text.paragraph, dress.link, tag, again);
+                self.of(to, of, dress.link);
                 let end = sets[nth + 1..].iter().find(|next| next.at > set.at).map_or(chars.len(), |next| next.at);
                 let first = nth == 0 || sets[nth - 1].at < set.at;
                 let own = if first { &chars[set.at..end] } else { &[] };
@@ -296,6 +296,16 @@ impl<'a, 'f> Drawing<'a, 'f> {
         }
         self.shows(to, run, y, tall);
         if let Some(link) = link { self.linked(to, text.paragraph, link, y, tall, again)?; }
+        if let (Some(head), Some(last)) = (text.head, sets.last()) { self.leading(to, (text.paragraph, head), [x, y + line.down, x + last.x + last.advance, y - line.up], again)?; }
+        Ok(())
+    }
+    // A line of a list of contents leads to its heading.
+    fn leading(&mut self, to: &mut Canvas, (paragraph, head): (usize, usize), [left, foot, right, top]: [i32; 4], again: bool) -> Result<(), String> {
+        let Some(one) = self.set.contents.heads.get(head) else { return Ok(()) };
+        let number = self.file.number();
+        let parent = if again { String::new() } else { format!("/StructParent {}", self.tree.leads_entry(paragraph, head, to.number, number, &mut self.file)) };
+        self.file.object(number, &format!("<</Type/Annot/Subtype/Link/F 4/Rect[{} {} {} {}]/Border[0 0 0]/Contents{}/Dest(p{}){parent}>>", points(left), points(to.high - foot), points(right), points(to.high - top), words(&one.words), one.paragraph))?;
+        to.notes.push(number);
         Ok(())
     }
 
@@ -316,9 +326,14 @@ impl<'a, 'f> Drawing<'a, 'f> {
         to.leads.push_str(&format!("{}{} w {} J [{} {}] 0 d {} {y} m {} {y} l S\n", stroke(dress.ink), points(thick), i32::from(long == 0), fine(long), fine(pitch - long), points(from), points(end)));
     }
 
-    // What follows is of a paragraph, or of a link in it.
-    fn of(&mut self, to: &mut Canvas, paragraph: usize, link: Id, tag: &str, again: bool) {
+    // What follows is of a paragraph, of a link in it, or of the line it has for a heading.
+    fn of(&mut self, to: &mut Canvas, Element { paragraph, head, tag, again }: Element, link: Id) {
         if again { to.marked(None, true); return; }
+        if let Some(head) = head {
+            let element = self.tree.entry(paragraph, head, &mut self.file);
+            if let Some(id) = to.marked(Some(("Link", element)), true) { self.tree.marks_entry(paragraph, head, to.number, id); }
+            return;
+        }
         let element = if link != 0 { ("Link", self.tree.link(paragraph, link, &mut self.file)) } else { (tag, self.tree.paragraph(paragraph, &mut self.file)) };
         if let Some(id) = to.marked(Some(element), true) { self.tree.marks(paragraph, element.1, to.number, id); }
     }
@@ -376,6 +391,10 @@ impl<'a, 'f> Drawing<'a, 'f> {
         Ok(())
     }
 }
+
+// What a line is of; `again`: it was on a page before, and is none of the text here.
+#[derive(Clone, Copy)]
+struct Element { paragraph: usize, head: Option<usize>, tag: &'static str, again: bool }
 
 /// What the file calls a paragraph of a kind.
 pub fn tag_of(kind: Kind) -> &'static str {

@@ -23,7 +23,7 @@ pub fn acts(dice: &mut Dice, e: &mut Editor, clip: &mut Option<Document>) -> &'s
         18 => { let _ = e.code(); return "code"; }
         19 => { let _ = e.align(*dice.one(&[Align::Own, Align::Centre])); return "align"; }
         20 => { let _ = e.page(); return "page"; }
-        21 => { let _ = e.rule(); return "rule"; }
+        21 => { if dice.roll(3) == 0 { let _ = e.contents(1 + dice.roll(6) as u8); return "contents"; } let _ = e.rule(); return "rule"; }
         22..=24 => { let _ = e.list(*dice.one(&[List::Bullets, List::Numbers, List::Boxes])); return "list"; }
         25 | 26 => { let _ = e.indent(false); return "indent"; }
         27 => { let _ = e.indent(true); return "outdent"; }

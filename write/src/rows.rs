@@ -3,6 +3,7 @@
 //! host by tests/write_screen_host.rs.
 use crate::changes::{Hands, HUES};
 use crate::containers::{begins, List, Numbers};
+use crate::contents;
 use crate::doc::*;
 use crate::settled::parts;
 use crate::styles::sort;
@@ -34,7 +35,7 @@ pub struct Part { pub paragraph: usize, pub from: usize, pub to: usize, pub x: u
 pub struct Range2 { pub from: usize, pub to: usize }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Row { pub cells: Vec<Glyph>, pub parts: Vec<Part> }
+pub struct Row { pub cells: Vec<Glyph>, pub parts: Vec<Part>, /** A line of a list of contents: the paragraph of its heading. */ pub leads: Option<usize> }
 
 impl Row {
     fn shifted(mut self, before: &[Glyph]) -> Row {
@@ -86,7 +87,7 @@ impl Sheet<'_> {
         let inks = self.inks;
         match paragraph.kind {
             Kind::Title => Style::new(inks.title, inks.paper),
-            Kind::Heading(1 | 2) => Style::new(inks.head, inks.paper),
+            Kind::Heading(1 | 2) | Kind::Contents(_) => Style::new(inks.head, inks.paper),
             Kind::Heading(_) => Style::new(inks.low_head, inks.paper),
             Kind::Code => Style::new(inks.code, inks.code_paper),
             Kind::Html | Kind::Matter | Kind::Kept => Style::new(inks.signs, inks.paper),
@@ -202,7 +203,7 @@ impl Sheet<'_> {
             let before = match self.stands(paragraph) { Align::Centre => width.saturating_sub(seen) / 2, Align::Right => width.saturating_sub(seen), _ => 0 };
             cells.truncate(width - before);
             let part = Part { paragraph: nth, from, to, x: 0, count: cells.len(), room: Range2 { from: 0, to: width - before }, end, below: false };
-            let mut row = Row { cells, parts: alloc::vec![part] }.shifted(&alloc::vec![Glyph { ch: ' ', style: self.base(paragraph), at: NOWHERE }; before]);
+            let mut row = Row { cells, parts: alloc::vec![part], leads: None }.shifted(&alloc::vec![Glyph { ch: ' ', style: self.base(paragraph), at: NOWHERE }; before]);
             row.parts[0].room.from = 0;
             row
         }).collect()
@@ -264,7 +265,7 @@ impl Sheet<'_> {
         let spare = (first.len() + (width / 3).max(1)).saturating_sub(width);
         for signs in [&mut first, &mut rest] { signs.drain(..spare.min(signs.len())); }
         let inner = width.saturating_sub(first.len()).max(1);
-        let blank = |ch, ink, count: usize| Row { cells: alloc::vec![Glyph { ch, style: Style::new(ink, self.inks.paper), at: NOWHERE }; count], parts: Vec::new() };
+        let blank = |ch, ink, count: usize| Row { cells: alloc::vec![Glyph { ch, style: Style::new(ink, self.inks.paper), at: NOWHERE }; count], ..Row::default() };
         let mut rows = Vec::new();
         if self.apart(nth, depth) {
             // The bars of quotes that go on stand beside it.
@@ -286,6 +287,7 @@ impl Sheet<'_> {
                 match paragraph.kind {
                     Kind::Title => body.push(blank('═', ink, inner)),
                     Kind::Heading(1) => body.push(blank('─', ink, inner)),
+                    Kind::Contents(_) => if let Some(levels) = contents::levels(paragraph) { self.listed(nth, levels, inner, &mut body); },
                     Kind::Rule => for part in body.iter_mut().flat_map(|row| { row.cells = blank('─', self.inks.signs, inner).cells; &mut row.parts }) { part.count = 0; },
                     Kind::Code => for (line, row) in body.iter_mut().enumerate() {
                         // Its ground reaches from edge to edge, with what it is written in at the end.
@@ -301,6 +303,29 @@ impl Sheet<'_> {
         };
         rows.extend(body.into_iter().enumerate().map(|(nth, row)| row.shifted(if nth == 0 { &first } else { &rest })));
         Laid { range, rows }
+    }
+
+    // The lines of a list of contents below its title: a press on one is one on the title's end.
+    fn listed(&self, nth: usize, levels: u8, width: usize, body: &mut Vec<Row>) {
+        let end = self.document.paragraphs[nth].text().len();
+        let mut line = |aside: usize, text: &str, ink: u32, leads: Option<usize>| {
+            let cells: Vec<Glyph> = core::iter::repeat_n(' ', aside).chain(text.chars()).map(|ch| Glyph { ch, style: Style::new(ink, self.inks.paper), at: NOWHERE }).collect();
+            body.push(Row { cells, parts: alloc::vec![Part { paragraph: nth, from: end, to: end, x: 0, count: 0, room: Range2 { from: 0, to: width }, end, below: true }], leads });
+        };
+        let mut any = false;
+        for head in contents::heads(self.document).iter().filter(|head| head.level <= levels) {
+            any = true;
+            let aside = (2 * usize::from(head.level)).min(width / 2);
+            let mut rest = head.words.as_str();
+            while !rest.is_empty() {
+                // As many words as there is room for; of one that is longer, as much of it.
+                let room = rest.char_indices().nth(width - aside).map_or(rest.len(), |(at, _)| at);
+                let to = if room == rest.len() || rest[room..].starts_with(' ') { room } else { rest[..room].rfind(' ').filter(|&at| at > 0).unwrap_or(room) };
+                line(aside, &rest[..to], self.inks.text, Some(head.paragraph));
+                rest = rest[to..].trim_start();
+            }
+        }
+        if !any { line(2.min(width / 2), "no headings yet", self.inks.signs, None); }
     }
 
     fn table(&self, range: Range<usize>, depth: usize, width: usize) -> Vec<Row> {
@@ -358,7 +383,7 @@ impl Sheet<'_> {
         for row in 0..=high { y += usize::from(lines[row]); tops[row] = y; if row < high { y += heights[row]; } }
         let height = tops[high];
         let paper = Style::new(self.inks.text, self.inks.paper);
-        let mut out: Vec<Row> = (0..height).map(|_| Row { cells: alloc::vec![Glyph { ch: ' ', style: paper, at: NOWHERE }; total], parts: Vec::new() }).collect();
+        let mut out: Vec<Row> = (0..height).map(|_| Row { cells: alloc::vec![Glyph { ch: ' ', style: paper, at: NOWHERE }; total], ..Row::default() }).collect();
         // Which ways the lines go from each cell of the screen: up, down, left, right.
         let mut ways = alloc::vec![0u8; height * total];
         for ((cell, part), rows) in cells.iter().zip(&mut inside) {

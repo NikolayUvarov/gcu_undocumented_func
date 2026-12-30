@@ -182,16 +182,18 @@ fn unsigned(rich: &mut Rich, says: &str) {
     if from > 0 { *rich = rich.part(from..rich.text.len()); }
 }
 
-// A link to a heading is one to its words; one to another place of the page is none.
+// A link to a heading is one to its words, as it is in a page written here; one to another place of the page is none.
 fn linked(walk: &mut Walk, places: &BTreeMap<String, (usize, usize)>) {
     let mut first: BTreeMap<String, usize> = BTreeMap::new();
     for (nth, draft) in walk.drafts.iter().enumerate() { if matches!(draft.paragraph.kind, Kind::Heading(_) | Kind::Title) { first.entry(slug(&draft.paragraph.rich.text.replace(OBJECT, "").replace(HARD, " "))).or_insert(nth); } }
     let heads: BTreeMap<usize, &String> = first.iter().map(|(name, nth)| (*nth, name)).collect();
-    let mut gone = BTreeSet::new();
+    let (mut gone, exact) = (BTreeSet::new(), walk.exact);
+    let head = |nth: usize| walk.drafts.get(nth).is_some_and(|draft| matches!(draft.paragraph.kind, Kind::Heading(_) | Kind::Title));
     for (nth, thing) in walk.document.things.iter_mut().enumerate() {
         let Thing::Link { to, .. } = thing else { continue };
         let Some(name) = to.strip_prefix('#') else { continue };
         let place = places.get(name).or_else(|| places.get(&unescaped(name)));
+        if exact && place.is_some_and(|(draft, _)| head(*draft)) { continue; }
         match place.map(|(draft, _)| heads.get(draft)) { Some(Some(name)) => *to = alloc::format!("#{name}"), None if !name.is_empty() && name != "top" => {} _ => { gone.insert(nth as Id + 1); } }
     }
     if gone.is_empty() { return; }

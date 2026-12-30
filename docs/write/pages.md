@@ -42,6 +42,12 @@ How the program is used is in [docs/tools](../tools/README.md), section 4.23. Ho
     empty to begin with, those of even pages a copy of what all have.
   - One that is higher than its margin takes room from the text: of its own page only, if that is the first one or an even one. It is at the most two fifths of the paper
     high, and the text keeps an inch. What goes beyond is not seen.
+- **A list of contents** (258-APP-0366) has a line below its title for each heading of the text down to a level: its words, dots, and the number of its page at the right edge of the text.
+  "List of contents" in the menu Insert puts one before the paragraph of the cursor, or changes how far down the one at the cursor goes.
+  - The lines of the next level stand 3.9 mm farther in. Words that come within 10 mm of the edge go on in a line below; the number stands in the last one.
+  - The numbers are those of the pages as they are now, whether a page shows its number or not. While pages are still being made (section 2) the lines they are not known for have dots: `…`.
+  - It parts over pages between two of its lines. The title stays with the first of them.
+  - A press on a line puts the cursor behind the title, for the lines are no text. With Ctrl it leads to the heading.
 - **At night** the paper is dark and the letters are light. A colour chosen in the document stays, and a dark one is made lighter
   until it can be read.
 - **Words that no dictionary has** are underlined with a red wavy line (258-APP-0345), which paper does not have.
@@ -65,6 +71,8 @@ A long document has thousands of pages, and a key may change where each of them 
 - **A far place is seen at once.** If the pages are not made that far, some are begun about 12 000 characters before it. Until the
   others come there, their numbers are not known: the line above says no number rather than a wrong one. When they have come,
   the page seen may end elsewhere than it did, and the line looked at stays where it was.
+- **A list of contents** (258-APP-0366) changes with the words of a heading. So the pages from the first list on are made again then, not only those after the change; for any other change it is as above.
+  A heading that is typed in keeps its line of the screen. Its number and those of the others are the last ones known until the pages have come.
 - **While nothing is typed,** the other pages are made one by one, so that their count is known.
 
 ## 3. Where the cursor is
@@ -114,7 +122,7 @@ A long document has thousands of pages, and a key may change where each of them 
 - **A ruler at the side:** the margins above and below, and how high a row is, are numbers in a dialog or come from the words.
 - **An endless sheet** without pages. The text view is one.
 - Pictures beside the text, sheets of two sizes in one document: the pages have none of them.
-- **Lists of contents and of figures** that a `.docx` or `.odt` file has stay in the file, and are not on the pages.
+- **Lists of figures,** and lists of contents that a `.docx` or `.odt` file has stay in the file, and are not on the pages.
 
 ## 7. How it is checked
 
@@ -130,3 +138,4 @@ A long document has thousands of pages, and a key may change where each of them 
 - **In QEMU,** `write_desk_check` of the suite `edit`: the pages in a window of `wm` and on the console, their colours, a menu over them,
   a press, a picture made larger, a long document counted. `write_ruler_check`: an indent, a first line, a margin and two lines of a table moved, and the file that comes of it. `write_stops_check`: stops from the dialog and from the ruler,
   the words and the dots at them, one moved and one drawn off, and the file that comes of it.
+  `write_contents_check`: a list of contents from the menu, its numbers, Ctrl and a press on a line, a heading typed in, and the list in the file, a PDF and a web page.

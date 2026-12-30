@@ -79,6 +79,8 @@ mod comments;
 mod containers;
 #[path = "../write/src/paper.rs"]
 mod paper;
+#[path = "../write/src/contents.rs"]
+mod contents;
 #[path = "../write/src/ends.rs"]
 mod ends;
 #[path = "../write/src/stops.rs"]
@@ -169,9 +171,11 @@ fn words_of(document: &Document, load: printed::Load) -> String {
     let mut out = String::new();
     for nth in (0..document.paragraphs.len()).filter(|&nth| !pages::flow::unseen(&document.paragraphs[nth]) && ends::of(&document.paragraphs[nth]).is_none() && (!set.is_note(nth) || set.notes.values().any(|note| note.1.contains(&nth)))) {
         let mut text = pages::text::Text::new(&set, nth, false, 1 << 19);
-        for (at, count) in core::mem::take(&mut text.counts) { text.chars[at] = COUNTS[count as usize]; }
+        for (at, count) in core::mem::take(&mut text.counts) { if let pages::Told::Count(count) = count { text.chars[at] = COUNTS[count as usize]; } }
         out.extend(text.chars.iter().filter(|&&c| c != OBJECT));
         out.push('\n');
+        // The lines of a list of contents, each with a page's number.
+        if let Some(levels) = contents::levels(&document.paragraphs[nth]) { for head in set.contents.heads.iter().filter(|head| head.level <= levels) { out.push_str(&format!("{}{}\n", head.words, COUNTS[0])); } }
     }
     out
 }
@@ -485,6 +489,31 @@ fn a_long_document_goes_over_pages() {
         let down = line.0 as f64 - (book.pages[place.page].size().1 - place.top.unwrap());
         assert!((0.0..40.0).contains(&down), "{}: {down}", head.title);
     }
+}
+
+/// A list of contents (258-APP-0366): each of its lines says the page its heading is on, leads there, and is an entry of a list to a
+/// program that reads aloud.
+#[test]
+fn a_list_of_contents_leads_to_its_headings() {
+    let part = |n: usize| format!("# Part {n}\n\n{}## Inner {n}\n\nEnd.\n\n", "Some words of the text.\n\n".repeat(40));
+    let text = format!("---\nwrite: 2\n---\n\n{{.contents levels=2}}\nContents\n\n{}### Deep\n\nx\n", (1..=3).map(part).collect::<String>());
+    let (document, _) = files::read(text.as_bytes()).unwrap();
+    let (out, count, left) = made(&document, &|_, _| None);
+    assert!(left.is_empty() && count > 3, "{count}, {left:?}");
+    let book = Pages::open(out.clone(), b"").unwrap_or_else(|_| panic!("it cannot be opened"));
+    let on = |words: &str| (0..count).find(|&nth| lines_of(&book, nth).iter().skip(if nth == 0 { 7 } else { 0 }).any(|line| line.1 == words)).unwrap();
+    let names: Vec<String> = (1..=3).flat_map(|n| [format!("Part {n}"), format!("Inner {n}")]).collect();
+    let first = lines_of(&book, 0);
+    assert_eq!(first[0].1, "Contents");
+    for (line, name) in first[1..7].iter().zip(&names) { let said: String = line.1.chars().filter(|&c| c != '.').collect(); assert_eq!(said.replace(char::is_whitespace, ""), format!("{}{}", name.replace(' ', ""), on(name) + 1)); }
+    // The links of the page: over their lines, each to the page of its heading.
+    let links = book.links(0);
+    assert_eq!(links.len(), 6);
+    for (link, name) in links.iter().zip(&names) { assert!(matches!(&link.1, Target::Spot(place) if place.page == on(name)), "{name}"); }
+    let mut told = Told::new(out);
+    let elements = told.elements();
+    let wanted: String = names.iter().map(|name| format!("  TOCI\n   Reference [{name} {}]\n", on(name) + 1)).collect();
+    assert!(elements.starts_with(&format!("Document\n P Contents\n TOC\n{wanted} H1 Part 1\n")), "{elements}");
 }
 
 /// A disk that is full stops the writing with what it said, wherever that is.

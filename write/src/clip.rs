@@ -5,7 +5,7 @@ use crate::comments::{spot, standing};
 use crate::containers::{adopted, List};
 use crate::doc::*;
 use crate::styles::Says;
-use crate::editing::{fixed, weight, Done, Editor, Place, Selected, ROOM};
+use crate::editing::{fixed, halved, unlisted, weight, Done, Editor, Place, Selected, ROOM};
 use crate::tables::{filled, firsts, narrowed};
 use alloc::collections::BTreeMap;
 use alloc::format;
@@ -188,9 +188,10 @@ impl Editor {
         (head.rich, head.end) = (here.rich.part(0..at), mine);
         tail.rich = here.rich.part(at..here.text().len());
         tail.page = false;
+        halved(&self.document, &mut head, &mut tail);
         let mut all = Vec::with_capacity(by.len() + 2);
         // Words go on where the cursor is; anything else begins after it.
-        let mut by = by.into_iter().map(|mut p| { let plain = bare(&p); p.within = around.iter().copied().chain(p.within).collect(); (plain, p) }).collect::<Vec<_>>();
+        let mut by = by.into_iter().map(|mut p| { let plain = bare(&p); p.within = around.iter().copied().chain(p.within).collect(); if !crate::contents::allowed(&p.within) { unlisted(&mut p); } (plain, p) }).collect::<Vec<_>>();
         if here.kind == Kind::Rule { all.push(here.clone()); }
         else if by[0].0 && !head.text().is_empty() { head.rich.append(&by.remove(0).1.rich); all.push(head); }
         else if !head.text().is_empty() { all.push(head); }

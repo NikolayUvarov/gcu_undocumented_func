@@ -2,6 +2,7 @@
 //! the clipboard with an [`Outcome`]. No system calls: tested on the host by tests/write_screen_host.rs.
 use crate::clip;
 use crate::containers::List;
+use crate::contents;
 use crate::desk::{Desk, Zoom};
 use crate::checking::Going;
 use crate::comments::Extent;
@@ -56,14 +57,14 @@ pub struct File { pub path: String, pub format: Format, pub read_only: bool, /**
 const TITLES: [&str; 8] = ["File", "Edit", "Insert", "Words", "Paragraph", "Table", "View", "Review"];
 const FILE: [&str; 8] = ["New  Ctrl+N", "Open  F3", "Save  F4", "Save as  Shift+F4", "A copy as a web page", "A copy as PDF", "Not saved last time", "Quit  F10"];
 const EDIT: [&str; 15] = ["Undo  Ctrl+U", "Redo  Ctrl+Y", "Cut  Ctrl+X", "Copy  Ctrl+C", "Paste  Ctrl+V", "Paste the words only", "Copy as Markdown", "Paste as Markdown", "Select all  Ctrl+A", "Find  F7", "Find next  Shift+F7", "Find before  Alt+F7", "Replace  Ctrl+F7", "Count words", "Check the spelling  Shift+F1"];
-const INSERT: [&str; 13] = ["Link  F8", "Picture  Shift+F8", "Table", "Footnote  Alt+N", "Line across the page", "New page  Ctrl+Enter", "Line end  Shift+Enter", "A tab  Ctrl+Tab", "Head of the pages", "Foot of the pages", "The page's number", "How many pages there are", "Heads and feet: which pages, where"];
+const INSERT: [&str; 14] = ["Link  F8", "Picture  Shift+F8", "Table", "Footnote  Alt+N", "Line across the page", "New page  Ctrl+Enter", "Line end  Shift+Enter", "A tab  Ctrl+Tab", "Head of the pages", "Foot of the pages", "The page's number", "How many pages there are", "Heads and feet: which pages, where", "List of contents"];
 const WORDS: [&str; 12] = ["Bold  Ctrl+B", "Italic  Ctrl+I", "Underlined  Alt+U", "Struck  Alt+S", "Code  Alt+C", "Raised", "Lowered", "Colours and letters", "All looks  F2", "Larger  Alt+.", "Smaller  Alt+,", "Plain again  Ctrl+Space"];
 const PARAGRAPH: [&str; 20] = ["Kind  F6", "List with bullets  Ctrl+L", "Numbered list  Alt+L", "List with boxes  Alt+B", "Tick the box  Alt+X", "Quote  Alt+Q", "Under the item before  Tab", "Out again  Shift+Tab", "As the page has it", "Left", "Middle", "Right", "From edge to edge", "Room, lines, indents  Shift+F6", "Farther in  Alt+I", "Less far in  Alt+O", "Tab stops", "Begins a page", "What the code is in", "How each kind looks  Shift+F2"];
 const TABLE: [&str; 16] = ["New table", "Row above", "Row below", "Column before", "Column after", "Take rows out", "Take columns out", "Take the table out", "Join the cells selected", "Part the cell again", "A head or none", "Column: left", "Column: middle", "Column: right", "Column: as usual", "Widths, where it stands  Alt+T"];
 const VIEW: [&str; 16] = ["Headings  F5", "Follow the link or note  F11", "Pages / text  Ctrl+P", "Pages larger  Ctrl +", "Pages smaller  Ctrl -", "Pages: the text's width", "Pages: the sheet's width", "Pages: a whole sheet", "Paper / night", "Text: narrow / whole width", "Unknown words: marked / not", "Not saved: kept / not kept", "Keys  F1", "About this place", "The paper and its margins", "Ruler: shown / hidden"];
 const ITEMS: [&[&str]; 8] = [&FILE, &EDIT, &INSERT, &WORDS, &PARAGRAPH, &TABLE, &VIEW, &REVIEW];
 const KEYS: KeyBars<'static> = KeyBars { plain: ["Help", "Looks", "Open", "Save", "Heads", "Kind", "Find", "Link", "Menu", "Quit"], shift: ["Spelling", "Styles", "", "Save as", "Comment", "Room", "Next", "Picture", "", ""], ctrl: ["", "", "", "", "Pages", "", "Replace", "", "", ""], alt: ["", "", "", "", "", "", "Before", "", "", ""] };
-const HELP: [&str; 34] = [
+const HELP: [&str; 35] = [
     "Type as on paper. Enter: a new paragraph. Shift+Enter: a new line in the same one",
     "At the beginning of a line and a space after: # to ###### a heading, - or * a",
     "list, 1. a numbered one, [ ] a box, > a quote. Enter in an empty item ends the list",
@@ -90,6 +91,7 @@ const HELP: [&str; 34] = [
     "Ctrl+P: the pages as on paper, or the text. Ctrl and +, -, the wheel: their size",
     "A picture on its page is taken by a press and made larger by its corners",
     "F9, Insert: heads and feet of the pages, and their numbers. A press leads into one",
+    "F9, Insert: a list of contents, always as the headings are. Ctrl and a press: to one",
     "The ruler: margins, indents, stops, columns are moved; a press asks for numbers, or",
     "sets a stop where there is nothing. One that is drawn off the ruler is gone",
     "The mouse: a press puts the cursor, a drag selects, one more press on the same",
@@ -106,6 +108,8 @@ fn spread_in_words(spread: &Spread, cell: &Cell) -> String {
     let wide = wide.map_or(String::new(), |wide| format!(", {} {} wide", crate::paper::millimetres(wide.min(65_535) as u16), if spread.part { "%" } else { "mm" }));
     wide + &match (spread.align, spread.indent) { (Align::Centre, _) => String::from(", the table in the middle"), (Align::Right, _) => String::from(", the table at the right"), (_, 0) => String::new(), (_, indent) => format!(", the table {} mm in", crate::styles::millimetres(indent)) }
 }
+// The headings of a list of contents.
+fn down_to(levels: u8) -> String { if levels > 1 { format!("1 to {levels}") } else { String::from("1") } }
 const KINDS: [(&str, Kind); 9] = [("Text", Kind::Body), ("Title", Kind::Title), ("Heading 1", Kind::Heading(1)), ("Heading 2", Kind::Heading(2)), ("Heading 3", Kind::Heading(3)), ("Heading 4", Kind::Heading(4)), ("Heading 5", Kind::Heading(5)), ("Heading 6", Kind::Heading(6)), ("Code, line by line", Kind::Code)];
 /// How many of the fonts words are given by themselves: those of one width are code.
 const LETTERS: usize = 2;
@@ -114,7 +118,7 @@ pub(crate) const COLOURS: [(&str, [u8; 3]); 9] = [("Black", [0, 0, 0]), ("Grey",
 const ALIGNS: [Align; 5] = [Align::Own, Align::Left, Align::Centre, Align::Right, Align::Both];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Asked { SaveAs, WebPage, Paper, /** The size of the sheet and its margins (258-APP-0354). */ Sheet, /** Which pages have heads and feet of their own, and where these stand (258-APP-0362). */ Ends, Link, Image, Table, Looks, /** How all of a kind look (258-APP-0355). */ Style(usize), /** The room, lines and indents of single paragraphs (258-APP-0358). */ Stand, /** Where tabs lead to (258-APP-0361). */ Stops, /** The widths of a table's columns (258-APP-0359). */ Spread, Info, Find, Replace, /** What a comment says (258-APP-0346). */ Words(Saying), /** Who makes the changes that are recorded (258-APP-0348). */ Name }
+pub(crate) enum Asked { SaveAs, WebPage, Paper, /** The size of the sheet and its margins (258-APP-0354). */ Sheet, /** Which pages have heads and feet of their own, and where these stand (258-APP-0362). */ Ends, /** Which headings a list of contents has (258-APP-0366). */ Contents, Link, Image, Table, Looks, /** How all of a kind look (258-APP-0355). */ Style(usize), /** The room, lines and indents of single paragraphs (258-APP-0358). */ Stand, /** Where tabs lead to (258-APP-0361). */ Stops, /** The widths of a table's columns (258-APP-0359). */ Spread, Info, Find, Replace, /** What a comment says (258-APP-0346). */ Words(Saying), /** Who makes the changes that are recorded (258-APP-0348). */ Name }
 pub(crate) enum Dialog { Help, Form(Asked, Form), /** A word that is in no dictionary (258-APP-0345). */ Spelling(Misspelt, Going), Kinds(ListState), /** The kinds, and how each looks (258-APP-0355). */ Styles(ListState), /** All that is said in a comment, and all comments (258-APP-0346). */ Talk(Talk), Comments(Vec<(Id, Place, String)>, ListState), /** The headings that hold what was typed. */ Heads(Vec<(u8, String, usize)>, ListState), Choose(Chooser),
     /** What was not saved, and the button chosen; all there is of it (258-APP-0340). */ Kept(Offer, usize), NotSaved(Vec<Offer>, ListState), /** Another program changed this file since. */ Changed(String, usize),
     /** The document has changed: save it, not, or stay. */ Unsaved(usize), /** This path is there already. */ Over(String, usize), /** This paragraph is not in the file as it is here. */ Lost(String, bool, usize, usize), /** What the file has no place for. */ Left(String, bool, Left, usize), /** A few lines to be read. */ Told(&'static str, Vec<String>) }
@@ -246,6 +250,7 @@ impl Screen {
             Kind::Body => String::from("Text"),
             Kind::Title => String::from("Title"),
             Kind::Heading(level) => format!("Heading {level}"),
+            Kind::Contents(levels) => format!("List of contents, headings {}", down_to(levels)),
             Kind::Code => if paragraph.info.is_empty() { String::from("Code") } else { format!("Code in {}", single(&paragraph.info)) },
             Kind::Rule => String::from("Line across the page"),
             Kind::Html => String::from("HTML, kept as it is"),
@@ -485,6 +490,7 @@ impl Screen {
             (2, 6) => editor.line_end(),
             (2, 7) => editor.typed('\t'),
             (2, 12) => return self.ask(Asked::Ends),
+            (2, 13) => return self.ask(Asked::Contents),
             (2, item) => {
                 // The page that is seen, where pages are.
                 let page = self.page();
@@ -556,7 +562,7 @@ impl Screen {
     fn follow(&mut self) -> Outcome {
         self.follows(true);
         if self.editor.follow_note() { return Outcome::Redraw; }
-        let Some(Thing::Link { to, .. }) = self.editor.link().and_then(|(id, ..)| self.editor.document.get(id)).cloned() else { self.say(false, "There is no link or note here"); return Outcome::Redraw };
+        let Some(Thing::Link { to, .. }) = self.editor.link().and_then(|(id, ..)| self.editor.document.get(id)).cloned() else { let list = contents::levels(self.editor.here()).is_some(); self.say(list, if list { "Ctrl with a press on a line of the list leads to its heading" } else { "There is no link or note here" }); return Outcome::Redraw };
         let (file, part) = to.split_once('#').map_or((to.as_str(), ""), |(file, part)| (file, part));
         if file.is_empty() {
             // A name the file gives a place, or the words of a heading.
@@ -593,6 +599,12 @@ impl Screen {
             Asked::Ends => {
                 let (ends, [head, foot]) = (Ends::new(&editor.document), editor.document.paper.ends);
                 Form::new("Heads and feet of the pages").tick("The first page has its own", ends.has(On::First)).tick("Even pages have their own", ends.has(On::Even)).text("The head from the paper's upper edge, mm:", &millimetres(head)).text("The foot from its lower edge, mm:", &millimetres(foot))
+            }
+            Asked::Contents => {
+                let here = editor.here();
+                if let Err(why) = editor.lists_contents() { self.say(false, why); return Outcome::Redraw; }
+                let form = Form::new(if contents::levels(here).is_some() { "This list of contents" } else { "List of contents" }).note(String::from("It is made of the headings, and is always as they are"));
+                form.pick("Which of them", (1..=6).map(|level| format!("headings {}", down_to(level))).collect(), usize::from(contents::levels(here).unwrap_or(contents::USUAL)) - 1)
             }
             Asked::Link => {
                 let (to, title) = editor.link().and_then(|(id, ..)| match editor.document.get(id) { Some(Thing::Link { to, title }) => Some((to.clone(), title.clone())), _ => None }).unwrap_or_default();
@@ -663,6 +675,7 @@ impl Screen {
                 })
             }
             Asked::Info => self.editor.info(form.typed(0)),
+            Asked::Contents => self.editor.contents(form.picked(0) as u8 + 1),
             Asked::Stand => match restyling::stood(&form, &self.editor.document.styles, &self.editor.document.paragraphs[self.editor.lines()]) {
                 Err(why) => wrong!(why),
                 Ok(stand) if stand == Stand::default() => Ok(()),
@@ -1178,7 +1191,11 @@ impl Screen {
             3 => { let end = self.editor.document.paragraphs[to.paragraph].text().len(); self.editor.select(Place { at: 0, ..to }, Place { at: end, ..to }); }
             _ => self.editor.go(to, false),
         }
-        if self.modifiers & MOD_CTRL != 0 { return self.follow(); }
+        if self.modifiers & MOD_CTRL != 0 {
+            // A line of a list of contents leads to its heading.
+            let listed = if pages { let (x, y) = self.on_sheets(); self.desk.as_mut().and_then(|desk| desk.listed_at(&self.editor, x, y)) } else { self.view.leads(&self.editor.document, row) };
+            return match listed { Some(paragraph) => self.go(Place { paragraph, at: 0 }, false), None => self.follow() };
+        }
         Outcome::Redraw
     }
     // A press on an item's box ticks it.
