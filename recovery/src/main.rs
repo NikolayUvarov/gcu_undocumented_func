@@ -14,13 +14,13 @@ use mind::ipc::Endpoint;
 use mind::tui::{Terminal, DARK};
 use recovery::keyfile::{self, Command};
 use recovery::service::{Absent, Service};
-use recovery::view::{refusal, Flow, Recovery, Store};
+use recovery::view::{refusal, Flow, Recovery, Refused, Store};
 
 mind::request!(REQUEST_RECOVER | REQUEST_FILES);
 
 mind::entry!(main);
 fn main(info: &'static mind::BootInfo) {
-    mind::about!("recovery — a recovery key that opens the store's medium on another machine, whose keystore does not keep\nits volume key: made by the store, shown once here and typed back to keep it; or a closed store opened with one.\nUsage: recovery | recovery new --key-file <file> | recovery open --key-file <file>\n↑↓ choose, Enter, m: make, o: open, q or Esc: quit. The key is typed without echo, checked before the store is asked.\nWithout a screen (scripts, tests): new writes the key to <file> (its first line MIND CORE RECOVERY KEY 1, its second\nthe key) and keeps it; open reads it there. The key goes to no log and no serial line.\nThe shell lends the store's recovery client (REQUEST_RECOVER) once you allow it, each time it starts this program.");
+    mind::about!("recovery — a recovery key that opens the store's medium on another machine, whose keystore does not keep\nits volume key: made by the store, shown once here and typed back to keep it; or a closed store opened with one.\nUsage: recovery | recovery new --key-file <file> | recovery open --key-file <file>\n       recovery renew <layout> [--copy]\n↑↓ choose, Enter, m: make, o: open, q or Esc: quit. The key is typed without echo, checked before the store is asked.\nWithout a screen (scripts, tests): new writes the key to <file> (its first line MIND CORE RECOVERY KEY 1, its second\nthe key) and keeps it; open reads it there. The key goes to no log and no serial line.\nrenew erases a store of <layout>, which this release does not read (its log line names it), or its copy on the\nsecond medium, and makes a new empty one there. A store that opens is never erased. Export what is to be kept\nbefore, with the release that reads it (blocks export).\nThe shell lends the store's recovery client (REQUEST_RECOVER) once you allow it, each time it starts this program.");
     let command = match keyfile::command(mind::process::args_str()) {
         Ok(command) => command,
         Err(usage) => { mind::println!("{}", usage); mind::process::exit_with(2) }
@@ -54,13 +54,22 @@ fn main(info: &'static mind::BootInfo) {
     mind::println!("[RECOVERY] DONE");
 }
 
-// `new` and `open` with the key's file: the lines for the log (never the key), and the exit status: 0 done, 1 refused,
+// `new` and `open` with the key's file, and `renew`: the lines for the log (never the key), and the exit status: 0 done, 1 refused,
 // 3 no client.
 fn without_screen(command: Command, store: &mut dyn Store) -> u32 {
     let fail = |text: String| { mind::println!("[RECOVERY] {}", text); 1 };
     match store.records() {
-        Err(recovery::view::Refused::NoClient) => { mind::println!("[RECOVERY] {}", refusal("records", recovery::view::Refused::NoClient)); 3 }
+        Err(Refused::NoClient) => { mind::println!("[RECOVERY] {}", refusal("records", Refused::NoClient)); 3 }
         records => match command {
+            // A store of another layout does not mount: that its records are not told is no refusal (310-STO-0068).
+            Command::Renew { layout, copy } => {
+                let what = if copy { "COPY" } else { "STORE" };
+                mind::println!("[RECOVERY] THE {}'S MEDIUM IS READ WHOLE TWICE, WHICH TAKES LONG ON A LARGE ONE; dmesg -s blockstore SHOWS HOW FAR IT IS", what);
+                match store.renew(layout, copy) {
+                    Ok(blanked) => { mind::println!("[RECOVERY] THE {} OF LAYOUT {} IS ERASED ({} SECTORS) AND A NEW ONE IS OPEN, EMPTY", what, layout, blanked); 0 }
+                    Err(r) => fail(alloc::format!("NOT WRITTEN AGAIN: {}", refusal("renew", r))),
+                }
+            }
             Command::New(path) => {
                 if let Err(r) = records { return fail(alloc::format!("NO KEY MADE: {}", refusal("records", r))); }
                 let mut key = match store.make() { Ok(key) => key, Err(r) => return fail(alloc::format!("NO KEY MADE: {}", refusal("make", r))) };

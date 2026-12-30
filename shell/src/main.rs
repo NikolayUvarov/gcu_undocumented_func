@@ -1054,9 +1054,9 @@ impl Shell {
         let firmware = requests & mind::process::REQUEST_FIRMWARE != 0 && mind::dev::cap_info(SLOT_FIRMWARE).0 != 0 && firmware_granted
             && msh::ask(self, &alloc::format!("{} ASKS TO READ AND CHANGE THE FIRMWARE'S BOOT SETTINGS. ALLOW?", name.to_ascii_uppercase()));
         // The store's recovery client (308-APP-0122, 308-KRN-0204): a copy of the shell's, which makes and takes the keys
-        // that open the medium anywhere, only when the user agrees, asked every time.
+        // that open the medium anywhere and may empty a store of another layout (310-STO-0068), only when the user agrees, asked every time.
         let recover = requests & mind::process::REQUEST_RECOVER != 0 && mind::dev::cap_info(SLOT_RECOVER).0 != 0 && recover_granted
-            && msh::ask(self, &alloc::format!("{} ASKS TO MAKE OR USE A RECOVERY KEY, WHICH OPENS THE STORE'S MEDIUM ON ANY MACHINE. ALLOW?", name.to_ascii_uppercase()));
+            && msh::ask(self, &alloc::format!("{} ASKS FOR THE STORE'S RECOVERY CLIENT, WHICH MAKES AND USES KEYS THAT OPEN ITS MEDIUM ON ANY MACHINE, AND MAY ERASE A STORE OF ANOTHER LAYOUT. ALLOW?", name.to_ascii_uppercase()));
         // A program that asks for a file gets a client confined to the file's directory, or to the directory named
         // (260-APP-0185; `ram:` without either), writable where the user may write; one that asks for the user's files
         // gets the shell's own client. A directory lent as itself reaches the program with `/` at its end (scope::passed).

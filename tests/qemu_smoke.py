@@ -7483,14 +7483,14 @@ def store_recovery_check(vm):
         return int(found[1])
     before = used()
     for tool, badge in (("blocks", 7), ("blocksro", 1)):
-        require_all(vm.command(f"{tool} recovery try"), "RECOVERY-NEW Rights", "RECOVERY-KEEP Rights", "RECOVER Rights", "RECOVERY-FORGET Rights")
+        require_all(vm.command(f"{tool} recovery try"), "RECOVERY-NEW Rights", "RECOVERY-KEEP Rights", "RECOVER Rights", "RECOVERY-FORGET Rights", "RENEW Rights")
         require(vm.command(f"{tool} recovery"), "RECOVERY RECORDS 0")
-        log = vm.service_logs("blockstore", f"REFUSED RecoveryForget FOR PID")
-        for operation in ("RecoveryNew", "RecoveryKeep", "Recover", "RecoveryForget"):
+        log = vm.service_logs("blockstore", "REFUSED Renew FOR PID")
+        for operation in ("RecoveryNew", "RecoveryKeep", "Recover", "RecoveryForget", "Renew"):
             assert re.search(rf"\[BLOCKSTORE\] REFUSED {operation} FOR PID \d+ \(BADGE {badge}\)", log), (tool, operation, log)
         assert "RECOVERY KEY" not in log and "RECOVERED" not in log, log
     assert used() == before, "a refused recovery call wrote to the medium"
-    print("PASS: recovery keys: each of blockstore.wit 2.4's recovery calls refused to the shell's client (badge 7) and to "
+    print("PASS: recovery keys: each of blockstore.wit 2.4's recovery calls and 2.11's renew refused to the shell's client (badge 7) and to "
           "the read-only one (badge 1), and logged with the badge; nothing written; the count of recovery records, none "
           "on the RAM disk, any client's (308-STO-0028)", flush=True)
 
@@ -16156,6 +16156,68 @@ def link_release_image(temp, arch, extra):
     return image, server, kept, good, forged, manifest6, boot_files, channel
 
 
+def store_renewed(args, disk, copy, before, after, arch, cpu):
+    """310-STO-0068: on a copy of `disk`, whose store is of layout `before` and is not read, `recovery renew` is refused
+    without the user's word, for another layout and for a copy no second medium holds, nothing written; with it the store
+    is erased and a new one of layout `after` is open at once, keeps a name over a restart, and is not erased again."""
+    subprocess.run(["cp", "--sparse=always", disk, copy], check=True)
+
+    def renew(vm, words, allow, line):
+        # What `recovery` said this time, once `line` is in it: its log keeps the runs before this one.
+        earlier = len(vm.command("dmesg -s recovery", raw=True).split("[RECOVERY]"))
+        vm.collect(); vm.output = ""
+        vm.send(f"run recovery renew {words}\n")
+        require(vm.expect("(Y/N)", timeout=120), "RECOVERY ASKS FOR THE STORE'S RECOVERY CLIENT")
+        vm.send_bytes(b"y" if allow else b"n")
+        vm.expect("MIND> ", timeout=1800)
+        for _ in range(20):
+            said = "[RECOVERY]".join(["", *vm.command("dmesg -s recovery", raw=True).split("[RECOVERY]")[earlier:]])
+            if line in said:
+                return said
+            time.sleep(.5)
+        raise AssertionError((words, line, said, vm.command("dmesg -s blockstore", raw=True)[-1500:]))
+
+    def machine():
+        return VM(args, str(copy), raw=True, snapshot=False, reboot=True, rtc="utc", ahci=arch == "x86_64", prompt=False, extra=[*cpu, "-nic", "none"])
+    vm = machine()
+    try:
+        vm.expect("MIND> ", timeout=900)
+        vm.service_logs("blockstore", f"NOT MOUNTED: A STORE OF LAYOUT {before}; THIS BUILD READS LAYOUT {after} AND CONVERTS NONE; recovery renew {before} EMPTIES IT FOR A NEW ONE")
+        renew(vm, before, False, "this program holds no recovery client")
+        renew(vm, before - 1, True, "NOT WRITTEN AGAIN: the store there is of another layout than the one named")
+        renew(vm, after, True, "NOT WRITTEN AGAIN: the store there is of another layout than the one named")
+        renew(vm, f"{before} --copy", True, "NOT WRITTEN AGAIN: this machine has no second medium for the copy")
+        log = vm.service_logs("blockstore", f"IT HOLDS A STORE OF LAYOUT {before}, NOT {after}")
+        assert "] READY BLOCKS=" not in log and " EMPTIED FOR PID" not in log.replace("NOT EMPTIED", ""), log
+        done = renew(vm, before, True, "AND A NEW ONE IS OPEN, EMPTY")
+        found = re.search(rf"THE STORE OF LAYOUT {before} IS ERASED \((\d+) SECTORS\) AND A NEW ONE IS OPEN, EMPTY", done)
+        assert found and int(found[1]) > 0, done
+        log = vm.service_logs("blockstore", "] READY BLOCKS=0 NAMES=0")
+        took = re.search(rf"EMPTIED FOR PID \d+: IT HELD A STORE OF LAYOUT {before}; {found[1]} OF (\d+) SECTORS BLANKED IN (\d+) MS", log)
+        assert took and "CORRUPT=0 DAMAGED=0" in log.split("EMPTIED FOR PID")[-1], log
+        cid = re.search(r"\bb[a-z2-7]{50,}", vm.command("blocks pattern 5000"))[0]
+        vm.command(f"blocks publish renewed/first {cid}")
+        renew(vm, before, True, "NOT WRITTEN AGAIN: the store there is open, or of the layout this release reads")
+        assert "PANIC" not in vm.log, vm.log[-2000:]
+        vm.command("sync")
+    finally:
+        vm.close()
+        (Path(tempfile.gettempdir()) / f"mind-core-previous-renewed-{args.cpus}cpu.log").write_text(vm.log)
+    vm = machine()
+    try:
+        vm.expect("MIND> ", timeout=900)
+        log = vm.service_logs("blockstore", "] READY BLOCKS=")
+        assert "NOT MOUNTED" not in log and "CORRUPT=0 DAMAGED=0" in log, log
+        require(vm.command("blocks resolve renewed/first"), cid)
+        assert "PANIC" not in vm.log, vm.log[-2000:]
+    finally:
+        vm.close()
+        (Path(tempfile.gettempdir()) / f"mind-core-previous-renewed-again-{args.cpus}cpu.log").write_text(vm.log)
+    print(f"PASS: previous: a store of layout {before}, written by the release before, erased by `recovery renew` at a person's word alone "
+          f"({found[1]} of {took[1]} sectors in {took[2]} ms); the new one open at once and at the next boot, its name kept; refused without that "
+          "word, for another layout, without a second medium and once it is open (310-STO-0068)", flush=True)
+
+
 def previous_suite(args):
     """801-UPD-0038 (801 S4): no release lands that the one before it cannot update to. The release `main` held before
     this tree, built by scripts/previous_release.sh in a worktree of its own (`--previous-tree`), is signed as version 5,
@@ -16165,7 +16227,9 @@ def previous_suite(args):
     puts it. The previous release's own updater must take it into slot B, boot it on trial and confirm it.
     If this tree's store has another layout (310-STO-0064), that updater stages release 6 and does not apply it by itself
     (310-UPD-0066); a person's second `update apply` does. Release 6 then runs with the store left as it was, not
-    mounted, and a rollback gives release 5 its store back, its releases in it."""
+    mounted, and a rollback gives release 5 its store back, its releases in it. On a copy of the disk taken before that
+    rollback `recovery renew` erases the old store at a person's word, and a new one is open at once and at the next boot
+    (310-STO-0068)."""
     prev = Path(args.previous_tree or "")
     if not args.previous_tree or not (prev / "scripts/make_usb_image.py").is_file():
         raise AssertionError("the previous suite needs --previous-tree, a built tree of the release before (scripts/previous_release.sh)")
@@ -16246,6 +16310,7 @@ def previous_suite(args):
         assert newest["slot"] == "B" and newest["confirmed"], records
         assert image.read("MIND/B/MANIFEST") == manifest6, "slot B holds release 6's manifest"
         if before != after:
+            store_renewed(args, image.path, temp / "renewed.img", before, after, arch, cpu)
             vm = VM(args, str(image.path), raw=True, snapshot=False, reboot=True, rtc="utc", ahci=arch == "x86_64", prompt=False, extra=[*cpu, "-nic", "none"])
             try:
                 vm.expect("MIND> ", timeout=900)
@@ -30850,7 +30915,7 @@ def recovery_key_check(args, cpu):
             require(vm.command(f"blocks publish kept {root}"), "PUBLISHED kept VERSION 1")
             require(vm.command("blocks recovery"), "RECOVERY RECORDS 0")
             asked = recovery(vm, "new --key-file data/recovery.txt", "n", "this program holds no recovery client")
-            require(asked, "RECOVERY ASKS TO MAKE OR USE A RECOVERY KEY, WHICH OPENS THE STORE'S MEDIUM ON ANY MACHINE. ALLOW?")
+            require(asked, "RECOVERY ASKS FOR THE STORE'S RECOVERY CLIENT, WHICH MAKES AND USES KEYS THAT OPEN ITS MEDIUM ON ANY MACHINE, AND MAY ERASE A STORE OF ANOTHER LAYOUT. ALLOW?")
             require(vm.command("blocks recovery"), "RECOVERY RECORDS 0")
             # On the screen: m has the store make a key, which the screen alone shows; typed back, it is kept.
             vm.send("run recovery\n")

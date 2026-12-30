@@ -19,8 +19,10 @@ pub const READ_ONLY: u8 = 4;
 pub const DEVICE: u8 = 5;
 pub const RIGHTS: u8 = 7;
 pub const INVALID: u8 = 8;
+pub const CONFLICT: u8 = 9;
 pub const KEY: u8 = 12;
 pub const NO_RANDOM: u8 = 13;
+pub const NO_COPY: u8 = 14;
 
 /// The store's recovery calls (blockstore.wit 2.4) through the client badged `BADGE_RECOVER`.
 pub trait Store {
@@ -32,6 +34,9 @@ pub trait Store {
     fn keep(&mut self, key: &str) -> Result<u32, Refused>;
     /// `recover`: the medium opened with the key, which this machine's keystore keeps from then on.
     fn open(&mut self, key: &str) -> Result<(), Refused>;
+    /// `renew`: the medium of a store of `layout`, which this build does not read, emptied for a new store, or its
+    /// copy's; how many sectors were blanked (310-STO-0068).
+    fn renew(&mut self, layout: u16, copy: bool) -> Result<u64, Refused>;
 }
 
 /// What a refusal means, for the call that got it.
@@ -44,6 +49,10 @@ pub fn refusal(call: &str, r: Refused) -> String {
         ("keep", Refused::Store(KEY)) => "the key opens no record of this medium: nothing was erased",
         ("open", Refused::Store(INVALID)) => "the store is open already, or keeps its key in its superblock",
         ("open", Refused::Store(KEY)) => "the key opens no record of this medium, or no keeper kept it: nothing changed",
+        ("renew", Refused::Store(INVALID)) => "the store there is open, or of the layout this release reads: only a store it cannot read is emptied",
+        ("renew", Refused::Store(CONFLICT)) => "the store there is of another layout than the one named: nothing was erased (the log names it: dmesg -s blockstore)",
+        ("renew", Refused::Store(NO_COPY)) => "this machine has no second medium for the copy",
+        ("renew", Refused::Store(DEVICE)) => "the medium holds no store, or a read, a write or a flush of it failed (the log says which: dmesg -s blockstore)",
         (_, Refused::Store(KEY)) => "the store is closed: no keeper of this machine keeps its volume key",
         (_, Refused::Store(FULL)) => "the medium is full",
         (_, Refused::Store(READ_ONLY)) => "the medium is read-only",

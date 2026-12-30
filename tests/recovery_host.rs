@@ -62,6 +62,7 @@ impl Store for Stand {
         self.kept = vec![self.made.take().unwrap()];
         Ok(erased)
     }
+    fn renew(&mut self, layout: u16, copy: bool) -> Result<u64, Refused> { self.asked.push(format!("renew {} {}", layout, copy)); Err(Refused::Store(INVALID)) }
     fn open(&mut self, key: &str) -> Result<(), Refused> {
         self.asked.push(format!("open {}", key));
         if !self.kept.iter().any(|k| k == key) { return Err(Refused::Store(KEY)); }
@@ -95,7 +96,10 @@ fn the_words_without_a_screen() {
     assert_eq!(command(""), Ok(None));
     assert_eq!(command("new --key-file data/rk.txt"), Ok(Some(Command::New(String::from("data/rk.txt")))));
     assert_eq!(command("open --key-file data/rk.txt"), Ok(Some(Command::Open(String::from("data/rk.txt")))));
-    for bad in ["new", "open data/rk.txt", "new --key-file", "make --key-file x", "new --key-file a b"] {
+    assert_eq!(command("renew 4"), Ok(Some(Command::Renew { layout: 4, copy: false })));
+    assert_eq!(command("renew 4 --copy"), Ok(Some(Command::Renew { layout: 4, copy: true })));
+    // The layout is always named: none is guessed (310-STO-0068).
+    for bad in ["new", "open data/rk.txt", "new --key-file", "make --key-file x", "new --key-file a b", "renew", "renew --copy", "renew four", "renew 70000", "renew 4 copy"] {
         assert_eq!(command(bad), Err(USAGE), "{}", bad);
     }
 }
@@ -185,5 +189,9 @@ fn refusals_say_what_they_mean() {
     assert_eq!(refusal("records", Refused::NoClient), "this program holds no recovery client: the shell lends it when you allow it, each time (REQUEST_RECOVER)");
     assert_eq!(refusal("open", Refused::Store(INVALID)), "the store is open already, or keeps its key in its superblock");
     assert_eq!(refusal("keep", Refused::Store(DEVICE)), "the medium did not answer");
+    // A store that is not emptied says what stands there (310-STO-0068).
+    for (code, words) in [(INVALID, "only a store it cannot read is emptied"), (CONFLICT, "of another layout than the one named"), (NO_COPY, "no second medium"), (DEVICE, "the medium holds no store"), (READ_ONLY, "read-only")] {
+        assert!(refusal("renew", Refused::Store(code)).contains(words), "{}", code);
+    }
     assert_eq!(refusal("keep", Refused::Store(99)), "the store refused (error 99)");
 }

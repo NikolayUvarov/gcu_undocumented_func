@@ -1,5 +1,5 @@
 //! The key as `recovery` shows it and takes it back (308-APP-0122), and its file for a machine without a screen:
-//! `recovery new|open --key-file <path>`. The file's first line names its form, the second holds the key as its owner
+//! `recovery new|open --key-file <path>`; and `recovery renew`, which has no screen. The file's first line names its form, the second holds the key as its owner
 //! writes it down (`mind::blockstore::recovery_text`: 8 groups of 4, Crockford's base32 with a check).
 use crate::blockstore::{recovery_parse, recovery_text, Typo};
 use alloc::format;
@@ -11,19 +11,23 @@ pub const HEADER: &str = "MIND CORE RECOVERY KEY 1";
 
 /// The words after `recovery` without a screen.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Command { New(String), Open(String) }
+pub enum Command { New(String), Open(String), Renew { layout: u16, copy: bool } }
 
-pub const USAGE: &str = "usage: recovery | recovery new --key-file <file> | recovery open --key-file <file>";
+pub const USAGE: &str = "usage: recovery | recovery new --key-file <file> | recovery open --key-file <file> | recovery renew <the store's layout> [--copy]";
 
-/// No words: the screen; `new` or `open` with `--key-file`: without it.
+/// No words: the screen; `new` or `open` with `--key-file`, or `renew` with the layout it destroys: without it.
 pub fn command(args: &str) -> Result<Option<Command>, &'static str> {
     match args.split_whitespace().collect::<Vec<_>>().as_slice() {
         [] => Ok(None),
         ["new", "--key-file", path] => Ok(Some(Command::New(String::from(*path)))),
         ["open", "--key-file", path] => Ok(Some(Command::Open(String::from(*path)))),
+        ["renew", layout] => number(layout).map(|layout| Some(Command::Renew { layout, copy: false })),
+        ["renew", layout, "--copy"] => number(layout).map(|layout| Some(Command::Renew { layout, copy: true })),
         _ => Err(USAGE),
     }
 }
+
+fn number(word: &str) -> Result<u16, &'static str> { word.parse().map_err(|_| USAGE) }
 
 /// Why a typed key is refused before the store is asked.
 pub fn typo(t: Typo) -> &'static str {

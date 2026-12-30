@@ -22,6 +22,8 @@ impl Store for Service {
     fn records(&mut self) -> Result<u32, Refused> { let e = self.0; answer(wire::with_timeout(CALL_MS, || blockstore::recoveries(e))) }
     fn make(&mut self) -> Result<String, Refused> { let e = self.0; answer(wire::with_timeout(CALL_MS, || blockstore::recovery_new(e))).map(|key| String::from(key.as_str())) }
     fn keep(&mut self, key: &str) -> Result<u32, Refused> { let e = self.0; answer(wire::with_timeout(CALL_MS, || blockstore::recovery_keep(e, key))) }
+    // The whole medium is read, and read again by the mount: no deadline fits every size.
+    fn renew(&mut self, layout: u16, copy: bool) -> Result<u64, Refused> { answer(blockstore::renew(self.0, layout, copy)) }
     fn open(&mut self, key: &str) -> Result<(), Refused> { let e = self.0; answer(wire::with_timeout(CALL_MS, || blockstore::recover(e, key))) }
 }
 
@@ -33,4 +35,5 @@ impl Store for Absent {
     fn make(&mut self) -> Result<String, Refused> { Err(Refused::NoClient) }
     fn keep(&mut self, _: &str) -> Result<u32, Refused> { Err(Refused::NoClient) }
     fn open(&mut self, _: &str) -> Result<(), Refused> { Err(Refused::NoClient) }
+    fn renew(&mut self, _: u16, _: bool) -> Result<u64, Refused> { Err(Refused::NoClient) }
 }
