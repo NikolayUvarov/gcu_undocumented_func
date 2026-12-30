@@ -326,6 +326,9 @@ fn links_and_pictures() {
         ("<img src=a.png alt='b  c' title=d width='40%'> <img src=a.png width=1> <img alt=e> <img src='a b.png'>", "![b c](a.png \"d\"){width=40%} e ![](<a b.png>)"),
         ("<img src='data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7' data-src=a.png>", "![](a.png)"),
         ("<figure><a href=b><img src=a.png></a><figcaption>c</figcaption></figure>", "[![](a.png)](b)\n\nc"),
+        // Beside the words (258-APP-0371): said by the style, by a page of old, or by a name that many pages have for it.
+        ("<img src=a.png style='float:left'>1<img src=a.png style='Float: Right; float:none'>2<img src=a.png align=RIGHT>3<img src=a.png align=middle>4", "![](a.png){align=left}1![](a.png)2![](a.png){align=right}3![](a.png)4"),
+        ("<img src=a.png class='x alignright' width='30%'>1<img src=a.png class='float-left'>2<img src=a.png class=alignright style='float:left'>3<img src=a.png class=aligncenter>4", "![](a.png){align=right width=30%}1![](a.png){align=left}2![](a.png){align=left}3![](a.png)4"),
         ("<picture><source srcset=b.webp><img src=a.png></picture><video src=c><p>d</video><svg><title>e</title></svg>", "![](a.png)"),
     ]);
     // One within the page becomes one of the document's own, once.

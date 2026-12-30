@@ -28,10 +28,9 @@ pub struct Columns { pub first: usize, pub depth: usize, pub edges: Vec<i32>, pu
 #[derive(Clone)]
 pub struct Band { pub rows: Vec<i32>, pub cells: Vec<Boxed>, pub columns: Rc<Columns>, pub head: bool, /** The rows of the table's head, which every page of it begins with. */ pub heads: Option<Rc<Vec<Piece>>> }
 
-fn high(pieces: &[Piece]) -> i32 { pieces.iter().map(|piece| piece.high).sum() }
-
 impl Boxed {
-    fn needs(&self) -> i32 { high(&self.pieces) + 2 * ABOVE }
+    // Down to its last line and to the end of its pictures, which may be lower.
+    fn needs(&self) -> i32 { self.placed().map(|(y, piece)| y + piece.high.max(piece.needs())).max().unwrap_or(ABOVE) + ABOVE }
     /// The pieces with how far below the cell's top they begin.
     pub fn placed(&self) -> impl Iterator<Item = (i32, &Piece)> { self.pieces.iter().scan(ABOVE, |y, piece| { let own = *y; *y += piece.high; Some((own, piece)) }) }
 }
@@ -93,7 +92,7 @@ impl Band {
 // What of some pieces does not fit in `room`; the others stay.
 fn parted(pieces: &mut Vec<Piece>, room: i32) -> Vec<Piece> {
     let (mut y, mut at) = (0, 0);
-    while at < pieces.len() && y + pieces[at].high <= room { y += pieces[at].high; at += 1; }
+    while at < pieces.len() && y + pieces[at].needs() <= room { y += pieces[at].high; at += 1; }
     if at == pieces.len() { return Vec::new(); }
     // A table within the cell is parted too.
     let rest = pieces[at].part(room - y);
@@ -113,7 +112,7 @@ fn parted(pieces: &mut Vec<Piece>, room: i32) -> Vec<Piece> {
 impl Piece {
     /// How high a page must be at the least to have a line of this one: of rows, the first that a cell has.
     pub fn least(&self) -> i32 {
-        let What::Rows(band) = &self.what else { return self.high };
+        let What::Rows(band) = &self.what else { return self.needs() };
         let line = |pieces: &[Piece]| { let at = pieces.iter().position(|piece| !matches!(piece.what, What::Space))?; Some(pieces[..at].iter().map(|piece| piece.high).sum::<i32>() + pieces[at].least()) };
         band.cells.iter().filter_map(|cell| Some(band.rows[..cell.row].iter().sum::<i32>() + 2 * ABOVE + line(&cell.pieces)?)).min().unwrap_or(self.high)
     }

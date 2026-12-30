@@ -146,6 +146,7 @@ impl<'a, 'f> Drawing<'a, 'f> {
             What::Rule { x, wide, .. } => to.fill(left + x, y + piece.high / 2, *wide, POINT * 3 / 4, BAR),
             What::Line { text, nth, x } => {
                 if *nth == 0 && !again && self.wanted.contains(&text.paragraph) { self.spots.entry(text.paragraph).or_insert(Spot { page: to.number, y: (y - POINT * 6).max(0) }); }
+                if *nth == 0 { for picture in text.pictures.iter().filter(|picture| picture.aside()) { self.picture(to, text.paragraph, picture.thing, (left + x + picture.x, y + picture.y + picture.high, picture.wide, picture.high), again)?; } }
                 self.line(to, text, &text.lines[*nth], left + x, y + text.lines[*nth].up, again)?;
             }
             What::Rows(band) => for cell in &band.cells {
@@ -273,6 +274,7 @@ impl<'a, 'f> Drawing<'a, 'f> {
                 let space = self.fonts.set(&[' '], &|_| dress.way).0;
                 if let Some(space) = space.first() { self.glyph(to, &mut run, &Set { at: set.at, x: set.x, advance: set.advance, ..*space }, &[' '], dress, false, (x, y), tall); }
             } else if let Some(picture) = picture {
+                if picture.aside() { continue; }
                 self.shows(to, run.take(), y, tall);
                 self.picture(to, text.paragraph, picture.thing, (x + set.x, y, picture.wide, picture.high), again)?;
             } else {

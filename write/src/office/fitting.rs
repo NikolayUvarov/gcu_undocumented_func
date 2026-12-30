@@ -15,7 +15,7 @@ use alloc::vec::Vec;
 use mind::package::{owned, said};
 
 /// `document`: with its comments as marks among the words, and `told`: what the file says of them.
-pub struct Fitted { pub document: Document, pub told: Vec<Told>, pub to: Format, pub left: Left, /** The blocks of its file that are as they were. */ pub intact: BTreeSet<usize>, /** Where the notes begin, and the paragraphs of each by the number of its thing. */ pub body: usize, pub notes: BTreeMap<Id, core::ops::Range<usize>>, /** The paragraphs of the heads and feet of pages after them, in the order of `ENDS`. */ pub ends: [core::ops::Range<usize>; 6], /** What the lists of contents have. */ pub lists: Lists, /** How wide pictures are to be, in hundredths of the text's width, where the file says only how large they are. */ pub widths: BTreeMap<Id, u8> }
+pub struct Fitted { pub document: Document, pub told: Vec<Told>, pub to: Format, pub left: Left, /** The blocks of its file that are as they were. */ pub intact: BTreeSet<usize>, /** Where the notes begin, and the paragraphs of each by the number of its thing. */ pub body: usize, pub notes: BTreeMap<Id, core::ops::Range<usize>>, /** The paragraphs of the heads and feet of pages after them, in the order of `ENDS`. */ pub ends: [core::ops::Range<usize>; 6], /** What the lists of contents have. */ pub lists: Lists, /** How wide pictures are to be, in hundredths of the text's width, where the file says only how large they are; and at which edge they stand. */ pub stands: BTreeMap<Id, (u8, Align)> }
 
 /// Whether XML can say a character.
 fn sayable(c: char) -> bool { !matches!(c, '\0'..='\x08' | '\x0B' | '\x0C' | '\x0E'..='\x1F' | '\u{FFFE}' | '\u{FFFF}') }
@@ -79,7 +79,7 @@ impl Fitted {
 
 /// What is told of only once for each container.
 #[derive(Default)]
-struct Tells<'a> { to: Format, /** The document came from such a file. */ ours: bool, names: Option<&'a BTreeMap<Id, String>>, left: Left, met: BTreeSet<(&'static str, Id)>, widths: BTreeMap<Id, u8> }
+struct Tells<'a> { to: Format, /** The document came from such a file. */ ours: bool, names: Option<&'a BTreeMap<Id, String>>, left: Left, met: BTreeSet<(&'static str, Id)>, stands: BTreeMap<Id, (u8, Align)> }
 impl Tells<'_> { fn once(&mut self, what: &'static str, id: Id) { if self.met.insert((what, id)) { leave(&mut self.left, what); } } }
 
 /// `to`: the kind of file.
@@ -98,8 +98,8 @@ pub fn fitted_beside(document: &Document, to: Format, taken: &BTreeSet<String>, 
         places(&mut other, to);
     }
     let lists = listed(document, &mut other, to, &mut told.left, lists.0, lists.1);
-    // A picture's width is told beside it: what is read of a file's text alone has none.
-    for (nth, thing) in other.things.iter_mut().enumerate() { if let Thing::Image { width, .. } = thing { let width = core::mem::take(width); if width > 0 { told.widths.insert(nth as Id + 1, width); } } }
+    // A picture's width and its edge are told beside it: what is read of a file's text alone has none.
+    for (nth, thing) in other.things.iter_mut().enumerate() { if let Thing::Image { width, align, .. } = thing { let own = (core::mem::take(width), core::mem::take(align)); let own = (own.0, if own.1.edge() { own.1 } else { Align::Own }); if own != (0, Align::Own) { told.stands.insert(nth as Id + 1, own); } } }
     // Only the file they were read from can say that words were moved.
     if to != Format::Docx || !ours { for thing in &mut other.things { if let Thing::Change(change) = thing { for hand in [&mut change.came, &mut change.gone].into_iter().flatten() { hand.moved = false; } } } }
     let said = remarks(document, &mut other, &mut told, taken);
@@ -156,7 +156,7 @@ pub fn fitted_beside(document: &Document, to: Format, taken: &BTreeSet<String>, 
     if to == Format::Docx { settled(&other.styles, &mut paragraphs, &[], &|all, depth, apart| spaced(all, depth, apart)); }
     other.paragraphs = paragraphs;
     if to == Format::Odt { for range in core::iter::once(0..count).chain(stretches.values().cloned()).chain(ends.iter().cloned()) { crate::odt::changes::fits(&mut other, range, &kept, &mut told.left); } crate::odt::changes::settle(&mut other); }
-    Fitted { document: other, told: said, to, left: told.left, intact, body: count, notes: stretches, ends, lists, widths: told.widths }
+    Fitted { document: other, told: said, to, left: told.left, intact, body: count, notes: stretches, ends, lists, stands: told.stands }
 }
 
 /// The comments become marks among the words, as the kind of file has them; what it is to say of each.
@@ -399,13 +399,13 @@ fn rich(document: &mut Document, from: &Rich, told: &mut Tells) -> Rich {
                         let (mut words, mut title) = (clean(words), clean(title));
                         // Words of a picture that has only a title are that title there.
                         if docx && words.is_empty() { core::mem::swap(&mut words, &mut title); }
-                        let image = Thing::Image { from: if docx && name.is_none() && !document.originals.contains_key(&look.object) { plain(&from) } else { from }, words, title, width: 0 };
+                        let image = Thing::Image { from: if docx && name.is_none() && !document.originals.contains_key(&look.object) { plain(&from) } else { from }, words, title, width: 0, align: Align::Own };
                         if document.get(look.object) != Some(&image) {
-                            // One of another width is another one.
-                            let width = told.widths.get(&look.object).copied();
+                            // One of another width or at another edge is another one.
+                            let stands = told.stands.get(&look.object).copied();
                             let same = like(document, image.clone(), Some(look.object));
-                            look.object = if told.widths.get(&same).copied() == width { same } else { own(document, image, look.object) };
-                            if let Some(width) = width { told.widths.insert(look.object, width); }
+                            look.object = if told.stands.get(&same).copied() == stands { same } else { own(document, image, look.object) };
+                            if let Some(stands) = stands { told.stands.insert(look.object, stands); }
                         }
                     }
                     Some(Thing::Kept(kept)) if docx && kept.what == "section" => { if section.replace(look.object).is_some() { leave(&mut told.left, "sections that end where others do"); } continue; }

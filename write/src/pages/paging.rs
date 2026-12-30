@@ -116,6 +116,8 @@ impl Pager {
         // The pieces, and how much of the notes was there before each.
         let (mut pieces, mut before, mut used, mut full): (Vec<Piece>, Vec<(usize, usize)>, i32, bool) = (Vec::new(), Vec::new(), 0, false);
         let mut bare = false;
+        // How far down pictures at the text's edges go that lines still to come stand beside.
+        let mut hangs = 0;
         while let Some(mut piece) = self.pull(set, fonts) {
             let begun = pieces.len() > page.again;
             match piece.what { What::Page => { if begun { break; } continue; } What::Space if !begun => continue, _ => {} }
@@ -130,7 +132,9 @@ impl Pager {
             let had = (notes.len(), self.told.len());
             let left = room - used - foot(&notes);
             let apart = if notes.is_empty() && !more.is_empty() { APART } else { 0 };
-            if piece.high <= left && more.is_empty() || self.owed.is_empty() && piece.high + apart + high(&more) <= left {
+            let needs = piece.needs().max(hangs - used);
+            if needs <= left && more.is_empty() || self.owed.is_empty() && needs + apart + high(&more) <= left {
+                hangs = hangs.max(used + piece.needs());
                 used += piece.high;
                 before.push(had);
                 pieces.push(piece);
@@ -141,13 +145,17 @@ impl Pager {
             full = true;
             // Of a long note the page has what it has room for.
             let begins = more.first().map_or(0, |first| first.high) + more.get(1).map_or(0, |second| second.high);
-            if !more.is_empty() && self.owed.is_empty() && (high(&more) > room / 3 || !begun) && (piece.high + apart + begins <= left || !begun && piece.high <= left) {
+            if !more.is_empty() && self.owed.is_empty() && (needs <= piece.high || !begun) && (high(&more) > room / 3 || !begun) && (piece.high + apart + begins <= left || !begun && piece.high <= left) {
+                hangs = hangs.max(used + piece.needs());
                 used += piece.high;
+                before.push(had);
                 pieces.push(piece);
                 self.tells(ids);
-                self.takes(more, room - used, &mut notes);
+                self.takes(more, room - used.max(hangs), &mut notes);
                 // They go on over leaf: what is there of them goes down to the page's end.
                 over = true;
+                // What stands beside a picture stays with it.
+                if used < hangs { continue; }
                 break;
             }
             // Rows that are higher than a third of a page are parted, and so are those no page has room for.
@@ -180,12 +188,14 @@ impl Pager {
                 // Of rows whose lines are higher than the page it has one.
                 let least = piece.least();
                 if let Some(Some(rest)) = piece.part(least) { self.held.push_front(rest); (more, ids) = self.notes(set, &piece, fonts); }
+                hangs = piece.needs();
                 used += piece.high;
                 before.push(had);
                 pieces.push(piece);
-                self.takes(more, room - used, &mut notes);
+                self.takes(more, room - used.max(hangs), &mut notes);
                 self.tells(ids);
                 over = true;
+                if used < hangs { continue; }
             } else { self.held.push_front(piece); }
             break;
         }

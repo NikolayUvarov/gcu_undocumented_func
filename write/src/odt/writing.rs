@@ -68,7 +68,7 @@ pub fn write(document: &Document, when: Option<((u32, u32, u32), u32)>, load: Lo
     let mut fitted = fitted_beside(document, Format::Odt, &BTreeSet::new(), &pictures.names, &|other| homely(other, &others), (&|raw| contents::known(raw, false).map(|list| list.levels), pages));
     let has = |name: &str| there.contains(name) || pictures.has(name);
     let heads = Heads::new(old.as_ref());
-    let sizes = Sizes { put: &pictures, heads: &heads, load, text: document.paper.text(), turned: document.paper.text() != document.source.paper.text() };
+    let sizes = Sizes { put: &pictures, heads: &heads, load, text: document.paper.text(), was: document.source.paper, turned: document.paper.text() != document.source.paper.text() };
     // How the kinds look is said in their styles, before anything else is made of those.
     let known = |named: &str, puts: &Puts| { let mut styles = Styles::default(); styles.read(named, false); styles.held(content); styles.offer(blank::STYLES, puts); styles.set(&settings) };
     if looks::step(&named) != document.styles.step { named = looks::stepped(&named, document.styles.step); }
@@ -965,11 +965,12 @@ impl<'a> Writer<'a> {
         drop(&mut parts.own, &["style:name", "style:family"]);
         self.home(&mut parts.own);
         drop(&mut parts.words, &["officeooo:rsid", "officeooo:paragraph-rsid"]);
-        let (group, block, prefix) = match family { Family::Paragraph => ("paragraph", "paragraph", "WP"), Family::Text => ("text", "text", "WT"), Family::Table => ("table", "table", "WTable"), Family::Column => ("table-column", "table-column", "WColumn") };
+        let (group, block, prefix) = match family { Family::Paragraph => ("paragraph", "paragraph", "WP"), Family::Text => ("text", "text", "WT"), Family::Table => ("table", "table", "WTable"), Family::Column => ("table-column", "table-column", "WColumn"), Family::Frame => ("graphic", "graphic", "WFrame") };
         let mut body = String::new();
         let mut element = |name: &str, own: &Attributes, inside: &str| if !own.is_empty() || !inside.is_empty() { let _ = write!(body, "<style:{name}-properties{}", written(own)); if inside.is_empty() { body.push_str("/>"); } else { let _ = write!(body, ">{inside}</style:{name}-properties>"); } };
         if family != Family::Text { element(block, &parts.block, &parts.inside); }
-        element("text", &parts.words, &parts.within);
+        // Of a frame's words the rest says it.
+        if family != Family::Frame { element("text", &parts.words, &parts.within); }
         body.push_str(&parts.rest);
         let key = (family, format!("{} style:family=\"{group}\">{body}", written(&parts.own)));
         if let Some(name) = self.made.get(&key) { return name.clone(); }
@@ -1120,7 +1121,7 @@ impl<'a> Writer<'a> {
             // After it a space is said in a way that no program takes for one with a space before it.
             Some(Thing::Kept(kept)) => { self.out.push_str(&kept.file); self.gap |= kept.what != COMMENT && kept.what != CHANGE; return; }
             Some(Thing::Count(count)) => self.out.push_str(match count { Count::Page => "<text:page-number text:select-page=\"current\">1</text:page-number>", Count::Pages => "<text:page-count>1</text:page-count>" }),
-            Some(image @ Thing::Image { .. }) => self.picture(image, of.widths.get(&id).copied().unwrap_or(0), raw),
+            Some(image @ Thing::Image { .. }) => self.picture(image, of.stands.get(&id).copied().unwrap_or_default(), raw),
             Some(Thing::Note(name)) => {
                 match raw {
                     // Its number is the one it has now; a sign of its own stays.
@@ -1136,12 +1137,13 @@ impl<'a> Writer<'a> {
         self.gap = false;
     }
 
-    /// `width`: hundredths of the text's; 0: its own.
-    fn picture(&mut self, image: &Thing, width: u8, raw: Option<&str>) {
+    /// `width`: hundredths of the text's; 0: its own; `align`: at which edge of the text it stands.
+    fn picture(&mut self, image: &Thing, (width, align): (u8, Align), raw: Option<&str>) {
         let Thing::Image { from, words, title, .. } = image else { return };
         let homed = raw.and_then(|raw| homed(raw, &|name| self.foreign(name)));
         let raw = homed.as_deref().or(raw);
         let (mut own, mut same) = (Attributes::new(), false);
+        let stands = raw.map_or(Align::Own, |raw| reading::edge(raw, self.styles, &self.sizes.was));
         // The picture itself may be the one that was there.
         let mut inside = String::new();
         if let Some(raw) = raw {
@@ -1150,7 +1152,7 @@ impl<'a> Writer<'a> {
             if let (Some(old), Some(found)) = (reading::image(raw, self.has), find(raw, "draw:image")) {
                 if matches!(&old, Thing::Image { from: old, .. } if old == from) {
                     same = self.sizes.part(reading::stated(raw), from) == width && !(width > 0 && self.sizes.turned);
-                    if same && old == *image { self.out.push_str(raw); return; }
+                    if same && stands == align && old == *image { self.out.push_str(raw); return; }
                     inside.push_str(&raw[found.whole]);
                 }
             }
@@ -1160,6 +1162,20 @@ impl<'a> Writer<'a> {
             let _ = write!(inside, "<draw:image xlink:href=\"{}\" xlink:type=\"simple\" xlink:show=\"embed\" xlink:actuate=\"onLoad\"/>", escaped(&placed(from, self.has)));
         }
         if own.is_empty() { own.push(("text:anchor-type".into(), "as-char".into())); }
+        if stands != align {
+            same = false;
+            let mut parts = value(&own, "draw:style-name").map_or_else(Parts::default, |name| self.styles.parts(Family::Frame, name));
+            drop(&mut parts.block, &["fo:margin", "style:number-wrapped-paragraphs", "style:horizontal-rel", "style:horizontal-pos", "style:vertical-pos", "style:vertical-rel", "style:wrap"]);
+            drop(&mut own, &["svg:x", "svg:y"]);
+            put(&mut own, "text:anchor-type", if align == Align::Own { "as-char" } else { "char" });
+            let side = if align == Align::Right { ["right", "fo:margin-left", "fo:margin-right"] } else { ["left", "fo:margin-right", "fo:margin-left"] };
+            let says: &[(&str, &str)] = if align == Align::Own { &[("style:vertical-pos", "top"), ("style:vertical-rel", "baseline")] } else {
+                &[("style:vertical-pos", "top"), ("style:vertical-rel", "paragraph"), ("style:horizontal-pos", side[0]), ("style:horizontal-rel", "paragraph"), ("style:wrap", "parallel"), ("style:number-wrapped-paragraphs", "no-limit"), (side[1], "0.125in"), (side[2], "0in"), ("fo:margin-top", "0in"), ("fo:margin-bottom", "0.0556in")]
+            };
+            for (name, value) in says { put(&mut parts.block, name, value); }
+            let name = self.make(Family::Frame, parts);
+            put(&mut own, "draw:style-name", &name);
+        }
         if !same {
             drop(&mut own, &["style:rel-width", "style:rel-height"]);
             // As the file has its sides, if it has them.
@@ -1170,7 +1186,8 @@ impl<'a> Writer<'a> {
                 put(&mut own, "svg:width", &format!("{wide:.4}in"));
                 put(&mut own, "svg:height", &format!("{:.4}in", high.max(0.01)));
             }
-            if width > 0 { put(&mut own, "style:rel-width", &format!("{width}%")); put(&mut own, "style:rel-height", "scale"); }
+            // Only among words it is a part of the text's width: elsewhere one of the sheet's.
+            if width > 0 && value(&own, "text:anchor-type") == Some("as-char") { put(&mut own, "style:rel-width", &format!("{width}%")); put(&mut own, "style:rel-height", "scale"); }
         }
         let _ = write!(self.out, "<draw:frame{}>{inside}", written(&own));
         if !title.is_empty() { let _ = write!(self.out, "<svg:title>{}</svg:title>", escaped(title)); }

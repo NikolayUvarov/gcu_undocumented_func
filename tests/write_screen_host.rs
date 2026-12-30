@@ -620,7 +620,7 @@ fn files_are_opened_saved_and_asked_about() {
     assert!(s.status().contains("FILE=ram:docs/letter.md SAID=A copy in letter.html"), "{}", s.status());
     // Pages of it: what they have not is told first, and the file is made while it is written.
     s.load = |path, most| if path == "ram:docs/a cat.png" { Some(CAT[..CAT.len().min(most)].to_vec()) } else { None };
-    s.editor.set_image(Thing::Image { from: "a%20cat.png".into(), words: "a cat".into(), title: String::new(), width: 0 }).unwrap();
+    s.editor.set_image(Thing::Image { from: "a%20cat.png".into(), words: "a cat".into(), title: String::new(), width: 0, align: Align::Own }).unwrap();
     menu(&mut s, "File", "A copy as PDF");
     has(&mut s, "ram:docs/letter.pdf");
     assert_eq!(press(&mut s, KEY_ENTER), Outcome::Save { path: "ram:docs/letter.pdf".into(), sure: false });
@@ -638,7 +638,7 @@ fn files_are_opened_saved_and_asked_about() {
     s.saved(result);
     assert!(s.status().contains(&format!("FILE=ram:docs/letter.md SAID=A copy in other.pdf: 1 page, {} bytes", out.len())), "{}", s.status());
     // Save as takes the names of both, and pages that lack something ask.
-    s.editor.set_image(Thing::Image { from: "no.png".into(), words: "none".into(), title: String::new(), width: 0 }).unwrap();
+    s.editor.set_image(Thing::Image { from: "no.png".into(), words: "none".into(), title: String::new(), width: 0, align: Align::Own }).unwrap();
     assert_eq!(named(&mut s, "p.pdf"), Outcome::Redraw);
     for words in ["Not all of it goes into the file", "p.pdf has no place for:", "pictures that were not found, whose words stay"] { has(&mut s, words); }
     assert_eq!(press(&mut s, KEY_ENTER), Outcome::Save { path: "ram:docs/p.pdf".into(), sure: false });
@@ -916,6 +916,27 @@ fn a_picture_is_drawn_larger() {
     assert_eq!((s.editor.steps().0, width(&s)), (steps + 1, Some(60)));
     s.key(letter('u', MOD_CTRL));
     assert!(text(&s).contains("{width=50%}"));
+}
+
+/// Where a picture stands is asked for beside its width, is said in the status, and stays when it is sized (258-APP-0371).
+#[test]
+fn a_picture_is_put_at_an_edge() {
+    let mut s = open("---\nwrite: 2\n---\n\nwords ![cat](cat.png){width=50%} more\n");
+    for _ in 0..6 { press(&mut s, KEY_RIGHT); }
+    for (way, steps, status, stands) in [(KEY_RIGHT, 1, " at the left", "{align=left width=50%}"), (KEY_RIGHT, 1, " at the right", "{align=right width=50%}"), (KEY_LEFT, 2, "", "{width=50%}"), (KEY_RIGHT, 2, " at the right", "{align=right width=50%}")] {
+        let before = s.editor.steps().0;
+        menu(&mut s, "Insert", "Picture");
+        for _ in 0..4 { press(&mut s, KEY_TAB); }
+        for _ in 0..steps { press(&mut s, way); }
+        press(&mut s, KEY_ENTER);
+        assert!(text(&s).contains(&format!("words ![cat](cat.png){stands} more")), "{}", text(&s));
+        assert_eq!(s.editor.steps().0, before + 1);
+        // What follows it is the next part of the line.
+        let said = s.status();
+        assert!(said.split_once("picture cat.png of 50%").is_some_and(|(_, rest)| if status.is_empty() { !rest.starts_with(" at the") } else { rest.starts_with(status) }), "{said}");
+    }
+    s.key(letter('u', MOD_CTRL));
+    assert!(text(&s).contains("{width=50%} more"));
 }
 
 // --- What was not saved comes back (258-APP-0340) ---

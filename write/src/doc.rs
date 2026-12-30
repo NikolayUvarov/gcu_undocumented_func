@@ -40,7 +40,7 @@ pub struct Run { pub len: u32, pub look: Look }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Thing {
     Link { to: String, title: String },
-    /** `width`: hundredths of the text's width; 0: its own. */ Image { from: String, words: String, title: String, width: u8 },
+    /** `width`: hundredths of the text's width; 0: its own. `align`: `Left` or `Right`, if it stands at that edge of the text with the words beside it; else it is one of them. */ Image { from: String, words: String, title: String, width: u8, align: Align },
     /** A footnote by its name: its paragraphs stand in `Frame::Note` of the same number. */ Note(String),
     /** A tag of HTML, kept as it is. */ Tag(String),
     /** Styles of the file by their names there, the outermost first: what of a look has no place here. */ Style(String),
@@ -120,6 +120,7 @@ pub struct Rich { pub text: String, pub runs: Vec<Run> }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Align { #[default] Own, Left, Centre, Right, Both }
+impl Align { /** Of a picture: it stands at that edge of the text, with the words beside it. */ pub fn edge(self) -> bool { matches!(self, Align::Left | Align::Right) } }
 
 /// An item of a list, with what is said of the whole list in each.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

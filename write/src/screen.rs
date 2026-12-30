@@ -116,6 +116,8 @@ const LETTERS: usize = 2;
 const MARKS: [(&str, u8); 7] = [("Bold", STRONG), ("Italic", EMPHASIS), ("Underlined", UNDERLINE), ("Struck", STRUCK), ("Code", CODE), ("Raised", RAISED), ("Lowered", LOWERED)];
 pub(crate) const COLOURS: [(&str, [u8; 3]); 9] = [("Black", [0, 0, 0]), ("Grey", [0x80, 0x80, 0x80]), ("Red", [0xC0, 0, 0]), ("Orange", [0xD0, 0x60, 0]), ("Green", [0, 0x80, 0]), ("Blue", [0, 0x40, 0xC0]), ("Violet", [0x80, 0, 0xA0]), ("Yellow", [0xFF, 0xF0, 0x60]), ("White", [0xFF, 0xFF, 0xFF])];
 const ALIGNS: [Align; 5] = [Align::Own, Align::Left, Align::Centre, Align::Right, Align::Both];
+/// Where a picture stands.
+const EDGES: [(&str, Align); 3] = [("Among the words", Align::Own), ("At the left, words beside it", Align::Left), ("At the right, words beside it", Align::Right)];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Asked { SaveAs, WebPage, Paper, /** The size of the sheet and its margins (258-APP-0354). */ Sheet, /** Which pages have heads and feet of their own, and where these stand (258-APP-0362). */ Ends, /** Which headings a list of contents has (258-APP-0366). */ Contents, Link, Image, Table, Looks, /** How all of a kind look (258-APP-0355). */ Style(usize), /** The room, lines and indents of single paragraphs (258-APP-0358). */ Stand, /** Where tabs lead to (258-APP-0361). */ Stops, /** The widths of a table's columns (258-APP-0359). */ Spread, Info, Find, Replace, /** What a comment says (258-APP-0346). */ Words(Saying), /** Who makes the changes that are recorded (258-APP-0348). */ Name }
@@ -292,7 +294,7 @@ impl Screen {
         if let Some(font) = look.font { all.push(FONTS[font as usize].1.to_lowercase()); }
         if let Some(size) = look.size { all.push(format!("{} pt", points(size))); }
         if let Some((id, ..)) = self.editor.link() { if let Some(Thing::Link { to, .. }) = self.editor.document.get(id) { all.push(if log { String::from("link") } else { format!("link to {}", single(to)) }); } }
-        if let Some((_, id)) = self.editor.image() { if let Some(Thing::Image { from, width, .. }) = self.editor.document.get(id) { all.push(if *width > 0 { format!("picture {} of {width}%", single(from)) } else { format!("picture {}", single(from)) }); } }
+        if let Some((_, id)) = self.editor.image() { if let Some(Thing::Image { from, width, align, .. }) = self.editor.document.get(id) { all.push(format!("picture {}{}{}", single(from), if *width > 0 { format!(" of {width}%") } else { String::new() }, match align { Align::Left => " at the left", Align::Right => " at the right", _ => "" })); } }
         if let Some(kept) = self.kept_here() { all.push(if log || kept.words.is_empty() { kept.what.clone() } else { format!("{}: {}", kept.what, single(&kept.words)) }); }
         if !log { all.extend(self.change_in_words()); all.extend(self.talk_here()); }
         all.join(", ")
@@ -611,8 +613,9 @@ impl Screen {
                 Form::new("Link").note(String::from("Without an address the link goes and its words stay")).text("Where it leads:", &to).text("A title, shown when it is pointed at:", &title)
             }
             Asked::Image => {
-                let (from, words, title, width) = editor.image().and_then(|(_, id)| match editor.document.get(id) { Some(Thing::Image { from, words, title, width }) => Some((from.clone(), words.clone(), title.clone(), *width)), _ => None }).unwrap_or_default();
+                let (from, words, title, width, align) = editor.image().and_then(|(_, id)| match editor.document.get(id) { Some(Thing::Image { from, words, title, width, align }) => Some((from.clone(), words.clone(), title.clone(), *width, *align)), _ => None }).unwrap_or_default();
                 Form::new("Picture").text("The file or address:", &from).text("What it shows, in words:", &words).text("A title:", &title).text("Its width in % of the text's; empty: its own", &if width > 0 { format!("{width}") } else { String::new() })
+                    .pick("Where it stands", EDGES.iter().map(|(name, _)| String::from(*name)).collect(), EDGES.iter().position(|(_, edge)| *edge == align).unwrap_or(0))
             }
             Asked::Table => Form::new("New table").text("Columns:", "3").text("Rows:", "3").tick("The first row is a head", true),
             Asked::Looks => {
@@ -647,7 +650,7 @@ impl Screen {
                 let from = form.typed(0).trim();
                 if from.is_empty() { wrong!("a picture needs a file or an address"); }
                 let width = match form.typed(3).trim().trim_end_matches('%') { "" => 0, typed => match typed.parse::<u8>() { Ok(width @ 1..=100) => width, _ => wrong!("the width is 1 to 100, or nothing") } };
-                let image = Thing::Image { from: String::from(from), words: String::from(form.typed(1).trim()), title: String::from(form.typed(2).trim()), width };
+                let image = Thing::Image { from: String::from(from), words: String::from(form.typed(1).trim()), title: String::from(form.typed(2).trim()), width, align: EDGES[form.picked(4).min(EDGES.len() - 1)].1 };
                 self.editor.set_image(image)
             }
             Asked::Table => match (form.typed(0).trim().parse(), form.typed(1).trim().parse()) {

@@ -13,7 +13,8 @@ use crate::doc::*;
 use crate::office::xml::{attributes, children, first, put, text as written, usual, value, Attributes};
 use crate::office::own::single;
 use crate::office::{boxed, narrowed, spaced, Has, Says, BOXES, LARGEST};
-use crate::pictures::Wide;
+use crate::paper::Paper;
+use crate::pictures::{nearer, Wide};
 use crate::styles::Styles as Looks;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
@@ -56,7 +57,8 @@ pub fn read(bytes: &[u8]) -> Result<Document, &'static str> {
     document.source.styles = document.styles;
     let there = stands_there(&document, &document.paragraphs);
     single(&mut document, &there, (&book, &names), |face| styles.stood(bare(face)), |face, words| styles.words(bare(face), words));
-    document.widened(&files, document.paper.text(), stated);
+    let paper = document.paper;
+    document.widened(&files, paper.text(), &|raw| (stated(raw), edge(raw, &styles, &paper)));
     document.source.heads = crate::contents::read(&document);
     if files.archive.entries().any(|entry| entry.name.starts_with("Basic/") || entry.name.starts_with("Scripts/")) { leave(&mut document.source.beside, "programs of its own"); }
     Ok(document)
@@ -1175,13 +1177,31 @@ pub fn image(file: &str, has: Has) -> Option<Thing> {
     let (_, from) = inside.iter().find(|(name, _)| name == b"image").filter(|(_, from)| !from.is_empty())?;
     // A title alone is the words of a picture.
     let (title, words) = match (element(file, b"title"), element(file, b"desc")) { (Some(title), Some(words)) => (title, words), (Some(title), None) => (String::new(), title), (None, words) => (String::new(), words.unwrap_or_default()) };
-    Some(Thing::Image { from: address(from, has), words, title, width: 0 })
+    Some(Thing::Image { from: address(from, has), words, title, width: 0, align: Align::Own })
 }
-/// How wide a frame says it is.
+/// How wide a frame says it is; a part of the text's width is told only of one among words.
 pub fn stated(file: &str) -> Option<Wide> {
     let tag = first(file)?;
     let part = said(&tag, "rel-width").and_then(|width| width.strip_suffix('%')?.trim().parse::<u8>().ok()).filter(|width| (1..=100).contains(width));
-    part.map(Wide::Part).or_else(|| said(&tag, "width").map(super::styles::inches).filter(|wide| *wide > 0.0).map(Wide::Of))
+    let own = said(&tag, "width").map(super::styles::inches).filter(|wide| *wide > 0.0).map(Wide::Of);
+    if said(&tag, "anchor-type").is_some_and(|anchor| anchor != "as-char") && own.is_some() { own } else { part.map(Wide::Part).or(own) }
+}
+
+/// At which edge of the text a frame stands, with the words beside it: the one it is nearer to.
+pub fn edge(file: &str, styles: &Styles, paper: &Paper) -> Align {
+    let Some(tag) = first(file).filter(|tag| matches!(said(tag, "anchor-type"), Some("paragraph" | "char"))) else { return Align::Own };
+    let name = owned(&tag, "style-name");
+    let says = |what: &str| styles.first(Family::Frame, &name, &[what]).map(|(_, value)| value);
+    match says("style:wrap").as_deref() { Some("left") => return Align::Right, Some("right") => return Align::Left, Some("parallel" | "dynamic" | "biggest") => {} _ => return Align::Own }
+    match says("style:horizontal-pos").as_deref() {
+        Some("right" | "outside") => Align::Right,
+        Some("from-left" | "from-inside") => {
+            let long = |name: &str| said(&tag, name).map_or(0.0, super::styles::inches);
+            let wide = match stated(file) { Some(Wide::Part(part)) => paper.text() * f32::from(part) / 100.0, Some(Wide::Of(wide)) => wide, None => 0.0 };
+            nearer(long("x") - if says("style:horizontal-rel").is_some_and(|of| of == "page") { f32::from(paper.margins[3]) / 254.0 } else { 0.0 }, wide, paper.text())
+        }
+        _ => Align::Left,
+    }
 }
 
 /// The words in something of the file: of a comment and of a frame those of all paragraphs, up to so many.

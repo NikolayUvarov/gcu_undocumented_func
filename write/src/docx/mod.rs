@@ -47,7 +47,8 @@ pub fn read(bytes: &[u8]) -> Result<Document, &'static str> {
     gathered(&mut document, remarks::told(&texts.remarks), |_, kept| remarks::sign(kept));
     document.paper = texts.ends.paper.unwrap_or_default();
     document.source.paper = document.paper;
-    document.widened(&files, document.paper.text(), reading::stated);
+    let paper = document.paper;
+    document.widened(&files, paper.text(), &|raw| (reading::stated(raw), reading::edge(raw, &paper)));
     let styles = Styles::with(&texts.styles, blank::STYLES, &document.source.text, &Default::default(), &texts.letters);
     document.source.named = named(&document, |raw| styles.of(raw), styles.standard());
     let (book, names) = (styles.book(), document.source.named.clone());

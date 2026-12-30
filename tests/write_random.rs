@@ -28,7 +28,12 @@ pub fn dressed(dice: &mut Dice, document: &mut Document, own: bool, notes: &[Id]
             if dice.roll(9) == 0 && look.marks & CODE == 0 { look.font = Some([Font::Serif, Font::Sans][dice.roll(2)]); } if dice.roll(9) == 0 { look.size = Some([180, 205, 220, 260, 640][dice.roll(5)]); } }
         if dice.roll(6) == 0 { look.link = document.thing(Thing::Link { to: ["http://a.b/c", "", "a b", "x(y)", "#sec|t", "\\<&amp;"][dice.roll(6)].into(), title: words(dice, 1) }); }
         match dice.roll(12) {
-            0 => { look.object = document.thing(Thing::Image { from: "p.png".into(), words: words(dice, 3).replace(['\t'], " "), title: words(dice, 1), width: if own { dice.roll(2) as u8 * 50 } else { 0 } }); look.marks &= !CODE; }
+            0 => {
+                let (words, title) = (words(dice, 3).replace(['\t'], " "), words(dice, 1));
+                // At an edge of the text or among its words, as its own ones say: the dice are for what was there before.
+                let align = if own { [Align::Own, Align::Left, Align::Right, Align::Own][words.len() % 4] } else { Align::Own };
+                look.object = document.thing(Thing::Image { from: "p.png".into(), words, title, width: if own { dice.roll(2) as u8 * 50 } else { 0 }, align }); look.marks &= !CODE;
+            }
             1 if !notes.is_empty() => { look.object = *dice.one(notes); look.marks &= !CODE; look.link = 0; }
             2 => { look.object = document.thing(Thing::Tag(["<b>", "</b>", "<i class='x'>"][dice.roll(3)].into())); look.marks &= !CODE; }
             3 => { rich.push(["\n", "\u{2028}"][dice.roll(2)], look); continue; }

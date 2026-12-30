@@ -11,7 +11,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 /// The edition of this form; a record of another one is not read.
-pub const FORM: u32 = 14;
+pub const FORM: u32 = 15;
 
 pub(crate) fn number(out: &mut Vec<u8>, mut n: u64) { while n > 127 { out.push(n as u8 | 128); n >>= 7; } out.push(n as u8); }
 pub(crate) fn text(out: &mut Vec<u8>, text: &str) { number(out, text.len() as u64); out.extend_from_slice(text.as_bytes()); }
@@ -41,7 +41,7 @@ pub fn pack(document: &Document, cursor: Place) -> Vec<u8> {
         match thing {
             Thing::Link { to, title } => { out.push(0); text(&mut out, to); text(&mut out, title); }
             // One that went into the file is known by its name there.
-            Thing::Image { from, words, title, width } => { out.extend([1, *width]); let from = document.source.album.get(from).map(|taken| &taken.name).filter(|name| !name.is_empty()).unwrap_or(from); for one in [from, words, title] { text(&mut out, one); } }
+            Thing::Image { from, words, title, width, align: side } => { out.extend([1, *width, align(*side)]); let from = document.source.album.get(from).map(|taken| &taken.name).filter(|name| !name.is_empty()).unwrap_or(from); for one in [from, words, title] { text(&mut out, one); } }
             Thing::Note(name) => { out.push(2); text(&mut out, name); }
             Thing::Tag(tag) => { out.push(3); text(&mut out, tag); }
             Thing::Style(names) => { out.push(4); text(&mut out, names); }
@@ -162,7 +162,7 @@ pub fn unpack(bytes: &[u8]) -> Option<(Document, Place)> {
     for _ in 0..count {
         things.push(match from.byte()? {
             0 => Thing::Link { to: from.text()?, title: from.text()? },
-            1 => { let width = from.byte()?; Thing::Image { from: from.text()?, words: from.text()?, title: from.text()?, width } }
+            1 => { let (width, align) = (from.byte()?, aligned(from.byte()?)?); Thing::Image { from: from.text()?, words: from.text()?, title: from.text()?, width, align } }
             2 => Thing::Note(from.text()?),
             3 => Thing::Tag(from.text()?),
             4 => Thing::Style(from.text()?),
