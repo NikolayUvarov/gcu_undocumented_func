@@ -1,0 +1,21 @@
+# 205-KRN-0468 — `audio_gw` beside `usb_host` on an aarch64 machine without a codec
+
+**Type:** init · **Owner:** `KRN` · **Priority:** P2 · **Status:** open (2026-12-30) · **Blocked by:** none · **Roadmap:** H / 205 · **Constitution:** MC-3.3
+
+## Problem
+
+DRV's request of 2026-12-30 (`KRN/2026-12-30T1445Z-DRV-audio-gw-without-a-codec-on-aarch64.md`), for 205-DRV-0170 and 205-DRV-0157. On aarch64 `init` starts `audio_gw` only where the tree names a codec. The A733 names none, and its only sound is on USB (the capture stick, a USB microphone), so it has no gateway at all. DRV tried a bench image with the refusal lifted: `audio_gw` said that it has no codec and took the stick's capture, 10 s at 48000 frames a second with no error.
+
+## Plan
+
+`init` refuses `audio_gw` on aarch64 only where neither a codec nor a USB host controller was found. The choice goes by what the machine has, not by whether `usb_host` runs at that moment: the order in which the two start, and a restart of either, then changes nothing.
+
+## Acceptance criteria
+
+- [ ] QEMU aarch64 with a USB controller and no codec: `audio_gw` runs, with `usb_host`'s audio client; with neither, it is `NOT FOUND` as before.
+- [ ] `audio_gw` that started before `usb_host` gets its client without a hand's help.
+- [ ] DRV's run on the A733 (205-DRV-0170).
+
+## Related
+
+100004-KRN-0316, 205-KRN-0429, 205-DRV-0170.
