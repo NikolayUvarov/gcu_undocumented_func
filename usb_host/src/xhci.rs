@@ -878,9 +878,12 @@ impl Xhci {
     /// Drops the reports queued so far; the endpoint keeps polling (its transfers stay on the ring) for the next owner.
     pub fn forget(&mut self, slot: u8, dci: u8) { if let Some(i) = self.armed(slot, dci) { if let Some(e) = self.interrupts[i].as_mut() { e.count = 0; } } }
 
+    /// The completion code polled endpoint `dci` of `slot` failed with, or None while it is polled.
+    pub fn failure(&self, slot: u8, dci: u8) -> Option<u32> { self.interrupts[self.armed(slot, dci)?].as_ref().filter(|i| i.failed).map(|i| i.code) }
+
     /// A polled endpoint that failed is polled again for its next owner (213-DRV-0131): Reset Endpoint (its toggle kept
     /// after a transaction error), its dequeue past the transfers it left, ARMED transfers queued anew. The code it
-    /// failed with and the times it was revived, or None if it had not failed. The device's halt (a stall) is the caller's.
+    /// failed with and the times it was revived, or None if it had not failed. The caller has cleared the device's halt.
     pub fn revive(&mut self, slot: u8, dci: u8) -> Option<(u32, u32)> {
         let index = self.armed(slot, dci)?;
         let interrupt = self.interrupts[index].as_mut().filter(|i| i.failed)?;
@@ -933,6 +936,7 @@ impl Xhci {
         let bytes = self.dma.bytes(buffer, length);
         interrupt.queue[slot][..length].copy_from_slice(bytes);
         interrupt.lengths[slot] = length as u8;
+        if revive::lost(interrupt.revivals) { (interrupt.failed, interrupt.code) = (true, revive::TRANSACTION_ERROR); return; }
         if interrupt.lossless && interrupt.in_flight + interrupt.count >= QUEUE { return; }
         interrupt.in_flight += 1;
         let (slot, dci) = (interrupt.slot, interrupt.dci);

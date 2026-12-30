@@ -33,8 +33,8 @@ const LENGTHS: usize = 6; // a trackpad's first packet of each length is logged
 
 enum Kind { Keyboard(Keyboard), Touch(touch::Touch), Pointer(Pointer), Trackpad(Trackpad) }
 // `switch`: a trackpad's mode switch still to make, through interface 0's handle, at a time; `seen`: its packet lengths;
-// `dark`: a keyboard that refused its lights, not sent them again.
-struct Device { handle: u32, info: Interface, endpoint: u8, kind: Kind, complained: bool, shown: u8, ids: [u64; 4], misses: u8, switch: Option<(u32, u64)>, seen: [u16; LENGTHS], dark: bool }
+// `dark`: a keyboard that refused its lights, not sent them again; `since`: when it was set up.
+struct Device { handle: u32, info: Interface, endpoint: u8, kind: Kind, complained: bool, shown: u8, ids: [u64; 4], misses: u8, switch: Option<(u32, u64)>, seen: [u16; LENGTHS], dark: bool, since: u64 }
 // An interface kept claimed after its setup failed, so that the others are claimed meanwhile.
 struct Failed { handle: u32, info: Interface, at: u64, tries: u8 }
 
@@ -60,7 +60,7 @@ fn setup(host: &mut Host, handle: u32, info: &Interface, first: bool, keyboard: 
     let (number, name) = (info.number as u16, (info.vendor, info.product));
     // Each interface claimed, for a machine whose keys do not arrive (211-DRV-0003).
     if first { mind::println!("[USB_HID] {:04X}:{:04X} INTERFACE {}: SUBCLASS {} PROTOCOL {}, ENDPOINT {:02X}", name.0, name.1, number, info.subclass, info.protocol, endpoint); }
-    let device = |kind, ids| Device { handle, info: *info, endpoint, kind, complained: false, shown: 0, ids, misses: 0, switch: None, seen: [0; LENGTHS], dark: false };
+    let device = |kind, ids| Device { handle, info: *info, endpoint, kind, complained: false, shown: 0, ids, misses: 0, switch: None, seen: [0; LENGTHS], dark: false, since: now };
     // An Apple trackpad (211-DRV-0018): its vendor interface gives every finger once the device is in its multitouch
     // mode, switched a little later. Its mouse interface serves all the same, and is ignored while fingers arrive.
     if wellspring(name.0, name.1) && info.subclass == 0 && info.protocol == 0 {
@@ -174,6 +174,7 @@ fn main(_info: &'static BootInfo) {
     let mut declined = [0u32; DECLINED]; let mut declined_count = 0;
     let mut decoder = Ps2::new();
     let mut claimed_at = 0u64;
+    let mut soon = 0u8; // failures soon after a setup, in a row
     // A trackpad's last packet of fingers, by vendor and product: its device's mouse interface is ignored meanwhile.
     let mut pads = [(0u16, 0u16, 0u64); PADS];
     let deliver = |decoder: &mut Ps2, byte: u8| { if let Some(event) = decoder.feed(byte) { mind::keyboard::deliver("USB_HID", decoder, event); } };
@@ -297,9 +298,13 @@ fn main(_info: &'static BootInfo) {
                         mind::println!("[USB_HID] TOUCH UP ON DISCONNECT: {:?}, {} MOVES", sent, screen.moves());
                     }
                 }
-                mind::println!("[USB_HID] DEVICE GONE");
+                // Taken back by usb_host, it is still there and its endpoint alone failed: the next claim has it polled again, in
+                // 500 ms, or in 5 s once it failed soon after its setup more than three times in a row (000-DRV-0177).
+                let there = host.release(device.handle).is_ok();
+                soon = if there && now - device.since < RETRY_MS { soon.saturating_add(1) } else { 0 };
+                mind::println!("[USB_HID] DEVICE GONE{}", if there { " OR ITS ENDPOINT FAILED: GIVEN BACK" } else { "" });
+                claimed_at = if !there { 0 } else if soon > 3 { now + RETRY_MS } else { now };
                 *entry = None;
-                claimed_at = 0;
                 if matches!(result, Err(Error::Peer)) { declined_count = 0; } // a new usb_host knows none of the old handles
             }
         }

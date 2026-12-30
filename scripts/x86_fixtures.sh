@@ -21,6 +21,7 @@ done
 (cd tests/video_stub && cargo build --release --target-dir "$OUT/mind-video-target") # two cameras at once through the video gateway (158-DRV-0082)
 (cd tests/audio_stub && cargo build --release --target-dir "$OUT/mind-audio-target") # capture and playback together through audio_gw (000-DRV-0093)
 (cd usb_host && cargo build --release --features defer-every-bulk --target-dir "$OUT/mind-usbhost-defer-target") # every bulk transfer answered from the loop (000-DRV-0101)
+(cd usb_host && cargo build --release --features lose-a-poll --target-dir "$OUT/mind-usbhost-poll-target") # a polled endpoint that fails once (000-DRV-0177)
 (cd nvme && cargo build --release --features write-probe --target-dir "$OUT/mind-nvme-probe-target") # a read-only instance tries every way to change its disk (213-DRV-0060)
 (cd nvme && cargo build --release --features write-probe,read-only-word --target-dir "$OUT/mind-nvme-word-target") # the first instance read-only by init's word, tried the same way (205-DRV-0137)
 (cd tests/wlansim && cargo build --release --target-dir "$OUT/mind-wlansim-target") # the stand-in radio (550-NET-0018)

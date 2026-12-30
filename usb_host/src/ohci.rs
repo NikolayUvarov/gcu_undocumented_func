@@ -6,6 +6,7 @@
 // against a model of the controller.
 use alloc::vec::Vec;
 use crate::classes::barrier;
+use crate::revive;
 use crate::xhci::wait_for;
 use crate::{speed_name, Iface, CLASS_HUB, MAX_INTERFACES, SERVED};
 use mind::dev::{Dma, Mmio};
@@ -69,11 +70,12 @@ pub enum Kind { Control, Bulk, Interrupt }
 // An armed interrupt IN endpoint, or a bulk IN one polled the same way (usb.wit 1.3, a USB-serial converter's): RING TDs
 // queued on its ED, the oldest at `next`, slot k always with buffer k; the queue holds QUEUE reports of `stride` bytes,
 // on the heap, as on EHCI. `lossless` (bulk): a full queue leaves retired TDs uncollected, so the device is NAKed.
-struct Interrupt { ed: usize, tds: [usize; RING], next: usize, length: u32, buffer: usize, stride: usize, queue: Vec<u8>, lengths: [u16; QUEUE], head: usize, count: usize, failed: bool, reported: bool, lossless: bool }
+struct Interrupt { ed: usize, tds: [usize; RING], next: usize, length: u32, buffer: usize, stride: usize, queue: Vec<u8>, lengths: [u16; QUEUE], head: usize, count: usize, failed: bool, code: u32, revivals: u32, reported: bool, lossless: bool }
 
 // A condition code (4.3.3) as xHCI names the error (main.rs's codes): stall 6, babble 3, a buffer's over- or underrun
 // 2, a short packet without rounding 13, any other transmission error 4.
 const STALL: u32 = 6; // as xHCI names a stall
+const NO_TD: usize = usize::MAX; // a ring's place without a TD
 fn code_of(cc: u32) -> u32 { match cc { 4 => STALL, 8 => 3, 0xC | 0xD => 2, 9 => 13, _ => 4 } }
 
 fn ed_at(i: usize) -> usize { EDS + i * ED }
@@ -349,25 +351,50 @@ impl Ohci {
             }
             None => ((packet as u32).clamp(1, REPORT as u32), REPORTS + slot * RING * REPORT, REPORT),
         };
+        let Some(tds) = self.fill(ed, length, buffer, stride) else { return false };
+        let lossless = self.kinds[ed] == Kind::Bulk;
+        self.interrupts[slot] = Some(Interrupt { ed, tds, next: 0, length, buffer, stride, queue: alloc::vec![0; QUEUE * stride], lengths: [0; QUEUE], head: 0, count: 0, failed: false, code: 0, revivals: 0, reported: false, lossless });
+        self.filled(ed);
+        true
+    }
+    // The ring of a polled endpoint's TDs behind what `ed` holds; None, the ED emptied again, with too few.
+    fn fill(&mut self, ed: usize, length: u32, buffer: usize, stride: usize) -> Option<[usize; RING]> {
         let mut tds = [0usize; RING];
         for k in 0..RING {
             match self.queue(ed, &[(PID_IN | ROUNDING, buffer + k * stride, length as usize)]) {
                 Some(queued) => tds[k] = queued[0],
-                // Too few TDs: the ED emptied again, what was queued freed.
-                None => {
-                    let at = ed_at(ed); let word = self.rd(at); self.wr(at, word | SKIP);
-                    self.next_frame();
-                    let tail = self.phys(td_at(self.tails[ed]));
-                    self.wr(at + 8, tail); self.wr(at, word);
-                    for &td in &tds[..k] { self.td_free(td); }
-                    return false;
-                }
+                None => { self.empty(ed, false); for &td in &tds[..k] { self.td_free(td); } return None; }
             }
         }
-        let lossless = self.kinds[ed] == Kind::Bulk;
-        self.interrupts[slot] = Some(Interrupt { ed, tds, next: 0, length, buffer, stride, queue: alloc::vec![0; QUEUE * stride], lengths: [0; QUEUE], head: 0, count: 0, failed: false, reported: false, lossless });
+        Some(tds)
+    }
+    // Takes every TD off `ed` while the controller skips it, the toggle it carries kept, or DATA0 after a stall.
+    fn empty(&mut self, ed: usize, stalled: bool) {
+        let at = ed_at(ed);
+        let word = self.rd(at);
+        self.wr(at, word | SKIP);
+        self.next_frame();
+        let (head, tail) = (self.rd(at + 8), self.phys(td_at(self.tails[ed])));
+        self.wr(at + 8, tail | if stalled { 0 } else { head & CARRY });
+        barrier();
+        self.wr(at, word);
+    }
+    /// The code (as xHCI names it) armed endpoint `ed` failed with; None: it did not.
+    pub fn failure(&self, ed: usize) -> Option<u32> { self.interrupts.iter().flatten().find(|e| e.ed == ed && e.failed).map(|e| e.code) }
+
+    /// Polls armed endpoint `ed` again after a failure, its TDs queued afresh and its toggle as `empty` keeps it; how often so far.
+    pub fn revive(&mut self, ed: usize) -> Option<u32> {
+        let slot = self.armed(ed)?;
+        let e = self.interrupts[slot].as_mut().filter(|e| e.failed)?;
+        e.revivals += 1;
+        let (code, revivals, old, length, buffer, stride) = (e.code, e.revivals, core::mem::replace(&mut e.tds, [NO_TD; RING]), e.length, e.buffer, e.stride);
+        self.empty(ed, code == STALL);
+        for td in old { if td != NO_TD { self.td_free(td); } }
+        let tds = self.fill(ed, length, buffer, stride)?;
+        let e = self.interrupts[slot].as_mut()?;
+        e.tds = tds; e.next = 0; e.failed = false;
         self.filled(ed);
-        true
+        Some(revivals)
     }
     pub fn armed(&self, ed: usize) -> Option<usize> { self.interrupts.iter().position(|e| e.as_ref().is_some_and(|e| e.ed == ed)) }
     /// The report length an armed endpoint polls with.
@@ -389,8 +416,8 @@ impl Ohci {
                 barrier();
                 let cc = self.rd(td_at(td)) >> 28;
                 if cc != 0 {
-                    mind::println!("[USB] OHCI ENDPOINT DESCRIPTOR {}: INTERRUPT TRANSFER FAILED (CONDITION CODE {})", ed, cc);
-                    if let Some(e) = self.interrupts[slot].as_mut() { e.failed = true; }
+                    if revive::said(e.revivals) { mind::println!("[USB] OHCI ENDPOINT DESCRIPTOR {}: INTERRUPT TRANSFER FAILED (CONDITION CODE {})", ed, cc); }
+                    if let Some(e) = self.interrupts[slot].as_mut() { e.failed = true; e.code = code_of(cc); }
                     break;
                 }
                 let cbp = self.rd(td_at(td) + 4);
@@ -407,8 +434,9 @@ impl Ohci {
                 e.queue[at * e.stride..at * e.stride + got].copy_from_slice(&report[..got]); e.lengths[at] = got as u16;
                 match again {
                     Some(queued) => { e.tds[e.next] = queued[0]; e.next = (e.next + 1) % RING; }
-                    None => { e.failed = true; mind::println!("[USB] OHCI ENDPOINT DESCRIPTOR {}: NO TD TO POLL WITH", ed); break }
+                    None => { e.tds[e.next] = NO_TD; e.failed = true; e.code = 0; mind::println!("[USB] OHCI ENDPOINT DESCRIPTOR {}: NO TD TO POLL WITH", ed); break }
                 }
+                if revive::lost(e.revivals) { (e.failed, e.code) = (true, revive::TRANSACTION_ERROR); }
             }
         }
     }
@@ -667,6 +695,17 @@ impl Bus {
     }
 
     /// The ED of a device's endpoint.
+    /// A polled endpoint of device `index` that failed is polled again for its next owner, the device's halt cleared first
+    /// after a stall (000-DRV-0177): three packets lost to a neighbour's plug no longer end it until a replug.
+    pub fn revive(&mut self, index: usize, address: u8) {
+        let Some(ed) = self.pipe_of(index, address) else { return };
+        let Some(code) = self.hc.failure(ed) else { return };
+        if code == STALL { let _ = self.control(index, 0x02, 1, 0, address as u16, 0); } // CLEAR_FEATURE ENDPOINT_HALT
+        let Some(revivals) = self.hc.revive(ed) else { return };
+        if !revive::said(revivals - 1) { return; }
+        mind::println!("[USB] OHCI {} DEVICE {} ENDPOINT {:02X}: POLLED AGAIN FOR ITS NEXT OWNER AFTER COMPLETION {} ({}), {} TIMES SO FAR", self.name, self.address_of(index), address, code,
+            if code == STALL { "ITS HALT CLEARED ON THE DEVICE" } else { "ITS TOGGLE KEPT" }, revivals);
+    }
     pub fn pipe_of(&self, index: usize, address: u8) -> Option<usize> {
         let device = self.devices[index]?;
         device.pipes[..device.pipe_count].iter().find(|p| p.0 == address).map(|p| p.1)

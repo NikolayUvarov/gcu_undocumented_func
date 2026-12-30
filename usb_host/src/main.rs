@@ -152,11 +152,12 @@ impl Controller {
     fn small(&mut self, length: usize) -> &mut [u8] { self.xhci.dma.bytes(SMALL, length) }
 
     // A polled endpoint of device `index` that failed is polled again for its next owner, the device's halt cleared
-    // after a stall (213-DRV-0131): a transaction error from a neighbour's plug no longer ends it until a replug.
+    // before that after a stall (213-DRV-0131): a transaction error from a neighbour's plug no longer ends it until a replug.
     fn revive(&mut self, index: usize, slot: u8, address: u8) {
-        let Some((code, revivals)) = self.xhci.revive(slot, dci(address)) else { return };
+        let Some(code) = self.xhci.failure(slot, dci(address)) else { return };
         let revival = revive::revival(code);
         if revival.clear_halt { let _ = self.control(index, 0x02, 1, 0, address as u16, 0); } // CLEAR_FEATURE ENDPOINT_HALT
+        let Some((_, revivals)) = self.xhci.revive(slot, dci(address)) else { return };
         if !revive::said(revivals - 1) { return; }
         mind::println!("[USB] {}SLOT {} ENDPOINT {}: POLLED AGAIN FOR ITS NEXT OWNER AFTER COMPLETION {} ({}), {} TIMES SO FAR (213-DRV-0131)", Tag(self.xhci.number), slot, dci(address), code,
             if revival.keep_toggle { "ITS TOGGLE KEPT" } else if revival.clear_halt { "ITS HALT CLEARED ON THE DEVICE" } else { "ITS TOGGLE RESET" }, revivals);
@@ -634,6 +635,7 @@ impl Host {
                 let Some(iface) = (0..device.count).find(|&i| claims(badge, &device.interfaces[i].info) && device.interfaces[i].owner == 0) else { continue };
                 device.interfaces[iface].owner = badge;
                 let (info, generation) = (device.interfaces[iface].info, device.generation);
+                for endpoint in info.endpoints() { bus.revive(index, endpoint.address); } // as xHCI's above (000-DRV-0177)
                 info.encode(self.buffer(badge)?);
                 return Ok(handle(generation, EHCI_BYTE + BUS_BYTES * b + index, iface));
             }
@@ -645,6 +647,7 @@ impl Host {
                 let Some(iface) = (0..device.count).find(|&i| claims(badge, &device.interfaces[i].info) && device.interfaces[i].owner == 0) else { continue };
                 device.interfaces[iface].owner = badge;
                 let (info, generation) = (device.interfaces[iface].info, device.generation);
+                for endpoint in info.endpoints() { bus.revive(index, endpoint.address); } // as xHCI's above (000-DRV-0177)
                 info.encode(self.buffer(badge)?);
                 return Ok(handle(generation, OHCI_BYTE + BUS_BYTES * o + index, iface));
             }
@@ -655,6 +658,7 @@ impl Host {
                 let Some(iface) = (0..device.count).find(|&i| claims(badge, &device.interfaces[i].info) && device.interfaces[i].owner == 0) else { continue };
                 device.interfaces[iface].owner = badge;
                 let (info, generation) = (device.interfaces[iface].info, device.generation);
+                for endpoint in info.endpoints() { bus.revive(index, endpoint.address); } // as xHCI's above (000-DRV-0177)
                 info.encode(self.buffer(badge)?);
                 return Ok(handle(generation, DWC2_BYTE + index, iface));
             }

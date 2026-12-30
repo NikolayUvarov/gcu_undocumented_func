@@ -21209,6 +21209,50 @@ def usbload_suite(args):
     print(f"PASS: usbload: with every bulk transfer answered from usb_host's loop, a 4 MiB file read off the USB stick 3 times whole while QEMU's usb-audio played {ended[2]} frames in {ended[1]} ms and the log came whole over MIND Link's FT232; {loop[0][6:]}; a minute's tally: {tally[1]} deferred, {tally[2]} answered, the longest {tally[7]} ms (000-DRV-0101)", flush=True)
 
 
+def usbpolls_suite(args):
+    """000-DRV-0177: a keyboard whose polled endpoint failed, though it is still plugged in, types again without a replug:
+    usb_hid gives the interface back and claims it anew, and usb_host polls the endpoint again. usb_host is built to take
+    each new endpoint for failed after its fourth report, once (QEMU loses no packet of its own). The same keyboard model on
+    QEMU's xHCI, EHCI and OHCI in turn: two keys before the failure and two after it arrive, each once and in order."""
+    if not args.usb_poll_elf:
+        print("SKIP: usbpolls: usb_host's lose-a-poll build is not built (scripts/x86_fixtures.sh)", flush=True)
+        return
+    if not raw_tools():
+        print("SKIP: usbpolls needs mkfs.fat, fsck.fat and mtools", flush=True)
+        return
+    import copy
+    pc = copy.copy(args)
+    pc.machine = "pc,i8042=off"
+    with tempfile.TemporaryDirectory(prefix="smoke-usbpolls-", dir=ROOT / IMAGE) as temp:
+        image, _, _ = raw_fat_image(Path(temp), {"usb_host.elf": args.usb_poll_elf})
+        vm = VM(pc, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, virtio_input=False,
+                extra=["-device", "qemu-xhci,id=xhci", "-device", "usb-ehci,id=ehci", "-device", "pci-ohci,id=ohci"])
+        try:
+            for bus, options in (("xhci", {}), ("ehci", {"usb_version": 2}), ("ohci", {"usb_version": 1})):
+                vm.qmp("device_add", driver="usb-kbd", bus=f"{bus}.0", id="lost", **options)
+                require(vm.service_logs("usb_hid", "LOCK LIGHTS"), "[USB_HID] 0627:0001 KEYBOARD")
+                vm.send("run keys\n"); vm.expect("[KEYS] READY"); time.sleep(.3)
+                start = len(vm.log)
+                for pair in ("ab", "cd"):
+                    for key in pair:
+                        vm.hmp(f"sendkey {key}"); time.sleep(.3)
+                    time.sleep(2)  # past usb_hid's next look for interfaces
+                vm.collect()
+                got = re.findall(r"\[KEYS\] code=Char mods=- char=([a-d])", vm.log[start:])
+                vm.send_bytes(b"\x1b"); vm.expect("EXITED. SHELL RESUMED.")
+                hid, host = vm.service_logs("usb_hid"), vm.service_logs("usb_host")
+                assert got == ["a", "b", "c", "d"], (bus, got, hid, host)
+                require(hid.partition("[USB_HID] DEVICE GONE OR ITS ENDPOINT FAILED: GIVEN BACK")[2], "[USB_HID] 0627:0001 KEYBOARD")
+                again = re.findall(r"POLLED AGAIN FOR ITS NEXT OWNER AFTER COMPLETION 4 \(ITS TOGGLE KEPT\), (\d+) TIMES SO FAR", host)
+                assert again == ["1"], (bus, host)
+                vm.qmp("device_del", id="lost")
+                require(vm.service_logs("usb_hid", "DEVICE GONE"), "[USB_HID] DEVICE GONE")
+        finally:
+            vm.close()
+    print("PASS: usbpolls: on QEMU's xHCI, EHCI and OHCI a keyboard whose polled endpoint was taken for failed was given back, claimed and polled again, "
+          "with every key once and in order (000-DRV-0177)", flush=True)
+
+
 def listen_suite(vm, starts):
     vm.wait = LOADED_WAIT
     # The network card the launchers add shares the sound card's interrupt line: both drivers hear it (issue 159);
@@ -36604,6 +36648,7 @@ def main():
     parser.add_argument("--nvme-probe-elf", help="test-only nvme built with write-probe (the nvme2 suite, 213-DRV-0060); found where the fixture scripts put it")
     parser.add_argument("--nvme-word-elf", help="test-only nvme built with write-probe and read-only-word (the nvme2 suite, 205-DRV-0137); found where the fixture scripts put it")
     parser.add_argument("--usb-defer-elf", help="test-only usb_host built with defer-every-bulk (the usbload suite, 000-DRV-0101); found where the fixture scripts put it")
+    parser.add_argument("--usb-poll-elf", help="test-only usb_host built with lose-a-poll (the usbpolls suite, 000-DRV-0177); found where the fixture scripts put it")
     parser.add_argument("--audio-elf", help="test-only ELF built from tests/audio_stub (capture and playback together in the usbaudio suite, 000-DRV-0093); found where the fixture scripts put it")
     parser.add_argument("--video-elf", help="test-only ELF built from tests/video_stub (two cameras at once in the cameras suite, 158-DRV-0082); found where the fixture scripts put it")
     parser.add_argument("--levels-elf", help="test-only ELF built from tests/levels_stub (the audio levels through a plain client in the audio suite, 000-DRV-0057); found where the fixture scripts put it")
@@ -36670,6 +36715,9 @@ def main():
     # The usbload suite's usb_host, every bulk transfer answered from its loop (000-DRV-0101): x86, where the suite runs.
     defer = Path(os.environ.get("MIND_TEST_OUT", tempfile.gettempdir())) / "mind-usbhost-defer-target/x86_64-unknown-none/release/usb_host"
     args.usb_defer_elf = args.usb_defer_elf or (str(defer) if args.arch == "x86_64" and defer.exists() else None)
+    # The usbpolls suite's usb_host, a polled endpoint of which fails once (000-DRV-0177): x86, where the suite runs.
+    poll = Path(os.environ.get("MIND_TEST_OUT", tempfile.gettempdir())) / "mind-usbhost-poll-target/x86_64-unknown-none/release/usb_host"
+    args.usb_poll_elf = args.usb_poll_elf or (str(poll) if args.arch == "x86_64" and poll.exists() else None)
     probe = Path(os.environ.get("MIND_TEST_OUT", tempfile.gettempdir())) / "mind-nvme-probe-target/x86_64-unknown-none/release/nvme"
     args.nvme_probe_elf = args.nvme_probe_elf or (str(probe) if args.arch == "x86_64" and probe.exists() else None)
     word = Path(os.environ.get("MIND_TEST_OUT", tempfile.gettempdir())) / "mind-nvme-word-target/x86_64-unknown-none/release/nvme"
@@ -36776,6 +36824,9 @@ def main():
             continue
         if suite == "usbload":
             usbload_suite(args)
+            continue
+        if suite == "usbpolls":
+            usbpolls_suite(args)
             continue
         if suite == "cameras":
             cameras_suite(args)

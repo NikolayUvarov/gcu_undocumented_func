@@ -80,7 +80,7 @@ jobs:
             args: --suites netbench
             tap: true
           - name: services, storage, audio
-            args: --suites services,ahci,audio,tts,listen,hda,usbaudio,usbload,link,modes
+            args: --suites services,ahci,audio,tts,listen,hda,usbaudio,usbload,usbpolls,link,modes
           - name: scheduling, isolation, heap
             args: --suites busy,smp,isolation,heap,ladybird_kernel
           - name: keys, shell, tools

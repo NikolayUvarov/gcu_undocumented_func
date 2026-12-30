@@ -12,6 +12,7 @@ extern crate alloc;
 
 #[path = "../usb_host/src/classes.rs"] mod classes;
 #[path = "../usb_host/src/ohci.rs"] mod ohci;
+#[path = "../usb_host/src/revive.rs"] mod revive;
 #[path = "../libmind/src/usb.rs"] pub mod usb;
 use classes::{speed_name, Iface, CLASS_HUB, MAX_INTERFACES, SERVED};
 
@@ -682,6 +683,64 @@ fn a_keyboard_is_set_up_and_its_reports_come_in_order() {
     assert_eq!(on_port(1, |d| (d.address, d.configured)), (1, 1));
     nothing_wrong();
 }
+
+// 000-DRV-0177: a polled endpoint that failed is polled again once its interface is claimed anew, as on xHCI (213-DRV-0131).
+#[test]
+fn a_polled_endpoint_that_failed_is_polled_again_for_its_next_owner() {
+    for before in 0..3u8 {
+        for stall in [false, true] {
+            let mut bus = bus(1);
+            plug_one(Device::keyboard(Speed::Full));
+            bus.scan();
+            let index = index_of(&bus, 1);
+            let pipe = bus.pipe_of(index, 0x81).unwrap();
+            assert!(bus.hc.arm(pipe, 8, None));
+            let armed = bus.hc.armed(pipe).unwrap();
+            let press = |keys: std::ops::Range<u8>| on_first(|d| for k in keys { d.reports.push_back(vec![0, 0, k, 0, 0, 0, 0, 0]); });
+            let collect = |bus: &mut ohci::Bus| { let mut got = Vec::new(); for _ in 0..8 { run(4); bus.hc.pump(); if bus.hc.take_reports(armed, |r| got.push(r[2])).is_err() { return (got, false); } } (got, true) };
+            // Nothing failed: nothing is done and nothing said, though a claim asks.
+            bus.revive(index, 0x81);
+            press(0..before);
+            assert_eq!(collect(&mut bus), ((0..before).collect(), true));
+            assert!(!said("POLLED AGAIN"));
+            if stall { on_first(|d| { d.stalled.insert(0x81); }); } else { with(|m| m.lose = 3); }
+            press(10..11);
+            assert_eq!(collect(&mut bus), (vec![], false), "the polls end with the failure");
+            press(11..14);
+            assert_eq!(collect(&mut bus), (vec![], false), "and nothing but the next claim starts them again");
+            let asked = on_first(|d| d.requests.len());
+            bus.hc.forget(pipe);
+            bus.revive(index, 0x81);
+            assert_eq!(on_first(|d| d.requests[asked..].to_vec()), if stall { vec![[0x02, 1, 0, 0, 0x81, 0, 0, 0]] } else { vec![] }, "the device's halt is cleared after a stall alone");
+            assert_eq!(collect(&mut bus), ((10..14).collect(), true), "every report comes, in order, none twice");
+            assert!(said(if stall { "AFTER COMPLETION 6 (ITS HALT CLEARED ON THE DEVICE), 1 TIMES" } else { "AFTER COMPLETION 4 (ITS TOGGLE KEPT), 1 TIMES" }), "{:#?}", logged());
+            // A hundred more: no descriptor is lost to them, and the log does not fill.
+            for k in 0..100u8 {
+                with(|m| m.lose = 3);
+                press(k..k + 1);
+                assert_eq!(collect(&mut bus), (vec![], false));
+                bus.revive(index, 0x81);
+                assert_eq!(collect(&mut bus), (vec![k], true));
+            }
+            assert!(logged().iter().filter(|l| l.contains("POLLED AGAIN")).count() < 12 && logged().iter().filter(|l| l.contains("FAILED")).count() < 12, "{:#?}", logged());
+            nothing_wrong();
+            // Taken out while failed: gone as ever, and the next device is set up.
+            with(|m| m.lose = 3);
+            press(1..2);
+            assert_eq!(collect(&mut bus), (vec![], false));
+            with(|m| m.lose = 0); unplug(1);
+            bus.scan();
+            assert!(bus.hc.armed(pipe).is_none());
+            bus.revive(index, 0x81);
+            plug_one(Device::keyboard(Speed::Full));
+            bus.scan();
+            assert_eq!(index_of(&bus, 1), index);
+            nothing_wrong();
+        }
+    }
+}
+fn plug_one(device: Device) { plug(1, device); }
+fn on_first<R>(f: impl FnOnce(&mut Device) -> R) -> R { on_port(1, f) }
 
 #[test]
 fn a_low_speed_mouse_with_short_reports() {
