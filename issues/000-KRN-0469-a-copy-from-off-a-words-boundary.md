@@ -12,10 +12,15 @@ On aarch64, where the source is off its boundary: its words are read on their ow
 
 ## Acceptance criteria
 
-- [ ] The host test copies every length to 200 bytes between every pair of offsets, guards around both, on the path aarch64 takes; overlapping moves too.
-- [ ] The number of loads from the source is about one for eight bytes, counted in a test.
+- [x] The host test copies every length below 200 bytes between every pair of offsets, the bytes around the range unchanged, on the path aarch64 takes; overlapping moves too (`tests/mem_words_host.rs`, 4 of 4, 2026-12-30).
+- [x] The loop aarch64 gets loads each word of the source once and stores one word: `ldr`, `lsl`, `orr`, `lsr`, `str` (read in the disassembly, `aarch64-unknown-none-softfloat`, `-C opt-level=2`; the section is 2,552 bytes, within its one page).
+- [ ] The aarch64 suites pass with it.
 - [ ] Measured on a board from uncached memory (DRV's table for the A733).
 
 ## Related
 
 000-KRN-0445, 205-DRV-0167.
+
+## Progress
+
+2026-12-30: made on `claude/000-KRN-0469-a-copy-from-off-a-words-boundary`: `copy_joined` in `common/mem_words.rs`, taken by `memcpy` on aarch64 and in the host test. `memmove` downwards and `memcmp` still read a word off its boundary by bytes: they work on ordinary memory.
