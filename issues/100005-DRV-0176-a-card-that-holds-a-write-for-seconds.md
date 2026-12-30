@@ -60,4 +60,4 @@ Reviewed and accepted: CMD12 is the command that frees DAT after several blocks,
 
 ## Related
 
-[100005-STO-0066](100005-STO-0066-a-mount-says-where-it-found-damage.md), [knowledge/62](../knowledge/62-an-sd-cards-status-after-a-write.md).
+[100005-STO-0066](../issues-done/100005-STO-0066-a-mount-says-where-it-found-damage.done), [knowledge/62](../knowledge/62-an-sd-cards-status-after-a-write.md).

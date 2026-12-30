@@ -1,0 +1,52 @@
+# 650-DEV-0007 — Multi-package sysroot staging, first-party `<zlib.h>` / `libz.a` + `zlib.pc` port (`ports/zlib/`), and CMake `find_package(ZLIB)` + `mind-pkg-config` discovery — done
+
+**Type:** ported library and sysroot package discovery (`ports/zlib/`, `ports/toolchain/`) · **Owner:** `DEV` (`agy/650-DEV-0007-sysroot-zlib-and-pkgconfig`) · **Priority:** P1 · **Status:** done (2026-12-12) · **Blocked by:** — (ABI 46 static-PIE user space) · **Main task:** [650](../issues/650-building-on-the-target.md), stages 2–3; prerequisite foundation for [264](../issues/264-ladybird-on-mind-core-a-port-kept-outside-the-os.md) (`LBD`) · **Constitution:** MC-3.1, MC-9.1, MC-11.1, MC-12.1, MC-12.3
+
+## Problem
+
+Almost every third-party C/C++ library in [264](../issues/264-ladybird-on-mind-core-a-port-kept-outside-the-os.md)'s static dependency graph (`libpng`, FreeType, HarfBuzz, Skia, SQLite, `curl`, `git`) discovers and links `zlib` (`<zlib.h>`, `-lz`) via CMake's `find_package(ZLIB REQUIRED)` (`ZLIB::ZLIB`) or `pkg-config zlib`. To build multi-library ports cleanly without leaking host `/usr/include/zlib.h` or `/usr/lib/*/libz.so`, MIND Core's `ports/` toolchain needs:
+
+1. **Deterministic multi-package sysroot layout (`ports/target/sysroot/<arch>/{include,lib,lib/pkgconfig,bin}`):** populated by `ports/toolchain/build_sysroot.sh` for both `x86_64-unknown-mind` and `aarch64-unknown-mind` (ignored under `**/target/` so `git status --porcelain` stays completely clean) and wired into `mind-cc`, `mind-cxx`, `mind-pkg-config`, and `ports/toolchain/cmake/{x86_64,aarch64}-unknown-mind.cmake`.
+2. **First-party ABI-compatible `ports/zlib/` (`libz.a`, `<zlib.h>`, `<zconf.h>`, `zlib.pc`):** a memory-safe `#![no_std]` + `alloc` Rust implementation of the standard zlib 1.3.1 C ABI (zero external tarballs and zero third-party licence obligations) supporting streaming `z_stream` `inflate` and `deflate` (raw DEFLATE `-15..-8`, zlib RFC 1950 `8..15`, gzip RFC 1952 `24..31`, auto zlib/gzip `40..47`, custom `zalloc`/`zfree`/`opaque`, `Z_NO_FLUSH`/`Z_SYNC_FLUSH`/`Z_FULL_FLUSH`/`Z_FINISH`, down to 1-byte `avail_in`/`avail_out`), `compress`/`compress2`/`uncompress`/`uncompress2`, `adler32`/`adler32_combine`, `crc32`/`crc32_combine`, and `gzFile` (`gzopen`, `gzdopen`, `gzread`, `gzwrite`, `gzprintf`, `gzgets`, `gzseek`, `gztell`, `gzeof`, `gzclose`) over `libmind_posix.a`.
+
+## Plan
+
+1. **First-party `ports/zlib/` crate & C headers (`ports/zlib/`):**
+   - Implement `#![no_std]` + `alloc` Rust crate `ports/zlib/` (`[lib] name = "z"`, `crate-type = ["staticlib"]`) routing global allocations directly to `libmind_posix.a`'s exact `GlobalAlloc` (`__mind_posix_rust_*`) and weakening duplicate Rust compiler shims via `rust-objcopy` during sysroot staging.
+   - Implement resumable streaming `inflate` (`inflateInit_`, `inflateInit2_`, `inflate`, `inflateReset`, `inflateReset2`, `inflateEnd`) with exact non-overreading bit buffering across stored, fixed-Huffman, and dynamic-Huffman RFC 1951 blocks plus RFC 1950 Adler-32 and RFC 1952 gzip CRC-32/ISIZE verification.
+   - Implement resumable streaming `deflate` (`deflateInit_`, `deflateInit2_`, `deflate`, `deflateBound`, `deflateReset`, `deflateEnd`) supporting stored (`level = 0`) and LZ77 + canonical fixed/dynamic Huffman (`level = 1..=9`), `Z_NO_FLUSH`/`Z_SYNC_FLUSH`/`Z_FULL_FLUSH`/`Z_FINISH`, raw/zlib/gzip wrappers, and custom `zalloc`/`zfree` hooks.
+   - Implement `compress`, `compress2`, `compressBound`, `uncompress`, `uncompress2`, `adler32`, `adler32_combine`, `crc32`, `crc32_combine`, `zlibVersion`, `zlibCompileFlags`, `zError`, and `gzFile` I/O (`gzopen`, `gzdopen`, `gzread`, `gzwrite`, `gzputc`, `gzgetc`, `gzputs`, `gzgets`, `gzprintf`, `gzflush`, `gzseek`, `gztell`, `gzeof`, `gzerror`, `gzclose`).
+   - Add ABI-exact `<zconf.h>` and `<zlib.h>` under `ports/zlib/include/`.
+2. **Sysroot staging & CMake / `pkg-config` integration (`ports/toolchain/`):**
+   - Extend `ports/toolchain/build_sysroot.sh` to build `ports/posix/` (`libmind_posix.a`) and `ports/zlib/` (`libz.a`), weaken duplicate Rust compiler shims on `libz.a`, and stage `<zlib.h>`, `<zconf.h>`, `libz.a`, `libmind_posix.a`, `lib/pkgconfig/zlib.pc`, and `bin/pkg-config` into `ports/target/sysroot/<arch>/`.
+   - Update `mind-cc`, `mind-cxx`, `mind-pkg-config`, and `ports/toolchain/cmake/mind-common.cmake` so `-I${SYSROOT}/include` and `-L${SYSROOT}/lib` are in the sysroot search paths and unmodified CMake `find_package(ZLIB REQUIRED)` (`ZLIB::ZLIB`) + `find_package(PkgConfig REQUIRED)` + `pkg_check_modules(... REQUIRED IMPORTED_TARGET zlib)` resolve strictly inside `ports/target/sysroot/<arch>/` without ever touching host `/usr/include` or `/usr/lib`.
+3. **Host & QEMU verification (`x86_64` and `aarch64`):**
+   - Unit-test `ports/zlib/` in `tests/posix_host.rs` against Python `zlib`/`gzip`-compatible RFC 1950/1951/1952 vectors, 1-byte streaming (`avail_in = 1, avail_out = 1`), `Z_SYNC_FLUSH`, custom `zalloc`/`zfree` hooks, and corrupt Adler-32 / CRC-32 refusals.
+   - Extend `ports/posix/tests/cmake_guest/` to discover `zlib` via **both** `find_package(ZLIB REQUIRED)` and `pkg_check_modules(PC_ZLIB REQUIRED zlib)` (asserting the resolved library/include paths are inside the MIND sysroot and never under `/usr/`), link `ZLIB::ZLIB`, and run streaming `deflate`/`inflate` + `gzopen`/`gzwrite`/`gzprintf`/`gzread`/`gzseek` on MIND Core in `tests/qemu_smoke.py --suites posix` on **both** `x86_64` and `aarch64` (`MC-12.1`).
+
+## Acceptance criteria
+
+- [x] `ports/toolchain/build_sysroot.sh --all` builds and stages `libmind_posix.a`, `libz.a`, `<zlib.h>`, `<zconf.h>`, and `lib/pkgconfig/zlib.pc` for both `x86_64` and `aarch64` while leaving `git status --porcelain` completely empty.
+- [x] Unmodified CMake `find_package(ZLIB REQUIRED)` (`ZLIB::ZLIB`) and `find_package(PkgConfig REQUIRED)` + `pkg_check_modules(... REQUIRED zlib)` resolve `zlib` strictly inside the MIND sysroot (zero host `/usr/lib` or `/usr/include` leakage) on both `x86_64` and `aarch64`.
+- [x] `ports/zlib/` passes host interop unit tests (raw DEFLATE, zlib RFC 1950, gzip RFC 1952, `avail_in = 1` / `avail_out = 1` streaming, `Z_SYNC_FLUSH`, custom `zalloc`/`zfree`, corrupt Adler-32 / CRC-32 refusal) and end-to-end QEMU execution (`gzopen`/`gzwrite`/`gzread`/`gzseek` + streaming `z_stream`) on both `x86_64` and `aarch64` (`MC-12.1`).
+- [x] `tests/ports_boundary_host.rs`, `tests/posix_host.rs`, `./02_build.sh`, and `ARCH=aarch64 ./02_build.sh` pass cleanly.
+
+## Resolution
+
+- **First-party `#![no_std]` + `alloc` Rust `zlib` 1.3.1 C ABI port (`ports/zlib/`):**
+  - `ports/zlib/src/checksum.rs` (`#![forbid(unsafe_code)]`): Adler-32 + `adler32_combine` and IEEE CRC-32 + GF(2) matrix-squaring `crc32_combine`.
+  - `ports/zlib/src/inflate_stream.rs` (`#![forbid(unsafe_code)]`): non-overreading resumable streaming `InflateCore` supporting raw DEFLATE (`-15..-8`), zlib RFC 1950 (`8..15`), gzip RFC 1952 (`24..31` including `FEXTRA`/`FNAME`/`FCOMMENT`/`FHCRC` + CRC-32/ISIZE trailer), and auto zlib/gzip (`40..47`) down to `avail_in = 1, avail_out = 1`.
+  - `ports/zlib/src/deflate_stream.rs` (`#![forbid(unsafe_code)]`): resumable streaming `DeflateCore` supporting stored blocks (`level = 0`) and hash-chain LZ77 + fixed/Kraft-exact `<= 15`-bit canonical dynamic Huffman (`level = 1..=9`), `Z_NO_FLUSH`/`Z_SYNC_FLUSH`/`Z_FULL_FLUSH`/`Z_FINISH`, and raw/zlib/gzip wrappers down to `avail_in = 1, avail_out = 1`.
+  - `ports/zlib/src/gz.rs` & `ports/zlib/src/lib.rs`: C ABI `z_stream` FFI with custom `zalloc`/`zfree`/`opaque`, one-shot `compress`/`compress2`/`compressBound`/`uncompress`/`uncompress2`, `zlibVersion`/`zlibCompileFlags`/`zError`, and `gzFile` (`gzopen`, `gzopen64`, `gzdopen`, `gzread`, `gzwrite`, `gzputc`, `gzgetc`, `gzputs`, `gzgets`, `gzprintf`, `gzflush`, `gzseek`, `gzseek64`, `gzrewind`, `gztell`, `gztell64`, `gzeof`, `gzerror`, `gzclose`), plus `<zlib.h>` and `<zconf.h>` under `ports/zlib/include/`.
+  - Unified `GlobalAlloc` forwarding (`__mind_posix_rust_{alloc,alloc_zeroed,dealloc,realloc}` in `ports/posix/src/stdlib_c.rs`, used by both `ports/zlib/` and `ports/rust-std/`) so inlined and non-inlined `GlobalAlloc` calls across any number of linked Rust `staticlib` archives share `libmind_posix.a`'s exact heap layout.
+- **Multi-package sysroot staging & CMake / `pkg-config` discovery (`ports/toolchain/`):**
+  - `ports/toolchain/build_sysroot.sh` stages `libmind_posix.a`, `libz.a`, `include/{zlib.h,zconf.h}`, `lib/pkgconfig/zlib.pc`, and `bin/pkg-config` into `ports/target/sysroot/<arch>/` (ignored under `**/target/`).
+  - Updated `mind-cc`, `mind-cxx`, `mind-pkg-config`, and `ports/toolchain/cmake/mind-common.cmake` (`CMAKE_FIND_ROOT_PATH`, `CMAKE_PREFIX_PATH`, `PKG_CONFIG_EXECUTABLE`) so unmodified `find_package(ZLIB 1.3 REQUIRED)` (`ZLIB::ZLIB`) and `find_package(PkgConfig REQUIRED)` + `pkg_check_modules(... REQUIRED IMPORTED_TARGET zlib>=1.3)` resolve strictly inside `ports/target/sysroot/<arch>/` while blocking host `/usr` packages.
+- **Verification:**
+  - `tests/ports_boundary_host.rs` and `tests/posix_host.rs` (including bidirectional Python `zlib`/`gzip` interop across raw/zlib/gzip levels `0..=9` and CMake `find_package(ZLIB)` + `pkg_check_modules` cross-builds on `x86_64` and `aarch64`): PASS.
+  - `./02_build.sh` and `ARCH=aarch64 ./02_build.sh`: PASS.
+  - `tests/qemu_smoke.py --suites posix` on **both** `x86_64` (OVMF) and `aarch64` (AAVMF): PASS (`cmkguest` runs streaming `z_stream` + `Z_SYNC_FLUSH` + custom `zalloc`/`zfree` + `gzopen`/`gzwrite`/`gzprintf`/`gzread`/`gzseek` on MIND Core with zero faults and full kernel heap reclamation).
+
+## Related
+
+[650](../issues/650-building-on-the-target.md), [650-DEV-0002](../issues/650-DEV-0002-rust-posix-layer-core.md), [650-DEV-0003](../issues/650-DEV-0003-cross-toolchain-and-std-target.md), [650-DEV-0006](650-DEV-0006-cmake-cross-toolchain-wchar-and-cxx23-streams.done), [264](../issues/264-ladybird-on-mind-core-a-port-kept-outside-the-os.md).

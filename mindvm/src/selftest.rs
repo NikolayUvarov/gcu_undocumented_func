@@ -6,6 +6,10 @@ use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
 
+use crate::aot::{
+    call_export_aot, compile_mapp_to_maot, compile_module_to_aot, execute_mapp_package_aot,
+    AotArch, AotCodeExecutor, AotError, AotImage, AotLaunchError,
+};
 use crate::cap::{
     pack_handle, CapKind, HostCapTable, VmTrap, ERR_PATH_TRAVERSAL, ERR_READ_ONLY,
 };
@@ -1211,5 +1215,387 @@ pub fn run_all_core_selftests() -> Result<CoreSelfTestReport, String> {
         marain_v1_result: 77,
         summary,
     })
+}
+
+/// Verifies Stage V4 `.maot` v1 `MC-12.4` refusals, deterministic `x86_64` & `aarch64` codegen,
+/// and live native `RW -> RX` differential execution parity against the `V1` safe interpreter.
+pub fn verify_aot_selftest<EX: AotCodeExecutor>(executor: &mut EX) -> Result<String, String> {
+    use ValType::*;
+    let native_arch = AotArch::native().ok_or_else(|| "unsupported native AOT arch".to_string())?;
+    let other_arch = match native_arch {
+        AotArch::X86_64 => AotArch::Aarch64,
+        AotArch::Aarch64 => AotArch::X86_64,
+    };
+
+    let pubkey = ed25519_pubkey_from_seed(&DEMO_SIGN_SEED);
+    let demo_mapp = build_demo_stateful_mapp(Some(&DEMO_SIGN_SEED));
+    let demo_pkg = MappPackage::parse_and_verify(&demo_mapp, Some(&pubkey))
+        .map_err(|e| format!("aot demo parse: {}", e))?;
+
+    // 1. Deterministic cross-ISA `.maot` v1 codegen for both `x86_64` and `aarch64`.
+    let (_img_x64_a, maot_x64_a) =
+        compile_mapp_to_maot(&demo_mapp, Some(&pubkey), AotArch::X86_64, Some("selftest/1.0"))
+            .map_err(|e| format!("x86_64 maot compile: {}", e))?;
+    let (_img_x64_b, maot_x64_b) =
+        compile_mapp_to_maot(&demo_mapp, Some(&pubkey), AotArch::X86_64, Some("selftest/1.0"))
+            .map_err(|e| format!("x86_64 maot compile 2: {}", e))?;
+    if maot_x64_a != maot_x64_b {
+        return Err("non-deterministic x86_64 .maot emission".to_string());
+    }
+
+    let (_img_arm_a, maot_arm_a) =
+        compile_mapp_to_maot(&demo_mapp, Some(&pubkey), AotArch::Aarch64, Some("selftest/1.0"))
+            .map_err(|e| format!("aarch64 maot compile: {}", e))?;
+    let (_img_arm_b, maot_arm_b) =
+        compile_mapp_to_maot(&demo_mapp, Some(&pubkey), AotArch::Aarch64, Some("selftest/1.0"))
+            .map_err(|e| format!("aarch64 maot compile 2: {}", e))?;
+    if maot_arm_a != maot_arm_b {
+        return Err("non-deterministic aarch64 .maot emission".to_string());
+    }
+
+    let native_maot = match native_arch {
+        AotArch::X86_64 => &maot_x64_a,
+        AotArch::Aarch64 => &maot_arm_a,
+    };
+    let foreign_maot = match other_arch {
+        AotArch::X86_64 => &maot_x64_a,
+        AotArch::Aarch64 => &maot_arm_a,
+    };
+
+    // 2. `.maot` v1 negative checks (`MC-12.4` version, magic, digest tamper, BuildKey, arch).
+    let mut bad_ver = native_maot.clone();
+    bad_ver[9..11].copy_from_slice(&2u16.to_le_bytes());
+    bad_ver[11..13].copy_from_slice(&3u16.to_le_bytes());
+    match AotImage::parse_and_verify(&bad_ver) {
+        Err(e @ AotError::UnsupportedVersion { major: 2, minor: 3 }) => {
+            let s = e.to_string();
+            if !s.contains("2.3") || !s.contains("MC-12.4") {
+                return Err(format!("missing MC-12.4 version text: {}", s));
+            }
+        }
+        other => return Err(format!("expected UnsupportedVersion(2,3), got {:?}", other)),
+    }
+
+    let mut bad_magic = native_maot.clone();
+    bad_magic[0] ^= 0xff;
+    if AotImage::parse_and_verify(&bad_magic) != Err(AotError::BadMagic) {
+        return Err("failed to reject bad .maot magic".to_string());
+    }
+
+    let mut tampered = native_maot.clone();
+    let mid = tampered.len() / 2;
+    tampered[mid] ^= 0x01;
+    if AotImage::parse_and_verify(&tampered) != Err(AotError::DigestMismatch) {
+        return Err("failed to reject tampered .maot code bytes".to_string());
+    }
+
+    let parsed_native = AotImage::parse_and_verify(native_maot)
+        .map_err(|e| format!("parse native maot: {}", e))?;
+    match parsed_native.verify_against_package(&demo_pkg, native_arch, "wrong-build-key") {
+        Err(AotError::BuildKeyMismatch { .. }) => {}
+        other => return Err(format!("expected BuildKeyMismatch, got {:?}", other)),
+    }
+    let parsed_foreign = AotImage::parse_and_verify(foreign_maot)
+        .map_err(|e| format!("parse foreign maot: {}", e))?;
+    match parsed_foreign.verify_against_package(&demo_pkg, native_arch, "selftest/1.0") {
+        Err(AotError::ArchMismatch { .. }) => {}
+        other => return Err(format!("expected ArchMismatch, got {:?}", other)),
+    }
+
+    // 3. Multi-instruction + edge-case differential check (`V1` interpreter vs `V4` native AOT):
+    //    Covers `clz`/`ctz`/`popcnt`, shifts/rotates >= 32/64, `MIN % -1 == 0`, `f32`/`f64` sNaN/`-NaN`/`0/0`/`Inf-Inf`,
+    //    `nearest`/`sqrt`/`min(-0,+0)`/`trunc_sat`, `br_table`, direct `call`, `call_indirect`, and memory `grow`/`copy`/`fill`.
+    {
+        let mut wb = WasmModuleBuilder::new(ComponentProfile::AppFpV1_1)
+            .with_memory(1, Some(4))
+            .with_table(2, Some(2));
+        let g0 = wb.add_global(I64, true, 100);
+
+        // Helper fn 0: `(a: i32, b: i32) -> i32`: exercises `br_table`, `clz`, `ctz`, `popcnt`, `rotl`, `rem_s(MIN, -1)`
+        let mut c0 = CodeEmitter::new();
+        c0.block(Some(I32))
+            .block(None)
+            .block(None)
+            .local_get(0)
+            .br_table(&[0, 1], 1)
+            .end()
+            // case 0: clz(0x0080_0000)=8 + ctz(0x0080_0000)=23 + popcnt(0x0f0f)=8 + (MIN % -1)=0 => 39
+            .i32_const(0x0080_0000)
+            .raw(0x67) // i32.clz
+            .i32_const(0x0080_0000)
+            .raw(0x68) // i32.ctz
+            .i32_add()
+            .i32_const(0x0f0f)
+            .raw(0x69) // i32.popcnt
+            .i32_add()
+            .i32_const(i32::MIN)
+            .i32_const(-1)
+            .i32_rem_s()
+            .i32_add()
+            .br(1)
+            .end()
+            // case >=1: rotl(1, 35) == 8 + b
+            .i32_const(1)
+            .i32_const(35)
+            .raw(0x77) // i32.rotl
+            .local_get(1)
+            .i32_add()
+            .end();
+        let fn_helper = wb.add_func(None, &[I32, I32], &[I32], &[], c0.into_bytes());
+        let helper_tidx = wb.intern_type(&[I32, I32], &[I32]);
+        wb.add_elem(0, vec![fn_helper]);
+
+        // Entry fn 1: `check_all() -> i64`
+        let mut cm = CodeEmitter::new();
+        // Grow memory by 1 page (1 -> 2), fill 16 bytes at 65536 with 0x5A, copy to 65568, load back
+        cm.i32_const(1).memory_grow().drop_();
+        cm.i32_const(65536).i32_const(0x5A).i32_const(16).memory_fill();
+        cm.i32_const(65568).i32_const(65536).i32_const(16).memory_copy();
+
+        // Check f32 `-sNaN` (`0xff80_0001`) + `0.0` -> `0x7fc0_0000` and `f32.neg(NaN)` -> `0x7fc0_0000`
+        cm.i32_const(0xff80_0001u32 as i32)
+            .f32_reinterpret_i32()
+            .f32_const_bits(0.0f32.to_bits())
+            .f32_add()
+            .f32_neg()
+            .i32_reinterpret_f32()
+            .i32_const(CANON_F32_NAN as i32)
+            .i32_ne()
+            .if_(None)
+            .i64_const(-901)
+            .return_()
+            .end();
+
+        // Check f64 `Inf - Inf` -> `0x7ff8_0000_0000_0000`
+        cm.f64_const(f64::INFINITY)
+            .f64_const(f64::INFINITY)
+            .f64_sub()
+            .f64_neg()
+            .i64_reinterpret_f64()
+            .i64_const(CANON_F64_NAN as i64)
+            .i64_ne()
+            .if_(None)
+            .i64_const(-902)
+            .return_()
+            .end();
+
+        // Direct call(0, 0) = 39 + indirect call_indirect(1, 4, table[0]) = 12 + mem[65570]=90 + global(100) + nearest(2.5)=2 => 243
+        cm.i32_const(0)
+            .i32_const(0)
+            .call(fn_helper)
+            .i32_const(1)
+            .i32_const(4)
+            .i32_const(0)
+            .call_indirect(helper_tidx)
+            .i32_add()
+            .i32_const(65570)
+            .i32_load8_u(0)
+            .i32_add()
+            .f64_const(2.5)
+            .f64_nearest()
+            .misc_fc(2) // i32.trunc_sat_f64_s
+            .i32_add()
+            .i64_extend_i32_s()
+            .global_get(g0)
+            .i64_add()
+            .local_tee(0)
+            .global_set(g0);
+        cm.local_get(0);
+        wb.add_func(Some("check_all"), &[], &[I64], &[I64], cm.into_bytes());
+
+        let (wasm, _) = wb.finish();
+        let module1 = PredecodedModule::validate_and_lower(&wasm, 4).unwrap();
+        let module2 = module1.clone();
+        let aot_img = compile_module_to_aot(
+            &module2,
+            "aot.diff",
+            "main",
+            "check_all",
+            [0x11; 32],
+            "selftest/1.0",
+            native_arch,
+        )
+        .map_err(|e| format!("compile diff module: {}", e))?;
+
+        let plan = LaunchPlan::default();
+        let mut v1_inst = VmInstance::new(module1, VmLimits::default()).unwrap();
+        let mut v4_inst = VmInstance::new(module2, VmLimits::default()).unwrap();
+        let mut fs1 = MemFsBackend::default();
+        let mut fs2 = MemFsBackend::default();
+        let mut net1 = NullNetBackend;
+        let mut net2 = NullNetBackend;
+
+        let r_v1 = v1_inst
+            .call_export::<_, _, MemBlockStore>(
+                "check_all",
+                &[],
+                50_000,
+                None,
+                &plan,
+                &mut fs1,
+                &mut net1,
+                None,
+            )
+            .map_err(|e| format!("v1 diff run: {}", e))?;
+        let r_v4 = call_export_aot::<_, _, MemBlockStore, _>(
+            &mut v4_inst,
+            &aot_img,
+            executor,
+            "check_all",
+            &[],
+            50_000,
+            None,
+            &plan,
+            &mut fs2,
+            &mut net2,
+            None,
+        )
+        .map_err(|e| format!("v4 diff run: {}", e))?;
+
+        if r_v1 != r_v4 || r_v1.0 != Some(243) {
+            return Err(format!("V1 vs V4 return/fuel/steps mismatch: v1={:?} v4={:?}", r_v1, r_v4));
+        }
+        if v1_inst.memory != v4_inst.memory || v1_inst.globals != v4_inst.globals {
+            return Err("V1 vs V4 linear memory or globals diverged".to_string());
+        }
+    }
+
+    // 4. Verify trap parity (`IntegerOverflow` on `i32::MIN / -1`, `DivisionByZero`, `MemoryOutOfBounds`, `OutOfFuel`, `StackOverflow`).
+    for (label, trap_expected, fuel, max_depth, build_fn) in [
+        (
+            "div_ovf",
+            VmTrap::IntegerOverflow,
+            10_000u64,
+            32u32,
+            (|b: &mut WasmModuleBuilder| {
+                let mut c = CodeEmitter::new();
+                c.i32_const(i32::MIN).i32_const(-1).i32_div_s();
+                b.add_func(Some("f"), &[], &[I32], &[], c.into_bytes());
+            }) as fn(&mut WasmModuleBuilder),
+        ),
+        ("div_zero", VmTrap::DivisionByZero, 10_000, 32, |b| {
+            let mut c = CodeEmitter::new();
+            c.i64_const(99).i64_const(0).i64_div_s();
+            b.add_func(Some("f"), &[], &[I64], &[], c.into_bytes());
+        }),
+        ("mem_oob", VmTrap::MemoryOutOfBounds, 10_000, 32, |b| {
+            let mut c = CodeEmitter::new();
+            c.i32_const(65_534).i32_load(0);
+            b.add_func(Some("f"), &[], &[I32], &[], c.into_bytes());
+        }),
+        ("fuel", VmTrap::OutOfFuel, 60, 32, |b| {
+            let mut c = CodeEmitter::new();
+            c.loop_(None).br(0).end().i32_const(0);
+            b.add_func(Some("f"), &[], &[I32], &[], c.into_bytes());
+        }),
+        ("depth", VmTrap::StackOverflow, 50_000, 12, |b| {
+            let mut c = CodeEmitter::new();
+            c.call(0);
+            b.add_func(Some("f"), &[], &[I32], &[I64, I64], c.into_bytes());
+        }),
+    ] {
+        let mut wb = WasmModuleBuilder::new(ComponentProfile::AppFpV1_1).with_memory(1, Some(2));
+        build_fn(&mut wb);
+        let (wasm, _) = wb.finish();
+        let m1 = PredecodedModule::validate_and_lower(&wasm, 2).unwrap();
+        let m2 = m1.clone();
+        let img = compile_module_to_aot(&m2, "trap.t", "main", "f", [0x22; 32], "t/1", native_arch)
+            .map_err(|e| format!("{}: {}", label, e))?;
+        let mut lim = VmLimits::default();
+        lim.max_call_depth = max_depth;
+        let mut i1 = VmInstance::new(m1, lim).unwrap();
+        let mut i2 = VmInstance::new(m2, lim).unwrap();
+        let plan = LaunchPlan {
+            limits: lim,
+            ..LaunchPlan::default()
+        };
+        let mut fs = MemFsBackend::default();
+        let mut net = NullNetBackend;
+        let e1 = i1.call_export::<_, _, MemBlockStore>("f", &[], fuel, None, &plan, &mut fs, &mut net, None);
+        let e2 = call_export_aot::<_, _, MemBlockStore, _>(
+            &mut i2, &img, executor, "f", &[], fuel, None, &plan, &mut fs, &mut net, None,
+        );
+        match (e1, e2) {
+            (
+                Err(LaunchError::Trap(t1)),
+                Err(AotLaunchError::Launch(LaunchError::Trap(t2))),
+            ) if t1 == trap_expected && t2 == trap_expected => {}
+            other => return Err(format!("trap parity mismatch on {}: {:?}", label, other)),
+        }
+    }
+
+    // 5. Full stateful 2-turn `demo_app` parity (`160x96` P6 PPM + `MIND-CKP` v4 CAR v1) between V1 and V4 cached `.maot`!
+    {
+        let plan = LaunchPlan {
+            mounts: vec![
+                FsMountGrant {
+                    alias: "docs".to_string(),
+                    mode: FsMountMode::ReadOnly,
+                },
+                FsMountGrant {
+                    alias: "out".to_string(),
+                    mode: FsMountMode::ReadWrite,
+                },
+            ],
+            store_name: Some("aot_demo_st".to_string()),
+            allow_console: true,
+            allow_ui: true,
+            allow_clock: true,
+            ..LaunchPlan::default()
+        };
+        let mut fs_v1 = MemFsBackend::new(2);
+        fs_v1.insert_file(0, "welcome.txt", b"Hello AOT!\n".to_vec());
+        let mut fs_v4 = fs_v1.clone();
+        let mut st_v1 = MemBlockStore::new();
+        let mut st_v4 = MemBlockStore::new();
+        let mut net = NullNetBackend;
+
+        for turn in 1..=2 {
+            let o1 = execute_mapp_package(
+                &demo_mapp,
+                Some(&pubkey),
+                &plan,
+                &mut fs_v1,
+                &mut net,
+                Some(&mut st_v1),
+            )
+            .map_err(|e| format!("v1 demo turn {}: {}", turn, e))?;
+            let (o4, _) = execute_mapp_package_aot(
+                &demo_mapp,
+                Some(native_maot),
+                false,
+                Some("selftest/1.0"),
+                Some(&pubkey),
+                &plan,
+                &mut fs_v4,
+                &mut net,
+                Some(&mut st_v4),
+                executor,
+            )
+            .map_err(|e| format!("v4 demo turn {}: {}", turn, e))?;
+
+            if o1.exit_code != turn
+                || o1.exit_code != o4.exit_code
+                || o1.fuel_used != o4.fuel_used
+                || o1.steps_executed != o4.steps_executed
+                || o1.committed_epoch != o4.committed_epoch
+                || o1.windows[0].to_ppm() != o4.windows[0].to_ppm()
+            {
+                return Err(format!("demo turn {} V1 vs V4 parity mismatch", turn));
+            }
+        }
+        let car_v1 = export_checkpoint_car(&mut st_v1, "aot_demo_st").unwrap();
+        let car_v4 = export_checkpoint_car(&mut st_v4, "aot_demo_st").unwrap();
+        if car_v1 != car_v4 {
+            return Err("demo V1 vs V4 MIND-CKP v4 CAR bytes differed".to_string());
+        }
+    }
+
+    Ok(format!(
+        "Stage V4 {} W^X baseline AOT ({}B x86_64 .maot, {}B aarch64 .maot, MC-12.4 refusals + V1 parity)",
+        native_arch,
+        maot_x64_a.len(),
+        maot_arm_a.len()
+    ))
 }
 

@@ -169,3 +169,158 @@ The cause of the earlier record loss remains unknown.
   `4b13dfc00d589d7201ca4bdb1d98928d2cecbccf58932a94deee2334273ed0ee`
 - Private trial ring SHA-256
   `f0cd10e40f65279bf2862c0426c709eacc33a8a1d9d34e2e35a746bf130fc6c8`
+
+## A reuse near the medium's end on a fixture, 2026-12-30 (STO)
+
+`tests/blockstore_host.rs` for
+[100005-STO-0066](../../issues-done/100005-STO-0066-a-mount-says-where-it-found-damage.done),
+on a memory medium of 210 sectors that keeps a sector whole or not at
+all. Two releases of 40,000 bytes are pinned, the first is let go, and
+a third takes the room a collection makes.
+
+| What happens | What the next mount finds |
+|---|---|
+| The machine stops at any of 38 writes and flushes, the interrupted write torn at five places (190 stops) | One record not whole at most, no damaged sector, every acknowledged pin whole |
+| One of its 18 writes is lost after 0, 1, 2, 14, 31 or 32 sectors, though the medium answered that it was done (108 cases) | One place at most: a record not whole (13 cases) or sectors of no record (8). In 3 cases no place at all, though the acknowledged pin's release lacks a block. In 1 the pin itself was refused |
+
+The same with the updater's own trees on a medium in pieces: 6144
+sectors, 60 updates one after another with 40 files each, two thirds of
+them new every time, up to 89 blank runs between records, 24 to 30
+collections. No mount found damage and both pinned releases read back
+byte for byte. With 20 updates cut at a write, one record not whole at
+most. A fragmented directory graph alone does not give 5 / 9 either.
+
+So A128 to B129, which went from 0 / 0 to 5 / 9, is not what one stop
+leaves. It is several writes answered as done and not kept, or a medium
+that changed what it held. The fixture does not tell which, and it is
+not the card.
+
+The card's driver would not notice the first: after a write it reads no
+status in which the card reports a failed program
+([knowledge/62](../../knowledge/62-an-sd-cards-status-after-a-write.md)).
+This is read from the code. That it happened here is not shown.
+
+With 100005-STO-0066 a mount that finds damage logs the first 16 places
+and each pin or name that lacks a block, read-only. It has not run on
+the POCO.
+
+## What lay in the second card's damaged range, 2026-12-30 (STO)
+
+The facts are MOB's, from the reader's logs of A148 on 2026-12-29 (message
+of 2026-12-30 09:32 UTC to STO; the raw sectors were not kept):
+
+- The two radio files differed from their sources in every sector from
+  101952 to 102475, 524 sectors with the slack between the files.
+- Four windows of 4096 bytes there, at 101952, 102400, 102416 (slack) and
+  102424, had an entropy of 7.95 bits per byte and fewer than 1% zeros.
+- On A146 the radio worked, so the range had been right before.
+
+What follows from the number: 4096 random bytes give 7.955 on average
+(2000 windows from a random source, 7.941 to 7.968). So these windows
+cannot be told from encrypted or well compressed data. They are not
+erased flash, zeros, or the 0xFF of the first card's FATs.
+
+What it could be. These are guesses, none is shown:
+
+- **The store's own records**, which are sealed. Each starts with the
+  plain bytes `MIND-SLD` at a sector's start and has 33 sectors at most,
+  so 524 sectors of them would hold 15 such starts at least. None was
+  looked for while the sectors were there.
+- **What the card held there earlier.** A card that loses its record of
+  where a page went can answer with the page's older contents.
+- **A page read back without the card's own scrambling undone.**
+
+The next time a range differs, before it is repaired: keep its raw
+sectors with the owner's private files, and count the sectors that start
+with `MIND-SLD`.
+
+- **Some do:** the store's bytes lie where they do not belong, through a
+  write to a wrong place or the card's own mix-up. The seal covers the
+  sector number a record was written for, so with the store's key STO can
+  say where it was meant to be.
+- **None does:** it is not the store's. That leaves the card and the
+  other writers.
+
+## The FATs after A152: read wrong before they were written wrong, 2026-12-30 (STO)
+
+The facts are MOB's, from the reader, two passes that agreed (messages of
+2026-12-30 12:08, 12:14 and 12:34 UTC, and `poco-c40-recovery.md` at
+066901c966 on `codex/100005-MOB-0092-poco-journal-recovery`). It is the
+replacement 15,000 MiB card after A152 (23bb5bca5), boot 203. The first
+FAT is sectors 64 to 315, the second 316 to 567, so sector `n` of the
+first has its copy at `n + 252`. The code named is that of 23bb5bca5.
+This section replaces one written before the second and third message,
+which took sector 316 for a good one.
+
+**`vfs_server` had read garbage as good, and wrote it back.**
+
+- Sectors 64 and 316 are equal, and wrong. Their first eight bytes are
+  `c675 ff7f 54fe 37cd`. The second word is `0x7FFF`: FAT entry 1 with
+  the clean bit cleared, the mark `vfs_server` sets before the first
+  change after a flush (`fat.rs`, `set_clean`). By chance it would stand
+  there once in 65,536.
+- `set_clean` reads the sector of each FAT, changes that one entry and
+  writes the sector back. So the other 510 bytes were already wrong in
+  what the two reads gave, both reads were answered as good, and both
+  gave the same bytes. From then on the medium held them.
+
+**Most of the FAT was read wrong for a while, and was right on the medium.**
+
+- At 3936.7 s a write of the delivery failed with `NoSpace`. For a write to
+  a file that comes only from `free_run`, which had read every entry of the
+  first FAT and found fewer free ones than it needed, some 410 at most.
+- The reconstruction has 41,957 free entries. It differs from the raw
+  first FAT in 77 sectors, which hold 19,712 entries at most. So at least
+  22,245 free entries lie in sectors the reader later read right.
+- The same boot did not find the journal (`NotFound`), and `init` found no
+  owner's policy, whose bytes and directory entry the reader found right.
+  Directory sectors read wrong would give both. That is not shown.
+
+**Where a wrong read can pass for a good one.** A card that cannot correct
+a page says so in a status bit (CARD_ECC_FAILED), after several sectors in
+the answer to CMD12. `sdhci.rs` drops that answer (`run`). 100005-DRV-0162
+checks it on this host, for reads too. After a read of one sector (CMD17)
+the bit is in the answer to the next command that asks, and nothing asks:
+that part is not covered. Whether this card sets the bit is not known.
+
+**What reads as `0xFF`,** by units of 32 sectors (16 KiB) of the card:
+
+| Unit | `0xFF` | Not |
+|---|---|---|
+| 64–95 | 91–95 | 64–89, garbage (6,105 distinct values in 6,400 entries, as many as random ones have); 90, right |
+| 288–319 | 288–315, 317–319 | 316, garbage equal to 64 |
+| 320–351 | 320–341, 343–351 | 342, right |
+
+- It ends at multiples of 32 on every outer side: 96, 288 and 352. The
+  FATs' own boundary at 316 is in the middle of a unit. The first card had
+  352–383 as `0xFF` but for sector 355 (`docs/boards/poco-c40-journal.md` on
+  `fast-test` at a5ae51184).
+- In the last two units the one sector that is not `0xFF` is one that was
+  written on its own late: 342 by the delivery's last clusters, 316 by the
+  mark. So a small write seems to cost what lies beside it in the same
+  16 KiB. Nothing found in `vfs_server` or `sunxi_mmc` writes `0xFF` over a
+  unit or sends an erase.
+- The garbage at 65–89 is not explained: of those sectors only 89 was to be
+  written. Neither are the older successors and chain ends, which MOB found
+  in 17 sectors of the second FAT from 508 to 545.
+
+**For the store,** if a small write costs its neighbours: its records are
+33 sectors at most and are not aligned to 32, so a new record can cost the
+acknowledged one beside it, the kind of `CORRUPT=5 DAMAGED=9` above. A wrong
+read alone does not harm it: every block is checked against its CID, and
+nothing is read, changed and written back.
+
+**What would decide it,** on a disposable card of the same model:
+
+1. Fill a range of 16 KiB units with a pattern that names each sector,
+   flush, and read it back.
+2. Write one sector into each unit, flush, and read all of it back at once,
+   then again and again: a read that differs from the one before it is
+   the fault above.
+3. Read it back again after a warm restart, after a controlled power-off,
+   and after the power is cut right after the flush, each on units of
+   its own.
+
+With 100005-DRV-0162 in the build, its log says whether the card reports
+any of it. The same run in a PC's card reader tells the card from the
+phone's host.

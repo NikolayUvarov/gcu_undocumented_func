@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Cross symbol-listing wrapper (`nm`) for `x86_64-unknown-mind` / `aarch64-unknown-mind` (650-DEV-0006).
+set -euo pipefail
+
+ARCH="${MIND_ARCH:-x86_64}"
+if [[ "${1:-}" == "--arch" ]]; then
+    ARCH="$2"
+    shift 2
+elif [[ "${1:-}" == --arch=* ]]; then
+    ARCH="${1#--arch=}"
+    shift
+elif [[ "${1:-}" == --target=aarch64* ]]; then
+    ARCH="aarch64"
+    shift
+elif [[ "${1:-}" == --target=x86_64* ]]; then
+    ARCH="x86_64"
+    shift
+fi
+
+if command -v llvm-nm >/dev/null 2>&1; then
+    exec llvm-nm "$@"
+elif [[ "${ARCH}" == "aarch64" ]] && command -v aarch64-linux-gnu-nm >/dev/null 2>&1; then
+    exec aarch64-linux-gnu-nm "$@"
+elif command -v nm >/dev/null 2>&1; then
+    exec nm "$@"
+else
+    echo "mind-nm: no nm found on host" >&2
+    exit 1
+fi

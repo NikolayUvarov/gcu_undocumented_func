@@ -1,6 +1,6 @@
 # 100005-MOB-0079 — Find when the POCO C40 boot volume loses its FAT16 chains
 
-**Type:** hardware investigation · **Owner:** MOB · **Priority:** P1 · **Status:** reproduced once, recovered on the bench (2026-12-17) · **Blocked by:** second-card comparison and [DRV review](requests-DRV.md#poco-c40-boot-volume-after-staging) · **Roadmap:** H / 100005 · **Constitution:** MC-12.1, MC-12.2, MC-12.3
+**Type:** hardware investigation · **Owner:** MOB · **Priority:** P1 · **Status:** CMD25 timeout isolated, physical cause open (2026-12-30) · **Blocked by:** second-card comparison and [DRV](100005-DRV-0176-a-card-that-holds-a-write-for-seconds.md) and [UPD](requests-UPD.md#poco-write-retry-interval-and-vfs-quiet-time-mob-2026-12-30) review · **Roadmap:** H / 100005 · **Constitution:** MC-12.1, MC-12.2, MC-12.3
 
 ## Problem
 
@@ -79,6 +79,25 @@ a second card nor the step responsible for the earlier damage was tested.
 B30 to A31, A31 to B32 and B32 to A33 updates. Each returned the next
 boot record in a fresh ring. No physical FAT comparison or cold power
 cycle was done in those trials. The divergence investigation stays open.
+
+## Fault isolation on the host, 2026-12-26
+
+A142 reported an I/O error opening `journal.new`. In the
+[host check](../docs/boards/poco-c40-journal.md), a successful rewrite
+retained 63 acknowledged results and added one pending result. After each
+of five injected failures, a fresh mount recovered all 64 previous records
+and acknowledgements. Only a failed second dirty mark left the FATs
+different, by one bit. This leaves the earlier 22,918 differences
+unexplained. The second card and cold restart checks are still open.
+
+## Boot 206 on A152, 2026-12-30
+
+[Reader and controller evidence](../docs/boards/poco-c40-cmd25.md).
+A complete B154 bundle arrived over Wi-Fi. A CMD25 timeout interrupted
+file installation. Both FATs remained valid. The reader completed
+the inactive slot with the confirmed fallback intact. Check the
+cold start and the next native update separately. This result does
+not explain the earlier unequal FATs.
 
 ## Related
 

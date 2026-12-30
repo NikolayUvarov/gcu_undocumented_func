@@ -1,0 +1,8 @@
+#ifndef _MIND_PORTS_BROTLI_PORT_H
+#define _MIND_PORTS_BROTLI_PORT_H
+
+#define BROTLI_COMMON_API
+#define BROTLI_DEC_API
+#define BROTLI_ENC_API
+
+#endif
