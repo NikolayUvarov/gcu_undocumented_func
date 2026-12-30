@@ -12837,7 +12837,7 @@ def write_odt_check(args):
         try:
             said = keys(b"write data/their.odt\n", "[WRITE] READY ")
             # The file asks for changes to be recorded: whose they are is asked.
-            assert "PARAGRAPH=1/21 AT=0/8 KIND=Title UNDO=0/0 COMMENTS=1 CHANGES=1 RECORDING PAPER=210x297 MARGINS=25.3,20.3,20.3,20.3 STYLES=10 FILE=data/their.odt DIALOG=FORM SAID=A change was recorded in it: Alt+G shows it. What you do is recorded as changes. Kept, not shown: headers and footers of pages" in said, said
+            assert "PARAGRAPH=1/22 AT=0/8 KIND=Title UNDO=0/0 COMMENTS=1 CHANGES=1 RECORDING PAPER=210x297 MARGINS=25.3,20.3,20.3,20.3 ENDS=20.3,12.5 STYLES=10 FILE=data/their.odt DIALOG=FORM SAID=A change was recorded in it: Alt+G shows it. What you do is recorded as changes" in said and "Kept, not shown" not in said, said
             keys(b"Eve\r", "SAID=Your changes and comments are Eve's from now on")
             time.sleep(.5)
             screen = screen_text(vm)
@@ -12845,7 +12845,7 @@ def write_odt_check(args):
             for words in ("write: their.odt", " sample", "The first part", "bold ones", "a link", "Is it?", "[section: Columns]", "The first in two columns.", "across two", "Said by somebody.", "The end, on page"):
                 assert any(canon(words) in line for line in screen), (words, screen)
             # A word at the end of the second paragraph, and one bold.
-            keys(down + down + b"\x1b[F" + b" Ours \x02too", "PARAGRAPH=3/21 ")
+            keys(down + down + b"\x1b[F" + b" Ours \x02too", "PARAGRAPH=3/22 ")
             assert "LOOK=bold " in status_line(vm, "LOOK=bold ")
             # Markdown has no place for all of it, which is said before the copy; the document stays in its own file.
             keys(b"\x1b[14;2~", "DIALOG=")
@@ -12854,8 +12854,8 @@ def write_odt_check(args):
             time.sleep(.3)
             screen = screen_text(vm)
             vm.serial(enter=False)
-            for words in ("copy.md has no place for:", "headers and footers of pages"): assert any(canon(words) in line for line in screen), (words, screen)
-            keys(b"\r", " RECORDING PAPER=210x297 MARGINS=25.3,20.3,20.3,20.3 STYLES=10 FILE=data/their.odt SAID=A copy in copy.md: ")
+            for words in ("copy.md has no place for:", "fields, which become their words"): assert any(canon(words) in line for line in screen), (words, screen)
+            keys(b"\r", " RECORDING PAPER=210x297 MARGINS=25.3,20.3,20.3,20.3 ENDS=20.3,12.5 STYLES=10 FILE=data/their.odt SAID=A copy in copy.md: ")
             assert "The document itself is in their.odt" in vm.log
             keys(f4, "FILE=data/their.odt SAID=Saved ")
             # A file that is long to read: stopped by Esc over the document, which stays. A fast machine may be done before.
@@ -12885,9 +12885,10 @@ def write_odt_check(args):
                     vm.send(f"fg {pid}\n", raw=True)
                     status_line(vm, "FOREGROUND PID=")
             keys(f3, "DIALOG=OPEN")
-            keys(b"large\r", f"[WRITE] OPENED {count + 1} PARAGRAPHS OF data/large.odt", timeout=120)
+            # Its head is counted too, after the text.
+            keys(b"large\r", f"[WRITE] OPENED {count + 2} PARAGRAPHS OF data/large.odt", timeout=120)
             began = time.monotonic()
-            keys(end + b"!", f"PARAGRAPH={count + 1}/{count + 1} ")
+            keys(end + b"!", f"PARAGRAPH={count + 1}/{count + 2} ")
             keys(f4, "[WRITE] SAVED ", timeout=120)
             saved = time.monotonic() - began
             left(f10)
@@ -13187,10 +13188,10 @@ def write_paper_check(args):
         try:
             keys(b"write data/a.docx\n", "MARGINS=25.3,20.3,20.3,20.3 ENDS=20.3,0 STYLES=10 FILE=data/a.docx", timeout=40)
             keys(b"Eve\r", "SAID=Your changes and comments are Eve's from now on")
-            for name, ends in (("a.docx", "ENDS=20.3,0 "), ("a.odt", "")):
+            for name, ends in (("a.docx", "ENDS=20.3,0 "), ("a.odt", "ENDS=20.3,12.5 ")):
                 if name == "a.odt":
                     keys(b"\x1bOR", "DIALOG=OPEN")
-                    keys(b"a.odt\r", "MARGINS=25.3,20.3,20.3,20.3 STYLES=10 FILE=data/a.odt", timeout=40)
+                    keys(b"a.odt\r", "MARGINS=25.3,20.3,20.3,20.3 ENDS=20.3,12.5 STYLES=10 FILE=data/a.odt", timeout=40)
                 # The next size, A5, on its side, and one number for all margins; first one that leaves no room for text.
                 keys(paper, "DIALOG=FORM")
                 vm.send_bytes(b"\x1b[C" + down + b" " + down * 2 + over + b"70\r")
@@ -13247,9 +13248,9 @@ def write_paper_check(args):
                 away = lambda text: re.sub(r"<w:pg(Sz|Mar)[^>]*>", "", text[text.index("<w:body>"):])
             else:
                 layout = re.search(r"<style:page-layout-properties[^>]*>", new)[0]
-                # Its width is what the height of an A5 sheet is, and stays; its header is in the margin above.
-                assert all(f' {word}"' in layout for word in ('fo:page-width="8.2701in', 'fo:page-height="148mm', 'style:print-orientation="landscape', 'fo:margin-top="10.5mm', 'fo:margin-bottom="15.5mm', 'fo:margin-left="15.5mm')), layout
-                away = lambda text: re.sub(r"<style:page-layout-properties[^>]*>", "", text)
+                # Its width is what the height of an A5 sheet is, and stays; its header stays as far from the edge, and the text begins below it.
+                assert all(f' {word}"' in layout for word in ('fo:page-width="8.2701in', 'fo:page-height="148mm', 'style:print-orientation="landscape', 'fo:margin-top="20.3mm', 'fo:margin-bottom="15.5mm', 'fo:margin-left="15.5mm')), layout
+                away = lambda text: re.sub(r"<style:(page-layout|header-footer)-properties[^>]*>", "", text)
                 assert len({(text := file.read("content.xml"))[text.index(b"<office:body>"):] for file in (before, after)}) == 1, "the text itself"
             assert away(old) == away(new), "the rest of the file"
     print("PASS: write's documents have their own paper: that of a .docx and an .odt file changed with the rest as it was, a size of its own in a Markdown text, on the screen's pages and in a PDF file")
@@ -13856,6 +13857,99 @@ def write_ends_check(args):
         file = subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", "::/data/a.md"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
         assert file == text + b"\n[^page-foot]: {align=center}\n    Page [#]{.page-number} of [#]{.page-count}\n\n[^first-page-head]: Report\n\n[^first-page-foot]:\n\n[^page-head]: All\n", file
     print("PASS: heads and feet of pages in write: a foot with the page's number and how many there are, a first page with a head of its own and no foot, a press leads into a head and Down out of it; each page has its own on the screen, the file has them by their names and is the same when it is opened again, and a PDF has them with their numbers", flush=True)
+
+
+def write_odt_ends_check(args):
+    """258-APP-0364: heads and feet of the pages of an OpenDocument text in `write`: a first page of a kind of its own, a foot with the
+    page's number at the right are read, and the text begins below their room; a word is typed into the head, and the saved
+    file has it in styles.xml while all else there is as it was. A new text saved as such a file has its head where it was, and
+    no page shows a number that is not in the file."""
+    if not raw_tools():
+        print("SKIP: write's check of heads and feet in OpenDocument texts needs mkfs.fat and mtools", flush=True)
+        return
+    theirs = zipfile.ZipFile(ROOT / "tests/data/write/libreoffice.odt")
+    line = lambda words: f'<text:p text:style-name="Mend">{words}</text:p>'
+    layout = '<style:page-layout style:name="Mthree"><style:page-layout-properties fo:page-width="148mm" fo:page-height="90mm" style:num-format="1" fo:margin="10mm" fo:margin-left="20mm" fo:margin-right="20mm"/><style:header-style><style:header-footer-properties fo:min-height="10mm" fo:margin-bottom="2mm"/></style:header-style><style:footer-style><style:header-footer-properties fo:min-height="10mm" fo:margin-top="2mm"/></style:footer-style></style:page-layout>'
+    style = '<style:style style:name="Mend" style:family="paragraph" style:parent-style-name="Standard"><style:paragraph-properties><style:tab-stops><style:tab-stop style:position="108mm" style:type="right"/></style:tab-stops></style:paragraph-properties></style:style>'
+    masters = f'<style:master-page style:name="Front" style:page-layout-name="Mthree" style:next-style-name="Standard"><style:header>{line("Of the first")}</style:header></style:master-page><style:master-page style:name="Standard" style:page-layout-name="Mthree"><style:header>{line("Of all pages")}</style:header><style:footer>{line("Foot<text:tab/><text:page-number text:select-page=" + chr(34) + "current" + chr(34) + ">9</text:page-number>")}</style:footer></style:master-page>'
+    own = '<style:style style:name="Mfront" style:family="paragraph" style:parent-style-name="Standard" style:master-page-name="Front"/><style:style style:name="Mpage" style:family="paragraph" style:parent-style-name="Standard"><style:paragraph-properties fo:break-before="page"/></style:style>'
+    body = '<text:p text:style-name="Mfront">One</text:p><text:p text:style-name="Mpage">Two</text:p><text:p text:style-name="Mpage">Three</text:p>'
+    packed = io.BytesIO()
+    with zipfile.ZipFile(packed, "w", zipfile.ZIP_DEFLATED) as out:
+        for name in theirs.namelist():
+            data = theirs.read(name).decode() if name in ("content.xml", "styles.xml") else theirs.read(name)
+            if name == "content.xml": data = re.sub(r"(<office:text[^>]*>).*(</office:text>)", lambda at: at[1] + body + at[2], data, flags=re.S).replace("</office:automatic-styles>", own + "</office:automatic-styles>")
+            if name == "styles.xml": data = re.sub(r"(<office:master-styles>).*(</office:master-styles>)", lambda at: at[1] + masters + at[2], data, flags=re.S).replace("</office:automatic-styles>", layout + style + "</office:automatic-styles>")
+            out.writestr(theirs.getinfo(name), data)
+    before = zipfile.ZipFile(packed)
+    with tempfile.TemporaryDirectory(prefix="smoke-write-odt-ends-", dir=ROOT / IMAGE) as temp:
+        text = b"---\nwrite: 2 paper=148x90 margins=20 ends=10\n---\n\nOne\n\n{page-break}\nTwo\n\n[^page-head]: Ours\n"
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/their.odt": packed.getvalue(), "data/new.md": text})
+        down, right, menu = b"\x1b[B", b"\x1b[C", b"\x1b[20~"
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        seen = Painted(vm)
+        mm = lambda n: n / 25.4 * 96
+        left, tops = (1272 - mm(148)) / 2, [32 + 10 + nth * (mm(90) + 12) for nth in range(2)]
+        def ink(page, first, last):
+            # Where on the sheet something is drawn between two heights of a page, across, in millimetres.
+            top = round(tops[page] + mm(first))
+            part = seen.rows(round(left + 4), top, round(mm(148)) - 8, round(tops[page] + mm(last)) - top)
+            all = [(at + 4) / mm(1) for at in range(len(part[0]) // 3) if any(row[at * 3] < 128 for row in part)]
+            return (min(all), max(all)) if all else None
+        def quits():
+            vm.send_bytes(b"\x1b[21~")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+            time.sleep(.1); vm.collect(); vm.output = ""
+        try:
+            seen.asked(b"write data/their.odt\n", "[WRITE] READY ")
+            seen.asked(b"\x10", "VIEW=PAGES ZOOM=100 PAGE=1/3")
+            time.sleep(.5)
+            heads = ink(0, 10, 16), ink(1, 10, 16)
+            feet = ink(0, 71, 80), ink(1, 71, 80)
+            vm.keep("write-odt-ends", vm.screenshot())
+            assert all(head and 19 < head[0] < 21.5 and 36 < head[1] < 50 for head in heads) and feet[0] is None, (heads, feet)
+            # The foot's words at the left, its number at the right of the text's room; the text below the room of the heads.
+            assert feet[1] and 19 < feet[1][0] < 21.5 and 126 < feet[1][1] < 129, feet
+            assert ink(1, 16.5, 19.5) is None and ink(1, 20, 26), "where the text begins"
+            # A word in the head of the first page.
+            since = len(vm.log)
+            seen.click(round(left + mm(21)), round(tops[0] + mm(13)))
+            vm.logged("in the head of the first page", since, timeout=20)
+            seen.asked(b"\x1b[HNew: ", "AT=5/17 KIND=Text, stops 108 right, in the head of the first page")
+            seen.asked(b"\x1bOS", "FILE=data/their.odt SAID=Saved ")
+            quits()
+            seen.asked(b"write data/their.odt\n", "[WRITE] READY ")
+            time.sleep(.5)
+            again = ink(0, 10, 16), ink(1, 10, 16)
+            assert again[0] and again[0][1] > heads[0][1] + 5 and abs(again[1][1] - heads[1][1]) < 1, (again, heads)
+            quits()
+            # A new one: its pages show their numbers by themselves as long as it is a text of ours, and as such a file none.
+            seen.asked(b"write data/new.md\n", "[WRITE] READY ")
+            time.sleep(.5)
+            number, head = ink(0, 72, 82), ink(0, 10, 16)
+            assert number and 70 < number[0] and number[1] < 78 and head, (number, head)
+            seen.asked(b"\x1b[14;2~", "DIALOG=SAVEAS")
+            seen.asked(b"\x7f" * 40 + b"new.odt\r", "FILE=data/new.odt SAID=Saved ")
+            time.sleep(.5)
+            assert ink(0, 72, 82) is None and ink(0, 10, 16) == head, "the pages of such a file have what is in it"
+            seen.asked(menu + right * 2 + down * 10 + b"\r", "KIND=Text, middle, in the foot of the pages")
+            seen.asked(b"\x1bOS", "SAID=Saved ")
+            time.sleep(.5)
+            assert ink(0, 72, 80) and ink(1, 72, 80), "a number that was put in"
+            quits()
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-odt-ends.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        def saved(name): return zipfile.ZipFile(io.BytesIO(subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout))
+        after = saved("their.odt")
+        assert after.read("content.xml") == before.read("content.xml"), "the text was not changed"
+        styles = after.read("styles.xml")
+        assert b"New: Of the first" in styles and styles.replace(b"New: ", b"") == before.read("styles.xml"), styles[-1500:]
+        ours = saved("new.odt").read("styles.xml").decode()
+        assert ours.count("Ours</text:p></style:header>") == 1 and 'text:select-page="current"' in ours[ours.index("<style:footer>"):], ours[-1500:]
+        assert 'fo:margin-top="10mm"' in ours and ours.count('fo:min-height="10mm"') == 2, ours[-3000:]
+    print("PASS: write shows, changes and makes the heads and feet of OpenDocument texts", flush=True)
 
 
 def write_docx_ends_check(args):
@@ -37396,6 +37490,7 @@ def main():
             write_stops_check(args)
             write_ends_check(args)
             write_docx_ends_check(args)
+            write_odt_ends_check(args)
             write_pdf_check(args)
             write_desk_check(args)
             write_spelling_check(args)

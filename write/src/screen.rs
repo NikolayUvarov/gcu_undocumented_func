@@ -887,7 +887,9 @@ impl Screen {
         self.say(true, format!("Saved {bytes} bytes{said}{beside}{}", if own { ", with write's own signs for what Markdown has none for" } else { "" }));
         self.editor.document.source.own |= own;
         self.editor.document.source.page = false;
-        self.editor.document.source.dressed = format == Format::Docx;
+        let source = &mut self.editor.document.source;
+        source.dressed = matches!(format, Format::Docx | Format::Odt);
+        if format != Format::Odt { source.apart = [0; 2]; }
         self.go_on(then)
     }
 

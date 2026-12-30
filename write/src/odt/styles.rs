@@ -74,6 +74,8 @@ pub fn inches(text: &str) -> f32 { length(text) / match text.trim().trim_start_m
 fn length(text: &str) -> f32 { let text = text.trim(); text[..text.find(|c: char| !matches!(c, '0'..='9' | '.' | '-' | '+')).unwrap_or(text.len())].parse().unwrap_or(0.0) }
 
 impl Styles {
+    /// The styles without names of their own in the text that is held of a file: those of its content, and those of heads and feet.
+    pub fn held(&mut self, text: &str) { let parts = super::ends::parts(text); self.read(&text[parts.main], true); self.read(&text[parts.own], true); }
     /// The styles in a document of the package; `auto`: the ones without names of their own.
     pub fn read(&mut self, xml: &str, auto: bool) {
         let mut reader = Reader::new(xml.as_bytes());

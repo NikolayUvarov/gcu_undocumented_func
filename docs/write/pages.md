@@ -35,7 +35,7 @@ How the program is used is in [docs/tools](../tools/README.md), section 4.23. Ho
   - In a line whose both sides are even only the spaces after its last tab grow, so what stands at a stop stays there.
 - **Heads and feet of the pages** (258-APP-0362) stand in the margins above and below the text of each page, and are written in there. In the menu Insert:
   - "Head of the pages" and "Foot of the pages" lead to the one that the cursor's page has, and make it if there is none. A new foot has the page's number in it, as long as no
-    head has it: without a foot each page shows its number anyway. In a `.docx` file it does not: such a file shows what is in it and no more (258-APP-0363, [docx.md](docx.md), section 2).
+    head has it: without a foot each page shows its number anyway. In a `.docx` or `.odt` file it does not: such a file shows what is in it and no more (258-APP-0363, [docx.md](docx.md), section 2; 258-APP-0364, [odt.md](odt.md), section 2).
   - "The page's number" and "How many pages there are" put these where the cursor is in a head or a foot. From the text they go to the end of the foot. In the text itself such a
     number may stand as well, if its file or a copy brings it.
   - "Heads and feet: which pages, where" gives the first page and the even ones their own, or takes them away, and says how far they stand from the paper's edges. The first page's are

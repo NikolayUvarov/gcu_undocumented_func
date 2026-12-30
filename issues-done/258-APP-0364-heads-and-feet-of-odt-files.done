@@ -1,0 +1,61 @@
+# 258-APP-0364 — Heads and feet of `.odt` files in `write` — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2026-12-30) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-4.1, MC-11.5, MC-12.1, MC-12.3
+
+Part of [258](../issues/258-wysiwyg-document-editor.md). [258-APP-0363](258-APP-0363-heads-and-feet-of-docx-files.done) did this for Word's files; this part is about those of OpenDocument.
+
+## Problem
+
+An `.odt` file has the heads and feet of its pages in its page styles (`style:master-page` in `styles.xml`). `write` keeps them as they are, says that there are some, and shows none. Of 362 real files 46 have words in them. A document made here loses its own when it is saved as `.odt`.
+
+## Plan
+
+- **Read:** `style:header`, `style:footer`, and those of the first page and of even pages (`-first`, `-left`), of the page style that the document's paper comes from; the page style that the first page has, if it goes over to that one (`style:next-style-name`); `text:page-number` and `text:page-count`; the room between them and the text, and how far they stand from the paper's edge. What other page styles have beside is told.
+- **Shown** on the pages and in a PDF as those of any document. An `.odt` file shows no number that is not in it either.
+- **Written:** what was changed goes into `styles.xml`, whose other parts keep their bytes; one that was made gets its place in the page style and a room of its own; its automatic styles stand in `styles.xml` and not in `content.xml`.
+
+## Acceptance criteria
+
+- Real files: what `write` shows in the margins is what LibreOffice shows there, on the first three pages, or the difference is explained.
+- Real files opened and saved without a change are the same; a word put into a head is there again and nothing else is another.
+- Random documents with heads and feet go through an `.odt` file and come back, and the files are valid by OpenDocument's schema.
+- QEMU: a file of LibreOffice's kind with a head and a numbered foot opened, its head changed, saved, and opened again.
+
+## Resolution
+
+**For the user:** the heads and feet of an `.odt` file are on its pages in `write` and in a PDF made of it, with their numbers, and are changed as those of any document. The text begins as far down as LibreOffice has it. A document made in `write` keeps its heads and feet as `.odt`. [docs/tools/README.md](../docs/tools/README.md), section 4.23.
+
+**In the program:**
+
+- `write/src/odt/ends.rs` (new): which heads and feet the kinds of pages in `styles.xml` have, which of them are shown, and what these kinds are to say after a change. A first page of a kind of its own and pages that take turns are the first page and even pages of the document.
+- `write/src/odt/layouts.rs`: the room of a head, which is a part of the margin of a page in `write` and stands within the text's area in the file. A new head gets a room in which the text in LibreOffice begins where it does here.
+- `write/src/odt/reading.rs`, `writing.rs`, `styles.rs`: heads and feet are read block by block with their bytes and written the same way, with automatic styles of `styles.xml`. Names that both parts of the file have are kept apart by a sign in memory, which never gets into a file.
+- **An `.odt` file shows no number that is not in it,** as a `.docx` file does not.
+- **What is not shown is told** when the file is opened: heads and feet of other kinds of pages, other numbers and digits.
+- **A part of the file where nothing was changed keeps its bytes,** also if it has other names for the spaces of names. Before, 13 files of docutils got the usual ones in `styles.xml` with every save.
+
+What was learned about the files, LibreOffice and the schema is in [knowledge/58](../knowledge/58-opendocument-texts-changed-in-place.md); how they are read and written in [docs/write/odt.md](../docs/write/odt.md), section 2.
+
+**Tested here** (2026-12-30, x86-64):
+
+- **`tests/write_odt_ends.rs`** (new, in `write_odt_host`), 13 tests. All nine host tests of `write` pass, 277 in all.
+- **Random documents** with heads, feet and numbers through `.odt` and back: 19 999 of 20 000 (the other one is under "Known limits"); 15 000 changes of heads and feet in such files, 20 000 documents with comments, 15 000 changes of texts.
+- **Real files:** 360 of the 361 that can be read have the same bytes in `content.xml` and `styles.xml` if nothing was changed; the other one is a template without a paragraph, and gets one. A word more in a paragraph of each part of the text, those of heads and feet too, was saved without a loss in 1085 of 1086 cases; in the other one the block beside it got the usual names of its marks (docutils 009). All 362 written anew as a whole lose nothing.
+- **By the schema of OpenDocument 1.3:** 49 real files with heads that were changed have no error that they did not have before. Of 1500 random documents 62 are not valid, 61 of them written the same way by the program before this change: a recorded change ends between the paragraphs of an item. 101 have what LibreOffice writes for something put in and taken out again.
+- **Beside LibreOffice 24.2.7,** the first three pages of 41 files with words in heads and feet: 266 of 273 words stand within 6 points of its height, and before this none did. The other 7 are a date and words of pages that end elsewhere. The text begins within 30 points in 35 of 37 files (26 before). It opened the changed files and small ones with every mixture of heads for the first page and even pages, and showed what was meant.
+- **The PDF files** of 285 of 362 files are the same byte for byte as before; of the other 77, 49 have heads or feet, and 28 are without the number that `write` put below by itself.
+- **QEMU** (TCG, 4 CPUs): `write_odt_ends_check` (new, in the `edit` suite) and the other twenty checks of `write` pass. `write_paper_check` ran out of time while two machines ran beside each other, and passed alone. They ran before two last fixes (the names of recorded changes in a head that is said twice, and parts that keep their bytes), and were not repeated at this commit.
+- **Built** for x86-64 and AArch64, 0 warnings.
+
+**Not run** with this commit: the whole suites and the group "host tests"; AArch64 in QEMU; a real machine. Our files were not opened in Word or OpenOffice.
+
+**Known limits:**
+
+- Heads and feet of other kinds of pages than the two that are shown are only told. A first page that does not begin with 1, and other digits, stay in the file and are not shown.
+- Text boxes and other frames in heads are things that stay; lines and grounds of a head are not shown.
+- `write` leaves out the room above a paragraph at a page's top. So a text that begins with a title stands higher than in LibreOffice (11.9 points in 12 files).
+- A list without room between its items, whose items' ends were taken out as a recorded change, gets 8 points of room below its last paragraph when it is read again, in the text as in a head (seed 2273 of the random documents). It was so before.
+
+## Related
+
+- [docs/write/odt.md](../docs/write/odt.md), [docs/write/pages.md](../docs/write/pages.md), [knowledge/58](../knowledge/58-opendocument-texts-changed-in-place.md)

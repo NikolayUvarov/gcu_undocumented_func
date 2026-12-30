@@ -84,9 +84,45 @@ Measured on the 362 sample files and with LibreOffice 24.2.7, whose PDF files we
 - **Two kinds of pages may share a layout,** and only one of them have a footer (docutils writes so). So the same margins leave another room for the text on each.
 - **Sizes and margins met:** A4 as 20.999 × 29.699 cm in 177 files, Letter in 113, A4 as 21 × 29.7 cm in 46. Margins of 2 cm on all sides in 310. 32 files have a header, 38 a footer, one has columns.
 - **A header takes room within the margins.** With a margin of 20 mm above, the text begins at 20.2 mm without a header; at 30.0 mm with one of a line of 12 points and `fo:min-height="0cm"`, `fo:margin-bottom="0.499cm"` (the line is 4.9 mm high); at 34.9 mm with two lines; at 25.2 mm if the header says neither.
-- **`fo:min-height` includes the space beside the text:** with 3 cm and 0.499 cm it begins at 50.2 mm, 30 mm below the margin. `svg:height` does the same.
+- **`fo:min-height` includes the space beside the text:** with 3 cm and 0.499 cm it begins at 50.2 mm, 30 mm below the margin. `svg:height` does the same for a line, but is a fixed height (next section).
 - **`fo:margin` beside `fo:margin-left`:** of `fo:margin="30mm" fo:margin-left="10mm"` LibreOffice takes 30 mm at the left, and nothing of it above.
 - **Checked:** the size that `write` reads is that of LibreOffice's pages for all 31 papers that the files have (one file gave no PDF). 181 files whose paper `write` changed to 200 × 260 mm have such pages in 178 of LibreOffice's PDF files; two have a page of another kind besides, and one gives none.
+
+## Heads and feet of pages
+
+Measured with LibreOffice 24.2.7 on 35 small files and on 362 sample files, whose PDF files were read by `pdftotext -bbox` (2026-12-29 and 30, [258-APP-0364](../issues-done/258-APP-0364-heads-and-feet-of-odt-files.done)). The small ones have margins of 20 mm and Liberation Serif at 12 points, a line of which is 4.87 mm high.
+
+**How high their room is:**
+
+- **It is the greater of `fo:min-height` and the words with the space beside them.** At least 20 mm and a space of 5: the text begins at 40 mm. At least 0 and a space of 5, one line: 30.0. At least 10 and a space of 5, five lines: 49.5. Without `style:header-style` the space is 0: 25.2.
+- **`svg:height` is a fixed height.** Words that need more are cut off, and do not move the text.
+- **With `style:dynamic-spacing="true"` it is the greater of `fo:min-height` and the words alone:** they take the space first. At least 20 mm with a space of 19, one line: the text begins at 40.2 mm; five lines: 44.5. Without that word one line needs 44.0 there.
+- **The words of a foot begin at the top of its room,** right below the space. So `fo:min-height` as high as the room is to be, a space 1 mm less than that, and dynamic spacing put both the text and the words of a head and of a foot where a program wants them.
+
+**On which pages they are shown:**
+
+- **`style:header-first` and `loext:header-first` are both read,** in files of version 1.2 and of 1.3. The order in a `style:master-page` is that of the schema of 1.3: `header`, `header-left`, `header-first`, `footer`, `footer-left`, `footer-first`. `-left` means even pages.
+- **A head of the first page without a foot of the first page takes the foot of all pages from it,** if the file has them as `header`, `header-first`, `footer`. In the order `header`, `footer`, `header-first` it stays. A foot of the first page alone leaves the head. With both there is no doubt.
+- **`-first` and `-left` without the one of all pages show nothing.** An empty one of all pages is enough.
+- **`style:display="false"` is ignored.**
+- **One without a paragraph** (`<style:header/>`) spoils what comes after it in the kind of page. An empty one needs a `<text:p/>`.
+- **A first page of a kind of its own** (`style:next-style-name`) has the head and the foot of that kind, and its `-first` if it has one. Two kinds that name each other take turns, page by page.
+
+**Names twice:** a file whose first page has the foot of all pages said once more, with a recorded change in it, needs other names for that change (`xml:id`, `text:id`, `text:change-id`). With names of their own LibreOffice reads two changes in each of the two. The schema refuses the same `text:id` without an `xml:id`.
+
+**Met in 362 files:**
+
+- **53 have words or fields in heads or feet.** None has one of the first page or of even pages. In 6 a kind of page names another one after it. 15 begin with another page number than 1.
+- **What is in them:** 48 page numbers, 19 counts of pages, tabs, dates, 9 pictures, 4 lists, 4 comments, 3 links and one text box. 8 heads have a `text:tracked-changes` of their own, 9 a `text:user-field-decls`.
+- **Layouts** mostly say `fo:min-height="0cm"` and a space of 0.499 cm.
+- **Checked beside LibreOffice:** in 41 files with words there, on the first three pages, 266 of 273 words stand within 6 points of the height they have in its PDF files; the other 7, in four files, are a date that LibreOffice writes anew and words of pages that end elsewhere. The text begins within 3 points of the same height in 22 of 37 files, and within 30 in 35. A title's room above, which `write` leaves out at a page's top, makes most of the difference (11.9 points in 12 files).
+
+**The schema of OpenDocument 1.3 in libxml2** (2.x, through lxml 6.1.3; the file [OpenDocument-v1.3-schema.rng](https://docs.oasis-open.org/office/OpenDocument/v1.3/os/schemas/), 2021-04-27):
+
+- What is foreign to the format (`loext:` and other names) has to be taken out before, and `office:version` set to `1.3`, or no file of LibreOffice is valid.
+- It says of `text:page-count` in a `text:span` that it is not expected there, though the schema has it (`paragraph-content`) and it accepts it in a `text:p`. That is an error of the validator: names in a `choice` are lost there. Taking it for a `text:page-number` helps.
+- **Two things that LibreOffice writes are not valid:** what was put in and then taken out, as `text:insertion` after `text:deletion` in one `text:changed-region`, and a `text:change-end` between the paragraphs of an item. `write` writes both in the same way, as LibreOffice reads them so.
+- Of 1500 random documents 62 have the second (61 of them before heads and feet were written, too), and 1438 are valid but for the first, which 101 have. 49 real files whose text was changed have no error that they did not have before.
 
 ## Room between paragraphs and the height of lines
 

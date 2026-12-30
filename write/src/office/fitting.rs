@@ -87,8 +87,6 @@ pub fn fitted(document: &Document, to: Format) -> Fitted { fitted_beside(documen
 pub fn fitted_beside(document: &Document, to: Format, taken: &BTreeSet<String>, names: &BTreeMap<Id, String>, more: &dyn Fn(&mut Document)) -> Fitted {
     let ours = document.source.format == to;
     let mut told = Tells { to, ours, names: Some(names), ..Tells::default() };
-    let bodied = if to == Format::Docx { None } else { crate::ends::without(document, &mut told.left) };
-    let document = bodied.as_ref().unwrap_or(document);
     let mut other = Document { paragraphs: document.paragraphs.clone(), things: document.things.clone(), last: document.last, containers: document.containers.clone(), originals: document.originals.clone(), comments: document.comments.clone(), recording: document.recording, paper: document.paper, styles: document.styles, ..Document::default() };
     more(&mut other);
     if !ours {
@@ -153,7 +151,7 @@ pub fn fitted_beside(document: &Document, to: Format, taken: &BTreeSet<String>, 
     mended(&mut paragraphs, &mut other.last, &mut other.containers);
     if to == Format::Docx { settled(&other.styles, &mut paragraphs, &[], &|all, depth, apart| spaced(all, depth, apart)); }
     other.paragraphs = paragraphs;
-    if to == Format::Odt { for range in core::iter::once(0..count).chain(stretches.values().cloned()) { crate::odt::changes::fits(&mut other, range, &kept, &mut told.left); } crate::odt::changes::settle(&mut other); }
+    if to == Format::Odt { for range in core::iter::once(0..count).chain(stretches.values().cloned()).chain(ends.iter().cloned()) { crate::odt::changes::fits(&mut other, range, &kept, &mut told.left); } crate::odt::changes::settle(&mut other); }
     Fitted { document: other, told: said, to, left: told.left, intact, body: count, notes: stretches, ends, widths: told.widths }
 }
 
@@ -422,7 +420,7 @@ fn rich(document: &mut Document, from: &Rich, told: &mut Tells) -> Rich {
                     Some(Thing::Kept(kept)) if docx && unlooked(kept) => look = Look { object: look.object, link: look.link, face: look.face, change: look.change, ..Look::default() },
                     Some(Thing::Note(_)) if docx => look.marks &= !RAISED,
                     Some(Thing::Note(_) | Thing::Kept(_)) => {}
-                    Some(Thing::Count(_)) if docx => {}
+                    Some(Thing::Count(_)) => {}
                     Some(_) => { look.object = 0; c = '\u{FFFD}'; }
                 }
             }

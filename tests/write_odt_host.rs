@@ -94,6 +94,8 @@ mod office;
 mod packed;
 #[path = "write_random.rs"]
 mod random;
+#[path = "write_odt_ends.rs"]
+mod ended;
 #[path = "../write/src/settled.rs"]
 mod settled;
 #[path = "../write/src/tables.rs"]
@@ -140,7 +142,7 @@ fn a_file_of_libreoffice_is_read() {
     let document = opened(&bytes).unwrap();
     let kept = |what: &str, words: &str| document.things.iter().any(|thing| matches!(thing, Thing::Kept(kept) if kept.what == what && kept.words == words));
     assert!(kept("place", "") && !kept("change", "") && kept("frame", "In a frame") && kept("section", "Columns") && kept("field", "1/2/26"));
-    assert_eq!(document.source.beside, [("headers and footers of pages".to_string(), 1)]);
+    assert!(document.source.beside.is_empty() && document.source.dressed);
     assert!(document.source.fragile.is_empty());
     // What only such files have is left out, for the rest to be looked at.
     assert_eq!(talks(&document), ["\"\u{fffc}\" [A 2026-01-02T03:04:05 \"Is it?\"]"]);
@@ -161,8 +163,9 @@ fn a_file_of_libreoffice_is_read() {
         "Heading(1) Own page true [] \"The second part\"",
         "Body Own page false [quote 7] \"Said by somebody.\"",
         "Code Own page false [] \"fn main() {\\n    x;\\n}\"",
-        "Body Own page false [] \"The end, on page 0.\"",
+        "Body Own page false [] \"The end, on page \" | \"\u{fffc}\" Count(Page) | \".\"",
         "Body Own page false [note 9] \"What it says.\"",
+        "Body Own line=100% tabs=85mm:center,170mm:right page false [page-head] \"The head of the page\"",
     ].map(String::from));
     assert_eq!(said(&plain, 2), "Body Own page false [] \"Words, \" | \"bold ones\" 1 | \", \" | \"small red ones\" ink [192, 0, 0] | \" and \" | \"a link\" Link { to: \"https://example.org/a\", title: \"\" } | \", a note\" | \"\u{fffc}\" Note(\"1\") | \", \" | \"words put in later\" +A | \" and a field: 1/2/26.\"");
     assert!(said(&plain, 3).starts_with("Body Centre left=12.7mm page false [] \"In the middle of the page"));
@@ -182,7 +185,7 @@ fn what_nobody_changed_stays_as_it_is() {
     let meta = part(&same.bytes, "meta.xml");
     assert!(meta.contains("<dc:date>2026-12-25T01:01:01</dc:date>") && meta.contains("<meta:generator>MIND Core write</meta:generator>") && meta.contains("<dc:title>A sample</dc:title>") && !meta.contains("statistic"), "{meta}");
     // A word more in one paragraph: the other ones, the comment in it and its styles are the same.
-    let old = document.source.text.clone();
+    let old = part(&bytes, "content.xml");
     let p = &mut document.paragraphs[3];
     p.rich.push(" More.", Look::default());
     p.origin = None;
@@ -249,6 +252,10 @@ fn files_of_other_programs() {
     other.paragraphs[0].rich.push("!", Look::default());
     let written = kept(&other).unwrap();
     assert_eq!(part(&written, "content.xml").replace("A sample!<", "A sample<"), part(&sample, "content.xml"));
+    // A part of the file where nothing was changed keeps these names.
+    assert_eq!(part(&written, "styles.xml"), styles);
+    let written = odt::write(&opened(&with(&sample, &[("content.xml", &content), ("styles.xml", &styles)])).unwrap(), None, NONE).unwrap();
+    assert_eq!(["content.xml", "styles.xml"].map(|name| part(&written.bytes, name)), [content, styles]);
     // And what is refused.
     let refused = |bytes: &[u8]| odt::read(bytes).err();
     assert_eq!(refused(b"PK\x03\x04 and no more"), Some("this is no whole .odt file"));
@@ -695,8 +702,6 @@ fn comments_of_dice_come_back() {
     let mut met = 0;
     for seed in 1..=rounds(1200) {
         let mut document = any(seed);
-        // Such a file is not given the heads and feet of pages yet.
-        if let Some(other) = ends::without(&document, &mut Vec::new()) { document = other; }
         // A comment stays in the text or in the note it begins in.
         comments::storied(&mut document, |_| false);
         let written = odt::write(&document, None, NONE).unwrap();
@@ -717,10 +722,11 @@ fn comments_of_dice_come_back() {
 fn kept(document: &Document) -> Result<Vec<u8>, String> {
     let fitted = odt::fitted(document);
     let written = odt::write(document, None, NONE).map_err(String::from)?;
-    let content = part(&written.bytes, "content.xml");
+    // The heads and feet of pages stand in the other part, and what is read has the usual names for the spaces of names.
+    let content = odt::read(&written.bytes)?.source.text.replace('\u{FDD0}', "");
     if let Some(nth) = written.lost { let wanted = fitted.wanted(); let other = odt::read(&written.bytes)?; return Err(format!("paragraph {nth} of {}/{}\n  WANT {}\n  GOT  {}", wanted.paragraphs.len(), other.paragraphs.len(), said(&wanted, nth), said(&other, nth))); }
     let twice = fitted.left.iter().any(|(what, _)| what.starts_with("second signs"));
-    for &block in fitted.intact.iter().filter(|_| !twice) { let bytes = &document.source.text[document.source.blocks[block].bytes.clone()]; if !content.contains(bytes) && !bytes.contains("\"Preformatted_20_Text\"") && !bytes.starts_with("<text:section") && !bytes.starts_with("<text:list") && !bytes.starts_with("</") { return Err(format!("block {block} is another one: {bytes}")); } }
+    for &block in fitted.intact.iter().filter(|_| !twice) { let bytes = &document.source.text[document.source.blocks[block].bytes.clone()].replace('\u{FDD0}', ""); if !content.contains(bytes.as_str()) && !bytes.contains("\"Preformatted_20_Text\"") && !bytes.starts_with("<text:section") && !bytes.starts_with("<text:list") && !bytes.starts_with("</") { return Err(format!("block {block} is another one: {bytes}")); } }
     Ok(written.bytes)
 }
 
@@ -760,7 +766,7 @@ fn files_are_left_as_they_were_and_written_anew() {
         for thing in &document.things { if let Thing::Kept(kept) = thing { let name = kept.file.split([' ', '>', '/']).next().unwrap_or(""); *kinds.entry(format!("{:?} {} {name}", kept.stands, kept.what)).or_default() += 1; } }
         for (_, what) in &document.source.fragile { *kinds.entry(format!("fragile: {what}")).or_default() += 1; }
         let same = odt::write(&document, None, NONE).unwrap();
-        if part(&same.bytes, "content.xml") != document.source.text || same.lost.is_some() || !same.left.is_empty() { println!("{path}: not left as it was, lost {:?} left {:?}", same.lost, same.left); }
+        if ["content.xml", "styles.xml"].iter().any(|name| part(&same.bytes, name) != part(&bytes, name)) || same.lost.is_some() || !same.left.is_empty() { println!("{path}: not left as it was, lost {:?} left {:?}", same.lost, same.left); }
         let mut anew = document.clone();
         for paragraph in &mut anew.paragraphs { paragraph.origin = None; }
         let written = odt::write(&anew, None, NONE).unwrap();

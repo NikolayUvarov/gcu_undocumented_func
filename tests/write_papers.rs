@@ -272,18 +272,25 @@ fn a_header_of_an_odt_file_takes_room() {
         // Where the text begins is where it was told to, header or not.
         turned(&mut s, 0, false, None, Some("50, 20, 60, 20"));
         let bytes = saves(&mut s);
-        assert!(part(&bytes, "styles.xml").contains(&format!("fo:margin-top=\"{}mm\" fo:margin-bottom=\"{}mm\"", crate::paper::millimetres(500 - room[0]), crate::paper::millimetres(600 - room[1]))), "{}", part(&bytes, "styles.xml"));
+        let named = part(&bytes, "styles.xml");
+        // What is there stays as far from the edge, and has all of the room up to the text.
+        let foot = if room[1] > 0 { files::read_named(&bytes, files::Named::of("a.odt")).unwrap().0.paper.ends[1] } else { 600 };
+        let [top, bottom] = [if room[0] > 0 { 100 } else { 500 }, foot].map(crate::paper::millimetres);
+        assert!(named.contains(&format!("fo:margin-top=\"{top}mm\" fo:margin-bottom=\"{bottom}mm\"")), "{named}");
+        assert_eq!((named.contains("<style:header-footer-properties fo:min-height=\"40mm\""), named.contains(&format!("fo:min-height=\"{}mm\"", crate::paper::millimetres(600 - foot)))), (room[0] > 0, room[1] > 0), "{named}");
         assert_eq!(files::read_named(&bytes, files::Named::of("a.odt")).unwrap().0.paper.margins, [500, 200, 600, 200]);
     }
-    // A margin in which the footer has no room is told.
+    // Where the margin has no room for the footer the text ends above it, there as on the pages here.
     turned(&mut s, 0, false, None, Some("50, 20, 10, 20"));
-    press(&mut s, f(4));
-    assert!(s.status().contains("DIALOG=LEFT") && draw(&mut s, 100, 40).0.join("\n").contains("a margin smaller than the header or the footer in it"), "{}", s.status());
+    let end = s.editor.document.paper.ends[1];
+    let paper = files::read_named(&saves(&mut s), files::Named::of("a.odt")).unwrap().0.paper;
+    // Its line, and what the file has between it and the text.
+    assert_eq!((paper.margins, paper.ends[1]), ([500, 200, end + 49 + 50, 200], end));
     // One word for all sides; and layouts that say nothing, or are not there.
     opens(&mut s, &odt(&layout("pm1", "fo:page-width=\"210mm\" fo:page-height=\"297mm\" fo:margin=\"3cm\" fo:margin-left=\"1cm\"", ""), &master("Standard", "pm1", "", ""), "", text), "ram:a.odt");
     assert_eq!(s.editor.document.paper.margins, [300, 300, 300, 100]);
     turned(&mut s, 0, false, None, Some("30, 30, 40, 10"));
-    assert!(part(&saves(&mut s), "styles.xml").contains("style:print-orientation=\"portrait\" fo:margin-top=\"30mm\" fo:margin-right=\"30mm\" fo:margin-bottom=\"40mm\"") || part(s.bytes(), "styles.xml").contains("fo:margin-left=\"10mm\""), "{}", part(s.bytes(), "styles.xml"));
+    assert!(part(&saves(&mut s), "styles.xml").contains("fo:margin-left=\"1cm\" style:print-orientation=\"portrait\" fo:margin-top=\"3cm\" fo:margin-right=\"3cm\" fo:margin-bottom=\"40mm\""), "{}", part(s.bytes(), "styles.xml"));
     assert_eq!(files::read_named(s.bytes(), files::Named::of("a.odt")).unwrap().0.paper.margins, [300, 300, 400, 100]);
     for (layouts, masters, has) in [(String::new(), String::new(), false), (layout("pm1", "", ""), master("Standard", "pm1", "", ""), true), (layout("pm1", sides, ""), master("Standard", "pm9", "", ""), false), (layout("pm1", sides, ""), [master("Standard", "pm1", " style:next-style-name=\"B\"", ""), master("B", "pm1", " style:next-style-name=\"C\"", ""), master("C", "pm1", " style:next-style-name=\"Standard\"", "")].concat(), true)] {
         opens(&mut s, &odt(&layouts, &masters, "", text), "ram:a.odt");
@@ -325,6 +332,17 @@ fn every_kind_of_file_has_it() {
     assert_eq!(web::read(&page.replace("MIND Core", "Other")).unwrap().paper, Paper::default());
 }
 
+/// The paper read of a file without what an .odt file says otherwise: no margin is smaller there than what stands in it, and nothing
+/// says how far from the edge a head stands that is not there.
+fn meant(read: Paper, paper: Paper, format: Format, document: &Document) -> Paper {
+    let (mut read, ends) = (read, ends::Ends::new(document));
+    for (nth, end) in paper.ends.into_iter().enumerate().filter(|_| format == Format::Odt) {
+        let there = ends::ENDS.iter().any(|one| usize::from(one.foot) == nth && ends.get(*one).is_some());
+        if !there { read.ends[nth] = end; } else if paper.margins[2 * nth] <= end && read.margins[2 * nth] > end { read.margins[2 * nth] = paper.margins[2 * nth]; }
+    }
+    read
+}
+
 /// Any document on any paper comes back on it from every kind of file.
 #[test]
 fn any_paper_goes_through_every_file() {
@@ -337,7 +355,7 @@ fn any_paper_goes_through_every_file() {
         for format in [Format::Odt, Format::Docx] {
             let written = files::written(&document, format, None, &|_, _| None).unwrap();
             let again = files::read_named(&written.bytes, files::Named::of(files::end(format))).unwrap().0;
-            assert_eq!(again.paper, paper, "seed {seed} {format:?}");
+            assert_eq!(meant(again.paper, paper, format, &document), paper, "seed {seed} {format:?}");
             // And from there on another one.
             let mut again = again;
             again.source.package = written.bytes.as_slice().into();
@@ -347,7 +365,7 @@ fn any_paper_goes_through_every_file() {
             editor.turned(next, &|kept| if docx && kept.what == "section" { crate::docx::section::papered(&kept.file, &paper, &next) } else { None }).unwrap();
             let written = files::written(&editor.document, format, None, &|_, _| None).unwrap();
             let last = files::read_named(&written.bytes, files::Named::of(files::end(format))).unwrap().0;
-            assert_eq!(last.paper, next, "seed {seed} {format:?} from {paper:?}");
+            assert_eq!(meant(last.paper, next, format, &editor.document), next, "seed {seed} {format:?} from {paper:?}");
             let fitted = crate::office::fitted(&editor.document, format);
             let mut wanted = fitted.wanted();
             for (&id, &wide) in &fitted.widths { if let Some(Thing::Image { width, .. }) = wanted.things.get_mut(id as usize - 1) { *width = wide; } }

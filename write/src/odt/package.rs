@@ -53,18 +53,18 @@ fn meta(old: &str, when: Option<((u32, u32, u32), u32)>) -> String {
     out
 }
 
-/// The archive: `old` with another text and other styles, or a new one; `more`: the pictures it gets.
-pub fn packed(old: Option<&Files>, content: &str, styles: &str, more: &[Part], when: Option<((u32, u32, u32), u32)>) -> Result<Vec<u8>, &'static str> {
+/// The archive: `old` with another text and other styles if there are, or a new one; `more`: the pictures it gets.
+pub fn packed(old: Option<&Files>, content: Option<&str>, styles: Option<&str>, more: &[Part], when: Option<((u32, u32, u32), u32)>) -> Result<Vec<u8>, &'static str> {
     let part = |name: &str, blank: &str| -> Result<String, &'static str> { Ok(old.map(|old| old.read(name)).transpose()?.flatten().and_then(|bytes| String::from_utf8(bytes).ok()).unwrap_or_else(|| blank.into())) };
     let mut out = Archive::new(when);
     // First and not packed, so that the kind of the file is at a known place of it.
     out.file("mimetype", false);
     out.write(DOCUMENT.as_bytes());
     let (meta, manifest) = (meta(&part("meta.xml", blank::META)?, when), manifest(&part("META-INF/manifest.xml", blank::MANIFEST)?, more));
-    let texts = [("content.xml", content), ("styles.xml", styles), ("meta.xml", &meta), ("META-INF/manifest.xml", &manifest)];
+    let texts = [content.map(|text| ("content.xml", text)), styles.map(|text| ("styles.xml", text)), Some(("meta.xml", meta.as_str())), Some(("META-INF/manifest.xml", manifest.as_str()))].into_iter().flatten();
     let mut met: BTreeSet<&str> = BTreeSet::from(["mimetype"]);
     let settings = old.is_none().then_some(("settings.xml", blank::SETTINGS));
-    for (name, text) in texts.into_iter().chain(settings) { met.insert(name); out.file(name, true); out.write(text.as_bytes()); }
+    for (name, text) in texts.chain(settings) { met.insert(name); out.file(name, true); out.write(text.as_bytes()); }
     for part in more { met.insert(&part.name); out.file(&part.name, part.packed()); out.write(&part.bytes); }
     if let Some(old) = old {
         for entry in old.archive.entries() {

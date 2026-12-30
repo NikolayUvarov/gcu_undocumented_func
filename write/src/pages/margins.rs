@@ -14,12 +14,12 @@ pub struct Shows { pub page: Option<usize>, pub pages: Option<usize> }
 
 impl Shows { pub fn of(&self, count: Count) -> Option<usize> { match count { Count::Page => self.page, Count::Pages => self.pages } } }
 
-/// How high each head and each foot is.
+/// How high each head and each foot is, with what its file has between it and the text.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Rooms { high: [Option<i32>; 6] }
 
 impl Rooms {
-    pub fn new(set: &Setting, fonts: &mut Fonts) -> Self { if !set.ends.any() { return Self::default(); } Self { high: ENDS.map(|end| set.ends.get(end).map(|_| high(&laid(set, end, fonts)))) } }
+    pub fn new(set: &Setting, fonts: &mut Fonts) -> Self { if !set.ends.any() { return Self::default(); } Self { high: ENDS.map(|end| set.ends.get(end).map(|_| high(&laid(set, end, fonts)) + long(set.document.source.apart[usize::from(end.foot)].into()))) } }
 
     /// How far from the sheet's upper edge the text of a page begins, and how far from the lower one it ends.
     pub fn margins(&self, sheet: &Sheet, ends: &Ends, page: Option<usize>) -> (i32, i32) {

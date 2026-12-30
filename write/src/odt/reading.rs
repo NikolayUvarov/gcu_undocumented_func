@@ -3,6 +3,7 @@
 use super::blank::SPACES;
 use super::styles::{Dress, Family, Styles};
 use super::changes::{named, regions, rooms, solid, stands_there, ticked, Region};
+use super::ends::{self, joined, parts, Shown};
 use super::{address, spread, DOCUMENT};
 use crate::attributes;
 use crate::changes::{caged, unseen, Changes, CHANGE};
@@ -41,12 +42,12 @@ pub fn read(bytes: &[u8]) -> Result<Document, &'static str> {
     let named = usual(text(files.read("styles.xml")?.unwrap_or_default())?, &SPACES);
     let mut document = parsed(content, &named, &manifest, &|name| files.has(name))?;
     super::remarks::gather(&mut document);
-    document.paper = super::layouts::most(&document.source.text, &named).unwrap_or_default();
+    (document.paper, document.source.apart) = super::layouts::most(&document.source.text[parts(&document.source.text).main], &named).unwrap_or_default();
     document.source.paper = document.paper;
     let settings = text(files.read("settings.xml")?.unwrap_or_default()).unwrap_or_default();
     let mut styles = Styles::default().set(&settings);
     styles.read(&named, false);
-    styles.read(&document.source.text, true);
+    styles.held(&document.source.text);
     styles.offer(super::blank::STYLES, &Default::default());
     document.source.named = crate::office::looks::named(&document, |name| styles.of(name), super::styles::standard());
     let (book, names) = (styles.book(), document.source.named.clone());
@@ -61,32 +62,30 @@ pub fn read(bytes: &[u8]) -> Result<Document, &'static str> {
 
 /// The document in the parts of a package.
 pub fn parsed(content: String, named: &str, manifest: &str, has: Has) -> Result<Document, &'static str> {
+    let (content, shown, others) = joined(content, named);
+    let all = parts(&content);
     let mut styles = Styles::default();
     styles.read(named, false);
-    styles.read(&content, true);
+    styles.held(&content);
     let mut reader = Reader {
-        xml: Xml::new(content.as_bytes()), text: &content, styles: &styles, has, document: Document::default(), within: Vec::new(), notes: Vec::new(), rich: Rich::default(), gap: true,
+        xml: Xml::within(content.as_bytes(), 0, all.main.end), text: &content, styles: &styles, has, document: Document::default(), within: Vec::new(), notes: Vec::new(), rich: Rich::default(), gap: true,
         met: BTreeMap::new(), dresses: BTreeMap::new(), kinds: kinds(manifest), numbered: BTreeMap::new(), deepest: 0, bare: Vec::new(), spare: 4 << 20, away: false, torn: false, quote: None, code: false, coded: false, note: false, fragile: Vec::new(), odd: 0,
         regions: BTreeMap::new(), ends: BTreeSet::new(), open: Vec::new(), came: 0, splits: Vec::new(), changes: Changes::default(), removed: BTreeSet::new(), lists: BTreeMap::new(), known: BTreeMap::new(), near: BTreeSet::new(), signs: BTreeMap::new(),
     };
     reader.whole()?;
-    // Lists that have paragraphs from beside the text are as loose as those in it say.
-    if reader.regions.values().any(|region| region.met) {
-        for note in [false, true] {
-            reader.note = note;
-            let mut all = core::mem::take(reader.to());
-            for depth in 0..all.iter().map(|p| p.within.len()).max().unwrap_or(0) { rooms(&reader.document, &mut all, depth, |p| reader.apart(p)); ticked(&mut all, depth); }
-            *reader.to() = all;
-        }
-    }
-    let Reader { mut document, notes, odd, .. } = reader;
-    document.paragraphs.extend(notes);
-    if document.paragraphs.is_empty() { document.paragraphs.push(Paragraph::default()); }
-    let mut beside = beside(named, core::mem::take(&mut document.source.beside));
+    let notes = core::mem::take(&mut reader.notes);
+    reader.document.paragraphs.extend(notes);
+    if reader.document.paragraphs.is_empty() { reader.document.paragraphs.push(Paragraph::default()); }
+    for (nth, shown) in shown.iter().enumerate().filter(|(_, shown)| **shown != Shown::Same) { reader.end(nth, if *shown == Shown::Own { all.ends[nth].clone() } else { all.ends[nth].start..all.ends[nth].start })?; }
+    let Reader { mut document, odd, .. } = reader;
+    let mut beside = core::mem::take(&mut document.source.beside);
+    if others > 0 { beside.push(("heads and feet of other kinds of pages".into(), others)); }
+    if document.things.contains(&Thing::Count(Count::Page)) { let otherwise = ends::numbered(&content[all.main.clone()], named); if otherwise > 0 { beside.push(("other numbers of pages, or other digits for them".into(), otherwise)); } }
     let kept = document.things.iter().filter(|thing| matches!(thing, Thing::Kept(kept) if kept.what != CHANGE && kept.file.contains("<text:change"))).count();
     if kept > 0 { beside.push(("changes in contents, pictures and other things that are kept as they are".into(), kept)); }
     if odd > 0 { beside.push(("paragraphs with lines around them or shading".into(), odd)); }
     (document.source.format, document.source.beside, document.source.text) = (Format::Odt, beside, content);
+    document.source.dressed = true;
     Ok(document)
 }
 
@@ -100,19 +99,6 @@ fn kinds(manifest: &str) -> BTreeMap<String, String> {
     let (mut all, mut xml) = (BTreeMap::new(), Xml::new(manifest.as_bytes()));
     while let Some(event) = xml.next() { if let Event::Start(tag) = event { if local(tag.name) == b"file-entry" { all.insert(String::from(owned(&tag, "full-path").trim_end_matches('/')), owned(&tag, "media-type")); } } }
     all
-}
-
-/// What the file has beside its text.
-fn beside(named: &str, mut left: Left) -> Left {
-    let (mut xml, mut master) = (Xml::new(named.as_bytes()), false);
-    while let Some(event) = xml.next() {
-        match event {
-            Event::Start(tag) => match local(tag.name) { b"master-styles" => master = true, b"header" | b"footer" | b"header-left" | b"footer-left" | b"header-first" | b"footer-first" if master && !tag.empty => leave(&mut left, "headers and footers of pages"), _ => {} },
-            Event::End(name) if local(name) == b"master-styles" => break,
-            _ => {}
-        }
-    }
-    left
 }
 
 /// How words look where the reader is: `names` are the styles around them.
@@ -184,11 +170,39 @@ impl<'a> Reader<'a> {
         loop {
             match self.xml.next() { Some(Event::Start(tag)) if tag.name.starts_with(b"office:") && local(tag.name) == b"text" => { if tag.empty { return Err("this is no .odt file"); } break; } Some(_) => {} None => return Err("this is no .odt file") }
         }
+        self.story(b"text")?;
+        if self.xml.damaged > 0 { return Err(DAMAGED); }
+        Ok(())
+    }
+
+    // A head or a foot of pages, which is a text of its own after all else.
+    fn end(&mut self, nth: usize, range: core::ops::Range<usize>) -> Done {
+        let end = crate::ends::ENDS[nth];
+        self.xml = Xml::within(self.text.as_bytes(), range.start, range.end);
+        self.within = alloc::vec![Frame::End(end)];
+        (self.quote, self.code, self.coded, self.torn, self.gap) = (None, false, false, false, true);
+        (self.regions, self.ends, self.lists, self.known, self.numbered) = (BTreeMap::new(), BTreeSet::new(), BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
+        (self.open, self.came, self.splits, self.bare, self.near) = (Vec::new(), 0, Vec::new(), Vec::new(), BTreeSet::new());
+        let first = self.document.paragraphs.len();
+        self.story(b"")?;
+        if self.xml.damaged > 0 { return Err(DAMAGED); }
+        // One with nothing in it has a paragraph here.
+        if self.document.paragraphs.len() == first { self.document.paragraphs.push(Paragraph { within: self.within.clone(), ..Paragraph::default() }); self.block(first, range.start..if self.document.source.ahead.last().is_some_and(|ahead| ahead.start >= range.start) { range.start } else { range.end }); }
+        Ok(())
+    }
+
+    // The blocks of a text up to the end of an element, or of all that is read.
+    fn story(&mut self, name: &[u8]) -> Done {
+        let (start, begins, blocks) = (self.xml.at(), self.document.paragraphs.len(), self.document.source.blocks.len());
         let mut sections = 0;
         // Marks of changes before a block are its own.
         let mut begun: Option<(usize, usize)> = None;
         loop {
-            let event = self.xml.next().ok_or(DAMAGED)?;
+            let Some(event) = self.xml.next() else {
+                if !name.is_empty() || sections > 0 { return Err(DAMAGED); }
+                self.last(begun, self.xml.at(), blocks);
+                break;
+            };
             let (first, from) = begun.unwrap_or((self.document.paragraphs.len(), self.xml.start));
             match event {
                 Event::Start(tag) => match local(tag.name) {
@@ -196,11 +210,13 @@ impl<'a> Reader<'a> {
                     b"forms" | b"tracked-changes" | b"variable-decls" | b"sequence-decls" | b"user-field-decls" | b"dde-connection-decls" | b"calculation-settings" | b"content-validations" | b"label-ranges" | b"named-expressions" | b"database-ranges" | b"alphabetical-index-auto-mark-file" => {
                         let changes = local(tag.name) == b"tracked-changes";
                         // They are recorded unless the file says that they are not.
-                        if changes { let on = owned(&tag, "track-changes") != "false"; (self.document.recording, self.document.source.recording) = (on, on); }
+                        if changes && name == b"text" { let on = owned(&tag, "track-changes") != "false"; (self.document.recording, self.document.source.recording) = (on, on); }
                         let range = self.skip(tag)?;
                         if changes {
                             self.regions = regions(self.text, range.clone());
-                            self.ends = named(self.text, "<text:change-end").collect();
+                            let text = parts(self.text);
+                            let text = text.ends.into_iter().rev().find(|end| !end.is_empty() && end.start <= start).unwrap_or(text.main);
+                            self.ends = named(&self.text[text], "<text:change-end").collect();
                             let (mut xml, mut begun) = (Xml::within(self.text.as_bytes(), range.start, range.end), None);
                             while let Some(event) = xml.next() { if let Event::Start(tag) = event { 
                                 match local(tag.name) {
@@ -224,20 +240,30 @@ impl<'a> Reader<'a> {
                     _ => self.element(tag, 0)?,
                 },
                 Event::End(name) if local(name) == b"section" && sections > 0 => { sections -= 1; self.alone("end of the section", String::new(), self.xml.start..self.xml.at()); }
-                Event::End(name) if local(name) == b"text" && sections == 0 => {
-                    if begun.is_some() {
-                        if self.document.paragraphs.len() > first || self.document.source.blocks.is_empty() { self.block(first, from..self.xml.start); } else if let Some(last) = self.document.source.blocks.last_mut() { (last.bytes.end, last.whole.end, last.along) = (self.xml.start, self.xml.start, false); }
-                    }
-                    break;
-                }
+                Event::End(end) if !name.is_empty() && local(end) == name && sections == 0 => { self.last(begun, self.xml.start, blocks); break; }
                 Event::End(_) => return Err(DAMAGED),
                 _ => continue,
             }
             self.block(first, from..self.xml.at());
             begun = None;
         }
-        if self.xml.damaged > 0 { return Err(DAMAGED); }
+        // Lists that have paragraphs from beside the text are as loose as those in it say.
+        if self.regions.values().any(|region| region.met) {
+            for note in [false, true] {
+                self.note = note;
+                let from = if note { 0 } else { begins };
+                let mut all = self.to().split_off(from);
+                for depth in 0..all.iter().map(|p| p.within.len()).max().unwrap_or(0) { rooms(&self.document, &mut all, depth, |p| self.apart(p)); ticked(&mut all, depth); }
+                self.to().append(&mut all);
+            }
+            self.note = false;
+        }
         Ok(())
+    }
+    // What was `begun` after the last block, before the end of the text, which had so many `blocks` before it.
+    fn last(&mut self, begun: Option<(usize, usize)>, end: usize, blocks: usize) {
+        let Some((first, from)) = begun else { return };
+        if self.document.paragraphs.len() > first || self.document.source.blocks.len() == blocks { self.block(first, from..end); } else if let Some(last) = self.document.source.blocks.last_mut() { (last.bytes.end, last.whole.end, last.along) = (end, end, false); }
     }
 
     // The paragraphs from `first` on were read of one block; those of its notes come after them.
@@ -251,7 +277,8 @@ impl<'a> Reader<'a> {
             let mut count = 0;
             for (nth, paragraph) in mine.enumerate() { paragraph.origin = Some(Origin::of(block, nth)); count = nth + 1; }
             if let (Some(before), Some(here)) = (first.checked_sub(1).map(|at| &self.document.paragraphs[at]), self.document.paragraphs.get(first)) {
-                if let (Some(a @ Frame::Item(_)), Some(b), Some(origin)) = (here.within.first(), before.within.first(), before.origin) { blocks[origin.block()].joined = a.akin(b); }
+                let depth = usize::from(crate::ends::of(here).is_some());
+                if let (Some(a @ Frame::Item(_)), Some(b), Some(origin)) = (here.within.get(depth), before.within.get(depth), before.origin.filter(|_| crate::ends::of(here) == crate::ends::of(before))) { blocks[origin.block()].joined = a.akin(b); }
             }
             blocks.push(Block { whole: bytes.clone(), bytes, paragraphs: count, bullet: 0, along: false, joined: false });
         }
@@ -990,7 +1017,9 @@ impl<'a> Reader<'a> {
                 b"line-break" => { self.skip(tag)?; self.push(HARD.encode_utf8(&mut [0; 4]), pen, 0); self.gap = false; }
                 b"soft-page-break" => { self.skip(tag)?; }
                 b"change" | b"change-start" | b"change-end" if self.marked(&tag) => self.mark(tag, true, deep + 1)?,
-                b"note" if !self.note && !tag.empty => self.foot(tag, pen, deep + 1)?,
+                b"page-number" if counts(&tag) => { self.skip(tag)?; self.thing(Thing::Count(Count::Page), pen); }
+                b"page-count" if counts(&tag) => { self.skip(tag)?; self.thing(Thing::Count(Count::Pages), pen); }
+                b"note" if !self.note && !matches!(self.within.first(), Some(Frame::End(_))) && !tag.empty => self.foot(tag, pen, deep + 1)?,
                 b"meta" if !tag.empty => { self.fragile("what is said of words for programs"); self.words(tag.name, pen, deep + 1)?; }
                 b"frame" if !tag.empty => self.frame(tag, pen)?,
                 _ => self.keep(tag, pen)?,
@@ -1069,6 +1098,9 @@ impl<'a> Reader<'a> {
         Ok(())
     }
 }
+
+/// Whether a number of a page is that of the page it stands on, in the usual digits.
+fn counts(tag: &Tag) -> bool { said(tag, "select-page").is_none_or(|page| page == "current") && said(tag, "num-format").is_none_or(|digits| digits == "1") && said(tag, "page-adjust").is_none_or(|by| by == "0") }
 
 /// How much paragraphs are, for what says that they stand many times.
 fn weight(paragraphs: &[Paragraph]) -> usize { paragraphs.iter().map(|p| 1 + p.rich.text.len() / 64 + p.rich.runs.len() / 4).sum() }
