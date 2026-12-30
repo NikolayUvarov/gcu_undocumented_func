@@ -180,6 +180,7 @@ pub enum RebootStep { Normal, AckOnly, Shutdown }
 pub struct Session {
     agent: Id, records: [Option<Saved>; RECORDS_MAX], pending: Option<Pending>, saving: Option<Store>,
     evicted: Option<(usize, Saved)>,
+    recovery: Option<Id>,
     store_sequence: u64, journal_failed: bool, journal_held: bool, registered: bool, stopping: bool,
     wake_pending: bool, shutdown_attempt: Option<Attempt>, shutdown_done: bool,
     heartbeat: Lane, poll: Lane, ack: Lane,
@@ -193,7 +194,7 @@ impl Session {
         if recovered.len() > RECORDS_MAX { return Err(Error::Full); }
         let mut session = Self {
             agent: Id::new(agent_id)?, records: [None; RECORDS_MAX], pending: None, saving: None,
-            evicted: None, store_sequence: 0, journal_failed: false, journal_held: false, registered: false, stopping: false,
+            evicted: None, recovery: None, store_sequence: 0, journal_failed: false, journal_held: false, registered: false, stopping: false,
             wake_pending: false, shutdown_attempt: None, shutdown_done: false,
             heartbeat: Lane::new(now_ms), poll: Lane::new(now_ms), ack: Lane::new(now_ms),
         };
@@ -297,11 +298,32 @@ impl Session {
     /// Whether `command` is new (true) or the one already saved under its ID (false): an action runs only for a new one.
     pub fn fresh(&self, command: &Command<'_>) -> Result<bool, Error> {
         let (id, identity) = command.identity(self.agent)?;
+        if self.recovery == Some(id) { return Err(Error::Conflict); }
         match self.records.iter().flatten().find(|s| s.record.id == id) {
             Some(saved) if saved.record.identity != identity => Err(Error::Conflict),
             Some(_) => Ok(false),
             None => Ok(true),
         }
+    }
+
+    // A single recovery restart per session, only after the server accepted this boot ID.
+    pub fn recovery_request(&self, command: &Command<'_>, now: Time) -> bool {
+        self.journal_failed && !self.journal_held && self.registered && !self.stopping
+            && self.saving.is_none() && self.waiting().is_none() && self.recovery.is_none()
+            && !self.evicted.is_some_and(|(_, old)| old.record.id.as_str() == command.id)
+            && self.fresh(command) == Ok(true)
+            && deadline(command.expires_unix, now).is_ok_and(|d| d.map_or(true, |d| d > now.monotonic_ms))
+    }
+
+    pub fn recovery_candidate(&self, command: &Command<'_>, now: Time) -> bool {
+        command.action == "reboot" && command.program.is_empty() && command.payload.is_empty()
+            && self.recovery_request(command, now)
+    }
+
+    pub fn recovery_ack(&mut self, command: &Command<'_>, now: Time, outcome: Outcome) -> bool {
+        if outcome != Outcome::Accepted || !self.recovery_candidate(command, now) { return false; }
+        self.recovery = Id::command(command.id).ok();
+        self.recovery.is_some()
     }
 
     /// Whether an action may run for `command` now: the agent free, the command new and not expired, and room for its
@@ -346,6 +368,7 @@ impl Session {
         if self.stopping || self.journal_held { return Err(Error::Busy); }
         if self.journal_failed { return Err(Error::Journal); }
         let (id, identity) = command.identity(self.agent)?;
+        if self.recovery == Some(id) { return Err(Error::Conflict); }
         if let Some(slot) = self.records.iter().position(|s| s.is_some_and(|s| s.record.id == id)) {
             let saved = self.records[slot].unwrap();
             if saved.record.identity != identity { return Err(Error::Conflict); }

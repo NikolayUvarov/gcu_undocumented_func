@@ -191,3 +191,53 @@ after promotion has no such guarantee. Neither permits new actions.
 Only the original recoverable open and an exact history on the same
 VFS may resume. Acknowledging a delayed reboot indicates admission.
 Confirm the next boot independently.
+
+## Boot 203 in the reader
+
+On 2026-12-30, the POCO C40 with SD56 and the replacement 15,000 MiB
+microSD booted A152 (23bb5bca5). The LOG partition yielded boot 203,
+SHA-256 `34616eb0f369a57f14012bf0e7997dfad544d6202c83d8d3fe393d6f54b715a5`.
+Times below are seconds since boot. The [server receipts](poco-c40-usb-relay.md#journal-failure-on-a152-2026-12-30)
+use Tashkent time.
+
+| Seconds | Observation |
+| ---: | --- |
+| 0.352 | VFS reported both FATs equal and clean. |
+| 3936.711–3939.094 | During B153 delivery a 32 KiB bundle write at byte 3,309,568 returned NoSpace, then Io on three retries. |
+| 3939.292, 3949.292 | Opening the replacement journal failed with NotFound on VFS PID 8. Recovery reported Io. |
+| 4072.949 | The agent refused native reboot before the gateway because it could not journal the command. |
+| 4133.761–4133.927 | The gateway admitted the delayed exec trigger. Its audit append failed. The agent acknowledged scheduling as completed. |
+| 4143.941–4144.071 | Init refused the reboot with NO OWNER'S POLICY. The gateway logged denied, then the agent sent shutting_down. The boot did not change. |
+
+The policy bytes recovered from the directory entry still matched the
+owner's saved settings, including reboot on. In this build
+`init/src/main.rs` treats a missing or invalid policy as absent and
+drops its cached copy. This log cannot distinguish those cases. A true
+heartbeat flag is the gateway's view. It cannot override init.
+
+The USB reader gave the same two FAT16 volumes twice. Their concatenated
+SHA-256 was `05930fa3623349d8c9893d6925c5b4d53c41f1bc3180ef9a53d72eaa6b66fcfd`.
+`fsck.fat -n` rejected both FATs of the boot volume. LOG was clean.
+The raw FAT sectors, LBAs 64–567, SHA-256
+`f14575c4cc49f258bce69de456675d77739f67f7d6bbd0d9fe5b1980f9abcef4`,
+had **zero** sector starts with MIND-SLD. LBAs 91–95, 288–315, 317–341
+and 343–351 were entirely FF. LBAs 64 and 316 were identical.
+LBAs 90 and 342 agreed on the partial bundle ending at cluster 6911.
+For indices 9216–64511 there were 2,004 differences against FAT2.
+Of these, 1,768 also had the identical erroneous value in FAT1.
+Across all 64,512 entries the raw FATs disagreed in 14,361 places.
+The 26 sectors at LBAs 64–89 had no match in the file area or LOG
+when compared as whole sectors. The evidence does not
+locate the fault in the card, host or software.
+
+A private reconstruction used directory entries, the signed A152 and
+B151 release data, the previous file inventory and the 3,325,952 byte
+prefix matching the B153 package. It mapped 22,553 clusters for 518
+files and 40 directories without overlaps or orphans. The settings
+copy includes 64 acknowledged results. BOOT0 sequence 425 selects
+confirmed A152. Only 77 sectors of FAT1, 57 of FAT2 and the dirty
+flag in the volume header differ in the reconstructed volume.
+`fsck.fat -n` accepted that image, SHA-256
+`69717d41729cae848a2a221f4e005edad341c40fe8d738da7ada16655893e7a9`.
+A check of the reconstructed image alone says nothing about the next
+boot or retention on the physical medium.

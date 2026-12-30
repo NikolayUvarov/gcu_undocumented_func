@@ -74,7 +74,18 @@ on hardware.
 The failed B153 operation exposed an ambiguous recovery diagnostic.
 [Reproduction and boundaries](../docs/boards/poco-c40-recovery.md#a152-recovery-failures-on-2026-12-30).
 Separate the source read from the temporary and final reads and
-comparisons. Keep ambiguous replacement failures closed. Explain
-that only exec_v1 health and a policy-approved exec_v1 reboot are
-available without the command journal. The native reboot remains
-refused. The preflight in 5542063dc recognizes the new stages.
+comparisons. Keep ambiguous replacement failures closed. The preflight
+in 5542063dc recognizes the new stages. A152 could only use the
+delayed exec trigger after journal loss. The recovered LOG partition
+explains [why no restart followed](../docs/boards/poco-c40-recovery.md#boot-203-in-the-reader).
+
+## Delegated recovery restart, 2026-12-30
+
+- Keep health and the restricted delayed exec trigger. Label its
+  successful ACK as scheduling. It cannot establish a reboot.
+- Admit a fresh native reboot on an idle registered session with a failed
+  journal. Require the exact boot ACK and return the lifecycle refusal.
+  Keep both owner checks and all trial holds. Never replay an action
+  from a journal whose replacement failed.
+- Confirm a new running boot on hardware separately. Check an explicit
+  denial, a missing ACK and an expired command without restarting.

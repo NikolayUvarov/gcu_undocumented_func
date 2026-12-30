@@ -30309,6 +30309,14 @@ def effector_suite(args, disk):
         answer = server.operation(sick)
         said = (answer or {}).get("result", {}).get("stdout", "")
         assert answer and said.startswith("unhealthy: ") and "the agent's journal cannot be written (" in said, answer
+        assert "use native reboot to verify a new boot ID" in said, answer
+        # An empty payload is required even in recovery. No second gateway operation may follow a malformed reboot.
+        malformed = server.queue(agent, "reboot", "unexpected")
+        deadline = time.monotonic() + 120
+        while time.monotonic() < deadline and not server.operation(malformed):
+            time.sleep(1)
+        answer = server.operation(malformed)
+        assert answer and answer["status"] == "failed" and answer["result"]["error"] == "journal", answer
         beats_then = len(server.beats)
         time.sleep(6)
         assert len(server.beats) > beats_then, "the heartbeats go on with the disk gone"
@@ -30319,6 +30327,7 @@ def effector_suite(args, disk):
             time.sleep(1)
         answer = server.operation(restart)
         assert answer and answer["status"] == "completed", answer
+        assert "restart scheduled" in answer["result"]["stdout"], answer
         deadline = time.monotonic() + 60
         while time.monotonic() < deadline and vm.process.poll() is None and vm.log.count("MIND CORE BOOT: STARTED") == boot_line:
             time.sleep(1)

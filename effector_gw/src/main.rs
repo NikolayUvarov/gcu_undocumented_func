@@ -832,10 +832,10 @@ fn main(_info: &'static BootInfo) {
                 wit::reply_update_check(reply, report.as_ref().map_err(|e| error(*e)))
             }
             wit::Request::Reboot { origin: o, delay_ms } => {
-                // Answered first, so the session keeps and sends its result; then init is asked, after the delay.
+                // Only the delayed exec trigger still needs time to send its answer.
                 let admitted = gw.reboot(m, badge, &origin(&o), delay_ms);
                 let sent = wit::reply_reboot(reply, admitted.map(drop).map_err(error));
-                if let Ok(delay) = admitted {
+                if let Ok(delay @ 1..) = admitted {
                     mind::time::sleep(delay as usize);
                     if let Err(f) = gw.restart(m, o.command.as_str()) { mind::println!("[EFFECTOR_GW] THE RESTART WAS REFUSED: {}", gateway::fail_name(f)); }
                 }

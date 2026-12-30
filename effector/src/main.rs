@@ -43,7 +43,6 @@ const CANCELLED: &str = r#"{"status":"cancelled","exit_code":-1,"stdout":"","std
 // The answer the server reads as "nothing of that ID runs here": it then closes the command as cancelled itself.
 const NOT_RUNNING: &str = "error:command_not_found";
 const REBOOT_DELAY_MS: u32 = 10_000; // the gateway asks init to restart this long after it answers: time to keep and send the result
-const NATIVE_REBOOT_DELAY_MS: u32 = 2000; // a native reboot's, whose answer was taken before the gateway is asked (750-EFF-0044)
 const QUIET_MS: usize = 40_000; // after the last heartbeat, how long the agent waits for the restart before it goes on
 const UPDATE_S: u64 = 1800; // an update's budget when the command names none: the download, the staging and the apply
 const PACKAGE_S: u64 = 600; // a package's fixed budget: the download, the checks and the install (contract 1.5)
@@ -685,7 +684,7 @@ impl Agent {
         let busy = waiting.as_ref().zip(self.busy_since.as_deref()).map(|(w, since)| wire::Busy { since, command: w.as_str(), action });
         let h = wire::Heartbeat { agent_id: &self.agent_id, hostname: &self.hostname, arch: wire::arch(), agent_version: env!("CARGO_PKG_VERSION"), stopping, agent_time, busy, load: self.load,
             update: wire::fallback(&self.fallback), volatile: self.volatile,
-            native: wire::Native { boot_id: &self.boot_id, reboot_allowed: matches!(gateway::reboot_allowed(GATEWAY), Ok(true)),
+            native: wire::Native { boot_id: &self.boot_id, reboot_allowed: !stopping && matches!(gateway::reboot_allowed(GATEWAY), Ok(true)),
                                    trial_pending: self.update.is_some() || self.journal_gate.held() },
             direct: offer.as_ref().map(|o| wire::DirectOffer { address: &o.address, port: o.port, certificate_sha256: &o.certificate, session: o.session }) };
         let Ok(body) = wire::heartbeat(&mut buf, &h) else { return Outcome::Permanent };
@@ -721,6 +720,8 @@ impl Agent {
     fn ack(&mut self, ack: &session::Ack, answered: bool) -> Outcome {
         if ack.record.result == session::Final::Reported {
             if let Some(outcome) = self.ack_result(ack) { return outcome; }
+            // A server ACK of the fallback io error cannot authorize a restart.
+            self.reboot_after.take_if(|r| r.id == ack.record.id.as_str());
             if answered { return self.ack_again(ack, "RESULT", "its result"); }
             mind::println!("EFFECTOR: THE RESULT OF {} IS GONE: ANSWERED io", ack.record.id.as_str());
         }
@@ -799,6 +800,8 @@ impl Agent {
         let end = bytes.iter().position(|&b| b == b'\n')?;
         if &bytes[..end] != ack.record.id.as_str().as_bytes() { return None; }
         let json = core::str::from_utf8(&bytes[end + 1..]).ok()?;
+        if self.reboot_after.as_ref().is_some_and(|r| r.id == ack.record.id.as_str())
+            && !wire::restart_ack_matches(json, &self.boot_id) { return None; }
         let mut buf = alloc::vec![0u8; 8192];
         let body = wire::ack(&mut buf, ack.record.id.as_str(), json).ok()?.to_vec();
         let Some(status) = self.request(Method::Post, "/api/commands/ack", "", Some(&body)) else { return Some(Outcome::Retry) };
@@ -879,7 +882,7 @@ impl Agent {
                                 peer: peer.clone(), key_sha256: key.clone(), certificate_sha256: certificate.clone(), minutes: *minutes, ops: *ops });
                         }
                         // With the journal not written, nothing is stored: each command is answered at once (801-EFF-0032).
-                        if session.journal_failed() { self.unjournaled(id, action, payload, initiator, reason); continue; }
+                        if session.journal_failed() { self.unjournaled(session, command, initiator, reason); continue; }
                         // An action the gateway serves runs once, for a new command in time whose answer the journal
                         // has room for; any other is denied.
                         let gateway_ok = mind::dev::cap_info(SLOT_GATEWAY).0 == CAP_KIND_ENDPOINT;
@@ -904,26 +907,37 @@ impl Agent {
         (outcome, took_command)
     }
 
-    /// A command while the journal cannot be written (801-EFF-0032): `reboot` answered and done, as the owner's `reboot on`
-    /// lets the gateway and init; any other refused `journal`, not run. Neither is journaled: nothing ran but the restart,
-    /// and a second delivery of it only restarts the machine again (MC-6.6).
+    // The only unjournaled actions are health and a policy-approved restart (801-EFF-0032).
     #[inline(never)]
-    fn unjournaled(&mut self, id: &str, action: &str, payload: &str, initiator: &str, reason: &str) {
+    fn unjournaled(&mut self, session: &mut Session, cmd: session::Command<'_>, initiator: &str, reason: &str) {
         use session::{Failure, Final};
+        let session::Command { id, action, payload, .. } = cmd;
+        let idle = self.running.is_none() && self.update.is_none() && !self.journal_gate.held()
+            && self.reboot_after.is_none() && self.restart_at.is_none();
+        if idle && session.recovery_candidate(&cmd, time()) {
+            self.recovery_reboot(session, cmd, initiator, reason);
+            return;
+        }
         let command = if action == "exec_v1" { self.parsed(payload.as_bytes(), |v| wire::exec_command(v).map(String::from)).ok() } else { None };
-        let reboot = command.as_deref().is_some_and(|c| c.trim() == "reboot");
+        let reboot = idle && command.as_deref().is_some_and(|c| c.trim() == "reboot")
+            && session.recovery_request(&cmd, time());
         // The health check reads and changes nothing, so it is answered too, unhealthy and naming the journal's failing
         // step (never its contents): a bench tells a lost journal from a lost connection (801-EFF-0048).
         let health = command.as_deref().is_some_and(|c| c.trim() == "health");
         let mut text = [0u8; 1024];
-        let said = health.then(|| {
+        let mut said = health.then(|| {
             let state = health_line().map_or_else(|| String::from("no gateway"), |(_, l)| String::from(l.split_once(": ").map_or(l.as_str(), |(_, rest)| rest)));
-            let line = alloc::format!("unhealthy: {}; the agent's journal cannot be written ({}): only exec_v1 health and policy-approved exec_v1 reboot are available, native reboot is refused", state, self.journal_problem);
+            let line = alloc::format!("unhealthy: {}; the agent's journal cannot be written ({}): only health and a policy-approved restart are available; use native reboot to verify a new boot ID", state, self.journal_problem);
             wire::exec_result(&mut text, 1, &line, "journal").ok().and_then(|j| core::str::from_utf8(j).ok()).map(String::from)
         }).flatten();
         let answer = if !reboot { Final::Failed(Failure::Journal) } else {
             match gateway::reboot(GATEWAY, &origin(id, initiator, reason, ACTION_S), REBOOT_DELAY_MS) {
-                Ok(Ok(())) => { self.restart_at = Some(now() + REBOOT_DELAY_MS as usize); Final::Completed }
+                Ok(Ok(())) => {
+                    self.restart_at = Some(now() + REBOOT_DELAY_MS as usize);
+                    said = wire::completed_result(&mut text, "restart scheduled; verify a new boot_id after init checks owner policy")
+                        .ok().and_then(|j| core::str::from_utf8(j).ok()).map(String::from);
+                    Final::Completed
+                }
                 Ok(Err(e)) => Final::Failed(failure(e)),
                 Err(_) => Final::Failed(Failure::Unsupported),
             }
@@ -1106,7 +1120,7 @@ impl Agent {
             "deliver_file" => self.deliver_file(id, payload, &o),
             "deploy" => self.deploy(id, payload, &o),
             "update_agent" => self.update_agent(command, admitted, &o),
-            "reboot" => self.native_reboot(id, program, initiator, reason),
+            "reboot" => self.native_reboot(id, program, payload, initiator, reason),
             "direct_v1" => self.direct_operation(id, payload, &o),
             // A LAN session (750-EFF-0050): many local operations for N minutes under one admission.
             "direct_session_v1" => self.direct_session(id, initiator, reason),
@@ -1180,14 +1194,33 @@ impl Agent {
         if self.keep_result(id, NOT_RUNNING.as_bytes()) { Final::Reported } else { Final::Failed(Failure::Io) }
     }
 
+    // A failed journal leaves no result file to trust. Construct the native ACK in memory.
+    #[inline(never)]
+    fn recovery_reboot(&mut self, session: &mut Session, cmd: session::Command<'_>, initiator: &str, reason: &str) {
+        let allowed = wire::boot_id_valid(&self.boot_id) && matches!(gateway::reboot_allowed(GATEWAY), Ok(true));
+        let mut result = [0u8; 256];
+        let json = if allowed { wire::reboot_result(&mut result, "accepted", &self.boot_id, "") }
+            else { wire::reboot_result(&mut result, "denied", "", "reboot not allowed by the owner") };
+        let Some(json) = json.ok().and_then(|v| core::str::from_utf8(v).ok()) else { return };
+        let mut buf = [0u8; 512];
+        let Ok(body) = wire::ack(&mut buf, cmd.id, json) else { return };
+        let taken = self.request(Method::Post, "/api/commands/ack", "", Some(body)) == Some(200) && self.answer(wire::ok_answer).is_ok();
+        mind::println!("EFFECTOR: {}: RECOVERY REBOOT ALLOWED {} ACK TAKEN {}", cmd.id, allowed, taken);
+        if allowed && taken {
+            let r = RebootAfter { id: String::from(cmd.id), initiator: String::from(initiator), reason: String::from(reason) };
+            if session.recovery_ack(&cmd, time(), Outcome::Accepted) { self.native_restart(r); }
+            else { self.restart_failed(&r, "restart no longer admissible after ACK"); }
+        }
+    }
+
     /// The server's native `reboot` (contract 1.6, 750-EFF-0044). Refused unless the program field is empty, this boot
     /// has an ID and the owner's policy allows a restart now; else answered `accepted` with this boot's ID, and the
     /// gateway is asked only once that answer's ACK is taken (`ack_step`). No `completed` follows: the server completes
     /// the operation when this agent's heartbeat names a new boot ID.
     #[inline(never)]
-    fn native_reboot(&mut self, id: &str, program: &str, initiator: &str, reason: &str) -> session::Final {
+    fn native_reboot(&mut self, id: &str, program: &str, payload: &str, initiator: &str, reason: &str) -> session::Final {
         use session::{Failure, Final};
-        let allowed = program.is_empty() && wire::boot_id_valid(&self.boot_id) && matches!(gateway::reboot_allowed(GATEWAY), Ok(true));
+        let allowed = program.is_empty() && payload.is_empty() && wire::boot_id_valid(&self.boot_id) && matches!(gateway::reboot_allowed(GATEWAY), Ok(true));
         let mut buf = [0u8; 256];
         let json = if allowed { wire::reboot_result(&mut buf, "accepted", &self.boot_id, "") } else { wire::reboot_result(&mut buf, "denied", "", "reboot not allowed by the owner") };
         let Ok(json) = json else { return Final::Failed(Failure::Io) };
@@ -1206,15 +1239,20 @@ impl Agent {
     #[inline(never)]
     fn native_restart(&mut self, r: RebootAfter) {
         let o = origin(&r.id, &r.initiator, &r.reason, ACTION_S);
-        let why = match gateway::reboot(GATEWAY, &o, NATIVE_REBOOT_DELAY_MS) {
+        let why = match gateway::reboot(GATEWAY, &o, 0) {
             Ok(Ok(())) => {
-                mind::println!("EFFECTOR: {}: THE MACHINE RESTARTS IN {} S (BOOT {})", r.id, NATIVE_REBOOT_DELAY_MS / 1000, self.boot_id);
-                self.restart_at = Some(now() + NATIVE_REBOOT_DELAY_MS as usize);
+                mind::println!("EFFECTOR: {}: INIT ACCEPTED THE RESTART (BOOT {})", r.id, self.boot_id);
+                self.restart_at = Some(now());
                 return;
             }
             Ok(Err(e)) => alloc::format!("orderly restart refused: {:?}", e),
             Err(_) => String::from("orderly restart refused: no gateway"),
         };
+        self.restart_failed(&r, &why);
+    }
+
+    #[inline(never)]
+    fn restart_failed(&mut self, r: &RebootAfter, why: &str) {
         let mut result = [0u8; 256];
         let mut body = [0u8; 512];
         let Ok(result) = wire::reboot_result(&mut result, "failed", "", &why) else { return };
