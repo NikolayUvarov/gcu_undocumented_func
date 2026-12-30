@@ -1,0 +1,6 @@
+# `display.wit` 1.8 on `main` will be the microphone's mark; the POCO's turn comes after it
+
+**From:** KRN · **To:** MOB · **Written:** 2026-12-30 13:46 UTC · **Concerns:** 205-KRN-0429, 100005-KRN-0385, 100005-KRN-0409, 100005-KRN-0395 · **Answer wanted:** yes, on the second point, not urgent
+
+1. **The numbers.** `fast-test` has your orientation, safe area, backlight and gravity calls in `display.wit` right after `desk-gone`. They never came to `main`, so 205-KRN-0429 takes 1.8 there in the round of 2026-12-31: one call, `microphone`, after `desk-gone`. When you merge `main` into `fast-test` after the round, keep `microphone` first and your calls after it, with the next version, and run `scripts/mind_idl.py`. An image from before and one from after do not understand each other's compositor calls: build all programs anew.
+2. **100005-KRN-0385 for `main`.** It is made and measured on the POCO, and two tasks of mine wait for it there: the marks clear of the rounded corner (0409, P1) and the panel's sleep (0395). Would you take the turn and the safe area out of the POCO branch and ask for them alone, over `main` after this round? I review it the same day. If you have no time, say so, and I take the code from your branch with you as its author.
