@@ -1,5 +1,5 @@
 {
-  "budget": 10178,
+  "budget": 10184,
   "unit": "lines of Rust in kernel/src, without blank lines and comments, every architecture (scripts/kernel_budget.py)",
   "measured": {
     "date": "2026-10-21",
@@ -205,6 +205,11 @@
       "date": "2026-12-24",
       "to": 10178,
       "why": "100005-KRN-0421 review (+6 aarch64). Selecting SP_EL1, clearing inherited GICv3 private enables and selecting combined EOI require privileged access before the first interrupt. 10178 lines after recount, no spare room added (MC-1.2)."
+    },
+    {
+      "date": "2026-12-30",
+      "to": 10184,
+      "why": "000-KRN-0277 (6 common lines). Whether a CPU of the machine is held back by its host shows only in the ticks the kernel's CPUs take and in which of them has a task to run; no program sees either. The console's back-pressure, which is the kernel's, needs it to tell a slow reader from one that is gone. 10184 lines after recount, no spare room added (MC-1.2)."
     }
   ]
 }
