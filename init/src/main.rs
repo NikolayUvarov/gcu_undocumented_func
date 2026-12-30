@@ -1156,7 +1156,7 @@ impl Init {
             // A restart, or a start a safe start prepared: the device was stopped; the same capabilities are granted, and
             // a flow the policy names since (801-KRN-0250).
             if let Some(device) = self.devices[index] {
-                if matches!(services::base(name), "rtl8168" | "rtw89_wifi" | "rtw88_wifi") {
+                if matches!(services::base(name), "nvme" | "rtl8168" | "rtw89_wifi" | "rtw88_wifi") { // BENCH ONLY (205-DRV-0163): nvme
                     platform::registers_only(device)?;
                 } else { platform::resume(device)?; }
             }
@@ -1683,9 +1683,10 @@ impl Init {
                 // interrupt. nvme#1 is told its instance ("1") and is read-only (213-KRN-0282, for 213-DRV-0060); it is given to
                 // neither vfs_server nor the block store: on the Ryzen it holds a system the machine's other users boot.
                 let device = platform::find_device(0x01_08_02, 0xFF_FF_FF, instance)?; self.devices[index] = Some(device);
-                grants.add(SLOT_DEV0, Self::bar(&mut minted, device, 0, CAP_KIND_MMIO)?, 0);
+                grants.add(SLOT_DEV0, minted.mint(PLATFORM_DEVICE_BAR_IDLE, device, 0)?, 0); // BENCH ONLY (205-DRV-0163)
                 grants.add(SLOT_SERVICE, self.server(&mut minted, name)?, ALL); grants.copy(SLOT_MEM, self.dma(index, NVME_DMA_BYTES)?, 0);
                 self.nodes.nvme.argument(instance, &mut args).map_err(|_| Error::Invalid)?;
+                let _ = core::fmt::Write::write_fmt(&mut args, format_args!(" pci={}", device)); // BENCH ONLY (205-DRV-0163)
                 if instance == 0 && !self.nodes.nvme.may_lend(name) {
                     let mode = if self.nodes.nvme == nvme_policy::Policy::ReadOnly { "READ-ONLY" } else { "nvme-write" };
                     mind::println!("[INIT] nvme: {}, NO CLIENT FOR VFS_SERVER OR BLOCKSTORE", mode);
