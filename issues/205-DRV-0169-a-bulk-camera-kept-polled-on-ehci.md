@@ -10,8 +10,8 @@ The A733 has two such cameras, both on EHCI: GDZS-DC004-EFVT-IR (0471:A6CD) on t
 
 | Image | IR: good / broken frames | V: good / broken frames |
 |---|---|---|
-| W2 | 6 / 199 | not read |
-| X | 0 / 142 | 0 / 165 |
+| W2 | 0 / 142, then 6 / 199 beside the capture card | 0 / 2 |
+| X | 0 / 142, twice | 0 / 165 |
 
 Under Ubuntu on the same board and ports the same cameras give 25 to 30 frames a second with 0 or 1 errors counted by `uvcvideo`.
 
