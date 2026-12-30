@@ -62,8 +62,8 @@ const URL: &str = "http://10.0.2.2:8080/releases/big.bin";
 
 #[test]
 fn urls() {
-    assert_eq!(Url::parse("http://10.0.2.2:8080/a/b"), Ok(Url { https: false, authority: "10.0.2.2:8080", host: "10.0.2.2", port: 8080, path: "/a/b" }));
-    assert_eq!(Url::parse("https://updates.example.org"), Ok(Url { https: true, authority: "updates.example.org", host: "updates.example.org", port: 443, path: "/" }));
+    assert_eq!(Url::parse("http://10.0.2.2:8080/a/b"), Ok(Url { https: false, authority: "10.0.2.2:8080", host: "10.0.2.2", port: 8080, path: "/a/b", proxied: false }));
+    assert_eq!(Url::parse("https://updates.example.org"), Ok(Url { https: true, authority: "updates.example.org", host: "updates.example.org", port: 443, path: "/", proxied: false }));
     assert_eq!(Url::parse("http://h/x").map(|u| u.port), Ok(80));
     for bad in ["ftp://h/x", "http://", "http://:80/", "http://h:0/", "http://h:99999/", "http://h:x/", "http://h/a b", "h/x"] {
         assert_eq!(Url::parse(bad), Err(Error::Url), "{bad}");
@@ -81,6 +81,27 @@ fn the_request() {
     let mut t = Scripted::new(&partial(&data, 4));
     get(&mut t, &Url::parse(URL).unwrap(), 4, &mut File { data: data[..4].to_vec(), ..Default::default() }, &mut Local).unwrap();
     assert!(String::from_utf8(t.sent).unwrap().contains("\r\nRange: bytes=4-\r\n"));
+}
+
+// 104000-NET-0123: to a proxy the request names the whole URL (RFC 9112, 3.2.2), and nothing else of it changes.
+#[test]
+fn the_request_to_a_proxy() {
+    let data = body(10);
+    let proxied = |url: &'static str| Url { proxied: true, ..Url::parse(url).unwrap() };
+    let mut t = Scripted::new(&partial(&data, 4));
+    get(&mut t, &proxied("http://files.example:8080/a/b?c=d"), 4, &mut File { data: data[..4].to_vec(), ..Default::default() }, &mut Local).unwrap();
+    let sent = String::from_utf8(t.sent).unwrap();
+    assert!(sent.starts_with("GET http://files.example:8080/a/b?c=d HTTP/1.1\r\nHost: files.example:8080\r\n") && sent.contains("\r\nRange: bytes=4-\r\n"), "{sent}");
+    let mut connection = Connection::new(Scripted::new(b"HTTP/1.1 204 No Content\r\n\r\n"));
+    connection.request(Method::Delete, &proxied("http://files.example"), &[], None, &mut Local, false).unwrap();
+    let sent = String::from_utf8(connection.transport().sent.clone()).unwrap();
+    assert!(sent.starts_with("DELETE http://files.example/ HTTP/1.1\r\nHost: files.example\r\n"), "{sent}");
+    // The longest URL there is fits, resumed too.
+    let (host, path) = ("h".repeat(253), format!("/{}", "p".repeat(1023)));
+    let long = format!("http://{host}:65535{path}");
+    let mut t = Scripted::new(&partial(&data, 4));
+    get(&mut t, &Url { proxied: true, ..Url::parse(&long).unwrap() }, 4, &mut File { data: data[..4].to_vec(), ..Default::default() }, &mut Local).unwrap();
+    assert!(t.sent.starts_with(format!("GET {long} HTTP/1.1\r\n").as_bytes()));
 }
 
 #[test]
