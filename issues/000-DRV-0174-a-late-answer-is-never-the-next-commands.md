@@ -42,7 +42,7 @@ No interface, ABI or `init` change.
 - [x] **Host models:** `tests/nvme_queue_host.rs` (7 cases) and `tests/ata_ahci_waits_host.rs` (a drive that offers its data late, by 1 ms to 50 s past the deadline). With the identifier's comparison or the reset taken out, they fail.
 - [x] **QEMU, x86:** the `block` suite's `late_answer_check`: a read of each of the three disks held back for 14 s is answered failed, once, and the 64 reads done after it each hold the sectors asked for (`ata` 289 right in all, `virtio_blk` 299, `nvme` 476; none of another sector).
 - [ ] The groups that use the three drivers, on both architectures, and all host tests.
-- [ ] **A real controller:** the A733's SSD read as before by this `nvme` (its first MiB's and partitions' SHA-256). A late answer of a real disk has not been seen and is not shown here.
+- [x] **A real controller:** the A733's SSD (HYV128X3(XT)) read by this `nvme` as before. Bench image AM, 2026-12-30 19:02 UTC, `nvme.elf` of 63fa0a717 in a bench image of ABI 57, nothing written: the first MiB's SHA-256 ac459828… and partition 3's 66f1b942… are what Ubuntu's `dd iflag=direct` read just before the boot. The three partitions' MiB took 34, 25 and 35 ms to read and hash; with the driver before this change, in three boots of the same day, 48 to 49, 90 to 115 and 39 to 62 ms. The board's ring: `AM-1.txt`, SHA-256 ab36e8e5…. A late answer of a real disk has not been seen and is not shown here.
 
 **Not covered:** `ahci` in this check. QEMU 8.2.2 itself ends with SIGSEGV when a port is stopped in the middle of a held-back READ DMA EXT, which is what the driver has to do ([knowledge](../knowledge/67-holding-back-a-disks-answers-in-qemu.md)).
 
