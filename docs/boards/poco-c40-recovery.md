@@ -490,3 +490,31 @@ The separate single-CPU AAVMF trial reached init with manifest
 The two rollback logs matched the hashes in the table and fsck passed.
 These runs use a virtual disk. The phone still needs an independent
 check of the new slot, server receipt and fallback readback.
+
+### Boot 206 delivery, 2026-12-30
+
+All times here are Tashkent (UTC+5). A second native Wi-Fi reboot
+completed at the client at 23:30:55, advancing 205 to 206. The boot
+ring (SHA-256 `4a1d0551743dca144b03846070bcf7f04682be265875a213080a2ab9da814a69`)
+shows both boot FAT copies clean at 0.351 s and A152 confirmed at
+6.059 s. The separate block store still counted 5 corrupt and 9 damaged
+at 30.999 s. Those counts predate this installation attempt.
+
+The server started delivery of the replacement B154 at 23:35:48 and
+recorded failure at 23:49:04, exit 1 with `io`. Receipt SHA-256
+`f3a1973dad8b082e4245f33194f096ce991fffb0b157cf4c117138acbff38f2c`.
+The boot volume free space changed from 346,750,976 to 304,234,496
+bytes. This difference alone cannot locate the failed write.
+The phone still reported boot 206. A separate health request returned
+`RECOVERY: Replace(WriteNew, Io)` at uptime 1155 s, with 30 services
+running. Receipt SHA-256
+`e457bc3a7ac8d792f443ce78f9ff916e17b2a300de94f98f0caa8502b4b72225`.
+Ring collection failed with `journal`.
+
+At 23bb5bca5d, `Gate::recover_open` gets this far only after a failed
+open and a successful comparison of the previous records and ACKs.
+`JournalFiles::write_new` reports this step when writing the temporary
+file returns an error. Removal of the old file comes later. The gate
+then blocks another rewrite. Inspect the on-card history before drawing
+conclusions about durable bytes. The health response alone cannot
+establish a failed card, locate the original I/O error, or confirm B154.

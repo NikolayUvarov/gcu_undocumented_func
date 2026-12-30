@@ -23,6 +23,7 @@ fn replace_fault(fault: &str) -> Error {
         "open-io" => Error::Replace(Step::OpenNew, fs::Error::Io),
         "open" => Error::Replace(Step::OpenNew, fs::Error::Handles),
         "write" => Error::Replace(Step::WriteNew, fs::Error::NoSpace),
+        "write-io" => Error::Replace(Step::WriteNew, fs::Error::Io),
         "short" => Error::Replace(Step::ShortWrite, fs::Error::Io),
         "flush" => Error::Replace(Step::FlushNew, fs::Error::Io),
         "remove" => Error::Replace(Step::RemoveOld, fs::Error::ReadOnly),
@@ -46,7 +47,10 @@ impl Files for Disk {
         self.new = Some(bytes.to_vec());
         if self.fault == Some("bad-new") { self.new.as_mut().unwrap().pop(); }
         if self.fault == Some("short") { self.new.as_mut().unwrap().pop(); return Err(replace_fault("short")); }
-        if self.fault == Some("write") { self.new.as_mut().unwrap().truncate(bytes.len() / 2); return Err(replace_fault("write")); }
+        if let Some(fault @ ("write" | "write-io")) = self.fault {
+            self.new.as_mut().unwrap().truncate(bytes.len() / 2);
+            return Err(replace_fault(fault));
+        }
         if self.fault == Some("flush") { return Err(replace_fault("flush")); }
         Ok(())
     }
@@ -439,6 +443,29 @@ fn no_open_retry_on_unknown_or_changed_vfs_shutdown_trial_or_startup() {
     disk.operations.clear();
     assert_eq!(gate.recover_open(&mut disk, &mut startup, 8, 8), Ok(false));
     assert!(disk.operations.is_empty());
+}
+
+#[test]
+fn boot_206_recovery_write_io_keeps_the_previous_history_and_refuses_to_dispatch() {
+    for first in ["open-io", "open-missing"] {
+        let (mut disk, mut gate, mut s, _) = failed_with(first);
+        let original = disk.journal.clone();
+        disk.fault = Some("write-io");
+        let error = replace_fault("write-io");
+        assert_eq!(gate.recover_open(&mut disk, &mut s, 8, 8), Err(error));
+        assert_eq!(gate.failure(), Some(error));
+        assert_eq!(disk.operations, ["read-journal", "write-new"]);
+        assert_eq!(disk.journal, original);
+        assert!(!disk.new.as_ref().unwrap().is_empty());
+        disk.fault = None;
+        disk.operations.clear();
+        assert_eq!(gate.recover_open(&mut disk, &mut s, 8, 8), Ok(false));
+        assert!(disk.operations.is_empty());
+        assert_eq!(s.dispatch(command("later"), time(20_000), |_| panic!("admitted")), Err(session::Error::Journal));
+        let restored = Gate::new(true).restore(&mut disk, "mind-test", 0).unwrap();
+        assert_eq!(Some(encoded(&restored)), original);
+        assert_eq!(disk.operations, ["read-journal"]);
+    }
 }
 
 #[test]

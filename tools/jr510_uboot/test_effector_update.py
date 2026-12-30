@@ -309,6 +309,50 @@ class Update(unittest.TestCase):
                              ["collect_logs", "health_check"])
             self.assertIsNone(client.last_ring_id)
 
+    def test_failed_delivery_diagnoses_the_same_boot_once_without_replay(self):
+        op = dict(id="u", agent_id="bench", kind="update_agent", status="queued",
+                  parameters=dict(size=4, version=31, sha256="a"*64))
+        health = dict(id="health", agent_id="bench", kind="health_check")
+        result = dict(error="journal", exit_code=1,
+                      stdout="unhealthy: the agent's journal cannot be written (RECOVERY: Replace(WriteNew, Io)): private")
+        art = dict(id="file", sha256="a"*64, size=4, metadata={"truncated": False})
+        for why in ("io", "journal"):
+            client = object.__new__(ota.Client)
+            client.agent = "bench"
+            client.ready = Mock(return_value="boot1")
+            client.ring = Mock(return_value=OLD + b"\n" + WIFI)
+            failed = dict(op, status="failed", result=dict(error=why, stdout="private"))
+            client.call = Mock(side_effect=[{"available_bytes": 4}, art, op, failed, health,
+                                            dict(health, status="failed", result=result), failed])
+            args = (31, "B", "a"*64)
+            self.assertEqual(ota.submit(client, b"data", *args, "wifi"), op)
+            with self.assertRaisesRegex(ota.UpdateFailure, "RECOVERY/WriteNew/Io") as exc:
+                ota.confirm(client, op, *args, "1"*16, 4)
+            self.assertNotIn("private", str(exc.exception))
+            with self.assertRaisesRegex(ota.UpdateFailure, f"failed: {why}$"):
+                ota.confirm(client, op, *args, "1"*16, 4)
+            self.assertEqual([c.args[1]["kind"] for c in client.call.call_args_list if c.args[0] == "operations"],
+                             ["update_agent", "health_check"])
+            self.assertEqual(client.ring.call_count, 2)
+
+    def test_failed_delivery_never_diagnoses_an_unbound_or_different_boot(self):
+        op = dict(id="u", agent_id="bench", kind="update_agent",
+                  parameters=dict(size=4, version=31, sha256="a"*64))
+        failed = dict(op, status="failed", result=dict(error="io"))
+        for source, item in [(None, failed), (("other", "boot1"), failed), (("u", "boot1"), failed),
+                             (("u", "boot1"), dict(failed, parameters=dict(op["parameters"], size=5))),
+                             (("u", "boot1"), dict(failed, agent_id="other")),
+                             (("u", "boot1"), dict(failed, status="denied"))]:
+            client = object.__new__(ota.Client)
+            client.agent = "bench"
+            client.submission = source
+            client.ready = Mock(return_value="boot2")
+            client.call = Mock(return_value=item)
+            with self.assertRaises(ValueError) as exc:
+                ota.confirm(client, op, 31, "B", "a"*64, "1"*16, 4)
+            self.assertNotIn("journal", str(exc.exception))
+            client.call.assert_called_once_with("operations?id=u")
+
     def test_only_known_journal_fields_are_reported_during_recovery(self):
         for detail, expected in (
             ("REWRITE: Replace(OpenNew, Io)", "REWRITE/OpenNew/Io"),

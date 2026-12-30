@@ -230,6 +230,10 @@ class RingFailure(ValueError):
     """The agent refused or could not save the requested ring."""
 
 
+class UpdateFailure(ValueError):
+    """A matching update failed on the agent before confirmation."""
+
+
 def journal_step(result):
     if not isinstance(result, dict) or result.get("error") != "journal" or result.get("exit_code") != 1:
         return None
@@ -261,6 +265,7 @@ class Client:
             self.key = f.read(1024).strip()
         require(re.fullmatch(rb"[!-~]{16,512}", self.key), "invalid API key file")
         self.agent = agent
+        self.submission = None
         self.last_ring_id = None
         self.open = urllib.request.build_opener(NoRedirect).open
 
@@ -299,20 +304,24 @@ class Client:
             if item["status"] in FINAL:
                 if kind == "health_check" and item["status"] == "failed":
                     return item
-                if kind == "collect_logs" and item["status"] == "failed":
+                if kind in ("collect_logs", "update_agent") and item["status"] == "failed":
                     result = item.get("result")
                     if isinstance(result, dict) and result.get("error") in ("io", "journal"):
-                        raise RingFailure("ring collection failed: " + result["error"])
+                        if kind == "collect_logs":
+                            raise RingFailure("ring collection failed: " + result["error"])
+                        expected = op["parameters"]
+                        bind(item, self.agent, expected["version"], expected["size"], expected["sha256"])
+                        raise UpdateFailure("update_agent failed: " + result["error"])
                 require(item["status"] == "completed", f"{kind} ended with {item['status']}")
                 return item
             time.sleep(4)
         raise TimeoutError(f"{kind} still pending")
 
-    def diagnose_ring(self, boot):
+    def diagnose_journal(self, boot):
         if not boot or self.ready() != boot:
             return None
         op = self.call("operations", dict(agent_id=self.agent, kind="health_check", program_name="MIND Core",
-                       timeout_seconds=45, queue_ttl_seconds=40, reason="801-EFF-0048 POCO ring failure",
+                       timeout_seconds=45, queue_ttl_seconds=40, reason="801-EFF-0048 POCO journal check after failure",
                        idempotency_key=uuid.uuid4().hex))
         item = self.wait(op, "health_check", 100)
         if self.ready() == boot and item["status"] == "failed":
@@ -403,17 +412,21 @@ def check_usb_continuity(early, live, boot, slot, version):
     require(linked and routed, "no renewed live USB link and route, restore the USB relay and collect a fresh ring")
 
 
+def diagnose(client, boot, failure):
+    try:
+        step = client.diagnose_journal(boot)
+    except (ValueError, OSError, KeyError, TypeError):
+        raise type(failure)(f"{failure}, health check unavailable") from None
+    if step:
+        raise type(failure)(f"{failure}, agent journal not writable at {step}") from None
+    raise failure
+
+
 def source_ring(client, boot):
     try:
         return client.ring()
     except RingFailure as failure:
-        try:
-            step = client.diagnose_ring(boot)
-        except (ValueError, OSError, KeyError, TypeError):
-            raise RingFailure(f"{failure}, health check unavailable") from None
-        if step:
-            raise RingFailure(f"{failure}, agent journal not writable at {step}") from None
-        raise
+        diagnose(client, boot, failure)
 
 
 def check_source(client, boot, version, slot, via, boot_ring):
@@ -462,6 +475,7 @@ def after_upload(client, boot, version, slot, via, boot_ring=None):
 
 
 def submit(client, raw, version, slot, digest, via=None, boot_ring=None):
+    client.submission = None
     boot = preflight(client, version, slot, via, boot_ring)
     query = urllib.parse.urlencode({"name": f"mind-poco-c40-{version}.zip", "sha256": digest})
     # Effector already subtracts its reserve, outstanding writes and per-file overhead.
@@ -483,14 +497,25 @@ def submit(client, raw, version, slot, digest, via=None, boot_ring=None):
     job = dict(agent_id=client.agent, kind="update_agent", artifact_id=art["id"], version=version,
                queue_ttl_seconds=90, timeout_seconds=2000, reason="100005-MOB-0081 POCO signed slot update",
                idempotency_key="poco-" + hashlib.sha256((client.agent + ":" + digest).encode()).hexdigest())
-    return client.call("operations", job)
+    op = client.call("operations", job)
+    # A resumed or already terminal operation has no trustworthy source boot here.
+    if isinstance(boot, str) and boot and isinstance(op, dict) and op.get("status") == "queued":
+        client.submission = (op["id"], boot)
+    return op
 
 
 def confirm(client, op, version, previous, digest, manifest, size, via=None):
     slot = {"A": "B", "B": "A"}[previous]
     bind(op, client.agent, version, size, digest)
     print(f"Following {op['id']} (resume with --resume {op['id']})", flush=True)
-    done = client.wait(op, "update_agent", 2160)
+    submission = getattr(client, "submission", None)
+    client.submission = None
+    try:
+        done = client.wait(op, "update_agent", 2160)
+    except UpdateFailure as failure:
+        if submission and submission[0] == op["id"]:
+            diagnose(client, submission[1], failure)
+        raise
     bind(done, client.agent, version, size, digest)
     result = done["result"]
     require(result["exit_code"] == 0 and result["stdout"].strip() == f"updated {version}, slot {slot} confirmed",

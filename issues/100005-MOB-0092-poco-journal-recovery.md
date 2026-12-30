@@ -98,7 +98,8 @@ did not switch slots. Both volumes passed a read-only check after remount.
 The [host and VM checks](../docs/boards/poco-c40-recovery.md#recovery-reboot-checks-on-leg9)
 covered 187 host cases, two new boot IDs including one after loss of
 the disk driver, and a lifecycle denial with the same boot continuing.
-Review requested in 618fe1d23. A152 lacks the new recovery code.
+Review requested in 618fe1d23. A152 has the temporary-open retry
+but lacks the later readback diagnostics and native recovery reboot.
 Keep the hardware criterion open.
 
 ### Failure paths, 2026-12-30
@@ -121,3 +122,12 @@ The replacement at 2cf355a25f passed the three-boot ARM64 fixture.
 On the [actual handset](../docs/boards/poco-c40-recovery.md#a152-handset-reboot-2026-12-30)
 a native Wi-Fi reboot advanced 204 to 205 on A152 after the card repair.
 The new journal recovery path still needs a separate live check.
+
+### Boot 206, 2026-12-30
+
+[Delivery failed on A152](../docs/boards/poco-c40-recovery.md#boot-206-delivery-2026-12-30)
+before a verified B154 trial. Distinguish a second failure while writing
+the temporary file from a transient open failure. Check the matching
+update receipt and request one health result on the same idle boot.
+Keep the old history if the replacement failed. The card and the pairing
+still need independent inspection.
