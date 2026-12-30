@@ -128,12 +128,26 @@ impl<T: Sectors> Files for Card<T> {
         Ok(Some(data))
     }
 
-    fn write_new(&mut self, bytes: &[u8]) -> Result<(), Error> {
+    fn write_new(&mut self, bytes: &[u8], mode: trial_journal::WriteMode) -> Result<(), Error> {
+        use trial_journal::{Step, WriteMode};
         self.opened = false;
-        let mut node = self.create_new().map_err(|e| Error::Replace(trial_journal::Step::OpenNew, e.into()))?;
+        let mut node = if mode == WriteMode::Reuse {
+            let n = self.parent().and_then(|d| self.v.find(&d, "journal.new")).map_err(|e| Error::Replace(Step::ReadNew, e.into()))?.node;
+            if n.size != 0 { return Err(Error::Replace(Step::CheckNew, fs::Error::Conflict)); }
+            self.v.flush().map_err(|e| Error::Replace(Step::FlushNew, e.into()))?;
+            n
+        } else {
+            self.create_new().map_err(|e| Error::Replace(Step::OpenNew, e.into()))?
+        };
         self.opened = true;
-        if self.v.write(&mut node, 0, bytes, 0) != Ok(bytes.len()) { return Err(Error::Io); }
-        self.v.flush().map_err(|_| Error::Io)
+        for (i, chunk) in bytes.chunks(16 * 1024).enumerate() {
+            let n = self.v.write(&mut node, (i * 16 * 1024) as u32, chunk, 0).map_err(|e| {
+                let empty = mode == WriteMode::Recover && e == fat::Error::Io && node.size == 0;
+                Error::Replace(if empty { Step::WriteEmpty } else { Step::WriteNew }, e.into())
+            })?;
+            if n != chunk.len() { return Err(Error::Replace(Step::ShortWrite, fs::Error::Io)); }
+        }
+        self.v.flush().map_err(|e| Error::Replace(Step::FlushNew, e.into()))
     }
 
     fn remove_journal(&mut self) -> Result<(), Error> {
@@ -390,5 +404,48 @@ fn cached_journal_waits_for_the_original_parent_and_history() {
         card.v.flush().unwrap();
         assert_eq!(gate.recover_open(&mut card, &mut s, 8, 8), Ok(true));
         check_recovered(card, gate, &mut s, store, acknowledged);
+    }
+}
+
+#[test]
+fn boot_206_slow_fat_then_slow_data_write_flushed_empty_before_reuse() {
+    use trial_journal::Step;
+    for acknowledged in [false, true] {
+        for swapped in [false, true] {
+            let trace = Rc::new(RefCell::new(Trace::default()));
+            let image = full().v.disk;
+            let first = image.copies().0;
+            let disk = Disk::new(Io::Whole(block::Device(trace.clone(), image.sectors.into_flattened()))).unwrap();
+            let mut v = Volume::mount(disk).ok().unwrap();
+            v.disk.mounted();
+            let mut card = Card { v, opened: false };
+            let mut gate = Gate::new(false);
+            let mut s = gate.restore(&mut card, "bench", 0).unwrap();
+            let heartbeat = s.heartbeat(0).unwrap().unwrap();
+            s.heartbeat_done(heartbeat, session::Outcome::Accepted, 0, 0).unwrap();
+            let original = encoded(&s);
+            let store = next(&mut s);
+            *trace.borrow_mut() = Trace { fail_write: Some(first as u64), slow: true, ..Trace::default() };
+            assert_eq!(gate.rewrite(&mut card, &s), Err(Error::Replace(Step::OpenNew, fs::Error::Io)));
+            assert_eq!(s.stored(store, false), Err(session::Error::Journal));
+            time::sleep(10_001);
+            *trace.borrow_mut() = Trace { fail_journal_data: true, slow: true, ..Trace::default() };
+            assert_eq!(gate.recover_open(&mut card, &mut s, 8, 8), Err(Error::Replace(Step::WriteEmpty, fs::Error::Io)));
+            assert!(s.journal_failed() && !gate.writable());
+            if acknowledged {
+                let ack = s.next_ack(Time { monotonic_ms: 12_000, unix_seconds: Some(111) }).unwrap().unwrap();
+                s.ack_done(ack, session::Outcome::Accepted, 12_001, 0).unwrap();
+            }
+            time::sleep(10_001);
+            *trace.borrow_mut() = Trace { changed: swapped, ..Trace::default() };
+            let result = gate.recover_open(&mut card, &mut s, 8, 8);
+            if swapped {
+                assert!(result.is_err() && trace.borrow().writes.is_empty() && s.journal_failed() && !gate.writable());
+                continue;
+            }
+            assert_eq!(result, Ok(true));
+            assert_ne!(original, encoded(&s));
+            check_recovered(card, gate, &mut s, store, acknowledged);
+        }
     }
 }

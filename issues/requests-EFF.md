@@ -335,3 +335,11 @@ shows the later refusal by init. Please review the delegated changes in
 [0092](100005-MOB-0092-poco-journal-recovery.md), in particular exact
 ACK matching, zero-delay lifecycle handling and the single in-memory
 recovery admission. The delayed exec ACK remains a scheduling receipt.
+
+## POCO boot 206 second failure, 2026-12-30
+
+Review the separate retry206 extension of [MOB-0092](100005-MOB-0092-poco-journal-recovery.md)
+after the [offline inspection](../docs/boards/poco-c40-cmd25.md).
+Check the live file size after an error, the second quiet interval,
+unchanged history and ACKs, the fresh flush through the existing empty
+file, and the one-attempt limit. This adds no general WriteNew retry.

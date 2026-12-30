@@ -465,3 +465,22 @@ file returns an error. Removal of the old file comes later. The gate
 then blocks another rewrite. Inspect the on-card history before drawing
 conclusions about durable bytes. The health response alone cannot
 establish a failed card, locate the original I/O error, or confirm B154.
+
+## Guarded recovery after the second fault, 2026-12-30 UTC
+
+The [reader inspection](poco-c40-cmd25.md) confirmed an empty scratch
+file after shutdown. A152 did not capture the length at failure. Neither
+A152 nor the staged B154 contains this extension.
+
+On the retry206 branch, libmind's File::write_at can complete some
+16 KiB requests before returning an error. Its cached size changes
+only on success. Use metadata on the open VFS handle instead.
+Only the first recovery from a failed open can report WriteEmpty.
+Start the next ten-second wait after this attempt finishes. Require
+the original primary journal and session, including prior ACKs.
+Open the existing scratch file for writing without create or truncate.
+Verify size zero, flush its volume through the handle, then check size
+again. On any failure, keep dispatch closed. After one retry the usual
+temporary and final readback checks still apply. An empty file can
+coexist with data in free clusters. No conclusion about physical sector
+contents follows from file length.

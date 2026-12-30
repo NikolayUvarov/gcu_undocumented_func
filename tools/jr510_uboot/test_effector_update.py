@@ -359,6 +359,7 @@ class Update(unittest.TestCase):
             ("REWRITE: Replace(OpenNew, NotFound)", "REWRITE/OpenNew/NotFound"),
             ("RECOVERY: Replace(ReadOld, Io)", "RECOVERY/ReadOld/Io"),
             ("RECOVERY: Replace(ReadOld, NotFound)", "RECOVERY/ReadOld/NotFound"),
+            ("RECOVERY: Replace(WriteEmpty, Io)", "RECOVERY/WriteEmpty/Io"),
             ("RECOVERY: Replace(ReadNew, Io)", "RECOVERY/ReadNew/Io"),
             ("RECOVERY: Replace(CheckNew, Conflict)", "RECOVERY/CheckNew/Conflict"),
             ("RECOVERY: Replace(ReadFinal, NotFound)", "RECOVERY/ReadFinal/NotFound"),

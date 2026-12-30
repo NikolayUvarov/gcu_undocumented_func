@@ -103,3 +103,16 @@ the temporary file from a transient open failure. Check the matching
 update receipt and request one health result on the same idle boot.
 Keep the old history if the replacement failed. The card and the pairing
 still need independent inspection.
+
+### Second fault on the recovery path, 2026-12-30 UTC
+
+The [reader inspection](../docs/boards/poco-c40-cmd25.md) found the
+original 64 acknowledged records and a zero-length journal.new. The
+separate retry206 experiment starts from the submitted open-only change.
+Require an empty live handle on the failed recovery write, a fresh quiet
+interval, the same VFS and exact prior history. Reopen without creating
+or truncating. Check emptiness, flush the volume, stat the handle again,
+then spend at most one replacement. No retry for a partial write, a
+missing file, an uncertain flush, a promotion or a startup rewrite.
+Keep the hardware criterion open. The reader image B154 predates this
+experiment. [EFF review requested](requests-EFF.md#poco-boot-206-second-failure-2026-12-30).
