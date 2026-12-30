@@ -549,10 +549,17 @@ fn boot_206_empty_recovery_keeps_ack_state_and_does_not_rerun() {
         assert_eq!(gate.recover_open(&mut disk, &mut s, 8, 8), Ok(true));
         assert_eq!(disk.operations, ["read-journal", "reopen", "flush-empty", "write-new", "read-new", "remove-journal", "promote", "read-journal"]);
         assert_eq!(disk.journal, Some(encoded(&s)));
-        assert_eq!(s.answered(store.record.id), matches!(ack, Some(Outcome::Accepted | Outcome::Permanent)));
+        let done = matches!(ack, Some(Outcome::Accepted | Outcome::Permanent));
+        assert_eq!(s.answered(store.record.id), done);
+        assert_eq!(s.busy(), !done);
         assert!(gate.writable() && !s.journal_failed());
+        let restart = Gate::new(true).restore(&mut disk, "mind-test", 0).unwrap();
+        assert_eq!(encoded(&restart), encoded(&s));
+        assert_eq!(restart.answered(store.record.id), done);
         let cmd = Command { expires_unix: Some(300), ..command("run-once") };
-        assert_eq!(s.dispatch(cmd, time(30_000), |_| panic!("replayed")), Ok(Accepted::Replay));
+        let expected = if done { Accepted::Replay } else { Accepted::InProgress };
+        assert_eq!(s.dispatch(cmd, time(30_000), |_| panic!("replayed")), Ok(expected));
+        assert_eq!(s.next_ack(time(30_000)).unwrap().unwrap().record, store.record);
     }
 }
 
