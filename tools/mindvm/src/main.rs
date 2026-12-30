@@ -5,8 +5,15 @@
 //! Enforces strict default-deny host sandboxing (`MC-3.1`): zero ambient filesystem or network access
 //! unless explicitly granted via `--dir alias=/path:ro|rw`, `--store <file>`, and `--net host:port`,
 //! with canonical-prefix and per-component symlink escape refusal (`MV-N12`).
-#![forbid(unsafe_code)]
+pub(crate) use mindvm::{aot, cap, vm};
+mod aot_exec;
 
+fn main() {
+    cli::entry();
+}
+
+#[forbid(unsafe_code)]
+mod cli {
 use std::env;
 use std::fs;
 use std::io::{Read, Write};
@@ -15,6 +22,9 @@ use std::path::{Component, Path, PathBuf};
 use std::process::{self, Command};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+use mindvm::aot::{
+    compile_mapp_to_maot, execute_mapp_package_aot, AotArch, AotImage,
+};
 use mindvm::cap::{
     sanitize_rel_path, ERR_DENIED, ERR_IO, ERR_NOT_FOUND, ERR_PATH_TRAVERSAL, ERR_READ_ONLY,
     ERR_TOO_LARGE,
@@ -28,7 +38,7 @@ use mindvm::mindc::{
     check_entry, compile_entry_to_mapp, verify_mindc_selftests, CompileOptions, SourceLoader,
 };
 use mindvm::selftest::{
-    build_bench_mapp, build_demo_stateful_mapp, verify_demo_and_marain_on_store,
+    build_bench_mapp, build_demo_stateful_mapp, verify_aot_selftest, verify_demo_and_marain_on_store,
     verify_negative_vectors_mv_n01_to_n12,
 };
 use mindvm::state::{export_checkpoint_car, import_checkpoint_car, MemBlockStore};
@@ -46,7 +56,7 @@ enum UiMode {
     Ppm(PathBuf),
 }
 
-fn main() {
+pub fn entry() {
     // Mode 4 (`RFC 002 §5.4`): check if `argv[0]` (`current_exe`) carries a `"MIND-BUNDLE\0"` trailer!
     if let Ok(exe_path) = env::current_exe() {
         if let Ok(exe_bytes) = fs::read(&exe_path) {
@@ -78,6 +88,8 @@ fn main() {
         "unpack" => cmd_unpack(&args[1..]),
         "info" => cmd_info(&args[1..]),
         "verify" => cmd_verify(&args[1..]),
+        "aot-compile" => cmd_aot_compile(&args[1..]),
+        "aot-info" => cmd_aot_info(&args[1..]),
         "run" => cmd_run(&args[1..]),
         "export-car" => cmd_export_car(&args[1..]),
         "import-car" => cmd_import_car(&args[1..]),
@@ -104,7 +116,9 @@ fn print_usage() {
     println!("  mindvm unpack <pkg.mapp> -o <out_dir>");
     println!("  mindvm info <pkg.mapp>");
     println!("  mindvm verify <pkg.mapp> [--pubkey <64-hex>]");
-    println!("  mindvm run <pkg.mapp> [--dir alias=/host/path:ro|rw] [--store <file.ckp>] [--net host:port] [--ui headless|tui|ppm=<file>|window] [--fuel <N>] [--mem-pages <P>] [--pubkey <64-hex>] [-- args...]");
+    println!("  mindvm aot-compile <pkg.mapp> -o <pkg.maot> [--arch x86_64|aarch64] [--build-key <key>] [--pubkey <64-hex>]");
+    println!("  mindvm aot-info <pkg.maot>");
+    println!("  mindvm run <pkg.mapp> [--aot] [--aot-cache <pkg.maot>] [--build-key <key>] [--dir alias=/host/path:ro|rw] [--store <file.ckp>] [--net host:port] [--ui headless|tui|ppm=<file>|window] [--fuel <N>] [--mem-pages <P>] [--pubkey <64-hex>] [-- args...]");
     println!("  mindvm export-car <store.ckp> <out.car>");
     println!("  mindvm import-car <in.car> <store.ckp> [--name <store_name>]");
     println!("  mindvm bundle <pkg.mapp> -o <out_executable> [--runner <runner_bin>]");
@@ -589,6 +603,140 @@ fn cmd_verify(args: &[String]) -> i32 {
     0
 }
 
+fn cmd_aot_compile(args: &[String]) -> i32 {
+    if args.is_empty() {
+        eprintln!(
+            "Usage: mindvm aot-compile <pkg.mapp> -o <pkg.maot> [--arch x86_64|aarch64] [--build-key <key>] [--pubkey <64-hex>]"
+        );
+        return 2;
+    }
+    let mapp_path = PathBuf::from(&args[0]);
+    let mut out_path: Option<PathBuf> = None;
+    let mut arch = match AotArch::native() {
+        Some(a) => a,
+        None => {
+            eprintln!("mindvm aot-compile: --arch is required on this host CPU");
+            return 2;
+        }
+    };
+    let mut build_key: Option<String> = None;
+    let mut pubkey: Option<[u8; 32]> = None;
+
+    let mut i = 1usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-o" | "--output" => {
+                let Some(p) = args.get(i + 1) else {
+                    eprintln!("mindvm aot-compile: -o requires output .maot path");
+                    return 2;
+                };
+                out_path = Some(PathBuf::from(p));
+                i += 2;
+            }
+            "--arch" => {
+                let Some(a) = args.get(i + 1).and_then(|s| AotArch::parse(s)) else {
+                    eprintln!("mindvm aot-compile: --arch expects x86_64 or aarch64");
+                    return 2;
+                };
+                arch = a;
+                i += 2;
+            }
+            "--build-key" => {
+                let Some(k) = args.get(i + 1) else {
+                    eprintln!("mindvm aot-compile: --build-key requires string");
+                    return 2;
+                };
+                build_key = Some(k.clone());
+                i += 2;
+            }
+            "--pubkey" => {
+                let Some(pk) = args.get(i + 1).and_then(|s| parse_hex32(s)) else {
+                    eprintln!("mindvm aot-compile: --pubkey requires 64-hex Ed25519 key");
+                    return 2;
+                };
+                pubkey = Some(pk);
+                i += 2;
+            }
+            other => {
+                eprintln!("mindvm aot-compile: unexpected option `{}`", other);
+                return 2;
+            }
+        }
+    }
+    let Some(out_file) = out_path else {
+        eprintln!("mindvm aot-compile: -o <pkg.maot> is required");
+        return 2;
+    };
+    let mapp_bytes = match fs::read(&mapp_path) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("mindvm aot-compile: cannot read `{}`: {}", mapp_path.display(), e);
+            return 1;
+        }
+    };
+    let (img, maot_bytes) =
+        match compile_mapp_to_maot(&mapp_bytes, pubkey.as_ref(), arch, build_key.as_deref()) {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("mindvm aot-compile refused: {}", e);
+                return 1;
+            }
+        };
+    if let Err(e) = fs::write(&out_file, &maot_bytes) {
+        eprintln!("mindvm aot-compile: cannot write `{}`: {}", out_file.display(), e);
+        return 1;
+    }
+    println!(
+        "AOT COMPILED {} -> {} ARCH={} FUNCS={} CODE_BYTES={} BUILD_KEY={} CODE_SHA256={}",
+        mapp_path.display(),
+        out_file.display(),
+        img.arch,
+        img.funcs.len(),
+        img.code_bytes.len(),
+        img.build_key,
+        hex32(&img.code_sha256)
+    );
+    0
+}
+
+fn cmd_aot_info(args: &[String]) -> i32 {
+    if args.len() != 1 {
+        eprintln!("Usage: mindvm aot-info <pkg.maot>");
+        return 2;
+    }
+    let bytes = match fs::read(&args[0]) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("mindvm aot-info: cannot read `{}`: {}", args[0], e);
+            return 1;
+        }
+    };
+    let img = match AotImage::parse_and_verify(&bytes) {
+        Ok(i) => i,
+        Err(e) => {
+            eprintln!("mindvm aot-info refused: {}", e);
+            return 1;
+        }
+    };
+    println!(
+        "MAOT 1.0 APP={} ARCH={} ENTRY={}::{} CODE_ID={}",
+        img.app_id,
+        img.arch,
+        img.entry_component,
+        img.entry_export,
+        img.module_code_id
+    );
+    println!(
+        "BUILD_KEY={} ARTIFACT_CID={} FUNCS={} CODE_BYTES={} CODE_SHA256={}",
+        img.build_key,
+        hex32(&img.artifact_cid),
+        img.funcs.len(),
+        img.code_bytes.len(),
+        hex32(&img.code_sha256)
+    );
+    0
+}
+
 fn cmd_bundle(args: &[String]) -> i32 {
     if args.is_empty() {
         eprintln!("Usage: mindvm bundle <pkg.mapp> -o <out_executable> [--runner <runner_bin>]");
@@ -1043,6 +1191,9 @@ fn run_mapp_bytes(mapp_bytes: &[u8], args: &[String]) -> i32 {
     let mut store_name_override: Option<String> = None;
     let mut ui_mode = UiMode::Headless;
     let mut pubkey: Option<[u8; 32]> = None;
+    let mut use_aot = false;
+    let mut aot_cache_file: Option<PathBuf> = None;
+    let mut aot_build_key: Option<String> = None;
 
     let mut i = 0usize;
     while i < args.len() {
@@ -1052,6 +1203,27 @@ fn run_mapp_bytes(mapp_bytes: &[u8], args: &[String]) -> i32 {
                     plan.args.push(a.clone());
                 }
                 break;
+            }
+            "--aot" => {
+                use_aot = true;
+                i += 1;
+            }
+            "--aot-cache" => {
+                let Some(cp) = args.get(i + 1) else {
+                    eprintln!("mindvm run: --aot-cache requires .maot file path");
+                    return 2;
+                };
+                use_aot = true;
+                aot_cache_file = Some(PathBuf::from(cp));
+                i += 2;
+            }
+            "--build-key" | "--aot-build-key" => {
+                let Some(bk) = args.get(i + 1) else {
+                    eprintln!("mindvm run: --build-key requires string");
+                    return 2;
+                };
+                aot_build_key = Some(bk.clone());
+                i += 2;
             }
             "--dir" => {
                 let Some(spec) = args.get(i + 1) else {
@@ -1231,22 +1403,72 @@ fn run_mapp_bytes(mapp_bytes: &[u8], args: &[String]) -> i32 {
     };
     let mut net_backend = HostTcpNetBackend::default();
 
-    let outcome = match execute_mapp_package(
-        mapp_bytes,
-        pubkey.as_ref(),
-        &plan,
-        &mut fs_backend,
-        &mut net_backend,
-        if store_file.is_some() {
-            Some(&mut mem_store)
-        } else {
-            None
-        },
-    ) {
-        Ok(o) => o,
-        Err(e) => {
-            eprintln!("mindvm run refused: {}", e);
-            return 1;
+    let outcome = if use_aot {
+        let existing_cache = match &aot_cache_file {
+            Some(cf) if cf.exists() => match fs::read(cf) {
+                Ok(b) => Some(b),
+                Err(e) => {
+                    eprintln!("mindvm run: cannot read AOT cache `{}`: {}", cf.display(), e);
+                    return 1;
+                }
+            },
+            _ => None,
+        };
+        let want_emit = aot_cache_file.is_some() && existing_cache.is_none();
+        let mut exec = crate::aot_exec::HostWxExecutor::default();
+        match execute_mapp_package_aot(
+            mapp_bytes,
+            existing_cache.as_deref(),
+            want_emit,
+            aot_build_key.as_deref(),
+            pubkey.as_ref(),
+            &plan,
+            &mut fs_backend,
+            &mut net_backend,
+            if store_file.is_some() {
+                Some(&mut mem_store)
+            } else {
+                None
+            },
+            &mut exec,
+        ) {
+            Ok((o, new_cache)) => {
+                if let (Some(cf), Some(bytes)) = (&aot_cache_file, new_cache) {
+                    if let Some(parent) = cf.parent() {
+                        if !parent.as_os_str().is_empty() {
+                            let _ = fs::create_dir_all(parent);
+                        }
+                    }
+                    if let Err(e) = fs::write(cf, &bytes) {
+                        eprintln!("mindvm run: cannot write AOT cache `{}`: {}", cf.display(), e);
+                        return 1;
+                    }
+                }
+                o
+            }
+            Err(e) => {
+                eprintln!("mindvm run refused: {}", e);
+                return 1;
+            }
+        }
+    } else {
+        match execute_mapp_package(
+            mapp_bytes,
+            pubkey.as_ref(),
+            &plan,
+            &mut fs_backend,
+            &mut net_backend,
+            if store_file.is_some() {
+                Some(&mut mem_store)
+            } else {
+                None
+            },
+        ) {
+            Ok(o) => o,
+            Err(e) => {
+                eprintln!("mindvm run refused: {}", e);
+                return 1;
+            }
         }
     };
 
@@ -1488,6 +1710,16 @@ fn cmd_check() -> i32 {
         }
         Err(e) => {
             eprintln!("[FAIL] mindc selftest: {}", e);
+            return 1;
+        }
+    }
+    let mut aot_exec = crate::aot_exec::HostWxExecutor::default();
+    match verify_aot_selftest(&mut aot_exec) {
+        Ok(aot_msg) => {
+            println!("[PASS] MV-AOT: {}", aot_msg);
+        }
+        Err(e) => {
+            eprintln!("[FAIL] Stage V4 AOT selftest: {}", e);
             return 1;
         }
     }
@@ -1871,4 +2103,5 @@ fn parse_need_spec(spec: &str) -> Option<MappNeed> {
         resource: resource.to_string(),
         mode,
     })
+}
 }

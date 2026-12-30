@@ -1,6 +1,6 @@
 # 105000 — Portable application bytecode (`mindvm`, `.mapp`) and imperative on-target application language (`MindApp`, `mindc`)
 
-**Type:** main task, runtime and compiler (`mindvm/`, `mindc/`, `tools/mindvm/`, `tools/mindvm-web/`, `docs/mvm/`) · **Owner:** `MVM` (`agy/MVM-bytecode`, opened 2026-12-13) · **Priority:** P2 · **Status:** open (2026-12-13) · **Blocked by:** — (stages V0–V3 run on current ABI 46; optional stage V4 install-time baseline AOT waits for [264-KRN-0357](../issues-done/264-KRN-0357-more-mappings-private-file-mappings-and-protections.done)) · **Roadmap:** tracks E (component runtime) and G (user services); [RFC 002](../constitution/EN/RFC_002_MindVM_and_MindApp_v0.1.md) ([RU](../constitution/RU/RFC_002_MindVM_and_MindApp_v0.1.md)) · **Constitution:** MC-3.1, MC-3.7, MC-5.1, MC-6.10–6.12, MC-11.1, MC-11.5, MC-12.1–12.5
+**Type:** main task, runtime and compiler (`mindvm/`, `mindc/`, `tools/mindvm/`, `tools/mindvm-web/`, `docs/mvm/`) · **Owner:** `MVM` (`agy/MVM-bytecode`, opened 2026-12-13) · **Priority:** P2 · **Status:** open (2026-12-13) · **Blocked by:** — (Stages V0–V4 complete in `105000-MVM-0001..0007` over [264-KRN-0357](../issues-done/264-KRN-0357-more-mappings-private-file-mappings-and-protections.done); optional cross-track `APP`/`UPD`/`AGT` hooks open) · **Roadmap:** tracks E (component runtime) and G (user services); [RFC 002](../constitution/EN/RFC_002_MindVM_and_MindApp_v0.1.md) ([RU](../constitution/RU/RFC_002_MindVM_and_MindApp_v0.1.md)) · **Constitution:** MC-3.1, MC-3.7, MC-5.1, MC-6.10–6.12, MC-11.1, MC-11.5, MC-12.1–12.5
 
 ## Problem
 
@@ -32,8 +32,8 @@ Split into numbered `105000-MVM-MMMM` tasks along the five stages of [RFC 002 §
    - `tools/mindvm-web/` zero-install browser runner (HTML5 `<canvas>` + `IndexedDB`/OPFS over standard browser `WebAssembly.instantiate`) and `mindvm bundle` single-file native executable packager;
    - Requests to `APP` and `UPD` (if needed) for direct `.mapp` launch in `shell` / `wm` and syntax support in `edit`; on-device `.ma -> mindc -> mindvm` sandboxed tool synthesis in `agent`;
    - End-to-end user-facing `.mapp` application verified identically on MIND Core (`x86_64`, `aarch64`), host `tools/mindvm`, and `mindvm-web`.
-5. **Stage V4 — Optional install-time baseline AOT (`105000-MVM-0012`, later):**
-   - Single-pass `Wasm -> x86_64 / aarch64` baseline AOT cache keyed by `BuildKey`, mapping verified code `RW -> RX` under `W^X` after [264-KRN-0357](../issues-done/264-KRN-0357-more-mappings-private-file-mappings-and-protections.done) lands, checked by differential fuzzing against the `V1` `#![forbid(unsafe_code)]` interpreter.
+5. **Stage V4 — Optional install-time baseline AOT (`105000-MVM-0007`):**
+   - Single-pass `Wasm -> x86_64 / aarch64` baseline AOT cache (`.maot` v1, `"MIND-AOT\0"`) keyed by `BuildKey`, `module_code_id`, and `ArtifactCID`, mapping verified code `RW -> RX` under `W^X` over [264-KRN-0357](../issues-done/264-KRN-0357-more-mappings-private-file-mappings-and-protections.done), checked by >= 200-program differential fuzzing against the `V1` `#![forbid(unsafe_code)]` interpreter.
 
 ## Acceptance criteria
 
@@ -41,7 +41,7 @@ Split into numbered `105000-MVM-MMMM` tasks along the five stages of [RFC 002 §
 - [x] All negative vectors `MV-N01..N12` (implicit WASI import, forged/stale/revoked handles, fuel/memory/stack exhaustion, non-canonical NaN inputs, unknown `.mapp` major/minor versions `MC-12.4`, `..`/symlink directory escape) are deterministically refused on `mindvm.elf`, `tools/mindvm`, and `tools/mindvm-web` (`105000-MVM-0002..0006`).
 - [x] One identical `.mapp` binary executes without recompilation on MIND Core `x86_64`, MIND Core `aarch64`, host `tools/mindvm`, and `mindvm-web` (producing byte-identical `P6` PPM UI framebuffer output), and a `MIND-CKP` format-4 `SchemaID` state checkpoint saved on host `tools/mindvm` / `mindvm-web` restores cleanly on MIND Core (and vice versa, `105000-MVM-0004`, `105000-MVM-0006`).
 - [x] `mindc.elf` compiles a multi-file `.ma` UI/storage application into a verified `.mapp` directly inside MIND Core in QEMU (`x86_64` and `aarch64`) with zero network access (`stat caps`), and `mindvm.elf` runs the resulting `.mapp` within declared fuel and memory budgets (`105000-MVM-0005`).
-- [x] Bilingual documentation (`docs/mvm/README.md` and `README_RU.md`) and explicit non-attestation boundaries (`MC-12.1`–`12.5`) record what is tested and what remains unimplemented (including deferred optional Stage V4 AOT, `105000-MVM-0001`, `105000-MVM-0006`).
+- [x] Bilingual documentation (`docs/mvm/README.md` and `README_RU.md`) and explicit non-attestation boundaries (`MC-12.1`–`12.5`) record what is tested and what remains unimplemented (`105000-MVM-0001`, `105000-MVM-0006`, `105000-MVM-0007`).
 
 ## Progress
 
