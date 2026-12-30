@@ -111,12 +111,13 @@ The [four-CPU AArch64 run](../docs/boards/poco-c40-recovery.md#aarch64-guest-202
 confirmed boot IDs 1, 2, 3 and the same-boot refusal after removing
 the guest policy. The [handset pairing](../docs/boards/poco-c40-recovery.md#handset-branch-and-production-2026-12-30)
 uses DRV-0162 and a narrower, bench-only FAT check. KRN-0465 owns
-production validation. A fresh boot and a measured return on the
-phone are outstanding.
+production validation. The initial guest result preceded the paired release checks below.
 
 ### B154 candidate, 2026-12-30
 
 The [paired offline trial](../docs/boards/poco-c40-recovery.md#b154-offline-trial-2026-12-30)
-passed including two fallbacks to A152. Bench revision cf72d039f
-checks the B154 trial after the skipped release. No delivery while
-the phone is absent. Keep the native reboot and storage checks open.
+passed two fallbacks to A152 but cf72d039f failed the first command.
+The replacement at 2cf355a25f passed the three-boot ARM64 fixture.
+On the [actual handset](../docs/boards/poco-c40-recovery.md#a152-handset-reboot-2026-12-30)
+a native Wi-Fi reboot advanced 204 to 205 on A152 after the card repair.
+The new journal recovery path still needs a separate live check.
