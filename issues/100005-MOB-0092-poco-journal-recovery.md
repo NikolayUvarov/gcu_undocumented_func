@@ -85,3 +85,10 @@ the guest policy. The [handset pairing](../docs/boards/poco-c40-recovery.md#hand
 uses DRV-0162 and a narrower, bench-only FAT check. KRN-0465 owns
 production validation. A fresh boot and a measured return on the
 phone are outstanding.
+
+### B154 candidate, 2026-12-30
+
+The [paired offline trial](../docs/boards/poco-c40-recovery.md#b154-offline-trial-2026-12-30)
+passed including two fallbacks to A152. Bench revision cf72d039f
+checks the B154 trial after the skipped release. No delivery while
+the phone is absent. Keep the native reboot and storage checks open.
