@@ -1,6 +1,6 @@
 # 265-NET-0113 — `sshd`'s console as a terminal: UTF-8, line editing and history, `window-change`
 
-**Type:** `ssh/` (`server.rs`) · **Owner:** `NET` · **Priority:** P2 · **Status:** open (2026-12-09) · **Blocked by:** — · **Main task:** [265](265-remote-terminals.md) · **Constitution:** MC-5.1, MC-7.1
+**Type:** `ssh/` (`server.rs`) · **Owner:** `NET` · **Priority:** P2 · **Status:** in progress (made on 2026-12-30; the QEMU check to run) · **Blocked by:** — · **Main task:** [265](265-remote-terminals.md) · **Constitution:** MC-5.1, MC-7.1
 
 APP's request of 2026-12-09 (`requests-NET.md`, "Remote terminals", 3).
 
@@ -18,10 +18,31 @@ APP's request of 2026-12-09 (`requests-NET.md`, "Remote terminals", 3).
 
 ## Acceptance criteria
 
-- [ ] Host tests with OpenSSH's client: a Cyrillic line reaches `Owner::command` whole; history and editing keys give the expected lines; a line at its bound takes no more.
+- [x] Host tests with OpenSSH's client: a Cyrillic line reaches `Owner::command` whole; history and editing keys give the expected lines; a line at its bound takes no more.
 - [ ] QEMU (`tls` suite): a directory with a Cyrillic name made over SFTP, then `ls` typed in a console with that name lists it.
 
 ## Related
 
 - [112](112-our-own-ssh-server.md): `sshd`.
 - [112-APP-0136](../issues-done/112-APP-0136-the-shell-takes-an-ssh-sessions-lines.done): the shell's side of a session's lines.
+
+## Progress
+
+2026-12-30, on `claude/265-NET-0113-sshds-console-as-a-terminal`:
+
+- **`ssh/src/line.rs`,** the line editor: bytes in, what the terminal draws out, and the lines entered.
+  - Characters, not bytes: 1024 a line, 32 lines of history. A UTF-8 sequence that is no character is dropped whole, and so is every control character, U+0080 to U+009F included.
+  - The keys of the plan, by xterm's, rxvt's, VT220's and a Linux console's sequences, and readline's Ctrl+A, E, K, U, W and L. A sequence is read in a fixed state.
+  - An Esc that ends its message is the key itself: OpenSSH sends what one read of the terminal gave as one message, so a sequence is not cut there.
+  - A line longer than a row is drawn by the terminal's columns. A full row's cursor is taken on to the next one by a space and CR, since terminals keep it in the last cell until the next character.
+- **`window-change` is taken** for those columns, also while the console waits for the client's window. The rows are not kept: nothing uses them yet.
+- **SFTP paths take UTF-8.** Until now a path with a byte past ASCII was refused, so the second criterion's directory could not be made. Control characters stay refused.
+  - `data/ssh/` stays out of reach: `keys::under_dir` folds case as `vfs_server`'s `same_name` does, and a test goes through every character past ASCII: none becomes a letter of `ssh` in lower case.
+- **A command given with the login** (`exec`) is bounded in characters too, and one with a control character is refused.
+
+**Checked on the host** (this cloud container, x86-64 Linux, OpenSSH's client):
+- `ssh/tests/line.rs`, 5 tests. One feeds 400 runs of 300 random keys, draws them in a small terminal of 7 to 132 columns, and compares the text and the cursor's place with a plain model. Without the space and CR at a row's end it fails.
+- `ssh/tests/server_openssh.rs`, 11 tests, two of them new: Cyrillic, the keys, the history and the bound through OpenSSH's client; the columns of `pty-req` and `window-change` through this crate's own.
+- `ssh/tests/server_fuzz.rs` with the sequences and `window-change` among its pieces.
+
+**Left:** the QEMU check (`sshd_console_check` in the `tls` suite) is written and has not run yet.

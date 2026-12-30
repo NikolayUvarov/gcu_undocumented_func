@@ -72,7 +72,7 @@ cc -std=c11 -Wall -Wextra -Werror -O1 -o "$OUT/rp2-link-tests" devices/rp2-link/
 # The SSH client against OpenSSH's server, which its tests start on 127.0.0.1 (351-NET-0026): needs openssh-server.
 cargo test --quiet --manifest-path ssh/Cargo.toml --target-dir "$OUT/ssh-target"
 # The server's role against OpenSSH's client (ssh, scp, sftp), and its fuzz target (112-NET-0071).
-cargo test --quiet --features server --manifest-path ssh/Cargo.toml --target-dir "$OUT/ssh-target" --test server_openssh --test server_fuzz --test keys
+cargo test --quiet --features server --manifest-path ssh/Cargo.toml --target-dir "$OUT/ssh-target" --test server_openssh --test server_fuzz --test keys --test line
 fi
 if files; then
 # wm's aquarium crosses 10 000 segments and eight hours of its clock: optimized, its checks of overflow and assertions

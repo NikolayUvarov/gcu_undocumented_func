@@ -29892,7 +29892,9 @@ def sshd_check(args, disk, cpu):
     unlisted key and a password are refused; the console key runs `ps` through the shell (112-APP-0136's rule) and is
     refused `update`, and the files' key gets no console. Each login, refusal and write
     is one log line, with the key's fingerprint as ssh-keygen prints it. 265-NET-0112: 8 MiB up and back whole with
-    OpenSSH's RekeyLimit=1M, the keys exchanged again on the way."""
+    OpenSSH's RekeyLimit=1M, the keys exchanged again on the way. 265-NET-0113: a directory with a Cyrillic name made
+    over SFTP is listed by `ls` typed in a console, its line edited with the arrows and brought back with the up arrow,
+    and the console takes the terminal's new size."""
     if not (shutil.which("ssh") and shutil.which("scp") and shutil.which("sftp") and shutil.which("ssh-keygen")):
         print("SKIP: sshd needs OpenSSH's client on the host (ssh, scp, sftp, ssh-keygen)", flush=True)
         return
@@ -29947,7 +29949,7 @@ def sshd_check(args, disk, cpu):
             back = work / "back.bin"
             out = scp("mind@127.0.0.1:upload.bin", str(back))
             assert out.returncode == 0 and hashlib.sha256(back.read_bytes()).digest() == hashlib.sha256(upload.read_bytes()).digest(), out
-            out = sftp("mkdir d\nput " + str(upload) + " d/copy.bin\nls -l d\nrename d/copy.bin d/moved.bin\nls d\nrm d/moved.bin\nrmdir d\nls\n")
+            out = sftp("mkdir d\nput " + str(upload) + " d/copy.bin\nls -l d\nrename d/copy.bin d/moved.bin\nls d\nrm d/moved.bin\nrmdir d\nmkdir Документы\nput " + str(upload) + " Документы/Ёж.bin\nls\n")
             assert out.returncode == 0 and "copy.bin" in out.stdout and "moved.bin" in out.stdout and "upload.bin" in out.stdout and "ssh" not in out.stdout.split("sftp> ls\n")[-1].split(), out
             # The keys' directory and a path above the root: refused, so the files' right never reaches another key.
             for path in ("ssh/authorized_keys", "/SSH/authorized_keys", "../../x"):
@@ -29970,6 +29972,7 @@ def sshd_check(args, disk, cpu):
             assert out.returncode == 0 and "PID" in out.stdout and "sshd" in out.stdout, out
             out = ssh("console", "update")
             assert "PID" not in out.stdout and ("Refused" in out.stdout or out.returncode != 0), out
+            sshd_console_check(["ssh", *common, "-i", str(work / "console"), "-o", "BatchMode=yes", "-p", str(port), "mind@127.0.0.1"])
             # Keys exchanged again (265-NET-0112): 8 MiB up and back, the client asking for new keys past each MiB, each
             # exchange signed by keystore; OpenSSH's debug log counts the exchanges it finished.
             big, big_back = work / "big.bin", work / "big-back.bin"
@@ -29995,7 +29998,7 @@ def sshd_check(args, disk, cpu):
             log = vm.service_logs("sshd", "REFUSED")
             for line in (f"[SSHD] LOGIN AS mind FROM 10.0.2.2:", f"WITH {fingerprint} (files@host): THE FILES", "[SSHD] 10.0.2.2:", " WROTE data/upload.bin",
                          " REMOVED data/d/moved.bin", " WROTE data/big.bin", " REMOVED data/big.bin", "REFUSED: a key not listed", "(console@host): THE CONSOLE", "CONSOLE FROM 10.0.2.2:", ": PS",
-                         ": UPDATE", " BYTES WRITTEN"):
+                         ": UPDATE", " WROTE data/Документы/Ёж.bin", ": LS", " BYTES WRITTEN"):
                 require(log, line)
             shell_log = vm.command("dmesg -s shell", raw=True)
             require_all(shell_log, "FOR AN SSH SESSION THE SHELL RAN PS", "FOR AN SSH SESSION THE SHELL REFUSED UPDATE")
@@ -30015,7 +30018,63 @@ def sshd_check(args, disk, cpu):
           "keystore; scp up and down whole, sftp's directory work; data/ssh/ and paths above the root refused; an unlisted key, "
           "a password and the files' key's console refused; the console key's `ps` run by the shell and `update` refused; "
           "each login with the key's fingerprint, each command, refusal and write logged; 8 MiB up and back whole with the "
-          "keys exchanged again past each MiB (265-NET-0112)", flush=True)
+          "keys exchanged again past each MiB (265-NET-0112); a directory with a Cyrillic name listed by a line typed, edited "
+          "and brought back in a console, and the terminal's new size taken (265-NET-0113)", flush=True)
+
+
+def sshd_console_check(command):
+    """265-NET-0113: OpenSSH's client in a terminal of its own (`command`, a login with the console's right)."""
+    import fcntl, pty, select, signal, struct, termios
+    terminal, its = pty.openpty()
+    size = lambda columns: fcntl.ioctl(its, termios.TIOCSWINSZ, struct.pack("HHHH", 24, columns, 0, 0))
+    size(100)
+    client = subprocess.Popen([command[0], "-tt", *command[1:]], stdin=its, stdout=its, stderr=its, env={**os.environ, "TERM": "xterm"}, start_new_session=True)
+    seen = ""
+
+    def until(text, seconds=60):
+        # What came after what was read before, up to `text`.
+        nonlocal seen
+        deadline, held = time.monotonic() + seconds, seen.encode()
+        while text not in held.decode(errors="replace"):
+            assert time.monotonic() < deadline and client.poll() is None, (text, held[-2000:].decode(errors="replace"))
+            if select.select([terminal], [], [], 0.2)[0]:
+                held += os.read(terminal, 65536)
+        said, _, seen = held.decode(errors="replace").partition(text)
+        return said
+
+    def type_in(keys):
+        os.write(terminal, keys.encode())
+    try:
+        until("mind$ ", 120)
+        # A letter left out is put in with the arrows; the line then comes back with the up arrow.
+        type_in("ls data/Докменты")
+        until("Докменты")
+        for _ in range(5):
+            type_in("\x1b[D")
+        type_in("у\r")
+        out = until("mind$ ")
+        assert "Ёж.bin" in out and "300000" in re.sub(r"[ ,]", "", out), out
+        type_in("\x1b[A")
+        until("ls data/Документы")
+        type_in("\r")
+        out = until("mind$ ")
+        assert "Ёж.bin" in out, out
+        # In 30 columns a line of 25 after the prompt goes on to the next row after its 24th.
+        size(30)
+        client.send_signal(signal.SIGWINCH)
+        time.sleep(1)
+        type_in("a" * 24 + "b")
+        until("a" * 24 + " \rb")
+        type_in("\x03")
+        until("^C")
+        until("mind$ ")
+        type_in("exit\r")
+        assert client.wait(timeout=60) == 0
+    finally:
+        client.kill()
+        client.wait()
+        os.close(terminal)
+        os.close(its)
 
 
 def passphrase_wait_check(args, cpu):

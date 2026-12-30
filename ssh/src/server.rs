@@ -3,6 +3,7 @@
 //! SFTP subsystem (version 3, draft-ietf-secsh-filexfer-02) over the owner's files. No passwords, no
 //! keyboard-interactive, no port forwarding, no agent or X11. The I/O, the host key, the console and the files are the
 //! owner's (`Io`, `Keys`, `Owner`, `Files`), so `cargo test` runs it on the host against OpenSSH's client.
+use crate::line::{Editor, Step};
 use crate::login::{self, USERAUTH_REQUEST};
 use crate::transport::{Transport, DISCONNECT};
 use crate::wire::{Reader, Writer};
@@ -33,8 +34,10 @@ pub const ATTEMPTS: u32 = 6;
 /// The window the server gives the client, and the largest packet it takes.
 const WINDOW: u32 = 2 * 1024 * 1024;
 const PACKET: u32 = 32 * 1024;
-/// The longest console line and SFTP message taken.
-pub const LINE_MAX: usize = 1024;
+/// What one message's keys draw is sent in parts of about this size: a key in a long line draws all that follows it.
+const DRAWN_MAX: usize = 8 * 1024;
+/// The longest console line taken, in characters, and SFTP message.
+pub use crate::line::LINE_MAX;
 pub const SFTP_MAX: usize = 256 * 1024;
 
 /// What a key may do once logged in.
@@ -100,9 +103,9 @@ pub trait Owner {
 }
 
 /// `path` below the root, from `/` or relative to it: `.` dropped, `..` taken back; None when it would leave the root
-/// or holds a byte outside printable ASCII.
+/// or holds a control character.
 pub fn normal(path: &str) -> Option<String> {
-    if !path.bytes().all(|b| (0x20..0x7F).contains(&b)) { return None; }
+    if path.chars().any(char::is_control) { return None; }
     let mut names: Vec<&str> = Vec::new();
     for name in path.split('/') {
         match name { "" | "." => {}, ".." => { names.pop()?; }, n => names.push(n) }
@@ -112,7 +115,7 @@ pub fn normal(path: &str) -> Option<String> {
     Some(out)
 }
 
-struct Channel { remote: u32, window: u64, packet: u32, received: u32, pty: bool, mode: Mode, input: Vec<u8>, after_cr: bool }
+struct Channel { remote: u32, window: u64, packet: u32, received: u32, mode: Mode, input: Vec<u8>, editor: Editor }
 
 #[derive(PartialEq)]
 enum Mode { Idle, Console, Sftp }
@@ -237,7 +240,7 @@ impl<I: Io> Server<'_, I> {
                         self.send(&no.data)?;
                         continue;
                     }
-                    self.channel = Some(Channel { remote, window: window as u64, packet: packet.clamp(1024, PACKET), received: 0, pty: false, mode: Mode::Idle, input: Vec::new(), after_cr: false });
+                    self.channel = Some(Channel { remote, window: window as u64, packet: packet.clamp(1024, PACKET), received: 0, mode: Mode::Idle, input: Vec::new(), editor: Editor::new() });
                     let mut yes = Writer::new(CHANNEL_OPEN_CONFIRMATION);
                     yes.u32(remote).u32(0).u32(WINDOW).u32(PACKET);
                     self.send(&yes.data)?;
@@ -289,11 +292,13 @@ impl<I: Io> Server<'_, I> {
         let idle = c.mode == Mode::Idle;
         let mut line = None;
         let taken = match kind {
-            b"pty-req" if idle => { c.pty = true; true }
+            // The terminal's columns: after its name in the first, first in the second.
+            b"pty-req" if idle => { let columns = r.string().and_then(|_| r.u32()).unwrap_or(0); c.editor.terminal(columns); true }
+            b"window-change" if c.editor.has_terminal() => { c.editor.terminal(r.u32()?); true }
             b"shell" if idle && self.rights.console => { c.mode = Mode::Console; true }
             b"exec" if idle && self.rights.console => {
-                // One console line, no longer than a typed one.
-                line = core::str::from_utf8(r.string()?).ok().filter(|l| l.len() <= LINE_MAX).map(|l| l.trim().to_string());
+                // One console line, as one typed could be.
+                line = core::str::from_utf8(r.string()?).ok().filter(|l| l.chars().count() <= LINE_MAX && !l.chars().any(char::is_control)).map(|l| l.trim().to_string());
                 if line.is_some() { c.mode = Mode::Console; }
                 line.is_some()
             }
@@ -303,7 +308,7 @@ impl<I: Io> Server<'_, I> {
         let remote = c.remote;
         if reply { let mut w = Writer::new(if taken { CHANNEL_SUCCESS } else { CHANNEL_FAILURE }); w.u32(remote); self.send(&w.data)?; }
         match kind {
-            b"shell" if taken => { let prompt = self.owner.prompt().as_bytes().to_vec(); self.output(&prompt) }
+            b"shell" if taken => self.prompt(Vec::new()),
             b"exec" if taken => {
                 self.run(&line.unwrap_or_default())?;
                 self.end(0)
@@ -338,30 +343,31 @@ impl<I: Io> Server<'_, I> {
         }
     }
 
-    // A console's keys: with a terminal, each echoed and a line edited; without one, lines as they come.
+    // A console's keys: with a terminal, a line edited in it; without one, lines as they come.
     fn console(&mut self, data: &[u8]) -> Result<(), Error> {
-        for &b in data {
+        let mut drawn = Vec::new();
+        for (i, &b) in data.iter().enumerate() {
             let Some(c) = self.channel.as_mut() else { return Ok(()) };
-            let pty = c.pty;
-            let after_cr = core::mem::replace(&mut c.after_cr, b == b'\r');
-            match b {
-                b'\r' | b'\n' => {
-                    // A terminal's Enter is CR, or CR LF: the LF after a CR ends no second line.
-                    if b == b'\n' && after_cr { continue; }
-                    let line = String::from_utf8_lossy(&core::mem::take(&mut c.input)).trim().to_string();
-                    if pty { self.output_raw(b"\r\n")?; }
+            match c.editor.feed(b, i + 1 == data.len(), &mut drawn) {
+                Step::Edited if drawn.len() < DRAWN_MAX => {}
+                Step::Edited => self.output_raw(&core::mem::take(&mut drawn))?,
+                Step::Line(line) => {
+                    self.output_raw(&core::mem::take(&mut drawn))?;
                     if !self.run(&line)? { return self.end(0); }
-                    let prompt = self.owner.prompt().as_bytes().to_vec();
-                    self.output(&prompt)?;
+                    self.prompt(Vec::new())?;
                 }
-                0x03 => { c.input.clear(); if pty { self.output_raw(b"^C\r\n")?; } let prompt = self.owner.prompt().as_bytes().to_vec(); self.output(&prompt)?; }
-                0x04 if c.input.is_empty() => return self.end(0),
-                0x7F | 0x08 => { if c.input.pop().is_some() && pty { self.output_raw(b"\x08 \x08")?; } }
-                0x20..=0x7E if c.input.len() < LINE_MAX => { c.input.push(b); if pty { self.output_raw(&[b])?; } }
-                _ => {}
+                Step::Dropped => self.prompt(core::mem::take(&mut drawn))?,
+                Step::End => { self.output_raw(&drawn)?; return self.end(0); }
             }
         }
-        Ok(())
+        self.output_raw(&drawn)
+    }
+
+    // The owner's prompt after what is `drawn`.
+    fn prompt(&mut self, mut drawn: Vec<u8>) -> Result<(), Error> {
+        let Some(c) = self.channel.as_mut() else { return Ok(()) };
+        c.editor.prompt(self.owner.prompt(), &mut drawn);
+        self.output_raw(&drawn)
     }
 
     // Runs one line; false when the console ends the session.
@@ -393,7 +399,7 @@ impl<I: Io> Server<'_, I> {
 
     // Console output: a terminal's line ends as CR LF.
     fn output(&mut self, data: &[u8]) -> Result<(), Error> {
-        if !self.channel.as_ref().is_some_and(|c| c.pty) { return self.output_raw(data); }
+        if !self.channel.as_ref().is_some_and(|c| c.editor.has_terminal()) { return self.output_raw(data); }
         let mut out = Vec::with_capacity(data.len() + data.len() / 16);
         for &b in data { if b == b'\n' { out.push(b'\r'); } out.push(b); }
         self.output_raw(&out)
@@ -416,6 +422,7 @@ impl<I: Io> Server<'_, I> {
                         if self.later_bytes > WINDOW as usize + 64 * 1024 { return Err(Error::Protocol); }
                         self.later.push_back(p);
                     }
+                    CHANNEL_REQUEST if !sftp => { if r.u32()? != 0 { return Err(Error::Protocol); } self.request(r)?; }
                     _ => {} // a console's input while it does not read: dropped, as the window was its to keep
                 }
                 continue;

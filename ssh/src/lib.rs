@@ -20,6 +20,8 @@ pub mod client;
 #[cfg(feature = "server")]
 pub mod keys;
 #[cfg(feature = "server")]
+pub mod line;
+#[cfg(feature = "server")]
 pub mod server;
 #[cfg(feature = "client")]
 pub mod transport;

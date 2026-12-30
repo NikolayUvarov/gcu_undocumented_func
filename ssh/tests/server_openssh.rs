@@ -183,7 +183,7 @@ fn start_with(tag: &str, limit: Option<u64>) -> Fixture {
         for stream in listener.incoming() {
             let Ok(stream) = stream else { continue };
             let ours = ed25519_dalek::SigningKey::from_bytes(&OUR_CLIENT).verifying_key().to_bytes();
-            let mut owner = TestOwner { keys: vec![(both, Rights { console: true, files: true }), (only_files, Rights { console: false, files: true }), (ours, Rights { console: false, files: true })],
+            let mut owner = TestOwner { keys: vec![(both, Rights { console: true, files: true }), (only_files, Rights { console: false, files: true }), (ours, Rights { console: true, files: true })],
                                         files: Dir { root: root.clone(), open: HashMap::new(), next: 0 }, log: thread_log.clone() };
             let _ = server::serve_with(Tcp(stream), &mut HostKey(ed25519_dalek::SigningKey::from_bytes(&seed)), &mut owner, random, |t| {
                 if let Some(limit) = limit { t.rekey_limit(limit); }
@@ -275,6 +275,46 @@ fn a_command_and_a_console() {
 }
 
 #[test]
+fn a_console_edits_its_line() {
+    // 265-NET-0113, through OpenSSH's client with a terminal: Cyrillic whole, the keys, the lines before, the bound.
+    let f = start("editing");
+    let long = "ж".repeat(server::LINE_MAX + 9);
+    let keys = format!("echo Привет, мир\necho two\x1b[D\x1b[D\x1b[3~T\x1b[1;5D\x1b[1;5D\x1b[C\x7fE\x1b[F!\n\x1b[A\x1b[A\n\x1b[A\x1b[A?\n{long}\nexit\n");
+    let o = f.ssh("both", &["-tt", "mind@127.0.0.1"], keys.as_bytes());
+    let out = String::from_utf8_lossy(&o.stdout);
+    assert!(out.contains("MIND> echo Привет, мир\r\nПривет, мир\r\nMIND> echo two"), "{}", text(&o));
+    let log = f.log();
+    let commands: Vec<&str> = log.lines().filter_map(|l| l.strip_prefix("COMMAND ")).collect();
+    let bound = "ж".repeat(server::LINE_MAX);
+    assert_eq!(commands, ["echo Привет, мир", "Echo tTo!", "echo Привет, мир", "Echo tTo!?", &bound, "exit"], "{}", text(&o));
+    // One command, given with the login, is bounded in characters as well.
+    let o = f.ssh("both", &["mind@127.0.0.1", &format!("echo {}", "ж".repeat(server::LINE_MAX - 5))], b"");
+    assert!(o.status.success() && o.stdout.len() == 2 * (server::LINE_MAX - 5) + 1, "{}", o.stdout.len());
+    let o = f.ssh("both", &["mind@127.0.0.1", &format!("echo {}", "ж".repeat(server::LINE_MAX - 4))], b"");
+    assert!(!o.status.success() && o.stdout.is_empty(), "{}", text(&o));
+    let _ = std::fs::remove_dir_all(&f.dir);
+}
+
+#[test]
+fn a_terminals_new_size_is_taken() {
+    // The columns of `pty-req`, then of `window-change`, by where a long line goes on to the next row (a space, then CR).
+    let f = start("resized");
+    let pin: [u8; 32] = { use sha2::Digest; sha2::Sha256::digest(ssh::login::key_blob(&f.host)).into() };
+    let mut key = ClientKey(ed25519_dalek::SigningKey::from_bytes(&OUR_CLIENT));
+    let terminal = ssh::Terminal { term: b"xterm".to_vec(), cols: 20, rows: 24, command: Vec::new() };
+    let mut session = Driven::connect(Purpose::Terminal(terminal), f.port, "mind", pin, &mut key).expect("logged in");
+    session.read_until(&mut key, "MIND> ").unwrap();
+    session.write(&mut key, b"echo 6789012345678").unwrap();
+    assert_eq!(session.read_until(&mut key, "8").unwrap(), "echo 678901234 \r5678");
+    session.write(&mut key, b"\r").unwrap();
+    session.read_until(&mut key, "MIND> ").unwrap();
+    session.client.resize(12, 24).unwrap();
+    session.write(&mut key, b"echo 6789").unwrap();
+    assert_eq!(session.read_until(&mut key, "9").unwrap(), "echo 6 \r789");
+    let _ = std::fs::remove_dir_all(&f.dir);
+}
+
+#[test]
 fn refusals() {
     let f = start("refusals");
     let o = f.ssh("stranger", &["mind@127.0.0.1", "ps"], b"");
@@ -316,11 +356,13 @@ fn files_with_scp_and_sftp() {
     assert!(!f.dir.join("outside.bin").exists());
     // sftp's directory work.
     let batch = f.dir.join("batch");
-    std::fs::write(&batch, "mkdir sub\nput blob.bin sub/b2.bin\nls -l sub\nrename sub/b2.bin sub/b3.bin\nget sub/b3.bin\nrm sub/b3.bin\nrmdir sub\n").unwrap();
+    std::fs::write(&batch, "mkdir sub\nput blob.bin sub/b2.bin\nls -l sub\nrename sub/b2.bin sub/b3.bin\nget sub/b3.bin\nrm sub/b3.bin\nrmdir sub\nmkdir Документы\nput blob.bin Документы/Ёж.bin\n").unwrap();
     let o = Command::new("sftp").args(f.options("files-only")).args(["-P", &f.port.to_string(), "-b"]).arg(&batch).arg("mind@127.0.0.1").current_dir(&f.dir).output().unwrap();
     assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).contains("b2.bin"), "{}", text(&o));
     assert_eq!(std::fs::read(f.dir.join("b3.bin")).unwrap(), data);
     assert!(!f.files.join("sub").exists());
+    // Names past ASCII (265-NET-0113).
+    assert_eq!(std::fs::read(f.files.join("Документы/Ёж.bin")).unwrap(), data);
     let log = f.log();
     assert!(log.contains("WROTE /blob.bin") && log.contains("WROTE /sub/b2.bin") && log.contains("REMOVED /sub/b3.bin") && log.contains("REMOVED /sub"), "{log}");
     let _ = std::fs::remove_dir_all(&f.dir);
@@ -357,6 +399,8 @@ fn paths_stay_below_the_root() {
     assert_eq!(server::normal(".").as_deref(), Some("/"));
     assert_eq!(server::normal("/a/../.."), None);
     assert_eq!(server::normal("/a\u{1}"), None);
+    assert_eq!(server::normal("/a\u{9b}"), None);
+    assert_eq!(server::normal("Документы/../Ёж").as_deref(), Some("/Ёж"));
 }
 
 #[test]
