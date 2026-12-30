@@ -1,4 +1,4 @@
-/* Linker script for ported C11/C++23/Rust static PIE binaries on MIND Core ABI 54 (650-DEV-0002, 650-DEV-0003, 650-DEV-0018). */
+/* Linker script for ported C11/C++23/Rust static PIE binaries on MIND Core ABI 54+ (650-DEV-0002, 650-DEV-0003, 650-DEV-0018, 650-DEV-0020). */
 ENTRY(_start)
 PHDRS {
     text PT_LOAD FLAGS(5);
@@ -7,6 +7,7 @@ PHDRS {
     dynamic PT_DYNAMIC FLAGS(6);
     request PT_NOTE FLAGS(4);
     tls PT_TLS FLAGS(4);
+    eh_frame PT_GNU_EH_FRAME FLAGS(4);
 }
 SECTIONS {
     . = 0;
@@ -23,6 +24,19 @@ SECTIONS {
     } :rodata :request
     .mind_about : {
         KEEP(*(.mind_about))
+    } :rodata
+    .eh_frame_hdr : ALIGN(4) {
+        PROVIDE_HIDDEN(__eh_frame_hdr_start = .);
+        *(.eh_frame_hdr)
+        PROVIDE_HIDDEN(__eh_frame_hdr_end = .);
+    } :rodata :eh_frame
+    .eh_frame : ALIGN(8) {
+        PROVIDE_HIDDEN(__eh_frame_start = .);
+        *(.eh_frame .eh_frame.*)
+        PROVIDE_HIDDEN(__eh_frame_end = .);
+    } :rodata
+    .gcc_except_table : ALIGN(4) {
+        *(.gcc_except_table .gcc_except_table.*)
     } :rodata
     .dynsym : { *(.dynsym) } :rodata
     .gnu.hash : { *(.gnu.hash) } :rodata
@@ -54,8 +68,6 @@ SECTIONS {
         *(COMMON)
     } :data
     /DISCARD/ : {
-        *(.eh_frame*)
-        *(.gcc_except_table*)
         *(.comment*)
         *(.note.GNU-stack)
         *(.note.gnu.*)

@@ -212,7 +212,7 @@ else:
             echo "mind-cargo: expected std staticlib archive not found at ${BUILT_ARCHIVE}" >&2
             exit 1
         fi
-        cp "${BUILT_ARCHIVE}" "${OUT_FILE}"
+        cp -f "${BUILT_ARCHIVE}" "${OUT_FILE}"
         LD_LIBRARY_PATH="${RUSTC_SYSROOT}/lib:${LD_LIBRARY_PATH:-}" "${RUST_OBJCOPY}" "${WEAKEN_ARGS[@]}" "${OUT_FILE}"
         exit 0
     fi
@@ -222,6 +222,13 @@ else:
     SYSROOT_DIR="${MIND_SYSROOT_ROOT:-${PORTS_DIR}/target/sysroot}/${ARCH}"
     if mind_sysroot_needs_rebuild "${POSIX_STATICLIB}" "${SYSROOT_DIR}"; then
         "${SCRIPT_DIR}/build_sysroot.sh" "${ARCH}"
+    else
+        if mind_posix_needs_refresh "${POSIX_STATICLIB}"; then
+            "${SCRIPT_DIR}/build_sysroot.sh" --posix-only "${ARCH}"
+        fi
+        if mind_libunwind_needs_refresh "${SYSROOT_DIR}/lib/libunwind.a"; then
+            "${SCRIPT_DIR}/build_sysroot.sh" --libunwind-only "${ARCH}"
+        fi
     fi
 
     DEFAULT_NOTES_LIB="${SYSROOT_DIR}/lib/libmind_default_notes.a"
@@ -254,6 +261,7 @@ EOF
         "-C" "link-arg=--no-dynamic-linker"
         "-C" "link-arg=-Bsymbolic"
         "-C" "link-arg=--pack-dyn-relocs=none"
+        "-C" "link-arg=--eh-frame-hdr"
         "-C" "link-arg=--gc-sections"
         "-C" "link-arg=-z"
         "-C" "link-arg=max-page-size=4096"
@@ -273,6 +281,9 @@ EOF
         "-C" "link-arg=${POSIX_STATICLIB}"
         "-C" "link-arg=${DEFAULT_NOTES_LIB}"
     )
+    if [[ -f "${SYSROOT_DIR}/lib/libunwind.a" ]]; then
+        STD_LINK_FLAGS+=("-C" "link-arg=${SYSROOT_DIR}/lib/libunwind.a")
+    fi
 
     if [[ -z "${BIN_NAME}" ]]; then
         BIN_NAME="$(python3 -B -c '
@@ -305,7 +316,7 @@ else:
         echo "mind-cargo: expected std binary not found at ${BUILT_BIN}" >&2
         exit 1
     fi
-    cp "${BUILT_BIN}" "${OUT_FILE}"
+    cp -f "${BUILT_BIN}" "${OUT_FILE}"
     python3 -B "${SCRIPT_DIR}/check_elf.py" --quiet --arch "${ARCH}" "${OUT_FILE}"
     exit 0
 fi
@@ -340,7 +351,7 @@ if [[ ! -f "${BUILT_ARCHIVE}" ]]; then
 fi
 
 if [[ "${MODE}" == "staticlib" ]]; then
-    cp "${BUILT_ARCHIVE}" "${OUT_FILE}"
+    cp -f "${BUILT_ARCHIVE}" "${OUT_FILE}"
     LD_LIBRARY_PATH="${RUSTC_SYSROOT}/lib:${LD_LIBRARY_PATH:-}" "${RUST_OBJCOPY}" "${WEAKEN_ARGS[@]}" "${OUT_FILE}"
     exit 0
 fi
@@ -351,6 +362,13 @@ POSIX_STATICLIB="${POSIX_TARGET_ROOT}/${ARCH}-unknown-mind/release/libmind_posix
 SYSROOT_DIR="${MIND_SYSROOT_ROOT:-${PORTS_DIR}/target/sysroot}/${ARCH}"
 if mind_sysroot_needs_rebuild "${POSIX_STATICLIB}" "${SYSROOT_DIR}"; then
     "${SCRIPT_DIR}/build_sysroot.sh" "${ARCH}"
+else
+    if mind_posix_needs_refresh "${POSIX_STATICLIB}"; then
+        "${SCRIPT_DIR}/build_sysroot.sh" --posix-only "${ARCH}"
+    fi
+    if mind_libunwind_needs_refresh "${SYSROOT_DIR}/lib/libunwind.a"; then
+        "${SCRIPT_DIR}/build_sysroot.sh" --libunwind-only "${ARCH}"
+    fi
 fi
 
 TMP_DIR="$(mktemp -d)"
@@ -359,11 +377,17 @@ WEAK_ARCHIVE="${TMP_DIR}/lib${LIB_NAME}_weak.a"
 cp "${BUILT_ARCHIVE}" "${WEAK_ARCHIVE}"
 LD_LIBRARY_PATH="${RUSTC_SYSROOT}/lib:${LD_LIBRARY_PATH:-}" "${RUST_OBJCOPY}" "${WEAKEN_ARGS[@]}" "${WEAK_ARCHIVE}"
 
+EXTRA_ELF_LIBS=()
+if [[ -f "${SYSROOT_DIR}/lib/libunwind.a" ]]; then
+    EXTRA_ELF_LIBS+=("${SYSROOT_DIR}/lib/libunwind.a")
+fi
+
 "${LLD_CMD[@]}" \
     -pie \
     --no-dynamic-linker \
     -Bsymbolic \
     --pack-dyn-relocs=none \
+    --eh-frame-hdr \
     --gc-sections \
     -z max-page-size=4096 \
     -z notext \
@@ -372,8 +396,11 @@ LD_LIBRARY_PATH="${RUSTC_SYSROOT}/lib:${LD_LIBRARY_PATH:-}" "${RUST_OBJCOPY}" "$
     -u __MIND_REQUEST_NOTE \
     -u __MIND_ABOUT_NOTE \
     -T "${LINKER_SCRIPT}" \
+    --start-group \
     "${WEAK_ARCHIVE}" \
+    "${EXTRA_ELF_LIBS[@]}" \
     "${POSIX_STATICLIB}" \
+    --end-group \
     -o "${OUT_FILE}"
 
 python3 -B "${SCRIPT_DIR}/check_elf.py" --quiet --arch "${ARCH}" "${OUT_FILE}"

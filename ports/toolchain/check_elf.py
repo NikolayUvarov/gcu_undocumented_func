@@ -23,6 +23,7 @@ PT_DYNAMIC = 2
 PT_INTERP = 3
 PT_NOTE = 4
 PT_TLS = 7
+PT_GNU_EH_FRAME = 0x6474E550
 PT_GNU_STACK = 0x6474E551
 
 IMAGE_MAX = 512 * 1024 * 1024
@@ -105,6 +106,7 @@ def verify_elf(data: bytes, expected_arch: str | None = None, require_request: b
     dynamic_phdrs: list[tuple[int, int]] = []
     note_phdrs: list[tuple[int, int]] = []
     tls_segments: list[tuple[int, int, int, int, int]] = []
+    eh_frame_phdrs: list[tuple[int, int, int]] = []
 
     for idx in range(e_phnum):
         p_type, p_flags, p_offset, p_vaddr, _p_paddr, p_filesz, p_memsz, p_align = struct.unpack_from(
@@ -134,6 +136,8 @@ def verify_elf(data: bytes, expected_arch: str | None = None, require_request: b
             note_phdrs.append((p_offset, p_filesz))
         elif p_type == PT_TLS:
             tls_segments.append((p_offset, p_vaddr, p_filesz, p_memsz, p_align))
+        elif p_type == PT_GNU_EH_FRAME:
+            eh_frame_phdrs.append((p_offset, p_vaddr, p_filesz))
         elif p_type == PT_GNU_STACK:
             if p_memsz > STACK_MAX:
                 fail(f"PT_GNU_STACK memsz {p_memsz} > {STACK_MAX}")
@@ -149,6 +153,14 @@ def verify_elf(data: bytes, expected_arch: str | None = None, require_request: b
         fail(f"expected at most 1 PT_DYNAMIC segment, found {len(dynamic_phdrs)}")
     if len(tls_segments) > 1:
         fail(f"expected at most 1 PT_TLS segment, found {len(tls_segments)}")
+    if len(eh_frame_phdrs) > 1:
+        fail(f"expected at most 1 PT_GNU_EH_FRAME segment, found {len(eh_frame_phdrs)}")
+    for eh_off, eh_vaddr, eh_fsz in eh_frame_phdrs:
+        if eh_fsz > 0:
+            if eh_off + eh_fsz > len(data):
+                fail("PT_GNU_EH_FRAME file range out of bounds")
+            if not any(lv <= eh_vaddr and eh_vaddr + eh_fsz <= lv + lfsz for lv, _lo, lfsz, _lmsz, _lfl in load_segments):
+                fail("PT_GNU_EH_FRAME header is not inside any PT_LOAD file range")
 
     page_spans: list[tuple[int, int]] = []
     for vaddr, _off, _fsz, msz, _fl in load_segments:

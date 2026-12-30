@@ -123,8 +123,29 @@ TARGET_ROOT="${CARGO_TARGET_DIR:-${POSIX_DIR}/target}"
 STATICLIB="${TARGET_ROOT}/${ARCH}-unknown-mind/release/libmind_posix.a"
 if mind_sysroot_needs_rebuild "${STATICLIB}" "${SYSROOT_DIR}"; then
     "${SCRIPT_DIR}/build_sysroot.sh" "${ARCH}" >&2
-elif mind_posix_needs_refresh "${STATICLIB}"; then
-    "${SCRIPT_DIR}/build_sysroot.sh" --posix-only "${ARCH}" >&2
+else
+    if mind_posix_needs_refresh "${STATICLIB}"; then
+        "${SCRIPT_DIR}/build_sysroot.sh" --posix-only "${ARCH}" >&2
+    fi
+    if mind_libunwind_needs_refresh "${SYSROOT_DIR}/lib/libunwind.a"; then
+        "${SCRIPT_DIR}/build_sysroot.sh" --libunwind-only "${ARCH}" >&2
+    fi
+fi
+
+WANT_UNWIND=0
+for uarg in "${USER_ARGS[@]}"; do
+    case "${uarg}" in
+        -fexceptions|-funwind-tables|-fasynchronous-unwind-tables)
+            WANT_UNWIND=1
+            ;;
+        -fno-unwind-tables|-fno-asynchronous-unwind-tables)
+            WANT_UNWIND=0
+            ;;
+    esac
+done
+UNWIND_CFLAGS=("-fno-unwind-tables" "-fno-asynchronous-unwind-tables")
+if [[ ${WANT_UNWIND} -eq 1 ]]; then
+    UNWIND_CFLAGS=("-funwind-tables")
 fi
 
 COMMON_CFLAGS=(
@@ -139,8 +160,7 @@ COMMON_CFLAGS=(
     "-fno-omit-frame-pointer"
     "-fvisibility=hidden"
     "-fno-stack-protector"
-    "-fno-unwind-tables"
-    "-fno-asynchronous-unwind-tables"
+    "${UNWIND_CFLAGS[@]}"
     "-ffunction-sections"
     "-fdata-sections"
     "-U__linux__"
@@ -242,11 +262,17 @@ if [[ ${#OBJ_FILES[@]} -eq 0 ]]; then
     exit 2
 fi
 
+EXTRA_SYSROOT_ARCHIVES=()
+if [[ -f "${SYSROOT_DIR}/lib/libunwind.a" ]]; then
+    EXTRA_SYSROOT_ARCHIVES+=("${SYSROOT_DIR}/lib/libunwind.a")
+fi
+
 "${LLD_CMD[@]}" \
     -pie \
     --no-dynamic-linker \
     -Bsymbolic \
     --pack-dyn-relocs=none \
+    --eh-frame-hdr \
     --gc-sections \
     -z max-page-size=4096 \
     -z notext \
@@ -256,6 +282,7 @@ fi
     --start-group \
     "${OBJ_FILES[@]}" \
     "${LINK_EXTRAS[@]}" \
+    "${EXTRA_SYSROOT_ARCHIVES[@]}" \
     "${STATICLIB}" \
     --end-group \
     -o "${OUT_FILE}"

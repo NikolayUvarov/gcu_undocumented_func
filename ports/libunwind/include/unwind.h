@@ -61,6 +61,7 @@ typedef _Unwind_Reason_Code (*_Unwind_Trace_Fn)(
     void *trace_argument);
 
 _Unwind_Reason_Code _Unwind_RaiseException(struct _Unwind_Exception *exception_object);
+_Unwind_Reason_Code _Unwind_Resume_or_Rethrow(struct _Unwind_Exception *exception_object);
 _Unwind_Reason_Code _Unwind_ForcedUnwind(
     struct _Unwind_Exception *exception_object,
     _Unwind_Stop_Fn stop,

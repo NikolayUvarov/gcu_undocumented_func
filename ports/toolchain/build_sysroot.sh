@@ -33,6 +33,7 @@ SKIA_DIR="${PORTS_DIR}/skia"
 
 ARCHS=()
 POSIX_ONLY=0
+LIBUNWIND_ONLY=0
 while [[ $# -gt 0 ]]; do
     case "$1" in
         x86_64|aarch64)
@@ -47,8 +48,12 @@ while [[ $# -gt 0 ]]; do
             POSIX_ONLY=1
             shift
             ;;
+        --libunwind-only)
+            LIBUNWIND_ONLY=1
+            shift
+            ;;
         *)
-            echo "usage: $0 [--posix-only] [x86_64|aarch64|--all]" >&2
+            echo "usage: $0 [--posix-only|--libunwind-only] [x86_64|aarch64|--all]" >&2
             exit 2
             ;;
     esac
@@ -60,6 +65,48 @@ fi
 
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-${MIND_BUILD_JOBS:-6}}"
 SYSROOT_CARGO_TARGET="${CARGO_TARGET_DIR:-${PORTS_DIR}/target/sysroot-cargo}"
+SYSROOT_ROOT_DIR="${MIND_SYSROOT_ROOT:-${PORTS_DIR}/target/sysroot}"
+mkdir -p "${SYSROOT_ROOT_DIR}"
+
+_MIND_WAITED_SYSROOT_LOCK=0
+if [[ "${_MIND_HOLDING_SYSROOT_LOCK:-0}" != "1" ]] && command -v flock >/dev/null 2>&1; then
+    exec 9>"${SYSROOT_ROOT_DIR}/.build_sysroot.lock"
+    if ! flock -n 9; then
+        _MIND_WAITED_SYSROOT_LOCK=1
+        flock 9
+    fi
+    export _MIND_HOLDING_SYSROOT_LOCK=1
+fi
+
+RUSTC_SYSROOT="$(rustc --print sysroot)"
+HOST_TRIPLE="$(rustc -vV | awk '/^host:/ { print $2 }')"
+RUST_OBJCOPY="${RUSTC_SYSROOT}/lib/rustlib/${HOST_TRIPLE}/bin/rust-objcopy"
+if [[ ! -x "${RUST_OBJCOPY}" ]]; then
+    if command -v llvm-objcopy >/dev/null 2>&1; then
+        RUST_OBJCOPY="$(command -v llvm-objcopy)"
+    else
+        RUST_OBJCOPY="$(command -v objcopy)"
+    fi
+fi
+
+# Weaken Itanium RTTI descriptors and `__dynamic_cast` in `libmind_posix.a` so ports linking an explicit
+# freestanding RTTI translation unit (e.g. `ports/ladybird/mind_cxxabi_rtti.cpp`) link without duplicate symbols.
+POSIX_WEAKEN_ARGS=(
+    "--wildcard"
+    "--weaken-symbol=__dynamic_cast"
+    "--weaken-symbol=_ZTVSt9type_info"
+    "--weaken-symbol=_ZTISt9type_info"
+    "--weaken-symbol=_ZTSSt9type_info"
+    "--weaken-symbol=_ZTVN10__cxxabiv1*"
+    "--weaken-symbol=_ZTIN10__cxxabiv1*"
+    "--weaken-symbol=_ZTSN10__cxxabiv1*"
+    "--weaken-symbol=_ZTI[vwbcahstijlmxynoefgd]"
+    "--weaken-symbol=_ZTS[vwbcahstijlmxynoefgd]"
+    "--weaken-symbol=_ZTID[isun]"
+    "--weaken-symbol=_ZTSD[isun]"
+    "--weaken-symbol=_ZTIP*"
+    "--weaken-symbol=_ZTSP*"
+)
 
 build_sysroot_staticlib() {
     local arch="$1"
@@ -73,10 +120,40 @@ build_sysroot_staticlib() {
 }
 
 for arch in "${ARCHS[@]}"; do
+    sysroot="${SYSROOT_ROOT_DIR}/${arch}"
+    posix_target_root="${CARGO_TARGET_DIR:-${POSIX_DIR}/target}"
+    posix_staticlib="${posix_target_root}/${arch}-unknown-mind/release/libmind_posix.a"
+    mkdir -p "${sysroot}/include" "${sysroot}/lib/pkgconfig" "${sysroot}/bin"
+
+    if [[ ${_MIND_WAITED_SYSROOT_LOCK} -eq 1 ]]; then
+        if [[ ${LIBUNWIND_ONLY} -eq 1 ]]; then
+            if ! _MIND_IN_BUILD_SYSROOT=0 mind_libunwind_needs_refresh "${sysroot}/lib/libunwind.a"; then
+                continue
+            fi
+        elif [[ ${POSIX_ONLY} -eq 1 ]]; then
+            if [[ -f "${sysroot}/lib/libmind_posix.a" ]] && ! _MIND_IN_BUILD_SYSROOT=0 mind_posix_needs_refresh "${posix_staticlib}"; then
+                continue
+            fi
+        else
+            if ! _MIND_IN_BUILD_SYSROOT=0 mind_sysroot_needs_rebuild "${posix_staticlib}" "${sysroot}" \
+                && ! _MIND_IN_BUILD_SYSROOT=0 mind_posix_needs_refresh "${posix_staticlib}" \
+                && ! _MIND_IN_BUILD_SYSROOT=0 mind_libunwind_needs_refresh "${sysroot}/lib/libunwind.a"; then
+                continue
+            fi
+        fi
+    fi
+
+    if [[ ${LIBUNWIND_ONLY} -eq 1 ]]; then
+        build_sysroot_staticlib "${arch}" "${LIBUNWIND_DIR}/Cargo.toml" "${sysroot}/lib/libunwind.a"
+        cp -f "${LIBUNWIND_DIR}/include/unwind.h" "${sysroot}/include/unwind.h"
+        cp -f "${LIBUNWIND_DIR}/include/libunwind.h" "${sysroot}/include/libunwind.h"
+        continue
+    fi
+
     spec="${SCRIPT_DIR}/targets/${arch}-unknown-mind.json"
     (
         cd "${POSIX_DIR}"
-        RUSTFLAGS="-C relocation-model=pic -C force-frame-pointers=yes" \
+        RUSTFLAGS="-C relocation-model=pic -C force-frame-pointers=yes -C force-unwind-tables=yes" \
         cargo build --release --locked \
             -Z build-std=core,alloc,compiler_builtins \
             -Z build-std-features=compiler-builtins-mem \
@@ -84,11 +161,10 @@ for arch in "${ARCHS[@]}"; do
             --target "${spec}"
     )
 
-    sysroot="${MIND_SYSROOT_ROOT:-${PORTS_DIR}/target/sysroot}/${arch}"
-    mkdir -p "${sysroot}/include" "${sysroot}/lib/pkgconfig" "${sysroot}/bin"
-
-    posix_target_root="${CARGO_TARGET_DIR:-${POSIX_DIR}/target}"
-    cp "${posix_target_root}/${arch}-unknown-mind/release/libmind_posix.a" "${sysroot}/lib/libmind_posix.a"
+    LD_LIBRARY_PATH="${RUSTC_SYSROOT}/lib:${LD_LIBRARY_PATH:-}" \
+        "${RUST_OBJCOPY}" "${POSIX_WEAKEN_ARGS[@]}" "${posix_staticlib}"
+    touch "${posix_staticlib}"
+    cp -f "${posix_staticlib}" "${sysroot}/lib/libmind_posix.a"
     rm -f "${sysroot}/lib/libmind_default_notes.a"
     if [[ ${POSIX_ONLY} -eq 1 ]]; then
         continue
