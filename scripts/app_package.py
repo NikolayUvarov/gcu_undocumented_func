@@ -7,9 +7,12 @@ A package is a directory: the application's files, MANIFEST (format 2: `MIND-APP
 role is "application": it signs nothing else. Optional `helper <path>` lines after `file` lines name the package's own
 helper programs that 264-KRN-0358 may start; they describe and grant nothing (MC-3.11).
 
-Usage: app_package.py build DIR NAME VERSION ARCH SYSTEM [--helper PATH ...]
+Usage: app_package.py build DIR NAME VERSION ARCH SYSTEM [--helper PATH ...] [--data PATH ...]
                                                            write DIR/MANIFEST and DIR/MANIFEST.SIG for DIR's other files,
-                                                           signed with the key in $MIND_APP_KEY, or with the test key
+                                                           signed with the key in $MIND_APP_KEY, or with the test key.
+                                                           Refused before it is signed (205-UPD-0068): an executable the
+                                                           device would not run, unless --data names it as a file to
+                                                           carry; a helper that is no program; no program at all
        app_package.py check DIR PUBLIC_HEX [ARCH SYSTEM]   check a package as the device does
        app_package.py --public [KEY]                       print the public key (hex) of KEY or of the test key
 The test key is public: it is derived from a fixed text, so anyone can sign with it. It is never on a device's list of
@@ -23,7 +26,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from sign_manifest import public_key, requests, sign, verify  # noqa: E402
+from sign_manifest import REQUEST_MAGIC, public_key, requests, sign, verify  # noqa: E402
 
 FORMAT_LINE = "MIND-APP-MANIFEST 2"
 OBSOLETE_FORMAT_V1 = "MIND-APP-MANIFEST 1"
@@ -31,6 +34,7 @@ PREFIX = b"MIND application package 2\0"
 TEST_SEED = hashlib.sha256(b"MIND Core test application key: public, never for a real package").digest()
 MANIFEST_MAX, FILES_MAX, HELPERS_MAX, NAME_MAX, PATH_MAX = 512 * 1024, 4096, 64, 32, 128
 ARCHES = ("x86_64", "aarch64")
+MACHINES = {62: "x86_64", 183: "aarch64"}  # an ELF header's e_machine
 NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
 PATH = re.compile(r"[a-z0-9._/-]{1,128}")
 DECIMAL = re.compile(r"0|[1-9][0-9]{0,19}")
@@ -66,6 +70,47 @@ def _file_digest_and_requests(file_path):
     else:
         flags, memory = 0, 0
     return size, digest.hexdigest(), flags, memory
+
+
+def program_fault(data, arch):
+    """Why the device would not run `data`, an executable, as a program of a package for `arch`; None when it may."""
+    if data[4:6] != b"\x02\x01" or len(data) < 64:
+        return "not a 64-bit little-endian program"
+    machine = int.from_bytes(data[18:20], "little")
+    if MACHINES.get(machine) != arch:
+        return f"built for {MACHINES.get(machine, f'machine {machine}')}, the package is for {arch}"
+    at, size, count = int.from_bytes(data[32:40], "little"), int.from_bytes(data[54:56], "little"), int.from_bytes(data[56:58], "little")
+    for i in range(count if size == 56 else 0):
+        header = data[at + i * 56:at + (i + 1) * 56]
+        if header[:4] == b"\x03\0\0\0":  # PT_INTERP
+            start, length = int.from_bytes(header[8:16], "little"), int.from_bytes(header[32:40], "little")
+            return f"a program for another system, which asks for {data[start:start + length].rstrip(bytes(1)).decode('ascii', 'replace')[:80]}"
+    if REQUEST_MAGIC not in data:
+        return "built before MINDREQ2, build it again" if b"MINDREQ1" in data else "not a MIND program: it has no request note (mind::request!)"
+    return None
+
+
+def programs(directory, arch, helpers=(), data=()):
+    """The programs among a package's files, or ValueError naming the first executable the device would not run and `data` does not name."""
+    directory, found = Path(directory), []
+    for path in data:
+        if not (directory / path).is_file():
+            raise ValueError(f"--data {path}: no such file in the package")
+    for file in sorted(p for p in directory.rglob("*") if p.is_file() and p.name not in ("MANIFEST", "MANIFEST.SIG")):
+        path = file.relative_to(directory).as_posix()
+        with file.open("rb") as handle:
+            executable = handle.read(4) == b"\x7fELF"
+        if not executable or path in data:
+            if path in helpers:
+                raise ValueError(f"{path}: a helper that is no program")
+            continue
+        fault = program_fault(file.read_bytes(), arch)
+        if fault:
+            raise ValueError(f"{path}: {fault}")
+        found.append(path)
+    if not found:
+        raise ValueError("no program in the package")
+    return found
 
 
 def manifest(directory, name, version, arch, system, public, helpers=()):
@@ -181,21 +226,24 @@ def main(argv):
         print(public_key(seed).hex())
     elif argv[:1] == ["build"] and len(argv) >= 6:
         rest = argv[6:]
-        helpers = []
-        i = 0
-        while i < len(rest):
-            if rest[i] == "--helper" and i + 1 < len(rest):
-                helpers.append(rest[i + 1])
-                i += 2
-            else:
+        helpers, data = [], []
+        while rest:
+            if len(rest) < 2 or rest[0] not in ("--helper", "--data"):
                 print(__doc__)
                 return 2
+            (helpers if rest[0] == "--helper" else data).append(rest[1])
+            rest = rest[2:]
         seed = signing_seed()
-        text = build(argv[1], argv[2], int(argv[3]), argv[4], int(argv[5]), seed, helpers=helpers)
+        try:
+            found = programs(argv[1], argv[4], helpers, data)
+            text = build(argv[1], argv[2], int(argv[3]), argv[4], int(argv[5]), seed, helpers=helpers)
+        except ValueError as error:
+            print(f"NOT SIGNED: {error}", file=sys.stderr)
+            return 1
         files, key = text.count(b"\nfile "), hashlib.sha256(public_key(seed)).hexdigest()[:16]
         hcount = text.count(b"\nhelper ")
         htext = f", {hcount} HELPERS" if hcount else ""
-        print(f"SIGNED {argv[1]}/MANIFEST: {argv[2]} {argv[3]} {argv[4]}, {files} FILES{htext}, KEY {key}" + (" (THE TEST KEY)" if seed == TEST_SEED else ""))
+        print(f"SIGNED {argv[1]}/MANIFEST: {argv[2]} {argv[3]} {argv[4]}, {files} FILES, PROGRAMS {' '.join(found)}{htext}, KEY {key}" + (" (THE TEST KEY)" if seed == TEST_SEED else ""))
     elif argv[:1] == ["check"] and len(argv) in (3, 5):
         reason = check(argv[1], bytes.fromhex(argv[2]), *((argv[3], int(argv[4])) if len(argv) == 5 else ()))
         print(reason or "VERIFIED")
