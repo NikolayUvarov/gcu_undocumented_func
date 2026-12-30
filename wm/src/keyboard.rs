@@ -11,17 +11,14 @@ use crate::tui::{Grid, Rect, Style};
 use alloc::vec::Vec;
 
 /// Rows of keys.
-pub const ROWS: usize = 4;
-/// A row's width in half keys: the widest rows hold 11 letters.
-const HALVES: usize = 22;
-
+pub const ROWS: usize = 5;
 /// What the keys show: English or Russian letters, digits, or signs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Layer { Latin, Cyrillic, Digits, Signs }
 
 /// What a key is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Cap { Char(char), Shift, Backspace, Enter, Space, Letters, Digits, Signs, Language, Hide, Left, Up, Down, Right }
+pub enum Cap { Char(char), Esc, Tab, Shift, Backspace, Enter, Space, Letters, Digits, Signs, Language, Hide, Left, Up, Down, Right }
 
 /// Shift: off, for the next letter, or held for every letter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,11 +46,10 @@ impl Default for Keyboard {
 }
 
 /// The keys' rows over the first screen `first` with cells of `cell` pixels: a target high each (`launcher::TARGET_PX`,
-/// whatever the text's scale), at most half the room between the bars together, just above the status line.
+/// whatever the text's scale), about half the room between the bars together, just above the status line.
 pub fn panel(first: Rect, cell: (usize, usize)) -> Rect {
     let room = first.h.saturating_sub(2);
-    let row = target(cell).1.min(room / 2 / ROWS).max(1);
-    let h = (row * ROWS).min(room);
+    let h = (target(cell).1 * ROWS).min((room / 2).max(ROWS)).min(room);
     Rect::new(first.x, first.bottom().saturating_sub(1 + h).max(first.y), first.w, h)
 }
 
@@ -75,10 +71,13 @@ pub fn draw_icon(grid: &mut Grid, r: Rect) {
 // A row's letters, each a key wide (two halves).
 fn letters(text: &str, out: &mut Vec<(Cap, usize)>) { out.extend(text.chars().map(|c| (Cap::Char(c), 2))); }
 
-/// Row `n` of `layer`: its keys and their widths in half keys.
+/// Row `n` of `layer`: keys and their relative widths.
 pub fn row(layer: Layer, n: usize) -> Vec<(Cap, usize)> {
     let mut out = Vec::new();
-    match (layer, n) {
+    if n == 0 {
+        return alloc::vec![(Cap::Esc, 3), (Cap::Tab, 3), (Cap::Left, 3), (Cap::Up, 3), (Cap::Down, 3), (Cap::Right, 3), (Cap::Hide, 4)];
+    }
+    match (layer, n - 1) {
         (Layer::Latin, 0) => letters("qwertyuiop", &mut out),
         (Layer::Latin, 1) => letters("asdfghjkl", &mut out),
         (Layer::Latin, 2) => { out.push((Cap::Shift, 4)); letters("zxcvbnm", &mut out); out.push((Cap::Backspace, 4)); }
@@ -87,14 +86,13 @@ pub fn row(layer: Layer, n: usize) -> Vec<(Cap, usize)> {
         (Layer::Cyrillic, 2) => { out.push((Cap::Shift, 2)); letters("ячсмитьбю", &mut out); out.push((Cap::Backspace, 2)); }
         (Layer::Digits, 0) => letters("1234567890", &mut out),
         (Layer::Digits, 1) => letters("-/:;()$&@\"", &mut out),
-        (Layer::Digits, 2) => { out.push((Cap::Signs, 4)); letters(".,?!'", &mut out); out.push((Cap::Backspace, 4)); }
+        (Layer::Digits, 2) => { out.push((Cap::Signs, 4)); letters("+_?!'", &mut out); out.push((Cap::Backspace, 4)); }
         (Layer::Signs, 0) => letters("[]{}#%^*+=", &mut out),
         (Layer::Signs, 1) => letters("_\\|~<>`№", &mut out),
         (Layer::Signs, 2) => { out.push((Cap::Digits, 4)); letters("«»€£°", &mut out); out.push((Cap::Backspace, 4)); }
         _ => {
             let first = if matches!(layer, Layer::Latin | Layer::Cyrillic) { Cap::Digits } else { Cap::Letters };
-            // The arrows in every layer (100005-APP-0212); the comma and the full stop are in the digits' layer.
-            out.extend([(first, 2), (Cap::Language, 2), (Cap::Space, 6), (Cap::Left, 2), (Cap::Up, 2), (Cap::Down, 2), (Cap::Right, 2), (Cap::Enter, 2), (Cap::Hide, 2)]);
+            out.extend([(first, 3), (Cap::Language, 3), (Cap::Char(','), 2), (Cap::Space, 8), (Cap::Char('.'), 2), (Cap::Enter, 4)]);
         }
     }
     out
@@ -108,24 +106,34 @@ pub fn other(c: char) -> Option<char> {
 impl Keyboard {
     pub fn new() -> Self { Self::default() }
 
-    /// The keys of the layer shown over `panel`: each row a band of the panel, centred in its 11 keys' width.
+    /// The keys of the layer shown over `panel`: each row a band of the panel, centred with full-width hit areas.
     pub fn slots(&self, panel: Rect) -> Vec<Slot> {
-        let height = (panel.h / ROWS).max(1);
-        let col = |half: usize| panel.x + panel.w * half / HALVES;
         let mut out = Vec::new();
+        let letters = (panel.h + 2) / ROWS;
+        let strip = panel.h.saturating_sub(3 * letters) / 2;
+        let edge = |r: usize| match r {
+            0 => panel.y,
+            ROWS => panel.bottom(),
+            _ if panel.h < 10 => panel.y + panel.h * r / ROWS,
+            _ => panel.y + strip + (r - 1) * letters,
+        };
         for n in 0..ROWS {
-            let y = panel.y + n * height;
-            if y >= panel.bottom() { break; }
-            let h = if n + 1 == ROWS { panel.bottom() - y } else { height };
+            let y = edge(n);
+            let h = edge(n + 1) - y;
+            if h == 0 { continue; }
             let keys = row(self.layer, n);
-            let mut at = HALVES.saturating_sub(keys.iter().map(|k| k.1).sum()) / 2;
-            for (i, &(cap, width)) in keys.iter().enumerate() {
-                let (x0, x1) = (col(at), col(at + width));
-                at += width;
-                let (from, to) = (if i == 0 { panel.x } else { x0 }, if i + 1 == keys.len() { panel.right() } else { x1 });
-                let w = x1 - x0;
-                let face = Rect::new(x0, y, w - (w >= 3) as usize, h - (h >= 2) as usize);
-                out.push(Slot { hit: Rect::new(from, y, to - from, h), face, cap });
+            let total: usize = keys.iter().map(|k| k.1).sum();
+            let pad = if n == 2 && self.layer == Layer::Latin { 1 } else { 0 };
+            let width = total + 2 * pad;
+            let col = |a| panel.x + (panel.w * a + width / 2) / width;
+            let mut at = pad;
+            for (i, &(cap, units)) in keys.iter().enumerate() {
+                let x0 = col(at);
+                at += units;
+                let x1 = col(at);
+                let from = if i == 0 { panel.x } else { x0 };
+                let to = if i + 1 == keys.len() { panel.right() } else { x1 };
+                out.push(Slot { hit: Rect::new(from, y, to - from, h), face: Rect::new(x0, y, x1 - x0, h), cap });
             }
         }
         out
@@ -181,6 +189,8 @@ impl Keyboard {
                 if self.shift == Shift::Once && upper { self.shift = Shift::Off; }
                 Outcome::Type(keys::event(0, c as u32, mods))
             }
+            Cap::Esc => Outcome::Type(keys::event(crate::abi::KEY_ESC, 27, 0)),
+            Cap::Tab => Outcome::Type(keys::event(crate::abi::KEY_TAB, 9, 0)),
             Cap::Space => Outcome::Type(keys::event(0, ' ' as u32, 0)),
             Cap::Backspace => Outcome::Type(keys::event(KEY_BACKSPACE, 0x08, 0)),
             Cap::Enter => Outcome::Type(keys::event(KEY_ENTER, '\n' as u32, 0)),
@@ -208,6 +218,8 @@ impl Keyboard {
         let upper = self.shift != Shift::Off;
         let named = |long: &str, short: &str| -> Vec<char> { (if long.chars().count() <= room { long } else { short }).chars().collect() };
         match cap {
+            Cap::Esc => "Esc".chars().collect(),
+            Cap::Tab => "Tab".chars().collect(),
             Cap::Char(c) if upper && c.is_alphabetic() => c.to_uppercase().collect(),
             Cap::Char(c) => alloc::vec![c],
             Cap::Shift if self.shift == Shift::Lock => named("⇑ Caps", "⇑⇑"),

@@ -7,6 +7,7 @@
 // broker: when wm leaves (Alt+Q) or dies, the programs keep running and the next wm shows them where they were.
 extern crate alloc;
 mod meter;
+mod touch_keys;
 
 use alloc::format;
 use alloc::string::String;
@@ -1346,11 +1347,19 @@ fn main(info: &'static BootInfo) {
     }
     // A reef run reads no programs for the menu: their files, read between frames, would be in its frames' time
     // (000-APP-0188).
-    let mut programs = run.is_none().then(Programs::new);
-    // When the last input came, in ms of uptime: the catalogue is read only after a quiet while (205-APP-0193).
+    let menu_started = mind::time::uptime_ms();
+    let mut programs = None;
     let mut input_ms = 0usize;
-    manager.wm.programs = vec![if run.is_some() { menu::Item::note("A run of the aquarium", "wm reef measures the aquarium alone: no programs are read for the menu") }
-                               else { menu::Item::note("Looking for programs…", "wm is still reading the programs on the boot disk: open the menu again in a moment") }];
+    manager.wm.programs = if run.is_some() {
+        vec![menu::Item::note("A run of the aquarium", "wm reef measures the aquarium alone: no programs are read for the menu")]
+    } else if let Some(found) = option_env!("MIND_WM_CATALOGUE").and_then(menu::image_programs) {
+        let items = menu::catalogue(&found);
+        mind::println!("[WM] PROGRAMS: {} IN {} CATEGORIES IN {} MS (IMAGE)", found.len(), items.len(), mind::time::uptime_ms() - menu_started);
+        items
+    } else {
+        programs = Some(Programs::new());
+        vec![menu::Item::note("Looking for programs…", "wm is still reading the programs on the boot disk: open the menu again in a moment")]
+    };
     manager.wm.shell = holds(SLOT_SHELL);
     manager.wm.lister = list_dir;
     if holds(SLOT_SHELL) { manager.wm.programs = menu::with_shell(core::mem::take(&mut manager.wm.programs)); }
@@ -1368,6 +1377,7 @@ fn main(info: &'static BootInfo) {
     // Where the pointer was drawn last, and its size then; the pixels it covers (215-PRT-0018).
     let mut shown_pointer: Option<(usize, usize, (usize, usize))> = None;
     let mut under: Vec<u32> = Vec::new();
+    let mut last_keys: Option<(Rect, _, _, _, _, _, _, _)> = None;
     let mut moves = Moves::default();
     // Where an input's time goes, a minute at a time (205-APP-0193).
     let (mut latency, mut stamps) = (wm::latency::Latency::new(started), wm::latency::Stamps::default());
@@ -1441,6 +1451,7 @@ fn main(info: &'static BootInfo) {
                 reef_shown.forget();
                 (px, py) = middle(lent.as_ref(), &screen);
                 screen.clear(0);
+                last_keys = None;
                 (next_pattern, next_info) = (0, 0);
                 damage = Damage::new(lent.as_ref().map_or(&[][..], |l| &l.screens[..]));
                 (last_cells, last_cursor) = (Vec::new(), None);
@@ -2022,6 +2033,17 @@ fn main(info: &'static BootInfo) {
                 damage.add((sx, sy, aw, ah));
                 relayout = true;
             }
+            // A pointer crossing the panel can restore text cells under the last pixel overlay.
+            let keys = &manager.wm.keyboard;
+            let panel = manager.wm.keyboard_panel();
+            let state = panel.map(|p| (p, keys.layer, keys.letters, keys.shift, keys.pressed(), cell, x0, y0));
+            if let Some((old, ..)) = last_keys {
+                if Some(old) != panel {
+                    for y in old.y..old.bottom() { for x in old.x..old.right() { term.touch(x, y); } }
+                }
+            }
+            let redraw_keys = state != last_keys || panel.is_some_and(|p| touched.iter().any(|i| p.contains(i % term.cols(), i / term.cols())));
+            last_keys = state;
             term.present();
             let cols = term.cols();
             // The background in the cells that just became the desktop's, those under the pointer, or all when it moved.
@@ -2050,6 +2072,10 @@ fn main(info: &'static BootInfo) {
                 let inner = manager.wm.desk.content(id);
                 blit(&screen, (x0, y0), cell, &owner, cols, index, inner, &live.surface);
                 damage.add((x0 + inner.x * cell.0, y0 + inner.y * cell.1, inner.w * cell.0, inner.h * cell.1));
+            }
+            if let Some(p) = panel.filter(|_| redraw_keys) {
+                touch_keys::paint(&screen, keys, p, (x0, y0), cell);
+                damage.add((x0 + p.x * cell.0, y0 + p.y * cell.1, p.w * cell.0, p.h * cell.1));
             }
             if manager.wm.pointer.is_some() {
                 let size = wm::pointer::size(wm::pointer::percent(backdrop.config.pointer, scale));

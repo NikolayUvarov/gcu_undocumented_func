@@ -27,3 +27,10 @@ confirmed A155 fallback. Test the mainline and handset branches separately.
 
 [Phone preview](100005-MOB-0100-phone-release.md), [card recovery](100005-MOB-0079-poco-card-recovery.md),
 [APP review](requests-APP.md).
+
+## Fixed-image build
+
+After staging the phone's ARM64 programs, set `MIND_WM_CATALOGUE` for the
+wm build to the output of `python3 tools/jr510_uboot/wm_catalogue.py VOLUME`.
+Replace wm in the staging area and require the same output before signing.
+Omit the variable for mutable images. No hints grant rights or start a service.
