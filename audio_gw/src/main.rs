@@ -21,6 +21,7 @@ mod kept;
 mod levels;
 mod sunxi_codec;
 mod sunxi_dma;
+mod tail;
 mod usbaudio;
 
 use kept::{Kept, KEPT_BYTES};

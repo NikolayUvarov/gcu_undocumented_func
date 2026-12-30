@@ -7,6 +7,7 @@
 
 use crate::kept::{Follower, Kept};
 use crate::levels;
+use crate::tail::Tail;
 use crate::sunxi_dma::{self, Bus, Channel, Side, DESCRIPTOR_BYTES};
 
 /// The node's first compatible string, as init passes it.
@@ -208,7 +209,7 @@ pub struct Codec<B: Bus, M: Memory, C: Clock> {
     dac: u32, adc: u32,
     // Playback: the next buffer to fill, the buffers queued and not yet played, the buffer the channel is in, the
     // buffers of silence played since the last data.
-    head: usize, queued: usize, played: usize, silent: usize, started: bool,
+    head: usize, queued: usize, played: usize, silent: usize, started: bool, tail: Tail,
     // Capture: the gateway's place in the ring, and what it keeps for its reader (kept.rs).
     capture: bool, follower: Follower, pub kept: Kept,
     // Each stream's channel address at the last look, since when it is there; whether a stall was said.
@@ -227,7 +228,7 @@ impl<B: Bus, M: Memory, C: Clock> Codec<B, M, C> {
         let physical = physical as u32;
         let dac = rate.code << 29 | FIFO_MODE_LOW | TX_TRIGGER;
         let adc = rate.code << 29 | RX_MODE_LOW | RX_TRIGGER;
-        let mut c = Self { codec, dma, memory, clock, physical, rate, dac, adc, head: 0, queued: 0, played: 0, silent: 0, started: false,
+        let mut c = Self { codec, dma, memory, clock, physical, rate, dac, adc, head: 0, queued: 0, played: 0, silent: 0, started: false, tail: Tail::default(),
                            capture: false, follower: Follower::default(), kept, watch: [(0, 0, false); 2], stall: None,
                            out_factor: 1 << 15, in_factor: 1 << 15 };
         // Channels a gateway that ended left running are stopped before their region is written.
@@ -283,6 +284,7 @@ impl<B: Bus, M: Memory, C: Clock> Codec<B, M, C> {
                 while self.played != now {
                     let at = self.played * BUFFER_BYTES;
                     self.memory.bytes()[at..at + BUFFER_BYTES].fill(0);
+                    self.tail.played(self.played);
                     if self.queued > 0 { self.queued -= 1; self.silent = 0; } else { self.silent += 1; }
                     self.played = (self.played + 1) % BUFFERS;
                 }
@@ -320,7 +322,7 @@ impl<B: Bus, M: Memory, C: Clock> Codec<B, M, C> {
         PLAYBACK.stop(&mut self.dma);
         self.codec.write(DAC_FIFOC, self.dac | FLUSH);
         self.memory.bytes()[..CAPTURE_AT].fill(0);
-        (self.head, self.queued, self.played, self.silent, self.started) = (0, 0, 0, 0, false);
+        (self.head, self.queued, self.played, self.silent, self.started, self.tail) = (0, 0, 0, 0, false, Tail::default());
     }
 
     fn submit(&mut self, fill: impl FnOnce(&mut [u8]) -> usize) {
@@ -329,6 +331,7 @@ impl<B: Bus, M: Memory, C: Clock> Codec<B, M, C> {
         let bytes = fill(&mut region[at..at + BUFFER_BYTES]);
         levels::scale_bytes(&mut region[at..at + bytes], self.out_factor);
         region[at + bytes..at + BUFFER_BYTES].fill(0);
+        self.tail.queued(self.head, bytes);
         self.head = (self.head + 1) % BUFFERS;
         self.queued += 1;
         self.silent = 0;
@@ -345,7 +348,20 @@ impl<B: Bus, M: Memory, C: Clock> Codec<B, M, C> {
     /// Queues whole frames of 16-bit stereo; the bytes taken.
     pub fn play(&mut self, pcm: &[u8]) -> usize {
         let mut done = 0;
-        while done + 4 <= pcm.len() && self.free() > 0 {
+        while done + 4 <= pcm.len() {
+            let free = self.free();
+            // A short piece goes on where the one before it ended.
+            let at = PLAYBACK.source(&mut self.dma).wrapping_sub(self.physical) as usize;
+            let place = if at < BUFFERS * BUFFER_BYTES { self.tail.take(BUFFERS, at, (pcm.len() - done) & !3) } else { None };
+            if let Some(place) = place {
+                let (take, factor) = (place.len(), self.out_factor);
+                let into = &mut self.memory.bytes()[place];
+                into.copy_from_slice(&pcm[done..done + take]);
+                levels::scale_bytes(into, factor);
+                done += take;
+                continue;
+            }
+            if free == 0 { break; }
             let take = (pcm.len() - done).min(BUFFER_BYTES) & !3;
             self.submit(|buffer| { buffer[..take].copy_from_slice(&pcm[done..done + take]); take });
             done += take;

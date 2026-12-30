@@ -21290,8 +21290,8 @@ def capture_stick_check(args):
                 assert int(alone[1]) >= int(alone[2]) * 48 * 7 // 10 and alone[6] == "0", out
                 out = vm.command("audiostub duplex 3 440", timeout=40)
                 both = re.search(r"AUDIO STUB: ENDED AT \d+ MS OF UPTIME \((\d+) MS\): CAPTURE OPEN: \d+ BUFFERS, (\d+) FRAMES, 0 OVERFLOWS; PLAYBACK (\d+) FRAMES AT 440 HZ", out)
-                # The codec's ring takes each of the stub's pieces of 480 frames as a whole buffer of 1024, silence after it.
-                assert both and int(both[2]) >= int(both[1]) * 48 * 7 // 10 and int(both[3]) // 480 * 1024 >= 3 * 48_000 * 8 // 10, out
+                # The stub's pieces of 480 frames follow one another in the ring's buffers of 1024 (205-DRV-0171).
+                assert both and int(both[2]) >= int(both[1]) * 48 * 7 // 10 and int(both[3]) >= int(both[1]) * 48 * 95 // 100, out
                 assert stick.streams >= 2, (stick.streams, stick.error)
                 stick.unplug()
                 log = ""
@@ -21308,7 +21308,13 @@ def capture_stick_check(args):
                 rate, channels, frames = sound.getframerate(), sound.getnchannels(), sound.readframes(sound.getnframes())
             loud = sum(1 for (sample,) in struct.iter_unpack("<h", frames[: len(frames) & ~1]) if abs(sample) > 1000)
             assert loud >= rate * channels, f"the codec heard {loud} loud samples of {len(frames) // 2}: the tone did not reach it"
-            said.append(f"{name}: {alone[1]} frames in {alone[2]} ms alone, {both[2]} in {both[1]} ms while the codec played {loud / channels / rate:.2f} s of tone")
+            # The tone's silences longer than 2 ms, 50 ms without a loud sample its end: the start's alone may be there, where
+            # the second piece came with the first almost played.
+            heard = [n // channels for n, (sample,) in enumerate(struct.iter_unpack("<h", frames[: len(frames) & ~1])) if abs(sample) > 1000]
+            steps = [(b - a, a) for a, b in zip(heard, heard[1:])]
+            gaps = [(step * 1000 // rate, at * 1000 // rate) for step, at in steps if rate // 500 < step < rate // 20]
+            assert len(gaps) <= 1, f"the tone has {len(gaps)} silences within it (ms, at ms): {gaps[:20]}"
+            said.append(f"{name}: {alone[1]} frames in {alone[2]} ms alone, {both[2]} in {both[1]} ms while the codec played {loud / channels / rate:.2f} s of tone, {len(gaps)} silences within it")
     print(f"PASS: a capture stick that only records (205-DRV-0170), on {'; on '.join(said)}; its left and right samples whole, and unplugged, the codec again", flush=True)
 
 

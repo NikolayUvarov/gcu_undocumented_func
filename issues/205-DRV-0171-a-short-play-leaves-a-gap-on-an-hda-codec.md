@@ -12,13 +12,14 @@
 
 ## Plan
 
-- `play` goes on in the last buffer of the ring while the codec has not come near it (at least one whole buffer between them), then takes the next. The buffer the codec plays is never written.
-- `sunxi_codec`'s ring is looked at for the same.
-- The check of 205-DRV-0170 then asks for the frames themselves, not for buffers.
+- `play` goes on in the buffer filled last, where the sound in it ended, while that place is at least 1024 bytes (5 ms) ahead of the one the DMA shows; else it takes the next buffer. The arithmetic is `audio_gw/src/tail.rs`, without system calls. The margin covers what the DMA has fetched already and the time to write a piece.
+- `sunxi_codec`'s ring (the H5) had the same gap and gets the same.
+- The check of 205-DRV-0170 then asks for the frames themselves, not for buffers, and looks for silences within the recorded tone.
+- What stays: a first piece shorter than the margin (256 frames) starts the DMA too near to its own end, so the second begins in the next buffer. A client that sends such pieces hears one gap, at the start.
 
 ## Acceptance criteria
 
-- [ ] A host test of the ring's arithmetic: pieces of any length are heard without a gap while the queue holds two buffers or more.
+- [x] A host test of the ring's arithmetic: pieces of any length are heard without a gap while the queue holds two buffers or more (`tests/audio_tail_host.rs`, 1 to 5000 frames a piece; `tests/sunxi_codec_host.rs`, pieces of 480, 1000 and 1500 frames through the H5 codec's model). Without the change both fail.
 - [ ] In QEMU: 480 frames a call for 3 s are at least 0.95 of the time's frames on the HDA codec, and the recorded tone has no silence within it.
 - [ ] The x86 suites `audio`, `usbaudio`; the aarch64 build.
 
