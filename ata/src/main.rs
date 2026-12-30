@@ -9,6 +9,8 @@
 #[path = "../../ahci/src/cache.rs"]
 mod cache;
 mod ide;
+#[path = "../../ahci/src/model.rs"]
+mod model;
 
 use cache::{Flush, Said};
 use ide::{Bus, Fault, Ide};
@@ -30,8 +32,9 @@ impl Bus for Channel {
 
 // `failing`: the fault the last request ended with, so that a run of them is logged once, and the drive's return;
 // `cache`: what a flush does, from IDENTIFY.
+// `model`: the drive's own name for itself, for the installer's list (352-DRV-0118).
 // `refused`: the drive refused its flush command (ABRT), until the driver restarts (block.wit 2.2, for 307-STO-0055).
-struct Ata { ide: Ide<Channel>, failing: Option<Fault>, cache: Flush, said: Said, refused: bool }
+struct Ata { ide: Ide<Channel>, failing: Option<Fault>, cache: Flush, said: Said, refused: bool, model: [u8; 40] }
 
 impl Ata {
     fn done(&mut self, what: &str, lba: u64, count: usize, result: Result<(), Fault>) -> Outcome {
@@ -78,11 +81,12 @@ impl Driver for Ata {
         match self.cache { Flush::Send(_) if self.refused => mind::idl::block::Flushing::Refused, Flush::Send(_) => mind::idl::block::Flushing::Cache, _ => mind::idl::block::Flushing::None }
     }
     fn read_only(&self) -> bool { false }
+    fn model(&self) -> &[u8] { &self.model }
 }
 
 mind::entry!(main);
 fn main(_info: &'static BootInfo) {
-    let mut disk = Ide::probe(Channel { io: Ports(SLOT_DEV0), control: Ports(SLOT_DEV1) }).map(|ide| Ata { cache: cache::flush(|i| ide.identify[i]), ide, failing: None, said: Said::new(), refused: false });
+    let mut disk = Ide::probe(Channel { io: Ports(SLOT_DEV0), control: Ports(SLOT_DEV1) }).map(|ide| Ata { cache: cache::flush(|i| ide.identify[i]), model: model::model(|i| ide.identify[i]), ide, failing: None, said: Said::new(), refused: false });
     match &disk {
         Some(d) => mind::println!("[ATA] PRIMARY MASTER: {} SECTORS", d.ide.sectors),
         None => mind::println!("[ATA] NO DISK ON PRIMARY CHANNEL"),

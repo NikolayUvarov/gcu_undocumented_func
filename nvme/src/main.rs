@@ -50,7 +50,7 @@ enum State { Serving, Starting, Lost }
 
 // `answer`: the last completion's dwords 3 (status) and 0, None when none came; `said`: the flush lines already said.
 // `refused`: the controller refused FLUSH as an invalid opcode or field, until the driver restarts (block.wit 2.2, 307-STO-0055).
-struct Nvme { regs: Mmio, dma: Dma, admin: Queue, io: Queue, state: State, sectors: u64, cache: Cache, writes: bool, mode: Mode, tag: Tag, refusals: guard::Refusals, answer: Option<(u32, u32)>, said: u8, refused: bool }
+struct Nvme { regs: Mmio, dma: Dma, admin: Queue, io: Queue, state: State, sectors: u64, cache: Cache, writes: bool, mode: Mode, tag: Tag, refusals: guard::Refusals, answer: Option<(u32, u32)>, said: u8, refused: bool, model: [u8; 40] }
 
 // The kinds of flush line, each said once (307-DRV-0055).
 const DONE: u8 = 1; const NO_CACHE: u8 = 2; const REFUSED: u8 = 4; const UNANSWERED: u8 = 8;
@@ -94,7 +94,7 @@ impl Nvme {
         dma.zero(0, DATA);
         if !enable(&regs, &mut dma) { return None; }
         let (admin, io) = queues(&regs);
-        let mut nvme = Self { regs, dma, admin, io, state: State::Starting, sectors: 0, cache: Cache::Absent, writes, mode, tag, refusals: guard::Refusals::new(), answer: None, said: 0, refused: false };
+        let mut nvme = Self { regs, dma, admin, io, state: State::Starting, sectors: 0, cache: Cache::Absent, writes, mode, tag, refusals: guard::Refusals::new(), answer: None, said: 0, refused: false, model: [0; 40] };
         // The controller (its vendor, model and firmware for the log; the volatile write cache, and for the instance that
         // writes whether it is on), then namespace 1: its size and LBA format.
         let identify = nvme.dma.physical(IDENTIFY);
@@ -102,6 +102,7 @@ impl Nvme {
         let id = nvme.dma.bytes(IDENTIFY, 72);
         let (mut model, mut firmware) = ([0u8; 40], [0u8; 8]);
         mind::println!("{} CONTROLLER: VENDOR {:04X}, MODEL {}, FIRMWARE {}", tag, u16::from_le_bytes([id[0], id[1]]), guard::ascii(&id[24..64], &mut model), guard::ascii(&id[64..72], &mut firmware));
+        nvme.model = guard::model(id);
         let vwc = nvme.dma.bytes(IDENTIFY + 525, 1)[0];
         let wce = if vwc & 1 != 0 && writes { nvme.admin_command(OP_GET_FEATURES, 0, 0, [VWC_FEATURE, 0, 0, 0, 0, 0]).and(nvme.answer).map(|(_, dword)| dword) } else { None };
         nvme.cache = guard::cache(vwc, wce);
@@ -319,6 +320,7 @@ impl Driver for Nvme {
         }
     }
     fn read_only(&self) -> bool { !self.writes }
+    fn model(&self) -> &[u8] { &self.model }
     // Who asked a read-only instance to write or flush; the first instance says nothing, as before.
     fn refused(&mut self, what: Refused, badge: u16, sender: u64) {
         if self.writes { return; }

@@ -11,6 +11,7 @@
 // another medium: the command fails, and `returned` tells block::serve, which ends this instance for a fresh one, so
 // every client attaches again (000-DRV-0058); one of another capacity is not used. A refused command is explained by
 // REQUEST SENSE in the log; a lost device, its return and a reset it reports are logged (211-DRV-0019).
+mod inquiry;
 mod mode;
 mod recovery;
 
@@ -44,7 +45,7 @@ impl Bot {
 // page's WCE, None without one;
 // `denied`: the device refused the command `run` last ran (CHECK CONDITION), `sensed` its sense; `said`: the flush lines
 // already said; `refused`: SYNCHRONIZE CACHE refused as not supported, until the driver restarts (block.wit 2.2, 307-STO-0055).
-struct Storage { host: Host, bot: Bot, sectors: u64, protected: bool, why: &'static str, lost: bool, returned: bool, seen: [(u8, Sense); SEEN], seen_count: usize, retried: usize, cache: Option<bool>, denied: bool, sensed: Option<Sense>, said: u8, refused: bool }
+struct Storage { host: Host, bot: Bot, sectors: u64, protected: bool, why: &'static str, lost: bool, returned: bool, seen: [(u8, Sense); SEEN], seen_count: usize, retried: usize, cache: Option<bool>, denied: bool, sensed: Option<Sense>, said: u8, refused: bool, model: ([u8; 25], usize) }
 
 // Off: the Ryzen's boot stick behind a JMicron JM20329 lost the next command after every all-pages ask longer than the
 // header, at 192 bytes and at the length the header named alike (bench-54, 2026-11-28); so the cache is not asked and
@@ -232,6 +233,15 @@ impl Storage {
                 None => mind::println!("[USB] STORAGE: {:04X}:{:04X} HAS NO MEDIUM OR IS NOT READY; THE NEXT DEVICE", bot.vendor, bot.product),
             }
         };
+        // Its name for the installer's list (352-DRV-0118); a disk that gives none is served all the same.
+        let model = match bot_cycle(&mut host, &mut bot, &inquiry::COMMAND, inquiry::LENGTH, false, PROBE) {
+            Cycle::Done(n) => inquiry::model(Some(&host.buffer()[PROBE..PROBE + n.min(inquiry::LENGTH)])),
+            refused => {
+                let sense = if matches!(refused, Cycle::Refused) { sense(&mut host, &mut bot) } else { None };
+                mind::println!("[USB] STORAGE: INQUIRY {}: THE DISK'S MODEL IS NOT KNOWN; THE SENSE {}", if matches!(refused, Cycle::Refused) { "REFUSED" } else { "NOT ANSWERED" }, Said(sense));
+                inquiry::model(None)
+            }
+        };
         // MODE SENSE(6), all pages (mode.rs): WP from the 4-byte header, as before 307-DRV-0055; with ASK_CACHING_PAGE, then
         // the length it names, for WCE. A device that does not answer is taken as writable, its cache as unknown: a write
         // it refuses fails anyway, and a flush is sent.
@@ -247,7 +257,7 @@ impl Storage {
                 _ => None,
             }
         };
-        Some(Self { host, bot, sectors, protected, why, lost: false, returned: false, seen: [(0, Sense { key: 0, asc: 0, ascq: 0 }); SEEN], seen_count: 0, retried: 0, cache, denied: false, sensed: None, said: 0, refused: false })
+        Some(Self { host, bot, sectors, protected, why, lost: false, returned: false, seen: [(0, Sense { key: 0, asc: 0, ascq: 0 }); SEEN], seen_count: 0, retried: 0, cache, denied: false, sensed: None, said: 0, refused: false, model })
     }
 
     // A refusal in the log, each kind once (211-DRV-0019).
@@ -394,6 +404,7 @@ impl Driver for Storage {
         if self.cache == Some(false) { mind::idl::block::Flushing::None } else if self.refused { mind::idl::block::Flushing::Refused } else { mind::idl::block::Flushing::Cache }
     }
     fn read_only(&self) -> bool { self.protected }
+    fn model(&self) -> &[u8] { &self.model.0[..self.model.1] }
     fn returned(&mut self) -> bool { self.returned }
 }
 

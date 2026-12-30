@@ -10,6 +10,7 @@
 // the system was started from, else the first (000-DRV-0179).
 mod cache;
 mod checks;
+mod model;
 
 use cache::{Flush, Said};
 use checks::{Answer, Bohc, Clock, Handoff, Ports, CLB, CMD, CMD_CR, CMD_FR, CMD_FRE, CMD_ST, COMMAND_NS, FB, FLUSH_NS, READY_NS, SERR, STOP_NS, TFD};
@@ -57,7 +58,7 @@ impl Ports for Hba<'_> {
 // failures is logged once; `cache`: what a flush does, from IDENTIFY.
 // `why`: this disk and not another; `refused`: the drive refused its flush command (ABRT), until the driver restarts
 // (block.wit 2.2, for 307-STO-0055).
-struct Ahci { hba: Mmio, dma: Dma, port: usize, sectors: u64, room: usize, failing: bool, cache: Flush, said: Said, refused: bool, why: &'static str }
+struct Ahci { hba: Mmio, dma: Dma, port: usize, sectors: u64, room: usize, failing: bool, cache: Flush, said: Said, refused: bool, why: &'static str, model: [u8; 40] }
 
 // How a command failed: the drive ended it with an error (its TFD: error and status), or it did not end by its deadline.
 enum Failed { Error(u32), Late }
@@ -82,7 +83,7 @@ impl Ahci {
         }
         let room = dma.len() - DATA;
         let ports = hba.read32(PI);
-        let mut device = Self { hba, dma, port: 0, sectors: 0, room, failing: false, cache: Flush::Send(cache::FLUSH_CACHE_EXT), said: Said::new(), refused: false, why: UNNAMED };
+        let mut device = Self { hba, dma, port: 0, sectors: 0, room, failing: false, cache: Flush::Send(cache::FLUSH_CACHE_EXT), said: Said::new(), refused: false, why: UNNAMED, model: [0; 40] };
         let named = matches!(boot.kind, VOLUME_MBR | VOLUME_GPT);
         let (mut left, mut first) = (ports, None);
         while let Some(port) = device.next_disk(left) {
@@ -128,6 +129,7 @@ impl Ahci {
         let lba48 = word(100) | word(101) << 16 | word(102) << 32 | word(103) << 48;
         self.sectors = if lba48 != 0 { lba48 } else { word(60) | word(61) << 16 };
         self.cache = cache::flush(|i| word(i) as u16);
+        self.model = model::model(|i| word(i) as u16);
         (self.sectors != 0).then_some(())
     }
 
@@ -233,6 +235,7 @@ impl Driver for Ahci {
         match self.cache { Flush::Send(_) if self.refused => mind::idl::block::Flushing::Refused, Flush::Send(_) => mind::idl::block::Flushing::Cache, _ => mind::idl::block::Flushing::None }
     }
     fn read_only(&self) -> bool { false }
+    fn model(&self) -> &[u8] { &self.model }
 }
 
 mind::entry!(main);

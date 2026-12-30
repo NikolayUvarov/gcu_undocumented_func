@@ -5591,6 +5591,7 @@ def iso_suite(args):
                     live_link_check(vm, args, Path(temp))
             finally:
                 vm.close()
+        drive_models_check(args, temp, cdrom)
         # 352-UPD-0048: the disk the install wrote boots alone, its ESP's manifest verified, the store on its partition 3. On
         # x86 it is moved to AHCI, as a PC's disk: init looks for the store on no legacy IDE disk (STORE_DRIVERS).
         vm = VM(args, blank.relative_to(ROOT).as_posix(), raw=True, ahci=args.arch == "x86_64")
@@ -5757,6 +5758,32 @@ def iso_suite(args):
           "read-only and vfs_server mounts as the boot volume; programs run from it, a write is refused, the store takes no disk, "
           "the installer holds the blank disk and refuses the live medium; the shell's install writes that disk, its words "
           "typed back, and it then boots alone, the store on its partition 3; the ISO unchanged", flush=True)
+
+
+def drive_models_check(args, temp, cdrom):
+    """352-DRV-0118: the live system with two blank disks of one size: the PC's IDE one (aarch64: virtio_blk, which names no
+    model) and one on AHCI, NVMe or USB in turn; `install` lists each under the model it names itself by, which tells them
+    apart. Two at a time: vfs_server is given three whole disks, the live volume in memory one of them (BLOCK_DEVICES)."""
+    legacy = "ATA QEMU HARDDISK" if args.arch == "x86_64" else "VIRTIO"
+    others = {"AHCI MIND TEST SATA DISK": ("-device", "ahci,id=models", "-device", "ide-hd,drive=model,bus=models.0,model=MIND TEST SATA DISK"),
+              "NVME QEMU NVMe Ctrl": ("-device", "nvme,serial=mind,drive=model"),
+              "USB QEMU QEMU HARDDISK": ("-device", "qemu-xhci,id=models", "-device", "usb-storage,drive=model,bus=models.0")}
+    first, second = temp / "model1.img", temp / "model2.img"
+    for path in (first, second):
+        with path.open("wb") as f:
+            f.truncate(512 << 20)
+    drive = ("-drive", f"file={second.relative_to(ROOT).as_posix().replace(',', ',,')},format=raw,if=none,id=model")
+    for name, device in others.items():
+        vm = VM(args, first.relative_to(ROOT).as_posix(), raw=True, extra=(*cdrom, *drive, *device))
+        try:
+            listed = vm.command("install")
+            found = [f"{bus} {model}".strip() for bus, model in re.findall(r"^ +\d+  ([A-Z]+)(?: (.+?))?  512 MIB  EMPTY  TO INSTALL: INSTALL \d+, THEN TYPE ", listed, re.M)]
+            assert found == [legacy, name], (found, listed)
+        finally:
+            vm.close()
+    for path in (first, second):
+        path.unlink()
+    print(f"PASS: install lists two blank disks of one size by the model each names itself by (352-DRV-0118): {', '.join((legacy, *others))}", flush=True)
 
 
 def install_check(vm, args):
