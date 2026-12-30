@@ -583,6 +583,7 @@ impl Files for Store {
 
     fn open(&mut self, name: &str) -> Result<u64, u8> {
         let mut buf = [0u8; names::PATH_MAX];
+        self.get = None; // closed before the next is opened: its number may be another file's by then (000-LNK-0068)
         let file = File::open(self.place(name, &mut buf, kind::GET_OPEN)?).map_err(io(kind::GET_OPEN))?;
         self.get_firmware = names::firmware(name);
         let size = file.size() as u64;

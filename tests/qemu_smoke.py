@@ -8657,6 +8657,14 @@ def link_suite(args):
             require(link(port, "get", "sent.bin", str(back)), "got sent.bin")
             assert back.read_bytes() == sent.read_bytes(), "the file came back changed"
             require(link(port, "ls"), "65536  sent.bin")
+            # 000-LNK-0068: a file read over the link and deleted since leaves the next one readable.
+            other = Path(temp) / "other.bin"
+            other.write_bytes(os.urandom(300))
+            for name, source in (("read-1.bin", sent), ("read-2.bin", other), ("read-3.bin", sent)):
+                link(port, "put", str(source), name)
+                require(link(port, "get", name, str(back)), f"got {name}")
+                assert back.read_bytes() == source.read_bytes(), f"{name} came back changed"
+                link(port, "rm", name)
             log = link(port, "log")
             require(log, "[LINK] HELLO FROM")
             # 800-KRN-0128: the kernel's own lines, copied in by init when logd starts, come over the link too.
