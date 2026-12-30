@@ -19,7 +19,7 @@ APP's request of 2026-12-09 (`requests-NET.md`, "Remote terminals", 3).
 ## Acceptance criteria
 
 - [x] Host tests with OpenSSH's client: a Cyrillic line reaches `Owner::command` whole; history and editing keys give the expected lines; a line at its bound takes no more.
-- [ ] QEMU (`tls` suite): a directory with a Cyrillic name made over SFTP, then `ls` typed in a console with that name lists it.
+- [ ] QEMU (`tls` suite): a directory with a Cyrillic name made over SFTP, a file in it copied up and back; a Cyrillic line typed and edited in a console reaches the shell whole. (Changed on 2026-12-30. It asked for `ls` in the console, but the shell takes no `ls` from an SSH session: files are the `files` right's, 112-APP-0136. `logger` shows the same line in the log.)
 
 ## Related
 
@@ -45,4 +45,4 @@ APP's request of 2026-12-09 (`requests-NET.md`, "Remote terminals", 3).
 - `ssh/tests/server_openssh.rs`, 11 tests, two of them new: Cyrillic, the keys, the history and the bound through OpenSSH's client; the columns of `pty-req` and `window-change` through this crate's own.
 - `ssh/tests/server_fuzz.rs` with the sequences and `window-change` among its pieces.
 
-**Left:** the QEMU check (`sshd_console_check` in the `tls` suite) is written and has not run yet.
+**Left:** the QEMU check (`sshd_console_check` in the `tls` suite).
