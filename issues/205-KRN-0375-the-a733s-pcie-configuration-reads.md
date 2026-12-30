@@ -1,6 +1,6 @@
 # 205-KRN-0375 — The A733's PCIe as the firmware left it: configuration reads checked, and the one NVMe on the kernel's PCI path
 
-**Type:** kernel (aarch64), PCI · **Owner:** `KRN`; MOB / Codex may make it on its own branch under this number (delegated 2026-12-13), and KRN reviews it before its landing request · **Priority:** P1 · **Status:** in progress (2026-12-30: in `main` since e586c2da8, 2026-12-25; on the board an earlier build granted the idle SSD and took the firmware's memory back, 2026-12-16; not yet run there from `main`, and the check with the SSD removed is open) · **Blocked by:** [205-KRN-0376](205-KRN-0376-a-device-read-that-survives-an-abort.md) (the contained read) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-2.3, MC-3.1, MC-12.1, MC-12.3
+**Type:** kernel (aarch64), PCI · **Owner:** `KRN`; MOB / Codex may make it on its own branch under this number (delegated 2026-12-13), and KRN reviews it before its landing request · **Priority:** P1 · **Status:** in progress (2026-12-30: in `main` since e586c2da8, 2026-12-25; on the board an earlier build granted the idle SSD and took the firmware's memory back, 2026-12-16; run there from `main` on 2026-12-30; the check with the SSD removed is open) · **Blocked by:** [205-KRN-0376](205-KRN-0376-a-device-read-that-survives-an-abort.md) (the contained read) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-2.3, MC-3.1, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -149,6 +149,12 @@ controller. A nonzero shutdown request or status also blocks the grant.
 KRN and PRT review of the ownership transition is outstanding.
 
 **Landed in round 258** (`main` e586c2da8828, 2026-12-25; gate `r258` of 71a9ab02d138, all 57 groups). It is the merge of `claude/205-KRN-0375-retained-pcie-on-main` (c75af0585) with the kernel's other tasks. **Left:** the runs on the A733. What a restart of the NVMe driver does to the SSD is [205-KRN-0449](205-KRN-0449-an-nvme-restart-on-the-a733-keeps-the-ssd.md).
+
+**The A733 on `main`, 2026-12-30.** The round, its images and its limits: [the board's record](../docs/boards/orangepi4pro-a733-bringup.md#the-round-of-2026-12-30-main-on-the-board).
+
+- On image M (bench tree `b8db2e7d1`: `main` 87ea347ca with 100005-DRV-0162 and 205-DRV-0163; manifest `0fb2ec6d4697b430`; the ring's SHA-256 `230dedbc994883842d8d0bf3266b7e232246bb09a78773f776657c4c0d9a4418`) the kernel logged `A733 PCIE 1F6D:ABCD LINK UP 01:00.0 ID 576510EC CLASS 010802`, the idle controller (`CC 0x0 CSTS 0x0`) and the firmware's two admin queues in boot-services memory. `nvme` found the controller on the PCI path and its namespace of 250069680 sectors, read-only by `init`'s word.
+- It read sectors 0 to 2047 with SHA-256 `ac4598289bc367b13882e4f1b69c502c8c5a3368fb47ef1f4e7940ee7a76b597`, equal to Ubuntu's own read of the disk after the return. No write and no refused command.
+- The criterion's first two points are met for this board and build. **Left:** the boot with the SSD removed, which needs the maintainer's hands.
 
 ## Related
 
