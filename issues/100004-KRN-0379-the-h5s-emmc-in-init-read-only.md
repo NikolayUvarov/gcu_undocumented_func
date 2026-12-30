@@ -1,6 +1,6 @@
 # 100004-KRN-0379 — The H5's eMMC in init: a read-only second instance of `sunxi_mmc`, in no disk list
 
-**Type:** `init`, `common/abi.rs`'s instances · **Owner:** `KRN`; MOB may make it on its own branch under this number (delegated 2026-12-13) · **Priority:** P2 · **Status:** in progress (2026-12-13: made by MOB on `claude/100004-MOB-h5-land-1213`, 65e888dbb and 23629ec10; host tests pass; a bench build of it ran on the H5) · **Blocked by:** the driver's eMMC part (100004-MOB-0005) · **Roadmap:** H / [100004](100004-two-allwinner-boards-before-the-phone.md) · **Constitution:** MC-3.1, MC-4.11, MC-12.1
+**Type:** `init`, `common/abi.rs`'s instances · **Owner:** `KRN`; MOB may make it on its own branch under this number (delegated 2026-12-13) · **Priority:** P2 · **Status:** in progress (made by MOB; in `main` since 2026-12-19; the H5's run left) · **Blocked by:** the driver's eMMC part (100004-MOB-0005) · **Roadmap:** H / [100004](100004-two-allwinner-boards-before-the-phone.md) · **Constitution:** MC-3.1, MC-4.11, MC-12.1
 
 ## Problem
 

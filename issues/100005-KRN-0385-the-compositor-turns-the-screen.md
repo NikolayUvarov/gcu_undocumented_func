@@ -8,7 +8,7 @@ MOB's requests of 2026-12-13 on `internal-dev-messages`:
 - `KRN/2026-12-13T1702Z-MOB-screen-rotation-for-the-phone-compositor.md`;
 - `KRN/2026-12-13T1825Z-MOB-poco-c40-i2c5-accel-grant-and-orientation-sink.md`, point 2.
 
-The maintainer wants portrait and landscape on the POCO C40, switched from the Power-key menu (`KEY_MENU`, [100005-KRN-0382](100005-KRN-0382-a-menu-key-code.md)) and from its accelerometer (`jr510_accel`, 100005-MOB-0046).
+The maintainer wants portrait and landscape on the POCO C40, switched from the Power-key menu (`KEY_MENU`, [100005-KRN-0382](../issues-done/100005-KRN-0382-a-menu-key-code.done)) and from its accelerometer (`jr510_accel`, 100005-MOB-0046).
 - The panel scans portrait only (720x1650).
 - MIND does not drive the JR510's display layer: the boot screen is reused.
 - So the turn is the compositor's, in software.

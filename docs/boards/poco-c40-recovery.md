@@ -397,3 +397,43 @@ for other sectors or FAT12. Use the wider KRN-0465 implementation
 determines whether a card, controller, transfer or memory caused the
 wrong bytes on boot 203. The repaired A152 has none of these new
 guards. Installing a new slot still uses the currently running driver.
+
+### B154 offline trial, 2026-12-30
+
+B153 failed before any trial. The correct source is still A152 with
+B151 as fallback. On the SD56 handset branch cf72d039f the updater
+built with `poco-readback` expects the B154 trial. The earlier guard
+for B153 would skip readback and enter ordinary trimming if the release
+number advanced past 153. On a different trial the new guard returns
+before trimming. After confirmation require both stored releases
+(129 for 151 and 130 for 152), the A152 fallback bytes and unchanged
+boot records. The 27 updater host tests passed, including the target
+selection and confirmed-pair cases. Output SHA-256
+`8bde5fad9cc55f137de5e8e280311c75060c836f423f6cee2ed5d0b5898d03a9`.
+
+The first packaging check caught an init from the earlier revision.
+Rebuilt init and updater with the final source revision. Relative to
+the signed A152 payload, eleven programs changed: init, updater,
+shell, wm, battery, spmi_pmic, effector, effector_gw, sunxi_mmc,
+storefs and vfs_server. A repeat publication at the same timestamp
+gave identical bytes. The 42,686,191 byte test bundle had SHA-256
+`c73bffba0f5d8fbc6ec1ef9a45e0027be228765893712b37b5f5571e80ae0387`.
+USB and Wi-Fi offline preflights accepted it. Each of 19 individual
+file changes with recomputed ZIP CRC was refused. Verification log
+SHA-256 `6948abea0af6b68b2331d628a0b341c505138d9b6d71288f3a6ef64509a53a27`.
+
+On LEG9 the single-CPU AArch64 QEMU guest with AAVMF used a disposable
+FAT image, starting with confirmed A sequence 425 and one B trial.
+The loader checked 63 images. The final file system check passed.
+
+| Observation | Serial SHA-256 |
+| --- | --- |
+| Trial B154 reached init with manifest 93acf96283427ee6 and build cf72d039f48a | `ed59a9c9a96d4cdedda4bb5d80aab2d4c2b77ca2ed061a22a0958f33cb1cd724` |
+| With no confirmation, the next boot selected A152, manifest fdf1f4f5160205c4 | `cf766d55da7d5f75a844bdbfd874d096891ab3e1c9e0e8b11106ea3d1c073e97` |
+| A fresh B trial with one wrong byte in effector.elf selected A152 | `f1b85c2397e9bb6c802b88834057ac8dd6e8e69de7131aadb383e5f383f9bfb0` |
+
+No handset installation follows from these checks. A152 must still
+mount the repaired volume, serve a new log and complete an authorized
+reboot. Use a fresh boot log for the two-version jump. After delivery,
+verify the server receipt, the B154 trial record and the fallback
+readback independently. Leave the gauge loader unchanged until then.

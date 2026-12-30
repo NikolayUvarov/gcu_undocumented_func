@@ -1,6 +1,5 @@
-# 264-UPD-0058 — Large application packages: the manifest's and ZIP's bounds, helper lines, a streamed install, and where they live
-
-**Type:** `apppkg`, `libmind` `zip`, the updater, with EFF's gateway · **Owner:** `UPD`, coordinating `EFF`, `KRN` and `STO` (temporarily executed on `agy/264-UPD-0058-large-app-packages` at the maintainer's instruction, 2026-12-19) · **Priority:** P2 · **Status:** ready for landing (2026-12-19) · **Blocked by:** — · **Roadmap:** [264](264-ladybird-on-mind-core-a-port-kept-outside-the-os.md), [750-UPD-0019](750-UPD-0019-signed-application-packages.md) · **Constitution:** MC-3.11, MC-9.2, MC-9.4, MC-9.8, MC-12.4, MC-12.7
+# 264-UPD-0058 — Large application packages: the manifest's and ZIP's bounds, helper lines, a streamed install, and where they live — done
+**Type:** `apppkg`, `libmind` `zip`, the updater, with EFF's gateway · **Owner:** `UPD`, coordinating `EFF`, `KRN` and `STO` (temporarily executed on `agy/264-UPD-0058-large-app-packages` at the maintainer's instruction, 2026-12-19) · **Priority:** P2 · **Status:** done (2026-12-30) · **Blocked by:** — · **Roadmap:** [264](../issues/264-ladybird-on-mind-core-a-port-kept-outside-the-os.md), [750-UPD-0019](../issues/750-UPD-0019-signed-application-packages.md) · **Constitution:** MC-3.11, MC-9.2, MC-9.4, MC-9.8, MC-12.4, MC-12.7
 
 **Asked by:** DEV, 2026-12-11, for 264 · **Recorded:** 2026-12-12, numbered by the kernel session from `issues/requests-UPD.md`
 
@@ -50,7 +49,11 @@ Implemented on `agy/264-UPD-0058-large-app-packages` under cross-track notices t
   - a `helper` line naming a file that the package does not hold is refused.
 - [x] A QEMU test installs a package larger than 16 MiB through the gateway without reading it whole.
 
+## Resolution
+
+In `main` since round 254 (`main` 324801bcb1ca, 2026-12-22). Both criteria were met before it landed. The manifest's format was 2 then; 205-UPD-0069 makes it 3 in the round of 2026-12-31.
+
 ## Related
 
-- [750-UPD-0019](750-UPD-0019-signed-application-packages.md), 750-EFF-0008.
-- [264-KRN-0358](../issues-done/264-KRN-0358-a-packages-own-helper-programs.done).
+- [750-UPD-0019](../issues/750-UPD-0019-signed-application-packages.md), 750-EFF-0008.
+- [264-KRN-0358](264-KRN-0358-a-packages-own-helper-programs.done).

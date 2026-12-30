@@ -94,5 +94,5 @@ Paired loader bdb5c35b0, AArch64 presentation 61eae6924, signed version 21. The 
 - [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md): mobile stand main task.
 - [100005-DRV-0145](100005-DRV-0145-poco-c40-touch-panel.md): `nvt_ts` over CM4-domain `ssi1` (`0x34102000`), the template for U-Boot clock/pin setup and single-page MMIO lending.
 - [100005-KRN-0361](100005-KRN-0361-the-jr510s-devices-in-init.md): JR510 exact-tuple node bindings in `init`.
-- [100005-KRN-0382](100005-KRN-0382-a-menu-key-code.md): `KEY_MENU` (Power held 2 s) for the phone menu.
+- [100005-KRN-0382](../issues-done/100005-KRN-0382-a-menu-key-code.done): `KEY_MENU` (Power held 2 s) for the phone menu.
 - `internal-dev-messages`: `APP/2026-12-13T1702Z-MOB-the-phone-ran-wm-by-touch-rotation-and-rounded-corners.md` and `KRN/2026-12-13T1702Z-MOB-screen-rotation-for-the-phone-compositor.md`.
