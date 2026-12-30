@@ -467,6 +467,7 @@ fn a152_identifies_recovery_reads_and_mismatches_without_replaying_an_action() {
     ] {
         let (mut disk, mut gate, mut s, _) = failed_open();
         let old = disk.journal.clone();
+        disk.fault = Some(fault);
         let failure = gate.recover_open(&mut disk, &mut s, 8, 8);
         assert_eq!(failure, Err(Error::Replace(step, error)));
         assert!(!format!("{failure:?}").contains("run-once"));
