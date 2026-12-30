@@ -27,3 +27,5 @@ DRV's request of 2026-12-30 (`KRN/2026-12-30T1445Z-DRV-audio-gw-without-a-codec-
 The `usbaudio` suite runs on aarch64 now, in the group "aarch64: programs, shell and four CPUs". In QEMU (aarch64 virt, 4 CPUs, TCG, the same change on `main` at ef0bd8841): QEMU's `usb-audio` attached, a tone of 2.37 s heard by the device, a second device in its place and back, and no output once both were gone. Seen there too: QEMU prints a line of its own into the guest's text after the host stalls; the tests take it out.
 
 The `normal` and `usb` suites pass on aarch64 with it too, in the same container.
+
+On a gate machine "aarch64: programs, shell and four CPUs", which holds the `usbaudio` suite, and "x86: services, storage, audio" passed (2026-12-30, on 5bb99790d174, the tree of the round of 2026-12-31 as requested by 20:00 UTC with this change, 000-KRN-0469 and 0471). `usb_host` starts before `audio_gw` there, so the second criterion is not shown by it.
