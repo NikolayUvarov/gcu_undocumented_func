@@ -14,8 +14,8 @@ Layout 5 of the store refuses a store of layout 4 and leaves it as it is. A pers
 
 ## Acceptance criteria
 
-- [ ] Host: the words of the command, with and without `--copy`, without a number and with a wrong one; each refusal of the store in its own words.
-- [ ] QEMU, x86 and aarch64: the shell's question as it is written now; a store of layout 4 refused, erased by `recovery renew 4`, open after it and after a restart (with 310-STO-0068).
+- [x] Host: the words of the command, with and without `--copy`, without a number and with a wrong one; each refusal of the store in its own words.
+- [x] QEMU, x86 and aarch64: the shell's question as it is written now; a store of layout 4 refused, erased by `recovery renew 4`, open after it and after a restart (with 310-STO-0068).
 
 ## Related
 

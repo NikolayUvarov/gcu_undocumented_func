@@ -31,7 +31,7 @@
 ## Acceptance criteria
 
 - [x] Host: a store of another layout is written again and mounts empty; each refusal above writes nothing; a cut at any write, on a drive with a write cache too, leaves the old store refused by name or the new one whole.
-- [x] QEMU, x86 and aarch64: a disk with a store of layout 4 is refused, written again by `recovery renew`, and mounts after it without a restart and after one. **x86: passed** on 2026-12-30, `store_renew_check` and the whole `previous` suite, whose store the release before wrote; `recovery_key_check` with the shell's new question. **aarch64: passed** on 2026-12-30, `store_renew_check` and `recovery_key_check`; there the store was one this build wrote, its superblock changed to layout 4, as the `previous` suite was not run on aarch64.
+- [x] QEMU, x86 and aarch64: a disk with a store of layout 4 is refused, written again by `recovery renew`, and mounts after it without a restart and after one. **x86: passed** on 2026-12-30, `store_renew_check` and the whole `previous` suite, whose store the release before wrote; `recovery_key_check` with the shell's new question. **aarch64: passed** on 2026-12-30, `store_renew_check` and `recovery_key_check`; there the store was one this build wrote, its superblock changed to layout 4, as the `previous` suite was not run on aarch64. The `store` and `storefaults` suites passed whole with the command on both, x86 45 checks and aarch64 50 (1 skipped as x86's); on aarch64 the tree also held 311-STO-0069's change of `storefs`.
 - [x] `docs/storage` has the steps for a person, with the export before and the import after.
 
 ## Related
