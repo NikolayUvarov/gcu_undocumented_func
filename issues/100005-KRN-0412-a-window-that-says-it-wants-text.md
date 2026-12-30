@@ -1,6 +1,6 @@
 # 100005-KRN-0412 — A window that says it wants text (`window.wit` 2.1)
 
-**Type:** libmind (window), interface · **Owner:** `KRN`; APP makes it (libmind's `window.rs`, `wm`, its programs), KRN reviews · **Priority:** P2 · **Status:** open (2026-12-16) · **Blocked by:** — · **Roadmap:** H / 100005 · **Constitution:** MC-5.5, MC-12.4
+**Type:** libmind (window), interface · **Owner:** `KRN`; APP makes it (libmind's `window.rs`, `wm`, its programs), KRN reviews · **Priority:** P2 · **Status:** in progress (made by APP; in `main` since 2026-12-17; what is left is under Progress) · **Blocked by:** — · **Roadmap:** H / 100005 · **Constitution:** MC-5.5, MC-12.4
 
 ## Problem
 
@@ -33,7 +33,7 @@ KRN's decisions of 2026-12-16:
 
 ## Related
 
-- [100005-APP-0197](100005-APP-0197-wms-touch-mode.md), [100003-APP-0202](100003-APP-0202-improve-on-a-phones-live-boot.md), [205-KRN-0394](205-KRN-0394-a-pointers-pixel-in-a-pixel-window.md) (`window.wit` 2.0).
+- [100005-APP-0197](100005-APP-0197-wms-touch-mode.md), [100003-APP-0202](100003-APP-0202-improve-on-a-phones-live-boot.md), [205-KRN-0394](../issues-done/205-KRN-0394-a-pointers-pixel-in-a-pixel-window.done) (`window.wit` 2.0).
 
 ## Progress
 

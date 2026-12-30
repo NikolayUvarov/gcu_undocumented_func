@@ -1,6 +1,5 @@
-# 000-KRN-0402 — `knowledge/` is text for the landing queue, as AGENTS.md says, and a failed poll is said
-
-**Type:** tools (the gate) · **Owner:** `KRN` · **Priority:** P2 · **Status:** in progress · **Blocked by:** — · **Roadmap:** track A (the gate) · **Constitution:** MC-12.1
+# 000-KRN-0402 — `knowledge/` is text for the landing queue, as AGENTS.md says, and a failed poll is said — done
+**Type:** tools (the gate) · **Owner:** `KRN` · **Priority:** P2 · **Status:** done (2026-12-30) · **Blocked by:** — · **Roadmap:** track A (the gate) · **Constitution:** MC-12.1
 
 ## Problem
 
@@ -27,6 +26,10 @@
 ## Progress (2026-12-17)
 
 Landed in round 246 (`main` 898111e4f22d). Criterion 1 holds: `tests/land_test.py` passes in the gate's host tests (r246b). Criterion 2 waits: `main` did not move while r246b was gated, so its push was a fast-forward with nothing to merge. The next round whose `main` gains a `knowledge/` commit meanwhile shows it.
+
+## Resolution
+
+Landed in round 246. Criterion 2 was seen twice since: the pushes of round 250 (`main` 5b5eded3d18a, 2026-12-17) and of round 262 (5610d831903c, 2026-12-30) each merged two `knowledge/` files that had reached `main` while the candidate was gated, as text, without another gate.
 
 ## Related
 
