@@ -2001,6 +2001,7 @@ fn new_shell(term: Console, own: u64, room: (usize, usize)) -> alloc::boxed::Box
 }
 
 mind::entry!(main);
+// Its stack is 256 KiB (linker.ld).
 fn main(info: &'static BootInfo) {
     let mut start = start::Start::new(mind::time::uptime_ms() as u64);
     programs::boot_slot(info.boot_slot.slot);
