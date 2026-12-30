@@ -30,4 +30,4 @@ On `claude/205-UPD-0069-both-request-words`, not in `main` yet, as planned in po
 
 ## Related
 
-- [205-UPD-0068](205-UPD-0068-an-outside-aarch64-package-on-the-a733.md), [750-UPD-0019](750-UPD-0019-signed-application-packages.md), [264-UPD-0058](264-UPD-0058-large-application-packages.md) (format 2).
+- [205-UPD-0068](205-UPD-0068-an-outside-aarch64-package-on-the-a733.md), [750-UPD-0019](750-UPD-0019-signed-application-packages.md), [264-UPD-0058](../issues-done/264-UPD-0058-large-application-packages.done) (format 2).

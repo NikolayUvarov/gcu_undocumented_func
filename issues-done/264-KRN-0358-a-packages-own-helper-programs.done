@@ -1,6 +1,6 @@
 # 264-KRN-0358 — A package starts the helper programs it names, with part of its own authority, and learns how they ended — done
 
-**Type:** loader, kernel, ABI · **Owner:** `KRN` · **Priority:** P2 · **Status:** done (2026-12-19) · **Blocked by:** [264-UPD-0058](../issues/264-UPD-0058-large-application-packages.md) (the manifest's helper lines) · **Roadmap:** [264](../issues/264-ladybird-on-mind-core-a-port-kept-outside-the-os.md), [650](../issues/650-building-on-the-target.md) stages 3–4 · **Constitution:** MC-3.1, MC-3.4, MC-3.11, MC-3.13, MC-12.4
+**Type:** loader, kernel, ABI · **Owner:** `KRN` · **Priority:** P2 · **Status:** done (2026-12-19) · **Blocked by:** [264-UPD-0058](264-UPD-0058-large-application-packages.done) (the manifest's helper lines) · **Roadmap:** [264](../issues/264-ladybird-on-mind-core-a-port-kept-outside-the-os.md), [650](../issues/650-building-on-the-target.md) stages 3–4 · **Constitution:** MC-3.1, MC-3.4, MC-3.11, MC-3.13, MC-12.4
 
 **Asked by:** DEV, 2026-12-11, part 4; APP's part 2 of 2026-11-27 asked the same · **Recorded:** 2026-12-12, numbered by the kernel session from `issues/requests-KRN.md`
 
@@ -37,5 +37,5 @@
 
 ## Related
 
-- [264-UPD-0058](../issues/264-UPD-0058-large-application-packages.md): the manifest's helper lines.
+- [264-UPD-0058](264-UPD-0058-large-application-packages.done): the manifest's helper lines.
 - 750-KRN-0169: the loader checks an installed package.
