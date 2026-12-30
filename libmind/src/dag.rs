@@ -248,6 +248,25 @@ pub fn read_at<B: Blocks>(blocks: &mut B, root: &Cid, offset: u64, out: &mut [u8
     Ok(done)
 }
 
+// The node of height 1 over the chunks from `under` times its span on, of the object `root` of `total` bytes, a node, and
+// the bytes under it: down from the root, each node checked.
+fn leaf<'b, B: Blocks>(blocks: &mut B, root: &Cid, total: u64, under: u64, buffer: &'b mut [u8; CHUNK]) -> Result<(Node<'b>, u64), Error> {
+    let (mut cid, mut h, mut held, mut within) = (*root, height(total), total, under * capacity(2) as u64);
+    while h > 1 {
+        let n = node(blocks, &cid, buffer)?;
+        n.check(h, held)?;
+        let capacity = capacity(h) as u64;
+        let child = (within / capacity) as usize;
+        cid = n.link(child);
+        held = capacity.min(held - child as u64 * capacity);
+        within -= child as u64 * capacity;
+        h -= 1;
+    }
+    let n = node(blocks, &cid, buffer)?;
+    n.check(1, held)?;
+    Ok((n, held))
+}
+
 /// Reads the object `root` in order, a chunk at a time, into `each` with the chunk's offset: each node is read and
 /// checked once for the chunks under it, and each chunk against its CID and its place in the shape, in one `get` (as
 /// `read_at` checks them, without going down from the root for every chunk). `chunk` holds each chunk in turn. Returns
@@ -262,19 +281,7 @@ pub fn each_chunk<B: Blocks>(blocks: &mut B, root: &Cid, buffer: &mut [u8; CHUNK
     }
     let span = capacity(2) as u64;
     for under in 0..total.div_ceil(span) {
-        // Down from the root to the node of height 1 over these chunks.
-        let (mut cid, mut h, mut held, mut within) = (*root, height(total), total, under * span);
-        let n = loop {
-            let n = node(blocks, &cid, buffer)?;
-            n.check(h, held)?;
-            if h == 1 { break n; }
-            let capacity = capacity(h) as u64;
-            let child = (within / capacity) as usize;
-            cid = n.link(child);
-            held = capacity.min(held - child as u64 * capacity);
-            within -= child as u64 * capacity;
-            h -= 1;
-        };
+        let (n, held) = leaf(blocks, root, total, under, buffer)?;
         for i in 0..n.len() {
             let link = n.link(i);
             let expected = (CHUNK as u64).min(held - i as u64 * CHUNK as u64);
@@ -343,6 +350,8 @@ impl Builder {
     pub fn reset(&mut self) { (self.filled, self.total, self.counts) = (0, 0, [0; LEVELS]); }
 
     pub fn write<B: Blocks>(&mut self, blocks: &mut B, mut data: &[u8]) -> Result<(), Error> {
+        // After a short last chunk taken by `keep` nothing comes.
+        if self.filled == 0 && self.total % CHUNK as u64 != 0 { return Err(Error::Shape); }
         self.total = self.total.checked_add(data.len() as u64).ok_or(Error::TooLarge)?;
         while !data.is_empty() {
             if self.filled == CHUNK { self.flush_chunk(blocks)?; }
@@ -350,6 +359,33 @@ impl Builder {
             self.chunk[self.filled..self.filled + take].copy_from_slice(&data[..take]);
             self.filled += take;
             data = &data[take..];
+        }
+        Ok(())
+    }
+
+    /// Goes on with the bytes `at..at + len` of the object `from` as they are there, by its chunks' CIDs: no chunk is
+    /// read or stored, only the nodes over them read (311-STO-0070). They begin where a chunk does, there and here, and
+    /// end where a chunk of `from` ends; its short last chunk ends this object too. Other bounds are Shape, nothing added.
+    pub fn keep<B: Blocks>(&mut self, blocks: &mut B, from: &Cid, at: u64, len: u64, buffer: &mut [u8; CHUNK]) -> Result<(), Error> {
+        let whole = |n: u64| n % CHUNK as u64 == 0;
+        let (total, end) = (size(blocks, from, buffer)?, at.checked_add(len).ok_or(Error::TooLarge)?);
+        if !whole(at) || !whole(self.total) || end > total || !(whole(end) || end == total) { return Err(Error::Shape); }
+        let whole_total = self.total.checked_add(len).ok_or(Error::TooLarge)?;
+        if len == 0 { return Ok(()); }
+        if self.filled == CHUNK { self.flush_chunk(blocks)?; }
+        self.total = whole_total;
+        if from.codec() == Codec::Raw { return self.push(blocks, 0, Entry { key: from.to_bytes(), size: total }); }
+        let span = capacity(2) as u64;
+        let mut next = at;
+        while next < end {
+            let (n, held) = leaf(blocks, from, total, next / span, buffer)?;
+            let first = next / span * span;
+            while next < end && next < first + held {
+                let link = n.link(((next - first) / CHUNK as u64) as usize);
+                let size = (CHUNK as u64).min(total - next);
+                self.push(blocks, 0, Entry { key: link.to_bytes(), size })?;
+                next += size;
+            }
         }
         Ok(())
     }

@@ -14,9 +14,9 @@ use cid::{Cid, Codec};
 use dag::{complete, decode, each_chunk, walk, encode, height, read_at, size, Blocks, Builder, Error, CHUNK, FANOUT, NODE_MAX};
 use std::collections::HashMap;
 
-/// Blocks in memory; `replace` makes the store answer a CID with other bytes.
+/// Blocks in memory; `replace` makes the store answer a CID with other bytes; `chunks` counts the chunks read.
 #[derive(Default)]
-struct Memory { blocks: HashMap<Cid, Vec<u8>>, puts: usize, replace: HashMap<Cid, Vec<u8>> }
+struct Memory { blocks: HashMap<Cid, Vec<u8>>, puts: usize, chunks: usize, replace: HashMap<Cid, Vec<u8>> }
 impl Blocks for Memory {
     fn put(&mut self, codec: Codec, data: &[u8]) -> Result<Cid, Error> {
         let cid = Cid::of(codec, data);
@@ -27,6 +27,7 @@ impl Blocks for Memory {
     fn get(&mut self, cid: &Cid, out: &mut [u8]) -> Result<usize, Error> {
         let data = self.replace.get(cid).or_else(|| self.blocks.get(cid)).ok_or(Error::NotFound)?;
         out[..data.len()].copy_from_slice(data);
+        self.chunks += (cid.codec() == Codec::Raw) as usize;
         Ok(data.len())
     }
     fn has(&mut self, cid: &Cid) -> Result<bool, Error> { Ok(self.blocks.contains_key(cid)) }
@@ -121,6 +122,84 @@ fn a_reset_builder_makes_each_object_as_a_new_one_does() {
     builder.write(&mut blocks, &pattern(5 * CHUNK + 3)).unwrap();
     builder.reset();
     assert_eq!(builder.finish(&mut blocks), Ok(store(&mut Memory::default(), &[], 1)));
+}
+
+/// Bytes no two chunks of which are the same, and a second object's of the same length that shares none.
+fn distinct(len: usize, seed: u8) -> Vec<u8> {
+    let mut data = pattern(len);
+    for (k, chunk) in data.chunks_mut(CHUNK).enumerate() { chunk[0] = seed; for (b, v) in chunk[1..].iter_mut().zip((k as u32).to_le_bytes()) { *b = v; } }
+    data
+}
+
+#[test]
+fn chunks_kept_by_their_cids_give_the_root_of_the_same_bytes_written() {
+    // 311-STO-0070: an object some of whose runs of chunks are another's, which are not read, and some written.
+    let (mut x, full) = (7u32, CHUNK * FANOUT);
+    let mut random = move |n: usize| { x ^= x << 13; x ^= x >> 17; x ^= x << 5; x as usize % n };
+    for len in [1, CHUNK - 1, CHUNK, CHUNK + 1, 3 * CHUNK + 7, full, full + 5, 2 * full + 3 * CHUNK + 9] {
+        let (old, new) = (distinct(len, 1), distinct(len, 2));
+        let mut blocks = Memory::default();
+        let (from, _) = store(&mut blocks, &old, CHUNK);
+        let (mut builder, mut buffer) = (Box::new(Builder::new()), Box::new([0u8; CHUNK]));
+        for round in 0..12 {
+            builder.reset();
+            let (mut bytes, mut at, mut keep) = (Vec::new(), 0, round % 2 == 0);
+            while at < len {
+                // One run is the whole object in the first two rounds.
+                let most = [2, 9, 600][random(3)];
+                let run = if round < 2 { len } else { (1 + random(most)) * CHUNK }.min(len - at);
+                let before = (blocks.chunks, blocks.puts);
+                if keep { builder.keep(&mut blocks, &from, at as u64, run as u64, &mut buffer).unwrap(); } else { for part in new[at..at + run].chunks(5000) { builder.write(&mut blocks, part).unwrap(); } }
+                if keep && len > CHUNK { assert_eq!(blocks.chunks, before.0, "{len} {round}: a kept chunk read"); assert!(blocks.puts <= before.1 + 1 + run / full + 1); }
+                bytes.extend_from_slice(if keep { &old[at..at + run] } else { &new[at..at + run] });
+                (at, keep) = (at + run, !keep);
+            }
+            let made = builder.finish(&mut blocks);
+            assert_eq!(made, Ok(store(&mut Memory::default(), &bytes, CHUNK)), "{len} {round}");
+            assert_eq!(read_all(&mut blocks, &made.unwrap().0).unwrap(), bytes, "{len} {round}");
+        }
+        // Its first chunks alone, and other bytes after them: a file cut short, and one written on.
+        if len > CHUNK {
+            builder.reset();
+            builder.keep(&mut blocks, &from, 0, CHUNK as u64, &mut buffer).unwrap();
+            assert_eq!(builder.finish(&mut blocks), Ok(store(&mut Memory::default(), &old[..CHUNK], CHUNK)));
+        }
+    }
+}
+
+#[test]
+fn chunks_are_kept_only_whole_and_nothing_follows_a_short_one() {
+    let (c, full) = (CHUNK as u64, (CHUNK * FANOUT) as u64);
+    let data = distinct(3 * CHUNK + 7, 1);
+    let mut blocks = Memory::default();
+    let (from, len) = store(&mut blocks, &data, CHUNK);
+    let (mut builder, mut buffer) = (Box::new(Builder::new()), Box::new([0u8; CHUNK]));
+    // Not at a chunk's start, not to a chunk's end, past the object.
+    for (at, n) in [(1, c), (c - 1, 1), (0, 1), (c, c + 1), (0, len - 1), (3 * c, 8), (0, len + 1), (len, 1), (4 * c, 0)] {
+        assert_eq!(builder.keep(&mut blocks, &from, at, n, &mut buffer), Err(Error::Shape), "{at} {n}");
+    }
+    assert_eq!(builder.keep(&mut blocks, &from, c, u64::MAX, &mut buffer), Err(Error::TooLarge));
+    // Nor in the middle of a chunk being written. What was refused added nothing.
+    builder.write(&mut blocks, &data[..10]).unwrap();
+    assert_eq!(builder.keep(&mut blocks, &from, 0, c, &mut buffer), Err(Error::Shape));
+    builder.write(&mut blocks, &data[10..CHUNK]).unwrap();
+    builder.keep(&mut blocks, &from, c, 0, &mut buffer).unwrap();
+    builder.keep(&mut blocks, &from, c, len - c, &mut buffer).unwrap();
+    // After the short last chunk nothing comes.
+    assert_eq!((builder.write(&mut blocks, b"x"), builder.keep(&mut blocks, &from, 0, c, &mut buffer)), (Err(Error::Shape), Err(Error::Shape)));
+    assert_eq!(builder.finish(&mut blocks), Ok((from, len)));
+    // A node out of shape, a chunk that is a node, and a node the store lacks are refused as a read refuses them.
+    let chunk = Cid::of(Codec::Raw, &data[..CHUNK]);
+    let short = put_node(&mut blocks, 3 * c, &[chunk, chunk]);
+    let nested = put_node(&mut blocks, 2 * c, &[chunk, from]);
+    let gone = Cid::of(Codec::DagCbor, b"gone");
+    let over = put_node(&mut blocks, 2 * full, &[gone, gone]);
+    let under = put_node(&mut blocks, 2 * c, &[chunk, chunk]);
+    let sparse = put_node(&mut blocks, 2 * full, &[under, under]);
+    for (root, error) in [(short, Error::Shape), (nested, Error::Shape), (sparse, Error::Shape), (gone, Error::NotFound), (over, Error::NotFound)] {
+        builder.reset();
+        assert_eq!(builder.keep(&mut blocks, &root, 0, 2 * c, &mut buffer), Err(error), "{root:?}");
+    }
 }
 
 #[test]

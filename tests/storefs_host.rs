@@ -745,6 +745,115 @@ fn a_writer_that_is_no_client_between_the_look_and_the_publication_loses_nobodys
     });
 }
 
+/// The store with the chunks read and put through it counted, and one chunk it says is damaged.
+struct Counted<'a, 'b> { store: &'a mut Local<'b>, read: usize, put: usize, damaged: Option<Cid> }
+impl dag::Blocks for Counted<'_, '_> {
+    fn put(&mut self, codec: cid::Codec, data: &[u8]) -> Result<Cid, dag::Error> { self.put += (codec == cid::Codec::Raw) as usize; dag::Blocks::put(self.store, codec, data) }
+    fn get(&mut self, cid: &Cid, out: &mut [u8]) -> Result<usize, dag::Error> {
+        self.read += (cid.codec() == cid::Codec::Raw) as usize;
+        if self.damaged == Some(*cid) { return Err(dag::Error::Corrupt); }
+        dag::Blocks::get(self.store, cid, out)
+    }
+    fn has(&mut self, cid: &Cid) -> Result<bool, dag::Error> { dag::Blocks::has(self.store, cid) }
+}
+impl worktree::Names for Counted<'_, '_> {
+    fn publish(&mut self, name: &str, expected: u64, root: &Cid) -> Result<Option<u64>, dag::Error> { worktree::Names::publish(self.store, name, expected, root) }
+    fn version(&mut self, name: &str) -> Result<u64, dag::Error> { worktree::Names::version(self.store, name) }
+}
+impl fs::Roots for Counted<'_, '_> {
+    fn current(&mut self, name: &str) -> Result<(u64, Option<Cid>), dag::Error> { fs::Roots::current(self.store, name) }
+}
+
+#[test]
+fn a_flush_stores_the_chunks_that_changed_and_reads_none_of_the_others() {
+    run(|| {
+        let mut medium = Memory::new();
+        let mut room = Room::new();
+        let mut store = mount(&mut medium, &mut room);
+        let mut fs = Box::new(Fs::new());
+        let r = fs.root(&mut store, USER, "home", writable).unwrap();
+        // A file of 20 chunks and a short one, written as `mind::fs` writes a long one: a flush when its share is held.
+        let mut data = pattern(1, 20 * CHUNK + 100);
+        for (k, chunk) in data.chunks_mut(CHUNK).enumerate() { chunk[0] = k as u8; }
+        let f = fs.open(&mut store, USER, r, "long", WRITE | CREATE).unwrap();
+        let mut s = Counted { store: &mut store, read: 0, put: 0, damaged: None };
+        for (k, part) in data.chunks(4096).enumerate() {
+            let at = (k * 4096) as u64;
+            if fs.write(&mut s, USER, f, at, part) == Err(Error::Full) {
+                fs.flush(&mut s, USER, f).unwrap();
+                assert_eq!(fs.write(&mut s, USER, f, at, part), Ok(part.len()));
+            }
+        }
+        fs.flush(&mut s, USER, f).unwrap();
+        // Each chunk put once, none read.
+        assert_eq!((s.put, s.read), (21, 0));
+        let same = |s: &mut Counted, data: &[u8]| {
+            let mut builder = Box::new(Builder::new());
+            let (version, tree) = published(s.store, "fs/home");
+            assert!(version > 2 && tree["long"] == Err(data.to_vec()));
+            // The object is the one the same bytes give written at once.
+            builder.write(s.store, data).unwrap();
+            let (root, _) = builder.finish(s.store).unwrap();
+            let mut tree = Box::new(worktree::Worktree::new());
+            let (version, at) = s.store.snapshot(b"fs/home").unwrap();
+            tree.start(at, version);
+            assert_eq!(tree.lookup(s.store, "long").unwrap().cid, Some(root));
+        };
+        same(&mut s, &data);
+        // Some bytes across the end of one chunk: those two read to be changed, and stored.
+        (s.put, s.read) = (0, 0);
+        fs.write(&mut s, USER, f, (10 * CHUNK - 2) as u64, b"abcd").unwrap();
+        fs.flush(&mut s, USER, f).unwrap();
+        assert_eq!((s.put, s.read), (2, 2));
+        data[10 * CHUNK - 2..10 * CHUNK + 2].copy_from_slice(b"abcd");
+        same(&mut s, &data);
+        // A damaged chunk that no write touches does not refuse a flush of the file, and a read of it says so.
+        s.damaged = Some(Cid::of(cid::Codec::Raw, &data[2 * CHUNK..3 * CHUNK]));
+        fs.write(&mut s, USER, f, 0, b"new").unwrap();
+        fs.flush(&mut s, USER, f).unwrap();
+        assert_eq!(fs.read(&mut s, USER, f, (2 * CHUNK) as u64, &mut [0; 9]), Err(Error::Store(dag::Error::Corrupt)));
+        s.damaged = None;
+        data[..3].copy_from_slice(b"new");
+        same(&mut s, &data);
+        // Cut within a chunk: that one read and stored. Made longer: the short last one, and the zeros after it once.
+        (s.put, s.read) = (0, 0);
+        fs.truncate(&mut s, USER, f, (14 * CHUNK + 9) as u64).unwrap();
+        fs.flush(&mut s, USER, f).unwrap();
+        assert_eq!((s.put, s.read), (1, 1));
+        data.truncate(14 * CHUNK + 9);
+        same(&mut s, &data);
+        (s.put, s.read) = (0, 0);
+        fs.truncate(&mut s, USER, f, (16 * CHUNK) as u64).unwrap();
+        fs.flush(&mut s, USER, f).unwrap();
+        assert_eq!((s.put, s.read), (2, 1));
+        data.resize(16 * CHUNK, 0);
+        same(&mut s, &data);
+        // Cut at a chunk's end: nothing to read or store but the node.
+        (s.put, s.read) = (0, 0);
+        fs.truncate(&mut s, USER, f, (9 * CHUNK) as u64).unwrap();
+        fs.flush(&mut s, USER, f).unwrap();
+        assert_eq!((s.put, s.read), (0, 0));
+        data.truncate(9 * CHUNK);
+        same(&mut s, &data);
+        // Cut and made longer with no flush between: what was past the cut is zeros, not the old bytes.
+        fs.truncate(&mut s, USER, f, (3 * CHUNK + 5) as u64).unwrap();
+        fs.truncate(&mut s, USER, f, (6 * CHUNK + 1) as u64).unwrap();
+        fs.close(&mut s, USER, f).unwrap();
+        data.truncate(3 * CHUNK + 5);
+        data.resize(6 * CHUNK + 1, 0);
+        same(&mut s, &data);
+        // A file of one chunk written again: its flush stores the chunk and reads it once, for the size the entry gets.
+        for bytes in [b"first", b"again"] {
+            let small = fs.open(&mut s, USER, r, "small", WRITE | CREATE).unwrap();
+            fs.write(&mut s, USER, small, 0, bytes).unwrap();
+            (s.put, s.read) = (0, 0);
+            fs.close(&mut s, USER, small).unwrap();
+            assert_eq!((s.put, s.read), (1, 1));
+        }
+        assert_eq!(published(s.store, "fs/home").1["small"], Err(b"again".to_vec()));
+    });
+}
+
 /// The loader's client (`mind::fs::BADGE_OWNERS`) and a program's own directory `own:<name>/` it makes for task `pid`.
 const LOADER: Client = Client { pid: 5, badge: 8 };
 fn own(fs: &mut Fs, store: &mut Local, name: &str, pid: u64) -> Client {
