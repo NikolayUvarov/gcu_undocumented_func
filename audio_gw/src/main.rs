@@ -9,7 +9,7 @@
 use mind::abi::*;
 use mind::dev::{Irq, Ports};
 use mind::idl::wire::{self, Call};
-use mind::idl::audio;
+use mind::idl::{audio, display};
 use mind::ipc::Endpoint;
 use mind::sys::Error;
 use mind::mem::{self, Mapping};
@@ -403,6 +403,10 @@ const POLL_MS: u32 = 20;
 // A headphone jack is looked at this often (551-DRV-0056).
 const JACK_MS: u64 = 1000;
 const OWNER_MS: u32 = 500; // an open capture's owner is looked at this often: one that ended keeps no microphone
+// The microphone mark's heartbeat while a capture is open: the compositor keeps the mark 1.5 s (205-KRN-0429).
+const MARK_MS: u64 = 500;
+// A compositor that does not answer holds the sound no longer than this: the capture's DMA ring lasts 341 ms.
+const MARK_CALL_MS: u32 = 100;
 
 // The output's free buffers: the Bluetooth sink's while it holds the output (700-DRV-0110), else the device's.
 fn free_of(device: &mut Option<Device>, sink: &Option<btsink::Sink>) -> usize {
@@ -453,6 +457,7 @@ fn main(_info: &'static BootInfo) {
     let mut overflows = 0u32;
     let mut owner: Option<u64> = None; // the task that owns the microphone capture
     let mut session = Session::default(); // what the current capture gave, for the log
+    let mut mark_due = 0u64; // the microphone mark's next call while a capture is open
     let mut set = device.as_ref().map(Device::levels); // the levels as set (1.2)
     if let Some(l) = &set { l.say("AT START"); }
     match &device {
@@ -478,6 +483,12 @@ fn main(_info: &'static BootInfo) {
         let now = mind::time::uptime_ms() as u64;
         // Within OWNER_MS even when no other program calls (1.4).
         left_behind(&mut owner, &mut device, &session, overflows);
+        // Lit before the next request is served, so before a program reads any sound. No compositor: no slot, no wait.
+        if owner.is_none() { mark_due = 0; }
+        else if now >= mark_due {
+            let _ = wire::with_timeout(MARK_CALL_MS, || display::microphone(Endpoint(SLOT_DISPLAY)));
+            mark_due = now + MARK_MS;
+        }
         // A sink no longer read (bt_hci gone or stopped): the machine's own output again.
         if sink.as_ref().is_some_and(|s| s.silent(now)) {
             sink = None;

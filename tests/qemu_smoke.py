@@ -21374,7 +21374,14 @@ def listen_suite(vm, starts):
     require(logs(pid, "[LISTEN] LISTENING FOR SPEECH 1 MIN"), "[LISTEN] LISTENING FOR SPEECH 1 MIN")
     vm.send("hear 1\n")
     require(vm.expect("MIND> ", timeout=60, after="hear 1\n"), "HEAR: THE MICROPHONE IS BUSY (ANOTHER PROGRAM RECORDS)")
+    # A recorder that is killed keeps no microphone, with no other program calling, and the compositor's mark goes with
+    # it (205-DRV-0165, 205-KRN-0429): lit while listen recorded, off once its capture is closed.
+    vm.service_logs("audio_gw"); lit = vm.service_logs("compositor", "MICROPHONE MARK ON")
+    require(lit, "[COMPOSITOR] MICROPHONE MARK ON: PID ")
+    assert lit.rfind("MICROPHONE MARK ON") > lit.rfind("MICROPHONE MARK OFF"), lit[-1500:]
     vm.command(f"kill {pid}")
+    require(vm.service_logs("audio_gw", "ITS CAPTURE IS CLOSED"), f"[AUDIO] PID {pid} ENDED: ITS CAPTURE IS CLOSED")
+    require(vm.service_logs("compositor", "MICROPHONE MARK OFF"), "[COMPOSITOR] MICROPHONE MARK OFF")
     voice_control(vm)
     # say's screen (issue u010): its text in the 8x16 font, Cyrillic as it is, whole; it stays until Esc.
     vm.send("say\n")
