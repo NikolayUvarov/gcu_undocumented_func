@@ -1,6 +1,6 @@
 # 205-DRV-0157 — the A733's USB cameras and microphone on its EHCIs
 
-**Type:** driver qualification (`usb_host`, `video_gw`) · **Owner:** `DRV` (the Claude session's) · **Priority:** P1 (the recorder request) · **Status:** open (2026-12-16: an autorun still and 10 s video prepared for trial 17; nothing run on the board) · **Blocked by:** a board trial; the recorder demo reserves the cameras under Ubuntu · **Main task:** [205](205-aarch64-boards.md) · **Roadmap:** H / 205 · **Constitution:** MC-11.4, MC-12.1, MC-12.3
+**Type:** driver qualification (`usb_host`, `video_gw`) · **Owner:** `DRV` (the Claude session's) · **Priority:** P1 (the recorder request) · **Status:** in progress (2026-12-30: four cameras stream at once; open: a replug, a microphone) · **Blocked by:** — (the replug needs the maintainer's hands) · **Main task:** [205](205-aarch64-boards.md) · **Roadmap:** H / 205 · **Constitution:** MC-11.4, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -9,7 +9,7 @@ through `usb_host` and `video_gw`, one stream first, then concurrency and fair d
 
 In the code today:
 - `usb_host/src/ehci.rs` runs one isochronous IN stream per controller, through iTDs.
-- EHCI refuses `bulk_stream`.
+- EHCI refuses `bulk_stream` (answered by 205-DRV-0169, 2026-12-30).
 - `video_gw` serves UVC.
 
 The C615 (046d:082c, behind the Terminus hub on EHCI1) has video (0x81) and a microphone (0x86) on isochronous IN
@@ -165,6 +165,15 @@ The gateway's loop is now timed by phase (the mark, the pumps, the waiting reads
 each stream's end says its longest turn in each and the most one pump took from `usb_host`'s queue. No boot is spent on
 it alone: the next board boot with a clip says where the gap comes from. Host tests `video_gw` 12, `uvc` 22, `video` 8.
 
+## Four cameras at once, 2026-12-30
+
+The C615 is no longer attached. The board now has 26E0:6203 on the DWC3, GDZS-DC004-EFVT-IR on EHCI 0, and the capture stick and GDZS-DC004-EFVT-V behind EHCI 1's hub. Images W2 to Z of [the round of 2026-12-30](../docs/boards/orangepi4pro-a733-bringup.md#the-round-of-2026-12-30-main-on-the-board), whose record has the hashes and the table.
+
+- **Three faults were found and corrected,** each in its own task: a ring too short for wide packets on the xHCI (205-DRV-0167), a camera told to stop amid its own packets (205-DRV-0168), and bulk cameras on an EHCI read by waiting transfers (205-DRV-0169).
+- **After them** all four stream at 640x480 YUY2 together: 192, 577, 199 and 165 good frames, 3 broken in all.
+- **A still** (V, `camera -s`, 26E0:6203 at 320x240): one good frame, `ram:cam0.bmp` of 230454 bytes, 54 more than 320x240 at three bytes a pixel. It stayed on the board and was not looked at. The stills of 2026-12-16 above were.
+- **A video with sound** (V) ended at once: the stick's microphone is on EHCI 1, where `usb_host` keeps one isochronous stream at a time, and `audio_gw` is not started on this board.
+
 ## Plan
 
 1. **Trial 17.** `autorun.msh` takes one still and 10 s of video from camera 0 with the shared `camera` program. The
@@ -175,9 +184,9 @@ it alone: the next board boot with a clip says where the gap comes from. Host te
 
 ## Acceptance criteria
 
-- [ ] On this board (MC-12.1), one camera stream with its frames and drops counted, and a still that decodes.
+- [x] On this board (MC-12.1), one camera stream with its frames and drops counted, and a still that decodes. Streams: images Y and Z, 2026-12-30. The still: 2026-12-16, 0BDA:3035, 74.9% non-black.
 - [ ] Unplug and replug of a streaming camera, after which the stream comes back, or is refused with a reason.
-- [ ] The C615's microphone captured once, alone.
+- [ ] The C615's microphone captured once, alone. The C615 is not attached now (2026-12-30); the capture stick's microphone can stand in for it once EHCI keeps two streams.
 
 ## Related
 
