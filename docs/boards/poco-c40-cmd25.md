@@ -83,3 +83,45 @@ volumes passed another read-only check, both release sets and 18
 settings matched, and the existing 64 acknowledgements were intact.
 This reader operation gives no evidence of a confirmed boot, a
 successful online installation or recovery on the same running boot.
+
+## Slow write model, 2026-12-30 UTC
+
+DRV's reading of the trace (5f250e0833 on internal-dev-messages)
+matches the JR510 controller path at 23bb5bca5d. PRESENT_STATE
+0x03e20106 has DAT0 low, write active and data inhibit set. The
+completion wait follows the last data port write. The host had handed
+over 32 sectors. A152 did not ask the card how many it had programmed.
+The 16 matching sectors in the reader are consistent with a stall in
+the middle. Neither the stall's duration without a reset nor its
+physical cause is known.
+
+The [handset pairing](https://github.com/NikolayUvarov/gcu_undocumented_func/commit/194fba368b9ebdbaa04ec618f077c96ab70bed36)
+includes the DRV-0176 SD changes from ac1d8e48c1 and the separate
+MOB-0092 recovery experiment from 36905cec12. Writes get ten seconds
+plus ten milliseconds per block. A failed write stays failed while
+the driver checks readiness and, if possible, ACMD22. The Wi-Fi SDIO
+deadline is unchanged. B154 predates both changes. Installing a later
+slot from B154 will still exercise B154's writer.
+
+On LEG9 the paired AArch64 builds of sunxi_mmc, effector and init
+succeeded. After the fast-test merge 32ae046439, 282 tests in 12 host
+suites passed on 194fba368b. Run rustc --edition=2021 --test with
+-C opt-level=1 -C debug-assertions=yes on tests/<suite>_host.rs.
+The suites were jlq_sdhci, sunxi_mmc, effector_trial_journal,
+poco_journal_fat, vfs_cache, a733_mmc, sunxi_sdio, bcm_fmac, aic8800,
+effector_session, effector_gateway and updater.
+
+- The JR510 model finished 32-sector writes stalled for 1, 3 and 9
+  seconds after block 1, 16 or 32. A stall past the deadline after block
+  16 returned failure and a count of 16. A separate request then worked.
+  Test log SHA-256
+  `8fd7db288bf73708453e863f7ba7bb2c7dad5cab84d4338ac0922a9abbd365b7`.
+- The FAT16 model injected a slow open and a slow recovery write. The
+  original medium passed remount and ACK checks. A replacement medium
+  received no writes. Test log SHA-256
+  `0f376c973dacce6ca870df62342de0611bf2061b93152102cc2626a08cc0064e`.
+
+These are separate host models. The handset still needs a verified
+boot followed by an update under the new driver, a readback of both
+slots and a cold restart. Preserve the slow-write and failure lines
+for DRV. No live recovery is claimed.
