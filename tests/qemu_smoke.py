@@ -16238,12 +16238,13 @@ def linkupdate_suite(args):
         require(link.run("hello").stdout, '"MIND Core link"')
         require(link.log(), "[LINK] SERVING data/link/ AND THE LOG AT 460800 BIT/S")  # no word in link.conf (801-LNK-0044)
         # 801-KRN-0247: without `dev` in link.conf, link holds the cable's clients (7, 10, 11, 19, 30, 33) all the same; slot 15
-        # is the compositor's client for its mark (800-KRN-0156).
+        # is the compositor's client for its mark (800-KRN-0156); 20 and 28, TLS and the parser, for the programs it starts
+        # (000-KRN-0463).
         pids = vm.services()
         caps = vm.command(f"stat caps {pids['link']}", raw=True)
         servers = {int(ep): int(server) for ep, server in re.findall(r"^EP=(\d+) .*SERVER=(\d+)", vm.command("endpoints", raw=True), re.M)}
         granted = {int(slot) for slot, ep in re.findall(r"^SLOT=(\d+) GEN=\d+ KIND=1 .* EP=(\d+)", caps, re.M) if servers.get(int(ep)) != pids["link"]}
-        assert {2, 3, 7, 10, 11, 12, 15, 19, 30} <= granted <= {2, 3, 5, 7, 10, 11, 12, 15, 19, 30, 33}, caps
+        assert {2, 3, 7, 10, 11, 12, 15, 19, 20, 28, 30} <= granted <= {2, 3, 5, 7, 10, 11, 12, 15, 19, 20, 28, 30, 33}, caps
         started = time.monotonic()
         for path in files:
             link.put(server / path, path)
