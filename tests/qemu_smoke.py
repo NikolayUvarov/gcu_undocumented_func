@@ -11006,9 +11006,13 @@ def wrong_fat_check(args, temp):
     before = sectors(image.read_bytes())
     vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False)
     try:
-        require(vm.service_logs("vfs_server", "AS RAM:"), f"[VFS] MOUNTED FAT16 FROM {BOOT_DRIVE} AT LBA 2048 (DEVICE WRITABLE)")
+        log = vm.service_logs("vfs_server", "AS RAM:")
+        require(log, f"[VFS] MOUNTED FAT16 FROM {BOOT_DRIVE} AT LBA 2048 (DEVICE WRITABLE)")
         assert re.search(r"ERROR: ", vm.command("write data/new.txt fresh")), vm.log[-2000:]
-        require(vm.service_logs("vfs_server", "UNTIL THE NEXT START"),
+        # A service's write at boot may have been the first, its line then in what `logs` has drained already.
+        if "UNTIL THE NEXT START" not in log:
+            log = vm.service_logs("vfs_server", "UNTIL THE NEXT START")
+        require(log,
                 f"[VFS] FAT16 AT LBA 2048: FAT SECTOR {fats[0]} READ WRONG: ENTRY 0 IS NOT THE MEDIA BYTE. NOT WRITTEN BACK; HELD READ-ONLY UNTIL THE NEXT START")
         require(vm.command("cat data/keep.txt"), "kept")
         for command in ("write data/new.txt fresh", "mkdir data/sub", "rm data/keep.txt"):
