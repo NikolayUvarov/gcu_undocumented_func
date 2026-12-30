@@ -1,6 +1,6 @@
 # 000-LNK-0069 — `link` serves the cable while the shell runs a line, and lost output is said
 
-**Type:** `link`, effector485, `mindlink`, libmind, tests · **Owner:** `LNK` · **Priority:** P2 · **Status:** in progress (2026-12-30) · **Blocked by:** — (libmind's part is [000-KRN-0467](000-KRN-0467-a-call-limit-of-each-threads-own.md), KRN's leave of 2026-12-30) · **Roadmap:** H / 205, 801 · **Constitution:** MC-6.1, MC-12.1, MC-12.3
+**Type:** `link`, effector485, `mindlink`, libmind, tests · **Owner:** `LNK` · **Priority:** P2 · **Status:** in progress (2026-12-30) · **Blocked by:** — (libmind's part is [000-KRN-0467](../issues-done/000-KRN-0467-a-call-limit-of-each-threads-own.done), KRN's leave of 2026-12-30) · **Roadmap:** H / 205, 801 · **Constitution:** MC-6.1, MC-12.1, MC-12.3
 
 **Found by:** LNK, reading `link` for [000-LNK-0067](000-LNK-0067-a-program-over-the-cable-gets-its-parser.md), for [801](801-the-bench-stays-manageable.md)
 
