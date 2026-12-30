@@ -3,6 +3,7 @@
 #![allow(dead_code)]
 #[path = "../a733_npu/src/fe.rs"] mod fe;
 #[path = "../a733_npu/src/job.rs"] mod job;
+#[path = "../a733_npu/src/mmu.rs"] #[allow(dead_code)] mod mmu;
 use job::{Conv, Quant, A733};
 
 // Made by tools/npu_mesa_golden/golden.sh from Mesa 5ebfd870's etnaviv_ml_nn_v8.c and create_nn_config, for these inputs.
