@@ -225,6 +225,7 @@ pub struct Nodes {
     /// (100004-KRN-0320, for DRV's 100004-DRV-0122).
     pub h616_display: [Option<usize>; mind::nodes::H616_DISPLAY.len()],
     /// The POCO C40's microSD host, DWC2 and PMIC arbiter; its eMMC host is refused (100005-MOB-0029).
+    pub jr510_meter: Option<usize>,
     pub jr510: crate::jr510_nodes::Nodes,
     /// The board's I2C bus for sunxi_i2c, bound on its exact tuple (100004-KRN-0366).
     pub twi: Option<crate::sunxi_twi_nodes::Binding>,
@@ -319,6 +320,11 @@ pub fn platform_nodes() -> Nodes {
             found.a733_mmc = crate::a733_mmc::find(&t, table.1.as_slice());
             if let Some(binding) = found.a733_mmc { found.mmc = Some((binding.sd, crate::a733_mmc::COMPATIBLE)); }
             found.jr510 = crate::jr510_nodes::find(&t, table.1.as_slice());
+            match crate::jr510_gauge::discover(&t, table.1.as_slice()) {
+                Ok(Some(n)) => found.jr510_meter = Some(n),
+                Ok(None) => (),
+                Err(reason) => mind::println!("[INIT] JR510 GAUGE REFUSED: {}", reason),
+            }
             found.twi = match crate::sunxi_twi_nodes::find(&t, table.1.as_slice()) {
                 Ok(binding) => binding,
                 Err(reason) => { mind::println!("[INIT] I2C BUS BINDING REFUSED: {}", reason); None }

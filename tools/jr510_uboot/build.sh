@@ -84,7 +84,7 @@ if ((RADIO)); then
         UBOOT_SHA256="e053f4a9e6df38257bc5928cc01f45a859920aaa552b648cd2702352abdab806"
     fi
     if ((ACCEL)); then
-        UBOOT_SHA256="db86e9b013720f29ade2db8649a5ba38b00c3a5fbaa230884721bb04f141b7a3"
+        UBOOT_SHA256="720ac2f8852c5dd715be4232e3609b52d3fea4c02f03f4b8c45d2e9d60e5c6fc"
     fi
 elif [[ -n $PIN ]]; then
     echo "Only the --sd-wcn profiles can use --radio-pin" >&2
@@ -121,6 +121,7 @@ if ((DSI)); then
 fi
 if ((ACCEL)); then
     cat "$HERE/files/board/jlq/jr510/accel.dtsi" >> "$SRC/arch/arm/dts/jr510-frost.dts"
+    cat "$HERE/files/board/jlq/jr510/gauge.dtsi" >> "$SRC/arch/arm/dts/jr510-frost.dts"
 fi
 if ((TOUCH)); then
     git -C "$SRC" apply --unidiff-zero "$HERE/touch-usb.patch"
@@ -234,6 +235,7 @@ fi
 if ((ACCEL)); then
     grep -qx 'CONFIG_MIND_SD_WCN_ACCEL=y' "$BUILD/.config"
     grep -aq 'jlq,jr510-i2c5' "$BUILD/u-boot.bin"
+    grep -aq 'jlq,jr510-i2c6' "$BUILD/u-boot.bin"
 elif grep -qx 'CONFIG_MIND_SD_WCN_ACCEL=y' "$BUILD/.config"; then
     echo "Unexpected accelerometer profile" >&2
     exit 1

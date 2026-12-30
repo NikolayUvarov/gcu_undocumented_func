@@ -82,7 +82,18 @@ fn now() -> u32 {
     fat::stamp(days, seconds)
 }
 
+const INIT_PID: u64 = 1;
 impl Server {
+    // The log saved, every volume written and closed to changes; the log's file is not written after it either.
+    fn settle(&mut self) -> Result<(), Error> {
+        self.save_journal(true);
+        self.journal = None;
+        let mut result = Ok(());
+        for v in self.volumes.iter_mut() { if let Err(e) = v.volume.settle() { result = result.and(Err(error(e))); } }
+        result
+    }
+
+
     // The system log's new records to this boot's file, when due (or `now`, at a flush); open handles of the file see
     // its new size.
     fn save_journal(&mut self, now: bool) {
@@ -456,6 +467,10 @@ impl Server {
                     Ok(done as u64)
                 })();
                 vfs::reply_fill(call, result)
+            }
+            Request::Settle => {
+                let result = if sender == INIT_PID { self.settle() } else { Err(Error::Denied) };
+                vfs::reply_settle(call, result)
             }
             Request::Flush { handle } => {
                 // A volume root's flush (the shell's sync, init's before a restart) saves the system log first and leaves

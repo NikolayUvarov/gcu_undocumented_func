@@ -103,6 +103,12 @@ fn battery(last: Option<Power>, phone: bool) -> Option<Power> {
     match mind::idl::battery::status(Endpoint(SLOT_BATTERY)) {
         Ok(Ok(s)) if phone && !phone_status::recent(s.percent, s.age_ms) => None,
         Ok(Ok(s)) => Some(Power { on_ac: s.on_ac, charging: s.charging, percent: s.percent.min(100), to_empty: s.to_empty, to_full: s.to_full }),
+        Ok(Err(mind::idl::battery::Error::SampleOnly)) => {
+            let s = mind::idl::battery::sample(Endpoint(SLOT_BATTERY)).ok()?.ok()?;
+            Some(Power { on_ac: s.supply == mind::idl::battery::Supply::External,
+                         charging: s.filling == mind::idl::battery::Filling::Yes,
+                         percent: s.percent, to_empty: u16::MAX, to_full: u16::MAX })
+        }
         Ok(Err(mind::idl::battery::Error::Unavailable)) if !phone => last,
         _ => None,
     }
@@ -1754,9 +1760,9 @@ fn main(info: &'static BootInfo) {
         if !manager.wm.desk.take_changed().is_empty() { relayout = true; }
         // The battery for the top bar and the background (211-APP-0070).
         if has_battery && now >= next_battery && !(phone && sleep.held()) {
-            next_battery = now + BATTERY_MS;
+            next_battery = now + if phone && manager.wm.battery.is_some_and(|b| b.percent <= 10) { 1000 } else { BATTERY_MS };
             let read = if phone {
-                mind::idl::wire::with_timeout(30, || battery(None, true))
+                mind::idl::wire::with_timeout(220, || battery(None, true))
             } else { battery(manager.wm.battery, false) };
             if read != manager.wm.battery {
                 manager.wm.battery = read;
@@ -2003,7 +2009,7 @@ fn main(info: &'static BootInfo) {
                 let lives = &manager.lives;
                 let mut cell = |id: u32, x: usize, y: usize| lives.iter().find(|l| l.id == id).and_then(|l| l.surface.cell(x, y));
                 let (mut owner, cursor) = manager.wm.draw(&mut grid, &DARK, &mut cell, focused_cursor);
-                if let Some(strip) = strip { strip.draw(&mut grid, phone_info); }
+                if let Some(strip) = strip { strip.draw_supply(&mut grid, phone_info, manager.wm.battery.is_some_and(|b| b.on_ac)); }
                 if use_keyboard {
                     keyboard.draw(&mut grid, &mut owner, cursor, phone_keys::Target::of(&manager.wm));
                 }

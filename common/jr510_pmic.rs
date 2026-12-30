@@ -19,6 +19,12 @@ pub const BADGE_KEYS: u16 = 1;
 pub const BADGE_REBOOT_REASON: u16 = 2;
 /// Only init can ask to prepare shutdown. This badge grants no raw register reads or writes.
 pub const BADGE_OFF: u16 = 3;
+pub const CRITICAL_PERCENT: u8 = 3;
+// The full byte also exposes Power and Volume Down. Only bit 2 determines supply.
+pub const BADGE_SUPPLY: u16 = 4;
+pub const PON_RT: u16 = 0x0810;
+pub fn cable(value: u8) -> Option<bool> { (value != 0xff).then_some(value & 4 != 0) }
+const SUPPLY: [Grant; 1] = [Grant { slave: 0, base: PON_RT, length: 1, writes: &[] }];
 pub const SHELL_OFF: &str = "frost-pm6125";
 pub fn off_allowed(badge: u16, caller: u64, shell: u64, mode: u16) -> bool {
     badge == mode && shell != 0 && caller == shell
@@ -41,7 +47,7 @@ const REBOOT: [Grant; 1] = [Grant { slave: 0, base: REBOOT_REASON, length: 1, wr
 
 /// The grants of `badge`; none for any badge not listed here, 0 among them.
 pub fn grants(badge: u16) -> &'static [Grant] {
-    match badge { BADGE_KEYS => &KEYS, BADGE_REBOOT_REASON => &REBOOT, _ => &[] }
+    match badge { BADGE_SUPPLY => &SUPPLY, BADGE_KEYS => &KEYS, BADGE_REBOOT_REASON => &REBOOT, _ => &[] }
 }
 
 pub fn may_read(badge: u16, slave: u8, address: u16) -> bool { grants(badge).iter().any(|g| g.holds(slave, address)) }

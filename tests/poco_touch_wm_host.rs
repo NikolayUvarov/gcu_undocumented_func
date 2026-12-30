@@ -175,7 +175,7 @@ fn the_phone_indicators_miss_the_cutout_corners_controls_and_compositor_marks() 
                 let mut cells = vec![Cell::BLANK; cols * rows];
                 let mut grid = Grid::new(&mut cells, cols, rows);
                 let full = Status { minute: Some(1439), link: Some(Link::Both), cpu: Some(100), battery: Some(100) };
-                strip.draw(&mut grid, full);
+                strip.draw_supply(&mut grid, full, false);
                 let mut text = String::new();
                 for y in 0..rows {
                     for x in 0..cols {
@@ -197,6 +197,23 @@ fn the_phone_indicators_miss_the_cutout_corners_controls_and_compositor_marks() 
                 let compact = text.replace(' ', "");
                 for expected in ["23:59", if strip.side { "USBWi-Fi" } else { "USB+WiFi" }, "CPU100%", "▮100%"] {
                     assert!(compact.contains(expected), "turn {turn}, scale {scale}, {compact}");
+                }
+                for (level, plugged, label) in [(10, false, "LOW"), (5, false, "LOW!"), (3, false, "PLUG!"), (0, true, "CPU")] {
+                    let mut cells = vec![Cell::BLANK; cols * rows];
+                    let mut grid = Grid::new(&mut cells, cols, rows);
+                    strip.draw_supply(&mut grid, Status { battery: Some(level), ..full }, plugged);
+                    let mut text = String::new();
+                    for y in 0..rows {
+                        for x in 0..cols {
+                            let c = grid.get(x, y);
+                            if c == Cell::BLANK { continue; }
+                            assert!(strip.first.contains(x, y) || strip.second.contains(x, y));
+                            text.push(c.ch);
+                        }
+                    }
+                    let text = text.replace(' ', "");
+                    assert!(text.contains(label) && text.contains(&format!("▮{level}%")), "{text}");
+                    assert_eq!(text.contains("CPU"), plugged);
                 }
                 wm.set_safe(None);
                 assert!(Strip::fit(pixels, (cw, ch), (ox, oy), edges, wm.first()).is_none());
@@ -235,8 +252,8 @@ fn the_status_does_not_guess_missing_values_or_reuse_samples() {
     let strip = Strip::fit(SIZE, (8, 16), (0, 1), [80, 0, 0, 0, 40], safe).unwrap();
     let mut cells = vec![Cell::BLANK; 90 * 103];
     let mut grid = Grid::new(&mut cells, 90, 103);
-    strip.draw(&mut grid, Status::default());
-    strip.draw(&mut grid, Status { minute: Some(1440), cpu: Some(101), battery: Some(255), link: None });
+    strip.draw_supply(&mut grid, Status::default(), false);
+    strip.draw_supply(&mut grid, Status { minute: Some(1440), cpu: Some(101), battery: Some(255), link: None }, false);
     assert!(cells.iter().all(|c| *c == Cell::BLANK));
 }
 
