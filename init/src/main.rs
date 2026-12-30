@@ -2409,7 +2409,7 @@ impl Init {
                 grants.copy(SLOT_MEM, pool, 0);
                 let server = match self.server(&mut minted, name) { Ok(s) => s, Err(e) => { let _ = self.npu_power(false); return Err(e); } };
                 grants.add(SLOT_SERVICE, server, ALL);
-                let _ = core::fmt::Write::write_str(&mut args, "vip9000nanodi pid=0x1000003b");
+                let _ = core::fmt::Write::write_str(&mut args, "vip9000nanodi pid=0x1000003b test"); // bench only: the board check at each start
             }
             // The SSH server (112-NET-0072): the flow the policy gives program `sshd`, whose listening grant names its port;
             // keystore's client for `ssh-host` alone (the device key signs each key exchange and stays in keystore); a writable
