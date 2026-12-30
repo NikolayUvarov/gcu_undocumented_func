@@ -54,7 +54,9 @@ pub fn grown(dice: &mut Dice, document: &mut Document, within: &[Frame], own: bo
         let mut paragraph = Paragraph { within: within.to_vec(), ..Paragraph::default() };
         let inside = |frame: Frame| { let mut within = within.to_vec(); within.push(frame); within };
         match dice.roll(if depth < 3 { 14 } else { 9 }) {
-            0..=4 => { paragraph.rich = dressed(dice, document, own, notes); if own { match dice.roll(8) { 0 => paragraph.kind = Kind::Title, 1 => paragraph.align = Align::Centre, 2 => paragraph.page = true, _ => {} } } }
+            0..=4 => { paragraph.rich = dressed(dice, document, own, notes); // A list of contents takes no roll of its own: so the documents of all seeds stay what they were otherwise.
+                let listed = Some(paragraph.text().len()).filter(|len| len % 3 == 0 && crate::contents::allowed(within)).map(|len| Kind::Contents(1 + (len / 3 % 6) as u8));
+                if own { match dice.roll(8) { 0 => paragraph.kind = listed.unwrap_or(Kind::Title), 1 => paragraph.align = Align::Centre, 2 => paragraph.page = true, _ => {} } } }
             5 | 6 => { paragraph.kind = Kind::Heading(1 + dice.roll(6) as u8); paragraph.rich = dressed(dice, document, own, notes); if own && dice.roll(6) == 0 { paragraph.align = Align::Right; } }
             7 => paragraph.kind = Kind::Rule,
             8 => { paragraph.kind = Kind::Code; paragraph.rich = Rich::plain(&(0..dice.roll(4)).map(|_| words(dice, 4)).collect::<Vec<_>>().join("\n")); paragraph.info = ["", "rust", "a`b", "x &amp; y"][dice.roll(4)].into(); }

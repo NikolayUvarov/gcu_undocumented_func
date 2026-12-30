@@ -37,6 +37,13 @@ What [258-APP-0343](../issues-done/258-APP-0343-pdf-with-the-fonts-in-it.done) l
 - **A table's row higher than a page exists** in real documents (a table used to place things on a page), and so do tables within its cells. Rows have to be parted at a line, in every cell at once.
 - **A note may be longer than the room for it,** and may name further notes. If a page's text is taken back because a heading must not stand last, the notes it named go with it.
 
+## Lists of contents
+
+- **What a program that reads aloud needs** ([258-APP-0366](../issues-done/258-APP-0366-a-list-of-contents.done)): a `TOC` with a `TOCI` for each line (14.8.4.2), in it a `Reference` with a `Link` (14.8.4.4), which holds the marks of the words and the annotation (`/OBJR`, 14.7.4.3). `pdfinfo -struct` of poppler shows it so.
+- **A link needs a rectangle for each of its lines,** or `/QuadPoints`. One rectangle around a line and the one it goes on in is enough here, for nothing else stands in it.
+- **A named place as `/Dest`** is followed alike by MuPDF 1.28.7 and PDFium (pypdfium2 5.14.0): 3222 links in 300 files.
+- **The numbers do not change the lines** if room is kept for them before the first round, so two rounds over the pages are enough: the first finds the numbers, the second draws them.
+
 ## Time and memory
 
 | Document | Pages | File | Host | QEMU (TCG, 512 MiB) |

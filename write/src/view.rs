@@ -171,6 +171,8 @@ impl View {
         laid.rows[row].parts.iter().find(|part| part.paragraph == cursor.paragraph && !part.below).map_or(cursor, |part| Place { at: if end { part.end } else { part.from }, ..cursor })
     }
 
+    /// The heading that a line of a list of contents is of.
+    pub fn leads(&mut self, document: &Document, y: usize) -> Option<usize> { self.rows(document).get(y).and_then(|((_, row), laid)| laid.rows[*row].leads) }
     /// The place in the text at a cell of the page; below its end, the document's.
     pub fn place(&mut self, document: &Document, x: usize, y: usize) -> Option<Place> {
         let rows = self.rows(document);

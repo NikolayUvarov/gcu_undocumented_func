@@ -30,15 +30,19 @@ pub struct Boxed { pub paragraph: usize, pub x: i32, pub y: i32, pub high: i32 }
 /// A line between two cells or beside one: the edge `nth` of the table's columns.
 pub struct Border { pub columns: Rc<Columns>, pub nth: usize, pub x: i32, pub y: i32, pub high: i32 }
 
+/// A line that a list of contents has for a heading, by its place among those of `Contents`; `paragraph`: the list's title, `line`: which
+/// of the heading's lines. No cursor stands on it.
+pub struct Listed { pub paragraph: usize, pub head: usize, pub line: usize, pub y: i32, pub high: i32, pub from: i32, pub to: i32 }
+
 /// A page with its lines.
-pub struct Leaf { pub page: Page, pub spots: Vec<Spot>, pub boxes: Vec<Boxed>, pub borders: Vec<Border> }
+pub struct Leaf { pub page: Page, pub spots: Vec<Spot>, pub listed: Vec<Listed>, pub boxes: Vec<Boxed>, pub borders: Vec<Border> }
 
 /// How wide a box is with the room after it.
 const BOX: i32 = 14 * POINT;
 
 impl Leaf {
     pub fn new(set: &Setting, page: Page) -> Self {
-        let mut leaf = Self { page: Page::default(), spots: Vec::new(), boxes: Vec::new(), borders: Vec::new() };
+        let mut leaf = Self { page: Page::default(), spots: Vec::new(), listed: Vec::new(), boxes: Vec::new(), borders: Vec::new() };
         let (left, top) = (set.sheet.left, page.top);
         let room = (left, set.sheet.width - set.sheet.right);
         for (y, piece) in page.pieces.iter().skip(page.again) { leaf.add(piece, left, top + y, room, Part::Text); }
@@ -53,6 +57,7 @@ impl Leaf {
         let (paragraph, line, x) = match &piece.what {
             What::Space | What::Page => return,
             What::Rule { nth, x, .. } => (*nth, None, left + x),
+            What::Line { text, nth, .. } if text.head.is_some() => { if let Some(head) = text.head { self.listed.push(Listed { paragraph: text.paragraph, head, line: *nth, y, high: piece.high, from, to }); } return; }
             What::Line { text, nth, x } => (text.paragraph, Some((text.clone(), *nth)), left + x),
             What::Rows(band) => {
                 for cell in &band.cells {
@@ -85,6 +90,8 @@ impl Leaf {
         let far = |at: i32, from: i32, to: i32| if at < from { from - at } else { (at - to + 1).max(0) };
         all.into_iter().min_by_key(|&nth| { let spot = &self.spots[nth]; (far(y, spot.above, spot.below), far(x, spot.from, spot.to)) })
     }
+    /// The line of a list of contents at a point.
+    pub fn listed_at(&self, x: i32, y: i32) -> Option<&Listed> { self.listed.iter().find(|one| (one.y..one.y + one.high).contains(&y) && (one.from..one.to).contains(&x)) }
     /// The box at a point.
     pub fn box_at(&self, x: i32, y: i32) -> Option<usize> { self.boxes.iter().find(|one| (one.x - POINT..one.x + BOX).contains(&x) && (one.y..one.y + one.high).contains(&y)).map(|one| one.paragraph) }
 }

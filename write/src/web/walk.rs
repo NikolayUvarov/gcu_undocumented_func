@@ -7,7 +7,7 @@ use super::lists::{self, Lead};
 use super::tags::{spoken, value, Name, Tag, Token, Tokens};
 use crate::doc::*;
 use crate::editing::{weight, ROOM};
-use crate::attributes::spread;
+use crate::attributes::{spread, Attributes};
 use crate::hypertext::{harmless, standing, STANDS};
 use crate::office;
 use crate::pictures::{self, Wide};
@@ -67,7 +67,7 @@ fn breaks_out(name: &str) -> bool { matches!(role(name), Role::Block | Role::Hea
 
 /// How words look where the page is now.
 #[derive(Clone, Copy)]
-struct Style { marks: u8, colour: Option<[u8; 3]>, behind: Option<[u8; 3]>, font: Option<Font>, size: Option<u16>, link: Id, align: Align, /** A heading's level, `TITLE`, or 0. */ head: u8, white: White, hidden: bool }
+struct Style { marks: u8, colour: Option<[u8; 3]>, behind: Option<[u8; 3]>, font: Option<Font>, size: Option<u16>, link: Id, align: Align, /** A heading's level, `TITLE`, `TITLE` and the levels of a list of contents, or 0. */ head: u8, white: White, hidden: bool }
 const PLAIN: Style = Style { marks: 0, colour: None, behind: None, font: None, size: None, link: 0, align: Align::Own, head: 0, white: White::Folded, hidden: false };
 
 /// What an element says of that.
@@ -172,7 +172,7 @@ impl<'a> Walk<'a> {
             let paragraph = block.is_some_and(|open| open.role == Role::Paragraph && !(self.exact && open.styled));
             let (stands, stops) = block.map_or((Stands::default(), 0), |open| (open.own.stands, open.own.stops));
             let holder = self.open.iter().rev().find(|open| matches!(open.role, Role::Item | Role::Meaning | Role::Cell(_)) || matches!(open.name.as_str(), "div" | "section" | "aside" | "article" | "footer" | "main")).map_or(0, |open| open.nth);
-            let kind = if self.in_pre() { Kind::Code } else { match style.head { 0 => Kind::Body, TITLE => Kind::Title, level => Kind::Heading(level) } };
+            let kind = if self.in_pre() { Kind::Code } else { match style.head { 0 => Kind::Body, TITLE => Kind::Title, level if level > TITLE => Kind::Contents(level - TITLE), level => Kind::Heading(level) } };
             self.current = Some(Current { rich: Rich::default(), kind, info: String::new(), align: style.align, page: core::mem::take(&mut self.page), space: None, breaks: 0, broken: Look::default(), marks: core::mem::take(&mut self.pending).into_iter().map(|name| (0, name)).collect(), holder, own, paragraph, stands, stops });
         }
         self.current.get_or_insert_with(|| unreachable!())
@@ -251,7 +251,7 @@ impl<'a> Walk<'a> {
         } else { blank(&current.rich.text) };
         if empty {
             // One line that was left empty on purpose is one here.
-            if !(current.own && current.kind == Kind::Body && (current.breaks > 0 || !current.rich.text.is_empty())) {
+            if !(current.own && matches!(current.kind, Kind::Body | Kind::Contents(_)) && (current.breaks > 0 || !current.rich.text.is_empty())) {
                 self.page |= current.page;
                 self.pending = current.marks.into_iter().map(|(_, name)| name).chain(core::mem::take(&mut self.pending)).collect();
                 return;
@@ -660,8 +660,9 @@ impl<'a> Walk<'a> {
             }
         }
         if self.exact && matches!(role, Role::Paragraph | Role::Heading(_)) {
-            let (stands, stops) = tag.get(STANDS).and_then(|words| standing(&words)).unwrap_or_default();
+            let Attributes { own: stands, stops, contents, .. } = tag.get(STANDS).and_then(|words| standing(&words)).unwrap_or_default();
             it.stands = stands;
+            if contents > 0 && role == Role::Paragraph { it.head = Some(TITLE + contents); }
             if stops.is_some() { if self.stops.last() != Some(&stops) { self.stops.push(stops); } it.stops = self.stops.len() as u32 - 1; }
         }
         if name == "font" {
@@ -681,7 +682,8 @@ impl<'a> Walk<'a> {
             _ => {}
         }
         it.white = says.white;
-        it.hidden = matches!(role, Role::Hidden(_)) || says.hidden == Some(true) || tag.has("hidden") && says.hidden != Some(false) || name == "dialog" && !tag.has("open") || tag.is("class", &["sr-only", "visually-hidden", "visuallyhidden", "screen-reader-text"]);
+        // The lines of a list of contents are made from the headings.
+        it.hidden = self.exact && name == "nav" || matches!(role, Role::Hidden(_)) || says.hidden == Some(true) || tag.has("hidden") && says.hidden != Some(false) || name == "dialog" && !tag.has("open") || tag.is("class", &["sr-only", "visually-hidden", "visuallyhidden", "screen-reader-text"]);
         if name == "a" { if let Some(to) = tag.get("href") { if let Some(to) = self.address(&to).filter(|to| harmless(to)) {
             let id = self.document.thing(Thing::Link { to, title: tag.get("title").map(words_of).unwrap_or_default() });
             if tag.is("role", &["doc-noteref"]) || tag.is("epub:type", &["noteref"]) || tag.is("class", &["footnote-ref", "footnote-reference", "noteref"]) || tag.has("data-footnote-ref") { self.leading.insert(id); }

@@ -18,7 +18,7 @@ enum Kid { /** Marked words: the page, and which of its marks. */ Marked(u32, u3
 struct Figure { words: String, place: String, kids: Vec<Kid> }
 
 #[derive(Default)]
-pub struct Tree { /** Where the document's own links lead: the names of its places, and their paragraphs. */ pub places: BTreeMap<String, usize>, /** The elements of the pages' marks, a list for each page, and of what leads somewhere. */ parents: Vec<u32>, paragraphs: BTreeMap<usize, (u32, Vec<Kid>)>, links: BTreeMap<u32, (Id, Vec<Kid>)>, figures: BTreeMap<u32, Figure>, signs: BTreeMap<Of, (u32, Vec<Kid>)> }
+pub struct Tree { /** Where the document's own links lead: the names of its places, and their paragraphs. */ pub places: BTreeMap<String, usize>, /** The elements of the pages' marks, a list for each page, and of what leads somewhere. */ parents: Vec<u32>, paragraphs: BTreeMap<usize, (u32, Vec<Kid>)>, links: BTreeMap<u32, (Id, Vec<Kid>)>, /** The lines of lists of contents: by the list's paragraph and the heading. */ entries: BTreeMap<(usize, usize), (u32, Vec<Kid>)>, figures: BTreeMap<u32, Figure>, signs: BTreeMap<Of, (u32, Vec<Kid>)> }
 
 /// An element that is not whole yet.
 struct Open { number: u32, says: String, kids: Vec<Kid> }
@@ -64,6 +64,31 @@ impl Tree {
         let number = self.link(paragraph, id, file);
         if let Some(link) = self.links.get_mut(&number) { link.1.push(Kid::Object(object, page)); }
         self.parent(number)
+    }
+    /// The link that a line of a list of contents is.
+    pub fn entry(&mut self, paragraph: usize, head: usize, file: &mut File) -> u32 { self.entries.entry((paragraph, head)).or_insert_with(|| (file.number(), Vec::new())).0 }
+    pub fn marks_entry(&mut self, paragraph: usize, head: usize, page: u32, id: u32) { if let Some(entry) = self.entries.get_mut(&(paragraph, head)) { entry.1.push(Kid::Marked(page, id)); } }
+    pub fn leads_entry(&mut self, paragraph: usize, head: usize, page: u32, object: u32, file: &mut File) -> usize {
+        let number = self.entry(paragraph, head, file);
+        if let Some(entry) = self.entries.get_mut(&(paragraph, head)) { entry.1.push(Kid::Object(object, page)); }
+        self.parent(number)
+    }
+    // The lines of a list of contents, after its title.
+    fn listed(&mut self, all: &mut Vec<Open>, paragraph: usize, file: &mut File) -> Result<(), String> {
+        let mut rest = self.entries.split_off(&(paragraph, 0));
+        let mut next = rest.split_off(&(paragraph + 1, 0));
+        self.entries.append(&mut next);
+        if rest.is_empty() { return Ok(()); }
+        self.open(all, String::from("TOC"), file);
+        for (number, kids) in rest.into_values() {
+            self.open(all, String::from("TOCI"), file);
+            self.open(all, String::from("Reference"), file);
+            let of = all.last_mut().map_or(0, |open| { open.kids.push(Kid::Element(number)); open.number });
+            written(file, number, "Link", of, &kids)?;
+            self.close(all, file)?;
+            self.close(all, file)?;
+        }
+        self.close(all, file)
     }
     pub fn figure(&mut self, paragraph: usize, words: &str, place: &str, file: &mut File) -> u32 {
         let number = file.number();
@@ -138,7 +163,7 @@ impl Tree {
                 }
                 frames.push((frame, all.len() - first));
             }
-            let Some((number, kids)) = self.paragraphs.remove(&nth) else { continue };
+            let Some((number, kids)) = self.paragraphs.remove(&nth) else { self.listed(&mut all, nth, file)?; continue };
             for kid in &kids {
                 let Kid::Element(element) = *kid else { continue };
                 if let Some((_, kids)) = self.links.remove(&element) { written(file, element, "Link", number, &kids)?; }
@@ -147,6 +172,7 @@ impl Tree {
             let parent = all.last_mut().map_or(whole, |open| { open.kids.push(Kid::Element(number)); open.number });
             let tag = tag_of(paragraph.kind);
             written(file, number, if tag == "Code" { "Code/A<</O/Layout/Placement/Block>>" } else { tag }, parent, &kids)?;
+            self.listed(&mut all, nth, file)?;
         }
         while all.len() > 1 { self.close(&mut all, file)?; }
         let Some(open) = all.pop() else { return Ok(root) };

@@ -34,6 +34,7 @@ makes such files and does not open them: `read` does. A PDF file is always a cop
 - **What stands together:** a heading with what follows it, and the first two and the last two lines of a paragraph.
 - **Heads and feet** (258-APP-0362, [pages.md](pages.md), section 1) stand as far from the paper's edges as the document says, and one that is higher than its margin takes room from the text. If one of
   them or the text says how many pages there are, all pages are made once before to count them.
+- **A list of contents** (258-APP-0366, [pages.md](pages.md), section 1) has the numbers of the pages in this file. All pages are made once before for them too.
 - **A page's number** is at its foot, if there are two pages or more and the document is not a `.docx` or `.odt` file, which has only the numbers that are in it (258-APP-0363, 0364), in the middle of the margin there, unless the page has a foot of the document's own or one of the heads and
   feet says the number. A margin below of less than 18
   points (6.4 mm) has no room for it, and there is none.
@@ -51,6 +52,7 @@ makes such files and does not open them: `read` does. A PDF file is always a cop
 | pictures | a JPEG as its file is, with the turn its camera wrote down; a PNG as it is packed, or packed anew if it has alpha; a BMP packed anew |
 | links | an address on the network, or a place in the document. One that would run a program (`javascript:` and the like) stays words |
 | the list of headings | each under the one before it of a higher level, with its place |
+| a list of contents | each of its lines leads to its heading, and is an entry of the list (`TOC`, `TOCI`, `Reference`, `Link`); its dots are no part of the text |
 | what each part is | a tree of headings, paragraphs, lists, tables, quotes, code, notes and pictures with their words (tagged PDF, ISO 32000-1, 14.8), in the document's order. The heads and feet of pages, a table's head on its later pages, page numbers and lines are marked as no part of the text |
 | about the file | the title (that of the document, its first heading, or the file's name), the day it was made, and Russian or English as its language if most small words are of one of them |
 

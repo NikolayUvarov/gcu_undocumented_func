@@ -25,6 +25,7 @@ An `.odt` file says far more than `write` can show. So the file is not turned in
 
 **What `write` does not edit is kept as a thing in the text:** a field, a frame, a formula, a table of contents. It holds the file's own words of XML and is shown as grey words. It is moved, copied and deleted as one
 character, or as one paragraph where it stands between paragraphs, like the two ends of a section.
+A list of contents that was made in `write` (258-APP-0366) has no place in such a file yet: its title stays as a paragraph, and `write` says so before it saves.
 
 ## 2. What a document is there
 

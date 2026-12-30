@@ -23,6 +23,7 @@ The rules are those of `.odt` files:
   settings, themes. Of the heads and feet of pages a part changes only if something in it was changed.
 - **What `write` does not edit is kept as a thing in the text** and shown as grey words: fields, frames, shapes, charts,
   formulas, controls, breaks of pages and columns within a paragraph, the ends of sections, tables of contents.
+  A list of contents that was made in `write` (258-APP-0366) has no place in such a file yet: its title stays as a paragraph, and `write` says so before it saves.
 
 **What goes, whatever was changed:**
 

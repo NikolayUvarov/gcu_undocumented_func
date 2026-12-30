@@ -49,6 +49,7 @@ plain text, so a file of somebody else's is never read otherwise than its author
 |---|---|
 | A paragraph's looks | a line of its own right before it: `{.title}`, `{align=left}`, `center`, `right`, `justify`, `{page-break}`, `{above=12pt line=150% left=10mm}`, several in one pair of braces |
 | Words' looks | `[words]{.underline}`, `.super`, `.sub`, `.strong`, `.emphasis`, `.struck`, `color=#c00000`, `background=#ffff00`, `font=sans`, `size=14pt` |
+| A list of contents | `{.contents levels=3}` before the paragraph that is its title (below) |
 | A picture's width | `![words](file){width=50%}`, of the text's width |
 | A table whose cells hold blocks, or are merged | lines beginning with `:::` (below) |
 | A comment | `[what is said]{.comment-start id="1" author="Ann" date="2026-12-26T10:00:00"}` before the words it is on, `[]{.comment-end id="1"}` after them |
@@ -189,6 +190,19 @@ and `first`, with the values they have for a kind.
 - `size=` before a paragraph without words is how high its line is. `bold=no` and `italic=no` before words that are not so though their
   kind is, as in a heading: Markdown has no sign for that. Both are written by `write` where they are needed.
 - `new-page=no` before a paragraph of a kind each of which begins a page (`new-page=yes`): this one does not.
+
+**A list of contents** (258-APP-0366) is a paragraph with its title and with braces before it that say down to which level it has the headings, 1 to 6:
+
+```markdown
+{.contents levels=3}
+Contents
+```
+
+- **Its lines are not in the file.** They are made from the headings wherever the document is shown, so a file cannot have old ones. Another program shows the title alone.
+- `levels=` may be left out and is 3 then. A document may have several lists.
+- It stands in the text, a quote or an item. In a cell, a note, a head or a foot these braces are braces of a paragraph without a list.
+- **What it has:** headings of the text, of quotes, items and cells too; not those in notes, nor the document's title. Of a heading's words those that are not pictures, marks of notes or recorded as
+  taken out. One without words has no line.
 
 **Tab stops of a paragraph** (258-APP-0361) say where the words behind its tabs stand. They are in the braces before it too:
 

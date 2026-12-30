@@ -596,7 +596,7 @@ impl<'a, 'b> Flat<'a, 'b> {
     }
 
     fn add(&mut self, kind: Kind, rich: Rich, info: String, attributes: &Attributes) {
-        let kind = if attributes.title && kind == Kind::Body { Kind::Title } else { kind };
+        let kind = if kind != Kind::Body { kind } else if attributes.contents > 0 && crate::contents::allowed(&self.within) { Kind::Contents(attributes.contents) } else if attributes.title { Kind::Title } else { kind };
         // The size of an empty one is said as that of words is.
         let own = Says { size: attributes.size, ..attributes.own };
         self.document.paragraphs.push(Paragraph { kind, rich, within: self.within.clone(), align: attributes.align, page: attributes.page, own, stops: attributes.stops.clone(), info, ..Paragraph::default() });

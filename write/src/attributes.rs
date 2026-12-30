@@ -8,7 +8,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Attributes { pub title: bool, pub page: bool, pub align: Align, pub marks: u8, pub colour: Option<[u8; 3]>, pub behind: Option<[u8; 3]>, pub font: Option<Font>, pub size: Option<u16>, pub width: u8, pub down: u16, pub across: u16, /** What a paragraph says of itself. */ pub own: Says, /** And where its tabs lead to. */ pub stops: Stops, /** How wide a table's columns are, and how far in it stands: `Spread`. */ pub columns: Vec<u16>, pub part: bool, pub indent: i16 }
+pub struct Attributes { pub title: bool, /** It is the title of a list of the headings down to this level; 0: it is none. */ pub contents: u8, pub page: bool, pub align: Align, pub marks: u8, pub colour: Option<[u8; 3]>, pub behind: Option<[u8; 3]>, pub font: Option<Font>, pub size: Option<u16>, pub width: u8, pub down: u16, pub across: u16, /** What a paragraph says of itself. */ pub own: Says, /** And where its tabs lead to. */ pub stops: Stops, /** How wide a table's columns are, and how far in it stands: `Spread`. */ pub columns: Vec<u16>, pub part: bool, pub indent: i16 }
 impl Attributes {
     /// What is said of a table.
     pub fn spread(&self) -> Spread { Spread { columns: self.columns.clone(), part: self.part, align: self.align, indent: self.indent }.sound().unwrap_or_default() }
@@ -42,13 +42,14 @@ pub fn spread(words: &str) -> Spread { read(&format!("{{{words}}}")).map_or(Spre
 pub fn read(text: &str) -> Option<(Attributes, usize)> {
     let end = text.strip_prefix('{')?.bytes().take(LONGEST).position(|byte| matches!(byte, b'}' | b'{')).filter(|&end| text.as_bytes()[end + 1] == b'}')? + 1;
     let mut found = Attributes::default();
-    let mut any = false;
+    let (mut any, mut levels) = (false, None);
     for word in text[1..end].split_ascii_whitespace() {
         any = true;
         if let Some((_, mark)) = MARKS.iter().find(|(name, _)| *name == word) { found.marks |= mark; continue; }
-        match word { ".title" => { found.title = true; continue; } "page-break" => { found.page = true; continue; } _ => {} }
+        match word { ".title" => { found.title = true; continue; } ".contents" => { found.contents = crate::contents::USUAL; continue; } "page-break" => { found.page = true; continue; } _ => {} }
         let (name, value) = word.split_once('=')?;
         match name {
+            "levels" => levels = Some(value.parse().ok().filter(|levels| (1..=6).contains(levels))?),
             "align" => found.align = ALIGNS.iter().find(|(name, _)| *name == value)?.1,
             "color" => found.colour = Some(colour(value)?),
             "background" => found.behind = Some(colour(value)?),
@@ -71,6 +72,7 @@ pub fn read(text: &str) -> Option<(Attributes, usize)> {
             _ => return None,
         }
     }
+    if let Some(levels) = levels { if found.contents == 0 { return None; } found.contents = levels; }
     (any && found.own.sound()).then_some((found, end + 1))
 }
 
@@ -192,6 +194,7 @@ pub fn doing(done: &Done) -> String {
 pub fn written(attributes: &Attributes) -> String {
     let mut words: Vec<String> = Vec::new();
     if attributes.title { words.push(".title".into()); }
+    if attributes.contents > 0 { words.push(format!(".contents levels={}", attributes.contents)); }
     for (name, mark) in MARKS { if attributes.marks & mark != 0 { words.push(name.into()); } }
     if let Some((name, _)) = ALIGNS.iter().find(|(_, align)| *align == attributes.align) { words.push(format!("align={name}")); }
     for (name, colour) in [("color", attributes.colour), ("background", attributes.behind)] { if let Some([r, g, b]) = colour { words.push(format!("{name}=#{r:02x}{g:02x}{b:02x}")); } }

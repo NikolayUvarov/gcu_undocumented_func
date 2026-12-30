@@ -21,6 +21,9 @@ A page's design, scripts and forms have no place in a document. So a page is rea
 
 - **A copy as a web page** has no pages, so it is without the document's heads and feet and the numbers of pages (258-APP-0362). `write` says so before it makes one.
 
+- **A list of contents** (258-APP-0366) is a `nav` with a link to each heading, without numbers of pages. A heading has an `id` made of its words as soon as a link or a list leads to it (`part-two`), and
+  a second one of the same words `part-two-1`. `write` reads the list from `data-write=".contents levels=3"` at its title and leaves the lines: they are made anew. Contents of other programs' pages are the paragraphs and links they are.
+
 ## 2. What a page's elements are there
 
 | In the page | In `write` |

@@ -77,6 +77,13 @@ fn unspoken(a: &Paragraph, b: &Paragraph) -> bool {
     let quiet = |p: &Paragraph| { let mut rich = p.rich.clone(); rich.dress(0..p.rich.text.len(), |look| look.said = 0); rich };
     a.rich.text == b.rich.text && quiet(a) == quiet(b) && (a.kind, &a.within, a.align, a.page, a.own, &a.stops, &a.info, a.face, a.end) == (b.kind, &b.within, b.align, b.page, b.own, &b.stops, &b.info, b.face, b.end)
 }
+/// Of the halves of a title of a list of contents one is the list: the one that is it again when the change that parts them is rejected.
+pub(crate) fn halved(document: &Document, head: &mut Paragraph, tail: &mut Paragraph) {
+    let stays = |look: Look| !crate::changes::unseen(document, look) && !matches!(document.get(look.object), Some(Thing::Spot(_))) && document.change(look.change).is_none_or(|change| change.came.is_none());
+    unlisted(if tail.text().is_empty() || head.rich.runs.iter().any(|run| stays(run.look)) { tail } else { head })
+}
+/// The title of a list of contents as a paragraph.
+pub(crate) fn unlisted(tail: &mut Paragraph) { if matches!(tail.kind, Kind::Contents(_)) { (tail.kind, tail.align, tail.face, tail.own, tail.stops) = (Kind::Body, Align::Own, 0, Says::default(), None); } }
 /// A paragraph without words has the size of the ones it had.
 fn emptied(paragraph: &mut Paragraph, look: Look) { if paragraph.text().is_empty() { if let Some(size) = look.size { paragraph.own.size = Some(size); } } }
 /// What more than half of a paragraph's words have of letters, a size and a colour was the look of a paragraph of its kind: one of another kind looks otherwise.
@@ -564,6 +571,7 @@ impl Editor {
         for half in [&mut head, &mut tail] { emptied(half, look); }
         if first { if head.kind != Kind::Body { (head.kind, head.face, head.own, head.stops) = (Kind::Body, 0, Says::default(), None); } }
         else if at == text.len() && matches!(here.kind, Kind::Title | Kind::Heading(_)) { (tail.kind, tail.align, tail.face, tail.own, tail.stops) = (Kind::Body, Align::Own, 0, Says::default(), None); }
+        else { halved(&self.document, &mut head, &mut tail); }
         // The letters of a heading are not those of the text after it.
         let look = if tail.kind == here.kind { look } else { Look { font: None, size: None, colour: None, ..look } };
         let mut by = alloc::vec![head, tail];
@@ -936,24 +944,60 @@ impl Editor {
         self.put(range, by);
         self.selected = selected;
     }
+    /// Whether a list of contents can stand at the cursor.
+    pub fn lists_contents(&self) -> Done {
+        let here = self.here();
+        if !crate::contents::allowed(&here.within) { return Err("A list of contents stands in the text itself: in no table, note, head or foot"); }
+        if here.raw() || fixed(here) { return Err("There is no place for a list of contents inside of this"); }
+        Ok(())
+    }
+    /// The list of contents at the cursor has the headings down to this level, or there is a new one before what follows the cursor.
+    pub fn contents(&mut self, levels: u8) -> Done {
+        self.lists_contents()?;
+        let kind = Kind::Contents(levels.clamp(1, 6));
+        if matches!(self.here().kind, Kind::Contents(_)) {
+            if self.here().kind == kind { return Ok(()); }
+            let nth = self.selected.cursor.paragraph;
+            return self.step(|editor| { let (other, selected) = (Paragraph { kind, ..editor.here().clone() }, editor.selected); editor.put(nth..nth + 1, alloc::vec![other]); editor.selected = selected; Ok(()) });
+        }
+        self.step(|editor| {
+            editor.erase_selected()?;
+            editor.lists_contents()?;
+            let (change, here) = (editor.mine(), editor.here().clone());
+            let mut list = Paragraph { kind, within: here.within.clone(), end: change, ..Paragraph::default() };
+            list.rich.push(crate::contents::named(&editor.document), Look { change, ..Look::default() });
+            let (Place { paragraph: nth, .. }, end) = (editor.selected.cursor, list.rich.text.len());
+            // An empty paragraph with others after it gives its place to it.
+            let next = editor.document.paragraphs.get(nth + 1).is_some_and(|next| next.within == here.within && !fixed(next));
+            let nth = if here.text().is_empty() && here.kind == Kind::Body && next && change == 0 { list.page = here.page; editor.put(nth..nth + 1, alloc::vec![list]); nth } else { editor.between(list)? };
+            editor.put_cursor(nth, end);
+            Ok(())
+        })
+    }
+    // A paragraph of its own at the cursor, between what is before it and what follows; gives its number.
+    fn between(&mut self, new: Paragraph) -> Result<usize, &'static str> {
+        let Place { paragraph: nth, at } = self.selected.cursor;
+        let here = self.here().clone();
+        // Before words that are only marked as gone, if nothing else stands before it.
+        let at = if here.rich.part(0..at).spans().all(|(_, look)| self.document.gone(look.change)) { 0 } else { at };
+        let (mut head, mut tail) = (here.clone(), here.clone());
+        (head.rich, head.end) = (here.rich.part(0..at), new.end);
+        (tail.rich, tail.page) = (here.rich.part(at..here.text().len()), false);
+        halved(&self.document, &mut head, &mut tail);
+        let (by, own) = if at == 0 { (alloc::vec![new, here], nth) } else { (alloc::vec![head, new, tail], nth + 1) };
+        self.lay(nth..nth + 1, by);
+        Ok(own)
+    }
     /// A line across the page.
     pub fn rule(&mut self) -> Done {
         self.step(|editor| {
             editor.erase_selected()?;
-            let Place { paragraph: nth, at } = editor.selected.cursor;
             let here = editor.here().clone();
-            // Before words that are only marked as gone, if nothing else stands before it.
-            let at = if here.rich.part(0..at).spans().all(|(_, look)| editor.document.gone(look.change)) { 0 } else { at };
             if here.raw() || here.kind == Kind::Rule || fixed(&here) { return Err("There is no place for a line inside of this"); }
             let end = editor.mine();
-            let rule = Paragraph { kind: Kind::Rule, within: here.within.clone(), end, ..Paragraph::default() };
-            let (mut head, mut tail) = (here.clone(), here.clone());
-            (head.rich, head.end) = (here.rich.part(0..at), end);
-            (tail.rich, tail.page) = (here.rich.part(at..here.text().len()), false);
-            let by = if at == 0 { alloc::vec![rule, here] } else { alloc::vec![head, rule, tail] };
-            let to = nth + by.len() - 1;
-            editor.lay(nth..nth + 1, by);
-            editor.put_cursor(to, 0);
+            let rule = Paragraph { kind: Kind::Rule, within: here.within, end, ..Paragraph::default() };
+            let nth = editor.between(rule)?;
+            editor.put_cursor(nth + 1, 0);
             Ok(())
         })
     }

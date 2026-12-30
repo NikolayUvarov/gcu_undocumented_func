@@ -5,6 +5,7 @@ use super::table::{Band, Table};
 use super::text::{Stand, Text};
 use super::*;
 use crate::containers::{begins, List};
+use crate::contents;
 use crate::ends;
 use crate::styles::allowed;
 use crate::usual::{self, Around};
@@ -77,7 +78,7 @@ pub struct Place { pub range: Range<usize>, pub depth: usize, pub x: i32, pub wi
 impl Place { /** It is a cell of a table or a page's head or foot: the room of its first and its last paragraph is within it. */ fn cell(&self, set: &Setting) -> bool { self.depth.checked_sub(1).is_some_and(|depth| matches!(set.document.paragraphs[self.range.start].within.get(depth), Some(Frame::Cell(_) | Frame::End(_)))) } }
 
 #[derive(Clone)]
-pub struct Flow { place: Place, /** The next paragraph. */ at: usize, /** The one before it that is seen, the room below it, and whether it holds the next. */ before: Option<(usize, i32, bool)>, table: Option<Table>, ready: VecDeque<Piece>, /** Signs whose line is still to come. */ signs: Vec<Signed> }
+pub struct Flow { place: Place, /** The next paragraph. */ at: usize, /** The one before it that is seen, the room below it, and whether it holds the next. */ before: Option<(usize, i32, bool)>, table: Option<Table>, /** The list of contents that goes on: its paragraph, and the heading from which on its next line is. */ list: Option<(usize, usize)>, ready: VecDeque<Piece>, /** Signs whose line is still to come. */ signs: Vec<Signed> }
 
 /// A paragraph's place within its containers.
 struct Inner { x: i32, wide: i32, sides: Vec<Side>, signs: Vec<Signed>, /** Which of its containers is a cell. */ cell: Option<usize> }
@@ -142,7 +143,7 @@ fn set_in(set: &Setting, paragraph: &Paragraph, align: Align) -> [i32; 3] {
 }
 
 impl Flow {
-    pub fn new(place: Place) -> Self { Self { at: place.range.start, place, before: None, table: None, ready: VecDeque::new(), signs: Vec::new() } }
+    pub fn new(place: Place) -> Self { Self { at: place.range.start, place, before: None, table: None, list: None, ready: VecDeque::new(), signs: Vec::new() } }
 
     /// What it has taken of the document: the paragraphs before this one.
     pub fn used(&self) -> usize { self.table.as_ref().map_or(self.at, Table::end) }
@@ -178,6 +179,7 @@ impl Flow {
                 self.table = None;
                 continue;
             }
+            if let Some((nth, from)) = self.list { self.listed(set, nth, from, fonts); continue; }
             if self.at >= self.place.range.end { return None; }
             self.paragraph(set, fonts);
         }
@@ -223,8 +225,20 @@ impl Flow {
         self.at += 1;
         if unseen(paragraph) { return; }
         page(&mut self.ready);
+        let listed = contents::levels(paragraph).is_some_and(|levels| set.contents.next(0, levels).is_some());
+        if listed {
+            self.list = Some((nth, 0));
+            // A list without a title begins with its first line; the cursor has a place there.
+            if paragraph.text().is_empty() && self.signs.is_empty() {
+                let line = Paragraph { within: paragraph.within.clone(), end: paragraph.end, ..Paragraph::default() };
+                let mut text = Text::made(set, nth, &line, self.place.small, inner.wide);
+                text.lay(set, inner.wide, 0, Align::Left, fonts);
+                self.ready.push_back(Piece { what: What::Line { text: Rc::new(text), nth: 0, x: inner.x }, ..Piece::space(0, Vec::new(), true) });
+                return;
+            }
+        }
         self.space(set, nth, style.before, &inner);
-        let heading = matches!(paragraph.kind, Kind::Heading(_));
+        let heading = listed || matches!(paragraph.kind, Kind::Heading(_));
         self.before = Some((nth, style.after, heading));
         let Inner { x, wide, sides, .. } = inner;
         let mut signs = core::mem::take(&mut self.signs);
@@ -246,16 +260,46 @@ impl Flow {
         let mut text = Text::new(set, nth, self.place.small, room);
         text.stand = stand;
         text.lay(set, room, first, align, fonts);
+        if paragraph.kind == Kind::Code { self.ready.push_back(Piece::space(PAD, shaded.clone(), true)); }
+        self.lines(text, (left, first), &shaded, signs, heading);
+        if paragraph.kind == Kind::Code { self.ready.push_back(Piece::space(PAD, shaded, false)); }
+    }
+
+    // The next line of a list of contents, or what stands below the last one.
+    fn listed(&mut self, set: &Setting, nth: usize, from: usize, fonts: &mut Fonts) {
+        let paragraph = &set.document.paragraphs[nth];
+        let body = Paragraph { within: paragraph.within.clone(), ..Paragraph::default() };
+        let style = Style::of(&set.document.styles, &body, self.place.small);
+        let Some(head) = contents::levels(paragraph).and_then(|levels| set.contents.next(from, levels)) else {
+            self.list = None;
+            self.before = Some((nth, style.after, false));
+            return;
+        };
+        self.list = Some((nth, head + 1));
+        let Inner { x, wide, sides, .. } = { let inner = inner(set, nth, &self.place); self.space(set, nth, 0, &inner); inner };
+        self.before = Some((nth, twips(contents::BELOW), false));
+        let one = &set.contents.heads[head];
+        let line = Paragraph { rich: Rich::plain(&one.words), ..body };
+        let left = long(i32::from(one.level - 1) * contents::STEP).min((wide - 12 * POINT).max(0));
+        // In a narrow place the words have half of it at the least.
+        let right = long(contents::APART).min((wide - left) / 2);
+        let room = wide - left - right;
+        let mut text = Text::listed(set, nth, head, &line, self.place.small, room);
+        text.stand = Stand { x, wide, left, right, first: 0 };
+        text.lay(set, room, 0, Align::Left, fonts);
+        self.lines(text, (x + left, 0), &sides, Vec::new(), false);
+    }
+
+    // The lines of a paragraph; `at`: where they begin, and how much farther the first one does.
+    fn lines(&mut self, text: Text, (left, first): (i32, i32), sides: &[Side], mut signs: Vec<Signed>, heading: bool) {
         let text = Rc::new(text);
         let count = text.lines.len();
-        if paragraph.kind == Kind::Code { self.ready.push_back(Piece::space(PAD, shaded.clone(), true)); }
         for (nth, line) in text.lines.iter().enumerate() {
             // Neither the first line nor the last one stands alone on a page.
             let holds = heading || count > 1 && (nth == 0 || nth + 2 == count);
             let notes = text.notes.iter().filter(|note| (line.from..line.to).contains(&note.0)).map(|note| note.1).collect();
-            self.ready.push_back(Piece { high: line.up + line.down, what: What::Line { text: text.clone(), nth, x: if nth == 0 { left + first } else { left } }, sides: shaded.clone(), signs: core::mem::take(&mut signs), holds, notes });
+            self.ready.push_back(Piece { high: line.up + line.down, what: What::Line { text: text.clone(), nth, x: if nth == 0 { left + first } else { left } }, sides: sides.to_vec(), signs: core::mem::take(&mut signs), holds, notes });
         }
-        if paragraph.kind == Kind::Code { self.ready.push_back(Piece::space(PAD, shaded, false)); }
     }
 }
 

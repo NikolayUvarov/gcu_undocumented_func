@@ -18,6 +18,8 @@ pub const CODE: usize = 9;
 pub fn sort(paragraph: &Paragraph) -> usize {
     match paragraph.kind {
         Kind::Title => TITLE,
+        // The title of a list of contents looks as a heading does.
+        Kind::Contents(_) => HEADING,
         Kind::Heading(level) => HEADING + usize::from(level.clamp(1, 6)) - 1,
         Kind::Code => CODE,
         Kind::Body if paragraph.within.iter().any(|frame| matches!(frame, Frame::Quote(_))) => QUOTE,

@@ -3,7 +3,7 @@
 use super::tabs::{self, Tab, Track, ENDLESS};
 use super::*;
 use crate::changes::HUES;
-use crate::stops::{self, Lead};
+use crate::stops::{self, Lead, Side};
 use alloc::string::String;
 use alloc::vec::Vec;
 use mind::breaking::{cuts, even, filled, spread, sure, wide, Cut, Measured, Room, Words};
@@ -41,15 +41,31 @@ pub struct Stand { pub x: i32, pub wide: i32, pub left: i32, pub right: i32, pub
 
 /// A paragraph's characters, which are not all of those in the document: `at` says at which byte of its text each stands.
 #[derive(Clone)]
-pub struct Text { /** It stands in the head or the foot of pages. */ end: bool, /** The places of the page's number and of how many there are, where they were not known. */ pub counts: Vec<(usize, Count)>, /** How its lines stand. */ align: Align, pub paragraph: usize, /** The bytes of its text. */ pub bytes: usize, pub style: Style, pub fixed: bool, pub chars: Vec<char>, pub at: Vec<u32>, /** Characters with something unseen before them, and the byte that begins at. */ pub begins: Vec<(usize, u32)>, after: u32, dresses: Vec<(usize, Dress)>, /** Some of its words have letters or a size of their own. */ varied: bool, pub pictures: Vec<Shown>, /** Those among its characters, each as it is on its line. */ pub tabs: Vec<Tab>, /** The notes named, and by which character. */ pub notes: Vec<(usize, Id)>, pub lines: Vec<Line>, pub stand: Stand, /** The glyphs its lines were made of. */ sets: Vec<Set> }
+pub struct Text { /** It stands in the head or the foot of pages. */ end: bool, /** The places of the numbers that only the pages tell, where they were not known. */ pub counts: Vec<(usize, Told)>, /** It is a line of the list of contents whose title is `paragraph`: that of this heading. */ pub head: Option<usize>, /** How its lines stand. */ align: Align, pub paragraph: usize, /** The bytes of its text. */ pub bytes: usize, pub style: Style, pub fixed: bool, pub chars: Vec<char>, pub at: Vec<u32>, /** Characters with something unseen before them, and the byte that begins at. */ pub begins: Vec<(usize, u32)>, after: u32, dresses: Vec<(usize, Dress)>, /** Some of its words have letters or a size of their own. */ varied: bool, pub pictures: Vec<Shown>, /** Those among its characters, each as it is on its line. */ pub tabs: Vec<Tab>, /** The notes named, and by which character. */ pub notes: Vec<(usize, Id)>, pub lines: Vec<Line>, pub stand: Stand, /** The glyphs its lines were made of. */ sets: Vec<Set> }
 
 impl Text {
     /// `room`: how wide it may be, which a picture is made to fit in.
-    pub fn new(set: &Setting, nth: usize, small: bool, room: i32) -> Self {
-        let paragraph = &set.document.paragraphs[nth];
+    pub fn new(set: &Setting, nth: usize, small: bool, room: i32) -> Self { Self::made(set, nth, &set.document.paragraphs[nth], small, room) }
+    /// The line that a list of contents has for a heading: `line` has its words, and behind them the number of its page stands at the
+    /// end of the room.
+    pub fn listed(set: &Setting, nth: usize, head: usize, line: &Paragraph, small: bool, room: i32) -> Self {
+        let mut text = Self::made(set, nth, line, small, room);
+        (text.head, text.bytes) = (Some(head), set.document.paragraphs[nth].text().len());
+        text.add('\t', text.after);
+        if let Some(tab) = text.tabs.last_mut() { tab.told = Some((Side::Right, Lead::Dots)); }
+        text.counts.push((text.chars.len(), Told::Head(head)));
+        text.push("…", text.after);
+        if let Some(last) = text.dresses.last_mut() { last.0 = text.chars.len(); }
+        // All of it is one place of the title.
+        text.at.fill(text.bytes as u32);
+        text.begins.clear();
+        text
+    }
+    /// The same of another paragraph that stands for that one.
+    pub fn made(set: &Setting, nth: usize, paragraph: &Paragraph, small: bool, room: i32) -> Self {
         let style = Style::of(&set.document.styles, paragraph, small);
         let count = paragraph.text().len();
-        let mut text = Self { end: crate::ends::of(paragraph).is_some(), counts: Vec::new(), align: Align::Own, paragraph: nth, bytes: count, style, fixed: paragraph.kind == Kind::Code, chars: Vec::with_capacity(count), at: Vec::with_capacity(count), begins: Vec::new(), after: 0, dresses: Vec::new(), varied: false, pictures: Vec::new(), tabs: Vec::new(), notes: Vec::new(), lines: Vec::new(), stand: Stand::default(), sets: Vec::new() };
+        let mut text = Self { end: crate::ends::of(paragraph).is_some(), counts: Vec::new(), head: None, align: Align::Own, paragraph: nth, bytes: count, style, fixed: paragraph.kind == Kind::Code, chars: Vec::with_capacity(count), at: Vec::with_capacity(count), begins: Vec::new(), after: 0, dresses: Vec::new(), varied: false, pictures: Vec::new(), tabs: Vec::new(), notes: Vec::new(), lines: Vec::new(), stand: Stand::default(), sets: Vec::new() };
         let mut tags = 0;
         for (range, mut look) in paragraph.rich.spans() {
             look.marks |= tags;
@@ -69,7 +85,7 @@ impl Text {
                 Some(Thing::Kept(kept)) if kept.stands == Stands::Words => text.push(&kept.words, at),
                 Some(Thing::Count(count)) => match set.shows.of(*count) {
                     Some(number) => text.push(&alloc::format!("{number}"), at),
-                    None => { if !text.end { text.counts.push((text.chars.len(), *count)); } text.push("…", at); }
+                    None => { if !text.end { text.counts.push((text.chars.len(), Told::Count(*count))); } text.push("…", at); }
                 },
                 Some(Thing::Tag(tag)) => match does(tag) { Some(Does::Break) => text.add(HARD, at), Some(Does::Begins(mark)) => tags |= mark, Some(Does::Ends(mark)) => tags &= !mark, None => {} },
                 Some(Thing::Kept(kept)) if kept.what == "tab" => { text.add('\t', at); if let Some(tab) = text.tabs.last_mut() { tab.told = stops::led(&kept.file); } }
@@ -160,7 +176,7 @@ impl Text {
         let after = at + c.len_utf8() as u32;
         let c = match c { '\n' if self.fixed => '\n', SOFT => ' ', HARD => '\n', '\t' if self.fixed => ' ', '\t' => TAB, TAB => ' ', OBJECT => return, c if c.is_control() => return, c => c };
         self.hole(at);
-        if c == TAB { self.tabs.push(Tab { at: self.chars.len(), wide: 0, lead: Lead::None, over: false, told: None }); }
+        if c == TAB { self.tabs.push(Tab { at: self.chars.len(), wide: 0, lead: Lead::None, side: Side::Left, over: false, told: None }); }
         self.chars.push(c);
         self.at.push(at);
         self.after = after;
@@ -221,11 +237,13 @@ impl Text {
         (Measured::new(&self.chars[range], &sets, fonts.width(' ', self.plain()), hyphen), sets)
     }
 
+    // Whose stops its tabs have.
+    fn stopped(&self) -> Option<usize> { if self.head.is_none() { Some(self.paragraph) } else { None } }
     /// The least width it can be set in without words that are parted, and the one its lines need to be whole; `left` and
     /// `first`: how far in they stand, which is in neither.
     pub fn widths(&self, set: &Setting, [left, first]: [i32; 2], fonts: &mut Fonts) -> (i32, i32) {
         let (mut least, mut most, long) = (0, 0, self.long());
-        let track = Track::new(set, self.paragraph, [left, first], ENDLESS, ENDLESS);
+        let track = Track::new(set, self.stopped(), [left, first], ENDLESS, ENDLESS);
         for part in self.parts() {
             let mut whole = 0i32;
             for range in part.clone().step_by(long).map(|from| from..(from + long).min(part.end)) {
@@ -253,7 +271,7 @@ impl Text {
         let (whole, long) = (room, self.long());
         let (mut lines, mut kept, mut tabs) = (Vec::new(), Vec::new(), self.tabs.clone());
         let left = self.stand.left;
-        let track = Track::new(set, self.paragraph, [left, aside], left + whole, self.stand.wide);
+        let track = Track::new(set, self.stopped(), [left, aside], left + whole, self.stand.wide);
         for part in self.parts() {
             if self.fixed {
                 let range = part;
@@ -314,7 +332,7 @@ impl Text {
 
     /// The same lines with the numbers among their words, which are known once the page is made.
     pub fn numbered(&self, set: &Setting, fonts: &mut Fonts) -> Self {
-        let signs: Vec<(usize, String)> = self.counts.iter().filter_map(|&(at, count)| Some((at, alloc::format!("{}", set.shows.of(count)?)))).collect();
+        let signs: Vec<(usize, String)> = self.counts.iter().filter_map(|&(at, what)| Some((at, alloc::format!("{}", set.told(what)?)))).collect();
         let to = |at: usize| at + signs.iter().take_while(|sign| sign.0 < at).map(|sign| sign.1.len() - 1).sum::<usize>();
         let mut other = Self { counts: Vec::new(), chars: Vec::new(), at: Vec::new(), sets: Vec::new(), ..self.clone() };
         for (nth, (&c, &byte)) in self.chars.iter().zip(&self.at).enumerate() {
@@ -328,8 +346,17 @@ impl Text {
         let part = match self.align { Align::Right => 1, Align::Centre => 2, _ => 0 };
         for (nth, line) in self.lines.iter().enumerate() {
             (other.lines[nth].from, other.lines[nth].to) = (to(line.from), to(line.to));
-            if part == 0 || !signs.iter().any(|sign| (line.from..line.to).contains(&sign.0)) { continue; }
+            if !signs.iter().any(|sign| (line.from..line.to).contains(&sign.0)) { continue; }
             let wide = |text: &Self, fonts: &mut Fonts| text.glyphs(&text.lines[nth], fonts).1.last().map_or(0, |set| set.x + set.advance);
+            // What stood at the stop of the line's last tab stays there.
+            if let Some(tab) = Self::among(&self.tabs, &(line.from..line.to)).next_back() {
+                let before = |text: &Self, fonts: &mut Fonts| { let line = &text.lines[nth]; text.glyphs(line, fonts).1.iter().find(|set| line.from + set.at == text.tabs[tab].at).map_or(0, |set| set.x) };
+                let first = before(&other, fonts) - before(self, fonts);
+                let after = wide(&other, fonts) - wide(self, fonts) - first;
+                let own = &mut other.tabs[tab];
+                own.wide = (own.wide - first - match own.side { Side::Right => after, Side::Middle => after / 2, _ => 0 }).max(0);
+            }
+            if part == 0 { continue; }
             let more = wide(&other, fonts) - wide(self, fonts);
             other.lines[nth].x = (line.x - more / part).max(0);
         }

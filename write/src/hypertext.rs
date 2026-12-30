@@ -1,11 +1,13 @@
 //! A document written as HTML (258-APP-0338): one page with its style in it, whose tags are only those of the document.
 use crate::attributes::{self, Attributes};
 use crate::changes::clean;
+use crate::contents::{self, Contents};
 use crate::doc::*;
 use crate::layers::{steps, Layer, Step};
 use crate::paper::{millimetres as tenths, numbers, Paper};
-use crate::stops::{self, Stops};
+use crate::stops;
 use alloc::borrow::Cow;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use crate::pictures::within;
 use crate::styles::{self as looks, allowed, millimetres, points, Font, Line, Manner, Says, Styles, BODY, HEADING, QUOTE, TITLE};
@@ -46,10 +48,10 @@ fn tag(mark: u8) -> &'static str { match mark { STRONG => "strong", EMPHASIS => 
 pub fn title(title: &str) -> String { if title.is_empty() { String::new() } else { format!(" title=\"{}\"", escaped(title)) } }
 
 /// Writes a document; `tags`: with the tags of HTML it was read with.
-pub struct Html<'a> { document: &'a Document, tags: bool, /** Where a picture beside the document is. */ leads: Option<Leads<'a>>, out: String, /** The footnotes in the order they are first named. */ notes: Vec<Id>, /** What the page has not. */ left: Left }
+pub struct Html<'a> { document: &'a Document, tags: bool, /** Where a picture beside the document is. */ leads: Option<Leads<'a>>, out: String, /** The footnotes in the order they are first named. */ notes: Vec<Id>, /** The headings that something leads to, and the names of their places. */ heads: BTreeMap<usize, String>, /** What a list of contents is made of. */ contents: Contents, /** What the page has not. */ left: Left }
 
 impl<'a> Html<'a> {
-    pub fn new(document: &'a Document, tags: bool) -> Self { Self { document, tags, leads: None, out: String::new(), notes: Vec::new(), left: Left::new() } }
+    pub fn new(document: &'a Document, tags: bool) -> Self { Self { document, tags, leads: None, out: String::new(), notes: Vec::new(), heads: BTreeMap::new(), contents: Contents::default(), left: Left::new() } }
 
     fn words(&mut self, rich: &Rich) {
         let document = self.document;
@@ -154,7 +156,7 @@ impl<'a> Html<'a> {
         }
     }
 
-    fn paragraph(&mut self, paragraph: &Paragraph, alone: bool) {
+    fn paragraph(&mut self, nth: usize, paragraph: &Paragraph, alone: bool) {
         let mut style = String::new();
         if let Some(side) = side(paragraph.align) { style = format!("text-align:{side}"); }
         if paragraph.page { if !style.is_empty() { style.push(';'); } style.push_str("break-before:page"); }
@@ -163,7 +165,7 @@ impl<'a> Html<'a> {
             for said in stands(&own, &self.document.styles.manner(paragraph)) { if !style.is_empty() { style.push(';'); } style.push_str(&said); }
         }
         if !style.is_empty() { style = format!(" style=\"{style}\""); }
-        let stops = Attributes { own, stops: paragraph.stops.clone().filter(|_| stops::takes(paragraph)), ..Attributes::default() };
+        let stops = Attributes { contents: contents::levels(paragraph).unwrap_or(0), own, stops: paragraph.stops.clone().filter(|_| stops::takes(paragraph)), ..Attributes::default() };
         let words = attributes::written(&stops);
         if !words.is_empty() { style.push_str(&format!(" {STANDS}=\"{words}\"")); }
         let name = match paragraph.kind {
@@ -179,16 +181,31 @@ impl<'a> Html<'a> {
             Kind::Body if alone && style.is_empty() => "",
             Kind::Body => "p",
             Kind::Title => "p class=\"title\"",
+            Kind::Contents(_) => "p class=\"contents\"",
             Kind::Heading(level) => ["h1", "h2", "h3", "h4", "h5", "h6"][usize::from(level.clamp(1, 6)) - 1],
         };
         if name.is_empty() { self.words(&paragraph.rich); self.out.push('\n'); return; }
+        if let Some(place) = self.heads.get(&nth) { style.insert_str(0, &format!(" id=\"{}\"", escaped(place))); }
         self.out.push_str(&format!("<{name}{style}>"));
         if paragraph.text().is_empty() && !matches!(paragraph.kind, Kind::Heading(_)) { self.out.push_str("&nbsp;"); }
         self.words(&paragraph.rich);
         self.out.push_str(&format!("</{}>\n", if name.starts_with('p') { "p" } else { name }));
+        if let Some(levels) = contents::levels(paragraph).filter(|_| self.contents.any()) { self.listed(levels); }
+    }
+    // The lines of a list of contents: links to the headings.
+    fn listed(&mut self, levels: u8) {
+        self.out.push_str("<nav class=\"contents\">\n");
+        for head in self.contents.heads.iter().filter(|head| head.level <= levels) {
+            let aside = i32::from(head.level - 1) * contents::STEP;
+            let style = if aside > 0 { format!(" style=\"margin-left:{}mm\"", millimetres(aside as i16)) } else { String::new() };
+            let place = self.heads.get(&head.paragraph).map_or("", String::as_str);
+            self.out.push_str(&format!("<p{style}><a href=\"{}\">{}</a></p>\n", address(&format!("#{place}")), escaped(&head.words)));
+        }
+        self.out.push_str("</nav>\n");
     }
 
-    fn row(&mut self, paragraphs: &[Paragraph]) {
+    // `from`: the number of the first one in the document.
+    fn row(&mut self, from: usize, paragraphs: &[Paragraph]) {
         let mut open: &[Frame] = &[];
         for (nth, paragraph) in paragraphs.iter().enumerate() {
             self.frames(open, &paragraph.within);
@@ -200,7 +217,7 @@ impl<'a> Html<'a> {
             // Two of one item would run together, and an empty one would not be seen.
             let beside = |other: Option<&Paragraph>| other.is_some_and(|other| other.kind == Kind::Body && other.within.len() == open.len() && shared(&other.within, open) == open.len());
             let alone = match open.last() { Some(Frame::Item(item)) => !item.loose && !paragraph.text().is_empty() && !beside(nth.checked_sub(1).and_then(|nth| paragraphs.get(nth))) && !beside(paragraphs.get(nth + 1)), Some(Frame::Cell(_)) => only, _ => false };
-            self.paragraph(paragraph, alone);
+            self.paragraph(from + nth, paragraph, alone);
         }
         self.frames(open, &[]);
     }
@@ -214,7 +231,7 @@ impl<'a> Html<'a> {
         let note = |paragraph: &Paragraph| match paragraph.within.first() { Some(Frame::Note(id)) => Some(*id), _ => None };
         while from < count {
             let to = from + document.paragraphs[from..].iter().take_while(|p| note(p).is_none()).count();
-            self.row(&document.paragraphs[from..to]);
+            self.row(from, &document.paragraphs[from..to]);
             from = to + document.paragraphs[to..].iter().take_while(|p| note(p).is_some()).count();
         }
         // A note may name others: they are added as they are met.
@@ -222,7 +239,8 @@ impl<'a> Html<'a> {
         while let Some(&id) = self.notes.get(nth) {
             if nth == 0 { self.out.push_str("<hr />\n<ol class=\"notes\">\n"); }
             let paragraphs: Vec<Paragraph> = document.paragraphs.iter().filter(|p| note(p) == Some(id)).cloned().collect();
-            self.row(&paragraphs);
+            // Nothing leads to a heading in a note.
+            self.row(count, &paragraphs);
             nth += 1;
         }
         if nth > 0 { self.out.push_str("</ol>\n"); }
@@ -270,10 +288,15 @@ pub fn styles(page: &str) -> Styles {
 /// What a paragraph of a page written here says of itself, in the words that a file of Markdown has for it.
 pub const STANDS: &str = "data-write";
 /// Those words read; none if one of them is not known.
-pub fn standing(words: &str) -> Option<(Says, Stops)> {
-    let (mut says, mut stops) = (Says::default(), None);
-    for word in words.split_ascii_whitespace() { if let Some(all) = word.strip_prefix("tabs=") { stops = stops::read(all)?; } else { says.takes(word)?; } }
-    says.sound().then_some((says, stops))
+pub fn standing(words: &str) -> Option<Attributes> {
+    let mut all = Attributes::default();
+    for word in words.split_ascii_whitespace() {
+        if let Some(stops) = word.strip_prefix("tabs=") { all.stops = stops::read(stops)?; }
+        else if word == ".contents" { all.contents = contents::USUAL; }
+        else if let Some(levels) = word.strip_prefix("levels=").filter(|_| all.contents > 0) { all.contents = levels.parse().ok().filter(|levels| (1..=6).contains(levels))?; }
+        else { all.own.takes(word)?; }
+    }
+    all.own.sound().then_some(all)
 }
 // The same for a browser; `manner`: how the paragraph looks with it.
 fn stands(own: &Says, manner: &Manner) -> Vec<String> {
@@ -310,17 +333,17 @@ fn high(manner: &Manner) -> String {
     }
 }
 // The same for a browser: what a kind has of its own is said of its tag, and nothing goes aside in lists, tables and notes.
+fn letters(manner: &Manner) -> String {
+    let (face, line) = (face(manner.font), high(manner));
+    let colour = manner.colour.map_or(String::new(), |[r, g, b]| format!(";color:#{r:02x}{g:02x}{b:02x}"));
+    format!("font-family:{face};font-size:{}pt;font-weight:{};font-style:{};line-height:{line}{colour};text-align:{}", points(manner.size), if manner.bold { "bold" } else { "normal" }, if manner.italic { "italic" } else { "normal" }, side(manner.align).unwrap_or("left"))
+}
+fn block(manner: &Manner) -> String {
+    let mut out = format!("margin:{}pt {}mm {}pt {}mm;text-indent:{}mm", points(manner.above), millimetres(manner.right), points(manner.below), millimetres(manner.left), millimetres(manner.first.max(-manner.left)));
+    if manner.page { out.push_str(";break-before:page"); }
+    out
+}
 fn sheet(styles: &Styles) -> String {
-    let letters = |manner: &Manner| {
-        let (face, line) = (face(manner.font), high(manner));
-        let colour = manner.colour.map_or(String::new(), |[r, g, b]| format!(";color:#{r:02x}{g:02x}{b:02x}"));
-        format!("font-family:{face};font-size:{}pt;font-weight:{};font-style:{};line-height:{line}{colour};text-align:{}", points(manner.size), if manner.bold { "bold" } else { "normal" }, if manner.italic { "italic" } else { "normal" }, side(manner.align).unwrap_or("left"))
-    };
-    let block = |manner: &Manner| {
-        let mut out = format!("margin:{}pt {}mm {}pt {}mm;text-indent:{}mm", points(manner.above), millimetres(manner.right), points(manner.below), millimetres(manner.left), millimetres(manner.first.max(-manner.left)));
-        if manner.page { out.push_str(";break-before:page"); }
-        out
-    };
     let body = styles.of(BODY);
     let mut out = format!("body{{max-width:46em;margin:2em auto;padding:0 1em;{}}}p{{{}}}", letters(&body), block(&body));
     for (sort, tag) in [(HEADING, "h1"), (HEADING + 1, "h2"), (HEADING + 2, "h3"), (HEADING + 3, "h4"), (HEADING + 4, "h5"), (HEADING + 5, "h6"), (QUOTE, "blockquote p"), (looks::CODE, "pre"), (TITLE, ".title")] {
@@ -328,6 +351,23 @@ fn sheet(styles: &Styles) -> String {
         out.push_str(&format!("{tag}{{{};{}}}", letters(&manner), block(&manner)));
     }
     out + "li p,td p,th p{margin-left:0;margin-right:0;text-indent:0}code{font-family:monospace}pre code{font:inherit}pre{overflow-x:auto;background:#f4f4f4;padding:5pt;text-indent:0}blockquote{border-left:3px solid #bbb;margin-left:0;padding-left:1em}table{border-collapse:collapse}td,th{border:1px solid #999;padding:.2em .5em;vertical-align:top}img{max-width:100%}.notes{font-size:.82em}"
+}
+
+// The headings that a link or a list of contents leads to, and what their places are called: their words, as such links say them.
+fn heads(document: &Document, contents: &Contents) -> BTreeMap<usize, String> {
+    let wanted: BTreeSet<String> = document.things.iter().filter_map(|thing| if let Thing::Link { to, .. } = thing { to.strip_prefix('#').map(str::to_lowercase) } else { None }).collect();
+    let (mut all, mut met) = (BTreeMap::new(), BTreeSet::new());
+    if wanted.is_empty() && !contents.any() { return all; }
+    for (nth, paragraph) in document.paragraphs.iter().enumerate().filter(|(_, p)| matches!(p.kind, Kind::Title | Kind::Heading(_))) {
+        let name = slug(&crate::clip::words(document, paragraph));
+        // Links lead to the first one of such words; the others have a number behind them.
+        let first = !met.contains(&name);
+        if !(first && wanted.contains(&name) || contents.of(nth).is_some()) { met.insert(name); continue; }
+        let own = if first && !name.is_empty() { name.clone() } else { (1..).map(|count| format!("{name}-{count}")).find(|other| !met.contains(other) && !wanted.contains(other)).unwrap_or_default() };
+        met.extend([name, own.clone()]);
+        all.insert(nth, own);
+    }
+    all
 }
 
 /// The document as a page of its own, its changes accepted. Tags of HTML it was read with stay out: they could bring a program or another's page.
@@ -342,9 +382,12 @@ pub fn page(document: &Document, name: &str, leads: Leads) -> Page {
     let document = &*document;
     let heading = document.paragraphs.iter().find(|p| p.kind == Kind::Title).or_else(|| document.paragraphs.iter().find(|p| matches!(p.kind, Kind::Heading(_))));
     let title = heading.map_or(name, |p| p.text()).replace(OBJECT, "").replace([SOFT, HARD], " ");
-    let Page { mut text, mut left } = Html { leads: Some(leads), ..Html::new(document, false) }.whole();
+    let contents = Contents::new(document);
+    // The title of a list of contents looks as a heading, and its lines stand close.
+    let listed = if contents.any() { let manner = document.styles.of(HEADING); format!("p.contents{{{};{}}}nav p{{margin-top:0;margin-bottom:3pt;text-indent:0}}", letters(&manner), block(&manner)) } else { String::new() };
+    let Page { mut text, mut left } = Html { leads: Some(leads), heads: heads(document, &contents), contents, ..Html::new(document, false) }.whole();
     left.append(&mut lacks);
-    text.insert_str(0, &format!("<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\" />\n<meta name=\"generator\" content=\"{GENERATOR}\" />\n<title>{}</title>\n{}{SHEET}{}{}{}</style>\n</head>\n<body>\n", escaped(title.trim()), document.styles.said().iter().map(|(name, words)| format!("{LOOKS}{name}\" content=\"{words}\" />\n")).collect::<String>(), if document.paper == Paper::default() { String::new() } else { format!("{PAPER}{};margin:{}}}", document.paper.size("mm ") + "mm", document.paper.sides("mm ") + "mm") }, if document.styles == Styles::default() { String::from(STYLE) } else { sheet(&document.styles) }, if text.contains(TAB) { format!("body{{tab-size:{}mm}}", tenths(document.styles.step)) } else { String::new() }));
+    text.insert_str(0, &format!("<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\" />\n<meta name=\"generator\" content=\"{GENERATOR}\" />\n<title>{}</title>\n{}{SHEET}{}{}{}</style>\n</head>\n<body>\n", escaped(title.trim()), document.styles.said().iter().map(|(name, words)| format!("{LOOKS}{name}\" content=\"{words}\" />\n")).collect::<String>(), if document.paper == Paper::default() { String::new() } else { format!("{PAPER}{};margin:{}}}", document.paper.size("mm ") + "mm", document.paper.sides("mm ") + "mm") }, if document.styles == Styles::default() { String::from(STYLE) } else { sheet(&document.styles) }, if text.contains(TAB) { format!("body{{tab-size:{}mm}}", tenths(document.styles.step)) } else { String::new() } + &listed));
     text.push_str("</body>\n</html>\n");
     Page { text, left }
 }

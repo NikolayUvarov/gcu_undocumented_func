@@ -11,7 +11,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 /// The edition of this form; a record of another one is not read.
-pub const FORM: u32 = 13;
+pub const FORM: u32 = 14;
 
 pub(crate) fn number(out: &mut Vec<u8>, mut n: u64) { while n > 127 { out.push(n as u8 | 128); n >>= 7; } out.push(n as u8); }
 pub(crate) fn text(out: &mut Vec<u8>, text: &str) { number(out, text.len() as u64); out.extend_from_slice(text.as_bytes()); }
@@ -67,7 +67,7 @@ pub fn pack(document: &Document, cursor: Place) -> Vec<u8> {
     number(&mut out, document.paragraphs.len() as u64);
     for p in &document.paragraphs {
         let own = p.own != Says::default();
-        out.push(u8::from(own) << 4 | u8::from(p.stops.is_some()) << 5 | match p.kind { Kind::Body => 0, Kind::Title => 1, Kind::Code => 2, Kind::Rule => 3, Kind::Html => 4, Kind::Matter => 5, Kind::Kept => 6, Kind::Heading(level) => 8 | level });
+        out.push(u8::from(own) << 4 | u8::from(p.stops.is_some()) << 5 | match p.kind { Kind::Body => 0, Kind::Title => 1, Kind::Code => 2, Kind::Rule => 3, Kind::Html => 4, Kind::Matter => 5, Kind::Kept => 6, Kind::Heading(level) => 8 | level, Kind::Contents(levels) => 64 | levels });
         out.push(align(p.align) | u8::from(p.page) << 3 | u8::from(!p.info.is_empty()) << 4 | u8::from(p.origin.is_some()) << 5 | u8::from(p.face != 0) << 6 | u8::from(p.end != 0) << 7);
         if !p.info.is_empty() { text(&mut out, &p.info); }
         if let Some(origin) = p.origin { number(&mut out, origin.block() as u64); number(&mut out, origin.nth() as u64); }
@@ -189,7 +189,7 @@ pub fn unpack(bytes: &[u8]) -> Option<(Document, Place)> {
     let mut paragraphs = Vec::with_capacity(count);
     for _ in 0..count {
         let first = from.byte()?;
-        let kind = match first & !48 { 0 => Kind::Body, 1 => Kind::Title, 2 => Kind::Code, 3 => Kind::Rule, 4 => Kind::Html, 5 => Kind::Matter, 6 => Kind::Kept, level @ 9..=14 => Kind::Heading(level & 7), _ => return None };
+        let kind = match first & !48 { 0 => Kind::Body, 1 => Kind::Title, 2 => Kind::Code, 3 => Kind::Rule, 4 => Kind::Html, 5 => Kind::Matter, 6 => Kind::Kept, level @ 9..=14 => Kind::Heading(level & 7), levels @ 65..=70 => Kind::Contents(levels & 7), _ => return None };
         let flags = from.byte()?;
         let (align, page) = (aligned(flags & 7)?, flags & 8 != 0);
         let info = if flags & 16 != 0 { from.text()? } else { String::new() };

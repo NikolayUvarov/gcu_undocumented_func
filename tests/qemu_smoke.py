@@ -13888,6 +13888,91 @@ def write_ends_check(args):
     print("PASS: heads and feet of pages in write: a foot with the page's number and how many there are, a first page with a head of its own and no foot, a press leads into a head and Down out of it; each page has its own on the screen, the file has them by their names and is the same when it is opened again, and a PDF has them with their numbers", flush=True)
 
 
+def write_contents_check(args):
+    """258-APP-0366: a list of contents in `write`: the menu makes it from the headings, with the page of each at the edge of the text; a
+    press with Ctrl on one of its lines leads to the heading; what is typed there is in the list at once; the same form changes
+    how far down it goes. The file has its title alone, a PDF the lines with their pages, and a web page links."""
+    if not raw_tools():
+        print("SKIP: write's check of lists of contents needs mkfs.fat and mtools", flush=True)
+        return
+    with tempfile.TemporaryDirectory(prefix="smoke-write-contents-", dir=ROOT / IMAGE) as temp:
+        front, rest = b"---\nwrite: 2 paper=148x120 margins=20\n---\n\n", b"# One\n\na\n\n{page-break}\n# %s\n\n## Inside\n\nb\n\n{page-break}\n# Three\n\nc\n"
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/a.md": front + rest % b"Two"})
+        down, right, left, menu = b"\x1b[B", b"\x1b[C", b"\x1b[D", b"\x1b[20~"
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        seen = Painted(vm)
+        mm = lambda n: n / 25.4 * 96
+        edge, top = (1272 - mm(148)) / 2, 42
+        def lines():
+            # Where the lines of the page have ink at the right edge of the text, from its upper edge down, in dots: the pages' numbers.
+            part = seen.rows(round(edge + mm(124)), round(top + mm(20)), round(mm(4)) + 1, round(mm(80)))
+            dark = [any(row[at] < 128 for at in range(0, len(row), 3)) for row in part]
+            return [at for at in range(1, len(dark)) if dark[at] and not dark[at - 1]]
+        def key(name, held):
+            vm.qmp("input-send-event", events=[{"type": "key", "data": {"down": held, "key": {"type": "qcode", "data": name}}}])
+            time.sleep(.2)
+        def listed():
+            # The lines below the title in the text view, up to the first heading; the cursor covers the title's first letter.
+            rows = [row.rstrip() for row in screen_text(vm)]
+            vm.serial(enter=False)
+            at = next(nth for nth, row in enumerate(rows) if row.endswith("ontents"))
+            aside = len(rows[at]) - len("Contents")
+            return [row[aside:] for row in rows[at + 1:rows.index("", at)]]
+        def quits(sent, program):
+            vm.send_bytes(sent)
+            require(vm.expect("EXITED. SHELL RESUMED."), f"[{program}] DONE")
+            time.sleep(.1); vm.collect(); vm.output = ""
+        try:
+            seen.asked(b"write data/a.md\n", "[WRITE] READY ")
+            seen.asked(b"\x10", "VIEW=PAGES ZOOM=100 PAGE=1/3")
+            assert not lines(), "numbers where no list is"
+            seen.asked(menu + right * 2 + down * 13 + b"\r", "DIALOG=FORM")
+            assert any("It is made of the headings" in line for line in screen_text(vm)), "the dialog of a list of contents"
+            vm.serial(enter=False)
+            seen.asked(b"\r", "KIND=List of contents, headings 1 to 3 UNDO=1/0")
+            time.sleep(1)
+            numbers = lines()
+            assert len(numbers) == 4, numbers
+            vm.keep("write-contents", vm.screenshot())
+            # A press on a line is one on the title; with Ctrl it leads to the heading, which is typed in.
+            there = round(edge + mm(60)), round(top + mm(20)) + numbers[1] + 4
+            since = len(vm.log)
+            seen.click(*there)
+            vm.logged("AT=8/8 KIND=List of contents", since, timeout=20)
+            since = len(vm.log)
+            key("ctrl", True)
+            seen.click(*there)
+            key("ctrl", False)
+            vm.logged("AT=0/3 KIND=Heading 1", since, timeout=20)
+            seen.asked(b"Part ", "AT=5/8 KIND=Heading 1")
+            # In the text the same lines stand below the title, without numbers; one level less is one line less.
+            seen.asked(b"\x10", "[WRITE] PARAGRAPH=4/8 AT=5/8 KIND=Heading 1")
+            seen.asked(b"\x1b[1;5H", "PARAGRAPH=1/8 AT=0/8 KIND=List of contents")
+            assert listed() == ["  One", "  Part Two", "    Inside", "  Three"], listed()
+            seen.asked(menu + right * 2 + down * 13 + b"\r", "DIALOG=FORM")
+            seen.asked(left * 2 + b"\r", "KIND=List of contents, headings 1 UNDO=")
+            assert listed() == ["  One", "  Part Two", "  Three"], listed()
+            seen.asked(b"\x1bOS", "SAID=Saved ")
+            for name, said in (("a.pdf", "SAID=A copy in a.pdf: 3 pages, "), ("a.html", "SAID=A copy in a.html")):
+                seen.asked(b"\x1b[14;2~", "DIALOG=SAVEAS")
+                seen.asked(b"\x7f" * 40 + name.encode() + b"\r", said, timeout=60)
+            quits(b"\x1b[21~", "WRITE")
+            seen.asked(b"read data/a.pdf\n", " BYTES, PDF, 3 PAGES, ", timeout=40)
+            vm.logged("[READ] PAGE 1: ", 0, timeout=40)
+            time.sleep(1)
+            seen.asked(b"/Part Two\r", "[READ] FOUND ON PAGE 1:")
+            quits(b"q", "READ")
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-contents.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        file, page = (subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout for name in ("a.md", "a.html"))
+        assert file == front + b"{.contents levels=1}\nContents\n\n" + rest % b"Part Two", file
+        for part in (b'<p><a href="#part-two">Part Two</a></p>', b'<h1 id="part-two"'):
+            assert part in page, (part, page)
+    print("PASS: a list of contents in write: made of the headings with their pages, led from by a press with Ctrl, changed as they are and by its form; in the file by its title, in a PDF and a web page with its lines", flush=True)
+
+
 def write_odt_ends_check(args):
     """258-APP-0364: heads and feet of the pages of an OpenDocument text in `write`: a first page of a kind of its own, a foot with the
     page's number at the right are read, and the text begins below their room; a word is typed into the head, and the saved
@@ -37577,6 +37662,7 @@ def main():
             write_ruler_check(args)
             write_stops_check(args)
             write_ends_check(args)
+            write_contents_check(args)
             write_docx_ends_check(args)
             write_odt_ends_check(args)
             write_pdf_check(args)

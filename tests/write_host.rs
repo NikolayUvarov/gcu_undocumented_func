@@ -63,6 +63,8 @@ mod stops;
 mod styles;
 #[path = "../write/src/usual.rs"]
 mod usual;
+#[path = "../write/src/contents.rs"]
+mod contents;
 #[path = "../write/src/ends.rs"]
 mod ends;
 #[path = "../write/src/doc.rs"]

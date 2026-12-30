@@ -10,7 +10,7 @@ mod tree;
 use crate::doc::*;
 use crate::files::When;
 use crate::office::xml;
-use crate::pages::paging::Pager;
+use crate::pages::paging::{leads, Pager};
 use crate::pages::{Setting, Sheet, POINT};
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
@@ -55,13 +55,18 @@ impl<'a> Paper<'a> {
         let document = self.document;
         let size = |from: &str| self.size(from);
         let mut fonts = Fonts::new();
-        let set = Setting::new(document, Sheet::of(&document.paper), &size).roomed(&mut fonts);
+        let mut set = Setting::new(document, Sheet::of(&document.paper), &size).roomed(&mut fonts);
         let load = |from: &str| document.source.picture(from, usize::MAX).or_else(|| (self.load)(from, usize::MAX));
         let places = places(document);
         let heads: Vec<(u8, String, usize)> = document.paragraphs.iter().enumerate().filter(|(_, p)| crate::ends::of(p).is_none()).filter_map(|(nth, p)| match p.kind { Kind::Heading(level) => Some((level, crate::clip::words(document, p).replace('\n', " "), nth)), _ => None }).filter(|head| !head.1.trim().is_empty()).collect();
         let wanted: BTreeSet<usize> = places.values().copied().chain(heads.iter().map(|head| head.2)).collect();
-        // How many pages there are is said on the first one only when all were made once before.
-        let pages = if set.ends.counts { let mut pager = Pager::new(&set); let mut count = 0; while pager.next(&set, &mut fonts).is_some() { count += 1; } Some(count) } else { None };
+        // How many pages there are is said on the first one only when all were made once before, and so is on which of them a heading is.
+        let mut pages = None;
+        if set.ends.counts || set.contents.any() {
+            let (mut pager, mut heads) = (Pager::new(&set), Vec::new());
+            while let Some(page) = pager.next(&set, &mut fonts) { heads.push(page.heads(&set)); }
+            (pages, set.leads) = (Some(heads.len()), leads(&set, heads.iter()));
+        }
         let mut pager = Pager::new(&set);
         let mut page = pager.next(&set, &mut fonts);
         let mut next = pager.next(&set, &mut fonts);

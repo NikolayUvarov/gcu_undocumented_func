@@ -14,7 +14,30 @@ const APART: i32 = 12 * POINT;
 #[derive(Default)]
 pub struct Page { pub number: usize, /** The document has none before those this number counts. */ pub sure: bool, /** How far from the sheet's upper edge the text's room is, and how high that is. */ pub top: i32, pub high: i32, pub pieces: Vec<(i32, Piece)>, pub again: usize, pub notes: Vec<(i32, Piece)>, /** Where the line above the notes is. */ pub line: Option<i32>, /** The head and the foot, each piece with how far it is below the sheet's upper edge. */ pub ends: Vec<(i32, Piece)> }
 
-impl Page { /** Its number in the document, if that is known. */ pub fn known(&self) -> Option<usize> { self.sure.then_some(self.number) } }
+impl Page {
+    /// Its number in the document, if that is known.
+    pub fn known(&self) -> Option<usize> { self.sure.then_some(self.number) }
+    /// The headings that begin on it, by their places among those that lists of contents have.
+    pub fn heads(&self, set: &Setting) -> Vec<usize> {
+        let mut all = Vec::new();
+        if set.contents.any() { for (_, piece) in &self.pieces[self.again..] { headed(set, piece, &mut all); } }
+        all
+    }
+}
+fn headed(set: &Setting, piece: &Piece, all: &mut Vec<usize>) {
+    match &piece.what {
+        What::Line { text, nth: 0, .. } if text.head.is_none() => all.extend(set.contents.of(text.paragraph)),
+        What::Rows(band) => for piece in band.cells.iter().flat_map(|cell| &cell.pieces) { headed(set, piece, all); },
+        _ => {}
+    }
+}
+
+/// The page each heading begins on, of the lists that pages have, one page after another.
+pub fn leads<'p>(set: &Setting, pages: impl Iterator<Item = &'p Vec<usize>>) -> Rc<[usize]> {
+    let mut all = alloc::vec![0; set.contents.heads.len()];
+    for (page, heads) in pages.enumerate() { for &head in heads { if all[head] == 0 { all[head] = page + 1; } } }
+    all.into()
+}
 
 #[derive(Clone)]
 pub struct Pager { flow: Flow, /** What was made and is not on a page yet. */ held: VecDeque<Piece>, /** What is left of notes the page before had no room for. */ owed: VecDeque<Piece>, /** The notes that are at the foot of a page already, in their order. */ told: Vec<Id>, known: BTreeSet<Id>, number: usize, /** It began with the document. */ sure: bool }

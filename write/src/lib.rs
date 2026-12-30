@@ -15,6 +15,7 @@ pub mod checking;
 pub mod clip;
 pub mod comments;
 pub mod containers;
+pub mod contents;
 pub mod desk;
 pub mod doc;
 pub mod docx;
