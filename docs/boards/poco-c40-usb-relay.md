@@ -304,3 +304,41 @@ exec reboot and health commands. The gateway acknowledges before
 asking init after a delay. [The preserved boot log](poco-c40-recovery.md#boot-203-in-the-reader)
 later showed that `init` refused the delayed request. Check the actual
 boot, active slot, volume and journal before retrying delivery.
+
+### A152 without a USB data connection, 2026-12-30
+
+After the [card repair](poco-c40-recovery.md#a152-handset-reboot-2026-12-30)
+the same owner policy admitted the native reboot twice. The receipts
+name both boot IDs. All times in this section are Tashkent local time.
+Boot 204 advanced to 205, then 205 advanced to 206. A USB power cable
+alone does not establish a data link. The host saw no paired ACM
+device and the guest used card 2.
+
+The 98,110-byte log of boot 205 covered the first 12 complete radio
+minutes. Sum the four columns in each W8 LENGTH row by minute, using
+the Ethernet frame length from `wcn_wifi/src/station_service.rs` and
+the inclusive bounds in `station_events.rs`. Each minute 0 through
+11 occurs once. The counts are transmissions, including retries.
+
+| Frame bytes | ACK | No ACK |
+| --- | ---: | ---: |
+| 0 to 128 | 484 | 75 |
+| 129 to 512 | 323 | 40 |
+| 513 to 1200 | 274 | 76 |
+| Over 1200 | 229 | 51 |
+
+Card 2 reported 211 TCP repeats in those minutes. The capture includes
+14 Effector receive deadlines and two ACK transport failures. It
+cannot locate every delay or establish a suitable MTU. A later log
+request started at 23:26:08 and expired at 23:28:08. The smaller
+health check completed with exit 0 at 23:29:22. No new release was
+submitted during that failed preflight.
+
+The native reboot requested at 23:29:27 completed at 23:30:49.
+The local receipt SHA-256 was
+`22104cd5adabe8968f01a8e7a13784d9b819b433b32448d936ef148f07bb0dde`.
+Boot 206 returned a 35,147-byte log with clean FAT copies at 0.351 s
+and confirmed A152 at 6.059 s. Log SHA-256
+`4a1d0551743dca144b03846070bcf7f04682be265875a213080a2ab9da814a69`.
+The first minute had 88 acknowledged frames and five missing ACKs.
+Do not infer a lasting radio fix from this shorter capture.
