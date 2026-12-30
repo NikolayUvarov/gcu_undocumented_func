@@ -1,6 +1,6 @@
 # 000-KRN-0455 — A gate started again reads the operations it ran, and a lane without its tree gives its groups back
 
-**Type:** tooling (`scripts/land.py`) · **Owner:** `KRN` · **Priority:** P2 · **Status:** in progress (2026-12-26) · **Blocked by:** — · **Roadmap:** the landing queue (AGENTS.md, section 4) · **Constitution:** MC-12.1, MC-12.2
+**Type:** tooling (`scripts/land.py`) · **Owner:** `KRN` · **Priority:** P2 · **Status:** waits for the round of 2026-12-27 · **Blocked by:** — · **Roadmap:** the landing queue (AGENTS.md, section 4) · **Constitution:** MC-12.1, MC-12.2
 
 **Found in:** round 261's second gate, `r261b` (2026-12-26, candidate 57ff620b6262)
 
@@ -15,15 +15,15 @@ Round 261 was finished by a wrapper that read the 74 operations by their IDs and
 
 ## Plan
 
-1. `Effector.run`: when the call that sends an operation is refused with an HTTP 5xx, look for one on that machine with the same `idempotency_key` and the same command. Follow it by its ID when there is one, else the refusal stands.
-2. `Gate.pool_lane_work`: a lane that gets no tree gives the groups in its record back to the queue, as a lane that is off does since [000-KRN-0418](000-KRN-0418-a-gate-started-again-gives-back-an-off-lanes-groups.md).
+1. `Effector.run` looks for the operation on that machine, by the same `idempotency_key` and the same command, before it sends one and again when the sending is refused. One that is there is followed by its ID, and the log says so. Without it the refusal stands.
+2. `Gate.pool_lane_work`: a lane that gets no tree gives the groups in its record back to the queue, as a lane that is off does since [000-KRN-0418](000-KRN-0418-a-gate-started-again-gives-back-an-off-lanes-groups.md). No lane leaves the pool while such a lane still waits for its tree.
 3. `docs/effector.md`, rule 6, says what to do when a repeat is refused.
 
 ## Acceptance criteria
 
-- [ ] `tests/land_test.py`: a refused repeat is read by its ID; an operation with the same key and another command is not taken for it; a refusal without such an operation stays an error.
-- [ ] `tests/land_test.py`: the groups of a lane without its tree run on the other lanes in the pool.
-- [ ] A gate started again after its repeats are refused ends without running a finished group again (its log).
+- [x] `tests/land_test.py`: a refused repeat is read by its ID; an operation with the same key and another command is not taken for it; a refusal without such an operation stays an error.
+- [x] `tests/land_test.py`: the groups of a lane without its tree run on the other lanes in the pool. With `land.py` of before, the test stops at the refused repeat.
+- [x] A gate started again after its repeats are refused ends without running a finished group again: `r261b` started once more with this `land.py` (2026-12-26, 09:12 UTC) followed its 74 operations, sent none, and gave the same 69 results in 2.5 minutes.
 
 ## Related
 
