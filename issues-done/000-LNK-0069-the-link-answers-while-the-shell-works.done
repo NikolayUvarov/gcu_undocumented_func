@@ -1,12 +1,12 @@
-# 000-LNK-0069 — `link` serves the cable while the shell runs a line, and lost output is said
+# 000-LNK-0069 — `link` serves the cable while the shell runs a line, and lost output is said — done
 
-**Type:** `link`, effector485, `mindlink`, libmind, tests · **Owner:** `LNK` · **Priority:** P2 · **Status:** in progress (2026-12-30) · **Blocked by:** — (libmind's part is [000-KRN-0467](../issues-done/000-KRN-0467-a-call-limit-of-each-threads-own.done), KRN's leave of 2026-12-30) · **Roadmap:** H / 205, 801 · **Constitution:** MC-6.1, MC-12.1, MC-12.3
+**Type:** `link`, effector485, `mindlink`, libmind, tests · **Owner:** `LNK` · **Priority:** P2 · **Status:** done (2026-12-31) · **Blocked by:** — (libmind's part is [000-KRN-0467](000-KRN-0467-a-call-limit-of-each-threads-own.done), KRN's leave of 2026-12-30) · **Roadmap:** H / 205, 801 · **Constitution:** MC-6.1, MC-12.1, MC-12.3
 
-**Found by:** LNK, reading `link` for [000-LNK-0067](000-LNK-0067-a-program-over-the-cable-gets-its-parser.md), for [801](801-the-bench-stays-manageable.md)
+**Found by:** LNK, reading `link` for [000-LNK-0067](../issues/000-LNK-0067-a-program-over-the-cable-gets-its-parser.md), for [801](../issues/801-the-bench-stays-manageable.md)
 
 ## Problem
 
-1. `link` asks the shell to run a line from the cable in the loop that serves the cable, with a limit of 60 s. Until the shell answers, the machine answers nothing: no output of a running program, no file, no `reboot`. If the shell hangs, the one way left to a machine without a network is dead for a minute at every line. [000-LNK-0066](../issues-done/000-LNK-0066-a-machine-whose-shell-is-busy-is-not-lost.done) taught effector485 to wait that out; the machine stayed silent.
+1. `link` asks the shell to run a line from the cable in the loop that serves the cable, with a limit of 60 s. Until the shell answers, the machine answers nothing: no output of a running program, no file, no `reboot`. If the shell hangs, the one way left to a machine without a network is dead for a minute at every line. [000-LNK-0066](000-LNK-0066-a-machine-whose-shell-is-busy-is-not-lost.done) taught effector485 to wait that out; the machine stayed silent.
 2. Programs started over the cable print to `link`. What `link` does not take within half a second the program drops, and nothing said so: a cut output looked whole. The `link` suite failed that way on a loaded machine (000-LNK-0067, evidence).
 
 ## Plan
@@ -24,7 +24,7 @@
 - [x] A host test shows each thread's own limit and answer, and fails with the limit shared (`tests/idl_host.rs`).
 - [x] A host test shows the mark in the place of the lost output, once, and at the end (`tests/console_host.rs`).
 - [x] effector485's test with a stand-in board that answers while its shell works: a read is done meanwhile; a program and a second line wait and run in their order. The test with a silent board passes as before (`tools/mindlink/tests/effector485.rs`).
-- [ ] A real machine over effector485.
+- [x] A real machine over effector485 (the MacBook Pro, 2026-12-30, 21:38 UTC).
 
 ## Not covered
 
@@ -33,4 +33,10 @@
 
 ## Related
 
-[000-LNK-0066](../issues-done/000-LNK-0066-a-machine-whose-shell-is-busy-is-not-lost.done), [000-LNK-0067](000-LNK-0067-a-program-over-the-cable-gets-its-parser.md), 650-KRN-0355 (threads), 801-NET-0085 (`replied_by`).
+[000-LNK-0066](000-LNK-0066-a-machine-whose-shell-is-busy-is-not-lost.done), [000-LNK-0067](../issues/000-LNK-0067-a-program-over-the-cable-gets-its-parser.md), 650-KRN-0355 (threads), 801-NET-0085 (`replied_by`).
+
+## Resolution
+
+`link` asks the shell on a thread of its own, libmind keeps a call's limit and answerer for each thread and says where output was lost, and effector485 asks only reads of a machine whose shell runs a line.
+
+On the MacBook Pro over effector485, 2026-12-30, 21:38 UTC, a bench release of `main` with this change: a `ping` of 24 requests held the shell for 24 s. Meanwhile `stat`, `list` and `log` were each answered within a second. A program and a second shell line, sent during it, waited and then ran in their order. The first line's output came whole, 24 answers of 24. No output was lost in that run, so the mark for lost output is shown by its host test only.

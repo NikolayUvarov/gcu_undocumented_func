@@ -19,13 +19,14 @@ The development PC (LEG9, Windows) restarted on 2026-12-30 at 21:03:39 UTC, in t
 ## Acceptance criteria
 
 - [x] A host test: files of zeros, cut short, of another shape, not UTF-8 and empty are set aside, the daemon's state starts empty and works, and the next start reads what it wrote.
-- [ ] The Windows daemon starts with the damaged file of 2026-12-30 in place, and the machine on the cable answers.
+- [x] The Windows daemon starts with the damaged file of 2026-12-30 in place, and the machine on the cable answers. (2026-12-30, 21:43 UTC, below.)
 
 Evidence for the tool on this PC only (MC-12.1). That the flush is enough on a power cut follows from what Windows promises for it, and is not shown by a cut made on purpose (MC-12.3).
 
 ## Progress
 
 - **2026-12-31, made** (`tools/mindlink/src/bin/effector485/ops.rs`: `write_whole`, `read_kept`). The tool's tests pass (48).
+- **2026-12-30, 21:43 UTC, on LEG9 with the file of zeros put back in place** (3,794,039 bytes). The daemon started and said: `operations.json: damaged (JSON: a value expected at byte 0); kept as …operations.damaged-1798667008. The queue and the results start empty: an idempotency key used before is new again`. The MacBook Pro on the cable answered a `list` through it 34 s later. Then the last good history was put back, and the daemon read its 165 operations.
 
 ## Related
 
