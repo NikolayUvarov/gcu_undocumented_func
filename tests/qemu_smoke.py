@@ -18543,6 +18543,7 @@ def mast_check(args, disk):
     `fav`, `bookmark`, `follow`, `notifications`, `search`, `media-get` SHA-256, live SSE `stream`, and full-screen
     `mind::tui` in `wm` (folded CW unfolded on Enter, thread context, fav/boost/media save, live SSE update, compose with
     live `<N>/<max_characters>` counter + `Ctrl+S` single-submit lock)."""
+    import urllib.error
     import urllib.request
 
     work = Path(tempfile.mkdtemp(prefix="mind-mast-"))
@@ -18615,6 +18616,22 @@ def mast_check(args, disk):
             f"https://127.0.0.1:{https_port}/__test/authorize?{q}", context=host_ssl, timeout=10
         ) as resp:
             return json.loads(resp.read().decode("utf-8"))["code"]
+
+    def host_wait_sse_listener(min_count: int = 1, timeout: float = 30.0) -> dict:
+        q = urllib.parse.urlencode({"min_count": str(min_count), "timeout": f"{timeout:.3f}"})
+        try:
+            with urllib.request.urlopen(
+                f"https://127.0.0.1:{https_port}/__test/wait_sse_listener?{q}",
+                context=host_ssl,
+                timeout=timeout + 10.0,
+            ) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as err:
+            body = err.read().decode("utf-8", errors="replace")
+            raise AssertionError(
+                f"mastodon_stub did not observe {min_count} registered /api/v1/streaming SSE listener(s) "
+                f"within {timeout:.1f}s (HTTP {err.code}: {body})"
+            ) from err
 
     def host_inject_sse(text: str):
         req = urllib.request.Request(
@@ -18747,11 +18764,26 @@ def mast_check(args, disk):
 
         require(vm.command("mast delete 1005", timeout=60), "mast: deleted [1005]")
 
-        # 8. Live SSE `/api/v1/streaming` in CLI (`mast stream`).
-        timer = threading.Timer(1.5, lambda: host_inject_sse("LIVE_CLI_STREAM_POST"))
-        timer.start()
+        # 8. Live SSE `/api/v1/streaming` in CLI (`mast stream`): wait until the stub confirms the SSE listener is
+        #    registered before publishing the live event (254-COM-0018).
+        sse_pub_err = []
+
+        def publish_when_listening():
+            try:
+                host_wait_sse_listener(min_count=1, timeout=30.0)
+                host_inject_sse("LIVE_CLI_STREAM_POST")
+            except BaseException as exc:
+                sse_pub_err.append(exc)
+
+        pub_thread = threading.Thread(target=publish_when_listening, daemon=True)
+        pub_thread.start()
         stream_out = vm.command("mast stream user --max-events 1 --timeout 25", timeout=60)
-        timer.join(timeout=5)
+        pub_thread.join(timeout=35)
+        assert not pub_thread.is_alive(), "SSE publisher thread did not finish after mast stream completed"
+        if sse_pub_err:
+            raise AssertionError(
+                f"SSE listener wait/publish failed during mast stream: {sse_pub_err[0]}\n{stream_out}"
+            ) from sse_pub_err[0]
         require_all(stream_out, "EVENT update", "LIVE_CLI_STREAM_POST")
 
         # 9. Invoking TUI without `wm` detects STATE_HIDDEN and exits 2 cleanly.
