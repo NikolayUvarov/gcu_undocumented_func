@@ -66,6 +66,8 @@ pub fn codec(write: &[u8], read: usize) -> bool { matches!((write.len(), read), 
 
 // The codec's rail on the AXP8191, for init alone (205-KRN-0399): the switches and BLDO4's voltage read, and one write, the
 // switches as Linux runs the board (0xBE, BLDO4 on with the rails that were on). No other value, so no rail goes off by it.
+// The service does not know the switches' state: init alone holds this badge, and checks it first (a733_rails::codec_rail).
+// Whoever adds a second writer of 0x21 has to change this, or that writer's rail goes off here.
 pub const BADGE_ES8389_RAIL: u16 = 6;
 pub const ES8389_RAIL_REGISTERS: [u8; 2] = [0x21, 0x2D];
 pub const ES8389_RAIL_ON: [u8; 2] = [0x21, 0xBE];

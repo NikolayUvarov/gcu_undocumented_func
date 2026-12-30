@@ -146,6 +146,19 @@ louder than -72 dB left the codec, and only levels were logged. Ring logs, priva
 
 These are checks of the digital path (MC-12.2). Not checked: the sound at the jack, the analogue input's gain, 44.1 kHz.
 
+## No codec: what the log says
+
+The machine runs without its analogue output, and a USB sound device still works. In the order of the start:
+
+| Line | Meaning |
+|---|---|
+| `[INIT] A733 AUDIO BINDING REFUSED: <what>` | the device tree is not the one known (`common/a733_audio.rs`) |
+| `[INIT] A733 CODEC'S RAIL LEFT ALONE: AXP8191 SWITCHES 0x.., BLDO4 0x.. ARE NOT AS KNOWN` | the firmware leaves the PMIC otherwise than 0xBC (or 0xBE) at 1.8 V (0x0D), as after an update of the board's boot chain. Read both bytes under Linux too, then change `SWITCHES_BOOT` and `SWITCHES_CODEC` in `common/a733_rails.rs` and `ES8389_RAIL_ON` in `common/sunxi_i2c_clients.rs` together |
+| `[INIT] A733 CODEC'S RAIL: AXP8191 [..] FAILED` | the PMIC's bus did not answer |
+| `[INIT] audio_gw: THE A733'S AUDIO CLOCKS AND PINS NOT OPENED (..)` | a clock or pin did not hold what was written, or the PLL did not lock |
+| `[AUDIO] ES8389: NO ANSWER THROUGH ITS I2C BUS (..AddressNack..)` | the codec has no supply |
+| `[AUDIO] ES8389: ITS ANALOGUE PART DOES NOT START (STATE 0x..)` | no MCLK |
+
 ## Open
 
 - Which jack the codec's outputs reach, how loud 0 dB is there, and clicks at a start or a stop: needs a person listening.
