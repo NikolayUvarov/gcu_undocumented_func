@@ -1,6 +1,6 @@
 # 100004-KRN-0366 — The Allwinner boards' I2C buses in init: `sunxi_i2c` bound on the Zero 3's R_I2C and the H5's TWI0, and `axp_pmic` as its read-only client
 
-**Type:** `init`, the loader's handoff · **Owner:** `KRN`; MOB may make it on its own branch under this number (delegated 2026-12-13) · **Priority:** P2 · **Status:** in progress (2026-12-13: made by MOB on `claude/100004-MOB-0006-sunxi-i2c`, host tests) · **Blocked by:** the bus service and its interface (100004-MOB-0006, `sunxi_i2c` and `idl/i2c.wit` 1.0); the PMIC client (100004-MOB-0007) · **Roadmap:** H / [100004](100004-two-allwinner-boards-before-the-phone.md) · **Constitution:** MC-1.5, MC-2.3, MC-3.1, MC-12.1, MC-12.3, MC-12.4
+**Type:** `init`, the loader's handoff · **Owner:** `KRN`; MOB may make it on its own branch under this number (delegated 2026-12-13) · **Priority:** P2 · **Status:** in progress (made by MOB; in `main` since 2026-12-13; the boards' runs left) · **Blocked by:** the bus service and its interface (100004-MOB-0006, `sunxi_i2c` and `idl/i2c.wit` 1.0); the PMIC client (100004-MOB-0007) · **Roadmap:** H / [100004](100004-two-allwinner-boards-before-the-phone.md) · **Constitution:** MC-1.5, MC-2.3, MC-3.1, MC-12.1, MC-12.3, MC-12.4
 
 ## Problem
 
