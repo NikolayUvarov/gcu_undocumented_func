@@ -56,7 +56,8 @@ import link_update  # noqa: E402
 sys.path.insert(0, str(ROOT / "scripts" / "voice_dictate"))
 from fbank_reference import signal as fbank_signal  # noqa: E402
 FBANK_SIGNAL = fbank_signal()  # the integer test signal of tests/fbank_reference.txt (250)
-ANSI = re.compile(r"\x1b\[[0-9;?=]*[A-Za-z]")
+# What is not the guest's text: terminal sequences, and the line QEMU's own audio prints into it after a stall of the host.
+ANSI = re.compile(r"\x1b\[[0-9;?=]*[A-Za-z]|Resetting rate control \(\d+ frames\)\r?\n")
 # 000-KRN-0214: a wait of at least this many seconds that runs out records the CPUs' state, at most twice a VM.
 STUCK_AFTER, STUCK_RECORDS = 5, 2
 STUCK_AGAIN = 1  # s between the record's two readings of the tasks and the drives (000-KRN-0234)
@@ -24619,7 +24620,8 @@ def usbaudio_suite(args):
             stopped = re.search(r"\[AUDIO\] USB PLAYBACK STOPPED: INTERFACE \d+; (\d+) PACKETS SENT, (\d+) OF THEM SILENCE", log)
             assert stopped and int(stopped[1]) > 500, log
             # Its close (000-DRV-0081): SET_INTERFACE 0 before the endpoint is dropped, and no error from it on the stream's last line.
-            usb = vm.service_logs("usb_host", "STREAMS CLOSED")
+            vm.service_logs("usb_host", "STREAMS CLOSED")
+            usb = vm.command("dmesg -s usb_host", raw=True)  # the whole log: a loaded host's lines on a dry ring push the first ones out of `logs`
             require(usb, f"ENDPOINT {attached[4]} STREAMS OUT")
             closed = re.search(rf"INTERFACE {attached[3]} SETTING 0: STREAMS CLOSED, THE DEVICE TOLD FIRST: SET_INTERFACE DONE IN ([\d.]+) MS, ENDPOINTS DROPPED IN ([\d.]+) MS", usb)
             assert closed, usb

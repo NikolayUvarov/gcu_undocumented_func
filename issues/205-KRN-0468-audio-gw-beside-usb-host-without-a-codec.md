@@ -1,6 +1,6 @@
 # 205-KRN-0468 — `audio_gw` beside `usb_host` on an aarch64 machine without a codec
 
-**Type:** init · **Owner:** `KRN` · **Priority:** P2 · **Status:** open (2026-12-30) · **Blocked by:** none · **Roadmap:** H / 205 · **Constitution:** MC-3.3
+**Type:** init · **Owner:** `KRN` · **Priority:** P2 · **Status:** in progress (2026-12-30) · **Blocked by:** none · **Roadmap:** H / 205 · **Constitution:** MC-3.3
 
 ## Problem
 
@@ -19,3 +19,9 @@ DRV's request of 2026-12-30 (`KRN/2026-12-30T1445Z-DRV-audio-gw-without-a-codec-
 ## Related
 
 100004-KRN-0316, 205-KRN-0429, 205-DRV-0170.
+
+## Progress
+
+2026-12-30: made on `claude/205-KRN-0468-audio-gw-beside-usb-host`, on 100004-KRN-0464's branch. `usb_controller()` in `init` says whether the machine has a controller `usb_host` drives, for both services. `audio_gw` gets `usb_host`'s audio client wherever there is one: the endpoint is the service's own, kept while no server runs.
+
+The `usbaudio` suite runs on aarch64 now, in the group "aarch64: programs, shell and four CPUs". In QEMU (aarch64 virt, 4 CPUs, TCG, the same change on `main` at ef0bd8841): QEMU's `usb-audio` attached, a tone of 2.37 s heard by the device, a second device in its place and back, and no output once both were gone. Seen there too: QEMU prints a line of its own into the guest's text after the host stalls; the tests take it out.
