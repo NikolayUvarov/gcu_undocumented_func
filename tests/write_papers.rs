@@ -131,7 +131,7 @@ fn a_refused_margin_is_typed_again() {
 /// A file with some of its parts.
 fn package(parts: &[(&str, &str)]) -> Vec<u8> { let mut archive = Archive::new(None); for (name, text) in parts { archive.file(name, true); archive.write(text.as_bytes()); } archive.finish() }
 /// A `.docx` file with this in its body.
-fn docx(body: &str) -> Vec<u8> {
+pub fn docx(body: &str) -> Vec<u8> {
     package(&[("[Content_Types].xml", "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/></Types>"),
         ("_rels/.rels", "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"word/document.xml\"/></Relationships>"),
         ("word/document.xml", &format!("<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body>{body}</w:body></w:document>"))])
@@ -151,7 +151,7 @@ fn sections_of_a_docx_file_have_papers() {
     let body = [end("one", WIDE), line("two"), end("three", USUAL), line("four"), USUAL.into()].concat();
     let mut s = Screen::new(Document::default());
     opens(&mut s, &docx(&body), "ram:a.docx");
-    let usual = Paper { wide: 2159, high: 2794, margins: [254, 318, 254, 318], ends: crate::paper::ENDS };
+    let usual = Paper { wide: 2159, high: 2794, margins: [254, 318, 254, 318], ends: [127; 2] };
     assert_eq!((s.editor.document.paper, s.editor.document.source.paper), (usual, usual));
     // Nothing changed is nothing changed.
     typed(&mut s, "x");
@@ -170,7 +170,7 @@ fn sections_of_a_docx_file_have_papers() {
     let now = "<w:sectPr><w:pgSz w:w=\"15840\" w:h=\"12240\" w:orient=\"landscape\"/><w:pgMar w:top=\"1701\" w:right=\"1134\" w:bottom=\"1440\" w:left=\"1134\" w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/><w:cols w:space=\"720\"/><w:docGrid w:linePitch=\"360\"/></w:sectPr>";
     assert!(text.contains(WIDE) && text.matches(now).count() == 2, "{text}");
     let again = files::read_named(&bytes, files::Named::of("a.docx")).unwrap().0;
-    assert_eq!(again.paper, Paper { wide: 2794, high: 2159, margins: [300, 200, 254, 200], ends: crate::paper::ENDS });
+    assert_eq!(again.paper, Paper { wide: 2794, high: 2159, margins: [300, 200, 254, 200], ends: [127; 2] });
     // Taken back, the file is as it was.
     while s.editor.undo(false) {}
     assert_eq!(part(&saves(&mut s), "word/document.xml"), part(&docx(&body), "word/document.xml"));
@@ -178,7 +178,7 @@ fn sections_of_a_docx_file_have_papers() {
     // The paper on its side, where most is on that; the others stay.
     let body = [line("a"), line("b"), end("one", WIDE), line("two"), USUAL.into()].concat();
     opens(&mut s, &docx(&body), "ram:a.docx");
-    assert_eq!(s.editor.document.paper, Paper { wide: 2970, high: 2100, margins: [127; 4], ends: crate::paper::ENDS });
+    assert_eq!(s.editor.document.paper, Paper { wide: 2970, high: 2100, margins: [127; 4], ends: [18, 35] });
     turned(&mut s, 1, false, None, None);
     let text = part(&saves(&mut s), "word/document.xml");
     assert!(text.contains(USUAL) && text.contains("<w:type w:val=\"nextPage\"/><w:pgSz w:w=\"11906\" w:h=\"8391\" w:orient=\"landscape\"/><w:pgMar w:top=\"720\" w:right=\"720\"") && text.contains("w:header=\"100\" w:footer=\"200\" w:gutter=\"0\"/><w:cols w:num=\"2\""), "{text}");

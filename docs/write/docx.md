@@ -20,7 +20,7 @@ The rules are those of `.odt` files:
 - **A paragraph that was changed keeps its style and what it says of itself** (`w:pPr`), and its words what they say of themselves
   (`w:rPr`). Only what has to be different is put in, in the order the schema asks for.
 - **All other parts stay as they are:** the styles, with at most the missing ones added and those changed whose look was chosen anew; the lists, with new ones added; pictures,
-  headers and footers, settings, themes.
+  settings, themes. Of the heads and feet of pages a part changes only if something in it was changed.
 - **What `write` does not edit is kept as a thing in the text** and shown as grey words: fields, frames, shapes, charts,
   formulas, controls, breaks of pages and columns within a paragraph, the ends of sections, tables of contents.
 
@@ -87,7 +87,7 @@ The rules are those of `.odt` files:
 - A section that says no size is on Letter, one that says no margins has an inch on all sides, as in LibreOffice. A paper that leaves no
   room for text is not taken: the document is on A4 then.
 - **Another paper** is written into each section that had the old one: only the numbers that are others now, with `w:orient`, and without the
-  printer's number of the old size (`w:code`). Sections with other sheets, columns, headers and footers stay as they are.
+  printer's number of the old size (`w:code`). Sections with other sheets, and columns, stay as they are.
 - A file without a section gets one at its end.
 
 **How the kinds of paragraphs look** (258-APP-0356) is what the styles of the file say, with all they are based on, the file's own
@@ -103,7 +103,7 @@ defaults (`w:docDefaults`) and, below these, Times New Roman at 10 points in sin
   order, and the text keeps its bytes. A font that the file has already for such letters is taken by its name; otherwise it is
   Times New Roman, Arial or Courier New.
 - **Other styles that are used** follow where they had the same as the kind's one: a second style of the text gets the new size if it had the old one.
-  Styles of cells, notes, headers and footers follow in their letters, but keep their room and their indents; those of items keep
+  Styles of cells, notes, heads and feet of pages follow in their letters, but keep their room and their indents; those of items keep
   their indents.
 - **Whether a list is loose** is seen by the room around its paragraphs, which another look changes. The items keep what they say then, and are
   not written anew for it.
@@ -140,7 +140,7 @@ is one of the body here, with the room and the letters of `Address` as its own.
 - **They are counted from the edge of the text** in Word, whatever the indent. Here an item's and a quote's begin where their words do, so they are moved by that much, both ways. One that would then be before the words is not shown.
 - **Written** in the paragraph alone, and only what differs: stops of its own, and `clear` for those of the style that are not to be. A paragraph whose tabs go where they did says nothing new. If there is no tab in it, and none was set here, nothing is written either.
 - **Without `w:defaultTabStop`** tabs go by half an inch (17.15.1.25), 12.7 mm.
-- What a level of numbering says of stops (`w:lvl`) is not looked at, since a list has steps of its own here. A tab to a place on the page (`w:ptab`) is a thing that stays in the file.
+- What a level of numbering says of stops (`w:lvl`) is not looked at, since a list has steps of its own here. A tab to a place on the page (`w:ptab`) is a thing that stays in the file; on the pages of `write` it leads to the left, the middle or the right of the text's room.
 
 **The widths of a table's columns, and where it stands** (258-APP-0359). A file says them in up to four places, and they do not always agree:
 
@@ -155,6 +155,24 @@ is one of the body here, with the room and the letters of `Address` as its own.
   `w:tcW` in its cells, and keeps the rest: its style, borders and colours. If its columns are to be as wide as their words need, the width is `auto`, and the grid is a guess by the
   number of letters, for programs that do not reckon it.
 - What a table's style says of its indent, tables that text flows around (`w:tblpPr`) and those that run from right to left are not looked at.
+
+**Heads and feet of pages** (258-APP-0363) stand in parts of their own (`w:hdr`, `w:ftr`), which each section names with `w:headerReference` and `w:footerReference`:
+
+- **Those of one section are shown on all pages:** of the sections on the document's paper the one whose heads and feet most of the text has. One that it does not name it has from the section before it; the first section's are empty then.
+  Those of even pages count with `w:evenAndOddHeaders` in the settings.
+- **The first page has those of the first section:** its own for the first page with `w:titlePg`, else those it has for all. A first or an even page whose part nobody names has an empty head, and not that of all pages.
+- **What other sections have beside** is told in the line below the page when the file is opened, and stays in the file.
+- **How far they stand from the paper's edges** is `w:header` and `w:footer` of `w:pgMar`.
+- **The page's number and how many there are** are the fields `PAGE` and `NUMPAGES`, in the text too. Numbers that begin elsewhere than at 1, or are written in other digits (`w:pgNumType`), stay so in the
+  file; `write` shows the page's place in plain digits, and says so when it opens the file.
+- **A file has the numbers that are in it.** Where a document of `write`'s own shows the page's number below a page without a foot, a `.docx` file shows none, as in Word. So the pages of a new document lose
+  these numbers when it is saved as `.docx`. "The page's number" in the menu Insert puts one into the foot, and that is in the file.
+- **What is changed goes into its part,** whose other blocks keep their bytes. A new head or foot gets a part, its relation, its entry in `[Content_Types].xml` and a reference in the section that is shown,
+  one of the first page in the first section. Of one that was taken off the part stays with an empty paragraph in it, so its words are gone from the file.
+- **A part that several sections have** is changed for all of them, since it is one.
+- **Comments** have no place there (ECMA-376-1, 11.3.9, does not let a head lead to them), and neither have notes. The list before a save names comments that would be lost.
+- **A number in a frame** (`w:framePr`), as Word puts one into a corner, stands at the side that the frame has, on a line of its own. Text boxes and other frames are things that stay, and are not shown. So are pictures that stand
+  behind the text or are higher than the margin; the line below the page names these.
 
 ## 3. Saving
 

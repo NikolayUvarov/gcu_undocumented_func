@@ -1,12 +1,14 @@
 //! A `.docx` file's text read (258-APP-0342). What a document here has no place for is kept as the file has it, or is told of
 //! the block it stands in: that block stays as it is while nobody changes it.
 use super::fields::{stretch, Fields, Place};
+use super::package::{Stretches, PARTS};
 use super::styles::{inside, Dress, Words};
 use super::{fields, section, spread, Around, Relation, Relations};
 use crate::attributes::{self, Attributes};
 use crate::changes::{hand, Changes};
 use crate::comments::COMMENT;
 use crate::doc::*;
+use crate::ends::ENDS;
 use crate::office::xml::{children, find, first, past};
 use crate::office::{beginning, boxed, ending, narrowed, spaced, without};
 use crate::pictures::Wide;
@@ -30,17 +32,18 @@ const SHORT: usize = 60;
 /// How far apart, in twentieths of a point, words may begin that stand under each other.
 const NEAR: i32 = 30;
 
-/// The document in the parts of a package: its text, its footnotes and its endnotes, one after another.
-pub fn parsed(content: String, parts: &[Range<usize>; 3], around: &Around) -> Result<Document, &'static str> {
+/// The document in the parts of a package: its text, its footnotes and its endnotes, its heads and its feet, one after another.
+pub fn parsed(content: String, parts: &Stretches, around: &Around) -> Result<Document, &'static str> {
     let mut reader = Reader {
         xml: Xml::within(content.as_bytes(), parts[0].start, parts[0].end), text: &content, around, part: 0, end: parts[0].end, damaged: 0, document: Document::default(), within: Vec::new(), rich: Rich::default(),
         fields: fields::find(&content, parts[0].clone()), numbers: around.numbers.clone(), lists: Vec::new(), dresses: BTreeMap::new(), looks: BTreeMap::new(), linked: Vec::new(), notes: Vec::new(), changes: Changes::default(),
-        page: None, code: false, coded: false, sign: None, fragile: Vec::new(), odd: 0, strange: false, spaces: false, waiting: Vec::new(), there: [noted(&content, parts[1].clone()), noted(&content, parts[2].clone())], met: BTreeSet::new(),
+        page: None, code: false, coded: false, sign: None, fragile: Vec::new(), odd: 0, strange: false, floats: 0, spaces: false, waiting: Vec::new(), there: [noted(&content, parts[1].clone()), noted(&content, parts[2].clone())], met: BTreeSet::new(),
         columns: section::columns(&content[parts[0].clone()]),
     };
     reader.whole()?;
     reader.foot(parts)?;
-    let Reader { mut document, odd, dresses, .. } = reader;
+    reader.ends(parts)?;
+    let Reader { mut document, odd, dresses, floats, .. } = reader;
     if document.paragraphs.is_empty() { document.paragraphs.push(Paragraph::default()); }
     // Whether the items of lists stand apart, and their boxes.
     let rooms: BTreeMap<Id, bool> = dresses.values().map(|(id, dress)| (*id, dress.apart)).collect();
@@ -50,14 +53,18 @@ pub fn parsed(content: String, parts: &[Range<usize>; 3], around: &Around) -> Re
         boxed(&mut document.paragraphs, depth);
     }
     let mut beside = Left::new();
-    for _ in around.relations[0].values().filter(|one| matches!(one.kind.as_str(), "header" | "footer")) { leave(&mut beside, "headers and footers of pages"); }
+    if around.others > 0 { beside.push(("heads and feet of pages, which other sections have".into(), around.others)); }
+    if floats > 0 { beside.push(("pictures in heads and feet of pages that are higher than the margin or stand behind the words".into(), floats)); }
+    // Here pages are counted from the first one on.
+    if document.things.contains(&Thing::Count(Count::Page)) { let otherwise = super::ends::numbered(&content[parts[0].clone()]); if otherwise > 0 { beside.push(("other numbers of pages, or other digits for them".into(), otherwise)); } }
     for (names, what) in [(&["<w:rPrChange ", "<w:pPrChange ", "<w:sectPrChange "][..], "changes of how words and paragraphs look, made by hands that are told"), (&["<w:tblPrChange ", "<w:tblGridChange ", "<w:trPrChange ", "<w:tcPrChange ", "<w:cellIns ", "<w:cellDel ", "<w:cellMerge "][..], "changes of tables, made by hands that are told")] { if names.iter().any(|one| content.contains(one)) { leave(&mut beside, what); } }
     let inside = |file: &str| ["<w:ins ", "<w:del ", "<w:moveFrom ", "<w:moveTo "].iter().any(|one| file.contains(one));
     let kept = if inside(&content) { document.things.iter().filter(|thing| matches!(thing, Thing::Kept(kept) if inside(&kept.file))).count() } else { 0 };
     if kept > 0 { beside.push(("changes in contents, pictures and other things that are kept as they are".into(), kept)); }
     if odd > 0 { beside.push(("paragraphs with lines around them or shading".into(), odd)); }
     (document.source.format, document.source.beside, document.source.text) = (Format::Docx, beside, content);
-    document.source.ahead.extend([parts[1].clone(), parts[2].clone()]);
+    document.source.dressed = true;
+    document.source.ahead.extend_from_slice(&parts[1..]);
     Ok(document)
 }
 
@@ -107,6 +114,8 @@ struct Reader<'a> {
     /// Paragraphs with something of their own that has no place here.
     odd: usize,
     strange: bool,
+    /// Pictures in heads and feet that are shown nowhere.
+    floats: usize,
     /// Spaces at the ends of all texts are theirs.
     spaces: bool,
     /// Somewhere in the file words stand in columns.
@@ -147,7 +156,15 @@ impl<'a> Reader<'a> {
             }
         }
         self.document.source.ahead.push(0..self.xml.at());
-        // The elements around blocks, and where what is said of the last section begins.
+        let tail = self.stretch(b"w:body")?;
+        self.document.source.ahead.push(tail..self.end);
+        if self.xml.damaged + self.damaged > 0 { return Err(DAMAGED); }
+        Ok(())
+    }
+
+    // The blocks in an element until its end; where what is said of the last section begins, or where they end.
+    fn stretch(&mut self, name: &[u8]) -> Done<usize> {
+        let begins = self.document.paragraphs.len();
         let (mut open, mut tail): (Vec<&[u8]>, Option<usize>) = (Vec::new(), None);
         // From where on what stood before the next block is of that block.
         let mut ahead: Option<usize> = None;
@@ -161,21 +178,41 @@ impl<'a> Reader<'a> {
                 Event::Start(tag) if matches!(tag.name, b"w:sdt" | b"w:customXml") => { let name = tag.name; if open.len() > DEEP { return Err("the file is nested too deep"); } if self.control(tag)? { open.push(name); } }
                 Event::Start(tag) if comments(tag.name) => {
                     self.code = false;
-                    if self.beside(tag, 0)? { self.longer(self.xml.at()); } else if !self.waiting.is_empty() { ahead = ahead.or(Some(from)); } else if ahead.is_none() { self.block(first, from..self.xml.at(), false); }
+                    if self.beside(tag, begins)? { self.longer(self.xml.at()); } else if !self.waiting.is_empty() { ahead = ahead.or(Some(from)); } else if ahead.is_none() { self.block(first, from..self.xml.at(), false); }
                     continue;
                 }
                 Event::Start(tag) if mark(tag.name) => { self.skip(tag)?; self.code = false; if ahead.is_some() { self.fragile("places between the paragraphs"); continue; } }
                 Event::Start(tag) => self.element(tag, 0)?,
-                Event::End(b"w:body") if open.is_empty() => { if ahead.is_some() { self.stay(0); self.longer(tail.unwrap_or(from)); } break; }
+                Event::End(end) if end == name && open.is_empty() => { if ahead.is_some() && first > begins { self.stay(begins); self.longer(tail.unwrap_or(from)); } break; }
                 Event::End(name) => { self.uncontrol(name, open.pop())?; }
                 _ => continue,
             }
             tail = None;
             self.block(first, ahead.take().unwrap_or(from)..self.xml.at(), waits);
         }
-        self.unpage();
-        let tail = tail.unwrap_or(self.xml.start);
-        self.document.source.ahead.push(tail..self.end);
+        if self.document.paragraphs.len() > begins { self.unpage(); }
+        Ok(tail.unwrap_or(self.xml.start))
+    }
+
+    // The heads and feet that are shown, in their order; one with nothing in it has an empty paragraph.
+    fn ends(&mut self, parts: &Stretches) -> Done {
+        for (nth, end) in ENDS.into_iter().enumerate() {
+            let range = parts[PARTS - 6 + nth].clone();
+            if range.is_empty() && !self.around.blank[nth] { continue; }
+            (self.part, self.end, self.within, self.numbers) = (PARTS - 6 + nth, range.end, alloc::vec![Frame::End(end)], self.around.numbers.clone());
+            (self.page, self.code, self.coded, self.sign) = (None, false, false, None);
+            self.lists.clear();
+            self.waiting.clear();
+            let (first, mut at) = (self.document.paragraphs.len(), self.text.len());
+            if !range.is_empty() {
+                self.fields = fields::find(self.text, range.clone());
+                self.jump(range.start);
+                let (name, empty) = loop { if let Event::Start(tag) = self.next()? { self.spaces = said(&tag, "space") == Some("preserve"); break (tag.name, tag.empty); } };
+                at = self.xml.at();
+                if !empty { self.stretch(name)?; }
+            }
+            if self.document.paragraphs.len() == first { self.document.paragraphs.push(Paragraph { within: self.within.clone(), ..Paragraph::default() }); self.block(first, at..at, false); }
+        }
         if self.xml.damaged + self.damaged > 0 { return Err(DAMAGED); }
         Ok(())
     }
@@ -220,7 +257,7 @@ impl<'a> Reader<'a> {
     }
 
     // The notes that were met, in their order.
-    fn foot(&mut self, parts: &[Range<usize>; 3]) -> Done {
+    fn foot(&mut self, parts: &Stretches) -> Done {
         let notes = core::mem::take(&mut self.notes);
         for part in 1..3 {
             if !notes.iter().any(|note| note.0 == part) { continue; }
@@ -398,7 +435,7 @@ impl<'a> Reader<'a> {
         self.listed(&dress, kind, &mut within);
         let mut page = self.page.take().is_some() || dress.page;
         if self.within.is_empty() && !page && ends.is_none() { if let Some(at) = beginning(&self.document, &rich) { (rich, page) = (without(&rich, at), true); } }
-        let align = if matches!(kind, Kind::Code | Kind::Rule) { Align::Own } else { dress.align };
+        let align = if matches!(kind, Kind::Code | Kind::Rule) { Align::Own } else if matches!(self.within.first(), Some(Frame::End(_))) { dress.framed } else { dress.align };
         if kind == Kind::Code {
             if rich.runs.iter().any(|run| !Look { marks: run.look.marks & !CODE, ..run.look }.plain()) { self.fragile("looks and objects in a program's text"); }
             if end != 0 || rich.runs.iter().any(|run| run.look.change != 0) { self.fragile("changes in a program's text, which is shown as if they were accepted"); }
@@ -696,6 +733,12 @@ impl<'a> Reader<'a> {
                 let link = self.address(&owned(&tag, "instr"));
                 return self.words(tag.name, &Pen { link, ..pen.clone() }, deep + 1);
             }
+            b"w:fldSimple" if fields::count(&owned(&tag, "instr")).is_some() => {
+                let count = fields::count(&owned(&tag, "instr")).unwrap_or(Count::Page);
+                let bytes = self.skip(tag)?;
+                self.count(count, &self.text[bytes], "", pen);
+                return Ok(());
+            }
             b"w:proofErr" => { self.skip(tag)?; return Ok(()); }
             name if comments(name) && !self.around.comments.contains(&owned(&tag, "id")) => { self.skip(tag)?; return Ok(()); }
             // It stands in no run, where Word would not put it.
@@ -832,7 +875,11 @@ impl<'a> Reader<'a> {
                 b"w:drawing" | b"w:pict" | b"w:object" | b"mc:AlternateContent" => {
                     let bytes = self.skip(tag)?;
                     let raw = &self.text[bytes];
-                    if let Some(image) = image(raw, &self.around.relations[self.part]) {
+                    // One beside the words of a head has no place here if it would not leave the text its room.
+                    let floating = self.part > 2 && floats(raw, self.around.room[(self.part - (PARTS - 6)) % 2]);
+                    let image = image(raw, &self.around.relations[self.part]);
+                    self.floats += usize::from(floating && image.is_some());
+                    if let Some(image) = image.filter(|_| !floating) {
                         let object = self.document.thing(image);
                         self.document.originals.insert(object, raw.into());
                         self.push(OBJECT.encode_utf8(&mut [0; 4]), Look { object, ..look });
@@ -881,6 +928,11 @@ impl<'a> Reader<'a> {
             }
             // What it gives is shown as it stands there.
             (Some(gives), _) if field.given() && (field.rich || !field.whole()) => { let file = stretch(self.text, &begins, &gives); self.object("field", String::new(), &file, Stands::Mark, pen); Ok(Some(gives)) }
+            (gives, Some(ends)) if field.whole() && fields::count(&field.says).is_some() => {
+                let count = fields::count(&field.says).unwrap_or(Count::Page);
+                self.count(count, gives.map_or("", |gives| &self.text[gives.at.end..ends.at.start]), &self.text[begins.face.clone()], pen);
+                Ok(Some(ends))
+            }
             (gives, Some(ends)) if field.whole() => {
                 let file = stretch(self.text, &begins, &ends);
                 let words = gives.map_or(String::new(), |gives| { let given = &self.text[gives.at.end..ends.at.start]; if self.document.gone(pen.change) { plain(&undeleted(given), usize::MAX) } else { plain(given, usize::MAX) } });
@@ -890,6 +942,14 @@ impl<'a> Reader<'a> {
             }
             _ => { let file = raw(self); self.kept("field", String::new(), file, Stands::Mark, look); Ok(None) }
         }
+    }
+
+    // The number of the page, or how many there are: it looks as what the field gives does, or as the field does.
+    fn count(&mut self, count: Count, given: &'a str, own: &str, pen: &Pen) {
+        let face = find(given, "w:r").map(|run| find(&given[run.whole.clone()], "w:rPr").map_or("", |face| &given[run.whole.start..][face.inside]));
+        let (look, _) = self.looked(face.unwrap_or(own), pen);
+        let object = self.document.thing(Thing::Count(count));
+        self.push(OBJECT.encode_utf8(&mut [0; 4]), Look { object, ..look });
     }
 
     // The sign of a note.
@@ -966,6 +1026,16 @@ pub fn image(raw: &str, relations: &Relations) -> Option<Thing> {
 pub fn stated(raw: &str) -> Option<Wide> {
     let extent = find(raw, "wp:extent").and_then(|found| said(&first(&raw[found.tag])?, "cx")?.parse::<u64>().ok()).map(|cx| cx as f32 / EMUS);
     extent.or_else(|| Some(sides(&styled(raw)?.1).0)).filter(|wide| *wide > 0.0).map(Wide::Of)
+}
+/// Whether something drawn stands beside the words, behind them or higher than so many inches.
+fn floats(raw: &str, room: f32) -> bool {
+    if let Some(anchor) = find(raw, "wp:anchor").and_then(|found| first(&raw[found.tag])) {
+        let high = find(raw, "wp:extent").and_then(|found| said(&first(&raw[found.tag])?, "cy")?.parse::<u64>().ok()).map_or(0.0, |cy| cy as f32 / EMUS);
+        return matches!(said(&anchor, "behindDoc"), Some("1" | "true")) || high > room;
+    }
+    let Some((_, style)) = styled(raw) else { return false };
+    let says = |name: &str| style.split(';').filter_map(|one| one.split_once(':')).find(|(other, _)| other.trim() == name).map(|(_, value)| value.trim());
+    says("position") == Some("absolute") && (says("z-index").is_some_and(|depth| depth.starts_with('-')) || sides(&style).1 > room)
 }
 /// How many of the units of drawings are an inch.
 pub const EMUS: f32 = 914_400.0;

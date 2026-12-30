@@ -94,6 +94,8 @@ mod office;
 mod packed;
 #[path = "write_random.rs"]
 mod random;
+#[path = "write_docx_ends.rs"]
+mod ended;
 #[path = "../write/src/settled.rs"]
 mod settled;
 #[path = "../write/src/tables.rs"]
@@ -143,7 +145,7 @@ fn a_file_of_libreoffice_is_read() {
     let document = opened(&std::fs::read(SAMPLE).unwrap()).unwrap();
     let kept = |what: &str, words: &str| document.things.iter().any(|thing| matches!(thing, Thing::Kept(kept) if kept.what == what && kept.words == words));
     assert!(kept("place", "") && kept("frame", "In a frame") && kept("section", "") && kept("field", "1/2/26"));
-    assert_eq!(document.source.beside, [("headers and footers of pages".to_string(), 1)]);
+    assert_eq!(document.source.beside, []);
     assert!(document.source.fragile.is_empty());
     assert_eq!(talks(&document), ["\"\u{fffc}\" [A 2026-01-02T03:04:05 \"Is it?\"]"]);
     let plain = bare(document.loosened(false));
@@ -165,8 +167,9 @@ fn a_file_of_libreoffice_is_read() {
         "Heading(1) Left left=0mm first=0mm page true [] \"The second part\"",
         "Body Left above=0pt below=14.15pt left=5.1mm right=10mm first=0mm page false [quote 7] \"Said by somebody.\"",
         "Code Own page false [] \"fn main() {\\n    x;\\n}\"",
-        "Body Left above=0pt below=7pt line=115% page false [] \"The end, on page 2.\"",
+        "Body Left above=0pt below=7pt line=115% page false [] \"The end, on page \" | \"\u{fffc}\" Count(Page) | \".\"",
         "Body Left page false [note 10] \"What it says.\"",
+        "Body Left line=100% tabs=85mm:center,170mm:right page false [page-head] \"The head of the page\"",
     ].map(String::from));
     assert_eq!(said(&plain, 2), "Body Left above=0pt below=7pt line=115% page false [] \"Words, \" | \"bold ones\" 1 | \", \" | \"small red ones\" ink [192, 0, 0] | \" and \" | \"a link\" Link { to: \"https://example.org/a\", title: \"\" } | \", a note\" | \"\u{fffc}\" Note(\"1\") | \", \" | \"words put in later\" +A | \" and a field: 1/2/26.\"");
 }
@@ -346,7 +349,7 @@ fn changes_are_read_and_written() {
     assert_eq!(all(&document), [
         "Body Own page false [] \"One\" | \"two\" +Ann | \"three\" -Bob | \"\\tb\" -Bob 1",
         "Body Own page false [] \"a\" +Ann | \"b\" +Ann -Bob end +Ann -Bob",
-        "Body Own page false [] \"far\" -Ann moved | \"near\" +Ann moved | \"\u{fffc}\" - Kept(Kept { what: \"field\", words: \"7\", file: \"<w:r><w:fldChar w:fldCharType=\\\"begin\\\"/></w:r><w:r><w:instrText> PAGE </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\\\"separate\\\"/></w:r><w:r><w:t>7</w:t></w:r><w:r><w:fldChar w:fldCharType=\\\"end\\\"/></w:r>\", stands: Words })",
+        "Body Own page false [] \"far\" -Ann moved | \"near\" +Ann moved | \"\u{fffc}\" - Count(Page)",
         "Body Own page false [] \"end\"",
     ]);
     // Written anew it is the same but for the numbers.
@@ -356,7 +359,7 @@ fn changes_are_read_and_written() {
     for p in &mut other.paragraphs { p.origin = None; p.rich.push("!", Look::default()); }
     let mut anew = same(&other).replace("<w:r><w:t>!</w:t></w:r></w:p>", "</w:p>");
     for nth in 1..12 { anew = anew.replace(&format!("w:id=\"{}\"", 1_000_000 + nth), "w:id=\"N\""); }
-    let mut wanted = body.replace("<w:r><w:rPr><w:b/></w:rPr><w:tab/>", "<w:r><w:rPr><w:b/></w:rPr><w:tab/>").replace("end</w:t></w:r></w:p>", "end!</w:t></w:r></w:p>");
+    let mut wanted = body.replace("<w:r><w:rPr><w:b/></w:rPr><w:tab/>", "<w:r><w:rPr><w:b/></w:rPr><w:tab/>").replace("end</w:t></w:r></w:p>", "end!</w:t></w:r></w:p>").replace("<w:delInstrText> PAGE", "<w:delInstrText xml:space=\"preserve\"> PAGE").replace("<w:delText>7<", "<w:delText>1<");
     for nth in 1..12 { wanted = wanted.replace(&format!("w:id=\"{nth}\""), "w:id=\"N\""); }
     assert_eq!(anew, wanted);
 }
@@ -423,12 +426,12 @@ fn files_of_other_programs() {
         &field("begin"), "<w:r><w:instrText> PAGE </w:instrText></w:r>", &field("separate"), &run("12"), &field("end"), "<w:fldSimple w:instr=\"DATE\">", &run("today"), "</w:fldSimple><w:del w:id=\"5\" w:author=\"A\"><w:r><w:delText>gone</w:delText></w:r></w:del>",
         "<w:r><w:tab/><w:t>a</w:t><w:br/><w:t>b</w:t><w:noBreakHyphen/><w:t>c</w:t></w:r></w:p>"].concat();
     let document = opened(&holding(&body)).unwrap();
-    assert_eq!(all(&document.clone().loosened(false)), ["Body Own page false [] \"Word in a place 12today\" | \"gone\" -A | \"\\ta\\u{2028}b\u{2011}c\""]);
+    assert_eq!(all(&document.clone().loosened(false)), ["Body Own page false [] \"Word in a place \" | \"\u{fffc}\" Count(Page) | \"today\" | \"gone\" -A | \"\\ta\\u{2028}b\u{2011}c\""]);
     let mut other = document;
     other.paragraphs[0].rich.push("!", Look::default());
     other.paragraphs[0].origin = None;
     let new = part(&kept(&other).unwrap(), "word/document.xml");
-    for whole in ["<w:sdt><w:sdtPr/><w:sdtContent>", "<w:smartTag w:element=\"a\">", "<w:instrText> PAGE </w:instrText>", "<w:fldSimple w:instr=\"DATE\">", "<w:delText>gone</w:delText>"] { assert!(new.contains(whole), "{whole}\n{new}"); }
+    for whole in ["<w:sdt><w:sdtPr/><w:sdtContent>", "<w:smartTag w:element=\"a\">", "<w:instrText xml:space=\"preserve\"> PAGE </w:instrText>", "<w:fldSimple w:instr=\"DATE\">", "<w:delText>gone</w:delText>"] { assert!(new.contains(whole), "{whole}\n{new}"); }
     // Cells over others, one that goes further down than its table, and a row that begins later.
     let cell = |more: &str, words: &str| format!("<w:tc><w:tcPr>{more}</w:tcPr><w:p>{}</w:p></w:tc>", run(words));
     let rows = ["<w:tbl><w:tblPr/><w:tblGrid><w:gridCol/><w:gridCol/><w:gridCol/></w:tblGrid><w:tr>", &cell("<w:gridSpan w:val=\"2\"/>", "wide"), &cell("<w:vMerge w:val=\"restart\"/>", "down"), "</w:tr><w:tr>", &cell("", "a"), &cell("", "b"), &cell("<w:vMerge/>", ""), "</w:tr><w:tr><w:trPr><w:gridBefore w:val=\"1\"/></w:trPr>", &cell("", "late"), &cell("<w:vMerge/>", ""), "</w:tr></w:tbl><w:p/>"].concat();
@@ -645,12 +648,12 @@ fn comments_of_dice_come_back() {
     let mut met = 0;
     for seed in 1..=rounds(1200) {
         let mut document = any(seed);
-        // Such a file is not given the heads and feet of pages yet.
-        if let Some(other) = ends::without(&document, &mut Vec::new()) { document = other; }
-        // A comment stays in the text or in the note it begins in.
+        // A comment stays in the text or in the note it begins in, and none is in a head or a foot of pages.
         comments::storied(&mut document, |_| false);
         let written = made(&document);
         let again = docx::read(&written.bytes).unwrap();
+        for p in document.paragraphs.iter_mut().filter(|p| ends::of(p).is_some()) { for run in &mut p.rich.runs { run.look.said = 0; } }
+        for name in package::Files::open(&written.bytes, 1 << 26, "broken").unwrap().archive.entries().map(|entry| entry.name) { if name.starts_with("word/header") || name.starts_with("word/footer") { assert!(!part(&written.bytes, name).contains("comment"), "seed {seed}"); } }
         // Notes without a sign are left out, a second sign becomes a number, and that is told.
         if written.left.iter().any(|(what, _)| what.contains("note")) { continue; }
         // Without the signs of things and spaces, of which not all have a place there.
@@ -668,9 +671,9 @@ fn kept(document: &Document) -> Result<Vec<u8>, String> {
     let fitted = office::fitted(document, Format::Docx);
     let written = docx::write(document, None, NONE).map_err(String::from)?;
     if written.lost.is_some() { let other = docx::read(&written.bytes)?; let wanted = fitted.wanted(); let nth = wanted.differs(&other).unwrap_or(0); let of = |document: &Document| if nth < document.paragraphs.len() { said(document, nth) } else { "none".into() }; return Err(format!("paragraph {nth} of {}/{}\n  WANT {}\n  GOT  {}", wanted.paragraphs.len(), other.paragraphs.len(), of(&wanted), of(&other))); }
-    let names = ["word/document.xml", "word/footnotes.xml", "word/endnotes.xml"];
     let files = package::Files::open(&written.bytes, 1 << 26, "broken").unwrap();
-    let content: String = names.iter().filter_map(|name| files.read(name).ok()?).map(|bytes| String::from_utf8(bytes).unwrap()).collect();
+    let names: Vec<&str> = files.archive.entries().map(|entry| entry.name).filter(|name| name.ends_with(".xml")).collect();
+    let content: String = names.iter().filter_map(|name| files.read(name).ok()?).map(|bytes| String::from_utf8_lossy(&bytes).into_owned()).collect();
     let mut others = 0;
     for &block in &fitted.intact { let bytes = &document.source.text[document.source.blocks[block].bytes.clone()]; if !content.contains(bytes) { others += 1; if std::env::var("MIND_OTHERS").is_ok() { println!("another one: {}", bytes.chars().take(600).collect::<String>()); } } }
     OTHERS.fetch_add(others, std::sync::atomic::Ordering::Relaxed);

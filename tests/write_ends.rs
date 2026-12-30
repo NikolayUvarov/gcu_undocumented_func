@@ -278,3 +278,53 @@ fn they_are_made_in_the_text_view() {
     assert_eq!(s.editor.cursor(), s.editor.start());
     assert_eq!(s.editor.document.paragraphs.iter().filter_map(ends::of).collect::<std::collections::BTreeSet<_>>().len(), 2);
 }
+
+/// A `.docx` file says itself what stands in the margins (258-APP-0363): no number that it has not is seen on its pages, nor on
+/// those of a document that is one from now on.
+#[test]
+fn a_docx_file_shows_what_it_has() {
+    let mut s = ours("", "[^page-head]: Head\n", 1);
+    let counted = |s: &mut Screen| { said(s); count(s); s.desk.as_mut().unwrap().with(&s.editor.document, |desk, set| desk.leaf(1, set).unwrap().page.counted(set)) };
+    assert!(counted(&mut s));
+    let all = count(&mut s);
+    named(&mut s, "ram:b.docx");
+    let bytes = s.bytes().to_vec();
+    s.saved(Ok(1));
+    assert!(said(&mut s).contains("FILE=ram:b.docx") && s.editor.document.source.dressed, "{}", said(&mut s));
+    assert!(!counted(&mut s));
+    // The same when it is opened again, whose foot can be made.
+    opens(&mut s, &bytes, "ram:b.docx");
+    assert_eq!((counted(&mut s), words(&mut s, 1), count(&mut s)), (false, "Head Head".into(), all));
+    menu(&mut s, "Insert", "The page's number");
+    assert_eq!(seen(&mut s, 1), "Head Head; Foot 2");
+    // As a text of its own it has the number again.
+    s.key(letter('u', MOD_CTRL));
+    named(&mut s, "ram:c.md");
+    s.saved(Ok(1));
+    assert!(counted(&mut s));
+}
+
+/// Tabs of Word that lead to the middle and to the right of the room by themselves: the parts of a foot stand there.
+#[test]
+fn a_tab_that_says_where_it_leads() {
+    let tab = |side: &str| format!("<w:r><w:ptab w:relativeTo=\"margin\" w:alignment=\"{side}\" w:leader=\"none\"/></w:r>");
+    let run = |words: &str| format!("<w:r><w:t>{words}</w:t></w:r>");
+    let line = |tabs: [&str; 2]| format!("<w:p>{}{}{}{}{}</w:p>", run("Left"), tab(tabs[0]), run("Mid"), tab(tabs[1]), run("Right"));
+    let body = line(["center", "right"]) + &line(["right", "left"]) + "<w:tbl><w:tr><w:tc>" + &line(["center", "right"]) + "</w:tc><w:tc><w:p/></w:tc></w:tr></w:tbl>";
+    let mut s = pages("a\n");
+    opens(&mut s, &crate::papers::docx(&body), "ram:a.docx");
+    said(&mut s);
+    count(&mut s);
+    let lines: Vec<(String, i32, i32, Vec<(usize, i32)>)> = s.desk.as_mut().unwrap().with(&s.editor.document, |desk, set| desk.leaf(0, set).unwrap().spots.iter().filter_map(|spot| { let (text, nth) = spot.line.as_ref()?; Some((of(spot), text.lines[*nth].x, set.sheet.wide(), text.tabs.iter().map(|tab| (tab.at, tab.wide)).collect())) }).collect());
+    assert_eq!((lines[0].0.as_str(), lines[1].0.as_str()), ("Left\u{2003}Mid\u{2003}Right", "Left\u{2003}Mid"), "{lines:?}");
+    // In the first line the two tabs take all the room that its words leave.
+    let (wide, tabs) = (lines[0].2, &lines[0].3);
+    assert!(tabs.len() == 2 && (tabs[0].1 - tabs[1].1).abs() < wide / 40 && tabs[0].1 + tabs[1].1 > wide / 2 && tabs[0].1 + tabs[1].1 < wide, "{lines:?}");
+    // A table's columns are not made endless by them.
+    assert!(lines.iter().any(|line| line.0.starts_with("Left") && line.3.iter().map(|tab| tab.1).sum::<i32>() < wide / 2), "{lines:?}");
+    // The file keeps them.
+    typed(&mut s, "x");
+    assert!(matches!(press(&mut s, f(4)), Outcome::Save { .. }));
+    let again = files::read_named(&s.bytes().to_vec(), files::Named::of("a.docx")).unwrap().0;
+    assert_eq!(again.things.iter().filter(|thing| matches!(thing, Thing::Kept(kept) if kept.file.starts_with("<w:ptab"))).count(), 6);
+}

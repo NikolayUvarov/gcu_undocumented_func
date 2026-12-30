@@ -1,6 +1,7 @@
 //! The fields of a `.docx` file: each begins in one run and ends in another, which may be of another paragraph. They are found
 //! before the text is read.
 use super::styles::inside;
+use crate::doc::Count;
 use crate::office::xml::past;
 use alloc::collections::BTreeMap;
 use alloc::format;
@@ -27,6 +28,15 @@ impl Field {
     pub fn whole(&self) -> bool { self.beside(&self.ends) && (self.gives.is_none() || self.beside(&self.gives)) }
     pub fn given(&self) -> bool { self.beside(&self.gives) }
     pub fn name(&self) -> &str { self.says.split_whitespace().next().unwrap_or("") }
+}
+
+/// The number a field gives in usual digits: the page's own, or how many there are.
+pub fn count(says: &str) -> Option<Count> {
+    let says = says.replace("\\*", " \\* ").to_ascii_uppercase();
+    let mut words = says.split_whitespace();
+    let count = match words.next()? { "PAGE" => Count::Page, "NUMPAGES" => Count::Pages, _ => return None };
+    let looks: Vec<&str> = words.collect();
+    looks.chunks(2).all(|look| matches!(look, ["\\*", "MERGEFORMAT" | "CHARFORMAT" | "ARABIC"])).then_some(count)
 }
 
 #[derive(Default)]

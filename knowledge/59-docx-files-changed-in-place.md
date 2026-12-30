@@ -32,6 +32,26 @@ In 1973 files that could be read, and in LibreOffice 24.2.7's PDF files of them 
 - **`w:orient` is only what a printer is told.** The width and the height are those of the sheet as it is seen. `w:code`, a printer's number of the size, is wrong once the size is another one.
 - **Checked:** the paper read is the size of LibreOffice's pages in 396 of 399 files, one for each paper and up to three; the other three have sheets of several sizes. Of 1971 files changed to 200 × 260 mm, 1969 have nothing that the schema refuses and did not refuse before; in the other two the order of a section's parts was wrong already. In 271 of 282 of these LibreOffice has such pages alone, in the other 11 those of the sections with another sheet too.
 
+## Heads and feet of pages
+
+In 1986 files, of which 1973 can be read, and in LibreOffice 24.2.7's PDF files of them (2026-12-30, [258-APP-0363](../issues-done/258-APP-0363-heads-and-feet-of-docx-files.done)):
+
+- **443 files name parts for heads or feet.** 978 of these parts are empty and 633 have something in them: Word makes six for a file as soon as one is asked for. 294 files have words there, 174 the page's number.
+- **Fields there:** `PAGE` 236, `NUMPAGES` 28, `STYLEREF` 11, a date 8. They are three `w:fldChar` with the words between them; 18 are `w:fldSimple`.
+- **`w:titlePg` is on in 95 main sections, `w:evenAndOddHeaders` in 41 files.** A file may have parts for the first or for even pages and not say these: then they are not shown (17.10.6, 17.10.1).
+- **A kind that a section does not name is that of the section before it** (17.10.5); in the first section it is empty. So with `w:titlePg` and no part for it the first page has an empty head, and not that of the other pages.
+- **92 files with heads have several sections,** and 47 of them have others in another section than in the one with most of the text.
+- **The section's end stands in its last paragraph** (`w:sectPr` in its `w:pPr`), before that paragraph's words. Code that counts a section's words up to the `w:sectPr` gives those of the last paragraph to the next section. In one file (0668) a
+  text box stands in that paragraph, so the paragraph's end is not the next `</w:p>` either.
+- **Numbers that begin elsewhere** (`w:pgNumType`, 17.6.12): `w:start="0"` in 34 sections, `1` in 59, others in about 7; Roman digits in 4, Hebrew ones in one.
+- **About 45 parts have the number in a frame** (`w:framePr`, 17.3.1.11) at the right, in the middle or at a place of the margin: Word's own way to put a number into a corner. The paragraph after the frame stands beside it there.
+- **`w:ptab`** (17.3.3.23) is in the feet of 16 files and in the head of one, mostly to the right of the margins: a tab that needs no stop and goes along when the paper is changed.
+- **81 pictures** stand in heads and feet of these files, 45 in a line and 36 anchored to a place, some of them as large as the page.
+- **`w:footer="0"`** (0747): LibreOffice puts the foot above the margin below the text, `write` at the paper's edge, as the number says. What Word does was not seen.
+- **Beside LibreOffice,** the first three pages of 79 files with words in these places: of 537 words 346 stand within 6 points of its height and 375 within 12 of its side; 48 files are right as a whole. The others that were looked at have framed
+  numbers, text boxes, tables that text flows around, rows of a fixed height (`w:trHeight`), or a head that runs down the whole side of the page behind the text (0152, numbers of lines). `write` does not show these so.
+- **Checked:** 400 random documents with heads and feet are valid by the schema, their parts as well. One word more in the paragraphs of 1973 files, those of the heads and feet too, was kept without another change but for those that could not be saved before either.
+
 ## Comments
 
 In the files and in LibreOffice 24.2.7 (2026-12-26, [258-APP-0346](../issues-done/258-APP-0346-comments-in-write.done)):
@@ -39,7 +59,7 @@ In the files and in LibreOffice 24.2.7 (2026-12-26, [258-APP-0346](../issues-don
 - **In the files:** 30 of the 1986 have a part with comments, 78 in all. 43 have a range and a sign, 21 the sign alone, 14 stand in the part and nowhere in the text. 24 have no date. One has a table in it, eight files have bold or slanted words in them.
 - **The part has any name:** two files call it something else than `word/comments.xml`. Its relation tells.
 - **Ranges** stand within one paragraph but for one, whose end stands between paragraphs. They overlap in three files. The sign (`w:commentReference`) follows the range's end in 40 of 43.
-- **No file has a comment's mark in a note, a header or a footer.** LibreOffice refuses to open a file with a `w:commentRangeStart` in a footnote at all. So a comment on a note's words goes to the note's sign in the text.
+- **No file has a comment's mark in a note, a header or a footer.** ECMA-376-1 does not let a part of a header or a footer lead to comments (11.3.2, 11.3.6, 11.3.9). LibreOffice refuses to open a file with a `w:commentRangeStart` in a footnote at all. So a comment on a note's words goes to the note's sign in the text.
 - **Answers and settled comments** are in `commentsExtended.xml` (7 files; one has an answer), which names a comment by the `w14:paraId` of its **last** paragraph. Two more parts, `commentsIds.xml` (5 files) and `commentsExtensible.xml` (1 file), go by the same number.
 - **ECMA-376's schema** does not have `w14:paraId`. A part that uses it has to name `w14` in `mc:Ignorable`, as Word's do. Everything else in 200 random files of ours is valid by the schema.
 - **LibreOffice reads** the answers and what is settled, but writes no `w15:paraIdParent`. It takes a comment on a place with answers right only if it has a range with nothing in it. A range from one cell of a table to another may take the comment along with it.

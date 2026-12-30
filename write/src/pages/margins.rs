@@ -75,5 +75,5 @@ impl Page {
         self
     }
     /// Whether its number stands in the margin below without anyone having put it there.
-    pub fn counted(&self, set: &Setting) -> bool { !set.ends.numbers && set.ends.on(self.known(), true).is_none() }
+    pub fn counted(&self, set: &Setting) -> bool { !set.document.source.dressed && !set.ends.numbers && set.ends.on(self.known(), true).is_none() }
 }

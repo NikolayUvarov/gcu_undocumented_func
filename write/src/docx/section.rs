@@ -1,10 +1,8 @@
 //! The paper of a `.docx` file (258-APP-0354): what is said of a section, `<w:sectPr>`, read and changed.
-use crate::doc::*;
 use crate::office::xml::{attributes, children, first, put, text, value};
 use crate::paper::Paper;
 use alloc::format;
 use alloc::string::String;
-use alloc::vec::Vec;
 use mind::package::said;
 use mind::xml::Tag;
 
@@ -29,18 +27,27 @@ pub fn paper(raw: &str) -> Option<Paper> {
     let side = |name: &str| length(&margins, name, 1.0);
     // One below nothing is a margin that a high header does not move the text from. The gutter is beside the left one.
     let end = |name: &str| { let side = side(name); if side < 0.0 { -side } else { side } };
-    Paper::of(length(&size, "w", 8.5), length(&size, "h", 11.0), [end("top"), side("right"), end("bottom"), side("left").max(0.0) + length(&margins, "gutter", 0.0).max(0.0)])
+    let own = Paper::of(length(&size, "w", 8.5), length(&size, "h", 11.0), [end("top"), side("right"), end("bottom"), side("left").max(0.0) + length(&margins, "gutter", 0.0).max(0.0)])?;
+    // How far its heads and feet are from the edges: as is usual, if it is not said.
+    let far = |name: &str, usual: u16| margins.as_ref().and_then(|tag| inches(tag, name)).map_or(usual, |far| ((far.clamp(0.0, 100.0) * 254.0 + 0.5) as u16).min(own.high / 2));
+    Some(Paper { ends: [far("header", own.ends[0]), far("footer", own.ends[1])], ..own })
 }
+/// Whether two sheets are as large and have the same margins.
+pub fn alike(a: &Paper, b: &Paper) -> bool { (a.wide, a.high, a.margins) == (b.wide, b.high, b.margins) }
 
 /// What stands in the section.
 fn inside(section: &str) -> &str {
     match (first(section), section.rfind("</")) { (Some(tag), Some(to)) if !tag.empty => section.find('>').map_or("", |from| section.get(from + 1..to).unwrap_or("")), _ => "" }
 }
 
-/// The section with another paper, if it had the old one; all else in it stays. `raw` may go on after it, or have none.
+/// The section with another paper, if it had the old one, whose heads and feet may be elsewhere; all else in it stays. `raw` may go on after it, or have none.
 pub fn papered(raw: &str, was: &Paper, now: &Paper) -> Option<String> {
     let old = paper(raw);
-    if was == now || old.unwrap_or_default() != *was { return None; }
+    if was == now || !alike(&old.unwrap_or_default(), was) { return None; }
+    // Where they are otherwise than in most of the text they stay.
+    let ends = old.unwrap_or_default().ends;
+    let now = &Paper { ends: core::array::from_fn(|nth| if ends[nth] == was.ends[nth] { now.ends[nth] } else { ends[nth] }), ..*now };
+    if old.as_ref() == Some(now) { return None; }
     let Some((_, section)) = children(raw).into_iter().find(|(name, _)| *name == "w:sectPr") else {
         let at = raw.find("</").unwrap_or(raw.len());
         let own = format!("<w:sectPr>{}</w:sectPr>", said_anew(&[], &[], None, now));
@@ -80,7 +87,7 @@ fn said_anew(size: &[(String, String)], margins: &[(String, String)], old: Optio
         // The gutter is in the left margin now.
         if nth == 3 { put(&mut margins, "w:gutter", "0"); }
     }
-    for name in ["w:header", "w:footer"] { if value(&margins, name).is_none() { put(&mut margins, name, "709"); } }
+    for (nth, name) in ["w:header", "w:footer"].into_iter().enumerate() { if value(&margins, name).is_none() || old.is_none_or(|old| old.ends[nth] != now.ends[nth]) { put(&mut margins, name, &format!("{}", twips(now.ends[nth]))); } }
     format!("<w:pgSz{}/><w:pgMar{}/>", text(&size), text(&margins))
 }
 
@@ -89,18 +96,3 @@ pub fn columns(text: &str) -> bool { text.match_indices("<w:cols").any(|(at, _)|
 
 /// Twentieths of a point.
 pub fn twips(tenths: u16) -> u32 { (u32::from(tenths) * 1440 + 127) / 254 }
-
-/// The paper that most of the text is on; `last`: what is said after the text.
-pub fn most(document: &Document, last: &str) -> Option<Paper> {
-    let mut all: Vec<(Option<Paper>, usize)> = Vec::new();
-    let mut add = |paper: Option<Paper>, count: usize| match all.iter_mut().find(|(other, _)| *other == paper) { Some((_, old)) => *old += count, None => all.push((paper, count)) };
-    let mut count = 0;
-    for paragraph in document.paragraphs.iter().take_while(|p| !matches!(p.within.first(), Some(Frame::Note(_)))) {
-        count += 1 + paragraph.text().chars().count();
-        let Some(Thing::Kept(kept)) = paragraph.rich.runs.last().and_then(|run| document.get(run.look.object)) else { continue };
-        if kept.what == "section" { add(paper(&kept.file), core::mem::take(&mut count)); }
-    }
-    add(paper(last), count.max(1));
-    // Of two that are as long the first.
-    all.into_iter().rev().max_by_key(|(_, count)| *count)?.0
-}

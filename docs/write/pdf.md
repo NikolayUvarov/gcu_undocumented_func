@@ -34,7 +34,7 @@ makes such files and does not open them: `read` does. A PDF file is always a cop
 - **What stands together:** a heading with what follows it, and the first two and the last two lines of a paragraph.
 - **Heads and feet** (258-APP-0362, [pages.md](pages.md), section 1) stand as far from the paper's edges as the document says, and one that is higher than its margin takes room from the text. If one of
   them or the text says how many pages there are, all pages are made once before to count them.
-- **A page's number** is at its foot, if there are two pages or more, in the middle of the margin there, unless the page has a foot of the document's own or one of the heads and
+- **A page's number** is at its foot, if there are two pages or more and the document is not a `.docx` file, which has only the numbers that are in it (258-APP-0363), in the middle of the margin there, unless the page has a foot of the document's own or one of the heads and
   feet says the number. A margin below of less than 18
   points (6.4 mm) has no room for it, and there is none.
 - **What no page has room for** does not run off it: a table's head is left out on a page where the row after it would find no room, and
@@ -62,8 +62,7 @@ the tree of what the parts are.
 
 `write` lists this before it makes the file, and asks (MC-11.5): Save it so, Another name or Cancel.
 
-- What an `.odt` or `.docx` file has and `write` does not edit: frames, charts, formulas, headers and footers, fonts and margins
-  of paragraphs.
+- What an `.odt` or `.docx` file has and `write` does not edit: frames, charts, formulas, and the heads and feet of pages of an `.odt` file.
 - Blocks and tags of HTML that have no look here.
 - Pictures that are not found or are of another kind, such as an interlaced PNG or an SVG. Their words stand in their place.
 - Letters that no font here has: they are a box.

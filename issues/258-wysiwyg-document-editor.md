@@ -85,7 +85,8 @@
 | [258-APP-0360](../issues-done/258-APP-0360-a-ruler-above-the-pages.done) | a ruler for margins, indents and columns, and lines of tables moved by the mouse | done (2026-12-27) |
 | [258-APP-0361](../issues-done/258-APP-0361-tab-stops.done) | tab stops in the files, on the pages and on the ruler | done (2026-12-27) |
 | [258-APP-0362](../issues-done/258-APP-0362-heads-and-feet-of-pages.done) | heads and feet of pages, with the page's number and how many there are | done (2026-12-27) |
-| [258-APP-0363](258-APP-0363-heads-and-feet-of-docx-files.md) | those of `.docx` files, shown and changed | in progress |
+| [258-APP-0363](../issues-done/258-APP-0363-heads-and-feet-of-docx-files.done) | those of `.docx` files, shown and changed | done (2026-12-30) |
+| [258-APP-0364](258-APP-0364-heads-and-feet-of-odt-files.md) | those of `.odt` files, shown and changed | in progress |
 
 ## Acceptance criteria
 

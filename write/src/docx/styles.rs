@@ -40,6 +40,8 @@ pub struct Set {
     pub left: Option<i32>,
     /// A line over or under it alone.
     pub ruled: Option<bool>,
+    /// The side of the page that its frame stands at.
+    pub framed: Option<Align>,
     /// It has something of its own that has no place here.
     pub odd: bool,
 }
@@ -70,14 +72,15 @@ impl Set {
                     set.ruled = Some(matches!(sides[..], ["w:top"] | ["w:bottom"]));
                     set.odd |= !sides.is_empty();
                 }
-                "w:framePr" | "w:shd" | "w:textDirection" => set.odd = true,
+                "w:framePr" => { set.odd = true; set.framed = match said(&tag, "xAlign").unwrap_or("") { "center" => Some(Align::Centre), "right" | "outside" => Some(Align::Right), _ => None }; }
+                "w:shd" | "w:textDirection" => set.odd = true,
                 _ => {}
             }
         }
         (set, style)
     }
     fn or(self, base: Set) -> Set {
-        Set { list: self.list.or(base.list), level: self.level.or(base.level), align: self.align.or(base.align), page: self.page.or(base.page), outline: self.outline.or(base.outline), room: self.room.or(base.room), before: self.before.or(base.before), close: self.close.or(base.close), left: self.left.or(base.left), ruled: self.ruled.or(base.ruled), odd: self.odd }
+        Set { list: self.list.or(base.list), level: self.level.or(base.level), align: self.align.or(base.align), page: self.page.or(base.page), outline: self.outline.or(base.outline), room: self.room.or(base.room), before: self.before.or(base.before), close: self.close.or(base.close), left: self.left.or(base.left), ruled: self.ruled.or(base.ruled), framed: self.framed, odd: self.odd }
     }
 }
 
@@ -135,6 +138,8 @@ pub struct Dress {
     /// It is counted, but as no item: a heading with a number.
     pub counted: bool,
     pub left: i32, pub ruled: bool, pub odd: bool,
+    /// Where its frame puts it, as pages' numbers are often put.
+    pub framed: Align,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -294,7 +299,7 @@ impl Styles {
         Dress {
             kind, quote: style.quote && kind == Kind::Body, align: own.align.unwrap_or_default(), page: own.page == Some(true),
             apart: (own.room.or(set.room).or(self.room[0]).unwrap_or(false) || own.before.or(set.before).or(self.room[1]).unwrap_or(false)) && !own.close.or(set.close).unwrap_or(false),
-            list: place.filter(|_| signed), numbered: signed && level.is_some_and(numbered), counted: place.is_some() && !matches!(kind, Kind::Body | Kind::Code), left, ruled: own.ruled == Some(true), odd: own.odd,
+            list: place.filter(|_| signed), numbered: signed && level.is_some_and(numbered), counted: place.is_some() && !matches!(kind, Kind::Body | Kind::Code), left, ruled: own.ruled == Some(true), odd: own.odd, framed: own.align.or(own.framed).unwrap_or_default(),
         }
     }
 

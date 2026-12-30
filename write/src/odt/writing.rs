@@ -57,7 +57,7 @@ pub fn write(document: &Document, when: Option<((u32, u32, u32), u32)>, load: Lo
     let there: BTreeSet<String> = old.iter().flat_map(|old| old.archive.entries()).map(|entry| entry.name.into()).collect();
     let pictures = Pictures::of(document, Format::Odt, "Pictures/", &there, &|id, from| document.originals.get(&id).is_some_and(|raw| matches!(reading::image(raw, &|name| there.contains(name)), Some(Thing::Image { from: old, .. }) if old == from)), load);
     if !pictures.fits() { return Err(ROOMLESS); }
-    let mut fitted = fitted_beside(document, Format::Odt, &BTreeSet::new(), &pictures.names);
+    let mut fitted = fitted_beside(document, Format::Odt, &BTreeSet::new(), &pictures.names, &|_| {});
     let has = |name: &str| there.contains(name) || pictures.has(name);
     let heads = Heads::new(old.as_ref());
     let sizes = Sizes { put: &pictures, heads: &heads, load, text: document.paper.text(), turned: document.paper.text() != document.source.paper.text() };

@@ -7,9 +7,9 @@ use alloc::vec::Vec;
 use mind::breaking::{cuts, filled, spread, sure, Cut, Measured, Room, Words};
 
 /// A tab among a paragraph's characters: which it is of them, how wide it is on its line, and what fills it; `over`: the words
-/// behind it go farther than the paragraph's own lines.
+/// behind it go farther than the paragraph's own lines; `told`: where it leads if it says so itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Tab { pub at: usize, pub wide: i32, pub lead: Lead, pub over: bool }
+pub struct Tab { pub at: usize, pub wide: i32, pub lead: Lead, pub over: bool, pub told: Option<(Side, Lead)> }
 
 /// A line without an end.
 pub const ENDLESS: i32 = 1 << 29;
@@ -32,8 +32,10 @@ impl Track {
     /// What a tab at `x` is, on a line that ends at `edge`, and where the line ends with it: one that leads to a stop in the
     /// room beside the paragraph lets the words behind it go there. `behind`: how wide they are up to the next tab, `point`:
     /// up to the point of a number; it is no narrower than `least` before words that end at its stop.
-    pub fn leads(&self, x: i32, edge: i32, behind: i32, point: impl FnOnce() -> i32, least: i32) -> (i32, Lead, i32) {
-        let (at, side, lead) = self.stops.iter().find(|stop| stop.0 > x).copied().unwrap_or(((x / self.step + 1) * self.step, Side::Left, Lead::None));
+    pub fn leads(&self, told: Option<(Side, Lead)>, x: i32, edge: i32, behind: i32, point: impl FnOnce() -> i32, least: i32) -> (i32, Lead, i32) {
+        // Where the room has no end none of its places is known.
+        let own = told.filter(|_| self.wide < ENDLESS).map(|(side, lead)| (match side { Side::Middle => self.wide / 2, Side::Right => self.wide, _ => 0 }, side, lead));
+        let (at, side, lead) = own.or_else(|| self.stops.iter().find(|stop| stop.0 > x).copied()).unwrap_or(((x / self.step + 1) * self.step, Side::Left, Lead::None));
         let before = match side { Side::Left => return ((at.min(edge) - x).max(0), lead, edge), Side::Middle => behind / 2, Side::Point => point(), Side::Right => behind };
         let at = at.min(self.wide.max(edge));
         let ends = edge.max(at);
@@ -68,8 +70,8 @@ pub fn broken(chars: &[char], from: usize, m: &Measured, track: &Track, align: A
         // One there is no room for is the first of the next line.
         if edge - x < m.space && tab > from { made.push(whole(tab, tab)); from = tab; (x, edge) = (track.begins(false), track.edge); }
         let ends = tabs.get(nth + 1).map_or(chars.len(), |next| next.at - base);
-        let (wide, lead, to) = track.leads(x, edge, m.x[ends] - m.x[tab + 1], || m.x[tab + 1 + stops::point(&chars[tab + 1..ends])] - m.x[tab + 1], m.space);
-        tabs[nth] = Tab { at: tabs[nth].at, wide, lead, over: to > track.edge };
+        let (wide, lead, to) = track.leads(tabs[nth].told, x, edge, m.x[ends] - m.x[tab + 1], || m.x[tab + 1 + stops::point(&chars[tab + 1..ends])] - m.x[tab + 1], m.space);
+        tabs[nth] = Tab { wide, lead, over: to > track.edge, ..tabs[nth] };
         (x, edge, at) = (x + wide, to, tab + 1);
     }
     let (words, mine) = (&chars[at..], part(m, at, chars.len()));
@@ -94,7 +96,7 @@ pub fn widths(chars: &[char], from: usize, m: &Measured, track: &Track, x: i32, 
         if nth == tabs.len() { break; }
         at = end + 1;
         let next = ends(nth + 1);
-        x += track.leads(x, ENDLESS, m.x[next] - m.x[at], || m.x[at + stops::point(&chars[at..next])] - m.x[at], m.space).0;
+        x += track.leads(tabs[nth].told, x, ENDLESS, m.x[next] - m.x[at], || m.x[at + stops::point(&chars[at..next])] - m.x[at], m.space).0;
     }
     (least, x)
 }

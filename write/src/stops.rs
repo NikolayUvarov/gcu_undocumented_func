@@ -40,6 +40,13 @@ impl Lead { pub fn sign(self) -> Option<char> { match self { Lead::None => None,
 
 /// Whether a paragraph can have any.
 pub fn takes(paragraph: &Paragraph) -> bool { !matches!(paragraph.kind, Kind::Code | Kind::Rule | Kind::Html | Kind::Matter | Kind::Kept) }
+/// Where a tab leads that says it itself, as Word has them in feet (ECMA-376-1, 17.3.3.23): to the left, the middle or the right
+/// of the text's room, whatever stops there are.
+pub fn led(file: &str) -> Option<(Side, Lead)> {
+    let says = |name: &str| { let from = file.find(&format!("w:{name}=\""))? + name.len() + 4; file[from..].split('"').next() };
+    let lead = match says("leader") { Some("dot") => Lead::Dots, Some("hyphen") => Lead::Dashes, Some("underscore") => Lead::Line, Some("middleDot") => Lead::Middle, _ => Lead::None };
+    Some((match says("alignment").filter(|_| file.starts_with("<w:ptab"))? { "center" => Side::Middle, "right" => Side::Right, _ => Side::Left }, lead))
+}
 /// Those a paragraph has.
 pub fn of(paragraph: &Paragraph) -> &[Stop] { if takes(paragraph) { all(&paragraph.stops) } else { &[] } }
 pub fn all(stops: &Stops) -> &[Stop] { stops.as_deref().map_or(&[], Vec::as_slice) }

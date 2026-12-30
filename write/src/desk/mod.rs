@@ -632,11 +632,11 @@ impl Desk {
 
     // --- Drawing ---
 
-    fn numbered(&self) -> bool { self.near.is_none() && self.main.count() > 1 }
+    fn numbered(&self, editor: &Editor) -> bool { self.near.is_none() && self.main.count() > 1 && !editor.document.source.dressed }
     /// Whether it is to be drawn again: something is another one than at the last call.
     pub fn changed(&mut self, editor: &Editor, night: bool, caret: bool, words: Option<&Spelling>, talks: &Talks) -> bool {
         let words = words.map(|words| (words.stamp, editor.typing_at()));
-        let now = Some(Drawn { version: editor.version, cursor: editor.cursor(), selection: editor.selection(), top: self.top, origin: self.near.as_ref().map(|near| near.origin), left: self.left(), scale: self.scale, size: self.size, sizing: self.sizing, guide: self.guide, numbered: self.numbered(), total: self.main.total.filter(|_| self.known.ends.counts), night, caret, words, talks: (talks.tints.len(), talks.thread) });
+        let now = Some(Drawn { version: editor.version, cursor: editor.cursor(), selection: editor.selection(), top: self.top, origin: self.near.as_ref().map(|near| near.origin), left: self.left(), scale: self.scale, size: self.size, sizing: self.sizing, guide: self.guide, numbered: self.numbered(editor), total: self.main.total.filter(|_| self.known.ends.counts), night, caret, words, talks: (talks.tints.len(), talks.thread) });
         core::mem::replace(&mut self.drawn, now) != now
     }
     /// Draws what is seen. `cursor`: whether it is to be seen too; `words`: what is known of the words, if those that are not
@@ -647,7 +647,7 @@ impl Desk {
         let chosen = self.chosen(editor);
         self.on(editor, |desk, set| {
             let caret = if cursor && chosen.is_none() { desk.caret(set, editor.cursor()) } else { None };
-            let numbered = desk.numbered();
+            let numbered = desk.numbered(editor);
             for seen in desk.seen(set) {
                 let (mut grounds, mut spots) = (Vec::new(), Vec::new());
                 // That of the comment at the cursor lies over the others.

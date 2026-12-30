@@ -2,9 +2,11 @@
 use super::looks::Letters;
 use super::remarks::Parts;
 use super::styles::Styles;
+use super::ends::{self, Shown};
 use super::{blank, numbering, Around, Relation, Relations};
 use crate::office::xml::{added, escaped, first, past, usual, Spaces};
 use crate::office::GENERATOR;
+use crate::paper::Paper;
 use crate::pictures::Part;
 use crate::stops::STEP;
 use alloc::collections::{BTreeMap, BTreeSet};
@@ -27,15 +29,29 @@ pub const SPACES: [(&str, &str); 15] = [
 /// Those a new part or a changed one needs.
 pub fn spaces(strict: bool) -> &'static Spaces { if strict { &SPACES[9..14] } else { &SPACES[..5] } }
 
-/// The names of the parts: the text, its styles, its lists and its settings, its theme and what is said of its fonts, the notes, and those with comments.
-#[derive(Clone, Debug, Default)]
-pub struct Names { pub main: String, pub styles: String, pub theme: String, pub fonts: String, pub numbering: String, pub settings: String, pub notes: [String; 2], pub remarks: [String; 4] }
+/// How many parts have text: the text itself, its footnotes and its endnotes, and the heads and feet of pages in the order of `ENDS`.
+pub const PARTS: usize = 9;
+/// Where these are, which stand one after another; an empty stretch: it is not there.
+pub type Stretches = [Range<usize>; PARTS];
 
-/// The parts beside the text; one that is not there is empty. `parts`: where the text, its footnotes and its endnotes are, which
-/// stand one after another; `strict`: the names are those of the standard's strict form; `all`: the
-/// names of all parts.
+/// The names of the parts: the text, its styles, its lists and its settings, its theme and what is said of its fonts, the notes, those with comments, and the heads and feet that are shown.
 #[derive(Clone, Debug, Default)]
-pub struct Texts { pub names: Names, pub parts: [Range<usize>; 3], pub styles: String, pub letters: Letters, pub numbering: String, pub settings: String, pub relations: [String; 3], pub remarks: Parts, pub strict: bool, pub all: BTreeSet<String> }
+pub struct Names { pub main: String, pub styles: String, pub theme: String, pub fonts: String, pub numbering: String, pub settings: String, pub notes: [String; 2], pub remarks: [String; 4], pub ends: [String; 6] }
+
+impl Names {
+    /// The name of a part with text.
+    pub fn text(&self, nth: usize) -> &String { match nth { 0 => &self.main, 1 | 2 => &self.notes[nth - 1], _ => &self.ends[nth - 3] } }
+}
+
+/// The parts beside the text; one that is not there is empty. `strict`: the names are those of the standard's strict form;
+/// `all`: the names of all parts.
+#[derive(Clone, Debug, Default)]
+pub struct Texts { pub names: Names, pub parts: Stretches, pub styles: String, pub letters: Letters, pub numbering: String, pub settings: String, pub relations: [String; PARTS], pub remarks: Parts, pub strict: bool, pub all: BTreeSet<String>, pub ends: Ended }
+
+/// The heads and feet of a file: what is shown of them, in the order of `ENDS`; the section they are of, and how many there
+/// are; its paper; how many parts with others there are; and those that cannot be read.
+#[derive(Clone, Debug, Default)]
+pub struct Ended { pub shown: [Shown; 6], pub main: usize, pub count: usize, pub paper: Option<Paper>, pub others: usize, broken: BTreeSet<String> }
 
 /// Programs a file has of its own.
 pub fn program(name: &str) -> bool { let name = name.rsplit('/').next().unwrap_or(name); name.starts_with("vba") && (name.ends_with(".bin") || name.ends_with(".xml")) }
@@ -73,32 +89,60 @@ pub fn relations(xml: &str, part: &str) -> Relations {
 impl Texts {
     /// The text itself and what is beside it.
     pub fn read(files: &Files) -> Result<(String, Texts), &'static str> {
-        let names = Texts::named(files)?;
+        let mut names = Texts::named(files)?;
         let main = usual(part(files, &names.main)?, &SPACES);
         match first(&main).ok_or("this is no .docx file")?.name {
             b"w:document" => {}
             name => return Err(match local(name) { b"workbook" => "this is a workbook, which calc opens", b"presentation" => "this is a presentation, which write does not read", _ => "this is no text of the kind write knows" }),
         }
         let mut content = main;
-        let mut parts = [0..content.len(), 0..0, 0..0];
-        for nth in 0..2 {
-            let note = usual(part(files, &names.notes[nth])?, &SPACES);
-            parts[nth + 1] = content.len()..content.len() + note.len();
-            content.reserve_exact(note.len());
-            content.push_str(&note);
+        let mut parts = Stretches::default();
+        parts[0] = 0..content.len();
+        let ends = Texts::ended(files, &mut names, &content)?;
+        for nth in 1..PARTS {
+            let more = usual(part(files, names.text(nth))?, &SPACES);
+            parts[nth] = content.len()..content.len() + more.len();
+            content.reserve_exact(more.len());
+            content.push_str(&more);
         }
-        let texts = Texts::around_it(files, names, &content, parts)?;
+        let texts = Texts::around_it(files, names, &content, parts, ends)?;
         Ok((content, texts))
     }
-    /// What is beside a text that was read before. `parts`: where its notes are.
-    pub fn beside(files: &Files, content: &str, notes: [Range<usize>; 2]) -> Result<Texts, &'static str> {
-        let [feet, ends] = notes;
-        Texts::around_it(files, Texts::named(files)?, content, [0..feet.start, feet, ends])
+    /// What is beside a text that was read before. `parts`: where its notes, its heads and its feet are.
+    pub fn beside(files: &Files, content: &str, others: &[Range<usize>]) -> Result<Texts, &'static str> {
+        let mut names = Texts::named(files)?;
+        let mut parts = Stretches::default();
+        parts[0] = 0..others[0].start;
+        parts[1..].clone_from_slice(others);
+        let ends = Texts::ended(files, &mut names, &content[parts[0].clone()])?;
+        Texts::around_it(files, names, content, parts, ends)
     }
+    // Which heads and feet the pages have, and their parts.
+    fn ended(files: &Files, names: &mut Names, main: &str) -> Result<Ended, &'static str> {
+        let leads = relations(&part(files, &related(&names.main))?, &names.main);
+        let settings = part(files, &names.settings).map(|text| usual(text, &SPACES)).unwrap_or_default();
+        let sections = ends::sections(main);
+        let mut found = Ended { count: sections.len(), ..Ended::default() };
+        loop {
+            let of = |id: &str| headed(&leads, id).filter(|name| files.has(name) && !found.broken.contains(name));
+            let says: Vec<ends::Says> = sections.iter().map(|(raw, _)| ends::Says::of(raw, &of)).collect();
+            let (at, paper) = ends::main(&sections, &of);
+            let shown = ends::shown(&says, even(&settings), at);
+            let bad: Vec<String> = shown.iter().filter_map(|one| match one { Shown::Part(name) => Some(name), _ => None }).filter(|name| !part(files, name).is_ok_and(|text| ends::sound(&usual(text, &SPACES)))).cloned().collect();
+            let others = ends::used(&says, even(&settings)).into_iter().filter(|name| !shown.iter().any(|one| matches!(one, Shown::Part(other) if other == name))).count();
+            (found.main, found.paper, found.others, found.shown) = (at, paper, others + found.broken.len(), shown);
+            if bad.is_empty() { break; }
+            found.broken.extend(bad);
+        }
+        for (name, one) in names.ends.iter_mut().zip(&found.shown) { if let Shown::Part(part) = one { *name = part.clone(); } }
+        Ok(found)
+    }
+    /// The part that a section means by the name of a relation, if that can be read.
+    pub fn end(&self, leads: &Relations, id: &str) -> Option<String> { headed(leads, id).filter(|name| self.all.contains(name) && !self.ends.broken.contains(name)) }
     /// What a new file has.
     pub fn blank() -> Texts {
         let of = |name: &str| format!("word/{name}.xml");
-        Texts { names: Names { main: of("document"), styles: of("styles"), settings: of("settings"), ..Names::default() }, styles: blank::STYLES.into(), settings: blank::SETTINGS.into(), relations: [blank::RELATIONS.into(), String::new(), String::new()], ..Texts::default() }
+        Texts { names: Names { main: of("document"), styles: of("styles"), settings: of("settings"), ..Names::default() }, styles: blank::STYLES.into(), settings: blank::SETTINGS.into(), relations: core::array::from_fn(|nth| if nth == 0 { blank::RELATIONS.into() } else { String::new() }), ends: Ended { count: 1, ..Ended::default() }, ..Texts::default() }
     }
     fn named(files: &Files) -> Result<Names, &'static str> {
         let root = relations(&part(files, "_rels/.rels")?, "");
@@ -111,13 +155,14 @@ impl Texts {
         (names.theme, names.fonts) = (of("theme"), of("fontTable"));
         Ok(names)
     }
-    fn around_it(files: &Files, names: Names, content: &str, parts: [Range<usize>; 3]) -> Result<Texts, &'static str> {
+    fn around_it(files: &Files, names: Names, content: &str, parts: Stretches, ends: Ended) -> Result<Texts, &'static str> {
         let strict = first(content).is_some_and(|root| said(&root, "w").is_some_and(|space| space.starts_with("http://purl.oclc.org/")));
         let of = |name: &str| if name.is_empty() { Ok(String::new()) } else { part(files, &related(name)) };
-        let relations = [of(&names.main)?, of(&names.notes[0])?, of(&names.notes[1])?];
+        let mut relations: [String; PARTS] = Default::default();
+        for (nth, to) in relations.iter_mut().enumerate() { *to = of(names.text(nth))?; }
         let read = |name: &str| part(files, name).map(|text| usual(text, &SPACES));
         let letters = Letters::read(&read(&names.theme).unwrap_or_default(), &read(&names.fonts).unwrap_or_default());
-        Ok(Texts { styles: read(&names.styles)?, letters, numbering: read(&names.numbering)?, settings: read(&names.settings).unwrap_or_default(), remarks: Parts { comments: read(&names.remarks[0])?, extended: read(&names.remarks[1])?, ids: read(&names.remarks[2])?, extensible: read(&names.remarks[3])? }, relations, strict, all: files.archive.entries().map(|entry| entry.name.into()).collect(), parts, names })
+        Ok(Texts { styles: read(&names.styles)?, letters, numbering: read(&names.numbering)?, settings: read(&names.settings).unwrap_or_default(), remarks: Parts { comments: read(&names.remarks[0])?, extended: read(&names.remarks[1])?, ids: read(&names.remarks[2])?, extensible: read(&names.remarks[3])? }, relations, strict, all: files.archive.entries().map(|entry| entry.name.into()).collect(), parts, names, ends })
     }
 
     /// Whether the words of a table begin where the text does, and not its edge: so it is in texts for Word before 2013.
@@ -138,22 +183,33 @@ impl Texts {
         while let Some(event) = reader.next() { if let Event::Start(tag) = event { if tag.name == b"w:defaultTabStop" { return said(&tag, "val").and_then(|n| n.trim().parse::<f32>().ok()).map(|n| super::looks::tenths(n) as u16).filter(|step| STEP.contains(step)).unwrap_or(HALF); } } }
         HALF
     }
-    /// The settings that say so, or that they are not, and how far tabs go; none if the file says that already, or has some that
-    /// cannot be read.
-    pub fn told(&self, recording: bool, step: u16) -> Option<String> {
-        let (turned, stepped) = (recording != self.recording(), step != self.step());
-        if !(turned || stepped) || self.settings.is_empty() && !self.names.settings.is_empty() { return None; }
+    /// Whether pages of even numbers have heads and feet of their own.
+    pub fn even(&self) -> bool { even(&self.settings) }
+    /// The settings that say so, or that they are not, how far tabs go, and whether even pages have their own heads and feet;
+    /// none if the file says that already, or has some that cannot be read.
+    pub fn told(&self, recording: bool, step: u16, even: bool) -> Option<String> {
+        let (turned, stepped, paired) = (recording != self.recording(), step != self.step(), even != self.even());
+        if !(turned || stepped || paired) || self.settings.is_empty() && !self.names.settings.is_empty() { return None; }
         let mut all = if first(&self.settings).is_none_or(|root| root.empty) { format!("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<w:settings xmlns:w=\"{}\"></w:settings>", spaces(self.strict)[0].1) } else { self.settings.clone() };
         if turned { all = setting(all, b"trackRevisions", if recording { "<w:trackRevisions/>" } else { "" })?; }
         if stepped { all = setting(all, b"defaultTabStop", &format!("<w:defaultTabStop w:val=\"{}\"/>", super::looks::in_twips(step as i16)))?; }
+        if paired { all = setting(all, b"evenAndOddHeaders", if even { "<w:evenAndOddHeaders/>" } else { "" })?; }
         Some(all)
     }
 
     /// What they say of the text.
     pub fn around(&self) -> Around {
         let of = |nth: usize, name: &str| relations(&self.relations[nth], name);
-        Around { out: self.out(), styles: Styles::read(&self.styles, &self.letters), numbers: numbering::read(&self.numbering), relations: [of(0, &self.names.main), of(1, &self.names.notes[0]), of(2, &self.names.notes[1])], comments: super::remarks::names(&self.remarks) }
+        Around { out: self.out(), styles: Styles::read(&self.styles, &self.letters), numbers: numbering::read(&self.numbering), relations: core::array::from_fn(|nth| of(nth, self.names.text(nth))), comments: super::remarks::names(&self.remarks), blank: core::array::from_fn(|nth| self.ends.shown[nth] == Shown::Blank), others: self.ends.others, room: { let paper = self.ends.paper.unwrap_or_default(); [(0, 0), (1, 2)].map(|(end, side)| f32::from(paper.margins[side].saturating_sub(paper.ends[end])) / 254.0) } }
     }
+}
+
+/// The head or the foot that a relation leads to.
+fn headed(leads: &Relations, id: &str) -> Option<String> { leads.get(id).filter(|one| !one.outside && matches!(one.kind.as_str(), "header" | "footer")).map(|one| one.to.clone()) }
+fn even(settings: &str) -> bool {
+    let mut reader = Reader::new(settings.as_bytes());
+    while let Some(event) = reader.next() { if let Event::Start(tag) = event { if tag.name == b"w:evenAndOddHeaders" { return super::styles::on(&tag); } } }
+    false
 }
 
 // The settings with one of them said so, or not at all.
@@ -177,12 +233,14 @@ fn setting(old: String, name: &[u8], whole: &str) -> Option<String> {
 
 /// How far tabs go in a file that does not say it: half an inch.
 const HALF: u16 = 127;
-/// The settings that stand before that of the way of tabs, with that of recorded changes among them (ECMA-376-1, 17.15.1.78 CT_Settings).
-const BEFORE: [&[u8]; 38] = [
+/// The settings that stand before that of the heads of even pages, with those of recorded changes and of the way of tabs among
+/// them (ECMA-376-1, 17.15.1.78 CT_Settings).
+const BEFORE: [&[u8]; 47] = [
     b"writeProtection", b"view", b"zoom", b"removePersonalInformation", b"removeDateAndTime", b"doNotDisplayPageBoundaries", b"displayBackgroundShape", b"printPostScriptOverText", b"printFractionalCharacterWidth",
     b"printFormsData", b"embedTrueTypeFonts", b"embedSystemFonts", b"saveSubsetFonts", b"saveFormsData", b"mirrorMargins", b"alignBordersAndEdges", b"bordersDoNotSurroundHeader", b"bordersDoNotSurroundFooter",
     b"gutterAtTop", b"hideSpellingErrors", b"hideGrammaticalErrors", b"activeWritingStyle", b"proofState", b"formsDesign", b"attachedTemplate", b"linkStyles", b"stylePaneFormatFilter", b"stylePaneSortMethod",
     b"documentType", b"mailMerge", b"revisionView", b"trackRevisions", b"doNotTrackMoves", b"doNotTrackFormatting", b"documentProtection", b"autoFormatOverride", b"styleLockTheme", b"styleLockQFSet",
+    b"defaultTabStop", b"autoHyphenation", b"consecutiveHyphenLimit", b"hyphenationZone", b"doNotHyphenateCaps", b"showEnvelope", b"summaryLength", b"clickAndTypeStyle", b"defaultTableStyle",
 ];
 
 const KINDS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/";
@@ -190,10 +248,10 @@ const STRICT: &str = "http://purl.oclc.org/ooxml/officeDocument/relationships/";
 
 /// Where the text and its notes lead to, with what was added.
 #[derive(Clone, Default)]
-pub struct Leads { pub all: [Relations; 3], pub new: [Vec<(String, Relation)>; 3], strict: bool }
+pub struct Leads { pub all: [Relations; PARTS], pub new: [Vec<(String, Relation)>; PARTS], strict: bool }
 
 impl Leads {
-    pub fn new(all: &[Relations; 3], strict: bool) -> Leads { Leads { all: all.clone(), strict, ..Leads::default() } }
+    pub fn new(all: &[Relations; PARTS], strict: bool) -> Leads { Leads { all: all.clone(), strict, ..Leads::default() } }
     /// The name of a relation of a part that leads there.
     pub fn to(&mut self, part: usize, kind: &str, to: &str, outside: bool) -> String { let of = format!("{}{kind}", if self.strict { STRICT } else { KINDS }); self.lead(part, Relation { kind: kind.into(), of, to: to.into(), outside }) }
     fn lead(&mut self, part: usize, relation: Relation) -> String {
@@ -269,7 +327,7 @@ fn ends(types: &str) -> BTreeMap<String, String> {
 
 /// The archive: `old` with another text, or a new one. `settings`: empty if they are as they were; `more`: the pictures it gets.
 #[allow(clippy::too_many_arguments)]
-pub fn packed(old: Option<&Files>, texts: &Texts, content: &str, parts: &[Range<usize>; 3], styles: &str, numbering: &str, settings: &str, remarks: &Parts, leads: &Leads, more: &[Part], when: Option<((u32, u32, u32), u32)>) -> Result<Vec<u8>, &'static str> {
+pub fn packed(old: Option<&Files>, texts: &Texts, content: &str, parts: &Stretches, styles: &str, numbering: &str, settings: &str, remarks: &Parts, leads: &Leads, more: &[Part], gone_ends: Vec<(String, String)>, when: Option<((u32, u32, u32), u32)>) -> Result<Vec<u8>, &'static str> {
     let of = |name: &str, blank: &str| -> Result<String, &'static str> { match old { Some(old) => part(old, name), None => Ok(blank.into()) } };
     let folder = texts.names.main.rsplit_once('/').map_or(String::new(), |(folder, _)| format!("{folder}/"));
     // The names of parts the file has not yet.
@@ -290,8 +348,9 @@ pub fn packed(old: Option<&Files>, texts: &Texts, content: &str, parts: &[Range<
     let clean = |old: &str, from: &str| { let known = relations(old, from); sifted(old, b"Relationship", |tag, _| known.get(&owned(tag, "Id")).filter(|one| !one.outside && (gone.contains(&one.to) || one.kind == "origin")).map(|_| String::new())) };
     let kinds = if texts.strict { STRICT } else { KINDS };
     let mut related_ones: Vec<(String, String)> = Vec::new();
-    for (nth, name) in [&names.main, &names.notes[0], &names.notes[1]].into_iter().enumerate() {
-        if name.is_empty() { continue; }
+    for nth in 0..PARTS {
+        let name = names.text(nth);
+        if name.is_empty() || nth > 2 && parts[nth].is_empty() { continue; }
         let mut more: Vec<(String, Relation)> = leads.new[nth].clone();
         if nth == 0 { for (kind, name) in &new { more.push((format!("rIdP{kind}"), Relation { kind: (*kind).into(), of: if *kind == "commentsExtended" { "http://schemas.microsoft.com/office/2011/relationships/commentsExtended".into() } else { format!("{kinds}{kind}") }, to: name.clone(), outside: false })); } }
         if more.is_empty() && texts.relations[nth].is_empty() { continue; }
@@ -315,7 +374,8 @@ pub fn packed(old: Option<&Files>, texts: &Texts, content: &str, parts: &[Range<
     let ends = ends(&types);
     let types = longer(&types, |space| {
         let mut out = if known { String::new() } else { format!("<{space}Override PartName=\"{}\" ContentType=\"{MAIN}\"/>", escaped(&main)) };
-        for (kind, name) in &new { out += &format!("<{space}Override PartName=\"/{}\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.{kind}+xml\"/>", escaped(name)); }
+        let heads = (0..6).filter(|nth| !parts[3 + nth].is_empty() && !texts.all.contains(&names.ends[*nth])).map(|nth| (if nth % 2 == 0 { "header" } else { "footer" }, &names.ends[nth]));
+        for (kind, name) in new.iter().map(|(kind, name)| (*kind, name)).chain(heads) { out += &format!("<{space}Override PartName=\"/{}\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.{kind}+xml\"/>", escaped(name)); }
         let mut said = BTreeSet::new();
         for part in more {
             match ends.get(part.kind.end) {
@@ -333,9 +393,10 @@ pub fn packed(old: Option<&Files>, texts: &Texts, content: &str, parts: &[Range<
     if let Some(name) = found("core-properties") { let text = core(&of(&name, blank::CORE)?, when, old.is_none()); texts_there.push((name, text)); }
     if let Some(name) = found("extended-properties") { let text = app(&of(&name, blank::APP).unwrap_or_else(|_| blank::APP.into())); texts_there.push((name, text)); }
     texts_there.extend(related_ones);
+    texts_there.extend(gone_ends);
     let mut out = Archive::new(when);
     let mut met: BTreeSet<String> = gone;
-    let long = [(&names.styles, styles), (&names.numbering, numbering), (&names.settings, settings), (&names.main, &content[parts[0].clone()]), (&names.notes[0], &content[parts[1].clone()]), (&names.notes[1], &content[parts[2].clone()]), (&names.remarks[0], &remarks.comments), (&names.remarks[1], &remarks.extended), (&names.remarks[2], &remarks.ids), (&names.remarks[3], &remarks.extensible)];
+    let long = [(&names.styles, styles), (&names.numbering, numbering), (&names.settings, settings)].into_iter().chain((0..PARTS).map(|nth| (names.text(nth), &content[parts[nth].clone()]))).chain([(&names.remarks[0], remarks.comments.as_str()), (&names.remarks[1], remarks.extended.as_str()), (&names.remarks[2], remarks.ids.as_str()), (&names.remarks[3], remarks.extensible.as_str())]);
     for (name, text) in texts_there.iter().map(|(name, text)| (name, text.as_str())).chain(long) {
         if name.is_empty() || text.is_empty() || !met.insert(name.clone()) { continue; }
         out.file(name, true);

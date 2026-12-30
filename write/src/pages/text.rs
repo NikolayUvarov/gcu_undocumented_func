@@ -3,7 +3,7 @@
 use super::tabs::{self, Tab, Track, ENDLESS};
 use super::*;
 use crate::changes::HUES;
-use crate::stops::Lead;
+use crate::stops::{self, Lead};
 use alloc::string::String;
 use alloc::vec::Vec;
 use mind::breaking::{cuts, even, filled, spread, sure, wide, Cut, Measured, Room, Words};
@@ -72,6 +72,7 @@ impl Text {
                     None => { if !text.end { text.counts.push((text.chars.len(), *count)); } text.push("…", at); }
                 },
                 Some(Thing::Tag(tag)) => match does(tag) { Some(Does::Break) => text.add(HARD, at), Some(Does::Begins(mark)) => tags |= mark, Some(Does::Ends(mark)) => tags &= !mark, None => {} },
+                Some(Thing::Kept(kept)) if kept.what == "tab" => { text.add('\t', at); if let Some(tab) = text.tabs.last_mut() { tab.told = stops::led(&kept.file); } }
                 // What a page has no place for: shapes, places of comments.
                 Some(Thing::Kept(_) | Thing::Spot(_)) => {}
                 _ => for (nth, c) in paragraph.rich.text[range.clone()].char_indices() { text.add(c, at + nth as u32); },
@@ -159,7 +160,7 @@ impl Text {
         let after = at + c.len_utf8() as u32;
         let c = match c { '\n' if self.fixed => '\n', SOFT => ' ', HARD => '\n', '\t' if self.fixed => ' ', '\t' => TAB, TAB => ' ', OBJECT => return, c if c.is_control() => return, c => c };
         self.hole(at);
-        if c == TAB { self.tabs.push(Tab { at: self.chars.len(), wide: 0, lead: Lead::None, over: false }); }
+        if c == TAB { self.tabs.push(Tab { at: self.chars.len(), wide: 0, lead: Lead::None, over: false, told: None }); }
         self.chars.push(c);
         self.at.push(at);
         self.after = after;

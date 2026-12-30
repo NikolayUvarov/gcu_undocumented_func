@@ -2,12 +2,14 @@
 //! anew with what the file says of them. What was written is read again and compared; what says something else then is written
 //! with less of the file's own.
 use super::{blank, looks};
-use super::package::{packed, program, spaces, Leads, Texts};
+use super::ends::{Plan, Shown as Which};
+use super::package::{packed, program, spaces, Leads, Stretches, Texts, PARTS};
 use super::reading::{deleted, image, noted, parsed, sides, stated, styled, EMUS};
 use super::styles::{called, inside, marker, Dress, Family, Styles};
 use super::{numbering, remarks, section, spread, Around};
 use crate::comments::{gathered, COMMENT};
 use crate::doc::*;
+use crate::ends::{copy, ENDS};
 use crate::office::xml::{added, children, closing, escape, escaped, find, first, ordered, spaced};
 use crate::office::{among, fitted_beside, heads, spoken, uncolumned, Fitted, Written, BOXES, LARGEST, LONG, UNSTYLED};
 use crate::office::looks::{same, used, Book, Look as Shown, Names, Puts, Stands};
@@ -27,12 +29,16 @@ use core::fmt::Write;
 use core::ops::Range;
 use mind::numbers::Numbers;
 use mind::package::{owned, said, Files};
+use mind::xml::{Event, Reader};
 
 /// How a group of paragraphs is written: as the file has it, anew with what the file says of it, or so that all is said anew.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Way { Raw, Kept, Strict }
-/// Paragraphs that are written together: one, a table, a note, or a block of the file. `note`: which one.
-struct Group { range: Range<usize>, block: usize, note: Id, way: Way }
+/// Paragraphs that are written together: one, a table, a note, or a block of the file.
+struct Group { range: Range<usize>, block: usize, of: Story, way: Way }
+/// The text they are in: the document's own, that of a note, or that of a head or a foot of pages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Story { Body, Note(Id), End(usize) }
 
 /// How often it is tried with some of it written otherwise, before all is.
 const TRIES: usize = 12;
@@ -81,24 +87,26 @@ struct Want {
 }
 /// What it stands in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum In { Body, Cell, Note }
+enum In { Body, Cell, Note, End }
 /// What is said of a paragraph there, the name of its style, and how that looks.
 #[derive(Clone)]
 struct Framed { own: String, name: String, shown: Rc<Shown> }
 
 /// `load`: gives the pictures beside the document, which go into the file.
 pub fn write(document: &Document, when: Option<((u32, u32, u32), u32)>, load: Load) -> Result<Written, &'static str> {
-    let ours = document.source.format == Format::Docx && !document.source.package.is_empty() && document.source.ahead.len() == 4;
+    let ours = document.source.format == Format::Docx && !document.source.package.is_empty() && document.source.ahead.len() == 1 + PARTS;
     let old = if ours { Some(Files::open(&document.source.package, LARGEST, "the file it was read from is damaged")?) } else { None };
-    let mut texts = match &old { Some(old) => Texts::beside(old, &document.source.text, [document.source.ahead[2].clone(), document.source.ahead[3].clone()])?, None => Texts::blank() };
+    let mut texts = match &old { Some(old) => Texts::beside(old, &document.source.text, &document.source.ahead[2..])?, None => Texts::blank() };
     let around = texts.around();
     let folder = format!("{}media/", texts.names.main.rfind('/').map_or("", |at| &texts.names.main[..at + 1]));
     let pictures = Pictures::of(document, Format::Docx, &folder, &texts.all, &|id, from| document.originals.get(&id).is_some_and(|raw| around.relations.iter().any(|part| matches!(image(raw, part), Some(Thing::Image { from: old, .. }) if old == from))), load);
     if !pictures.fits() { return Err(ROOMLESS); }
     let heads = Heads::new(old.as_ref());
     let sizes = Sizes { put: &pictures, heads: &heads, load, text: document.paper.text(), turned: document.paper.text() != document.source.paper.text() };
-    let mut fitted = fitted_beside(document, Format::Docx, &around.comments, &pictures.names);
     let mut leads = Leads::new(&around.relations, texts.strict);
+    let ends = Plan::new(document, &mut texts, &leads);
+    for (all, own) in leads.all.iter_mut().zip(&texts.parts).skip(PARTS - 6) { if own.is_empty() { all.clear(); } }
+    let mut fitted = fitted_beside(document, Format::Docx, &around.comments, &pictures.names, &|other| for (end, of) in &ends.more { match of { Some(of) => copy(other, *of, *end), None => other.paragraphs.push(Paragraph { within: alloc::vec![Frame::End(*end)], ..Paragraph::default() }) } });
     carried(&mut fitted, &around, &mut leads);
     // How the kinds look is said in their styles, before anything else is made of those.
     let text = if ours { document.source.text.as_str() } else { "" };
@@ -132,18 +140,19 @@ pub fn write(document: &Document, when: Option<((u32, u32, u32), u32)>, load: Lo
     // The lists whose numbers are said anew.
     let mut fresh: BTreeSet<Id> = BTreeSet::new();
     let (mut tries, mut before) = (0, None);
-    let (content, parts, leads, styled, numbered, shifted, lost) = loop {
+    let (content, mut parts, mut leads, styled, numbered, shifted, lost) = loop {
         let mut writer = Writer { document, texts: &texts, of: &fitted, styles: &styles, numbers: around.numbers.clone(), leads: leads.clone(), sizes, put: &pictures, fresh: &fresh, marks: &marks, names: &names, letters: &letters, table: &table, book: &book, moved: BTreeMap::new(), known: BTreeMap::new(), grounds: BTreeMap::new(), part: 0, way: Way::Kept, beside: around.out, out: String::new(), needed: sheets.clone(), schemes: BTreeMap::new(), bullets: BTreeMap::new(), nums: BTreeMap::new(), scheme: String::new(), num: String::new(), lefts: BTreeMap::new(), noted: BTreeMap::new(), taken: BTreeSet::new(), frames: BTreeMap::new(), looks: BTreeMap::new(), pictures: 0, turns: 0 };
         // A text nobody changed is the file's own as a whole.
         let same = ours && document.paper == document.source.paper && groups.iter().all(|group| group.way == Way::Raw) && {
             // Notes stand in the document in the order of their signs.
             let mut blocks: Vec<usize> = groups.iter().map(|group| group.block).collect();
-            blocks[groups.iter().take_while(|group| group.note == 0).count()..].sort_unstable();
+            let of = |notes: bool| groups.iter().take_while(|group| group.of == Story::Body || notes && matches!(group.of, Story::Note(_))).count();
+            blocks[of(false)..of(true)].sort_unstable();
             blocks.into_iter().eq(document.source.blocks.iter().enumerate().filter(|(_, block)| block.paragraphs > 0).map(|(nth, _)| nth))
         };
         let (content, parts) = if same { (document.source.text.clone(), texts.parts.clone()) } else { writer.whole(&groups) };
         let (styled, numbered) = (writer.styled(), writer.numbered());
-        let now = Around { styles: Styles::read(&styled, &texts.letters), numbers: numbering::read(&numbered), relations: writer.leads.all.clone(), comments: remarks::names(&remarks), out: around.out };
+        let now = Around { styles: Styles::read(&styled, &texts.letters), numbers: numbering::read(&numbered), relations: writer.leads.all.clone(), comments: remarks::names(&remarks), blank: core::array::from_fn(|nth| ends.wanted[nth] == Which::Blank), others: 0, room: around.room, out: around.out };
         let columns = section::columns(&content[parts[0].clone()]);
         let again = parsed(content, &parts, &now).map(|mut again| {
             gathered(&mut again, remarks::told(&remarks), |_, kept| remarks::sign(kept));
@@ -189,11 +198,13 @@ pub fn write(document: &Document, when: Option<((u32, u32, u32), u32)>, load: Lo
     let lost = lost.map(|at| { let words = fitted.document.paragraphs.get(at).map_or("", |p| p.text()); document.paragraphs.iter().position(|p| p.text() == words).unwrap_or(0) });
     let is = if puts.is_empty() { was } else { Styles::with(&styled, blank::STYLES, text, &Puts::new(), &texts.letters).book().table(&names) };
     if !same(&is, &document.styles) { leave(&mut left, UNSTYLED); }
-    let settings = texts.told(document.recording, document.styles.step);
+    let (content, even, gone) = ends.told(content, &mut parts, &texts, &mut leads);
+    let settings = texts.told(document.recording, document.styles.step, even);
+    if gone.is_none() || settings.is_none() && even != texts.even() { leave(&mut left, "which pages have which heads and feet"); }
     if settings.is_none() && document.recording != texts.recording() { leave(&mut left, "whether changes are recorded"); }
     if settings.is_none() && document.styles.step != texts.step() { leave(&mut left, "how far tabs go that no stop is said for"); }
     let settings = settings.unwrap_or_else(|| if ours { String::new() } else { texts.settings.clone() });
-    let bytes = packed(old.as_ref(), &texts, &content, &parts, &styled, &numbered, &settings, &remarks, &leads, &pictures.parts, when)?;
+    let bytes = packed(old.as_ref(), &texts, &content, &parts, &styled, &numbered, &settings, &remarks, &leads, &pictures.parts, gone.unwrap_or_default(), when)?;
     Ok(Written { bytes, left, lost, album: pictures.album, outside: pictures.outside, gone: pictures.lost })
 }
 
@@ -219,10 +230,10 @@ fn other(of: &Fitted, groups: &mut [Group], fresh: &mut BTreeSet<Id>, at: usize)
 /// Something kept that led out of another part of the file leads there from its new place too.
 fn carried(of: &mut Fitted, around: &Around, leads: &mut Leads) {
     if around.relations.iter().all(BTreeMap::is_empty) { return; }
-    let (notes, body) = (of.notes.clone(), of.body);
+    let (notes, body, ends) = (of.notes.clone(), of.body, of.ends.clone());
     for at in 0..of.document.paragraphs.len() {
         // New notes are footnotes.
-        let part = if at < body { 0 } else { notes.iter().find(|(_, range)| range.contains(&at)).map_or(1, |(id, _)| of.document.originals.get(id).and_then(|raw| raw.split('\0').nth(1)?.parse().ok()).unwrap_or(1)) };
+        let part = if at < body { 0 } else if let Some(nth) = ends.iter().position(|range| range.contains(&at)) { PARTS - 6 + nth } else { notes.iter().find(|(_, range)| range.contains(&at)).map_or(1, |(id, _)| of.document.originals.get(id).and_then(|raw| raw.split('\0').nth(1)?.parse().ok()).unwrap_or(1)) };
         if of.document.paragraphs[at].origin.is_some_and(|origin| of.intact.contains(&origin.block())) { continue; }
         for nth in 0..of.document.paragraphs[at].rich.runs.len() {
             let id = of.document.paragraphs[at].rich.runs[nth].look.object;
@@ -242,21 +253,26 @@ fn groups(fitted: &Fitted, ours: bool) -> Vec<Group> {
     let (mut groups, all) = (Vec::new(), &fitted.document.paragraphs);
     let raw = |p: &Paragraph| p.origin.filter(|origin| fitted.intact.contains(&origin.block())).map(|origin| origin.block());
     let anew = if ours { Way::Kept } else { Way::Strict };
-    let mut at = 0;
-    while at < fitted.body {
-        let (block, count) = match raw(&all[at]) {
-            Some(block) => (block, all[at..fitted.body].iter().take_while(|p| raw(p) == Some(block)).count()),
-            None => (usize::MAX, match all[at].within.first() { Some(frame @ Frame::Cell(_)) => all[at..fitted.body].iter().take_while(|p| p.within.first().is_some_and(|other| other.akin(frame)) && raw(p).is_none()).count(), _ => 1 }),
-        };
-        groups.push(Group { range: at..at + count, block, note: 0, way: if block != usize::MAX { Way::Raw } else { anew } });
-        at += count;
-    }
+    // The blocks of a stretch whose paragraphs all stand in `depth` containers.
+    let stretch = |groups: &mut Vec<Group>, range: Range<usize>, depth: usize, of: Story| {
+        let mut at = range.start;
+        while at < range.end {
+            let (block, count) = match raw(&all[at]) {
+                Some(block) => (block, all[at..range.end].iter().take_while(|p| raw(p) == Some(block)).count()),
+                None => (usize::MAX, match all[at].within.get(depth) { Some(frame @ Frame::Cell(_)) => all[at..range.end].iter().take_while(|p| p.within.get(depth).is_some_and(|other| other.akin(frame)) && raw(p).is_none()).count(), _ => 1 }),
+            };
+            groups.push(Group { range: at..at + count, block, of, way: if block != usize::MAX { Way::Raw } else { anew } });
+            at += count;
+        }
+    };
+    stretch(&mut groups, 0..fitted.body, 0, Story::Body);
     let mut notes: Vec<(Id, Range<usize>)> = fitted.notes.iter().map(|(id, range)| (*id, range.clone())).collect();
     notes.sort_by_key(|(_, range)| range.start);
     for (note, range) in notes {
         let block = raw(&all[range.start]).unwrap_or(usize::MAX);
-        groups.push(Group { range, block, note, way: if block != usize::MAX { Way::Raw } else { anew } });
+        groups.push(Group { range, block, of: Story::Note(note), way: if block != usize::MAX { Way::Raw } else { anew } });
     }
+    for (nth, range) in fitted.ends.iter().enumerate() { stretch(&mut groups, range.clone(), 1, Story::End(nth)); }
     groups
 }
 
@@ -349,8 +365,8 @@ impl<'a> Writer<'a> {
 
     // --- The parts ---
 
-    /// The text and its notes, one after another, and where each is.
-    fn whole(&mut self, groups: &[Group]) -> (String, [Range<usize>; 3]) {
+    /// The text and its notes, its heads and its feet, one after another, and where each is.
+    fn whole(&mut self, groups: &[Group]) -> (String, Stretches) {
         let (texts, document) = (self.texts, self.document);
         let source = &document.source;
         let ours = !texts.all.is_empty();
@@ -359,28 +375,49 @@ impl<'a> Writer<'a> {
         let tail = papered.as_deref().unwrap_or(tail);
         let spaces = spaces(texts.strict);
         // What the file has keeps the names it has: more of them are for what is written anew.
-        let anew = |part: usize| !ours || groups.iter().any(|group| group.way != Way::Raw && if group.note == 0 { part == 0 } else { part != 0 });
+        let anew = |part: usize| !ours || groups.iter().any(|group| group.way != Way::Raw && match group.of { Story::Body => part == 0, Story::Note(_) => matches!(part, 1 | 2), Story::End(nth) => part == PARTS - 6 + nth });
         self.out = if anew(0) { spaced(head.into(), spaces) } else { head.into() };
         self.out.reserve_exact(self.about(groups) + tail.len());
-        // What stood between two blocks stays before the next one that is there.
-        let mut marks = source.blocks.iter().enumerate().filter(|(_, block)| ours && block.paragraphs == 0 && block.bytes.start < texts.parts[0].end).map(|(nth, block)| (nth, block.bytes.clone())).peekable();
-        for group in groups.iter().filter(|group| group.note == 0) {
-            self.way = group.way;
-            if group.way == Way::Raw {
-                while let Some((_, bytes)) = marks.next_if(|(nth, _)| *nth < group.block) { self.out.push_str(&source.text[bytes]); }
-                self.met(group.range.clone());
-                self.out.push_str(&source.text[source.blocks[group.block].bytes.clone()]);
-            } else { self.blocks(group.range.clone(), 0, In::Body); }
-        }
-        for (_, bytes) in marks { self.out.push_str(&source.text[bytes]); }
+        self.stretch(groups, Story::Body, if ours { texts.parts[0].clone() } else { 0..0 });
         self.out.push_str(tail);
-        let mut parts = [0..self.out.len(), 0..0, 0..0];
+        let mut parts = Stretches::default();
+        parts[0] = 0..self.out.len();
         for part in 1..3 {
             let from = self.out.len();
             self.notes(part, groups, if anew(part) { spaces } else { &[] });
             parts[part] = from..self.out.len();
         }
+        for (nth, end) in ENDS.iter().enumerate() {
+            let (part, from) = (PARTS - 6 + nth, self.out.len());
+            if !groups.iter().any(|group| group.of == Story::End(nth) && !(group.way == Way::Raw && source.blocks[group.block].bytes.is_empty() && texts.parts[part].is_empty())) { continue; }
+            self.part = part;
+            let (old, spaces) = (&source.text[texts.parts[part].clone()], if anew(part) { spaces } else { &[] });
+            let mut reader = Reader::new(old.as_bytes());
+            let root = core::iter::from_fn(|| reader.next()).find_map(|event| if let Event::Start(tag) = event { Some((String::from_utf8_lossy(tag.name).into_owned(), tag.empty)) } else { None });
+            let name = match root {
+                Some((name, empty)) => { let head = &old[..reader.at()]; self.out.push_str(&spaced(if empty { [head.trim_end_matches("/>"), ">"].concat() } else { head.into() }, spaces)); name }
+                None => { let name = if end.foot { "w:ftr" } else { "w:hdr" }; self.out.push_str(&spaced(blank::END.replace("<w:hdr ", &format!("<{name} ")), spaces)); name.into() }
+            };
+            self.stretch(groups, Story::End(nth), texts.parts[part].clone());
+            let _ = write!(self.out, "</{name}>");
+            parts[part] = from..self.out.len();
+        }
         (core::mem::take(&mut self.out), parts)
+    }
+    // The blocks of the text, or of a head or a foot; `part`: where the file has it. What stood between two blocks stays before
+    // the next one that is there.
+    fn stretch(&mut self, groups: &[Group], of: Story, part: Range<usize>) {
+        let source = &self.document.source;
+        let mut marks = source.blocks.iter().enumerate().filter(|(_, block)| block.paragraphs == 0 && part.contains(&block.bytes.start)).map(|(nth, block)| (nth, block.bytes.clone())).peekable();
+        for group in groups.iter().filter(|group| group.of == of) {
+            self.way = group.way;
+            if group.way == Way::Raw {
+                while let Some((_, bytes)) = marks.next_if(|(nth, _)| *nth < group.block) { self.out.push_str(&source.text[bytes]); }
+                self.met(group.range.clone());
+                self.out.push_str(&source.text[source.blocks[group.block].bytes.clone()]);
+            } else if of == Story::Body { self.blocks(group.range.clone(), 0, In::Body); } else { self.blocks(group.range.clone(), 1, In::End); }
+        }
+        for (_, bytes) in marks { self.out.push_str(&source.text[bytes]); }
     }
     // About how long it will be, so that it is not moved while it grows.
     fn about(&self, groups: &[Group]) -> usize {
@@ -391,7 +428,7 @@ impl<'a> Writer<'a> {
     // One of the parts with notes.
     fn notes(&mut self, part: usize, groups: &[Group], spaces: &crate::office::xml::Spaces) {
         let (texts, document) = (self.texts, self.document);
-        let mine: Vec<(&Group, String)> = groups.iter().filter(|group| group.note != 0).filter_map(|group| self.noted.get(&group.note).filter(|(of, _)| *of == part).map(|(_, name)| (group, name.clone()))).collect();
+        let mine: Vec<(&Group, String)> = groups.iter().filter_map(|group| if let Story::Note(note) = group.of { Some((group, note)) } else { None }).filter_map(|(group, note)| self.noted.get(&note).filter(|(of, _)| *of == part).map(|(_, name)| (group, name.clone()))).collect();
         let name = if part == 1 { "w:footnotes" } else { "w:endnotes" };
         let old = &texts.parts[part];
         if old.is_empty() && mine.is_empty() { return; }
@@ -602,6 +639,7 @@ impl<'a> Writer<'a> {
                 Kind::Body if want.quote => self.sheet(QUOTE),
                 Kind::Body if want.list.is_some() || want.under.is_some() => self.need(Family::Paragraph, "List Paragraph"),
                 Kind::Body if want.within == In::Note => self.need(Family::Paragraph, "footnote text"),
+                Kind::Body if want.within == In::End => self.sheet(BODY),
                 Kind::Body => self.sheet(BODY),
                 _ => String::new(),
             };
@@ -934,6 +972,13 @@ impl<'a> Writer<'a> {
                 return;
             }
             Some(Thing::Kept(kept)) => if of.document.gone(look.change) { deleted(&kept.file) } else { kept.file.clone() },
+            Some(Thing::Count(count)) => {
+                let own = around("w:rPr", &self.looked(raw, look, link, ground));
+                let run = |inside: &str| format!("<w:r>{own}{inside}</w:r>");
+                let field = [run("<w:fldChar w:fldCharType=\"begin\"/>"), run(&format!("<w:instrText xml:space=\"preserve\"> {} </w:instrText>", match count { Count::Page => "PAGE", Count::Pages => "NUMPAGES" })), run("<w:fldChar w:fldCharType=\"separate\"/>"), run("<w:t>1</w:t>"), run("<w:fldChar w:fldCharType=\"end\"/>")].concat();
+                if of.document.gone(look.change) { self.out.push_str(&deleted(&field)); } else { self.out.push_str(&field); }
+                return;
+            }
             Some(image @ Thing::Image { .. }) => self.picture(look.object, image, original),
             Some(Thing::Note(_)) => {
                 let (part, name) = self.place(look.object);
@@ -998,7 +1043,7 @@ impl<'a> Writer<'a> {
         let width = self.of.widths.get(&id).copied().unwrap_or(0);
         if let Some(raw) = raw {
             // It may have come from another part.
-            for part in 0..3 {
+            for part in 0..PARTS {
                 let Some(Thing::Image { from: old, words: said, title: called, .. }) = image(raw, &self.leads.all[part]) else { continue };
                 if old != *from { continue; }
                 let mut out = if part == self.part { String::from(raw) } else { self.leads.moved(raw, part, self.part) };

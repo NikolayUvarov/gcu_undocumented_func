@@ -42,7 +42,9 @@ A page of `write` has its number in the middle of the lower margin, and nothing 
 - **QEMU** (TCG, 4 CPUs): `write_ends_check` (new, in the `edit` suite), `write_check` and the other seventeen checks of `write` pass.
 - **Built** for x86-64 and AArch64, 0 warnings.
 
-**Not run** with this commit: the host tests as CI compiles them, the whole suites and the group "host tests"; AArch64 in QEMU; a real machine.
+The seventeen host tests that this touches, as CI compiles them, pass at the same commit (2026-12-27).
+
+**Not run** with this commit: the whole suites and the group "host tests"; AArch64 in QEMU; a real machine.
 
 **Known limits:**
 
@@ -50,6 +52,8 @@ A page of `write` has its number in the middle of the lower margin, and nothing 
 - A head or a foot is as high as two fifths of the paper at the most. What goes beyond, or a row of a table in it that is higher, is not seen.
 - What is made with the menu is not recorded as a change, and that is told. What is typed in a head is.
 - They have no notes and no comments.
+
+**Correction (2026-12-27):** the message of commit `1365e52d4` cites MC-9.1 and MC-9.4 by mistake; those are about boot and rollback. The clauses this task serves are the ones in its header above.
 
 ## Related
 

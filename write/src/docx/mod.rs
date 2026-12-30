@@ -1,6 +1,7 @@
 //! Office Open XML texts, `.docx` (258-APP-0342): read, and written so that what nobody changed stays as the file has it. No
 //! system calls: tested on the host by tests/write_docx_host.rs.
 mod blank;
+pub mod ends;
 mod fields;
 mod looks;
 mod numbering;
@@ -32,10 +33,10 @@ pub struct Relation { pub kind: String, /** The whole of it. */ pub of: String, 
 /// By their names.
 pub type Relations = BTreeMap<String, Relation>;
 
-/// What the other parts of a file say of its text: the styles, the lists, where the text, its footnotes and its endnotes lead
-/// to, and the names of the comments.
+/// What the other parts of a file say of its text: the styles, the lists, where the text, its notes, its heads and its feet lead
+/// to, the names of the comments, which heads and feet are there with nothing in them, and how many more there are.
 #[derive(Default)]
-pub struct Around { pub styles: Styles, pub numbers: Numbers, pub relations: [Relations; 3], pub comments: BTreeSet<String>, /** The words of tables begin where the text does. */ pub out: bool }
+pub struct Around { pub styles: Styles, pub numbers: Numbers, pub relations: [Relations; package::PARTS], pub comments: BTreeSet<String>, pub blank: [bool; 6], pub others: usize, /** How high a picture is, in inches, that has room in the margin above and below. */ pub room: [f32; 2], /** The words of tables begin where the text does. */ pub out: bool }
 
 /// The document in a file's bytes, without the file itself.
 pub fn read(bytes: &[u8]) -> Result<Document, &'static str> {
@@ -43,7 +44,7 @@ pub fn read(bytes: &[u8]) -> Result<Document, &'static str> {
     let (content, texts) = package::Texts::read(&files)?;
     let mut document = reading::parsed(content, &texts.parts, &texts.around())?;
     gathered(&mut document, remarks::told(&texts.remarks), |_, kept| remarks::sign(kept));
-    document.paper = section::most(&document, &document.source.text[document.source.ahead[1].clone()]).unwrap_or_default();
+    document.paper = texts.ends.paper.unwrap_or_default();
     document.source.paper = document.paper;
     document.widened(&files, document.paper.text(), reading::stated);
     let styles = Styles::with(&texts.styles, blank::STYLES, &document.source.text, &Default::default(), &texts.letters);
