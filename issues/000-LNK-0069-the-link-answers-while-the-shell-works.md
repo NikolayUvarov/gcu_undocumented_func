@@ -20,7 +20,7 @@
 
 ## Acceptance criteria
 
-- [ ] `link` suite, x86-64 and aarch64: while a line of 24 s runs, `ls`, `stat`, a program with its output, `runs` and `stop` are each answered at the first try; the second line waits and gives its output, the third is refused.
+- [x] `link` suite, x86-64 and aarch64: while a line of 24 s runs, `ls`, `stat`, a program with its output, `runs` and `stop` are each answered at the first try; the second line waits and gives its output, the third is refused. (LEG9, 2026-12-30, 1b77a453e: 11.2 s and 11.1 s of the line passed while all of these were answered.)
 - [x] A host test shows each thread's own limit and answer, and fails with the limit shared (`tests/idl_host.rs`).
 - [x] A host test shows the mark in the place of the lost output, once, and at the end (`tests/console_host.rs`).
 - [x] effector485's test with a stand-in board that answers while its shell works: a read is done meanwhile; a program and a second line wait and run in their order. The test with a silent board passes as before (`tools/mindlink/tests/effector485.rs`).
