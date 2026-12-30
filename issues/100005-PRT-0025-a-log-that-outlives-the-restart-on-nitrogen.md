@@ -55,6 +55,15 @@ The [boot display cross-check](../docs/boards/xiaomi-mi-max3.md#boot-display-cro
 and splash pool in the stock tree. Android denied the live properties
 and fb0 pitch. No inherited framebuffer has been identified.
 
+## Offline observations, 2026-12-26
+
+Round 261 integrated the host reader at 6b8c4780b. The
+[sequence check](../tools/nitrogen_probe/README.md#previous-android-console-100005-prt-0025)
+now distinguishes an attachment from an ordered stock boot. Two kernel
+banners, a timestamp regression or an intervening restart are conflicting
+evidence. Only synthetic archives were used. The live address and survival
+remain open, and no second report or memory write was requested by the tool.
+
 ## Related
 
 [100005-MOB-0083](100005-MOB-0083-xiaomi-max-backup-boot.md), [100005-PRT-0024](../issues-done/100005-PRT-0024-an-android-boot-image-front-end-for-the-loader.done).
