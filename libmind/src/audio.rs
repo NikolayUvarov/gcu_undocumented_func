@@ -104,19 +104,26 @@ impl Stream {
     }
 }
 
-/// Starts microphone capture (48 kHz stereo); Err(NotFound) without a capture-capable device.
-pub fn record_start() -> Result<()> { idl::record_start(Endpoint::AUDIO) }
+// The client that captures (205-KRN-0429): lent apart from SLOT_AUDIO's to a program that asks for more::MICROPHONE.
+fn microphone() -> Result<Endpoint> {
+    if crate::dev::cap_info(SLOT_MICROPHONE).0 == CAP_KIND_ENDPOINT { Ok(Endpoint(SLOT_MICROPHONE)) } else { Err(Error::Rights) }
+}
+
+/// Starts microphone capture (48 kHz stereo); Err(Rights) for a program that was lent no microphone
+/// (`mind::request!(…, more: more::MICROPHONE)`), Err(NotFound) without a capture-capable device.
+pub fn record_start() -> Result<()> { idl::record_start(microphone()?) }
 
 /// Stops microphone capture.
-pub fn record_stop() -> Result<()> { idl::record_stop(Endpoint::AUDIO) }
+pub fn record_stop() -> Result<()> { idl::record_stop(microphone()?) }
 
 /// Copies captured interleaved L/R samples into `out`; returns (samples, overflow). 0 samples means nothing new yet.
 pub fn record_read(out: &mut [i16]) -> Result<(usize, bool)> {
+    let microphone = microphone()?;
     let channel = channel()?;
     let capacity = (out.len() * 2).min(CHUNK) & !4095;
     if capacity == 0 { return Ok((0, false)); }
     let before = idl::overflows(Endpoint::AUDIO)?;
-    let bytes = lend(channel, true, |buffer| idl::record_read(Endpoint::AUDIO, capacity as u32, buffer))? as usize;
+    let bytes = lend(channel, true, |buffer| idl::record_read(microphone, capacity as u32, buffer))? as usize;
     let overflow = idl::overflows(Endpoint::AUDIO)? != before;
     let samples = (bytes / 2).min(out.len());
     let data = channel.pages.as_slice();
