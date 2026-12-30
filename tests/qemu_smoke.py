@@ -25254,7 +25254,8 @@ def release_metadata_check(vm):
         require(out, line)
     text = (ROOT / vm.disk / "MANIFEST").read_text()
     files = [line.split(" ")[1] for line in text.splitlines() if line.startswith("file ")]
-    require(vm.command("release MANIFEST"), f"MANIFEST: 5 HEADER LINES, {len(files)} FILES ({sum('/' not in f for f in files)} AT THE ROOT); THE ANSWER MAKES THE TEXT")
+    headers = sum(not line.startswith("file ") for line in text.splitlines())  # the store's layout among them (310-UPD-0066)
+    require(vm.command("release MANIFEST"), f"MANIFEST: {headers} HEADER LINES, {len(files)} FILES ({sum('/' not in f for f in files)} AT THE ROOT); THE ANSWER MAKES THE TEXT")
     require(vm.command("release data/spaced"), "RELEASE: MALFORMED")
     assert re.search(r"\[PARSE\] REFUSED A CHANNEL FOR PID \d+: MALFORMED \(\d+ BYTES\)", vm.command("dmesg -s parse")), vm.command("dmesg -s parse")
     print(f"PASS: release metadata: the parser service reads a channel (2 architectures) and the boot manifest ({len(files)} files, over "
