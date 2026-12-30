@@ -1,6 +1,6 @@
 # 100004-MOB-0019 — The Zero Plus 2's expansion board: its two USB ports, HCI2 and HCI3
 
-**Type:** firmware build (`scripts/board_uboot.sh`, `scripts/boards.toml`), driver (`usb_host`, `libmind/src/usb.rs`, for DRV's 100004-DRV-0067) · **Owner:** `MOB` · **Priority:** P1 · **Status:** open (2026-12-13: U-Boot's `usb start` on HCI2 and HCI3, the kernel's halts and usb_host's three EHCIs seen on exact main; a device in each socket asked of the maintainer) · **Blocked by:** complete named HCI2/HCI3 boot/port record, not the KRN four-node change · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H · **Constitution:** MC-12.1, MC-12.3
+**Type:** firmware build (`scripts/board_uboot.sh`, `scripts/boards.toml`), driver (`usb_host`, `libmind/src/usb.rs`, for DRV's 100004-DRV-0067) · **Owner:** `MOB` · **Priority:** P1 · **Status:** in progress (2026-12-29, both expansion sockets occupied on a branch) · **Blocked by:** receiver criterion and complete CI group · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H · **Constitution:** MC-12.1, MC-12.3
 
 ## Status reconciliation — 2026-12-11
 
@@ -145,6 +145,19 @@ speed) is in one of its USB ports, and nothing sees it (2026-11-30):
 ### Board run on the H5, 2026-12-13 (MC-12.1)
 
 In the console's capture on COM16 of the same morning's restarts (U-Boot SPL and U-Boot 2026.10 of Oct 05 2026, `NOTICE: BL31: v2.15.0(release):v2.15.0`, `Built : 16:29:49, May 28 2026`, `Detected Allwinner H5 SoC (1718)`, `model: OrangePi Zero Plus2`): U-Boot's `usb start` names `Bus usb@1c1c000`, `usb@1c1c400`, `usb@1c1d000` and `usb@1c1d400` (and HCI0's `usb@1c1a000`/`1c1a400`), `1 USB Device(s) found` each (the root hub). On release **202612130843**, exact `main` 7ffb81e37, installed through Effector (operation `20261213084400.337561922_001223`, slot B confirmed 40 s after ready) on the maintainer's Orange Pi Zero Plus 2 H5 with its expansion board and its card (U-Boot 2026.10 of Oct 05 2026, TF-A BL31 v2.15.0, SDHC MID 0x28 OEM "BE", 30535 MiB), Wi-Fi CoolNet2 on channel 8; console FTDI on LEG9 COM16 at 115200; system log `log:boot0110.log` and the console's capture in the bench's archive (`logs-2026-12-13/h5/`): the kernel halts HCI2's and HCI3's EHCIs and resets their OHCIs (`THE FIRMWARE LEFT THE EHCI AT 0x1c1c000 RUNNING: HALTED`, the same for 0x1c1d000), `PLATFORM NODES: 42; … EHCI 12 14 16`, and `usb_host`'s EHCI 1 and EHCI 2 start with their companions (`1 COMPANION CONTROLLERS OF 1 PORTS EACH`). No device was in either socket on this run, so the last part (a device set up on the OHCI of its port) waits for the maintainer's keyboard and stick (asked).
+
+### H5 with both expansion ports in use, 2026-12-29
+
+[Boot 117](../docs/profile/aarch64-orangepi-zero-plus2/evidence.md#boot-117-on-2026-12-29)
+on `77b510159` records U-Boot, the kernel handover, EHCI nodes 11/13/15
+and all three companion controllers. Both sockets are occupied and working
+through EHCI, including a full-speed touchscreen via a hub translator.
+That path does not exercise a directly attached OHCI peripheral.
+
+[Direct input after hub removal](../docs/profile/aarch64-orangepi-zero-plus2/evidence.md#direct-input-and-a-one-boot-twi0-on-2026-12-29)
+then used OHCI 1. Boot 118 reproduced the handover with the USB digitizer
+directly attached and the modem on EHCI 2. The device is a touch adapter,
+so the specific receiver check and the complete CI group remain open.
 
 ## Related
 

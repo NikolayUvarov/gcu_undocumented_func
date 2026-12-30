@@ -1,0 +1,97 @@
+#ifndef _MIND_POSIX_CXX_SET
+#define _MIND_POSIX_CXX_SET
+
+#include <map>
+
+namespace std {
+
+template <class Key, class Compare = less<Key>>
+class set {
+public:
+    using key_type               = Key;
+    using value_type             = Key;
+    using size_type              = size_t;
+    using difference_type        = ptrdiff_t;
+    using key_compare            = Compare;
+    using value_compare          = Compare;
+    using reference              = const value_type &;
+    using const_reference        = const value_type &;
+    using pointer                = const value_type *;
+    using const_pointer          = const value_type *;
+
+private:
+    struct _KeyOf {
+        const Key &operator()(const Key &v) const noexcept { return v; }
+    };
+    using _Tree = __avl_detail::__avl_tree<const Key, _KeyOf, Compare>;
+    _Tree _tree{};
+
+public:
+    using const_iterator         = typename _Tree::const_iterator;
+    using iterator               = const_iterator;
+    using const_reverse_iterator = std::reverse_iterator<const_iterator>;
+    using reverse_iterator       = const_reverse_iterator;
+
+    set() = default;
+    explicit set(const Compare &comp) : _tree(comp) {}
+    set(initializer_list<Key> init) {
+        for (const auto &v : init) _tree.insert_unique(v);
+    }
+    template <class InputIt>
+    set(InputIt first, InputIt last) {
+        for (; first != last; ++first) _tree.insert_unique(*first);
+    }
+
+    iterator begin() const noexcept { return _tree.begin(); }
+    const_iterator cbegin() const noexcept { return _tree.begin(); }
+    iterator end() const noexcept { return _tree.end(); }
+    const_iterator cend() const noexcept { return _tree.end(); }
+
+    reverse_iterator rbegin() const noexcept { return const_reverse_iterator(end()); }
+    reverse_iterator rend() const noexcept { return const_reverse_iterator(begin()); }
+
+    [[nodiscard]] bool empty() const noexcept { return _tree.empty(); }
+    size_type size() const noexcept { return _tree.size(); }
+    void clear() noexcept { _tree.clear(); }
+
+    pair<iterator, bool> insert(const Key &v) {
+        auto res = _tree.insert_unique(v);
+        return { const_iterator(res.first), res.second };
+    }
+    pair<iterator, bool> insert(Key &&v) {
+        auto res = _tree.insert_unique(std::move(v));
+        return { const_iterator(res.first), res.second };
+    }
+    template <class... Args>
+    pair<iterator, bool> emplace(Args &&...args) {
+        auto res = _tree.insert_unique(std::forward<Args>(args)...);
+        return { const_iterator(res.first), res.second };
+    }
+
+    iterator find(const Key &k) const { return _tree.citer_at(_tree.find_node(k)); }
+    size_type count(const Key &k) const { return _tree.find_node(k) ? 1 : 0; }
+    bool contains(const Key &k) const { return _tree.find_node(k) != nullptr; }
+
+    iterator lower_bound(const Key &k) const { return _tree.citer_at(_tree.lower_bound_node(k)); }
+    iterator upper_bound(const Key &k) const { return _tree.citer_at(_tree.upper_bound_node(k)); }
+
+    iterator erase(const_iterator pos) { return const_iterator(_tree.erase_iter(pos)); }
+    size_type erase(const Key &k) {
+        auto *n = _tree.find_node(k);
+        if (!n) return 0;
+        _tree.erase_iter(_tree.citer_at(n));
+        return 1;
+    }
+
+    friend bool operator==(const set &a, const set &b) {
+        return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin());
+    }
+    friend bool operator!=(const set &a, const set &b) { return !(a == b); }
+    friend bool operator<(const set &a, const set &b) {
+        return std::lexicographical_compare(a.begin(), a.end(), b.begin(), b.end());
+    }
+};
+
+} // namespace std
+
+#endif

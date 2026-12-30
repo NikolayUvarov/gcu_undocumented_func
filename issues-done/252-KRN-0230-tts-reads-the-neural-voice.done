@@ -40,4 +40,4 @@ The tools track's part (252-APP-0128):
 
 ## Related
 
-[252-APP-0128](../issues/252-APP-0128-tts-speaks-with-the-neural-voice.md), [262-KRN-0178](../issues/262-KRN-0178-nnd-as-a-boot-service.md) (the same for `nnd`).
+[252-APP-0128](../issues/252-APP-0128-tts-speaks-with-the-neural-voice.md), [262-KRN-0178](262-KRN-0178-nnd-as-a-boot-service.done) (the same for `nnd`).

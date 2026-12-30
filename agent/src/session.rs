@@ -1168,7 +1168,7 @@ pub fn run_turn_loop_persistent(
                 continue;
             }
 
-            if is_state_changing_tool(&name, mcp_tools) {
+            if is_state_changing_tool(&name, &input, mcp_tools) {
                 let prepared_res = {
                     let mode = policy.mode();
                     let mut adapter = ObserverApprover { observer, session: &*session, mode };
