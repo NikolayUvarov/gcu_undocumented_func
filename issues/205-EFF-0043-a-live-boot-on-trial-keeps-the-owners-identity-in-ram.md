@@ -28,7 +28,14 @@
   - the live check of 205-EFF-0042 passes;
   - **a live boot on trial** (slot A, one try, the owner's `agent_id` seeded): the agent keeps that ID in `ram:system/effector`, the server gets its volatile heartbeat under that ID, and `init` logs `TRIAL BOOT CONFIRMED`.
 - [ ] The `effector` suite and the host tests pass, so a trial on a persistent volume still refuses.
-- [ ] On the A733 (MOB): a `--trial` image connects and is confirmed, recorded with the build ID (MC-12.1).
+- [x] On the A733 (MOB): a `--trial` image connects and is confirmed, recorded with the build ID (MC-12.1). (2026-12-30, below.)
+
+## On the A733, 2026-12-30 (MOB)
+
+The round, its images and its limits: [the board's record](../docs/boards/orangepi4pro-a733-bringup.md#the-round-of-2026-12-30-main-on-the-board).
+
+- On image M (bench tree `b8db2e7d1`: `main` 87ea347ca with 100005-DRV-0162 and 205-DRV-0163; manifest `0fb2ec6d4697b430`; the ring's SHA-256 `230dedbc994883842d8d0bf3266b7e232246bb09a78773f776657c4c0d9a4418`), slot A on trial: `EFFECTOR: TRIAL ON A LIVE BOOT: THE IDENTITY GOES TO ram:system/effector, WHICH NO FALLBACK SLOT READS`, `TRIAL: JOURNAL READ ONLY; COMPACTION, COMMANDS AND ACKS WAIT FOR init CONFIRMATION`, then `TRIAL BOOT CONFIRMED: THE EFFECTOR SERVER ACCEPTED THE AGENT'S HEARTBEAT 3 S AFTER READY` and `TRIAL CONFIRMED: JOURNAL COMPACTED, SAVED ANSWERS RESUME`.
+- Image S (bench tree `28f6e304e`: M with 205-KRN-0449's part of `init` and bench-only lines in the loader and `rtc`; manifest `203baa443ddeb75b`; the ring's SHA-256 `b9c2090ed5e3db3ac95732f1cd1b171460ef309592fdc3cd202debf5f1c6ec28`) was confirmed 3 s after READY too, over the wired card in a safe start.
 
 ## Related
 

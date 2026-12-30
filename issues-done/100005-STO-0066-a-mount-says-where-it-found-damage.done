@@ -1,6 +1,6 @@
 # 100005-STO-0066 — A mount says where it found damage and which versions lack a block, for the POCO's lost records — done
 
-**Type:** storage, a hardware investigation · **Owner:** `STO` · **Priority:** P1 · **Status:** done (2026-12-30) · **Blocked by:** — (the cause is not this issue's: the [request to DRV](../issues/requests-DRV.md#a-cards-status-after-a-write-is-not-read-sto-2026-12-30) and a run on the phone, MOB's) · **Main task:** [100005](../issues/100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Roadmap:** B, H / 100005 · **Constitution:** MC-4.2, MC-4.8, MC-9.3, MC-12.1, MC-12.3
+**Type:** storage, a hardware investigation · **Owner:** `STO` · **Priority:** P1 · **Status:** done (2026-12-30) · **Blocked by:** — (the cause is not this issue's: DRV's 100005-DRV-0162 and a run on the phone, MOB's) · **Main task:** [100005](../issues/100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Roadmap:** B, H / 100005 · **Constitution:** MC-4.2, MC-4.8, MC-9.3, MC-12.1, MC-12.3
 
 **Asked by:** MOB, 2026-12-25, for [100005-MOB-0091](100005-MOB-0091-poco-kept-releases.done)
 
@@ -39,12 +39,13 @@
 
 | Damage | Range (absolute sectors) | Starts at a multiple of 32 |
 |---|---|---|
-| The FATs of the first card, 2026-12-26 | 64–95, 288–319, 352–383 (all `0xFF` but one sector) | yes, all three, each 32 sectors long |
+| The FATs of the first card, 2026-12-26 | 64–95, 288–319, 352–383 (the last is all `0xFF` but one sector) | yes, all three, each 32 sectors long |
 | Two radio files on the second card, 2026-12-29 | from 101952 to 102475 at least; the end is not known, as the last file ends there | yes |
 
 - 32 sectors are 16 KiB. The boot volume starts at sector 63 and its clusters of 16 sectors at 600, so no cluster starts at a multiple of 32, or of 16. The radio files' damage starts in the middle of one.
 - The range 288–319 holds the end of the first table and the start of the second.
-- So the damage follows the card's own addresses, not the file system's. That is what a card's lost internal pages would look like, and `0xFF` is what erased flash reads as. A program writing to a wrong address would have to hit such a boundary each time.
+- So the damage follows the card's own addresses, not the file system's. That is what a card's lost internal pages would look like. `0xFF`, in the last of the first card's ranges, is what erased flash reads as; the second card's range held something else ([what lay there](../docs/boards/poco-c40-retention.md#what-lay-in-the-second-cards-damaged-range-2026-12-30-sto)). A program writing to a wrong address would have to hit such a boundary each time.
+- Since then (2026-12-30, later): three more such units on the second card, two of them `0xFF` but for the one sector last written ([the record](../docs/boards/poco-c40-retention.md#the-fats-after-a152-whole-16-kib-units-lost-around-one-good-sector-2026-12-30-sto)).
 - This is an inference from four ranges on two cards. It is not shown, and it does not say what makes a card lose them. No write of ours to those files is known.
 - **It can be checked on the store.** Its partition starts at sector 1163264, a multiple of 128, so the sector numbers in the new mount lines keep the card's alignment. Damage that starts or ends at multiples of 32 would be the same kind; damage at the records' own edges would be writes of the store's that were lost.
 
@@ -72,5 +73,5 @@ The cause on the POCO is not a criterion here: it needs the driver's change and 
   - QEMU, 4 CPUs, at 6e5034af3 (the commits after it change host tests and texts only): the `store` and `storefaults` suites, 44 checks on x86 and 49 on aarch64. `storefaults` requires the lines for a changed chunk, a changed name record and a changed frame.
 - **Not tested:** the POCO, or any real card.
 - **What is left is other tracks':**
-  - DRV: [a card's status after a write](../issues/requests-DRV.md#a-cards-status-after-a-write-is-not-read-sto-2026-12-30), so that a write the card failed is not answered as done.
+  - DRV: a card's status after a write, so that a write the card failed is not answered as done. It is 100005-DRV-0162 since 2026-12-30, in the landing queue.
   - MOB, on the phone, read-only: the lines of the next boot, and whether their sectors start or end at multiples of 32 ([the record](../docs/boards/poco-c40-retention.md)). The cause goes there and into [100005-MOB-0079](../issues/100005-MOB-0079-poco-card-recovery.md).

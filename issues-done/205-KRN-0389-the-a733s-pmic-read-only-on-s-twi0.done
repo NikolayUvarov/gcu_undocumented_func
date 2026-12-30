@@ -33,4 +33,4 @@ Landed in round 257 (`main` 13f6ae31f665, 2026-12-24), made by MOB on 205-KRN-04
 
 ## Related
 
-[205-KRN-0388](205-KRN-0388-the-a733s-sdio-for-the-aic8800-in-init.done), [205-KRN-0360](../issues/205-KRN-0360-a733s-r-twi2-in-init.md) (R_TWI2, another bus), 100004-KRN-0366 (the first `sunxi_i2c` instance).
+[205-KRN-0388](205-KRN-0388-the-a733s-sdio-for-the-aic8800-in-init.done), [205-KRN-0360](205-KRN-0360-a733s-r-twi2-in-init.done) (R_TWI2, another bus), 100004-KRN-0366 (the first `sunxi_i2c` instance).

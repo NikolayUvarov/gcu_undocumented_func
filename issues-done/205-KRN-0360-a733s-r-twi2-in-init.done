@@ -1,10 +1,9 @@
-# 205-KRN-0360 — The A733's R_TWI2 in init: the I2C bus service's binding and a client for `rtc` scoped to one address
-
-**Type:** `init`, the loader's handoff · **Owner:** `KRN`; MOB / Codex may make it on its own branch under this number (delegated 2026-12-12) · **Priority:** P2 · **Status:** in progress (2026-12-13, A733 read observed on trial 11, negative board checks pending) · **Blocked by:** the I2C bus service and its interface (205-DRV-0143, MOB; DRV reviews the shared interface) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-2.3, MC-3.1, MC-12.1, MC-12.3, MC-12.4
+# 205-KRN-0360 — The A733's R_TWI2 in init: the I2C bus service's binding and a client for `rtc` scoped to one address — done
+**Type:** `init`, the loader's handoff · **Owner:** `KRN`; MOB / Codex may make it on its own branch under this number (delegated 2026-12-12) · **Priority:** P2 · **Status:** done (2026-12-30) · **Blocked by:** the I2C bus service and its interface (205-DRV-0143, MOB; DRV reviews the shared interface) · **Roadmap:** H / [205](../issues/205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-2.3, MC-3.1, MC-12.1, MC-12.3, MC-12.4
 
 ## Problem
 
-MOB's request of 2026-12-12 ("A733 R_TWI2 binding for the HYM8563"), for [205-DRV-0143](205-DRV-0143-the-a733s-hym8563-rtc-over-i2c.md) and [100004-MOB-0006](100004-MOB-0006-i2c-and-the-h5s-sensors.md).
+MOB's request of 2026-12-12 ("A733 R_TWI2 binding for the HYM8563"), for [205-DRV-0143](../issues/205-DRV-0143-the-a733s-hym8563-rtc-over-i2c.md) and [100004-MOB-0006](../issues/100004-MOB-0006-i2c-and-the-h5s-sensors.md).
 
 - **What the board has, as captured by MOB from Linux:**
   - the Orange Pi 4 Pro's always-on TWI, `allwinner,sunxi-twi-v101` at 0x07085000, length 0x400 (`twi15`, `s_twi2`), enabled;
@@ -16,7 +15,7 @@ MOB's request of 2026-12-12 ("A733 R_TWI2 binding for the HYM8563"), for [205-DR
 
 ## Plan
 
-The model is [205-KRN-0352](../issues-done/205-KRN-0352-a733s-gmac-in-init.done): an exact binding, narrow grants, setup writes by the kernel.
+The model is [205-KRN-0352](205-KRN-0352-a733s-gmac-in-init.done): an exact binding, narrow grants, setup writes by the kernel.
 
 1. **The image.** The bus service (205-DRV-0143's) becomes a boot image on aarch64, before `rtc`, with the loader's handoff one higher.
    - It takes the next handoff number after whatever is in `main` when it lands. If 205-KRN-0352 (handoff 47) is not in `main` yet, the two must not both claim 47.
@@ -55,9 +54,9 @@ The model is [205-KRN-0352](../issues-done/205-KRN-0352-a733s-gmac-in-init.done)
 
 ## Acceptance criteria
 
-- [ ] The host test as above, failing on `main` before the change.
-- [ ] The QEMU suites unchanged. The new image is in aarch64's image list, and a handoff that differs is refused (MC-12.4).
-- [ ] On the A733, recorded with the firmware and build IDs:
+- [x] The host test as above, failing on `main` before the change.
+- [x] The QEMU suites unchanged. The new image is in aarch64's image list, and a handoff that differs is refused (MC-12.4).
+- [x] On the A733, recorded with the firmware and build IDs (2026-12-30, below):
   - the controller starts;
   - `rtc` reads the HYM8563 through the bus service;
   - a foreign address from `rtc`'s client is refused;
@@ -65,11 +64,19 @@ The model is [205-KRN-0352](../issues-done/205-KRN-0352-a733s-gmac-in-init.done)
 
   The date's progression and persistence are 205-DRV-0143's criteria. A compile or Linux's driver is not evidence for any of these (MC-12.1).
 
+## Resolution
+
+In `main` since round 257 (13f6ae31f), with 205-KRN-0400. `init` starts `sunxi_i2c` on the exact tuple of R_TWI2 alone and gives `rtc` a client whose badge names 0x51.
+- **Host:** `tests/a733_twi_host.rs` holds the binding, the refusals before any write, the write list and the start order over the kernel's rule for a lent page. It ran in every gate since, last in round 262's (5610d831, green).
+- **QEMU:** the suites of both architectures passed in the same gates. No QEMU machine has this controller, so they show only that nothing else changed.
+- **The board:** MOB's round of 2026-12-30, above: the controller starts, `rtc` reads the HYM8563, a foreign address is refused by name, and a refused binding still reaches the shell, the network and the server.
+- **Limits:** the refused address was asked for by a bench-only line in `rtc`. The date's setting and its persistence are 205-DRV-0143's.
+
 ## Related
 
 - 205-DRV-0143: the HYM8563 back end in `rtc` and the I2C transport (MOB, reviewed by DRV).
 - 100004-MOB-0006: the H5's TWI, which may share the transport.
-- [205-KRN-0352](../issues-done/205-KRN-0352-a733s-gmac-in-init.done), [205-KRN-0343](205-KRN-0343-a733s-usb-controllers-in-init.md) and [205-KRN-0344](205-KRN-0344-a733s-sd-controller-in-init.md): the same kind of delegation.
+- [205-KRN-0352](205-KRN-0352-a733s-gmac-in-init.done), [205-KRN-0343](../issues/205-KRN-0343-a733s-usb-controllers-in-init.md) and [205-KRN-0344](../issues/205-KRN-0344-a733s-sd-controller-in-init.md): the same kind of delegation.
 
 ## Binding work (2026-12-13)
 
@@ -100,7 +107,7 @@ step does not grant the calendar write needed for a persistent set.
 
 ### Trial 11 on the Orange Pi 4 Pro (2026-12-13)
 
-[205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md#native-trial-11-on-the-orange-pi-4-pro-2026-12-13)
+[205-MOB-0023](../issues/205-MOB-0023-a733-boot-and-device-baseline.md#native-trial-11-on-the-orange-pi-4-pro-2026-12-13)
 records the firmware, image and timing. The controller started and rtc
 obtained a hardware sample through the client. The host model refused
 other addresses before MMIO. The two negative hardware cases, a foreign
@@ -136,3 +143,11 @@ hardware, a foreign address and a refused binding followed by a shell, are still
 - **Not shown yet:** the board has not run this build (MC-12.1). The next round is to read the HYM8563 with `aic8800`
   up on the same boot: the chip written from Ubuntu first, then a restart without a power loss. After a cold start
   `HYM8563 LowVoltage` is the expected line, not a failure.
+
+### The A733 on `main`, 2026-12-30: the four board checks
+
+The round, its images and its limits: [the board's record](../docs/boards/orangepi4pro-a733-bringup.md#the-round-of-2026-12-30-main-on-the-board).
+
+- **The controller starts and `rtc` reads the chip.** On image M (bench tree `b8db2e7d1`: `main` 87ea347ca with 100005-DRV-0162 and 205-DRV-0163; manifest `0fb2ec6d4697b430`; the ring's SHA-256 `230dedbc994883842d8d0bf3266b7e232246bb09a78773f776657c4c0d9a4418`): `HYM8563 SEED DAY 9860 SECOND 35859 UTC` at 6.5 s, right to the second against NTP 11 s later. Before `sunxi_i2c` starts, `rtc`'s first read says `HYM8563 Bus(Peer), CLOCK IN MEMORY` (3.6 s); that line alone is not a failure.
+- **A foreign address is refused.** On image S (bench tree `28f6e304e`: M with 205-KRN-0449's part of `init` and bench-only lines in the loader and `rtc`; manifest `203baa443ddeb75b`; the ring's SHA-256 `b9c2090ed5e3db3ac95732f1cd1b171460ef309592fdc3cd202debf5f1c6ec28`), `rtc` asked the bus for 0x1A once through its own client, a bench-only line. It got `Denied` and nine zero bytes, and `sunxi_i2c` logged `REFUSED TO PID 3`. The same boot then read the clock chip.
+- **A refused binding still reaches the shell.** On image T (S's build; the loader wrote `fail` over R_TWI2's `okay` in its copy of the tree; the ring's SHA-256 `3884633715c8eb20ae445c40c6d18fc1cba4358e7fa6287f4e8f8c74eb6706c6`) `init` said `A733 R_TWI2 BINDING REFUSED, R_TWI2 CONTROLLER`, did not start `sunxi_i2c`, and gave `rtc` a clock in memory. The shell and its script ran for 19 minutes, four time servers set the clock at 16 s, and the Effector agent was accepted 17 s after READY.

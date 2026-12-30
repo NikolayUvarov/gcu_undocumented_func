@@ -203,3 +203,110 @@ This is read from the code. That it happened here is not shown.
 With 100005-STO-0066 a mount that finds damage logs the first 16 places
 and each pin or name that lacks a block, read-only. It has not run on
 the POCO.
+
+## What lay in the second card's damaged range, 2026-12-30 (STO)
+
+The facts are MOB's, from the reader's logs of A148 on 2026-12-29 (message
+of 2026-12-30 09:32 UTC to STO; the raw sectors were not kept):
+
+- The two radio files differed from their sources in every sector from
+  101952 to 102475, 524 sectors with the slack between the files.
+- Four windows of 4096 bytes there, at 101952, 102400, 102416 (slack) and
+  102424, had an entropy of 7.95 bits per byte and fewer than 1% zeros.
+- On A146 the radio worked, so the range had been right before.
+
+What follows from the number: 4096 random bytes give 7.955 on average
+(2000 windows from a random source, 7.941 to 7.968). So these windows
+cannot be told from encrypted or well compressed data. They are not
+erased flash, zeros, or the 0xFF of the first card's FATs.
+
+What it could be. These are guesses, none is shown:
+
+- **The store's own records**, which are sealed. Each starts with the
+  plain bytes `MIND-SLD` at a sector's start and has 33 sectors at most,
+  so 524 sectors of them would hold 15 such starts at least. None was
+  looked for while the sectors were there.
+- **What the card held there earlier.** A card that loses its record of
+  where a page went can answer with the page's older contents.
+- **A page read back without the card's own scrambling undone.**
+
+The next time a range differs, before it is repaired: keep its raw
+sectors with the owner's private files, and count the sectors that start
+with `MIND-SLD`.
+
+- **Some do:** the store's bytes lie where they do not belong, through a
+  write to a wrong place or the card's own mix-up. The seal covers the
+  sector number a record was written for, so with the store's key STO can
+  say where it was meant to be.
+- **None does:** it is not the store's. That leaves the card and the
+  other writers.
+
+## The FATs after A152: whole 16 KiB units lost around one good sector, 2026-12-30 (STO)
+
+The facts are MOB's, from the reader, two passes that agreed (message of
+2026-12-30 12:08 UTC). It is the replacement 15,000 MiB card after A152
+(23bb5bca5), boot 203. Sectors 64 to 567 were kept raw this time. The
+first FAT is 64 to 315, the second 316 to 567, so sector `n` of the
+first has its copy at `n + 252`. No sector starts with `MIND-SLD`, so
+the store's records did not land there.
+
+Laid out by units of 32 sectors (16 KiB) of the card's own addresses:
+
+| Unit | Reads as `0xFF` | Does not |
+|---|---|---|
+| 64–95 | 91–95 | 64, equal to its copy; 65–89, of varied bytes, not said whether right; 90, the end of the partial delivery |
+| 288–319 | 288–315, 317–319 | 316, equal to sector 64 |
+| 320–351 | 320–341, 343–351 | 342, the end of the partial delivery |
+
+What follows (arithmetic, not a measurement):
+
+- **The `0xFF` stops at multiples of 32 on every outer side:** 96, 288 and
+  352. The FATs' own boundary at 316 is in the middle of a unit, and
+  the loss runs across it.
+- **In the last two units only the sector written most recently is
+  right.** 342 took the delivery's last clusters. 316 has FAT entry 1,
+  which `vfs_server` rewrites before the first change after a flush and
+  again at the flush.
+- **The first card had the same shape:** 352–383 was `0xFF` but for sector
+  355 (MOB's record, `docs/boards/poco-c40-journal.md` on `fast-test` at
+  a5ae51184, "Localising the divergent sectors").
+
+So the loss is of what lay *beside* a small write, in the same 16 KiB of
+the card.
+
+**Not our unit.** Read at 23bb5bca5 and on `main`: `vfs_server`'s cache
+holds single sectors and writes runs of changed neighbours, its
+read-ahead starts at the sector asked, `sunxi_mmc` splits nothing at 32
+and sends no erase (CMD38). Nothing found there writes `0xFF` over a unit.
+
+**What it suggests, not shown:** a card that keeps 16 KiB pages has to copy
+the other 31 sectors when one is written. Here the new sector is there
+and the copied ones are not. When that happens (at the write, at the
+card's own later merge, or when a reset or a power loss cuts that short)
+is not known, nor whether the card reports it. If it reports nothing,
+the status check of 100005-DRV-0162 will find nothing either.
+
+**It does not explain everything.** Both FATs agree on another 2,004
+entries above index 9,215 (from sectors 100 and 352 on) that do not
+match the files, and the radio files' range on 2026-12-29 was 524
+sectors of random-looking bytes.
+
+**For the store,** if this is right: its records are 33 sectors at most and
+are not aligned to 32, so a new record can cost the acknowledged one
+beside it. That is the kind of `CORRUPT=5 DAMAGED=9` above, and the
+lines of 100005-STO-0066 would show it as damage that starts or ends at
+multiples of 32.
+
+**What would decide it,** on a disposable card of the same model:
+
+1. Fill a range of 16 KiB units with a pattern that names each sector,
+   flush, and read it back.
+2. Write one sector into each unit, flush, and read all of it back at once.
+3. Read it back again after a warm restart, after a controlled power-off,
+   and after the power is cut right after the flush, each on units of
+   its own.
+
+Neighbours lost at step 2 are the card's or the driver's at the write.
+Lost only at step 3, they are lost by how the card is let go. Lost
+nowhere, this reading is wrong. The same run in a PC's card reader tells
+the card from the phone's host.
