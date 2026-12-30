@@ -9,7 +9,7 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 /// The format's version, which a file of `write`'s own names in its first lines.
-pub const FORMAT: u32 = 1;
+pub const FORMAT: u32 = 2;
 /// Containers within one another; what is deeper is text.
 pub const DEEPEST: usize = 32;
 /// The most columns of a table, and the most cells of all the tables.
@@ -470,8 +470,9 @@ fn columns(line: &str) -> Option<Vec<Align>> {
     }).collect()
 }
 
-/// The lines a file begins with that say what it is, and what follows them; the version, if they are of our own format.
-fn matter(text: &str) -> Option<(usize, Option<u32>)> {
+/// The lines a file begins with that say what it is, and what follows them; the version, if they are of our own format, and
+/// whether changes are recorded.
+fn matter(text: &str) -> Option<(usize, Option<(u32, bool)>)> {
     let mut lines = text.split_inclusive('\n');
     let first = lines.next()?;
     if first.trim_end() != "---" { return None; }
@@ -484,7 +485,7 @@ fn matter(text: &str) -> Option<(usize, Option<u32>)> {
         let (name, value) = words.split_once(':')?;
         if name.is_empty() || name.contains([' ', '\t', '*', '[', '`']) || !(value.is_empty() || value.starts_with(' ')) { return None; }
         said = true;
-        if name == "write" { own = value.trim().parse().ok(); }
+        if name == "write" { let (version, more) = value.trim().split_once(' ').unwrap_or((value.trim(), "")); own = version.parse().ok().filter(|_| matches!(more, "" | "recording")).map(|version| (version, !more.is_empty())); }
     }
     None
 }
@@ -494,7 +495,7 @@ pub fn read(text: &str) -> Result<Document, String> {
     let text = if text.contains('\0') { text.replace('\0', "\u{FFFD}") } else { text.to_string() };
     let head = matter(&text);
     let own = head.and_then(|(_, own)| own);
-    if let Some(version) = own.filter(|&version| version != FORMAT) { return Err(format!("WRITTEN IN FORMAT {version}; THIS PROGRAM READS FORMAT {FORMAT}")); }
+    if let Some(version) = own.map(|(version, _)| version).filter(|&version| version != FORMAT) { return Err(format!("WRITTEN IN FORMAT {version}; THIS PROGRAM READS FORMAT {FORMAT}")); }
     let begins = head.map_or(0, |(end, _)| end);
     let mut reader = Reader::new(own.is_some());
     // Where each line begins; a line ends with LF, CR LF or CR.
@@ -510,10 +511,13 @@ pub fn read(text: &str) -> Result<Document, String> {
     reader.number += 1;
     while reader.tip != 0 { let tip = reader.tip; reader.finish(tip, reader.number - 1); }
     starts.push(text.len());
-    let mut document = Document { own: own.is_some(), ..Document::default() };
+    let mut document = Document { own: own.is_some(), recording: own.is_some_and(|(_, recording)| recording), ..Document::default() };
     Flat::new(&reader, &mut document).all(&text[..begins], &starts);
+    crate::comments::from_markdown(&mut document);
+    crate::changes::from_markdown(&mut document);
     document.source.definitions = reader.definitions.iter().zip(&reader.lines).map(|((name, to, title, line), lines)| Definition { name: name.clone(), to: to.clone(), title: title.clone(), bytes: starts[line - 1]..starts[(line - 1 + lines).min(starts.len() - 1)] }).collect();
-    document.source.own = document.own;
+    for paragraph in &mut document.paragraphs { paragraph.rich.text.shrink_to_fit(); paragraph.rich.runs.shrink_to_fit(); paragraph.within.shrink_to_fit(); }
+    (document.source.own, document.source.recording) = (document.own, document.recording);
     document.source.text = text;
     Ok(document)
 }
@@ -542,7 +546,7 @@ impl<'a, 'b> Flat<'a, 'b> {
         if lines.len() <= 2 { ends = matter.len(); } else {
             self.document.paragraphs.push(Paragraph { kind: Kind::Matter, rich: Rich::plain(&lines.join("\n")), origin: Some(Origin { block: 0, nth: 0 }), ..Paragraph::default() });
             ends = matter.len();
-            self.document.source.blocks.push(Block { bytes: 0..ends, whole: 0..ends, paragraphs: 1, bullet: 0 });
+            self.document.source.blocks.push(Block { bytes: 0..ends, whole: 0..ends, paragraphs: 1, bullet: 0, along: false, joined: false });
         }
         for (nth, &at) in blocks.iter().enumerate() {
             let first = self.document.paragraphs.len();
@@ -555,14 +559,14 @@ impl<'a, 'b> Flat<'a, 'b> {
             let paragraphs = self.document.paragraphs.len() - first;
             for (nth, paragraph) in self.document.paragraphs[first..].iter_mut().enumerate() { paragraph.origin = Some(Origin { block, nth }); }
             let bullet = match self.nodes[at].is { Is::List(marker) => marker.sign, _ => 0 };
-            self.document.source.blocks.push(Block { bytes: from..end.max(from), whole: from..next, paragraphs, bullet });
+            self.document.source.blocks.push(Block { bytes: from..end.max(from), whole: from..next, paragraphs, bullet, along: false, joined: false });
         }
         if self.document.paragraphs.is_empty() || (self.document.paragraphs.len() == 1 && self.document.paragraphs[0].kind == Kind::Matter) { self.document.paragraphs.push(Paragraph::default()); }
     }
 
     fn add(&mut self, kind: Kind, rich: Rich, info: String, attributes: &Attributes) {
         let kind = if attributes.title && kind == Kind::Body { Kind::Title } else { kind };
-        self.document.paragraphs.push(Paragraph { kind, rich, within: self.within.clone(), align: attributes.align, page: attributes.page, info, origin: None });
+        self.document.paragraphs.push(Paragraph { kind, rich, within: self.within.clone(), align: attributes.align, page: attributes.page, info, origin: None, face: 0, end: 0 });
     }
 
     fn inside(&mut self, frame: Frame, children: &[usize]) {
@@ -626,7 +630,7 @@ impl<'a, 'b> Flat<'a, 'b> {
                         let text = cells.get(column).copied().unwrap_or("");
                         let text = if text.contains("\\|") { text.replace("\\|", "|") } else { text.to_string() };
                         let rich = self.words(&text);
-                        self.within.push(Frame::Cell(Cell { table, row: nth as u32, column: column as u16, down: 1, across: 1, head: nth == 0, align: *align }));
+                        self.within.push(Frame::Cell(Cell { table, row: nth as u32, column: column as u16, down: 1, across: 1, head: nth == 0, align: *align, face: 0 }));
                         self.add(Kind::Body, rich, String::new(), &if (nth, column) == (0, 0) { node.attributes.clone() } else { Attributes::default() });
                         self.within.pop();
                     }
@@ -657,7 +661,7 @@ impl<'a, 'b> Flat<'a, 'b> {
                 let down = attributes.down.max(1).min((rows.len() - nth).min(u16::MAX as usize) as u16);
                 if taken.len() < column + across { taken.resize(column + across, 0); }
                 taken[column..column + across].fill(down);
-                self.inside(Frame::Cell(Cell { table, row: nth as u32, column: column as u16, down, across: across as u16, head, align: attributes.align }), &self.nodes[cell].children);
+                self.inside(Frame::Cell(Cell { table, row: nth as u32, column: column as u16, down, across: across as u16, head, align: attributes.align, face: 0 }), &self.nodes[cell].children);
                 any = true;
                 column += across;
             }

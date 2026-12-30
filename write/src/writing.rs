@@ -2,6 +2,8 @@
 //! one way. What was written is read again, and told where it does not say what the document does.
 use crate::attributes::{self, Attributes};
 use crate::blocks::{self, FORMAT};
+use crate::changes;
+use crate::comments::{braces, into_markdown, COMMENT};
 use crate::doc::*;
 use crate::inline::{self, address, entity, Context};
 use crate::layers::{parted, steps, Layer, Step};
@@ -21,10 +23,15 @@ enum Keep { /** Blocks that were not changed, with what stands between them. */ 
 
 pub fn write(document: &Document) -> Written {
     let wanted = settled(document);
+    let marked = comments(document, &wanted);
+    let of = marked.as_ref().unwrap_or(&wanted);
     let mut last = Written { text: String::new(), lost: None };
+    // Another file's blocks are no Markdown.
+    let none = Source::default();
+    let source = if document.source.format == Format::Markdown { &document.source } else { &none };
     for keep in [Keep::Blocks, Keep::Apart, Keep::Nothing] {
-        if keep != Keep::Nothing && document.source.blocks.is_empty() { continue; }
-        let text = Writer::new(document, &wanted, keep).all();
+        if keep != Keep::Nothing && source.blocks.is_empty() { continue; }
+        let text = Writer::new(source, of, keep).all();
         let lost = match blocks::read(&text) { Ok(again) => wanted.differs(&settled(&again)), Err(_) => Some(0) };
         if lost.is_none() { return Written { text, lost }; }
         last = Written { text, lost };
@@ -33,7 +40,16 @@ pub fn write(document: &Document) -> Written {
 }
 
 /// A stretch of blocks as Markdown of its own, for the clipboard.
-pub fn piece(document: &Document) -> String { let wanted = settled(document); Writer::new(document, &wanted, Keep::Nothing).all() }
+pub fn piece(document: &Document) -> String { let wanted = settled(document); Writer::new(&Source::default(), comments(document, &wanted).as_ref().unwrap_or(&wanted), Keep::Nothing).all() }
+
+/// The document with its comments as marks among its words, if there are any or were.
+fn comments(document: &Document, wanted: &Document) -> Option<Document> {
+    if wanted.comments.is_empty() && document.source.marks.is_empty() { return None; }
+    let mut other = wanted.clone();
+    into_markdown(&mut Document { source: Source { format: document.source.format, marks: document.source.marks.clone(), stood: document.source.stood.clone(), ..Source::default() }, paragraphs: document.paragraphs.clone(), things: document.things.clone(), last: document.last, comments: document.comments.clone(), ..Document::default() }, &mut other);
+    Some(other)
+}
+
 
 struct Writer<'a> {
     source: &'a Source,
@@ -51,7 +67,7 @@ struct Writer<'a> {
 fn space(c: char) -> bool { matches!(c, ' ' | '\t') }
 
 impl<'a> Writer<'a> {
-    fn new(document: &'a Document, of: &'a Document, keep: Keep) -> Self { Self { source: &document.source, of, keep, out: String::new(), prefix: String::new(), lead: None, said: alloc::vec![false; document.source.definitions.len()] } }
+    fn new(source: &'a Source, of: &'a Document, keep: Keep) -> Self { Self { source, of, keep, out: String::new(), prefix: String::new(), lead: None, said: alloc::vec![false; source.definitions.len()] } }
 
     fn line(&mut self, line: &str) {
         let from = self.out.len();
@@ -84,35 +100,36 @@ impl<'a> Writer<'a> {
         let mut blocks = siblings(&of.paragraphs, 0..of.paragraphs.len(), 0);
         let matter = blocks.first().filter(|_| of.paragraphs[0].kind == Kind::Matter).cloned();
         if matter.is_some() { blocks.remove(0); }
+        let stays = of.own == self.source.own && of.recording == self.source.recording;
+        let ours = format!("write: {FORMAT}{}", if of.recording { " recording" } else { "" });
         let begins = self.source.blocks.first().map_or(0, |block| block.whole.start);
         for block in &blocks { if let Some(at) = self.whole(&block.range) { let nths = self.defined(&self.source.blocks[at].whole); self.said[nths].fill(true); } }
         match &matter {
-            Some(block) if of.own == self.source.own && self.whole(&block.range).is_some() => { let whole = self.source.blocks[0].whole.clone(); self.out.push_str(&self.source.text[whole]); }
+            Some(block) if stays && self.whole(&block.range).is_some() => { let whole = self.source.blocks[0].whole.clone(); self.out.push_str(&self.source.text[whole]); }
             Some(block) => {
                 let lines: Vec<&str> = of.paragraphs[block.range.start].text().lines().collect();
                 self.line("---");
-                if of.own { self.line(&format!("write: {FORMAT}")); }
+                if of.own { self.line(&ours); }
                 for line in lines.iter().skip(1).take(lines.len().saturating_sub(2)) { self.line(line); }
                 self.line("---");
             }
-            None if of.own && self.source.own && self.keep != Keep::Nothing && begins > 0 => { self.out.push_str(&self.source.text[..begins]); let nths = self.defined(&(0..begins)); self.said[nths].fill(true); }
-            None if of.own => self.out.push_str(&format!("---\nwrite: {FORMAT}\n---\n")),
+            None if of.own && stays && self.keep != Keep::Nothing && begins > 0 => { self.out.push_str(&self.source.text[..begins]); let nths = self.defined(&(0..begins)); self.said[nths].fill(true); }
+            None if of.own => self.out.push_str(&format!("---\n{ours}\n---\n")),
             None => {}
         }
-        let stood = !self.out.is_empty() && of.own == self.source.own;
+        let stood = !self.out.is_empty() && stays;
         // The block of the file that may stand right after what was written last.
         let mut next = (self.keep == Keep::Blocks && stood).then_some(usize::from(matter.is_some()));
         if self.out.is_empty() && self.keep == Keep::Blocks { next = Some(0); }
-        // A document without a word is a file without a block.
-        if of.paragraphs.last().is_some_and(|p| p.kind == Kind::Body && p.text().is_empty() && p.within.is_empty() && p.origin.is_none() && p.align == Align::Own && !p.page) && blocks.len() == 1 { blocks.clear(); }
         let (mut sign, mut passed) = (0, 0);
         for (nth, block) in blocks.iter().enumerate() {
             match self.whole(&block.range) {
                 Some(at) => {
                     let block = self.source.blocks[at].clone();
                     if self.definitions(passed..block.whole.start, ends) { next = None; }
-                    if next != Some(at) { self.part(ends); }
-                    self.out.push_str(&self.source.text[block.whole.clone()]);
+                    let mut raw = &self.source.text[block.whole.clone()];
+                    if next != Some(at) { self.part(ends); if !self.out.is_empty() { raw = raw.trim_start_matches(['\n', '\r']); } }
+                    self.out.push_str(raw);
                     if !self.out.ends_with(['\n', '\r']) { self.out.push_str(ends); }
                     passed = passed.max(block.whole.end);
                     (sign, next) = (block.bullet, (self.keep == Keep::Blocks).then_some(at + 1));
@@ -192,7 +209,7 @@ impl<'a> Writer<'a> {
         let all = siblings(&of.paragraphs, range, depth);
         for (nth, block) in all.iter().enumerate() {
             if nth > 0 && (loose || apart(&all[nth - 1], block)) { self.line(""); }
-            if nth == 0 && block.sort == Sort::Body { self.paragraph(block.range.start, ticked); } else { sign = self.block(block, depth, sign, 0); }
+            if nth == 0 && block.sort == Sort::Body { self.paragraph(block.range.start, ticked); sign = 0; } else { sign = self.block(block, depth, sign, 0); }
         }
     }
 
@@ -207,7 +224,7 @@ impl<'a> Writer<'a> {
         self.dress(paragraph);
         match paragraph.kind {
             Kind::Body | Kind::Title => {
-                let mut text = words(of, &paragraph.rich, Place::Body);
+                let mut text = ended(of, paragraph, words(of, &paragraph.rich, Place::Body));
                 if let Some(ticked) = ticked { text = format!("{} {text}", if ticked { "[x]" } else { "[ ]" }).trim_end_matches(space).to_string(); }
                 // Alone in its container it is the container that is empty.
                 let depth = paragraph.within.len();
@@ -217,13 +234,15 @@ impl<'a> Writer<'a> {
                 if text.is_empty() { return; }
                 for line in text.split('\n') { self.line(line); }
             }
-            Kind::Heading(level) => { let text = words(of, &paragraph.rich, Place::Heading); self.line(format!("{} {text}", "#".repeat(usize::from(level.clamp(1, 6)))).trim_end_matches(space)); }
+            Kind::Heading(level) => { let text = ended(of, paragraph, words(of, &paragraph.rich, Place::Heading)); self.line(format!("{} {text}", "#".repeat(usize::from(level.clamp(1, 6)))).trim_end_matches(space)); }
             Kind::Rule => {
                 // Not what a list's marker or the file's first lines could be taken for.
                 let sign = if self.lead.is_some() || matches!(paragraph.within.last(), Some(Frame::Item(_))) { "___" } else if self.out.is_empty() { "***" } else { "---" };
                 self.line(sign);
             }
             Kind::Html | Kind::Matter => for line in paragraph.text().split('\n') { self.line(line); },
+            // Taken out before (Document::loosened).
+            Kind::Kept => {}
             Kind::Code => {
                 let sign = if paragraph.info.contains('`') { '~' } else { '`' };
                 let longest = paragraph.text().split(|c| c != sign).map(str::len).max().unwrap_or(0);
@@ -237,12 +256,12 @@ impl<'a> Writer<'a> {
 
     fn table(&mut self, range: Range<usize>, depth: usize) {
         let of = self.of;
-        let cell = |at: usize| match of.paragraphs[at].within.get(depth) { Some(Frame::Cell(cell)) => *cell, _ => Cell { table: 0, row: 0, column: 0, down: 1, across: 1, head: false, align: Align::Own } };
+        let cell = |at: usize| match of.paragraphs[at].within.get(depth) { Some(Frame::Cell(cell)) => *cell, _ => Cell { table: 0, row: 0, column: 0, down: 1, across: 1, head: false, align: Align::Own, face: 0 } };
         if simple(of, &of.paragraphs, range.clone(), depth) {
             if of.paragraphs[range.start].page { self.line("{page-break}"); }
             let columns = range.clone().take_while(|&at| cell(at).row == 0).count();
             for (nth, first) in range.clone().step_by(columns).enumerate() {
-                let cells: Vec<String> = (first..first + columns).map(|at| words(of, &of.paragraphs[at].rich, Place::Cell)).collect();
+                let cells: Vec<String> = (first..first + columns).map(|at| ended(of, &of.paragraphs[at], words(of, &of.paragraphs[at].rich, Place::Cell))).collect();
                 self.line(&format!("| {} |", cells.join(" | ")));
                 if nth == 0 {
                     let signs: Vec<&str> = (first..first + columns).map(|at| match cell(at).align { Align::Left => ":---", Align::Centre => ":---:", Align::Right => "---:", _ => "---" }).collect();
@@ -290,13 +309,21 @@ fn words(of: &Document, rich: &Rich, place: Place) -> String {
     first.unwrap_or_default()
 }
 
+/// A paragraph's text, and what was done to its end after it.
+fn ended(of: &Document, paragraph: &Paragraph, mut text: String) -> String {
+    let Some(change) = of.change(paragraph.end) else { return text };
+    // Else it would be a picture.
+    if text.ends_with('!') { text.insert(text.len() - 1, '\\'); }
+    text + &changes::braces(change, true)
+}
+
 /// A document of one paragraph, with the things it names alone: most have none, and a document may have many.
 fn alone(of: &Document, rich: &Rich) -> Document {
     let mut small = Document { own: of.own, ..Document::default() };
     let mut met: BTreeMap<Id, Id> = BTreeMap::new();
     let mut paragraph = Paragraph { rich: rich.clone(), ..Paragraph::default() };
     for run in &mut paragraph.rich.runs {
-        for id in [&mut run.look.link, &mut run.look.object] { if let Some(thing) = of.get(*id) { *id = *met.entry(*id).or_insert_with(|| small.thing(thing.clone())); } }
+        for id in [&mut run.look.link, &mut run.look.object, &mut run.look.change] { if let Some(thing) = of.get(*id) { *id = *met.entry(*id).or_insert_with(|| small.thing(thing.clone())); } }
     }
     small.paragraphs.push(paragraph);
     small
@@ -397,7 +424,13 @@ impl<'a> Emit<'a> {
     }
 
     fn open(&mut self, layer: Layer, apart: bool) {
-        let mark = match layer { Layer::Mark(mark) if mark & (STRONG | EMPHASIS | STRUCK) != 0 => mark, _ => { if apart { self.put("["); } if apart { self.brackets += 1; } return; } };
+        let mark = match layer { Layer::Mark(mark) if mark & (STRONG | EMPHASIS | STRUCK) != 0 => mark, _ => {
+            // One of what was put in and taken out again stands in the other.
+            let count = match layer { Layer::Change(id) => self.of.change(id).map_or(0, Change::count), _ => usize::from(apart) };
+            for _ in 0..count { self.put("["); }
+            self.brackets += count;
+            return;
+        } };
         let mut sign = match mark { STRUCK => b'~', EMPHASIS => self.way.slanted, _ => b'*' };
         // Signs beside signs of the same kind would be taken for one row.
         if sign != b'~' && self.closed == Some(sign) { sign = if sign == b'*' { b'_' } else { b'*' }; }
@@ -426,6 +459,7 @@ impl<'a> Emit<'a> {
         for layer in closes {
             match layer {
                 Layer::Link(id) => { let text = match self.of.get(*id) { Some(Thing::Link { to, title: more }) => format!("]({}{})", destination(to, cell), title(more, cell)), _ => "]()".into() }; self.put(&text); return; }
+                Layer::Change(id) => { let Some(change) = self.of.change(*id) else { return }; self.brackets = (self.brackets + 1).saturating_sub(change.count()); self.put(&changes::braces(change, false)); return; }
                 Layer::Mark(mark) => given.marks |= mark,
                 Layer::Colour(colour) => given.colour = Some(*colour),
                 Layer::Behind(colour) => given.behind = Some(*colour),
@@ -476,6 +510,8 @@ impl<'a> Emit<'a> {
                 ']' if self.brackets > 0 => out.push_str("\\]"),
                 '<' if after.is_none_or(|c| c.is_ascii_alphabetic() || matches!(c, '/' | '!' | '?')) => out.push_str("\\<"),
                 '&' if entity(&text[at..]).is_some() => out.push_str("&amp;"),
+                // Right after a bracket it would be a note's sign.
+                '^' if nth == 0 && self.brackets > 0 && self.out.ends_with('[') => out.push_str("\\^"),
                 '{' if nth == 0 && self.picture && self.of.own => out.push_str("\\{"),
                 '|' if cell => out.push_str("\\|"),
                 _ => out.push(c),
@@ -495,6 +531,16 @@ impl<'a> Emit<'a> {
             }
             Some(Thing::Note(name)) => format!("[^{name}]"),
             Some(Thing::Tag(tag)) => if cell { tag.replace('|', "\\|") } else { tag.clone() },
+            // As the file had it, or its words written anew.
+            Some(Thing::Kept(kept)) if kept.what == COMMENT => {
+                if kept.file.starts_with('[') && !(cell && kept.file.contains(['|', '\n']) || kept.file.contains('\n') && self.place != Place::Body) { kept.file.clone() } else {
+                    let mut inner = Emit { of: self.of, place: self.place, way: WAYS[0], out: String::new(), opened: None, closed: None, signs: Vec::new(), brackets: 1, picture: false, tags: Vec::new() };
+                    inner.words(&kept.words.replace('\n', "\u{2028}"), Look::default(), true, true);
+                    // Else it would be the sign of a note.
+                    if inner.out.starts_with('^') { inner.out.insert(0, '\\'); }
+                    format!("[{}]{}", inner.out, &kept.file[braces(&kept.file).map_or(0, |(_, at)| at)..])
+                }
+            }
             _ => OBJECT.to_string(),
         };
         self.put(&text);
@@ -571,7 +617,7 @@ fn flat(rich: &Rich) -> Vec<Step> {
 /// For each step that ends words in brackets, all they are ended with at once; nothing for one that another ends, and for one
 /// that begins with another.
 fn joined(steps: &[Step]) -> Vec<Option<Vec<Layer>>> {
-    let ours = |layer: &Layer| !matches!(layer, Layer::Mark(STRONG | EMPHASIS | STRUCK) | Layer::Link(_));
+    let ours = |layer: &Layer| !matches!(layer, Layer::Mark(STRONG | EMPHASIS | STRUCK) | Layer::Link(_) | Layer::Change(_));
     let mut out = alloc::vec![None; steps.len()];
     let mut mates = alloc::vec![0; steps.len()];
     let mut open = Vec::new();

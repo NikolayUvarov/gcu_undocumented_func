@@ -1,0 +1,77 @@
+# DOCX files changed in place
+
+What [258-APP-0342](../issues-done/258-APP-0342-word-texts-both-ways.done) learned while teaching the document editor `write` to read, change and save `.docx` files (`write/src/docx`). How it does so: [docs/write/docx.md](../docs/write/docx.md). What a reader needs of the format, and how lists are numbered: [46](46-docx-files.md). The same for `.odt` files: [58](58-opendocument-texts-changed-in-place.md). Measured on 2026-12-26 in a container on x86-64 with LibreOffice 24.2.7 and pandoc 3.1.3. Word was not at hand: nothing here is known of Word itself.
+
+**Sources:** [ECMA-376](https://ecma-international.org/publications-and-standards/standards/ecma-376/), 5th edition, Part 1 and the transitional schemas of Part 4 (`wml.xsd`); the 1986 test documents of LibreOffice 24.2.7.2 named in [46](46-docx-files.md), which are not in the repository; the behaviour of the two programs. `tests/data/write/libreoffice.docx` is our own text, saved by LibreOffice.
+
+## Files met
+
+- **Of 1986 files 1971 are read.** The 15 others: four encrypted ones; five whose XML is damaged; three with names in the archive that lead out of it or stand twice; one that LibreOffice's project keeps scrambled; two that are ODT under another name.
+- **What stands in 1972 of them beside words:** bookmarks (1097), tables (471), a part in two ways, `mc:AlternateContent` (288), marks of the spelling checker (263), fields (200), controls, `w:sdt` (143), ends of sections within a paragraph (130), tracked changes (71), frames by `w:framePr` (62), notes (58), cells joined downwards (35), comments (26), symbols (11), notes with a sign of their own (7), cells joined in the old way, `w:hMerge` (1). Six are of the strict form, 22 may hold programs.
+- **1603 files have `w:rsid…` attributes** on paragraphs and runs: numbers of editing sessions. They part a word into several runs that look the same.
+
+## Writing what others read
+
+- **The order of elements is part of the format.** `w:pPr`, `w:rPr` and `w:tcPr` are sequences in the schema. LibreOffice reads any order (tried with both turned round), and so does pandoc. So only a check against the schema finds a mistake there. All of 1968 files written anew pass it but one, whose table inside of a run is its author's.
+- **Names of XML spaces are declared on the root.** A paragraph written anew may need `wp:`, `a:`, `pic:` or `r:` in a part that did not have them. A part in which nothing is written anew must not get them, or it changes for nothing.
+- **The main part says in `[Content_Types].xml` what it is:** a text, a template, a text with programs or a template with programs. If the programs are left out, the entry has to change too. It stays where it was in the list, else the part differs for no reason.
+- **`w:hyperlink` with `w:anchor` needs a `w:bookmarkStart` and a `w:bookmarkEnd`** there, with a number (`w:id`) that no other has. They are two elements that may stand far from one another, so they have to be two things in the text, not one.
+- **A note with a sign of its own** is `w:footnoteReference w:customMarkFollows="1"` and then the sign, **in the same run**. With the sign in the next run LibreOffice shows a number before it as well.
+- **A paragraph in an item without a number of its own** has the list's indent and no `w:numPr`. The same paragraph after a table inside of the item must not get a number either: the table stands beside the item in the file, not in it, for a list is only a property of paragraphs.
+- **Two lists in one place are one list** if they have the same `w:numId`. A new list needs a new `w:num`, with `w:startOverride` if it shares its scheme.
+- **What a paragraph is** follows from the style's name, not its identifier. A German file says `berschrift1` and `heading 1`. New styles therefore have the names of Word's own (`w:name`, 17.7.4.9).
+
+## Comments
+
+In the files and in LibreOffice 24.2.7 (2026-12-26, [258-APP-0346](../issues-done/258-APP-0346-comments-in-write.done)):
+
+- **In the files:** 30 of the 1986 have a part with comments, 78 in all. 43 have a range and a sign, 21 the sign alone, 14 stand in the part and nowhere in the text. 24 have no date. One has a table in it, eight files have bold or slanted words in them.
+- **The part has any name:** two files call it something else than `word/comments.xml`. Its relation tells.
+- **Ranges** stand within one paragraph but for one, whose end stands between paragraphs. They overlap in three files. The sign (`w:commentReference`) follows the range's end in 40 of 43.
+- **No file has a comment's mark in a note, a header or a footer.** LibreOffice refuses to open a file with a `w:commentRangeStart` in a footnote at all. So a comment on a note's words goes to the note's sign in the text.
+- **Answers and settled comments** are in `commentsExtended.xml` (7 files; one has an answer), which names a comment by the `w14:paraId` of its **last** paragraph. Two more parts, `commentsIds.xml` (5 files) and `commentsExtensible.xml` (1 file), go by the same number.
+- **ECMA-376's schema** does not have `w14:paraId`. A part that uses it has to name `w14` in `mc:Ignorable`, as Word's do. Everything else in 200 random files of ours is valid by the schema.
+- **LibreOffice reads** the answers and what is settled, but writes no `w15:paraIdParent`. It takes a comment on a place with answers right only if it has a range with nothing in it. A range from one cell of a table to another may take the comment along with it.
+- **Checked:** 360 comments of 200 random documents were the same in LibreOffice from our `.odt` and our `.docx` files, by names, dates, words, answers and what is settled, but for the ranges between cells.
+
+## Recorded changes
+
+In the 1986 files and in LibreOffice 24.2.7 and Pandoc 3.1.3 (2026-12-26, [258-APP-0347](../issues-done/258-APP-0347-tracked-changes-in-write.done)):
+
+- **In the files:** 80 have words or ends of paragraphs that were put in, taken out or moved. `w:ins` stands around runs 189 times in 41 files, `w:del` 225 times in 39; `w:moveFrom` and `w:moveTo` about 30 times in 13. 73 files ask for changes to be recorded (`w:trackRevisions`), most without having any.
+- **Ends of paragraphs** are marked in the `w:rPr` of `w:pPr`, and more often than words: 336 taken out (27 files), 93 put in (18).
+- **One within the other:** a `w:del` within a `w:ins`, in 4 files, says that words were put in and taken out again.
+- **Rows** are told in `w:trPr`: 15 put in (6 files), 38 taken out (7). The words in them are marked besides, not always all of them. Cells of their own, `w:cellIns` and `w:cellDel`, are in 7 files.
+- **Looks that were others before:** `w:rPrChange` in 14 files, `w:pPrChange` in 20. They hold the old looks.
+- **An end that was taken out where the next paragraph stands elsewhere,** in another cell or after a table: `write` leaves it as long as anything is left in its paragraph, else that paragraph goes. In one file (`1323.docx`) LibreOffice joined such paragraphs otherwise.
+- **The switch,** `w:trackRevisions`, has its place in the row of `CT_Settings`: after `w:revisionView`, before `w:doNotTrackMoves`. Turned in 1969 files (72 had it), all parts stay valid by the schema where the originals are, and nothing else of the text is another one (2026-12-26, [258-APP-0348](../issues-done/258-APP-0348-changes-recorded-while-editing.done)). LibreOffice has the switch as the file says in 100 of 100 documents of `write`.
+- **A row whose words are all marked is not a marked row.** In LibreOffice an empty row stays of it, once words that were taken out are accepted or words that were put in are taken back, unless its `w:trPr` has the mark too; with the mark the row goes (three rows, both ways). `write` puts one there where all of a row is of one hand, and LibreOffice writes it back.
+- **LibreOffice puts a zero-width joiner** (U+200D) into empty cells that were put in or taken out (`w:cellIns`, `w:cellDel`) when it saves such a file (`1423.docx`).
+- **Checked:** the 80 files, written anew by `write`, are valid by the schema where the originals are. Read by LibreOffice they have the words of the originals with all accepted and with all taken back in 157 of 160 comparisons. The other three are a table of another width (`accept` of one file) and that joiner, which it did not put into ours (both ways of `1423.docx`). Pandoc reads them as the originals in 157 of 160; the others are a file whose field differs, as it did before this, and one with other empty lines.
+- **A link whose field was partly taken out** (`1162.docx`): once that is accepted, what is left of the field is read as another link. `write` tells so before the save.
+
+## What LibreOffice does with a file
+
+- **Its text of a file written anew** is that of the original in 1926 of 1969. In 24 of the others only spaces differ. For 6 there was no text to compare with. The remaining 13:
+  - fields with a date or a time, worked out anew (2);
+  - words after several `w:sym` of a note with a sign of its own come out in another order; in the file they stand right (1);
+  - a paragraph with `w:framePr` is left out if its style is not in the file (1);
+  - cells covered by a joined one still give their words, which are not written again (1);
+  - an empty cell that a tracked change took out (1);
+  - other readings of controls, fields and frames that depend on the runs around them (7). One of them doubles the first letter of a control that is bound to data.
+- **Its text export has the words of covered cells** (`w:vMerge` without `restart`), which are not on the page.
+
+## Pandoc
+
+- It takes an indented paragraph of the style `List Paragraph` without a number for a block quote. So an item of two paragraphs is, for pandoc, an item and a quote. The words of 150 Markdown files of this repository, turned into `.docx` by `write`, are all there in its reading; kinds of paragraphs differ in 37, all by this.
+
+## Changing a file without spoiling it
+
+- **An untouched block stays as bytes.** Six random changes in each of 1971 files: 11 814 of 11 826 were saved without a loss. The 12 are two files with a damaged part that is not the text: they open, and are refused when saved. Of 71 803 blocks nobody touched, 396 were written anew, because beside what was changed they would have been read as something else.
+- **Write, read again, compare** ([58](58-opendocument-texts-changed-in-place.md)) works here as well. The random documents had no links to headings at first, so a mistake there was found only by a real text of the repository: what random tests do not make, they do not check.
+
+## Time and memory
+
+- A novel of 3.3 MB opens in QEMU (TCG) in 2.3 s and is saved in 1.5 s after one more letter; 110 000 paragraphs take 2.2 s and 1.3 s.
+- **28 MB of text in 9000 paragraphs,** near the bound of 32 MiB, needs 284 MiB at most on the host while it is saved with all of its words made bold; `write` may take 384. In QEMU with 1 GiB it opens in 4.4 s and is saved so in 8.9 s.
+- XML grows faster than the text: 8 MB of short paragraphs are a part of 39 MB. Such a file could be written and then not opened again, so it is told before a save.

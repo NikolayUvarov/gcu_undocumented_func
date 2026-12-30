@@ -1,0 +1,296 @@
+//! The styles of a `.docx` file, and what a paragraph and words are by them and by what is said of the paragraph or the words
+//! themselves: `raw` is what stands in their `w:pPr` and `w:rPr`.
+use crate::doc::*;
+use crate::office::xml::{children, escaped, first, past};
+use crate::office::{colour, mono, Says};
+use alloc::collections::BTreeMap;
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+use mind::numbers::{Form, Level, Numbers};
+use mind::package::{owned, said};
+use mind::xml::{Event, Reader, Tag};
+
+/// How many styles are read, and how many are based on one another.
+const STYLES: usize = 8192;
+const BASED: usize = 32;
+
+/// A property that is there is on, unless it says that it is not.
+pub fn on(tag: &Tag) -> bool { !matches!(said(tag, "val"), Some("0" | "false" | "off" | "none")) }
+fn number(tag: &Tag, name: &str) -> Option<i32> { let text = said(tag, name)?.trim(); text.parse().ok().or_else(|| text.parse::<f64>().ok().map(|number| number as i32)) }
+
+/// What is said of a paragraph, by its style or itself.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Set {
+    /// The list and the level it is of; 0: of none.
+    pub list: Option<u32>, pub level: Option<usize>,
+    pub align: Option<Align>, pub page: Option<bool>,
+    /// Its place in the document's outline, from 0; 9: none.
+    pub outline: Option<u8>,
+    /// Room is left after it; not between paragraphs of one style.
+    pub room: Option<bool>, pub close: Option<bool>,
+    pub left: Option<i32>,
+    /// A line over or under it alone.
+    pub ruled: Option<bool>,
+    /// It has something of its own that has no place here.
+    pub odd: bool,
+}
+
+impl Set {
+    /// With the name of the style that is said.
+    pub fn of(raw: &str) -> (Set, String) {
+        let (mut set, mut style) = (Set::default(), String::new());
+        for (name, whole) in children(raw) {
+            let Some(tag) = first(whole) else { continue };
+            match name {
+                "w:pStyle" => style = owned(&tag, "val"),
+                "w:numPr" => for (name, whole) in children(inside(whole)) {
+                    let Some(tag) = first(whole) else { continue };
+                    match name { "w:ilvl" => set.level = number(&tag, "val").map(|level| level.clamp(0, 8) as usize), "w:numId" => set.list = number(&tag, "val").map(|list| list.max(0) as u32), _ => {} }
+                },
+                "w:jc" => set.align = Some(match said(&tag, "val").unwrap_or("") { "left" | "start" => Align::Left, "center" => Align::Centre, "right" | "end" => Align::Right, "both" | "distribute" | "lowKashida" | "mediumKashida" | "highKashida" | "thaiDistribute" => Align::Both, _ => Align::Own }),
+                "w:pageBreakBefore" => set.page = Some(on(&tag)),
+                "w:outlineLvl" => set.outline = number(&tag, "val").map(|level| level.clamp(0, 9) as u8),
+                "w:spacing" => {
+                    if let Some(after) = number(&tag, "after") { set.room = Some(after > 0); }
+                    if let Some(itself) = said(&tag, "afterAutospacing") { if !matches!(itself, "0" | "false" | "off") { set.room = Some(true); } }
+                    set.odd |= ["line", "before"].iter().any(|name| said(&tag, name).is_some());
+                }
+                "w:contextualSpacing" => set.close = Some(on(&tag)),
+                "w:ind" => { set.left = number(&tag, "left").or(number(&tag, "start")); set.odd |= set.list.is_none(); }
+                "w:pBdr" => {
+                    let sides: Vec<&str> = children(inside(whole)).into_iter().filter(|(_, side)| first(side).is_some_and(|tag| !matches!(said(&tag, "val"), None | Some("nil" | "none")))).map(|(name, _)| name).collect();
+                    set.ruled = Some(matches!(sides[..], ["w:top"] | ["w:bottom"]));
+                    set.odd |= !sides.is_empty();
+                }
+                "w:framePr" | "w:shd" | "w:tabs" | "w:textDirection" => set.odd = true,
+                _ => {}
+            }
+        }
+        (set, style)
+    }
+    fn or(self, base: Set) -> Set {
+        Set { list: self.list.or(base.list), level: self.level.or(base.level), align: self.align.or(base.align), page: self.page.or(base.page), outline: self.outline.or(base.outline), room: self.room.or(base.room), close: self.close.or(base.close), left: self.left.or(base.left), ruled: self.ruled.or(base.ruled), odd: self.odd }
+    }
+}
+
+/// What stands in an element.
+pub fn inside(whole: &str) -> &str {
+    let mut reader = Reader::new(whole.as_bytes());
+    match reader.next() { Some(Event::Start(tag)) if !tag.empty => { let from = reader.at(); let to = whole.rfind("</").filter(|&to| to >= from).unwrap_or(whole.len()); &whole[from..to] } _ => "" }
+}
+
+/// What is said of words.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Words { pub says: Says, pub style: String, pub hidden: Option<bool>, /** A font, a size and the like, which have no place here. */ pub odd: bool }
+
+const INKS: [(&str, [u8; 3]); 16] = [
+    ("black", [0, 0, 0]), ("blue", [0, 0, 255]), ("cyan", [0, 255, 255]), ("green", [0, 255, 0]), ("magenta", [255, 0, 255]), ("red", [255, 0, 0]), ("yellow", [255, 255, 0]), ("white", [255, 255, 255]),
+    ("darkBlue", [0, 0, 128]), ("darkCyan", [0, 128, 128]), ("darkGreen", [0, 128, 0]), ("darkMagenta", [128, 0, 128]), ("darkRed", [128, 0, 0]), ("darkYellow", [128, 128, 0]), ("darkGray", [128, 128, 128]), ("lightGray", [192, 192, 192]),
+];
+/// The name of a colour to mark words with.
+pub fn marker(ink: [u8; 3]) -> Option<&'static str> { INKS.iter().find(|(_, other)| *other == ink).map(|(name, _)| *name) }
+fn ink(text: &str) -> Option<[u8; 3]> { colour(&format!("#{text}")) }
+
+impl Words {
+    pub fn of(raw: &str) -> Words {
+        let (mut words, mut marked) = (Words::default(), None);
+        for (name, whole) in children(raw) {
+            let Some(tag) = first(whole) else { continue };
+            let says = &mut words.says;
+            let mut mark = |mark: u8, on: bool| if on { says.on |= mark; says.off &= !mark; } else { says.off |= mark; says.on &= !mark; };
+            match name {
+                "w:rStyle" => words.style = owned(&tag, "val"),
+                "w:b" => mark(STRONG, on(&tag)),
+                "w:i" => mark(EMPHASIS, on(&tag)),
+                "w:strike" => mark(STRUCK, on(&tag)),
+                "w:dstrike" => if on(&tag) { mark(STRUCK, true); },
+                "w:u" => mark(UNDERLINE, on(&tag) && said(&tag, "val").is_some()),
+                "w:vertAlign" => { let place = said(&tag, "val").unwrap_or(""); mark(RAISED, place == "superscript"); mark(LOWERED, place == "subscript"); }
+                "w:rFonts" => {
+                    let font = said(&tag, "ascii").or(said(&tag, "hAnsi"));
+                    if font.is_some() || said(&tag, "asciiTheme").is_some() { let fixed = said(&tag, "asciiTheme").is_none() && font.is_some_and(mono); mark(CODE, fixed); words.odd |= !fixed; }
+                }
+                // Black is what words are without a colour.
+                "w:color" => words.says.colour = Some(ink(said(&tag, "val").unwrap_or("")).filter(|ink| *ink != [0; 3])),
+                "w:shd" => words.says.behind = Some(said(&tag, "fill").and_then(ink)),
+                "w:highlight" => marked = said(&tag, "val").and_then(|name| INKS.iter().find(|(other, _)| *other == name)).map(|(_, ink)| *ink),
+                "w:vanish" => words.hidden = Some(on(&tag)),
+                "w:sz" | "w:caps" | "w:smallCaps" | "w:spacing" | "w:w" | "w:position" | "w:outline" | "w:shadow" | "w:emboss" | "w:imprint" | "w:bdr" => words.odd = true,
+                _ => {}
+            }
+        }
+        if marked.is_some() { words.says.behind = Some(marked); }
+        words
+    }
+}
+
+/// What a paragraph is. Of a style with a name only what it is for is said: how it looks is its own.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Dress {
+    pub kind: Kind, pub quote: bool, pub align: Align, pub page: bool,
+    /// Room is left after it.
+    pub apart: bool,
+    /// The list and the level it is of, if it has a sign; whether that is a number.
+    pub list: Option<(u32, usize)>, pub numbered: bool,
+    /// It is counted, but as no item: a heading with a number.
+    pub counted: bool,
+    pub left: i32, pub ruled: bool, pub odd: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Family { Paragraph, Words, Other }
+
+#[derive(Clone, Default)]
+struct Style { name: String, based: String, set: Set, words: Words, kind: Kind, quote: bool, /** What its words look like, with those it is based on. */ look: Says, hidden: Option<bool>, link: bool }
+
+#[derive(Default)]
+pub struct Styles {
+    all: BTreeMap<(Family, String), Style>,
+    /// The first one of each name, in small letters.
+    names: BTreeMap<(Family, String), String>,
+    /// The style of paragraphs that name none, and whether room is left after a paragraph if nothing says so.
+    pub usual: String,
+    room: Option<bool>,
+    /// Styles the file has not, as it gets them if they are needed.
+    pub offers: BTreeMap<(Family, String), String>,
+}
+
+/// What a style is for, by its name: these are the same in the files of every language.
+fn named(name: &str) -> Option<(Kind, bool)> {
+    Some(match name {
+        "title" => (Kind::Title, false),
+        "quote" | "intense quote" | "block text" | "block quotation" | "quotations" | "blockquote" => (Kind::Body, true),
+        "html preformatted" | "preformatted text" | "source code" | "code" | "code block" | "listing" => (Kind::Code, false),
+        "horizontal line" => (Kind::Rule, false),
+        name => (Kind::Heading(name.strip_prefix("heading ")?.trim().parse::<u8>().ok().filter(|level| (1..=9).contains(level))?.min(6)), false),
+    })
+}
+
+impl Styles {
+    pub fn read(xml: &str) -> Styles { let mut styles = Styles::parsed(xml); styles.resolve(); styles }
+    /// With those of another file whose names this one has not.
+    pub fn with(xml: &str, others: &str) -> Styles {
+        let mut styles = Styles::parsed(xml);
+        for (name, whole) in children(first(others).map_or("", |_| others.find("<w:styles").map_or("", |at| inside(&others[at..])))) {
+            let Some(tag) = first(whole).filter(|_| name == "w:style") else { continue };
+            let own = |of: &str| children(inside(whole)).into_iter().find(|(name, _)| *name == of).and_then(|(_, whole)| first(whole)).map_or(String::new(), |tag| owned(&tag, "val"));
+            let (family, id) = (match said(&tag, "type") { Some("character") => Family::Words, Some("paragraph") => Family::Paragraph, _ => continue }, owned(&tag, "styleId"));
+            if styles.named(family, &own("w:name")).is_some() || matches!(said(&tag, "default"), Some("1")) { continue; }
+            // Another style may have its number.
+            let free = core::iter::once(id.clone()).chain((1..).map(|nth| format!("{id}{nth}"))).find(|id| ![Family::Paragraph, Family::Words, Family::Other].iter().any(|family| styles.has(*family, id))).unwrap_or_default();
+            let base = if styles.usual.is_empty() { String::new() } else { format!("w:val=\"{}\"", escaped(&styles.usual)) };
+            let mut raw = whole.replacen(&format!("w:styleId=\"{id}\""), &format!("w:styleId=\"{free}\""), 1);
+            raw = if base.is_empty() { raw.replace("<w:basedOn w:val=\"Normal\"/>", "").replace("<w:next w:val=\"Normal\"/>", "") } else { raw.replace("w:val=\"Normal\"", &base) };
+            if let Some(tag) = first(&raw) { styles.style(&tag, inside(&raw)); }
+            styles.offers.insert((family, free), raw.clone());
+        }
+        styles.resolve();
+        styles
+    }
+    fn parsed(xml: &str) -> Styles {
+        let mut styles = Styles::default();
+        let mut reader = Reader::new(xml.as_bytes());
+        while let Some(event) = reader.next() {
+            let Event::Start(tag) = event else { continue };
+            let from = reader.start;
+            match tag.name {
+                b"w:pPrDefault" | b"w:style" if !tag.empty => {
+                    let name = tag.name;
+                    past(&mut reader, name);
+                    let whole = &xml[from..reader.at()];
+                    if name == b"w:pPrDefault" { for (name, whole) in children(inside(whole)) { if name == "w:pPr" { styles.room = Set::of(inside(whole)).0.room; } } } else if styles.all.len() < STYLES { styles.style(&tag, inside(whole)); }
+                }
+                _ => {}
+            }
+        }
+        styles
+    }
+
+    fn style(&mut self, tag: &Tag, whole: &str) {
+        let family = match said(tag, "type") { Some("character") => Family::Words, Some("table" | "numbering") => Family::Other, _ => Family::Paragraph };
+        let id = owned(tag, "styleId");
+        let mut style = Style::default();
+        for (name, whole) in children(whole) {
+            let val = || first(whole).map_or(String::new(), |tag| owned(&tag, "val"));
+            match name { "w:name" => style.name = val().to_lowercase(), "w:basedOn" => style.based = val(), "w:pPr" => style.set = Set::of(inside(whole)).0, "w:rPr" => style.words = Words::of(inside(whole)), _ => {} }
+        }
+        if family == Family::Paragraph && matches!(said(tag, "default"), Some("1" | "true" | "on")) { self.usual = id.clone(); }
+        self.names.entry((family, style.name.clone())).or_insert(id.clone());
+        self.all.entry((family, id)).or_insert(style);
+    }
+
+    // Each with what those it is based on say.
+    fn resolve(&mut self) {
+        let whole: Vec<((Family, String), Style)> = self.all.iter().map(|(key, style)| {
+            let mut out = style.clone();
+            let (mut known, mut plain) = (false, false);
+            let mut looks: Vec<Says> = Vec::new();
+            let mut next = Some(style);
+            for nth in 0..BASED {
+                let Some(style) = next.take() else { break };
+                if nth > 0 { out.set = out.set.or(style.set); }
+                if !known {
+                    known = true;
+                    if let Some((kind, quote)) = named(&style.name) { (out.kind, out.quote) = (kind, quote); } else { match style.set.outline { Some(9) => {} Some(level) => out.kind = Kind::Heading((level + 1).min(6)), None => known = false } }
+                }
+                out.hidden = out.hidden.or(style.words.hidden);
+                if !plain {
+                    match style.name.as_str() {
+                        // A link looks as links do.
+                        "hyperlink" | "followedhyperlink" | "internet link" | "visited internet link" => { out.link = true; plain = true; }
+                        "verbatim char" | "html code" | "html typewriter" | "source text" | "teletype" | "code" => { looks.push(Says { on: CODE, ..Says::default() }); plain = true; }
+                        _ => looks.push(style.words.says),
+                    }
+                }
+                next = self.all.get(&(key.0, style.based.clone())).filter(|_| !style.based.is_empty());
+            }
+            out.look = looks.into_iter().rev().fold(Says::default(), Says::with);
+            (key.clone(), out)
+        }).collect();
+        self.all = whole.into_iter().collect();
+    }
+
+    fn get(&self, family: Family, id: &str) -> Option<&Style> { self.all.get(&(family, String::from(id))) }
+    pub fn has(&self, family: Family, id: &str) -> bool { self.get(family, id).is_some() }
+    /// The style of a name.
+    pub fn named(&self, family: Family, name: &str) -> Option<&str> { self.names.get(&(family, name.to_lowercase())).map(String::as_str) }
+    /// Whether words of this style look as links do.
+    pub fn link(&self, id: &str) -> bool { self.get(Family::Words, id).is_some_and(|style| style.link) }
+
+    /// What a paragraph is of which this is said.
+    pub fn dress(&self, raw: &str, numbers: &Numbers) -> Dress {
+        let (own, style) = Set::of(raw);
+        let id = if self.has(Family::Paragraph, &style) { &style } else { &self.usual };
+        let none = Style::default();
+        let style = self.get(Family::Paragraph, id).unwrap_or(&none);
+        let set = style.set;
+        let kind = match own.outline { Some(9) if matches!(style.kind, Kind::Heading(_)) => Kind::Body, Some(level @ 0..=8) => Kind::Heading((level + 1).min(6)), _ => style.kind };
+        let list = own.list.or(set.list).filter(|&list| list > 0);
+        let depth = own.level.or(set.level);
+        let place = list.map(|list| (list, depth.or_else(|| numbers.level_of(list, id)).unwrap_or(0)));
+        let level = place.and_then(|(list, level)| numbers.level(list, level));
+        // What a list says of its words' place is over what the style says, unless the list is the style's.
+        let listed = level.and_then(|level| level.left);
+        let left = own.left.or(if own.list.is_some() { listed.or(set.left) } else { set.left.or(listed) }).unwrap_or(0);
+        let signed = level.is_some_and(signed) && matches!(kind, Kind::Body | Kind::Code);
+        Dress {
+            kind, quote: style.quote && kind == Kind::Body, align: own.align.unwrap_or_default(), page: own.page == Some(true),
+            apart: own.room.or(set.room).or(self.room).unwrap_or(false) && !own.close.or(set.close).unwrap_or(false),
+            list: place.filter(|_| signed), numbered: signed && level.is_some_and(numbered), counted: place.is_some() && !matches!(kind, Kind::Body | Kind::Code), left, ruled: own.ruled == Some(true), odd: own.odd,
+        }
+    }
+
+    /// How words look of which this is said, and whether they are hidden.
+    pub fn look(&self, raw: &str) -> (Words, bool) {
+        let own = Words::of(raw);
+        let style = self.get(Family::Words, &own.style);
+        let says = style.map_or(Says::default(), |style| style.look).with(own.says);
+        let hidden = own.hidden.or(style.and_then(|style| style.hidden)).unwrap_or(false);
+        (Words { says, ..own }, hidden)
+    }
+}
+
+/// Whether a level puts a sign before its paragraphs, and whether that is a number.
+pub fn signed(level: &Level) -> bool { !level.text.trim().is_empty() }
+pub fn numbered(level: &Level) -> bool { !matches!(level.form, Form::Bullet | Form::Nothing) && level.text.contains('%') }

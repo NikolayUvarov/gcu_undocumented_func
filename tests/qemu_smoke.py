@@ -12606,6 +12606,534 @@ def calc_large_check(args):
     print(f"PASS: calc's long sheet (259): 100 000 rows with 200 000 formulas opened in {opened:.0f} s and computed again after a change in {changed:.1f} s, saved in {saved:.0f} s, {held} MiB held after it; 400 000 different texts opened in {apart:.0f} s; its reading " + ("was over before it could be stopped" if None in waits else f"stopped in {waits[0]:.1f} s, and over a sheet in {waits[1]:.1f} s, which stayed when its worker was killed"), flush=True)
 
 
+def write_check(vm):
+    """258-APP-0339: `write`, the editor of documents: a letter typed with its signs, looks, a list, a table and a note, saved
+    and read again, looks Markdown has no signs for, copies, a search and a replacement, files of other kinds refused, and the
+    shell's command of the same name beside it."""
+    def keys(data, text, timeout=15):
+        vm.send_bytes(data)
+        return status_line(vm, text, timeout=timeout)
+    def leave():
+        require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+        time.sleep(.1); vm.collect(); vm.output = ""
+    f2, f3, f4, f5, f7, f8, f9, f10, f11 = b"\x1bOQ", b"\x1bOR", b"\x1bOS", b"\x1b[15~", b"\x1b[18~", b"\x1b[19~", b"\x1b[20~", b"\x1b[21~", b"\x1b[23~"
+    down, right, home, end = b"\x1b[B", b"\x1b[C", b"\x1b[1;5H", b"\x1b[1;5F"
+    ctrl = lambda letter: bytes([ord(letter) & 31])
+    # With a text it is the shell's command, without one the program.
+    require(vm.command("write data/note.md see [the letter](letter.md)"), "WROTE 28 BYTES TO data/note.md")
+    vm.send_bytes(b"write data/letter.md\n")
+    line = status_line(vm, "[WRITE] READY", timeout=20, whole=True)
+    assert "PARAGRAPH=1/1 AT=0/0 KIND=Text UNDO=0/0 FILE=data/letter.md SAID=A new file" in line, line
+    keys(b"# Garden\r", "PARAGRAPH=2/2 AT=0/0 KIND=Text ")
+    keys(b"We " + ctrl("b") + b"dug", "AT=6/6 KIND=Text LOOK=bold ")
+    keys(ctrl("b") + b" and planted.\r- roses\r\ttulips\r", "PARAGRAPH=5/5 AT=0/0 KIND=Text, in a list, in a list ")
+    keys(b"\r\r", "PARAGRAPH=5/5 AT=0/0 KIND=Text UNDO=")
+    # A table from the menu; Tab goes from cell to cell.
+    keys(f9 + right * 5, "MENU=New table")
+    keys(b"\r", "DIALOG=FORM")
+    keys(b"\x7f2\r", "KIND=Text, cell A1 of 2 by 3 ")
+    keys(b"Bed\tPlants\tFirst\t12\tSecond\t7", "AT=1/1 KIND=Text, cell B3 of 2 by 3 ")
+    keys(end + b"Done.", "AT=5/5 KIND=Text UNDO=")
+    # A note by the menu, for a serial line has no Alt+N; and back to its mark.
+    keys(f9 + right * 2 + down * 3 + b"\r", ", in note 1 ")
+    keys(b"All of it.", "AT=10/10 KIND=Text, in note 1 ")
+    keys(f11, "/6 KIND=Text UNDO=")
+    text = "# Garden\n\nWe **dug** and planted.\n\n- roses\n  - tulips\n\n| Bed | Plants |\n| --- | --- |\n| First | 12 |\n| Second | 7 |\n\nDone.[^1]\n\n[^1]: All of it.\n"
+    keys(f4, f"[WRITE] SAVED {len(text)} BYTES TO data/letter.md")
+    vm.send_bytes(f10)
+    leave()
+    shown = vm.command("cat data/letter.md").replace("\r", "")
+    assert text in shown, shown
+    # Read again it is the same document, and drawn as one.
+    vm.send_bytes(b"write data/letter.md\n")
+    status_line(vm, "PARAGRAPH=1/12 AT=0/6 KIND=Heading 1 UNDO=0/0 FILE=data/letter.md", timeout=20)
+    time.sleep(.5)
+    screen = screen_text(vm)
+    vm.serial(enter=False)
+    for words in ("write: letter.md", "H1  ", "arden", "We dug and planted.", " roses", " tulips", "│ First  │ 12     │", "Done.[1]", "[1] All of it."): assert any(canon(words) in line for line in screen), (words, screen)
+    row = next(at for at, line in enumerate(screen) if canon("We dug") in line)
+    x = screen[row].index(canon("We dug"))
+    check_text16(vm, x * 8, row * 16, "We ", 0x2B2B2B, 0xF7F4EA)
+    check_text16(vm, (x + 3) * 8, row * 16, "dug", 0x0B2F8F, 0xF7F4EA)
+    vm.serial(enter=False)
+    # What Markdown has no signs for: the file gets signs of `write`'s own, which is said once.
+    keys(down + b"\x1b[1;6C", "SELECTED=2:0-2:3")
+    keys(f2 + down * 2 + b" " + down * 5 + b"r\r", "LOOK=underlined, red SELECTED=2:0-2:3")
+    keys(f4, "SAID=Saved")
+    assert "with write's own signs for what Markdown has none for" in vm.log
+    # Copies with their looks, and as Markdown for others.
+    keys(ctrl("a") * 2 + ctrl("c"), "[WRITE] COPIED ")  # QEMU takes one of the two
+    keys(end + ctrl("v"), "PARAGRAPH=24/24 ")
+    keys(ctrl("u"), "PARAGRAPH=12/12 ")
+    # A search, and a replacement in all of it at once.
+    keys(home + f7 + b"plant\r", "SELECTED=2:11-2:16")
+    keys(b"\x1b[18;2~", "SELECTED=6:0-6:5")
+    keys(home + b"\x1b[18;5~" + b"\x7f" * 20 + b"tulip" + down + b"lily" + down * 4 + b" \r", "SAID=Replaced 1")
+    keys(f5, "DIALOG=HEADINGS")
+    keys(b"\r", "PARAGRAPH=1/12 AT=0/6 ")
+    # Another file from the list, after the question; a link in it leads back, and what is no document is refused.
+    keys(f3, "DIALOG=OPEN")
+    keys(b"note\r", "DIALOG=UNSAVED")
+    keys(b"\r", "FILE=data/note.md")
+    assert "OPENED 1 PARAGRAPHS OF data/note.md" in vm.log
+    keys(end + f11, "PARAGRAPH=1/12 AT=0/6 KIND=Heading 1 UNDO=0/0 FILE=data/letter.md")
+    keys(f3 + b"their.o\r", "WRONG=data/their.ods: this is a workbook, which calc opens")
+    # A copy as a web page, and the way out with a change that is not wanted.
+    keys(f9 + down * 4 + b"\r\r", "FILE=data/letter.md SAID=A copy in letter.html: ")
+    keys(b"x", "CHANGED")
+    keys(f10, "DIALOG=UNSAVED")
+    vm.send_bytes(right + b"\r")
+    leave()
+    assert "roses" in vm.command("cat data/letter.html") and "SAVED" in vm.log
+    shown = vm.command("cat data/letter.md").replace("\r", "")
+    assert shown.count("write: 2") == 1 and "[We ]{.underline color=#c00000}" in shown and "  - lilys" in shown, shown
+    for name in ("note.md", "letter.md", "letter.html"): require(vm.command(f"rm data/{name}"), "OK")
+    print("PASS: write (258-APP-0339): a letter with a heading, bold words, a list, a table and a note typed, saved as Markdown and read again, drawn in its looks, colours the file keeps in signs of its own, copies through the clipboard, a search and a replacement, a link to another file followed, a web page of it, an archive refused, and the shell's `write FILE TEXT` beside it", flush=True)
+
+
+def write_kept_check(args):
+    """258-APP-0340: what is typed in `write` and not saved comes back: the program killed, the machine switched off, a
+    document without a name, and one whose file cannot be opened from where `write` was started; how the user has the page
+    stays; and a save asks when another program changed the file."""
+    with tempfile.TemporaryDirectory(prefix="smoke-write-kept-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/diary.md": b"# Diary\n\nyesterday\n"})
+        right, down, home, end = b"\x1b[C", b"\x1b[B", b"\x1b[1;5H", b"\x1b[1;5F"
+        f4, f9, f10 = b"\x1bOS", b"\x1b[20~", b"\x1b[21~"
+        def begun():
+            vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False)
+            def keys(data, wanted, timeout=20):
+                vm.send_bytes(data)
+                return status_line(vm, wanted, timeout=timeout)
+            return vm, keys
+        def stopped():
+            vm.send_bytes(b"\x1a")
+            pid = re.search(r"PID=(\d+) BACKGROUND", vm.expect("BACKGROUND. SHELL RESUMED."))[1]
+            time.sleep(.1); vm.collect(); vm.output = ""
+            return pid
+        def killed():
+            pid = stopped()
+            require(vm.command(f"kill {pid}"), f"KILLED PID={pid}")
+            time.sleep(.1); vm.collect(); vm.output = ""
+        def left(data):
+            vm.send_bytes(data)
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+            time.sleep(.1); vm.collect(); vm.output = ""
+        vm, keys = begun()
+        try:
+            keys(b"write data/diary.md\n", "[WRITE] READY PARAGRAPH=1/2 ")
+            # The page as the user has it: night, and the whole width.
+            keys(f9 + right * 6 + down * 8 + b"\r", "[WRITE] SETTINGS WRITTEN")
+            keys(f9 + right * 6 + down * 9 + b"\r", "[WRITE] SETTINGS WRITTEN")
+            keys(end + b"\rtoday \x02dug", "PARAGRAPH=3/3 AT=9/9 KIND=Text LOOK=bold ")
+            status_line(vm, " BYTES OF data/diary.md IN ")
+            killed()
+            require(vm.command("ls system/own/write"), "DENIED")
+            keys(b"write data/diary.md\n", "UNDO=0/0 FILE=data/diary.md DIALOG=KEPT")
+            time.sleep(.3)
+            screen = screen_text(vm)
+            assert any(canon("data/diary.md as it was at 20") in line for line in screen) and any(canon("[ Restore ] [ Later ] [ Throw away ]") in line for line in screen), screen
+            row = next(at for at, line in enumerate(screen) if canon("yesterday") in line)
+            assert screen[row].index(canon("yesterday")) == 5, screen[row]
+            check_text16(vm, 40, row * 16, "yesterday", 0xC9D1D9, 0x161B22)
+            vm.serial(enter=False)
+            keys(b"\r", "[WRITE] RESTORED FROM ")
+            keys(right, "PARAGRAPH=3/3 AT=9/9 KIND=Text LOOK=bold UNDO=1/0 CHANGED FILE=data/diary.md")
+            # Another program writes the file meanwhile.
+            pid = stopped()
+            require(vm.command("write data/diary.md nothing at all"), "WROTE 15 BYTES")
+            vm.send(f"fg {pid}\n")
+            time.sleep(.3)
+            keys(f4, "DIALOG=CHANGED")
+            keys(b"\x1b[D\r", "[WRITE] SAVED 34 BYTES TO data/diary.md")
+            status_line(vm, "[WRITE] NO LONGER KEPT: ")
+            # The machine goes off with more of it.
+            keys(b"\rand slept", "PARAGRAPH=4/4 AT=9/9 ")
+            status_line(vm, " BYTES OF data/diary.md IN ")
+        finally:
+            vm.close()
+        vm, keys = begun()
+        try:
+            # Without a file: the list has it, and `write` was given `ram:` only, so it goes into a new document.
+            keys(b"write\n", "SAID=A document was not saved last time: Menu, File, Not saved")
+            keys(f9 + down * 6 + b"\r", "DIALOG=NOTSAVED")
+            keys(b"\r", "DIALOG=KEPT WRONG=data/diary.md: ")
+            keys(b"\x1b", "[WRITE] LEFT ")
+            keys(b"no name", "AT=7/7 ")
+            status_line(vm, " BYTES OF A NEW DOCUMENT IN ")
+            killed()
+            keys(b"write data/diary.md\n", "PARAGRAPH=1/3 AT=0/5 KIND=Heading 1 UNDO=0/0 FILE=data/diary.md DIALOG=KEPT")
+            keys(b"\r", "[WRITE] RESTORED FROM ")
+            keys(home, "PARAGRAPH=1/4 AT=0/5 KIND=Heading 1 UNDO=1/0 CHANGED")
+            keys(f4, "[WRITE] SAVED 49 BYTES TO data/diary.md")
+            left(f10)
+            # The one without a name, thrown away; nothing of it comes back.
+            keys(b"write\n", "DIALOG=KEPT")
+            keys(right * 2 + b"\r", "[WRITE] THROWN AWAY: ")
+            left(f10)
+            began = len(vm.log)
+            keys(b"write\n", "[WRITE] READY ")
+            time.sleep(1); vm.collect()
+            assert "KEPT" not in vm.log[began:] and "last time" not in vm.log[began:], vm.log[began:]
+            left(f10)
+        finally:
+            vm.close()
+        fsck_volume(image, start, sectors)
+        read = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        assert read("data/diary.md") == b"# Diary\n\nyesterday\n\ntoday **dug**\n\n**and slept**\n", read("data/diary.md")
+        assert read("system/own/write/settings") == b"colours = night\nwidth = whole\ntexts = kept\nspelling = marked\ncomments = shown\n"
+        rest = subprocess.run(["mdir", "-b", "-i", f"{image}@@{start * 512}", "::/system/own/write"], env=MTOOLS_ENV, capture_output=True, text=True).stdout.split()
+        assert not [name for name in rest if name.endswith(".kept")], rest
+    print("PASS: write's documents not saved (258-APP-0340): put back after the program was killed and after the machine went off, one whose file is out of reach offered in a new document, one without a name thrown away; night colours and the whole width kept; a file changed by another program asked about before it is written over", flush=True)
+
+
+def write_odt_check(args):
+    """258-APP-0341: `write` opens an OpenDocument text that LibreOffice wrote, read by a worker, changes a paragraph of it and
+    saves it with everything else as it was; what a Markdown copy has no place for is told first; and the reading of a large
+    file is stopped by Esc, and loses only itself when its worker is killed."""
+    theirs = (ROOT / "tests/data/write/libreoffice.odt").read_bytes()
+    before = zipfile.ZipFile(io.BytesIO(theirs))
+    count, old = 110_000, before.read("content.xml").decode()
+    def of(body):
+        packed = io.BytesIO()
+        with zipfile.ZipFile(packed, "w", zipfile.ZIP_DEFLATED) as book:
+            book.writestr("mimetype", before.read("mimetype"), compress_type=zipfile.ZIP_STORED)
+            for name in ("styles.xml", "META-INF/manifest.xml"): book.writestr(name, before.read(name))
+            book.writestr("content.xml", old[:old.index("<text:h ")] + body + old[old.rindex("</office:text>"):])
+        return packed.getvalue()
+    large = of("".join(f'<text:p text:style-name="Text_20_body">a{n}</text:p>' for n in range(count)))
+    # Much to read, and little to show for it.
+    slow = of("<text:p>" + "<text:soft-page-break/>" * 1_400_000 + "slow</text:p>")
+    with tempfile.TemporaryDirectory(prefix="smoke-write-odt-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/their.odt": theirs, "data/large.odt": large, "data/slow.odt": slow})
+        right, down, home, end = b"\x1b[C", b"\x1b[B", b"\x1b[1;5H", b"\x1b[1;5F"
+        f3, f4, f10 = b"\x1bOR", b"\x1bOS", b"\x1b[21~"
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False)
+        def keys(data, wanted, timeout=20):
+            vm.send_bytes(data)
+            return status_line(vm, wanted, timeout=timeout)
+        def left(data):
+            vm.send_bytes(data)
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+            time.sleep(.1); vm.collect(); vm.output = ""
+        try:
+            said = keys(b"write data/their.odt\n", "[WRITE] READY ")
+            # The file asks for changes to be recorded: whose they are is asked.
+            assert "PARAGRAPH=1/21 AT=0/8 KIND=Title UNDO=0/0 COMMENTS=1 CHANGES=1 RECORDING FILE=data/their.odt DIALOG=FORM SAID=A change was recorded in it: Alt+G shows it. What you do is recorded as changes. Kept, not shown: headers and footers of pages" in said, said
+            keys(b"Eve\r", "SAID=Your changes and comments are Eve's from now on")
+            time.sleep(.5)
+            screen = screen_text(vm)
+            vm.serial(enter=False)
+            for words in ("write: their.odt", " sample", "The first part", "bold ones", "a link", "Is it?", "[section: Columns]", "The first in two columns.", "across two", "Said by somebody.", "The end, on page"):
+                assert any(canon(words) in line for line in screen), (words, screen)
+            # A word at the end of the second paragraph, and one bold.
+            keys(down + down + b"\x1b[F" + b" Ours \x02too", "PARAGRAPH=3/21 ")
+            assert "LOOK=bold " in status_line(vm, "LOOK=bold ")
+            # Markdown has no place for all of it, which is said before the copy; the document stays in its own file.
+            keys(b"\x1b[14;2~", "DIALOG=")
+            vm.send_bytes(b"\x7f" * 40)
+            keys(b"copy.md\r", "DIALOG=LEFT")
+            time.sleep(.3)
+            screen = screen_text(vm)
+            vm.serial(enter=False)
+            for words in ("copy.md has no place for:", "headers and footers of pages"): assert any(canon(words) in line for line in screen), (words, screen)
+            keys(b"\r", " RECORDING FILE=data/their.odt SAID=A copy in copy.md: ")
+            assert "The document itself is in their.odt" in vm.log
+            keys(f4, "FILE=data/their.odt SAID=Saved ")
+            # A file that is long to read: stopped by Esc over the document, which stays. A fast machine may be done before.
+            def begun():
+                keys(f3, "DIALOG=OPEN")
+                line = keys(b"slow\r", "[WRITE] ", timeout=60)
+                while not re.match(r"\[WRITE\] (READING|OPENED)", line): line = status_line(vm, "[WRITE] ", timeout=60)
+                return "READING" in line
+            stopped, lost = None, False
+            if begun():
+                began = time.monotonic()
+                keys(b"\x1b", "FILE=data/their.odt WRONG=data/slow.odt: reading it was stopped", timeout=60)
+                stopped = time.monotonic() - began
+                # Its worker killed: that is said, and the document is there.
+                if begun():
+                    pid, worker = (int(re.findall(ask, vm.log)[-1]) for ask in (r"STARTED PID=(\d+) NAME=write", r"READING slow.odt FOR \d+ S BY PID=(\d+)"))
+                    assert pid != worker
+                    vm.send_bytes(b"\x1a")
+                    require(vm.expect("MIND> "), "MIND> ")
+                    lost = "KILLED PID=" in vm.command(f"kill {worker}", raw=True)
+                    told = ""
+                    for _ in range(60):
+                        told += vm.command(f"logs {pid}", raw=True)  # each line once
+                        if ("FILE=data/their.odt WRONG=data/slow.odt: its reader broke off: it is damaged, or too large" if lost else "PARAGRAPHS OF data/slow.odt") in told: break
+                        time.sleep(.5)
+                    else: raise AssertionError(told[-2000:])
+                    vm.send(f"fg {pid}\n", raw=True)
+                    status_line(vm, "FOREGROUND PID=")
+            keys(f3, "DIALOG=OPEN")
+            keys(b"large\r", f"[WRITE] OPENED {count + 1} PARAGRAPHS OF data/large.odt", timeout=120)
+            began = time.monotonic()
+            keys(end + b"!", f"PARAGRAPH={count + 1}/{count + 1} ")
+            keys(f4, "[WRITE] SAVED ", timeout=120)
+            saved = time.monotonic() - began
+            left(f10)
+            # A new one is written whole.
+            keys(b"write data/new.odt\n", "SAID=A new file")
+            keys(b"# Ours\r- one\r\r\rand \x02more", "PARAGRAPH=3/3 ")
+            keys(f4, "[WRITE] SAVED ")
+            left(f10)
+            shown = vm.command("cat data/copy.md").replace("\r", "")
+            assert "{.title}\nA sample\n\n# The first part\n" in shown and re.search(r'\[ Ours \*\*too\*\*\]\{\.insertion author="Eve" date="[-0-9T:]+"\}', shown) and "[Is it?]{.comment-start " in shown, shown[:2000]
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-odt.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        part = lambda name: zipfile.ZipFile(io.BytesIO(subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout))
+        after = part("their.odt")
+        assert after.testzip() is None and [(i.filename, i.compress_type) for i in after.infolist()][0] == ("mimetype", zipfile.ZIP_STORED), after.infolist()
+        for name in before.namelist():
+            if name.endswith("/") or name.startswith("Thumbnails/") or name in ("meta.xml", "content.xml", "META-INF/manifest.xml"): continue
+            assert after.read(name) == before.read(name), name
+        # What was put in is said beside the text, after what somebody else had put into the same paragraph.
+        ways = re.compile(r"<text:tracked-changes[^>]*>(.*?)</text:tracked-changes>", re.S)
+        hands = lambda text: re.findall(r"<text:insertion>.*?<dc:creator>(.*?)</dc:creator><dc:date>([-0-9T:]+)</dc:date>", ways.search(text)[1])
+        now = hands(after.read("content.xml").decode())
+        assert len(now) == 2 and now[:1] == hands(old) and now[1][0] == "Eve", now
+        # One paragraph is another one, and what stands around it is byte for byte what it was.
+        old, new = (ways.sub("", text[text.index("<office:text"):]) for text in (old, after.read("content.xml").decode()))
+        head, tail = (next(at for at, (a, b) in enumerate(zip(*both)) if a != b) for both in ((old, new), (old[::-1], new[::-1])))
+        assert "The first part</" in new[:head].replace('<text:bookmark-end text:name="first"/>', "") and new[-tail:].count("In the middle<") == 1 and "Ours " in new[head:-tail] and len(new) - head - tail < 1500, new[head:-tail]
+        with zipfile.ZipFile(io.BytesIO(large)) as book: were = book.read("content.xml").decode()
+        now = part("large.odt").read("content.xml").decode()
+        assert [who for who, _ in hands(now)] == ["Eve"], ways.search(now)
+        assert re.sub(r"<text:change-(start|end) [^>]*/>", "", ways.sub("", now)) == ways.sub("", were).replace(f"a{count - 1}<", f"a{count - 1}!<"), now[-900:]
+        ours = part("new.odt")
+        text = ours.read("content.xml").decode()
+        assert ours.read("mimetype") == b"application/vnd.oasis.opendocument.text" and text.count("<text:list ") == 1 and ">Ours</text:h>" in text and ">more</text:span>" in text, text
+    print("PASS: write's OpenDocument texts (258-APP-0341): one of LibreOffice's opened by a worker and shown, a paragraph changed and the rest of the file byte for byte as it was, what a Markdown copy has no place for told first, a new one written; the reading of a long one "
+        + ("was over before it could be stopped" if stopped is None else f"stopped in {stopped:.1f} s" + (" and its killed worker told of" if lost else "") + ", with the document as it was") + f"; one of 110 000 paragraphs changed and saved in {saved:.1f} s", flush=True)
+
+
+def write_docx_check(args):
+    """258-APP-0342: `write`, started by `fm`'s F4, opens a Word text that LibreOffice wrote, read by a worker, changes a
+    paragraph of it and saves it with everything else as it was, as `calc` saves a table fm opened; a new one has a picture as large as its file is, and the
+    same document is saved as `.odt`; a large one is changed and saved."""
+    theirs = (ROOT / "tests/data/write/libreoffice.docx").read_bytes()
+    before = zipfile.ZipFile(io.BytesIO(theirs))
+    count, old = 110_000, before.read("word/document.xml").decode()
+    def book(body):
+        packed = io.BytesIO()
+        with zipfile.ZipFile(packed, "w", zipfile.ZIP_DEFLATED) as out:
+            for name in before.namelist():
+                if name != "word/document.xml": out.writestr(name, before.read(name))
+            out.writestr("word/document.xml", old[:old.index("<w:body>") + 8] + body + old[old.rindex("<w:sectPr>"):])
+        return packed.getvalue()
+    large = book("".join(f'<w:p><w:pPr><w:pStyle w:val="BodyText"/></w:pPr><w:r><w:t>a{n}</w:t></w:r></w:p>' for n in range(count)))
+    def chunk(kind, data): return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    picture = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 192, 96, 8, 0, 0, 0, 0)) + chunk(b"IDAT", zlib.compress((b"\0" + b"\x80" * 192) * 96)) + chunk(b"IEND", b"")
+    with tempfile.TemporaryDirectory(prefix="smoke-write-docx-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/word/their.docx": theirs, "data/word/a table.csv": b"1,2\r\n", "data/large.docx": large, "data/pic.png": picture, "data/new.md": b"# Ours\n\n- one\n\n![A square](pic.png) and **more**\n"})
+        down, end = b"\x1b[B", b"\x1b[1;5F"
+        f3, f4, f10 = b"\x1bOR", b"\x1bOS", b"\x1b[21~"
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False)
+        def keys(data, wanted, timeout=20):
+            vm.send_bytes(data)
+            return status_line(vm, wanted, timeout=timeout)
+        def left(data, program="WRITE"):
+            vm.send_bytes(data)
+            require(vm.expect("EXITED. SHELL RESUMED."), f"[{program}] DONE")
+            time.sleep(.1); vm.collect(); vm.output = ""
+        try:
+            # What fm starts on a file may change what is in its directory: calc by Enter, write by F4. fm then has the screen again.
+            vm.send("fm data/word\n")
+            require(vm.expect("[FM] READY"), "[FM] READY")
+            time.sleep(.5)
+            keys(down + b"\r", "[CALC] READY ", timeout=40)
+            keys(b"7\r", "UNDO=1/0 CHANGED FILE=data/word/a table.csv")
+            keys(f4, "FILE=data/word/a table.csv SAID=Saved")
+            keys(f10, "[CALC] DONE")
+            time.sleep(.5)
+            said = keys(down + f4, "[WRITE] READY ", timeout=40)
+            assert "PARAGRAPH=1/21 AT=0/8 KIND=Title, middle UNDO=0/0 COMMENTS=1 CHANGES=1 RECORDING FILE=data/word/their.docx DIALOG=FORM SAID=A change was recorded in it: Alt+G shows it. What you do is recorded as changes. Kept, not shown: headers and footers of pages" in said, said
+            keys(b"Eve\r", "SAID=Your changes and comments are Eve's from now on")
+            time.sleep(.5)
+            screen = screen_text(vm)
+            vm.serial(enter=False)
+            for words in ("write: their.docx", " sample", "The first part", "bold ones", "a link", "Is it?", "In the middle", "The first in two columns.", "across two", "Said by somebody.", "The end, on page"):
+                assert any(canon(words) in line for line in screen), (words, screen)
+            keys(down + down + b"\x1b[F" + b" Ours \x02too", "PARAGRAPH=3/21 ")
+            assert "LOOK=bold " in status_line(vm, "LOOK=bold ")
+            keys(f4, "FILE=data/word/their.docx SAID=Saved ")
+            keys(f10, "[WRITE] DONE")
+            time.sleep(.3)
+            left(f10, "FM")
+            # A new one, with a picture that is measured; and the same as an OpenDocument text.
+            keys(b"write data/new.md\n", "[WRITE] READY ")
+            keys(b"\x1b[14;2~", "DIALOG=")
+            vm.send_bytes(b"\x7f" * 40)
+            keys(b"new.docx\r", "FILE=data/new.docx SAID=Saved ")
+            keys(b"\x1b[14;2~", "DIALOG=")
+            vm.send_bytes(b"\x7f" * 40)
+            keys(b"new.odt\r", "FILE=data/new.odt SAID=Saved ")
+            keys(f3, "DIALOG=OPEN")
+            keys(b"large\r", f"[WRITE] OPENED {count} PARAGRAPHS OF data/large.docx", timeout=120)
+            began = time.monotonic()
+            keys(end + b"!", f"PARAGRAPH={count}/{count} ")
+            keys(f4, "[WRITE] SAVED ", timeout=120)
+            saved = time.monotonic() - began
+            left(f10)
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-docx.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        part = lambda name: zipfile.ZipFile(io.BytesIO(subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout))
+        assert subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", "::/data/word/a table.csv"], env=MTOOLS_ENV, check=True, capture_output=True).stdout == b"7,2\r\n"
+        after = part("word/their.docx")
+        assert after.testzip() is None and sorted(after.namelist()) == sorted(before.namelist()), after.namelist()
+        for name in before.namelist():
+            if name != "word/document.xml" and not name.startswith("docProps/"): assert after.read(name) == before.read(name), name
+        # One paragraph is another one, and what stands around it is byte for byte what it was.
+        old, new = (text[text.index("<w:body>"):] for text in (old, after.read("word/document.xml").decode()))
+        head, tail = (next(at for at, (a, b) in enumerate(zip(*both)) if a != b) for both in ((old, new), (old[::-1], new[::-1])))
+        assert "The first part<" in new[:head] and new[-tail:].count("In the middle<") == 1 and re.search(r'<w:ins [^>]*w:author="Eve"[^>]*>.*Ours ', new[head:-tail]) and len(new) - head - tail < 1500, new[head:-tail]
+        with zipfile.ZipFile(io.BytesIO(large)) as were: were = were.read("word/document.xml").decode()
+        now, marked = re.subn(r'<w:ins [^>]*w:author="Eve"[^>]*><w:r><w:t>!</w:t></w:r></w:ins>', "", part("large.docx").read("word/document.xml").decode())
+        assert marked == 1 and now[now.index("<w:body>"):] == were[were.index("<w:body>"):], now[-900:]
+        ours = part("new.docx")
+        text, leads = (ours.read(name).decode() for name in ("word/document.xml", "word/_rels/document.xml.rels"))
+        assert '<w:pStyle w:val="Heading1"/>' in text and "<w:numPr>" in text and "<w:b/></w:rPr><w:t>more</w:t>" in text and 'cx="1828800" cy="914400"' in text and 'Target="pic.png" TargetMode="External"' in leads, (text, leads)
+        assert ">more</text:span>" in part("new.odt").read("content.xml").decode()
+    print("PASS: write's Word texts (258-APP-0342): one of LibreOffice's opened by F4 in fm, read by a worker and shown, a paragraph changed and the rest of the file byte for byte as it was, a Markdown text with a picture of its own size saved as .docx and as .odt; "
+        f"one of 110 000 paragraphs changed and saved in {saved:.1f} s", flush=True)
+
+
+# A letter with a picture, a photo that was taken sideways, a table, a note and links on two pages.
+WRITE_LETTER = """---
+write: 2
+---
+
+# A letter
+
+Words of the first page with [a link](https://example.org/x) and a note.[^n]
+
+![A square](pic.png) and ![A photo](photo.jpg)
+
+| Name | Price |
+|---|---|
+| Tea | 2.50 |
+
+{page-break}
+## Вторая часть
+
+- one
+- [the first part](#a-letter)
+
+[^n]: At the foot of the page.
+""".encode()
+
+
+def write_book(count):
+    """A text of so many chapters, each a heading and 18 paragraphs of different lengths."""
+    some = "the pages of a long book go on and on, один за другим, пока не кончатся слова и строки, with a word that is **bold** or *leant* here".split(" ")
+    chapters = [f"# Chapter {n}\n\n" + "\n\n".join(" ".join(some[(n * 7 + part * 11 + at * (part % 5 + 1) + at * at // 9) % len(some)] for at in range(20 + (n * 37 + part * 61) % 140)) for part in range(18)) for n in range(1, count + 1)]
+    return ("\n\n".join(chapters) + "\n\nThe very last words.\n").encode()
+
+
+def write_pdf_check(args):
+    """258-APP-0343: `write` makes PDF files with their fonts in them, and `read` opens them: a short one with a picture, a
+    photo that was taken sideways, a table, a note and links, and one of hundreds of pages, which is written as it is made.
+    What a file will not have is told first; a file that is there is asked about; the document itself stays as it was."""
+    if not raw_tools():
+        print("SKIP: write's check of PDF files needs mkfs.fat and mtools", flush=True)
+        return
+    photo, picture = ((ROOT / "tests/data/images" / name).read_bytes() for name in ("exif.jpg", "rgba.png"))
+    long = write_book(100)
+    with tempfile.TemporaryDirectory(prefix="smoke-write-pdf-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/ours.md": WRITE_LETTER, "data/pic.png": picture, "data/photo.jpg": photo, "data/long.md": long, "data/less.md": b"<div>\n\nWords, ![gone](none.png)\n"})
+        save, over = b"\x1b[14;2~", b"\x7f" * 40
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False)
+        def keys(data, wanted, timeout=20):
+            vm.send_bytes(data)
+            return status_line(vm, wanted, timeout=timeout)
+        def left(data, program="WRITE"):
+            vm.send_bytes(data)
+            require(vm.expect("EXITED. SHELL RESUMED."), f"[{program}] DONE")
+            time.sleep(.1); vm.collect(); vm.output = ""
+        def told(data, line, timeout=40):
+            since = len(vm.log)
+            vm.send_bytes(data)
+            vm.logged(line, since, timeout=timeout)
+        try:
+            keys(b"write data/ours.md\n", "[WRITE] READY ")
+            keys(b"X", "UNDO=1/0")
+            keys(save, "DIALOG=")
+            vm.send_bytes(over)
+            keys(b"ours.pdf\r", "UNDO=1/0 CHANGED FILE=data/ours.md SAID=A copy in ours.pdf: 2 pages, ")
+            # A file that is there is written over only when that is said; then the document's own changes go away with it.
+            keys(save, "DIALOG=")
+            vm.send_bytes(over)
+            keys(b"ours.pdf\r", "DIALOG=OVERWRITE")
+            keys(b"\x1b", "UNDO=1/0 CHANGED FILE=data/ours.md")
+            keys(b"\x15", "UNDO=0/1 FILE=data/ours.md")
+            keys(b"\x1bOR", "DIALOG=OPEN")
+            keys(b"less.md\r", "FILE=data/less.md")
+            keys(save, "DIALOG=")
+            vm.send_bytes(over)
+            keys(b"less.pdf\r", "DIALOG=LEFT")
+            keys(b"\x1b", "FILE=data/less.md")
+            keys(b"\x1bOR", "DIALOG=OPEN")
+            keys(b"long.md\r", "FILE=data/long.md", timeout=60)
+            keys(save, "DIALOG=")
+            vm.send_bytes(over)
+            began = time.monotonic()
+            said = keys(b"long.pdf\r", "SAID=A copy in long.pdf: ", timeout=180)
+            took = time.monotonic() - began
+            pages = int(re.search(r"long\.pdf: (\d+) pages", said).group(1))
+            left(b"\x1b[21~")
+            shown = vm.command("ls data").upper()
+            assert "OURS.PDF" in shown and "LESS.PDF" not in shown, shown
+            # In the reader: how many pages and headings, words of the second page, the link back, and the last page of the long one.
+            told(b"read data/ours.pdf\n", " BYTES, PDF, 2 PAGES, 2 IN THE CONTENTS, 0 MARKS")
+            vm.logged("[READ] PAGE 1: ", 0, timeout=40)
+            time.sleep(1)
+            vm.keep("write-pdf", vm.screenshot())
+            told("/первая часть\r".encode(), "[READ] NOT FOUND")
+            told("/\x19вторая часть\r".encode(), "[READ] FOUND ON PAGE 2:")
+            told("/\x19foot of the page\r".encode(), "[READ] FOUND ON PAGE 1:")
+            left(b"q", "READ")
+            vm.serial(enter=False)
+            told(b"read data/long.pdf\n", f" BYTES, PDF, {pages} PAGES, 100 IN THE CONTENTS, 0 MARKS")
+            told(f"g{pages}\r".encode(), f"[READ] AT PAGE {pages}:0, ")
+            told(b"/very last words\r", f"[READ] FOUND ON PAGE {pages}:")
+            left(b"q", "READ")
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-pdf.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        for name, count in (("ours", 2), ("long", pages)):
+            data = subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}.pdf"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+            assert data.startswith(b"%PDF-1.7\n") and data.endswith(b"%%EOF\n"), data[:20]
+            # Each object is where the list says, and what is packed can be unpacked.
+            at = int(data[data.rindex(b"startxref"):].split()[1])
+            def stream(at):
+                head, body = data[at:].split(b"stream\n", 1)
+                size = int(re.search(rb"/Length (\d+)", head).group(1))
+                return head, body[:size]
+            head, places = stream(at)
+            assert b"/Type/XRef" in head and b"/W[1 4 2]" in head, head
+            places = zlib.decompress(places)
+            rows = [struct.unpack(">BIH", places[n:n + 7]) for n in range(0, len(places), 7)]
+            assert int(re.search(rb"/Size (\d+)", head).group(1)) == len(rows)
+            text = b""
+            for number, (kind, where, _) in enumerate(rows):
+                if kind == 1:
+                    assert data[where:].startswith(b"%d 0 obj" % number), (number, where)
+                    own, body = stream(where)
+                    if b"/DCTDecode" in own: assert body == photo
+                    elif b"/FlateDecode" in own: zlib.decompress(body)
+                    if b"/Type/ObjStm" in own: text += zlib.decompress(body)
+            assert text.count(b"/Type/Page/") == count and b"/Type/Pages/Count %d/" % count in text, (count, text.count(b"/Type/Page/"))
+            if name == "ours": assert data.count(b"/DCTDecode") == 1 and data.count(b"/SMask") <= 1 and b"/URI(https://example.org/x)" in text and b"/Lang(en)" in text, text[:3000]
+        own = subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", "::/data/ours.md"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        assert own == WRITE_LETTER
+    print(f"PASS: write's PDF files (258-APP-0343): a letter with pictures, a table, a note and links on two pages, opened in read with its headings and words; what a file will not have told first, one that is there asked about; {len(long) >> 10} KiB of text on {pages} pages made in {took:.1f} s, each of its objects where its list says", flush=True)
+
+
 def edit_suite(args):
     """The editor on a raw FAT disk; the host then checks the image with fsck.fat and reads the files with mtools."""
     if not raw_tools():
@@ -12657,6 +13185,7 @@ def edit_suite(args):
             calc_xlsx_check(vm)
             calc_script_check(vm)
             calc_charts_check(vm)
+            write_check(vm)
         finally:
             vm.close()
             (Path(tempfile.gettempdir()) / f"mind-core-edit-{args.cpus}cpu.log").write_text(vm.log)
@@ -13957,6 +14486,503 @@ class Painted:
         for down in (True, False):
             self.vm.qmp("input-send-event", events=[{"type": "btn", "data": {"down": down, "button": "left"}}])
             time.sleep(.2)
+
+
+def write_desk_check(args):
+    """258-APP-0344: a document in `write` as its pages: in a window of `wm`, which begins with them, and on the screen, where
+    Ctrl+P shows them. They are typed in; a press puts the cursor into the text or takes a picture, whose handle makes it
+    larger; they are drawn larger and smaller; a menu over them leaves them as they were; those of a long document are counted
+    while nothing else is done, and its end is there at once."""
+    if not raw_tools():
+        print("SKIP: write's check of its pages needs mkfs.fat and mtools", flush=True)
+        return
+    photo, picture = ((ROOT / "tests/data/images" / name).read_bytes() for name in ("exif.jpg", "rgba.png"))
+    sheet, ground = b"\xff\xff\xff", b"\xc9\xcc\xd1"
+    colours = lambda rows: {row[at:at + 3] for row in rows for at in range(0, len(row), 3)}
+    with tempfile.TemporaryDirectory(prefix="smoke-write-desk-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/ours.md": WRITE_LETTER, "data/pic.png": picture, "data/photo.jpg": photo, "data/long.md": write_book(30)})
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        seen = Painted(vm)
+        def press(keys, line=None, timeout=30):
+            since = len(vm.log)
+            for key in keys:
+                vm.hmp(f"sendkey {key}")
+                time.sleep(.12)
+            vm.serial(enter=False)
+            if line:
+                vm.logged(line, since, timeout=timeout)
+            time.sleep(.5)
+            vm.collect()
+        def drag(a, b):
+            vm.tablet_at(*a)
+            time.sleep(.2)
+            for down, to in ((True, b), (False, b)):
+                vm.qmp("input-send-event", events=[{"type": "btn", "data": {"down": down, "button": "left"}}])
+                time.sleep(.2)
+                vm.tablet_at(*to)
+                time.sleep(.2)
+        try:
+            # In a window the pages are there from the beginning, as wide as the quarter of the screen that wm gives it.
+            vm.send("wm\n")
+            vm.expect("[WM] READY", timeout=180)
+            press(["alt-r", *({" ": "spc", "/": "slash", ".": "dot"}.get(c, c) for c in "write data/ours.md"), "ret"], "[WM] PIXELS ")
+            window = re.search(r'\[WM\] WINDOW (\d+) PID \d+ PIXELS 800X592 "write" AT (\d+),(\d+) 80X24', vm.log)
+            assert window and f"[WM] PIXELS {window[1]} 624X352" in vm.log, vm.log[-2000:]
+            number, left, top = window[1], (int(window[2]) + 1) * 8, (int(window[3]) + 1) * 16
+            time.sleep(2)
+            page = lambda: seen.rows(left, top + 16, 616, 304)
+            first = page()
+            vm.keep("write-desk-window", vm.screenshot())
+            assert first[4][:3] == ground and first[280] == sheet * 616, "a sheet as wide as its window"
+            assert len(colours(row[15 * 3:52 * 3] for row in first[167:188])) > 300, "the picture"
+            press(["x"])
+            typed = page()
+            assert first[89:110] != typed[89:110] and first[120:] == typed[120:], "a letter typed into the heading"
+            # Its frame made larger: more of the desk, and the key bar at the foot.
+            press(["alt-ret"], f"[WM] PIXELS {number} ")
+            time.sleep(1)
+            wider = seen.rows(8, 32, 1256, 720)
+            assert wider[400][:3] == ground and wider[400][-60:-57] == ground and wider[400][628 * 3:][:3] == sheet, "the window at its new size"
+            vm.keep("write-desk-wide", vm.screenshot())
+            # Closed, it asks about what was typed, and is left.
+            press(["alt-w"], f"[WM] CLOSE {number}")
+            assert any("not saved" in row or "Save" in row for row in screen_text(vm)), screen_text(vm)
+            press(["right", "ret"], f"GONE {number}")
+            press(["alt-q"], "SHELL RESUMED.")
+            vm.output = ""
+
+            # On the screen the text is first.
+            seen.asked(b"write data/ours.md\n", "[WRITE] READY ")
+            said = seen.asked(b"\x10", "VIEW=PAGES ZOOM=100 PAGE=1/2")
+            page = lambda: seen.rows(0, 16, 1272, 752)
+            first = page()
+            assert first[400][:237 * 3] == ground * 237 and first[400][240 * 3:1032 * 3] == sheet * 792 and first[400][1035 * 3:] == ground * 237, "a sheet on the desk"
+            assert len(colours(row[334 * 3:374 * 3] for row in first[175:199])) > 300, "the picture"
+            vm.keep("write-desk", vm.screenshot())
+            # A menu is over the pages, and they are whole when it is closed.
+            seen.asked(b"\x1b[20~", "MENU=")
+            assert page() != first
+            seen.asked(b"\x1b", "[WRITE] ")
+            assert page() == first, "the pages under the menu"
+            # The mouse: into the heading, on its second press the word; the arrow is where it was put.
+            since = len(vm.log)
+            seen.click(395, 16 + 105)
+            vm.logged("BUTTONS=1", since)
+            vm.logged(" AT=", since)
+            seen.click(395, 16 + 105)
+            vm.logged("SELECTED=", since)
+            time.sleep(.5)
+            taken = page()
+            assert b"\xb4\xd5\xfe" in colours(taken[90:120]) and taken[105][395 * 3:][:3] == b"\0\0\0", "what is selected, and the arrow"
+            # The picture is taken by a press, and its lower right handle makes it four times as wide.
+            since = len(vm.log)
+            seen.click(354, 16 + 187)
+            vm.logged("SELECTED=", since)
+            time.sleep(.5)
+            since = len(vm.log)
+            drag((374, 16 + 199), (374 + 121, 16 + 230))
+            vm.logged(" UNDO=1/0 CHANGED ", since)
+            time.sleep(.5)
+            larger = page()
+            assert len(colours(row[334 * 3:490 * 3] for row in larger[165:255])) > 2000, len(colours(row[334 * 3:490 * 3] for row in larger[165:255]))
+            vm.keep("write-desk-picture", vm.screenshot())
+            seen.asked(b"\x1bOS", " BYTES TO data/ours.md")
+            press(["ctrl-equal"], "ZOOM=110 ")
+            press(["ctrl-minus", "ctrl-minus"], "ZOOM=90 ")
+            # A long one: its pages are counted meanwhile, and its end is seen at once.
+            seen.asked(b"\x1bOR", "DIALOG=OPEN")
+            since = len(vm.log)
+            seen.asked(b"long.md\r", "FILE=data/long.md")
+            began = time.monotonic()
+            seen.asked(b"\x1b[1;5F", " PAGE=")
+            at_end = time.monotonic() - began
+            for _ in range(600):
+                count = re.search(r"PAGE=(\d+)/(\d+) FILE=data/long\.md", vm.log[since:])
+                if count:
+                    break
+                time.sleep(.1)
+                vm.collect()
+            assert count and count[1] == count[2] and int(count[1]) > 30, vm.log[since:][-3000:]
+            vm.send_bytes(b"\x1b[21~")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+            time.sleep(.1); vm.collect(); vm.output = ""
+            # The next time they are seen at once.
+            seen.asked(b"write data/ours.md\n", "VIEW=PAGES ZOOM=100 PAGE=1/2")
+            vm.send_bytes(b"\x1b[21~")
+            vm.expect("EXITED. SHELL RESUMED.")
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-desk.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        text = subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", "::/data/ours.md"], env=MTOOLS_ENV, check=True, capture_output=True).stdout.decode()
+        width = re.search(r"\(pic\.png\)\{width=(\d+)%\}", text)
+        assert width and 25 <= int(width[1]) <= 28, text
+    print(f"PASS: write's pages (258-APP-0344): a letter as its sheets in a window of wm and on the screen, typed in; the picture made {width[1]} % of the text's width by its handle; {count[1]} pages of a long one counted, its end seen in {at_end:.1f} s", flush=True)
+
+
+def write_spelling_check(args):
+    """258-APP-0345: words that no dictionary has in a document of `write`: marked in the text and under the letters of its
+    pages, gone through one after another by keys and the mouse, a word of the user's own known at the next start, and the
+    marks switched off."""
+    if not raw_tools():
+        print("SKIP: write's check of its spelling needs mkfs.fat and mtools", flush=True)
+        return
+    ground, red = b"\xff\xc4\xbe", b"\xe0\x20\x20"
+    # The last one is of another language.
+    text = ("# Моя ашибка\n\nA line wiht **teh** word qwrtz, `codee` and qwrtz.\n\nMost of a document tells what language it is in, so there are more words here than there are in the line of another one, and all of them are known.\n\n- [ ] an itme\n\n"
+            "Alle Menschen sind frei und gleich an Würde und Rechten geboren.\n")
+    with tempfile.TemporaryDirectory(prefix="smoke-write-spelling-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/sp.md": text.encode()})
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        seen = Painted(vm)
+        right, down, home = b"\x1b[C", b"\x1b[B", b"\x1b[1;5H"
+        def marked(colour, top=16, rows=752):
+            # How many cells of the text, or dots of a page, are of this colour.
+            return sum(row[at:at + 3] == colour for row in seen.rows(0, top, 1272, rows) for at in range(0, 1272 * 3, 3))
+        def left():
+            vm.send_bytes(b"\x1b[21~")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+            time.sleep(.1); vm.collect(); vm.output = ""
+        try:
+            seen.asked(b"write data/sp.md\n", "[WRITE] READY ")
+            vm.keep("write-spelling", vm.screenshot())
+            # Cells of 8 by 16 dots without those of their letters: ашибка, wiht, teh, qwrtz twice, itme.
+            cells = sum(len(word) for word in ("ашибка", "wiht", "teh", "qwrtz", "qwrtz", "itme"))
+            assert cells * 128 * .6 < marked(ground) < cells * 128, (cells, marked(ground))
+            said = seen.asked(b"\x1b[1;2P", " DIALOG=SPELLING WORD=ашибка PLACE=1/")
+            vm.keep("write-spelling-asked", vm.screenshot())
+            seen.asked(b"\r", " WORD=wiht PLACE=1/")
+            # Another word is typed over the one offered.
+            seen.asked(b"\x7f" * 8 + b"with\r", " WORD=teh PLACE=1/")
+            seen.asked(b"\r", " WORD=qwrtz PLACE=")
+            # One of the user's own; the mouse says so.
+            screen = screen_text(vm)
+            row, column = next((at, line.index(canon("F2: my word"))) for at, line in enumerate(screen) if canon("F2: my word") in line)
+            vm.serial(enter=False)
+            since = len(vm.log)
+            seen.click(column * 8 + 20, row * 16 + 8)
+            vm.logged(" WORD=itme PLACE=1/", since)
+            vm.logged("[WRITE] SETTINGS WRITTEN", since)
+            seen.asked(b"\r", "SAID=All words are gone through, 4 changed")
+            assert marked(ground) == 0
+            # Typed at the beginning: marked once it is left, on the pages with a line under it.
+            seen.asked(home + b"Oen", " AT=3/")
+            seen.asked(b"\x10", "VIEW=PAGES ")
+            assert marked(red) == 0
+            seen.asked(b" ", " AT=4/")
+            dots = marked(red)
+            vm.keep("write-spelling-page", vm.screenshot())
+            assert 20 < dots < 200, dots
+            # Switched off, and on again.
+            seen.asked(b"\x1b[20~" + right * 6 + down * 10 + b"\r", "[WRITE] SETTINGS WRITTEN")
+            assert marked(red) == 0
+            seen.asked(b"\x1b[20~" + right * 6 + down * 10 + b"\r", "[WRITE] SETTINGS WRITTEN")
+            assert marked(red) == dots
+            seen.asked(b"\x1b[1;2P", " WORD=Oen PLACE=1/")
+            seen.asked(b"\x1b[1;2P", "SAID=All words are gone through")
+            seen.asked(b"\x1bOS", " BYTES TO data/sp.md")
+            left()
+            # The user's own word is known the next time.
+            seen.asked(b"write data/sp.md\n", "[WRITE] READY ")
+            seen.asked(b"\x1b[1;2P", " WORD=Oen PLACE=1/")
+            seen.asked(b"\x1b[18~", "SAID=All words are gone through")
+            left()
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-spelling.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        read = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout.decode()
+        assert read("data/sp.md") == text.replace("Моя ашибка", "Oen Моя ошибка").replace("wiht **teh**", "with **the**").replace("itme", "item"), read("data/sp.md")
+        assert read("system/own/write/settings") == "colours = paper\nwidth = narrow\ntexts = kept\nspelling = marked\ncomments = shown\nview = pages\nwords = qwrtz\n", read("system/own/write/settings")
+    print("PASS: write's spelling (258-APP-0345): words that no dictionary has marked in the text and on the pages, a German sentence not; changed one after another with their looks kept, one made the user's own by the mouse and known at the next start; the marks switched off and on")
+
+
+def write_comments_check(args):
+    """258-APP-0346: comments in `write`: made on a word from the menu and by a key, answered, seen on cards beside the text and
+    its pages with their words marked, gone to by a press on a card, settled, and in Markdown, .docx and .odt files."""
+    if not raw_tools():
+        print("SKIP: write's check of its comments needs mkfs.fat and mtools", flush=True)
+        return
+    said, saying, sheet = b"\xfb\xe7\xa8", b"\xff\xd2\x5a", b"\xff\xf0\xb8"
+    text = "# A plan\n\nThe bed by the wall gets tomatoes this year.\n\n- beans in April\n- no slugs\n"
+    with tempfile.TemporaryDirectory(prefix="smoke-write-comments-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/plan.md": text.encode()})
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        seen = Painted(vm)
+        review, home, find = b"\x1b[20~\x1b[D", b"\x1b[1;5H", b"\x1b[18~"
+        def marked(colour, rows=752):
+            return sum(row[at:at + 3] == colour for row in seen.rows(0, 16, 1272, rows) for at in range(0, 1272 * 3, 3))
+        def to(word):
+            seen.asked(home, "PARAGRAPH=1/")
+            seen.asked(find, "DIALOG=FORM")
+            seen.asked(b"\x7f" * 20 + word.encode() + b"\r", " SELECTED=")
+        def key(name, line):
+            # A serial line has no Alt with a letter.
+            since = len(vm.log)
+            vm.hmp(f"sendkey {name}")
+            vm.logged(line, since)
+            vm.serial(enter=False)
+        def card(words):
+            screen = screen_text(vm)
+            vm.serial(enter=False)
+            row, column = next((at, line.index(canon(words))) for at, line in enumerate(screen) if canon(words) in line)
+            assert column > 120, (words, row, column)
+            return column * 8 + 20, row * 16 + 8
+        def left():
+            vm.send_bytes(b"\x1b[21~")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+            time.sleep(.1); vm.collect(); vm.output = ""
+        try:
+            seen.asked(b"write data/plan.md\n", "[WRITE] READY ")
+            assert marked(said) == marked(saying) == 0
+            to("tomatoes")
+            seen.asked(review + b"\r", "DIALOG=FORM")
+            seen.asked("Which kind? Не красные.".encode() + b"\tAnn\r", " COMMENTS=1 COMMENT=1 REMARKS=1 ")
+            # Cells of 8 by 16 dots without those of their letters, a line to the card, and the card.
+            assert 8 * 128 * .6 < marked(saying) < 8 * 128 and marked(said) == 0, marked(saying)
+            card("Which kind?")
+            key("alt-a", "DIALOG=FORM")
+            seen.asked(b"Yellow ones.\t\x7f\x7f\x7fBob\r", " COMMENTS=1 COMMENT=1 REMARKS=2 ")
+            to("April")
+            key("alt-k", "DIALOG=FORM")
+            seen.asked(b"Or March?\r", " COMMENTS=2 COMMENT=2 REMARKS=1 ")
+            assert marked(said) > 8 * 128 * .6 and marked(saying) > 5 * 128 * .6
+            vm.keep("write-comments", vm.screenshot())
+            # A press on a card goes to its words, and one more shows all that is said.
+            since, place = len(vm.log), card("Which kind?")
+            seen.click(*place)
+            vm.logged(" COMMENT=1 REMARKS=2 ", since)
+            place = card("Which kind?")
+            since = len(vm.log)
+            seen.click(*place)
+            vm.logged("DIALOG=COMMENT", since)
+            screen = screen_text(vm)
+            vm.serial(enter=False)
+            for words in ("Comment 1 of 2", "On: tomatoes", "Yellow ones.", "[ Take out ]"): assert any(canon(words) in line for line in screen), (words, screen)
+            vm.keep("write-comments-thread", vm.screenshot())
+            seen.asked(b"\x1b", "[WRITE] PARAGRAPH=2/")
+            # The other one is settled: its words are no longer marked away from it.
+            key("alt-j", " COMMENT=2 REMARKS=1 ")
+            key("alt-d", " SETTLED ")
+            key("alt-j", " COMMENT=1 REMARKS=2 ")
+            assert marked(said) == 0
+            # On the pages.
+            seen.asked(b"\x10", "VIEW=PAGES ")
+            vm.keep("write-comments-page", vm.screenshot())
+            seen.asked(home, "PARAGRAPH=1/")
+            assert 300 < marked(sheet) < 3000, marked(sheet)
+            card("Which kind?")
+            seen.asked(b"\x1b[15;2~", "DIALOG=COMMENTS")
+            seen.asked(b"\x1b", "[WRITE] PARAGRAPH=1/")
+            seen.asked(b"\x1bOS", " BYTES TO data/plan.md")
+            for name in ("plan.docx", "plan.odt"):
+                seen.asked(b"\x1b[14;2~", "DIALOG=SAVEAS")
+                seen.asked(b"\x7f" * 40 + name.encode() + b"\r", f" BYTES TO data/{name}")
+            left()
+            # They come back from each file.
+            for name in ("plan.md", "plan.docx", "plan.odt"):
+                seen.asked(f"write data/{name}\n".encode(), "[WRITE] READY ")
+                key("alt-j", " COMMENTS=2 COMMENT=1 REMARKS=2 ")
+                key("alt-j", " COMMENTS=2 COMMENT=2 REMARKS=1 SETTLED ")
+                left()
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-comments.log").write_text(vm.log)
+        assert "Which kind" not in vm.log and "Yellow" not in vm.log, "what is said is not in the log"
+        fsck_volume(image, start, sectors)
+        read = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        plan = read("data/plan.md").decode()
+        when = r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d"
+        assert re.search(rf'gets \[Which kind\? Не красные\.\]\{{\.comment-start id="?\d+"? author="?Ann"? date="?{when}', plan), plan
+        assert "tomatoes" in plan and "Yellow ones." in plan and "Or March?" in plan, plan
+        with zipfile.ZipFile(io.BytesIO(read("data/plan.docx"))) as word:
+            comments, more = word.read("word/comments.xml").decode(), word.read("word/commentsExtended.xml").decode()
+        assert re.findall(r'w:author="(\w+)"', comments) == ["Ann", "Bob", "Bob"] and "Не красные." in comments and more.count('w15:done="1"') == 1 and more.count("w15:paraIdParent=") == 1, (comments, more)
+        with zipfile.ZipFile(io.BytesIO(read("data/plan.odt"))) as odt: content = odt.read("content.xml").decode()
+        assert re.findall(r"<dc:creator>(\w+)</dc:creator>", content) == ["Ann", "Bob", "Bob"] and content.count("<office:annotation-end ") >= 2, content
+    print("PASS: write's comments (258-APP-0346): one made from the menu and one by a key, an answer, the cards beside the text and its pages, words marked and those of a settled one not, a press on a card, all that is said, and the same comments read again from Markdown, .docx and .odt files", flush=True)
+
+
+def write_changes_check(args):
+    """258-APP-0347: changes that were recorded in a Word text, in `write`: seen in the text and on the pages in colours of their
+    own, gone through and accepted or taken back one after another, by keys and from the menu, brought back by an undo, and kept
+    with their hands in Markdown, .docx and .odt files; a PDF file has the text as if all of it was accepted."""
+    if not raw_tools():
+        print("SKIP: write's check of changes needs mkfs.fat and mtools", flush=True)
+        return
+    def hand(kind, who, nth): return f'<w:{kind} w:id="{nth}" w:author="{who}" w:date="2026-12-24T10:00:00Z"/>'
+    def run(text, kind="", who="", nth=0):
+        words = f'<w:r><w:{"delText" if kind == "del" else "t"} xml:space="preserve">{text}</w:{"delText" if kind == "del" else "t"}></w:r>'
+        return hand(kind, who, nth)[:-2] + f">{words}</w:{kind}>" if kind else words
+    body = (f'<w:p>{run("The beds get ")}{run("early ", "ins", "Ann", 901)}{run("tomatoes")}{run(" and slugs", "del", "Bob", 902)}{run(" this year.")}</w:p>'
+            f'<w:p><w:pPr><w:rPr>{hand("del", "Bob", 903)}</w:rPr></w:pPr>{run("One of two")}</w:p><w:p>{run(" paragraphs.")}</w:p>'
+            f'<w:p>{run("Beans ")}{run("in March", "del", "Ann", 904)}{run("in April", "ins", "Ann", 905)}{run(".")}</w:p>')
+    packed = io.BytesIO()
+    with zipfile.ZipFile(packed, "w", zipfile.ZIP_DEFLATED) as out:
+        out.writestr("[Content_Types].xml", '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>')
+        out.writestr("_rels/.rels", '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>')
+        out.writestr("word/document.xml", f'<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>{body}</w:body></w:document>')
+    came, gone, brown, blue = b"\xd3\xeb\xc8", b"\xeb\xc8\xc1", b"\xa8\x55\x00", b"\x1d\x5f\xad"
+    with tempfile.TemporaryDirectory(prefix="smoke-write-changes-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/plan.docx": packed.getvalue()})
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        seen = Painted(vm)
+        def marked(colour):
+            return sum(row[at:at + 3] == colour for row in seen.rows(0, 16, 1272, 752) for at in range(0, 1272 * 3, 3))
+        def key(name, line):
+            # A serial line has no Alt with a letter.
+            since = len(vm.log)
+            vm.hmp(f"sendkey {name}")
+            vm.logged(line, since)
+            vm.serial(enter=False)
+        def has(*words):
+            screen = "\n".join(screen_text(vm))
+            vm.serial(enter=False)
+            # The cursor is a line in its cell.
+            for one in words: assert re.search("".join(f"[{re.escape(sign)}?▁]" for sign in canon(one)), screen), (one, screen)
+        def left():
+            vm.send_bytes(b"\x1b[21~")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+            time.sleep(.1); vm.collect(); vm.output = ""
+        try:
+            seen.asked(b"write data/plan.docx\n", "SAID=5 changes were recorded in it")
+            has("The beds get early tomatoes and slugs this year.", "One of two¶", "Beans in Marchin April.")
+            # Cells of 8 by 16 dots without those of their letters: 6 and 8 of them, and 10, 1 and 8.
+            assert 14 * 128 * .6 < marked(came) < 14 * 128 and 19 * 128 * .6 < marked(gone) < 19 * 128, (marked(came), marked(gone))
+            vm.keep("write-changes", vm.screenshot())
+            key("alt-g", " CHANGES=5 CHANGE=1 IN ")
+            has("Ann put this in, 24 Dec 2026")
+            key("alt-y", " CHANGES=4 CHANGE=1 OUT ")
+            has("The beds get early tomatoes and slugs this year.", "Accepted. Bob took this out")
+            key("alt-z", " CHANGES=3 CHANGE=1 OUT ")
+            has("The beds get early tomatoes and slugs this year.")
+            # The end of a paragraph, from the menu: one paragraph is left of two.
+            seen.asked(b"\x1b[20~\x1b[D" + b"\x1b[B" * 12 + b"\r", " CHANGES=2 ")
+            has("One of two paragraphs.")
+            seen.asked(b"\x15", " CHANGES=3 ")
+            has("One of two¶")
+            # On the pages.
+            seen.asked(b"\x10", "VIEW=PAGES ")
+            assert marked(brown) > 60 and marked(blue) > 5, (marked(brown), marked(blue))
+            vm.keep("write-changes-page", vm.screenshot())
+            for name in ("plan.md", "plan.odt", "plan.pdf", "again.docx", "done.docx"):
+                seen.asked(b"\x1b[14;2~", "DIALOG=SAVEAS")
+                seen.asked(b"\x7f" * 40 + name.encode() + b"\r", f" BYTES TO data/{name}")
+            # All of them at once.
+            key("alt-g", " CHANGE=")
+            seen.asked(b"\x1b[20~\x1b[D" + b"\x1b[B" * 14 + b"\r", "SAID=3 changes are accepted")
+            for _ in range(20):
+                if marked(brown) == marked(blue) == 0: break
+                time.sleep(.3)
+            else: raise AssertionError((marked(brown), marked(blue)))
+            seen.asked(b"\x1bOS", " BYTES TO data/done.docx")
+            left()
+            for name in ("plan.md", "plan.odt", "again.docx"):
+                seen.asked(f"write data/{name}\n".encode(), "SAID=3 changes were recorded in it")
+                key("alt-g", " CHANGES=3 CHANGE=1 OUT ")
+                has("Bob took this out, 24 Dec 2026")
+                left()
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-changes.log").write_text(vm.log)
+        assert "slugs" not in vm.log, "what was taken out is not in the log"
+        fsck_volume(image, start, sectors)
+        read = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        def body_of(name):
+            with zipfile.ZipFile(io.BytesIO(read(name))) as word: return word.read("word/document.xml").decode()
+        plan = body_of("data/done.docx")
+        assert not re.search(r"<w:(ins|del)\b|delText", plan) and "".join(re.findall(r"<w:t(?: [^>]*)?>([^<]*)</w:t>", plan)) == "The beds get early tomatoes and slugs this year.One of two paragraphs.Beans in April.", plan
+        assert '[in March]{.deletion author="Ann" date="2026-12-24T10:00:00"}[in April]{.insertion author="Ann" date="2026-12-24T10:00:00"}' in read("data/plan.md").decode()
+        with zipfile.ZipFile(io.BytesIO(read("data/plan.odt"))) as odt: content = odt.read("content.xml").decode()
+        assert content.count("<text:deletion>") == 2 and content.count("<text:insertion>") == 1 and "in March" in content, content
+        assert read("data/plan.pdf").startswith(b"%PDF-") and body_of("data/again.docx").count("delText ") + body_of("data/again.docx").count("delText>") >= 2
+    print("PASS: write's changes (258-APP-0347): those of a Word text seen in the text and on its pages, one accepted and one taken back by keys, the end of a paragraph from the menu and brought back, all accepted, and the same ones read again from Markdown, .odt and .docx files", flush=True)
+
+
+
+def write_recording_check(args):
+    """258-APP-0348: changes that are recorded while a text is edited in `write`: switched on by a key, with a name asked for
+    once, words put in and taken out, a table's row put in, what is not recorded told, all of it in Markdown, .docx and .odt
+    files that ask for it as well, and taken back it is the text as it was."""
+    if not raw_tools():
+        print("SKIP: write's check of recording needs mkfs.fat and mtools", flush=True)
+        return
+    text = "# A plan\n\nThe bed gets tomatoes this year.\n\n| What | When |\n| --- | --- |\n| Beans | April |\n\nNo slugs.\n"
+    with tempfile.TemporaryDirectory(prefix="smoke-write-recording-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/plan.md": text.encode()})
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        seen = Painted(vm)
+        review, home, find = b"\x1b[20~\x1b[D", b"\x1b[1;5H", b"\x1b[18~"
+        def key(name, line):
+            # A serial line has no Alt with a letter.
+            since = len(vm.log)
+            vm.hmp(f"sendkey {name}")
+            vm.logged(line, since)
+            vm.serial(enter=False)
+        def to(word):
+            seen.asked(home, "PARAGRAPH=1/")
+            seen.asked(find, "DIALOG=FORM")
+            seen.asked(b"\x7f" * 20 + word.encode() + b"\r", " SELECTED=")
+        def has(*words):
+            screen = "\n".join(screen_text(vm))
+            vm.serial(enter=False)
+            for one in words: assert canon(one) in screen, (one, screen)
+        def saved(name):
+            seen.asked(b"\x1b[14;2~", "DIALOG=SAVEAS")
+            # An .odt file has no place for a row that was put in: that is told first.
+            if name == "kept.odt": seen.asked(b"\x7f" * 40 + name.encode() + b"\r", "DIALOG=LEFT")
+            else: vm.send_bytes(b"\x7f" * 40 + name.encode())
+            seen.asked(b"\r", "SAID=A copy in kept.odt: " if name == "kept.odt" else f"FILE=data/{name} SAID=Saved ")
+        def left():
+            vm.send_bytes(b"\x1b[21~")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+            time.sleep(.1); vm.collect(); vm.output = ""
+        try:
+            seen.asked(b"write data/plan.md\n", "[WRITE] READY ")
+            key("alt-e", " RECORDING FILE=data/plan.md DIALOG=FORM")
+            has("Your name")
+            seen.asked(b"Eve\r", " RECORDING FILE=data/plan.md SAID=Your changes and comments are Eve's from now on")
+            has("write: plan.md * · changes recorded")
+            # One word in the place of another, and one that is put in and taken out again.
+            to("tomatoes")
+            seen.asked(b"peas", " CHANGES=2 CHANGE=2 IN RECORDING")
+            has("The bed gets tomatoespeas")
+            seen.asked(b" ab", " AT=28/")
+            seen.asked(b"\x7f" * 3, " AT=25/")
+            # How words look is no change that is recorded.
+            to("slugs")
+            seen.asked(b"\x02", "SAID=Not recorded as a change")
+            seen.asked(b"\x1b[3~", " CHANGES=3 CHANGE=3 OUT RECORDING")
+            # A row below, with words in it.
+            to("April")
+            seen.asked(b"\x1b[20~" + b"\x1b[C" * 5 + b"\x1b[B" * 2 + b"\r", ", cell B3 of 2 by 3")
+            seen.asked(b"May", " RECORDING")
+            vm.keep("write-recording", vm.screenshot())
+            for name in ("kept.docx", "kept.odt", "kept.md"): saved(name)
+            left()
+            # Its file asks for it, and the name is known.
+            for name in ("kept.md", "kept.odt", "kept.docx"):
+                seen.asked(f"write data/{name}\n".encode(), "What you do is recorded as changes")
+                assert "DIALOG=" not in vm.log[vm.log.rindex("[WRITE] READY"):].split("\n")[0], vm.log[-600:]
+                seen.asked(b"\x1b[1;5F" + b"!", " RECORDING")
+                seen.asked(review + b"\x1b[B" * 15 + b"\r", " changes are taken back.")
+                has("The bed gets tomatoes this year.", "No slugs.")
+                if name == "kept.md": key("alt-e", "SAID=Changes are no longer recorded")
+                seen.asked(b"\x1bOS", "SAID=Saved ")
+                left()
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-recording.log").write_text(vm.log)
+        assert "slugs" not in vm.log, "none of the document's words is in the log"
+        fsck_volume(image, start, sectors)
+        read = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        def part(name, inside):
+            with zipfile.ZipFile(io.BytesIO(read(f"data/{name}"))) as packed: return packed.read(inside).decode()
+        assert "<w:trackRevisions/>" in part("kept.docx", "word/settings.xml") and not re.search(r"<w:(ins|del)\b|delText", part("kept.docx", "word/document.xml"))
+        assert "<text:tracked-changes" in part("kept.odt", "content.xml") and 'track-changes="false"' not in part("kept.odt", "content.xml") and "changed-region" not in part("kept.odt", "content.xml")
+        kept = read("data/kept.md").decode()
+        assert kept == "---\nwrite: 2\n---\n\n" + text.replace("slugs", "**slugs**"), kept
+    print("PASS: write's recording (258-APP-0348): switched on by a key with a name asked for once, a word in another's place, a row put in, how words look told as not recorded, all of it kept in Markdown, .odt and .docx files that ask for it, and taken back there", flush=True)
 
 
 def gallery_check(args):
@@ -35430,6 +36456,15 @@ def main():
             edit_large_check(args)
             edit_window_check(args)
             edit_power_check(args)
+            write_kept_check(args)
+            write_odt_check(args)
+            write_docx_check(args)
+            write_pdf_check(args)
+            write_desk_check(args)
+            write_spelling_check(args)
+            write_comments_check(args)
+            write_changes_check(args)
+            write_recording_check(args)
             calc_large_check(args)
             read_check(args)
             read_worker_check(args)

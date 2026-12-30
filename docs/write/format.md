@@ -2,8 +2,9 @@
 
 Design page of the document editor ([258](../../issues/258-wysiwyg-document-editor.md)), written with its first part
 ([258-APP-0338](../../issues-done/258-APP-0338-a-document-and-its-file.done)). It says how a document is held, what its file
-looks like, and why. What is said here is what `write/src` does and `tests/write_host.rs` checks on the host; the program itself
-comes with the next parts.
+looks like, and why. What is said here is what `write/src` does and `tests/write_host.rs` checks on the host. How the program is
+used is in [docs/tools](../tools/README.md), section 4.23.
+The other kinds of files have pages of their own: OpenDocument texts [odt.md](odt.md), and Word's [docx.md](docx.md).
 
 ## 1. The file is Markdown
 
@@ -36,13 +37,13 @@ A file whose first lines are
 
 ```markdown
 ---
-write: 1
+write: 2
 ---
 ```
 
 may also say what is below. The number is the format's version (MC-4.1): a file with another one is refused, with a message that
-names both. Other lines may stand between the two `---` and are kept. Without `write: 1` the same signs are plain text, so a file
-of somebody else's is never read otherwise than its author meant.
+names both. Version 2 added comments and recorded changes. Other lines may stand between the two `---` and are kept. Without `write: 2` the same signs are
+plain text, so a file of somebody else's is never read otherwise than its author meant.
 
 | What | How it is written |
 |---|---|
@@ -50,6 +51,10 @@ of somebody else's is never read otherwise than its author meant.
 | Words' looks | `[words]{.underline}`, `.super`, `.sub`, `.strong`, `.emphasis`, `.struck`, `color=#c00000`, `background=#ffff00` |
 | A picture's width | `![words](file){width=50%}`, of the text's width |
 | A table whose cells hold blocks, or are merged | lines beginning with `:::` (below) |
+| A comment | `[what is said]{.comment-start id="1" author="Ann" date="2026-12-26T10:00:00"}` before the words it is on, `[]{.comment-end id="1"}` after them |
+| Words that somebody put in or took out | `[words]{.insertion author="Ann" date="2026-12-26T10:00:00"}`, `[words]{.deletion …}`, one within the other for both |
+| The end of a paragraph that somebody put in or took out | `[]{.paragraph-insertion …}`, `[]{.paragraph-deletion …}`, the last thing in the paragraph |
+| What is done from now on is recorded as changes | `write: 2 recording` in the first lines |
 
 ```markdown
 ::: table
@@ -72,10 +77,32 @@ Below the second.
 
 A line of braces that holds anything else is text, and so is one with no block on the very next line.
 
+**Comments** (258-APP-0346) have the signs that Pandoc has for them, so it makes comments of a `.docx` file from ours and back
+(`--track-changes=all`). `write` adds two that Pandoc reads and does not use:
+
+- `parent="1"` makes a comment an answer to that one, on the same words;
+- `.done` says that it is settled.
+
+A comment may begin in one paragraph and end in another, and two may overlap. One whose end stands right after it is on the place
+alone, and so is one that never ends. Line ends in what is said are written as in any paragraph, `\` and a new line, and in a table's
+cell as `<br>`. An end without a beginning is not shown, and goes with the first change of its paragraph. The looks of the words said
+(bold ones, a link) stay in the file, but `write` does not show them, and they go when those words are changed.
+
+**Changes** (258-APP-0347) have Pandoc's signs as well. Without a name or a date there is no `author` or `date`. A mark of a
+paragraph's end that stands anywhere but last in its paragraph is taken for that of its end. What a paragraph is, how a list goes on
+and which row a table has are not recorded: a heading whose end is taken out takes in the words of the paragraph after it.
+
+- Pandoc 3.1.3 reads the marks of paragraphs' ends and does not write them into a `.docx` file. Of words that were put in and taken
+  out again it reads that they were put in.
+- A program's text and HTML have no recorded changes: their letters stand for themselves. A line across the page has no place for
+  the mark of its end either: one that was put in is an ordinary line once the file is saved.
+- `recording` after the version (258-APP-0348) is `write`'s own word. Any other word there makes the version one that `write` does not
+  know, and the file is refused.
+
 The signs were chosen so that such a file stays readable elsewhere: the words in brackets and the braces are those of Pandoc's
 [bracketed spans](https://pandoc.org/MANUAL.html#divs-and-spans), and a reader without them shows them beside the words.
 
-**A document becomes one of ours by itself** when it is given a look Markdown has no signs for: `write: 1` is added at its next
+**A document becomes one of ours by itself** when it is given a look Markdown has no signs for: `write: 2` is added at its next
 save, and what stood in it as text and would now mean something gets a `\`.
 
 ## 3. A document in memory
@@ -87,6 +114,12 @@ A document is a row of paragraphs, not a tree. Each paragraph has
   quote or cell when the same number is there;
 - its text, with the look of each stretch: strong, slanted, struck, code, underlined, raised, lowered, a colour, a colour behind, a
   link. A picture, a note's mark and a tag of HTML are one character each that refers to the thing.
+- the comments that are on a stretch, as a part of its look. So editing the words needs nothing more: what is typed among them has
+  the comment, and one whose last word is taken out is gone. A comment on a place is one character of its own. A file's marks
+  of where comments begin and end are taken out of the text when it is read, and put in again when it is written.
+- the change a stretch is of, put in or taken out, by whom and when, as a part of its look too; and the same for the paragraph's
+  end. Words that were taken out stand in the text until that is settled, and everything that is made of the document for
+  others (a PDF, a web page, a copy, the count of words) is made as if all changes were accepted.
 
 **Why not a tree.** What an editor does most is change a stretch of text that may begin in a list and end in a table. In a row that
 is a stretch of paragraphs replaced by others, and the step back is the stretch that was there. A tree would need its nodes split
@@ -115,7 +148,9 @@ names the first paragraph that differs, and the program tells the user (MC-11.5)
 - a list is loose (its items' paragraphs stand apart) wherever an empty line has to stand in it;
 - a tag that would make its line a block of HTML has a space before it;
 - a block of HTML that is not ended is ended, unless it stays as it was;
-- a link without words is written as its tags of HTML, `<a href="…"></a>`.
+- a link without words is written as its tags of HTML, `<a href="…"></a>`;
+- an empty paragraph is written as `&nbsp;`, as Markdown has no empty ones, and a paragraph with that alone is read as an empty
+  one. One at the document's very end is not written.
 
 ## 5. HTML
 

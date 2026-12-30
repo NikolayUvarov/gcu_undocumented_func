@@ -1,4 +1,5 @@
 //! A document written as HTML (258-APP-0338): one page with its style in it, whose tags are only those of the document.
+use crate::changes::clean;
 use crate::doc::*;
 use crate::layers::{steps, Layer, Step};
 use alloc::format;
@@ -12,19 +13,21 @@ pub fn escaped(text: &str) -> String {
     out
 }
 
-/// Where a link leads, with what an address may not have written by its bytes.
-pub fn address(to: &str) -> String {
+/// An address with what it may not have written by its bytes.
+pub fn plain(to: &str) -> String {
     let bytes = to.as_bytes();
     let mut out = String::with_capacity(to.len());
     for (at, &byte) in bytes.iter().enumerate() {
         let said = byte == b'%' && bytes.get(at + 1..at + 3).is_some_and(|two| two.iter().all(u8::is_ascii_hexdigit));
         if said || byte.is_ascii_alphanumeric() || b";/?:@&=+$,-_.!~*'()#".contains(&byte) { out.push(byte as char); } else { out.push_str(&format!("%{byte:02X}")); }
     }
-    escaped(&out)
+    out
 }
+/// Where a link leads, as a page has it.
+pub fn address(to: &str) -> String { escaped(&plain(to)) }
 
 /// Whether a link may be followed from a page: one that runs a program is written without its address.
-fn harmless(to: &str) -> bool {
+pub fn harmless(to: &str) -> bool {
     let scheme: String = to.chars().filter(|c| !c.is_whitespace() && !c.is_control()).take_while(|&c| c != ':').collect::<String>().to_ascii_lowercase();
     !matches!(scheme.as_str(), "javascript" | "vbscript" | "data")
 }
@@ -40,7 +43,10 @@ impl<'a> Html<'a> {
 
     fn words(&mut self, rich: &Rich) {
         let document = self.document;
+        // Code goes on where nothing but what is said of it changes.
+        let mut code = false;
         for step in steps(rich) {
+            let goes_on = core::mem::take(&mut code);
             match step {
                 Step::Open(Layer::Mark(mark)) => self.out.push_str(&format!("<{}>", tag(mark))),
                 Step::Close(Layer::Mark(mark)) => self.out.push_str(&format!("</{}>", tag(mark))),
@@ -51,12 +57,16 @@ impl<'a> Html<'a> {
                     let to = if harmless(to) { address(to) } else { String::new() };
                     self.out.push_str(&format!("<a href=\"{to}\"{}>", title(words)));
                 },
+                Step::Open(Layer::Change(_)) | Step::Close(Layer::Change(_)) => {}
                 Step::Close(Layer::Link(_)) => self.out.push_str("</a>"),
                 Step::Words(range, look) => {
                     let text = &rich.text[range];
                     if look.object != 0 { for _ in text.chars() { self.object(look.object); } continue; }
                     let text = escaped(text).replace(HARD, "<br />\n");
-                    if look.marks & CODE != 0 { self.out.push_str(&format!("<code>{text}</code>")); } else { self.out.push_str(&text); }
+                    if look.marks & CODE == 0 { self.out.push_str(&text); continue; }
+                    if goes_on { self.out.truncate(self.out.len() - "</code>".len()); } else { self.out.push_str("<code>"); }
+                    self.out.push_str(&format!("{text}</code>"));
+                    code = true;
                 }
             }
         }
@@ -73,6 +83,7 @@ impl<'a> Html<'a> {
                 self.out.push_str(&format!("<sup><a href=\"#note-{nth}\">{nth}</a></sup>"));
             }
             Some(Thing::Tag(tag)) if self.tags => self.out.push_str(tag),
+            Some(Thing::Kept(kept)) if kept.stands == Stands::Words => self.out.push_str(&escaped(&kept.words)),
             _ => {}
         }
     }
@@ -127,7 +138,7 @@ impl<'a> Html<'a> {
         if paragraph.page { if !style.is_empty() { style.push(';'); } style.push_str("break-before:page"); }
         if !style.is_empty() { style = format!(" style=\"{style}\""); }
         let name = match paragraph.kind {
-            Kind::Matter => return,
+            Kind::Matter | Kind::Kept => return,
             Kind::Html => { if self.tags { self.out.push_str(paragraph.text()); self.out.push('\n'); } return; }
             Kind::Rule => { self.out.push_str("<hr />\n"); return; }
             Kind::Code => {
@@ -153,6 +164,7 @@ impl<'a> Html<'a> {
         for (nth, paragraph) in paragraphs.iter().enumerate() {
             self.frames(open, &paragraph.within);
             open = &paragraph.within;
+            if self.document.alone(paragraph).is_some() { continue; }
             let with = |other: Option<&Paragraph>| other.is_some_and(|other| shared(&other.within, open) == open.len());
             let only = !with(nth.checked_sub(1).and_then(|nth| paragraphs.get(nth))) && !with(paragraphs.get(nth + 1));
             if only && paragraph.kind == Kind::Body && paragraph.text().is_empty() && !open.is_empty() { continue; }
@@ -190,8 +202,9 @@ fn side(align: Align) -> Option<&'static str> { match align { Align::Own => None
 
 const STYLE: &str = "body{max-width:46em;margin:2em auto;padding:0 1em;font-family:serif;line-height:1.5}h1,h2,h3,h4,h5,h6{line-height:1.2}.title{font-size:2.2em;text-align:center}pre,code{font-family:monospace}pre{overflow-x:auto;background:#f4f4f4;padding:.6em}blockquote{border-left:3px solid #bbb;margin-left:0;padding-left:1em}table{border-collapse:collapse}td,th{border:1px solid #999;padding:.2em .5em;vertical-align:top}img{max-width:100%}.notes{font-size:.9em}";
 
-/// The document as a page of its own. Tags of HTML it was read with stay out: they could bring a program or another's page.
+/// The document as a page of its own, its changes accepted. Tags of HTML it was read with stay out: they could bring a program or another's page.
 pub fn page(document: &Document, name: &str) -> String {
+    let document = &*clean(document);
     let heading = document.paragraphs.iter().find(|p| p.kind == Kind::Title).or_else(|| document.paragraphs.iter().find(|p| matches!(p.kind, Kind::Heading(_))));
     let title = heading.map_or(name, |p| p.text()).replace(OBJECT, "").replace([SOFT, HARD], " ");
     format!("<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\" />\n<title>{}</title>\n<style>{STYLE}</style>\n</head>\n<body>\n{}</body>\n</html>\n", escaped(title.trim()), Html::new(document, false).body())

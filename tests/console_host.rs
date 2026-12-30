@@ -179,6 +179,10 @@ fn a_help_key_after_a_command_says_what_it_does() {
     // Not a help key alone: the command as before.
     assert_eq!(parse("ls -h docs"), Command::Builtin { name: "ls", args: "-h docs" });
     assert_eq!(parse("date set -h"), Command::Shell("date"));
+    // `write` with a text writes it, without one it is the editor of documents (258-APP-0339).
+    assert_eq!(parse("write data/a.txt some words"), Command::Builtin { name: "write", args: "data/a.txt some words" });
+    assert_eq!(parse("write data/a.md"), Command::Run { name: "write", args: "data/a.md" });
+    assert_eq!(parse("write"), Command::Run { name: "write", args: "" });
     // Each of console's commands has its line, and the shell's commands are the shell's to explain.
     for name in screen::BUILTINS.iter().chain(["list", "clear", "cls", "exit", "quit", "run", "help", "?"].iter()) {
         let line = screen::line_of(name).unwrap_or_else(|| panic!("{}", name));

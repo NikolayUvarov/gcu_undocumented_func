@@ -1,0 +1,58 @@
+# 258-APP-0348 — `write`: what is done to a text is recorded as a change — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2026-12-26) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-4.1, MC-11.3, MC-11.5, MC-12.1, MC-12.3
+
+The eleventh part of [258](../issues/258-wysiwyg-document-editor.md), after [258-APP-0347](258-APP-0347-tracked-changes-in-write.done), and the other half of "Tracked changes" in its section 4.
+
+## Problem
+
+`write` shows the changes that others recorded and settles them, but what is typed in it is recorded nowhere. Somebody who gets a text with the request to record changes (`w:trackRevisions`, `text:track-changes`) sends it back with words nobody can tell from the others.
+
+## Plan
+
+- **A switch,** "changes recorded / not", in the menu Review and by a key. It belongs to the document, so it is read from its file and written into it: `w:trackRevisions` in `.docx`, `text:track-changes` in `.odt`, a line of its own in our Markdown.
+- **While it is on:** what is typed, pasted or put in is marked as put in by the user; what is deleted stays and is marked as taken out, but for what the same user put in, which goes. Ends of paragraphs are marked as words are.
+- **What is not recorded** (looks, lists, tables' rows and columns, headings) is done as before, and said once.
+- **The name** is the one under one's comments, asked for when the switch is first turned on.
+
+## Acceptance criteria
+
+- [x] With the switch on, any edit followed by "take all changes back" gives the text as it was, and by "accept all" the text as it would be without the switch, on documents of dice.
+- [x] Typing, deleting by letters, words and paragraphs, cutting, pasting, and replacing all go through it; each is one step to undo.
+- [x] The switch comes back from a file of each of the three kinds, and LibreOffice has it as well.
+- [x] What is not recorded is told.
+
+## Resolution
+
+- **`write/src/recording.rs`,** new: what the user puts in gets their mark, what they take out stays with one, and what they had put in themselves goes. The other operations of the editor are left as they were: `lay` replaces paragraphs as recorded, `put` as something no change can say, and the screen tells of the second.
+- **The switch** is a part of the document and a step to undo. A key in a stretch of words of one's own of the same day goes on with it, so that a sentence is one change and not one for each letter.
+- **Taken back, one's own changes go together** (`settle_own` in `changes.rs`): two paragraphs are joined when an end that one had put in is erased.
+- **Files:**
+  - `.docx`: `w:trackRevisions` read and put at its place in the settings, a part for them made if there is none. A row that is of one hand as a whole gets its mark in `w:trPr`: LibreOffice leaves an empty row without it.
+  - `.odt`: `text:track-changes`; a text without changes gets an empty `text:tracked-changes`.
+  - Markdown: `write: 2 recording`. The rules are in [docx.md](../docs/write/docx.md), [odt.md](../docs/write/odt.md) and [format.md](../docs/write/format.md).
+- **On the screen:** Alt+E and two entries in the menu Review, "changes recorded" in the top line, "Not recorded as a change" in the line below the page. The name is asked for once the settings were read, and after an offer to bring back what was not saved.
+- **Mended on the way:** in an `.odt` file a date or an author's name that stands as a field in words that were taken out was read as that of the change (258-APP-0347); and words that begin with `^` right after a bracket of a link or of attributes were written as a note's sign in Markdown, if a note of that name was there (258-APP-0338).
+
+**Tested here** (2026-12-26, x86-64):
+- **On the host:**
+  - `tests/write_changes_host.rs` 17, nine of them new (`tests/write_recorded.rs`): typing, erasing, ends, tables and rows, replacing, what is told, and any edits of dice: taken back they give the text as it was, accepted the one they would have made, and undone both; 120 000 documents of up to twelve edits each leave two that taken back are not what they were, both after a paste into a list: the third of the limits below;
+  - `tests/write_docx_host.rs` 18, `tests/write_odt_host.rs` 14 and `tests/write_host.rs` 20: the switch of each kind of file, rows, and each paragraph of a real file changed in six ways while recording;
+  - `tests/write_screen_host.rs` 51, four of them new (`tests/write_reviews.rs`): the key, the name asked for and known in the next run, what is told, and what becomes of comments. Random keys go through documents that are recorded: 6000 rounds, and 400 with each step written into both kinds of office files.
+- **Real files:** the switch turned in all that open: 1969 `.docx` files (72 had it) and 362 `.odt` files (15 had it); all come back with it, and nothing else of the text is another one. The `.docx` parts are valid by ECMA-376's schema where the originals are. One random paragraph changed in each while recording: 5907 of 5913 `.docx` and all 1086 `.odt` changes are written without a loss.
+- **LibreOffice 24.2.7** has the switch as the file says in 200 of 200 documents of dice, half of each kind, and rows as they were marked: accepted and taken back, they go as a whole.
+- **In QEMU** (TCG, 4 CPUs): `write_recording_check`, new, in the `edit` suite, with the name, a word replaced, a word taken out, a row put in, all in three kinds of files and taken back there; the eight other checks of `write`. All pass. `write_odt_check` and `write_docx_check` open texts that ask for changes to be recorded, and now look for the marks.
+- **Built** for x86-64 and AArch64.
+
+**Not run:** the whole suites and "host tests" with this commit; AArch64 in QEMU; our files in Word; a real machine.
+
+**Known limits:**
+- How words and paragraphs look, what is a heading or a list, columns and joined cells are not recorded, nor are rows whose cells go on over others. It is told.
+- Joined paragraphs have the kind of the second one once that is accepted, where `write` without recording keeps the first one's, as a changed end can say no more than that it is gone.
+- An empty paragraph may stay between two tables or before a line across the page, a list's item that was split by a pasted one stays two after that is taken back, and a page's beginning that came with a pasted paragraph may stay.
+- An `.odt` file has no place for rows and ends of cells that were put in or taken out, and Markdown none for a line across the page: 258-APP-0347 tells of the first before the save.
+- Pandoc does not know `recording`.
+
+## Related
+
+- [258-APP-0347](258-APP-0347-tracked-changes-in-write.done), [258-APP-0346](258-APP-0346-comments-in-write.done)

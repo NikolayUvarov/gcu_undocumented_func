@@ -1,0 +1,109 @@
+# Word's texts, `.docx`, in `write`
+
+Design page of `.docx` files in the document editor ([258](../../issues/258-wysiwyg-document-editor.md)), written with
+[258-APP-0342](../../issues-done/258-APP-0342-word-texts-both-ways.done). What is said here is what `write/src/docx` does and
+`tests/write_docx_host.rs` checks on the host. How the program is used is in [docs/tools](../tools/README.md), section 4.23; how a
+document is held in memory is in [format.md](format.md), section 3; `.odt` files, which are read and written by the same rules, are in
+[odt.md](odt.md).
+
+The format is Office Open XML ([ECMA-376](https://ecma-international.org/publications-and-standards/standards/ecma-376/),
+ISO/IEC 29500), its part for texts: a ZIP archive with the text in one part, the styles, the lists' numbers, the footnotes and the
+endnotes in others, and lists of relations that say where each part leads to. Both of its forms are read and stay what they are: the
+transitional one, which Word writes, and the strict one.
+
+## 1. What somebody else wrote stays
+
+The rules are those of `.odt` files:
+
+- **Every block of the text is known with the bytes it takes,** those of the notes too. A block whose paragraphs were not changed is
+  written as those bytes.
+- **A paragraph that was changed keeps its style and what it says of itself** (`w:pPr`), and its words what they say of themselves
+  (`w:rPr`). Only what has to be different is put in, in the order the schema asks for.
+- **All other parts stay as they are:** the styles, with at most the missing ones added; the lists, with new ones added; pictures,
+  headers and footers, settings, themes.
+- **What `write` does not edit is kept as a thing in the text** and shown as grey words: fields, frames, shapes, charts,
+  formulas, controls, breaks of pages and columns within a paragraph, the ends of sections, tables of contents.
+
+**What goes, whatever was changed:**
+
+- **programs.** A `.docm` or `.dotm` file is opened without them and has to be saved under another name, as `.docx`;
+- **signatures** and the picture of the first page, which would no longer be true;
+- the counts of words and pages. `docProps/core.xml` gets the date, `docProps/app.xml` the program's name.
+
+## 2. What a document is there
+
+| In `write` | In the file |
+|---|---|
+| a title, headings, a quote, a program's text | `w:p` with a style named `Title`, `heading 1`…`heading 6`, `Quote`, `HTML Preformatted`, whatever its identifier, or one based on such a style |
+| a program's text of several lines | one paragraph with `w:br` between the lines; paragraphs of such a style that follow one another are read as one |
+| a rule | an empty paragraph with a line below it |
+| a page's beginning | `w:pageBreakBefore`; a `w:br` of a page within a paragraph is kept as a thing, and becomes a page's beginning in a file of another kind if it stands at the paragraph's beginning or end |
+| strong, slanted, struck, underlined, raised, lowered, colours | the words' own `w:rPr`; a colour behind them is `w:highlight` if it is one of its sixteen, else `w:shd` |
+| code in a line | the style `HTML Code`, or a font whose letters are all of one width |
+| a list | `w:numPr` with a list of the file's or a new one; an item's later paragraphs have its indent and no number |
+| a list with boxes | items that begin with ☐ or ☒; ☑ is read too |
+| a loose list | `w:contextualSpacing` off, or room below its paragraphs |
+| a table's head | `w:tblHeader`; joined cells are `w:gridSpan` and `w:vMerge` |
+| a link | `w:hyperlink` with an address or a place; a field `HYPERLINK` is read too. A heading that a link leads to gets a bookmark |
+| a link's title | `w:tooltip` |
+| a picture | `w:drawing` that points at the file beside the document, as large as its first bytes say |
+| a note | a footnote; an endnote stays one |
+| a comment | `w:comment` in `comments.xml`, with `w:commentRangeStart`, `w:commentRangeEnd` and `w:commentReference` in the text |
+| an answer, a settled comment | `w15:paraIdParent` and `w15:done` in `commentsExtended.xml`, which names a comment by the `w14:paraId` of its last paragraph |
+| words that were put in or taken out | `w:ins` and `w:del` around them, one within the other for words that were put in and taken out again; `w:moveTo` and `w:moveFrom` for words that were moved |
+| the end of a paragraph that was put in or taken out | the same, empty, in the `w:rPr` of its `w:pPr` |
+
+**Comments** (258-APP-0346):
+
+- The comments' parts are written anew only when a comment was changed, and then only that one: the others keep their bytes. Lists,
+  tables and looks inside of a comment stay until its words are changed.
+- One that no mark in the text names is not shown and stays in the file.
+- An answer that has no marks of its own is shown with the comment it answers.
+- A comment on words of a footnote gets its mark at the note's sign in the text: LibreOffice 24.2 does not open a file with a
+  `w:commentRangeStart` in a footnote. The list before the save says so.
+- A comment on a place that has answers is written as a range with nothing in it, or LibreOffice would lose the answers.
+
+**Changes that were recorded** (258-APP-0347), with who made them and when:
+
+- They stand in the text as words with a mark of their own, so a paragraph with changes can be edited as any other. What is accepted
+  or taken back is written that way; the others keep their names and dates.
+- A row of a table that was put in or taken out as a whole (`w:trPr`) goes with its cells, and the rows that stay close up.
+- Words that were moved are read as taken out there and put in here, each settled by itself. They stay moved words in the file as
+  long as nobody settles them.
+- **Changes of looks** (`w:rPrChange`, `w:pPrChange`), of cells and of a table's width are kept as they are and are not shown. They go
+  when all changes are accepted. `write` cannot take them back: what stood there before is not looked at.
+- Changes within contents, pictures, controls and text boxes, which are kept as things, stay with them. Those in a program's text are
+  shown as if they were accepted. The line below the page names such changes when the file is opened.
+- **Whether changes are recorded** (258-APP-0348) is `w:trackRevisions` in the settings (`word/settings.xml`): with it `write` records
+  what is done, and a switch puts it at its place among the settings or takes it out. The other settings keep their bytes. A file
+  without settings gets a part of its own for it. Word's switches for single kinds of changes (`w:revisionView`) are not looked at.
+- **A row in which all words and all ends were put in or taken out by one hand** gets `w:ins` or `w:del` of its own in `w:trPr`, so that
+  Word and LibreOffice take it away as a whole.
+
+A new file has A4 pages, Calibri at 11 points, and styles under the names Word gives its own.
+
+A paragraph whose style has a font, a size or margins of its own is shown without them, and `write` says so once when the file is
+opened.
+
+## 3. Saving
+
+1. The document is made to fit the file; what the file cannot say is counted, and listed before the save (MC-11.5).
+2. The untouched blocks are written as bytes, the others anew, first with all they have in the file.
+3. **What was written is read again and compared** with what was meant. A block that differs is written once more with less of the
+   file's own, and a list from its beginning, twelve times at most. If a paragraph still differs, the program goes to it and asks.
+4. The parts are packed, each with its relations and its entry in `[Content_Types].xml`.
+
+**What a `.docx` file has no place for:** the language of a program's text, blocks and tags of HTML, a Markdown file's own first
+lines, a second mark of one note (it becomes the note's number), a note that nothing points to. A note within a note comes to stand
+after the one it is in.
+
+A text that takes more than 32 MiB in its part can be saved, but `write` itself will not open it again. The list before the save
+says so.
+
+## 4. Reading apart
+
+A worker reads the file, as it does `.odt` files ([odt.md](odt.md), section 4), with the same bounds. Besides them: 8192 styles, 32 of
+them based on one another, and fields 64 deep.
+
+**What is refused by its name:** a file with a password; the old Word files, `.doc`, which `read` shows; `.rtf`; workbooks, which
+`calc` opens; presentations; an archive whose names lead out of it or stand twice; a file that ends early.

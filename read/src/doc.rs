@@ -8,7 +8,7 @@ use crate::compound::{half, wide, word, Compound, Parts, Stream};
 use crate::documents::{Documents, Kept};
 use crate::flow::About;
 use crate::making::{full, whole, Font, Kind, Making, Run, Shape, CELL, CELL_LINES, TABLES};
-use crate::numbers::{Form, Level, List, Numbers, Scheme, LEVELS};
+use mind::numbers::{Form, Level, List, Numbers, Scheme, LEVELS};
 use alloc::borrow::Cow;
 use alloc::format;
 use alloc::string::String;
@@ -464,7 +464,7 @@ fn level(from: &mut Cursor) -> Option<Level> {
     let mut own = String::new();
     for (at, ch) in wide(text).chars().enumerate() { if places.contains(&(at + 1)) && (ch as usize) < LEVELS { own.push('%'); own.push((b'1' + ch as u8) as char); } else { own.push(ch); } }
     let form = match head[4] { 1 => Form::Roman, 2 => Form::LowerRoman, 3 => Form::Letter, 4 => Form::LowerLetter, 5 => Form::Ordinal, 9 => Form::Signs, 0x16 => Form::Zero, 0x17 => Form::Bullet, 0x39 => Form::Dashes, 0x3A => Form::LowerRussian, 0x3B => Form::Russian, 0xFF => Form::Nothing, _ => Form::Decimal };
-    Some(Level { start: word(head, 0), form, text: own, restart: (head[5] & 8 != 0).then_some(head[26] as u32), style: String::new(), legal: head[5] & 4 != 0 })
+    Some(Level { start: word(head, 0), form, text: own, restart: (head[5] & 8 != 0).then_some(head[26] as u32), style: String::new(), legal: head[5] & 4 != 0, left: None })
 }
 
 fn numbers(block: &Block) -> Numbers {

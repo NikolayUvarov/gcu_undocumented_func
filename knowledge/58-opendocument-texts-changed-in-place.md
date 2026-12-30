@@ -1,0 +1,72 @@
+# OpenDocument texts changed in place
+
+What [258-APP-0341](../issues-done/258-APP-0341-opendocument-texts-both-ways.done) learned while teaching the document editor `write` to read, change and save `.odt` files (`write/src/odt`). How it does so: [docs/write/odt.md](../docs/write/odt.md). Measured on 2026-12-25 in a container on x86-64 with LibreOffice 24.2.7 and pandoc 3.1.3.
+
+**Sources:** the schema of [OpenDocument 1.3, part 3](https://docs.oasis-open.org/office/OpenDocument/v1.3/os/part3-schema/OpenDocument-v1.3-os-part3-schema.html) (OASIS Standard, 2021-04-27); LibreOffice's sources of 24.2.7.2 and its behaviour; 362 sample files (`.odt`, `.ott`) out of ten packages of PyPI (267 of them appy's), last written by OpenOffice.org (168), LibreOffice (177), docutils (13), NeoOffice (3) and odfpy (1). The files have licences of their own and are not in the repository; `tests/data/write/libreoffice.odt` is our own text, saved by LibreOffice.
+
+## Files met
+
+- **The prefixes of XML names are not given.** Programs that write with Python's ElementTree (docutils) say `ns0:p` for `text:p`. Names have to be read by their spaces, or renamed first.
+- **Absolute names of ZIP entries** (`/Configurations2/statusbar/`) are in 128 of appy's 267 files. `mind::zip` refuses such an archive, as it must for a package that is unpacked onto a disk, so `write` does not open them either. For the checks below the names were made plain.
+- **A cell over several columns is followed by `table:covered-table-cell`** for the places it takes itself. Counted as cells of their own, they shift the row. Some generators leave them out.
+- **Space.** Several spaces, tabs and ends of lines in a row are one space, across the marks of changes, bookmarks and spans too. So a space at a paragraph's beginning, or after something that is no letter, has to be written as `<text:s/>`.
+- **A list may go on after a paragraph:** `text:continue-numbering`, `text:continue-list` and `text:start-value` all say so, and LibreOffice writes `text:style-override` on an item when a list in another one is of another kind. A numbered list inside of a list of another style goes on with the numbers of the one before it, in LibreOffice, unless its first item says `text:start-value="1"`.
+
+## What LibreOffice does with a file it reads and saves
+
+- **A link's title** is kept only from `office:name`. `office:title`, which the schema has too, is dropped. Pandoc writes `office:name`.
+- **Automatic styles are made anew** and get names such as `P1`, `T1`, `L1`; their named parents stay. A named style the program does not know falls to `Standard` if `styles.xml` does not have it, so a style that is used has to be written there.
+- **Dropped:**
+  - a table inside of a footnote, with all its words;
+  - links that lead nowhere;
+  - a picture's title where it has no words beside it: the title becomes the words.
+- **Merged:** an item that begins with a list, with the item of that list. A column of a table that no cell has for itself goes.
+- **Added:** an empty paragraph after a table that ends the document.
+- **Dates and numbers of fields** are written in the program's language (`1/2/26`), beside the value that has none.
+- **Its links to headings** are `#1.The words|outline`, with the heading's number in front.
+- **One of 1000 random documents ended it** (a fault of its layout). It also stops after about 250 files in one run of `soffice --convert-to`: 40 at a time went through.
+
+## Comments
+
+In the files and in LibreOffice 24.2.7 (2026-12-26, [258-APP-0346](../issues-done/258-APP-0346-comments-in-write.done)):
+
+- **In the files:** 139 of the 362 have 433 comments, and none has an end: all are on a place. 301 say nothing of themselves, 132 have `loext:resolved`. Eight have a list in them.
+- **What LibreOffice writes:** a comment on words gets a name (`office:name="__Annotation__1_…"`), one on a place none. `loext:resolved` stands on each. The date has no zone, and there are initials (`meta:creator-initials`).
+- **An answer** has `loext:parent-name`, the name of the comment it answers, so a chain of answers stays a chain. The comment on a place has no name, and so its answers come loose when such a file is saved. A place with answers has to be a range with nothing in it.
+- **Order:** the beginnings of ranges are written in the reverse order of their ends. Loading and saving keeps that order. Comments on places keep theirs.
+- **A comment over two paragraphs, or in a footnote,** is read and written.
+- **Ranges that begin in one cell and end in another, or outside of the table,** lose their range: the comment is on a place after that.
+- **A comment without a date** gets `0000-00-00T00:00:00` when it is written as `.docx`.
+
+## Recorded changes
+
+In LibreOffice 24.2.7 (2026-12-26, [258-APP-0347](../issues-done/258-APP-0347-tracked-changes-in-write.done)). The 362 files have few: 108 regions of words put in and 2 of words taken out. So the 80 of the 1986 `.docx` test documents that have changes were turned into `.odt` by LibreOffice: 264 regions of words taken out, 256 of words put in, 4 of both, 124 of other looks, 253 of a kind ODF has no name for (`text:UnknownChange`; in the `.docx` files these are other looks of paragraphs).
+
+- **What was taken out stands beside the text,** in `text:tracked-changes` before it, with a `text:change` at its place. What was put in stands in the text between two marks. All marks stand within paragraphs, headings, links or controls, none between blocks.
+- **A region has one paragraph more than ends that were taken out.** Words alone are one `text:p` (168 of 264), words with one end two paragraphs or headings (75). Lists stand in it with their items; no region had a table.
+- **Which style the paragraph in the text has:** that of the region's first piece, if words of it are left before the mark; else that of the last one.
+- **Words put in and taken out again** are one region with a `text:deletion` and a `text:insertion`.
+- **A list from the region to the text** goes on with its numbers only if its parts are tied: the first one gets an `xml:id`, the others name it in `text:continue-list`. Without that the numbers begin again after the mark.
+- **Numbers that go on after a plain paragraph** are written by LibreOffice as a list with an outer item that has nothing but the inner list, and `text:continue-numbering`. `write` takes that outer item for one of its own and shows its number. That is a fault of its own, not of changes: 258-APP-0349.
+- **`text:track-changes`** says whether changes are recorded from now on; without it they are. LibreOffice turned a text with a bare `<text:tracked-changes>` into a `.docx` file with `w:trackRevisions`. It took the element with nothing in it as well: of 100 documents of `write` it had the switch as the file says in all, 18 of them without any change (2026-12-26, [258-APP-0348](../issues-done/258-APP-0348-changes-recorded-while-editing.done)).
+- **Text that was taken out has fields of its own.** A `text:date` or `text:creator` within a region's paragraph is not that of the change: only those within `office:change-info` are. `write` had taken them for it until 258-APP-0348.
+- **Moved words** get `loext:move-id`, which nothing here reads.
+- **Checked:** the 80 files, written anew by `write` and read by LibreOffice, have the words of its own files, with all accepted and with all taken back, in 160 of 160 comparisons. In 6 the numbers of lists differ, for the reason above or because a list is broken off by a paragraph that was taken out.
+
+## Pandoc
+
+- It reads `☐ ` and `☒ ` at an item's beginning as boxes, and writes them so, but not `☑ `.
+- Program's texts, quotes and rules are read by the names of styles (`Preformatted Text`, `Quotations`, `Horizontal Line`), as LibreOffice names them.
+
+## Changing a file without spoiling it
+
+- **Keep the bytes, not the document.** Each block of `content.xml` is known by its range, and an unchanged one is written as that range. Of 362 files opened and saved, 362 are the same in every part but the date and the program's name.
+- **What cannot be edited is a thing with its XML in it.** Fields and frames stand in the text as one character each.
+- **Write, read again, compare.** What a style says of a paragraph depends on its parents, the list, the cell and the paragraph beside it, so whether a block says what is meant is only known when it is read. A block that says something else is written with less of the file's own. This found nearly all mistakes of the writer: 60 000 random changes of random documents, and three changes in each of the 362 files, all without a loss now.
+- **The same text in another program:** LibreOffice's plain text of the files written anew as a whole is that of the originals in 352 of 357. Of the others, one has the time of day in a field, one has a number of its own for a heading (which `write` tells is not kept), two have a row without cells, and one LibreOffice opens only as written anew.
+
+## Time and memory
+
+- A novel of 3.3 MB is an `.odt` file of 32 KB when it repeats itself. In QEMU (TCG) it opens in 1.5 s and is saved in 0.9 s, faster than as Markdown (2.9 s and 5.0 s): a changed paragraph alone is looked at anew.
+- **A large document is held several times while it is saved:** as it is, as it is meant, as text, and as what was read again; what can be undone and what was copied come on top. A document of 28 MB of text needed 282 MiB with all of its paragraphs changed. Two things helped: the new text is not copied while its parts are put together, and the memory is asked for before the work begins.
+- **An allocation that fails ends the program.** So a save asks for its memory in one piece first, and refuses if there is none. That was seen on a machine of 512 MiB; with 1 GiB the same document is saved.

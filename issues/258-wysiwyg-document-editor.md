@@ -34,7 +34,7 @@
   - **Office Open XML (`.docx`, ISO/IEC 29500):** the same, after `.odt`.
   - **PDF:** export only, with the fonts embedded.
 
-**2. The text view (console and `wm`'s text windows).**
+**2. The text view (console and `wm`'s text windows).** Done as [258-APP-0339](../issues-done/258-APP-0339-write-a-program-with-its-text-view.done). Emphasis is shown by colours, as the screen's font has one weight; Ctrl+U is undo, as in `edit`, so underlined is Alt+U.
 
 - On `mind::tui`: headings in colour and capitals, emphasis by attributes (bold, underline, inverse), lists and tables drawn with box characters, images as `[image: caption]`.
 - **Editing** as in `edit`: the same keys for movement, selection, the clipboard, undo, search.
@@ -61,11 +61,17 @@
 | Task | What | State |
 |---|---|---|
 | [258-APP-0338](../issues-done/258-APP-0338-a-document-and-its-file.done) | the document, its file, a page of HTML | done (2026-12-25) |
-| 258-APP-0339 | the program with its text view: editing, looks, lists, tables, files | next |
-| — | `.odt` both ways, then `.docx`, each read by a worker with its bytes alone ([000-KRN-0448](../issues-done/000-KRN-0448-one-worker-for-a-program-that-asks.done)) | |
-| — | PDF with the fonts in it | |
-| — | the graphical view | |
-| — | comments, tracked changes, counts, spelling | |
+| [258-APP-0339](../issues-done/258-APP-0339-write-a-program-with-its-text-view.done) | the program with its text view: editing, looks, lists, tables, files | done (2026-12-25) |
+| [258-APP-0340](../issues-done/258-APP-0340-documents-not-saved-come-back.done) | text that was not saved comes back, and the page's colours and width are kept | done (2026-12-25) |
+| [258-APP-0341](../issues-done/258-APP-0341-opendocument-texts-both-ways.done) | `.odt` both ways, files read by a worker with their bytes alone ([000-KRN-0448](../issues-done/000-KRN-0448-one-worker-for-a-program-that-asks.done)) | done (2026-12-26) |
+| [258-APP-0342](../issues-done/258-APP-0342-word-texts-both-ways.done) | `.docx` both ways, and F4 on a document in `fm` | done (2026-12-26) |
+| [258-APP-0343](../issues-done/258-APP-0343-pdf-with-the-fonts-in-it.done) | a document as pages, and PDF with its fonts in it | done (2026-12-26) |
+| [258-APP-0344](../issues-done/258-APP-0344-the-pages-on-the-screen.done) | the graphical view: the PDF's pages on the screen, edited there, with sizes and pictures drawn larger (no rulers: there are no indents to move) | done (2026-12-26) |
+| [258-APP-0345](../issues-done/258-APP-0345-spelling-in-write.done) | spelling, with `edit`'s dictionaries, marked in the text and on the pages | done (2026-12-26) |
+| [258-APP-0346](../issues-done/258-APP-0346-comments-in-write.done) | comments with answers, beside the text and the pages, in all three kinds of files | done (2026-12-26) |
+| [258-APP-0347](../issues-done/258-APP-0347-tracked-changes-in-write.done) | tracked changes in all three kinds of files: seen, accepted, taken back | done (2026-12-26) |
+| [258-APP-0348](../issues-done/258-APP-0348-changes-recorded-while-editing.done) | what is done here recorded as a change, with a switch that all three kinds of files keep | done (2026-12-26) |
+| [258-APP-0349](258-APP-0349-inner-lists-of-odt-files-that-go-on.md) | the numbers of inner lists that go on in `.odt` files | next |
 
 ## Acceptance criteria
 

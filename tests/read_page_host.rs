@@ -91,11 +91,15 @@ mod fb2;
 #[allow(dead_code)]
 #[path = "../read/src/find.rs"]
 mod find;
-#[path = "../read/src/letters.rs"]
+#[allow(dead_code)]
+#[path = "../libmind/src/letters.rs"]
 mod letters;
 #[allow(dead_code)]
-#[path = "../read/src/fonts.rs"]
-mod fonts;
+#[path = "../libmind/src/faces.rs"]
+mod faces;
+#[allow(dead_code)]
+#[path = "../libmind/src/breaking.rs"]
+mod breaking;
 #[allow(dead_code)]
 #[path = "../read/src/flow.rs"]
 mod flow;
@@ -103,7 +107,7 @@ mod flow;
 #[path = "../read/src/formats.rs"]
 mod formats;
 #[allow(dead_code)]
-#[path = "../read/src/hyphen.rs"]
+#[path = "../libmind/src/hyphen.rs"]
 mod hyphen;
 #[allow(dead_code)]
 #[path = "../read/src/keep.rs"]
@@ -118,7 +122,7 @@ mod looks;
 #[path = "../read/src/making.rs"]
 mod making;
 #[allow(dead_code)]
-#[path = "../read/src/numbers.rs"]
+#[path = "../libmind/src/numbers.rs"]
 mod numbers;
 #[allow(dead_code)]
 #[path = "../read/src/page.rs"]
@@ -139,8 +143,8 @@ mod typeset;
 #[path = "../read/src/xhtml.rs"]
 mod xhtml;
 
-use book::{Align, Block, Book, Look, Place, Span, Tone};
-use fonts::{Dots, Face, Fonts, Way, PIXEL};
+use book::{Align, Block, Book, Look, Place};
+use faces::{Dots, Face, Fonts, Way, PIXEL};
 use hyphen::Hyphens;
 use layout::{Kind, Laid, Line};
 use looks::Looks;
@@ -205,17 +209,18 @@ fn sound(laid: &Laid, size: u16, fonts: &mut Fonts) {
     for (index, shown) in laid.blocks.iter().enumerate() {
         let mut from = None;
         for line in lines_of(laid, index) {
-            if let Some(from) = from { assert!(line.from >= from && shown.text[from..line.from].iter().all(|&ch| ch == ' ' || ch == layout::SOFT), "{:?} left out", &shown.text[from..line.from]); }
+            if let Some(from) = from { assert!(line.from >= from && shown.text[from..line.from].iter().all(|&ch| ch == ' ' || ch == breaking::SOFT), "{:?} left out", &shown.text[from..line.from]); }
             assert!(line.to > line.from || shown.text.is_empty() || line.from == shown.text.len() || shown.picture.is_some(), "an empty line in {:?}", shown.text);
+            assert!(line.from == 0 || !shown.text.get(line.from).is_some_and(|&ch| mind::shape::mark(ch)), "a mark without its letter in {:?}", shown.text);
             from = Some(line.to);
             let sets = typeset::set(laid, &line, size, fonts);
             let end = sets.last().map_or(0, |set| set.x + set.advance);
             let room = (laid.width - line.indent.min(laid.width)) as i32 * PIXEL;
             // One character may be wider than the column; a line's first and last letters are measured beside their neighbours.
-            assert!(line.to - line.from <= 1 || end <= room + PIXEL + size as i32 * PIXEL / 12, "{} of {} in {:?}", end, room, words_of(laid, &line));
+            assert!(shown.text[line.from..line.to].iter().filter(|&&ch| !mind::shape::mark(ch)).count() <= 1 || end <= room + PIXEL + size as i32 * PIXEL / 12, "{} of {} in {:?}", end, room, words_of(laid, &line));
             if line.wide > 0 && laid.shown(&line).any(|(_, ch)| ch == ' ') { assert!((end - line.wide as i32 * PIXEL).abs() <= 1, "an edge at {} of {}", end, line.wide * PIXEL as usize); }
         }
-        if let Some(from) = from { assert!(shown.text[from..].iter().all(|&ch| ch == ' ' || ch == layout::SOFT), "{:?} left out at the end", &shown.text[from..]); }
+        if let Some(from) = from { assert!(shown.text[from..].iter().all(|&ch| ch == ' ' || ch == breaking::SOFT), "{:?} left out at the end", &shown.text[from..]); }
     }
 }
 
@@ -464,7 +469,7 @@ fn how_pages_look_is_kept() {
 #[test]
 fn any_screen_and_any_size_will_do() {
     let mut random = Random(0x9E37_79B9_7F4A_7C15);
-    let books = [open(pilot()), open(std::fs::read("tests/data/read/pilot.doc").unwrap()), open(STORY.join("\n\n").into_bytes()), open(Vec::from("─── ░▒▓ ".repeat(40).as_bytes())), open("слово".repeat(200).into_bytes())];
+    let books = [open(pilot()), open(std::fs::read("tests/data/read/pilot.doc").unwrap()), open(STORY.join("\n\n").into_bytes()), open(Vec::from("─── ░▒▓ ".repeat(40).as_bytes())), open("слово".repeat(200).into_bytes()), open("и\u{306}е\u{301}ffi".repeat(90).into_bytes())];
     let mut pager = Pager::new();
     let rounds = if std::env::var_os("MIND_LONG").is_some() { 6000 } else { 250 };
     for _ in 0..rounds {
