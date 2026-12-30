@@ -1,6 +1,6 @@
 # 100005-DRV-0162 — A write to an SD card is done once the card's status after it says so
 
-**Type:** driver (`sunxi_mmc`), a fault · **Owner:** `DRV` · **Priority:** P1 · **Status:** in progress (2026-12-30: the driver and its host tests on `claude/100005-DRV-0162-a-cards-status-after-a-write`) · **Blocked by:** for the runs on the POCO and the boards, their owner (MOB) · **Main task:** [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Roadmap:** B, H / 100005 · **Constitution:** MC-4.8, MC-12.1, MC-12.3
+**Type:** driver (`sunxi_mmc`), a fault · **Owner:** `DRV` · **Priority:** P1 · **Status:** in progress (2026-12-30: the driver, its host tests and QEMU on `claude/100005-DRV-0162-a-cards-status-after-a-write`; the boards left) · **Blocked by:** for the runs on the POCO and the boards, their owner (MOB) · **Main task:** [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Roadmap:** B, H / 100005 · **Constitution:** MC-4.8, MC-12.1, MC-12.3
 
 **Asked by:** STO, 2026-12-30, for [100005-STO-0066](100005-STO-0066-a-mount-says-where-it-found-damage.md) (records lost from the store on the POCO C40's card).
 
@@ -28,9 +28,17 @@ OUT_OF_RANGE stays out of these checks, as before: a card may report it after se
 
 - [x] Host tests on both register models: ERROR, CC_ERROR, CARD_ECC_FAILED and WP_VIOLATION in CMD13's status only fail a write of one and of several sectors, and in CMD12's only one of several on the SDHCI host; the next write succeeds. A card still programming is asked again, an error it says meanwhile is kept, and one that never ends is a deadline.
 - [x] The tests fail without the change: with no CMD13, with CMD12's status dropped, and with only the last CMD13 judged.
-- [ ] The driver writes and reads a card in QEMU (`sdhci-pci`) with the new commands.
+- [x] The driver writes and reads a card in QEMU (`sdhci-pci`) with the new commands.
 - [ ] On the POCO: a boot that writes its card, and what the log says of it (MOB).
 - [ ] On an Allwinner board: a boot that writes its card, and RESP1's line (MOB).
+
+## Evidence (2026-12-30, LEG9)
+
+- **Host tests at 7b4e4ed38:** `sunxi_mmc` 33, `jlq_sdhci` 18, `sunxi_emmc` 13, `a733_mmc` 5, `aic8800` 8, `aic8800_proto` 32, all passed.
+- **Mutations** (before the last wording of the log): without CMD13, 3 tests of `jlq_sdhci` and 2 of `sunxi_mmc` fail; with CMD12's status dropped, 2 of `jlq_sdhci`; with only the last CMD13 judged, one of each.
+- **The aarch64 image** builds, and the gate's group "aarch64: boot and fault containment" passed. Its machine has no SD host, so it shows only that the image is whole.
+- **QEMU** (`virt`, 4 CPUs, TCG; `sdhci-pci` with a 64 MiB SDSC card that held the only store partition). The image was 7b4e4ed38's with an init of the bench that starts `sunxi_mmc` on that PCI device; the change to init is not in the branch. Objects of 4096, 262145 and 4194305 bytes went into the store, the machine was started again, and all three read back whole. QEMU's trace of the first boot has 262 writes (8 CMD24, 254 CMD25), each followed by one CMD13, after CMD12 where there was one, and no other CMD13. The second boot wrote nothing.
+- **What QEMU does not show:** its card programs at once and never reports an error, so no CMD13 was asked twice there. That path has host tests alone. Nothing ran on a board.
 
 ## Related
 
