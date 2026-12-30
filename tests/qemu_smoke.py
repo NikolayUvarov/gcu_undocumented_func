@@ -10851,6 +10851,7 @@ def vfs_suite(args):
         fsck_volume(image, start, fs_sectors)
         disks_check(args, image, Path(temp))
         dirty_volume_check(args, Path(temp))
+        wrong_fat_check(args, Path(temp))
         cut_rename_check(args, Path(temp))
     print("PASS: vfs: files written to a raw FAT disk in data/ pass fsck.fat and read back with mtools and after a reboot; the RAM disk is empty after it; "
           f"screenshot writes the screen as a BMP ({width}x{height}) and the display's capture dot goes out after it, into data/media/ without a file, a second later with -d 1, "
@@ -10988,6 +10989,41 @@ def dirty_volume_check(args, temp):
                 assert f.read(2) == b"\0\0", ("cut.bin's clusters given to no other file", cluster)
     print(f"PASS: a boot volume left dirty with a chain into free clusters is checked at the mount and held read-only: "
           f"the log names the damage, files read, writes are refused, no sector changed but the firmware's ({len(changed)})", flush=True)
+
+
+def wrong_fat_check(args, temp):
+    """100005-KRN-0465: a boot volume whose FATs begin with other bytes than the media byte, as a card's wrong read gave
+    them on the POCO C40, is mounted, and the first change of a FAT is refused: the log names the sector and why, files
+    read, every later write is refused as on a read-only device, and no sector changes but what OVMF writes on x86."""
+    temp = temp / "wrong"
+    temp.mkdir()
+    image, start, fs_sectors = raw_fat_image(temp, extra={"data/keep.txt": b"kept\n"})
+    with image.open("r+b") as f:
+        fats = fat16_layout(f, start)[0]
+        for fat in fats:
+            f.seek(fat * 512); f.write(b"\x12\x5a")
+    sectors = lambda data: [data[at:at + 512] for at in range(start * 512, (start + fs_sectors) * 512, 512)]
+    before = sectors(image.read_bytes())
+    vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False)
+    try:
+        require(vm.service_logs("vfs_server", "AS RAM:"), f"[VFS] MOUNTED FAT16 FROM {BOOT_DRIVE} AT LBA 2048 (DEVICE WRITABLE)")
+        assert re.search(r"ERROR: ", vm.command("write data/new.txt fresh")), vm.log[-2000:]
+        require(vm.service_logs("vfs_server", "UNTIL THE NEXT START"),
+                f"[VFS] FAT16 AT LBA 2048: FAT SECTOR {fats[0]} READ WRONG: ENTRY 0 IS NOT THE MEDIA BYTE. NOT WRITTEN BACK; HELD READ-ONLY UNTIL THE NEXT START")
+        require(vm.command("cat data/keep.txt"), "kept")
+        for command in ("write data/new.txt fresh", "mkdir data/sub", "rm data/keep.txt"):
+            assert re.search(r"ERROR: .*READ-ONLY DEVICE", vm.command(command)), (command, vm.log[-2000:])
+        require(vm.command("write ram:scratch.txt ram"), "WROTE 4 BYTES")  # the RAM disk is not held
+        require(vm.command("sync"), "OK")
+    finally:
+        vm.close()
+        (Path(tempfile.gettempdir()) / f"mind-core-vfs-wrong-{args.cpus}cpu.log").write_text(vm.log)
+    after = sectors(image.read_bytes())
+    firmware = firmware_sectors(image, start)
+    changed = {start + i for i, (a, b) in enumerate(zip(before, after)) if a != b}
+    assert changed <= firmware, ("a FAT read wrong is not written back", sorted(changed - firmware)[:20])
+    print(f"PASS: a FAT that does not begin with the volume's media byte is not written back: the first change is refused, the log names "
+          f"the sector, files read, no sector changed but the firmware's ({len(changed)}) (100005-KRN-0465)", flush=True)
 
 
 def cut_rename_check(args, temp):
