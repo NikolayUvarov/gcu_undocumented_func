@@ -156,14 +156,22 @@ fn plant_under(medium: &mut Memory, lba: u64, record: &[u8], domain: u16, volume
 /// keeper keeps it, so that it knows a free marker; `stop_after` stops it, as a cut does, after that many writes and
 /// flushes (`ops`): every later one fails and changes nothing, but that the first `torn` sectors of the write it came in
 /// are on the medium. `lose` names a write by its number and the sectors of it that reach the medium, though the device
-/// answers that all did (100005-STO-0066). `fail_flush` refuses every flush (309-STO-0040).
+/// answers that all did (100005-STO-0066). `fail_flush` refuses every flush (309-STO-0040). With `cache` the device keeps
+/// its writes in a cache until a flush: where each went, the bytes before it and its own (310-STO-0064).
 #[derive(Clone)]
-struct Memory { data: Vec<u8>, writes: Vec<u32>, writable: bool, fail_write: bool, flushes: usize, reads: usize, fail_read_at: Option<usize>, written: usize, fail_write_at: Option<usize>, kept: Option<[u8; 32]>, ops: usize, stop_after: Option<usize>, torn: usize, lose: Option<(usize, usize)>, fail_flush: bool, refuse_flush: bool, order: Vec<(u64, char)> }
+struct Memory { data: Vec<u8>, writes: Vec<u32>, writable: bool, fail_write: bool, flushes: usize, reads: usize, fail_read_at: Option<usize>, written: usize, fail_write_at: Option<usize>, kept: Option<[u8; 32]>, ops: usize, stop_after: Option<usize>, torn: usize, lose: Option<(usize, usize)>, fail_flush: bool, refuse_flush: bool, order: Vec<(u64, char)>, cache: Option<Vec<(usize, Vec<u8>, Vec<u8>)>> }
 impl Memory {
-    fn new(sectors: usize) -> Self { Self { data: vec![0; sectors * SECTOR], writes: vec![0; sectors], writable: true, fail_write: false, flushes: 0, reads: 0, fail_read_at: None, written: 0, fail_write_at: None, kept: None, ops: 0, stop_after: None, torn: 0, lose: None, fail_flush: false, refuse_flush: false, order: Vec::new() } }
+    fn new(sectors: usize) -> Self { Self { data: vec![0; sectors * SECTOR], writes: vec![0; sectors], writable: true, fail_write: false, flushes: 0, reads: 0, fail_read_at: None, written: 0, fail_write_at: None, kept: None, ops: 0, stop_after: None, torn: 0, lose: None, fail_flush: false, refuse_flush: false, order: Vec::new(), cache: None } }
     fn flip(&mut self, sector: u64, byte: usize) { self.data[sector as usize * SECTOR + byte] ^= 0x10; }
     // The volume key: in the superblock, or the one the test gave for a key kept off the medium.
     fn volume(&self) -> [u8; 32] { self.kept.unwrap_or_else(|| self.data[48..80].try_into().unwrap()) }
+    // A power cut: of the writes since the last flush, in whatever order the drive took them, only those `keeps` names
+    // by their number are on the medium.
+    fn cut_cache(&mut self, mut keeps: impl FnMut(usize) -> bool) {
+        let Some(cache) = self.cache.as_mut().map(std::mem::take) else { return };
+        for (at, before, _) in cache.iter().rev() { self.data[*at..at + before.len()].copy_from_slice(before); }
+        for (_, (at, _, data)) in cache.iter().enumerate().filter(|(k, _)| keeps(*k)) { self.data[*at..at + data.len()].copy_from_slice(data); }
+    }
     // Counts a write or a flush; whether the device has stopped before it.
     fn stopped(&mut self) -> bool { self.ops += 1; self.stop_after.is_some_and(|n| self.ops > n) }
 }
@@ -201,13 +209,14 @@ impl Device for &mut Memory {
             self.data[at..at + kept].copy_from_slice(&data[..kept]);
             return true;
         }
+        if let Some(cache) = self.cache.as_mut() { cache.push((at, self.data[at..at + data.len()].to_vec(), data.to_vec())); }
         self.data[at..at + data.len()].copy_from_slice(data);
         // Each write's first sector and what it is: a root (r), an erase (e: a free marker or zeros), or a record (w).
         self.order.push((lba, if lba > 0 && lba < FIRST { 'r' } else if marker || data.iter().all(|&b| b == 0) { 'e' } else { 'w' }));
         for s in 0..data.len() / SECTOR { self.writes[lba as usize + s] += 1; }
         true
     }
-    fn flush(&mut self) -> bool { if self.stopped() || self.fail_flush { return false; } self.flushes += 1; true }
+    fn flush(&mut self) -> bool { if self.stopped() || self.fail_flush { return false; } self.flushes += 1; if let Some(cache) = self.cache.as_mut() { cache.clear(); } true }
     // A drive that refuses every flush (307-STO-0055): its flushes fail, and it says so when asked.
     fn refuses_flush(&mut self) -> bool { self.fail_flush && self.refuse_flush }
 }
@@ -4898,6 +4907,7 @@ fn cut_script(store: &mut Store<&mut Memory>, acked: &mut Vec<(u16, Cid)>) {
 #[test]
 fn a_cut_at_any_write_while_an_index_is_kept_or_read_loses_nothing_acknowledged() {
     let mut base = Memory::new(768);
+    base.cache = Some(Vec::new());
     let mut setup = Vec::new();
     {
         let mut room = kept_room();
@@ -4926,7 +4936,11 @@ fn a_cut_at_any_write_while_an_index_is_kept_or_read_loses_nothing_acknowledged(
     };
     assert!(total > 40, "{total} writes and flushes");
     let mut from_index = 0;
-    for n in 0..=total {
+    // Every write before the cut is on the medium, or of those since the last flush none, only the first, all but the
+    // first, or some at random.
+    let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+    let mut coin = || { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; seed % 2 == 0 };
+    for (n, lost) in (0..=total).flat_map(|n| (0..8).map(move |lost| (n, lost))) {
         let mut medium = base.clone();
         medium.stop_after = Some(medium.ops + n);
         let mut acked = setup.clone();
@@ -4936,19 +4950,20 @@ fn a_cut_at_any_write_while_an_index_is_kept_or_read_loses_nothing_acknowledged(
             cut_script(&mut store, &mut acked);
         }
         medium.stop_after = None;
+        medium.cut_cache(|k| match lost { 0 => true, 1 => false, 2 => k == 0, 3 => k > 0, _ => coin() });
         let expected = full_snapshot(&medium, &all, &kept_room);
         let mut room = kept_room();
         let mut store = mount(&mut medium, &mut room).unwrap();
         if matches!(store.mounted(), Mounted::Index { .. }) { from_index += 1; }
-        assert!(!matches!(store.mounted(), Mounted::Refused(_)), "cut after {n}: {:?}", store.mounted());
-        assert_eq!(snapshot(&mut store, &all), expected, "cut after {n}");
+        assert!(!matches!(store.mounted(), Mounted::Refused(_)), "cut after {n}, {lost}: {:?}", store.mounted());
+        assert_eq!(snapshot(&mut store, &all), expected, "cut after {n}, {lost}");
         for (domain, cid) in &acked {
             // A forget the cut answered with an error may have written its tombstone: forgotten from there on.
             if store.set_domain(*domain).is_err() { assert_ne!(*domain, VOLUME); continue; }
-            assert!(get(&mut store, cid).is_ok(), "cut after {n}: {cid} acknowledged and lost");
+            assert!(get(&mut store, cid).is_ok(), "cut after {n}, {lost}: {cid} acknowledged and lost");
         }
     }
-    assert!(from_index >= 10, "{from_index} of {total} mounts from the index");
+    assert!(from_index >= 80, "{from_index} of {} mounts from the index", 8 * (total + 1));
 }
 
 #[test]
@@ -5337,9 +5352,11 @@ fn a_mount_from_the_kept_index_names_the_damage_met_before_it_after_it_and_by_a_
 // Updates as the updater makes them, one after another on a medium that fills (100005-STO-0066): every pin but the newest
 // let go, a release's files put, its tree, its pin. Two thirds of the files change in each, so what a collection frees
 // lies in pieces between files still used. `holes` is how many free runs a mount can remember. With `stops` every third
-// update is cut at a write of its own and made again after a mount. Every pinned release is read whole at every mount.
-// Returns the collections, the most blank runs a mount met, and the records the cuts left unfinished.
-fn updates(holes: usize, stops: bool) -> (u32, usize, u32) {
+// update is cut at a write of its own, on a drive that keeps some of the writes since its last flush and not others, and
+// made again after a mount. Every pinned release is read whole at every mount.
+// Returns the collections, the most blank runs a mount met, the records the cuts left unfinished, and the mounts from a
+// kept index.
+fn updates(holes: usize, stops: bool) -> (u32, usize, u32, u32) {
     const UPDATER: u16 = rights::OWNER_UPDATER | 1;
     // Each file's bytes and their SHA-256.
     type Files = Vec<std::rc::Rc<(Vec<u8>, [u8; 32])>>;
@@ -5361,14 +5378,18 @@ fn updates(holes: usize, stops: bool) -> (u32, usize, u32) {
         let release = kept::Release { keys_file: b"keys", channel: "stable", channel_file: b"channel", version, arch: "aarch64", manifest: &version.to_le_bytes(), signature: &[7; 64] };
         let root = kept::put(store, &mut builder, &release, &blobs, &mut buffer).map_err(|_| Error::Device)?;
         made.insert(root, (version, files.clone()));
-        store.pin(&root, UPDATER).map(|_| root)
+        store.pin(&root, UPDATER)?;
+        // Every second one ends in a pause in which the service keeps the index, if there is room (310-STO-0064).
+        if version % 2 == 0 { match store.keep_index() { Ok(_) | Err(Error::Full) => {} Err(e) => return Err(e) } }
+        Ok(root)
     }
     let mut seed = 0x9e3779b97f4a7c15u64;
     let mut next = |bound: usize| { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; (seed % bound as u64) as usize };
     let mut medium = Memory::new(6144);
+    medium.cache = stops.then(Vec::new);
     let mut files: Files = (0..40).map(|k| file(k, 1 + next(3 * dag::CHUNK))).collect();
     let mut made: HashMap<Cid, (u64, Files)> = HashMap::new();
-    let (mut collections, mut runs, mut unfinished, mut last) = (0, 0, 0, None);
+    let (mut collections, mut runs, mut unfinished, mut indexed, mut last) = (0, 0, 0, 0, None);
     for version in 1..=60u64 {
         for f in files.iter_mut() { if next(3) > 0 { *f = file(1000 * version as usize + next(1000), 1 + next(3 * dag::CHUNK)); } }
         let cut = stops && version % 3 == 0;
@@ -5385,6 +5406,7 @@ fn updates(holes: usize, stops: bool) -> (u32, usize, u32) {
             let stats = store.stats();
             assert!(stats.corrupt <= stops as u32 && stats.damaged == 0, "version {version}: {:?}", store.places());
             unfinished += (attempt == 1) as u32 * stats.corrupt;
+            indexed += matches!(store.mounted(), Mounted::Index { .. }) as u32;
             assert_eq!(store.incomplete(&mut |holder, cid| panic!("version {version}: {holder:?} lacks {cid:?}")), Ok(0));
             let roots: Vec<Cid> = store.pins(UPDATER).map(|p| p.root()).collect();
             assert!(last.is_none_or(|root| roots.contains(&root)), "version {version}: the last one acknowledged is pinned");
@@ -5400,28 +5422,28 @@ fn updates(holes: usize, stops: bool) -> (u32, usize, u32) {
             store.set_time(2 * LEASE_NS);
             let done = update(&mut store, version, &files, &mut made, &mut collections);
             drop(store);
-            medium.stop_after = None;
+            if medium.stop_after.take().is_some() { medium.cut_cache(|_| next(2) == 0); }
             match done {
                 Ok(root) => last = Some(root),
                 Err(e) => assert!(cut && attempt == 0, "version {version}: {e:?}"),
             }
         }
     }
-    (collections, runs, unfinished)
+    (collections, runs, unfinished, indexed)
 }
 
 #[test]
 fn many_updates_on_a_fragmented_medium_leave_no_damage_and_both_pinned_releases_whole() {
     for holes in [8, 512] {
-        let (collections, runs, _) = updates(holes, false);
-        println!("{holes} runs remembered: {collections} collections, up to {runs} blank runs");
-        assert!(collections >= 20 && runs > 8);
+        let (collections, runs, _, indexed) = updates(holes, false);
+        println!("{holes} runs remembered: {collections} collections, up to {runs} blank runs, {indexed} mounts from the index");
+        assert!(collections >= 20 && runs > 8 && indexed > 0);
     }
 }
 
 #[test]
 fn updates_cut_at_a_write_leave_one_unfinished_record_at_most_and_the_acknowledged_releases_whole() {
-    let (collections, runs, unfinished) = updates(512, true);
-    println!("{collections} collections, up to {runs} blank runs, {unfinished} records unfinished by 20 cuts");
-    assert!(collections >= 20 && unfinished > 0);
+    let (collections, runs, unfinished, indexed) = updates(512, true);
+    println!("{collections} collections, up to {runs} blank runs, {unfinished} records unfinished by 20 cuts, {indexed} mounts from the index");
+    assert!(collections >= 20 && unfinished > 0 && indexed > 0);
 }

@@ -1561,9 +1561,9 @@ impl<'a, D: Device> Store<'a, D> {
         let lba = ROOTS[(generation % 2) as usize];
         self.buffer[FRAME..FRAME + ROOT_RECORD].copy_from_slice(&root_record(generation, index));
         let n = seal_frame(self.crypto, &self.keys, &mut self.buffer[..], lba, ROOT_RECORD, VOLUME);
+        if !self.dev.write(lba, &self.buffer[..n * SECTOR]) { return Err(Error::Device); }
         // One that says none goes on a drive that refuses flushes too (a medium moved there): it is only written then.
-        let flushed = if index.is_some() { self.dev.flush() } else { flushed(&mut self.dev) };
-        if !self.dev.write(lba, &self.buffer[..n * SECTOR]) || !flushed { return Err(Error::Device); }
+        if !(if index.is_some() { self.dev.flush() } else { flushed(&mut self.dev) }) { return Err(Error::Device); }
         self.generation = generation;
         Ok(())
     }
