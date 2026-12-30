@@ -333,3 +333,20 @@ retain the existing ACK rules for degraded operation.
   - `BUNDLE_LIMIT` at the updater's 256 MiB, and the two suites that publish a release (`rollback`, `effector-update`) passed with it;
   - what the real server accepts as the file of an `update_agent`, written in `docs/effector/protocol.md`, which says today only that the fixture's limits are no claims about it. If the server's limit is below 256 MiB, a release above it cannot be delivered, and `UPD` needs to know that number.
 - **Who waits:** APP's `write` (`claude/wizardly-franklin-kec1a9`), returned from round 262 for this alone.
+
+## POCO reboot result during a persistent journal failure (MOB, 2026-12-30)
+
+For [100005-MOB-0079](100005-MOB-0079-poco-card-recovery.md) and
+[801-EFF-0032](801-EFF-0032-a-failed-journal-or-audit-write-never-stops-the-command-path.md).
+The [A152 run](../docs/boards/poco-c40-usb-relay.md#journal-failure-on-a152-2026-12-30)
+distinguishes two paths. With reboot enabled and health reporting
+`RECOVERY/Io`, native reboot failed with `journal`. The restricted
+`exec_v1` reboot was acknowledged as completed but the original boot
+ID and Windows arrival time remained. The heartbeat alone did not
+establish a restart.
+
+Please cover both paths with a persistent VFS read failure in the
+Effector suite. Keep the policy check, one-shot admission and journal
+protections. Distinguish admission from an observed restart. State
+precisely which request the degraded health line permits and which
+step failed when recovery returns Io. Do not disclose journal contents.

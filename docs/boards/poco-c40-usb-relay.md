@@ -283,3 +283,25 @@ Source on LEG9 is the 564.852 s cumulative ring, SHA-256
 No physical unplug, AP disappearance, recovery from an actual
 power loss or update over Wi-Fi was tested. Earlier generic errors
 on B137 cannot be attributed to a specific transport phase.
+
+## Journal failure on A152, 2026-12-30
+
+POCO C40, SD56, renewed 16 GB card, USB Ethernet, slot A version
+152 (23bb5bca5), boot 203. Effector operations in Tashkent time,
+with the first 14 SHA-256 digits of the locally saved JSON results:
+
+- 14:12:18, B153 package delivery ended `io` (1adceb5d5cef90).
+  Health repeatedly returned `RECOVERY/Io`. Ring collection failed.
+- 14:14:31, reboot enabled, no trial reported, native reboot failed
+  with `journal` (36c09b409366d5).
+- 14:15:32, the allowed gateway reboot returned completed
+  (04b5ba3359fc73). The endpoint briefly disappeared. At 14:17
+  Windows still gave 13:06:37 for the last USB arrival, and at
+  14:19 the boot ID was still 203. The new boot was not observed.
+
+At 23bb5bca5, effector/src/main.rs unjournaled accepts the exact
+exec reboot and health commands. The gateway acknowledges before
+asking init after a delay. The unavailable ring leaves the result of
+that last request unknown. The observations do not identify the cause
+of the I/O error or by themselves establish card damage. Check the
+actual boot, active slot, volume and journal before retrying delivery.
