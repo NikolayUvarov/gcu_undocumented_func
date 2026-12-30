@@ -1,0 +1,40 @@
+# 100005-MOB-0094 — Flush retained sectors after a failed eviction on POCO — done
+
+**Type:** storage · **Owner:** MOB, delegated KRN blocker · **Priority:** P1 · **Status:** done (2026-12-26) · **Blocked by:** none · **Roadmap:** H / 100005, 211 · **Constitution:** MC-6.6, MC-12.1, MC-12.3
+
+## Problem
+
+The POCO agent must be able to commit a verified journal after a temporary
+I/O error. The VFS cache reports an earlier eviction failure even when
+every sector was retained and later written successfully. The drive flush
+can be skipped. Check this path separately from SD controller recovery.
+
+## Plan
+
+Exercise the production sector cache with a controlled block device.
+Distinguish refused admissions from actual discarded data. Keep errors
+for a clipped write, a still failing device and a changed medium.
+
+## Acceptance criteria
+
+- [x] Reproduce the skipped device flush after a failed eviction.
+- [x] Write back exactly the retained data on recovery. Retry the failed
+  incoming write separately.
+- [x] Cover a read miss, a slow device and a subsequent device flush error.
+- [x] Preserve changed-medium rejection and report clipped writes.
+- [x] Request KRN review and document what the test can and cannot establish.
+
+## Related
+
+[Earlier write-back fix](211-KRN-0068-a-flush-after-a-failed-one.done),
+[Cache evidence](../docs/boards/poco-c40-cache.md).
+
+## Resolution
+
+At daa5a9cc4010 a refused eviction keeps every pending write for retry.
+The next successful flush reaches the device. A clipped sector is still
+reported and a changed medium is refused. KRN accepted the code in
+internal-dev-messages 96a061186. The host tests, both x86 groups and the
+AArch64 storage group passed on that revision. See the configuration
+and retry in the linked evidence. The cause of A142's failure on the
+phone remains open under 100005-MOB-0092.
