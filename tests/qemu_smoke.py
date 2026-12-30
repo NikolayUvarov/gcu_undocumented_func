@@ -16778,6 +16778,10 @@ def update_proxied_suite(args):
         require(vm.expect("(Y/N)", timeout=60), "APPLY VERSION 6 (RUNNING 5)?")
         vm.send_bytes(b"y")
         trial_confirmed(vm, since, 1500)
+        vm.send("\n")
+        vm.expect("MIND> ", timeout=60)
+        confirmed = "[UPDATER] SLOT B CONFIRMED ON THE DISK"
+        require(updater_log(vm, confirmed, 90), confirmed)
         assert "PANIC" not in vm.log, vm.log[-2000:]
     finally:
         vm.close()
