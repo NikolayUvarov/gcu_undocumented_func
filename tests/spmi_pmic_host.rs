@@ -325,7 +325,7 @@ fn only_the_current_shell_and_then_init_can_prepare_shutdown() {
 }
 
 #[test]
-fn frost_changes_only_cable_wake_and_the_two_selected_actions_and_preserves_recovery() {
+fn frost_changes_only_the_two_selected_actions_and_preserves_wake_and_recovery() {
     let (mut a, model) = phone_with_reason();
     for (addr, value) in [(0x804,1), (0x805,4), (0x810,4), (0x842,8), (0x843,0x80), (0x84a,1),
                           (0x84b,0x80), (0x880,0xe4), (0x85a,0xb1), (0x85b,0x82)] {
@@ -333,10 +333,10 @@ fn frost_changes_only_cable_wake_and_the_two_selected_actions_and_preserves_reco
     }
     let mut p = off::Pmic(&mut a, |_| {});
     for _ in 0..2 {
-        off::long_power(&mut p).unwrap();
+        assert_eq!(off::long_power(&mut p), Ok(off::KeyAction::Armed));
         off::prepare(&mut p, jr510_pmic::BADGE_OFF, 1).unwrap();
     }
-    assert_eq!(model.borrow().writes, [(0,0x880,0xa4), (0,0x843,0), (0,0x842,4), (0,0x843,0x80),
+    assert_eq!(model.borrow().writes, [(0,0x843,0), (0,0x842,4), (0,0x843,0x80),
                                       (0,0x85b,2), (0,0x85a,0xb4), (0,0x85b,0x82)]);
 }
 
@@ -345,7 +345,7 @@ fn refuse_unsafe_hardware_or_still_pressed_keys_without_any_write() {
     use serve::Error::*;
     for (addr, value, key, error) in [
         (0x880, 0x64, false, Failed), (0x805, 5, false, Failed), (0x85b, 0, false, Failed), (0x85a, 0xf, false, Failed),
-        (0x810, 1, false, Timeout), (0x810, 2, false, Timeout), (0x810, 2, true, Failed),
+        (0x810, 1, false, Timeout), (0x810, 2, false, Timeout), (0x880, 0x64, true, Failed),
         (0x84b, 0, true, Failed), (0x84a, 4, true, Failed), (0x843, 0, true, Failed),
     ] {
         let (mut a, model) = phone_with_reason();
@@ -354,7 +354,8 @@ fn refuse_unsafe_hardware_or_still_pressed_keys_without_any_write() {
             model.borrow_mut().set(0,at,v);
         }
         let mut p = off::Pmic(&mut a, |_| {});
-        let r = if key { off::long_power(&mut p) } else { off::prepare(&mut p, jr510_pmic::BADGE_OFF, 1) };
+        let r = if key { off::long_power(&mut p).map(|_| ()) }
+                else { off::prepare(&mut p, jr510_pmic::BADGE_OFF, 1).map(|_| ()) };
         assert_eq!(r, Err(error));
         assert!(model.borrow().writes.is_empty());
     }
@@ -394,7 +395,7 @@ fn wait_for_stable_release_and_restore_after_an_ambiguous_write() {
 }
 
 #[test]
-fn cable_wake_is_independent_of_charging_and_key_wake() {
+fn cable_wake_is_never_written_even_when_read_only_or_shutdown_fails() {
     use serve::Error;
     struct Wake { trigger: u8, writable: bool, valid: bool, writes: Vec<u8> }
     impl off::Port for Wake {
@@ -416,15 +417,64 @@ fn cable_wake_is_independent_of_charging_and_key_wake() {
     for trigger in 0x80..=0xff {
         let mut p = Wake { trigger, writable: true, valid: true, writes: Vec::new() };
         off::prepare(&mut p, jr510_pmic::BADGE_OFF, 1).unwrap();
-        assert_eq!(p.trigger, trigger & !0x50);
-        assert_eq!(p.writes.len(), usize::from(trigger & 0x50 != 0));
+        assert_eq!(p.trigger, trigger);
+        assert!(p.writes.is_empty());
+        p.writable = false;
+        off::prepare(&mut p, jr510_pmic::BADGE_OFF, 1).unwrap();
+        assert!(p.writes.is_empty());
     }
     for writable in [true, false] {
         let mut p = Wake { trigger: 0xe4, writable, valid: false, writes: Vec::new() };
-        let error = if writable { Error::Timeout } else { Error::Failed };
+        let error = Error::Timeout;
         assert_eq!(off::prepare(&mut p, jr510_pmic::BADGE_OFF, 1), Err(error));
         assert_eq!(p.trigger, 0xe4);
-        assert_eq!(p.writes, [0xa4, 0xe4]);
+        assert!(p.writes.is_empty());
+    }
+}
+
+#[test]
+fn holding_either_key_at_boot_defers_the_change_until_a_fresh_release() {
+    use jr510_pmic::BADGE_KEYS;
+    let (mut a, model) = phone_with_reason();
+    for (addr, value) in [(0x804,1), (0x805,4), (0x842,8), (0x843,0x80), (0x84a,1),
+                          (0x84b,0x80), (0x880,0xe4)] {
+        model.borrow_mut().set(0,addr,value);
+    }
+    let mut p = off::Pmic(&mut a, |_| {});
+    for down in [1, 2, 3] {
+        model.borrow_mut().set(0,0x810,down);
+        assert_eq!(off::long_power(&mut p), Ok(off::KeyAction::Held));
+        assert!(!off::released(BADGE_KEYS, 0, 0x810, Ok(down)));
+        assert!(model.borrow().writes.is_empty());
+    }
+    assert!(!off::released(jr510_pmic::BADGE_SUPPLY, 0, 0x810, Ok(0)));
+    assert!(!off::released(BADGE_KEYS, 1, 0x810, Ok(0)));
+    assert!(!off::released(BADGE_KEYS, 0, 0x811, Ok(0)));
+    assert!(!off::released(BADGE_KEYS, 0, 0x810, Err(serve::Error::Timeout)));
+    assert!(off::released(BADGE_KEYS, 0, 0x810, Ok(4)));
+    assert_eq!(off::long_power(&mut p), Ok(off::KeyAction::Held));
+    model.borrow_mut().set(0,0x810,4);
+    assert_eq!(off::long_power(&mut p), Ok(off::KeyAction::Armed));
+    assert_eq!(model.borrow().writes, [(0,0x843,0), (0,0x842,4), (0,0x843,0x80)]);
+}
+
+#[test]
+fn lost_prepare_reply_restores_the_old_action_and_preserves_control_bits() {
+    for old in [0xb1, 0xb4, 0xb7, 0xb8] {
+        let (mut a, model) = phone_with_reason();
+        for (addr, value) in [(0x804,1), (0x805,4), (0x810,0), (0x880,0xe4),
+                              (0x85a,old), (0x85b,0x82)] {
+            model.borrow_mut().set(0,addr,value);
+        }
+        let mut p = off::Pmic(&mut a, |_| {});
+        let changed = off::prepare(&mut p, jr510_pmic::BADGE_OFF, 1).unwrap();
+        changed.restore(&mut p).unwrap();
+        if old == 0xb4 {
+            assert!(model.borrow().writes.is_empty());
+        } else {
+            assert_eq!(model.borrow().writes, [(0,0x85b,2), (0,0x85a,0xb4), (0,0x85b,0x82),
+                                               (0,0x85b,2), (0,0x85a,old), (0,0x85b,0x82)]);
+        }
     }
 }
 
