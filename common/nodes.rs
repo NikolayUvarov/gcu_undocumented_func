@@ -29,6 +29,10 @@ pub const H5_DE2_MIXER0: &[u8] = b"allwinner,sun8i-h3-de2-mixer-0";
 pub const H3_TCON_TV: &[u8] = b"allwinner,sun8i-h3-tcon-tv";
 /// The mixer's window lent: its first 16 KiB, GLB, BLD, OVL_V and OVL_UI channel 1; the scalers and post-processing stay out.
 pub const DE2_MIXER_WINDOW: (usize, usize) = (0, 16 * 1024);
+/// `a733_npu`'s one client (178-KRN-0470): the badge `init` gives it, and the slot `nnd` holds it in. The slot is empty on a
+/// machine without that NPU, and without `npu-job` in `link.conf`.
+pub const BADGE_NPU: u16 = 1;
+pub const SLOT_NPU: usize = 4;
 /// The back buffers of the GOP's frame in the driver's region; one is the least it takes.
 pub const FLIP_BUFFERS: usize = 2;
 /// The RTCs init starts `rtc` on, by the node's first compatible string (100004-KRN-0312, for 100004-MOB-0016).
