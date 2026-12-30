@@ -1,6 +1,6 @@
-# 205-DRV-0168 — A camera whose stream's close failed once is not found again
+# 205-DRV-0168 — A camera whose stream's close failed once is not found again — done
 
-**Type:** defect (`video_gw`, `usb_host`) · **Owner:** `DRV` · **Priority:** P2 · **Status:** in work (2026-12-30) · **Blocked by:** — · **Roadmap:** H / 205 · **Constitution:** MC-11.4, MC-12.1
+**Type:** defect (`video_gw`, `usb_host`) · **Owner:** `DRV` · **Priority:** P2 · **Status:** done (2026-12-30) · **Blocked by:** — · **Roadmap:** H / 205 · **Constitution:** MC-11.4, MC-12.1
 
 ## Problem
 
@@ -23,11 +23,15 @@ Two causes:
 ## Acceptance criteria
 
 - [x] Host test: which streams are closed by telling the device first (`tests/usb_close_host.rs`).
-- [ ] The x86 suites `usb`, `usbaudio`, `usbload`, `cameras`.
-- [ ] The A733: 26E0:6203 streams at 320x240, is closed, and streams again.
+- [x] The x86 suites `usb`, `usbaudio`, `usbload`, `cameras`: PASS on LEG9 at c992dcd3c.
+- [x] The A733: 26E0:6203 streams at 320x240, is closed, and streams again. Image Y (log `dd66dfec…`): 56 good frames at 320x240, the close done, then 191 good and 1 broken at 640x480 and 30 a second.
 
 No test in QEMU makes a device fail a SET_INTERFACE, so the camera's interfaces given back are read from the code alone.
 
+## Resolution
+
+`usb_host` drops the endpoints of streams that only bring before it sends SET_INTERFACE (`close::device_first`, `close_streams`), and says both times. On the A733 all six closes of the camera ended well: the endpoints in 1.3 to 4.2 ms, SET_INTERFACE in 40 to 110 ms. `video_gw` gives back the interfaces of a camera lost alone. That part has not been seen at work: no close has failed since.
+
 ## Related
 
-[205-DRV-0167](205-DRV-0167-a-high-speed-cameras-wide-packets.md) (the stream it was seen on), [205-DRV-0157](205-DRV-0157-the-a733s-usb-cameras-and-microphone.md), 000-DRV-0081 (the close's order)
+[205-DRV-0167](205-DRV-0167-a-high-speed-cameras-wide-packets.done) (the stream it was seen on), [205-DRV-0157](../issues/205-DRV-0157-the-a733s-usb-cameras-and-microphone.md), 000-DRV-0081 (the close's order)
