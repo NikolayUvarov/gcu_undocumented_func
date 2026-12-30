@@ -95,6 +95,12 @@ fn list_dir(dir: &str) -> Result<Vec<(String, bool)>, String> {
 fn battery(last: Option<Power>) -> Option<Power> {
     match mind::idl::battery::status(Endpoint(SLOT_BATTERY)) {
         Ok(Ok(s)) => Some(Power { on_ac: s.on_ac, charging: s.charging, percent: s.percent.min(100), to_empty: s.to_empty, to_full: s.to_full }),
+        Ok(Err(mind::idl::battery::Error::SampleOnly)) => {
+            let s = mind::idl::battery::sample(Endpoint(SLOT_BATTERY)).ok()?.ok()?;
+            Some(Power { on_ac: s.supply == mind::idl::battery::Supply::External,
+                         charging: s.filling == mind::idl::battery::Filling::Yes,
+                         percent: s.percent, to_empty: u16::MAX, to_full: u16::MAX })
+        }
         Ok(Err(mind::idl::battery::Error::Unavailable)) => last,
         _ => None,
     }

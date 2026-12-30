@@ -13,6 +13,17 @@ use mind::idl::{battery as api, wire};
 use mind::ipc::Endpoint;
 use mind::util::FixedBuf;
 
+#[allow(dead_code)]
+#[path = "../../jr510_accel/src/dw_i2c.rs"]
+mod dw_i2c;
+#[path = "../../jr510_gauge/src/reading.rs"]
+mod reading;
+#[path = "../../jr510_gauge/src/low_charge.rs"]
+mod low_charge;
+#[path = "../../common/jr510_pmic.rs"]
+mod jr510_pmic;
+mod phone;
+
 const RECEIVED: usize = 9;
 const PERIOD_MS: u64 = 5000;
 const STEP_PERCENT: u8 = 5; // the log's step of the charge
@@ -71,6 +82,11 @@ fn to_idl(state: &State, age_ms: u64) -> api::Status {
 
 mind::entry!(main);
 fn main(_info: &'static BootInfo) {
+    match mind::process::args_str() {
+        "jr510-gauge" => return phone::reader(),
+        "jr510-low-charge" => return phone::supervise(),
+        _ => {}
+    }
     let (command, data) = (Ports(SLOT_DEV0), Ports(SLOT_DEV1));
     let (Some((command_port, _)), Some((data_port, _)), Some(base)) = (command.range(), data.range(), smbus_base()) else {
         mind::println!("[BATTERY] NO EMBEDDED CONTROLLER OR SMBUS HOST GIVEN");
@@ -133,6 +149,15 @@ fn main(_info: &'static BootInfo) {
         let age = mind::time::uptime_ms() as u64 - read_at;
         let _ = match api::decode(&request, RECEIVED) {
             Err(reason) => wire::reject(reason),
+            Ok((api::Request::Sample, call)) => match (&last, present) {
+                (_, false) => api::reply_sample(call, Err(api::Error::NoBattery)),
+                (Ok(s), true) if age < 2 * PERIOD_MS && s.percent <= 100 => api::reply_sample(call, Ok(&api::SampleData {
+                    sampled_ms: read_at, percent: s.percent, millivolts: s.millivolts,
+                    supply: if s.on_ac { api::Supply::External } else { api::Supply::Battery },
+                    filling: if s.charging { api::Filling::Yes } else { api::Filling::No },
+                })),
+                _ => api::reply_sample(call, Err(api::Error::Unavailable)),
+            },
             Ok((api::Request::Status, call)) => match (&last, present) {
                 (_, false) => api::reply_status(call, Err(api::Error::NoBattery)),
                 (Ok(state), true) => api::reply_status(call, Ok(&to_idl(state, age))),

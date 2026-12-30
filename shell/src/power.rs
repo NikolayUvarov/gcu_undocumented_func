@@ -29,7 +29,15 @@ pub fn poweroff(out: &mut Console, args: &[u8]) {
     down(out, force, true);
 }
 
+#[path = "../../common/jr510_pmic.rs"]
+mod jr510_pmic;
+
 fn down(out: &mut Console, force: bool, off: bool) {
+    if off && mind::process::args_str().split_ascii_whitespace().any(|s| s == jr510_pmic::SHELL_OFF) {
+        let result = mind::idl::wire::with_timeout(8000, || idl_init::power_off(Endpoint(mind::abi::SLOT_MODE), force));
+        if !matches!(result, Ok(Ok(()))) { let _ = writeln!(out, "PHONE POWER OFF NOT CONFIRMED: {:?}", result); }
+        return;
+    }
     files::flush_all();
     if !force {
         match idl_init::list(Endpoint::INIT) {
@@ -66,6 +74,13 @@ pub fn battery(out: &mut Console) {
     }
     let s = match mind::idl::battery::status(Endpoint(mind::abi::SLOT_BATTERY)) {
         Ok(Ok(s)) => s,
+        Ok(Err(mind::idl::battery::Error::SampleOnly)) => {
+            match mind::idl::battery::sample(Endpoint(mind::abi::SLOT_BATTERY)) {
+                Ok(Ok(s)) => { let _ = writeln!(out, "BATTERY: {}% {} MV, SUPPLY {:?}, CHARGING {:?}", s.percent, s.millivolts, s.supply, s.filling); }
+                _ => { let _ = writeln!(out, "BATTERY READING UNAVAILABLE"); }
+            }
+            return;
+        }
         Ok(Err(mind::idl::battery::Error::NoBattery)) => { let _ = writeln!(out, "NO BATTERY: NONE ANSWERS ON THE SMBUS"); return; }
         Ok(Err(mind::idl::battery::Error::Unavailable)) => { let _ = writeln!(out, "BATTERY UNAVAILABLE: THE EMBEDDED CONTROLLER DID NOT ANSWER THE LAST READING"); return; }
         Err(_) => { let _ = writeln!(out, "THE BATTERY SERVICE DOES NOT ANSWER"); return; }

@@ -60,6 +60,7 @@ mod a733_cpu_clock;
 #[allow(dead_code)]
 mod proxy_mode;
 mod hardware;
+mod power;
 mod reports;
 mod legacy;
 mod nvme_policy;
@@ -317,7 +318,7 @@ struct StorePart { driver: &'static str, number: u8, id: partition::Id, first: u
 #[derive(Clone, Copy)]
 struct VfsPart { driver: &'static str, window: u8, number: u8, id: partition::Id, first: u64, count: u32 }
 
-struct Init { plans: [Option<Plan>; UNITS], pids: [u64; UNITS], dma: [Option<usize>; UNITS], devices: [Option<usize>; UNITS], others: [Option<usize>; UNITS], keepers: [Option<usize>; UNITS], restarts: [[u64; RESTART_BUDGET]; UNITS], quarantined: [bool; UNITS], cool: [(usize, usize); UNITS], starts: [u32; UNITS], stopped: [bool; UNITS], missing: [bool; UNITS], screen_mib: u16, fb: (u64, usize, usize, usize), store: Option<(Option<&'static str>, Option<&'static str>)>, store_part: Option<Option<StorePart>>,
+struct Init { off_attempted: bool, plans: [Option<Plan>; UNITS], pids: [u64; UNITS], dma: [Option<usize>; UNITS], devices: [Option<usize>; UNITS], others: [Option<usize>; UNITS], keepers: [Option<usize>; UNITS], restarts: [[u64; RESTART_BUDGET]; UNITS], quarantined: [bool; UNITS], cool: [(usize, usize); UNITS], starts: [u32; UNITS], stopped: [bool; UNITS], missing: [bool; UNITS], screen_mib: u16, fb: (u64, usize, usize, usize), store: Option<(Option<&'static str>, Option<&'static str>)>, store_part: Option<Option<StorePart>>,
               // vfs_server's windows of partitioned disks (307-KRN-0229), and the volume the firmware booted from.
               // vfs_whole: the drivers whose whole disk vfs_server holds, where the store takes no partition.
               vfs_parts: [Option<VfsPart>; VFS_PARTS], vfs_whole: [bool; UNITS], boot_volume: BootVolume,
@@ -2249,6 +2250,21 @@ impl Init {
             }
             // The Smart Battery System behind the embedded controller the ECDT names (211-PRT-0008): its two ports; the
             // SMBus host's base and the AC adapter's bit in the controller's space from the DSDT as arguments.
+            "battery" if instance == 1 => {
+                if self.nodes.jr510_meter.is_none() || !self.present("battery") || self.nodes.jr510.spmi.is_none() {
+                    return Err(Error::NotFound);
+                }
+                self.lend(&mut grants, SLOT_BATTERY, "battery")?;
+                grants.add(SLOT_LIFECYCLE, minted.badged(SLOT_SERVICE, CLIENT, mind::process::BADGE_LOW_CHARGE)?, CLIENT);
+                let _ = core::fmt::Write::write_str(&mut args, "jr510-low-charge");
+            }
+            "battery" if self.nodes.jr510_meter.is_some() => {
+                let node = self.nodes.jr510_meter.ok_or(Error::NotFound)?;
+                grants.add(SLOT_DEV0, minted.mint(PLATFORM_MMIO, node, 0)?, 0);
+                grants.add(SLOT_DEV1, self.badged(&mut minted, "spmi_pmic", jr510_pmic::BADGE_SUPPLY)?, CLIENT);
+                grants.add(SLOT_SERVICE, self.server(&mut minted, name)?, ALL);
+                let _ = core::fmt::Write::write_str(&mut args, "jr510-gauge");
+            }
             "battery" => {
                 let (command, data, base, ac) = hardware::battery_place().ok_or(Error::NotFound)?;
                 grants.add(SLOT_DEV0, minted.ports(command as usize, 1)?, 0);
@@ -2452,6 +2468,10 @@ impl Init {
             "logd" => { grants.add(SLOT_SERVICE, self.server(&mut minted, "logd")?, ALL); grants.add(SLOT_PRIV, minted.privilege(CAP_KIND_OBSERVE)?, 0); }
             "sysmon" => { grants.add(SLOT_SERVICE, self.server(&mut minted, "sysmon")?, ALL); grants.add(SLOT_PRIV, minted.privilege(CAP_KIND_OBSERVE)?, 0); }
             "shell" => {
+                // Only the exact frost platform sends shutdown to init before stopping the PMIC service.
+                if self.nodes.jr510.spmi.is_some() || self.nodes.jr510.dsi.is_some() {
+                    let _ = core::fmt::Write::write_str(&mut args, jr510_pmic::SHELL_OFF);
+                }
                 // Application slots plus process control, input injection (UART) and the serial line.
                 flags |= SPAWN_SCREEN;
                 // Badged: an unbadged copy could be badged for reboot by whoever holds it (351-KRN-0022).
@@ -2825,6 +2845,9 @@ impl Init {
         use idl_init::Error as E;
         if badge != mind::process::BADGE_DEVELOPER { return Err(refused(sender, badge, "REPLACE", format_args!("REPLACE {}", name), "MC-3.8")); }
         let index = Self::index(name).filter(|&i| i != 0).ok_or(E::NotFound)?;
+        if self.nodes.jr510_meter.is_some() && matches!(unit_name(index), "battery" | "battery#1" | "spmi_pmic") {
+            return Err(E::Denied);
+        }
         if Self::kept(index) || matches!(unit_name(index), "vfs_server" | "logd" | "usb_serial" | "uart_serial" | "link") {
             mind::println!("[INIT] REPLACE REFUSED: {} CARRIES THE OPERATOR, THE LOG OR THE LINK", unit_name(index));
             return Err(E::Denied);
@@ -2893,7 +2916,11 @@ impl Init {
     fn list(&self) -> [idl_init::Service; UNITS] {
         core::array::from_fn(|i| idl_init::Service {
             name: wire_text(unit_name(i)), pid: if i == 0 { INIT_PID } else if self.running(i) { self.pids[i] } else { 0 },
-            starts: if i == 0 { 1 } else { self.starts[i] }, running: i == 0 || self.running(i), quarantined: self.quarantined[i], holds: wire_text(HOLDS[unit_image(i).0]),
+            starts: if i == 0 { 1 } else { self.starts[i] }, running: i == 0 || self.running(i), quarantined: self.quarantined[i], holds: wire_text(match unit_name(i) {
+                "battery#1" => "battery readings and a low-charge-only init client",
+                "battery" if self.nodes.jr510_meter.is_some() => "I2C6 page and a read-only cable sense client",
+                _ => HOLDS[unit_image(i).0],
+            }),
             replaced: self.replaced[i].is_some(),
         })
     }
@@ -2927,6 +2954,9 @@ impl Init {
 
     fn serve(&mut self, request: idl_init::Request, call: wire::Call, badge: u16, sender: u64) -> Result<()> {
         use idl_init::{Error as E, Request};
+        if badge == mind::process::BADGE_LOW_CHARGE && !matches!(&request, Request::PowerOffLowCharge { .. }) {
+            return wire::reject(wire::Reject::Invalid);
+        }
         match request {
             Request::Run { name } => {
                 let result = match Self::index(name.as_str()) {
@@ -2973,6 +3003,32 @@ impl Init {
                 idl_init::reply_reboot(call, Err(refused(sender, badge, "REBOOT", format_args!("RESTART THE MACHINE"), "MC-3.8")))
             }
             Request::Reboot => { idl_init::reply_reboot(call, Ok(()))?; self.reboot() }
+            Request::PowerOff { force } => {
+                let shell = self.pids[service_index("shell")];
+                let phone = self.nodes.jr510.spmi.is_some() || self.nodes.jr510.dsi.is_some();
+                if !phone { return idl_init::reply_power_off(call, Err(E::NoDevice)); }
+                match power::authorize(badge, sender, shell, mind::process::BADGE_MODE, phone, || self.prepare_phone_off()) {
+                    Err(power::Refusal::Caller) => return idl_init::reply_power_off(call, Err(refused(sender, badge, "POWER OFF", format_args!("TURN OFF THE MACHINE"), "MC-3.8"))),
+                    Err(power::Refusal::Prepare) => return idl_init::reply_power_off(call, Err(E::Failed)),
+                    Ok(()) => {}
+                }
+                // A lost caller must not strand an approved shutdown.
+                let _ = idl_init::reply_power_off(call, Ok(()));
+                if force { self.write_volumes(); self.system_off(); }
+                self.down(true)
+            }
+            Request::PowerOffLowCharge { sampled_ms } => {
+                let policy = service_index("battery#1");
+                if self.nodes.jr510_meter.is_none() || badge != mind::process::BADGE_LOW_CHARGE
+                    || self.pids[policy] != sender || !self.running(policy) {
+                    return idl_init::reply_power_off_low_charge(call, Err(E::Denied));
+                }
+                if !self.still_critical(sampled_ms) || !self.prepare_phone_off() {
+                    return idl_init::reply_power_off_low_charge(call, Err(E::Failed));
+                }
+                let _ = idl_init::reply_power_off_low_charge(call, Ok(()));
+                self.down(true)
+            }
             // Answered at once: a trial that waits for the Effector server says so (801-KRN-0242).
             Request::Boot => idl_init::reply_boot(call, Ok(&self.boot)),
             Request::LastFault => idl_init::reply_last_fault(call, self.fault.as_ref().ok_or(idl_init::Error::NotFound)),
@@ -3495,7 +3551,38 @@ impl Init {
     // kernel clears the run's mark there, so the next boot is no safe start.
     fn reboot(&mut self) -> ! { self.down(false) }
 
-    // What the volumes cache, written; the system log saved with it.
+    fn still_critical(&mut self, requested: u64) -> bool {
+        if !self.running(service_index("battery")) { return false; }
+        let Ok(keeper) = self.keeper("battery") else { return false };
+        let Ok(client) = ipc::mint_badged(keeper, CLIENT, 0) else { return false };
+        let answer = wire::with_timeout(600, || mind::idl::battery::sample(Endpoint(client)));
+        let _ = ipc::drop_cap(client);
+        let Ok(Ok(s)) = answer else { return false };
+        power::critical(mind::time::uptime_ms() as u64, requested, s.sampled_ms, s.percent, s.millivolts,
+                        s.supply == mind::idl::battery::Supply::External)
+    }
+
+    fn prepare_phone_off(&mut self) -> bool {
+        if self.nodes.jr510.spmi.is_none() || !self.running(service_index("spmi_pmic")) { return false; }
+        let Ok(client) = self.keeper("spmi_pmic").and_then(|keeper| ipc::mint_badged(keeper, CLIENT, jr510_pmic::BADGE_OFF).map_err(Into::into)) else { return false };
+        if self.off_attempted { let _ = ipc::drop_cap(client); return false; }
+        self.off_attempted = true;
+        let prepared = wire::with_timeout(6000, || mind::idl::pmic::prepare_off(Endpoint(client)));
+        let _ = ipc::drop_cap(client);
+        mind::println!("[INIT] JR510 PREPARE OFF: {:?}", prepared);
+        if prepared.is_err() {
+            mind::println!("[INIT] NO PMIC REPLY: THE ACTION MAY HAVE CHANGED, NO RETRY OR RESTART");
+        }
+        matches!(prepared, Ok(Ok(())))
+    }
+
+    fn system_off(&self) -> ! {
+        let refused = mind::control::power_off();
+        mind::println!("[INIT] SYSTEM_OFF RETURNED {:?}, HALTING", refused);
+        mind::control::halt()
+    }
+
+    // Settle cached volumes and save the system log.
     fn write_volumes(&mut self) {
         let Ok(client) = self.keeper("vfs_server").and_then(|keeper| ipc::mint_badged(keeper, CLIENT, 0).map_err(Into::into)) else { return };
         // A flush to a slow stick may take long: the mount's limit, not a call's.
@@ -3540,6 +3627,7 @@ impl Init {
             if self.quiesce(index).is_ok() { mind::println!("[INIT] STOPPED {} PID={}", unit_name(index), pid); }
         }
         if off {
+            if self.nodes.jr510.spmi.is_some() || self.nodes.jr510.dsi.is_some() { self.system_off(); }
             let refused = mind::control::power_off();
             mind::println!("[INIT] THE MACHINE DID NOT TURN OFF ({:?}): RESTARTING IT", refused);
         }
@@ -3906,7 +3994,7 @@ fn cpu_clock_line(b: sunxi_cpu_clock::Binding) {
 
 fn boot(info: &'static BootInfo) {
     let screen_mib = (info.stride * info.height * 4).div_ceil(1 << 20) as u16;
-    let mut init = Init { plans: [None; UNITS], pids: [0; UNITS], dma: [None; UNITS], devices: [None; UNITS], others: [None; UNITS], keepers: [None; UNITS], restarts: [[0; RESTART_BUDGET]; UNITS], quarantined: [false; UNITS], cool: [(0, 0); UNITS], starts: [0; UNITS], stopped: [false; UNITS], missing: [false; UNITS], screen_mib, fb: (framebuffer_at(), info.stride * info.height * 4, info.width, info.height), store: None, store_part: None,
+    let mut init = Init { off_attempted: false, plans: [None; UNITS], pids: [0; UNITS], dma: [None; UNITS], devices: [None; UNITS], others: [None; UNITS], keepers: [None; UNITS], restarts: [[0; RESTART_BUDGET]; UNITS], quarantined: [false; UNITS], cool: [(0, 0); UNITS], starts: [0; UNITS], stopped: [false; UNITS], missing: [false; UNITS], screen_mib, fb: (framebuffer_at(), info.stride * info.height * 4, info.width, info.height), store: None, store_part: None,
                          vfs_parts: [None; VFS_PARTS], vfs_whole: [false; UNITS], boot_volume: info.boot_volume,
                          link: (info.link_present != 0).then_some(info.link_words),
                          boot: idl_init::Boot { slot: info.boot_slot.slot as u8, trial: info.boot_slot.trial != 0, ..Default::default() },
@@ -4047,7 +4135,12 @@ fn boot(info: &'static BootInfo) {
         let Ok(request) = received else { continue };
         if let Some(exit) = request.exit { init.ended(exit); continue; }
         if request.irq.is_some() {
-            if button.as_ref().is_some_and(Button::pressed) { mind::println!("[INIT] THE POWER BUTTON WAS PRESSED: SHUTTING DOWN"); init.down(true); }
+            if button.as_ref().is_some_and(Button::pressed) {
+                let phone = init.nodes.jr510.spmi.is_some() || init.nodes.jr510.dsi.is_some();
+                if phone && !init.prepare_phone_off() { mind::println!("[INIT] JR510 POWER OFF REFUSED"); continue; }
+                mind::println!("[INIT] THE POWER BUTTON WAS PRESSED: SHUTTING DOWN");
+                init.down(true);
+            }
             continue;
         }
         if !request.is_call { continue; }

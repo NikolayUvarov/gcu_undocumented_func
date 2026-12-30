@@ -19,7 +19,6 @@ pub enum State {
     VeryLow,
     Countdown(u64),
     WaitingForSample,
-    WaitingForWrites,
     RequestShutdown,
 }
 
@@ -40,7 +39,7 @@ impl LowCharge {
     }
 
     // The supervisor must sample the source now, including on cable changes and just before a request.
-    pub fn observe(&mut self, now: u64, reading: Option<Reading>, source: Source, writes_excluded: bool) -> State {
+    pub fn observe(&mut self, now: u64, reading: Option<Reading>, source: Source) -> State {
         if self.requested {
             return State::Clear;
         }
@@ -48,10 +47,10 @@ impl LowCharge {
             return self.cancel(State::Unknown);
         }
         self.last_clock = Some(now);
-        if source != Source::Battery {
-            return self.cancel(if source == Source::External { State::Clear } else { State::Unknown });
+        if source == Source::External {
+            return self.cancel(State::Clear);
         }
-        let Some(sample) = reading.filter(|s| s.percent <= 100).and_then(|s| s.fresh(now)) else {
+        let Some(sample) = reading.and_then(|s| s.fresh(now)) else {
             return self.cancel(State::Unknown);
         };
         let new = self.last != Some(sample);
@@ -87,10 +86,6 @@ impl LowCharge {
         }
         if sample.sampled_ms < deadline || !new {
             return State::WaitingForSample;
-        }
-        // Only the owner can exclude new update writes through commit. A stale idle snapshot is insufficient.
-        if !writes_excluded {
-            return State::WaitingForWrites;
         }
         self.requested = true;
         State::RequestShutdown

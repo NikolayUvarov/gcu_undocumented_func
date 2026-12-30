@@ -62,9 +62,9 @@ the tree and kernel table and refuses a second node or shared resources.
 It maps no registers and makes no changes to existing boot media. The
 paired loader deployed with B151 supplies no such handoff.
 
-A future reader needs the clock owner's narrow enable call and the
-partial battery reading agreed with PRT. Do not send the shared
-top_crg page to the reader. Do not display the boot percentage in wm.
+The agreed handoff now leaves both clocks enabled and requires the
+empty property `mind,clock-ready` on the enabled node. Init grants
+only the bus page. The shared top_crg page stays out of the reader.
 
 ## Host checks, 2026-12-29
 
@@ -102,7 +102,7 @@ and physical power checks are still pending.
 The owner reported finding the POCO C40 out of charge. The final cause
 was not logged. This observation does not establish a PMIC cutoff or a
 clean shutdown. B151 lacks a live battery device as documented above.
-The waiting A152 package (SD56 source `23bb5bca5`) changes steering.
+The installed A152 package (SD56 source `23bb5bca5`) changes steering.
 Neither version includes the low-charge decision below.
 
 On LEG9, `43cc8f56a`, rustc 1.101.0-nightly (c36f14571), the following
@@ -126,12 +126,27 @@ a gap of 10 s, time regression, power connection and recovery above
 3% cancelled the countdown. Power insertion was exercised at 1 s
 intervals and again at the deadline.
 
-The host model cannot exclude writes or prepare the PMIC itself.
-[KRN-0408](../../issues/100005-KRN-0408-the-pocos-fuel-gauge-in-init.md)
-still needs the dedicated bus and clock. [MOB-0099](../../issues/100005-MOB-0099-poco-low-charge.md)
-also needs a live source independent of USB enumeration, an exclusive
-shutdown path in init and a visible warning. Require explicit liveness
-on every sample, including loss of the reader, and check again while
-holding the write exclusion. Use a controlled elevated threshold for
-hardware tests. A rejected or ambiguous PMIC prepare must never cause
-an automatic retry or reboot.
+## A152 and the live reader candidate
+
+On 2026-12-30 the paired SD56 build `23bb5bca5` reached confirmed
+slot A over USB. The retained trial ring SHA-256 is
+`f77ee6c944c26e28ab32a259658c178975d5b1c6a63b963ce0a20bfcb282e4cc`.
+At 0.352 s both MMC FAT16 copies agreed, at 0.584 s init reported no
+battery device, and at 4.089 s the SC7A20 answered. The off-mode
+percentage cannot substitute for a live sample. B151 is the fallback.
+
+The candidate uses the loader's I2C6 counts 0x60 and 0x70 and retains
+SDA_HOLD. The two clock writes and readbacks match the paired loader's
+`gauge.h` at 28484865a. Its `charge.h` uses PM6125 slave 0 PON
+real-time status 0x810 bit 2 for cable power. This is a cable signal.
+Whether the cell is filling remains unknown. Recheck with the cable
+in and out under MIND. A missing response or 0xff yields unknown supply.
+
+The decision in internal-dev-messages 75e319fd2 supersedes the first
+model's updater exclusion and supply rule. A valid low measurement
+still counts when the supply is unknown. External power cancels.
+The inactive slot can be incomplete after power loss. Init must settle
+writes before stopping the file service. Test with a raised threshold
+and the charger at hand, without draining the cell. Verify cancellation
+and a normal restart with a clean volume. The generic loader build is
+not a replacement for the enrolled SD56 boot image.
