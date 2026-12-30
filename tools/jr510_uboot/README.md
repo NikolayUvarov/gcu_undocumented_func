@@ -120,6 +120,31 @@ python3 -B "$tool" "$BUNDLE" --version "$VERSION" --agent "$POCO_AGENT" \
   --key "$API_KEY_FILE" --from-slot "$ACTIVE_SLOT" --apply
 ```
 
+To check an enrolled phone before building the next release, omit the ZIP.
+Supply the proposed version, the current slot and a path. The command
+requests a fresh ring through Effector, without uploading a bundle or
+submitting an update. It does not reserve a route or check future storage.
+
+```sh
+python3 -B "$tool" --preflight --via usb --version "$VERSION" \
+  --agent "$POCO_AGENT" --key "$API_KEY_FILE" --from-slot "$ACTIVE_SLOT"
+```
+
+With either explicit path, the tool checks the boot, route and source slot
+again after upload, even if every heartbeat arrived. A lost lease, disabled
+card or changed link invalidates earlier route evidence. A new selection
+must follow the recovery. A refusal after upload leaves the artifact on
+the server. No update request follows that refusal.
+
+If the source ring fails with `io` or `journal`, the tool requests one
+health check on the same idle boot. It can name the failed journal step
+without copying the agent's status text. For example,
+`REWRITE/OpenNew/NotFound` and `REWRITE/OpenNew/Io` differ in the
+reported error. `RECOVERY/Journal(Conflict)` means that the previous
+history did not match. Preserve both histories and inspect locally.
+A diagnostic is never permission to resume an upload. Even a healthy answer leaves
+the failed check unresolved. The tool never restarts the phone to recover.
+
 After a verified upload with `--via wifi`, an idle handset can miss a
 heartbeat. The tool allows 75 seconds for a readiness check, polling at
 three-second intervals. After a delay it rechecks the route and confirmed
@@ -151,7 +176,8 @@ the collection after the reboot. The update operation ID printed by
 `Following` is used only to resume tracking that update.
 
 If the initial slot messages have rolled out of the live ring during a long
-USB session, add `--boot-ring OPERATION_ID` to `--apply --via usb`. Give the
+USB session, add `--boot-ring OPERATION_ID` to `--apply --via usb` or
+`--preflight --via usb`. Give the
 completed Effector ring collection from the same confirmed trial boot.
 The tool checks both artifacts against their server receipts, matches the
 persistent boot ID to the endpoint, and requires the preceding version,
