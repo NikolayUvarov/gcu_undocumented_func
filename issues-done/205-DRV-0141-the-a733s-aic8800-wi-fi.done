@@ -507,7 +507,7 @@ The round, its images and its limits: [the board's record](../docs/boards/orange
 
 ## Resolution
 
-Done on 2026-12-30. `aic8800` is in `main` since round 257 (13f6ae31f665, 2026-12-24), with `init`'s part ([205-KRN-0400](../issues/205-KRN-0400-init-gives-wlan-the-a733s-aic8800-as-its-fullmac-radio.md)).
+Done on 2026-12-30. `aic8800` is in `main` since round 257 (13f6ae31f665, 2026-12-24), with `init`'s part ([205-KRN-0400](205-KRN-0400-init-gives-wlan-the-a733s-aic8800-as-its-fullmac-radio.done)).
 
 - **The criterion** was met on bench builds on 2026-12-19 (scan, join, DHCP) and 2026-12-20 (recovery, twice). `main` itself scanned, joined both bands and held 2.4 GHz for 17 minutes on 2026-12-30, on this board and firmware only (MC-12.1).
 - **What was learned** is in [hwdocs/aic8800.md](../hwdocs/aic8800.md) and in [the board's record](../docs/boards/orangepi4pro-a733-bringup.md).
