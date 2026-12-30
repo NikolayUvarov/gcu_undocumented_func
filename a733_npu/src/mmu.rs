@@ -10,9 +10,9 @@ const ENTRIES: usize = 4096;
 const TABLE: usize = ENTRIES * 4;
 const MAX_TABLES: usize = 2; // the pool crosses one section boundary at most
 const DIRECTORY_AT: usize = PAGE;
-const TABLES_AT: usize = 2 * PAGE;
-/// The tables' part of the pool: the flush stream's page, the directory's, then the page tables.
-pub const BYTES: usize = TABLES_AT + MAX_TABLES * TABLE;
+/// The tables' part of the pool: the flush stream's page, the directory's, then the page tables, each on a multiple of
+/// its own size, so an entry's address is the same whether the core adds its index or joins the bits.
+pub const BYTES: usize = 2 * PAGE + (TABLE - PAGE) + MAX_TABLES * TABLE;
 
 const PRESENT: u32 = 1;
 const EXCEPTION: u32 = 2; // with PRESENT clear: an access is a fault, never a read of zeroes
@@ -41,16 +41,17 @@ pub fn build(pool: *mut u8, base: u64, at: usize, reach: &[Reach]) -> Result<Tab
     if base.checked_add((at + BYTES) as u64).is_none_or(|end| end > 1 << 32) { return Err("POOL ABOVE 4 GIB"); }
     if reach.iter().any(|r| r.from % PAGE != 0 || r.to % PAGE != 0 || r.from >= r.to || r.to > at) { return Err("PAGES THE CORE MAY NOT REACH"); }
     let first = base >> SECTION_SHIFT;
+    let tables_at = ((base + (at + 2 * PAGE) as u64).next_multiple_of(TABLE as u64) - base) as usize;
     if ((base + (at + PAGE) as u64 - 1) >> SECTION_SHIFT) - first >= MAX_TABLES as u64 { return Err("POOL OVER TOO MANY SECTIONS"); }
     for i in 0..PAGE / 4 { put(pool, at + DIRECTORY_AT + 4 * i, EXCEPTION); }
-    for i in 0..MAX_TABLES * ENTRIES { put(pool, at + TABLES_AT + 4 * i, EXCEPTION); }
+    for i in 0..MAX_TABLES * ENTRIES { put(pool, tables_at + 4 * i, EXCEPTION); }
     for k in 0..PAGE / 4 { put(pool, at + 4 * k, FLUSH.get(k).copied().unwrap_or(0)); }
     let stream = Reach { from: at, to: at + PAGE, writable: false };
     for r in reach.iter().chain([&stream]) {
         for offset in (r.from..r.to).step_by(PAGE) {
             let address = base + offset as u64;
             let section = (address >> SECTION_SHIFT) - first;
-            let table = at + TABLES_AT + section as usize * TABLE;
+            let table = tables_at + section as usize * TABLE;
             let index = (address >> 12) as usize % ENTRIES;
             put(pool, at + DIRECTORY_AT + 4 * (first + section) as usize, (base + table as u64) as u32 | PRESENT);
             put(pool, table + 4 * index, address as u32 | if r.writable { WRITABLE } else { 0 } | EXCEPTION | PRESENT);

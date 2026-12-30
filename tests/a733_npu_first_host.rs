@@ -59,8 +59,8 @@ fn the_board_check_passes_on_a_core_whose_y_strides_are_bytes() {
     // The core ran behind its page tables, flushed at each init: the start, after each refused job and after the timeout.
     assert!(has(&lines, "RESET AND INIT, PAGE TABLES ON (DESCRIPTOR 0x400111, CONTROL 0x21): IDLE 0x7fffffff"), "{lines:?}");
     assert_eq!((r.confined, e.flushes), (3, 5), "{lines:?}");
-    assert!(has(&lines, "OUTPUT IN THE TABLES (+0x12000): Reset"), "{lines:?}");
-    assert!(lines.iter().any(|l| l.contains("STATUS 0x2 (EXPECTED 2) AT 0x40012000; THE REST UNTOUCHED: STOPPED")), "{lines:?}");
+    assert!(has(&lines, "OUTPUT IN THE TABLES (+0x15000): Reset"), "{lines:?}");
+    assert!(lines.iter().any(|l| l.contains("STATUS 0x2 (EXPECTED 2) AT 0x40015000; THE REST UNTOUCHED: STOPPED")), "{lines:?}");
     assert!(lines.iter().any(|l| l.starts_with("OUTPUT OVER A PAGE ONLY READ") && l.contains("STATUS 0x3 (EXPECTED 3) AT 0x40003000; THE REST UNTOUCHED: STOPPED")), "{lines:?}");
     assert!(lines[0].starts_with("IDENTITY MODEL 0x9000"));
     assert!(lines[1].starts_with("AT START: CLOCK 0x00070100, IDLE 0x7fffffff"));
@@ -142,4 +142,15 @@ fn a_core_that_hangs_on_every_16_bit_stream_runs_only_the_8_bit_affine() {
     assert!(has(&lines, "INT16 AFFINE, 16-BIT WEIGHTS: NOT RUN, NO 16-BIT STREAM CAME BACK AS WRITTEN"), "{lines:?}");
     // Every job after a hang still runs: the shapes and the forced timeout's rerun.
     assert!(r.hang_reset && r.rerun_identical && r.shapes_exact == 13, "{r:?}");
+}
+
+#[test]
+fn the_board_check_passes_with_the_pool_anywhere_in_a_section() {
+    // The model joins an entry's place to its table's address, as a core may: a table off a multiple of its size fails here.
+    for base in [0x4080_0000u64, 0x40f8_3000, 0x40ff_9000] {
+        let mut pool = vec![0xa5u8; first::POOL_BYTES];
+        let mut e = Exec::new(pool.as_mut_ptr(), base);
+        let r = first::run(&mut e, pool.as_mut_ptr(), pool.len(), base, |_| {});
+        assert!(r.passed && r.shapes_exact == 13 && r.confined == 3 && r.rerun_identical, "{base:#x} {r:?}");
+    }
 }

@@ -61,6 +61,7 @@ Formats from vipcore (`memory/vip_drv_mmu.c`, `vip_drv_hardware.c`, `vip_drv_deb
 
 - **Directory:** 256 words in a 4 KiB-aligned page, one for each 16 MiB: the table's physical address, bit 0 present, bits 2–3 the page size (0: 4 KiB; vipcore also has 64 KiB, 1 MiB and 16 MiB, not tried).
 - **Table:** 4096 words (16 KiB) of 4 KiB pages: the page's physical address, bits 4–11 its bits 32–39 (not tried), bit 2 writable, bit 1 a fault when refused, bit 0 present. An absent entry is 2 in both.
+- **A table's place:** 4096 words, put on a multiple of 16 KiB. Whether the core adds an entry's place to the table's address or joins the bits is not known: the run of 2026-12-30 had its tables on a 4 KiB page, with entries where both give one address. vipcore aligns its tables to `vipdMEMORY_ALIGN_SIZE` only.
 - **On:** +0x3b4 = (directory >> 12) << 4 | 1, then +0x388 = 0x21. Read back: 0x21. A soft reset turns it off.
 - **Flush of the translations,** run once after each switch on: 0x08010061 0xffffff7f, 0x08010e02 0x30000701, 0x48000000 0x30000701, END. It raises no event; the core is idle after it.
 - **All device addresses go through it:** the command stream, descriptors, coefficients, inputs and outputs. The on-chip SRAM offsets in a descriptor do not: no page was mapped for them, and the jobs that use them ran.
