@@ -12,16 +12,14 @@ use mind::network::{BAND_2GHZ, BAND_2GHZ_OFDM};
 const RECEIVED_CAP: usize = 9;
 const POLL_MS: u32 = 2;
 const WAITERS: usize = 4;
-// 2.4 GHz with OFDM there too (idl/wlanhw.wit 1.1, 550-NET-0028): OFDM is received up to 54 Mbit/s with core 2's front
-// end off (550-DRV-0029), so the station offers 802.11g's rates.
-// 802.11g is offered to the station only when asked (data/wifi-ofdm.txt, 550-DRV-0037): OFDM from the MacBook Pro's
-// access point did not come through (550-DRV-0036), so the station keeps to 802.11b's rates and the access point to CCK.
-// With 802.11g, frames with a bad FCS reach bcm_wifi too, to be counted by rate and length (550-DRV-0029), unless no
+// 2.4 GHz with 802.11g's rates (idl/wlanhw.wit 1.1, 550-NET-0028): OFDM is received at every rate and length since
+// 2026-12-30 (550-DRV-0029).
+const BANDS: u8 = BAND_2GHZ | BAND_2GHZ_OFDM;
+// For a test (data/wifi-ofdm.txt), frames with a bad FCS reach bcm_wifi too, to be counted by rate and length, unless no
 // good frame comes for STARVED_MS: then they are no longer kept, so the station keeps its network.
-static OFDM: AtomicBool = AtomicBool::new(false);
+static COUNTING: AtomicBool = AtomicBool::new(false);
 const STARVED_MS: u64 = 5000;
-pub fn offer_ofdm(on: bool) { OFDM.store(on, Ordering::Relaxed); }
-fn bands() -> u8 { BAND_2GHZ | if OFDM.load(Ordering::Relaxed) { BAND_2GHZ_OFDM } else { 0 } }
+pub fn count_ofdm(on: bool) { COUNTING.store(on, Ordering::Relaxed); }
 // The radio's own channels.
 use crate::country::{Country, CHANNELS};
 
@@ -66,8 +64,8 @@ impl Tally {
     fn tick(&mut self, radio: &Radio) {
         let now = mind::time::uptime_ms() as u64;
         if now < self.start + TALLY_MS { return; }
-        // In the 802.11g test the receiving side is logged even when nothing was sent.
-        let test = OFDM.load(Ordering::Relaxed);
+        // In the counting test the receiving side is logged even when nothing was sent.
+        let test = COUNTING.load(Ordering::Relaxed);
         let (k, b) = (radio.counts, self.seen);
         // A loss: a frame not acknowledged, a DMA error, the ring full, or five beacons or more missed in a row (half a
         // second deaf). Runs of two to four come every few periods on the MacBook Pro with nothing lost (211-DRV-0053).
@@ -180,7 +178,7 @@ pub fn run(radio: &mut Radio) -> ! {
     let mut out = [0u8; RADIO_HEADER + FRAME_MAX];
     let mut waiters: [Option<wire::Call>; WAITERS] = [const { None }; WAITERS];
     let mut country: Option<Country> = None;
-    let mut keeping = OFDM.load(Ordering::Relaxed);
+    let mut keeping = COUNTING.load(Ordering::Relaxed);
     if keeping { radio.keep(false, true); mind::println!("[BCM] FRAMES WITH A BAD FCS KEPT, TO COUNT OFDM BY RATE AND LENGTH; NOT IF NO GOOD FRAME COMES FOR {} S", STARVED_MS / 1000); }
     let good = |r: &Radio| r.counts.frames.iter().map(|k| k[0]).fold(0u32, u32::wrapping_add);
     let mut last_good = (good(radio), mind::time::uptime_ms() as u64);
@@ -268,7 +266,7 @@ pub fn run(radio: &mut Radio) -> ! {
 }
 
 fn info(radio: &Radio, country: Option<Country>) -> wlanhw::Info {
-    wlanhw::Info { mac: mac64(&radio.mac), bands: bands(), channels: channel_list(country), supported: supported(), frame_max: FRAME_MAX as u16, channel: radio.channel() }
+    wlanhw::Info { mac: mac64(&radio.mac), bands: BANDS, channels: channel_list(country), supported: supported(), frame_max: FRAME_MAX as u16, channel: radio.channel() }
 }
 
 // The radio's own channels, whatever the limits (wlanhw.wit 2.0, 550-NET-0059).
@@ -331,7 +329,7 @@ fn busy(request: &mind::ipc::Received, scratch: &mut [u8; wlanhw::REQUEST_MAX]) 
     let busy = wlanhw::Error::Busy;
     let _ = match request {
         wlanhw::Request::Info => {
-            wlanhw::reply_info(call, Ok(&wlanhw::Info { mac: HOLD_MAC.load(Ordering::Relaxed), bands: bands(), channels: supported(), supported: supported(), frame_max: FRAME_MAX as u16, channel: 0 }))
+            wlanhw::reply_info(call, Ok(&wlanhw::Info { mac: HOLD_MAC.load(Ordering::Relaxed), bands: BANDS, channels: supported(), supported: supported(), frame_max: FRAME_MAX as u16, channel: 0 }))
         }
         wlanhw::Request::SetChannel { .. } => wlanhw::reply_set_channel(call, Err(busy)),
         wlanhw::Request::SetFilter { .. } => wlanhw::reply_set_filter(call, Err(busy)),

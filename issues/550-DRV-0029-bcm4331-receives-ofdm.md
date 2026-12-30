@@ -1,6 +1,6 @@
 # 550-DRV-0029 — `bcm_wifi` receives OFDM from weak access points, and tells the station so
 
-**Type:** driver · **Owner:** `DRV` · **Priority:** P1 · **Status:** open · **Blocked by:** — · **Main task:** [550](550-network-on-real-hardware.md), through [550-DRV-0006](550-DRV-0006-broadcom-wifi.md) · **Constitution:** MC-6.1, MC-12.1, MC-12.3
+**Type:** driver · **Owner:** `DRV` · **Priority:** P1 · **Status:** in progress (2026-12-31: 802.11g the default; a weaker access point is left) · **Blocked by:** — · **Main task:** [550](550-network-on-real-hardware.md), through [550-DRV-0006](550-DRV-0006-broadcom-wifi.md) · **Constitution:** MC-6.1, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -28,8 +28,8 @@ The 550-DRV-0028 runs, 2026-10-14:
 
 ## Acceptance criteria
 
-- **OFDM from weak senders.** On the MacBook Pro, OFDM acknowledgements and frames from access points at −45 dBm or weaker are received in most tries, at 6 to 54 Mbit/s.
-- **802.11g for the station.** `bcm_wifi` reports `BAND_2GHZ_OFDM`, and `wlan` joins a WPA2 network as an 802.11g station.
+- [ ] **OFDM from weak senders.** On the MacBook Pro, OFDM acknowledgements and frames from access points at −45 dBm or weaker are received in most tries, at 6 to 54 Mbit/s. (2026-12-30: every rate and length, but from an access point heard at −35 dBm.)
+- [ ] **802.11g for the station.** `bcm_wifi` reports `BAND_2GHZ_OFDM`, and `wlan` joins a WPA2 network as an 802.11g station.
 
 Evidence for this machine only (MC-12.1).
 
@@ -113,6 +113,24 @@ Evidence for this machine only (MC-12.1).
   - the receive gain changing within a frame.
 
   A count by duration in symbols rather than bytes would tell time from length. The 6 Mbit/s frames may be partly HT frames from other networks whose HT part was not decoded.
+
+- **2026-12-30, OFDM received at every rate and length, and 802.11g the default** (the MacBook Pro, release 202612130732, commit e1dca78729d1; `bcm_wifi` of that tree with 802.11g offered and the frames to this station counted apart, put in with `replace` over the cable; the access point on channel 8):
+
+  | Cores on | The external LNA | Frames to this station of more than 800 bytes, good / bad FCS | At 54 Mbit/s |
+  |---|---|---|---|
+  | all three, 6 runs | held off (550-DRV-0039) | 4,554 / 159 (97%) | 1,702 / 84 (95%) |
+  | 0 and 1, 2 runs | held off | 2,378 / 73 (97%) | 622 / 42 (94%) |
+  | 0 alone, 3 runs | held off | 3,589 / 150 (96%) | 821 / 77 (91%) |
+  | all three, 1 run | under the PHY's control, on | 324 / 0 | 74 / 0 |
+  | 0 and 1, 1 run | under the PHY's control, on | 271 / 3 | 15 / 1 |
+
+  - **Each run:** 300 or 1,000 pings of 1,400 bytes, one after another. All but a few in a thousand were answered; one data frame of about 11,000 sent was lost.
+  - **802.11g against 802.11b,** three rounds in turn, five downloads of 2 MB each: with 802.11g 15 of 15 ended within `fetch`'s 10 s, at 336 KiB/s in the median (218 to 903); with the release's 802.11b 10 of 15, at 209 KiB/s (193 to 272).
+  - **What it does not explain: why October's runs failed.** Neither core 2 nor the LNA is the cause by itself, since with both on OFDM came through now. The receive side of the driver has no other change since. [hwdocs/bcm4331.md](../hwdocs/bcm4331.md) has what is known and a guess to test: the noise of the SuperSpeed dock the machine ran from then.
+  - **What changed in the driver** (this branch):
+    - 802.11g is offered always;
+    - every core's front end stays on, as the PHY's set-up leaves it: core 2's off did no better, and the front end that hears best can differ with the sender;
+    - `data/wifi-ofdm.txt` only counts what is received now, and `cores-off=` in it still switches cores off for a test.
 
 ## Related
 

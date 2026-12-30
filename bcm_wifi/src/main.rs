@@ -66,8 +66,8 @@ const MICROCODE_MAX: usize = 64 * 1024;
 // The stages run as a test when this file exists (the maintainer's request), and the radio comes up for the station when
 // init gives bcm_wifi its service endpoint (550-DRV-0027); without either the core stays in reset.
 const STAGE2_FLAG: &str = "data/wifitest.txt";
-/// With this file, 802.11g is offered to the station (550-DRV-0037). `cores-off=<0 to 7>` in it switches off the front
-/// ends of the cores in that mask (core 0 is bit 0) instead of core 2's alone, for a test (550-DRV-0029).
+/// With this file, OFDM received is counted by rate and length, good and with a bad FCS (550-DRV-0029). `cores-off=<0 to 7>`
+/// in it switches off the front ends of the cores in that mask (core 0 is bit 0), for a test.
 const OFDM_FLAG: &str = "data/wifi-ofdm.txt";
 const CORES_OFF_WORD: &[u8] = b"cores-off=";
 // Each step is logged, then waited for longer than the journal's save period, so a hang leaves its step as the last line.
@@ -148,8 +148,8 @@ fn main(_info: &'static BootInfo) {
     if index == CORE_80211 {
         let test = mind::fs::File::open(STAGE2_FLAG).is_ok();
         let ofdm = mind::fs::File::open(OFDM_FLAG).ok();
-        serve::offer_ofdm(ofdm.is_some());
-        mind::println!("[BCM] 2.4 GHZ OFFERED TO THE STATION: {}", if ofdm.is_some() { "802.11G (data/wifi-ofdm.txt)" } else { "802.11B ONLY, CCK (data/wifi-ofdm.txt OFFERS 802.11G)" });
+        serve::count_ofdm(ofdm.is_some());
+        mind::println!("[BCM] 2.4 GHZ OFFERED TO THE STATION: 802.11G{}", if ofdm.is_some() { "; OFDM RECEIVED COUNTED (data/wifi-ofdm.txt)" } else { "" });
         if let Some(mask) = ofdm.and_then(|f| cores_off(&f)) { radio::set_cores_off_at_up(mask); }
         let serving = cap_info(SLOT_SERVICE).0 == CAP_KIND_ENDPOINT;
         if test { STEP_WAIT.store(STEP_MS, Ordering::Relaxed); }

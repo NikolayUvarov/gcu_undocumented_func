@@ -44,17 +44,14 @@ const STATUS_MS: usize = 100;
 // The cores a frame leaves through (PHY control bits 6 up, core 0 at bit 6): b43's cores 0 and 1, in SISO mode. Single
 // cores and CDD on three did no better on 2026-10-14.
 const TX_CORES: u16 = 0x00C0;
-// The cores whose front ends stay off: with core 2's on, OFDM frames from access points at -43 dBm were not received;
-// with it off they were, every one (2026-10-14, 550-DRV-0028). Its transmitter is not among TX_CORES.
-pub const CORES_OFF: u8 = 0b100;
 // The external LNA's control taken from the PHY and held off on every core, by the RF control override in PHY 0x84C,
 // 0x86C and 0x88C. Under the PHY's own control the receiver missed a fifth of an access point's beacons at -45 dBm and
 // lost 5% of data frames after 7 tries; held off, 5% and 2% (550-DRV-0039). Frames still go out under it. The PHY still
 // counts the LNA's gain in the levels it reports, so LNA_GAIN is added back to each (550-DRV-0045).
 pub const RF_CONTROL_HELD: u16 = 0x0400;
 const RF_CONTROL: [u16; 3] = [0x84C, 0x86C, 0x88C];
-// The cores the radio switches off when it comes up: CORES_OFF, or another set for a test (data/wifi-ofdm.txt, 550-DRV-0029).
-static CORES_OFF_AT_UP: AtomicU8 = AtomicU8::new(CORES_OFF);
+// The cores whose front ends the radio switches off when it comes up: none, or a set for a test (data/wifi-ofdm.txt).
+static CORES_OFF_AT_UP: AtomicU8 = AtomicU8::new(0);
 pub fn set_cores_off_at_up(mask: u8) { CORES_OFF_AT_UP.store(mask & 0b111, Ordering::Relaxed); }
 pub fn cores_off_at_up() -> u8 { CORES_OFF_AT_UP.load(Ordering::Relaxed) }
 
@@ -224,7 +221,7 @@ impl<'a> Radio<'a> {
         if r.set_channel(1).is_err() { mind::println!("[BCM] CHANNEL 1 NOT SET"); }
         let off = cores_off_at_up();
         match r.cores_off(off) {
-            Ok(()) if off == CORES_OFF => mind::println!("[BCM] CORE 2'S FRONT END OFF: WITH IT ON, OFDM IS RECEIVED ONLY FROM STRONG SENDERS"),
+            Ok(()) if off == 0 => {}
             Ok(()) => mind::println!("[BCM] FRONT ENDS OFF FOR A TEST: CORE 0 {}, CORE 1 {}, CORE 2 {}", onoff(off, 0), onoff(off, 1), onoff(off, 2)),
             Err(_) => mind::println!("[BCM] FRONT ENDS NOT SWITCHED OFF (CORES {:03b})", off),
         }
