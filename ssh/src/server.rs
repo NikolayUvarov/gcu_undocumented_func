@@ -1,10 +1,11 @@
 //! The server's side after the transport (112-NET-0071): public-key logins (RFC 4252) with ssh-ed25519 keys the owner
-//! lists, each with what it may do; one session channel at a time (RFC 4254) with a console (`shell` or `exec`) or the
-//! SFTP subsystem (version 3, draft-ietf-secsh-filexfer-02) over the owner's files. No passwords, no
+//! lists, each with what it may do; one session channel at a time (RFC 4254) with a console (`shell` or `exec`), the
+//! SFTP subsystem (version 3, draft-ietf-secsh-filexfer-02) or the old SCP protocol over the owner's files. No passwords, no
 //! keyboard-interactive, no port forwarding, no agent or X11. The I/O, the host key, the console and the files are the
 //! owner's (`Io`, `Keys`, `Owner`, `Files`), so `cargo test` runs it on the host against OpenSSH's client.
 use crate::line::{Editor, Step};
 use crate::login::{self, USERAUTH_REQUEST};
+use crate::scp::{self, Copy, Next};
 use crate::transport::{Transport, DISCONNECT};
 use crate::wire::{Reader, Writer};
 use crate::{Error, Io, Keys};
@@ -115,10 +116,10 @@ pub fn normal(path: &str) -> Option<String> {
     Some(out)
 }
 
-struct Channel { remote: u32, window: u64, packet: u32, received: u32, mode: Mode, input: Vec<u8>, editor: Editor }
+struct Channel { remote: u32, window: u64, packet: u32, received: u32, mode: Mode, input: Vec<u8>, editor: Editor, copy: Option<Copy> }
 
 #[derive(PartialEq)]
-enum Mode { Idle, Console, Sftp }
+enum Mode { Idle, Console, Sftp, Scp }
 
 struct Server<'o, I: Io> {
     t: Transport<I>,
@@ -240,7 +241,7 @@ impl<I: Io> Server<'_, I> {
                         self.send(&no.data)?;
                         continue;
                     }
-                    self.channel = Some(Channel { remote, window: window as u64, packet: packet.clamp(1024, PACKET), received: 0, mode: Mode::Idle, input: Vec::new(), editor: Editor::new() });
+                    self.channel = Some(Channel { remote, window: window as u64, packet: packet.clamp(1024, PACKET), received: 0, mode: Mode::Idle, input: Vec::new(), editor: Editor::new(), copy: None });
                     let mut yes = Writer::new(CHANNEL_OPEN_CONFIRMATION);
                     yes.u32(remote).u32(0).u32(WINDOW).u32(PACKET);
                     self.send(&yes.data)?;
@@ -264,8 +265,9 @@ impl<I: Io> Server<'_, I> {
                 self.data(&data)?;
             }
             CHANNEL_EXTENDED_DATA => { let _ = r.u32()?; let n = r.string()?.len(); self.took(n)?; }
-            CHANNEL_EOF => { if self.channel.as_ref().is_some_and(|c| c.mode != Mode::Idle) { self.end(0)?; } }
+            CHANNEL_EOF => { let status = self.copy_ended(); if self.channel.as_ref().is_some_and(|c| c.mode != Mode::Idle) { self.end(status)?; } }
             CHANNEL_CLOSE => {
+                self.copy_ended();
                 if let Some(c) = self.channel.take() { let mut close = Writer::new(CHANNEL_CLOSE); close.u32(c.remote); self.send(&close.data)?; }
                 self.dirs.clear();
             }
@@ -290,25 +292,33 @@ impl<I: Io> Server<'_, I> {
         let (kind, reply) = (r.string()?, r.bool()?);
         let Some(c) = self.channel.as_mut() else { return Err(Error::Protocol) };
         let idle = c.mode == Mode::Idle;
-        let mut line = None;
+        let (mut line, mut refused) = (None, None);
         let taken = match kind {
             // The terminal's columns: after its name in the first, first in the second.
             b"pty-req" if idle => { let columns = r.string().and_then(|_| r.u32()).unwrap_or(0); c.editor.terminal(columns); true }
             b"window-change" if c.editor.has_terminal() => { c.editor.terminal(r.u32()?); true }
             b"shell" if idle && self.rights.console => { c.mode = Mode::Console; true }
-            b"exec" if idle && self.rights.console => {
-                // One console line, as one typed could be.
+            b"exec" if idle && (self.rights.console || self.rights.files) => {
+                // One console line, as one typed could be; or the old SCP protocol's command, for the files' right.
                 line = core::str::from_utf8(r.string()?).ok().filter(|l| l.chars().count() <= LINE_MAX && !l.chars().any(char::is_control)).map(|l| l.trim().to_string());
-                if line.is_some() { c.mode = Mode::Console; }
+                match line.as_deref().filter(|_| self.rights.files).and_then(scp::asked) {
+                    Some(copy) => { c.mode = Mode::Scp; match copy { Ok(copy) => c.copy = Some(copy), Err(why) => refused = Some(why) } }
+                    None if self.rights.console && line.is_some() => c.mode = Mode::Console,
+                    None => line = None,
+                }
                 line.is_some()
             }
             b"subsystem" if idle && self.rights.files => { let name = r.string()?; if name == b"sftp" { c.mode = Mode::Sftp; true } else { false } }
             _ => false,
         };
-        let remote = c.remote;
+        let (remote, copies) = (c.remote, c.mode == Mode::Scp);
         if reply { let mut w = Writer::new(if taken { CHANNEL_SUCCESS } else { CHANNEL_FAILURE }); w.u32(remote); self.send(&w.data)?; }
         match kind {
             b"shell" if taken => self.prompt(Vec::new()),
+            b"exec" if taken && copies => {
+                if let Some(why) = refused { self.output_raw(&scp::error(why))?; return self.end(1); }
+                self.copy(|copy, files, _, out| copy.start(files, out))
+            }
             b"exec" if taken => {
                 self.run(&line.unwrap_or_default())?;
                 self.end(0)
@@ -339,8 +349,36 @@ impl<I: Io> Server<'_, I> {
                     self.output_raw(&framed)?;
                 }
             }
+            Mode::Scp => self.copy(|copy, files, wrote, out| copy.take(data, files, wrote, out)),
             Mode::Console => self.console(data),
         }
+    }
+
+    // A step of the old SCP protocol, and the file's bytes once the client awaits them.
+    fn copy(&mut self, step: impl FnOnce(&mut Copy, &mut dyn Files, &mut dyn FnMut(&str), &mut Vec<u8>) -> Next) -> Result<(), Error> {
+        let Some(mut copy) = self.channel.as_mut().and_then(|c| c.copy.take()) else { return Ok(()) };
+        let (mut out, mut wrote) = (Vec::new(), Vec::new());
+        let mut next = step(&mut copy, self.owner.files(), &mut |path| wrote.push(String::from(path)), &mut out);
+        for path in &wrote { self.owner.event(Event::Wrote { path }); }
+        let mut sent = self.output_raw(&out);
+        if let Next::Body = next {
+            while let Some(bytes) = copy.read(PACKET as usize, self.owner.files()) {
+                sent = sent.and_then(|()| self.output_raw(&bytes));
+                if sent.is_err() || self.channel.is_none() { break; }
+            }
+        }
+        // The connection or the channel gone: the file is closed.
+        if sent.is_err() || self.channel.is_none() { next = copy.end(self.owner.files()); }
+        sent?;
+        match next {
+            Next::Done(status) => self.end(status),
+            _ => { if let Some(c) = self.channel.as_mut() { c.copy = Some(copy); } Ok(()) }
+        }
+    }
+
+    // A copy the client leaves: its file closed, its exit status.
+    fn copy_ended(&mut self) -> u32 {
+        match self.channel.as_mut().and_then(|c| c.copy.take()).map(|mut copy| copy.end(self.owner.files())) { Some(Next::Done(status)) => status, _ => 0 }
     }
 
     // A console's keys: with a terminal, a line edited in it; without one, lines as they come.

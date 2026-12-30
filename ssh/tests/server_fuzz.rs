@@ -32,7 +32,7 @@ fn random(out: &mut [u8]) -> bool {
 
 const PIECES: &[&[u8]] = &[b"\0\0\0\0", b"\xff\xff\xff\xff", b"\0\0\0\x01", b"\0\0\x80\0", b"ssh-ed25519", b"publickey", b"none", b"password",
     b"session", b"pty-req", b"shell", b"exec", b"subsystem", b"sftp", b"ssh-connection", b"ssh-userauth", b"/", b"..", b"/../..", b"\r", b"\n",
-    b"\x03", b"\x04", b"\x7f", b"\x1b", b"\x1b[A", b"\x1b[1;5D", b"\x1b[3~", b"\x0c", b"\x15", "жё漢".as_bytes(), b"window-change", b"curve25519-sha256", b"kex-strict-c-v00@openssh.com", b"chacha20-poly1305@openssh.com"];
+    b"\x03", b"\x04", b"\x7f", b"\x1b", b"\x1b[A", b"\x1b[1;5D", b"\x1b[3~", b"\x0c", b"\x15", "жё漢".as_bytes(), b"window-change", b"scp -t d", b"scp -f b", b"C0644 3 b\nyes\0", b"T1 0 1 0\n", b"curve25519-sha256", b"kex-strict-c-v00@openssh.com", b"chacha20-poly1305@openssh.com"];
 
 fn mutate(rng: &mut Rng, input: &mut Vec<u8>, max: usize) {
     for _ in 0..1 + rng.below(4) {
@@ -329,6 +329,13 @@ fn script(session: &[u8; 32], key: &ed25519_dalek::SigningKey, what: usize) -> V
             string(&mut rename, b"c/./d");
             out.push(data(&sftp(18, &rename)));
         }
+        // The old SCP protocol, taking files and giving one (265-NET-0115).
+        3 | 4 => {
+            let mut command = Vec::new();
+            string(&mut command, if what == 3 { b"scp -p -t /d/../b" } else { b"scp -f b" });
+            out.push(request(b"exec", &command));
+            if what == 3 { out.push(data(b"T1 0 1 0\nC0644 5 b\nhel")); out.push(data(b"lo\0C0644 0 c\n\0")); } else { out.push(data(b"\0")); out.push(data(b"\0")); out.push(data(b"\0")); }
+        }
         _ => {
             let mut command = Vec::new();
             string(&mut command, b"echo one");
@@ -360,7 +367,7 @@ fn the_payloads_after_the_key_exchange() {
         let mut kex = t.start(&mut client_random).expect("KEXINIT");
         assert_eq!(t.exchange(&mut kex, Some(&pin), &mut client_random).expect("the key exchange with this crate's client"), Kexed::Done);
         let key = &keys[rng.below(keys.len())];
-        let mut payloads = script(&t.session_id, key, rng.below(4));
+        let mut payloads = script(&t.session_id, key, rng.below(6));
         // Each payload kept, mutated, dropped or followed by a random one; some runs keep the whole script.
         if i % 8 != 0 {
             let mut fuzzed = Vec::new();

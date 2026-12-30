@@ -29894,7 +29894,8 @@ def sshd_check(args, disk, cpu):
     is one log line, with the key's fingerprint as ssh-keygen prints it. 265-NET-0112: 8 MiB up and back whole with
     OpenSSH's RekeyLimit=1M, the keys exchanged again on the way. 265-NET-0113: a directory with a Cyrillic name made
     over SFTP is listed by `ls` typed in a console, its line edited with the arrows and brought back with the up arrow,
-    and the console takes the terminal's new size."""
+    and the console takes the terminal's new size. 265-NET-0115: the old SCP protocol (`scp -O`) copies up and down whole
+    and is refused `data/ssh/`."""
     if not (shutil.which("ssh") and shutil.which("scp") and shutil.which("sftp") and shutil.which("ssh-keygen")):
         print("SKIP: sshd needs OpenSSH's client on the host (ssh, scp, sftp, ssh-keygen)", flush=True)
         return
@@ -29936,8 +29937,8 @@ def sshd_check(args, disk, cpu):
                 auth = ["-o", "PreferredAuthentications=password", "-o", "PasswordAuthentication=yes", "-o", "NumberOfPasswordPrompts=1"] if password else ["-i", str(work / key), "-o", "BatchMode=yes"]
                 return subprocess.run(["ssh", *common, *auth, "-p", str(port), "mind@127.0.0.1", *command], capture_output=True, text=True, timeout=240, stdin=subprocess.DEVNULL)
 
-            def scp(*paths):
-                return subprocess.run(["scp", *common, "-s", "-i", str(work / "files"), "-o", "BatchMode=yes", "-P", str(port), *paths], capture_output=True, text=True, timeout=300)
+            def scp(*paths, protocol="-s"):
+                return subprocess.run(["scp", *common, protocol, "-i", str(work / "files"), "-o", "BatchMode=yes", "-P", str(port), *paths], capture_output=True, text=True, timeout=300)
 
             def sftp(batch):
                 (work / "batch").write_text(batch)
@@ -29957,7 +29958,15 @@ def sshd_check(args, disk, cpu):
                 assert out.returncode != 0 and not (work / "taken").exists(), (path, out)
             out = scp(str(upload), "mind@127.0.0.1:ssh/authorized_keys")
             assert out.returncode != 0, out
-            # The files' part made 7 connections from 10.0.2.2, QEMU's address for the host; sshd takes 10 a minute from one
+            # The old SCP protocol (265-NET-0115), which OpenSSH uses by default before 9.0.
+            back.unlink()
+            out = scp(str(upload), "mind@127.0.0.1:Документы/old.bin", protocol="-O")
+            assert out.returncode == 0, out
+            out = scp("mind@127.0.0.1:Документы/old.bin", str(back), protocol="-O")
+            assert out.returncode == 0 and hashlib.sha256(back.read_bytes()).digest() == hashlib.sha256(upload.read_bytes()).digest(), out
+            out = scp(str(upload), "mind@127.0.0.1:ssh/authorized_keys", protocol="-O")
+            assert out.returncode != 0 and "/ssh/authorized_keys: permission denied" in out.stderr, out
+            # The files' part made 10 connections from 10.0.2.2, QEMU's address for the host; sshd takes 10 a minute from one
             # address, so the next 5 wait for the minute to pass.
             time.sleep(61)
             # Refused: an unlisted key, a password, the console to the files' key.
@@ -29998,7 +30007,7 @@ def sshd_check(args, disk, cpu):
             log = vm.service_logs("sshd", "REFUSED")
             for line in (f"[SSHD] LOGIN AS mind FROM 10.0.2.2:", f"WITH {fingerprint} (files@host): THE FILES", "[SSHD] 10.0.2.2:", " WROTE data/upload.bin",
                          " REMOVED data/d/moved.bin", " WROTE data/big.bin", " REMOVED data/big.bin", "REFUSED: a key not listed", "(console@host): THE CONSOLE", "CONSOLE FROM 10.0.2.2:", ": PS",
-                         ": UPDATE", " WROTE data/Документы/Ёж.bin", ": LS", " BYTES WRITTEN"):
+                         ": UPDATE", " WROTE data/Документы/Ёж.bin", " WROTE data/Документы/old.bin", ": LS", " BYTES WRITTEN"):
                 require(log, line)
             shell_log = vm.command("dmesg -s shell", raw=True)
             require_all(shell_log, "FOR AN SSH SESSION THE SHELL RAN PS", "FOR AN SSH SESSION THE SHELL REFUSED UPDATE")
@@ -30019,7 +30028,8 @@ def sshd_check(args, disk, cpu):
           "a password and the files' key's console refused; the console key's `ps` run by the shell and `update` refused; "
           "each login with the key's fingerprint, each command, refusal and write logged; 8 MiB up and back whole with the "
           "keys exchanged again past each MiB (265-NET-0112); a directory with a Cyrillic name listed by a line typed, edited "
-          "and brought back in a console, and the terminal's new size taken (265-NET-0113)", flush=True)
+          "and brought back in a console, and the terminal's new size taken (265-NET-0113); scp -O up and down whole, "
+          "data/ssh/ refused (265-NET-0115)", flush=True)
 
 
 def sshd_console_check(command):

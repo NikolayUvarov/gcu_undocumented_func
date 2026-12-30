@@ -169,6 +169,7 @@ The service `ssh` logs in to other machines as the device, for programs (351-NET
 
   A line without a right (`console`, `files` or both), with another key type or an OpenSSH option is left out, and the log names its number and why. The user is `mind`: `ssh mind@<machine>`.
 - **Files:** SFTP version 3 over `data/`, names in UTF-8; `data/ssh/` is refused, so the files' right never reaches another key. `scp -s` or OpenSSH 9's `scp`, and `sftp`: read, write, list, make and remove directories, rename, remove.
+- **The old SCP protocol** (265-NET-0115), the default of OpenSSH before 9.0 (`scp -O` since 8.7): files up and down by the same paths, right, limits and log. Not directories: `-r` is refused with a message that names `scp -s`. Times and modes are read past, and a path's `*` is a character, not a pattern.
 - **The console:** the shell's commands, through the shell's client `init` lends badged `BADGE_SHELL_REMOTE`, on a remote session's rule (112-APP-0136): what the link's developer client runs at once (`ps`, `kill`, `logs`, `date set`, `ping`, …); refused are the policy's changes, `mode`, scripts, the screen's commands, programs, `update`, `passphrase`, `boot`, `tpm` and a line with `>` or `>>` (files are the `files` right's). Nothing it runs asks at the machine. `ssh mind@<machine> ps` lists the processes; the shell logs each line it ran or refused for an SSH session.
   - **The line is edited in the client's terminal** (265-NET-0113, the `ssh` crate's `line`), in UTF-8 and up to 1024 characters (the shell takes 240 bytes of it):
     - ←/→, Home, End, Del and Backspace; Ctrl or Alt with ←/→ by word;
@@ -178,7 +179,7 @@ The service `ssh` logs in to other machines as the device, for programs (351-NET
 - **Limits:** one session at a time; a login within 30 s; 10 min of silence; 10 connections a minute from one address; 1 GiB written and 8 open files a session.
 - **The log:** each login with its key's fingerprint and comment, each refusal and why, each console command's word, each file written or removed, each session's end. No session's data.
 - **Keys exchanged again** (265-NET-0112): whenever the client asks (OpenSSH does past 1 GiB with `chacha20-poly1305`, or at its `RekeyLimit`), and past 1 GiB either way or an hour. `keystore` signs each exchange, within its 60 a minute: a client that asks more often loses its session. The client's packets that come before it answers `sshd`'s own exchange wait, at most 4 MiB.
-- **Not provided:** passwords, keyboard-interactive, port forwarding, an agent, X11, the old SCP protocol (`scp -O`).
+- **Not provided:** passwords, keyboard-interactive, port forwarding, an agent, X11.
 
 ## JSON read by the parser service (`idl/parse.wit` 1.4)
 

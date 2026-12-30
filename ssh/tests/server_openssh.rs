@@ -172,6 +172,7 @@ fn start_with(tag: &str, limit: Option<u64>) -> Fixture {
     std::fs::create_dir_all(&files).unwrap();
     let both = keygen(&dir.join("both"));
     let only_files = keygen(&dir.join("files-only"));
+    let only_console = keygen(&dir.join("console-only"));
     let _ = keygen(&dir.join("stranger"));
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -183,7 +184,7 @@ fn start_with(tag: &str, limit: Option<u64>) -> Fixture {
         for stream in listener.incoming() {
             let Ok(stream) = stream else { continue };
             let ours = ed25519_dalek::SigningKey::from_bytes(&OUR_CLIENT).verifying_key().to_bytes();
-            let mut owner = TestOwner { keys: vec![(both, Rights { console: true, files: true }), (only_files, Rights { console: false, files: true }), (ours, Rights { console: true, files: true })],
+            let mut owner = TestOwner { keys: vec![(both, Rights { console: true, files: true }), (only_files, Rights { console: false, files: true }), (only_console, Rights { console: true, files: false }), (ours, Rights { console: true, files: true })],
                                         files: Dir { root: root.clone(), open: HashMap::new(), next: 0 }, log: thread_log.clone() };
             let _ = server::serve_with(Tcp(stream), &mut HostKey(ed25519_dalek::SigningKey::from_bytes(&seed)), &mut owner, random, |t| {
                 if let Some(limit) = limit { t.rekey_limit(limit); }
@@ -209,7 +210,11 @@ impl Fixture {
         child.stdin.take().unwrap().write_all(stdin).unwrap();
         child.wait_with_output().unwrap()
     }
-    // `-s`: SFTP, which scp uses by default only from OpenSSH 9.0; the old SCP protocol is 112's stage 2.
+    // The old SCP protocol, the default until OpenSSH 9.0 (265-NET-0115).
+    fn old_scp(&self, key: &str, more: &[&str], from: &str, to: &str) -> Output {
+        Command::new("scp").args(self.options(key)).args(more).args(["-O", "-P", &self.port.to_string(), from, to]).output().expect("scp")
+    }
+    // `-s`: SFTP, which scp uses by default only from OpenSSH 9.0; the old one is `old_scp`'s.
     fn scp(&self, key: &str, from: &str, to: &str) -> Output {
         Command::new("scp").args(self.options(key)).args(["-s", "-P", &self.port.to_string(), from, to]).output().expect("scp")
     }
@@ -365,6 +370,80 @@ fn files_with_scp_and_sftp() {
     assert_eq!(std::fs::read(f.files.join("Документы/Ёж.bin")).unwrap(), data);
     let log = f.log();
     assert!(log.contains("WROTE /blob.bin") && log.contains("WROTE /sub/b2.bin") && log.contains("REMOVED /sub/b3.bin") && log.contains("REMOVED /sub"), "{log}");
+    let _ = std::fs::remove_dir_all(&f.dir);
+}
+
+#[test]
+fn files_with_the_old_scp_protocol() {
+    let f = start("old-scp");
+    let (local, back) = (f.dir.join("blob.bin"), f.dir.join("back.bin"));
+    // More than the window the client gives, and a length of no bytes.
+    let data: Vec<u8> = (0..5_000_000u32).map(|i| (i * 31 % 251) as u8).collect();
+    std::fs::write(&local, &data).unwrap();
+    std::fs::create_dir(f.files.join("Документы")).unwrap();
+    let local_name = local.to_str().unwrap();
+    for (to, written) in [("mind@127.0.0.1:", "blob.bin"), ("mind@127.0.0.1:/other.bin", "other.bin"), ("mind@127.0.0.1:Документы", "Документы/blob.bin"), ("mind@127.0.0.1:'my file.bin'", "my file.bin"), ("mind@127.0.0.1:it\\'s\\ new", "it's new")] {
+        // With `-p` the times come first, and are read past.
+        let o = f.old_scp("files-only", &["-p"], local_name, to);
+        assert!(o.status.success(), "{to}: {}\n{}", text(&o), f.log());
+        assert!(std::fs::read(f.files.join(written)).unwrap() == data, "{written} written whole");
+        assert!(f.log().contains(&format!("WROTE /{written}")), "{}", f.log());
+    }
+    // OpenSSH's client compares the name with what it asked for, by a shell's backslashes alone.
+    for from in ["mind@127.0.0.1:/blob.bin", "mind@127.0.0.1:Документы/blob.bin", "mind@127.0.0.1:my\\ file.bin"] {
+        let _ = std::fs::remove_file(&back);
+        let o = f.old_scp("files-only", &[], from, back.to_str().unwrap());
+        assert!(o.status.success(), "{from}: {}\n{}", text(&o), f.log());
+        assert!(std::fs::read(&back).unwrap() == data, "{from} read back whole");
+    }
+    let empty = f.dir.join("empty");
+    std::fs::write(&empty, b"").unwrap();
+    assert!(f.old_scp("both", &[], empty.to_str().unwrap(), "mind@127.0.0.1:").status.success());
+    assert!(f.old_scp("both", &[], "mind@127.0.0.1:empty", back.to_str().unwrap()).status.success());
+    assert_eq!(std::fs::read(&back).unwrap(), b"");
+    // Two files at once go into a directory alone.
+    let two = |to: &str| Command::new("scp").args(f.options("files-only")).args(["-O", "-P", &f.port.to_string(), local_name, empty.to_str().unwrap(), to]).output().unwrap();
+    assert!(two("mind@127.0.0.1:Документы").status.success() && f.files.join("Документы/empty").exists());
+    let o = two("mind@127.0.0.1:blob.bin");
+    assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("/blob.bin: not a directory"), "{}", text(&o));
+    // Refused, each with its reason: a path above the root, a directory, a file that is not there, `-r` both ways.
+    std::fs::create_dir(f.dir.join("tree")).unwrap();
+    for (more, from, to, reason) in [(&[][..], local_name, "mind@127.0.0.1:../outside.bin", "a path outside the files"), (&[], "mind@127.0.0.1:/Документы", back.to_str().unwrap(), "not a regular file"),
+                                     (&[], "mind@127.0.0.1:none", back.to_str().unwrap(), "/none: no such file"), (&[], local_name, "mind@127.0.0.1:none/x.bin", "/none/x.bin: no such file"),
+                                     (&["-r"], f.dir.join("tree").to_str().unwrap(), "mind@127.0.0.1:", "SFTP alone"), (&["-r"], "mind@127.0.0.1:Документы", f.dir.to_str().unwrap(), "SFTP alone")] {
+        let o = f.old_scp("files-only", more, from, to);
+        assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains(reason), "{from} {to}: {}", text(&o));
+    }
+    assert!(!f.dir.join("outside.bin").exists() && !f.files.join("tree").exists());
+    let _ = std::fs::remove_dir_all(&f.dir);
+}
+
+#[test]
+fn the_old_protocols_lines_are_checked() {
+    // What OpenSSH's `scp` would not send, over its `ssh`: a name that is a way elsewhere, a line without end, a file cut
+    // short; and a key without the files' right.
+    let f = start("old-scp-lines");
+    std::fs::create_dir(f.files.join("d")).unwrap();
+    let send = |key: &str, command: &str, bytes: &[u8]| f.ssh(key, &["mind@127.0.0.1", command], bytes);
+    for name in ["../up", "..", ".", "a/b", ""] {
+        let o = send("files-only", "scp -t d", format!("C0644 1 {name}\nx\0").as_bytes());
+        assert!(o.status.code() == Some(1) && String::from_utf8_lossy(&o.stdout).contains("not a file's name"), "{name:?}: {}", text(&o));
+    }
+    for line in ["C0644 -1 a\n", "C0644 99999999999999999999999 a\n", "C 1 a\n", "Cxx 1 a\n", "\n", "hello\n"] {
+        let o = send("files-only", "scp -t d", line.as_bytes());
+        assert!(o.status.code() == Some(1) && String::from_utf8_lossy(&o.stdout).contains("not a file's line"), "{line:?}: {}", text(&o));
+    }
+    let o = send("files-only", "scp -t d", &[b'C'; 5000]);
+    assert!(o.status.code() == Some(1) && String::from_utf8_lossy(&o.stdout).contains("a line too long"), "{}", text(&o));
+    assert_eq!(std::fs::read_dir(f.files.join("d")).unwrap().count(), 0, "nothing written");
+    let o = send("files-only", "scp -t d", b"C0644 10 short\n12345");
+    assert_eq!(o.status.code(), Some(1), "{}", text(&o));
+    let o = send("files-only", "scp -t d", b"T1 0 1 0\nC0644 2 a\nok\0C0644 3 b\nyes\0");
+    assert!(o.status.success() && o.stdout == [0; 6], "{}", text(&o));
+    assert!(std::fs::read(f.files.join("d/a")).unwrap() == b"ok" && std::fs::read(f.files.join("d/b")).unwrap() == b"yes");
+    // Without the files' right the command is a console's line, which knows no `scp`; without the console's, no line is run.
+    assert!(String::from_utf8_lossy(&send("console-only", "scp -t d", b"C0644 1 c\nx\0").stdout).contains("UNKNOWN COMMAND"));
+    assert!(!send("files-only", "scp d", b"").status.success() && !f.files.join("d/c").exists());
     let _ = std::fs::remove_dir_all(&f.dir);
 }
 
