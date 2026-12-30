@@ -219,7 +219,7 @@ impl Lease {
 
 /// What the daemon knows of a machine on the cable: its name in the API, its address, and whether it answers.
 #[derive(Default)]
-pub struct Link { pub agent: String, pub address: u8, pub port: String, pub online: bool, pub name: String, pub last_seen: u64, pub error: String }
+pub struct Link { pub agent: String, pub address: u8, pub port: String, pub online: bool, pub name: String, pub last_seen: u64, pub error: String, pub busy: bool }
 
 /// `changes` counts the changes, so that the page's feeds see one without taking the lock. `links` are the machines
 /// on the cable, one for each address the daemon serves; `leases` at most one for each, kept in reservation.json (the
@@ -228,6 +228,9 @@ pub struct Link { pub agent: String, pub address: u8, pub port: String, pub onli
 /// the machines that do not answer get no hello now, `typed` or `printing` (800-LNK-0043).
 pub struct State { pub ops: Vec<Op>, next: u64, file: PathBuf, pub links: Vec<Link>, dirty: bool, pub changes: Arc<AtomicU64>, pub leases: Vec<Lease>,
                    pub consoles: Vec<crate::console::Console>, pub hello_held: Option<&'static str> }
+
+/// Why a machine that is online answers nothing for now (000-LNK-0066).
+const BUSY: &str = "its shell runs a line, and it answers nothing until the line ends";
 
 /// The console of the bytes outside frames on a cable of several machines.
 pub const LINE: &str = "line";
@@ -403,7 +406,7 @@ impl State {
         self.links.iter().map(|l| obj(vec![
             ("agent_id", s(&l.agent)), ("address", Value::Num(l.address as f64)), ("port", s(&l.port)), ("online", Value::Bool(l.online)), ("mode", s(self.mode())),
             ("hello_held", if l.online { Value::Null } else { self.hello_held.map_or(Value::Null, s) }),
-            ("name", s(&l.name)), ("last_seen", Value::Num(l.last_seen as f64)), ("error", s(&l.error)), ("parallel_limit", Value::Num(1.0)),
+            ("name", s(&l.name)), ("last_seen", Value::Num(l.last_seen as f64)), ("error", s(&l.error)), ("busy", if l.busy { s(BUSY) } else { Value::Null }), ("parallel_limit", Value::Num(1.0)),
             ("queued", Value::Num(self.queued(&l.agent) as f64)), ("running", Value::Num(self.running(&l.agent) as f64)),
             ("reservation", self.lease_at(&l.agent, now).map_or(Value::Null, |lease| lease.json(now))),
         ])).collect()

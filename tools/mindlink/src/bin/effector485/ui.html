@@ -218,7 +218,7 @@ function showLinks() {
     p.className = "pill machine" + (l.agent_id === agent ? " sel" : "");
     const dot = document.createElement("span"); dot.className = "dot " + (l.online ? "on" : "off");
     const who = several ? `${l.agent_id} ` : "";
-    p.append(dot, `${who}${l.port}: ${l.online ? l.name : "offline" + (l.error ? " — " + l.error : "")}`);
+    p.append(dot, `${who}${l.port}: ${l.online ? l.name + (l.busy ? " — busy: " + l.busy : "") : "offline" + (l.error ? " — " + l.error : "")}`);
     p.title = several ? `${l.agent_id}, address ${l.address}: queued ${l.queued}, running ${l.running}` : "the cable's other end";
     if (several) p.onclick = () => { agent = l.agent_id; try { sessionStorage.setItem("effector485-agent", agent); } catch (e) {} showLinks(); render(); };
     box.append(p);
