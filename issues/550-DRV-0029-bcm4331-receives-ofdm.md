@@ -29,7 +29,7 @@ The 550-DRV-0028 runs, 2026-10-14:
 ## Acceptance criteria
 
 - [ ] **OFDM from weak senders.** On the MacBook Pro, OFDM acknowledgements and frames from access points at −45 dBm or weaker are received in most tries, at 6 to 54 Mbit/s. (2026-12-30: every rate and length, but from an access point heard at −35 dBm.)
-- [ ] **802.11g for the station.** `bcm_wifi` reports `BAND_2GHZ_OFDM`, and `wlan` joins a WPA2 network as an 802.11g station.
+- [x] **802.11g for the station.** `bcm_wifi` reports `BAND_2GHZ_OFDM`, and `wlan` joins a WPA2 network as an 802.11g station. (The MacBook Pro, 2026-12-30.)
 
 Evidence for this machine only (MC-12.1).
 
@@ -131,6 +131,11 @@ Evidence for this machine only (MC-12.1).
     - 802.11g is offered always;
     - every core's front end stays on, as the PHY's set-up leaves it: core 2's off did no better, and the front end that hears best can differ with the sender;
     - `data/wifi-ofdm.txt` only counts what is received now, and `cores-off=` in it still switches cores off for a test.
+
+- **2026-12-30, 21:38 UTC, a release with 802.11g as the default** (a bench release of `main` with this branch, slot B of the MacBook Pro): after the restart the station joined its WPA2 network by itself as 802.11G, at 24 Mbit/s for a start.
+  - 300 pings of 1,400 bytes, twice: none lost, 10.7 and 12.0 ms in the mean.
+  - Ten downloads of 2 MB in two sets of five: all ended, at 238 to 901 KiB/s, 436 in the median.
+  - The Effector server's agent on the machine came back and stayed online over this link.
 
 ## Related
 
