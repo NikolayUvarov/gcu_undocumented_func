@@ -49,6 +49,9 @@ pub const DAC_RELEASE: (u8, u8) = (0x4D, 0x00);
 /// How long after the ports open the state is read, and what is written if it is not on by then.
 pub const STATE_MS: u32 = 15;
 pub const AGAIN: [(u8, u8); 6] = [(0x69, 0x23), (0x61, 0xF9), (0x64, 0x8F), (0x10, 0xE4), (0x00, 0x01), (0x03, 0xC3)];
+/// The analogue part's control, and its bit that the codec sets by itself once it runs: D9 written read F9 on the board.
+const ANALOGUE: u8 = 0x61;
+pub const ANALOGUE_OWN: u8 = 1 << 5;
 /// Registers that read as the codec's state, not as what was written.
 pub const STATUS: [u8; 4] = [0x10, 0x60, STATE, 0xF3];
 
@@ -103,7 +106,8 @@ pub fn start<B: Bus>(bus: &mut B) -> Result<bool, Fault<B::Error>> {
     for (register, value) in held.iter().enumerate().filter_map(|(r, v)| v.map(|v| (r as u8, v))) {
         if STATUS.contains(&register) { continue; }
         let read = bus.read(register).map_err(Fault::Bus)?;
-        if read != value { return Err(Fault::Register(register, value, read)); }
+        let own = if register == ANALOGUE { ANALOGUE_OWN } else { 0 };
+        if (read ^ value) & !own != 0 { return Err(Fault::Register(register, value, read)); }
     }
     Ok(again)
 }

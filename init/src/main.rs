@@ -1066,6 +1066,35 @@ impl Init {
         Ok((bldo5, cldo1))
     }
 
+    // The A733 codec's supply, BLDO4, on once a boot (205-KRN-0399): the switches and its voltage read, the one value written,
+    // read back. The firmware leaves it off, and the codec then does not acknowledge.
+    fn codec_rail(&mut self) -> Result<()> {
+        if !self.running(service_index("sunxi_i2c#1")) { mind::println!("[INIT] A733 CODEC'S RAIL: NO S_TWI0 SERVICE"); return Err(Error::NotFound); }
+        let keeper = self.keeper("sunxi_i2c#1")?;
+        let client = ipc::mint_badged(keeper, CLIENT, sunxi_i2c_clients::BADGE_ES8389_RAIL)?;
+        let ask = |write: &[u8], back: &mut [u8]| match mind::idl::i2c::transfer(Endpoint(client), a733_rails::AXP8191, write, back.len() as u8, back) {
+            Ok(Ok(n)) if n as usize == back.len() => Ok(()),
+            other => { mind::println!("[INIT] A733 CODEC'S RAIL: AXP8191 {:02X?} FAILED ({:?})", write, other.map(|r| r.map(|_| ()))); Err(Error::NotFound) }
+        };
+        let done = (|| {
+            let [switches, voltage] = a733_rails::CODEC_REGISTERS;
+            let (mut was, mut level, mut now) = ([0u8; 1], [0u8; 1], [0u8; 1]);
+            ask(&[switches], &mut was)?; ask(&[voltage], &mut level)?;
+            match a733_rails::codec_rail(was[0], level[0]) {
+                a733_rails::CodecRail::On => return Ok(()),
+                a733_rails::CodecRail::Refused => { mind::println!("[INIT] A733 CODEC'S RAIL LEFT ALONE: AXP8191 SWITCHES {:#04X}, BLDO4 {:#04X} ARE NOT AS KNOWN", was[0], level[0]); return Err(Error::NotFound); }
+                a733_rails::CodecRail::SwitchOn => ask(&sunxi_i2c_clients::ES8389_RAIL_ON, &mut [])?,
+            }
+            ask(&[switches], &mut now)?;
+            mind::println!("[INIT] A733 CODEC'S RAIL: AXP8191 SWITCHES {:#04X} -> {:#04X}, BLDO4 1.8 V", was[0], now[0]);
+            if now[0] != a733_rails::SWITCHES_CODEC { return Err(Error::NotFound); }
+            mind::time::sleep(a733_rails::CODEC_RAIL_MS);
+            Ok(())
+        })();
+        let _ = ipc::drop_cap(client);
+        done
+    }
+
     // SDC1 and the radio's enable as Linux leaves them (205-DRV-0141): each masked write read back, PM1 low then high.
     fn sdio_open(&self, b: &a733_sdio::Binding) -> Result<()> {
         let before = [node_update(b.ccu, a733_sdio::CLOCK, 0, 0)?, node_update(b.ccu, a733_sdio::GATE, 0, 0)?,
@@ -2153,10 +2182,11 @@ impl Init {
                     let _ = core::fmt::Write::write_fmt(&mut args, format_args!("{} reg={:#x}", core::str::from_utf8(sunxi_codec_setup::CODEC).unwrap_or(""), base));
                 }
                 // The A733's ES8389 behind I2S4 (205-KRN-0399, for 205-DRV-0156): the codec's bus first, which starts before
-                // this; then the audio PLL, clocks and pins, each masked write read back, I2S4's page, the DMA engine's and a
+                // this; its supply; then the audio PLL, clocks and pins, each masked write read back, I2S4's page, the DMA engine's and a
                 // region; it polls, no line. Whatever is missing costs the codec alone: the gateway still serves a USB device.
                 else if let Some(b) = self.nodes.a733_audio {
                     if !self.running(service_index("sunxi_i2c#2")) { mind::println!("[INIT] audio_gw: NO SERVICE ON THE CODEC'S I2C BUS: NO CODEC"); }
+                    else if self.codec_rail().is_err() { mind::println!("[INIT] audio_gw: THE CODEC HAS NO SUPPLY: NO CODEC"); }
                     else if let Err(why) = b.open(node_update, || { mind::time::sleep(1); }) { mind::println!("[INIT] audio_gw: THE A733'S AUDIO CLOCKS AND PINS NOT OPENED ({:X?}): NO CODEC", why); }
                     else {
                         grants.add(SLOT_DEV0, minted.mint(PLATFORM_MMIO, b.i2s, 0)?, 0);

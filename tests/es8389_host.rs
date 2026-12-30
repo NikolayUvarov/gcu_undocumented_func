@@ -39,7 +39,7 @@ impl Bus for Model {
     fn read(&mut self, r: u8) -> Result<u8, Self::Error> {
         self.reads.push(r);
         // The bits that show the codec's own state, as the board reads them.
-        Ok(match r { 0xF1 => if self.starts == 0 { 0x2D } else { 0x07 }, 0x10 | 0x60 | 0xF3 => 0x5A, _ => self.at(r) })
+        Ok(match r { 0xF1 => if self.starts == 0 { 0x2D } else { 0x07 }, 0x10 | 0x60 | 0xF3 => 0x5A, 0x61 => self.at(r) | ANALOGUE_OWN, _ => self.at(r) })
     }
     fn write(&mut self, r: u8, v: u8) -> Result<(), Self::Error> {
         if self.lost_after == Some(self.log.len()) { return Err("no acknowledge"); }
@@ -56,7 +56,7 @@ impl Bus for Model {
 
 #[test]
 fn it_ends_with_the_registers_linux_played_with() {
-    // The board's codec needs its second start (0x61 reads F9 there); a first one that takes leaves D9.
+    // What was last written: D9 by the first start, F9 by the second. The codec reads F9 after either.
     for (starts, again, analogue) in [(2, true, 0xF9), (1, false, 0xD9)] {
         let mut m = Model { starts, ..Model::new() };
         assert_eq!(start(&mut m), Ok(again));

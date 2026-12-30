@@ -141,7 +141,7 @@ impl<R: Regs> Controller<R> {
 impl<R: Regs> Engine for Controller<R> {
     fn transfer(&mut self, address: u8, write: &[u8], read: &mut [u8]) -> Result<(), Fault> {
         let allowed = (address == clients::HYM8563 && clients::snapshot(write, read.len()))
-            || (address == clients::AXP8191 && clients::rails(write, read.len()))
+            || (address == clients::AXP8191 && (clients::rails(write, read.len()) || clients::codec_rail(write, read.len())))
             || (address == clients::ES8389 && clients::codec(write, read.len()));
         if !allowed { return Err(Fault::Bus(0)); }
         let done = match *write {

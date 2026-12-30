@@ -52,7 +52,7 @@ fn main(_info: &'static BootInfo) {
     // The A733's buses, and what each serves.
     let a733_bus = match base {
         sunxi_i2c_clients::A733_R_TWI2 => Some("R_TWI2, RTC SNAPSHOTS ONLY"),
-        sunxi_i2c_clients::A733_S_TWI0 => Some("S_TWI0, AXP8191 RAIL READS ONLY"),
+        sunxi_i2c_clients::A733_S_TWI0 => Some("S_TWI0, THE AXP8191'S RAIL READS AND THE CODEC'S RAIL ON ONLY"),
         sunxi_i2c_clients::A733_TWI7 => Some("TWI7, THE ES8389'S REGISTERS ONLY"),
         _ => None,
     };

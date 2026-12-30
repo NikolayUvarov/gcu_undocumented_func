@@ -64,11 +64,23 @@ const CODEC: Grant = Grant { bus: A733_TWI7, first: ES8389, last: ES8389, access
 /// One register and one byte back, or one register and its new byte.
 pub fn codec(write: &[u8], read: usize) -> bool { matches!((write.len(), read), (1, 1) | (2, 0)) }
 
+// The codec's rail on the AXP8191, for init alone (205-KRN-0399): the switches and BLDO4's voltage read, and one write, the
+// switches as Linux runs the board (0xBE, BLDO4 on with the rails that were on). No other value, so no rail goes off by it.
+pub const BADGE_ES8389_RAIL: u16 = 6;
+pub const ES8389_RAIL_REGISTERS: [u8; 2] = [0x21, 0x2D];
+pub const ES8389_RAIL_ON: [u8; 2] = [0x21, 0xBE];
+const CODEC_RAIL: Grant = Grant { bus: A733_S_TWI0, first: AXP8191, last: AXP8191, access: Access::ReadWrite };
+
+pub fn codec_rail(write: &[u8], read: usize) -> bool {
+    match read { 0 => write == ES8389_RAIL_ON, 1 => write.len() == 1 && ES8389_RAIL_REGISTERS.contains(&write[0]), _ => false }
+}
+
 const AXP: Grant = Grant { bus: H616_R_I2C, first: AXP313A, last: AXP313A, access: Access::Read };
 
 /// The grant of `badge`; none for any badge not listed here, 0 among them.
 pub fn grant(badge: u16) -> Option<Grant> {
-    match badge { BADGE_AXP313A => Some(AXP), BADGE_HYM8563 => Some(RTC), BADGE_AXP8191 => Some(RAILS), BADGE_GY521 => Some(GY521), BADGE_ES8389 => Some(CODEC), _ => None }
+    match badge { BADGE_AXP313A => Some(AXP), BADGE_HYM8563 => Some(RTC), BADGE_AXP8191 => Some(RAILS), BADGE_GY521 => Some(GY521), BADGE_ES8389 => Some(CODEC),
+        BADGE_ES8389_RAIL => Some(CODEC_RAIL), _ => None }
 }
 
 /// Whether an access allows `write` bytes then `read` bytes.

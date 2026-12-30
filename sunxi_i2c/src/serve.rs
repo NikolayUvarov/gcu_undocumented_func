@@ -37,6 +37,7 @@ pub fn transfer<E: Engine>(engine: &mut E, bus: u64, badge: u16, address: u8, wr
     if badge == clients::BADGE_AXP8191 && !clients::rails(write, read) { return Err(Error::Denied); }
     if badge == clients::BADGE_GY521 && !clients::gy521(write, read) { return Err(Error::Denied); }
     if badge == clients::BADGE_ES8389 && !clients::codec(write, read) { return Err(Error::Denied); }
+    if badge == clients::BADGE_ES8389_RAIL && !clients::codec_rail(write, read) { return Err(Error::Denied); }
     engine.transfer(address, write, &mut out[..read])?;
     Ok(read)
 }
