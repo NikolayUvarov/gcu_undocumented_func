@@ -371,6 +371,7 @@ fn video_gateway_1_1(request: &ipc::Received) {
         }
         Ok((Request::Opened, call)) => video::reply_opened(call, Ok(&video::Opened { camera: 0, index: 1, mode: video_mode(320, 240, 30), scaled: false })),
         Ok((Request::Read { .. }, _)) => unreachable!("no read is asked"),
+        Ok((Request::Follow { .. }, _)) => unreachable!("no follow is asked"),
         Err(reason) => wire::reject(reason),
     };
 }
@@ -394,7 +395,7 @@ fn a_video_1_0_program_works_with_a_1_1_gateway() {
     assert_eq!(old::open(endpoint, 0, 640, 480, 30), Ok(Err(old::Error::Busy)));
     assert_eq!(old::frame(endpoint).unwrap().unwrap().sequence, 7);
     assert_eq!(old::close(endpoint), Ok(Ok(())));
-    assert_eq!((old::VERSION, idl::video::VERSION), ((1, 0, 0), (1, 2, 0)), "the same major version: the same wire for 1.0's calls (1.2, 158-DRV-0084, adds none)");
+    assert_eq!((old::VERSION, idl::video::VERSION), ((1, 0, 0), (1, 3, 0)), "the same major version: the same wire for 1.0's calls (1.3, 205-DRV-0166, adds `follow`)");
 }
 
 #[test]
