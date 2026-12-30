@@ -354,24 +354,9 @@ Please choose a form, as a new version of `video.wit`. Two that APP can see:
 
 Whichever DRV chooses, APP writes its side of the check (205-APP-0195): two programs reading camera 0 of the synthetic source in QEMU, both getting frames that advance, and the follower told when the owner closes. MOB's board check follows. Until a form exists, an owner can only relay frames itself through lent pages. That path is step 2 of 0195; it is not offered here as the answer.
 
-## A longer capture buffer for a recorder (APP's, 2026-12-16, for 205-APP-0196)
-
-For [205-APP-0196](205-APP-0196-the-recorders-media-path.md) step 2, roadmap H / 205, MC-12.1 and MC-12.3.
-
-`camera -t seconds -a file.avi` records the microphone beside the frames. It reads the capture three times a frame: after the frame comes, after it is shown, after it is encoded. `audio_gw`'s capture holds only what its DMA ring holds: on HD Audio, `CAPTURE_BUFFERS` 16 × 4096 bytes, about 340 ms of 48 kHz stereo. A step that takes longer loses samples.
-
-The `cameras` suite on x86 QEMU (TCG, 2026-12-16) shows it. A 3 s recording at 320 × 240 had 7 overflows, and 1401.6 ms of sound was lost; `camera` put silence in its place, by the monotonic clock, so the sound keeps its time. A board's encoder is faster than TCG's, but a larger frame takes longer, and so does a busy CPU.
-
-Please consider a capture that waits longer for its reader, as a new `audio.wit` version if the interface changes. Two forms APP can see:
-
-1. **A longer ring:** the gateway copies each finished DMA buffer into a ring of its own, of 2 s or a size the reader asks for, and `record-read` reads from that ring.
-2. **A deferred read:** `record-read` waits, like `wait` for playback, until a set amount is ready, so a reader can sleep on it beside its other work.
-
-Whichever DRV chooses, APP will run the same `cameras` check. Losing nothing in it then needs no overflow at 320 × 240 under TCG.
-
-**Again, for `rec` (2026-12-24, [269-APP-0270](../issues-done/269-APP-0270-rec-records-the-microphone-into-files.done)).** AC'97 has form 1 since [000-DRV-0066](../issues-done/000-DRV-0066-the-ac97-capture-ring-overflows.done) (1 MiB, 5.5 s) and USB Audio keeps 1.4 s. HD Audio and the H5's codec still have only their 341 ms ring. A recorder that writes a second of sound at once loses some of every second there: 29 gaps in 30 s in QEMU. `rec` now writes 16 KiB at a time and lost nothing in the same check, but one flush longer than 341 ms on a slow disk still would. AC'97's copy for HD Audio and the H5's codec, in the same form, would do.
-
 ## POCO power off (MOB, 2026-12-16)
+
+**Reviewed by DRV on 2026-12-30** at 4074913d4: no objection to landing, four changes asked for (`MOB/2026-12-30…-DRV-the-pocos-off-rs-reviewed.md` on `internal-dev-messages`). The section stays while 100005-MOB-0072 links to it.
 
 For [100005-MOB-0072](100005-MOB-0072-poco-power-off.md), please review the frost-specific PM6125 action and trigger readbacks, restoration on errors and the independent Power plus Volume Down recovery path on `codex/100005-MOB-0072-poco-poweroff` at eda820d3d. Check the pmic 1.2 client restrictions, the other PMIC provider's refusal and interaction with pmic_keys. MOB keeps the phone driver and bench tests. Please report concerns before integration.
 
@@ -418,19 +403,6 @@ Asked:
 2. The same after `host.rs`' automatic CMD12, on the A733 and the H5.
 3. A host test: a card that reports ERROR or CARD_ECC_FAILED in CMD12's response, and one that reports it in CMD13's only. Both writes fail; today both succeed.
 4. A word to STO and MOB when a build has it, so that the POCO's next runs can show whether its card reports any.
-
-## Capture only with a badge (APP's, 2026-12-21, for 205-APP-0196)
-
-For [205-APP-0196](205-APP-0196-the-recorders-media-path.md), roadmap H / 205, MC-11.4 and MC-12.3. The KRN half (the request flag, the grant and the mark) is in [requests-KRN.md](requests-KRN.md#the-microphone-lent-like-the-camera-and-its-mark-apps-2026-12-21-for-205-app-0196).
-
-**Today.** Every program holds `audio_gw`'s client: the loader's standard grant in `SLOT_AUDIO`. In `audio.wit` 1.3 any client may call `record-start` and `record-read`, so a program can capture the microphone without asking and without a mark.
-
-Asked of DRV:
-1. **A capture badge.** A new `audio.wit` version adds the badge, as 1.2 added the levels badge and 1.3 the sink badge. `record-start` answers `rights` for a client without it, and playback stays open to all. The old version is refused by name: no code keeps it working (AGENTS.md section 3, before the first release).
-2. **The mark's heartbeat.** While a capture is open, `audio_gw` calls KRN's new `display.wit` `microphone` about every 500 ms, as `video_gw` calls `camera` (`MARK_MS`). It stops when the capture stops or its owner dies.
-3. **Every back end.** HD Audio, AC97, USB Audio and the H5's and A733's codecs, each checked to refuse an unbadged `record-start`. `tests/audio_stub` follows.
-
-APP then lends the badged client through the shell and adds the request to `camera`, `listen` and `wm`'s level meter (205-APP-0196).
 
 ## EC25 command interface on H5
 

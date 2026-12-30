@@ -11,6 +11,8 @@
 //!        audiostub capture SECONDS
 use mind::abi::*;
 
+mind::request!(0, more: more::MICROPHONE); // the capture (205-KRN-0429)
+
 const RATE: usize = 48_000;
 const USAGE: &str = "usage: audiostub duplex SECONDS [HZ] | capture SECONDS";
 const CHUNK_FRAMES: usize = 480; // 10 ms of stereo a turn

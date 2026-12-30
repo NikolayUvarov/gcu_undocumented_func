@@ -9536,6 +9536,48 @@ def modes_lifecycle_check(args):
           "reboots keep the development mode, and a safe start with the maintenance mode on starts both", flush=True)
 
 
+MICROPHONE_MARK = bytes((0xF0, 0x80, 0x20))
+
+
+def microphone_mark_check(vm):
+    """205-KRN-0429: tests/gateway_stub in audio_gw's place too. The compositor's client that init gives audio_gw lights the
+    microphone mark for 8 s, leaves it for 5 s, and so on, and is refused the screen's copy, its size and the other
+    marks. While the viewer in front draws page after page over the whole screen, the mark stays while it is lit, on
+    the framebuffer (QEMU's screendump), and is gone while it is not."""
+    log = vm.service_logs("audio_gw", "[MICROPHONE-STUB] MARK LIT")
+    require(log, "[MICROPHONE-STUB] CAPTURE REFUSED, CAMERA REFUSED, REMOTE REFUSED, MODE REFUSED")
+    require(log, "[MICROPHONE-STUB] MARK LIT 16 OF 16")
+    vm.send("view docs/notes.txt\n")
+    vm.expect("[VIEW] TOP 0x0")
+    lit, unlit, turns, last, deadline = set(), set(), 0, None, time.monotonic() + 120
+    down = True
+    while (len(lit) < 3 or len(unlit) < 3 or turns < 2) and time.monotonic() < deadline:
+        vm.send_bytes(b"\x1b[6~" if down else b"\x1b[5~")
+        down = not down
+        time.sleep(.3)
+        _, size, _, screen = vm.screenshot().split(b"\n", 3)
+        vm.serial(enter=False)
+        width = int(size.split()[0])
+        at = lambda dx, dy: screen[((18 + dy) * width + width - 120 + dx) * 3:][:3]
+        # The capsule, its cradle, the stand and the foot; the gap between capsule and cradle is the program's.
+        shape = [at(*p) == MICROPHONE_MARK for p in ((0, 0), (0, -6), (4, 0), (-4, 0), (0, 5), (3, 6))]
+        assert at(3, 0) != MICROPHONE_MARK and all(shape) in (True, any(shape)), (shape, at(3, 0))
+        page = hash(screen[width * 3 * 32:])
+        (lit if all(shape) else unlit).add(page)
+        turns += last is not None and last != all(shape)
+        last = all(shape)
+    vm.send_bytes(b"\x1b")
+    vm.expect("EXITED. SHELL RESUMED.")
+    time.sleep(.2); vm.collect(); vm.output = ""
+    # Pages of the viewer that differ from each other, so the program drew under the mark while it was lit.
+    assert len(lit) >= 2 and len(unlit) >= 2 and turns >= 2, (len(lit), len(unlit), turns, vm.service_logs("compositor")[-1500:])
+    marks = vm.command("dmesg -s compositor", raw=True)
+    for line in (r"\[COMPOSITOR\] MICROPHONE MARK ON: PID \d+", r"\[COMPOSITOR\] MICROPHONE MARK OFF",
+                 r"\[COMPOSITOR\] REFUSED: PID \d+ \(BADGE 6\) MAY ONLY LIGHT ITS OWN MARK \(MC-3\.1\)",
+                 r"\[COMPOSITOR\] REFUSED: PID \d+ \(BADGE 2\) HAS NO MICROPHONE MARK \(MC-3\.1\)"):
+        assert re.search(line, marks), (line, marks[-2500:])
+
+
 def gateway_stub_check(args):
     """750-KRN-0121, 0120: tests/gateway_stub in effector_gw's place, in the development mode, under GATEWAY_POLICY. init's
     client badged BADGE_NAMED restarts sysmon, which the policy names, and nothing else: not a stop or a run of it, not
@@ -9546,7 +9588,11 @@ def gateway_stub_check(args):
     development mode with the scope's files kept."""
     with tempfile.TemporaryDirectory(prefix="smoke-gateway-", dir=ROOT / IMAGE) as temp:
         extra = {"data/mode.conf": b"development\n", "data/effector/policy": GATEWAY_POLICY, "data/inbox/reboot-now": b"1\n"}
-        image, _, _ = raw_fat_image(Path(temp), replace={"effector_gw.elf": args.gateway_elf}, extra=extra)
+        # audio_gw's place too where that service starts: not on aarch64's virt, which has no sound device (205-KRN-0429).
+        places = ["effector_gw.elf"] + (["audio_gw.elf"] if args.arch == "x86_64" else [])
+        if args.arch == "x86_64":
+            extra["docs/notes.txt"] = NOTES.encode()
+        image, _, _ = raw_fat_image(Path(temp), replace={place: args.gateway_elf for place in places}, extra=extra)
         vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, extra=["-cpu", "max" if args.arch == "aarch64" else "qemu64,+rdrand"])
         try:
             def stub(line, timeout=60):
@@ -9562,6 +9608,7 @@ def gateway_stub_check(args):
             stub("[GATEWAY-STUB] SCOPE START 1: KEPT OK, WRITE OK, RENAME OK, READ BACK OK, OUTSIDE REFUSED, RENAME OUT REFUSED")
             stub("[GATEWAY-STUB] APPS SCOPE: WRITE OK, READ BACK OK, REMOVE OK, OUTSIDE REFUSED")  # 750-KRN-0169
             stub("[GATEWAY-STUB] REBOOT DENIED")  # the policy has no `reboot on` (750-KRN-0154)
+            stub("[GATEWAY-STUB] MICROPHONE MARK DENIED")  # only audio_gw's client lights it (205-KRN-0429)
             stub("[GATEWAY-STUB] LINK CONSOLE OFF")  # no link-console in data/mode.conf (800-KRN-0155)
             refusals = vm.command("dmesg -s init", raw=True, timeout=60)
             for line in (r"RESTART REFUSED: PID \d+ \(BADGE 6\) MAY NOT RESTART logd: NOT IN THE OWNER'S POLICY \(MC-3\.4\)",
@@ -9600,6 +9647,8 @@ def gateway_stub_check(args):
             for line in ("[COMPOSITOR] REMOTE MARK Effector: Changing", "[COMPOSITOR] REMOTE MARK Effector: Reading",
                          "[COMPOSITOR] REMOTE MARK Effector: Unconnected", "[COMPOSITOR] REMOTE MARK Effector: OFF"):
                 require(marks, line)
+            if args.arch == "x86_64":
+                microphone_mark_check(vm)
             files = vm.command("dmesg -s vfs_server", raw=True)
             scopes = re.findall(r"\[VFS\] SCOPE (0x[0-9a-f]+) FOR :/inbox \(WRITABLE\)", files)
             assert len(scopes) >= 2 and scopes[0] != scopes[-1], files[-2000:]
@@ -9655,7 +9704,9 @@ def gateway_stub_check(args):
           "its scope of data/apps/ writes and reads back there and refuses a name outside, the owner's policy too (750-KRN-0169); "
           "its reboot is refused without `reboot on` and served with it, the machine coming back in the same mode; init "
           "answers whether the link's console is on, which needs `dev` in link.conf, and keeps the word when a mode is set (800-KRN-0155); "
-          "the gateway lights the Effector agent's mark red, yellow and grey, and it goes 3 s after the last call (800-KRN-0156)", flush=True)
+          "the gateway lights the Effector agent's mark red, yellow and grey, and it goes 3 s after the last call (800-KRN-0156)"
+          + ("; the client init gives audio_gw lights the microphone mark, which stays over a program that draws page after page, goes "
+             "1.5 s after the last call, and gets nothing else of the compositor; no other client lights it (205-KRN-0429)" if args.arch == "x86_64" else ""), flush=True)
 
 
 def installed_apps_check(args):
@@ -10849,6 +10900,7 @@ def vfs_suite(args):
             vm.close()
             (Path(tempfile.gettempdir()) / f"mind-core-vfs-3-{args.cpus}cpu.log").write_text(vm.log)
         fsck_volume(image, start, fs_sectors)
+        lent_desk_shot_check(args, Path(temp))
         disks_check(args, image, Path(temp))
         dirty_volume_check(args, Path(temp))
     print("PASS: vfs: files written to a raw FAT disk in data/ pass fsck.fat and read back with mtools and after a reboot; the RAM disk is empty after it; "
@@ -10941,6 +10993,66 @@ def mind_variables(data):
     (its monotonic counter, its boot options for the devices it finds)."""
     return {key: value for key, value in nv_vars(data).items()
             if (key[0] == MIND_VARIABLE_GUID and key[1] != "MindCoreRun") or key == (EFI_GLOBAL_GUID, "BootNext")}
+
+
+def lent_desk_shot_check(args, temp):
+    """177-KRN-0424: a screenshot while wm lends its desk to the compositor holds what the first screen shows, not wm's own
+    screen, which it no longer draws; after the desk is given back it holds the shell's again. `desk = always` lends a desk
+    over QEMU's one screen; the crop from a wider desk is tests/compositor_desk_host.rs's. Each file is compared with
+    QEMU's screendump of the moment before, a point every 8 pixels."""
+    temp = temp / "lent"
+    temp.mkdir()
+    image, start, _ = raw_fat_image(temp, extra={"data/wm.conf": b"background = none; desk = always\n"})
+    vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False)
+    try:
+        vm.send("wm\n")
+        vm.expect("[WM] READY", timeout=60)
+        time.sleep(1.5)
+        lent = vm.screenshot()
+        width = int(lent.split(b"\n", 3)[1].split()[0])
+        vm.hmp("sendkey ctrl-alt-f6")
+        # The capture's own dot says the picture is taken; wm goes on until then.
+        dot, deadline = (18 * width + width - 24) * 3, time.monotonic() + 30
+        while vm.screenshot().split(b"\n", 3)[3][dot:dot + 3] != bytes((0xE0, 0x20, 0x20)):
+            assert time.monotonic() < deadline, "no capture dot after Ctrl+Alt+F6"
+            time.sleep(.2)
+        # In the log: wm may be gone before serial() drops what came meanwhile.
+        since = len(vm.log)
+        vm.hmp("sendkey alt-q"); vm.serial(enter=False)
+        vm.logged("RESUMED.", since, timeout=180)
+        log = ""
+        for _ in range(60):
+            log = vm.command("dmesg -s shell", raw=True, timeout=180)
+            if "(CTRL+ALT+F6)" in log:
+                break
+            time.sleep(1)
+        require(log, "[SHELL] SCREENSHOT data/media/screen-001.bmp: ")
+        composed = vm.command("dmesg -s compositor", raw=True)
+        assert re.search(r"\[COMPOSITOR\] DESK \d+X\d+, GENERATION \d+, LENT BY PID \d+: Ok", composed), composed
+        assert re.search(r"\[COMPOSITOR\] DESK OF PID \d+ LET GO", composed), composed
+        vm.command("clear")
+        given_back = vm.screenshot()
+        vm.serial(enter=False)
+        vm.send("screenshot data/back.bmp\n")
+        vm.expect("SCREENSHOT data/back.bmp: ", timeout=180)
+        vm.command("sync")
+    finally:
+        vm.close()
+        (Path(tempfile.gettempdir()) / f"mind-core-lent-shot-{args.cpus}cpu.log").write_text(vm.log)
+    alike = []
+    for name, shown in (("data/media/screen-001.bmp", lent), ("data/back.bmp", given_back)):
+        bmp = subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/{name}"], env=MTOOLS_ENV, capture_output=True).stdout
+        _, size, _, pixels = shown.split(b"\n", 3)
+        width, height = map(int, size.split())
+        assert bmp[:2] == b"BM" and struct.unpack_from("<ii", bmp, 18) == (width, height), (name, len(bmp), bmp[:54])
+        stride = (width * 3 + 3) & ~3
+        points = [(x, y) for y in range(0, height, 8) for x in range(0, width, 8)]
+        same = sum(bmp[54 + (height - 1 - y) * stride + x * 3:][:3][::-1] == pixels[(y * width + x) * 3:][:3] for x, y in points)
+        lit = sum(any(bmp[54 + (height - 1 - y) * stride + x * 3:][:3]) for x, y in points)
+        alike.append((name, same, lit, len(points)))
+    assert all(same >= .95 * count for _, same, _, count in alike) and alike[0][2] > .02 * alike[0][3], alike
+    print(f"PASS: a screenshot of a lent desk (177-KRN-0424): with wm's desk shown, {alike[0][1]} of {alike[0][3]} points of the file are the "
+          f"display's ({alike[0][2]} of them not black); with it given back, {alike[1][1]} are the shell's screen", flush=True)
 
 
 def dirty_volume_check(args, temp):
@@ -20663,7 +20775,11 @@ def audio_suite(vm, wav):
         out = vm.command("levelstub")
         require(out, f"LEVELS STUB: VOLUME 100 MUTED false OUTPUT {levels[1]}/6/{int(levels[1]) - 1} SCALED false; GAIN 0 BOOST false OF 80 QDB CAPTURE 16/6/0 SCALED false")
         require(out, "LEVELS STUB: SET-VOLUME RIGHTS, SET-GAIN RIGHTS")
-        require(vm.service_logs("audio_gw", "HAS NO LEVELS BADGE"), "[AUDIO] LEVELS: PID ")
+        refused = vm.service_logs("audio_gw", "HAS NO CAPTURE BADGE")  # both lines at once: `logs` drains
+        require_all(refused, "HAS NO LEVELS BADGE", "[AUDIO] LEVELS: PID ")
+        require(out, "LEVELS STUB: MICROPHONE RIGHTS, RIGHTS, RIGHTS")  # it did not ask for the microphone (205-KRN-0429)
+        require(out, "LEVELS STUB: RECORD-START RIGHTS, RECORD-READ RIGHTS, RECORD-STOP RIGHTS")  # 205-DRV-0165
+        require(refused, "[AUDIO] CAPTURE: PID ")
     else:
         print("SKIP: the levels through a plain client (000-DRV-0057): no tests/levels_stub build (scripts/x86_fixtures.sh)", flush=True)
     # 000-APP-0076, 000-APP-0077: the shell's volume and mic through its badged client, kept in data/sound.conf; after the
@@ -21321,7 +21437,14 @@ def listen_suite(vm, starts):
     require(logs(pid, "[LISTEN] LISTENING FOR SPEECH 1 MIN"), "[LISTEN] LISTENING FOR SPEECH 1 MIN")
     vm.send("hear 1\n")
     require(vm.expect("MIND> ", timeout=60, after="hear 1\n"), "HEAR: THE MICROPHONE IS BUSY (ANOTHER PROGRAM RECORDS)")
+    # A recorder that is killed keeps no microphone, with no other program calling, and the compositor's mark goes with
+    # it (205-DRV-0165, 205-KRN-0429): lit while listen recorded, off once its capture is closed.
+    vm.service_logs("audio_gw"); lit = vm.service_logs("compositor", "MICROPHONE MARK ON")
+    require(lit, "[COMPOSITOR] MICROPHONE MARK ON: PID ")
+    assert lit.rfind("MICROPHONE MARK ON") > lit.rfind("MICROPHONE MARK OFF"), lit[-1500:]
     vm.command(f"kill {pid}")
+    require(vm.service_logs("audio_gw", "ITS CAPTURE IS CLOSED"), f"[AUDIO] PID {pid} ENDED: ITS CAPTURE IS CLOSED")
+    require(vm.service_logs("compositor", "MICROPHONE MARK OFF"), "[COMPOSITOR] MICROPHONE MARK OFF")
     voice_control(vm)
     # say's screen (issue u010): its text in the 8x16 font, Cyrillic as it is, whole; it stays until Esc.
     vm.send("say\n")
@@ -32552,7 +32675,8 @@ def wm_suite(vm):
     _, fitted = camera_window(lambda: run_line("camera -z 320x240 -r 10", "STARTED camera"), fit=True)
     print(f"PASS: wm fit to content (211-APP-0046): camera's picture scaled to the left half ({fitted[0]} of the bars' points), "
           f"Alt+0 back to 320 × 240 where it stood, and the test pattern there pixel for pixel (frame {fitted[1]})", flush=True)
-    assert re.findall(r"\[WM\] STARTED camera PID \d+ WITH ([^\n]*)", "".join(seen))[-1].split(",")[-1] == "camera", "wm lends the camera"
+    lent = re.findall(r"\[WM\] STARTED camera PID \d+ WITH ([^\n]*)", "".join(seen))[-1]
+    assert lent.split(",")[-2:] == ["camera", "microphone"], ("wm lends the camera and, for `-a`, the microphone (205-KRN-0429)", lent)
 
     def asking_window():
         # 000-KRN-0447: a program that takes the closes of its window itself stays after the first, its window open and
