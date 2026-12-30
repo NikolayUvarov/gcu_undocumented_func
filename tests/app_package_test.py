@@ -4,12 +4,15 @@ apppkg/tests/fixture's MANIFEST (format 2) and MANIFEST.SIG again byte for byte 
 that fixture in its own tests); its checker refuses version 1 with its name, a helper naming a file not in the package,
 a changed file, a changed manifest, another key, a signature without the package prefix, another architecture and a
 release too old. The tool signs no package whose programs the device would not run (205-UPD-0068)."""
+import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -102,7 +105,10 @@ class AppPackage(unittest.TestCase):
         cases = [({"m": self.elf(183)}, [], "aarch64", None),
                  ({"m": self.elf(62)}, [], "aarch64", "m: built for x86_64, the package is for aarch64"),
                  ({"m": linux}, [], "aarch64", "m: a program for another system, which asks for /lib/ld-linux-aarch64.so.1"),
-                 ({"m": self.elf(183, note=b"")}, [], "aarch64", "m: not a MIND program: it has no request note"),
+                 ({"m": self.elf(183, note=b"")}, [], "aarch64", "m: not a MIND program: neither"),
+                 ({"m": self.elf(183, note=b"ABI MISMATCH: PROGRAM")}, [], "aarch64", None),  # it asks for nothing, as `ping`
+                 ({"m": self.elf(183, note=ap.NOTE + bytes(8) + b"\1\0\0\0")}, [], "aarch64", "m: it asks in the request note's second word"),
+                 ({"m": self.elf(183, note=ap.NOTE + b"\1\0\0\0" * 2 + bytes(4))}, [], "aarch64", None),
                  ({"m": self.elf(183, note=b"MINDREQ1")}, [], "aarch64", "m: built before MINDREQ2, build it again"),
                  ({"m": self.elf(183, bits=1)}, [], "aarch64", "m: not a 64-bit little-endian program"),
                  ({"m": self.elf(40)}, [], "aarch64", "m: built for machine 40"),
@@ -125,6 +131,41 @@ class AppPackage(unittest.TestCase):
                     self.assertEqual(run.returncode, 1, run.stdout)
                     self.assertIn(f"NOT SIGNED: {reason}", run.stderr)
                     self.assertFalse((Path(where) / "MANIFEST").exists() or (Path(where) / "MANIFEST.SIG").exists())
+
+
+    def test_the_archive_for_deploy_holds_whole_packages_of_one_version_under_one_key(self):
+        with tempfile.TemporaryDirectory() as where:
+            where = Path(where)
+            for arch in ("x86_64", "aarch64"):
+                shutil.copytree(FIXTURE, where / arch)
+                ap.build(where / arch, "hello", 3, arch, 7, ap.TEST_SEED)
+            self.assertEqual(ap.archive(where / "a.zip", [where / "aarch64", where / "x86_64"], PUBLIC), ("hello", "3", ["aarch64", "x86_64"]))
+            ap.archive(where / "b.zip", [where / "x86_64", where / "aarch64"], PUBLIC)
+            self.assertEqual((where / "a.zip").read_bytes(), (where / "b.zip").read_bytes())
+            with zipfile.ZipFile(where / "a.zip") as z:
+                self.assertEqual(json.loads(z.read("manifest.json"))["entrypoints"]["install"],
+                                 [{"when": {"os": "mindcore", "arch": "arm64"}, "package": "mindcore/aarch64"}, {"when": {"os": "mindcore", "arch": "x64"}, "package": "mindcore/x86_64"}])
+                z.extractall(where / "out")
+            for arch in ("x86_64", "aarch64"):
+                self.assertIsNone(ap.check(where / "out/mindcore" / arch, PUBLIC, arch, 7))
+            for wrong, directories, public in (("a second package for aarch64", ["aarch64", "aarch64"], PUBLIC), ("UNTRUSTED: another key", ["x86_64"], bytes(32))):
+                with self.assertRaisesRegex(ValueError, wrong):
+                    ap.archive(where / "c.zip", [where / d for d in directories], public)
+            ap.build(where / "x86_64", "hello", 4, "x86_64", 7, ap.TEST_SEED)
+            with self.assertRaisesRegex(ValueError, "one application in one version"):
+                ap.archive(where / "c.zip", [where / "aarch64", where / "x86_64"], PUBLIC)
+            next((where / "aarch64").rglob("hello")).write_bytes(b"changed")
+            with self.assertRaisesRegex(ValueError, "CHANGED"):
+                ap.archive(where / "c.zip", [where / "aarch64"], PUBLIC)
+
+
+    def test_the_page_for_outside_developers_has_the_same_commands_in_both_languages(self):
+        # The package suite runs the English page's; the Russian page says they are the same (205-UPD-0068).
+        blocks = [re.findall(r"^```(?:sh|text)\n.*?^```$", (ROOT / "docs/api" / name).read_text(), re.M | re.S) for name in ("outside-package.md", "outside-package_RU.md")]
+        shell = [[b for b in page if b.startswith("```sh")] for page in blocks]
+        self.assertEqual(shell[0], shell[1])
+        self.assertGreaterEqual(len(shell[0]), 6)
+        self.assertEqual(len(blocks[0]), len(blocks[1]))
 
 
 if __name__ == "__main__":

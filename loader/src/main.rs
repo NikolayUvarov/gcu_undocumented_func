@@ -260,6 +260,11 @@ fn load(name: &[u8], args: &[u8], extra: &[(u8, usize)], front: Option<u64>, fed
     let (file, task, app) = open(name)?;
     let (image, size) = read_image(&file)?;
     let shown = core::str::from_utf8(name).unwrap_or("?");
+    // The kernel would refuse it without a word of what it is (205-UPD-0068).
+    if let Some(wanted) = mind::process::elf_interpreter(&image.as_slice()[..size]).filter(|_| linux == 0) {
+        mind::println!("[LOADER] {}: NOT RUN: A PROGRAM FOR ANOTHER SYSTEM, WHICH ASKS FOR {}", shown, &wanted[..wanted.len().min(80)]);
+        return Err(Error::Invalid);
+    }
     let note = {
         let bytes = &image.as_slice()[..size];
         request_flags(

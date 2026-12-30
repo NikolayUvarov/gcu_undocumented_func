@@ -13,6 +13,10 @@ Usage: app_package.py build DIR NAME VERSION ARCH SYSTEM [--helper PATH ...] [--
                                                            Refused before it is signed (205-UPD-0068): an executable the
                                                            device would not run, unless --data names it as a file to
                                                            carry; a helper that is no program; no program at all
+       app_package.py zip OUT.zip DIR [DIR ...]             pack signed packages of one application and version, one for
+                                                           each architecture, into the archive the Effector server's
+                                                           `deploy` takes (750-EFF-0008); refused when a package does
+                                                           not pass the device's checks under the same key as `build`'s
        app_package.py check DIR PUBLIC_HEX [ARCH SYSTEM]   check a package as the device does
        app_package.py --public [KEY]                       print the public key (hex) of KEY or of the test key
 The test key is public: it is derived from a fixed text, so anyone can sign with it. It is never on a device's list of
@@ -20,9 +24,11 @@ trusted application keys; a package signed with it is checked for accidental cha
 is a file outside the repository holding the 32-byte seed in hex.
 """
 import hashlib
+import json
 import os
 import re
 import sys
+import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -35,6 +41,9 @@ TEST_SEED = hashlib.sha256(b"MIND Core test application key: public, never for a
 MANIFEST_MAX, FILES_MAX, HELPERS_MAX, NAME_MAX, PATH_MAX = 512 * 1024, 4096, 64, 32, 128
 ARCHES = ("x86_64", "aarch64")
 MACHINES = {62: "x86_64", 183: "aarch64"}  # an ELF header's e_machine
+NOTE = b"\5\0\0\0\x14\0\0\0\1\0\0\0MIND\0\0\0\0" + REQUEST_MAGIC  # a request note's head; two words, the memory between them, follow
+ENTRY = b"ABI MISMATCH: PROGRAM"  # what libmind's entry says of another ABI: in every program built with it, asking for something or not
+AGENT_ARCH = {"x86_64": "x64", "aarch64": "arm64"}  # as an Effector agent names them, and so the archive's manifest.json
 NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
 PATH = re.compile(r"[a-z0-9._/-]{1,128}")
 DECIMAL = re.compile(r"0|[1-9][0-9]{0,19}")
@@ -85,8 +94,13 @@ def program_fault(data, arch):
         if header[:4] == b"\x03\0\0\0":  # PT_INTERP
             start, length = int.from_bytes(header[8:16], "little"), int.from_bytes(header[32:40], "little")
             return f"a program for another system, which asks for {data[start:start + length].rstrip(bytes(1)).decode('ascii', 'replace')[:80]}"
-    if REQUEST_MAGIC not in data:
-        return "built before MINDREQ2, build it again" if b"MINDREQ1" in data else "not a MIND program: it has no request note (mind::request!)"
+    if REQUEST_MAGIC not in data and b"MINDREQ1" in data:
+        return "built before MINDREQ2, build it again"
+    if REQUEST_MAGIC not in data and ENTRY not in data:
+        return "not a MIND program: neither libmind's entry (mind::entry!) nor a request note (mind::request!)"
+    note = data.find(NOTE)
+    if note >= 0 and any(data[note + 36:note + 40]):
+        return "it asks in the request note's second word (`more:`), which a package's MANIFEST cannot carry"
     return None
 
 
@@ -220,6 +234,32 @@ def check(directory, public, arch=None, system=None):
     return None
 
 
+def archive(out, directories, public):
+    """Writes the archive `deploy` takes from signed packages, the same bytes for the same packages; returns (name, version, arches)."""
+    found = {}
+    for directory in map(Path, directories):
+        reason = check(directory, public)
+        if reason:
+            raise ValueError(f"{directory}: {reason}")
+        head = dict(line.split(" ", 1) for line in (directory / "MANIFEST").read_text().split("\n")[1:6])
+        if head["arch"] in found:
+            raise ValueError(f"{directory}: a second package for {head['arch']}")
+        found[head["arch"]] = (head["name"], head["version"], directory)
+    names = {(name, version) for name, version, _ in found.values()}
+    if len(names) != 1:
+        raise ValueError("one application in one version, or no package")
+    (name, version), arches = names.pop(), sorted(found)
+    entries = [{"when": {"os": "mindcore", "arch": AGENT_ARCH[a]}, "package": f"mindcore/{a}"} for a in arches]
+    wanted = {"manifest_version": 1, "package": {"name": name, "version": version}, "entrypoints": {"install": entries, "deinstall": entries}}
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr(zipfile.ZipInfo("manifest.json"), json.dumps(wanted), zipfile.ZIP_DEFLATED)
+        for a in arches:
+            directory = found[a][2]
+            for file in ("MANIFEST", "MANIFEST.SIG", *(line.split(" ")[1] for line in (directory / "MANIFEST").read_text().split("\n") if line.startswith("file "))):
+                z.writestr(zipfile.ZipInfo(f"mindcore/{a}/{file}"), (directory / file).read_bytes(), zipfile.ZIP_DEFLATED)
+    return name, version, arches
+
+
 def main(argv):
     if argv[:1] == ["--public"]:
         seed = bytes.fromhex(Path(argv[1]).read_text().strip()) if len(argv) > 1 else TEST_SEED
@@ -244,6 +284,14 @@ def main(argv):
         hcount = text.count(b"\nhelper ")
         htext = f", {hcount} HELPERS" if hcount else ""
         print(f"SIGNED {argv[1]}/MANIFEST: {argv[2]} {argv[3]} {argv[4]}, {files} FILES, PROGRAMS {' '.join(found)}{htext}, KEY {key}" + (" (THE TEST KEY)" if seed == TEST_SEED else ""))
+    elif argv[:1] == ["zip"] and len(argv) >= 3:
+        try:
+            name, version, arches = archive(argv[1], argv[2:], public_key(signing_seed()))
+        except ValueError as error:
+            print(f"NOT PACKED: {error}", file=sys.stderr)
+            return 1
+        data = Path(argv[1]).read_bytes()
+        print(f"PACKED {argv[1]}: {name} {version} {' '.join(arches)}, {len(data)} BYTES, SHA-256 {hashlib.sha256(data).hexdigest()}")
     elif argv[:1] == ["check"] and len(argv) in (3, 5):
         reason = check(argv[1], bytes.fromhex(argv[2]), *((argv[3], int(argv[4])) if len(argv) == 5 else ()))
         print(reason or "VERIFIED")
