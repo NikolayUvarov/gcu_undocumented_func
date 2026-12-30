@@ -115,6 +115,8 @@ fn loss_of_clock_drops_a_reading_without_rearming_the_bus() {
     assert_eq!(bus.words.len(), 5);
 }
 
+#[path = "../common/jr510_pmic.rs"]
+mod jr510_pmic;
 #[path = "../jr510_gauge/src/low_charge.rs"]
 mod low_charge;
 
@@ -138,7 +140,7 @@ fn critical_level_needs_live_distinct_samples_and_one_commit() {
     let mut p = pending();
     assert_eq!(p.observe(35000, at(30000, 2), Source::Battery), State::WaitingForSample);
     assert_eq!(p.observe(35000, at(35000, 0), Source::Battery), State::RequestShutdown);
-    assert_eq!(p.observe(40000, at(40000, 0), Source::Battery), State::Clear);
+    assert_eq!(p.observe(40000, at(40000, 0), Source::Battery), State::WaitingForSample);
 }
 
 #[test]
@@ -235,5 +237,20 @@ fn every_plug_interrupts_the_grace_even_without_a_new_reading() {
         for t in ((prev + 5000)..=35000).step_by(5000) {
             assert_ne!(p.observe(t, at(t, 2), Source::Battery), State::RequestShutdown);
         }
+    }
+}
+
+#[test]
+fn failed_second_check_rearms_only_after_two_new_samples_and_another_grace() {
+    for supply in [Source::Battery, Source::External, Source::Unknown] {
+        let mut p = pending();
+        assert_eq!(p.observe(35000, at(35000, 1), Source::Battery), State::RequestShutdown);
+        p.declined();
+        assert_ne!(p.observe(35100, at(35000, 1), supply), State::RequestShutdown);
+        assert_eq!(p.observe(40000, at(40000, 1), Source::Battery), State::VeryLow);
+        for t in (45000..75000).step_by(5000) {
+            assert_eq!(p.observe(t, at(t, 1), Source::Battery), State::Countdown(75000 - t));
+        }
+        assert_eq!(p.observe(75000, at(75000, 1), Source::Battery), State::RequestShutdown);
     }
 }

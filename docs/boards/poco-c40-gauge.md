@@ -150,3 +150,27 @@ writes before stopping the file service. Test with a raised threshold
 and the charger at hand, without draining the cell. Verify cancellation
 and a normal restart with a clean volume. The generic loader build is
 not a replacement for the enrolled SD56 boot image.
+
+### Host checks on 2cb431f87, 2026-12-30
+
+On LEG9 the ten Rust host binaries built from tests/*_host.rs passed
+261 cases. They cover battery (9), FAT (24), FDT (24), IDL (13),
+JR510 accelerometer (14), gauge (13), nodes (17), services (31),
+SPMI PMIC (19) and wm (97). The C clock fixture
+`tests/jr510_gauge_clock.c` passed 160 injected handoffs. The digest of
+`sha256sum *.log | sha256sum` over the eleven logs is
+`34656e52e65a049c1710b2ba2b855ccd69f6d8bf40a25047107ddb60a30a256e`.
+The generated IDL check passed. These runs do not establish the actual
+cable bit, gauge or power-off timing on the handset.
+
+### Refused power-off, 2026-12-30
+
+Review 501a0450f identified two latches in 2cb431f87. A refused
+preparation could block the operator for the rest of the boot. A
+failed recheck could silence the supervisor for as long. Now only
+init reserves a single **automatic** attempt at the PMIC call. A
+refused recheck restarts observation with two new readings and
+another grace period. An operator can ask again after a refusal.
+The supply log gives the PON status byte on source changes. This byte
+also exposes Power and Volume Down. Check bit 2 with USB as a device,
+with no cable, and as an OTG host sourcing VBUS.

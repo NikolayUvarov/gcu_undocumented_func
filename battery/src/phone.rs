@@ -14,13 +14,19 @@ impl RegBus for Registers {
 
 fn now() -> u64 { mind::time::uptime_ms() as u64 }
 
-fn supply() -> api::Supply {
+fn supply(previous: &mut Option<api::Supply>) -> api::Supply {
     let rt = wire::with_timeout(120, || mind::idl::pmic::read(Endpoint(SLOT_DEV1), 0, jr510_pmic::PON_RT));
-    match rt.ok().and_then(Result::ok).and_then(jr510_pmic::cable) {
+    let raw = rt.ok().and_then(Result::ok);
+    let source = match raw.and_then(jr510_pmic::cable) {
         None => api::Supply::Unknown,
         Some(true) => api::Supply::External,
         Some(false) => api::Supply::Battery,
+    };
+    if *previous != Some(source) {
+        mind::println!("[BATTERY] SUPPLY {:?}, PON_RT 0x810 {:?}", source, raw);
+        *previous = Some(source);
     }
+    source
 }
 
 pub fn reader() {
@@ -33,6 +39,7 @@ pub fn reader() {
     };
     let mut gauge = Gauge::default();
     let mut shown = None;
+    let mut previous_supply = None;
     let mut due = 0;
     loop {
         let t = now();
@@ -59,7 +66,7 @@ pub fn reader() {
                 let t = now();
                 let sample = gauge.poll(&mut bus, t);
                 if t >= due { due = t.saturating_add(POLL_MS); }
-                let source = supply();
+                let source = supply(&mut previous_supply);
                 let data = sample.and_then(|r| r.fresh(now())).map(|r| api::SampleData {
                     sampled_ms: r.sampled_ms, percent: r.percent, millivolts: r.millivolts,
                     supply: source, filling: api::Filling::Unknown,
@@ -93,6 +100,10 @@ pub fn supervise() {
         if let (State::RequestShutdown, Some(r)) = (state, level) {
             let sent = wire::with_timeout(8000, || mind::idl::init::power_off_low_charge(Endpoint(SLOT_LIFECYCLE), r.sampled_ms));
             mind::println!("[BATTERY] LOW CHARGE REQUEST {:?}", sent);
+            match sent {
+                Ok(Ok(())) | Ok(Err(mind::idl::init::Error::Stopped)) => loop { mind::time::sleep(60_000); },
+                _ => policy.declined(),
+            }
         }
         mind::time::sleep(1000);
     }

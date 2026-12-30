@@ -1,7 +1,7 @@
 // POCO low-charge decision for the supervisor (100005-MOB-0099). No PMIC access or shutdown authority.
 use super::reading::{Reading, POLL_MS};
 
-const CRITICAL: u8 = 3;
+use crate::jr510_pmic::CRITICAL_PERCENT;
 const GRACE_MS: u64 = 30_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,6 +32,12 @@ pub struct LowCharge {
 }
 
 impl LowCharge {
+    // Keep the last sample so the refused request cannot contribute to another grace period.
+    pub fn declined(&mut self) {
+        self.requested = false;
+        self.cancel(State::Unknown);
+    }
+
     fn cancel(&mut self, state: State) -> State {
         self.low_seen = false;
         self.deadline = None;
@@ -41,7 +47,7 @@ impl LowCharge {
     // The supervisor must sample the source now, including on cable changes and just before a request.
     pub fn observe(&mut self, now: u64, reading: Option<Reading>, source: Source) -> State {
         if self.requested {
-            return State::Clear;
+            return State::WaitingForSample;
         }
         if self.last_clock.is_some_and(|last| now < last) {
             return self.cancel(State::Unknown);
@@ -63,7 +69,7 @@ impl LowCharge {
             }
         }
         self.last = Some(sample);
-        if sample.percent > CRITICAL {
+        if sample.percent > CRITICAL_PERCENT {
             return self.cancel(match sample.percent {
                 4..=5 => State::VeryLow,
                 6..=10 => State::Low,

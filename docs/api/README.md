@@ -23,7 +23,8 @@ has only I2C6 and a read-only grant for cable presence.
 lists, adds the shell's power-off path and accepts `power-off-low-charge`
 only from the supervised second battery instance. Init reads the charge
 and supply again before [PMIC 1.2](../../idl/pmic.wit) preparation.
-See the [board evidence](../boards/poco-c40-gauge.md).
+A failed recheck requires a fresh observation window. A stopped reply ends automatic attempts for this boot.
+The operator may still ask again. See the [board evidence](../boards/poco-c40-gauge.md).
 
 ## Calling convention
 
