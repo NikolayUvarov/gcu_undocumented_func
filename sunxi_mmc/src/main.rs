@@ -63,7 +63,7 @@ type JlqHost = sdhci::Sdhci<Regs, System, jlq::Jlq<Crg>>;
 type PciHost = sdhci::Sdhci<Regs, System, sdhci::Standard>;
 
 // `said`: the kinds of failure already in the log; `failures`: all of them; `flushed`: the flush line said.
-struct Mmc<S: Slot> { host: S, card: Card, read_only: bool, said: Said, failures: u64, model: [u8; 24], model_len: usize, flushed: bool, sdhci: bool }
+struct Mmc<S: Slot> { host: S, card: Card, read_only: bool, said: Said, failures: u64, model: [u8; 24], model_len: usize, flushed: bool, sdhci: bool, stop_said: bool }
 
 // A fault in words, with the registers: RINT and STATUS for the Allwinner controller, the interrupt and present
 // states for an SDHCI.
@@ -87,7 +87,13 @@ impl fmt::Display for Why {
                 };
                 write!(f, "NO END OF {} WITHIN {} MS{}", what, ns / 1_000_000, if matches!(stage, Stage::Data | Stage::Done) { " AND 10 MS A BLOCK" } else { "" })?;
             }
-            What::Status => f.write_str("THE CARD'S STATUS HAS ERROR BITS")?,
+            What::Status => {
+                f.write_str("THE CARD'S STATUS SAYS")?;
+                let mut any = false;
+                for (bit, name) in card::R1_NAMES { if fault.response & bit != 0 { write!(f, " {}", name)?; any = true; } }
+                if !any { f.write_str(" NO APPLICATION COMMAND FOLLOWS")?; }
+                return write!(f, " (CMD{} ARG {:#x}: {:#010x})", fault.index, fault.arg, fault.response);
+            }
         }
         if self.1 {
             write!(f, " (CMD{} ARG {:#x}; INT_STATUS {:#010x}, PRESENT_STATE {:#010x}, RESPONSE {:#010x})", fault.index, fault.arg, fault.raw, fault.status, fault.response)
@@ -116,10 +122,15 @@ impl<S: Slot> Driver for Mmc<S> {
     }
     fn write(&mut self, lba: u64, count: usize, data: &[u8]) -> Outcome {
         if self.read_only { return Err(DriverError::Range); }
-        card::write(&mut self.host, &self.card, lba, count, data).map_err(|error| self.failed("WRITE", lba, count, error))
+        let result = card::write(&mut self.host, &self.card, lba, count, data);
+        if let (false, Some(word)) = (self.stop_said, self.host.stop_word()) {
+            self.stop_said = true;
+            mind::println!("{} RESP1 {:#010x} AFTER THE CONTROLLER'S FIRST CMD12 (THE CSD LEFT {:#010x}): FOR THE RECORD, NOT JUDGED; CMD13 JUDGES EACH WRITE", TAG, word, (self.card.csd >> 32) as u32);
+        }
+        result.map_err(|error| self.failed("WRITE", lba, count, error))
     }
     fn flush(&mut self) -> Outcome {
-        if !self.flushed { self.flushed = true; mind::println!("{} FLUSH: THE CARD'S CACHE IS OFF (NO HOST TURNED IT ON), SO EVERY WRITE WAS DONE WHEN ITS BUSY ENDED: ANSWERED DONE, NO COMMAND SENT", TAG); }
+        if !self.flushed { self.flushed = true; mind::println!("{} FLUSH: THE CARD'S CACHE IS OFF (NO HOST TURNED IT ON), SO EVERY WRITE WAS DONE WHEN THE CARD'S STATUS AFTER IT SAID SO: ANSWERED DONE, NO COMMAND SENT", TAG); }
         Ok(())
     }
     fn read_only(&self) -> bool { self.read_only }
@@ -162,7 +173,7 @@ fn set_up<S: Slot>(mut host: S, ro: bool, sdhci: bool, clock: &dyn Fn(&S, &Card)
                    if card.high_speed { "HIGH" } else { "DEFAULT" }, clock(&host, &card), if sdhci { "THE BUFFER PORT" } else { "THE FIFO" },
                    if card.protected { ", READ-ONLY: THE CARD IS WRITE-PROTECTED" } else if ro { ", READ-ONLY BY ITS ARGUMENT" } else { "" });
     let (model, model_len) = model(&card);
-    Some(Mmc { host, card, read_only, said: Said::default(), failures: 0, model, model_len, flushed: false, sdhci })
+    Some(Mmc { host, card, read_only, said: Said::default(), failures: 0, model, model_len, flushed: false, sdhci, stop_said: false })
 }
 
 // The registers in SLOT_DEV0, at least `span` bytes.

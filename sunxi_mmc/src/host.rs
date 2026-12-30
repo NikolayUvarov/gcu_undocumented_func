@@ -178,7 +178,8 @@ impl Fault {
     fn kinds(&self) -> u32 {
         match self.what {
             What::Deadline(stage) => 1 << stage as u32,
-            What::Status => 1 << 7,
+            // The status after a transfer (CMD12's, CMD13's) apart from a command's own.
+            What::Status => match self.index { 12 => 1 << 8, 13 => 1 << 9, _ => 1 << 7 },
             What::Errors => (self.rint & ERRORS) << 16,
         }
     }
@@ -211,13 +212,14 @@ impl Kept {
 }
 
 /// The controller: its registers, the clock its waits use, what U-Boot left, and the card clock and bus width as last set.
-pub struct Host<B: Bus, C: Clock> { pub bus: B, pub clock: C, kept: Kept, clkcr: u32, width: u32, mask_data0: bool, drive_delay: Option<u32> }
+/// `stop_word`: RESP1 after the last write of several blocks (card.rs, `Slot::stop_word`).
+pub struct Host<B: Bus, C: Clock> { pub bus: B, pub clock: C, kept: Kept, clkcr: u32, width: u32, mask_data0: bool, drive_delay: Option<u32>, #[allow(dead_code)] pub stop_word: Option<u32> }
 
 impl<B: Bus, C: Clock> Host<B, C> {
     /// `mask_data0`: DAT0 is masked while the card clock changes, as the SD controllers of the A64 and the H616 need.
     pub fn new(mut bus: B, clock: C, mask_data0: bool) -> Self {
         let kept = Kept { clkcr: bus.read(CLKCR), width: bus.read(WIDTH), ntsr: bus.read(NTSR), thldc: bus.read(THLDC), samp_dl: bus.read(SAMP_DL) };
-        Host { bus, clock, kept, clkcr: kept.clkcr, width: kept.width, mask_data0, drive_delay: None }
+        Host { bus, clock, kept, clkcr: kept.clkcr, width: kept.width, mask_data0, drive_delay: None, stop_word: None }
     }
 
     /// The qualified v5p3x profile retains 24 MHz, SDR/2 and its firmware delay words.
@@ -299,8 +301,9 @@ impl<B: Bus, C: Clock> Host<B, C> {
     /// Four data lines, or one.
     pub fn width(&mut self, four: bool) { self.width = four as u32; self.bus.write(WIDTH, self.width); }
 
-    /// One command, its data and its end; the response's words (RESP0 first). On a failure the controller is reset, and a
-    /// transfer of several blocks is stopped with CMD12, so the next command finds both ready.
+    /// One command, its data and its end; the response's words (RESP0 first; the controller's own CMD12 gives none). On a
+    /// failure the controller is reset, and a transfer of several blocks is stopped with CMD12, so the next command finds
+    /// both ready.
     pub fn command(&mut self, command: &Command, data: Data) -> Result<[u32; 4], Fault> {
         let result = self.run(command, data, command.index == 0);
         if result.is_err() {
@@ -360,6 +363,7 @@ impl<B: Bus, C: Clock> Host<B, C> {
         }
         let mut response = [self.bus.read(RESP0), 0, 0, 0];
         if command.response == Response::Long { for (k, word) in response.iter_mut().enumerate().skip(1) { *word = self.bus.read(RESP0 + 4 * k); } }
+        if write && command.auto_stop { self.stop_word = Some(self.bus.read(RESP0 + 4)); }
         self.bus.write(RINT, !0);
         Ok(response)
     }

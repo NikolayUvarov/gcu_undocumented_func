@@ -49,6 +49,9 @@ struct Faults {
     switch_busy: u32,
     // Bits added to the R1 of every read and write.
     r1_extra: u32,
+    // Error bits the next CMD13 reports once, and how many CMD13s find the card still programming.
+    after_status: u32,
+    programming: u32,
     zero_rca_first: bool,
     locked: bool,
     // A soft reset keeps CLKCR, NTSR, THLDC, SAMP_DL and WIDTH (else it clears them, the worse case).
@@ -268,7 +271,11 @@ impl Model {
                 self.card.state = State::Tran; self.busy = 2;
                 Reply::Short(self.r1())
             }
-            (false, 13) if addressed => Reply::Short(self.r1()),
+            (false, 13) if addressed => {
+                let programming = self.faults.programming > 0;
+                self.faults.programming = self.faults.programming.saturating_sub(1);
+                Reply::Short(if programming { (State::Prg as u32) << 9 } else { self.r1() } | std::mem::take(&mut self.faults.after_status))
+            }
             _ => Reply::Timeout,
         }
     }
@@ -408,7 +415,8 @@ fn sectors_are_written_and_read_back() {
     card::write(&mut host, &card, 100, 128, &data).expect("128 sectors written");
     card::write(&mut host, &card, 99, 1, &data[..512]).expect("one sector written");
     let seen = &host.bus.seen;
-    let (several, one) = (&seen[seen.len() - 2], &seen[seen.len() - 1]);
+    assert_eq!(indices(&seen[seen.len() - 4..]), [25, 13, 24, 13], "each write ends with the card's status (100005-DRV-0162)");
+    let (several, one) = (&seen[seen.len() - 4], &seen[seen.len() - 2]);
     assert_eq!((several.index, several.arg, several.flags & AUTO_STOP != 0), (25, 100, true));
     assert_eq!((one.index, one.arg, one.flags & AUTO_STOP), (24, 99, 0));
     assert_eq!(host.bus.fifo_writes_while_full, 0, "never written while the FIFO is full");
@@ -447,7 +455,7 @@ fn an_sd_1_card_is_addressed_by_bytes_and_stays_at_default_speed() {
     let mut out = vec![0u8; 1024];
     card::read(&mut host, &card, 3, 2, &mut out).unwrap();
     assert_eq!(out, data);
-    assert_eq!(host.bus.seen.iter().rev().take(2).map(|s| (s.index, s.arg)).collect::<Vec<_>>(), [(18, 1536), (25, 1536)]);
+    assert_eq!(host.bus.seen.iter().rev().filter(|s| s.index != 13).take(2).map(|s| (s.index, s.arg)).collect::<Vec<_>>(), [(18, 1536), (25, 1536)]);
 }
 
 #[test]
@@ -595,6 +603,43 @@ fn an_error_in_the_cards_status_fails_the_request_but_not_out_of_range() {
     host.bus.faults.r1_extra = 0;
 }
 
+// 100005-DRV-0162: the controller sends CMD12 itself and its status is not known, so CMD13 judges the write.
+#[test]
+fn an_error_the_card_reports_after_a_write_fails_it() {
+    let (mut host, card) = ready(Kind::Sdhc, Faults::default());
+    let data = vec![0x44u8; 4 * 512];
+    for (count, command) in [(4, 25), (1, 24)] {
+        for bit in [1 << 19, 1 << 20, 1 << 21, 1 << 26] {
+            host.bus.faults.after_status = bit;
+            match card::write(&mut host, &card, 8, count, &data) {
+                Err(card::Error::Fault(f)) => assert_eq!((f.what, f.index, f.arg, f.response & card::R1_ERRORS), (What::Status, 13, (RCA as u32) << 16, bit)),
+                other => panic!("{other:?}"),
+            }
+            assert_eq!(indices(&host.bus.seen).into_iter().rev().take(2).collect::<Vec<_>>(), [13, command]);
+            card::write(&mut host, &card, 8, count, &data).expect("the next write");
+        }
+    }
+    host.bus.faults.after_status = 1 << 31;
+    card::write(&mut host, &card, card.sectors - 4, 4, &data).expect("OUT_OF_RANGE at the card's end is none");
+    // Still programming when DAT0 is free: asked again, and an error said meanwhile is kept.
+    (host.bus.faults.programming, host.bus.faults.after_status) = (3, 1 << 21);
+    let from = host.bus.seen.len();
+    assert!(matches!(card::write(&mut host, &card, 8, 1, &data), Err(card::Error::Fault(f)) if f.index == 13 && f.response & 1 << 21 != 0));
+    assert_eq!(indices(&host.bus.seen[from..]), [24, 13, 13, 13, 13]);
+}
+
+// RESP1 is handed on for the log after a write of several blocks alone, and fails nothing.
+#[test]
+fn the_word_after_the_controllers_own_stop_is_only_told() {
+    use card::Slot;
+    let (mut host, card) = ready(Kind::Sdhc, Faults::default());
+    let data = vec![0x55u8; 4 * 512];
+    card::write(&mut host, &card, 8, 1, &data).unwrap();
+    assert_eq!(Slot::stop_word(&mut host), None);
+    card::write(&mut host, &card, 8, 4, &data).unwrap();
+    assert_eq!((Slot::stop_word(&mut host), Slot::stop_word(&mut host)), (Some(0), None), "the model keeps 0 there");
+}
+
 #[test]
 fn a_read_the_card_refuses_fails() {
     let (mut host, card) = ready(Kind::Sdhc, Faults::default());
@@ -620,6 +665,8 @@ fn each_kind_of_failure_is_said_once() {
     assert!(said.first(&fault(What::Deadline(Stage::Data), 0)));
     assert!(said.first(&fault(What::Status, 0)));
     assert!(!said.first(&fault(What::Status, 0)));
+    // The status after a transfer is told apart: CMD12's, CMD13's.
+    for index in [12, 13] { assert!(said.first(&Fault { index, ..fault(What::Status, 0) })); assert!(!said.first(&Fault { index, ..fault(What::Status, 0) })); }
 }
 
 #[test]
