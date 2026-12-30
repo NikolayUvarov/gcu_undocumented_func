@@ -1,6 +1,6 @@
 # 100005-KRN-0391 — Even letters at a scale that is not whole: `glyph_cell` blends by coverage
 
-**Type:** libmind (gfx) · **Owner:** `KRN` · **Priority:** P2 · **Status:** open · **Blocked by:** — · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-5.5, MC-12.1
+**Type:** libmind (gfx) · **Owner:** `KRN` · **Priority:** P2 · **Status:** in progress (in `main` since 2026-12-16; APP's check at 150 % and the phone's run left) · **Blocked by:** — · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-5.5, MC-12.1
 
 ## Problem
 
