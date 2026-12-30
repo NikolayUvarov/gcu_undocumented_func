@@ -82,7 +82,7 @@ pub trait Front {
 pub struct Digital<B: Bus> { bus: B, base: u32, rate: Rate, dac: u32, adc: u32 }
 
 impl<B: Bus> Digital<B> {
-    fn new(bus: B, base: u32, rate: Rate) -> Self {
+    pub fn new(bus: B, base: u32, rate: Rate) -> Self {
         Self { bus, base, rate, dac: rate.code << 29 | FIFO_MODE_LOW | TX_TRIGGER, adc: rate.code << 29 | RX_MODE_LOW | RX_TRIGGER }
     }
 }
@@ -283,6 +283,7 @@ pub struct Codec<F: Front, B: Bus, M: Memory, C: Clock> {
 
 impl<B: Bus, M: Memory, C: Clock> Codec<Digital<B>, B, M, C> {
     /// The H3/H5 codec at `codec` (`fifo_base` its registers' physical address) run at `hz`; the rest as `over` says.
+    #[allow(dead_code)] // the host tests'
     pub fn start(codec: B, dma: B, memory: M, physical: u64, fifo_base: u32, clock: C, hz: u32, kept: Kept) -> Result<Self, Fault> {
         Self::over(Digital::new(codec, fifo_base, rate(hz).ok_or(Fault::Rate(hz))?), dma, memory, physical, clock, kept)
     }
@@ -314,6 +315,7 @@ impl<F: Front, B: Bus, M: Memory, C: Clock> Codec<F, B, M, C> {
     }
 
     pub fn rate(&self) -> u32 { self.front.rate() }
+    pub fn front(&self) -> &F { &self.front }
 
     /// Whether the DMA engine runs the channels' transfers non-secure, as TF-A's sunxi_security_setup sets them.
     pub fn non_secure(&mut self) -> bool { PLAYBACK.non_secure(&mut self.dma) && CAPTURE.non_secure(&mut self.dma) }

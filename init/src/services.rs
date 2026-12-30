@@ -25,9 +25,10 @@ pub const BEFORE: [(&str, &str); 25] = [("wlan", "bcm_wifi"), ("wlan", "bcm_fmac
 // starts after rtl8168 and before netstack (100004-KRN-0305); bcm_fmac, placed last as they are, is a radio wlan takes,
 // so it starts after bcm_wifi, past vfs_server for its firmware and before wlan (100004-KRN-0318); the A733's aic8800 is
 // one too, and reads its rails through sunxi_i2c#1, the PMIC's bus, so that instance starts after vfs_server (and usb_hid) and
-// aic8800 right after it, both before wlan (205-KRN-0400). A moved unit may follow an instance or another moved one.
-pub const MOVED: [(&str, &str); 9] = [("blockstore", "keystore"), ("timed", "tls"), ("sunxi_mmc", "nvme"), ("usb_hid", "vfs_server"), ("sun8i_emac", "rtl8168"), ("a733_gmac", "rtl8168"), ("bcm_fmac", "bcm_wifi"),
-                                      ("sunxi_i2c#1", "vfs_server"), ("aic8800", "sunxi_i2c#1")];
+// aic8800 right after it, both before wlan (205-KRN-0400); sunxi_i2c#2, the bus of the A733's codec, starts before audio_gw
+// (205-KRN-0399). A moved unit may follow an instance or another moved one.
+pub const MOVED: [(&str, &str); 10] = [("blockstore", "keystore"), ("timed", "tls"), ("sunxi_mmc", "nvme"), ("usb_hid", "vfs_server"), ("sun8i_emac", "rtl8168"), ("a733_gmac", "rtl8168"), ("bcm_fmac", "bcm_wifi"),
+                                      ("sunxi_i2c#1", "vfs_server"), ("aic8800", "sunxi_i2c#1"), ("sunxi_i2c#2", "vfs_server")];
 
 // The units in init's start order, as positions over `images` then `instances` (init itself left out): BOOT_SERVICES'
 // order from 1, each image followed by its further instances, and each of MOVED put just after the unit it follows.

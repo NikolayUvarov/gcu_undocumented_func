@@ -255,6 +255,15 @@ fn the_a733s_npu_starts_last_before_the_shell_and_can_be_turned_off() {
 }
 
 #[test]
+fn the_a733s_codec_bus_starts_before_the_gateway() {
+    // 205-KRN-0399: sunxi_i2c#2 after vfs_server and before audio_gw, which gets its client; nothing else moves for it.
+    let units = units();
+    assert!(at(&units, "sunxi_i2c#2") > at(&units, "vfs_server") && at(&units, "sunxi_i2c#2") < at(&units, "audio_gw"));
+    assert_eq!((at(&units, "sunxi_i2c#1") + 1, at(&units, "aic8800") + 1), (at(&units, "aic8800"), at(&units, "sunxi_i2c#2")));
+    assert!(configurable("sunxi_i2c#2"));
+}
+
+#[test]
 fn no_file_changes_nothing() {
     let (plan, refused) = parsed("");
     assert!(refused.is_empty());
@@ -405,8 +414,8 @@ fn the_a733s_radio_and_its_pmic_bus_start_after_vfs_server_and_before_wlan() {
     assert!(at(&units, "aic8800") < at(&units, "wlan"));
     assert!(BEFORE.contains(&("wlan", "aic8800")));
     // Nothing else moves: the other units keep the order they had with images alone moved.
-    let others: Vec<_> = units[1..].iter().copied().filter(|u| !matches!(*u, "sunxi_i2c#1" | "aic8800")).collect();
-    let before: Vec<_> = image_order().into_iter().filter(|u| !matches!(*u, "sunxi_i2c#1" | "aic8800")).collect();
+    let others: Vec<_> = units[1..].iter().copied().filter(|u| !matches!(*u, "sunxi_i2c#1" | "sunxi_i2c#2" | "aic8800")).collect();
+    let before: Vec<_> = image_order().into_iter().filter(|u| !matches!(*u, "sunxi_i2c#1" | "sunxi_i2c#2" | "aic8800")).collect();
     assert_eq!(others, before);
     // A file may still order or turn it off; wlan after it is init's own rule.
     let (plan, refused) = parsed("disable aic8800\n");

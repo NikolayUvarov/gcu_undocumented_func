@@ -4,7 +4,8 @@
 // docs/legacy.md), or a USB Audio Class 1 device while one is plugged in (000-DRV-0073, usbaudio.rs): playback DMA ring of 32 buffers, capture ring of 16 (microphone), which the gateway empties into its own
 // copy every POLL_MS while it records; interrupts arrive as IPC messages on the service endpoint, client PCM comes
 // through their shared buffers. On an Allwinner H3/H5 the SoC's own codec, when init names its node (100004-DRV-0123,
-// sunxi_codec.rs): its registers in SLOT_DEV0, the DMA engine's in SLOT_DEV1, polled.
+// sunxi_codec.rs): its registers in SLOT_DEV0, the DMA engine's in SLOT_DEV1, polled. On the Orange Pi 4 Pro the same
+// over I2S4 (205-DRV-0156, a733_i2s.rs), whose codec, an ES8389, it sets through its I2C client in SLOT_CODEC_BUS.
 // Extension point for TTS: a speech synthesizer is an ordinary client feeding PCM to `play` (idl/audio.wit).
 use mind::abi::*;
 use mind::dev::{Irq, Ports};
@@ -14,8 +15,11 @@ use mind::ipc::Endpoint;
 use mind::sys::Error;
 use mind::mem::{self, Mapping};
 
+mod a733_i2s;
 mod btsink;
 mod codec;
+#[path = "../../common/es8389.rs"]
+mod es8389;
 mod hda;
 mod kept;
 mod levels;
@@ -249,65 +253,134 @@ struct Region(Mapping);
 impl sunxi_codec::Memory for Region { fn bytes(&mut self) -> &mut [u8] { self.0.as_mut_slice() } }
 struct Uptime;
 impl sunxi_codec::Clock for Uptime { fn now_ms(&mut self) -> u64 { mind::time::uptime_ms() as u64 } }
-type Sunxi = sunxi_codec::Codec<Block, Region, Uptime>;
+type Sunxi = sunxi_codec::Codec<Fifos, Block, Region, Uptime>;
 
-// The codec named by init's arguments: its node's compatible string and, optionally, `reg=` its registers' address.
-fn sunxi_args(args: &str) -> Option<Option<usize>> {
-    if !args.split_whitespace().any(|w| w == sunxi_codec::COMPATIBLE) { return None; }
-    Some(args.split_whitespace().find_map(|w| w.strip_prefix("reg=")).and_then(|v| usize::from_str_radix(v.trim_start_matches("0x"), 16).ok()))
+// The H3/H5's own codec, or the A733's I2S4 with the codec behind it.
+enum Fifos { Codec(sunxi_codec::Digital<Block>), I2s(a733_i2s::I2s<Block>) }
+impl Fifos {
+    fn name(&self) -> &'static str { match self { Fifos::Codec(_) => "SUNXI CODEC", Fifos::I2s(_) => "I2S4" } }
+    // What to look at when it does not run, or keeps nothing written.
+    fn clocks(&self) -> [&'static str; 2] {
+        match self {
+            Fifos::Codec(_) => ["CCU PLL_AUDIO_CTRL_REG, AC_DIG_CLK_REG", "CCU BUS_CLK_GATING_REG2 AND BUS_SOFT_RST_REG3 BIT 0"],
+            Fifos::I2s(_) => ["CCU +0x280, +0x1240", "CCU +0x124C"],
+        }
+    }
+}
+macro_rules! fifos { ($of:expr, $d:ident => $what:expr) => { match $of { Fifos::Codec($d) => $what, Fifos::I2s($d) => $what } } }
+impl sunxi_codec::Front for Fifos {
+    fn wiring(&self, way: sunxi_codec::Way) -> (u32, u32) { fifos!(self, d => d.wiring(way)) }
+    fn rate(&self) -> u32 { fifos!(self, d => d.rate()) }
+    fn captures(&self) -> bool { fifos!(self, d => d.captures()) }
+    fn open(&mut self) -> bool { fifos!(self, d => d.open()) }
+    fn ask(&mut self, way: sunxi_codec::Way, on: bool) { fifos!(self, d => d.ask(way, on)) }
+    fn flush(&mut self, way: sunxi_codec::Way) { fifos!(self, d => d.flush(way)) }
+    fn level(&mut self, way: sunxi_codec::Way) -> (u32, bool) { fifos!(self, d => d.level(way)) }
 }
 
-fn open_sunxi(reg: Option<usize>) -> Option<Sunxi> {
+// The ES8389 through the I2C service: one register a request, which is all this client's badge allows.
+const SLOT_CODEC_BUS: usize = SLOT_PRIV; // init's a733_audio::BUS_SLOT
+const CODEC_CALL_MS: u32 = 100;
+struct CodecBus;
+#[derive(Clone, Copy, Debug)]
+enum BusFault { Service(Error), Transfer(mind::idl::i2c::Error), Short }
+impl CodecBus {
+    fn transfer(&self, bytes: &[u8], out: &mut [u8]) -> Result<(), BusFault> {
+        let (slot, want) = (Endpoint(SLOT_CODEC_BUS), out.len());
+        match wire::with_timeout(CODEC_CALL_MS, || mind::idl::i2c::transfer(slot, es8389::I2C_ADDRESS, bytes, want as u8, out)) {
+            Ok(Ok(got)) if got == want => Ok(()),
+            Ok(Ok(_)) => Err(BusFault::Short),
+            Ok(Err(refused)) => Err(BusFault::Transfer(refused)),
+            Err(lost) => Err(BusFault::Service(lost)),
+        }
+    }
+}
+impl es8389::Bus for CodecBus {
+    type Error = BusFault;
+    fn read(&mut self, register: u8) -> Result<u8, BusFault> { let mut out = [0]; self.transfer(&[register], &mut out).map(|()| out[0]) }
+    fn write(&mut self, register: u8, value: u8) -> Result<(), BusFault> { self.transfer(&[register, value], &mut []) }
+    fn wait_ms(&mut self, ms: u32) { mind::time::sleep(ms as usize); }
+}
+
+// The device named by init's arguments: whether it is the I2S controller, and `reg=` its registers' address.
+fn sunxi_args(args: &str) -> Option<(bool, Option<usize>)> {
+    let named = |name: &str| args.split_whitespace().any(|w| w == name);
+    let i2s = named(a733_i2s::COMPATIBLE);
+    if !i2s && !named(sunxi_codec::COMPATIBLE) { return None; }
+    Some((i2s, args.split_whitespace().find_map(|w| w.strip_prefix("reg=")).and_then(|v| usize::from_str_radix(v.trim_start_matches("0x"), 16).ok())))
+}
+
+fn open_sunxi(i2s: bool, reg: Option<usize>) -> Option<Sunxi> {
     use sunxi_codec::Fault;
+    let name = if i2s { "I2S4" } else { "SUNXI CODEC" };
     let (kind, _, size) = mind::dev::cap_info(SLOT_DEV0);
     if kind != CAP_KIND_MMIO || mind::dev::cap_info(SLOT_DEV1).0 != CAP_KIND_MMIO || mind::dev::cap_info(SLOT_MEM).0 != CAP_KIND_DMA {
-        mind::println!("[AUDIO] SUNXI CODEC: INIT GAVE NOT ITS REGISTERS, THE DMA ENGINE'S AND A DMA REGION (SLOT_DEV0, SLOT_DEV1, SLOT_MEM)");
+        mind::println!("[AUDIO] {}: INIT GAVE NOT ITS REGISTERS, THE DMA ENGINE'S AND A DMA REGION (SLOT_DEV0, SLOT_DEV1, SLOT_MEM)", name);
         return None;
     }
     let Some((at, base)) = sunxi_codec::placed(reg, size) else {
         match reg {
-            None => mind::println!("[AUDIO] SUNXI CODEC: INIT NAMED NO reg= IN ITS ARGUMENTS: THE DMA ENGINE HAS NO ADDRESS FOR ITS FIFO"),
-            Some(base) => mind::println!("[AUDIO] SUNXI CODEC: ITS REGISTERS AT {:#x} ARE NOT IN THE PAGE LENT ({} BYTES FROM {:#x})", base, size, base & !(sunxi_codec::PAGE - 1)),
+            None => mind::println!("[AUDIO] {}: INIT NAMED NO reg= IN ITS ARGUMENTS: THE DMA ENGINE HAS NO ADDRESS FOR ITS FIFO", name),
+            Some(base) => mind::println!("[AUDIO] {}: ITS REGISTERS AT {:#x} ARE NOT IN THE PAGE LENT ({} BYTES FROM {:#x})", name, base, size, base & !(sunxi_codec::PAGE - 1)),
         }
         return None;
     };
-    let codec = Block { mmio: mind::dev::Mmio::map(SLOT_DEV0).ok()?, at };
+    let registers = Block { mmio: mind::dev::Mmio::map(SLOT_DEV0).ok()?, at };
     let dma = Block { mmio: mind::dev::Mmio::map(SLOT_DEV1).ok()?, at: 0 };
     let region = Mapping::new(SLOT_MEM).ok()?;
     let physical = mem::dma_physical(SLOT_MEM).ok()? as u64;
-    match sunxi_codec::Codec::start(codec, dma, Region(region), physical, base, Uptime, AUDIO_RATE as u32, kept_copy()) {
-        Ok(mut d) => {
-            if !d.non_secure() { mind::println!("[AUDIO] SUNXI CODEC: DMA CHANNELS {} AND {} ARE SECURE (DMA_SEC_REG), NOT AS TF-A LEAVES THEM: THEIR TRANSFERS MAY FAIL", sunxi_codec::PLAYBACK.0, sunxi_codec::CAPTURE.0); }
-            Some(d)
-        }
+    let front = if i2s { Fifos::I2s(a733_i2s::I2s::new(registers, base)) } else { Fifos::Codec(sunxi_codec::Digital::new(registers, base, sunxi_codec::rate(AUDIO_RATE as u32)?)) };
+    let clocks = front.clocks();
+    let mut d = match sunxi_codec::Codec::over(front, dma, Region(region), physical, Uptime, kept_copy()) {
+        Ok(d) => d,
         Err(fault) => {
             match fault {
-                Fault::Rate(hz) => mind::println!("[AUDIO] SUNXI CODEC: {} HZ IS NO RATE IT TAKES", hz),
-                Fault::Region(bytes) => mind::println!("[AUDIO] SUNXI CODEC: ITS DMA REGION IS {} BYTES, FEWER THAN THE {} ITS RINGS TAKE", bytes, sunxi_codec::DMA_BYTES),
-                Fault::High(at) => mind::println!("[AUDIO] SUNXI CODEC: ITS DMA REGION AT {:#x} ENDS ABOVE 4 GIB: THE DMA ENGINE TAKES 32-BIT ADDRESSES", at),
-                Fault::CodecUnclocked => mind::println!("[AUDIO] SUNXI CODEC: ITS REGISTERS DO NOT KEEP WHAT IS WRITTEN: ITS BUS CLOCK IS GATED OR ITS RESET ASSERTED (CCU BUS_CLK_GATING_REG2 AND BUS_SOFT_RST_REG3 BIT 0, INIT'S TO OPEN)"),
-                Fault::DmaUnclocked => mind::println!("[AUDIO] SUNXI CODEC: THE DMA ENGINE'S REGISTERS DO NOT KEEP WHAT IS WRITTEN: ITS BUS CLOCK IS GATED OR ITS RESET ASSERTED (CCU BUS_CLK_GATING_REG0 AND BUS_SOFT_RST_REG0 BIT 6, INIT'S TO OPEN)"),
-                Fault::Busy(channel) => mind::println!("[AUDIO] SUNXI CODEC: DMA CHANNEL {} DOES NOT STOP", channel),
+                Fault::Rate(hz) => mind::println!("[AUDIO] {}: {} HZ IS NO RATE IT TAKES", name, hz),
+                Fault::Region(bytes) => mind::println!("[AUDIO] {}: ITS DMA REGION IS {} BYTES, FEWER THAN THE {} ITS RINGS TAKE", name, bytes, sunxi_codec::DMA_BYTES),
+                Fault::High(at) => mind::println!("[AUDIO] {}: ITS DMA REGION AT {:#x} ENDS ABOVE 4 GIB: THE DMA ENGINE TAKES 32-BIT ADDRESSES", name, at),
+                Fault::CodecUnclocked => mind::println!("[AUDIO] {}: ITS REGISTERS DO NOT KEEP WHAT IS WRITTEN: ITS BUS CLOCK IS GATED OR ITS RESET ASSERTED ({}, INIT'S TO OPEN)", name, clocks[1]),
+                Fault::DmaUnclocked => mind::println!("[AUDIO] {}: THE DMA ENGINE'S REGISTERS DO NOT KEEP WHAT IS WRITTEN: ITS BUS CLOCK IS GATED OR ITS RESET ASSERTED (IN THE CCU, INIT'S TO OPEN)", name),
+                Fault::Busy(channel) => mind::println!("[AUDIO] {}: DMA CHANNEL {} DOES NOT STOP", name, channel),
             }
-            None
+            return None;
         }
-    }
+    };
+    if !d.non_secure() { mind::println!("[AUDIO] {}: DMA CHANNELS {} AND {} ARE SECURE (DMA_SEC_REG), NOT AS TF-A LEAVES THEM: THEIR TRANSFERS MAY FAIL", name, sunxi_codec::PLAYBACK.0, sunxi_codec::CAPTURE.0); }
+    // The clocks run from here on, which the codec behind I2S4 needs before it is set.
+    if i2s && !open_es8389() { return None; }
+    Some(d)
 }
 
-// A stream of the codec that does not move, in words (once a start).
-fn say_stall(stall: sunxi_codec::Stall) {
-    use sunxi_codec::Stall;
+fn open_es8389() -> bool {
+    use es8389::Fault;
+    let said = match es8389::start(&mut CodecBus) {
+        Ok(again) => { mind::println!("[AUDIO] ES8389 RUNS, EVERY REGISTER READ BACK{}", if again { "; ITS ANALOGUE PART TOOK A SECOND START, AS UNDER LINUX" } else { "" }); return true; }
+        Err(said) => said,
+    };
+    match said {
+        Fault::Bus(why) => mind::println!("[AUDIO] ES8389: NO ANSWER THROUGH ITS I2C BUS ({:?})", why),
+        Fault::Chip(id) => mind::println!("[AUDIO] ES8389: ANOTHER CHIP ANSWERS AT {:#04x} (ID {:02x} {:02x})", es8389::I2C_ADDRESS, id[0], id[1]),
+        Fault::Register(register, wrote, read) => mind::println!("[AUDIO] ES8389: REGISTER {:#04x} READS {:#04x}, {:#04x} WRITTEN", register, read, wrote),
+        Fault::State(state) => mind::println!("[AUDIO] ES8389: ITS ANALOGUE PART DOES NOT START (STATE {:#04x}): NO MCLK, OR NO SUPPLY", state),
+    }
+    false
+}
+
+// A stream that does not move, in words (once a start).
+fn say_stall(d: &Sunxi, stall: sunxi_codec::Stall) {
+    use sunxi_codec::{Stall, STALL_MS};
+    let (name, clock) = (d.front().name(), d.front().clocks()[0]);
     let state = |busy: bool| if busy { "BUSY" } else { "IDLE" };
     match stall {
-        Stall::Dac { free } => mind::println!("[AUDIO] SUNXI CODEC: THE DAC TAKES NO SAMPLES ({} OF 128 FIFO WORDS FREE FOR {} MS): ITS MODULE CLOCK DOES NOT RUN (CCU PLL_AUDIO_CTRL_REG, AC_DIG_CLK_REG)", free, sunxi_codec::STALL_MS),
-        Stall::PlaybackDma { busy, free } => mind::println!("[AUDIO] SUNXI CODEC: THE PLAYBACK CHANNEL DOES NOT FEED THE DAC ({} OF 128 FIFO WORDS FREE FOR {} MS, THE CHANNEL {})", free, sunxi_codec::STALL_MS, state(busy)),
-        Stall::Adc { waiting } => mind::println!("[AUDIO] SUNXI CODEC: THE ADC GIVES NO SAMPLES ({} OF 32 FIFO WORDS WAITING FOR {} MS): ITS MODULE CLOCK, OR THE ANALOG PART'S ADC_AP_EN", waiting, sunxi_codec::STALL_MS),
-        Stall::CaptureDma { busy, waiting } => mind::println!("[AUDIO] SUNXI CODEC: THE CAPTURE CHANNEL DOES NOT EMPTY THE ADC ({} OF 32 FIFO WORDS WAITING FOR {} MS, THE CHANNEL {})", waiting, sunxi_codec::STALL_MS, state(busy)),
+        Stall::Dac { free } => mind::println!("[AUDIO] {}: THE DAC TAKES NO SAMPLES ({} FIFO WORDS FREE FOR {} MS): ITS MODULE CLOCK DOES NOT RUN ({})", name, free, STALL_MS, clock),
+        Stall::PlaybackDma { busy, free } => mind::println!("[AUDIO] {}: THE PLAYBACK CHANNEL DOES NOT FEED THE DAC ({} FIFO WORDS FREE FOR {} MS, THE CHANNEL {})", name, free, STALL_MS, state(busy)),
+        Stall::Adc { waiting } => mind::println!("[AUDIO] {}: THE ADC GIVES NO SAMPLES ({} FIFO WORDS WAITING FOR {} MS): ITS MODULE CLOCK ({}), OR ITS ANALOG PART", name, waiting, STALL_MS, clock),
+        Stall::CaptureDma { busy, waiting } => mind::println!("[AUDIO] {}: THE CAPTURE CHANNEL DOES NOT EMPTY THE ADC ({} FIFO WORDS WAITING FOR {} MS, THE CHANNEL {})", name, waiting, STALL_MS, state(busy)),
     }
 }
 
 // The device behind the gateway: HDA when init granted memory-mapped registers, AC97 when it granted ports, the H3/H5's
-// codec when init named its node; a USB audio device in their place while it is plugged in.
+// codec or the A733's I2S4 when init named its node; a USB audio device in their place while it is plugged in.
 enum Device { Ac97(Ac97), Hda(hda::Hda), Usb(usbaudio::Usb), Sunxi(Sunxi) }
 // A second HD Audio function's interrupt line, where init puts it (its SLOT_AUDIO_IRQ1, 213-KRN-0127).
 const SECOND_IRQ: usize = 7;
@@ -315,7 +388,7 @@ impl Device {
     // The device and the slot of its interrupt line. A second HD Audio function (SLOT_DEV1, 213-KRN-0127: the Ryzen's
     // analog one beside its GPU's HDMI audio) is driven when the first has no output path; both share the DMA region.
     fn open() -> Option<(Self, usize)> {
-        if let Some(reg) = sunxi_args(mind::process::args_str()) { return open_sunxi(reg).map(|d| (Device::Sunxi(d), SLOT_IRQ)); }
+        if let Some((i2s, reg)) = sunxi_args(mind::process::args_str()) { return open_sunxi(i2s, reg).map(|d| (Device::Sunxi(d), SLOT_IRQ)); }
         if mind::dev::cap_info(SLOT_DEV0).0 != CAP_KIND_MMIO { return Ac97::init(kept_copy()).map(|d| (Device::Ac97(d), SLOT_IRQ)); }
         if let Some(d) = hda::Hda::init(SLOT_DEV0, SLOT_MEM, kept_copy()) { return Some((Device::Hda(d), SLOT_IRQ)); }
         if mind::dev::cap_info(SLOT_DEV1).0 != CAP_KIND_MMIO { return None; }
@@ -332,7 +405,7 @@ impl Device {
     fn drain(&mut self) {
         match self {
             Device::Ac97(d) => d.drain(), Device::Usb(d) => d.pump(), Device::Hda(d) => d.update(),
-            Device::Sunxi(d) => { d.update(); if let Some(stall) = d.stall() { say_stall(stall); } }
+            Device::Sunxi(d) => { d.update(); if let Some(stall) = d.stall() { say_stall(d, stall); } }
         }
         let overflow = match self { Device::Ac97(d) => d.kept.untold(), Device::Hda(d) => d.kept.untold(), Device::Sunxi(d) => d.kept.untold(), Device::Usb(_) => None };
         if let Some(o) = overflow {
@@ -498,8 +571,8 @@ fn main(_info: &'static BootInfo) {
             mind::println!("[AUDIO] HDA READY: {}; {} HZ STEREO S16, {} DMA BUFFERS, {}", d.summary(), AUDIO_RATE, BUFFERS, if line { "INTERRUPTS" } else { "POLLED" });
         }
         Some(Device::Usb(_)) => {}
-        Some(Device::Sunxi(d)) => mind::println!("[AUDIO] SUNXI CODEC READY: {}, {} HZ STEREO S16; DMA CHANNELS {} AND {}, {} BUFFERS TO PLAY AND {} TO CAPTURE; POLLED",
-                                                 sunxi_codec::COMPATIBLE, d.rate.hz, sunxi_codec::PLAYBACK.0, sunxi_codec::CAPTURE.0, sunxi_codec::BUFFERS, sunxi_codec::CAPTURE_BUFFERS),
+        Some(Device::Sunxi(d)) => mind::println!("[AUDIO] {} READY: {} HZ STEREO S16; DMA CHANNELS {} AND {}, {} BUFFERS TO PLAY AND {} TO CAPTURE; POLLED",
+                                                 d.front().name(), d.rate(), sunxi_codec::PLAYBACK.0, sunxi_codec::CAPTURE.0, sunxi_codec::BUFFERS, sunxi_codec::CAPTURE_BUFFERS),
         None => mind::println!("[AUDIO] NO AUDIO DEVICE (HDA OR AC97); GATEWAY ANSWERS WITHOUT OUTPUT"),
     }
     let watching = device.as_ref().is_some_and(Device::watches);

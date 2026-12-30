@@ -91,7 +91,7 @@ pub fn start<B: Bus>(bus: &mut B) -> Result<bool, Fault<B::Error>> {
     bus.wait_ms(BIAS_MS);
     put(bus, &[DAC_RELEASE, (DAC_PORT, OPEN), (ADC_PORT, OPEN)])?;
     bus.wait_ms(STATE_MS);
-    let mut on = |bus: &mut B| bus.read(STATE).map(|s| (s & 0x1F == STATE_ON, s)).map_err(Fault::Bus);
+    let on = |bus: &mut B| bus.read(STATE).map(|s| (s & 0x1F == STATE_ON, s)).map_err(Fault::Bus);
     let again = !on(bus)?.0;
     if again {
         put(bus, &AGAIN)?;

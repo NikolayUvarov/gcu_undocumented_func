@@ -168,7 +168,7 @@ impl Bench {
         Bench { m: Rc::new(RefCell::new(m)), _memory: memory, region }
     }
     fn start(&self) -> Result<Driver, Fault> {
-        Codec::over(I2s::new(Port(self.m.clone(), Block::I2s), I2S4, 7), Port(self.m.clone(), Block::Dma), Region(self.region, DMA_BYTES), REGION as u64, Clock(self.m.clone()), kept::Kept::new(vec![0; 256 * 1024].leak()))
+        Codec::over(I2s::new(Port(self.m.clone(), Block::I2s), I2S4), Port(self.m.clone(), Block::Dma), Region(self.region, DMA_BYTES), REGION as u64, Clock(self.m.clone()), kept::Kept::new(vec![0; 256 * 1024].leak()))
     }
     fn reg(&self, offset: usize) -> u32 { self.m.borrow().reg(offset) }
 }

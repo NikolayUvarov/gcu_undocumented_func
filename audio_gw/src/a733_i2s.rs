@@ -8,6 +8,8 @@ use crate::sunxi_dma::{self, Bus, Side};
 
 /// The node's first compatible string, as init passes it.
 pub const COMPATIBLE: &str = "allwinner,sunxi-snd-plat-i2s";
+/// Its request at the DMA engine, for both directions (common/a733_audio.rs checks it in the tree).
+pub const DRQ: u32 = 7;
 /// Frames a second, from init's module clock of 24.576 MHz.
 pub const RATE: u32 = 48_000;
 
@@ -70,18 +72,18 @@ const RX_ASKS: u32 = 16;
 // 16-bit samples both sides, bursts of 8.
 const MEMORY: Side = Side { drq: 0, io: false, burst: 8, width: 2 };
 
-/// The controller at `base` as the DMA engine sees it; `drq` its request there.
-pub struct I2s<B: Bus> { bus: B, base: u32, drq: u32, ctl: u32, asks: u32 }
+/// The controller at `base` as the DMA engine sees it.
+pub struct I2s<B: Bus> { bus: B, base: u32, ctl: u32, asks: u32 }
 
 impl<B: Bus> I2s<B> {
-    pub fn new(bus: B, base: u32, drq: u32) -> Self { Self { bus, base, drq, ctl: 0, asks: 0 } }
+    pub fn new(bus: B, base: u32) -> Self { Self { bus, base, ctl: 0, asks: 0 } }
 
     fn set(&mut self, register: usize, value: u32) -> bool { self.bus.write(register, value); self.bus.read(register) == value }
 }
 
 impl<B: Bus> Front for I2s<B> {
     fn wiring(&self, way: Way) -> (u32, u32) {
-        let fifo = Side { drq: self.drq, io: true, ..MEMORY };
+        let fifo = Side { drq: DRQ, io: true, ..MEMORY };
         match way {
             Way::Play => (sunxi_dma::config_v106(MEMORY, fifo), self.base + TXFIFO as u32),
             Way::Capture => (sunxi_dma::config_v106(fifo, MEMORY), self.base + RXFIFO as u32),

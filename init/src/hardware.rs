@@ -236,6 +236,8 @@ pub struct Nodes {
     pub a733_twi: Option<crate::a733_twi::Binding>,
     /// The A733's S_TWI0, the AXP8191's bus, for sunxi_i2c#1 (205-KRN-0389).
     pub a733_pmic_twi: Option<crate::a733_twi::Binding>,
+    /// The A733's ES8389 on TWI7 and I2S4 with the DMA engine, for sunxi_i2c#2 and audio_gw (205-KRN-0399).
+    pub a733_audio: Option<crate::a733_audio::Binding>,
     /// The A733's display engine, read at boot for its layer and blender (205-DRV-0142).
     pub a733_de: Option<usize>,
     /// The A733's HDMI node and TCON TV 0, for sunxi_display's re-timing (205-DRV-0142).
@@ -379,6 +381,10 @@ pub fn platform_nodes(link: &[u8]) -> Nodes {
             found.a733_pmic_twi = match crate::a733_twi::find_pmic(&t, table.1.as_slice()) {
                 Ok(binding) => binding,
                 Err(reason) => { mind::println!("[INIT] A733 S_TWI0 BINDING REFUSED, {}", reason); None }
+            };
+            found.a733_audio = match crate::a733_audio::find(&t, table.1.as_slice()) {
+                Ok(binding) => binding,
+                Err(reason) => { mind::println!("[INIT] A733 AUDIO BINDING REFUSED: {}", reason); None }
             };
             found.spi = match crate::sunxi_spi_nodes::find(&t, table.1.as_slice()) {
                 Ok(binding) => binding,
