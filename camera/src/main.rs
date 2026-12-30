@@ -40,7 +40,7 @@ use place::Place;
 use recording::{Capture, Files, Film};
 use stream::{Cameras, Shape};
 
-mind::request!(REQUEST_CAMERA | REQUEST_FILES, more: more::MICROPHONE); // the microphone for -a (205-KRN-0429)
+mind::request!(REQUEST_CAMERA | REQUEST_FILES, more: more::MICROPHONE); // its videos have sound, as an application without -a too (205-KRN-0429, 267-APP-0282)
 
 const QUALITY: u8 = 75;
 

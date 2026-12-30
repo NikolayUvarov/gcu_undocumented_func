@@ -26,7 +26,7 @@ The camera has both safeguards: its client is lent only to a program that asks f
    - no program can hide or draw over it;
    - `init` gives `audio_gw` the compositor's client for it.
    Old `display.wit` 1.7 clients keep working: 1.8 only adds a call (MC-12.4, a new minor version).
-4. The shell's own `voice` keeps the client `init` gives the shell.
+4. The shell's own `voice` keeps the client `init` gives the shell. (Found while making it, by APP: it does not. `voice` listens through the same calls as `hear`, and asks for the microphone by its note, as the others.)
 
 ## Progress
 
@@ -43,7 +43,7 @@ The camera has both safeguards: its client is lent only to a program that asks f
 - **`init`** gives the shell the only client with the capture badge. The shell's client for the levels stays apart.
 - **`more::MICROPHONE`** (`More(2)`): the shell lends the client to a program that asks, says so on the serial line, and in a script only when the script declares `microphone`. `--help` gets none.
 - **`libmind`'s** `record_start`, `record_read` and `record_stop` go through `SLOT_MICROPHONE` and answer `Rights` for a program that was lent none.
-- **APP's programs** in a commit of their own, which lands only with APP's word: `listen`, `hear`, `rec`, `camera`, `check` and `wm` ask for the microphone, and `wm` and `console` pass it on as they do the camera. `diag/full.msh` and `diag/quick.msh` declare it.
+- **APP's programs** in commits of their own, with APP's yes (2026-12-30, 11:51 UTC, `KRN/2026-12-30T1151Z-APP-the-microphone-yes-with-voice-added.md`): `listen`, `hear`, `voice`, `rec`, `camera`, `check` and `wm` ask for the microphone, and `wm` and `console` pass it on as they do the camera. `diag/full.msh` and `diag/quick.msh` declare it.
 
 **Tested (the mark):** the marks' host test (which badge may call what, the place and every pixel of the mark, 5 cases). In QEMU, x86-64 under TCG with 4 CPUs, the `modes` suite's part with stand-ins (`gateway_stub_check`), on an image of 87ea347ca with this branch's `compositor`, `init` and `audio_gw`: `tests/gateway_stub`, in `audio_gw`'s place, lights the mark for 8 s and leaves it for 5 s; the screendump shows the mark while the viewer in front draws one page after another over the whole screen, and none while it is not lit; the stand-in's `capture`, `camera`, `remote` and `mode` are refused; the Effector stand-in's `microphone` is `denied`. Not run yet: aarch64 (its virtual machine has no sound device, so only the refusal can run there), a board, the real `audio_gw`.
 
