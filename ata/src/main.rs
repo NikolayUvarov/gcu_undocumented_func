@@ -4,7 +4,8 @@
 // Ring 3 primary-channel ATA driver: PIO LBA28 without interrupts (nIEN), block protocol for vfs_server: READ SECTORS,
 // WRITE SECTORS and the flush IDENTIFY calls for, as ahci's (ahci/src/cache.rs; writes only for clients with the write
 // badge, see mind::block_protocol). Every wait ends at a deadline and fails the request, which the log names once
-// (000-DRV-0064, ide.rs); a flush's outcome is said once of each kind (307-DRV-0055).
+// (000-DRV-0064, ide.rs), and the channel is reset before the next, as is one the last instance left in the middle of a
+// command (000-DRV-0174); a flush's outcome is said once of each kind (307-DRV-0055).
 #[path = "../../ahci/src/cache.rs"]
 mod cache;
 mod ide;
@@ -40,7 +41,7 @@ impl Ata {
             Err(fault) => {
                 if self.failing.replace(fault) != Some(fault) {
                     mind::println!("[ATA] {} AT {} FAILED: {}", what, lba, match fault {
-                        Fault::Busy => "THE DRIVE STAYED BUSY PAST ITS DEADLINE", Fault::NoData => "NO DATA CAME IN TIME", _ => "THE DRIVE REPORTED AN ERROR" });
+                        Fault::Busy => "THE DRIVE STAYED BUSY PAST ITS DEADLINE; THE CHANNEL WAS RESET", Fault::NoData => "NO DATA CAME IN TIME; THE CHANNEL WAS RESET", _ => "THE DRIVE REPORTED AN ERROR" });
                 }
                 Err(DriverError::Io)
             }

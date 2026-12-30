@@ -74,6 +74,7 @@ What the project has learned: verified findings about the code, the hardware and
 | [56-spelling-dictionaries.md](56-spelling-dictionaries.md) | Spelling of Russian and English (`mind::spell`): Hunspell's dictionaries written out as automata of 0.8 and 0.4 MB, decisions and suggestions compared with Hunspell on 317 000 words and 15 900 mistakes, and what of a technical text is worth looking at |
 | [57-markdown-read-and-written-back.md](57-markdown-read-and-written-back.md) | Markdown read, changed and written back with nothing lost (`write`): all of CommonMark's 652 examples, this repository's texts against pandoc, what random documents found that the examples do not have, and where time grows faster than the text |
 | [62-an-sd-cards-status-after-a-write.md](62-an-sd-cards-status-after-a-write.md) | What Linux and U-Boot check once a card has programmed a write, and what our driver does not: an error the card reports only then |
+| [67-holding-back-a-disks-answers-in-qemu.md](67-holding-back-a-disks-answers-in-qemu.md) | A disk that answers later than its driver waits, made with QEMU's throttling over QMP: how to set it, what QEMU 8.2.2's NVMe, VirtIO, IDE and AHCI disks do when the guest resets them meanwhile (AHCI: QEMU ends with SIGSEGV), and why a stand-in reads the lent buffer volatile (000-DRV-0174) |
 
 A new topic file takes the next number and gets a row here in the same commit.
 
