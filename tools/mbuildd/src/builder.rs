@@ -3,7 +3,7 @@
 
 use crate::auth::hex_encode;
 use crate::protocol::{ChangeOp, FileChange, JobState, JobStatus, SubmitRequest};
-use crate::release_sign::{publish_volume, SigningKeys};
+use crate::release_sign::{publish_volume, read_store_layout, SigningKeys};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, VecDeque};
 use std::fs;
@@ -179,6 +179,7 @@ fn execute_job(
 
     // 6. Compute deterministic inputs SHA-256 over `Cargo.lock`s in `work_dir` plus applied changes.
     let inputs_sha256 = compute_inputs_digest(&work_dir, &req.changes)?;
+    let store_layout = read_store_layout(&work_dir)?;
 
     // 7. Sign volume (`350`) and publish into `351` HTTPS channel layout (`channels/<channel>`, `timestamps/<channel>`, `blobs/`).
     let (version, manifest_sha256) = publish_volume(
@@ -190,6 +191,7 @@ fn execute_job(
         &req.base_commit,
         &toolchain,
         &inputs_sha256,
+        store_layout,
         None,
     )?;
 

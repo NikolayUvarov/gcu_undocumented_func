@@ -19,6 +19,7 @@ mod fw;
 mod nvt;
 mod report;
 mod ssi;
+mod usb_id;
 
 use args::{args, Pinned};
 use nvt::{Map, Nvt};
@@ -103,6 +104,7 @@ fn main(_info: &'static BootInfo) {
     }
     if cap_info(SLOT_DEV0).0 != CAP_KIND_MMIO || cap_info(SLOT_DEV1).0 != CAP_KIND_MMIO { mind::println!("{} NO SPI CONTROLLER IN SLOT_DEV0 OR NO GPIO BLOCK IN SLOT_DEV1", TAG); return; }
     let (Ok(ssi_regs), Ok(gpio_regs)) = (Mmio::map(SLOT_DEV0), Mmio::map(SLOT_DEV1)) else { mind::println!("{} ITS REGISTERS NOT MAPPED", TAG); return };
+    let gpio_bytes = gpio_regs.len();
     let gpio_span = ssi::gpio_span(a.cs).max(ssi::gpio_span(a.irq));
     if ssi_regs.len() < ssi::SPAN || gpio_regs.len() < gpio_span { mind::println!("{} ITS PAGES ARE {} AND {} BYTES, FEWER THAN {} AND {}", TAG, ssi_regs.len(), gpio_regs.len(), ssi::SPAN, gpio_span); return; }
     let (clock_hz, whence) = match a.clock_hz { Some(hz) => (hz, "FROM ITS ARGUMENT"), None => (args::DEFAULT_CLOCK_HZ, "ASSUMED: NO ARGUMENT") };
@@ -144,8 +146,24 @@ fn main(_info: &'static BootInfo) {
     let mut pointer = Pointer::new(x_max, y_max, POINTER_SCALE);
     let mut buffer = [0u8; report::BYTES];
     let (mut failed, mut bad, mut watchdog, mut touched, mut handshake) = (0u32, 0u32, 0u32, false, false);
+    // Start the sampling clock after the touch firmware upload.
+    let mut observer = option_env!("MIND_POCO_USB_ID").and_then(|selected| {
+        usb_id::Observer::start(Some(selected), a.lv, a.cs, a.irq, gpio_bytes, mind::time::uptime_ms())
+    });
     loop {
         mind::time::sleep(POLL_MS);
+        if matches!(option_env!("MIND_POCO_USB_ID"), Some("gpio61")) {
+            if let Some(observer) = observer.as_mut() {
+                let now = mind::time::uptime_ms();
+                if let Some(level) = observer.sample(now, &mut nvt.spi.0.bus) {
+                    mind::println!("{} PASSIVE GPIO61 {:?} (USB ROLE UNCHANGED)", TAG, level);
+                }
+                if let Some(s) = observer.summary(now) {
+                    mind::println!("{} PASSIVE GPIO61 {} {} MS LOW {} HIGH {} OUTPUT {} UNSTABLE {} GAPS {}",
+                        TAG, if s.finished { "END" } else { "WINDOW" }, s.elapsed_ms, s.low, s.high, s.output, s.unstable, s.gaps);
+                }
+            }
+        }
         if let Err(e) = nvt.read_here(map.event_buf, &mut buffer) {
             failed += 1;
             if failed.is_power_of_two() { mind::println!("{} A REPORT NOT READ: {:?} ({} SO FAR)", TAG, e, failed); }

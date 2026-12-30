@@ -1,0 +1,204 @@
+#ifndef _MIND_POSIX_CXX_OSTREAM
+#define _MIND_POSIX_CXX_OSTREAM
+
+#include <charconv>
+#include <cstdio>
+#include <cstring>
+#include <ios>
+#include <string>
+#include <string_view>
+
+namespace std {
+
+class ostream : virtual public ios {
+    void _write_padded(const char *s, size_t len) {
+        if (fail() || !_sb) {
+            setstate(badbit);
+            return;
+        }
+        size_t w = _width > 0 ? static_cast<size_t>(_width) : 0;
+        _width = 0;
+        bool pad_left = (_flags & adjustfield) != left;
+        if (pad_left && w > len) {
+            size_t pad = w - len;
+            for (size_t i = 0; i < pad; ++i) {
+                if (_sb->sputc(_fill) == EOF) {
+                    setstate(badbit);
+                    return;
+                }
+            }
+        }
+        if (len > 0 && _sb->sputn(s, static_cast<streamsize>(len)) != static_cast<streamsize>(len)) {
+            setstate(badbit);
+            return;
+        }
+        if (!pad_left && w > len) {
+            size_t pad = w - len;
+            for (size_t i = 0; i < pad; ++i) {
+                if (_sb->sputc(_fill) == EOF) {
+                    setstate(badbit);
+                    return;
+                }
+            }
+        }
+    }
+
+    template <class IntT>
+    ostream &_put_int(IntT val) {
+        int base = 10;
+        if ((_flags & basefield) == hex) base = 16;
+        else if ((_flags & basefield) == oct) base = 8;
+
+        char buf[80];
+        char *p = buf;
+        if constexpr (is_signed_v<IntT>) {
+            if (val >= 0 && (_flags & showpos) && base == 10) {
+                *p++ = '+';
+            }
+        }
+        if ((_flags & showbase) && val != 0) {
+            if (base == 16) {
+                *p++ = '0';
+                *p++ = (_flags & uppercase) ? 'X' : 'x';
+            } else if (base == 8) {
+                *p++ = '0';
+            }
+        }
+        auto res = std::to_chars(p, buf + sizeof(buf), val, base);
+        if (res.ec != errc{}) {
+            setstate(failbit);
+            return *this;
+        }
+        if ((_flags & uppercase) && base == 16) {
+            for (char *q = p; q != res.ptr; ++q) {
+                if (*q >= 'a' && *q <= 'f') *q = static_cast<char>(*q - 'a' + 'A');
+            }
+        }
+        _write_padded(buf, static_cast<size_t>(res.ptr - buf));
+        return *this;
+    }
+
+    ostream &_put_float(double val) {
+        char buf[128];
+        int prec = _prec >= 0 ? static_cast<int>(_prec) : 6;
+        const char *spec = "%.*g";
+        if ((_flags & floatfield) == fixed) spec = "%.*f";
+        else if ((_flags & floatfield) == scientific) spec = (_flags & uppercase) ? "%.*E" : "%.*e";
+        int n = std::snprintf(buf, sizeof(buf), spec, prec, val);
+        if (n < 0) {
+            setstate(failbit);
+            return *this;
+        }
+        _write_padded(buf, static_cast<size_t>(n));
+        return *this;
+    }
+
+public:
+    ostream() noexcept = default;
+    explicit ostream(streambuf *sb) noexcept { init(sb); }
+    ~ostream() override = default;
+
+    ostream &put(char ch) {
+        if (!_sb || _sb->sputc(ch) == EOF) setstate(badbit);
+        return *this;
+    }
+
+    ostream &write(const char *s, streamsize n) {
+        if (!_sb || (n > 0 && _sb->sputn(s, n) != n)) setstate(badbit);
+        return *this;
+    }
+
+    ostream &flush() {
+        if (_sb && _sb->pubsync() == -1) setstate(badbit);
+        return *this;
+    }
+
+    streampos tellp() {
+        if (fail() || !_sb) return -1;
+        return _sb->pubseekoff(0, cur, out);
+    }
+
+    ostream &seekp(streampos pos) {
+        if (!fail() && (!_sb || _sb->pubseekpos(pos, out) == -1)) setstate(failbit);
+        return *this;
+    }
+
+    ostream &seekp(streamoff off, seekdir dir) {
+        if (!fail() && (!_sb || _sb->pubseekoff(off, dir, out) == -1)) setstate(failbit);
+        return *this;
+    }
+
+    ostream &operator<<(ostream &(*pf)(ostream &)) { return pf(*this); }
+    ostream &operator<<(ios_base &(*pf)(ios_base &)) { pf(*this); return *this; }
+
+    ostream &operator<<(bool v) {
+        if (_flags & boolalpha) {
+            const char *s = v ? "true" : "false";
+            _write_padded(s, v ? 4 : 5);
+        } else {
+            _put_int(v ? 1 : 0);
+        }
+        return *this;
+    }
+
+    ostream &operator<<(char ch) { _write_padded(&ch, 1); return *this; }
+    ostream &operator<<(signed char ch) { _write_padded(reinterpret_cast<const char *>(&ch), 1); return *this; }
+    ostream &operator<<(unsigned char ch) { _write_padded(reinterpret_cast<const char *>(&ch), 1); return *this; }
+
+    ostream &operator<<(short v) { return _put_int(static_cast<int>(v)); }
+    ostream &operator<<(unsigned short v) { return _put_int(static_cast<unsigned int>(v)); }
+    ostream &operator<<(int v) { return _put_int(v); }
+    ostream &operator<<(unsigned int v) { return _put_int(v); }
+    ostream &operator<<(long v) { return _put_int(v); }
+    ostream &operator<<(unsigned long v) { return _put_int(v); }
+    ostream &operator<<(long long v) { return _put_int(v); }
+    ostream &operator<<(unsigned long long v) { return _put_int(v); }
+
+    ostream &operator<<(float v) { return _put_float(static_cast<double>(v)); }
+    ostream &operator<<(double v) { return _put_float(v); }
+
+    ostream &operator<<(const void *p) {
+        char buf[32];
+        int n = std::snprintf(buf, sizeof(buf), "0x%llx", static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(p)));
+        if (n > 0) _write_padded(buf, static_cast<size_t>(n));
+        return *this;
+    }
+    ostream &operator<<(nullptr_t) {
+        _write_padded("nullptr", 7);
+        return *this;
+    }
+
+    ostream &operator<<(const char *s) {
+        if (!s) {
+            setstate(badbit);
+            return *this;
+        }
+        _write_padded(s, std::strlen(s));
+        return *this;
+    }
+
+    ostream &operator<<(string_view sv) {
+        _write_padded(sv.data(), sv.size());
+        return *this;
+    }
+
+    ostream &operator<<(const string &s) {
+        _write_padded(s.data(), s.size());
+        return *this;
+    }
+};
+
+inline ostream &endl(ostream &os) {
+    os.put('\n');
+    os.flush();
+    return os;
+}
+
+inline ostream &flush(ostream &os) {
+    os.flush();
+    return os;
+}
+
+} // namespace std
+
+#endif /* _MIND_POSIX_CXX_OSTREAM */

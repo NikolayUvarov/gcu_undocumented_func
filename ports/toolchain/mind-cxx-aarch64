@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Per-architecture C++23 compiler/linker wrapper for `aarch64-unknown-mind` (CMake 3.22 cross-builds, 650-DEV-0018).
+export MIND_ARCH="aarch64"
+exec "$(dirname "${BASH_SOURCE[0]}")/mind-cxx" --target=aarch64-unknown-mind "$@"

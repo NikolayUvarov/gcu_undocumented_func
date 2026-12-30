@@ -14,9 +14,9 @@ MOB's request in `issues/requests-KRN.md`, POCO C40 fuel gauge access (2026-12-1
 KRN's decisions of 2026-12-16:
 
 1. **One board-only reader of I2C6.** Grant its 4 KiB page and the cable status read only. No interrupt is needed for polling.
-2. **Loader-owned clocks.** Check both gates before touching I2C6, mark the node ready and keep the gates open. Give no client the clock page.
+2. **The clock is the loader's** (KRN, 2026-12-30, in place of a narrow call to a clock's owner). The loader opens I2C6's two gates, reads them back, and only then sets the node to `okay`. It leaves them open, as it does for I2C5, the touch panel's bus and the SD host. Nobody changes them at run time, and no clock page or call goes to anyone. A node that is not `okay` gets no grant and no access, since a register read with the gate shut may hang the bus.
 3. **Only the reading leaves it.**
-   - Its clients get a read-only call: the charge, whether it is known, and its age. The interface is PRT's (requests-PRT.md, POCO C40 battery status).
+   - Its clients get a read-only call: the charge, whether it is known, and its age. The interface is PRT's ([100005-PRT-0026](100005-PRT-0026-a-battery-sample-with-its-unknowns.md)).
    - The shell and `wm` get that client, and no bus, address or register (MC-3.3).
    - Reads are bounded in rate, no faster than once every few seconds, never once a frame.
    - A reader that stops leaves no old charge behind: its clients get `unknown`, not the last value.
