@@ -19,7 +19,7 @@
    - The machine stopped at every write and flush, the interrupted write torn.
    - One write lost though the device answered that it was done.
 4. **The driver**: what the card says after a write, asked of DRV.
-5. **On the phone** (MOB): the new lines of the next boot, read-only.
+5. **On the phone** (MOB): the new lines of the next boot, read-only, and their sectors against multiples of 32 (below).
 
 ## What is known (2026-12-30)
 
@@ -32,7 +32,20 @@
 - A write of several sectors is CMD25, its data, then CMD12. `sdhci.rs` (`run`) checks that CMD12 got a response and drops its contents, and `card::write` checks only the status CMD25 answered before the data. No CMD13 (SEND_STATUS) is sent anywhere in the driver.
 - So an error the card reports only at the end of a write (ECC, controller, general error) is answered as done, and the store acknowledges the block.
 - Linux 6.12 (`drivers/mmc/core/block.c`, `mmc_blk_status_error`; GPL-2.0, read for the facts) fails a request when CMD25's response, CMD12's response or the status CMD13 returns after it has an error bit, and a write also when the card is not ready for data.
-- Whether the POCO's card ever reported one is not known: nothing logs it. What Linux and U-Boot check, with the sources: [knowledge/58](../knowledge/58-an-sd-cards-status-after-a-write.md).
+- Whether the POCO's card ever reported one is not known: nothing logs it. What Linux and U-Boot check, with the sources: [knowledge/62](../knowledge/62-an-sd-cards-status-after-a-write.md).
+
+**On the card, from MOB's sector records** (`docs/boards/poco-c40-journal.md` on `fast-test` at a5ae51184: "Localising the divergent sectors" and "A148 in the reader"). The ranges are MOB's; the arithmetic and what it suggests are ours:
+
+| Damage | Range (absolute sectors) | Starts at a multiple of 32 |
+|---|---|---|
+| The FATs of the first card, 2026-12-26 | 64–95, 288–319, 352–383 (all `0xFF` but one sector) | yes, all three, each 32 sectors long |
+| Two radio files on the second card, 2026-12-29 | from 101952 to 102475 at least; the end is not known, as the last file ends there | yes |
+
+- 32 sectors are 16 KiB. The boot volume starts at sector 63 and its clusters of 16 sectors at 600, so no cluster starts at a multiple of 32, or of 16. The radio files' damage starts in the middle of one.
+- The range 288–319 holds the end of the first table and the start of the second.
+- So the damage follows the card's own addresses, not the file system's. That is what a card's lost internal pages would look like, and `0xFF` is what erased flash reads as. A program writing to a wrong address would have to hit such a boundary each time.
+- This is an inference from four ranges on two cards. It is not shown, and it does not say what makes a card lose them. No write of ours to those files is known.
+- **It can be checked on the store.** Its partition starts at sector 1163264, a multiple of 128, so the sector numbers in the new mount lines keep the card's alignment. Damage that starts or ends at multiples of 32 would be the same kind; damage at the records' own edges would be writes of the store's that were lost.
 
 **In the store**, the collection's order is as intended, by reading: the block leaves the index, then its record is erased, and only then is its room given to a put.
 
