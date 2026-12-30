@@ -1,6 +1,6 @@
 # 311-STO-0069 — Programs that write on one volume of `storefs` lose nothing to each other
 
-**Type:** service (storage) · **Owner:** `STO` · **Priority:** P2 · **Status:** in progress (2026-12-30: made and host-tested on `claude/STO-fixes`) · **Blocked by:** — · **Main task:** [311](../issues-done/311-storefs-a-file-face.done) · **Roadmap:** B · **Constitution:** MC-3.2, MC-4.1, MC-4.9
+**Type:** service (storage) · **Owner:** `STO` · **Priority:** P2 · **Status:** in progress (2026-12-30: made and tested on `claude/STO-fixes`, its landing asked for) · **Blocked by:** — · **Main task:** [311](../issues-done/311-storefs-a-file-face.done) · **Roadmap:** B · **Constitution:** MC-3.2, MC-4.1, MC-4.9
 
 **Found** by STO on 2026-12-30, reading [311-KRN-0237](311-KRN-0237-a-programs-own-directory-in-the-store.md) (the programs' own directories in the store) on its branch at fd9ac0e330, which waits for this.
 
@@ -21,7 +21,7 @@ Shown by a host test on that branch, two programs' scopes on the volume `own`:
 ## Acceptance criteria
 
 - [x] Host: two writers of two files both publish; of one file the second is told; a random model of four clients exact after every step; the changes of the rule caught.
-- [ ] QEMU, x86 and aarch64: `storefs_writers_check` and the `shell` suite's `storefs_check` with both cases. **x86: passed** on 2026-12-30, the `shell` suite whole and `storefs_writers_check` alone, on this branch merged with layout 5's (310-STO-0064), which changes nothing in `storefs`.
+- [ ] QEMU, x86 and aarch64: `storefs_writers_check` and the `shell` suite's `storefs_check` with both cases. **aarch64:** `store` and `storefaults` passed whole on 2026-12-30 (50 checks), the `shell` suite not run there. **x86: passed** the same day, the `shell` suite whole and `storefs_writers_check` alone, all on this branch merged with layout 5's (310-STO-0064), which changes nothing in `storefs`.
 - [ ] 311-KRN-0237 lands on it.
 
 ## Related
