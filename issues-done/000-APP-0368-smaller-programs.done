@@ -32,6 +32,8 @@
 - What was measured, and how, is in [knowledge/63](../knowledge/63-how-large-a-program-is.md).
 - **Tested here (2026-12-30, x86-64):** the whole image and all test programs are built from nothing with these settings, on the commit this one follows (779e730da). `write`, `calc` and `shell` are built for AArch64 too. No warnings. What runs in QEMU on this image is in the landing request.
 - **Not run:** AArch64 in QEMU; the times on AArch64 and on a real machine.
+- **Added on the same day: a larger stack for `shell`,** 256 KiB in place of 64. Code for size has larger frames, and with the 96 services that `init.wit` is to list the way to them needs 65 520 bytes: the shell ended at `reboot`. KRN found it in a trial of the landing queue
+  ([knowledge/63](../knowledge/63-how-large-a-program-is.md), "Code for size").
 
 ## Related
 

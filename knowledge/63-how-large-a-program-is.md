@@ -48,6 +48,17 @@ A fault's address says nothing without symbols, so there has to be a way back.
 | `edit`: a macro played over 100 000 lines | 0.92 s | 0.96 s | +4 % |
 
 - So it suits programs that mostly choose what to do next, and not those with short loops over many bytes or dots.
+- **It makes frames larger,** as more functions are put into one another. KRN read this from `shell` built with its symbols on x86-64, in bytes, the functions one above another at `reboot` (a trial of the landing queue, 15b967d0de, 2026-12-30; the message `APP/2026-12-30T1651Z-KRN-…` on `internal-dev-messages`):
+
+| | `main` (eb8fdc7227), `3` | e1180d0a9, `"s"` with LTO | the same with MOB's list of 96 services |
+|---|---|---|---|
+| `shell::main` | 21 256 | 17 400 | 18 552 |
+| `Shell::key` | at most 8 600 | 12 104 | 12 104 |
+| `power::down` | 11 640 | 11 624 | 13 928 |
+| `init::list` (`decode` in `main`) | 11 624 | 17 480 | 20 936 |
+| together | at most 53 100 | 58 608 | 65 520 |
+
+  A program's stack is 64 KiB unless its `linker.ld` asks for more (`PT_GNU_STACK`, 262-KRN-0164). Too small a one is seen as the program's end, and init starts the shell again. `shell` has 256 KiB since.
 - **Not measured:** AArch64, and the machines themselves.
 
 ## Where the code of a large program comes from

@@ -22008,7 +22008,8 @@ def packages_check(args):
             require(at("run files.mapp"), "required Need `docs` (mode Refuse) not granted")
             # What `mindvm` holds while a package runs: SLOT_FILE (7) badged as a scope, no network (18), TLS (20) or store (25).
             held = {}
-            for line in ("spin.mapp", "spin.mapp --store kept"):
+            # The line's fuel counts where the manifest's is larger; without it a fast machine is through before `kill`.
+            for line in ("spin.mapp --fuel 900000000000", "spin.mapp --fuel 900000000000 --store kept"):
                 shown = int(re.search(r"PID=(\d+) NAME=mindvm BACKGROUND", at(f"run {line} &"))[1])
                 caps = at(f"stat caps {shown}")
                 require(caps, "STAT CAPS VERSION=")
