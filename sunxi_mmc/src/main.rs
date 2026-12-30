@@ -22,8 +22,8 @@ mod jlq;
 mod read_check;
 mod sdhci;
 
-use card::{Card, Failure, Slot, Step};
-use host::{Controller, Fault, Host, Said, Stage, What};
+use card::{After, Card, Failure, Slot, Slow, Step};
+use host::{Controller, Fault, Host, Moved, Said, Stage, What};
 
 /// The block kind this driver answers, after BLOCK_KIND_NVME (6); asked of KRN as `abi::BLOCK_KIND_MMC` (100004-MOB-0005).
 const KIND_MMC: usize = 7;
@@ -62,8 +62,9 @@ impl host::Clock for System {
 type JlqHost = sdhci::Sdhci<Regs, System, jlq::Jlq<Crg>>;
 type PciHost = sdhci::Sdhci<Regs, System, sdhci::Standard>;
 
-// `said`: the kinds of failure already in the log; `failures`: all of them; `flushed`: the flush line said.
-struct Mmc<S: Slot> { host: S, card: Card, read_only: bool, said: Said, failures: u64, model: [u8; 24], model_len: usize, flushed: bool, sdhci: bool, stop_said: bool }
+// `said`: the kinds of failure already in the log; `slow`: the longest write said; `failures`: all of them; `flushed`:
+// the flush line said.
+struct Mmc<S: Slot> { host: S, card: Card, read_only: bool, said: Said, slow: Slow, failures: u64, model: [u8; 24], model_len: usize, flushed: bool, sdhci: bool, stop_said: bool }
 
 // A fault in words, with the registers: RINT and STATUS for the Allwinner controller, the interrupt and present
 // states for an SDHCI.
@@ -80,12 +81,11 @@ impl fmt::Display for Why {
                 for (bit, name) in NAMES { if fault.rint & bit != 0 { write!(f, " {}", name)?; } }
             }
             What::Deadline(stage) => {
-                let (what, ns) = match stage {
-                    Stage::Reset => ("ITS RESET", host::RESET_NS), Stage::Clock => ("A CLOCK CHANGE", host::CLOCK_NS),
-                    Stage::Command => ("THE COMMAND", host::COMMAND_NS), Stage::Data => ("THE DATA", host::DATA_NS),
-                    Stage::Done => ("THE TRANSFER", host::DATA_NS), Stage::Busy => ("THE CARD'S BUSY", host::BUSY_NS),
+                let what = match stage {
+                    Stage::Reset => "ITS RESET", Stage::Clock => "A CLOCK CHANGE", Stage::Command => "THE COMMAND",
+                    Stage::Data => "THE DATA", Stage::Done => "THE TRANSFER", Stage::Busy => "THE CARD'S BUSY",
                 };
-                write!(f, "NO END OF {} WITHIN {} MS{}", what, ns / 1_000_000, if matches!(stage, Stage::Data | Stage::Done) { " AND 10 MS A BLOCK" } else { "" })?;
+                write!(f, "NO END OF {} WITHIN {} MS", what, fault.limit_ns / 1_000_000)?;
             }
             What::Status => {
                 f.write_str("THE CARD'S STATUS SAYS")?;
@@ -103,13 +103,39 @@ impl fmt::Display for Why {
     }
 }
 
+// How far a failed transfer had come, in blocks, and what the card said after a failed write (100005-DRV-0176).
+struct Far(Moved, Option<After>);
+impl fmt::Display for Far {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        if self.0.asked > 0 {
+            write!(f, ": {} OF {} BLOCKS HANDED OVER", self.0.handed, self.0.asked)?;
+            if let Some(left) = self.0.left { write!(f, ", {} LEFT IN THE CONTROLLER'S COUNT", left)?; }
+        }
+        match self.0.stop {
+            None => {}
+            Some(Ok(status)) => write!(f, "; CMD12 GOT {:#010x}", status)?,
+            Some(Err(())) => f.write_str("; CMD12 FAILED")?,
+        }
+        match self.1 {
+            None => Ok(()),
+            Some(After::Ready(Some(count))) => write!(f, "; THE CARD READY AGAIN, HOLDING {}", count),
+            Some(After::Ready(None)) => f.write_str("; THE CARD READY AGAIN, NO COUNT GIVEN"),
+            Some(After::Busy(status)) => write!(f, "; THE CARD NOT READY IN {} MS: {:#010x}", host::BUSY_NS / 1_000_000, status),
+            Some(After::Silent) => f.write_str("; THE CARD ANSWERS NO CMD13"),
+        }
+    }
+}
+
 impl<S: Slot> Mmc<S> {
-    // A request's failure: Range before the card, else IO, said once for each kind of failure.
-    fn failed(&mut self, what: &str, lba: u64, count: usize, error: card::Error) -> DriverError {
+    // A request's failure: Range before the card, else IO, said once for each kind of failure (a write's own deadline each
+    // time: it takes ten seconds), in two lines (a log record holds 200 bytes). `after`: what the card said after a failed write.
+    fn failed(&mut self, what: &str, lba: u64, count: usize, error: card::Error, after: Option<After>) -> DriverError {
         let fault = match error { card::Error::Range => return DriverError::Range, card::Error::Fault(fault) => fault };
         self.failures += 1;
-        if self.said.first(&fault) {
-            mind::println!("{} A {} OF {} SECTORS AT {} FAILED: {}: ANSWERED AS IO (FAILURE {}; EACH KIND IS SAID ONCE)", TAG, what, count, lba, Why(fault, self.sdhci), self.failures);
+        let long = fault.limit_ns >= host::WRITE_NS;
+        if self.said.first(&fault) || long {
+            mind::println!("{} A {} OF {} SECTORS AT {} FAILED: {}", TAG, what, count, lba, Why(fault, self.sdhci));
+            mind::println!("{} FAILURE {}, ANSWERED AS IO{}{}", TAG, self.failures, if long { "" } else { " (EACH KIND IS SAID ONCE)" }, Far(fault.moved, after));
         }
         DriverError::Io
     }
@@ -118,16 +144,27 @@ impl<S: Slot> Mmc<S> {
 impl<S: Slot> Driver for Mmc<S> {
     fn sectors(&self) -> u64 { self.card.sectors }
     fn read(&mut self, lba: u64, count: usize, out: &mut [u8]) -> Outcome {
-        card::read(&mut self.host, &self.card, lba, count, out).map_err(|error| self.failed("READ", lba, count, error))
+        card::read(&mut self.host, &self.card, lba, count, out).map_err(|error| self.failed("READ", lba, count, error, None))
     }
     fn write(&mut self, lba: u64, count: usize, data: &[u8]) -> Outcome {
         if self.read_only { return Err(DriverError::Range); }
+        let start = self.host.now_ns();
         let result = card::write(&mut self.host, &self.card, lba, count, data);
+        let ms = self.host.now_ns().saturating_sub(start) / 1_000_000;
         if let (false, Some(word)) = (self.stop_said, self.host.stop_word()) {
             self.stop_said = true;
             mind::println!("{} RESP1 {:#010x} AFTER THE CONTROLLER'S FIRST CMD12 (THE CSD LEFT {:#010x}): FOR THE RECORD, NOT JUDGED; CMD13 JUDGES EACH WRITE", TAG, word, (self.card.csd >> 32) as u32);
         }
-        result.map_err(|error| self.failed("WRITE", lba, count, error))
+        match result {
+            Ok(()) => {
+                if self.slow.first(ms) { mind::println!("{} A WRITE OF {} SECTORS AT {} TOOK {} MS: THE CARD WAS BUSY (SAID AGAIN AT TWICE THAT)", TAG, count, lba, ms); }
+                Ok(())
+            }
+            Err(error) => {
+                let after = matches!(error, card::Error::Fault(_)).then(|| card::after_failed_write(&mut self.host, &self.card));
+                Err(self.failed("WRITE", lba, count, error, after))
+            }
+        }
     }
     fn flush(&mut self) -> Outcome {
         if !self.flushed { self.flushed = true; mind::println!("{} FLUSH: THE CARD'S CACHE IS OFF (NO HOST TURNED IT ON), SO EVERY WRITE WAS DONE WHEN THE CARD'S STATUS AFTER IT SAID SO: ANSWERED DONE, NO COMMAND SENT", TAG); }
@@ -173,7 +210,7 @@ fn set_up<S: Slot>(mut host: S, ro: bool, sdhci: bool, clock: &dyn Fn(&S, &Card)
                    if card.high_speed { "HIGH" } else { "DEFAULT" }, clock(&host, &card), if sdhci { "THE BUFFER PORT" } else { "THE FIFO" },
                    if card.protected { ", READ-ONLY: THE CARD IS WRITE-PROTECTED" } else if ro { ", READ-ONLY BY ITS ARGUMENT" } else { "" });
     let (model, model_len) = model(&card);
-    Some(Mmc { host, card, read_only, said: Said::default(), failures: 0, model, model_len, flushed: false, sdhci, stop_said: false })
+    Some(Mmc { host, card, read_only, said: Said::default(), slow: Slow::default(), failures: 0, model, model_len, flushed: false, sdhci, stop_said: false })
 }
 
 // The registers in SLOT_DEV0, at least `span` bytes.

@@ -95,11 +95,15 @@ pub const fn fifo_level(status: u32) -> u32 { status >> 17 & 0x3FFF }
 pub const RESET_NS: u64 = 250_000_000;
 pub const CLOCK_NS: u64 = 750_000_000;
 pub const COMMAND_NS: u64 = 1_000_000_000;
-/// A transfer's data: this, and BLOCK_NS for each block.
+/// A transfer's data and its end: this (or the command's own `wait_ns`), and BLOCK_NS for each block.
 pub const DATA_NS: u64 = 2_000_000_000;
 pub const BLOCK_NS: u64 = 10_000_000;
-/// DAT0 busy after a write or an R1b response.
+/// DAT0 busy after an R1b response.
 pub const BUSY_NS: u64 = 2_000_000_000;
+/// A memory card's write: a card may hold DAT0 low for seconds between two blocks while it makes room (past the
+/// 2.32 s then allowed on a POCO C40, 100005-DRV-0176); Linux allows as long (`MMC_BLK_TIMEOUT_MS`).
+#[allow(dead_code)]
+pub const WRITE_NS: u64 = 10_000_000_000;
 /// How long a wait polls without sleeping since the last progress.
 pub const SPIN_NS: u64 = 2_000_000;
 /// Polls between two readings of the clock, each a system call.
@@ -138,10 +142,16 @@ pub enum Response {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Command { pub index: u8, pub arg: u32, pub response: Response, pub auto_stop: bool }
+pub struct Command {
+    pub index: u8, pub arg: u32, pub response: Response, pub auto_stop: bool,
+    /// How long the card may take for the data (besides BLOCK_NS a block), and hold DAT0 low after it or after an R1b.
+    pub wait_ns: u64,
+}
 
 impl Command {
-    pub const fn new(index: u8, arg: u32, response: Response) -> Self { Command { index, arg, response, auto_stop: false } }
+    pub const fn new(index: u8, arg: u32, response: Response) -> Self {
+        Command { index, arg, response, auto_stop: false, wait_ns: if matches!(response, Response::Busy) { BUSY_NS } else { DATA_NS } }
+    }
 }
 
 /// A command's data, in blocks of `block` bytes.
@@ -165,13 +175,24 @@ pub enum What {
     Status,
 }
 
+/// How far a failed transfer had come: of `asked` blocks `handed` went through the controller's buffer (into it, for a
+/// write); `left` is the controller's own count of the blocks still to move, where it has one (an SDHCI's BLOCK_COUNT,
+/// which the standard calls unsettled while data moves: for the log alone). `stop`: the status the CMD12 sent after the
+/// failure got, or Err when it failed as well; None: none was sent.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Moved { pub asked: u32, pub handed: u32, pub left: Option<u32>, pub stop: Option<Result<u32, ()>> }
+
 /// A failed command and the registers when it failed: `rint` the errors in RINT's terms (an SDHCI's translated,
 /// sdhci.rs), `status` STATUS (an SDHCI's present state), `response` the first response word, `raw` the controller's
-/// interrupt status as read (RINT; an SDHCI's normal and error status).
+/// interrupt status as read (RINT; an SDHCI's normal and error status), `limit_ns` a deadline's length.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Fault { pub what: What, pub index: u8, pub arg: u32, pub rint: u32, pub status: u32, pub response: u32, pub raw: u32 }
+pub struct Fault { pub what: What, pub index: u8, pub arg: u32, pub rint: u32, pub status: u32, pub response: u32, pub raw: u32, pub limit_ns: u64, pub moved: Moved }
 
 impl Fault {
+    /// A failure told by `response` (the card's status) alone, with no registers.
+    pub const fn told(what: What, index: u8, arg: u32, response: u32) -> Self {
+        Fault { what, index, arg, rint: 0, status: 0, response, raw: 0, limit_ns: 0, moved: Moved { asked: 0, handed: 0, left: None, stop: None } }
+    }
     /// The card did not answer the command at all.
     pub fn no_answer(&self) -> bool { self.what == What::Errors && self.rint & RESPONSE_TIMEOUT != 0 }
     // Its kinds, one bit each: the stage of a deadline, the card's status, each error bit of the controller's.
@@ -212,14 +233,14 @@ impl Kept {
 }
 
 /// The controller: its registers, the clock its waits use, what U-Boot left, and the card clock and bus width as last set.
-/// `stop_word`: RESP1 after the last write of several blocks (card.rs, `Slot::stop_word`).
-pub struct Host<B: Bus, C: Clock> { pub bus: B, pub clock: C, kept: Kept, clkcr: u32, width: u32, mask_data0: bool, drive_delay: Option<u32>, #[allow(dead_code)] pub stop_word: Option<u32> }
+/// `stop_word`: RESP1 after the last write of several blocks (card.rs, `Slot::stop_word`); `moved`: the transfer's blocks.
+pub struct Host<B: Bus, C: Clock> { pub bus: B, pub clock: C, kept: Kept, clkcr: u32, width: u32, mask_data0: bool, drive_delay: Option<u32>, moved: Moved, #[allow(dead_code)] pub stop_word: Option<u32> }
 
 impl<B: Bus, C: Clock> Host<B, C> {
     /// `mask_data0`: DAT0 is masked while the card clock changes, as the SD controllers of the A64 and the H616 need.
     pub fn new(mut bus: B, clock: C, mask_data0: bool) -> Self {
         let kept = Kept { clkcr: bus.read(CLKCR), width: bus.read(WIDTH), ntsr: bus.read(NTSR), thldc: bus.read(THLDC), samp_dl: bus.read(SAMP_DL) };
-        Host { bus, clock, kept, clkcr: kept.clkcr, width: kept.width, mask_data0, drive_delay: None, stop_word: None }
+        Host { bus, clock, kept, clkcr: kept.clkcr, width: kept.width, mask_data0, drive_delay: None, moved: Moved::default(), stop_word: None }
     }
 
     /// The qualified v5p3x profile retains 24 MHz, SDR/2 and its firmware delay words.
@@ -269,7 +290,7 @@ impl<B: Bus, C: Clock> Host<B, C> {
     fn reset(&mut self) -> Result<(), Fault> {
         let gctrl = self.bus.read(GCTRL);
         self.bus.write(GCTRL, gctrl | RESETS);
-        if self.poll(RESET_NS, |bus| (bus.read(GCTRL) & RESETS == 0).then_some(())).is_none() { return Err(self.fault(What::Deadline(Stage::Reset), 0, 0)); }
+        if self.poll(RESET_NS, |bus| (bus.read(GCTRL) & RESETS == 0).then_some(())).is_none() { return Err(self.late(Stage::Reset, 0, 0, RESET_NS)); }
         let gctrl = self.bus.read(GCTRL) & !(INT_ENABLE | DMA_ENABLE | DDR);
         self.bus.write(GCTRL, gctrl | BY_CPU);
         Ok(())
@@ -292,7 +313,7 @@ impl<B: Bus, C: Clock> Host<B, C> {
     // The controller takes CLKCR into the card's clock: START clears within CLOCK_NS; what it set in RINT is cleared.
     fn update(&mut self) -> Result<(), Fault> {
         self.bus.write(CMD, START | CLOCK_ONLY | WAIT_DATA);
-        if self.poll(CLOCK_NS, |bus| (bus.read(CMD) & START == 0).then_some(())).is_none() { return Err(self.fault(What::Deadline(Stage::Clock), 0, 0)); }
+        if self.poll(CLOCK_NS, |bus| (bus.read(CMD) & START == 0).then_some(())).is_none() { return Err(self.late(Stage::Clock, 0, 0, CLOCK_NS)); }
         let rint = self.bus.read(RINT);
         self.bus.write(RINT, rint);
         Ok(())
@@ -305,10 +326,14 @@ impl<B: Bus, C: Clock> Host<B, C> {
     /// failure the controller is reset, and a transfer of several blocks is stopped with CMD12, so the next command finds
     /// both ready.
     pub fn command(&mut self, command: &Command, data: Data) -> Result<[u32; 4], Fault> {
-        let result = self.run(command, data, command.index == 0);
-        if result.is_err() {
+        let mut result = self.run(command, data, command.index == 0);
+        if let Err(fault) = &mut result {
             self.recover();
-            if command.auto_stop && self.run(&Command::new(12, 0, Response::Busy), Data::None, false).is_err() { self.recover(); }
+            if command.auto_stop {
+                let stop = self.run(&Command::new(12, 0, Response::Busy), Data::None, false);
+                if stop.is_err() { self.recover(); }
+                fault.moved.stop = Some(stop.map(|words| words[0]).map_err(drop));
+            }
         }
         result
     }
@@ -338,11 +363,12 @@ impl<B: Bus, C: Clock> Host<B, C> {
             Data::Read { block, out } => (*block, out.len() - out.len() % 4, false),
             Data::Write { block, data } => (*block, data.len() - data.len() % 4, true),
         };
+        self.moved = Moved { asked: (bytes / block.max(1)) as u32, handed: 0, left: None, stop: None };
         if bytes > 0 {
             flags |= DATA | WAIT_DATA | if write { WRITE } else { 0 } | if command.auto_stop { AUTO_STOP } else { 0 };
             let gctrl = self.bus.read(GCTRL);
             self.bus.write(GCTRL, gctrl | FIFO_RESET | BY_CPU);
-            if self.poll(RESET_NS, |bus| (bus.read(GCTRL) & FIFO_RESET == 0).then_some(())).is_none() { return Err(self.fault(What::Deadline(Stage::Reset), command.index, command.arg)); }
+            if self.poll(RESET_NS, |bus| (bus.read(GCTRL) & FIFO_RESET == 0).then_some(())).is_none() { return Err(self.late(Stage::Reset, command.index, command.arg, RESET_NS)); }
             self.bus.write(BLKSZ, block as u32);
             self.bus.write(BYTCNT, bytes as u32);
         }
@@ -350,16 +376,16 @@ impl<B: Bus, C: Clock> Host<B, C> {
         // A write's first word before the command, held (first_word).
         let first = match &data { Data::Write { data, .. } if bytes > 0 => { self.first_word(command, data)?; 4 } _ => 0 };
         self.bus.write(CMD, flags);
-        let limit = DATA_NS + BLOCK_NS * (bytes / block.max(1)) as u64;
+        let limit = command.wait_ns + BLOCK_NS * self.moved.asked as u64;
         match data {
-            Data::Read { out, .. } => self.read_fifo(command, &mut out[..bytes], limit)?,
-            Data::Write { data, .. } => self.write_fifo(command, &data[first..bytes], limit)?,
+            Data::Read { out, .. } => self.read_fifo(command, &mut out[..bytes], block, limit)?,
+            Data::Write { data, .. } => self.write_fifo(command, &data[..bytes], first, block, limit)?,
             Data::None => {}
         }
         self.until(command, COMMAND_DONE, COMMAND_NS, Stage::Command)?;
         if bytes > 0 { self.until(command, if command.auto_stop { AUTO_DONE } else { DATA_OVER }, limit, Stage::Done)?; }
         if command.response == Response::Busy || write {
-            if self.poll(BUSY_NS, |bus| (bus.read(STATUS) & CARD_BUSY == 0).then_some(())).is_none() { return Err(self.fault(What::Deadline(Stage::Busy), command.index, command.arg)); }
+            if self.poll(command.wait_ns, |bus| (bus.read(STATUS) & CARD_BUSY == 0).then_some(())).is_none() { return Err(self.late(Stage::Busy, command.index, command.arg, command.wait_ns)); }
         }
         let mut response = [self.bus.read(RESP0), 0, 0, 0];
         if command.response == Response::Long { for (k, word) in response.iter_mut().enumerate().skip(1) { *word = self.bus.read(RESP0 + 4 * k); } }
@@ -369,7 +395,7 @@ impl<B: Bus, C: Clock> Host<B, C> {
     }
 
     // Words from the FIFO as they come, as many at once as it holds; the controller's errors end it.
-    fn read_fifo(&mut self, command: &Command, out: &mut [u8], limit: u64) -> Result<(), Fault> {
+    fn read_fifo(&mut self, command: &Command, out: &mut [u8], block: usize, limit: u64) -> Result<(), Fault> {
         let mut wait = Wait::new(&mut self.clock, limit);
         let mut at = 0;
         while at < out.len() {
@@ -379,12 +405,13 @@ impl<B: Bus, C: Clock> Host<B, C> {
                     out[at..at + 4].copy_from_slice(&self.bus.read(FIFO).to_le_bytes());
                     at += 4;
                 }
+                self.moved.handed = (at / block) as u32;
                 wait.moved();
                 continue;
             }
             let rint = self.bus.read(RINT);
             if rint & ERRORS != 0 { return Err(self.fault(What::Errors, command.index, command.arg)); }
-            if wait.over(&mut self.clock) { return Err(self.fault(What::Deadline(Stage::Data), command.index, command.arg)); }
+            if wait.over(&mut self.clock) { return Err(self.late(Stage::Data, command.index, command.arg, limit)); }
         }
         Ok(())
     }
@@ -396,24 +423,24 @@ impl<B: Bus, C: Clock> Host<B, C> {
         loop {
             self.bus.write(FIFO, word);
             if self.bus.read(STATUS) & FIFO_EMPTY == 0 { return Ok(()); }
-            if wait.over(&mut self.clock) { return Err(self.fault(What::Deadline(Stage::Reset), command.index, command.arg)); }
+            if wait.over(&mut self.clock) { return Err(self.late(Stage::Reset, command.index, command.arg, RESET_NS)); }
         }
     }
 
-    // Words into the FIFO while it has room; the controller's errors end it.
-    fn write_fifo(&mut self, command: &Command, data: &[u8], limit: u64) -> Result<(), Fault> {
+    // Words from byte `at` into the FIFO while it has room; the controller's errors end it.
+    fn write_fifo(&mut self, command: &Command, data: &[u8], mut at: usize, block: usize, limit: u64) -> Result<(), Fault> {
         let mut wait = Wait::new(&mut self.clock, limit);
-        let mut at = 0;
         while at < data.len() {
             if self.bus.read(STATUS) & FIFO_FULL == 0 {
                 self.bus.write(FIFO, u32::from_le_bytes([data[at], data[at + 1], data[at + 2], data[at + 3]]));
                 at += 4;
+                self.moved.handed = (at / block) as u32;
                 wait.moved();
                 continue;
             }
             let rint = self.bus.read(RINT);
             if rint & ERRORS != 0 { return Err(self.fault(What::Errors, command.index, command.arg)); }
-            if wait.over(&mut self.clock) { return Err(self.fault(What::Deadline(Stage::Data), command.index, command.arg)); }
+            if wait.over(&mut self.clock) { return Err(self.late(Stage::Data, command.index, command.arg, limit)); }
         }
         Ok(())
     }
@@ -423,7 +450,7 @@ impl<B: Bus, C: Clock> Host<B, C> {
         match self.poll(limit, |bus| { let rint = bus.read(RINT); (rint & (done | ERRORS) != 0).then_some(rint) }) {
             Some(rint) if rint & ERRORS == 0 => Ok(()),
             Some(_) => Err(self.fault(What::Errors, command.index, command.arg)),
-            None => Err(self.fault(What::Deadline(stage), command.index, command.arg)),
+            None => Err(self.late(stage, command.index, command.arg, limit)),
         }
     }
 
@@ -441,8 +468,11 @@ impl<B: Bus, C: Clock> Host<B, C> {
     /// The registers as they are now, for `what` of command `index`.
     pub fn fault(&mut self, what: What, index: u8, arg: u32) -> Fault {
         let rint = self.bus.read(RINT);
-        Fault { what, index, arg, rint, status: self.bus.read(STATUS), response: self.bus.read(RESP0), raw: rint }
+        Fault { what, index, arg, rint, status: self.bus.read(STATUS), response: self.bus.read(RESP0), raw: rint, limit_ns: 0, moved: self.moved }
     }
+
+    // A wait of `limit_ns` that ran out at `stage`.
+    fn late(&mut self, stage: Stage, index: u8, arg: u32, limit_ns: u64) -> Fault { Fault { limit_ns, ..self.fault(What::Deadline(stage), index, arg) } }
 
     // What `ready` gives within `limit`, polled; a last poll at the deadline.
     fn poll<T>(&mut self, limit: u64, mut ready: impl FnMut(&mut B) -> Option<T>) -> Option<T> {
