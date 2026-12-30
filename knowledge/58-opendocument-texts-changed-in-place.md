@@ -214,6 +214,15 @@ Measured with LibreOffice 24.2.7 on small files of Liberation Serif at 12 points
 - **`style:use-window-font-color="true"` in the default style of paragraphs** is what makes words without a colour white on a dark ground in LibreOffice. Without it they are black there, as `write`'s own files showed. LibreOffice takes some grounds of middling brightness for dark (`#00c864`), on which `write` leaves words black.
 - **Written by `write`:** a sample with every kind of line, ground, height and place of words, written as `.odt` and as `.docx`, looks the same in LibreOffice's PDF of both and in `write`'s own.
 
+## Lines and grounds of paragraphs
+
+2026-12-30, [000-APP-0380](../issues/000-APP-0380-lines-and-grounds-of-paragraphs.md). From the 362 files, and one that LibreOffice 24.2.7.2 made of a `.docx` with frames of every kind.
+
+- **They are rare:** in one file paragraphs have lines, in 6 a ground.
+- **The lines stand within the margins** of the paragraph, and its words farther in by the padding and the line. **`InvertBorderSpacing`** in `settings.xml` turns that round: the lines stand outside of the margins, as in Word. LibreOffice writes `true` when the text came from a `.docx`; of the 362 files 190 say `false`, none `true`.
+- **LibreOffice says of a frame** the width (`fo:border="0.99pt solid #c00000"` for one of 1 pt), the padding of each side (0 where no line is) and `style:shadow="none"`; for a double line `style:border-line-width` with its two lines and the room between them. Paragraphs that Word parts by `w:between` get `style:join-border="false"`.
+- **Written by `write`:** the sample as `.odt` has the same frames in LibreOffice's PDF as in `write`'s own.
+
 ## References in the text
 
 2026-12-30, [000-APP-0377](../issues-done/000-APP-0377-references-in-the-text.done). OpenDocument 1.3, part 3, 7.7.5 (`text:reference-ref`), 7.7.6 (`text:bookmark-ref`), 7.7.8 (`text:sequence-ref`).

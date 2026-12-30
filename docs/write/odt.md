@@ -132,6 +132,13 @@ named style that is not the one of its kind. What differs:
 - A paragraph in a cell may say where its lines stand; what stands deeper in a cell does not take that from it, so it is said of each.
 - Where recorded changes took paragraphs out, how one stands is decided by the paragraph as it is shown, not by the parts the file has of it.
 
+**Lines around single paragraphs and the ground behind them** (000-APP-0380) are `fo:border…`, `fo:padding…` and `fo:background-color` of a paragraph's style, read as those of a cell. What differs from `.docx`:
+
+- **The lines stand within the margins** (`fo:margin-left`, `fo:margin-right`), and the words farther in by the line and its padding. So the indent here is the margin, the padding and the line together, and it is taken apart again when it is written.
+  With `InvertBorderSpacing` in the settings, which LibreOffice sets in a file that was made from a `.docx`, they stand outside of the margins, as in Word.
+- **Written** they are in the new automatic style of the paragraph, in millimetres and points.
+- **Not looked at,** and kept: `style:join-border="false"`, which gives each paragraph a frame of its own, and shadows.
+
 **Tab stops** (258-APP-0361) are `style:tab-stops` of a paragraph's style, and `style:tab-stop-distance` of the style that all of them have in common:
 
 - **A style that has a list of stops has just those,** and an empty list means none. One without a list has those of the style it is based on.

@@ -63,7 +63,7 @@ const FILE: [&str; 8] = ["New  Ctrl+N", "Open  F3", "Save  F4", "Save as  Shift+
 const EDIT: [&str; 15] = ["Undo  Ctrl+U", "Redo  Ctrl+Y", "Cut  Ctrl+X", "Copy  Ctrl+C", "Paste  Ctrl+V", "Paste the words only", "Copy as Markdown", "Paste as Markdown", "Select all  Ctrl+A", "Find  F7", "Find next  Shift+F7", "Find before  Alt+F7", "Replace  Ctrl+F7", "Count words", "Check the spelling  Shift+F1"];
 const INSERT: [&str; 16] = ["Link  F8", "Picture  Shift+F8", "Table", "Footnote  Alt+N", "Line across the page", "New page  Ctrl+Enter", "Line end  Shift+Enter", "A tab  Ctrl+Tab", "Head of the pages", "Foot of the pages", "The page's number", "How many pages there are", "Heads and feet: which pages, where", "List of contents", "Caption with a number", "Reference to a heading or a caption"];
 const WORDS: [&str; 12] = ["Bold  Ctrl+B", "Italic  Ctrl+I", "Underlined  Alt+U", "Struck  Alt+S", "Code  Alt+C", "Raised", "Lowered", "Colours and letters", "All looks  F2", "Larger  Alt+.", "Smaller  Alt+,", "Plain again  Ctrl+Space"];
-const PARAGRAPH: [&str; 21] = ["Kind  F6", "List with bullets  Ctrl+L", "Numbered list  Alt+L", "List with boxes  Alt+B", "Tick the box  Alt+X", "Quote  Alt+Q", "Under the item before  Tab", "Out again  Shift+Tab", "As the page has it", "Left", "Middle", "Right", "From edge to edge", "Room, lines, indents  Shift+F6", "Farther in  Alt+I", "Less far in  Alt+O", "Tab stops", "Begins a page", "What the code is in", "Numbers of headings", "How each kind looks  Shift+F2"];
+const PARAGRAPH: [&str; 22] = ["Kind  F6", "List with bullets  Ctrl+L", "Numbered list  Alt+L", "List with boxes  Alt+B", "Tick the box  Alt+X", "Quote  Alt+Q", "Under the item before  Tab", "Out again  Shift+Tab", "As the page has it", "Left", "Middle", "Right", "From edge to edge", "Room, lines, indents  Shift+F6", "Farther in  Alt+I", "Less far in  Alt+O", "Tab stops", "Begins a page", "What the code is in", "Numbers of headings", "How each kind looks  Shift+F2", "Lines and ground"];
 const TABLE: [&str; 17] = ["New table", "Row above", "Row below", "Column before", "Column after", "Take rows out", "Take columns out", "Take the table out", "Join the cells selected", "Part the cell again", "A head or none", "Column: left", "Column: middle", "Column: right", "Column: as usual", "Widths, where it stands  Alt+T", "Lines and grounds"];
 const VIEW: [&str; 16] = ["Headings  F5", "Follow the link or note  F11", "Pages / text  Ctrl+P", "Pages larger  Ctrl +", "Pages smaller  Ctrl -", "Pages: the text's width", "Pages: the sheet's width", "Pages: a whole sheet", "Paper / night", "Text: narrow / whole width", "Unknown words: marked / not", "Not saved: kept / not kept", "Keys  F1", "About this place", "The paper and its margins", "Ruler: shown / hidden"];
 const ITEMS: [&[&str]; 8] = [&FILE, &EDIT, &INSERT, &WORDS, &PARAGRAPH, &TABLE, &VIEW, &REVIEW];
@@ -126,7 +126,7 @@ const ALIGNS: [Align; 5] = [Align::Own, Align::Left, Align::Centre, Align::Right
 const EDGES: [(&str, Align); 3] = [("Among the words", Align::Own), ("At the left, words beside it", Align::Left), ("At the right, words beside it", Align::Right)];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Asked { SaveAs, WebPage, Paper, /** The size of the sheet and its margins (258-APP-0354). */ Sheet, /** Which pages have heads and feet of their own, and where these stand (258-APP-0362). */ Ends, /** Which headings a list of contents has (258-APP-0366). */ Contents, /** A caption with a number (258-APP-0372). */ Caption, /** What a reference to this paragraph says (000-APP-0377). */ Reference(usize), Link, Image, Table, Looks, /** How all of a kind look (258-APP-0355). */ Style(usize), /** The numbers of headings (000-APP-0376). */ Numbers, /** The room, lines and indents of single paragraphs (258-APP-0358). */ Stand, /** Where tabs lead to (258-APP-0361). */ Stops, /** The widths of a table's columns (258-APP-0359). */ Spread, /** The lines and grounds of its cells (000-APP-0378). */ Walls, Info, Find, Replace, /** What a comment says (258-APP-0346). */ Words(Saying), /** Who makes the changes that are recorded (258-APP-0348). */ Name }
+pub(crate) enum Asked { SaveAs, WebPage, Paper, /** The size of the sheet and its margins (258-APP-0354). */ Sheet, /** Which pages have heads and feet of their own, and where these stand (258-APP-0362). */ Ends, /** Which headings a list of contents has (258-APP-0366). */ Contents, /** A caption with a number (258-APP-0372). */ Caption, /** What a reference to this paragraph says (000-APP-0377). */ Reference(usize), Link, Image, Table, Looks, /** How all of a kind look (258-APP-0355). */ Style(usize), /** The numbers of headings (000-APP-0376). */ Numbers, /** The room, lines and indents of single paragraphs (258-APP-0358). */ Stand, /** Where tabs lead to (258-APP-0361). */ Stops, /** The widths of a table's columns (258-APP-0359). */ Spread, /** The lines and grounds of its cells (000-APP-0378). */ Walls, /** Those of paragraphs (000-APP-0380). */ Around, Info, Find, Replace, /** What a comment says (258-APP-0346). */ Words(Saying), /** Who makes the changes that are recorded (258-APP-0348). */ Name }
 pub(crate) enum Dialog { Help, Form(Asked, Form), /** A word that is in no dictionary (258-APP-0345). */ Spelling(Misspelt, Going), Kinds(ListState), /** The kinds, and how each looks (258-APP-0355). */ Styles(ListState), /** All that is said in a comment, and all comments (258-APP-0346). */ Talk(Talk), Comments(Vec<(Id, Place, String)>, ListState), /** The headings that hold what was typed. */ Heads(Vec<(u8, String, usize)>, ListState), /** What a reference can lead to (000-APP-0377). */ Targets(Vec<Target>, ListState), Choose(Chooser),
     /** What was not saved, and the button chosen; all there is of it (258-APP-0340). */ Kept(Offer, usize), NotSaved(Vec<Offer>, ListState), /** Another program changed this file since. */ Changed(String, usize),
     /** The document has changed: save it, not, or stay. */ Unsaved(usize), /** This path is there already. */ Over(String, usize), /** This paragraph is not in the file as it is here. */ Lost(String, bool, usize, usize), /** What the file has no place for. */ Left(String, bool, Left, usize), /** A few lines to be read. */ Told(&'static str, Vec<String>) }
@@ -274,6 +274,9 @@ impl Screen {
         let mut words = self.kind_in_words(paragraph);
         match paragraph.align { Align::Own => {} Align::Left => words += ", left", Align::Centre => words += ", middle", Align::Right => words += ", right", Align::Both => words += ", from edge to edge" }
         words += &usual::in_words(&self.editor.document.styles, paragraph);
+        let mut around = Vec::new();
+        self.editor.document.said_box(paragraph).words(&mut around);
+        if !around.is_empty() { words += &format!(", {}", around.join(" ")); }
         if paragraph.page { words += ", begins a page"; }
         for (depth, frame) in paragraph.within.iter().enumerate().rev() {
             match frame {
@@ -531,6 +534,7 @@ impl Screen {
             (4, 17) => editor.page(),
             (4, 18) => return self.ask(Asked::Info),
             (4, 19) => return self.ask(Asked::Numbers),
+            (4, 21) => return self.ask(Asked::Around),
             (4, _) => { let selected = sort(editor.here()); self.dialog = Some(Dialog::Styles(ListState { selected, top: 0 })); return Outcome::Redraw; }
             (5, 1..=10) => editor.change_table([Cells::Above, Cells::Below, Cells::Before, Cells::After, Cells::RowsOut, Cells::ColumnsOut, Cells::Out, Cells::Join, Cells::Part, Cells::Head][item - 1]),
             (5, 15) => return self.ask(Asked::Spread),
@@ -673,6 +677,7 @@ impl Screen {
             Asked::Stops => match restyling::stops(&editor.document.styles, &editor.document.paragraphs[editor.lines()]) { Ok(form) => form, Err(why) => { self.say(false, why); return Outcome::Redraw; } },
             Asked::Spread => match editor.spread(editor.cursor().paragraph) { Some((own, columns)) => restyling::spread(&own, columns), None => { self.say(false, "The cursor is in no table"); return Outcome::Redraw; } },
             Asked::Walls => match editor.walls() { Some((own, head, many)) => walling::form(&own, head, many), None => { self.say(false, "The cursor is in no table"); return Outcome::Redraw; } },
+            Asked::Around => match editor.surrounded() { Some(own) => walling::around(&own), None => { self.say(false, "Code and what is kept as it is have no lines or ground of their own"); return Outcome::Redraw; } },
             Asked::Info => { if editor.here().kind != Kind::Code { self.say(false, "This is no code: F6 makes it so"); return Outcome::Redraw; } Form::new("Code").text("What it is written in, as rust or sh:", &editor.here().info) }
             Asked::Find | Asked::Replace => { self.asks_find(asked == Asked::Replace); return Outcome::Redraw; }
             Asked::Words(_) | Asked::Name => return Outcome::Ignored,
@@ -747,6 +752,10 @@ impl Screen {
             Asked::Walls => {
                 let Some((own, head, many)) = self.editor.walls() else { return Outcome::Redraw };
                 match walling::answered(&form, &own, head, many) { Err(why) => wrong!(why), Ok(wish) => self.editor.walled(wish) }
+            }
+            Asked::Around => {
+                let Some(own) = self.editor.surrounded() else { return Outcome::Redraw };
+                match walling::surrounded(&form, &own) { Err(why) => wrong!(why), Ok(wish) => self.editor.surround(wish) }
             }
             Asked::Style(sort) => {
                 let was = self.editor.document.styles;

@@ -6,7 +6,7 @@ use crate::doc::*;
 use crate::office::colour;
 use crate::office::xml::{put, value, Attributes};
 use crate::paper::millimetres;
-use crate::walls::{self, Drawn, High, Stand, Stroke, Walls, HIGH, NONE, THICKEST, WIDEST};
+use crate::walls::{self, Drawn, Ground, High, Stand, Stroke, Walls, HIGH, NONE, THICKEST, WIDEST};
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::String;
@@ -98,29 +98,10 @@ pub fn dressed(styles: &Styles, name: &str, is: &Walls, want: &Walls, head: bool
     let of = |names: &[&str]| styles.first(Family::Cell, name, names).map(|(_, said)| said);
     let own = &mut parts.block;
     if is.lines != want.lines {
-        // The sides that stay say what they said.
-        let sides: [(String, Option<String>); 4] = core::array::from_fn(|side| if is.lines[side] == want.lines[side] && of(&[LINES[side], "fo:border"]).is_some_and(|own| line(&own, of(&[PARTED[side], "style:border-line-width"]).as_deref()) == want.lines[side]) {
-            let said = of(&[LINES[side], "fo:border"]).unwrap_or_default();
-            let parted = of(&[PARTED[side], "style:border-line-width"]).filter(|_| want.lines[side].drawn == Drawn::Double);
-            (said, parted)
-        } else { border(want.lines[side]) });
-        let gone: Vec<&str> = LINES.iter().chain(&PARTED).copied().chain(["fo:border", "style:border-line-width"]).collect();
-        drop(own, &gone);
-        let double = sides.iter().any(|(_, parted)| parted.is_some());
-        if sides.iter().all(|side| *side == sides[0]) {
-            put(own, "fo:border", &sides[0].0);
-            if let Some(parted) = &sides[0].1 { put(own, "style:border-line-width", parted); }
-        } else {
-            for (side, (said, parted)) in sides.iter().enumerate() {
-                put(own, LINES[side], said);
-                if let Some(parted) = parted.as_deref().filter(|_| double) { put(own, PARTED[side], parted); }
-            }
-        }
+        bordered(own, &of, &is.lines, &want.lines);
     }
     if is.room != want.room {
-        let sides: [String; 4] = core::array::from_fn(|side| if is.room[side] == want.room[side] { of(&[ROOMS[side], "fo:padding"]).unwrap_or_else(|| "0mm".into()) } else { wide(want.room[side]) });
-        drop(own, &["fo:padding", ROOMS[0], ROOMS[1], ROOMS[2], ROOMS[3]]);
-        if sides.iter().all(|side| *side == sides[0]) { put(own, "fo:padding", &sides[0]); } else { for (side, said) in sides.iter().enumerate() { put(own, ROOMS[side], said); } }
+        padded(own, &of, &is.room, &want.room);
     }
     if is.behind(head) != want.behind(head) {
         // Behind a cell without one the ground of its row or its table would be seen: paper is white.
@@ -129,6 +110,53 @@ pub fn dressed(styles: &Styles, name: &str, is: &Walls, want: &Walls, head: bool
     }
     if is.stand != want.stand { put(own, STANDS, ["top", "middle", "bottom"][want.stand as usize]); }
     parts
+}
+/// Other lines at the sides of a cell or a paragraph, whose style says what `of` tells.
+fn bordered(own: &mut Attributes, of: &dyn Fn(&[&str]) -> Option<String>, is: &[Stroke; 4], want: &[Stroke; 4]) {
+    // The sides that stay say what they said.
+    let sides: [(String, Option<String>); 4] = core::array::from_fn(|side| if is[side] == want[side] && of(&[LINES[side], "fo:border"]).is_some_and(|own| line(&own, of(&[PARTED[side], "style:border-line-width"]).as_deref()) == want[side]) {
+        let said = of(&[LINES[side], "fo:border"]).unwrap_or_default();
+        let parted = of(&[PARTED[side], "style:border-line-width"]).filter(|_| want[side].drawn == Drawn::Double);
+        (said, parted)
+    } else { border(want[side]) });
+    let gone: Vec<&str> = LINES.iter().chain(&PARTED).copied().chain(["fo:border", "style:border-line-width"]).collect();
+    drop(own, &gone);
+    let double = sides.iter().any(|(_, parted)| parted.is_some());
+    if sides.iter().all(|side| *side == sides[0]) {
+        put(own, "fo:border", &sides[0].0);
+        if let Some(parted) = &sides[0].1 { put(own, "style:border-line-width", parted); }
+    } else {
+        for (side, (said, parted)) in sides.iter().enumerate() {
+            put(own, LINES[side], said);
+            if let Some(parted) = parted.as_deref().filter(|_| double) { put(own, PARTED[side], parted); }
+        }
+    }
+}
+/// Other room beside the lines.
+fn padded(own: &mut Attributes, of: &dyn Fn(&[&str]) -> Option<String>, is: &[u16; 4], want: &[u16; 4]) {
+    let sides: [String; 4] = core::array::from_fn(|side| if is[side] == want[side] { of(&[ROOMS[side], "fo:padding"]).unwrap_or_else(|| "0mm".into()) } else { wide(want[side]) });
+    drop(own, &["fo:padding", ROOMS[0], ROOMS[1], ROOMS[2], ROOMS[3]]);
+    if sides.iter().all(|side| *side == sides[0]) { put(own, "fo:padding", &sides[0]); } else { for (side, said) in sides.iter().enumerate() { put(own, ROOMS[side], said); } }
+}
+
+/// What the style of a paragraph says of the lines around it and of what is behind it; `of`: the first of some properties that it says,
+/// or one it is made from.
+pub fn around(of: &dyn Fn(&[&str]) -> Option<String>) -> Walls {
+    let lines = core::array::from_fn(|side| of(&[LINES[side], "fo:border"]).map_or(NONE, |own| line(&own, of(&[PARTED[side], "style:border-line-width"]).as_deref())));
+    let room = core::array::from_fn(|side| of(&[ROOMS[side], "fo:padding"]).map_or(0, |own| long(&own, WIDEST)));
+    Walls { lines, ground: of(&[BEHIND]).and_then(|ink| colour(&ink)).map_or(Ground::Bare, Ground::Ink), room, ..Walls::default() }.around()
+}
+/// Says it so.
+pub fn surrounded(own: &mut Attributes, of: &dyn Fn(&[&str]) -> Option<String>, is: &Walls, want: &Walls) {
+    if is.lines != want.lines { bordered(own, of, &is.lines, &want.lines); }
+    // Where no line is there is no room for it.
+    let room = |walls: &Walls| core::array::from_fn(|side| if walls.lines[side].thick > 0 { walls.room[side] } else { 0 });
+    if room(is) != room(want) { padded(own, of, &room(is), &room(want)); }
+    if is.ground != want.ground { put(own, BEHIND, &match want.ground { Ground::Ink([r, g, b]) => format!("#{r:02x}{g:02x}{b:02x}"), _ => "transparent".into() }); }
+}
+/// How much farther the words begin at the left and end at the right than the margins of their paragraph, which are outside its lines.
+pub fn aside(walls: &Walls) -> [i16; 2] {
+    [walls::LEFT, walls::RIGHT].map(|side| { let line = walls.lines[side]; if line.thick == 0 { 0 } else { walls.room[side] as i16 + ((i32::from(line.thick) * if line.drawn == Drawn::Double { 3 } else { 1 } * 254 + 288) / 576) as i16 } })
 }
 fn wide(room: u16) -> String { format!("{}mm", millimetres(room)) }
 // A line in words, and the parts of a double one.

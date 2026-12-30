@@ -13,7 +13,7 @@ use alloc::format;
 use crate::pictures::within;
 use crate::styles::{self as looks, allowed, millimetres, points, Font, Line, Manner, Says, Styles, BODY, HEADING, QUOTE, TITLE};
 use crate::usual;
-use crate::walls::{self, Drawn, Ground, High, Stand, Told, Walls, USUAL};
+use crate::walls::{self, Drawn, Ground, High, Stand, Stroke, Told, Walls, USUAL};
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -176,8 +176,10 @@ impl<'a> Html<'a> {
         if own != Says::default() {
             for said in stands(&own, &self.document.styles.manner(paragraph)) { if !style.is_empty() { style.push(';'); } style.push_str(&said); }
         }
+        let walls = self.document.boxed(paragraph.walls);
+        if paragraph.walls != 0 { for said in surrounded(&walls) { if !style.is_empty() { style.push(';'); } style.push_str(&said); } }
         if !style.is_empty() { style = format!(" style=\"{style}\""); }
-        let stops = Attributes { name: if self.leads.is_some() { paragraph.name.text() } else { String::new() }, contents: contents::levels(paragraph).unwrap_or(0), own, stops: paragraph.stops.clone().filter(|_| stops::takes(paragraph)), ..Attributes::default() };
+        let stops = Attributes { walls: Told::between(&walls::PLAIN, &walls), name: if self.leads.is_some() { paragraph.name.text() } else { String::new() }, contents: contents::levels(paragraph).unwrap_or(0), own, stops: paragraph.stops.clone().filter(|_| stops::takes(paragraph)), ..Attributes::default() };
         let words = attributes::written(&stops);
         if !words.is_empty() { style.push_str(&format!(" {STANDS}=\"{words}\"")); }
         let name = match paragraph.kind {
@@ -317,7 +319,7 @@ pub fn standing(words: &str) -> Option<Attributes> {
         else if let Some(stops) = word.strip_prefix("tabs=") { all.stops = stops::read(stops)?; }
         else if word == ".contents" { all.contents = contents::USUAL; }
         else if let Some(levels) = word.strip_prefix("levels=").filter(|_| all.contents > 0) { all.contents = levels.parse().ok().filter(|levels| (1..=6).contains(levels))?; }
-        else { all.own.takes(word)?; }
+        else if all.own.takes(word).is_none() { let (name, value) = word.split_once('=')?; all.walls.takes(name, value)?; }
     }
     all.own.sound().then_some(all)
 }
@@ -329,19 +331,35 @@ fn stands(own: &Says, manner: &Manner) -> Vec<String> {
     [page, pt("margin-top", own.above), pt("margin-bottom", own.below), mm("margin-left", own.left), mm("margin-right", own.right), mm("text-indent", own.first), own.line.map(|_| format!("line-height:{}", high(manner))), pt("font-size", own.size), not("font-weight", own.bold), not("font-style", own.italic)].into_iter().flatten().collect()
 }
 
+// The lines around a paragraph and what is behind it.
+fn surrounded(walls: &Walls) -> Vec<String> {
+    let mut all = Vec::new();
+    for ((line, room), side) in walls.lines.iter().zip(walls.room).zip(["top", "right", "bottom", "left"]) {
+        if line.thick > 0 { all.extend([format!("border-{side}:{}", drawn(line)), format!("padding-{side}:{}mm", tenths(room))]); }
+    }
+    if let Ground::Ink(ink) = walls.ground { all.extend(behind(ink)); }
+    all
+}
+fn drawn(line: &Stroke) -> String {
+    let ([r, g, b], double) = (line.ink, line.drawn == Drawn::Double);
+    format!("{}pt {} #{r:02x}{g:02x}{b:02x}", walls::points(line.thick.saturating_mul(if double { 3 } else { 1 })), ["solid", "dotted", "dashed", "double"][line.drawn as usize])
+}
+fn behind(ink: [u8; 3]) -> impl Iterator<Item = String> {
+    let [r, g, b] = ink;
+    [format!("background:#{r:02x}{g:02x}{b:02x}")].into_iter().chain(walls::dark(ink).then(|| "color:#fff".into()))
+}
 // How a cell looks, where that is not what the page's own style says of all.
 fn walled(walls: &Walls) -> Vec<String> {
     let mm = |n: u16| format!("{}mm", tenths(n));
     let mut all = Vec::new();
     for (line, side) in walls.lines.iter().zip(["top", "right", "bottom", "left"]) {
-        let ([r, g, b], double) = (line.ink, line.drawn == Drawn::Double);
         if line.thick == 0 { all.push(format!("border-{side}:none")); }
-        else if *line != USUAL { all.push(format!("border-{side}:{}pt {} #{r:02x}{g:02x}{b:02x}", walls::points(line.thick.saturating_mul(if double { 3 } else { 1 })), ["solid", "dotted", "dashed", "double"][line.drawn as usize])); }
+        else if *line != USUAL { all.push(format!("border-{side}:{}", drawn(line))); }
     }
     match walls.ground {
         Ground::Own => {}
         Ground::Bare => all.push("background:none".into()),
-        Ground::Ink([r, g, b]) => { all.push(format!("background:#{r:02x}{g:02x}{b:02x}")); if walls::dark([r, g, b]) { all.push("color:#fff".into()); } }
+        Ground::Ink(ink) => all.extend(behind(ink)),
     }
     match walls.stand { Stand::Top => {} Stand::Middle => all.push("vertical-align:middle".into()), Stand::Bottom => all.push("vertical-align:bottom".into()) }
     if let High::Least(high) | High::Exact(high) = walls.high { all.push(format!("height:{}", mm(high))); }

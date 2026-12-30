@@ -13,7 +13,7 @@ Each gets a number of its own when it is taken.
 1. **The numbers of headings** ("2.3 Results") that a file's styles give: on the pages, in the text, in a list of contents, in PDF and web pages; and switched on for a document of ours. **Done** (2026-12-30): [000-APP-0376](../issues-done/000-APP-0376-numbers-of-headings.done).
 2. **References in the text:** "see Figure 3" that follows the caption's number, a heading's number or its page. **Done** (2026-12-30): [000-APP-0377](../issues-done/000-APP-0377-references-in-the-text.done).
 3. **Lists of figures and tables,** made from the captions as a list of contents is from the headings.
-4. **Grounds and lines** of paragraphs and cells, and the height of a table's rows. **The tables: written** (2026-12-30), their check in QEMU is left: [000-APP-0378](000-APP-0378-lines-and-grounds-of-tables.md). The paragraphs' own are left.
+4. **Grounds and lines** of paragraphs and cells, and the height of a table's rows. **The tables: written** (2026-12-30), their check in QEMU is left: [000-APP-0378](000-APP-0378-lines-and-grounds-of-tables.md). **The paragraphs: written** (2026-12-30), their check in QEMU is left: [000-APP-0380](000-APP-0380-lines-and-grounds-of-paragraphs.md).
 5. **Paragraphs of one kind without room between them** (`w:contextualSpacing`).
 6. **Sheets of two sizes** in one document.
 7. **Pictures in the middle of a line** with words at both sides, and at a height of their own.
@@ -35,7 +35,7 @@ Each gets a number of its own when it is taken.
 | (8) GIF pictures | 23 | 8 |
 | (3) a list of figures or tables | 1 | 0 |
 
-So tables came first, then come the paragraphs' own lines and grounds, 7, 6, 5 and 8, and the lists of figures last.
+So tables came first, then the paragraphs' own lines and grounds; then come 7, 6, 5 and 8, and the lists of figures last.
 
 ## Acceptance criteria
 

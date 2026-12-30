@@ -168,8 +168,10 @@ pub struct Paragraph {
     pub own: Says,
     /// Where its tabs lead to: `stops::takes`.
     pub stops: Stops,
+    /// The lines around it and the ground behind it, a `Thing::Walls`; 0: it has none.
+    pub walls: Id,
     /// What a program's text is said to be written in.
-    pub info: String,
+    pub info: Name,
     /// None once it was changed: it is then written anew.
     pub origin: Option<Origin>,
     /// The style its file gives it: a `Thing::Style`.
@@ -360,6 +362,10 @@ impl Document {
     /// How a table is spread out whose cells have this number.
     pub fn spread(&self, id: Id) -> Option<&Spread> { match self.get(id) { Some(Thing::Spread(spread)) if id != 0 => Some(spread), _ => None } }
     /// How a cell looks that has this number.
+    /// What is said of the lines around a paragraph and of what is behind it.
+    pub fn said_box(&self, paragraph: &Paragraph) -> crate::walls::Told { crate::walls::Told::between(&crate::walls::PLAIN, &self.boxed(if crate::walls::takes(paragraph) { paragraph.walls } else { 0 })) }
+    /// The lines around a paragraph, and what is behind it.
+    pub fn boxed(&self, id: Id) -> crate::walls::Walls { if id == 0 { crate::walls::PLAIN } else { self.walls(id) } }
     pub fn walls(&self, id: Id) -> crate::walls::Walls { match self.get(id) { Some(Thing::Walls(walls)) if id != 0 => *walls, _ => crate::walls::Walls::default() } }
     /// The number for a table that is spread out so.
     pub fn spreads(&mut self, spread: Spread) -> Id {
@@ -449,7 +455,7 @@ impl Document {
         });
         // Whether a kind's words are bold counts if one of the two says that its own are not.
         let whole = (a.own.bold, a.own.italic) != (b.own.bold, b.own.italic);
-        frames && (a.end == 0 && b.end == 0 || self.change(a.end) == other.change(b.end)) && (a.kind, &a.info, &a.rich.text, &a.name) == (b.kind, &b.info, &b.rich.text, &b.name) && (a.page == b.page && a.own.page == b.own.page || usual::begins(&self.styles, a) == usual::begins(&other.styles, b)) && usual::side(&self.styles, a) == usual::side(&other.styles, b) && (a.own == b.own || usual::said(&self.styles, a) == usual::said(&other.styles, b)) && stops::alike(a, b)
+        frames && (a.end == 0 && b.end == 0 || self.change(a.end) == other.change(b.end)) && (a.kind, &a.info, &a.rich.text, &a.name) == (b.kind, &b.info, &b.rich.text, &b.name) && (a.page == b.page && a.own.page == b.own.page || usual::begins(&self.styles, a) == usual::begins(&other.styles, b)) && usual::side(&self.styles, a) == usual::side(&other.styles, b) && (a.own == b.own || usual::said(&self.styles, a) == usual::said(&other.styles, b)) && stops::alike(a, b) && (a.walls == 0 && b.walls == 0 || self.boxed(a.walls) == other.boxed(b.walls))
             && self.dressed(a, whole).eq(other.dressed(b, whole)) && self.said_alike(&a.rich, other, &b.rich, pairs)
     }
 

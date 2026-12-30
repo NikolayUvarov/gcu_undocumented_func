@@ -7,6 +7,7 @@ use crate::doc::*;
 use crate::ends;
 use crate::paper::Paper;
 use crate::stops::{self, Stop, Stops};
+use crate::walls;
 use crate::styles::{allowed, next_size, sort, Says, Styles};
 use crate::usual::{self, Stand};
 use alloc::boxed::Box;
@@ -67,6 +68,10 @@ pub struct Editor {
     changes: VecDeque<(u64, usize, usize, usize)>,
 }
 
+/// What paragraphs are to have around them: a line at some of the four sides, a colour or nothing behind them, and room.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Around { pub lines: Option<([bool; 4], walls::Stroke)>, pub ground: Option<Option<[u8; 3]>>, pub room: Option<[u16; 4]> }
+
 /// A paragraph's text that nobody types into: it is kept as it is.
 pub fn fixed(paragraph: &Paragraph) -> bool { matches!(paragraph.kind, Kind::Html | Kind::Matter | Kind::Kept) }
 /// A text as lines of a program's.
@@ -75,7 +80,7 @@ pub(crate) fn bare(text: &str) -> String { text.chars().filter(|&c| c != OBJECT)
 fn unspoken(a: &Paragraph, b: &Paragraph) -> bool {
     if a == b { return true; }
     let quiet = |p: &Paragraph| { let mut rich = p.rich.clone(); rich.dress(0..p.rich.text.len(), |look| look.said = 0); rich };
-    a.rich.text == b.rich.text && quiet(a) == quiet(b) && (a.kind, &a.within, a.align, a.page, a.own, &a.stops, &a.info, a.face, a.end, &a.name) == (b.kind, &b.within, b.align, b.page, b.own, &b.stops, &b.info, b.face, b.end, &b.name)
+    a.rich.text == b.rich.text && quiet(a) == quiet(b) && (a.kind, &a.within, a.align, a.page, a.own, &a.stops, a.walls, &a.info, a.face, a.end, &a.name) == (b.kind, &b.within, b.align, b.page, b.own, &b.stops, b.walls, &b.info, b.face, b.end, &b.name)
 }
 /// Of the halves of a title of a list of contents one is the list: the one that is it again when the change that parts them is rejected.
 pub(crate) fn halved(document: &Document, head: &mut Paragraph, tail: &mut Paragraph) {
@@ -83,7 +88,7 @@ pub(crate) fn halved(document: &Document, head: &mut Paragraph, tail: &mut Parag
     unlisted(if tail.text().is_empty() || head.rich.runs.iter().any(|run| stays(run.look)) { tail } else { head })
 }
 /// The title of a list of contents as a paragraph.
-pub(crate) fn unlisted(tail: &mut Paragraph) { if matches!(tail.kind, Kind::Contents(_)) { (tail.kind, tail.align, tail.face, tail.own, tail.stops) = (Kind::Body, Align::Own, 0, Says::default(), None); } }
+pub(crate) fn unlisted(tail: &mut Paragraph) { if matches!(tail.kind, Kind::Contents(_)) { (tail.kind, tail.align, tail.face, tail.own, tail.stops, tail.walls) = (Kind::Body, Align::Own, 0, Says::default(), None, 0); } }
 /// A paragraph without words has the size of the ones it had.
 fn emptied(paragraph: &mut Paragraph, look: Look) { if paragraph.text().is_empty() { if let Some(size) = look.size { paragraph.own.size = Some(size); } } }
 /// What more than half of a paragraph's words have of letters, a size and a colour was the look of a paragraph of its kind: one of another kind looks otherwise.
@@ -278,7 +283,7 @@ impl Editor {
     /// A stretch of paragraphs replaced; what is to be recorded of it is said in them. Those that come out other than they were
     /// are no longer the file's.
     pub(crate) fn lay(&mut self, range: Range<usize>, mut by: Vec<Paragraph>) {
-        for paragraph in &mut by { paragraph.own = allowed(paragraph, paragraph.own); if !stops::takes(paragraph) { paragraph.stops = None; } }
+        for paragraph in &mut by { paragraph.own = allowed(paragraph, paragraph.own); if !stops::takes(paragraph) { paragraph.stops = None; } if !walls::takes(paragraph) { paragraph.walls = 0; } }
         let old = &self.document.paragraphs[range.clone()];
         let was: BTreeMap<(usize, usize), &Paragraph> = old.iter().filter_map(|p| p.origin.map(|origin| ((origin.block(), origin.nth()), p))).collect();
         for paragraph in &mut by { if let Some(origin) = paragraph.origin { if was.get(&(origin.block(), origin.nth())).is_none_or(|was| !unspoken(was, paragraph)) { paragraph.origin = None; } } }
@@ -398,6 +403,7 @@ impl Editor {
                     paragraph.origin = None;
                     for run in &mut paragraph.rich.runs { thing(&mut run.look.link); thing(&mut run.look.object); thing(&mut run.look.said); thing(&mut run.look.change); }
                     thing(&mut paragraph.end);
+                    thing(&mut paragraph.walls);
                     for frame in &mut paragraph.within { match frame { Frame::Quote(id) => *id += more, Frame::Item(item) => { item.list += more; item.item += more; } Frame::Cell(cell) => { cell.table += more; thing(&mut cell.spread); thing(&mut cell.walls); } Frame::Note(id) => thing(id), Frame::End(_) => {} } }
                 }
             }
@@ -556,7 +562,7 @@ impl Editor {
         // Signs of a line or of a program's text alone in their paragraph.
         if items && here.kind == Kind::Body && at == text.len() && here.rich.look(0).plain() {
             if matches!(text, "---" | "***" | "___") { self.put(nth..nth + 1, alloc::vec![Paragraph { kind: Kind::Rule, within: here.within.clone(), ..Paragraph::default() }, Paragraph { within: here.within.clone(), ..Paragraph::default() }]); self.put_cursor(nth + 1, 0); return Ok(()); }
-            if let Some(info) = text.strip_prefix("```").filter(|info| !info.contains('`')) { self.put(nth..nth + 1, alloc::vec![Paragraph { kind: Kind::Code, info: String::from(info.trim()), within: here.within.clone(), ..Paragraph::default() }]); self.put_cursor(nth, 0); return Ok(()); }
+            if let Some(info) = text.strip_prefix("```").filter(|info| !info.contains('`')) { self.put(nth..nth + 1, alloc::vec![Paragraph { kind: Kind::Code, info: String::from(info.trim()).into(), within: here.within.clone(), ..Paragraph::default() }]); self.put_cursor(nth, 0); return Ok(()); }
         }
         let item = match here.within.last() { Some(Frame::Item(item)) if items && begins(&self.document.paragraphs, nth, depth - 1) => Some(*item), _ => None };
         if text.is_empty() && items && here.kind == Kind::Body {
@@ -574,8 +580,8 @@ impl Editor {
         tail.page = false;
         for half in [&mut head, &mut tail] { emptied(half, look); }
         if first { head.name.clear(); } else { tail.name.clear(); }
-        if first { if head.kind != Kind::Body { (head.kind, head.face, head.own, head.stops) = (Kind::Body, 0, Says::default(), None); } }
-        else if at == text.len() && matches!(here.kind, Kind::Title | Kind::Caption | Kind::Heading(_)) { (tail.kind, tail.align, tail.face, tail.own, tail.stops) = (Kind::Body, Align::Own, 0, Says::default(), None); }
+        if first { if head.kind != Kind::Body { (head.kind, head.face, head.own, head.stops, head.walls) = (Kind::Body, 0, Says::default(), None, 0); } }
+        else if at == text.len() && matches!(here.kind, Kind::Title | Kind::Caption | Kind::Heading(_)) { (tail.kind, tail.align, tail.face, tail.own, tail.stops, tail.walls) = (Kind::Body, Align::Own, 0, Says::default(), None, 0); }
         else { halved(&self.document, &mut head, &mut tail); }
         // The letters of a heading are not those of the text after it.
         let look = if tail.kind == here.kind { look } else { Look { font: None, size: None, colour: None, ..look } };
@@ -818,7 +824,7 @@ impl Editor {
         self.step(|editor| {
             if editor.document.paragraphs[range.clone()].iter().any(|p| p.kind == Kind::Code) { editor.uncoded(range.clone()); if was { return Ok(()); } }
             let range = if editor.selected == selected { range } else { editor.lines() };
-            let by = editor.document.paragraphs[range.clone()].iter().map(|p| if p.kind == Kind::Rule || p.kind == kind { p.clone() } else { Paragraph { kind, own: Says::default(), rich: unlettered(&p.rich), ..p.clone() } }).collect();
+            let by = editor.document.paragraphs[range.clone()].iter().map(|p| if p.kind == Kind::Rule || p.kind == kind { p.clone() } else { Paragraph { kind, own: Says::default(), walls: 0, rich: unlettered(&p.rich), ..p.clone() } }).collect();
             let selected = editor.selected;
             editor.put(range, by);
             editor.selected = selected;
@@ -867,6 +873,27 @@ impl Editor {
             Ok(())
         })
     }
+    /// What is around the first of the paragraphs that can have anything around it.
+    pub fn surrounded(&self) -> Option<walls::Walls> { self.document.paragraphs[self.lines()].iter().find(|p| walls::takes(p)).map(|p| self.document.boxed(p.walls)) }
+    /// The lines around the paragraphs and what is behind them; what is not said stays as each of them has it.
+    pub fn surround(&mut self, wish: Around) -> Done {
+        self.step(|editor| {
+            let range = editor.lines();
+            let mut by = editor.document.paragraphs[range.clone()].to_vec();
+            let mut known = walls::Known::default();
+            for paragraph in by.iter_mut().filter(|p| walls::takes(p)) {
+                let mut own = editor.document.boxed(paragraph.walls);
+                if let Some((sides, line)) = wish.lines { for (side, own) in own.lines.iter_mut().enumerate() { if sides[side] { *own = line; } } }
+                if let Some(ink) = wish.ground { own.ground = ink.map_or(walls::Ground::Bare, walls::Ground::Ink); }
+                if let Some(room) = wish.room { own.room = room; }
+                if own != editor.document.boxed(paragraph.walls) { paragraph.walls = known.boxed(&mut editor.document, own); }
+            }
+            let selected = editor.selected;
+            editor.put(range, by);
+            editor.selected = selected;
+            Ok(())
+        })
+    }
     /// One stop of the paragraphs in the place of another; of none, or by none.
     pub fn stop(&mut self, was: Option<Stop>, now: Option<Stop>) -> Done {
         self.each(|p| if stops::takes(p) {
@@ -891,7 +918,7 @@ impl Editor {
         self.each(|p| if usual::aside(p) { Stand::beside(&styles, p, out).put(&styles, p); })
     }
     /// What the program's text here is written in.
-    pub fn info(&mut self, info: &str) -> Done { self.each(|p| if p.kind == Kind::Code { p.info = String::from(info.trim()); }) }
+    pub fn info(&mut self, info: &str) -> Done { self.each(|p| if p.kind == Kind::Code { p.info = String::from(info.trim()).into(); }) }
     pub fn page(&mut self) -> Done {
         let nth = self.selected.cursor.paragraph;
         if matches!(self.here().kind, Kind::Matter | Kind::Kept) { return Err("This is kept as the file has it"); }

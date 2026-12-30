@@ -7,6 +7,7 @@ use super::pictures::Picture;
 use super::tree::Tree;
 use crate::doc::*;
 use crate::hypertext::{harmless, plain};
+use crate::pages::around::Rounds;
 use crate::pages::flow::{Piece, Sign, Signed, What};
 use crate::pages::paging::Page;
 use crate::pages::tabs::{signs, Tab};
@@ -98,6 +99,13 @@ impl Canvas {
     fn ends(&mut self) { if self.texts { self.over.push_str("ET\n"); } if self.mark.is_some() { self.over.push_str("EMC\n"); } (self.mark, self.texts) = (None, false); }
 }
 
+// The lines around paragraphs and what is behind these.
+fn rounds<'p>(to: &mut Canvas, left: i32, top: i32, pieces: impl Iterator<Item = (i32, &'p Piece)>) {
+    let all = Rounds::of(pieces);
+    for ([x, y, wide, high], ground) in all.grounds { to.fill(left + x, top + y, wide, high, ground); }
+    for ([x0, y0, x1, y1], line) in all.lines { to.rule([left + x0, top + y0, left + x1, top + y1], line); }
+}
+
 pub struct Drawing<'a, 'f> { pub set: &'a Setting<'a>, pub fonts: Fonts, pub file: File<'f>, pub letters: Letters, /** The list of the fonts. */ pub list: u32, pub pictures: Pictures<'a>, placed: BTreeMap<&'a str, u32>, pub tree: Tree, /** The first ones of these paragraphs are looked for. */ pub wanted: BTreeSet<usize>, pub spots: BTreeMap<usize, Spot>, pub pages: Vec<u32>, /** What holds a hundred pages each. */ pub holders: Vec<u32>, /** Whether pages have numbers. */ pub numbered: bool }
 
 impl<'a, 'f> Drawing<'a, 'f> {
@@ -109,6 +117,7 @@ impl<'a, 'f> Drawing<'a, 'f> {
     pub fn page(&mut self, page: &Page) -> Result<(), String> {
         let sheet = self.set.sheet;
         let mut to = Canvas { number: self.file.number(), high: sheet.height, boxes: Vec::new(), lines: String::new(), rules: String::new(), leads: String::new(), ground: None, over: String::new(), mark: None, texts: false, ink: None, font: None, elements: Vec::new(), notes: Vec::new(), shown: BTreeSet::new() };
+        for (top, part) in [(page.top, &page.pieces), (page.top, &page.notes), (0, &page.ends)] { rounds(&mut to, sheet.left, top, part.iter().map(|(y, piece)| (*y, piece))); }
         for (nth, (y, piece)) in page.pieces.iter().enumerate() { self.piece(&mut to, sheet.left, page.top + y, piece, nth < page.again)?; }
         if let Some(y) = page.line { to.fill(sheet.left, page.top + y, sheet.wide() / 3, POINT / 2, BAR); }
         for (y, piece) in &page.notes { self.piece(&mut to, sheet.left, page.top + y, piece, false)?; }
@@ -158,12 +167,15 @@ impl<'a, 'f> Drawing<'a, 'f> {
         let line = match &piece.what { What::Line { text, nth, .. } => text.lines[*nth].up, _ => Style::body(self.set.document).up };
         for sign in &piece.signs { self.sign(to, left, y + line, sign, again); }
         match &piece.what {
-            What::Space | What::Page => {}
+            What::Space | What::Edge(_) | What::Page => {}
             What::Rule { x, wide, .. } => to.fill(left + x, y + piece.high / 2, *wide, POINT * 3 / 4, BAR),
             What::Line { text, nth, x } => {
                 if *nth == 0 && !again && self.wanted.contains(&text.paragraph) { self.spots.entry(text.paragraph).or_insert(Spot { page: to.number, y: (y - POINT * 6).max(0) }); }
                 if *nth == 0 { for picture in text.pictures.iter().filter(|picture| picture.aside()) { self.picture(to, text.paragraph, picture.thing, (left + x + picture.x, y + picture.y + picture.high, picture.wide, picture.high), again)?; } }
+                let around = to.ground;
+                to.ground = piece.round.as_ref().and_then(|round| round.ground).or(around);
                 self.line(to, text, &text.lines[*nth], left + x, y + text.lines[*nth].up, again)?;
+                to.ground = around;
             }
             What::Rows(band) => {
               for ([x0, y0, x1, y1], line) in band.ruled() { to.rule([left + x0, y + y0, left + x1, y + y1], line); }
@@ -173,6 +185,7 @@ impl<'a, 'f> Drawing<'a, 'f> {
                 if band.lines.is_none() { to.lines.push_str(&format!("{} {} {} {} re\n", points(left + cell.x), points(to.high - y - down - high), points(cell.wide), points(high))); }
                 let around = to.ground;
                 to.ground = cell.behind.or(around);
+                rounds(to, left, y + down, cell.placed());
                 for (own, piece) in cell.placed() { self.piece(to, left, y + down + own, piece, again)?; }
                 to.ground = around;
               }

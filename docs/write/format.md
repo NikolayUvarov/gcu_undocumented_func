@@ -227,6 +227,21 @@ and `first`, with the values they have for a kind.
   kind is, as in a heading: Markdown has no sign for that. Both are written by `write` where they are needed.
 - `new-page=no` before a paragraph of a kind each of which begins a page (`new-page=yes`): this one does not.
 
+**Lines around a paragraph and a ground behind it** (000-APP-0380) are said in the same braces with the words of a table's cells, `lines=`, `line-above=`, `line-right=`, `line-below=`, `line-left=`, `background=` and `room=`:
+
+```markdown
+{lines=1pt,#c00000 background=#fff2cc}
+Do not open while it is running.
+
+{line-left=3pt,#808080 room=0,0,0,4mm}
+A remark at the side of the text.
+```
+
+- What is not said is not there: no line, no ground. `background=` is a colour or `none`.
+- **`room=`** is how far each line is from the words, above, at the right, below and at the left: 0.4 mm above and below and 1.4 mm beside them if it is not said. It counts only at sides that have a line.
+- The lines stand outside of the paragraph's indents. Paragraphs one after another with the same lines, room and indents stand in one frame ([pages.md](pages.md), section 1).
+- Right before a table these words are the table's. In a cell, an item, a quote, a note, a head or a foot they are the paragraph's. Code, raw HTML and a rule (`---`) have none.
+
 **A list of contents** (258-APP-0366) is a paragraph with its title and with braces before it that say down to which level it has the headings, 1 to 6:
 
 ```markdown

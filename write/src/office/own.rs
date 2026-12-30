@@ -7,13 +7,14 @@ use crate::doc::*;
 use crate::stops::{self, Stop, Stops};
 use crate::styles::{allowed, sort, Font, Line, Says, Styles};
 use crate::usual::{self, noted, Around};
+use crate::walls::{self, Known, Walls};
 use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 
 /// What a paragraph is in the file: the name of its style, what it says itself, and whether it leaves no room beside its like.
-#[derive(Clone, Debug, Default)]
-pub struct Stood { pub name: String, pub own: Own, pub close: bool, /** Where its tabs lead to, with those of its style, as they are counted there. */ pub stops: Vec<Stop>, pub counted: Counted }
+#[derive(Clone, Debug)]
+pub struct Stood { pub name: String, pub own: Own, pub close: bool, /** Where its tabs lead to, with those of its style, as they are counted there. */ pub stops: Vec<Stop>, pub counted: Counted, /** The lines around it and what is behind it, with those of its style. */ pub walls: Walls }
 
 /// From where a file counts the stops of tabs: from where the lines of a paragraph begin, or from where the text does; with the place of an item's words there.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -270,7 +271,7 @@ pub fn single(document: &mut Document, there: &[bool], (book, names): (&Book, &N
     let raw = |document: &Document, face: Id| match document.get(face) { Some(Thing::Style(raw)) => raw.clone(), _ => String::new() };
     let mut faces: BTreeMap<(Id, bool), (Stood, Shown)> = BTreeMap::new();
     let mut words: BTreeMap<(Id, Id), Said> = BTreeMap::new();
-    let mut deepest = 0;
+    let (mut deepest, mut known) = (0, Known::default());
     for at in 0..document.paragraphs.len() {
         let paragraph = &document.paragraphs[at];
         // A list of contents without a title has no paragraph that says something.
@@ -291,6 +292,8 @@ pub fn single(document: &mut Document, there: &[bool], (book, names): (&Book, &N
         let ground = Ground { lacks: marks(without(STRONG), without(EMPHASIS)), ..ground };
         (own.bold, own.italic, own.number) = ((ground.lacks & STRONG != 0).then_some(false), (ground.lacks & EMPHASIS != 0).then_some(false), document.paragraphs[at].own.number);
         let begins = place.page.map(|kind| (kind, Place::begins(style, stood)));
+        let walls = if walls::takes(paragraph) { stood.walls } else { walls::PLAIN };
+        document.paragraphs[at].walls = known.boxed(document, walls);
         let paragraph = &mut document.paragraphs[at];
         match begins { Some((false, true)) => paragraph.page = true, Some((true, false)) => own.page = Some(false), _ => {} }
         paragraph.own = allowed(paragraph, own);

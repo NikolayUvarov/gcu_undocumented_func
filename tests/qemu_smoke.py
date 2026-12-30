@@ -13805,6 +13805,85 @@ def write_walls_check(args):
     print("PASS: the cells of a table in write get lines, grounds, a height and a place of their words by a dialog: the pages show them, and they stay in a text's braces, in .docx and .odt files, which are opened with them and changed again, in a web page and in a PDF", flush=True)
 
 
+def write_frames_check(args):
+    """000-APP-0380: lines around paragraphs of `write` and a ground behind them, by a dialog: two alike stand in one frame on the
+    page. They stay in every kind of file: in a text's braces, in `.docx` and `.odt` files, which are opened with them and changed
+    again, in a web page and in a PDF file."""
+    if not raw_tools():
+        print("SKIP: write's check of the lines of paragraphs needs mkfs.fat and mtools", flush=True)
+        return
+    with tempfile.TemporaryDirectory(prefix="smoke-write-frames-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/a.md": b"One.\n\nTwo of them.\n\nThree.\n\nFour.\n"})
+        down, right, first, copy, over = b"\x1b[B", b"\x1b[C", b"\x1b[H", b"\x1b[14;2~", b"\x7f" * 40
+        dialog = b"\x1b[20~" + right * 4 + down * 21 + b"\r"
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        seen = Painted(vm)
+        def looks(answers, wanted):
+            seen.asked(dialog, "DIALOG=FORM")
+            seen.asked(answers + b"\r", wanted)
+        def done():
+            vm.send_bytes(b"\x1b[21~")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+            time.sleep(.1); vm.collect(); vm.output = ""
+        frame = "lines=1.5pt,#c00000 background=#deebf7"
+        less = "line-above=1.5pt,#c00000 line-right=1.5pt,#c00000 line-left=1.5pt,#c00000 background=#deebf7"
+        blue, red = b"\xde\xeb\xf7", b"\xc0\x00\x00"
+        try:
+            seen.asked(b"write data/a.md\n", "PARAGRAPH=1/4 ", timeout=40)
+            seen.asked(b"\x10", "VIEW=PAGES ZOOM=100 PAGE=1/1")
+            seen.asked(down, "PARAGRAPH=2/4 AT=0/12 KIND=Text ")
+            seen.asked(b"\x1b[1;2B\x1b[1;2F", "PARAGRAPH=3/4 AT=6/6 KIND=Text SELECTED=2:0-3:6 ")
+            looks(right + down + first + right * 2 + down + first + right * 2 + down + first + right * 7, f"KIND=Text, {frame} SELECTED=2:0-3:6 UNDO=1/0 CHANGED VIEW=PAGES")
+            # Without the selection, which has a colour of its own.
+            seen.asked(b"\x1b[1;5H", "PARAGRAPH=1/4 AT=0/4 KIND=Text UNDO=1/0")
+            time.sleep(.5)
+            rows = [[row[x:x + 3] for x in range(0, len(row), 3)] for row in seen.rows(100, 60, 1080, 300)]
+            vm.keep("write-frames", vm.screenshot())
+            whole = [y for y, row in enumerate(rows) if row.count(red) > 300]
+            behind = [y for y, row in enumerate(rows) if row.count(blue) > 300]
+            # One line above both and one below both, two dots each, and the ground from one to the other.
+            assert 2 <= len(whole) <= 6 and whole[len(whole) // 2] - whole[len(whole) // 2 - 1] > 30, f"one frame around both: {whole}"
+            assert behind == list(range(behind[0], behind[-1] + 1)) and behind[0] - 2 <= whole[len(whole) // 2 - 1] and behind[-1] + 2 >= whole[len(whole) // 2], f"a ground without a gap: {behind} in {whole}"
+            sides = [x for x, dot in enumerate(rows[(whole[0] + whole[-1]) // 2]) if dot == red]
+            assert len(sides) >= 2 and sides[-1] - sides[0] > 600, f"a line at each side: {sides}"
+            seen.asked(b"\x1bOS", "SAID=Saved ")
+            for name in ("a.html", "a.pdf"):
+                seen.asked(copy, "DIALOG=SAVEAS")
+                seen.asked(over + name.encode() + b"\r", f"SAID=A copy in {name}: ", timeout=60)
+            done()
+            for kind in ("docx", "odt"):
+                seen.asked(b"write data/a.md\n", "PARAGRAPH=1/4 ", timeout=40)
+                seen.asked(copy, "DIALOG=SAVEAS")
+                seen.asked(over + f"a.{kind}\r".encode(), f"FILE=data/a.{kind} SAID=Saved ", timeout=60)
+                done()
+                # The file says it itself. The second one loses its line below, and the last one gets one at the left.
+                seen.asked(f"write data/a.{kind}\n".encode(), "PARAGRAPH=1/4 ", timeout=40)
+                seen.asked(down, f"PARAGRAPH=2/4 AT=0/12 KIND=Text, {frame} ")
+                seen.asked(down, f"PARAGRAPH=3/4 AT=0/6 KIND=Text, {frame} ")
+                looks(right * 3 + down + first + right * 7, f"KIND=Text, {less} UNDO=1/0 ")
+                seen.asked(down, "PARAGRAPH=4/4 AT=0/5 KIND=Text ")
+                looks(right * 5 + down + first + right * 4, "KIND=Text, line-left=0.75pt,double,#000000 UNDO=2/0 ")
+                seen.asked(copy, "DIALOG=SAVEAS")
+                seen.asked(over + f"b.{kind}\r".encode(), f"FILE=data/b.{kind} SAID=Saved ", timeout=60)
+                done()
+                seen.asked(f"write data/b.{kind}\n".encode(), "PARAGRAPH=1/4 ", timeout=40)
+                seen.asked(copy, "DIALOG=SAVEAS")
+                seen.asked(over + f"{kind}.md\r".encode(), f"FILE=data/{kind}.md SAID=Saved ", timeout=60)
+                done()
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-frames.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        raw = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        text = raw("a.md").decode()
+        assert text == f"---\nwrite: 2\n---\n\nOne.\n\n{{{frame}}}\nTwo of them.\n\n{{{frame}}}\nThree.\n\nFour.\n", text
+        for kind in ("docx", "odt"):
+            text = raw(f"{kind}.md").decode()
+            assert text.endswith(f"One.\n\n{{{frame}}}\nTwo of them.\n\n{{{less}}}\nThree.\n\n{{line-left=0.75pt,double,#000000}}\nFour.\n"), text
+        page = raw("a.html").decode()
+        assert page.count("border-top:1.5pt solid #c00000") == 2 and page.count("background:#deebf7") == 2 and raw("a.pdf").startswith(b"%PDF-"), page
+    print("PASS: paragraphs in write get a frame and a ground by a dialog: two alike stand in one frame on the page, and it stays in a text's braces, in .docx and .odt files, which are opened with it and changed again, in a web page and in a PDF file", flush=True)
+
 def write_aside_check(args):
     """258-APP-0371: a picture in `write` is put at the left or the right edge of the text by its dialog, and the words stand
     beside it on the pages. It stays there in every kind of file: in a text's braces, in `.docx` and `.odt` files, which are
@@ -39886,6 +39965,7 @@ def main():
             write_room_check(args)
             write_widths_check(args)
             write_walls_check(args)
+            write_frames_check(args)
             write_aside_check(args)
             write_ruler_check(args)
             write_stops_check(args)

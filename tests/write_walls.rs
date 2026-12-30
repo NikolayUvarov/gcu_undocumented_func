@@ -1,11 +1,12 @@
-//! How the cells of a table look (000-APP-0378), for tests/write_screen_host.rs: the words of Markdown for it, its dialog, what
+//! How the cells of a table look (000-APP-0378), and the lines and grounds of paragraphs (000-APP-0380), for tests/write_screen_host.rs: the words of Markdown for it, its dialog, what
 //! the changes of a table make of it, what the pages show, and what a web page keeps.
 use super::*;
 use super::restyled::paged;
+use crate::pages::around::Rounds;
 use crate::pages::flow::What;
 use crate::pages::table::Band;
 use crate::pages::{long, POINT};
-use crate::walls::{Drawn, Ground, High, Stand, Stroke, Walls, ABOVE, BELOW, NONE, USUAL};
+use crate::walls::{Drawn, Ground, High, Stand, Stroke, Walls, ABOVE, BELOW, NONE, PLAIN, USUAL};
 
 const TABLE: &str = "one\n\n| a | b | c |\n|---|---|---|\n| d | e | f |\n| g | h | i |\n\ntwo\n";
 const BLACK: Stroke = Stroke { thick: 8, drawn: Drawn::Solid, ink: [0; 3] };
@@ -225,5 +226,158 @@ fn a_web_page_of_ours_keeps_it() {
     for words in ["border-bottom:4.5pt double #c00000", "background:#102030;color:#fff", "vertical-align:middle", "height:10mm", "padding:1mm 2mm 3mm 4mm", "border-right:0.5pt dotted #000000", "data-write=\"lines=none"] { assert!(page.contains(words), "{words}: {page}"); }
     let again = web::read(&page).unwrap();
     let looks = |document: &Document| (0..document.paragraphs.len()).filter(|&nth| matches!(document.paragraphs[nth].within.last(), Some(Frame::Cell(_)))).map(|nth| (walls(document, nth), document.paragraphs[nth].rich.runs.iter().map(|run| run.look.colour).collect::<Vec<_>>())).collect::<Vec<_>>();
+    assert_eq!(looks(&again), looks(&s.editor.document));
+}
+
+// --- Paragraphs ---
+
+fn boxes(document: &Document) -> Vec<Walls> { document.paragraphs.iter().map(|p| document.boxed(p.walls)).collect() }
+/// Opens the dialog of paragraphs and answers some of its fields.
+fn around(s: &mut Screen, answers: &[(usize, &str)]) -> Outcome {
+    menu(s, "Paragraph", "Lines and ground");
+    assert!(s.status().contains(" DIALOG=FORM"), "{}", s.status());
+    let mut at = 0;
+    for &(field, answer) in answers {
+        while at < field { press(s, KEY_DOWN); at += 1; }
+        if field < 4 {
+            press(s, KEY_HOME);
+            for _ in 0..40 { if draw(s, 100, 40).0.iter().any(|row| row.contains(["Lines", "Kind", "Colour", "Ground"][field]) && row.contains(&format!("{answer} "))) { break; } press(s, KEY_RIGHT); }
+            continue;
+        }
+        for _ in 0..60 { press(s, KEY_BACKSPACE); }
+        typed(s, answer);
+    }
+    press(s, KEY_ENTER)
+}
+
+#[test]
+fn paragraphs_have_words_for_it_too() {
+    let text = "{lines=1pt,#000000 background=#fff2cc}\none\n\n{line-below=1.5pt,double,#c00000 room=1,2,3,4mm}\n## two\n\n- {background=#deebf7}\n  three\n\n| {x} |\n|---|\n| b |\n";
+    let mut s = open(&own(text));
+    let red = Stroke { thick: 12, drawn: Drawn::Double, ink: [0xC0, 0, 0] };
+    // Room counts only where a line is.
+    let want = [Walls { lines: [BLACK; 4], ground: Ground::Ink([0xFF, 0xF2, 0xCC]), ..PLAIN }, Walls { lines: [NONE, NONE, red, NONE], room: [4, 14, 30, 14], ..PLAIN }, Walls { ground: Ground::Ink([0xDE, 0xEB, 0xF7]), ..PLAIN }, PLAIN, PLAIN];
+    assert_eq!(boxes(&s.editor.document), want);
+    assert_eq!(said(&s), own(text));
+    for paragraph in &mut s.editor.document.paragraphs { paragraph.origin = None; }
+    let again = said(&s);
+    for words in ["{lines=1pt,#000000 background=#fff2cc}\none\n", "{line-below=1.5pt,double,#c00000 room=0.4,1.4,3,1.4mm}\n## two\n", "- {background=#deebf7}\n  three\n"] { assert!(again.contains(words), "{words}\n{again}"); }
+    assert_eq!(boxes(&open(&again).editor.document), want);
+    // Those before a table are the table's, and a program's text has none.
+    let s = open(&own("{lines=1pt,#000000 background=#fff2cc}\n| a | b |\n|---|---|\n| c | d |\n\n{lines=1pt,#000000}\n```\ncode\n```\n"));
+    assert_eq!((boxes(&s.editor.document), all(&s)[3].lines), (vec![PLAIN; 5], [BLACK; 4]));
+    // A paragraph with a line and no words is no rule.
+    let s = open(&own("{line-below=1pt,#000000}\n&nbsp;\n\n---\n"));
+    assert_eq!((s.editor.document.paragraphs[0].kind, s.editor.document.paragraphs[1].kind), (Kind::Body, Kind::Rule));
+    assert!(open(&said(&s)).editor.document.paragraphs[0].walls != 0, "{}", said(&s));
+}
+
+#[test]
+fn a_dialog_says_it_of_paragraphs() {
+    let mut s = open("one\n\ntwo\n\n```\ncode\n```\n");
+    go(&mut s, 2);
+    menu(&mut s, "Paragraph", "Lines and ground");
+    assert!(s.dialog.is_none() && s.status().contains("WRONG=Code and what is kept"), "{}", s.status());
+    go(&mut s, 0);
+    menu(&mut s, "Paragraph", "Lines and ground");
+    let rows = draw(&mut s, 80, 25).0.join("\n");
+    for words in ["Lines and ground", "As they are", "0.5 pt", "Black", "None", "Room around the words, in mm", "0.4 1.4", " OK "] { assert!(rows.contains(words), "{words}: {rows}"); }
+    press(&mut s, KEY_ENTER);
+    assert!(!s.editor.modified() && s.dialog.is_none(), "{}", s.status());
+    // Both paragraphs selected get a frame and a ground; the second one gives its line below up.
+    s.editor.go(Place { paragraph: 1, at: 3 }, true);
+    around(&mut s, &[(0, "All around"), (1, "1 pt"), (3, "Pale yellow")]);
+    let frame = Walls { lines: [BLACK; 4], ground: Ground::Ink([0xFF, 0xF2, 0xCC]), ..PLAIN };
+    assert_eq!(boxes(&s.editor.document), [frame, frame, PLAIN]);
+    assert!(s.status().contains("KIND=Text, lines=1pt,#000000 background=#fff2cc SELECTED="), "{}", s.status());
+    go(&mut s, 1);
+    around(&mut s, &[(0, "Below"), (1, "No line")]);
+    around(&mut s, &[(4, "2")]);
+    let second = Walls { lines: [BLACK, BLACK, NONE, BLACK], room: [20, 20, 4, 20], ..frame };
+    assert_eq!(boxes(&s.editor.document), [frame, second, PLAIN]);
+    // A paragraph begun by Enter looks as the one it was parted from; as code it has none.
+    s.editor.go(Place { paragraph: 1, at: 1 }, false);
+    press(&mut s, KEY_ENTER);
+    assert_eq!(boxes(&s.editor.document)[1..3], [second; 2]);
+    s.editor.kind(Kind::Code).unwrap();
+    assert_eq!(boxes(&s.editor.document)[2], PLAIN);
+    while s.editor.undo(false) {}
+    assert_eq!((boxes(&s.editor.document), s.editor.modified()), (vec![PLAIN; 3], false));
+    for (field, words, why) in [(4, "51", "0 to 50 mm"), (4, "1 2 3", "room is one, two or four numbers"), (1, "1 pt", "Choose it under Lines")] {
+        around(&mut s, &[(field, words)]);
+        let rows = draw(&mut s, 100, 40).0.join("\n");
+        assert!(s.status().contains("DIALOG=FORM") && rows.contains(why), "{words}\n{rows}");
+        press(&mut s, KEY_ESC);
+    }
+}
+
+/// The frames on each page: the grounds, and the lines.
+fn rounds(document: &Document) -> Vec<Rounds> { paged(document).iter().map(|page| Rounds::of(page.iter().map(|(y, piece)| (*y, piece)))).collect() }
+/// Where words stand on a page.
+fn lines(document: &Document, page: usize) -> Vec<(i32, i32)> { paged(document)[page].iter().filter(|(_, piece)| matches!(piece.what, What::Line { .. })).map(|(y, piece)| (*y, y + piece.high)).collect() }
+
+#[test]
+fn pages_show_paragraphs_in_frames() {
+    // Two alike stand in one frame, with the room between them inside; one with another edge has its own.
+    let frame = "{lines=1pt,#000000 background=#fff2cc}";
+    let s = open(&own(&format!("before\n\n{frame}\none\n\n{frame}\ntwo\n\n{{left=20mm lines=1pt,#000000 background=#fff2cc}}\nthree\n\nafter\n")));
+    let (all, at) = (&rounds(&s.editor.document)[0], lines(&s.editor.document, 0));
+    assert_eq!((all.grounds.len(), all.lines.len()), (2, 8));
+    let half = POINT / 2;
+    let [x, y, wide, high] = all.grounds[0].0;
+    // The lines are around the words and their room, and the ground goes up to their middle.
+    assert!(near(x, -long(14) - half) && near(wide, crate::pages::Sheet::of(&s.editor.document.paper).wide() + 2 * long(14) + 2 * half), "{x} {wide}");
+    assert!(near(y, at[1].0 - long(4) - half) && near(y + high, at[2].1 + long(4) + half), "{y} {high} {at:?}");
+    assert!(near(all.grounds[1].0[0], long(200) - long(14) - half) && near(all.grounds[1].0[1], at[3].0 - long(4) - half));
+    // What stands after it is not nearer for the lines.
+    let bare = open(&own("before\n\none\n\ntwo\n\nthree\n\nafter\n"));
+    let was = lines(&bare.editor.document, 0);
+    assert!(near(at[4].0 - was[4].0, 4 * (long(4) + POINT)), "{at:?} {was:?}");
+    // Other grounds in the same lines: one frame, and nothing behind the room between them.
+    let s = open(&own("{lines=1pt,#000000 background=#fff2cc}\none\n\n{lines=1pt,#000000 background=#deebf7}\ntwo\n"));
+    let (all, at) = (&rounds(&s.editor.document)[0], lines(&s.editor.document, 0));
+    assert_eq!((all.grounds.len(), all.lines.len()), (2, 4));
+    assert!(near(all.grounds[0].0[1] + all.grounds[0].0[3], at[0].1) && near(all.grounds[1].0[1], at[1].0), "{:?} {at:?}", all.grounds);
+    // A ground alone ends where the words do, and a line below alone is one below both.
+    let s = open(&own("{background=#deebf7}\none\n\nplain\n\n{line-below=1pt,#000000}\ntwo\n\n{line-below=1pt,#000000}\nthree\n"));
+    let (all, at) = (&rounds(&s.editor.document)[0], lines(&s.editor.document, 0));
+    assert_eq!((all.grounds.len(), all.lines.len(), all.grounds[0].0[0], all.grounds[0].0[1]), (1, 1, 0, at[0].0));
+    assert!(near(all.lines[0].0[1], at[3].1 + long(4) + half), "{:?} {at:?}", all.lines);
+}
+
+#[test]
+fn frames_go_over_pages_and_stand_in_cells() {
+    let many = "a line of words that goes on and on until it is long enough ".repeat(120);
+    let s = open(&own(&format!("{{lines=2pt,#c00000 background=#fff2cc}}\n{many}\n\n{{lines=2pt,#c00000 background=#fff2cc}}\n{many}\n\n{{lines=2pt,#c00000 background=#fff2cc}}\n{many}\n\nlast\n")));
+    let pages = rounds(&s.editor.document);
+    assert!(pages.len() > 2, "{}", pages.len());
+    let sheet = crate::pages::Sheet::of(&s.editor.document.paper);
+    for (nth, page) in pages.iter().enumerate() {
+        // On each page it is closed and opened again, and all of it is on the sheet's text.
+        assert_eq!((page.grounds.len(), page.lines.len()), (1, 4), "page {nth}");
+        let [_, y, _, high] = page.grounds[0].0;
+        let at = lines(&s.editor.document, nth);
+        let end = at.iter().rev().find(|(_, end)| *end <= y + high).unwrap().1;
+        assert!(y >= 0 && y + high <= sheet.high(), "page {nth}: {y} {high}");
+        assert!(near(y, at[0].0 - long(4) - POINT) && near(y + high, end + long(4) + POINT), "page {nth}: {y} {high} {at:?}");
+    }
+    // In a cell it is as wide as the cell's words, and the row is higher for its lines.
+    let s = open(&own("::: table\n::: row\n::: cell\n{lines=1pt,#000000}\na\n::: cell\nb\n:::\n"));
+    let band = &bands(&s.editor.document)[0][0];
+    let cell = &band.cells[0];
+    let all = Rounds::of(cell.placed());
+    let plain = bands(&open(&own("::: table\n::: row\n::: cell\na\n::: cell\nb\n:::\n")).editor.document)[0][0].high();
+    assert_eq!(all.lines.len(), 4);
+    assert!(near(band.high() - plain, 2 * (long(4) + POINT)), "{} {plain}", band.high());
+}
+
+#[test]
+fn a_web_page_of_ours_keeps_the_lines_of_paragraphs() {
+    let text = own("{lines=1pt,#000000 background=#102030}\n*one* {color=#ffffff}\n\n{line-left=3pt,dashed,#c00000 room=1,2,3,4mm align=center}\n## two\n\n- {background=#deebf7}\n  three\n\n{line-below=1pt,#000000}\n&nbsp;\n");
+    let s = open(&text);
+    let page = hypertext::page(&s.editor.document, "t", &|from| from.into()).text;
+    for words in ["border-top:1pt solid #000000;padding-top:0.4mm", "background:#102030;color:#fff", "border-left:3pt dashed #c00000;padding-left:4mm", "background:#deebf7"] { assert!(page.contains(words), "{words}\n{page}"); }
+    let again = web::read(&page).unwrap();
+    let looks = |document: &Document| document.paragraphs.iter().map(|p| (p.kind, p.align, document.boxed(p.walls), p.rich.runs.iter().map(|run| (run.look.colour, run.look.behind)).collect::<Vec<_>>())).collect::<Vec<_>>();
     assert_eq!(looks(&again), looks(&s.editor.document));
 }

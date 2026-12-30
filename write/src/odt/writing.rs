@@ -32,7 +32,7 @@ use crate::styles::Says as Stand;
 use crate::tables::guessed;
 use crate::usual;
 use crate::pictures::{Heads, Load, Pictures, Sizes, ROOMLESS};
-use crate::walls::Walls;
+use crate::walls::{self, Walls};
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::rc::Rc;
@@ -261,7 +261,7 @@ fn with(old: &str, styles: &Styles, needed: &BTreeSet<(Family, String)>) -> Stri
 
 /// What is wanted of a paragraph's style.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-struct Want { kind: u8, /** Whether it is counted with the headings, if that is to be said. */ count: Option<bool>, quote: bool, head: Option<bool>, align: Align, page: bool, ends: Option<bool>, /** Some of its words are not in letters of one width; some say no letters, or no size. */ words: bool, letters: bool, sizes: bool, within: In, /** Where it stands there, and what it says itself. */ stand: Place, own: Stand, /** Where its tabs go, if that matters, and how much further those are there. */ stops: Option<(Stops, i16)> }
+struct Want { kind: u8, /** Whether it is counted with the headings, if that is to be said. */ count: Option<bool>, quote: bool, head: Option<bool>, align: Align, page: bool, ends: Option<bool>, /** Some of its words are not in letters of one width; some say no letters, or no size. */ words: bool, letters: bool, sizes: bool, within: In, /** Where it stands there, and what it says itself. */ stand: Place, own: Stand, /** Where its tabs go, if that matters, and how much further those are there. */ stops: Option<(Stops, i16)>, /** The lines around it and what is behind it, if it can have any. */ walls: Option<Walls> }
 /// What it stands in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum In { Body, Cell, Note, Head, Foot }
@@ -512,7 +512,7 @@ impl<'a> Writer<'a> {
         let quote = matches!(here.within.get(depth), Some(Frame::Quote(_)));
         // What its list says of the room after it.
         let around = depth.checked_sub(1).and_then(|depth| here.within.get(depth));
-        let mut want = Want { kind: match here.kind { Kind::Title => 7, Kind::Heading(level) => level, Kind::Code => 8, Kind::Rule => 9, Kind::Caption => SAID, Kind::Contents(_) => LISTING, _ => 0 }, count: None, quote, head: None, align: usual::aligned(here), page: here.page, ends: None, words: false, letters: false, sizes: false, within: place, stand: Place::default(), own: here.own, stops: None };
+        let mut want = Want { kind: match here.kind { Kind::Title => 7, Kind::Heading(level) => level, Kind::Code => 8, Kind::Rule => 9, Kind::Caption => SAID, Kind::Contents(_) => LISTING, _ => 0 }, count: None, quote, head: None, align: usual::aligned(here), page: here.page, ends: None, words: false, letters: false, sizes: false, within: place, stand: Place::default(), own: here.own, stops: None, walls: walls::takes(here).then(|| self.of.document.boxed(here.walls)) };
         // Where it stands is seen where nothing is put aside.
         let (all, nth) = self.whole(at, false);
         (want.stand, want.own) = (Place::of(self.table, all, &self.there, nth), allowed(&all[nth], here.own));
@@ -953,7 +953,7 @@ impl<'a> Writer<'a> {
         let turns = want.stand.page.is_some();
         let paged = if turns { dress.page && !want.page } else { dress.page != want.page };
         let listed = want.count.is_none_or(|want| want == ranks::has_numbers(heading, self.styles.counts(face)));
-        if same && listed && !fixed && !sized && lacks == Lacks::default() && !paged && ends && goes(&want, &stood) && !self.foreign(face) { return (face.into(), dress.says); }
+        if same && listed && !fixed && !sized && lacks == Lacks::default() && !paged && ends && goes(&want, &stood) && want.walls.is_none_or(|walls| walls == stood.walls) && !self.foreign(face) { return (face.into(), dress.says); }
         let base = if same { String::new() } else {
             match want.kind {
                 7 => self.sheet(TITLE), SAID => self.sheet(CAPTION), 8 => self.sheet(CODES), 9 => "Horizontal_20_Line".into(), level @ 1..=6 => self.sheet(HEADING + usize::from(level) - 1),
@@ -978,6 +978,10 @@ impl<'a> Writer<'a> {
             if want.page && !turns { put(&mut parts.block, "fo:break-before", "page"); }
         }
         ranks::listed(&mut parts.own, want.count, heading, self.styles);
+        if let Some(walls) = &want.walls {
+            let (old, is) = (parts.clone(), self.styles.around(&parts));
+            if is != *walls { walled::surrounded(&mut parts.block, &|names| self.styles.told(&old, names), &is, walls); }
+        }
         self.stand(&mut parts, &want);
         // Its tabs go where those of its style do, or there are stops of its own.
         if !goes(&want, &self.styles.stands(&parts)) { looks::unled(&mut parts.inside); }
@@ -1012,7 +1016,10 @@ impl<'a> Writer<'a> {
         // A kind of pages that a style asks for begins one too.
         if says.page == Some(false) { put(&mut parts.own, "style:master-page-name", ""); }
         if says.size.is_some() { drop(&mut parts.words, &LARGE); looks::large(&mut parts.words, says.size); }
-        looks::said_of(&mut parts.block, &want.stand.told(says));
+        // What is said of its sides is where the lines are, outside the words.
+        let [left, right] = styles.aside(parts);
+        let says = want.stand.told(says);
+        looks::said_of(&mut parts.block, &Stand { left: says.left.map(|own| own.saturating_sub(left)), right: says.right.map(|own| own.saturating_sub(right)), ..says });
     }
     // How a style of the file looks.
     fn shown(&mut self, name: &str, quote: bool) -> Rc<Shown> {

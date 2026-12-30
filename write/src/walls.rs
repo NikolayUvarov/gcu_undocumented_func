@@ -57,7 +57,17 @@ pub const WIDEST: u16 = 500;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Walls { pub lines: [Stroke; 4], pub ground: Ground, pub stand: Stand, pub high: High, pub room: [u16; 4] }
 impl Default for Walls { fn default() -> Walls { Walls { lines: [USUAL; 4], ground: Ground::Own, stand: Stand::Top, high: High::Own, room: ROOM } } }
+/// How a paragraph looks that says nothing: `lines` and `ground` are what may be otherwise, and the room is what lines of its own would
+/// have, 1 point above and below and 4 points beside the words.
+pub const PLAIN: Walls = Walls { lines: [NONE; 4], ground: Ground::Bare, stand: Stand::Top, high: High::Own, room: [4, 14, 4, 14] };
+/// Whether a paragraph may have lines and a ground of its own: code has a shade, and what is kept is not shown.
+pub fn takes(paragraph: &Paragraph) -> bool { matches!(paragraph.kind, Kind::Body | Kind::Title | Kind::Heading(_) | Kind::Caption) }
 impl Walls {
+    /// What of it is of a paragraph: room says nothing where there is no line.
+    pub fn around(self) -> Walls {
+        let own = self.sound();
+        Walls { stand: PLAIN.stand, high: PLAIN.high, ground: if own.ground == Ground::Own { Ground::Bare } else { own.ground }, room: core::array::from_fn(|side| if own.lines[side].thick > 0 { own.room[side] } else { PLAIN.room[side] }), ..own }
+    }
     pub fn sound(self) -> Walls {
         let high = match self.high { High::Least(n) if n > 0 => High::Least(n.min(*HIGH.end())), High::Exact(n) if n > 0 => High::Exact(n.min(*HIGH.end())), _ => High::Own };
         Walls { lines: self.lines.map(Stroke::sound), high, room: self.room.map(|room| room.min(WIDEST)), ..self }
@@ -140,6 +150,12 @@ impl Known {
     pub fn id(&mut self, document: &mut Document, walls: Walls) -> Id {
         let walls = walls.sound();
         if walls == Walls::default() { return 0; }
+        *self.0.entry(walls).or_insert_with(|| document.thing(Thing::Walls(walls)))
+    }
+    /// The same of what is around a paragraph.
+    pub fn boxed(&mut self, document: &mut Document, walls: Walls) -> Id {
+        let walls = walls.around();
+        if walls == PLAIN { return 0; }
         *self.0.entry(walls).or_insert_with(|| document.thing(Thing::Walls(walls)))
     }
 }

@@ -75,7 +75,7 @@ const PLAIN: Style = Style { marks: 0, colour: None, behind: None, font: None, s
 
 /// What an element says of that.
 #[derive(Clone, Copy, Default)]
-struct Own { on: u8, off: u8, colour: Option<Option<[u8; 3]>>, behind: Option<Option<[u8; 3]>>, font: Option<Font>, size: Option<u16>, link: Option<Id>, align: Option<Align>, head: Option<u8>, white: Option<White>, hidden: bool, /** What a paragraph of our own page says of itself. */ stands: Stands, /** And which of `Walk::stops` it has. */ stops: u32, /** And which of `Walk::names`. */ name: u32 }
+struct Own { on: u8, off: u8, colour: Option<Option<[u8; 3]>>, behind: Option<Option<[u8; 3]>>, font: Option<Font>, size: Option<u16>, link: Option<Id>, align: Option<Align>, head: Option<u8>, white: Option<White>, hidden: bool, /** What a paragraph of our own page says of itself. */ stands: Stands, /** And which of `Walk::stops` it has. */ stops: u32, /** And which of `Walk::names`. */ name: u32, /** The lines around it, and its ground. */ walls: Id }
 impl Own {
     fn over(&self, outer: Style) -> Style {
         Style { marks: outer.marks & !self.off | self.on, colour: self.colour.unwrap_or(outer.colour), behind: self.behind.unwrap_or(outer.behind), font: self.font.or(outer.font), size: self.size.or(outer.size), link: self.link.unwrap_or(outer.link), align: self.align.unwrap_or(outer.align), head: self.head.unwrap_or(outer.head), white: self.white.unwrap_or(outer.white), hidden: outer.hidden | self.hidden }
@@ -93,7 +93,7 @@ struct List { id: Id, numbers: bool, next: u32, from: u32, last: Option<Item>, /
 struct Table { id: Id, /** The containers around it. */ depth: usize, /** The paragraphs before it. */ before: usize, grid: Grid, spread: Id, /** Something says that it is one to be read. */ told: bool, /** Another stands in it, or it says that it only puts things beside each other. */ layout: bool }
 
 /// A paragraph being read.
-struct Current { rich: Rich, kind: Kind, info: String, align: Align, page: bool, /** A space met that no word follows yet. */ space: Option<Look>, breaks: u32, broken: Look, marks: Vec<(usize, String)>, holder: u32, /** In a `<p>` or a `<div>` of its own. */ own: bool, paragraph: bool, stands: Stands, stops: u32, name: u32 }
+struct Current { rich: Rich, kind: Kind, info: String, align: Align, page: bool, /** A space met that no word follows yet. */ space: Option<Look>, breaks: u32, broken: Look, marks: Vec<(usize, String)>, holder: u32, /** In a `<p>` or a `<div>` of its own. */ own: bool, paragraph: bool, stands: Stands, stops: u32, name: u32, walls: Id }
 
 /// A paragraph with what is known of its place in the page.
 #[derive(Default)]
@@ -173,10 +173,10 @@ impl<'a> Walk<'a> {
             let block = self.open.iter().rev().find(|open| !matches!(open.role, Role::Inline | Role::Styled | Role::Reading));
             let own = block.is_some_and(|open| (open.role == Role::Paragraph || open.name.as_str() == "div") && open.before == self.drafts.len());
             let paragraph = block.is_some_and(|open| open.role == Role::Paragraph && !(self.exact && open.styled));
-            let (stands, stops, name) = block.map_or((Stands::default(), 0, 0), |open| (open.own.stands, open.own.stops, open.own.name));
+            let (stands, stops, name, walls) = block.map_or((Stands::default(), 0, 0, 0), |open| (open.own.stands, open.own.stops, open.own.name, open.own.walls));
             let holder = self.open.iter().rev().find(|open| matches!(open.role, Role::Item | Role::Meaning | Role::Cell(_)) || matches!(open.name.as_str(), "div" | "section" | "aside" | "article" | "footer" | "main")).map_or(0, |open| open.nth);
             let kind = if self.in_pre() { Kind::Code } else { match style.head { 0 => Kind::Body, TITLE => Kind::Title, CAPTION => Kind::Caption, level if level > TITLE => Kind::Contents(level - TITLE), level => Kind::Heading(level) } };
-            self.current = Some(Current { rich: Rich::default(), kind, info: String::new(), align: style.align, page: core::mem::take(&mut self.page), space: None, breaks: 0, broken: Look::default(), marks: core::mem::take(&mut self.pending).into_iter().map(|name| (0, name)).collect(), holder, own, paragraph, stands, stops, name });
+            self.current = Some(Current { rich: Rich::default(), kind, info: String::new(), align: style.align, page: core::mem::take(&mut self.page), space: None, breaks: 0, broken: Look::default(), marks: core::mem::take(&mut self.pending).into_iter().map(|name| (0, name)).collect(), holder, own, paragraph, stands, stops, name, walls });
         }
         self.current.get_or_insert_with(|| unreachable!())
     }
@@ -264,7 +264,8 @@ impl<'a> Walk<'a> {
         if current.paragraph && current.kind == Kind::Body { if let Some(Frame::Item(item)) = self.within.last() { self.loose.insert(item.list); } }
         if !self.exact && matches!(current.kind, Kind::Title | Kind::Heading(_)) { self.unhooked(&mut current.rich, &mut current.marks); }
         tidy(&mut current.rich);
-        let paragraph = Paragraph { kind: current.kind, rich: current.rich, align: current.align, page: current.page, own: current.stands, stops: self.stops.get(current.stops as usize).cloned().flatten(), name: self.names.get_mut(current.name as usize).map(core::mem::take).unwrap_or_default().into(), info: current.info, ..Paragraph::default() };
+        let mut paragraph = Paragraph { kind: current.kind, rich: current.rich, align: current.align, page: current.page, own: current.stands, stops: self.stops.get(current.stops as usize).cloned().flatten(), name: self.names.get_mut(current.name as usize).map(core::mem::take).unwrap_or_default().into(), info: current.info.into(), walls: current.walls, ..Paragraph::default() };
+        if !crate::walls::takes(&paragraph) { paragraph.walls = 0; }
         self.draft(Draft { paragraph, marks: current.marks, holder: current.holder, ..Draft::default() });
     }
     // A heading that leads to itself has a sign for that.
@@ -652,7 +653,7 @@ impl<'a> Walk<'a> {
         }
         // Colours of the page's design are none of the text's; those given to some of its words are.
         let dressed = matches!(name, "span" | "font" | "b" | "strong" | "i" | "em" | "u" | "ins" | "s" | "del" | "mark" | "small" | "big" | "q" | "cite" | "var");
-        let colours = if dressed { says } else if name == "a" || self.exact && matches!(role, Role::Cell(_)) { Says::default() } else { own };
+        let colours = if dressed { says } else if name == "a" || self.exact && matches!(role, Role::Cell(_) | Role::Paragraph | Role::Heading(_)) { Says::default() } else { own };
         it.colour = colours.colour.map(painted);
         if name == "mark" { it.behind = Some(Some([255, 255, 0])); }
         if line { if let Some(behind) = colours.behind { it.behind = Some(behind.filter(|&colour| !pale(colour))); } }
@@ -671,8 +672,9 @@ impl<'a> Walk<'a> {
         if let Some((to, by)) = refer { self.object(Thing::Refer { to, by, is: String::new() }); }
         if let Some(of) = &number { self.object(Thing::Nth { of: of.clone(), is: 0 }); }
         if self.exact && matches!(role, Role::Paragraph | Role::Heading(_)) {
-            let Attributes { own: stands, stops, contents, name, .. } = tag.get(STANDS).and_then(|words| standing(&words)).unwrap_or_default();
+            let Attributes { own: stands, stops, contents, name, walls, .. } = tag.get(STANDS).and_then(|words| standing(&words)).unwrap_or_default();
             it.stands = stands;
+            it.walls = self.looks.boxed(&mut self.document, walls.on(&crate::walls::PLAIN));
             if contents > 0 && role == Role::Paragraph { it.head = Some(TITLE + contents); }
             if stops.is_some() { if self.stops.last() != Some(&stops) { self.stops.push(stops); } it.stops = self.stops.len() as u32 - 1; }
             if !name.is_empty() { self.names.push(name); it.name = self.names.len() as u32 - 1; }

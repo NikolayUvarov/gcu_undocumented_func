@@ -10,7 +10,7 @@ use mind::faces::Fonts;
 const APART: i32 = 12 * POINT;
 
 /// A page: what stands on it, each piece with how far it is below the top of the text's room; `again`: how many of the first
-/// ones are the head of a table that began on an earlier page.
+/// ones are the head of a table, or the line of a frame, that began on an earlier page.
 #[derive(Default)]
 pub struct Page { pub number: usize, /** The document has none before those this number counts. */ pub sure: bool, /** How far from the sheet's upper edge the text's room is, and how high that is. */ pub top: i32, pub high: i32, pub pieces: Vec<(i32, Piece)>, pub again: usize, pub notes: Vec<(i32, Piece)>, /** Where the line above the notes is. */ pub line: Option<i32>, /** The head and the foot, each piece with how far it is below the sheet's upper edge. */ pub ends: Vec<(i32, Piece)> }
 
@@ -120,7 +120,15 @@ impl Pager {
         let mut hangs = 0;
         while let Some(mut piece) = self.pull(set, fonts) {
             let begun = pieces.len() > page.again;
-            match piece.what { What::Page => { if begun { break; } continue; } What::Space if !begun => continue, _ => {} }
+            match piece.what { What::Page => { if begun { break; } continue; } What::Space | What::Edge(false) if !begun => continue, _ => {} }
+            // A frame that goes on from the page before begins again.
+            if let (Some(round), true) = (piece.round.as_ref().filter(|round| round.above() > 0 && !matches!(piece.what, What::Edge(_))), pieces.is_empty() && !bare) {
+                let edge = Piece::edge(true, round, piece.sides.clone(), true);
+                used += edge.high;
+                before.push((notes.len(), self.told.len()));
+                pieces.push(edge);
+                page.again = 1;
+            }
             // A page of a table begins with its head.
             if let (What::Rows(band), true) = (&piece.what, pieces.is_empty() && !bare) {
                 if let Some(heads) = band.heads.as_ref().filter(|heads| high(heads) < room / 2) {
@@ -133,6 +141,8 @@ impl Pager {
             let left = room - used - foot(&notes);
             let apart = if notes.is_empty() && !more.is_empty() { APART } else { 0 };
             let needs = piece.needs().max(hangs - used);
+            // The line that closes its frame has room on every page.
+            let left = left - piece.closes();
             if needs <= left && more.is_empty() || self.owed.is_empty() && needs + apart + high(&more) <= left {
                 hangs = hangs.max(used + piece.needs());
                 used += piece.high;

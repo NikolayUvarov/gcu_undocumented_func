@@ -1,4 +1,5 @@
-//! How the cells of a table look in `.odt` files (000-APP-0378): read from the styles of cells, rows and tables, and written.
+//! How the cells of a table look in `.odt` files (000-APP-0378): read from the styles of cells, rows and tables, and written; and the
+//! lines and grounds of paragraphs (000-APP-0380).
 use super::*;
 use crate::attributes;
 use crate::walls::Walls;
@@ -108,4 +109,51 @@ fn columns_have_parts_of_a_table() {
     assert_eq!(columns("style:width=\"100mm\" table:align=\"left\""), (vec![250, 750], false));
     let (parts, part) = columns("table:align=\"margins\"");
     assert_eq!(parts[1] / parts[0].max(1), 3, "{parts:?} {part}");
+}
+
+// --- Paragraphs ---
+
+/// The lines and grounds of all paragraphs in words, and how far in their words stand.
+fn boxes(document: &Document) -> Vec<String> { document.paragraphs.iter().map(|p| attributes::written(&attributes::Attributes { own: crate::styles::Says { left: p.own.left, right: p.own.right, ..Default::default() }, walls: document.said_box(p), ..Default::default() })).collect() }
+fn dress(name: &str, parent: &str, says: &str) -> String { format!("<style:style style:name=\"{name}\" style:family=\"paragraph\"{}><style:paragraph-properties {says}/></style:style>", if parent.is_empty() { String::new() } else { format!(" style:parent-style-name=\"{parent}\"") }) }
+const AROUND: &str = "fo:border=\"1pt solid #000000\" fo:padding=\"1mm\"";
+
+#[test]
+fn a_paragraphs_lines_stand_within_its_margins() {
+    let styles = [dress("A", "Text_20_body", AROUND), dress("B", "Text_20_body", "fo:border-left=\"3pt double #c00000\" fo:padding-left=\"2mm\" fo:margin-left=\"10mm\" fo:background-color=\"#fff2cc\""), dress("C", "Text_20_body", "fo:border-bottom=\"0.5pt dotted #000000\" fo:background-color=\"transparent\"")].concat();
+    let body = "<text:p text:style-name=\"A\">a</text:p><text:p text:style-name=\"B\">b</text:p><text:p text:style-name=\"C\">c</text:p>";
+    let bytes = file(&styles, body);
+    let mut document = opened(&bytes).unwrap();
+    // A line of one point is 0.35 mm, and one of three is 1.06 mm.
+    let want = ["left=1.4mm right=1.4mm lines=1pt,#000000 room=1,1,1,1mm", "left=13.1mm line-left=1pt,double,#c00000 background=#fff2cc room=0.4,1.4,0.4,2mm", "line-below=0.5pt,dotted,#000000 room=0.4,1.4,0,1.4mm"];
+    assert_eq!(boxes(&document), want);
+    // As Word has it, if the file says so.
+    let settings = part(&bytes, "settings.xml");
+    let invert = "<config:config-item config:name=\"InvertBorderSpacing\" config:type=\"boolean\">true</config:config-item>";
+    let at = settings.find("</config:config-item-set>").unwrap();
+    let there = opened(&with(&bytes, &[("settings.xml", &[&settings[..at], invert, &settings[at..]].concat())])).unwrap();
+    assert_eq!(boxes(&there), ["lines=1pt,#000000 room=1,1,1,1mm", "left=10mm line-left=1pt,double,#c00000 background=#fff2cc room=0.4,1.4,0.4,2mm", want[2]]);
+    // Written again it says the same, and the third is left as it is.
+    let id = walls::Known::default().boxed(&mut document, attributes::read("{lines=2pt,#000000 background=#deebf7}").unwrap().0.walls.on(&walls::PLAIN));
+    (document.paragraphs[0].walls, document.paragraphs[0].origin, document.paragraphs[1].origin) = (id, None, None);
+    let want = boxes(&document);
+    let written = odt::write(&document, None, NONE, NOWHERE).unwrap();
+    assert!(written.lost.is_none() && written.left.is_empty(), "{:?} {:?}", written.lost, written.left);
+    assert_eq!(boxes(&opened(&written.bytes).unwrap()), want);
+    let content = part(&written.bytes, "content.xml");
+    assert!(content.contains(&styles) && content.contains("fo:border=\"2pt solid #000000\"") && content.contains("<text:p text:style-name=\"B\">b</text:p>"), "{content}");
+}
+
+#[test]
+fn paragraphs_of_ours_come_back_with_their_lines() {
+    let text = "---\nwrite: 2\n---\n\n{lines=1.5pt,double,#c00000 background=#102030 room=2,5,2,5mm}\n# one\n\n- {line-left=3pt,#000000}\n  two\n\n{left=20mm right=5mm lines=1pt,#000000}\nin\n\n::: table\n::: row\n::: cell\n{background=#fff2cc}\nthree\n:::\n\n{line-below=0.75pt,#000000}\n&nbsp;\n";
+    let document = blocks::read(text).unwrap();
+    let written = odt::write(&document, None, NONE, NOWHERE).unwrap();
+    assert!(written.lost.is_none() && written.left.is_empty(), "{:?} {:?}", written.lost, written.left);
+    let there = opened(&written.bytes).unwrap();
+    assert_eq!(boxes(&there), boxes(&document));
+    assert!(there.paragraphs[0].kind == Kind::Heading(1) && there.paragraphs.last().unwrap().kind == Kind::Body);
+    // The margins are those of the lines: 20 mm less 1.4 mm of room and 0.4 mm of the line.
+    let content = part(&written.bytes, "content.xml");
+    for says in ["fo:margin-left=\"18.2mm\"", "fo:margin-right=\"3.2mm\"", "fo:border=\"1pt solid #000000\"", "fo:border-left=\"3pt solid #000000\""] { assert!(content.contains(says), "{says}\n{content}"); }
 }

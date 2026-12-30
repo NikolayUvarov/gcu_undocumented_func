@@ -178,6 +178,15 @@ is one of the body here, with the room and the letters of `Address` as its own.
   paragraph has: notes look as the document's kinds have them, smaller, with what the paragraph and its words say themselves.
 - A tenth of a millimetre and a twentieth of a point are the least that is told apart.
 
+**Lines around single paragraphs and the ground behind them** (000-APP-0380) are `w:pBdr` and `w:shd`, of the paragraph itself, else of its style and those that is based on:
+
+- **Each side is taken by itself:** `nil` or `none` takes a line of the style away. Kinds, colours and patterns are read as those of a table's cells.
+- **`w:space`** is in whole points, to 31, so another room set here is rounded to that. It counts only where a line is.
+- **An empty paragraph with one line above or below** and no colour of its own for it (`auto`) is what Word makes of `---`: a rule here. With a colour it is a paragraph with its line.
+- **The style of a kind** (`Heading 1`, `Quote`) gives its lines and its ground to each paragraph of it as the paragraph's own. A kind chosen in `write` does not bring them.
+- **Written** into the paragraph alone, only the sides that differ, and only what its style has otherwise.
+- **Not shown,** and kept: a line between two alike (`w:between`), one at the outer edge (`w:bar`), and the shadow of a side that is not changed (`w:shadow`). The line below the page tells of the first two when the file is opened.
+
 **Tab stops** (258-APP-0361) are `w:tabs` of a paragraph and of its style, and `w:defaultTabStop` of the settings:
 
 - **A paragraph has those of its style and its own.** One that says `clear` takes away the style's at that place. Those that lead to nothing here (`bar`) are not shown; `num` of old files is one at the left.

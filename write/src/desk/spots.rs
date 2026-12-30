@@ -55,7 +55,7 @@ impl Leaf {
 
     fn add(&mut self, piece: &Piece, left: i32, y: i32, (from, to): (i32, i32), part: Part) {
         let (paragraph, line, x) = match &piece.what {
-            What::Space | What::Page => return,
+            What::Space | What::Edge(_) | What::Page => return,
             What::Rule { nth, x, .. } => (*nth, None, left + x),
             What::Line { text, nth, .. } if text.head.is_some() => { if let Some(head) = text.head { self.listed.push(Listed { paragraph: text.paragraph, head, line: *nth, y, high: piece.high, from, to }); } return; }
             What::Line { text, nth, x } => (text.paragraph, Some((text.clone(), *nth)), left + x),

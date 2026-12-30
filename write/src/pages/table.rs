@@ -92,7 +92,7 @@ impl Band {
         let mut ends = self.lines.as_ref().map(|_| [Vec::new(), Vec::new()]);
         for mut cell in self.cells.iter().cloned() {
             if cell.row >= cut { cell.row -= begins; rest.push(cell); left = true; continue; }
-            let shows = |cell: &Boxed| cell.pieces.iter().any(|piece| !matches!(piece.what, What::Space));
+            let shows = |cell: &Boxed| cell.pieces.iter().any(|piece| !piece.bare());
             let whole = cell.row + cell.down <= begins;
             if let (Some([above, below]), false) = (&mut ends, whole) {
                 let (from, until) = (usize::from(cell.cell.column), usize::from(cell.cell.column + cell.cell.across.max(1)));
@@ -133,12 +133,12 @@ impl Band {
 }
 
 // Whether something of a piece is to be seen.
-fn shown(piece: &Piece) -> bool { match &piece.what { What::Space | What::Page => false, What::Line { text, nth, .. } => text.lines[*nth].to > text.lines[*nth].from || !piece.signs.is_empty() || !text.pictures.is_empty(), _ => true } }
+fn shown(piece: &Piece) -> bool { match &piece.what { What::Space | What::Edge(_) | What::Page => false, What::Line { text, nth, .. } => text.lines[*nth].to > text.lines[*nth].from || !piece.signs.is_empty() || !text.pictures.is_empty(), _ => true } }
 
 // What of some pieces does not fit in `room`; the others stay.
 fn parted(pieces: &mut Vec<Piece>, room: i32) -> Vec<Piece> {
     let (mut y, mut at) = (0, 0);
-    while at < pieces.len() && y + pieces[at].needs() <= room { y += pieces[at].high; at += 1; }
+    while at < pieces.len() && y + pieces[at].needs() + pieces[at].closes() <= room { y += pieces[at].high; at += 1; }
     if at == pieces.len() { return Vec::new(); }
     // A table within the cell is parted too.
     let rest = pieces[at].part(room - y);
@@ -150,8 +150,11 @@ fn parted(pieces: &mut Vec<Piece>, room: i32) -> Vec<Piece> {
         let kept = (0..at).rev().find(|&nth| !pieces[nth].holds).map_or(0, |nth| nth + 1);
         pieces.split_off(if kept > 0 { kept } else { at })
     };
-    let spaces = after.iter().take_while(|piece| matches!(piece.what, What::Space)).count();
+    let spaces = after.iter().take_while(|piece| matches!(piece.what, What::Space | What::Edge(false))).count();
     after.drain(..spaces);
+    // A frame that is parted begins again.
+    let edge = after.first().filter(|piece| !matches!(piece.what, What::Edge(_))).and_then(|piece| piece.round.as_ref().filter(|round| round.above() > 0).map(|round| Piece::edge(true, round, piece.sides.clone(), true)));
+    if let Some(edge) = edge { after.insert(0, edge); }
     after
 }
 
@@ -159,7 +162,7 @@ impl Piece {
     /// How high a page must be at the least to have a line of this one: of rows, the first that a cell has.
     pub fn least(&self) -> i32 {
         let What::Rows(band) = &self.what else { return self.needs() };
-        let line = |pieces: &[Piece]| { let at = pieces.iter().position(|piece| !matches!(piece.what, What::Space))?; Some(pieces[..at].iter().map(|piece| piece.high).sum::<i32>() + pieces[at].least()) };
+        let line = |pieces: &[Piece]| { let at = pieces.iter().position(|piece| !piece.bare())?; Some(pieces[..at].iter().map(|piece| piece.high).sum::<i32>() + pieces[at].least() + pieces[at].closes()) };
         band.cells.iter().filter_map(|cell| Some(band.rows[..cell.row].iter().sum::<i32>() + cell.room[0] + cell.room[1] + line(&cell.pieces)?)).min().unwrap_or(self.high)
     }
     /// Whether only the height that is said of its rows goes beyond `room`, and none of their words.
@@ -174,7 +177,7 @@ impl Piece {
         self.high = band.high();
         if rest.cells.is_empty() { return Some(None); }
         let holds = core::mem::replace(&mut self.holds, false);
-        Some(Some(Piece { high: rest.high(), what: What::Rows(Box::new(rest)), sides: self.sides.clone(), signs: Vec::new(), holds, notes: Vec::new() }))
+        Some(Some(Piece { high: rest.high(), what: What::Rows(Box::new(rest)), sides: self.sides.clone(), signs: Vec::new(), holds, notes: Vec::new(), round: None }))
     }
 }
 
@@ -299,7 +302,7 @@ impl Table {
         // A head goes over leaf with what follows it, unless it takes more than half a page.
         let sheet = &set.sheet;
         let holds = head && self.at < self.cells.len() && self.begun.iter().map(|piece| piece.high).sum::<i32>() + band.high() <= (sheet.height - sheet.top - sheet.bottom) / 2;
-        let piece = Piece { high: band.high(), what: What::Rows(Box::new(band)), sides: self.sides.clone(), signs: Vec::new(), holds, notes: Vec::new() };
+        let piece = Piece { high: band.high(), what: What::Rows(Box::new(band)), sides: self.sides.clone(), signs: Vec::new(), holds, notes: Vec::new(), round: None };
         if head && self.heads.is_none() { self.begun.push(piece.clone()); }
         Some(piece)
     }
