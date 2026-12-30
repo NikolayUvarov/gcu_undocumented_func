@@ -64,6 +64,10 @@
 
 - **The disk itself shows no damage.** SMART of the ST2000VX015 (6,662 hours): reallocated, pending, uncorrectable and reported-uncorrectable sectors 0, UDMA CRC errors 0, no attribute failing. A self-test was running, 90 % left. The other two disks are clean too.
 - **Its SATA line failed again after the reboot.** `/sys/class/ata_device/dev5.0/ering` holds `BusError, SystemError` 619.7 s after the kernel's start, 12:26:49 by the machine's clock, and the disk counts 33 commands ended by the error handler (`iotmo_cnt`), a full queue of 32 and one. The other disks have no such entry. This time the disk kept its name and `/work` stayed writable.
+- **2026-12-30, evening: with SATA power saving off the line fails again under load.** The maintainer set `max_performance` on every port, masked sleep, turned the idle spin-down off, repaired the file system (`e2fsck -f`: wrong free counts and an orphan file; its error count is 0 since) and restarted the machine at 17:42 UTC. An hour's load on `/work`, asked for by the maintainer (2 GiB files written past the page cache and compared, small synced files beside them, the counters read every 10 s), stopped itself after 11 min 40 s and 22 GiB:
+  - `dev5.0/ering`: `BusError, SystemError` at 2391.8 s after the kernel's start and `BusError` 9.9 s later; `iotmo_cnt` from 1 to 7; the link's speed unknown for some seconds, then 6.0 Gbps again.
+  - No difference between what was written and read (20 GiB), no error of the file system, the disk kept its name.
+  - So power saving is not the cause, or not the only one. The cable, the port, the disk's power or its electronics are left. The kernel's own lines for that moment, which need root, tell a bad signal from a lost supply.
 - **ext4's record on `/work` is 6 errors,** the first and last on 2026-11-23 at 16:11 and 17:37 UTC. The kernel counts since the last full check, so no `e2fsck` has completed since.
 - **Link power saving is on for every port** (`med_power_with_dipm`, Intel 200-series AHCI, Gigabyte B250M-D2V). It is a known cause of such errors with some disks; that it is the cause here is a guess, as are the cable, the port and the power plug.
 
