@@ -87,6 +87,17 @@ Seven jobs of up to 64 channels a side and up to 75 million multiplications, uin
 - Two jobs in one submit took 20 µs less than the two alone.
 - A coefficient stream of 19776 bytes was read whole.
 
+**Asked for by another program (image AG, rings `e0169d92…` and `f3b7a64b…`; 178-DRV-0172).** `tests/npu_stub` in `nnd`'s place, through `npu.wit` 2.0, the fastest of five runs, every output exact, and the first job again after `svc restart a733_npu`:
+
+| Job | Input, `submit` | `wait` (the core) | Output, `read` | Call to answer |
+|---|---|---|---|---|
+| 3×3 same, 32→64, relu | 128 KiB, 0.25 ms | 0.58 ms (0.49) | 256 KiB, 5.39 ms | 6.22 ms |
+| depthwise 3×3 then 1×1, 64→64 | 256 KiB, 0.24 ms | 0.70 ms (0.65) | 256 KiB, 5.31 ms | 6.26 ms |
+| four layers from 32×32×3 at stride 2 | 3 KiB, 0.23 ms | 0.17 ms (0.11) | 1568 bytes, 0.17 ms | 0.57 ms |
+
+- `load` took 3.4 ms for 18688 bytes of weights and biases and 1.2 to 1.4 ms for 3680 and 5184: once for a job.
+- Writing the pool costs next to nothing; reading it, by words of 8 bytes, is most of a run: 1.3 ms for 64 KiB, as elsewhere on this board ([a733-usb.md](a733-usb.md)).
+
 ## The NN descriptor as this core reads it (Mesa's `etna_nn_params`, 34 words)
 
 | Field | What this core does | Evidence |

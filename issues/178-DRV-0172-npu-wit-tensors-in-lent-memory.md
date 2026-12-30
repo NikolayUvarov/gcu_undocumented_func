@@ -1,6 +1,6 @@
 # 178-DRV-0172 — `npu.wit`: a client's tensors in lent memory
 
-**Type:** feature (`idl/npu.wit`, `a733_npu`) · **Owner:** `DRV` with `KRN` (the accelerator contract, `init`'s pool) · **Priority:** P2 · **Status:** open (2026-12-30) · **Blocked by:** — (the board run: `init`'s client for `nnd`, [178-KRN-0470](178-KRN-0470-nnd-is-the-npus-client.md)) · **Main task:** [178](178-models-on-every-accelerator.md) step 6 · **Roadmap:** A, G, H · **Constitution:** MC-2.4, MC-4, MC-12.4, MC-12.7
+**Type:** feature (`idl/npu.wit`, `a733_npu`) · **Owner:** `DRV` with `KRN` (the accelerator contract, `init`'s pool) · **Priority:** P2 · **Status:** open (2026-12-30) · **Blocked by:** — · **Main task:** [178](178-models-on-every-accelerator.md) step 6 · **Roadmap:** A, G, H · **Constitution:** MC-2.4, MC-4, MC-12.4, MC-12.7
 
 ## Problem
 
@@ -24,8 +24,17 @@ KRN agreed on 2026-12-30 to the interface before `accel.wit`, to the pool of 0x1
 ## Acceptance criteria
 
 - [x] Model tests (`tests/a733_npu_serve_host.rs`, 12): layers of 64×64 and a job of four layers exact against the integer simulation; lengths and offsets that are not the job's refused; a client that ends in the middle of a job leaves the service ready for the next; the core reaches the loaded job's pages alone. The mapping of the lent memory is `main.rs`'s and is shown on the board only.
-- [ ] On the A733: a client program's layer of 64×64 exact, with the time from its call to its answer next to the job's own.
+- [x] On the A733: a client program's layer of 64×64 exact, with the time from its call to its answer next to the job's own (image AG, below).
 - [ ] The aarch64 build and the suites it touches.
+
+## The board, images AF and AG (2026-12-30)
+
+`tests/npu_stub` ran as `nnd.elf` beside `a733_npu` and `init` as this branch has them. Bench commits 0768fdfd9 and 4037abef6; rings AF `3cf47811…` and `76843859…`, AG `e0169d92…` and `f3b7a64b…` (private, on LEG9).
+
+- **AF showed two faults of the client, none of the service.** `init` starts `nnd` a second before `a733_npu`, so the first calls answered `Peer`; and memory lent to be written had no right to grant, so the kernel refused the copy with `Rights`. The client now waits and lends as `libmind::audio` does, and `npu.wit` says both.
+- **AG: `TEST COMPLETE: JOBS 3/3, REFUSED AS WRITTEN 12/12, AFTER A RUN NOBODY WAITED FOR PASS`.** 262144, 262144 and 1568 bytes of output, each equal to the CPU's integer simulation.
+- **The 64×64 layer of 32→64 channels:** 6.2 ms from the call to the answer, of which the core 0.49 ms and the output's copy out of uncached memory 5.4 ms. The table is in [hwdocs/vip9000nanodi.md](../hwdocs/vip9000nanodi.md). A faster copy is [178-DRV-0173](178-DRV-0173-the-npus-output-read-by-wide-loads.md).
+- **`svc restart a733_npu`:** the client's endpoint stayed good, and its first job ran again, exact. On AF free memory was the same byte for byte before the restart and 40 s after it.
 
 ## Related
 

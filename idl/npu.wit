@@ -50,14 +50,14 @@ interface npu {
     /// weights.
     load: func(bytes: u32, parameters: borrow<memory>) -> result<_, error>;
     /// Starts the loaded job on `bytes` of input (the first layer's input tensor, planar uint8) and returns the run's
-    /// number; the run before it, and its output, are dropped. The copy into the core's uncached memory holds the
-    /// service some 20 ms a MiB.
+    /// number; the run before it, and its output, are dropped. The copy into the core's uncached memory took
+    /// 0.25 ms for 256 KiB on the A733.
     submit: func(bytes: u32, input: borrow<memory>) -> result<u32, error>;
     /// Waits up to `timeout-ms` (at most the deadline) for run `run` to end.
     wait: func(run: u32, timeout-ms: u32) -> result<run, error>;
     /// The finished run's output (the last layer's tensor, planar uint8) from `offset`, at most `capacity` bytes, into
     /// memory lent with the right to write (such a capability is copied with the right to grant only, else it is moved
-    /// or refused); the bytes copied. As slow a copy as `submit`'s.
+    /// or refused); the bytes copied. Reading uncached memory is slow: it holds the service 5.3 ms for 256 KiB.
     read: func(run: u32, offset: u32, capacity: u32, output: borrow<memory>) -> result<u32, error>;
     status: func() -> status;
 }

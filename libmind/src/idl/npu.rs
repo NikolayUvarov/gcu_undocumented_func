@@ -125,8 +125,8 @@ pub fn load(endpoint: Endpoint, bytes: u32, parameters: usize) -> Result<core::r
 }
 
 /// Starts the loaded job on `bytes` of input (the first layer's input tensor, planar uint8) and returns the run's
-/// number; the run before it, and its output, are dropped. The copy into the core's uncached memory holds the
-/// service some 20 ms a MiB.
+/// number; the run before it, and its output, are dropped. The copy into the core's uncached memory took
+/// 0.25 ms for 256 KiB on the A733.
 pub fn submit(endpoint: Endpoint, bytes: u32, input: usize) -> Result<core::result::Result<u32, Error>> {
     let words = [3 | MAJOR << 8 | ((bytes) as usize) << 16, 0];
     let reply = wire::call(endpoint, words, Some((input, false)))?;
@@ -153,7 +153,7 @@ pub fn wait(endpoint: Endpoint, run: u32, timeout_ms: u32) -> Result<core::resul
 
 /// The finished run's output (the last layer's tensor, planar uint8) from `offset`, at most `capacity` bytes, into
 /// memory lent with the right to write (such a capability is copied with the right to grant only, else it is moved
-/// or refused); the bytes copied. As slow a copy as `submit`'s.
+/// or refused); the bytes copied. Reading uncached memory is slow: it holds the service 5.3 ms for 256 KiB.
 pub fn read(endpoint: Endpoint, run: u32, offset: u32, capacity: u32, output: usize) -> Result<core::result::Result<u32, Error>> {
     let words = [5 | MAJOR << 8 | ((run) as usize) << 16, ((offset) as usize) << 0 | ((capacity) as usize) << 32];
     let reply = wire::call(endpoint, words, Some((output, false)))?;
