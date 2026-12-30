@@ -1,6 +1,6 @@
 # 178-KRN-0341 — A733's NPU: its registers, its interrupt and its DMA, granted safely
 
-**Type:** platform resources, DMA · **Owner:** `KRN`, with `DRV` (the driver's boundary) and MOB / Codex (the board) · **Priority:** P2 · **Status:** open (2026-12-09) · **Blocked by:** [205-KRN-0340](205-KRN-0340-a733s-device-tree-in-the-kernel.md); DRV's NPU boundary (`issues/requests-DRV.md`) · **Roadmap:** A and G / [178](178-models-on-every-accelerator.md) · **Constitution:** MC-1.5, MC-5.1, MC-12.3, MC-12.4
+**Type:** platform resources, DMA · **Owner:** `KRN`, with `DRV` (the driver's boundary) and MOB / Codex (the board) · **Priority:** P2 · **Status:** in progress (2026-12-30: part B, init's grants for `a733_npu`, is in `main` since 13f6ae31f, 2026-12-24; the board's criteria are open) · **Blocked by:** a run on the board, which its maintainer keeps for other work until he says otherwise · **Roadmap:** A and G / [178](178-models-on-every-accelerator.md) · **Constitution:** MC-1.5, MC-5.1, MC-12.3, MC-12.4
 
 ## Problem
 
