@@ -1,6 +1,6 @@
 # 310-STO-0068 — A store of another layout written again on its own machine, at a person's word
 
-**Type:** storage · **Owner:** `STO` · **Priority:** P2 · **Status:** in progress (2026-12-30, the maintainer's word of that day: made before layout 5 lands) · **Blocked by:** APP's agreement to the change in `recovery` and the shell's question (asked 2026-12-30) · **Main task:** [310](310-the-index-on-the-medium.md) · **Roadmap:** track B / 310 · **Constitution:** MC-4.13, MC-9.3, MC-12.4
+**Type:** storage · **Owner:** `STO` · **Priority:** P2 · **Status:** in progress (2026-12-30, the maintainer's word of that day: made before layout 5 lands) · **Blocked by:** — (it lands with 310-STO-0064) · **Main task:** [310](310-the-index-on-the-medium.md) · **Roadmap:** track B / 310 · **Constitution:** MC-4.13, MC-9.3, MC-12.4
 
 ## Problem
 
@@ -26,13 +26,13 @@
 - **The old volume key** is deleted from `keystore` once the new superblock is on the medium. `keystore` keeps at most 16 secrets of a service, and nothing else would free that place.
 - **The copy** on the second medium is of the old layout too, so `--copy` does the same there.
 - **The service's part,** STO's: `store::renew` in `blockstore/src/store.rs`, `blockstore.wit` 2.11, `fn empty` in `blockstore/src/main.rs`. The refusal of a store of another layout names the command.
-- **The command's part,** in APP's directories (`recovery/`, the shell's question, `docs/tools`): a draft in a commit of its own on STO's branch. It lands only once APP agrees.
+- **The command's part,** in APP's directories (`recovery/`, the shell's question, `docs/tools`): [310-APP-0373](310-APP-0373-recovery-renews-a-store-of-another-layout.md), made here at APP's word (2026-12-30 13:23 UTC, read at b787c01838).
 
 ## Acceptance criteria
 
-- [ ] Host: a store of another layout is written again and mounts empty; each refusal above writes nothing; a cut at any write, on a drive with a write cache too, leaves the old store refused by name or the new one whole.
-- [ ] QEMU, x86 and aarch64: a disk with a store of layout 4 is refused, written again by `blocks renew`, and mounts after it without a restart and after one.
-- [ ] `docs/storage` has the steps for a person, with the export before and the import after.
+- [x] Host: a store of another layout is written again and mounts empty; each refusal above writes nothing; a cut at any write, on a drive with a write cache too, leaves the old store refused by name or the new one whole.
+- [ ] QEMU, x86 and aarch64: a disk with a store of layout 4 is refused, written again by `recovery renew`, and mounts after it without a restart and after one. **x86: passed** on 2026-12-30, `store_renew_check` and the whole `previous` suite, whose store the release before wrote; `recovery_key_check` with the shell's new question. aarch64 is left.
+- [x] `docs/storage` has the steps for a person, with the export before and the import after.
 
 ## Related
 

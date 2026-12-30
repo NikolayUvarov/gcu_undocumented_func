@@ -413,7 +413,7 @@ On the platform, QEMU 8.2.2 under TCG, 4 CPUs, in one container, on 2026-12-21 (
 - The full passes took less than the same sizes on 2026-11-09 (35 s and 292 s, above): the same container's load differs between runs.
 - Not measured: an index of many blocks (here it held none, the object lying after it), aarch64, and any real machine (MC-12.1).
 
-## A store of another layout, erased and made anew — host-tested (310-STO-0068)
+## A store of another layout, erased and made anew — host-tested, run in QEMU on x86 (310-STO-0068, 310-APP-0373)
 
 A build reads one layout and converts none, so after a change of layout the store on a machine's disk is refused and left as it is. `recovery renew <layout>` erases it and makes a new, empty one in its place, on the machine itself. **What the old store held is lost.** Nothing in the system calls it by itself: neither the updater, nor `init`, nor `blockstore` at a mount.
 
@@ -444,6 +444,10 @@ Evidence, `tests/blockstore_host.rs`:
 - `nothing_but_a_store_of_the_layout_named_is_emptied`: each refusal above, the medium the same after it;
 - `an_emptying_cut_anywhere_leaves_the_old_store_or_the_new_one_whole`: a cut at every write and flush, on a drive with a write cache, with none, all or some of the writes since the last flush on the medium;
 - `a_full_store_and_one_on_a_drive_that_refuses_flushes_are_emptied_and_not_on_one_that_fails`: media of five sizes with no blank sector; a failed read, write or flush leaves the old store's superblock.
+
+On the platform, QEMU 8.2.2 under TCG, x86, 4 CPUs, 2026-12-30:
+- `store_renew_check` (the `store` suite): the store's disk and its copy's, 8 MiB each, their superblocks changed on the host to layout 4. Both refused by name; without the user's word, and for other layouts, the images stay byte for byte; both erased, the new ones open at once, both old volume keys deleted from `keystore`; a name published after it, with its copy, there after a reboot.
+- `store_renewed` (the `previous` suite): a store of layout 4 that the release before wrote, its own release in it, on a partition of 128 MiB of an AHCI disk: 243327 of 262144 sectors blanked in 8.1 and 9.0 s in two runs, the new store there after a restart.
 
 ## Scrub — run on the platform, on request (309-STO-0025)
 
