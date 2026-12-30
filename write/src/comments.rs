@@ -235,10 +235,13 @@ pub fn placed(document: &mut Document, before: &[(Id, Extent)]) {
     }
 }
 
-/// A comment stays in the text, or in the note, where it begins. `out`: those that go out of a note to its sign; how many did.
-pub fn storied(document: &mut Document, out: impl Fn(Id) -> bool) -> usize {
-    let note = |p: &Paragraph| p.within.iter().rev().find_map(|frame| if let Frame::Note(id) = frame { Some(*id) } else { None });
-    if document.comments.is_empty() || !document.paragraphs.iter().any(|p| note(p).is_some()) { return 0; }
+/// A comment stays in the text, in the note, or in the head or foot of pages, where it begins. `out`: those that go out of a note
+/// to its sign, or out of a head or a foot for good; how many did the one and the other.
+pub fn storied(document: &mut Document, out: impl Fn(Id) -> bool) -> [usize; 2] {
+    // No note has a number as high as those that stand for heads and feet here.
+    const ENDS: Id = Id::MAX - 6;
+    let note = |p: &Paragraph| p.within.iter().rev().find_map(|frame| match frame { Frame::Note(id) => Some(*id), Frame::End(end) => Some(ENDS + end.nth() as Id), _ => None });
+    if document.comments.is_empty() || !document.paragraphs.iter().any(|p| note(p).is_some()) { return [0; 2]; }
     // Where each comment begins, and where the sign of each note stands.
     let (mut first, mut signs): (BTreeMap<Id, Option<Id>>, BTreeMap<Id, Option<Id>>) = (BTreeMap::new(), BTreeMap::new());
     for p in &document.paragraphs {
@@ -248,13 +251,14 @@ pub fn storied(document: &mut Document, out: impl Fn(Id) -> bool) -> usize {
         }
     }
     let mut gone: BTreeMap<Id, Vec<Id>> = BTreeMap::new();
-    let mut count = 0;
+    let mut count = [0; 2];
     for (id, story) in &mut first {
         let Some(mut sign) = story.filter(|_| out(*id)) else { continue };
         // The sign of a note may stand in a note as well.
         for _ in 0..signs.len() { match signs.get(&sign) { Some(Some(outer)) => sign = *outer, _ => break } }
         gone.entry(sign).or_default().push(*id);
-        (*story, count) = (Some(0), count + 1);
+        count[usize::from(sign >= ENDS)] += 1;
+        *story = Some(0);
     }
     let mut sets = Sets::of(document);
     for nth in 0..document.paragraphs.len() {

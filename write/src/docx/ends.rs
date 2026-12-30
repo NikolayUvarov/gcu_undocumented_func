@@ -57,18 +57,33 @@ pub fn sections(main: &str) -> Vec<(&str, usize)> {
         if tag.name != b"w:sectPr" { continue; }
         if !tag.empty { past(&mut reader, tag.name); }
         at = reader.at();
-        all.push((next..at, from..next));
-        from = at;
+        // The paragraph that says where a section ends is its last one, and its words follow that.
+        let end = if main[at..].trim_start().starts_with("</w:body") { at } else { ending(&mut reader).unwrap_or(at) };
+        all.push((next..at, from..end));
+        from = end;
     }
     if all.is_empty() || !main[from..].trim_start().starts_with("</w:body") { all.push((main.len()..main.len(), from..main.len())); }
     let one = all.len() == 1;
     all.into_iter().map(|(own, text)| (&main[own], if one { 1 } else { weight(&main[text]) })).collect()
+}
+// Where the paragraph ends that is read; there may be others in it, in its text boxes.
+fn ending(reader: &mut Reader) -> Option<usize> {
+    let mut deep = 0;
+    loop {
+        match reader.next()? { Event::Start(tag) if tag.name == b"w:p" && !tag.empty => deep += 1, Event::End(b"w:p") if deep == 0 => return Some(reader.at()), Event::End(b"w:p") => deep -= 1, _ => {} }
+    }
 }
 // How many letters and paragraphs there are.
 fn weight(text: &str) -> usize {
     let begins = |at: usize| matches!(text.as_bytes().get(at), Some(b'>' | b' '));
     let words = text.match_indices("<w:t").filter(|(at, _)| begins(at + 4)).filter_map(|(at, _)| { let words = &text[at + text[at..].find('>')? + 1..]; Some(words[..words.find('<')?].chars().count()) }).sum::<usize>();
     words + text.match_indices("<w:p").filter(|(at, _)| begins(at + 4)).count()
+}
+
+/// How many sections number their pages otherwise than on from the page before, or by other digits (ECMA-376-1, 17.6.12).
+pub fn numbered(main: &str) -> usize {
+    let says = |raw: &str| children(inside(raw)).into_iter().filter(|(name, _)| *name == "w:pgNumType").find_map(|(_, whole)| first(whole)).map_or((None, false), |tag| (said(&tag, "start").map(String::from), said(&tag, "fmt").is_some_and(|digits| digits != "decimal")));
+    sections(main).iter().enumerate().filter(|(nth, (raw, _))| { let (start, digits) = says(raw); digits || start.is_some_and(|start| *nth > 0 || start != "1") }).count()
 }
 
 /// The section that stands for the text, and its paper: of those on the paper that most of the text is on the first with the

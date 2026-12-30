@@ -12950,14 +12950,14 @@ def write_docx_check(args):
             keys(f10, "[CALC] DONE")
             time.sleep(.5)
             said = keys(down + f4, "[WRITE] READY ", timeout=40)
-            assert "PARAGRAPH=1/21 AT=0/8 KIND=Title, middle UNDO=0/0 COMMENTS=1 CHANGES=1 RECORDING PAPER=210x297 MARGINS=25.3,20.3,20.3,20.3 STYLES=10 FILE=data/word/their.docx DIALOG=FORM SAID=A change was recorded in it: Alt+G shows it. What you do is recorded as changes. Kept, not shown: headers and footers of pages" in said, said
+            assert "PARAGRAPH=1/22 AT=0/8 KIND=Title, middle UNDO=0/0 COMMENTS=1 CHANGES=1 RECORDING PAPER=210x297 MARGINS=25.3,20.3,20.3,20.3 ENDS=20.3,0 STYLES=10 FILE=data/word/their.docx DIALOG=FORM SAID=A change was recorded in it: Alt+G shows it. What you do is recorded as changes" in said and "not shown" not in said, said
             keys(b"Eve\r", "SAID=Your changes and comments are Eve's from now on")
             time.sleep(.5)
             screen = screen_text(vm)
             vm.serial(enter=False)
             for words in ("write: their.docx", " sample", "The first part", "bold ones", "a link", "Is it?", "In the middle", "The first in two columns.", "across two", "Said by somebody.", "The end, on page"):
                 assert any(canon(words) in line for line in screen), (words, screen)
-            keys(down + down + b"\x1b[F" + b" Ours \x02too", "PARAGRAPH=3/21 ")
+            keys(down + down + b"\x1b[F" + b" Ours \x02too", "PARAGRAPH=3/22 ")
             assert "LOOK=bold " in status_line(vm, "LOOK=bold ")
             keys(f4, "FILE=data/word/their.docx SAID=Saved ")
             keys(f10, "[WRITE] DONE")
@@ -13166,9 +13166,9 @@ def write_paper_check(args):
             vm.send_bytes(data)
             return status_line(vm, wanted, timeout=timeout)
         try:
-            keys(b"write data/a.docx\n", "MARGINS=25.3,20.3,20.3,20.3 STYLES=10 FILE=data/a.docx", timeout=40)
+            keys(b"write data/a.docx\n", "MARGINS=25.3,20.3,20.3,20.3 ENDS=20.3,0 STYLES=10 FILE=data/a.docx", timeout=40)
             keys(b"Eve\r", "SAID=Your changes and comments are Eve's from now on")
-            for name in ("a.docx", "a.odt"):
+            for name, ends in (("a.docx", "ENDS=20.3,0 "), ("a.odt", "")):
                 if name == "a.odt":
                     keys(b"\x1bOR", "DIALOG=OPEN")
                     keys(b"a.odt\r", "MARGINS=25.3,20.3,20.3,20.3 STYLES=10 FILE=data/a.odt", timeout=40)
@@ -13182,8 +13182,8 @@ def write_paper_check(args):
                 else: raise AssertionError(said)
                 vm.serial(enter=False)
                 vm.collect(); vm.output = ""
-                keys(over + b"15,5\r", f"PAPER=210x148 MARGINS=15.5,15.5,15.5,15.5 STYLES=10 FILE=data/{name} SAID=Not recorded as a change. The paper: A5 on its side, ")
-                keys(b"\x1bOS", f"PAPER=210x148 MARGINS=15.5,15.5,15.5,15.5 STYLES=10 FILE=data/{name} SAID=Saved ")
+                keys(over + b"15,5\r", f"PAPER=210x148 MARGINS=15.5,15.5,15.5,15.5 {ends}STYLES=10 FILE=data/{name} SAID=Not recorded as a change. The paper: A5 on its side, ")
+                keys(b"\x1bOS", f"PAPER=210x148 MARGINS=15.5,15.5,15.5,15.5 {ends}STYLES=10 FILE=data/{name} SAID=Saved ")
             # A size of its own, seen as pages.
             keys(b"\x1bOR", "DIALOG=OPEN")
             keys(b"card.md\r", "PARAGRAPHS OF data/card.md")
@@ -13837,6 +13837,112 @@ def write_ends_check(args):
         file = subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", "::/data/a.md"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
         assert file == text + b"\n[^page-foot]: {align=center}\n    Page [#]{.page-number} of [#]{.page-count}\n\n[^first-page-head]: Report\n\n[^first-page-foot]:\n\n[^page-head]: All\n", file
     print("PASS: heads and feet of pages in write: a foot with the page's number and how many there are, a first page with a head of its own and no foot, a press leads into a head and Down out of it; each page has its own on the screen, the file has them by their names and is the same when it is opened again, and a PDF has them with their numbers", flush=True)
+
+
+def write_docx_ends_check(args):
+    """258-APP-0363: heads and feet of the pages of a Word text in `write`: a first page with its own, a foot with the page's
+    number at the right are read; a word is typed into the head, and the saved file has it in
+    that part while every other part is as it was, but for the text that was changed. A new text saved as a Word file gets parts
+    of its own, and no page shows a number that is not in the file."""
+    if not raw_tools():
+        print("SKIP: write's check of heads and feet in Word texts needs mkfs.fat and mtools", flush=True)
+        return
+    theirs = zipfile.ZipFile(ROOT / "tests/data/write/libreoffice.docx")
+    space = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+    line = lambda words: f"<w:p><w:r><w:t>{words}</w:t></w:r></w:p>"
+    field = lambda name: f'<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>{name}</w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>9</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>'
+    tab = '<w:r><w:ptab w:relativeTo="margin" w:alignment="right" w:leader="none"/></w:r>'
+    ends = {"header11": ("hdr", line("Of all pages")), "header12": ("hdr", line("Of the first")), "footer11": ("ftr", f'<w:p><w:r><w:t>Foot</w:t></w:r>{tab}{field("PAGE")}</w:p>'), "footer12": ("ftr", "<w:p/>")}
+    names = "".join(f'<w:{kind}Reference w:type="{on}" r:id="{part}"/>' for kind, on, part in (("header", "default", "header11"), ("header", "first", "header12"), ("footer", "default", "footer11"), ("footer", "first", "footer12")))
+    # Three pages of 148 by 90 mm.
+    body = line("One") + "".join(f'<w:p><w:pPr><w:pageBreakBefore/></w:pPr><w:r><w:t>{words}</w:t></w:r></w:p>' for words in ("Two", 'Three</w:t></w:r><w:r><w:footnoteReference w:id="2"/></w:r><w:r><w:t>'))
+    body += f'<w:sectPr>{names}<w:pgSz w:w="8391" w:h="5103"/><w:pgMar w:top="1134" w:right="1134" w:bottom="1134" w:left="1134" w:header="567" w:footer="567" w:gutter="0"/><w:titlePg/></w:sectPr>'
+    kind = lambda part: "header" if part.startswith("header") else "footer"
+    packed = io.BytesIO()
+    with zipfile.ZipFile(packed, "w", zipfile.ZIP_DEFLATED) as out:
+        for name in theirs.namelist():
+            data = theirs.read(name)
+            if name == "word/document.xml": data = f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document {space}><w:body>{body}</w:body></w:document>'.encode()
+            if name == "word/_rels/document.xml.rels": data = data.replace(b"</Relationships>", "".join(f'<Relationship Id="{part}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/{kind(part)}" Target="{part}.xml"/>' for part in ends).encode() + b"</Relationships>")
+            if name == "word/settings.xml": data = data.replace(b"<w:trackRevisions/>", b"")
+            if name == "[Content_Types].xml": data = data.replace(b"</Types>", "".join(f'<Override PartName="/word/{part}.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.{kind(part)}+xml"/>' for part in ends).encode() + b"</Types>")
+            out.writestr(name, data)
+        for part, (root, words) in ends.items(): out.writestr(f"word/{part}.xml", f"<w:{root} {space}>{words}</w:{root}>")
+    before = zipfile.ZipFile(packed)
+    with tempfile.TemporaryDirectory(prefix="smoke-write-docx-ends-", dir=ROOT / IMAGE) as temp:
+        text = b"---\nwrite: 2 paper=148x90 margins=20\n---\n\nOne\n\n{page-break}\nTwo\n\n[^page-head]: Ours\n"
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/their.docx": packed.getvalue(), "data/new.md": text})
+        down, right, menu = b"\x1b[B", b"\x1b[C", b"\x1b[20~"
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        seen = Painted(vm)
+        mm = lambda n: n / 25.4 * 96
+        left, tops = (1272 - mm(148)) / 2, [32 + 10 + nth * (mm(90) + 12) for nth in range(2)]
+        def ink(page, first, last):
+            # Where on the sheet something is drawn between two heights of a page, across, in millimetres.
+            top = round(tops[page] + mm(first))
+            part = seen.rows(round(left + 4), top, round(mm(148)) - 8, round(tops[page] + mm(last)) - top)
+            all = [(at + 4) / mm(1) for at in range(len(part[0]) // 3) if any(row[at * 3] < 128 for row in part)]
+            return (min(all), max(all)) if all else None
+        def quits():
+            vm.send_bytes(b"\x1b[21~")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+            time.sleep(.1); vm.collect(); vm.output = ""
+        try:
+            seen.asked(b"write data/their.docx\n", "[WRITE] READY ")
+            seen.asked(b"\x10", "VIEW=PAGES ZOOM=100 PAGE=1/3")
+            time.sleep(.5)
+            heads = ink(0, 10, 18), ink(1, 10, 18)
+            feet = ink(0, 72, 80), ink(1, 72, 80)
+            vm.keep("write-docx-ends", vm.screenshot())
+            assert all(head and 19 < head[0] < 21.5 and 36 < head[1] < 50 for head in heads) and feet[0] is None, (heads, feet)
+            # The foot's words at the left, its number at the right of the text's room.
+            assert feet[1] and 19 < feet[1][0] < 21.5 and 126 < feet[1][1] < 129, feet
+            # A word in the head of the first page, and one in the text.
+            since = len(vm.log)
+            seen.click(round(left + mm(21)), round(tops[0] + mm(13.5)))
+            vm.logged("in the head of the first page", since, timeout=20)
+            seen.asked(b"\x1b[HNew: ", "AT=5/17 KIND=Text, in the head of the first page")
+            seen.asked(b"\x1b[1;5F", "in note 1 UNDO=1/0")
+            seen.asked(b"\x1b[A", "KIND=Text, begins a page ")
+            seen.asked(b"!", "UNDO=2/0")
+            seen.asked(b"\x1bOS", "FILE=data/their.docx SAID=Saved ")
+            quits()
+            seen.asked(b"write data/their.docx\n", "[WRITE] READY ")
+            time.sleep(.5)
+            again = ink(0, 10, 18), ink(1, 10, 18)
+            assert again[0] and again[0][1] > heads[0][1] + 5 and abs(again[1][1] - heads[1][1]) < 1, (again, heads)
+            quits()
+            # A new one: its pages show their numbers by themselves as long as it is a text of ours, and as a Word text none.
+            seen.asked(b"write data/new.md\n", "[WRITE] READY ")
+            time.sleep(.5)
+            number = ink(0, 72, 82)
+            assert number and 70 < number[0] and number[1] < 78, number
+            seen.asked(b"\x1b[14;2~", "DIALOG=SAVEAS")
+            seen.asked(b"\x7f" * 40 + b"new.docx\r", "FILE=data/new.docx SAID=Saved ")
+            time.sleep(.5)
+            assert ink(0, 72, 82) is None and ink(0, 10, 18), "the pages of a Word text have what is in the file"
+            seen.asked(menu + right * 2 + down * 10 + b"\r", "KIND=Text, middle, in the foot of the pages")
+            seen.asked(b"\x1bOS", "SAID=Saved ")
+            time.sleep(.5)
+            assert ink(0, 72, 80) and ink(1, 72, 80), "a number that was put in"
+            quits()
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-docx-ends.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        def saved(name): return zipfile.ZipFile(io.BytesIO(subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout))
+        after = saved("their.docx")
+        assert sorted(after.namelist()) == sorted(before.namelist()), after.namelist()
+        others = [name for name in before.namelist() if after.read(name) != before.read(name) and not name.startswith("docProps/")]
+        assert others == ["word/document.xml", "word/header12.xml"], others
+        assert "New: Of the first" in re.sub("<[^>]*>", "", after.read("word/header12.xml").decode())
+        text = after.read("word/document.xml").decode()
+        assert text[text.index("<w:sectPr>"):] == body[body.index("<w:sectPr>"):] + "</w:body></w:document>", text
+        ours = saved("new.docx")
+        parts = {name: re.sub("<[^>]*>", "", ours.read(name).decode()) for name in ours.namelist() if re.match("word/(header|footer)", name)}
+        assert "Ours" in parts["word/header1.xml"] and " PAGE " in parts["word/footer1.xml"] and len(parts) == 2, parts
+        assert ours.read("word/document.xml").decode().count("Reference ") == 2
+    print("PASS: heads and feet of a Word text in write: a first page with its own, a foot with its number at the right, a word typed into a head changes that part alone; a new text saved as a Word file has parts for them, and no number that is not in the file is shown", flush=True)
 
 
 def write_pdf_check(args):
@@ -37273,6 +37379,7 @@ def main():
             write_ruler_check(args)
             write_stops_check(args)
             write_ends_check(args)
+            write_docx_ends_check(args)
             write_pdf_check(args)
             write_desk_check(args)
             write_spelling_check(args)

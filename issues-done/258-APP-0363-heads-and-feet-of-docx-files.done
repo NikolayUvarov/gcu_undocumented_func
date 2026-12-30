@@ -1,0 +1,60 @@
+# 258-APP-0363 — Heads and feet of `.docx` files in `write` — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2026-12-30) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-4.1, MC-11.5, MC-12.1, MC-12.3
+
+Part of [258](../issues/258-wysiwyg-document-editor.md). [258-APP-0362](258-APP-0362-heads-and-feet-of-pages.done) gave the documents of `write` heads and feet; this part reads and writes those of Word's files.
+
+## Problem
+
+A `.docx` file has the heads and feet of its pages in parts of their own (`word/header1.xml`). `write` keeps them as they are, says that there are some, and shows none. Of 1973 real files 294 have words in them, 174 the page's number and 52 a picture. A document made here loses its own when it is saved as `.docx`.
+
+## Plan
+
+- **Read:** the heads and feet of the section that most of the text is in, as with its paper; those of the first page (`w:titlePg`) and of even pages (`w:evenAndOddHeaders`); the fields `PAGE` and `NUMPAGES`; how far they stand from the paper's edge. Where Word shows an empty head because the file names none, it is empty here too. What other sections have beside is told.
+- **Shown** on the pages and in a PDF as those of any document. A file without a foot shows no number at its pages, as in Word.
+- **Written:** a head that was changed goes into its part, whose other blocks keep their bytes; one that was made gets a part, its relation and its reference; what is not changed stays byte for byte.
+- `.odt` files are the next part.
+
+## Acceptance criteria
+
+- Real files: what `write` shows in the margins is what LibreOffice shows there, on the first three pages, or the difference is explained.
+- Real files opened and saved without a change are the same; a word put into a head is there again and nothing else is another.
+- Random documents with heads and feet go through a `.docx` file and come back.
+- QEMU: a file of Word's kind with a head and a numbered foot opened, its head changed, saved, and opened again.
+
+## Resolution
+
+**For the user:** the heads and feet of a Word file are on its pages in `write` and in a PDF made of it, with their numbers, pictures and tables, and are changed as those of any document. Saved, the file has another part only where something was changed. A document made in `write` keeps its heads and feet as `.docx`. [docs/tools/README.md](../docs/tools/README.md), section 4.23.
+
+**In the program:**
+
+- `write/src/docx/ends.rs` (new): which parts the sections of a file name for their heads and feet, what of it is shown, and what the sections are to say after a change. The section that is shown is the one on the document's paper whose heads and feet most of the text has; the first page has those of the first section.
+- `write/src/docx/reading.rs`, `writing.rs`, `package.rs`: the parts are read as the notes are, block by block with their bytes, and written the same way. `PAGE` and `NUMPAGES` are the numbers that [258-APP-0362](258-APP-0362-heads-and-feet-of-pages.done) has.
+- **A Word file shows no number that is not in it,** as in Word. So the numbers that `write` puts below the pages of its own documents by itself are gone once such a document is saved as `.docx`; "The page's number" in the menu Insert puts one into the file.
+- **What is not shown is told** when the file is opened: heads and feet of other sections, numbers that begin elsewhere than at 1 or have other digits, pictures behind the words. Comments in a head are told before a save, since a Word file has no place for them.
+- **Tabs to a place on the page** (`w:ptab`), which Word's own feet have, lead there on the pages of `write`.
+- **A fault found on the way and mended,** older than this task: the last paragraph of a section was counted for the section after it, so a file could get the paper of another one. Of 1973 files one (1523) has other margins now.
+
+What was learned about the files is in [knowledge/59](../knowledge/59-docx-files-changed-in-place.md); how they are read and written in [docs/write/docx.md](../docs/write/docx.md), section 2.
+
+**Tested here** (2026-12-30, x86-64):
+
+- **`tests/write_docx_ends.rs`** (new, in `write_docx_host`), 11 tests; two more in `tests/write_ends.rs`. All nine host tests of `write` pass, 264 in all.
+- **Random documents** with heads, feet and numbers through `.docx` and back: 20 000, and 15 000 changes of heads and feet in such files, 20 000 documents with comments. 400 files of them are valid by ECMA-376's schema, the parts of heads and feet too. LibreOffice 24.2.7 opened the 40 it was given, with these words in them.
+- **Real files,** 1986: a word more in a paragraph of each part of the text, those of heads and feet too, was saved without a loss in 5906 of 5913 cases, and the other seven could not be saved before either (damaged files, and two with a list of their own kind). 1971 of 1973 are the same byte for byte if nothing was changed; the other two are damaged.
+- **As PDF** all 1973 readable ones, the words in them compared with the document's and their places with the paper: one has a letter outside of the page (0382, a letter of 100 points, as before). The PDF files of 2036 Markdown and 362 `.odt` files are the same byte for byte as those of the program before.
+- **Beside LibreOffice,** the first three pages of 79 files with words in heads and feet: of 537 words 346 stand within 6 points of its height and 375 within 12 of its side; 48 files are right as a whole. The files that differ most were looked at; why is under "Known limits". The rest were not looked at one by one.
+- **QEMU** (TCG, 4 CPUs): `write_docx_ends_check` (new, in the `edit` suite) and the other nineteen checks of `write` pass.
+- **Built** for x86-64 and AArch64, 0 warnings.
+
+**Not run** with this commit: the whole suites and the group "host tests"; AArch64 in QEMU; a real machine. Our files were not opened in Word.
+
+**Known limits:**
+
+- Where other sections have heads and feet of their own (47 of 443 files), only those of one are seen.
+- Text boxes, tables that text flows around, rows of a fixed height, lines and shades of paragraphs are not shown in heads and feet, as nowhere in `write`. Numbers in a frame stand on a line of their own above what stands beside them in Word. A head that runs down the whole side of the page behind the text (one file, 0152) is cut at two fifths of the paper.
+- With `w:footer="0"` a foot stands at the paper's edge here, and above the margin in LibreOffice. What Word does was not seen.
+
+## Related
+
+- [docs/write/docx.md](../docs/write/docx.md), [docs/write/pages.md](../docs/write/pages.md), [knowledge/59](../knowledge/59-docx-files-changed-in-place.md)

@@ -42,7 +42,9 @@ A page of `write` has its number in the middle of the lower margin, and nothing 
 - **QEMU** (TCG, 4 CPUs): `write_ends_check` (new, in the `edit` suite), `write_check` and the other seventeen checks of `write` pass.
 - **Built** for x86-64 and AArch64, 0 warnings.
 
-**Not run** with this commit: the host tests as CI compiles them, the whole suites and the group "host tests"; AArch64 in QEMU; a real machine.
+The seventeen host tests that this touches, as CI compiles them, pass at the same commit (2026-12-27).
+
+**Not run** with this commit: the whole suites and the group "host tests"; AArch64 in QEMU; a real machine.
 
 **Known limits:**
 

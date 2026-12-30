@@ -32,6 +32,8 @@ fn story(paragraph: &Paragraph) -> Option<(bool, Id)> { crate::ends::of(paragrap
 fn intact(all: &[Paragraph], blocks: &[Block], to: Format) -> BTreeSet<usize> {
     // In a .docx file the items of a list are paragraphs beside others, and notes stand by themselves.
     let flat = to == Format::Docx;
+    // The outermost list or table a paragraph is in, within its head or foot of pages.
+    let outer = |p: &Paragraph| p.within.get(usize::from(crate::ends::of(p).is_some())).copied();
     // How many paragraphs of each block were met in their order.
     let mut met: BTreeMap<usize, usize> = BTreeMap::new();
     // Where the last paragraph of each note stood: another one between two of them parts its lists.
@@ -44,7 +46,7 @@ fn intact(all: &[Paragraph], blocks: &[Block], to: Format) -> BTreeSet<usize> {
         let whole = noted(paragraph).filter(|_| note).and_then(|(_, id)| told.insert(id, at)).is_none_or(|last| last + 1 == at);
         let along = nth == 0 || note && whole || at > 0 && all[at - 1].origin == Some(Origin::of(block, nth - 1));
         // Another item or cell beside it makes the block another one.
-        let beside = |other: Option<&Paragraph>| other.is_some_and(|other| other.origin.is_none_or(|origin| origin.block() != block && !blocks.get(block.min(origin.block())).is_some_and(|block| block.joined)) && matches!((paragraph.within.first(), other.within.first()), (Some(a @ (Frame::Item(_) | Frame::Cell(_))), Some(b)) if a.akin(b) && !(flat && matches!(a, Frame::Item(_)))));
+        let beside = |other: Option<&Paragraph>| other.is_some_and(|other| other.origin.is_none_or(|origin| origin.block() != block && !blocks.get(block.min(origin.block())).is_some_and(|block| block.joined)) && crate::ends::of(paragraph) == crate::ends::of(other) && matches!((outer(paragraph), outer(other)), (Some(a @ (Frame::Item(_) | Frame::Cell(_))), Some(b)) if a.akin(&b) && !(flat && matches!(a, Frame::Item(_)))));
         if *count != nth || !along || (!note && (beside(at.checked_sub(1).map(|at| &all[at])) || beside(all.get(at + 1)))) { *count = usize::MAX; } else { *count += 1; }
     }
     // Nor is a block one whose note has something new in it.
@@ -168,7 +170,9 @@ fn remarks(document: &Document, other: &mut Document, told: &mut Tells, taken: &
     }
     // LibreOffice opens no .docx file with a comment in a note.
     let own: BTreeSet<Id> = source.marks.iter().filter(|_| ours).map(|mark| mark.comment).collect();
-    for _ in 0..storied(other, |id| told.to == Format::Docx && !own.contains(&id)) { leave(&mut told.left, "places of comments in notes: they stand at the notes' signs"); }
+    // And Word has none in the heads and feet of pages.
+    let away = storied(other, |id| told.to == Format::Docx && !own.contains(&id));
+    for (count, what) in away.into_iter().zip(["places of comments in notes: they stand at the notes' signs", "comments in the heads and feet of pages"]) { for _ in 0..count { leave(&mut told.left, what); } }
     comments::mended(other);
     if ours { (other.source.marks, other.source.stood) = (source.marks.clone(), source.stood.clone()); }
     let said;

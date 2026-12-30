@@ -55,6 +55,8 @@ pub fn parsed(content: String, parts: &Stretches, around: &Around) -> Result<Doc
     let mut beside = Left::new();
     if around.others > 0 { beside.push(("heads and feet of pages, which other sections have".into(), around.others)); }
     if floats > 0 { beside.push(("pictures in heads and feet of pages that are higher than the margin or stand behind the words".into(), floats)); }
+    // Here pages are counted from the first one on.
+    if document.things.contains(&Thing::Count(Count::Page)) { let otherwise = super::ends::numbered(&content[parts[0].clone()]); if otherwise > 0 { beside.push(("other numbers of pages, or other digits for them".into(), otherwise)); } }
     for (names, what) in [(&["<w:rPrChange ", "<w:pPrChange ", "<w:sectPrChange "][..], "changes of how words and paragraphs look, made by hands that are told"), (&["<w:tblPrChange ", "<w:tblGridChange ", "<w:trPrChange ", "<w:tcPrChange ", "<w:cellIns ", "<w:cellDel ", "<w:cellMerge "][..], "changes of tables, made by hands that are told")] { if names.iter().any(|one| content.contains(one)) { leave(&mut beside, what); } }
     let inside = |file: &str| ["<w:ins ", "<w:del ", "<w:moveFrom ", "<w:moveTo "].iter().any(|one| file.contains(one));
     let kept = if inside(&content) { document.things.iter().filter(|thing| matches!(thing, Thing::Kept(kept) if inside(&kept.file))).count() } else { 0 };
@@ -433,7 +435,7 @@ impl<'a> Reader<'a> {
         self.listed(&dress, kind, &mut within);
         let mut page = self.page.take().is_some() || dress.page;
         if self.within.is_empty() && !page && ends.is_none() { if let Some(at) = beginning(&self.document, &rich) { (rich, page) = (without(&rich, at), true); } }
-        let align = if matches!(kind, Kind::Code | Kind::Rule) { Align::Own } else { dress.align };
+        let align = if matches!(kind, Kind::Code | Kind::Rule) { Align::Own } else if matches!(self.within.first(), Some(Frame::End(_))) { dress.framed } else { dress.align };
         if kind == Kind::Code {
             if rich.runs.iter().any(|run| !Look { marks: run.look.marks & !CODE, ..run.look }.plain()) { self.fragile("looks and objects in a program's text"); }
             if end != 0 || rich.runs.iter().any(|run| run.look.change != 0) { self.fragile("changes in a program's text, which is shown as if they were accepted"); }
