@@ -10776,6 +10776,7 @@ def vfs_suite(args):
         fsck_volume(image, start, fs_sectors)
         disks_check(args, image, Path(temp))
         dirty_volume_check(args, Path(temp))
+        lent_desk_shot_check(args, Path(temp))
     print("PASS: vfs: files written to a raw FAT disk in data/ pass fsck.fat and read back with mtools and after a reboot; the RAM disk is empty after it; "
           f"screenshot writes the screen as a BMP ({width}x{height}) and the display's capture dot goes out after it, into data/media/ without a file, a second later with -d 1, "
           f"and with Ctrl+Alt+F6 of clock in front; record writes 3 s of clock as AVI/MJPEG ({len(set(pictures))} pictures in 30 frames), half the size with -s 2; reboot stops {len(stopped)} services and keeps an unsynced file; reboot -f; "
@@ -10866,6 +10867,64 @@ def mind_variables(data):
     (its monotonic counter, its boot options for the devices it finds)."""
     return {key: value for key, value in nv_vars(data).items()
             if (key[0] == MIND_VARIABLE_GUID and key[1] != "MindCoreRun") or key == (EFI_GLOBAL_GUID, "BootNext")}
+
+
+def lent_desk_shot_check(args, temp):
+    """177-KRN-0424: a screenshot while wm lends its desk to the compositor holds what the first screen shows, not wm's own
+    screen, which it no longer draws; after the desk is given back it holds the shell's again. `desk = always` lends a desk
+    over QEMU's one screen; the crop from a wider desk is tests/compositor_desk_host.rs's. Each file is compared with
+    QEMU's screendump of the moment before, a point every 8 pixels."""
+    temp = temp / "lent"
+    temp.mkdir()
+    image, start, _ = raw_fat_image(temp, extra={"data/wm.conf": b"background = none; desk = always\n"})
+    vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False)
+    try:
+        vm.send("wm\n")
+        vm.expect("[WM] READY", timeout=60)
+        time.sleep(1.5)
+        lent = vm.screenshot()
+        width = int(lent.split(b"\n", 3)[1].split()[0])
+        vm.hmp("sendkey ctrl-alt-f6")
+        # The capture's own dot says the picture is taken; wm goes on until then.
+        dot, deadline = (18 * width + width - 24) * 3, time.monotonic() + 30
+        while vm.screenshot().split(b"\n", 3)[3][dot:dot + 3] != bytes((0xE0, 0x20, 0x20)):
+            assert time.monotonic() < deadline, "no capture dot after Ctrl+Alt+F6"
+            time.sleep(.2)
+        vm.hmp("sendkey alt-q"); vm.serial(enter=False)
+        vm.expect("RESUMED.", timeout=180)
+        log = ""
+        for _ in range(60):
+            log = vm.command("dmesg -s shell", raw=True, timeout=180)
+            if "(CTRL+ALT+F6)" in log:
+                break
+            time.sleep(1)
+        require(log, "[SHELL] SCREENSHOT data/media/screen-001.bmp: ")
+        composed = vm.command("dmesg -s compositor", raw=True)
+        assert re.search(r"\[COMPOSITOR\] DESK \d+X\d+, GENERATION \d+, LENT BY PID \d+: Ok", composed), composed
+        assert re.search(r"\[COMPOSITOR\] DESK OF PID \d+ LET GO", composed), composed
+        vm.command("clear")
+        given_back = vm.screenshot()
+        vm.serial(enter=False)
+        vm.send("screenshot data/back.bmp\n")
+        vm.expect("SCREENSHOT data/back.bmp: ", timeout=180)
+        vm.command("sync")
+    finally:
+        vm.close()
+        (Path(tempfile.gettempdir()) / f"mind-core-lent-shot-{args.cpus}cpu.log").write_text(vm.log)
+    alike = []
+    for name, shown in (("data/media/screen-001.bmp", lent), ("data/back.bmp", given_back)):
+        bmp = subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/{name}"], env=MTOOLS_ENV, capture_output=True).stdout
+        _, size, _, pixels = shown.split(b"\n", 3)
+        width, height = map(int, size.split())
+        assert bmp[:2] == b"BM" and struct.unpack_from("<ii", bmp, 18) == (width, height), (name, len(bmp), bmp[:54])
+        stride = (width * 3 + 3) & ~3
+        points = [(x, y) for y in range(0, height, 8) for x in range(0, width, 8)]
+        same = sum(bmp[54 + (height - 1 - y) * stride + x * 3:][:3][::-1] == pixels[(y * width + x) * 3:][:3] for x, y in points)
+        lit = sum(any(bmp[54 + (height - 1 - y) * stride + x * 3:][:3]) for x, y in points)
+        alike.append((name, same, lit, len(points)))
+    assert all(same >= .95 * count for _, same, _, count in alike) and alike[0][2] > .02 * alike[0][3], alike
+    print(f"PASS: a screenshot of a lent desk (177-KRN-0424): with wm's desk shown, {alike[0][1]} of {alike[0][3]} points of the file are the "
+          f"display's ({alike[0][2]} of them not black); with it given back, {alike[1][1]} are the shell's screen", flush=True)
 
 
 def dirty_volume_check(args, temp):
