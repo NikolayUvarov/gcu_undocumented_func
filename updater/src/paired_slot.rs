@@ -1,9 +1,12 @@
 // The updater reaches this check only after init has confirmed the trial.
 use super::{plan, slots::Record};
 
-// A failed delivery left A152 running. Only the paired B154 trial can trim after readback.
+// Boot 207 retained these two versions before the paired A155 trial.
+pub const PRIOR: [(u32, u64); 2] = [(130, 152), (131, 154)];
+pub const FALLBACK: u64 = PRIOR[1].1;
+
 pub fn expected_trial(slot: u8, version: u64) -> bool {
-    slot == b'B' && version == 154
+    slot == b'A' && version == 155
 }
 
 pub fn confirmed_pair(records: [Option<Record>; 2], running: u8) -> bool {
