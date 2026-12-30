@@ -102,8 +102,9 @@ const SWEEP_MS: u64 = 5_000; // every hub port is looked at this often; between,
 pub enum Kind { Control, Bulk, Interrupt }
 
 // The queue holds QUEUE reports of `stride` bytes, on the heap: long ones in the controller's state overflowed the
-// program's 64 KiB stack, where it is built (211-DRV-0018).
-struct Interrupt { qh: usize, tds: [usize; RING], next: usize, length: u32, buffer: usize, stride: usize, queue: Vec<u8>, lengths: [u16; QUEUE], head: usize, count: usize, failed: bool, code: u32, revivals: u32, reported: bool }
+// program's 64 KiB stack, where it is built (211-DRV-0018). `lossless`: a full queue leaves done descriptors with us, so
+// the device is NAKed.
+struct Interrupt { qh: usize, tds: [usize; RING], next: usize, length: u32, buffer: usize, stride: usize, queue: Vec<u8>, lengths: [u16; QUEUE], head: usize, count: usize, failed: bool, code: u32, revivals: u32, reported: bool, lossless: bool }
 
 // The isochronous stream: its device and endpoint, the order of its ring (iso_ring.rs) and what the iTDs hold.
 struct Iso { address: u8, endpoint: u8, ring: Ring, packets: Packets }
@@ -444,7 +445,7 @@ impl Ehci {
         let mut tds = [0usize; RING];
         for k in 0..RING { match self.td_alloc() { Some(td) => tds[k] = td, None => { for &td in &tds[..k] { self.td_free(td); } return false } } }
         self.fill(&tds, length, buffer, stride);
-        self.interrupts[slot] = Some(Interrupt { qh, tds, next: 0, length, buffer, stride, queue: alloc::vec![0; QUEUE * stride], lengths: [0; QUEUE], head: 0, count: 0, failed: false, code: 0, revivals: 0, reported: false });
+        self.interrupts[slot] = Some(Interrupt { qh, tds, next: 0, length, buffer, stride, queue: alloc::vec![0; QUEUE * stride], lengths: [0; QUEUE], head: 0, count: 0, failed: false, code: 0, revivals: 0, reported: false, lossless: false });
         let at = qh_at(qh);
         self.dma.write32(at + 20, T); self.dma.write32(at + 24, 0);
         barrier();
@@ -473,6 +474,8 @@ impl Ehci {
         Some(revivals)
     }
     pub fn armed(&self, qh: usize) -> Option<usize> { self.interrupts.iter().position(|e| e.as_ref().is_some_and(|e| e.qh == qh)) }
+    /// Armed endpoint `index` loses no report to a client that comes late (700-DRV-0178).
+    pub fn keep_all(&mut self, index: usize) { if let Some(e) = self.interrupts[index].as_mut() { e.lossless = true; } }
     /// The report length an armed endpoint polls with.
     pub fn armed_length(&self, index: usize) -> u32 { self.interrupts[index].as_ref().map_or(0, |e| e.length) }
 
@@ -483,7 +486,7 @@ impl Ehci {
         for slot in 0..MAX_INTERRUPTS {
             loop {
                 let Some(e) = self.interrupts[slot].as_ref() else { break };
-                if e.failed { break; }
+                if e.failed || e.lossless && e.count == QUEUE { break; }
                 let (td, length, buffer) = (e.tds[e.next], e.length, e.buffer + e.next * e.stride);
                 let token = self.token(td);
                 if token & ACTIVE != 0 { break; }
@@ -797,13 +800,19 @@ impl Bus {
             mind::println!("[USB] EHCI {} QUECTEL IF {} {:02X}/{:02X}/{:02X} BULK IN {:02X} OUT {:02X}",
                 self.name, p.number, p.class, p.subclass, p.protocol, p.bulk_in, p.bulk_out);
         });
+        for i in &interfaces[..count] {
+            mind::println!("[USB] EHCI {} DEVICE {} INTERFACE {}: CLASS {:02X}:{:02X}:{:02X}, {} ENDPOINTS {:02X?}", self.name, device.address, i.info.number, i.info.class, i.info.subclass, i.info.protocol, i.info.count,
+                i.info.endpoints().iter().map(|e| (e.address, e.attributes, e.packet, e.interval)).collect::<Vec<_>>());
+        }
         // Behind a high-speed hub its queue heads name the hub's translator: start-split in microframe 0, completions 2-4.
         if let Some((hub, port)) = device.tt {
             mind::println!("[USB] EHCI {} DEVICE {}: SPLIT TRANSACTIONS THROUGH THE TRANSACTION TRANSLATOR OF HUB {} PORT {}", self.name, device.address, hub, port);
         }
-        // Pipes for the endpoints of the interfaces a class driver serves; a hub's ports are polled instead.
+        // Pipes for the endpoints of the interfaces a class driver serves, a USB-serial converter's and a Bluetooth
+        // controller's among them, as on xHCI; a hub's ports are polled instead.
         let mut pipes = [(0u8, 0usize); MAX_PIPES]; let mut pipe_count = 0;
-        for iface in interfaces[..count].iter().filter(|i| SERVED.contains(&i.info.class)) {
+        let wanted = |info: &Interface| SERVED.contains(&info.class) || mind::usb::claims(mind::usb::BADGE_SERIAL, info) || mind::usb::is_bluetooth(info);
+        for iface in interfaces[..count].iter().filter(|i| wanted(&i.info)) {
             for endpoint in iface.info.endpoints() {
                 if !(endpoint.is_bulk() || endpoint.is_interrupt()) || pipe_count == MAX_PIPES { continue; }
                 let kind = if endpoint.is_bulk() { Kind::Bulk } else { Kind::Interrupt };

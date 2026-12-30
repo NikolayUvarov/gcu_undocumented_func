@@ -1034,7 +1034,9 @@ impl Host {
     fn ehci_reports(&mut self, b: usize, badge: u16, index: usize, iface: usize, address: u8, longest: Option<u16>) -> Result<u16> {
         let Host { ehci, buffers, .. } = self;
         let bus = ehci[b].as_mut().ok_or(Error::NotFound)?;
-        let endpoint = bus.devices[index].ok_or(Error::NotFound)?.interfaces[iface].info.endpoints().iter().copied().find(|e| e.address == address && e.is_interrupt() && e.is_in()).ok_or(Error::Invalid)?;
+        // An interrupt IN endpoint, or a full-speed bulk IN one polled a packet at a time (usb.wit 1.3).
+        let endpoint = bus.devices[index].ok_or(Error::NotFound)?.interfaces[iface].info.endpoints().iter().copied()
+            .find(|e| e.address == address && e.is_in() && (e.is_interrupt() || e.is_bulk() && e.packet <= 64)).ok_or(Error::Invalid)?;
         let qh = bus.pipe_of(index, address).ok_or(Error::Invalid)?;
         let wanted = longest.filter(|&l| l > endpoint.packet);
         let armed = match bus.hc.armed(qh) {
@@ -1044,7 +1046,9 @@ impl Host {
                 if !bus.hc.arm(qh, endpoint.packet, wanted) { return Err(Error::NoMemory); }
                 mind::println!("[USB] EHCI {} DEVICE {} ENDPOINT {:02X}: POLLED (PACKET {}, INTERVAL {}, REPORTS UP TO {} BYTES)", b, bus.address_of(index), address, endpoint.packet, endpoint.interval,
                     wanted.unwrap_or(endpoint.packet));
-                bus.hc.armed(qh).ok_or(Error::NoMemory)?
+                let armed = bus.hc.armed(qh).ok_or(Error::NoMemory)?;
+                if endpoint.is_bulk() || badge == mind::usb::BADGE_BLUETOOTH { bus.hc.keep_all(armed); }
+                armed
             }
         };
         let wide = longest.is_some();
@@ -1184,7 +1188,9 @@ impl Host {
                 if !bus.hc.arm(ed, endpoint.packet, wanted) { return Err(Error::NoMemory); }
                 mind::println!("[USB] OHCI {} DEVICE {} ENDPOINT {:02X}: POLLED (PACKET {}, INTERVAL {}, REPORTS UP TO {} BYTES)", o, bus.address_of(index), address, endpoint.packet, endpoint.interval,
                     wanted.unwrap_or(endpoint.packet));
-                bus.hc.armed(ed).ok_or(Error::NoMemory)?
+                let armed = bus.hc.armed(ed).ok_or(Error::NoMemory)?;
+                if endpoint.is_bulk() || badge == mind::usb::BADGE_BLUETOOTH { bus.hc.keep_all(armed); }
+                armed
             }
         };
         let wide = longest.is_some();

@@ -22,7 +22,14 @@ pub fn is_serial(vendor: u16, product: u16) -> bool { SERIAL_DEVICES.contains(&(
 /// Bluetooth controllers (700-DRV-0043): the HCI interface, wireless controller class 0xE0, RF subclass 1, Bluetooth
 /// protocol 1. Its client sends HCI commands to the device as a whole, as the HCI's USB transport has them.
 pub const BADGE_BLUETOOTH: u16 = 5;
-pub fn is_bluetooth(info: &Interface) -> bool { (info.class, info.subclass, info.protocol) == (0xE0, 1, 1) }
+/// Apple's vendor ID: its Broadcom controllers give the HCI interface the vendor's class 0xFF and keep 1 and 1 (700-DRV-0178).
+pub const APPLE: u16 = 0x05AC;
+/// The HCI interface is the one with the events' interrupt IN endpoint: the synchronous channels' has the same class
+/// and isochronous endpoints only.
+pub fn is_bluetooth(info: &Interface) -> bool {
+    (info.subclass, info.protocol) == (1, 1) && (info.class == 0xE0 || info.class == 0xFF && info.vendor == APPLE)
+        && info.endpoints().iter().any(|e| e.is_interrupt() && e.is_in())
+}
 /// Every badge that names a class driver; a new badge is added here.
 pub const ALL_BADGES: [u16; 6] = [BADGE_HID, BADGE_STORAGE, BADGE_VIDEO, BADGE_SERIAL, BADGE_BLUETOOTH, BADGE_AUDIO];
 /// Entries in a table indexed by badge: one past the highest (700-DRV-0044).

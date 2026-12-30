@@ -1118,6 +1118,66 @@ fn a_receiver_behind_a_high_speed_hub_is_reached_by_split_transactions() {
     nothing_wrong();
 }
 
+// The MacBook Pro's Bluetooth controller, 05AC:8286, as it described itself on 2026-12-30 (700-DRV-0178): the HCI
+// interface under the vendor's class, the synchronous channels' under Bluetooth's.
+const APPLE_BLUETOOTH: [u8; 18] = [0x12, 0x01, 0x00, 0x02, 0xFF, 0x01, 0x01, 0x40, 0xAC, 0x05, 0x86, 0x82, 0x56, 0x01, 0x01, 0x02, 0x00, 0x01];
+const APPLE_BLUETOOTH_CONFIG: [u8; 216] = [
+    0x09, 0x02, 0xD8, 0x00, 0x04, 0x01, 0x00, 0xE0, 0x00, 0x09, 0x04, 0x00, 0x00, 0x03, 0xFF, 0x01, 0x01, 0x00, 0x07, 0x05, 0x81, 0x03, 0x10, 0x00, 0x01, 0x07, 0x05, 0x82, 0x02, 0x40, 0x00, 0x01,
+    0x07, 0x05, 0x02, 0x02, 0x40, 0x00, 0x01, 0x09, 0x04, 0x01, 0x00, 0x02, 0xE0, 0x01, 0x01, 0x00, 0x07, 0x05, 0x83, 0x01, 0x00, 0x00, 0x01, 0x07, 0x05, 0x03, 0x01, 0x00, 0x00, 0x01, 0x09, 0x04,
+    0x01, 0x01, 0x02, 0xE0, 0x01, 0x01, 0x00, 0x07, 0x05, 0x83, 0x01, 0x09, 0x00, 0x01, 0x07, 0x05, 0x03, 0x01, 0x09, 0x00, 0x01, 0x09, 0x04, 0x01, 0x02, 0x02, 0xE0, 0x01, 0x01, 0x00, 0x07, 0x05,
+    0x83, 0x01, 0x11, 0x00, 0x01, 0x07, 0x05, 0x03, 0x01, 0x11, 0x00, 0x01, 0x09, 0x04, 0x01, 0x03, 0x02, 0xE0, 0x01, 0x01, 0x00, 0x07, 0x05, 0x83, 0x01, 0x19, 0x00, 0x01, 0x07, 0x05, 0x03, 0x01,
+    0x19, 0x00, 0x01, 0x09, 0x04, 0x01, 0x04, 0x02, 0xE0, 0x01, 0x01, 0x00, 0x07, 0x05, 0x83, 0x01, 0x21, 0x00, 0x01, 0x07, 0x05, 0x03, 0x01, 0x21, 0x00, 0x01, 0x09, 0x04, 0x01, 0x05, 0x02, 0xE0,
+    0x01, 0x01, 0x00, 0x07, 0x05, 0x83, 0x01, 0x31, 0x00, 0x01, 0x07, 0x05, 0x03, 0x01, 0x31, 0x00, 0x01, 0x09, 0x04, 0x02, 0x00, 0x02, 0xFF, 0xFF, 0xFF, 0x00, 0x07, 0x05, 0x84, 0x02, 0x20, 0x00,
+    0x01, 0x07, 0x05, 0x04, 0x02, 0x20, 0x00, 0x01, 0x09, 0x04, 0x03, 0x00, 0x00, 0xFE, 0x01, 0x01, 0x00, 0x07, 0x21, 0x07, 0x88, 0x13, 0x40, 0x00];
+
+#[test]
+fn the_macbooks_bluetooth_controller_is_served_through_the_translator() {
+    let mut bus = bus(1, 0);
+    plug(1, Device::hub(4));
+    let mut controller = Device::new(Speed::Full, 0x05AC, 0x8286, [0xFF, 1, 1], &[(0x81, 3, 16, 1), (0x82, 2, 64, 1), (0x02, 2, 64, 1)]);
+    (controller.descriptor, controller.config) = (APPLE_BLUETOOTH.to_vec(), APPLE_BLUETOOTH_CONFIG.to_vec());
+    controller.packets.insert(0x80, 64); controller.packets.insert(0, 64);
+    plug_behind(1, 1, controller);
+    bus.scan();
+    assert!(said("[USB] EHCI 0 05AC:8286 ADDRESS 2 (FULL SPEED)"), "{:#?}", logged());
+    assert!(said("DEVICE 2 INTERFACE 0: CLASS FF:01:01, 3 ENDPOINTS [(81, 03, 10, 01), (82, 02, 40, 01), (02, 02, 40, 01)]"), "{:#?}", logged());
+    let index = index_of(&bus, 2);
+    // The Bluetooth client gets interface 0 and nothing else; a serial converter's client none.
+    let device = bus.devices[index].unwrap();
+    let whose = |badge: u16| (0..device.count).filter(|&i| mind::usb::claims(badge, &device.interfaces[i].info)).map(|i| device.interfaces[i].info.number).collect::<Vec<_>>();
+    assert_eq!((device.count, whose(mind::usb::BADGE_BLUETOOTH), whose(mind::usb::BADGE_SERIAL)), (4, vec![0], vec![]));
+    let pipe = |address: u8| bus.pipe_of(index, address);
+    let (events, data_in, data_out) = (pipe(0x81).expect("the events' pipe"), pipe(0x82).expect("the data's IN pipe"), pipe(0x02).expect("the data's OUT pipe"));
+    assert!([0x83, 0x03, 0x84, 0x04].iter().all(|&a| pipe(a).is_none()));
+    // Both polled ones name the hub's translator: the events' on the periodic schedule, the data's on the other.
+    assert!(bus.hc.arm(events, 16, None) && bus.hc.arm(data_in, 64, None));
+    let (events, data) = (bus.hc.armed(events).unwrap(), bus.hc.armed(data_in).unwrap());
+    bus.hc.keep_all(events); bus.hc.keep_all(data);
+    assert_eq!((words(2, 1, true).map(|w| w.1 >> 16 & 0x3FFF), words(2, 2, false).map(|w| w.1 >> 16 & 0x3FFF)), (Some(1 | 1 << 7), Some(1 | 1 << 7)));
+    // An event of 257 bytes in 17 packets and 40 packets of data while the client is late, usb_host pumping all along:
+    // what has no room stays with the device, and both come whole and in order.
+    let event: Vec<u8> = (0..257u32).map(|i| (i * 5 + i / 256) as u8).collect();
+    let packets: Vec<u8> = (0..40 * 64u32).map(|i| (i * 3 + i / 251) as u8).collect();
+    behind(1, 1, |d| { for piece in event.chunks(16) { d.reports.push_back(piece.to_vec()); } d.bulk_in.extend(packets.iter().copied()); });
+    for _ in 0..10 { run(20); bus.hc.pump(); }
+    assert!(behind(1, 1, |d| !d.reports.is_empty() && !d.bulk_in.is_empty()));
+    let (mut said_event, mut got) = (Vec::new(), Vec::new());
+    for _ in 0..12 {
+        assert!(bus.hc.take_reports(events, |r| said_event.extend_from_slice(r)).is_ok() && bus.hc.take_reports(data, |r| got.extend_from_slice(r)).is_ok());
+        bus.hc.pump(); run(20); bus.hc.pump();
+    }
+    assert!(said_event == event, "{} of 257 bytes of the event", said_event.len());
+    assert!(got == packets, "{} of {} bytes of data", got.len(), packets.len());
+    // Data out, and an HCI command as the class request to the device.
+    bus.hc.data(100).copy_from_slice(&packets[..100]);
+    assert_eq!(bus.hc.bulk(data_out, false, 100), Ok(100));
+    assert_eq!(behind(1, 1, |d| core::mem::take(&mut d.bulk_out)), packets[..100]);
+    bus.hc.small(3).copy_from_slice(&[0x03, 0x0C, 0x00]);
+    assert_eq!(bus.control(index, 0x20, 0, 0, 0, 3), Ok(3));
+    assert_eq!(behind(1, 1, |d| d.requests.last().copied()), Some([0x20, 0, 0, 0, 0, 0, 3, 0]));
+    nothing_wrong();
+}
+
 fn modem_configuration() -> Vec<u8> {
     let mut c = vec![9, 2, 0, 0, 5, 1, 0, 0x80, 0];
     for i in 0..5 {

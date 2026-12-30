@@ -397,6 +397,8 @@ impl Ohci {
         Some(revivals)
     }
     pub fn armed(&self, ed: usize) -> Option<usize> { self.interrupts.iter().position(|e| e.as_ref().is_some_and(|e| e.ed == ed)) }
+    /// Armed endpoint `index` loses no report to a client that comes late (700-DRV-0178).
+    pub fn keep_all(&mut self, index: usize) { if let Some(e) = self.interrupts[index].as_mut() { e.lossless = true; } }
     /// The report length an armed endpoint polls with.
     pub fn armed_length(&self, index: usize) -> u32 { self.interrupts[index].as_ref().map_or(0, |e| e.length) }
 
