@@ -205,7 +205,7 @@ Measured with LibreOffice 24.2.7 on small files of Liberation Serif at 12 points
 
 ## Lines, grounds and heights of tables
 
-2026-12-30, [000-APP-0378](../issues/000-APP-0378-lines-and-grounds-of-tables.md). OpenDocument 1.3, part 3, 17.18 (cells) and 17.17 (rows). From the 362 files.
+2026-12-30, [000-APP-0378](../issues-done/000-APP-0378-lines-and-grounds-of-tables.done). OpenDocument 1.3, part 3, 17.18 (cells) and 17.17 (rows). From the 362 files.
 
 - **All of it is in the automatic styles of the cells.** None of the files names a style for cells without one (`table:default-cell-style-name`), has cell styles with names of their own, or says how a double line is parted (`style:border-line-width`). One table has a ground of its own.
 - **Lines** are `none` or `solid` with a width in points, centimetres or inches. **Heights** are `style:min-row-height` in 38 styles of rows and `style:row-height` in 5.
@@ -216,7 +216,7 @@ Measured with LibreOffice 24.2.7 on small files of Liberation Serif at 12 points
 
 ## Lines and grounds of paragraphs
 
-2026-12-30, [000-APP-0380](../issues/000-APP-0380-lines-and-grounds-of-paragraphs.md). From the 362 files, and one that LibreOffice 24.2.7.2 made of a `.docx` with frames of every kind.
+2026-12-30, [000-APP-0380](../issues-done/000-APP-0380-lines-and-grounds-of-paragraphs.done). From the 362 files, and one that LibreOffice 24.2.7.2 made of a `.docx` with frames of every kind.
 
 - **They are rare:** in one file paragraphs have lines, in 6 a ground.
 - **The lines stand within the margins** of the paragraph, and its words farther in by the padding and the line. **`InvertBorderSpacing`** in `settings.xml` turns that round: the lines stand outside of the margins, as in Word. LibreOffice writes `true` when the text came from a `.docx`; of the 362 files 190 say `false`, none `true`.

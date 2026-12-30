@@ -1,6 +1,6 @@
-# 000-APP-0378 — Lines, grounds and heights of tables in `write`
+# 000-APP-0378 — Lines, grounds and heights of tables in `write` — done
 
-**Type:** task, tools (`write/`) · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** in progress: written and tested on the host; its check in QEMU is to be run · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-4.1, MC-11.5, MC-12.1, MC-12.3
+**Type:** task, tools (`write/`) · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2026-12-30) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-4.1, MC-11.5, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -17,10 +17,10 @@ The part about tables of the fourth point of [000-APP-0375](../issues/000-APP-03
 
 - [x] Host tests: what any looks of any cells become in each kind of file and out of it again; steps back; rows that go over pages.
 - [x] Real files: left as they are and written anew without a loss; their pages beside LibreOffice's.
-- [ ] In QEMU: a table's looks changed by the dialog, seen on the page dot by dot, and what the files have.
+- [x] In QEMU: a table's looks changed by the dialog, seen on the page dot by dot, and what the files have.
 - [x] The pages in `docs/write/` and `docs/tools/` say what is there and what is not.
 
-## What is done
+## Resolution
 
 **For the user:** "Lines and grounds" in the menu Table. [docs/tools/README.md](../docs/tools/README.md), section 4.23.
 
@@ -43,10 +43,10 @@ What the rules are is in [docs/write/format.md](../docs/write/format.md), [docx.
 - **Which part of its style a cell has** agrees with what Word wrote into 285 rows and 277 cells (`w:cnfStyle`), in all of them.
 - **Beside LibreOffice 24.2.7.2:** five `.docx` and nine `.odt` files with many such tables, and a sample of our own with every kind of line, ground, height and place of words, written as `.docx` and `.odt`. The pages look the same.
 - **300 random `.docx` files** are valid by the schema. Of 300 random `.odt` files 25 are not: 20 because of a heading's numbers that begin with 0 (000-APP-0376; the schema wants 1 or more), the others with findings of the kinds known before.
-- **QEMU:** `write_walls_check` is new in the `edit` suite, and was not run yet: the processors were busy with a build for AArch64.
+- **QEMU:** `write_walls_check` is new in the `edit` suite. It ran after the commit with the code (80f61dbf7), with the program of [000-APP-0380](000-APP-0380-lines-and-grounds-of-paragraphs.done), and passes. The check itself was mended for it: it went to the line above in the menu, took the lines for darker than they are drawn, and waited for other words in the text that was saved. All 29 checks of `write` pass with that program.
 - **Built** for x86-64 and AArch64, 0 warnings: `write`.
 
-**Not run** with this commit: anything in QEMU, `write_walls_check` too; the whole suites; the group "host tests"; AArch64 in QEMU; a real machine; Word.
+**Not run:** the whole suites; the group "host tests"; AArch64 in QEMU; a real machine; Word.
 
 **Known limits:**
 
@@ -61,4 +61,4 @@ What the rules are is in [docs/write/format.md](../docs/write/format.md), [docx.
 
 ## Related
 
-[000-APP-0375](../issues/000-APP-0375-what-office-files-show-and-write-does-not.md) · [000-APP-0377](../issues-done/000-APP-0377-references-in-the-text.done) · [258-APP-0359](../issues-done/258-APP-0359-widths-of-table-columns.done) · [258-APP-0352](../issues-done/258-APP-0352-pictures-as-large-as-their-file-says.done)
+[000-APP-0375](../issues/000-APP-0375-what-office-files-show-and-write-does-not.md) · [000-APP-0377](000-APP-0377-references-in-the-text.done) · [258-APP-0359](258-APP-0359-widths-of-table-columns.done) · [258-APP-0352](258-APP-0352-pictures-as-large-as-their-file-says.done)

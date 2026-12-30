@@ -180,7 +180,7 @@ From the 1986 files, of which 1949 could be asked (2026-12-27, [258-APP-0356](..
 
 ## Lines, grounds and heights of tables
 
-2026-12-30, [000-APP-0378](../issues/000-APP-0378-lines-and-grounds-of-tables.md). ECMA-376-1, 17.4 and 17.7.6. From 1973 files; 470 of them have 774 tables.
+2026-12-30, [000-APP-0378](../issues-done/000-APP-0378-lines-and-grounds-of-tables.done). ECMA-376-1, 17.4 and 17.7.6. From 1973 files; 470 of them have 774 tables.
 
 - **Who says the lines:** the table itself for 304 tables (181 files), its style for 298 (228), its cells for 264 (148); one table may have them from several. For 233 (142 files) neither the table nor its style says any, and 114 (71) have none at all, so Word shows them without lines.
 - **Which lines:** `single` 22 304 times, `nil` 2958, `none` 723, `dashSmallGap` 584, `dotted` 89, `double` 82. Nearly all are half a point thick (`w:sz="4"`), then 2, 8, 6 and 12 eighths.
@@ -193,7 +193,7 @@ From the 1986 files, of which 1949 could be asked (2026-12-27, [258-APP-0356](..
 
 ## Lines and grounds of paragraphs
 
-2026-12-30, [000-APP-0380](../issues/000-APP-0380-lines-and-grounds-of-paragraphs.md). ECMA-376-1, 17.3.1.24 (`w:pBdr`) and 17.3.1.31 (`w:shd`). From 1973 files.
+2026-12-30, [000-APP-0380](../issues-done/000-APP-0380-lines-and-grounds-of-paragraphs.done). ECMA-376-1, 17.3.1.24 (`w:pBdr`) and 17.3.1.31 (`w:shd`). From 1973 files.
 
 - **Lines** are said by 146 paragraphs themselves (49 files) and by a style that is in use in 30 files; **a ground** by 208 paragraphs (53 files) and by such a style in 8.
 - **Which:** `single` 389 times, `none` 44, `nil` 5. All four sides in 31 files, the bottom alone in 6, top and bottom in 4, the left alone in 1. A line between two alike (`w:between`) is in 3 files.
