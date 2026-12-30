@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build and package Ladybird's 4 multiprocess binaries (`ladybird.elf`, `requestserver.elf`,
-# `webcontent.elf`, `imagedecoder.elf`) into a signed `MIND-APP-MANIFEST 2` Effector `.zip`
+# `webcontent.elf`, `imagedecoder.elf`) into a signed `MIND-APP-MANIFEST 3` Effector `.zip`
 # archive for `x86_64` and/or `aarch64` (`264-LBD-0003`, Milestones 5.3 & 5.4).
 #
 # Kept strictly outside `02_build.sh` and `scripts/build_aarch64.sh` per issue 264.

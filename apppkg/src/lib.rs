@@ -14,8 +14,8 @@ use core::fmt;
 use ed25519_dalek::{Signature, VerifyingKey};
 use sha2::{Digest, Sha256};
 
-/// The first line of a manifest of format 3: format 2 with the second request word on each `file` line (205-UPD-0069).
-pub const FORMAT_LINE: &str = "MIND-APP-MANIFEST 3";
+mod format;
+pub use format::FORMAT_LINE;
 /// What the signature covers before MANIFEST's bytes.
 pub const PREFIX: &[u8] = b"MIND application package 3\0";
 const REPLACED: [(u8, &[u8]); 2] = [(1, b"MIND application package 1\0"), (2, b"MIND application package 2\0")];

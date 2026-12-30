@@ -23756,7 +23756,7 @@ def posix_check(args, disk):
         shutil.copy2(Path(cmake_tmp) / "cmkguest.elf", disk / "cmkguest.elf")
 
     # 650-DEV-0018: >12.5 MiB piecewise C++23 ELF (`bigcxx.elf`, >70 sections, PT_TLS, PT_NOTE .mind_request) +
-    # signed `MIND-APP-MANIFEST 2` package (`p650pkg`: `pkghub.elf` + listed `phelper.elf` + unlisted `unlisted.elf`).
+    # signed `MIND-APP-MANIFEST 3` package (`p650pkg`: `pkghub.elf` + listed `phelper.elf` + unlisted `unlisted.elf`).
     with tempfile.TemporaryDirectory(prefix="mind-bigcxx-") as big_tmp:
         big_dir = Path(big_tmp)
         blob_path = big_dir / "big_rodata.bin"
