@@ -50,15 +50,16 @@ Subsequent A733 trials have separate evidence for each build.
 
 The A733 NPU (178-KRN-0341 part B, 178-DRV-0154) is lent only with link.conf's
 `npu-job`, which is off by default. init powers it by a checked list, lends
-`a733_npu` its page, its line SPI 65 (205-KRN-0398) and a 116 KiB pool below
+`a733_npu` its page, its line SPI 65 (205-KRN-0398) and a 1076 KiB pool below
 4 GiB, and stops it before a restart. After READY, without the platform
 privilege, init stops the DMA through the one page it retains, and the NPU's
 clocks and domain stay on; on the board a restart and a kill within a job each
 gave the pool back and the service started again (2026-12-30). A stop that does
 not take quarantines the NPU and keeps the pool (a model test, not shown on the
 board). The service runs the NPU behind page tables of its own (178-DRV-0154):
-the core reaches the job's 64 KiB of the pool and one page of commands,
-the tables are out of its reach, and no job starts with them off. On the
+the core reaches the loaded job's pages of the pool, writes only its outputs'
+(178-DRV-0172: tables written anew for each job, a model test) and one page of
+commands, the tables are out of its reach, and no job starts with them off. On the
 board three jobs aimed past those pages were each stopped by the core's MMU
 with nothing written (2026-12-30). `a733_npu` writes the tables and holds the
 core's registers, so with `npu-job` it stays in the TCB for memory, and no

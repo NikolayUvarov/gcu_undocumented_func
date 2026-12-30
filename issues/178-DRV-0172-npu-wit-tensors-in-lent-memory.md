@@ -1,6 +1,6 @@
 # 178-DRV-0172 — `npu.wit`: a client's tensors in lent memory
 
-**Type:** feature (`idl/npu.wit`, `a733_npu`) · **Owner:** `DRV` with `KRN` (the accelerator contract, `init`'s pool) · **Priority:** P2 · **Status:** open (2026-12-30) · **Blocked by:** KRN's word on the contract · **Main task:** [178](178-models-on-every-accelerator.md) step 6 · **Roadmap:** A, G, H · **Constitution:** MC-2.4, MC-4, MC-12.4, MC-12.7
+**Type:** feature (`idl/npu.wit`, `a733_npu`) · **Owner:** `DRV` with `KRN` (the accelerator contract, `init`'s pool) · **Priority:** P2 · **Status:** open (2026-12-30) · **Blocked by:** — (the board run: `init`'s client for `nnd`, [178-KRN-0470](178-KRN-0470-nnd-is-the-npus-client.md)) · **Main task:** [178](178-models-on-every-accelerator.md) step 6 · **Roadmap:** A, G, H · **Constitution:** MC-2.4, MC-4, MC-12.4, MC-12.7
 
 ## Problem
 
@@ -12,14 +12,18 @@ The NPU runs a 64×64 layer of 32→64 channels exactly in 0.48 ms ([178-DRV-015
 
 ## Plan
 
-- `npu.wit` 1.1: `load`, `submit` and `read` take their bytes from memory the client lends for the call, as `audio.wit` does. The service copies them into its pool, so the NPU never reaches a client's pages and a client cannot change a job that runs.
-- Sizes and layers up to what the job builder takes (`Conv::check`), each checked before anything is built (MC-2.4). A job that needs more of the pool than there is is refused by name.
-- KRN's part: the pool's size (0x10d000 ran on the board), who is the client, and the contract 178 gives every accelerator.
-- First client: a test program that runs one layer through the interface and compares it with the CPU.
+KRN agreed on 2026-12-30 to the interface before `accel.wit`, to the pool of 0x10d000 bytes and to `nnd` as the client ([178-KRN-0470](178-KRN-0470-nnd-is-the-npus-client.md)).
+
+- **`npu.wit` 2.0, not 1.1:** 1.0's calls go away, so the major version changes (MC-12.4), and a 1.0 client is refused by the version.
+- **`describe`, then `load`:** the IDL lets a call carry a record or lent memory, not both. `describe` takes one to four layers, checks every shape and answers the bytes of the parameters, the input and the output. `load`, `submit` and `read` take their bytes from memory lent for the call, as `audio.wit` does.
+- **Copied once, then checked:** the weights go into the service's own memory and the job is built from that copy; the input goes straight into the pool, and nothing about it is checked but its length. A client that writes its memory meanwhile changes nothing the service relies on. One that takes it back leaves the service reading zeros (000-KRN-0152).
+- **Laid out by size:** a job's coefficients, input and outputs lie one after another in the pool's 1 MiB. At each `load` the core is reset and gets page tables for that job: it reads the job's pages and writes its outputs' alone.
+- **A client that goes** without waiting for its run leaves nothing behind: the next call finds the run ended, or resets the core once its deadline has passed. Before, the service answered `busy` for ever, as only `wait` looked at the core.
+- First client: a test program that runs one layer through the interface and compares it with the CPU, in `nnd`'s place on the board.
 
 ## Acceptance criteria
 
-- [ ] Model tests: a client's layer of 64×64 through lent memory; lengths and offsets past the lent memory refused; a client that ends in the middle of a job leaves the service ready for the next.
+- [x] Model tests (`tests/a733_npu_serve_host.rs`, 12): layers of 64×64 and a job of four layers exact against the integer simulation; lengths and offsets that are not the job's refused; a client that ends in the middle of a job leaves the service ready for the next; the core reaches the loaded job's pages alone. The mapping of the lent memory is `main.rs`'s and is shown on the board only.
 - [ ] On the A733: a client program's layer of 64×64 exact, with the time from its call to its answer next to the job's own.
 - [ ] The aarch64 build and the suites it touches.
 

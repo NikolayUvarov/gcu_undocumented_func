@@ -94,6 +94,22 @@ fn known8() -> Vec<(Vec<u8>, Vec<u8>)> {
     list
 }
 
+// The streams and weights of jobs of the board check's shapes, for the model to know them.
+#[allow(dead_code)] // of the tests that run such jobs
+fn known_shapes(jobs: &[&[first::Shape]]) -> Vec<(Vec<u8>, Vec<i64>, Option<usize>)> {
+    jobs.iter().flat_map(|layers| layers.iter().enumerate()).map(|(l, s)| {
+        let n = (s.out_ch * if s.depthwise { 1 } else { s.in_ch } * s.kernel * s.kernel) as usize;
+        let w: Vec<u8> = (0..n).map(|i| first::shape_weight(i, i / (n / s.out_ch as usize))).collect();
+        let b: Vec<i32> = (0..s.out_ch as usize).map(first::shape_bias).collect();
+        let q = first::shape_quant(l);
+        let user = job::Conv { width: s.side, height: s.side, in_ch: s.in_ch, out_ch: s.out_ch, kernel: s.kernel, pad: s.pad, relu: s.relu, tiling_stride: 1, depthwise: s.depthwise, fc: false,
+            input: q[0], weight: q[1], output: q[2], weights: &w, bias: &b };
+        let mut lowered = vec![0u8; 4 * n];
+        let c = if s.stride == 2 { job::lower_stride2(&user, &mut lowered).unwrap() } else { user };
+        (conv_stream(&c), c.weights.iter().map(|&v| v as i64).collect(), None)
+    }).collect()
+}
+
 // A core that, when started, reads its commands from the pool: a WAIT first means a stream that never ends; otherwise
 // it runs each NN job the commands name, in order, with the arithmetic Mesa's encoding implies, then raises event 4.
 struct Exec { regs: HashMap<usize, u32>, pool: *mut u8, base: u64, clock: u64, pending: u32, left: Option<u32>, kind: Kind, known: Vec<(Vec<u8>, Vec<i64>, Option<usize>)>,

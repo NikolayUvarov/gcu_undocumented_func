@@ -11,25 +11,11 @@ include!("a733_npu_model.rs");
 
 const BASE: u64 = 0x40f8_0000; // the pool over a 16 MiB boundary
 
-// The streams and weights of the layers `run` builds, for the model to know them.
-fn known_large() -> Vec<(Vec<u8>, Vec<i64>, Option<usize>)> {
-    large::LAYERS.iter().flat_map(|layers| layers.iter().enumerate()).map(|(l, s)| {
-        let n = (s.out_ch * if s.depthwise { 1 } else { s.in_ch } * s.kernel * s.kernel) as usize;
-        let w: Vec<u8> = (0..n).map(|i| first::shape_weight(i, i / (n / s.out_ch as usize))).collect();
-        let b: Vec<i32> = (0..s.out_ch as usize).map(first::shape_bias).collect();
-        let q = first::shape_quant(l);
-        let user = job::Conv { width: s.side, height: s.side, in_ch: s.in_ch, out_ch: s.out_ch, kernel: s.kernel, pad: s.pad, relu: s.relu, tiling_stride: 1, depthwise: s.depthwise, fc: false,
-            input: q[0], weight: q[1], output: q[2], weights: &w, bias: &b };
-        let mut lowered = vec![0u8; 4 * n];
-        let c = if s.stride == 2 { job::lower_stride2(&user, &mut lowered).unwrap() } else { user };
-        (conv_stream(&c), c.weights.iter().map(|&v| v as i64).collect(), None)
-    }).collect()
-}
 fn run(len: usize, setup: impl FnOnce(&mut Exec)) -> (large::Report, Vec<String>, Exec) {
     let mut pool = vec![0xa5a5_a5a5_a5a5_a5a5u64; large::POOL_BYTES / 8]; // on a word, as whole words are written
     let pool = pool.as_mut_ptr().cast::<u8>();
     let mut e = Exec::new(pool, BASE);
-    e.known = known_large();
+    e.known = known_shapes(&large::LAYERS);
     e.size = large::POOL_BYTES as u64;
     setup(&mut e);
     let mut lines = Vec::new();

@@ -78,6 +78,9 @@ pub struct Engine {
 impl Engine {
     pub const fn new(tables: mmu::Tables) -> Self { Engine { state: State::Idle, generation: 0, tables, refused: None } }
 
+    /// The page tables the next `init` turns on.
+    pub fn tables(&mut self, tables: mmu::Tables) { self.tables = tables; }
+
     /// vipcore's init_vip for this core: clock, counters, module gating, the page tables on and the core's translations
     /// flushed, the reorder bypass (no AXI SRAM here), unlimited outstanding reads, every interrupt on. The idle word.
     pub fn init(&mut self, regs: &mut impl Registers) -> Result<u32, &'static str> {
