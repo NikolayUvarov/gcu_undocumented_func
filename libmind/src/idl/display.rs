@@ -182,8 +182,8 @@ pub fn mode(endpoint: Endpoint) -> Result<Mode> {
     Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <Mode as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? })
 }
 
-/// What is on the screen now (the screen of the task in front): a sealed read-only copy (SHARE_RO) of
-/// `stride * height` pixels `0x00RRGGBB`, row after row.
+/// What is on the screen now (the screen of the task in front, or the first screen's part of the desk it lends): a
+/// sealed read-only copy (SHARE_RO) of `stride * height` pixels `0x00RRGGBB`, row after row.
 pub fn capture(endpoint: Endpoint, receive: usize) -> Result<core::result::Result<(), Error>> {
     let words = [2 | MAJOR << 8, 0];
     let (reply, received) = wire::call_receiving(endpoint, words, None, receive)?;
