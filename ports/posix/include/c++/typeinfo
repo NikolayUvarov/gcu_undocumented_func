@@ -1,0 +1,60 @@
+#ifndef _MIND_POSIX_CXX_TYPEINFO
+#define _MIND_POSIX_CXX_TYPEINFO
+
+#include <cstddef>
+#include <exception>
+
+namespace std {
+class type_info {
+public:
+    virtual ~type_info() noexcept = default;
+    const char *name() const noexcept {
+        return (_name && _name[0] == '*') ? (_name + 1) : _name;
+    }
+    bool before(const type_info &rhs) const noexcept {
+        if (_name == rhs._name) return false;
+        if (!_name || !rhs._name) return _name < rhs._name;
+        if (_name[0] == '*' || rhs._name[0] == '*') return _name < rhs._name;
+        return __builtin_strcmp(_name, rhs._name) < 0;
+    }
+    size_t hash_code() const noexcept {
+        if (!_name) return 0;
+        if (_name[0] == '*') return reinterpret_cast<size_t>(_name);
+        size_t h = 14695981039346656037ULL;
+        for (const char *p = _name; *p; ++p) {
+            h ^= static_cast<unsigned char>(*p);
+            h *= 1099511628211ULL;
+        }
+        return h;
+    }
+    bool operator==(const type_info &rhs) const noexcept {
+        if (_name == rhs._name) return true;
+        if (!_name || !rhs._name) return false;
+        if (_name[0] == '*' || rhs._name[0] == '*') return false;
+        return __builtin_strcmp(_name, rhs._name) == 0;
+    }
+    bool operator!=(const type_info &rhs) const noexcept { return !(*this == rhs); }
+protected:
+    explicit type_info(const char *n) noexcept : _name(n) {}
+    const char *_name;
+private:
+    type_info(const type_info &) = delete;
+    type_info &operator=(const type_info &) = delete;
+};
+
+class bad_cast : public exception {
+public:
+    constexpr bad_cast() noexcept = default;
+    ~bad_cast() noexcept override = default;
+    const char *what() const noexcept override { return "std::bad_cast"; }
+};
+
+class bad_typeid : public exception {
+public:
+    constexpr bad_typeid() noexcept = default;
+    ~bad_typeid() noexcept override = default;
+    const char *what() const noexcept override { return "std::bad_typeid"; }
+};
+} // namespace std
+
+#endif

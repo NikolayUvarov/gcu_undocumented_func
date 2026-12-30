@@ -328,3 +328,96 @@ fn an_allowed_transfer_is_served() {
     assert_eq!(serve::transfer(&mut t, BUS, clients::BADGE_AXP313A, 0x36, &[0x03], 1, &mut out), Err(Error::AddressNack));
     idle(&t);
 }
+
+#[path = "../gy521/src/chip.rs"]
+mod gy521;
+
+#[test]
+fn gy521_is_confined_to_its_bus_address_and_registers() {
+    let mut t = bus();
+    let mut out = [0; twi::MAX];
+    let b = clients::BADGE_GY521;
+    let h5 = clients::H5_TWI0;
+    let a = clients::GY521_ADDRESS;
+    t.regs.devices.insert(a, Device::new(&[(0x75, 0x68), (0x6b, 0x40)]));
+    let before = t.regs.touched;
+    for (base, address, write, read) in [
+        (BUS, a, &[0x75][..], 1), (h5, 0x69, &[0x75], 1), (h5, a, &[], 0), (h5, a, &[], 1),
+        (h5, a, &[0x75], 2), (h5, a, &[0x3b], 13), (h5, a, &[0x3b], 15),
+        (h5, a, &[0x6b, 0x80], 0), (h5, a, &[0x6b, 0], 1), (h5, a, &[0x6c, 0], 0),
+    ] {
+        assert_eq!(serve::transfer(&mut t, base, b, address, write, read, &mut out), Err(serve::Error::Denied));
+    }
+    assert_eq!(before, t.regs.touched);
+    for (write, n) in [(&[0x75][..], 1), (&[0x6b], 1), (&[0x6b, 0], 0), (&[0x3b], 14), (&[0x6b, 64], 0)] {
+        assert_eq!(serve::transfer(&mut t, h5, b, a, write, n, &mut out), Ok(n));
+    }
+    assert_eq!(t.regs.device(a).regs[0x6b], 0x40);
+}
+
+#[derive(Default)]
+struct Sensor {
+    id: u8, power: u8, writes: Vec<u8>, frames: usize, fault: Option<u8>, pauses: Vec<usize>,
+}
+
+impl gy521::Bus for Sensor {
+    type Error = u8;
+    fn transfer(&mut self, cmd: &[u8], out: &mut [u8]) -> Result<(), u8> {
+        assert!(clients::gy521(cmd, out.len()));
+        match cmd {
+            [0x75] => out[0] = self.id,
+            [0x6b] => out[0] = self.power,
+            [0x6b, value] => {
+                self.writes.push(*value);
+                self.power = *value;
+                if self.fault == Some(*value) { return Err(*value); }
+            }
+            [0x3b] => {
+                assert_eq!(self.power, 0);
+                if self.fault == Some(0x3b) { return Err(0x3b); }
+                self.frames += 1;
+                out.copy_from_slice(&[0x80, 0, 0xff, 0xff, 0, self.frames as u8, 0x12, 0x34, 0, 1, 0x7f, 0xff, 0xfe, 0xff]);
+            }
+            _ => unreachable!(),
+        }
+        Ok(())
+    }
+    fn pause(&mut self, ms: usize) { self.pauses.push(ms); }
+}
+
+#[test]
+fn a_wrong_identity_or_an_unexpected_configuration_gets_no_write() {
+    let mut s = Sensor::default();
+    assert_eq!(gy521::measure(&mut s, |_| panic!()), Err(gy521::Error::Identity(0)));
+    s.id = 0x68;
+    s.power = 0x41;
+    assert_eq!(gy521::measure(&mut s, |_| panic!()), Err(gy521::Error::Power(0x41)));
+    assert!(s.writes.is_empty());
+}
+
+#[test]
+fn signed_samples_share_a_burst_skip_temperature_and_keep_power_state() {
+    for power in [0, 0x40] {
+        let mut s = Sensor { id: 0x68, power, ..Sensor::default() };
+        let mut frames = Vec::new();
+        gy521::measure(&mut s, |v| frames.push(v)).unwrap();
+        assert_eq!(frames.len(), 16);
+        assert_eq!(frames[0].acceleration, [-32768, -1, 1]);
+        assert_eq!(frames[15].acceleration[2], 16);
+        assert_eq!(frames[0].gyro, [1, 32767, -257]);
+        assert_eq!(s.power, power);
+        assert_eq!(s.pauses.iter().filter(|&&v| v == 250).count(), 15);
+        if power == 0 { assert!(s.writes.is_empty()); }
+        else { assert_eq!(s.writes, [0, 64]); assert_eq!(s.pauses[0], 150); }
+    }
+}
+
+#[test]
+fn restore_is_attempted_even_after_a_failed_wake_or_burst() {
+    for fault in [0, 0x3b, 0x40] {
+        let mut s = Sensor { id: 0x68, power: 0x40, fault: Some(fault), ..Sensor::default() };
+        let expected = if fault == 64 { gy521::Error::Restore(fault) } else { gy521::Error::Bus(fault) };
+        assert_eq!(gy521::measure(&mut s, |_| {}), Err(expected));
+        assert_eq!(s.writes, [0, 64]);
+    }
+}

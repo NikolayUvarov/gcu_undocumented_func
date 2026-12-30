@@ -1,0 +1,48 @@
+# 650-DEV-0009 — First-party `<png.h>` / `libpng16.a` (`ports/libpng/`) and `<sqlite3.h>` / `libsqlite3.a` (`ports/sqlite/`) sysroot ports with CMake `find_package(PNG)` & `find_package(SQLite3)` — done
+
+**Type:** ported sysroot libraries (`ports/libpng/`, `ports/sqlite/`, `ports/toolchain/`) · **Owner:** `DEV` (`agy/650-DEV-0008-mgit-ssh-and-sysroot-libs`) · **Priority:** P1 · **Status:** done (2026-12-12) · **Blocked by:** — ([650-DEV-0007](650-DEV-0007-sysroot-zlib-and-cmake-package-discovery.done) `libz.a` & sysroot staging) · **Main task:** [650](../issues/650-building-on-the-target.md), stage 3; prerequisite foundation for [264](../issues/264-ladybird-on-mind-core-a-port-kept-outside-the-os.md) (`LBD`) · **Constitution:** MC-3.1, MC-9.1, MC-11.1, MC-12.1, MC-12.3
+
+## Problem
+
+Ported GUI/web and developer applications on MIND Core ([264](../issues/264-ladybird-on-mind-core-a-port-kept-outside-the-os.md), [650](../issues/650-building-on-the-target.md) stage 3) depend heavily on two foundational C libraries discovered through CMake and `pkg-config`:
+
+1. **`libpng` 1.6 (`<png.h>`, `<pngconf.h>`, `libpng16.a` / `libpng.a`, `libpng16.pc` / `libpng.pc`, `PNG::PNG`):** image decoding/encoding across bit depths, color types (`GRAY`, `RGB`, `PALETTE` + `PLTE`/`tRNS`, `GRAY_ALPHA`, `RGBA`), all five PNG scanline filters (`None`, `Sub`, `Up`, `Average`, `Paeth`), Adam7 interlacing, custom read/write callbacks and `FILE*` I/O, and `setjmp(png_jmpbuf(png_ptr))` non-local error recovery over `libz.a`.
+2. **`SQLite3` (`<sqlite3.h>`, `libsqlite3.a`, `sqlite3.pc`, `SQLite::SQLite3`):** embedded transactional SQL storage (`:memory:` and persistent VFS-backed database files with atomic `BEGIN` / `COMMIT` / `ROLLBACK` rollback-journal recovery) supporting prepared statements, positional/named parameter bindings, typed columns, indexes, `INNER`/`LEFT JOIN`, `GROUP BY`, `ORDER BY`, `LIMIT`/`OFFSET`, aggregates (`COUNT`, `SUM`, `MIN`, `MAX`, `AVG`), `INSERT [OR REPLACE | OR IGNORE]`, `UPDATE`, `DELETE`, and `PRAGMA user_version` / `journal_mode` / `table_info`.
+
+Implementing both as clean, memory-safe first-party `#![no_std]` + `alloc` Rust `staticlib` crates inside `ports/` eliminates millions of lines of unsafe C from the ports sysroot while adding zero external downloads and zero `THIRD_PARTY.md` licence burden.
+
+## Plan
+
+1. **First-party `ports/libpng/` (`libpng16.a` & `libpng.a`, `<png.h>`, `<pngconf.h>`, `libpng16.pc` & `libpng.pc`):**
+   - Implement PNG chunk codec (`IHDR`, `PLTE`, `tRNS`, `IDAT`, `IEND` + ancillary chunk CRC verification) calling `ports/zlib` (`crc32`, `deflate*`/`compress2`, `inflate*`).
+   - Implement all 5 PNG scanline filters (`None`, `Sub`, `Up`, `Average`, `Paeth`) for both decoding and adaptive/selectable encoding, Adam7 de-interlacing and 7-pass interlacing, and row transformations (`expand`, `palette_to_rgb`, `tRNS_to_alpha`, `gray_to_rgb`, `strip_16`, `filler`/`add_alpha`, `bgr`, `strip_alpha`).
+   - Export the standard libpng 1.6 C ABI including `png_set_longjmp_fn` / `png_jmpbuf` / `png_error` wired directly to `ports/posix`'s `<setjmp.h>`.
+2. **First-party `ports/sqlite/` (`libsqlite3.a`, `<sqlite3.h>`, `sqlite3.pc`):**
+   - Implement `#![forbid(unsafe_code)]` SQL tokenizer, recursive-descent parser, relational planner/executor (`CREATE/DROP TABLE`, `CREATE/DROP INDEX`, `INSERT [OR REPLACE | OR IGNORE]`, `SELECT` with expressions, aliases, `WHERE`, `AND`/`OR`/`NOT`, `IN`, `IS [NOT] NULL`, `LIKE`, `INNER`/`LEFT JOIN`, `GROUP BY`, `ORDER BY`, `LIMIT`/`OFFSET`, aggregates `COUNT`/`SUM`/`MIN`/`MAX`/`AVG`, `UPDATE`, `DELETE`, `PRAGMA`, `BEGIN`/`COMMIT`/`ROLLBACK`), and deterministic binary database + rollback-journal codec.
+   - Export the standard SQLite 3 C ABI (`sqlite3_open[_v2]`, `sqlite3_close[_v2]`, `sqlite3_exec`, `sqlite3_prepare_v2/v3`, `sqlite3_bind_*`, `sqlite3_step`, `sqlite3_column_*`, `sqlite3_reset`, `sqlite3_clear_bindings`, `sqlite3_finalize`, `sqlite3_changes`, `sqlite3_total_changes`, `sqlite3_last_insert_rowid`, `sqlite3_errmsg`/`errcode`) over POSIX file descriptors and `:memory:`.
+3. **Sysroot staging & CMake + QEMU verification (`x86_64` and `aarch64`):**
+   - Extend `ports/toolchain/build_sysroot.sh` to build, symbol-weaken, and stage `libpng16.a` (`+ libpng.a`), `libsqlite3.a`, headers, and `.pc` files into `ports/target/sysroot/<arch>/`.
+   - Extend `ports/posix/tests/cmake_guest/` to discover `ZLIB::ZLIB`, `PNG::PNG`, and `SQLite::SQLite3` via unmodified `find_package(ZLIB REQUIRED)`, `find_package(PNG REQUIRED)`, `find_package(SQLite3 REQUIRED)`, and `pkg_check_modules`, and exercise PNG RGBA/palette/Adam7 encode+decode + `png_jmpbuf` corrupt-PNG recovery and persistent transactional SQLite (`COMMIT` + `ROLLBACK` + reopen verification) in `tests/posix_host.rs` and `tests/qemu_smoke.py --suites posix` on both `x86_64` and `aarch64` (`MC-12.1`).
+
+## Acceptance criteria
+
+- [x] `ports/toolchain/build_sysroot.sh --all` builds and stages `libpng16.a`/`libpng.a`, `libsqlite3.a`, `<png.h>`, `<pngconf.h>`, `<sqlite3.h>`, `libpng16.pc`/`libpng.pc`, and `sqlite3.pc` for both `x86_64` and `aarch64` with empty `git status --porcelain`.
+- [x] Unmodified CMake `find_package(PNG REQUIRED)` (`PNG::PNG`), `find_package(SQLite3 REQUIRED)` (`SQLite::SQLite3`), and `pkg_check_modules` resolve strictly inside `ports/target/sysroot/<arch>/` without touching host `/usr`.
+- [x] Host unit tests (`tests/posix_host.rs`) and end-to-end QEMU execution (`cmkguest` in `--suites posix` on both `x86_64` and `aarch64`) pass PNG scanline/Adam7/`png_jmpbuf` and transactional disk-backed SQLite checks with zero faults and full kernel heap reclamation.
+
+## Resolution
+
+- **First-party `#![no_std]` + `alloc` Rust `libpng` 1.6.43 C ABI port (`ports/libpng/`):**
+  - `ports/libpng/src/codec.rs` (`#![forbid(unsafe_code)]`): all 5 PNG scanline filters (`None`, `Sub`, `Up`, `Average`, `Paeth`), adaptive sum-of-absolute-differences filter selection, Adam7 7-pass interlace and deinterlace, and sub-byte/16-bit/palette/`tRNS`/`gray_to_rgb`/`bgr`/`filler` row transforms.
+  - `ports/libpng/src/lib.rs`, `include/png.h`, `include/pngconf.h`: full libpng 1.6 C ABI (`FILE*` `png_init_io` and custom `png_set_read_fn`/`png_set_write_fn` I/O, `IHDR`/`PLTE`/`tRNS`/`IDAT`/`IEND` with `ports/zlib` CRC-32 and zlib inflate/compress, `png_read_row`/`png_read_image`/`png_read_png`, `png_write_row`/`png_write_image`/`png_write_png`, and `png_jmpbuf`/`png_error` integrated with `ports/posix` `<setjmp.h>`), forwarding `GlobalAlloc` to `__mind_posix_rust_*`.
+- **First-party `#![no_std]` + `alloc` Rust `SQLite` 3.46.1 C ABI port (`ports/sqlite/`):**
+  - `ports/sqlite/src/sql.rs` & `engine.rs` (`#![forbid(unsafe_code)]`): SQL tokenizer, recursive-descent parser, relational query engine (`CREATE/DROP TABLE`, `CREATE/DROP [UNIQUE] INDEX`, `INSERT [OR REPLACE | OR IGNORE]`, `UPDATE`, `DELETE`, `SELECT [DISTINCT]` with scalar functions, `CASE`, `CAST`, `LIKE`, `IN`, `BETWEEN`, `IS [NOT] NULL`, `INNER`/`LEFT JOIN`, `GROUP BY`, `HAVING`, `ORDER BY` aliases/ordinals, `LIMIT`/`OFFSET`, aggregates `COUNT`/`SUM`/`TOTAL`/`AVG`/`MIN`/`MAX`/`GROUP_CONCAT`, `?`/`?NNN`/`:name` parameters, `PRAGMA user_version`/`journal_mode`/`table_info`, `BEGIN`/`COMMIT`/`ROLLBACK`), and IEEE CRC-32-sealed `MINDSQL3` database + `MINDJRN3` hot rollback-journal crash recovery.
+  - `ports/sqlite/src/lib.rs` & `include/sqlite3.h`: full SQLite 3 C ABI over `libmind_posix.a` POSIX file descriptors and `:memory:`, plus C++23 range `std::vector::insert(pos, first, last)` in `ports/posix/include/c++/vector`.
+- **Sysroot staging & verification (`MC-12.1`):**
+  - Extended `ports/toolchain/build_sysroot.sh` and `ports/toolchain/cmake/mind-common.cmake` to build, symbol-weaken, and stage `libpng16.a`/`libpng.a`, `libsqlite3.a`, headers, and `libpng16.pc`/`libpng.pc`/`sqlite3.pc`.
+  - `tests/ports_boundary_host.rs` and `tests/posix_host.rs` (including PNG scanline/Adam7/transform tests, SQLite hot rollback-journal crash recovery + corrupt-journal refusal, and CMake `find_package(PNG)` / `find_package(SQLite3)` / `pkg_check_modules` builds on `x86_64` and `aarch64`): PASS.
+  - `tests/qemu_smoke.py --suites posix` on **both** `x86_64` (4 CPUs, OVMF) and `aarch64` (4 CPUs, AAVMF): PASS (`cmkguest.elf` runs Adam7 RGBA `FILE*` PNG + memory-callback 4-bit palette/`tRNS` PNG + `setjmp(png_jmpbuf)` corrupt-PNG recovery and persistent transactional disk-backed SQLite `COMMIT` + `ROLLBACK` + `SQLITE_OPEN_READONLY` reopen + `LEFT`/`INNER JOIN` + BLOB verification with zero faults and exact kernel heap reclamation).
+
+## Related
+
+[650](../issues/650-building-on-the-target.md), [650-DEV-0005](650-DEV-0005-setjmp-associative-stl-and-posix-helpers.done), [650-DEV-0007](650-DEV-0007-sysroot-zlib-and-cmake-package-discovery.done), [264](../issues/264-ladybird-on-mind-core-a-port-kept-outside-the-os.md).

@@ -1,0 +1,13 @@
+[package]
+name = "mind_harfbuzz"
+version = "9.0.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+
+[lib]
+name = "harfbuzz"
+crate-type = ["staticlib"]
+
+[profile.release]
+panic = "abort"
+opt-level = 2
