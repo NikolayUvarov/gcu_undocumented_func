@@ -498,6 +498,13 @@ named what this branch still lacked in section 3 of `MOB/2026-12-20T1525Z-KRN-NE
 
 **Not seen on the board:** the changed driver has not run there, and this firmware has not been seen to roam.
 
+## The A733 on `main`, 2026-12-30
+
+The round, its images and its limits: [the board's record](../docs/boards/orangepi4pro-a733-bringup.md#the-round-of-2026-12-30-main-on-the-board).
+
+- The driver in `main` starts, scans and joins both bands. At 2.4 GHz it held the link for 17 minutes with 205 of 205 gateway pings over Wi-Fi and three group rekeys (image T).
+- At 5 GHz the access point sat on channel 52, a radar channel, where the driver only listens for one dwell of about 115 ms a scan. It was heard in every other scan, held the join for 28 s and then left the air. Whether a second dwell on the listen-only channels would hear such a network each time was not tried.
+
 ## Related
 
 - [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md): the board's baseline and its evidence.

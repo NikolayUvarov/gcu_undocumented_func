@@ -1,6 +1,6 @@
 # 205-KRN-0400 — `init` gives `wlan` the A733's `aic8800` as its FullMAC radio
 
-**Type:** init (aarch64) · **Owner:** `KRN`; MOB makes it, delegated (2026-12-16) · **Priority:** P2 · **Status:** in progress (2026-12-30: in `main` since 13f6ae31f, 2026-12-24, with 178-KRN-0341's part B and 205-DRV-0141; joined on the board 2026-12-19 on an earlier build, not yet run there from `main`) · **Blocked by:** a run on the board, which its maintainer keeps for other work until he says otherwise · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-2.3, MC-3.1, MC-12.1, MC-12.3
+**Type:** init (aarch64) · **Owner:** `KRN`; MOB makes it, delegated (2026-12-16) · **Priority:** P2 · **Status:** in progress (2026-12-30: in `main` since 13f6ae31f, 2026-12-24, with 178-KRN-0341's part B and 205-DRV-0141; joined on the board from `main` on 2026-12-30, both bands; for KRN to close) · **Blocked by:** — · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-2.3, MC-3.1, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -108,8 +108,17 @@ maintainer's network by his file, allowed that day ("пароль уже пер�
    2026-12-20 already showed it, and the request missed it. Fixed in `init/src/r_pio.rs`; the account is in
    [205-KRN-0360](205-KRN-0360-a733s-r-twi2-in-init.md).
 
-**Not run on the board:** the mark's version 3, the HYM8563's read beside `aic8800`, the order's line and the changed `aic8800`. The join of 2026-12-19 is
-evidence for its own builds only (MC-12.1).
+**What had not run on the board then** (the mark's version 3, the HYM8563's read beside `aic8800`, the order's line, the changed `aic8800`) ran there on 2026-12-30, below.
+
+## The A733 on `main`, 2026-12-30 (MOB)
+
+The round, its images and its limits: [the board's record](../docs/boards/orangepi4pro-a733-bringup.md#the-round-of-2026-12-30-main-on-the-board). Criterion 3 is met for that board and those builds.
+
+- **The radio's start and the order.** `aic8800` before `wlan`, which logged `FULLMAC RADIO …, 38 CHANNELS OF ITS OWN`; no `THE START ORDER HOLDS` line. On the same boot (image M) `sunxi_i2c` started and `rtc` read the clock chip.
+- **The start marks.** `EVERY START OF THE SAFE START'S LIST SETTLED` at 37 s and `A MINUTE PAST READY: THE RUN'S MARK CLEARED` at 67.5 s; no `NO RUN MARK`.
+- **The safe start** (image S, the mark's bytes put by the bench loader). `NOT STARTED: aic8800, display`, the agent online over the wire, `aic8800 STARTED AGAIN BY ITSELF 120 S PAST READY`, then a join.
+- **2.4 GHz** (images S and T). Joined on the first try. On T, with `default card 2`, 205 of 205 gateway pings over Wi-Fi in 17 minutes, three group rekeys answered, no link lost, no frame dropped.
+- **5 GHz** (image M). Joined on the third try, held 28 s, then deauthenticated by an access point that left the air within two minutes; the long hold at 5 GHz is that of 2026-12-19, on its own build.
 
 ## Related
 
