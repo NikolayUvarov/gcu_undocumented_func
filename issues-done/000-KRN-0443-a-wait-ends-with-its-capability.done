@@ -1,11 +1,27 @@
 # 000-KRN-0443 — A blocked receive or interrupt wait ends when the capability it was made with goes, a send when nobody can receive it — done
-**Type:** kernel · **Owner:** `KRN` · **Priority:** P1 · **Status:** done (2026-12-25) · **Blocked by:** — · **Roadmap:** A / 000 · **Constitution:** MC-3.5
+**Type:** kernel · **Owner:** `KRN` · **Priority:** P1 · **Status:** done (2026-12-25) · **Blocked by:** — · **Roadmap:** A / 000 · **Constitution:** MC-3.5, MC-3.6
 
 **Found by:** KRN, reading the code for [000-KRN-0428](000-KRN-0428-an-endpoints-quota-back-when-its-last-capability-goes.done)
 
 ## Problem
 
 MC-3.5 asks that the fate of operations in progress be defined when authority goes. For a task blocked in `IPC_SEND`, `IPC_RECV` or `IRQ_WAIT` it was not: the wait went on after its capability had been revoked or dropped.
+
+## What it let a program do
+
+Written here on 2026-12-30, by the maintainer's decision. Until then this file named the defect without its consequences.
+
+The kernel remembered a blocked `IPC_RECV` or `IPC_SEND` by the endpoint's number alone. Once nothing named the endpoint, the number went to the next task that created one, and the old wait then counted as a wait on the new endpoint. A program with an endpoint quota could therefore:
+
+1. **receive after a revocation:** a message sent after `CAP_REVOKE` had returned still reached the task that was waiting;
+2. **receive a message of another program,** sent on that program's own endpoint;
+3. **send to another program's endpoint** without a capability to it, with a badge of its own choice.
+
+- **Seen in QEMU** (TCG, 4 CPUs): all three on aarch64 with `main` a94c29726e (2026-12-24), and all three on x86-64 with the fix taken out of `main` 97c2086b65 (2026-12-30).
+- **Read in the code, not tested:** a capability carried by such a message went with it; an exit notice could go to an endpoint with a new owner; an `IRQ_WAIT` went on after its capability was gone.
+- **Since when** was not traced. One program is enough since threads share a capability space (650-KRN-0355, 2026-12-19); before that it took two that worked together.
+- **Affected:** every build of `main` before e586c2da8828 (2026-12-25). A machine with an older image needs a newer one before it runs a program its owner does not trust.
+- **The check of the three cases** is [000-KRN-0461](../issues/000-KRN-0461-the-three-cases-of-a-stale-wait-in-the-suite.md).
 
 ## Plan
 
