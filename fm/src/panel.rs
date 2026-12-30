@@ -66,6 +66,9 @@ pub fn date_time(modified: u32) -> (String, String) {
     (format!("{}-{:02}-{:02}", y, mo, d), format!("{:02}:{:02}", h, mi))
 }
 
+/// The least a full listing leaves for the names, before its other columns go.
+const NAME_MIN: usize = 10;
+
 /// Size with a unit for narrow columns: 999, 12K, 3.4M.
 pub fn short_size(bytes: u64) -> String {
     if bytes < 100_000 { return format!("{}", bytes); }
@@ -324,8 +327,12 @@ impl Panel {
         match self.mode {
             Mode::Full => {
                 let (size_w, date_w, time_w) = (9, 10, 5);
-                let name_w = inner.w.saturating_sub(size_w + date_w + time_w + 3);
+                // The time goes, then the date and the size, where the names would have less than `NAME_MIN` (000-APP-0379).
+                let others = [0, size_w + 1, size_w + date_w + 2, size_w + date_w + time_w + 3];
+                let shown = (1..=4).rev().find(|&n| inner.w >= NAME_MIN + others[n - 1]).unwrap_or(1);
+                let name_w = inner.w - others[shown - 1];
                 let columns = [(inner.x, name_w, "Name"), (inner.x + name_w + 1, size_w, "Size"), (inner.x + name_w + size_w + 2, date_w, "Date"), (inner.x + name_w + size_w + date_w + 3, time_w, "Time")];
+                let columns = &columns[..shown];
                 for (i, &(x, w, title)) in columns.iter().enumerate() {
                     grid.text_centered(Rect::new(x, inner.y, w, 1), inner.y, title, theme.header);
                     if i > 0 { grid.vline(x - 1, inner.y, list_h + 1, Line::Single, theme.frame); grid.put(x - 1, sep, '┴', theme.frame); }
@@ -338,10 +345,8 @@ impl Panel {
                     let y = inner.y + 1 + row;
                     let size = if entry.is_up() { String::from("►UP--DIR◄") } else if entry.dir { String::from("►SUB-DIR◄") } else { format!("{}", entry.size) };
                     let (date, time) = date_time(entry.modified);
-                    grid.text_padded(columns[0].0, y, &entry.name, name_w, style);
-                    grid.text_padded(columns[1].0, y, "", size_w, style); grid.text_right(columns[1].0 + size_w, y, &size, style);
-                    grid.text_padded(columns[2].0, y, &date, date_w, style);
-                    grid.text_padded(columns[3].0, y, &time, time_w, style);
+                    for (&(x, w, _), text) in columns.iter().zip([entry.name.as_str(), "", &date, &time]) { grid.text_padded(x, y, text, w, style); }
+                    if let Some(&(x, w, _)) = columns.get(1) { grid.text_right(x + w, y, &size, style); }
                     for &(x, _, _) in &columns[1..] { grid.put(x - 1, y, '│', Style::new(theme.frame.fg, style.bg)); }
                 }
             }

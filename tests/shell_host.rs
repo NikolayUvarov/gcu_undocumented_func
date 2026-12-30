@@ -138,20 +138,56 @@ fn a_console_in_a_window_follows_its_size() {
     let mut r = ring(20, 12, 3);
     write(&mut r, "0123456789AB\nline two\nMIND> ");
     assert_eq!(view(&mut r, 12), ["0123456789AB", "line two", "MIND>"]);
-    // Narrower: what was written keeps its characters; new text wraps at the new width.
-    r.resize(6, 3);
-    assert_eq!(view(&mut r, 6), ["012345", "line t", "MIND>"]);
+    r.mark = r.position();
+    // Narrower: what was written wraps there, as new text does, and the input line is found (000-APP-0379).
+    r.resize(6, 6);
+    assert_eq!(view(&mut r, 6), ["012345", "6789AB", "line t", "wo", "MIND>"]);
+    assert_eq!((r.mark, r.position()), (Position { line: 4, col: 6 }, Position { line: 4, col: 6 }));
     write(&mut r, "abcdef");
-    assert_eq!(view(&mut r, 6), ["line t", "MIND>", "abcdef"]);
-    // Wider and higher: the first line whole again, and more lines on view.
+    assert_eq!(view(&mut r, 6)[4..], ["MIND>", "abcdef"]);
+    // Wider: each line whole again.
     r.resize(16, 6);
-    assert_eq!(view(&mut r, 16), ["0123456789AB", "line two", "MIND>", "abcdef"]);
+    assert_eq!(view(&mut r, 16), ["0123456789AB", "line two", "MIND> abcdef"]);
     write(&mut r, "ghijklmnopqrstuv");
-    assert_eq!(view(&mut r, 16)[3..], ["abcdefghijklmnop", "qrstuv"]);
+    assert_eq!(view(&mut r, 16)[2..], ["MIND> abcdefghij", "klmnopqrstuv"]);
+    let mark = r.mark;
+    r.truncate(mark);
+    assert_eq!(view(&mut r, 16), ["0123456789AB", "line two", "MIND>"]);
     // Never wider than its room; a new size shows the newest lines.
     r.scroll(true);
     r.resize(40, 2);
     assert_eq!((r.cols, r.rows, r.back()), (20, 2, 0));
+}
+
+// Texts of any lines, at any widths one after another: as if written at the last one. The input line stays where it is
+// in the text, and what is typed there and after a `\r` lands at the same place.
+#[test]
+fn lines_laid_out_anew_are_as_if_written_there() {
+    let mut dice = 88172645463325252u64;
+    let mut roll = |sides: usize| { dice ^= dice << 13; dice ^= dice >> 7; dice ^= dice << 17; (dice >> 20) as usize % sides };
+    for round in 0..4000 {
+        let stride = 1 + roll(24);
+        let mut lines: Vec<String> = (0..roll(12)).map(|_| (0..roll(60)).map(|at| if at % 9 == 7 { ' ' } else { char::from(b'a' + roll(26) as u8) }).collect::<String>().trim_end().to_string()).collect();
+        if round % 50 == 0 { for n in 0..LINES + 30 { lines.push(format!("{n} {}", "x".repeat(roll(50)))); } }
+        let before: String = lines.iter().map(|line| format!("{line}\n")).collect();
+        let (typed, back) = ("typed ".repeat(roll(6)), roll(3) == 0);
+        let typed = typed.trim_end();
+        let widths: Vec<usize> = (0..1 + roll(5)).map(|_| 1 + roll(stride)).collect();
+        let written = |r: &mut Ring<Vec<u32>>| { write(r, &before); write(r, "MIND> "); r.mark = r.position(); write(r, typed); };
+        let mut one = ring(stride, 1 + widths[0] % stride, 5);
+        written(&mut one);
+        for &width in &widths { one.resize(width, 1 + roll(9)); }
+        let last = *widths.last().unwrap();
+        let mut other = ring(stride, last, one.rows);
+        written(&mut other);
+        if back { write(&mut one, "\rAGAIN"); write(&mut other, "\rAGAIN"); } else { write(&mut one, " more"); write(&mut other, " more"); }
+        // The two number their lines from others: what is told apart is the view and the places from its end.
+        let from_end = |r: &Ring<Vec<u32>>, at: Position| (r.position().line - at.line, at.col);
+        assert_eq!(view(&mut one, last), view(&mut other, last), "round {round}: {widths:?} of {stride}");
+        assert_eq!((from_end(&one, one.mark), one.position().col), (from_end(&other, other.mark), other.position().col), "round {round}: {widths:?} of {stride}");
+        for r in [&mut one, &mut other] { let mark = r.mark; r.truncate(mark); write(r, "new"); }
+        assert_eq!(view(&mut one, last), view(&mut other, last), "round {round}: the input line, {widths:?} of {stride}");
+    }
 }
 
 #[test]

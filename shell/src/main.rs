@@ -164,7 +164,7 @@ fn window_number(window: usize) -> String { if window == 0 { String::new() } els
 const OWNERS: usize = 32;
 
 // A console the shell keeps aside while another is active (issue 155): its text, input line, history and programs.
-struct Session { term: Console, line: InputLine, history: History<32>, prompt_at: Position, focused: Option<u64>, line_start: bool, console: Option<u64>, msh: Interpreter, cwd: String }
+struct Session { term: Console, line: InputLine, history: History<32>, focused: Option<u64>, line_start: bool, console: Option<u64>, msh: Interpreter, cwd: String }
 
 // A session in memory of its own: one is 9 KB (mostly its history), and the shell's stack is 64 KB.
 struct Parked { _pages: Pages, session: *mut Session }
@@ -183,7 +183,7 @@ impl Drop for Parked { fn drop(&mut self) { unsafe { core::ptr::drop_in_place(se
 
 // The fields up to `console` are the active console's; `activate` swaps another one in.
 struct Shell {
-    term: Console, line: InputLine, history: History<32>, prompt_at: Position, own: u64, focused: Option<u64>, line_start: bool,
+    term: Console, line: InputLine, history: History<32>, own: u64, focused: Option<u64>, line_start: bool,
     console: Option<u64>, // console program running in the shell
     names: alloc::vec::Vec<String>, // program names for completion (000-APP-0250)
     voice: voicectl::Voice,
@@ -292,7 +292,6 @@ impl Shell {
         core::mem::swap(&mut self.term, &mut session.term);
         core::mem::swap(&mut self.line, &mut session.line);
         core::mem::swap(&mut self.history, &mut session.history);
-        core::mem::swap(&mut self.prompt_at, &mut session.prompt_at);
         core::mem::swap(&mut self.focused, &mut session.focused);
         core::mem::swap(&mut self.line_start, &mut session.line_start);
         core::mem::swap(&mut self.console, &mut session.console);
@@ -310,7 +309,7 @@ impl Shell {
     fn show(&mut self, index: usize) {
         if index == self.shown || index >= CONSOLES { return; }
         if !self.is_open(index) {
-            let session = self.term.sibling().and_then(|term| Parked::new(Session { term, line: InputLine::new(), history: History::new(), prompt_at: Position { line: 0, col: 0 }, focused: None, line_start: true, console: None, msh: Interpreter::default(), cwd: String::new() }));
+            let session = self.term.sibling().and_then(|term| Parked::new(Session { term, line: InputLine::new(), history: History::new(), focused: None, line_start: true, console: None, msh: Interpreter::default(), cwd: String::new() }));
             let Some(session) = session else { let _ = writeln!(self.term, "\nERROR: NO MEMORY FOR CONSOLE {}", index + 1); return self.prompt(); };
             self.parked[index] = Some(session);
             for i in 0..CONSOLES { if self.activate(i) { self.term.label = LABELS[i]; } }
@@ -346,7 +345,7 @@ impl Shell {
         let title = alloc::format!("shell{}", window_number(at));
         let window = mind::windowed::Window::open(Endpoint(SLOT_WINDOWS), SCOPE_RECEIVE, mind::window::Kind::Text, self.room, (80, 25), &title).ok_or(commands::Error::Unavailable)?;
         let term = mind::tui::Terminal::in_window(window.surface(), self.room).and_then(|term| Console::in_window(term, self.room.0)).ok_or(commands::Error::NoMemory)?;
-        let session = Parked::new(Session { term, line: InputLine::new(), history: History::new(), prompt_at: Position { line: 0, col: 0 }, focused: None, line_start: true, console: None, msh: Interpreter::default(), cwd: String::new() }).ok_or(commands::Error::NoMemory)?;
+        let session = Parked::new(Session { term, line: InputLine::new(), history: History::new(), focused: None, line_start: true, console: None, msh: Interpreter::default(), cwd: String::new() }).ok_or(commands::Error::NoMemory)?;
         let id = window.id();
         self.parked[WINDOW + at] = Some(session);
         self.windows[at] = Some(window);
@@ -707,6 +706,7 @@ impl Shell {
                 if flowctl::waits_on(self, session) && flowctl::key(self, key) {} else if secretctl::waits_on(self, session) && secretctl::key(self, key) {} else if passctl::waits_on(self, session) && passctl::key(self, key) {} else if self.focused.is_none() { self.key(key); }
             }
         }
+        self.term.fit();
         let cursor = (self.focused.is_none() && self.console.is_none()).then(|| self.cursor());
         self.term.render(cursor);
         self.activate(back);
@@ -831,7 +831,7 @@ impl Shell {
         self.term.put_str(core::str::from_utf8(line.as_bytes()).unwrap_or(""));
         let prompt = self.prompt_text();
         self.term.put_str(&prompt);
-        self.prompt_at = self.term.position();
+        self.term.mark();
     }
 
     // `MIND> `, with the current directory when it is not the boot disk's root (`MIND diag> `, 000-APP-0066).
@@ -845,7 +845,7 @@ impl Shell {
         if passctl::waits_on(self, self.active) { return; } // keystore's passphrase is typed here (308-APP-0130)
         let prompt = self.prompt_text();
         let _ = write!(self.term, "{}", prompt);
-        self.prompt_at = self.term.position();
+        self.term.mark();
         if !self.line.is_empty() { self.redraw_input(true); }
     }
 
@@ -1825,7 +1825,7 @@ impl Shell {
         }
     }
 
-    fn cursor(&self) -> Position { self.term.offset(self.prompt_at, self.line.cursor_chars()) }
+    fn cursor(&self) -> Position { self.term.offset(self.term.marked(), self.line.cursor_chars()) }
 
     // Redraws the input line after the prompt; `uart` also redraws it on the terminal (VT100: CR, prompt, line,
     // erase to the end, cursor back).
@@ -1833,7 +1833,7 @@ impl Shell {
         let mut copy = [0u8; 256];
         let text = self.line.as_str(); let len = text.len(); copy[..len].copy_from_slice(text.as_bytes());
         let text = core::str::from_utf8(&copy[..len]).unwrap_or("");
-        self.term.truncate(self.prompt_at);
+        self.term.unmark();
         self.term.put_str(text);
         if uart {
             let prompt = self.prompt_text();
@@ -1887,7 +1887,7 @@ impl Shell {
                 let _ = write!(self.term, "\n{}\n", names.join("  "));
                 let prompt = self.prompt_text();
                 let _ = write!(self.term, "{}", prompt);
-                self.prompt_at = self.term.position();
+                self.term.mark();
                 self.redraw_input(true);
             }
         }
@@ -1904,7 +1904,7 @@ impl Shell {
         if self.voice_key(key) { return; }
         if key.shift() && matches!(key.code(), Code::PageUp | Code::PageDown) { self.term.scroll(key.code() == Code::PageUp); return; }
         self.term.unscroll();
-        if key.is_ctrl('l') { self.term.clear(); let prompt = self.prompt_text(); let _ = write!(self.term, "{}", prompt); self.prompt_at = self.term.position(); self.redraw_input(true); return; }
+        if key.is_ctrl('l') { self.term.clear(); let prompt = self.prompt_text(); let _ = write!(self.term, "{}", prompt); self.term.mark(); self.redraw_input(true); return; }
         // The system clipboard on the line (000-APP-0032): Ctrl+V or Shift+Insert pastes its first line, Ctrl+Insert copies the line.
         if key.is_ctrl('v') || (key.code() == Code::Insert && key.shift()) { self.paste_line(); return; }
         if key.code() == Code::Insert && key.ctrl() { self.copy_line(); return; }
@@ -1993,7 +1993,7 @@ fn starts() -> u32 {
 // The shell's state on the heap: the commands and scripts it runs need the 64 KiB stack (issue 094).
 #[inline(never)]
 fn new_shell(term: Console, own: u64, room: (usize, usize)) -> alloc::boxed::Box<Shell> {
-    alloc::boxed::Box::new(Shell { term, line: InputLine::new(), history: History::new(), prompt_at: Position { line: 0, col: 0 }, own, focused: None, line_start: true,
+    alloc::boxed::Box::new(Shell { term, line: InputLine::new(), history: History::new(), own, focused: None, line_start: true,
                             console: None,
                             names: alloc::vec::Vec::new(), voice: voicectl::Voice::default(),
                             parked: [const { None }; SESSIONS], active: 0, shown: 0, windows: [const { None }; WINDOWS], room, windowed: None, commands: given_commands(), gave_up: 0, managers: alloc::vec::Vec::new(), unasked: false, console_link: false, domain: None, package: None, linux: 0, owners: [(0, 0); OWNERS], next_owner: 0, fronts: [None; 4], serial: Uart::open(SLOT_SERIAL),
