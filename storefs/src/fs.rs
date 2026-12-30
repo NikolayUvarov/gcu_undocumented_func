@@ -837,12 +837,27 @@ impl Fs {
         (file.base, file.stored, file.changed) = (cid, size, false);
     }
 
-    // Stores file `f` as an object of `dag`: its root and size.
+    // Stores file `f` as an object of `dag`: its root and size. The chunks of the object it was that no write changed are
+    // kept by their CIDs, neither read nor stored again (311-STO-0070).
     fn store_file<S: Blocks>(&mut self, store: &mut S, f: usize) -> Result<(Cid, u64), Error> {
         let File { base, stored, size, .. } = self.files[f];
         self.builder.reset();
+        let root = Cid::from_bytes(&base).map_err(|_| dag::Error::Format)?;
+        // The old object is looked at only when a chunk of it is still the file's.
+        let whole = if (0..size.min(stored)).step_by(CHUNK).any(|k| self.chunk(f, k / CHUNK as u64).is_none()) { dag::size(store, &root, &mut self.buffer)? } else { 0 };
         let mut at = 0;
         while at < size {
+            // Kept: not held, all of it below what is left of the old object, and as long as it is there.
+            let kept = (at..size.min(stored)).step_by(CHUNK).take_while(|&k| {
+                let end = size.min(k + CHUNK as u64);
+                self.chunk(f, k / CHUNK as u64).is_none() && end <= stored && end == whole.min(k + CHUNK as u64)
+            }).count() as u64;
+            if kept > 0 {
+                let len = (kept * CHUNK as u64).min(size - at);
+                self.builder.keep(store, &root, at, len, &mut self.buffer)?;
+                at += len;
+                continue;
+            }
             let n = (size - at).min(CHUNK as u64) as usize;
             let bytes = match self.chunk(f, at / CHUNK as u64) {
                 Some(c) => &self.chunks[c][..n],
