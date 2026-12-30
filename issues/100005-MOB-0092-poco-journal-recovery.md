@@ -61,3 +61,14 @@ explains [why no restart followed](../docs/boards/poco-c40-recovery.md#boot-203-
   from a journal whose replacement failed.
 - Confirm a new running boot on hardware separately. Check an explicit
   denial, a missing ACK and an expired command without restarting.
+
+### Reader and emulator results, 2026-12-30
+
+The [reader verification](../docs/boards/poco-c40-recovery.md#boot-203-after-the-reader-repair)
+retained confirmed A152, B151 and the settings. The failed B153 delivery
+did not switch slots. Both volumes passed a read-only check after remount.
+The [host and VM checks](../docs/boards/poco-c40-recovery.md#recovery-reboot-checks-on-leg9)
+covered 187 host cases, two new boot IDs including one after loss of
+the disk driver, and a lifecycle denial with the same boot continuing.
+Review requested in 618fe1d23. A152 lacks the new recovery code.
+Keep the hardware criterion open.

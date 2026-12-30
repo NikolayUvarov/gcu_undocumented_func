@@ -188,3 +188,82 @@ flag in the volume header differ in the reconstructed volume.
 `69717d41729cae848a2a221f4e005edad341c40fe8d738da7ada16655893e7a9`.
 A check of the reconstructed image alone says nothing about the next
 boot or retention on the physical medium.
+
+## Boot 203 after the reader repair
+
+On 2026-12-30 the reader exposed the two removable volumes on Windows.
+The repair used an exclusive lock and checked the preimage before
+writing. Flushing after dismount returned device not ready. Reopening
+and reading twice showed that part of FAT2 had already changed. The
+remaining writes were flushed and verified under the lock before
+dismount. The dirty bit was cleared last. Both FATs then had SHA-256
+`1a0d8d604423330f18d5969dbdbc7d6d42615ca88447cb4a1f229ad950cbeb6d`.
+The boot volume matched the reconstructed image above at that point.
+LOG and the store were outside the target of these writes.
+
+After a Windows remount the two-volume read had SHA-256
+`4c3741878e76bd9c6e08e1851f70c0d48361eb47212a5888250faaae68ed0ebd`.
+Only offsets 146 and 242 of LBA 79096 differed from the reconstruction,
+both last-access dates under System Volume Information. The comparison
+of all 518 files and all chains returned no differences. LOG matched
+byte for byte, SHA-256
+`3b2d1a03b2491c6458cbd17b4d4413f9120c3492bb3705449a254a4b2086d0f1`.
+`fsck.fat -n` exited 0 on both (559 and 208 entries including labels).
+The settings-only recovery copy holds 18 files and the clock anchor.
+The 64 acknowledged records exclude the failed delivery. Booting the
+phone, persistence on its controller and safe update delivery remain
+separate checks.
+
+### Where the chains differed
+
+The reader's raw sectors above and the pre-repair mapping show three
+different patterns. These are card LBAs, with the volume at 63.
+
+- FAT1 sectors 65–89 had 6,105 distinct values in 6,400 entries. Only
+  one was a natural successor. None was zero or FFFF. FAT2 sectors
+  317–341 were FF throughout. Even the identical first sectors 64 and
+  316 lacked the expected FAT header.
+- FAT2 sectors 361–365 have four correct audit links and zeros
+  elsewhere. FAT1 109–113 match them. Entry 11621 is already zero
+  where A152 effector.elf needs 11622. The later FAT2 differences
+  occupy 508, 509, 512, 515, 517, 519–521, 524, 529, 533, 535, 536,
+  540–542 and 545. These contain successors and chain ends. For
+  example, chains 50982–51117 and 56201–56336 still match the two
+  earlier wm chain digests in the 29 December inventory. FAT1 288–315
+  are FF throughout, masking 236 of the 2,004 differences with FAT2.
+- The partial B153 install directory at 6501 and 406 bundle clusters
+  from 6502 through 6911 require allocations in 89–90 and 341–342.
+  Only 90 and 342 survived. This identifies required entry changes,
+  without a trace of actual writes on the bus.
+
+The A142 log (SHA-256
+`0e986ee699272b292dc91bc7bf7c2470441d68f3b751874cd0eac6d42633edb9`)
+and boot 203 both report APPSD, MID 00, OEM 0000, 30,720,000 sectors.
+These fields do not establish a maker. See the
+[retention hypothesis](poco-c40-retention.md) for a discriminating test
+on disposable media. The zero and stale ranges alone cannot date the
+damage.
+
+## Recovery reboot checks on LEG9
+
+At 58b25e70f both Effector services built for x86-64 and AArch64.
+The 13 Rust suites passed 159 cases, including the FAT16 and VFS
+cache fixtures. Another 28 Python updater cases passed. Summary SHA-256
+`61337229b69e5b30efa21104e0919de11fec52b3b0e3444407891a19d31ffd3f`.
+
+A local probe at 7b91d0bf0 used QEMU 8.2.2, x86-64, four CPUs,
+OVMF, a writable FAT16 boot disk plus MIND LOG and the HTTPS fixture
+in tests/effector_server.py. The agent reported boot 1. A native reboot
+was accepted and completed on boot 2. After stopping ata, log collection
+failed with journal and health named the fault. A malformed reboot failed.
+A fresh native reboot was accepted on boot 2 and completed on boot 3.
+The serial log SHA-256 was
+`e0f50d7a4c6b0af940d8b674012a319f5a710825dfae3ea4b2a9d6b5c26e9134`.
+
+In a separate VM the test removed the owner policy after the gateway
+had reported the grant. Init logged NO OWNER'S POLICY. The fixture
+received failed with `orderly restart refused: Denied`. The same boot
+kept sending heartbeats over the next 12 seconds. Serial SHA-256
+`b620e0fb8ccc62d8587d00b5bf005b231286f25a3c6d37fee7788016f124cc5e`.
+The regression in tests/qemu_smoke.py combines these cases. Neither
+VM simulated the POCO controller or established why the FATs diverged.

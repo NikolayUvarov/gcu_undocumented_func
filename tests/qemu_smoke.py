@@ -27850,6 +27850,94 @@ def effector_suite(args, disk):
         rogue.close()
         (Path(tempfile.gettempdir()) / f"mind-core-effector-{args.cpus}cpu.log").write_text(vm.log)
     effector_large_package_check(args)
+    effector_recovery_reboot_check(args)
+
+
+def effector_recovery_reboot_check(args):
+    """100005-MOB-0092: require a running new boot for success and propagate a late owner refusal."""
+    import effector_server
+    import make_usb_image
+    if not raw_tools():
+        print("SKIP: native Effector reboot needs mkfs.fat and mtools", flush=True)
+        return
+    agent, token = "mind-test", "mind-effector-test-token"
+    with effector_server.EffectorFixture(token=token) as server, tempfile.TemporaryDirectory(prefix="smoke-recovery-", dir=ROOT / IMAGE) as temp:
+        files = {
+            "netpolicy.txt": f"effector 10.0.2.2 tcp {server.port} 86400 1000000000\n",
+            "data/mode.conf": "development\n",
+            "data/effector/effector.conf": f"effector-config 1\nserver https://10.0.2.2:{server.port}/effector\npin leaf:{server.leaf_pin}\nhostname mind-qemu\nrestart-after 40\n",
+            "data/effector/token": token + "\n",
+            "data/effector/agent_id": agent + "\n",
+            "data/effector/policy": "effector-policy 1\nagent on\nlog ring\nreboot on\nmax-bytes 1048576\n",
+        }
+        image, _, _ = raw_fat_image(Path(temp), extra={k: v.encode() for k, v in files.items()})
+        make_usb_image.add_log_partition(image, time.gmtime())
+        cpu = "max" if args.arch == "aarch64" else "qemu64,+rdrand"
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, reboot=True,
+                extra=["-nic", "none", "-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0", "-cpu", cpu])
+
+        def wait_for(label, check):
+            deadline = time.monotonic() + 180
+            while time.monotonic() < deadline and vm.process.poll() is None:
+                vm.collect()
+                if value := check():
+                    return value
+                time.sleep(1)
+            raise AssertionError((label, vm.log[-2000:]))
+
+        def ready():
+            record = server.agents.get(agent, {})
+            return record.get("reboot_allowed") and record.get("boot_id")
+
+        def run(action, expected, payload="", program=""):
+            task = server.queue(agent, action, payload, program, expires_in=240)
+
+            def final():
+                result = server.operation(task)
+                return result if result and result["status"] != "accepted" else None
+
+            answer = wait_for((task, action), final)
+            assert answer["status"] == expected, answer
+            return answer["result"]
+
+        def restart(old):
+            result = run("reboot", "completed")
+            assert result["old_boot_id"] == old and result["new_boot_id"] != old, result
+            vm.expect("MIND> ", timeout=90)
+            assert wait_for("ready after reboot", ready) == result["new_boot_id"], result
+            return result["new_boot_id"]
+
+        try:
+            first = wait_for("first boot", ready)
+            assert first.startswith("mind-boot-"), first
+            second = restart(first)
+            log = vm.command("dmesg -s init", raw=True)
+            driver = re.search(r"\[INIT\] (\S+) PARTITION 1: WINDOW \d+ FOR VFS_SERVER", log)[1]
+            require(vm.command(f"svc stop {driver}", timeout=60), driver)
+            health = {"command": "health", "run_as": "service", "session": "service", "timeout_seconds": 60}
+            server.queue(agent, "exec_v1", health)
+            refused = run("collect_logs", "failed", {"path": "ring", "timeout_seconds": 60}, "mind")
+            assert refused["error"] == "journal", refused
+            sick = run("exec_v1", "failed", health)
+            assert "use native reboot to verify a new boot ID" in sick["stdout"], sick
+            assert run("reboot", "failed", "unexpected")["error"] == "journal"
+            third = restart(second)
+            # The gateway still holds the previous grant. Init reads the owner's file again.
+            require(vm.command("rm data/effector/policy", raw=True), "OK")
+            assert ready() == third
+            denied = run("reboot", "failed")
+            assert denied["error"] == "orderly restart refused: Denied", denied
+            require(vm.command("dmesg -s init", raw=True), "NO OWNER'S POLICY")
+            count = len(server.beats)
+            time.sleep(12)
+            vm.collect()
+            assert len(server.beats) > count and server.agents[agent]["boot_id"] == third
+            assert vm.log.count("ASKED TO RESTART THE MACHINE") == 2 and "PANIC" not in vm.log, vm.log[-2000:]
+            print(f"PASS: native Effector reboot {first} to {second}, then {third} after losing {driver}; "
+                  "init refused the missing owner policy and the agent reported failure on the same boot", flush=True)
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / f"mind-core-recovery-reboot-{args.cpus}cpu.log").write_text(vm.log)
 
 
 def effector_large_package_check(args):
