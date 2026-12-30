@@ -174,3 +174,48 @@ another grace period. An operator can ask again after a refusal.
 The supply log gives the PON status byte on source changes. This byte
 also exposes Power and Volume Down. Check bit 2 with USB as a device,
 with no cable, and as an OTG host sourcing VBUS.
+
+## B153 offline checks, 2026-12-30
+
+The paired SD56 branch at 3f893ee4d produced the 42,664,935-byte
+release with SHA-256
+`477a4dd0567a710dfef7e44f040af3e3cbd8cbe55911403c214cd333a75d48b8`.
+On LEG9, 530 Rust host cases, 92 station library cases, 61 loader
+tool tests and 160 loader clock model cases passed. The paired DTB
+was parsed and checked. The panel's live state is a runtime fixup.
+An earlier fixture expected it before the panel was enabled. The
+bundle verifier rejected 18 altered inputs. The single-CPU AAVMF
+trial ran 153 from 152 and selected 152 after an unconfirmed or altered
+trial. The filesystem check passed. These observations cover the
+fixture only. An update through Effector cannot write boot_a.
+
+The enrolled candidate was checked against its unbound template
+`720ac2f8852c5dd715be4232e3609b52d3fea4c02f03f4b8c45d2e9d60e5c6fc`
+and the local binding. The original loader was reproduced byte for byte.
+Neither candidate was confirmed on the phone during these checks.
+A152 was still answering on boot 203 at 14:45 Tashkent.
+The older CORRUPT=5 DAMAGED=9 counters were visible on that boot before
+delivery. They were already present on [A140](poco-c40-retention.md)
+and do not pinpoint this journal failure.
+
+## Production checks on LEG9, 2026-12-30
+
+At 4074913d4 all seven affected programs built for both architectures,
+generated IDL matched, 264 Rust host cases passed and the clock fixture
+passed 160 cases. QEMU x86 passed services, shell and power on four CPUs
+and services, SMP, isolation and heap on one CPU. Four-CPU SMP and
+isolation passed. The first four-CPU heap run reached a timeout waiting
+for HEAP READY after a further run of app2. An additional ARM64 run of
+the services suite stopped at the unconditional ps2_kbd lookup in
+tests/qemu_smoke.py. This suite is not in the ARM64 CI group.
+
+The production follow-up eb9d1c199 built for x86 and passed 23 host
+PMIC tests, including the two held keys, lost reply, preserved wake
+mask and readback failures. These are distinct from B153. The host
+simulation of power insertion uses a one-second supervisor cadence and
+a five-second sample period. For each of 0 through 3 percent it inserts
+power at each millisecond from 34,000 through 35,600, reading the supply
+again at 35,600 if a request has reached init. None of 6,404 cases
+reached PMIC preparation. This covers a supply change detected by the
+last check. It does not cover attachment after that check or a missing
+external-power signal.
