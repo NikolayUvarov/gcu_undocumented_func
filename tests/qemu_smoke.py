@@ -15134,6 +15134,7 @@ def restart_while_writing(args, updater_elf, policy):
         told = []
         for way, restart in (("shell", "reboot"), ("init", "mkdir data/reboot")):
             vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, extra=["-nic", "none"])
+            vm.wait = WRITE_WAIT  # the shell's own file calls stand in line behind the program's
             try:
                 vm.service_logs("updater", "[UPDATER-STUB] FIRMWARE")
                 require(vm.command(f"mkdir data/{way}"), "OK")
