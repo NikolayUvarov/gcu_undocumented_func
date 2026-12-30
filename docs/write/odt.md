@@ -14,12 +14,12 @@ archive with the text in `content.xml`, the styles that have names in `styles.xm
 An `.odt` file says far more than `write` can show. So the file is not turned into a document and back:
 
 - **Every block of the text is known with the bytes it takes** (a paragraph, a list, a table, a section's beginning). A block whose
-  paragraphs were not changed is written as those bytes. A text that nobody changed is written as a whole as it was.
+  paragraphs were not changed is written as those bytes. A text that nobody changed is written as a whole as it was, and so is `styles.xml`.
+  In a part that is changed the spaces of names get their usual names, if a program gave them others (`ns0:p` for `text:p`).
 - **A paragraph that was changed keeps its style's name.** If it got a look the style does not have, a new style is made: a copy of
   the old one with that one thing changed.
-- **All other parts of the archive stay as they are:** `styles.xml` with at most the named styles that were needed added to it, and those
-  changed whose look was chosen anew,
-  settings, pictures, objects, scripts.
+- **All other parts of the archive stay as they are:** `styles.xml` with at most the named styles that were needed added to it, those
+  changed whose look was chosen anew, and the heads and feet of pages that were changed; settings, pictures, objects, scripts.
 - **What would no longer be true goes:** the picture of the first page, signatures, the counts of words and pages. `meta.xml` gets
   the date and the program's name.
 
@@ -123,12 +123,33 @@ named style that is not the one of its kind. What differs:
 the size and the margins of its `style:page-layout` in `styles.xml`. A first page of a kind that another one follows (`style:next-style-name`)
 is passed over, for the text goes on on the other. Kinds of pages that begin further on in the text are not looked at.
 
-- **A header or a footer takes room from the text:** it stands within the margins, and the text begins below it. `write` does not show
-  them, so what they take is a part of the margin above or below: their least height, or a line for each of
-  their paragraphs and the space beside it if that is more. A paragraph of two lines takes more, and the text would begin lower in LibreOffice.
-- **Another paper** is written into the layouts that had the old one. What a header takes is taken off the margin first. If the margin is
-  smaller than that, or the file has no layout, the list before the save says so.
+- **A head or a foot takes room from the text:** it stands within the margins of the file, and the text begins below it. In `write` the margin goes up to the text, so it is the
+  file's margin and the room of the head together, and how far the head is from the edge is the file's margin.
+- **Another paper** is written into the layouts that had the old one, and into those of the other kinds of pages the text has if they had the same margins. If the file has no layout, the list before the save says so.
 - `write` keeps 0.1 mm. A size or a margin that is the same after that keeps the file's own words, as `8.2701in`.
+
+**Heads and feet of pages** (258-APP-0364) are in the kinds of pages in `styles.xml` (`style:header` and `style:footer` of `style:master-page`), with automatic styles of that part, which have nothing to do with those of the text:
+
+- **Shown** are those of the kind of pages that most of the text is on, as above for the paper: `style:header`, and for the first page and even ones `style:header-first` (also `loext:header-first`, LibreOffice's name for it
+  in files of version 1.2) and `style:header-left`. If the first page is of another kind that goes over to that one, its head and foot are the first page's. If two kinds follow each other in turns, as left and right pages do, those of
+  the left ones are the even pages'.
+- **Which count:** one of the first page or of even pages is seen only beside one of all pages, as in LibreOffice, whatever `style:display` says. If the other kind of page has none where all pages have one, that place is empty, and is so in `write`.
+- **What other kinds of pages have beside** is told in the line below the page when the file is opened, and stays in the file.
+- **The page's number and how many there are** are `text:page-number` and `text:page-count`. A first page that does not begin with 1 (`style:page-number`), and other digits, stay so in the file; `write` shows the page's place in plain
+  digits, and says so when it opens the file. As with `.docx` files no page has a number that is not in the file ([docx.md](docx.md), section 2).
+- **Where the text begins.** A layout says how high the room of a head is (`fo:min-height`, with the space between it and the text in it) and how wide that space is. Words that need more push the text on, unless the layout says a fixed
+  height (`svg:height`). With `style:dynamic-spacing` they take the space first.
+- **What is changed goes into `styles.xml`:** the blocks that were not changed keep their bytes there, and so does all else of that part. New automatic styles of words in a head stand there as well; names that both parts have are not
+  mixed up.
+- **A new head** gets a room in the layout that is as high as the margin leaves it, with `style:dynamic-spacing`, so that the text in LibreOffice begins where it does here. Kinds of pages
+  that had one layout and are to have different ones now are parted: the first of them keeps it, and the others get a copy (`Wpm1`).
+- **LibreOffice shows no foot on a first page that has a head of its own and no foot of its own.** Where all pages have one, `write` says it once more for the first page. The same goes for a kind of page that has nothing of what all pages
+  have. A head that all pages lack gets an empty one of all, or that of the first page would not be seen. When such a file is opened again, these are heads and feet of their own.
+- **One that was taken off** is gone from the file, with its words.
+- **Told before a save** into the file it was opened from: how far a head or a foot is from the edge, if that was changed and there is none, as the file has no place for it. Comments and changes that were recorded stay in heads as they do in the text;
+  one that is said once more has no comments, and names of its own for its changes.
+- **Not shown:** text boxes and other frames, which are things that stay, and the lines and grounds that a layout gives a head.
+- If the names of styles in a file have signs that are not letters of any language (U+FDD0) or a zero byte, its heads and feet are left alone, and it is told that there are some.
 
 ## 3. Pictures
 
@@ -181,8 +202,8 @@ out of memory ends, and the document with it.
 **What an `.odt` file has no place for:** the language of a program's text, blocks and tags of HTML, a Markdown file's own first
 lines, a second mark of one note, a note that nothing points to.
 
-**What Markdown has no place for,** when such a document is saved there: everything of section 1 that is kept as a thing, headers
-and footers, styles.
+**What Markdown has no place for,** when such a document is saved there: everything of section 1 that is kept as a thing, and styles that
+no kind of paragraphs has.
 
 ## 5. Reading apart
 

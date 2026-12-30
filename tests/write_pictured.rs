@@ -603,7 +603,8 @@ fn any_document_takes_its_pictures_along() {
             document = files::read(&package).unwrap().0;
             document.source.package = package;
             let there = shown(&document);
-            assert!(step > 0 || there.len() <= count);
+            // A page without a head of its own gets that of all in a file that needs it.
+            assert!(step > 0 || there.len() <= count || ends::Ends::new(&document).any(), "seed {seed}");
             assert!(there.iter().all(|from| document.source.picture(from, usize::MAX).as_deref() == Some(CAT)), "seed {seed} step {step}: {there:?}");
         }
     }

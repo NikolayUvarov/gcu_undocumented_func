@@ -247,7 +247,7 @@ pub fn fits(document: &mut Document, range: Range<usize>, kept: &dyn Fn(&Paragra
 }
 
 /// One thing that was done, as the file gets it: its paragraphs are those that were taken out, with the cell or note they were in.
-pub struct Taken { pub name: String, pub change: Change, pub range: Range<usize>, pub way: Way }
+pub struct Taken { pub name: String, pub change: Change, pub range: Range<usize>, pub way: Way, /** The head or the foot it was in. */ pub end: Option<usize> }
 
 /// The document as the file has it, with marks where something was done, and what was taken out after all else.
 pub struct Folded { pub of: Fitted, pub groups: Vec<Group>, pub regions: Vec<Taken>, /** The lists that go on beside the text: the paragraph each begins with, and its name there. */ pub lists: BTreeMap<Id, (usize, String)>, /** Which paragraph of the document each one is. */ pub was: BTreeMap<usize, usize>, /** Those that have but words of it. */ pub words: BTreeSet<usize>, /** Where the words of each paragraph end in one that is several, and what has the rest of it if that is not itself. */ pub parts: BTreeMap<usize, Vec<(usize, Option<usize>)>> }
@@ -409,34 +409,47 @@ pub fn folded(fitted: &Fitted, groups: &[Group], text: &str) -> Folded {
     let document = Document { things: of.things.clone(), last: of.last, containers: of.containers.clone(), originals: of.originals.clone(), ..Document::default() };
     let old = ["text:id=\"", "text:id='", "xml:id=\"", "xml:id='"].iter().flat_map(|what| text.match_indices(what).filter_map(|(at, what)| text[at + what.len()..].split(['"', '\'']).next())).filter(|name| name.starts_with("ct")).collect();
     let mut folder = Folder { of, document, out: Vec::with_capacity(of.paragraphs.len()), ways: Vec::new(), regions: Vec::new(), parts: BTreeMap::new(), of_text: BTreeMap::new(), of_regions: Vec::new(), old, last: 0, open: None, tables: BTreeMap::new() };
-    let mut at = 0;
-    while at < groups.len() {
-        if groups[at].way == Way::Raw { let range = groups[at].range.clone(); folder.ways.extend(range.clone().map(|_| Way::Raw)); folder.out.extend_from_slice(&of.paragraphs[range]); at += 1; continue; }
-        let count = groups[at..].iter().take_while(|group| group.way != Way::Raw).count();
-        let run = &groups[at..at + count];
-        folder.story(run[0].range.start..run[count - 1].range.end, &|nth| run[run.partition_point(|group| group.range.end <= nth)].way);
-        at += count;
-    }
+    let text = |folder: &mut Folder, groups: &[Group]| {
+        let mut at = 0;
+        while at < groups.len() {
+            if groups[at].way == Way::Raw { let range = groups[at].range.clone(); folder.ways.extend(range.clone().map(|_| Way::Raw)); folder.out.extend_from_slice(&of.paragraphs[range]); at += 1; continue; }
+            let count = groups[at..].iter().take_while(|group| group.way != Way::Raw).count();
+            let run = &groups[at..at + count];
+            folder.story(run[0].range.start..run[count - 1].range.end, &|nth| run[run.partition_point(|group| group.range.end <= nth)].way);
+            at += count;
+        }
+    };
+    let (own, others) = groups.split_at(groups.iter().take_while(|group| group.range.start < fitted.body).count());
+    text(&mut folder, own);
     let body = folder.out.len();
     let mut notes = BTreeMap::new();
     for (id, range) in &fitted.notes {
         let begins = folder.out.len();
         let raw = of.paragraphs[range.clone()].first().is_some_and(|p| p.origin.is_some_and(|origin| fitted.intact.contains(&origin.block())));
-        if raw { folder.out.extend_from_slice(&of.paragraphs[range.clone()]); } else {
+        if raw { folder.ways.extend(range.clone().map(|_| Way::Raw)); folder.out.extend_from_slice(&of.paragraphs[range.clone()]); } else {
             let way = of.paragraphs[..fitted.body].iter().position(|p| p.rich.runs.iter().any(|run| run.look.object == *id)).and_then(|at| groups.iter().find(|group| group.range.contains(&at))).map_or(Way::Kept, |group| group.way);
             folder.story(range.clone(), &|_| way);
         }
         notes.insert(*id, begins..folder.out.len());
     }
+    // The heads and feet of pages after them, and how many things were done before each.
+    let mut before = [0; 6];
+    let ends: [Range<usize>; 6] = core::array::from_fn(|nth| {
+        let (begins, range) = (folder.out.len(), &fitted.ends[nth]);
+        before[nth] = folder.regions.len();
+        let own: Vec<Group> = others.iter().filter(|group| range.contains(&group.range.start)).cloned().collect();
+        text(&mut folder, &own);
+        begins..folder.out.len()
+    });
     let Folder { mut document, mut out, ways, regions, of_text, of_regions, parts, old, .. } = folder;
-    let regions = regions.into_iter().map(|(name, change, mut paragraphs, way)| {
+    let regions = regions.into_iter().enumerate().map(|(nth, (name, change, mut paragraphs, way))| {
         // Words of one paragraph are no item and begin no page.
         if let [one] = &mut paragraphs[..] { let (quote, cage) = (one.within.last().copied().filter(|frame| matches!(frame, Frame::Quote(_))), caged(one)); one.within.truncate(cage); one.within.extend(quote); (one.page, one.own) = (false, crate::styles::Says { bold: one.own.bold, italic: one.own.italic, ..Default::default() }); }
         // Something between two of them, so that none goes on in another one.
         out.push(Paragraph::default());
         let begins = out.len();
         out.append(&mut paragraphs);
-        Taken { name, change, range: begins..out.len(), way }
+        Taken { name, change, range: begins..out.len(), way, end: before.iter().rposition(|before| *before <= nth) }
     }).collect::<Vec<Taken>>();
     let lists = beside(&out, &of_text, &regions, &of_regions, &old);
     document.paragraphs = out;
@@ -445,7 +458,7 @@ pub fn folded(fitted: &Fitted, groups: &[Group], text: &str) -> Folded {
     let words = regions.iter().filter(|one| one.range.len() == 1).map(|one| one.range.start).collect::<BTreeSet<usize>>();
     let parts = parts.into_iter().map(|(at, parts)| (at, parts.into_iter().map(|(end, nth)| (end, away.iter().find(|(at, of)| Some(*of) == nth && !words.contains(at)).map(|(at, _)| *at))).collect())).collect();
     let was = of_text.iter().map(|(&at, &nth)| (at, nth)).chain(away).collect();
-    let of = Fitted { document, told: Vec::new(), to: fitted.to, left: Left::new(), intact: fitted.intact.clone(), body, notes, ends: Default::default(), widths: fitted.widths.clone() };
+    let of = Fitted { document, told: Vec::new(), to: fitted.to, left: Left::new(), intact: fitted.intact.clone(), body, notes, ends, widths: fitted.widths.clone() };
     let mut groups = super::writing::groups(&of, true);
     for group in &mut groups { group.way = ways[group.range.clone()].iter().copied().max().unwrap_or(Way::Kept); }
     Folded { of, groups, regions, lists, was, words, parts }

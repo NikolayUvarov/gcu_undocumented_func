@@ -1505,7 +1505,7 @@ fn how_the_user_has_it_stays() {
 #[test]
 fn files_of_libreoffice_are_changed_and_saved() {
     let mut s = sample();
-    assert!(s.status().ends_with("FILE=ram:a.odt SAID=A change was recorded in it: Alt+G shows it. What you do is recorded as changes. Kept, not shown: headers and footers of pages"), "{}", s.status());
+    assert!(s.status().ends_with("FILE=ram:a.odt SAID=A change was recorded in it: Alt+G shows it. What you do is recorded as changes"), "{}", s.status());
     // What nobody changed goes back as it was.
     assert_eq!(press(&mut s, f(4)), Outcome::Save { path: "ram:a.odt".into(), sure: true });
     let same = |s: &Screen| { let again = files::read(s.bytes()).unwrap().0; assert!(again.same(&s.editor.document), "{:?}", again.differs(&s.editor.document)); again };
@@ -1533,8 +1533,8 @@ fn files_of_libreoffice_are_changed_and_saved() {
     s.editor.go(Place { at: 13, ..at }, false);
     assert!(s.status().contains(" COMMENT=") && !s.status().contains("Is it?"), "{}", s.status());
     has(&mut s, "Is it?");
-    // A place that a link names is gone to; a copy of it is no second one.
-    let last = s.editor.document.paragraphs.len() - 2;
+    // A place that a link names is gone to; a copy of it is no second one. A note and a head stand after the text.
+    let last = s.editor.document.paragraphs.len() - 3;
     s.editor.go(Place { paragraph: last, at: 0 }, false);
     s.editor.go(Place { paragraph: last, at: 4 }, true);
     s.editor.set_link("#first", "").unwrap();
@@ -1568,11 +1568,11 @@ fn what_a_file_does_not_hold_is_told_of() {
     typed(&mut s, "New ");
     assert_eq!(named(&mut s, "b.md"), Outcome::Redraw);
     let shown = draw(&mut s, 100, 30).0.join("\n");
-    for line in ["b.md has no place for:", "headers and footers of pages", "fields, which become their words (2)", "frames", "sections, whose paragraphs stay"] { assert!(shown.contains(line), "{line}\n{shown}"); }
+    for line in ["b.md has no place for:", "fields, which become their words", "frames", "sections, whose paragraphs stay"] { assert!(shown.contains(line), "{line}\n{shown}"); }
     assert!(s.status().contains("DIALOG=LEFT"));
     assert_eq!(press(&mut s, KEY_ENTER), Outcome::Save { path: "ram:b.md".into(), sure: false });
     let text = std::str::from_utf8(s.bytes()).unwrap().to_string();
-    assert!(text.starts_with("---\nwrite: 2 recording paper=A4 margins=25.3,20.3,20.3,20.3\nwrite-body: size=12pt below=7pt line=115%\nwrite-title: font=sans bold=yes align=center above=12pt below=6pt line=100%\nwrite-heading-1: font=sans above=12pt line=100%\n") && text.contains("\n---\n\n{.title}\nA sample\n\n# The first part\n\n[New ]{.insertion author=\"Eve\"}Words, "), "{text}");
+    assert!(text.starts_with("---\nwrite: 2 recording paper=A4 margins=25.3,20.3,20.3,20.3 ends=20.3,12.5\nwrite-body: size=12pt below=7pt line=115%\nwrite-title: font=sans bold=yes align=center above=12pt below=6pt line=100%\nwrite-heading-1: font=sans above=12pt line=100%\n") && text.contains("\n---\n\n{.title}\nA sample\n\n# The first part\n\n[New ]{.insertion author=\"Eve\"}Words, "), "{text}");
     assert!(text.contains("and a field: 1/2/26.") && !text.contains(OBJECT));
     s.saved(Ok(text.len()));
     assert!(s.status().ends_with(&format!("FILE=ram:a.odt SAID=A copy in b.md: {} bytes. The document itself is in a.odt", text.len())), "{}", s.status());
