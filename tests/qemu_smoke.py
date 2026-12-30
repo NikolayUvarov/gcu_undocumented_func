@@ -8959,8 +8959,13 @@ def link_suite(args):
                 keys_in_order("code=F(7) mods=CA", "code=Char mods=A char=0 U+0030", "code=Char mods=S char=A U+0041")
                 require(link(port, "type", "hi"), "events posted, 2 characters")
                 keys_in_order("code=Char mods=- char=h U+0068", "code=Char mods=- char=i U+0069")
+                # 800-LNK-0035: the pointer over the link, as a mouse's events: a move, a drag with the right button, the wheel.
+                start = len(vm.log)
+                require(link(port, "pointer", "move", "10", "5", "down", "right", "move", "-300", "0", "up", "right", "wheel", "-2"), "6 events posted, 6 of the pointer")
+                keys_in_order("pointer buttons=0 dx=10 dy=5 wheel=0", "pointer buttons=2 dx=0 dy=0 wheel=0", "pointer buttons=2 dx=-150 dy=0 wheel=0",
+                              "pointer buttons=0 dx=0 dy=0 wheel=0", "pointer buttons=0 dx=0 dy=0 wheel=-2")
             else:
-                require(keyed.stderr, "takes no keys")
+                require(keyed.stderr, "takes no input")
                 time.sleep(1.5)
                 vm.collect()
                 assert "[KEYS] code=" not in vm.log[start:], vm.log[start:]

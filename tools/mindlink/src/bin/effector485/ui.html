@@ -252,6 +252,7 @@ function what(o) {
     case "shell": return p.line;
     case "key": return p.names;
     case "type": return p.text;
+    case "pointer": return p.steps;
     case "run": return [p.name, p.args].filter(Boolean).join(" ");
     case "replace": return p.back ? `${p.unit} ← boot image` : `${p.unit} ← ${p.file || p.name}`;
     case "put": case "install": return [p.file, p.name].filter(Boolean).join(" → ");

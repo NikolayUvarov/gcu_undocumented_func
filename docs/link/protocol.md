@@ -288,7 +288,7 @@ The slave starts a program from its directory for the master, keeps its output a
   - 32: pressed;
   - 40–63: the character (Unicode; 0: none).
 - **A word of 0** is the attention key: the focus goes back to the shell, as Ctrl+Z from a keyboard does.
-- **A pointer event** is a word whose key is `KEY_POINTER` (`pointer_event`, `pointer_absolute`). It goes in the same list. The master's commands for it come later.
+- **A pointer event** is a word whose key is `KEY_POINTER` (`pointer_event`, `pointer_absolute`). It goes in the same list. `mindlink pointer` and `effector485`'s `pointer` build them (800-LNK-0035); a button they press they also release, on a cancel too.
 - **How the master builds the words.** `mindlink` and `effector485` press the keys as PS/2 set 1 scan codes and let MIND Core's own decoder (`libmind/src/keys.rs`) make the words:
   - a modifier's press and its release each give a word;
   - another key's press gives a word with its scan code as the legacy byte, its release none.

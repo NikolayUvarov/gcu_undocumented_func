@@ -108,6 +108,11 @@ fn a_batch_idempotency_cancel_and_a_restart() {
     assert!(code == 1 && out.contains(": failed") && out.contains("does not serve this"), "{code}: {out}");
     let (code, out) = e485(&at2, &["submit", "key", "names=ctrl-nope", "--key", "T-key2", "--reason", "test: key", "--wait"]);
     assert!(code == 1 && out.contains("is not a key name"), "{code}: {out}");
+    // 800-LNK-0035: the pointer's steps, in the same way.
+    let (code, out) = e485(&at2, &["submit", "pointer", "steps=at 50 25 click", "--key", "T-pointer", "--reason", "test: pointer", "--wait"]);
+    assert!(code == 1 && out.contains(": failed") && out.contains("does not serve this"), "{code}: {out}");
+    let (code, out) = e485(&at2, &["submit", "pointer", "steps=down left", "--key", "T-pointer2", "--reason", "test: pointer", "--wait"]);
+    assert!(code == 1 && out.contains("add up"), "{code}: {out}");
     let (code, out) = e485(&at2, &["submit", "type", "--key", "T-type", "--reason", "test: type"]);
     assert!(code == 1 && out.contains("a type needs \"text\""), "{code}: {out}");
     std::fs::remove_dir_all(&d).ok();

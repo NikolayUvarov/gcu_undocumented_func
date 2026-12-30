@@ -98,6 +98,7 @@ Each operation has:
 | `replace` | `unit`; `file` (put first, as `replace/<its name>`) or `name` (one the other end holds); or `back`: true | starts the other end's service again from that file, unverified, or from its boot image (800-LNK-0016; MIND Core: `init`'s lifecycle client for `link`) |
 | `key` | `names` (chords separated by spaces, QEMU's `sendkey` names: `ctrl-alt-f6 alt-0`), `pace_ms` (20) | presses the keys on the other end's machine as its keyboard would, a chord every `pace_ms` (800-LNK-0032; MIND Core: the input capability from `init`). `events` in the result |
 | `type` | `text`, `pace_ms` (20) | types the text there, a character every `pace_ms`; a cancel stops it between characters |
+| `pointer` | `steps` (as `mindlink pointer` takes them: `at 50 25 click`, `move 40 0`, `down … up`, `wheel 3`), `pace_ms` (20) | moves and presses the pointer there, an event every `pace_ms` (800-LNK-0035); a cancel stops it between events. `events` in the result |
 
 **Names on the other end** are paths below its directory: on MIND Core, `data/link/` (protocol, section 5).
 
