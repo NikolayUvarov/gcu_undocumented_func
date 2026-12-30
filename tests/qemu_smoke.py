@@ -24657,6 +24657,16 @@ def usbaudio_suite(args):
                 if again in log:
                     break
             require(log, again)
+            if not codec:
+                # A usb_host younger than the gateway: the gateway has its client from its own start and finds the device again.
+                vm.command("svc restart usb_host", timeout=60)
+                log = ""
+                for _ in range(40):
+                    log += vm.service_logs("audio_gw", "ATTACHED")
+                    if "ATTACHED: PLAYBACK YES" in log:
+                        break
+                require(log, f"[AUDIO] USB {attached[1]}:{attached[2]} ATTACHED: PLAYBACK YES")
+                require(vm.command("beep", timeout=30), "[BEEP] DEVICE=true RATE=48000")
             # Unplugged: the gateway goes back to the codec, or to no output where there is none.
             vm.qmp("device_del", id="uac")
             back, log = "LEVELS THE CODEC AGAIN" if codec else f"USB {attached[1]}:{attached[2]} GONE", ""
@@ -24683,7 +24693,7 @@ def usbaudio_suite(args):
           f"{stopped[1]} packets ({stopped[2]} of silence) of up to {attached[5]} bytes while beep played, and the device heard "
           f"{heard[0]:.2f} s of tone; its close told the device first (SET_INTERFACE {closed[1]} ms, the endpoint dropped {closed[2]} ms after) "
           f"with 0 errors on the stream's last line ({in_close[1] if in_close else 0} TDs ended in the close); a second one plugged in beside it played in its place ({heard[1]:.2f} s) and gave it back; "
-          f"unplugged, {'the codec again' if codec else 'no output: the machine has no codec (205-KRN-0468)'}", flush=True)
+          f"unplugged, {'the codec again' if codec else 'no output: the machine has no codec; found again after a restart of usb_host too (205-KRN-0468)'}", flush=True)
     if codec:
         audiostub_check(args)
 

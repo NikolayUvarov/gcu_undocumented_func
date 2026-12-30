@@ -13,7 +13,7 @@ DRV's request of 2026-12-30 (`KRN/2026-12-30T1445Z-DRV-audio-gw-without-a-codec-
 ## Acceptance criteria
 
 - [x] QEMU aarch64 with a USB controller and no codec: `audio_gw` runs, with `usb_host`'s audio client (`usbaudio`, `usb`); with neither, it is `NOT STARTED: NO DEVICE` as before (`normal`).
-- [ ] `audio_gw` that started before `usb_host` gets its client without a hand's help.
+- [x] `audio_gw` that started before `usb_host` gets its client without a hand's help (`usbaudio` on aarch64, 2026-12-30: `svc restart usb_host`, and the gateway from before it finds the device again and plays).
 - [ ] DRV's run on the A733 (205-DRV-0170).
 
 ## Related
@@ -28,4 +28,4 @@ The `usbaudio` suite runs on aarch64 now, in the group "aarch64: programs, shell
 
 The `normal` and `usb` suites pass on aarch64 with it too, in the same container.
 
-On a gate machine "aarch64: programs, shell and four CPUs", which holds the `usbaudio` suite, and "x86: services, storage, audio" passed (2026-12-30, on 5bb99790d174, the tree of the round of 2026-12-31 as requested by 20:00 UTC with this change, 000-KRN-0469 and 0471). `usb_host` starts before `audio_gw` there, so the second criterion is not shown by it.
+On a gate machine "aarch64: programs, shell and four CPUs", which holds the `usbaudio` suite, and "x86: services, storage, audio" passed (2026-12-30, on 5bb99790d174, the tree of the round of 2026-12-31 as requested by 20:00 UTC with this change, 000-KRN-0469 and 0471). `usb_host` starts before `audio_gw` there; the second criterion was checked later the same day by a restart of `usb_host` added to the suite, in the container only (QEMU virt, 4 CPUs, TCG): the first device heard 4.72 s of tone, two `beep`s.
