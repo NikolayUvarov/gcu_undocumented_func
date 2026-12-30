@@ -21,7 +21,28 @@
 - [ ] Host tests: `tests/usb_ehci_host.rs`, where the controller's model runs iTDs, a microphone and a camera together, whichever starts first; `tests/uac_host.rs`, the stick's own descriptors and frames cut anywhere.
 - [ ] The x86 suites `usb`, `ehci`, `audio`, `usbaudio`, `usbload`, `cameras`.
 - [ ] The aarch64 build.
-- [ ] The A733: the stick's sound alone and beside its own video, at 48000 frames a second within 1 in 100, the video's frames as good as without it.
+- [x] The A733: the stick's sound alone and beside its own video, at 48000 frames a second within 1 in 100, the video's frames as good as without it.
+
+## The board, image AB (2026-12-30)
+
+Bench commit 9a8627fdd holds 70394c8f2, and `init` with one bench-only rule: `audio_gw` starts beside `usb_host` where there is no codec. Injected image `03b6c231…`, log `6a3b3d9a…` (private, on LEG9).
+
+| Run | Sound: packets, errors | The stick's video: good / broken |
+|---|---|---|
+| the sound alone, 10 s | 10003, 0 | — |
+| the video alone, 8 s | — | 79 / 0 |
+| the video first, then the sound for 10 s | 10005, 0 | 158 / 1 in 16 s |
+| the sound first for 16 s, then the video | 16001, 0 | 98 / 1 in 10 s |
+| both beside V's bulk stream on the same controller | 10003, 0 | 198 / 1 in 20 s |
+
+- 48 frames a packet on average, one packet a millisecond. `audio_gw` gave its reader 9984 ms of sound in each 10 s, whole buffers, and lost none.
+- The one broken frame of a run is the video's first, about 4 KB longer than a frame: the first whole one followed after 1261392 bytes, headers included. The stick sent such a first frame on image Z too, with no sound. V gave 330 / 5; the five are pieces before its first whole frame, as on image Z, in its first stream after Ubuntu's.
+- `beep` said at once that nothing plays here, `DEVICE=false`, where it would have waited for good.
+- What the sound holds is not shown: the board's HDMI carried none.
+
+## Left for others
+
+- `init` starts `audio_gw` on aarch64 for the H5's codec alone. A board with a USB microphone and no codec, as the A733, needs it beside `usb_host` too: KRN's, asked for by message.
 
 ## Related
 

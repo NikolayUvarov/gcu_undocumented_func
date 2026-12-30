@@ -21,6 +21,29 @@ are for this stick on this board (MC-12.1). Logs are private on LEG9 in `~/mind-
 - `camera -c 1` opens it at **640x480 YUY2, setting 3** and scales it to 320x240. That is 614,400 bytes a frame at
   about 3 KiB a microframe: the full high-bandwidth rate.
 
+## As a sound device (205-DRV-0170)
+
+- **What it describes** (its configuration descriptor, read under Ubuntu on 2026-12-30): UAC 1, control interface 2,
+  streaming interface 3, setting 1 with an asynchronous isochronous IN endpoint 0x82 of 256 bytes every 1 ms; one
+  channel, 16 bits, one rate, 96000 Hz. The endpoint takes no rate by request (bmAttributes 0).
+- **What it sends:** two channels at 48000 Hz. Linux says so of this ID (`sound/usb/quirks-table.h`, v6.12, GPL-2.0:
+  facts only), skips the first two bytes of a stream, which belong to no frame (`quirks.c`, `pcm.c`), and lets a packet
+  end within a frame.
+- **Under MIND** (image AB of 2026-12-30 on the A733's EHCI 1, log `6a3b3d9a…`), read as two channels, the first two
+  bytes skipped:
+
+  | Stream | Packets | Bytes | With errors |
+  |---|---|---|---|
+  | alone, 10 s | 10003 | 1920752 | 0 |
+  | beside its own video, started after it, 10 s | 10005 | 1921152 | 0 |
+  | beside its own video, started before it, 16 s | 16001 | 3072400 | 0 |
+  | beside its video and another camera's bulk stream, 10 s | 10003 | 1920748 | 0 |
+
+  That is one packet a millisecond, 192 bytes on average: 48 frames, 48000 a second.
+- **Not shown:** the sound itself. The board's HDMI carried none under MIND, and the loudest sample was 7 to 14 of 32767
+  (113 in the first second of the first stream). So which channel is left, and that the two bytes are rightly skipped,
+  rest on Linux's word.
+
 ## The isochronous ring it needs
 
 - **Before.** With `usb_host`'s EHCI isochronous ring at 16 frames (768 KiB of DMA room), its stream fell behind
