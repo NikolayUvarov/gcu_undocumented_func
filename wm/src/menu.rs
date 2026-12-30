@@ -35,6 +35,19 @@ pub fn with_backgrounds(mut menu: Vec<Item>) -> Vec<Item> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind { Window, Console, Manager }
 
+/// Optional display hints for a fixed image. The loader still checks the actual program on every launch.
+pub fn image_programs(hints: &str) -> Option<Vec<(String, Kind)>> {
+    let mut programs = Vec::new();
+    for pair in hints.split(',') {
+        let (name, kind) = pair.split_once('=')?;
+        if name.is_empty() || name.len() > crate::abi::NAME_MAX || !name.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'-' | b'_'))
+            || name == "kernel" || crate::abi::BOOT_SERVICES.contains(&name) || programs.iter().any(|(n, _)| n == name) { return None; }
+        let kind = match kind { "w" => Kind::Window, "c" => Kind::Console, "m" => Kind::Manager, _ => return None };
+        programs.push((String::from(name), kind));
+    }
+    Some(programs)
+}
+
 /// The command of the menu's first item where `wm` holds the shell's commands (211-APP-0044): the shell's own window.
 pub const SHELL: &str = "shell";
 

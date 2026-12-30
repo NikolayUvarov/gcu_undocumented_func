@@ -596,13 +596,13 @@ fn only_an_incomplete_pin_after_reuse_reads_the_slot_again() {
 mod paired_slot;
 
 #[test]
-fn paired_readback_requires_the_a155_trial_and_boot_207_pins() {
+fn paired_readback_requires_the_b156_trial_and_boot_210_pins() {
     use paired_slot::expected_trial;
-    assert_eq!(paired_slot::PRIOR, [(130, 152), (131, 154)]);
-    assert_eq!(paired_slot::FALLBACK, 154);
+    assert_eq!(paired_slot::PRIOR, [(131, 154), (132, 155)]);
+    assert_eq!(paired_slot::FALLBACK, 155);
     for slot in [b'A', b'B', b'X', 0] {
-        for version in [0, 151, 152, 153, 154, 155, 156, u64::MAX] {
-            assert_eq!(expected_trial(slot, version), (slot, version) == (b'A', 155));
+        for version in [0, 151, 152, 153, 154, 155, 156, 157, u64::MAX] {
+            assert_eq!(expected_trial(slot, version), (slot, version) == (b'B', 156));
         }
     }
 }

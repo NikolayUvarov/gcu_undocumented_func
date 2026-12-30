@@ -1,12 +1,12 @@
 // The updater reaches this check only after init has confirmed the trial.
 use super::{plan, slots::Record};
 
-// Boot 207 retained these two versions before the paired A155 trial.
-pub const PRIOR: [(u32, u64); 2] = [(130, 152), (131, 154)];
+// Boot 210 retained these two versions before the paired B156 trial.
+pub const PRIOR: [(u32, u64); 2] = [(131, 154), (132, 155)];
 pub const FALLBACK: u64 = PRIOR[1].1;
 
 pub fn expected_trial(slot: u8, version: u64) -> bool {
-    slot == b'A' && version == 155
+    slot == b'B' && version == 156
 }
 
 pub fn confirmed_pair(records: [Option<Record>; 2], running: u8) -> bool {
