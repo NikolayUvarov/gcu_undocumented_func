@@ -1,8 +1,8 @@
-# 100005-STO-0066 — A mount says where it found damage and which versions lack a block, for the POCO's lost records
+# 100005-STO-0066 — A mount says where it found damage and which versions lack a block, for the POCO's lost records — done
 
-**Type:** storage, a hardware investigation · **Owner:** `STO` · **Priority:** P1 · **Status:** in progress (2026-12-30: the code and its host tests on `claude/STO-fixes`, QEMU to run) · **Blocked by:** for the cause, the [request to DRV](requests-DRV.md#a-cards-status-after-a-write-is-not-read-sto-2026-12-30) and a run on the phone (MOB) · **Main task:** [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Roadmap:** B, H / 100005 · **Constitution:** MC-4.2, MC-4.8, MC-9.3, MC-12.1, MC-12.3
+**Type:** storage, a hardware investigation · **Owner:** `STO` · **Priority:** P1 · **Status:** done (2026-12-30) · **Blocked by:** — (the cause is not this issue's: the [request to DRV](../issues/requests-DRV.md#a-cards-status-after-a-write-is-not-read-sto-2026-12-30) and a run on the phone, MOB's) · **Main task:** [100005](../issues/100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Roadmap:** B, H / 100005 · **Constitution:** MC-4.2, MC-4.8, MC-9.3, MC-12.1, MC-12.3
 
-**Asked by:** MOB, 2026-12-25, for [100005-MOB-0091](../issues-done/100005-MOB-0091-poco-kept-releases.done)
+**Asked by:** MOB, 2026-12-25, for [100005-MOB-0091](100005-MOB-0091-poco-kept-releases.done)
 
 ## Problem
 
@@ -26,6 +26,7 @@
 **On the fixture**, whose device keeps a sector whole or not at all:
 - **A stop cannot give the POCO's counts.** Over 38 writes and flushes, each stopped with 0, 1, 2, 16 or 32 sectors of the interrupted write on the medium (190 stops), a mount found one record not whole at most and no damaged sector, and every acknowledged pin was whole.
 - **A write lost behind an answer of "done" gives their kind.** Over the 18 writes, each lost after 0 to 32 sectors, the pin was acknowledged and its release not whole at the next mount. The mount then found one place at most for each lost write: a record not whole, sectors of no record (a collection's zeros that did not arrive), or nothing at all when no sector of a record arrived.
+- **The collector on a fragmented medium, with the updater's own trees** (MOB's question of 2026-12-29). 60 updates one after another, as the updater makes them: every pin but the newest let go, 40 files of up to three chunks put, two thirds of them new each time, the tree of `updater/src/kept.rs`, its pin. The medium held up to 89 blank runs between records and 24 to 30 collections ran. Every mount found no damage and every pinned release read back byte for byte, also with room to remember only 8 runs. With 20 of the updates cut at a write, a mount found one unfinished record at most. A collector that forgets one pin, or leaves the last sector of a record, fails this test.
 - So 5 records and 9 sectors in one boot need several lost writes, or a medium that changed what it held. The fixture does not say which, and says nothing about a real card (MC-12.1).
 
 **In the driver** (`sunxi_mmc` on `main` 782d19f08b, read, not run on a card):
@@ -51,14 +52,25 @@
 
 ## Acceptance criteria
 
-- [x] The reuse near the medium's end on a fixture: a stop at any write, and a lost write, with what each leaves.
-- [ ] The `storefaults` suite on x86 and aarch64 checks the new lines for a changed chunk, a changed name record and a changed frame.
-- [ ] `docs/storage` says what the lines mean and what they do not tell.
-- [ ] DRV has the driver's part.
-- [ ] MOB has what to read on the phone.
+- [x] The reuse near the medium's end on a fixture: a stop at any write, and a lost write, with what each leaves; many updates on a fragmented medium.
+- [x] The `storefaults` suite on x86 and aarch64 checks the new lines for a changed chunk, a changed name record and a changed frame.
+- [x] `docs/storage` says what the lines mean and what they do not tell.
+- [x] DRV has the driver's part.
+- [x] MOB has what to read on the phone.
 
 The cause on the POCO is not a criterion here: it needs the driver's change and the phone.
 
 ## Related
 
-[POCO's retention record](../docs/boards/poco-c40-retention.md), [100005-MOB-0079](100005-MOB-0079-poco-card-recovery.md) (the FATs of a POCO's card that came apart), [309-STO-0025](../issues-done/309-STO-0025-scrub.done) (the scrub), [100005-UPD-0064](../issues-done/100005-UPD-0064-a-kept-release-with-a-lost-file-is-put-again.done) (a kept release with a lost file put again).
+[POCO's retention record](../docs/boards/poco-c40-retention.md), [100005-MOB-0079](../issues/100005-MOB-0079-poco-card-recovery.md) (the FATs of a POCO's card that came apart), [309-STO-0025](309-STO-0025-scrub.done) (the scrub), [100005-UPD-0064](100005-UPD-0064-a-kept-release-with-a-lost-file-is-put-again.done) (a kept release with a lost file put again).
+
+## Resolution
+
+- **What a mount says now.** With a record not whole or a damaged sector, `blockstore` logs the first 16 places before its ready line, and each pin and name's kept version that lacks a block, with that block's CID, for the store's medium and for the copy's (`damage_told` in `blockstore/src/main.rs`, `Damage`, `places` and `incomplete` in `store.rs`). A store without damage reads and logs nothing more. The lines and what they do not tell: [docs/storage](../docs/storage/README.md).
+- **Tested.**
+  - Host (x86-64 Linux container, 2026-12-30): `tests/blockstore_host.rs`, 115 tests, six of them new.
+  - QEMU, 4 CPUs, at 6e5034af3 (the commits after it change host tests and texts only): the `store` and `storefaults` suites, 44 checks on x86 and 49 on aarch64. `storefaults` requires the lines for a changed chunk, a changed name record and a changed frame.
+- **Not tested:** the POCO, or any real card.
+- **What is left is other tracks':**
+  - DRV: [a card's status after a write](../issues/requests-DRV.md#a-cards-status-after-a-write-is-not-read-sto-2026-12-30), so that a write the card failed is not answered as done.
+  - MOB, on the phone, read-only: the lines of the next boot, and whether their sectors start or end at multiples of 32 ([the record](../docs/boards/poco-c40-retention.md)). The cause goes there and into [100005-MOB-0079](../issues/100005-MOB-0079-poco-card-recovery.md).
