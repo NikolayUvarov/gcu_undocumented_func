@@ -21,7 +21,7 @@ HELLO, CONNECT, DISCONNECT, RESET, INTERFACE_INFO, EP_INFO, SET_CONFIGURATION, G
     SET_ALT, GET_ALT, ALT_STATUS, START_ISO, STOP_ISO, ISO_STATUS = range(15)
 CONTROL, ISO = 100, 102
 SUCCESS, STALL = 0, 4
-CAPS = 1 << 1 | 1 << 4 | 1 << 5  # the device's version, the endpoints' packet sizes, identifiers of 64 bits
+CAPS = 1 << 1 | 1 << 4 | 1 << 5 | 1 << 6  # the device's version, packet sizes, identifiers of 64 bits, bulk lengths of 32: QEMU's xHCI asks for all
 
 VENDOR, PRODUCT, ENDPOINT, PACKET = 0x534D, 0x2109, 0x82, 256
 CONTROL_INTERFACE, STREAMING = 2, 3
