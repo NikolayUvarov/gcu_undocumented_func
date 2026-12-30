@@ -49,4 +49,4 @@ The DEXP's Bluetooth controller is the RTL8821CE's second half, `0BDA:C821`, at 
 
 ## Related
 
-[700](700-bluetooth.md), `700-BLT-0001` (`bt_hci`), [800-DRV-0034](800-DRV-0034-usb-host-serves-serial-converters.md).
+[700](700-bluetooth.md), `700-BLT-0001` (`bt_hci`), [800-DRV-0034](../issues-done/800-DRV-0034-usb-host-serves-serial-converters.done).

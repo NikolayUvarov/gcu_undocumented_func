@@ -58,4 +58,4 @@ Built: `idl/wlanhw.wit` 1.1, `dot11`, `wlan` and `wlansim`, for x86_64 and aarch
 
 ## Related
 
-[550-NET-0017](../issues-done/550-NET-0017-the-stations-logic.done) (the station), [550-NET-0018](550-NET-0018-the-station-service.done) (`wlan`, `wlansim`), [550-NET-0012](../issues-done/550-NET-0012-the-radio-interface.done) (`wlanhw.wit` 1.0), [550-DRV-0027](../issues/550-DRV-0027-bcm4331-frame-service.md), [550-DRV-0028](../issues/550-DRV-0028-bcm4331-transmit-power.md).
+[550-NET-0017](../issues-done/550-NET-0017-the-stations-logic.done) (the station), [550-NET-0018](550-NET-0018-the-station-service.done) (`wlan`, `wlansim`), [550-NET-0012](../issues-done/550-NET-0012-the-radio-interface.done) (`wlanhw.wit` 1.0), [550-DRV-0027](550-DRV-0027-bcm4331-frame-service.done), [550-DRV-0028](../issues/550-DRV-0028-bcm4331-transmit-power.md).

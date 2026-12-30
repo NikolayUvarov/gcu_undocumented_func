@@ -10,7 +10,7 @@ The drivers track numbers its own tasks (`NNN-DRV-MMMM`), so requests from other
 - **Earlier:**
   - transfers to a gone device: [211-DRV-0021](211-DRV-0021-a-gone-device-fails-at-once.md) (2026-10-09);
   - OFDM named in `idl/wlanhw.wit` 1.1: plan item 2 of [550-DRV-0029](550-DRV-0029-bcm4331-receives-ofdm.md) (2026-10-14);
-  - BCM4331's transmit status checking its deadline on every path: [550-DRV-0027](550-DRV-0027-bcm4331-frame-service.md) (2026-10-20).
+  - BCM4331's transmit status checking its deadline on every path: [550-DRV-0027](../issues-done/550-DRV-0027-bcm4331-frame-service.done) (2026-10-20).
 - **2026-11-09:**
   - a block client bounded to a range: [307-DRV-0054](../issues-done/307-DRV-0054-a-block-client-bounded-to-a-window.done), made by STO;
   - what a flush reaches: [307-DRV-0055](307-DRV-0055-what-a-flush-reaches-per-driver.md);
@@ -26,19 +26,19 @@ The drivers track numbers its own tasks (`NNN-DRV-MMMM`), so requests from other
   - the Ryzen's USB keyboard: [213-DRV-0061](../issues-done/213-DRV-0061-the-ryzens-usb-keyboard.done), done 2026-11-26;
   - the boot stick on an Intel xHCI's USB 2 port: [214-DRV-0062](214-DRV-0062-the-boot-stick-on-an-intel-xhci-usb-2-port.md);
   - the Intel i5 PC's sound and Ethernet: [214-DRV-0063](214-DRV-0063-the-intel-i5-pcs-sound-and-ethernet.md);
-  - `ata` and `ahci` waits with a deadline: [000-DRV-0064](000-DRV-0064-ata-and-ahci-waits-with-a-deadline.md);
-  - BCM4331 applying the country: done in [550-DRV-0027](550-DRV-0027-bcm4331-frame-service.md)'s `set-country`, [550-NET-0035](../issues-done/550-NET-0035-the-stations-country.done) and [550-DRV-0050](../issues-done/550-DRV-0050-bcm-wifi-takes-the-world-domain.done). Its channels and listen-only channels are applied, and a channel the country forbids is left. The EIRP limits wait for power control in [550-DRV-0028](550-DRV-0028-bcm4331-transmit-power.md), and the log says so at each `set-country`;
+  - `ata` and `ahci` waits with a deadline: [000-DRV-0064](../issues-done/000-DRV-0064-ata-and-ahci-waits-with-a-deadline.done);
+  - BCM4331 applying the country: done in [550-DRV-0027](../issues-done/550-DRV-0027-bcm4331-frame-service.done)'s `set-country`, [550-NET-0035](../issues-done/550-NET-0035-the-stations-country.done) and [550-DRV-0050](../issues-done/550-DRV-0050-bcm-wifi-takes-the-world-domain.done). Its channels and listen-only channels are applied, and a channel the country forbids is left. The EIRP limits wait for power control in [550-DRV-0028](550-DRV-0028-bcm4331-transmit-power.md), and the log says so at each `set-country`;
   - `virtio_blk` waiting a whole tick: [000-DRV-0065](../issues-done/000-DRV-0065-virtio-blk-waits-a-whole-tick.done);
   - the AC97 capture ring's overflow: [000-DRV-0066](../issues-done/000-DRV-0066-the-ac97-capture-ring-overflows.done).
 - **2026-11-10:**
-  - `ahci` on a controller the firmware left untouched (STO's, for 307-STO-0044): [307-DRV-0068](307-DRV-0068-ahci-on-a-controller-the-firmware-left-untouched.md).
+  - `ahci` on a controller the firmware left untouched (STO's, for 307-STO-0044): [307-DRV-0068](../issues-done/307-DRV-0068-ahci-on-a-controller-the-firmware-left-untouched.done).
 - **2026-11-28:**
   - `rtw89_wifi` sending under an `unknown` platform word (KRN's, 2026-11-14, for 801-KRN-0243): done in [801-DRV-0071](801-DRV-0071-the-bench-radios-keep-their-network-across-releases.md) (f53716689). The word is taken as held back: `PLATFORM POWER POLICY FROM INIT: UNKNOWN (…): HELD BACK, NOT ENFORCED: SENDING UNDER THE COUNTRY'S LIMITS ALONE`;
   - the drive's own model through `block.wit` (KRN's, 2026-11-21, for the installer): DRV's part is [352-DRV-0118](352-DRV-0118-the-drives-model-for-block-wit.md), after KRN's `block.wit` 2.1. The split suits DRV.
 - **2026-11-30:**
   - each driver answering `flushing` (`block.wit` 2.2) and a `virtio_blk` that refuses every flush (STO's, for 307-STO-0055): [307-DRV-0121](../issues-done/307-DRV-0121-each-block-driver-answers-flushing.done), made by STO at DRV's word.
 - **2026-12-11:**
-  - the A733's primary NVMe read-only (MOB's, for 205-PRT-0023 and 205-MOB-0023; init's side KRN's 205-KRN-0350): [205-DRV-0137](205-DRV-0137-nvme-read-only-by-inits-word.md). The word is `read-only` (`read-only` or `0 read-only`): the first instance stays the first and keeps `nvme#1`'s allow-list.
+  - the A733's primary NVMe read-only (MOB's, for 205-PRT-0023 and 205-MOB-0023; init's side KRN's 205-KRN-0350): [205-DRV-0137](../issues-done/205-DRV-0137-nvme-read-only-by-inits-word.done). The word is `read-only` (`read-only` or `0 read-only`): the first instance stays the first and keeps `nvme#1`'s allow-list.
 
 ## Requests
 
@@ -149,7 +149,7 @@ record; DRV has been asked to split them without changing behavior.
 
 ### A733 radio and native display ownership (MOB, 2026-12-11)
 
-**Numbered:** [205-DRV-0141](205-DRV-0141-the-a733s-aic8800-wi-fi.md) (Wi-Fi) and [205-DRV-0142](205-DRV-0142-the-a733s-native-display.md) (display), delegated to MOB / Codex (2026-12-11). Kept here until they land, then removed.
+**Numbered:** [205-DRV-0141](../issues-done/205-DRV-0141-the-a733s-aic8800-wi-fi.done) (Wi-Fi) and [205-DRV-0142](205-DRV-0142-the-a733s-native-display.md) (display), delegated to MOB / Codex (2026-12-11). Kept here until they land, then removed.
 
 **For:** [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md) · **Priority:** P2 after USB/Ethernet · **Roadmap:** H / 205, G / 177 · **Constitution:** MC-1.5, MC-5.1, MC-12.1, MC-12.3
 

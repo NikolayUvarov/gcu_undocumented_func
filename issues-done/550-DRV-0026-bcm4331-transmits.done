@@ -40,4 +40,4 @@ The transmit power is a table entry, not a calibrated figure in dBm. Evidence fo
 
 ## Related
 
-[550-DRV-0006](../issues/550-DRV-0006-broadcom-wifi.md), [550-DRV-0025](../issues-done/550-DRV-0025-bcm4331-receives-frames.done), [550-DRV-0027](../issues/550-DRV-0027-bcm4331-frame-service.md), `bcm_wifi/`.
+[550-DRV-0006](../issues/550-DRV-0006-broadcom-wifi.md), [550-DRV-0025](../issues-done/550-DRV-0025-bcm4331-receives-frames.done), [550-DRV-0027](550-DRV-0027-bcm4331-frame-service.done), `bcm_wifi/`.

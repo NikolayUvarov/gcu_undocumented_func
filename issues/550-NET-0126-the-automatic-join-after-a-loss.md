@@ -28,4 +28,4 @@
 
 ## Related
 
-[550-NET-0041](../issues-done/550-NET-0041-wlan-joins-a-remembered-network-by-itself.done) (the automatic join), [550-NET-0097](../issues-done/550-NET-0097-another-access-point-after-a-refusal.done) (setting aside), [205-DRV-0141](205-DRV-0141-the-a733s-aic8800-wi-fi.md), [550-NET-0125](550-NET-0125-a-scan-that-probes-for-named-networks.md).
+[550-NET-0041](../issues-done/550-NET-0041-wlan-joins-a-remembered-network-by-itself.done) (the automatic join), [550-NET-0097](../issues-done/550-NET-0097-another-access-point-after-a-refusal.done) (setting aside), [205-DRV-0141](../issues-done/205-DRV-0141-the-a733s-aic8800-wi-fi.done), [550-NET-0125](550-NET-0125-a-scan-that-probes-for-named-networks.md).

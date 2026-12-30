@@ -1,6 +1,6 @@
-# 800-DRV-0034 — `usb_host` serves USB-serial converters: claimed by chip, read a packet at a time
+# 800-DRV-0034 — `usb_host` serves USB-serial converters: claimed by chip, read a packet at a time — done
 
-**Type:** driver · **Owner:** `DRV` · **Priority:** P1 · **Status:** in progress · **Blocked by:** — · **Main task:** [800](800-mind-link.md), for [800-LNK-0002](800-LNK-0002-usb-serial-ftdi-and-ch340.md) · **Constitution:** MC-2.3, MC-3.3, MC-12.4
+**Type:** driver · **Owner:** `DRV` · **Priority:** P1 · **Status:** done (2026-12-31) · **Blocked by:** — · **Main task:** [800](../issues/800-mind-link.md), for [800-LNK-0002](../issues/800-LNK-0002-usb-serial-ftdi-and-ch340.md) · **Constitution:** MC-2.3, MC-3.3, MC-12.4
 
 ## Problem
 
@@ -34,4 +34,10 @@
 
 ## Related
 
-[800-LNK-0002](800-LNK-0002-usb-serial-ftdi-and-ch340.md), `usb_host/src/main.rs`, `libmind/src/usb.rs`.
+[800-LNK-0002](../issues/800-LNK-0002-usb-serial-ftdi-and-ch340.md), `usb_host/src/main.rs`, `libmind/src/usb.rs`.
+
+## Resolution
+
+In `main`. `usb_serial` claims a converter by its vendor and product ID under `BADGE_SERIAL`, and `link` works over it in the gate's `link` suite on both architectures. On real machines the CH340 of the RS-485 cable has carried `link` behind xHCI on the DEXP, the Ryzen, the MacBook Pro and the Orange Pi 4 Pro since November 2026, slot updates among it.
+
+A converter behind EHCI got no pipes; that is 700-DRV-0178.
