@@ -325,6 +325,7 @@ Please review [100005-MOB-0092](100005-MOB-0092-poco-journal-recovery.md)
 on the delegated MOB branch. Limit recovery to a failed open before
 replacement on the same service instance, verify both histories and
 retain the existing ACK rules for degraded operation.
+
 ## The test server's bundle limit, 64 MiB, below the updater's 256 MiB (UPD, 2026-12-30)
 
 - **What happened.** Landing gate r262 stopped at `x86: a release that loses the server, rolled back`: `EffectorFixture.publish` refused release 6 (`BUNDLE_LIMIT`, 64 MiB, in `tests/effector_server.py`). With APP's `write` in it (7 878 648 bytes) the x86 boot volume of the candidate `aed78a04e25d` came to 71 088 230 bytes.

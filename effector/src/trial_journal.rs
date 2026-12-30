@@ -12,7 +12,10 @@ impl Name {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Step { OpenNew, WriteNew, ShortWrite, FlushNew, RemoveOld, Promote }
+pub enum Step {
+    ReadOld, OpenNew, WriteNew, ShortWrite, FlushNew, ReadNew, CheckNew,
+    RemoveOld, Promote, ReadFinal, CheckFinal,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error { Io, Bounds, Journal(session::Error), Held, Replace(Step, mind::fs::Error) }
@@ -23,6 +26,16 @@ pub trait Files {
     fn write_new(&mut self, bytes: &[u8]) -> Result<(), Error>;
     fn remove_journal(&mut self) -> Result<(), Error>;
     fn promote(&mut self) -> Result<(), Error>;
+}
+
+// Expose the phase and an enum only. An absent history is never an empty one.
+fn required(files: &mut impl Files, name: Name, step: Step) -> Result<Vec<u8>, Error> {
+    match files.read(name, MAX_BYTES) {
+        Ok(Some(bytes)) => Ok(bytes),
+        Ok(None) => Err(Error::Replace(step, mind::fs::Error::NotFound)),
+        Err(Error::Io) => Err(Error::Replace(step, mind::fs::Error::Io)),
+        Err(e) => Err(e),
+    }
 }
 
 /// A failed notice is retried on the next heartbeat, not cached as if init received it.
@@ -116,7 +129,7 @@ impl Gate {
         // An absent parent can return NotFound even with MODE_CREATE. Never create a missing history.
         if !matches!(self.failure, Some(Error::Replace(Step::OpenNew, Io | NotFound))) { return Ok(false); }
         let Some(slot) = session.replacement_slot() else { return Ok(false); };
-        let Some(old) = files.read(Name::Journal, MAX_BYTES)? else { return Err(Error::Io); };
+        let old = required(files, Name::Journal, Step::ReadOld)?;
         if old.len() > MAX_BYTES || !old.ends_with(b"\n") { return Err(Error::Bounds); }
         let (records, done) = decode(&old, session.agent_id())?;
         if !session.previous_journal().eq(records.into_iter().zip(done)) { return Err(Error::Journal(session::Error::Conflict)); }
@@ -146,11 +159,15 @@ impl Gate {
 
     fn replace(&mut self, files: &mut impl Files, bytes: &[u8], verify: bool) -> Result<(), Error> {
         files.write_new(bytes)?;
-        if verify && files.read(Name::New, MAX_BYTES)?.as_deref() != Some(bytes) { return Err(Error::Io); }
+        if verify && required(files, Name::New, Step::ReadNew)? != bytes {
+            return Err(Error::Replace(Step::CheckNew, mind::fs::Error::Conflict));
+        }
         files.remove_journal()?;
         self.source = Some(Name::New);
         files.promote()?;
-        if verify && files.read(Name::Journal, MAX_BYTES)?.as_deref() != Some(bytes) { return Err(Error::Io); }
+        if verify && required(files, Name::Journal, Step::ReadFinal)? != bytes {
+            return Err(Error::Replace(Step::CheckFinal, mind::fs::Error::Conflict));
+        }
         self.source = Some(Name::Journal);
         Ok(())
     }

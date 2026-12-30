@@ -918,7 +918,7 @@ impl Agent {
         let mut text = [0u8; 1024];
         let said = health.then(|| {
             let state = health_line().map_or_else(|| String::from("no gateway"), |(_, l)| String::from(l.split_once(": ").map_or(l.as_str(), |(_, rest)| rest)));
-            let line = alloc::format!("unhealthy: {}; the agent's journal cannot be written ({}): commands but health and reboot are refused unjournaled", state, self.journal_problem);
+            let line = alloc::format!("unhealthy: {}; the agent's journal cannot be written ({}): only exec_v1 health and policy-approved exec_v1 reboot are available, native reboot is refused", state, self.journal_problem);
             wire::exec_result(&mut text, 1, &line, "journal").ok().and_then(|j| core::str::from_utf8(j).ok()).map(String::from)
         }).flatten();
         let answer = if !reboot { Final::Failed(Failure::Journal) } else {

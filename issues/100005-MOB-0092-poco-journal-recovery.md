@@ -68,3 +68,13 @@ on hardware.
 [0089](100005-MOB-0089-poco-journal.md), [0079](100005-MOB-0079-poco-card-recovery.md),
 [801-EFF-0032](801-EFF-0032-a-failed-journal-or-audit-write-never-stops-the-command-path.md),
 [EFF review](requests-EFF.md#poco-rewrite-recovery-2026-12-26).
+
+## A152, 2026-12-30
+
+The failed B153 operation exposed an ambiguous recovery diagnostic.
+[Reproduction and boundaries](../docs/boards/poco-c40-recovery.md#a152-recovery-failures-on-2026-12-30).
+Separate the source read from the temporary and final reads and
+comparisons. Keep ambiguous replacement failures closed. Explain
+that only exec_v1 health and a policy-approved exec_v1 reboot are
+available without the command journal. The native reboot remains
+refused. The preflight in 5542063dc recognizes the new stages.
