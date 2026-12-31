@@ -8,6 +8,8 @@ The MacBook Pro's radio has deaf spells: for minutes most of the access point's 
 
 **2026-12-31, two spells or one long one.** Release 202612310219 missed most beacons from 105 s after its start to the end of the log at 485 s. The next release, started about 02:40 UTC, missed them from its first count at 28 s to 328 s. After 328 s, with nothing changed, no period had a loss to log. From 650 s on a bench build logged every period: 89 to 98 beacons of the 97 due. No scan ran. The USB disk's traffic does not go with it: 10 to 6,200 transfers a minute in deaf minutes.
 
+**Bluetooth beside it is not the cause.** The radio shares its front end with the Bluetooth controller, so the controller was taken in turns of 62 s on 2026-12-31, 02:50 to 03:02 UTC, with every period logged: brought up by `bt_hci` and left idle, 92% to 95% of the beacons were heard; reset and left alone, 92% to 97%. The deaf minutes, about 02:24 to 02:45 UTC, ended before that. An inquiry or a connection beside the radio was not tried.
+
 ## Plan
 
 - The microcode keeps counters in shared memory: frames begun, false starts, bad headers, beacons, waits for an answer, overflows. `bcm_wifi/src/microcode.rs` names those used and where they lie, and sums them over a period. They are 16 bits wide and are taken once a second, so that none wraps unseen.
