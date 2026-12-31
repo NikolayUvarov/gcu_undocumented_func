@@ -49,7 +49,7 @@ Then:
 - **The difference found then:** PM3 (Bluetooth's wake) is an output and high under Linux while the controller answers (`bluesleep`: "lpm disabled, direct set ext_wake to 1"). The firmware leaves the pin off, and MIND did not touch it. The patch table given to the chip lets it sleep (`lpm_enable: 1`).
 - **Changed for the next run:** `init` drove PM3 high after the radio's enable, and the kernel's second channel empties a transmitter the other end does not take from before it sets a new rate.
 
-**The second run, image BT2 (fe2766814d): no answer.** PM3 was high from 4.2 s on, before the patches went in. Again 29 resets had no answer. `bt_hci`'s second start got its rate at once, so the emptied transmitter works.
+**The second run, image BT2 (fe2766814d): no answer.** PM3 was high from 4.2 s on, before the patches went in. Again 29 resets had no answer. `bt_hci`'s second start got its rate at once, so emptying the transmitter works.
 
 **The third run, a bench image, BT3: the controller answers.** The bench build of `aic8800` stepped PM2 and PM3 at set times, and the kernel said UART1's registers after each reset.
 
@@ -69,11 +69,23 @@ Then:
 
 **The mend:** `init` makes PM3 an output, low, before the radio's enable. `aic8800` holds it low while it loads the chip and raises it once the radio was started. PM2 is not touched.
 
+**The fourth run, image BT4 (fed854065a), the mend itself: the controller answers after every start.**
+
+| Start | PM3 raised | The controller's version read |
+|---|---|---|
+| the boot | 9.484 s, with the Wi-Fi up | 9.505 s; two resets before had no answer |
+| `bt_hci` alone, 60.36 s | not again | 60.400 s, the first reset |
+| `aic8800` at 90.39 s, then `bt_hci` at 100.42 s | 93.698 s | 100.453 s, the first reset |
+
+- Each start had its listening round: 39, 34 and 42 LE devices and 3 BR/EDR devices each time. ACL buffers: 9 of 1021 bytes, and 14 of 251 bytes for LE.
+- Logs, private, on LEG9 in `~/.local/share/mind-bench/a733-round1230/`: BT-1 to BT4-5; BT3-2 `d8cbb2210348…`, BT3-4 `c02e4897e81c…`, BT4-1 `0749719e993e…`, BT4-4 `df98ed64230c…`.
+- One board, one day. How the radio's Wi-Fi and Bluetooth behave together under load was not measured.
+
 ## Acceptance criteria
 
-- [ ] On this board (MC-12.1): HCI Reset's command complete, and the local version read, through MIND's UART1 channel.
+- [x] On this board (MC-12.1): HCI Reset's command complete, and the local version read, through MIND's UART1 channel (2026-12-31, BT4).
 - [ ] The address question settled with the owner.
-- [ ] One inquiry that hears a device.
+- [x] One inquiry that hears a device (2026-12-31, BT4).
 
 ## Related
 

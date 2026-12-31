@@ -1,6 +1,6 @@
 # 205-KRN-0390 — The A733's UART1 as the second console channel, for the AIC8800D80's Bluetooth
 
-**Type:** kernel (aarch64) · **Owner:** `KRN`; MOB runs it on the board · **Priority:** P2 · **Status:** in progress (2026-12-31: written on BLT's branch `claude/205-BLT-0017-the-a733s-bluetooth` for KRN's review) · **Blocked by:** — · **Roadmap:** D, H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-3.1, MC-12.1, MC-12.4
+**Type:** kernel (aarch64) · **Owner:** `KRN`; MOB runs it on the board · **Priority:** P2 · **Status:** in progress (2026-12-31: written on BLT's branch `claude/205-BLT-0017-the-a733s-bluetooth`, runs on the board; KRN's review and the aarch64 groups are left) · **Blocked by:** — · **Roadmap:** D, H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-3.1, MC-12.1, MC-12.4
 
 ## Problem
 
@@ -45,9 +45,15 @@ The values are from MOB's request: the vendor tree (linux-orangepi 3de7a14a) and
 - **KRN's five points of review** (`BLT/2026-12-31T1419Z-KRN-uart1-of-the-a733-go-ahead.md`):
   1. Another board on the same image: `second_uart` is `None` there, so no register is read or written.
   2. What the firmware left: the system log has each register as it reads, with the mask and the value, before it is written (`SECOND UART: 0x… READS …`), on the H5 too.
-  3. A UART that never gets ready: `second_rate` waits at most 1 000 000 turns for the transmitter and asks for the divisor 100 times, then the channel is refused with `ERR_IO`, and `init` gives `bt_hci` a USB controller.
-  4. The first console while the second is set up, and 5. the board's log: left for the run.
-- **Left:** the aarch64 groups, and the run on the board.
+  3. A UART that never gets ready: `second_rate` waits for the transmitter only while the other end takes bytes (CTS up), 25 ms at most, and asks for the divisor up to 100 times, emptying both FIFOs between the tries. Then the channel is refused with `ERR_IO`, and `init` gives `bt_hci` a USB controller. The emptying came from the first run below.
+  4. The first console while the second is set up: the kernel's log went on without a gap in each run. The first UART's own wire was not watched, as no cable is on this board.
+  5. The board's log: `SECOND UART:` has the five registers. 0x2000380 read 0xFF222222, 0x2000384 0x0FFFFFFF, 0x20003B0 0x00000555, and 0x2002E04 0 and then 0x00010000.
+
+**2026-12-31, on the board** ([205-BLT-0017](205-BLT-0017-the-a733s-aic8800-bluetooth-over-uart1.md) has the runs, BT to BT4):
+- The channel opens at 1 500 000 baud with AFCE at `bt_hci`'s first start, 5.0 s after the boot, and an HCI Reset is answered once the radio's chip is loaded and its wake pin has risen. Version, features, an inquiry and an LE scan came over it.
+- **A line whose other end takes nothing** keeps the bytes in its transmitter, and a DesignWare UART takes no divisor while it is busy. In the first run a second start of `bt_hci` was refused for that. So the FIFOs are emptied when the divisor is refused (`FCR` 0x87), shown in the second run. This is in `second_rate`, which the H5 uses too; the H5 was not run with it.
+- `bt_hci` was started three times in the last run, and each start had its rate and its answer.
+- **Left:** the aarch64 groups, KRN's review, and a run of the H5's Bluetooth with this `second_rate`.
 
 ## Related
 
