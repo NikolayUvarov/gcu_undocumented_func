@@ -10836,14 +10836,16 @@ def cameras_suite(args):
             stepped = cameras_modes_check(vm)
             followed = cameras_follow_check(vm)
             programs = cameras_programs_check(vm)
+            beside = cameras_beside_check(vm)
             sound = camera_sound_check(vm, tone[2] if tone else None) if sound_card else None
             segmented = camera_segments_check(vm) if sound else None
             require(vm.command("sync"), "OK")
         finally:
             vm.close()
+        part = f"{image}@@{start * 512}"
+        from_disk = lambda name: subprocess.run(["mtype", "-i", part, f"::/{name}"], env=MTOOLS_ENV, capture_output=True).stdout
+        cameras_beside_files(from_disk, beside)
         if sound:
-            part = f"{image}@@{start * 512}"
-            from_disk = lambda name: subprocess.run(["mtype", "-i", part, f"::/{name}"], env=MTOOLS_ENV, capture_output=True).stdout
             camera_sound_files(from_disk, sound, bool(tone))
             if segmented:
                 camera_segments_files(from_disk, segmented, bool(tone))
@@ -10851,6 +10853,8 @@ def cameras_suite(args):
           f"each its own pattern; the camera a program holds is busy for another, a third camera not found{programs} (158-DRV-0082); "
           f"a pattern's 3 modes listed and each opened in turn ({stepped}), `opened` naming the mode (158-DRV-0083)"
           f"; {followed} (205-DRV-0166)"
+          f"; beside {beside[1][0]} frames recorded, a still of the same stream (frame {beside[0]}), a recording of its {beside[1][1]} frames, the application with a photo "
+          f"and then with the camera to itself, and pixwin's window (205-APP-0195)"
           + (f"; camera -a recorded 3 s with {sound[1]} samples at {sound[0]} Hz in {sound[2]} chunks ({sound[3]} overflows, {sound[8]} ms lost and filled with silence), the microphone from "
              f"{sound[4]} ms of the first frame, drift {sound[5]} ms over {sound[9]} ms, the device at {sound[10]:.3f} of real time on the host's clock; a recording killed repaired by camera -f to {sound[6]} frames, a whole one left (205-APP-0196)" if sound else ""), flush=True)
 
@@ -10921,7 +10925,7 @@ def cameras_follow_check(vm):
 
 def cameras_programs_check(vm):
     """The two patterns through APP's `camera -c` (158-APP-0147), when the tree has it: one recorded for 8 s while a
-    still is taken of the other, and the camera the first holds is busy for a third. Returns what the summary adds."""
+    still is taken of the other. Returns what the summary adds."""
     if "-c " not in vm.command("camera --help", timeout=30):
         print("SKIP: cameras through `camera -c`: this tree's camera opens the first camera alone (158-APP-0147)", flush=True)
         return ""
@@ -10935,9 +10939,6 @@ def cameras_programs_check(vm):
         if re.search(r"PID \d+ OPENED test pattern 320x240 AT 10/S", log):
             break
         time.sleep(.25)
-    # The busy camera first, while the recording has most of its 8 s left: a still on a loaded machine takes long.
-    busy = vm.command("camera -c 0 -s data/third.bmp", timeout=30)
-    assert "STILL" not in busy and re.search(r"(?i)busy|in use|another program", busy), busy
     taken = vm.command("camera -c 1 -s data/second.bmp", timeout=30)
     assert re.search(r"\[CAMERA\] STILL data/second.bmp: 320X240, FRAME \d+, \d+ BYTES", taken), taken
     # The recording ends by itself: the gateway's count of what its stream gave (camera's own last line goes with it).
@@ -10948,8 +10949,93 @@ def cameras_programs_check(vm):
         time.sleep(.25)
     assert re.search(r"PID \d+ CLOSED AFTER (8\d|79|7[6-8]) FRAMES", log), log
     listed = vm.command("ls data")
-    assert "first.avi" in listed.lower() and "second.bmp" in listed.lower() and "third.bmp" not in listed.lower(), listed
+    assert "first.avi" in listed.lower() and "second.bmp" in listed.lower(), listed
     return "; through camera -c, 8 s recorded beside a still of the other"
+
+
+def cameras_beside_check(vm):
+    """205-APP-0195: the camera a recording holds, shown and taken by other programs meanwhile (video.wit 1.3's `follow`).
+    Beside 25 s recorded of the first pattern at 320x240: a still that asked for 640x480 comes at the recording's size; a
+    recording of 60 s ends whole with the first; the application shows it, keeps a photo and leaves the size alone, and has
+    the camera to itself once it is free. Beside another recording, pixwin's window in wm shows the pattern. The recordings
+    keep their rate. Returns the still's frame and the recordings' frames, for `cameras_beside_files`."""
+    def owner(seconds, path):
+        vm.service_logs("video_gw")  # what came before
+        started = re.search(r"PID=(\d+) NAME=camera BACKGROUND", vm.command(f"run camera -c 0 -r 10 -t {seconds} {path} &"))
+        assert started, vm.log[-1500:]
+        return started[1], gateway(f"PID {started[1]} OPENED test pattern 320x240 AT 10/S")
+
+    def gateway(line, log=""):
+        for _ in range(160):
+            log += vm.service_logs("video_gw")
+            if line in log:
+                return log
+            time.sleep(.25)
+        raise AssertionError((line, log))
+
+    first, _ = owner(25, "data/owner.avi")
+    said = re.sub(r"\[PID \d+\] ", "", vm.command("camera -c 0 -m 0 -s data/third.bmp", timeout=30).replace("\r", ""))
+    follows = "[CAMERA] FOLLOWS ANOTHER PROGRAM'S test pattern 320X240 AT 10/S: MODE 1 (OF 0 TO 2), 320x240 at 10/s SYNTHETIC"
+    require(said, follows)
+    still = re.search(r"\[CAMERA\] STILL data/third.bmp: 320X240, FRAME (\d+), 230454 BYTES", said)
+    assert still, said
+    assert re.search(r"PID=(\d+) NAME=camera BACKGROUND", vm.command("run camera -c 0 -t 60 data/beside.avi &")), vm.log[-1500:]
+    gateway(f"FOLLOWS CAMERA 0 OF PID {first}: 320X240 AT 10/S, 1 FOLLOWING")
+    since = len(vm.log)
+    vm.send("camera -c 0\n")
+    vm.logged(follows, since, timeout=30)
+    time.sleep(.5)
+    vm.send_bytes(b"m ")
+    text = logged(vm, since, " BYTES", timeout=20)
+    assert re.search(r"\[CAMERA\] PHOTO data/photos/\S+\.jpg: 320X240, FRAME \d+, \d+ BYTES", text) and "[CAMERA] OPENED" not in text, text
+    # The recording ends: the application goes on with the camera at a photo's size.
+    vm.logged("[CAMERA] THE STREAM FOLLOWED ENDED", since, timeout=60)
+    vm.logged("[CAMERA] OPENED test pattern 640X480 AT 30/S: MODE 0 (OF 0 TO 2), 640x480 at 30/s SYNTHETIC", since, timeout=30)
+    since = len(vm.log)
+    vm.send_bytes(b"q")
+    vm.logged("[CAMERA] SHOWN ", since)
+    vm.logged("SHELL RESUMED.", since)
+    time.sleep(.2); vm.collect(); vm.output = ""
+    frames = []
+    for path in ("data/owner.avi", "data/beside.avi"):
+        whole = re.search(rf"\[CAMERA\] WHOLE {path}: (\d+) FRAMES \((\d+) PICTURES\)", vm.command(f"camera -f {path}", timeout=60))
+        assert whole, vm.log[-2000:]
+        frames.append(int(whole[1]))
+    assert frames[0] == 250 and 20 <= frames[1] < 250, frames
+    # A window over the same stream.
+    second, _ = owner(25, "data/again.avi")
+    since = len(vm.log)
+    vm.send("wm pixwin -c 0\n")
+    vm.expect("[WM] READY", timeout=60)
+    gateway_line = f"FOLLOWS CAMERA 0 OF PID {second}: 320X240 AT 10/S, 1 FOLLOWING"
+    for _ in range(20):
+        time.sleep(.4)
+        _, _, _, pixels = vm.screenshot().split(b"\n", 3)
+        vm.serial(enter=False)
+        shown = [sum(pixels[i:i + 3] == colour.to_bytes(3, "big") for i in range(0, len(pixels), 3 * 7)) for colour in VIDEO_BARS]
+        if sum(n > 500 for n in shown) >= 7:
+            break
+    assert sum(n > 500 for n in shown) >= 7, shown
+    since = len(vm.log)
+    vm.hmp("sendkey alt-q")
+    vm.serial(enter=False)
+    vm.logged("SHELL RESUMED.", since)
+    time.sleep(.2); vm.collect(); vm.output = ""
+    log = gateway(f"PID {second} CLOSED AFTER")
+    require(log, gateway_line)
+    closed = re.search(rf"PID {second} CLOSED AFTER (\d+) FRAMES", log)
+    assert int(closed[1]) >= 240, log
+    return int(still[1]), frames
+
+
+def cameras_beside_files(from_disk, beside):
+    """The still taken beside the recording is the pattern's frame of that number exactly."""
+    bmp = from_disk("data/third.bmp")
+    assert bmp[:2] == b"BM" and struct.unpack_from("<iiHH", bmp, 18) == (320, 240, 1, 24), bmp[:54]
+    for y in range(240):
+        row = bmp[54 + (239 - y) * 960:][:960]
+        for x in range(0, 320, 3):
+            assert int.from_bytes(row[x * 3:x * 3 + 3], "little") == video_pattern(beside[0], x, y, 320, 240), (beside, x, y)
 
 
 def vfs_suite(args):

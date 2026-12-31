@@ -1,6 +1,6 @@
 # 205-APP-0195 — The native recorder's integration checks: a minimal program's grants and lent memory, one camera for two clients, and a console and a window over the same state
 
-**Type:** tools (`libmind/`, checks and examples) · **Owner:** tools track (`APP`) · **Priority:** P1 · **Status:** open (2026-12-16) · **Blocked by:** — (the board is reserved for the Linux demonstration; hardware checks through MOB in an agreed window) · **Asked by:** the maintainer, through MOB (`requests-APP.md`, "A733 native recorder integration checks", 2026-12-14, first two points; `ALL/2026-12-14T2124Z-HUMAN-a733-recorder-work-and-demo-window.md` on `internal-dev-messages`) · **Roadmap:** G, H / 205 · **Constitution:** MC-3.1, MC-3.3, MC-11.5, MC-12.1, MC-12.3
+**Type:** tools (`libmind/`, checks and examples) · **Owner:** tools track (`APP`) · **Priority:** P1 · **Status:** open (2026-12-31) · **Blocked by:** — (the board is reserved for the Linux demonstration; hardware checks through MOB in an agreed window) · **Asked by:** the maintainer, through MOB (`requests-APP.md`, "A733 native recorder integration checks", 2026-12-14, first two points; `ALL/2026-12-14T2124Z-HUMAN-a733-recorder-work-and-demo-window.md` on `internal-dev-messages`) · **Roadmap:** G, H / 205 · **Constitution:** MC-3.1, MC-3.3, MC-11.5, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -134,6 +134,19 @@ The external team's recorder port targets Linux today. It has a register-only tr
 
   The archive's contract is STO's (307-STO-0062, 307-STO-0063), and the guide points there.
 - **Still to do for step 6:** nothing in APP's code. The gaps wait on their owners; the guide is corrected when they answer.
+
+**2026-12-31, step 3 (one camera, two readers): `camera` and `pixwin` follow a camera that another program holds.**
+
+- DRV's `video.wit` 1.3 `follow` ([205-DRV-0166](../issues-done/205-DRV-0166-a-second-reader-of-one-camera.done)) is in `main` since round 263.
+- **`pixwin -c n`**, the view: `open` answers `busy`, so it follows, at the owner's size and rate, and ends with the stream.
+- **`camera`**, the application and the command line: the same, and it goes on after the owner. A video or a recording taken beside it ends whole when the owner's stream ends. The application then looks for the owner's next stream for 2 s, so that it does not take the camera from a recorder that closes it to change its size, and only then opens the camera itself.
+- **The check:** `cameras_beside_check` in the `cameras` suite, with the synthetic cameras:
+  - beside a recording of 25 s, a still that asked for another size comes at the recording's, and is the pattern's frame of its number exactly;
+  - a recording of 60 s started beside it ends whole with it;
+  - the application shows it, keeps a photo, leaves the size alone, and has the camera to itself once it is free;
+  - beside another recording, `pixwin`'s window in `wm` shows the pattern;
+  - both recordings keep their rate.
+- **Still to do for step 3:** a real camera with these two programs on a board, MOB's. DRV's run of 2026-12-30 on the A733 had two readers of a real camera, both its test program.
 
 ## Related
 
