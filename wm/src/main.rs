@@ -1284,6 +1284,7 @@ fn main(info: &'static BootInfo) {
     // Touch mode from the screen's own panel, unturned (100005-APP-0197): BootInfo's even on a turned desk.
     manager.wm.native = (info.width, info.height);
     manager.wm.touch = touch_line(&backdrop.config, manager.wm.native);
+    manager.wm.sync_keyboard();
     // Whether the status line said that the shortcuts last for this session only (100005-APP-0203).
     let mut pins_warned = false;
     // The Run window's lines from the last wm (000-APP-0154).

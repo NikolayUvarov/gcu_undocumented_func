@@ -93,6 +93,8 @@ pub struct Desk {
     /// The rows at the foot of the first screen left to the on-screen keyboard (100005-APP-0197), its status line
     /// included; 0 while it is hidden.
     pub kept: usize,
+    /// The rows there that touch mode's icons take, the status line included (100005-APP-0401); 0 without them.
+    pub foot: usize,
     // The frames the keyboard changed: the window, its frame before, and the one the keyboard gave it.
     kept_from: Vec<(u32, Rect, Rect)>,
     /// The pixel window granted a whole screen (100005-APP-0213) and that screen's cells, its safe area's margins
@@ -101,13 +103,15 @@ pub struct Desk {
 }
 
 impl Desk {
-    pub fn new(cols: usize, rows: usize) -> Self { Self { cols, rows, windows: Vec::new(), changed: Vec::new(), background: false, held: None, screens: screens::layout((cols, rows), &[]), kept: 0, kept_from: Vec::new(), whole: None } }
+    pub fn new(cols: usize, rows: usize) -> Self { Self { cols, rows, windows: Vec::new(), changed: Vec::new(), background: false, held: None, screens: screens::layout((cols, rows), &[]), kept: 0, foot: 0, kept_from: Vec::new(), whole: None } }
 
-    /// Where windows go on the first screen: below the top bar, above the status line.
+    /// Where windows go on the first screen: below the top bar, above the status line and touch mode's icons.
     pub fn area(&self) -> Rect { self.screen_area(0) }
     /// Where windows go on screen `s` (177-APP-0094): the first's area, or another screen whole; the first's above the
     /// on-screen keyboard while it shows.
-    pub fn screen_area(&self, s: usize) -> Rect { area_above(&self.screens, s, self.kept) }
+    pub fn screen_area(&self, s: usize) -> Rect { area_above(&self.screens, s, self.kept.max(self.foot)) }
+    /// The first screen between its bars, or between the top one and the on-screen keyboard: where touch mode's icons and shortcuts go.
+    pub fn between(&self) -> Rect { area_above(&self.screens, 0, self.kept) }
     /// The screen a frame is on: the one under its middle, or the nearest.
     pub fn screen_of(&self, r: Rect) -> usize { self.screens.screen_of(r.x + r.w / 2, r.y + r.h / 2) }
     /// The area of the screen window `id` is on.
@@ -127,7 +131,7 @@ impl Desk {
             let s = old.screen_of(r.x + r.w / 2, r.y + r.h / 2);
             let to = if s < self.screens.screens.len() { s } else { 0 };
             let (from, dest) = (old.screens[s], self.screens.screens[to]);
-            let rect = if r == area_above(&old, s, self.kept) { self.screen_area(to) } else {
+            let rect = if r == area_above(&old, s, self.kept.max(self.foot)) { self.screen_area(to) } else {
                 let along = |at: usize, start: usize, len: usize, to_start: usize, to_len: usize| to_start + at.saturating_sub(start) * to_len / len.max(1);
                 Rect::new(along(r.x, from.x, from.w, dest.x, dest.w), along(r.y, from.y, from.h, dest.y, dest.h), (r.w * dest.w / from.w.max(1)).max(MIN.0), (r.h * dest.h / from.h.max(1)).max(MIN.1))
             };
@@ -162,6 +166,20 @@ impl Desk {
         if let Some(id) = self.full_screen().filter(|&id| self.get(id).is_some_and(|w| self.screen_of(w.rect) == 0)) {
             if !self.changed.contains(&id) { self.changed.push(id); }
         }
+    }
+
+    /// Touch mode's icons take `rows` at the first screen's foot from now on (100005-APP-0401): a window that fills the
+    /// area fills what is left of it, or all of it again; one with a frame of its own stays.
+    pub fn stand(&mut self, rows: usize) {
+        if rows == self.foot { return; }
+        let old = self.area();
+        self.foot = rows;
+        let new = self.area();
+        for w in self.windows.iter_mut().filter(|w| w.rect == old && old != new) {
+            w.rect = new;
+            if !self.changed.contains(&w.id) { self.changed.push(w.id); }
+        }
+        for frames in &mut self.kept_from { if frames.1 == old { frames.1 = new; } }
     }
     pub fn index(&self, id: u32) -> Option<usize> { self.windows.iter().position(|w| w.id == id) }
     pub fn get(&self, id: u32) -> Option<&Win> { self.windows.iter().find(|w| w.id == id) }
@@ -1016,13 +1034,21 @@ impl Wm {
 
     /// The launcher's icon on the desk, in touch mode while the first screen shows its bars and the on-screen keyboard
     /// is hidden (open, it leaves the line being edited clear).
-    pub fn icon(&self) -> Option<Rect> { (self.touch && !self.full_first() && !self.keyboard.open).then(|| launcher::icon(self.desk.area(), self.cell())) }
+    pub fn icon(&self) -> Option<Rect> { (self.touch && !self.full_first() && !self.keyboard.open).then(|| launcher::icon(self.desk.between(), self.cell())) }
+
+    // The rows at the first screen's foot that touch mode's icons and the status line take (100005-APP-0401), so that no window's last
+    // lines are under them; none on a screen so low that they are over a third of what is between the bars.
+    fn foot(&self) -> usize {
+        let all = screens::area(&self.desk.screens, 0);
+        let rows = launcher::target(self.cell()).1;
+        if self.touch && 3 * rows <= all.h { rows + 1 } else { 0 }
+    }
 
     /// The on-screen keyboard's keys on the first screen, while it shows (100005-APP-0197).
     pub fn keyboard_panel(&self) -> Option<Rect> { (self.touch && self.keyboard.open && !self.whole_first()).then(|| keyboard::panel(self.first(), self.cell())) }
 
     /// The keyboard's icon right of the launcher's, while the keyboard is hidden.
-    pub fn keyboard_icon(&self) -> Option<Rect> { self.icon().map(|launcher| keyboard::icon(self.desk.area(), launcher)) }
+    pub fn keyboard_icon(&self) -> Option<Rect> { self.icon().map(|launcher| keyboard::icon(self.desk.between(), launcher)) }
 
     /// The on-screen keyboard shown, by its icon or by a field that asks for text (`asked`): no window loses the focus
     /// or its text, the windows of the first screen keep above it.
@@ -1059,6 +1085,7 @@ impl Wm {
             (self.keyboard.open, self.keyboard_asked) = (false, false);
             self.keyboard.cancel();
         }
+        self.desk.stand(self.foot());
         let rows = self.keyboard_panel().map_or(0, |p| self.first().bottom().saturating_sub(p.y));
         if rows == self.desk.kept { return; }
         self.desk.keep(rows);
@@ -1103,7 +1130,7 @@ impl Wm {
     /// The shortcuts' tiles on the desk (100005-APP-0203), the first `n` of them where only `n` fit.
     pub fn tiles(&self) -> Vec<Rect> {
         let labels: Vec<&str> = self.background.shortcuts.iter().map(|s| s.label.as_str()).collect();
-        shortcuts::tiles(self.desk.area(), self.cell(), &labels)
+        shortcuts::tiles(self.desk.between(), self.cell(), &labels)
     }
 
     /// The shortcut at cell (x, y) of the desk, where nothing covers it.
