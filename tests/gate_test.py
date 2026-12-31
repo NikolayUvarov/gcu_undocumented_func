@@ -64,7 +64,7 @@ def place(base):
 def run(command, base, fail):
     stubs = base / "bin"
     (stubs / "count").write_text("0")
-    env = {**os.environ, "PATH": f"{stubs}:{os.environ['PATH']}", "STUB_DIR": str(stubs), "STUB_FAIL": str(fail), "MIND_TEST_OUT": str(base / "out"), "MIND_HOST_JOBS": "1"}  # one compile at a time, so the stand-ins count in order
+    env = {**os.environ, "PATH": f"{stubs}:{os.environ['PATH']}", "STUB_DIR": str(stubs), "STUB_FAIL": str(fail), "MIND_TEST_OUT": str(base / "out"), "MIND_HOST_JOBS": "1", "MIND_HOST_RUNS": "1"}  # one compile at a time, so the stand-ins count in order
     result = subprocess.run(["bash", "-e", "-c", command], cwd=ROOT, env=env, capture_output=True, text=True)
     return result.returncode, int((stubs / "count").read_text())
 
