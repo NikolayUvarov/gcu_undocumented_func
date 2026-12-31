@@ -1,10 +1,10 @@
-# 178-DRV-0155 — the A733's NPU job builder: Mesa's NN v8 encoding for a 1x1 convolution
+# 178-DRV-0155 — the A733's NPU job builder: Mesa's NN v8 encoding for a 1x1 convolution — done
 
-**Type:** driver (the service's job generation) · **Owner:** `DRV` (the A733's Claude session) · **Priority:** P1 · **Status:** in work (2026-12-30) · **Blocked by:** — for the host part; [178-DRV-0154](178-DRV-0154-the-a733s-npu-service.md) for the board · **Main task:** [178](178-models-on-every-accelerator.md) step 6 · **Roadmap:** A, G, H · **Constitution:** MC-5.1, MC-12.1, MC-12.2, MC-12.3
+**Type:** driver (the service's job generation) · **Owner:** `DRV` (the A733's Claude session) · **Priority:** P1 · **Status:** done (2026-12-31) · **Blocked by:** — for the host part; [178-DRV-0154](178-DRV-0154-the-a733s-npu-service.done) for the board · **Main task:** [178](../issues/178-models-on-every-accelerator.md) step 6 · **Roadmap:** A, G, H · **Constitution:** MC-5.1, MC-12.1, MC-12.2, MC-12.3
 
 ## Problem
 
-The vendor's NBG 0x00020000 has no loader MIND may carry ([178-MOB-0024](178-MOB-0024-a733-npu-native-path.md#path-decision-2026-12-16)), so the service builds its own jobs.
+The vendor's NBG 0x00020000 has no loader MIND may carry ([178-MOB-0024](../issues/178-MOB-0024-a733-npu-native-path.md#path-decision-2026-12-16)), so the service builds its own jobs.
 
 Mesa's etnaviv ML code is MIT-licensed and gives the NN v8 descriptor (`etnaviv_ml_nn.c`) and the coefficient encoding (`etnaviv_ml_nn_v8.c`). It is pinned at Mesa main `5ebfd870b9c3fd5b1abe573ad9e7e99df1d08346`.
 
@@ -20,7 +20,7 @@ Mesa's etnaviv ML code is MIT-licensed and gives the NN v8 descriptor (`etnaviv_
    - the encoded descriptor and coefficient bytes equal Mesa's for the same inputs, computed with Mesa's code on the host and stored as vectors;
    - an integer reference of the quantized convolution;
    - refusals for shapes, types and sizes out of range.
-4. **The first job's predeclared check** ([178-MOB-0024](178-MOB-0024-a733-npu-native-path.md)):
+4. **The first job's predeclared check** ([178-MOB-0024](../issues/178-MOB-0024-a733-npu-native-path.md)):
    - the affine transform of 1024 points as a 3x32x32 planar tensor;
    - the tolerance derived before the run (178-MOB-0024): within one output step (0.0235) of the exact integer simulation, and within 0.039 of float64, where the simulated 8-bit error is 0.0147;
    - a float64 reference, all outputs finite;
@@ -30,13 +30,13 @@ Mesa's etnaviv ML code is MIT-licensed and gives the NN v8 descriptor (`etnaviv_
 
 ## Acceptance criteria
 
-- [ ] The host tests above pass. The aarch64 build passes.
+- [x] The host tests above pass. The aarch64 build passes (33efb6f98).
 - [x] On the board (MC-12.1), through 178-DRV-0154: the first job's outputs are within the predeclared tolerance, timed against the CPU on the same input. A CPU fallback cannot pass it. Met on 2026-12-16 by the fifth run, for that board, configuration and job only. The job ran with the descriptor the builder now writes (y strides 1024): 0.00000 against the simulation, 0.01601 against float64, 1020 µs on the NPU against 1986 µs on the CPU (soft float). The outputs are bytes the NPU wrote over the 0xff sentinel; the service has no CPU path.
 - [x] Unknowns are recorded as found: the NN descriptor on this core, and the absence of TP ([hwdocs/vip9000nanodi.md](../hwdocs/vip9000nanodi.md)). Pooling stays unsettled there.
 
 ## Related
 
-[178-DRV-0139](178-DRV-0139-the-a733s-viplite-npu-behind-178s-interface.md), [178-DRV-0154](178-DRV-0154-the-a733s-npu-service.md), [178-MOB-0024](178-MOB-0024-a733-npu-native-path.md).
+[178-DRV-0139](../issues/178-DRV-0139-the-a733s-viplite-npu-behind-178s-interface.md), [178-DRV-0154](178-DRV-0154-the-a733s-npu-service.done), [178-MOB-0024](../issues/178-MOB-0024-a733-npu-native-path.md).
 
 ## Progress, 2026-12-16: the builder, byte for byte against Mesa on the host
 
@@ -70,13 +70,13 @@ The FP16 criterion (≤ 0.01) remains open.
 
 ## On the board, 2026-12-16: the job ran; its outputs fail the 8-bit bounds
 
-See [178-DRV-0154](178-DRV-0154-the-a733s-npu-service.md#on-the-board-2026-12-16-the-first-job-ran-natively-its-outputs-fail-the-8-bit-bounds) for the configuration and the log.
+See [178-DRV-0154](178-DRV-0154-the-a733s-npu-service.done#on-the-board-2026-12-16-the-first-job-ran-natively-its-outputs-fail-the-8-bit-bounds) for the configuration and the log.
 
 The NPU took this builder's descriptor and coefficients and reached the job's event in at most 2.4 ms. Its outputs do not match the integer simulation: the largest error, 5.99, is 255 steps, and channel 0 is off by up to 10 steps. Which part of the encoding this core reads differently is not yet known. The host golden tests still hold; they compare with Mesa, not with this hardware.
 
 ## The y strides, 2026-12-16: whole planes on this core
 
-The fourth and fifth board runs ([178-DRV-0154](178-DRV-0154-the-a733s-npu-service.md#fifth-boot-2026-12-16-1332-utc-with-whole-planes-in-the-y-strides-the-affine-job-meets-its-bounds)) showed this core reading the descriptor's `in_image_y_stride` and `out_image_y_stride` differently from Mesa.
+The fourth and fifth board runs ([178-DRV-0154](178-DRV-0154-the-a733s-npu-service.done#fifth-boot-2026-12-16-1332-utc-with-whole-planes-in-the-y-strides-the-affine-job-meets-its-bounds)) showed this core reading the descriptor's `in_image_y_stride` and `out_image_y_stride` differently from Mesa.
 
 - **What the core does with them:** it takes them as the distance between channels in bytes. Mesa writes rows per plane.
 - **Why the earlier runs failed:** with Mesa's 32 for a 32×32 image, each channel started one row after the one before.
@@ -123,7 +123,7 @@ The fourth and fifth board runs ([178-DRV-0154](178-DRV-0154-the-a733s-npu-servi
 - The vectors are in `tests/data/a733_npu_mesa_golden.txt`, produced by `tools/npu_mesa_golden` from Mesa 5ebfd870, fetched and hash-checked. Nothing of Mesa is kept.
 - A further test checks that the reshuffled input times the lowered weights equals the direct strided convolution.
 
-**On the board:** the sixth boot ran seven shapes within one step of the CPU's integer simulation ([178-DRV-0154](178-DRV-0154-the-a733s-npu-service.md#sixth-boot-2026-12-16-1400-utc-the-builders-own-job-and-seven-shapes)). That is evidence for that board and configuration only.
+**On the board:** the sixth boot ran seven shapes within one step of the CPU's integer simulation ([178-DRV-0154](178-DRV-0154-the-a733s-npu-service.done#sixth-boot-2026-12-16-1400-utc-the-builders-own-job-and-seven-shapes)). That is evidence for that board and configuration only.
 
 **Not covered:**
 
@@ -151,7 +151,7 @@ The fourth and fifth board runs ([178-DRV-0154](178-DRV-0154-the-a733s-npu-servi
   - per-channel 3×3 "same" 3→8.
 - `tests/a733_npu_job_host.rs` passes 10/10.
 
-**On the board:** the seventh run ([178-DRV-0154](178-DRV-0154-the-a733s-npu-service.md#seventh-boot-2026-12-16-1434-utc-rounding-found-depthwise-and-per-channel-jobs-the-int16-and-pooling-probes-the-client)) gave exact outputs under rounding to even, for that board and configuration only.
+**On the board:** the seventh run ([178-DRV-0154](178-DRV-0154-the-a733s-npu-service.done#seventh-boot-2026-12-16-1434-utc-rounding-found-depthwise-and-per-channel-jobs-the-int16-and-pooling-probes-the-client)) gave exact outputs under rounding to even, for that board and configuration only.
 
 **Still not built:**
 
@@ -186,4 +186,10 @@ Until now every job had at most 48×48 points and 16 channels. A layer of a netw
 - The CPU's figures in the log (345–2997 ms) are the check's own scalar simulation, built to be plain. They are no measure of what the CPU could do with such a layer.
 - This is evidence for that board, build and those jobs (MC-12.1). It is no measurement of a model: no network ran.
 
-**Left:** pooling (Mesa has its first-pixel form only); a client's way to layers of this size, since `idl/npu.wit` 1.0 carries tensors of at most 8 KiB in messages: [178-DRV-0172](178-DRV-0172-npu-wit-tensors-in-lent-memory.md).
+**Left:** pooling (Mesa has its first-pixel form only); a client's way to layers of this size, since `idl/npu.wit` 1.0 carries tensors of at most 8 KiB in messages: [178-DRV-0172](178-DRV-0172-npu-wit-tensors-in-lent-memory.done).
+
+## Resolution
+
+The builder writes convolutions, depthwise and fully connected layers and additions for this core, byte for byte as Mesa does where Mesa has the case, and the layers of real size ran exactly on the board (2026-12-30, above).
+
+The full run at 33efb6f98 is in [178-DRV-0154](178-DRV-0154-the-a733s-npu-service.done)'s Resolution. Pooling on this core stays unsettled ([hwdocs/vip9000nanodi.md](../hwdocs/vip9000nanodi.md)).

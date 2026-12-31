@@ -26,7 +26,7 @@ DRV asked on 2026-12-30 (`KRN/2026-12-30T1606Z-DRV-npu-wit-1-1-tensors-in-lent-m
 
 ## Related
 
-[178](178-models-on-every-accelerator.md), [178-KRN-0341](178-KRN-0341-a733s-npu-memory-interrupt-and-dma.md), [178-DRV-0154](178-DRV-0154-the-a733s-npu-service.md), [178-DRV-0155](178-DRV-0155-the-a733s-npu-job-builder.md).
+[178](178-models-on-every-accelerator.md), [178-KRN-0341](178-KRN-0341-a733s-npu-memory-interrupt-and-dma.md), [178-DRV-0154](../issues-done/178-DRV-0154-the-a733s-npu-service.done), [178-DRV-0155](../issues-done/178-DRV-0155-the-a733s-npu-job-builder.done).
 
 ## Progress
 

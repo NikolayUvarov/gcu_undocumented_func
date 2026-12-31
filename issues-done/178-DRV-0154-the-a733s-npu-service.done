@@ -1,10 +1,10 @@
-# 178-DRV-0154 — the A733's NPU service: front end, page-descriptor MMU, one job, timeout and reset
+# 178-DRV-0154 — the A733's NPU service: front end, page-descriptor MMU, one job, timeout and reset — done
 
-**Type:** driver (a new ring-3 service) · **Owner:** `DRV` (the A733's Claude session) · **Priority:** P1 · **Status:** in progress (2026-12-30: every criterion met on the branch, the NPU behind its own page tables shown on the board; the whole aarch64 build and the suites are left) · **Blocked by:** — · **Main task:** [178](178-models-on-every-accelerator.md) step 6 · **Roadmap:** A, G, H · **Constitution:** MC-1.5, MC-5.1, MC-6.1, MC-12.1, MC-12.3
+**Type:** driver (a new ring-3 service) · **Owner:** `DRV` (the A733's Claude session) · **Priority:** P1 · **Status:** done (2026-12-31) · **Blocked by:** — · **Main task:** [178](../issues/178-models-on-every-accelerator.md) step 6 · **Roadmap:** A, G, H · **Constitution:** MC-1.5, MC-5.1, MC-6.1, MC-12.1, MC-12.3
 
 ## Problem
 
-[178-DRV-0139](178-DRV-0139-the-a733s-viplite-npu-behind-178s-interface.md)'s boundary needs a device service for the A733's VIP9000NANODI: model 0x9000, revision 0x9202, customer 0x1000003b, at 0x03600000 on SPI 65. No open driver has run this core. [178-MOB-0024](178-MOB-0024-a733-npu-native-path.md#path-decision-2026-12-16) chose VeriSilicon's vipcore v2 kernel sources as the reference, under their MIT licence. That is linux-orangepi `3de7a14a`, `bsp/drivers/npu/aw_nna_vip/vip2`, where 65 of 67 files are dual MIT/GPL.
+[178-DRV-0139](../issues/178-DRV-0139-the-a733s-viplite-npu-behind-178s-interface.md)'s boundary needs a device service for the A733's VIP9000NANODI: model 0x9000, revision 0x9202, customer 0x1000003b, at 0x03600000 on SPI 65. No open driver has run this core. [178-MOB-0024](../issues/178-MOB-0024-a733-npu-native-path.md#path-decision-2026-12-16) chose VeriSilicon's vipcore v2 kernel sources as the reference, under their MIT licence. That is linux-orangepi `3de7a14a`, `bsp/drivers/npu/aw_nna_vip/vip2`, where 65 of 67 files are dual MIT/GPL.
 
 ## Plan
 
@@ -22,13 +22,13 @@
 
 ## Acceptance criteria
 
-- [ ] The model tests above pass (2026-12-30: all of plan item 4's, the MMU tables among them). The aarch64 build passes (`a733_npu` and `init` so far).
+- [x] The model tests above pass (2026-12-30: all of plan item 4's, the MMU tables among them). The aarch64 build passes (33efb6f98, the Resolution).
 - [x] On the board (MC-12.1): a job completes by interrupt, a forced timeout resets the core, and the next job completes. No late result is accepted (the board's runs of 2026-12-30, below; a late event is refused in the model test, and none came on the board).
-- [ ] Nothing is claimed for another board or configuration.
+- [x] Nothing is claimed for another board or configuration.
 
 ## Related
 
-[178-DRV-0139](178-DRV-0139-the-a733s-viplite-npu-behind-178s-interface.md), [178-DRV-0155](178-DRV-0155-the-a733s-npu-job-builder.md), [178-MOB-0024](178-MOB-0024-a733-npu-native-path.md), [178-KRN-0341](178-KRN-0341-a733s-npu-memory-interrupt-and-dma.md).
+[178-DRV-0139](../issues/178-DRV-0139-the-a733s-viplite-npu-behind-178s-interface.md), [178-DRV-0155](178-DRV-0155-the-a733s-npu-job-builder.done), [178-MOB-0024](../issues/178-MOB-0024-a733-npu-native-path.md), [178-KRN-0341](../issues/178-KRN-0341-a733s-npu-memory-interrupt-and-dma.md).
 
 ## Progress, 2026-12-16: the front end on a register model
 
@@ -869,7 +869,7 @@ The bounds were 0.0235 and 0.039, declared in 178-MOB-0024 before any run. The o
 
 ## On the board, 2026-12-30: `main`'s service, its jobs by interrupt and its restarts
 
-The service as it is in `main` since 13f6ae31f, on two images of the day (U: `main` 87ea347ca with the bench's lines; V: the same with 178-KRN-0341's restart). Their rings' hashes and the restarts are in [178-KRN-0341](178-KRN-0341-a733s-npu-memory-interrupt-and-dma.md).
+The service as it is in `main` since 13f6ae31f, on two images of the day (U: `main` 87ea347ca with the bench's lines; V: the same with 178-KRN-0341's restart). Their rings' hashes and the restarts are in [178-KRN-0341](../issues/178-KRN-0341-a733s-npu-memory-interrupt-and-dma.md).
 
 - **Five whole checks** (one on U, four on V: the first start, two after restarts and one after a kill), each `FIRST JOB PASS, SHAPES 13/13, TIMEOUT RESET true, AFTER THE RESET true`, all 13 shapes exact, no job writing outside its output.
 - **By interrupt:** submit to event with the line, 20 jobs each: least 20–21 µs, median 21–46 µs, most 43–145 µs. Polled at 1 ms: median 1015–1054 µs.
@@ -912,3 +912,15 @@ Plan item 4's last case, and more than a model: the service now runs every job w
 **Again with the tables on multiples of 16 KiB** (image AD, bench 58dd9aabb = this branch at 9693721f2, 178-DRV-0155's layers of real size and bench-only lines; 15:52–15:55 UTC; rings `518ed5b9…` and `3ba93710…`): the same four whole checks, each `TEST COMPLETE` as above, `CONFINED 3/3` among them. The jobs aimed at the tables went to 0xef315000 (status 2), the one over a page only read to 0xef303000 (status 3), each stopped in 310–323 µs. In one check the first job took 223 µs, in the others 41–55 µs. The pool was at 0xef300000 again, so the run says nothing about a pool in the upper half of a section. Restored at 15:56 UTC as before.
 
 **What it does not give.** `a733_npu` holds the core's registers and writes the tables, so it could turn the MMU off or give the core any page: the service stays in the TCB for memory. The tables bound what the core does with a job that is wrong, not what the service may do. Nothing is claimed for another board, or for an attack through the NPU.
+
+## Resolution
+
+The service is in `main` since 2026-12-24. What this branch adds is the NPU behind page tables of its own, which reach the job's part of the pool alone: every job stayed exact on the board, and three jobs aimed past their pages were stopped (2026-12-30, above).
+
+**The full run of 2026-12-30 and 31, LEG9 (WSL2), at 33efb6f98,** which holds 178-DRV-0154, 0155, 0172 and 0173, 178-KRN-0470 and 178-KRN-0341:
+- the x86 and the aarch64 build;
+- x86 suites `boot`, `normal`, `services`, `isolation`, `nnd`;
+- aarch64's boot smoke and suites `normal`, `smp`, `nnd`;
+- every host test (377 results in the files, 113 in the crates) with no failure; the tests that need the Ryzen's VBIOS image, which is not in the repository, skipped themselves.
+
+The suites have no NPU: QEMU shows only that nothing else changed. What is said of the NPU holds for the Orange Pi 4 Pro and the runs named here (MC-12.1). What was learned of the core is in [hwdocs/vip9000nanodi.md](../hwdocs/vip9000nanodi.md).
