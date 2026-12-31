@@ -19184,6 +19184,78 @@ def update_recovery_suite(args):
           "acts, applied once (351-UPD-0030); the file system is consistent", flush=True)
 
 
+def small_store(args, temp, volume, newer, server, kept, certificates, size, cpu):
+    """351-UPD-0072 and 351-UPD-0061: a store with room for one release of SIZE bytes and not for two. It keeps release 5;
+    release 8, every file of it another, put into slot B and confirmed there with the machine off, finds no room beside it:
+    nothing of it is written, the updater says so and keeps 5, the last known good. Before the fetch of release 9 writes over
+    slot A, 8 takes 5's place, so that the store holds the release to go back to; 9 itself finds no room."""
+    arch = args.arch
+    commit, toolchain, locks = sign_manifest.build_inputs()
+    eighth, ninth = temp / "release8", temp / "release9"
+    shutil.copytree(newer, eighth)
+    for path in [*eighth.glob("*.elf"), eighth / BOOT_EFI]:  # bytes past what is loaded: another file, loaded the same
+        with open(path, "ab") as out:
+            out.write(b"release 8 of the small store\0")
+    sign_manifest.sign_volume(eighth, inputs=("release-8-of-the-small-store", toolchain, locks), version=8)
+    release_tool.publish(release_tool.stage(8, temp / "staged8", {arch: eighth}), server)
+    channel8 = (server / "channels/stable").read_bytes()
+    layout = temp / "small"
+    boot_slots.layout(volume, layout, both=True, floor=1)
+    # Slot B as an update to release 8 left it, with the channel the server had then.
+    for name in boot_slots.boot_set(eighth) + boot_slots.applications(eighth):
+        shutil.copyfile(eighth / name, layout / "MIND/B" / name)
+    for path, name in boot_slots.loaders(eighth):
+        shutil.copyfile(eighth / path, layout / "MIND/B" / name)
+    for slot, channel in (("A", kept), ("B", channel8)):
+        (layout / f"MIND/{slot}/CHANNEL").write_bytes(channel)
+        (layout / f"MIND/{slot}/KEYS").write_bytes((server / "keys/current").read_bytes())
+    shutil.copytree(eighth, ninth)
+    with open(ninth / "uptime.elf", "ab") as elf:
+        elf.write(b"release 9 of the small store\0")
+    sign_manifest.sign_volume(ninth, inputs=("release-9-of-the-small-store", toolchain, locks), version=9)
+    release_tool.publish(release_tool.stage(9, temp / "staged9", {arch: ninth}), server)
+    https = serve_httpd.serve(server, certificates / "server.pem", certificates / "server.key")
+    port = https.server_address[1]
+    (layout / "netpolicy.txt").write_text(f"# the updater may reach the release server\nupdater 10.0.2.2 tcp {port} 3600 {64 << 20}\n")
+    (layout / "update.txt").write_text(f"source https://10.0.2.2:{port}\npin {_spki_pin(certificates / 'server.pem')}\nchannel stable\nautomatic none\n")
+    image = boot_slots.Image.create(temp / "small.img", layout)
+    # An owner's pins retain three quarters of the medium at most (MC-4.11): one tree is within them, two are not.
+    store = temp / "small-store.img"
+    with store.open("wb") as f:
+        f.truncate(((size * 8 // 5) >> 20) + 1 << 20)
+    extra = [*cpu, "-nic", "none", "-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0", "-drive", f"format=raw,file={store},if=none,id=store", "-device", "virtio-blk-pci,drive=store"]
+    try:
+        for step in ("5", "8"):
+            if step == "8":
+                boot_slots.write_next(image, slot="B", fallback="A", confirmed=True)
+            vm = VM(args, str(image.path), raw=True, snapshot=False, rtc="utc", ahci=arch == "x86_64", extra=extra)
+            try:
+                log = updater_log(vm, "[UPDATER] STORE KEEPS VERSIONS 5\n", 900, count=1)
+                if step == "5":
+                    require(log, "[UPDATER] STORE: VERSION 5 KEPT AS PIN")
+                    continue
+                for line in ("[UPDATER] SLOT B, VERSION 8", "[UPDATER] STORE: VERSION 8 NOT KEPT: THE STORE'S DISK IS SMALLER THAN IT AND WHAT IS KEPT",
+                             "[UPDATER] STORE: NO ROOM FOR A SECOND RELEASE: VERSION 8 TAKES THE OLDER ONE'S PLACE BEFORE THE NEXT FETCH"):
+                    require(log, line)
+                time.sleep(65)  # the store's first minute
+                require(vm.command("update fetch", raw=True, timeout=1500), "UPDATE: VERSION 9 STAGED IN THE OTHER SLOT")
+                log = updater_log(vm, "[UPDATER] STORE KEEPS VERSIONS 8\n", 60)
+                order = [log.index(line) for line in ("[UPDATER] STORE: VERSION 5 LET GO (PIN", "[UPDATER] STORE: VERSION 8 KEPT AS PIN", "[UPDATER] FETCH: VERSION 9 INTO SLOT A",
+                                                      "[UPDATER] FETCH: VERSION 9 STAGED", "[UPDATER] STORE: VERSION 9 NOT KEPT: STORE FULL")]
+                assert order == sorted(order), log[-4000:]
+                root = re.search(r"STORE: VERSION 8 KEPT AS PIN \d+, ROOT (\S+):", log)[1]
+                require(vm.command(f"blocks check {root} tree", raw=True, timeout=600), f"CHECKED TREE {root}: ")
+                assert "PANIC" not in vm.log, vm.log[-2000:]
+            finally:
+                vm.close()
+                (Path(tempfile.gettempdir()) / f"mind-core-updatestore-small-{step}-{args.cpus}cpu.log").write_text(vm.log)
+    finally:
+        https.shutdown()
+    boot_slots_check.fsck(image)
+    print("PASS: updatestore: in a store with room for one release, release 8 found none beside 5 and said so; before release 9 was "
+          "fetched over slot A, 8 took 5's place, whole (351-UPD-0061, 351-UPD-0072)", flush=True)
+
+
 def update_store_suite(args):
     """351-UPD-0033 (MC-9.3): the updater keeps its releases in the block store. A raw image with release 5 in slot A,
     confirmed, a blank disk for the store, and update.txt naming the test release server, which offers release 6 (one
@@ -19400,6 +19472,7 @@ def update_store_suite(args):
             assert hashlib.sha256(image.read(f"MIND/A/{boot_slots.LOADERS.get(name, name)}")).hexdigest() == digest, name
     assert image.read("MIND/A/MANIFEST") == manifest5 and image.read("MIND/A/CHANNEL") == kept
     boot_slots_check.fsck(image)
+    small_store(args, temp, volume, newer, server, kept, certificates, larger, cpu)
     shutil.rmtree(temp, ignore_errors=True)
     print(f"PASS: updatestore: release 5 kept in the block store at the updater's start ({files5} files, {put5} bytes), "
           f"release 6 kept once staged with {taken6} of its {files6} files taken from release 5's tree; applied and "
