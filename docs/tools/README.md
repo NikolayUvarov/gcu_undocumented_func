@@ -1027,7 +1027,7 @@ The design is [docs/nn/runtime.md](../nn/runtime.md) 1.0; the interface is `idl/
 - **Limits:**
   - a file of up to 48 MB, held whole; a picture of up to 16 384 pixels a side and 134 megapixels;
   - of a zoomed picture at most 24 megapixels are held (96 MB): a larger one is shrunk to so many, and its full size is stretched from them;
-  - a frame of a video of up to 24 MB; of an AVI larger than 1 GB written in several parts (OpenDML) only the first part is played;
+  - a frame of a video of up to 24 MB; an AVI of up to 4 GB, those of over a gigabyte in several parts (OpenDML, 267-APP-0404) too;
   - a frame's decoding and shrinking to the screen, measured on the host on one core of a 2.1 GHz Xeon (267-APP-0284): 3 ms at 640 × 480, 9 to 13 ms at 1280 × 720, 28 ms at 1920 × 1080. So 1080p at 30 frames a second is about what such a core does; on a slower one frames of it are passed over;
   - 20 000 files, 8 directories deep; 4000 turns or 512 KB of them, those given first go first;
   - of a moving GIF or WebP of more than 8.4 megapixels only the first picture; to go back by one, all before it are drawn again; no compressed BMP: it is named as not readable;
