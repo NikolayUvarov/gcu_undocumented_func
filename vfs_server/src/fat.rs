@@ -232,6 +232,8 @@ impl<S: Sectors> Volume<S> {
     pub fn writable(&self) -> bool { self.disk.writable() && !self.held }
     /// Whether a check at the mount found damage and refused every write since.
     pub fn held(&self) -> bool { self.held }
+    /// Everything written as `flush` does, then no more changes taken, whether that worked or not (100005-KRN-0459).
+    pub fn settle(&mut self) -> Result<()> { let done = self.flush(); self.held = true; done }
     /// Whether a change waits for the next flush.
     pub fn changed(&self) -> bool { self.changed }
     pub fn label(&self) -> String { String::from_utf8_lossy(&self.label).trim_end().into() }
@@ -374,6 +376,10 @@ impl<S: Sectors> Volume<S> {
     /// system log's saves, 211-KRN-0223): one flush, and a later change needs no new mark; `flush` marks it clean.
     pub fn flush_open(&mut self) -> Result<()> { if self.disk.flush() { Ok(()) } else { Err(Error::Io) } }
 
+    // What was changed so far reaches the medium before what is changed next (000-KRN-0456). The cache writes in LBA
+    // order, the FAT first, so a power loss could otherwise leave an entry or a link that names free clusters.
+    fn barrier(&mut self) -> Result<()> { self.flush_open() }
+
     /// Free clusters (counted once, then kept up to date).
     pub fn free_clusters(&mut self) -> Result<u32> {
         if let Some(free) = self.free { return Ok(free); }
@@ -389,7 +395,7 @@ impl<S: Sectors> Volume<S> {
     fn allocate(&mut self, previous: u32, zero: bool) -> Result<u32> {
         let cluster = self.free_run(1)?[0];
         if zero { for s in 0..self.spc { let lba = self.sector_of(cluster) + s; self.write_sector(lba, &[0; SECTOR])?; } }
-        self.link_chain(previous, &[cluster])?;
+        self.link_chain(previous, &[cluster], zero)?;
         Ok(cluster)
     }
 
@@ -406,9 +412,10 @@ impl<S: Sectors> Volume<S> {
         Ok(found)
     }
 
-    // Free `clusters` made one chain after `previous` (0: none): the end marked first, `previous` linked last. On an
-    // error the clusters are freed again and `previous` keeps its end.
-    fn link_chain(&mut self, previous: u32, clusters: &[u32]) -> Result<()> {
+    // Free `clusters` made one chain after `previous` (0: none): the end marked first, `previous` linked last, past a
+    // barrier when `settle` or when their marks lie in another FAT sector. On an error the clusters are freed again and
+    // `previous` keeps its end.
+    fn link_chain(&mut self, previous: u32, clusters: &[u32], settle: bool) -> Result<()> {
         let eoc = self.eoc();
         let mut marked = 0;
         let mut result = Ok(());
@@ -417,6 +424,8 @@ impl<S: Sectors> Volume<S> {
             if let Err(error) = self.set_fat(clusters[k], next) { result = Err(error); break; }
             marked += 1;
         }
+        let per = (SECTOR * 8) as u32 / self.bits as u32;
+        if result.is_ok() && previous != 0 && (settle || self.bits == 12 || clusters.iter().any(|&c| c / per != previous / per)) { result = self.barrier(); }
         if result.is_ok() && previous != 0 {
             result = self.set_fat(previous, clusters[0]);
             if result.is_err() && self.set_fat(previous, eoc).is_err() { self.free = None; }
@@ -630,7 +639,7 @@ impl<S: Sectors> Volume<S> {
         if length * per < end {
             let fresh = self.free_run(end.div_ceil(per) - length)?;
             let cursor = self.cursor;
-            self.link_chain(last, &fresh)?;
+            self.link_chain(last, &fresh, false)?;
             if length == 0 { node.cluster = fresh[0]; }
             // Appending changed no link before `last`: the cursor holds, and the chain's new end is known.
             (self.cursor, self.tail) = (cursor, Some((node.cluster, length + fresh.len(), fresh[fresh.len() - 1])));
@@ -706,7 +715,8 @@ impl<S: Sectors> Volume<S> {
         self.write_raw(&mut node.clone(), offset, data)
     }
 
-    /// Sets the size of a file: clusters past it are freed, a longer file reads zeros.
+    /// Sets the size of a file: clusters past it are freed once its entry and its chain's new end are on the medium
+    /// (000-KRN-0456); a longer file reads zeros.
     pub fn truncate(&mut self, node: &mut Node, size: u32, stamp: u32) -> Result<()> {
         if node.is_dir() { return Err(Error::IsDirectory); }
         if !self.writable() { return Err(Error::ReadOnly); }
@@ -718,20 +728,23 @@ impl<S: Sectors> Volume<S> {
             if grown.is_err() { match length { Some(length) => self.cut_back(node, before, length), None => *node = before } }
             return grown;
         }
-        else if node.cluster >= 2 {
+        let mut rest = 0;
+        if node.cluster >= 2 {
             let keep = size.div_ceil(self.cluster_bytes());
-            if keep == 0 { let first = node.cluster; self.free_chain(first)?; node.cluster = 0; }
+            if keep == 0 { (rest, node.cluster) = (node.cluster, 0); }
             else {
                 let chain = self.chain(node.cluster)?;
                 if let (Some(&last), Some(&next)) = (chain.get(keep as usize - 1), chain.get(keep as usize)) {
-                    let eoc = self.eoc(); self.set_fat(last, eoc)?; self.free_chain(next)?;
+                    let eoc = self.eoc(); self.set_fat(last, eoc)?; rest = next;
                 }
             }
         }
         node.size = size;
         node.modified = stamp;
         node.attributes |= ATTR_ARCHIVE;
-        self.store(node)
+        self.store(node)?;
+        if rest != 0 { self.barrier()?; self.free_chain(rest)?; }
+        Ok(())
     }
 
     // `count` free consecutive slots in `dir`, growing it when needed (not the fixed root of FAT12/16).
@@ -848,7 +861,9 @@ impl<S: Sectors> Volume<S> {
             let lba = self.sector_of(node.cluster);
             self.write_sector(lba, &data)?;
         }
-        if let Err(error) = self.link(dir, name, &mut node, None) {
+        // A new directory's own sectors before the entry that names them.
+        let settled = if directory { self.barrier() } else { Ok(()) };
+        if let Err(error) = settled.and_then(|_| self.link(dir, name, &mut node, None)) {
             if directory { let _ = self.free_chain(node.cluster); }
             return Err(error);
         }
@@ -861,13 +876,13 @@ impl<S: Sectors> Volume<S> {
         Ok(!any)
     }
 
-    /// Removes a file or an empty directory.
+    /// Removes a file or an empty directory: its entry first, its clusters once that is on the medium (000-KRN-0456).
     pub fn remove(&mut self, dir: &Node, name: &str) -> Result<()> {
         if !self.writable() { return Err(Error::ReadOnly); }
         let entry = self.find(dir, name)?;
         if entry.node.is_dir() && !self.empty(&entry.node)? { return Err(Error::NotEmpty); }
         self.unlink(&entry)?;
-        if entry.node.cluster >= 2 { self.free_chain(entry.node.cluster)?; }
+        if entry.node.cluster >= 2 { self.barrier()?; self.free_chain(entry.node.cluster)?; }
         Ok(())
     }
 
