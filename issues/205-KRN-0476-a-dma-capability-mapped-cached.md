@@ -28,6 +28,7 @@ DRV asked for it on 2026-12-31 for [205-DRV-0186](205-DRV-0186-the-a733s-video-e
 
 - [x] On the host: only a mapping made with the flag is found, only within its bounds, and not after its capability was revoked (`tests/runtime.rs`).
 - [ ] In QEMU on x86 and aarch64: the flag refused for registers, memory, an empty slot and beside other flags; the call refused for the plain mapping, memory of the caller's own, its image, registers, a range that leaves the mapping, no bytes, more than 256 KiB, another direction, and once the mapping is gone.
+  The first run (aarch64, f5df67e8e7, 2026-12-31) had each of these as it should be and failed all the same: `tests/dma_stub` answered none of `usb_host`'s callers, `usb_storage` waited for its claim, `vfs_server` for `usb_storage`, and the machine never reached its prompt. The stub now answers as a host with nothing plugged in.
 - [ ] On the A733: the engine's pictures as `mind::jpegdec`'s through the cached pool, and as the control the same with the drops left out, which must differ. QEMU's processors have no caches, so its suites say nothing of this (MC-12.1).
 - [ ] The time of a picture on the A733 before and after.
 - [ ] The whole suites on both architectures.

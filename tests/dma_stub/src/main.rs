@@ -3,19 +3,36 @@
 //! Test-only driver (QEMU `dma` suite, 205-KRN-0476), run in `usb_host`'s place as it holds registers (SLOT_DEV0) and a
 //! DMA region of more than DMA_SYNC_MAX (SLOT_MEM): which capabilities MEM_MAP_CACHED takes, which ranges and directions
 //! DMA_SYNC takes, and that both mappings of the region hold the same bytes. Each line ends in what it found, as init's log
-//! shows it. Never packaged into the normal OS.
+//! shows it. Its callers are then answered as by a host with no device: usb_storage waits for its claim, and vfs_server for
+//! usb_storage. Never packaged into the normal OS.
 use mind::abi::*;
 use mind::dev::{cap_info, Dma};
+use mind::idl::{usb, wire};
+use mind::ipc::Endpoint;
 use mind::mem::{Mapping, Pages};
-use mind::sys::syscall;
+use mind::sys::{syscall, Error};
 
 const FREE: usize = 60; // a slot nothing is in
+const RECEIVED: usize = 61;
 
 fn map(slot: usize, flags: usize) -> usize { syscall(SYSCALL_MEM_MAP, slot, flags, [0; 4]).result }
 fn sync(address: usize, bytes: usize, direction: usize) -> usize { syscall(SYSCALL_DMA_SYNC, address, bytes, [direction, 0, 0, 0]).result }
 
 mind::entry!(main);
 fn main(_info: &'static BootInfo) {
+    check();
+    mind::println!("[DMA] ENDED");
+    loop {
+        let Ok(request) = Endpoint::SERVICE.recv(RECEIVED) else { continue };
+        match usb::decode(&request, RECEIVED) {
+            Ok((usb::Request::Attach { buffer }, call)) => { let _ = mind::ipc::drop_cap(buffer); let _ = usb::reply_attach(call, Ok(())); }
+            Ok((_, call)) => { let _ = usb::reply_claim(call, Err(Error::NotFound)); }
+            Err(reason) => if request.is_call { let _ = wire::reject(reason); },
+        }
+    }
+}
+
+fn check() {
     let kinds = cap_info(SLOT_DEV0).0 == CAP_KIND_MMIO && cap_info(SLOT_MEM).0 == CAP_KIND_DMA;
     let (Some(own), Ok(registers), Ok(plain)) = (Pages::new(4096), Mapping::new(SLOT_DEV0), Mapping::new(SLOT_MEM)) else { mind::println!("[DMA] NOTHING TO TEST"); return };
     let memory = own.share().unwrap_or(FREE);
@@ -51,6 +68,4 @@ fn main(_info: &'static BootInfo) {
     drop(cached);
     let gone = sync(at, 64, DMA_TO_DEVICE) == ERR_INVALID;
     mind::println!("[DMA] WRITTEN={} READ={} PAST THE END REFUSED={} UNMAPPED REFUSED={}", out, back, past, gone);
-    mind::println!("[DMA] ENDED");
-    loop { let _ = mind::time::sleep(1000); }
 }
