@@ -20,7 +20,25 @@ The facts are from a reading of the vendor's GPL driver (`orangepi-xunlong/linux
 ## Acceptance criteria
 
 - [x] Host tests: the window, its wrap at 4096, a gap given up in time, a late and a repeated frame, a record too long to hold, no free slot, 20000 frames over a lossy air, 300000 with numbers a sender should not give (`aic8800/src/reorder.rs`); the same through the radio, with the association's end (`aic8800/src/radio/tests.rs`); the capabilities byte by byte against the vendor's (`tests/aic8800_proto_host.rs`).
-- [ ] The board over 5 GHz: the width in SM_CONNECT_IND, `netbench` down and up before and after, how many frames waited or were given up; the same network at 2.4 GHz joins as before.
+- [x] The board over 5 GHz: the width in SM_CONNECT_IND, `netbench` down and up before and after, how many frames waited or were given up; the same network at 2.4 GHz joins as before (below).
+
+## The board
+
+Two bench images one after the other in the night to 2027-01-01, the same access point, `netbench` with 8 MiB each way. RI19 holds this change, RI18 is the image before it.
+
+| | RI18, before | RI19, with this change |
+|---|---|---|
+| The width in SM_CONNECT_IND at 5220 MHz | 0, 20 MHz | 2, 80 MHz |
+| 5220 MHz down, KiB/s | 657, 711, 716, 633, 655 | 712, 754, 1044, 758, 747 |
+| 5220 MHz up, KiB/s | 247, 264, 255, 286, 270 | 240, 238, 258, 242, 243 |
+| 2447 MHz down, KiB/s | 164, 166 | 347, 400 |
+| 2447 MHz up, KiB/s | 107, 126 | 107, 131 |
+
+- The access point used what the station announced. At 5220 MHz the last frame of a busy minute came as 802.11ac on 80 MHz with MCS 6. By minute 8 the driver had taken 11253 aggregates (A-MSDUs) apart; in RI18 there was none.
+- 291 frames had waited by then for one before them. None was given up, none came late or twice. Without the window these gaps would have reached TCP as frames out of place.
+- 76 frames waited for the station service at most, and none was dropped.
+- The join at 2447 MHz ended with status 0 and width 0, as before.
+- The speed is far below what the air allows, and an upload gained nothing. The limit is not in this driver's order or width: `netstack` was at its time limit for the card in the minutes of `netbench` (205-NET-0149).
 
 ## Related
 
