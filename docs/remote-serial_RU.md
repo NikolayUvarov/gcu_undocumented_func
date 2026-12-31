@@ -202,7 +202,7 @@
 - **Уже запрошено (2026-11-08, [requests-LNK.md](../issues/requests-LNK.md)):** `link` на консольном UART платы, с:
   - консолью оболочки как каналом 1 ([800-LNK-0019](../issues/800-LNK-0019-the-link-as-the-owners-console.md));
   - первыми строками загрузки, читаемыми до того, как link ответит.
-- **effector485 как движок агента** (запрошено вместе с этой страницей; в `main` через [800-LNK-0039](../issues/800-LNK-0039-effector485-as-the-effector-agents-engine.md), API 1.1: `GET /api/v1/version`, `GET /api/v1/console?agent_id=&from=`, `POST /api/v1/console/input` с `seq`, `daemon --supervised`):
+- **effector485 как движок агента** (запрошено вместе с этой страницей; в `main` через [800-LNK-0039](../issues-done/800-LNK-0039-effector485-as-the-effector-agents-engine.done), API 1.1: `GET /api/v1/version`, `GET /api/v1/console?agent_id=&from=`, `POST /api/v1/console/input` с `seq`, `daemon --supervised`):
   - **Поток консоли для каждой машины** в его API: вывод канала 1 со смещениями байтов от курсора и ввод с порядковыми номерами. Показывать его смогут и агент, и собственная страница effector485.
   - **Байты вне кадров**, строки загрузки, отдаются как текст консоли со смещениями.
   - **Подчинённый режим:**

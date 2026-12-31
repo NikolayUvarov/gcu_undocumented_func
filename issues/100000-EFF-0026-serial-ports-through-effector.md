@@ -38,4 +38,4 @@
 
 ## Related
 
-[docs/remote-serial.md](../docs/remote-serial.md), [800-LNK-0039](800-LNK-0039-effector485-as-the-effector-agents-engine.md), [100000-PRT-0010](100000-PRT-0010-a-16550-uart-in-memory.md), [100000-KRN-0222](100000-KRN-0222-the-kernels-console-as-a-byte-channel.md), [750](750-effector-agent.md).
+[docs/remote-serial.md](../docs/remote-serial.md), [800-LNK-0039](../issues-done/800-LNK-0039-effector485-as-the-effector-agents-engine.done), [100000-PRT-0010](100000-PRT-0010-a-16550-uart-in-memory.md), [100000-KRN-0222](100000-KRN-0222-the-kernels-console-as-a-byte-channel.md), [750](750-effector-agent.md).

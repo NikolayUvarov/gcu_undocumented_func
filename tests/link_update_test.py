@@ -104,6 +104,22 @@ def test_a_read_cut_short_is_not_the_next_boot():
     assert not lu.within([], ["a"]) and not lu.within(["a", "b", "c"], ["a", "b"])
 
 
+def test_only_what_ends_the_update_is_its_refusal():
+    """800-LNK-0034 (the MacBook Pro, 2026-12-31): between the staging and the trial the updater said the store refused a
+    block of a file, so the version is not kept there; the update went on, and the script had ended with 1."""
+    staged = "11448.688 updater: [UPDATER] FETCH: VERSION 7 STAGED IN SLOT A: 158 FILES, 70813848 BYTES FETCHED\n"
+    beside = ("11508.991 updater: [UPDATER] STORE: VERSION 7 NOT KEPT: THE STORE REFUSED A BLOCK OF MIND/A/a733_gmac.elf (Store)\n"
+              "11509.000 updater: [UPDATER] SLOT A: period.txt REFUSED (a number)\n11509.100 updater: [UPDATER] VERSION 5 WAS REFUSED ON TRIAL (system/updater/refused): x\n"
+              "11509.200 updater: [UPDATER] SLOT A'S TRIAL FELL BACK TO THIS SLOT AT AN EARLIER BOOT (RECORD 7): x\n11509.300 updater: [UPDATER] A TRIAL REFUSED BEFORE (x): y\n")
+    boot = "12.133 updater: [UPDATER] SLOT A ON TRIAL, VERSION 7; x\n16.864 updater: [UPDATER] SLOT A CONFIRMED ON THE DISK: INIT CONFIRMED THE TRIAL BOOT\n"
+    line, said = follow([staged + beside, None, boot], before="1.000 x\n", version=7)
+    assert line.startswith("16.864 updater: [UPDATER] SLOT A CONFIRMED"), (line, said)
+    for end in ("INIT REFUSED THE TRIAL BOOT: x", "ROLLBACK: VERSION 5 IN SLOT B ON TRIAL", "VERSION 7 WAS REFUSED ON TRIAL (x): y", "FETCH: REFUSED: Signature",
+                "SLOT A'S TRIAL OF VERSION 7 FELL BACK TO THIS SLOT: x", "SLOT A'S TRIAL FELL BACK TO THIS SLOT; THE KERNEL RECORDED NO FAULT"):
+        line, _ = follow([staged + f"11600.000 updater: [UPDATER] {end}\n"], before="1.000 x\n", version=7)
+        assert line == f"error: 11600.000 updater: [UPDATER] {end}", line
+
+
 class Recorded:
     """A link that answers `log` with `text` and records what is put."""
     def __init__(self, text):

@@ -1,6 +1,6 @@
 # 800-LNK-0002 — `usb_serial`: the FTDI FT232R and WCH CH340 USB-serial converters on MIND Core
 
-**Type:** driver · **Owner:** `LNK` (with `DRV` for `usb_host`) · **Priority:** P1 · **Status:** in progress · **Blocked by:** `KRN`: `init` starting `usb_serial` with a badged `usb_host` client (asked on `internal-dev-messages`) · **Main task:** [800](800-mind-link.md) · **Constitution:** MC-2.3, MC-2.4, MC-6.1
+**Type:** driver · **Owner:** `LNK` (with `DRV` for `usb_host`) · **Priority:** P1 · **Status:** in progress (2026-12-31: the CH340 done and in daily use; an FT232R in a MIND Core machine left) · **Blocked by:** — · **Main task:** [800](800-mind-link.md) · **Constitution:** MC-2.3, MC-2.4, MC-6.1
 
 ## Problem
 
@@ -47,10 +47,8 @@ MIND Core has no driver for either, so neither can carry the link (800-LNK-0001)
 
   `tests/serial_host.rs` checks the rate registers against the rate they decode to: every 1013 bit/s from 50 to 3 Mbit/s, and the common rates.
 - **2026-10-20, the MacBook Pro** (`fast-test` 832c9080, KRN's `init` part in): `[SERIAL] CH340 1A86:7523 (VERSION 0x31)` set up, then 460800 bit/s at `link`'s request (the chip makes 461538). Through it and a second CH340 on the maintainer's PC (COM22, `mindlink.exe`), over RS-485: the whole system log read, and 200 KB put and got back with matching SHA-256 at 36 and 32 KB/s. The acceptance's hardware criterion holds for the CH340; the FTDI's is still to be run.
-- **Left:**
-  - **`init` starting the service** (KRN);
-  - **the run on the maintainer's converters.**
+- **2026-12-31, what is left: an FT232R in a MIND Core machine**, carrying bytes to another converter over RS-485. `init` starts the service since [800-KRN-0128](../issues-done/800-KRN-0128-init-starts-usb-serial-and-link.done), the QEMU criterion is the `link` suite's in every gate, and the CH340's run is above.
 
 ## Related
 
-[800-LNK-0001](../issues-done/800-LNK-0001-the-link-protocol.done), [800-LNK-0003](800-LNK-0003-the-link-service-on-mind-core.md), `usb_host`, `usb_storage` (the model of a class driver).
+[800-LNK-0001](../issues-done/800-LNK-0001-the-link-protocol.done), [800-LNK-0003](../issues-done/800-LNK-0003-the-link-service-on-mind-core.done), `usb_host`, `usb_storage` (the model of a class driver).
