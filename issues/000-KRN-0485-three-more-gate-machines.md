@@ -56,6 +56,10 @@ So `scripts/fetch_aavmf.sh` gives the suites Ubuntu 24.04's firmware where the s
 
 **`un-i9`, x86:** four groups of eight failed at timed waits while the second lane built beside them (a load of 42 on 16 threads). The gate never does that (000-KRN-0397). `dev-ubuntu26`, with the same system, passed three of those kinds of groups alone. To be run again.
 
+**`un-i9` before its BIOS update** (the maintainer's plan, 2026-12-31): Gigabyte B360M D3H-CF, BIOS F15 of 2021-11-05, microcode 0xf8, Linux 7.0.0-56, the clock source `tsc`, the governor `powersave`. 9f02a02697 alone, passed: the network, TLS and Effector 3128 s, the files 4099 s, keys, shell and tools 1701 s, the window manager 1430 s. "x86: services, storage, audio" failed in its last but one suite, `link`, for the check's own fault: `effector485`'s `log` gives the first 64 KiB of a log that was longer by then (LNK is told).
+
+- [ ] After the update: nothing runs there before the maintainer's word. Then `gater_diag.sh` as `gater` with 20 minutes of load, the board's fifth sensor beside the 109 C of before, and one group whose time is above. A BIOS update puts the settings back to the maker's, so the limits of power and the fans are looked at anew.
+
 ## Related
 
 [000-KRN-0483](000-KRN-0483-the-gate-by-each-machines-pace.md), [000-KRN-0439](000-KRN-0439-dev-ubuntu26-in-the-landing-gate.md).
