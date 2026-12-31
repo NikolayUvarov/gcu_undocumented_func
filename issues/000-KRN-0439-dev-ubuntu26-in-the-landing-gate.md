@@ -81,7 +81,9 @@ So the reboot did not cure it, and the machine stays out. To try: another cable,
 - **`TMPDIR`** may now lie under `/home`, where Ubuntu 26.04's AppArmor profile lets `swtpm` write.
 - **What changed besides:** `/work` was encrypted and the system disk is not. The agent no longer waits for `/work` to be unlocked by hand.
 - **An hour of load on the new disk, 14:37 to 15:38 by the machine's clock: no error.** 94 GiB written past the page cache, 94 GiB read back and compared, 18,000 small synced files, eight processes computing beside it. The line's record, `iotmo_cnt`, the link's speed and the file system's error count stood as before. On `/work` the same load had stopped after 11 min 40 s and 22 GiB.
-- **Next:** the packages the gate still needs there, then its groups. The machine stays out of the gate until they pass.
+- **Its first groups** (QEMU 10.2.1, OVMF 2025.11, TCG, 95387f9c84ef, a trial tree, 2026-12-31): the x86 build passed in 2395 s and the test programs in 478 s; "x86: scheduling, isolation, heap" in 267 s, "x86: 16 CPUs" in 136 s, "x86: one CPU" in 302 s, "x86: x2APIC" in 303 s.
+- **"x86: boot, display, shell, memory, clock" failed** after 1175 s in the check of the boot variables: this OVMF lists no network boot, which the check refuses to set. It starts its network only when it has a random source. With `-cpu qemu64,+rdrand`, or a VirtIO random device, it offers PXE; without, it does not (tried there, 2026-12-31). So the check gives its machine RDRAND. With OVMF 2024.02 it passes so as well.
+- **Next:** the packages the gate still needs there, then the other groups. The machine stays out of the gate until they pass.
 
 ## Related
 
