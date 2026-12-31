@@ -83,7 +83,8 @@ HOST_GROUPS=(
 X86_GROUPS=(
     "build (x86 test programs)|scripts/x86_fixtures.sh"
     "x86: boot, display, shell, memory, clock|$X86 --suites boot,display,normal,memory,dzen,power,i2chid"
-    "x86: network, TLS and Effector|$X86 --suites net,tls,effector,hub,hubupdate"
+    "x86: network|$X86 --suites net,hub,hubupdate"
+    "x86: TLS and Effector|$X86 --suites tls,effector"
     # The communication clients, `ask` and `agent` against their stubs on the host (000-KRN-0364, for COM and AGT).
     "x86: the communication clients and the agents|$X86 --suites msg,mail,tgtxt,www,mast,ask,agent"
     # A clone, an edit built on the host, MindVM's and Marain's programs (000-ASR-0018): in no group before.
@@ -130,7 +131,8 @@ A64_GROUPS=(
     # The tools as aarch64's virt shows them: a 37-row screen, a VirtIO tablet, BOOTAA64.EFI (000-APP-0137, 000-KRN-0240).
     "aarch64: tools|$A64 --suites tools,iso,ladybird_kernel"
     "aarch64: files and the block store|$A64 --suites vfs,store,storefaults"
-    "aarch64: network, TLS and Effector|$A64 --suites net,tls,effector"
+    "aarch64: network|$A64 --suites net"
+    "aarch64: TLS and Effector|$A64 --suites tls,effector"
     "aarch64: the communication clients and the agents|$A64 --suites msg,mail,tgtxt,www,mast,ask,agent"
     "aarch64: git, builds and portable programs|$A64 --suites mgit,mbuild,mindvm,mrnpilot"
     "aarch64: a developer's release through the Effector agent|$A64 --suites effector-update,effector-packages,package"
