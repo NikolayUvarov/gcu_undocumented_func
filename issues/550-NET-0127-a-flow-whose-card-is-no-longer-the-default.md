@@ -26,4 +26,4 @@
 
 ## Related
 
-[550-NET-0025](../issues-done/550-NET-0025-the-default-card.done), [205-DRV-0141](205-DRV-0141-the-a733s-aic8800-wi-fi.md), [550-NET-0126](550-NET-0126-the-automatic-join-after-a-loss.md).
+[550-NET-0025](../issues-done/550-NET-0025-the-default-card.done), [205-DRV-0141](../issues-done/205-DRV-0141-the-a733s-aic8800-wi-fi.done), [550-NET-0126](550-NET-0126-the-automatic-join-after-a-loss.md).
