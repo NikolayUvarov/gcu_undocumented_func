@@ -14,7 +14,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 
 pub const USAGE: &str = "usage: improve [--dir DIR] COMMAND
-  setup --hub URL [--pin SPKI-SHA256]...      the hub (https needs its pin) and this device's key
+  setup --hub URL [--pin SPKI-SHA256 ... | --ca BUNDLE.pem] [--proxy URL|none]
+                                              the hub (https needs --pin or --ca) and this device's key
   register [--name NAME] (--display-name NAME | --pair CODE) [--contact E-MAIL]
   status                                      the registration, the admin's words, the trust and what is left today
   answer TEXT                                 an answer to the admin's question during the registration
@@ -40,7 +41,7 @@ pub fn run(args: &[String], env: &mut Env) -> i32 {
 }
 
 /// The flags that take a value; every other flag stands alone.
-const VALUED: [&str; 11] = ["--hub", "--pin", "--name", "--display-name", "--pair", "--contact", "--title", "--text", "--text-file", "--kind", "--attach"];
+const VALUED: [&str; 13] = ["--hub", "--pin", "--ca", "--proxy", "--name", "--display-name", "--pair", "--contact", "--title", "--text", "--text-file", "--kind", "--attach"];
 const ALONE: [&str; 8] = ["--private", "--security", "--named", "--yes", "--once", "--accept", "--correct", "--decline"];
 const MORE_VALUED: [&str; 2] = ["--answer", "--release"];
 
@@ -81,29 +82,65 @@ pub fn default_dir() -> PathBuf {
     base.join("mind-improve")
 }
 
-struct Config { hub: String, pins: Vec<[u8; 32]> }
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ProxySetting { Env, None, Url(String) }
+
+struct Config { hub: String, pins: Vec<[u8; 32]>, ca: Option<PathBuf>, proxy: ProxySetting }
+
+fn host_of(url: &str) -> &str {
+    let rest = url.split_once("://").map_or(url, |(_, r)| r).trim_end_matches('/');
+    if let Some(bracketed) = rest.strip_prefix('[') {
+        return bracketed.split_once(']').map_or(rest, |(h, _)| h);
+    }
+    rest.rsplit_once(':').map_or(rest, |(h, _)| h)
+}
 
 fn load(dir: &Path) -> Result<Config, String> {
     let path = dir.join("hub.conf");
     let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e} (improve setup --hub URL first)", path.display()))?;
-    let (mut hub, mut pins) = (None, Vec::new());
+    let (mut hub, mut pins, mut ca, mut proxy) = (None, Vec::new(), None, ProxySetting::Env);
     for (n, line) in text.lines().enumerate() {
         let line = line.split('#').next().unwrap_or("").trim();
         if line.is_empty() { continue; }
         match line.split_once(' ') {
             Some(("hub", url)) => hub = Some(url.trim().to_string()),
             Some(("pin", pin)) => pins.push(improve_proto::parse_hex32(pin.trim()).ok_or_else(|| format!("{}, line {}: a pin is 64 hex", path.display(), n + 1))?),
-            _ => return Err(format!("{}, line {}: not `hub URL` or `pin HEX`", path.display(), n + 1)),
+            Some(("ca", bundle)) => {
+                if ca.is_some() { return Err(format!("{}, line {}: ca is given once", path.display(), n + 1)); }
+                let bundle = bundle.trim();
+                if bundle.is_empty() { return Err(format!("{}, line {}: ca names no bundle", path.display(), n + 1)); }
+                ca = Some(PathBuf::from(bundle));
+            }
+            Some(("proxy", p)) => {
+                let p = p.trim();
+                proxy = if p == "none" { ProxySetting::None } else {
+                    ProxySetting::Url(client::proxy(p).map_err(|e| format!("{}, line {}: {e}", path.display(), n + 1))?)
+                };
+            }
+            _ => return Err(format!("{}, line {}: not `hub URL`, `pin HEX`, `ca PATH` or `proxy URL|none`", path.display(), n + 1)),
         }
     }
-    Ok(Config { hub: hub.ok_or_else(|| format!("{}: no hub", path.display()))?, pins })
+    if ca.is_some() && !pins.is_empty() { return Err(format!("{}: pin or ca, not both", path.display())); }
+    Ok(Config { hub: hub.ok_or_else(|| format!("{}: no hub", path.display()))?, pins, ca, proxy })
 }
 
 fn key(dir: &Path) -> Result<SigningKey, String> { client::read_key(&dir.join("device.key")) }
 
 fn connect(dir: &Path) -> Result<Client, String> {
     let config = load(dir)?;
-    Client::new(&config.hub, &config.pins, key(dir)?)
+    let trust = match config.ca {
+        Some(ca) => client::Trust::Roots(client::roots(&ca)?),
+        None => client::Trust::Pins(config.pins),
+    };
+    let proxy = match config.proxy {
+        ProxySetting::None => None,
+        ProxySetting::Url(p) => Some(p),
+        ProxySetting::Env if config.hub.starts_with("https://") => {
+            client::proxy_from_env(host_of(&config.hub)).map_err(|e| format!("HTTPS_PROXY: {e}"))?
+        }
+        ProxySetting::Env => None,
+    };
+    Client::connect(&config.hub, trust, proxy, key(dir)?)
 }
 
 fn io(e: std::io::Error) -> String { format!("the hub cannot be reached: {e}") }
@@ -230,7 +267,7 @@ fn command(args: &[String], env: &mut Env) -> Result<(), String> {
         Some("pair") => {
             let mut c = connect(&dir)?;
             let v = expect(c.call("POST", "/hub/v1/devices/pair", b"").map_err(io)?, &[201])?;
-            let _ = writeln!(env.out, "pairing code {} until {}: another device registers with --pair, or a browser signs in at /hub/", s(&v, "code"), when(n(&v, "until_ms")));
+            let _ = writeln!(env.out, "pairing code {} until {} (30 minutes, once): another device registers with --pair, or a browser signs in at /hub/", s(&v, "code"), when(n(&v, "until_ms")));
             Ok(())
         }
         Some("revoke") => {
@@ -287,13 +324,40 @@ fn setup(a: &Args, env: &mut Env) -> Result<(), String> {
     let hub = a.value("--hub").ok_or_else(|| format!("setup needs --hub URL\n{USAGE}"))?.trim_end_matches('/').to_string();
     let pins = a.values("--pin");
     for p in &pins { improve_proto::parse_hex32(p).ok_or("a pin is the hub key's SPKI SHA-256, 64 hex")?; }
-    if hub.starts_with("https://") && pins.is_empty() { return Err("a hub over TLS is known by its key: --pin, as the hub printed it at its start".into()); }
+    let cas = a.values("--ca");
+    if cas.len() > 1 { return Err("--ca is given once".into()); }
+    let ca = match (cas.first().copied(), pins.is_empty()) {
+        (Some(_), false) => return Err("setup takes --pin or --ca, not both".into()),
+        (Some(raw), true) => {
+            if raw.trim().is_empty() || raw.chars().any(char::is_control) { return Err("--ca takes a PEM bundle's path".into()); }
+            let p = Path::new(raw);
+            let full = if p.is_absolute() { p.to_path_buf() } else { std::env::current_dir().map_err(|e| e.to_string())?.join(p) };
+            client::roots(&full)?;
+            Some(full)
+        }
+        (None, _) => None,
+    };
+    let proxies = a.values("--proxy");
+    if proxies.len() > 1 { return Err("--proxy is given once".into()); }
+    let proxy = match proxies.first().copied() {
+        Some("none") => Some("none".to_string()),
+        Some(url) => {
+            if !hub.starts_with("https://") { return Err("a hub reached through a proxy speaks https alone".into()); }
+            Some(client::proxy(url)?)
+        }
+        None => None,
+    };
+    if hub.starts_with("https://") && pins.is_empty() && ca.is_none() {
+        return Err("a hub over TLS is known by its key (--pin, as the hub printed it at its start) or by a CA bundle (--ca)".into());
+    }
     if !hub.starts_with("https://") && !hub.starts_with("http://127.") && !hub.starts_with("http://localhost") && !hub.starts_with("http://[::1]") {
         return Err("a hub off this machine speaks https alone".into());
     }
     std::fs::create_dir_all(&env.dir).map_err(|e| format!("{}: {e}", env.dir.display()))?;
     let mut text = format!("# MIND Hub for improve\nhub {hub}\n");
     for p in pins { text += &format!("pin {p}\n"); }
+    if let Some(ca) = &ca { text += &format!("ca {}\n", ca.display()); }
+    if let Some(p) = &proxy { text += &format!("proxy {p}\n"); }
     std::fs::write(env.dir.join("hub.conf"), text).map_err(|e| e.to_string())?;
     let key_path = env.dir.join("device.key");
     let key = if key_path.exists() { client::read_key(&key_path)? } else { client::write_key(&key_path)? };

@@ -1,6 +1,6 @@
 # DOCX files: what of the format a reader of text needs, and how its files are
 
-What [266-APP-0279](../issues-done/266-APP-0279-read-shows-docx-documents.done) learned while writing DOCX for `read` (`read/src/docx.rs`, `making.rs`, `numbers.rs`). Figures were measured on the host on 2026-12-24 with the code of that task.
+What [266-APP-0279](../issues-done/266-APP-0279-read-shows-docx-documents.done) learned while writing DOCX for `read` (`read/src/docx.rs`, `making.rs`, and `numbers.rs`, which is `libmind/src/numbers.rs` since 2026-12-26). How such files are changed and written is in [59](59-docx-files-changed-in-place.md). Figures were measured on the host on 2026-12-24 with the code of that task.
 
 ## Sources
 

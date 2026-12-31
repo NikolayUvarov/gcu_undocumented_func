@@ -1,5 +1,5 @@
 #!msh
-requires: files sysinfo log lifecycle
+requires: files sysinfo log lifecycle microphone
 # diag/quick.msh — the short run on real hardware (176-KRN-0087): the state of the system and only what the open
 # tasks need from a real machine now. Each step's output goes to a file of its own in log:quickNNNN/ (NNNN: this
 # boot's number), and summary.txt there names every step, its result and its time. Run it from the shell:

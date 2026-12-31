@@ -28,7 +28,7 @@ pub fn set_mailbox_hook(hook: fn() -> *mut SyscallMailbox) {
 
 pub(crate) fn enable_multithread() { MULTI.store(true, Ordering::Release); }
 
-#[cfg(feature = "alloc")]
+#[cfg(any(test, feature = "alloc"))]
 pub(crate) fn register_stack(low: usize, high: usize, mb: *mut SyscallMailbox) -> Option<usize> {
     MULTI.store(true, Ordering::Release);
     for (i, slot) in STACKS.iter().enumerate() {
@@ -42,9 +42,23 @@ pub(crate) fn register_stack(low: usize, high: usize, mb: *mut SyscallMailbox) -
     None
 }
 
-#[cfg(feature = "alloc")]
+#[cfg(any(test, feature = "alloc"))]
 pub(crate) fn unregister_stack(index: usize) {
     if index < STACKS.len() { STACKS[index].mb.store(0, Ordering::Release); }
+}
+
+// The place in STACKS of the stack the caller runs on: none for the first thread, and for one the runtime did not start.
+fn caller() -> Option<usize> {
+    let here = 0usize;
+    let sp = core::ptr::addr_of!(here) as usize;
+    STACKS.iter().position(|slot| slot.mb.load(Ordering::Acquire) > 1 && sp >= slot.low.load(Ordering::Relaxed) && sp < slot.high.load(Ordering::Relaxed))
+}
+
+/// Which of the program's threads calls, below THREADS_MAX + 1: 0 for the first and for any `mind::thread::spawn` did not
+/// start, else the thread's own while it runs. For state a call keeps for its thread (`idl::wire`).
+pub(crate) fn thread_index() -> usize {
+    if !MULTI.load(Ordering::Acquire) { return 0; }
+    caller().map_or(0, |i| i + 1)
 }
 
 /// Returns the calling thread's kernel mailbox pointer.
@@ -57,15 +71,10 @@ pub fn current_mailbox() -> *mut SyscallMailbox {
         let mb = f();
         if !mb.is_null() { return mb; }
     }
-    let here = 0usize;
-    let sp = core::ptr::addr_of!(here) as usize;
-    for slot in &STACKS {
-        let mb = slot.mb.load(Ordering::Acquire);
-        if mb > 1 && sp >= slot.low.load(Ordering::Relaxed) && sp < slot.high.load(Ordering::Relaxed) {
-            return mb as *mut SyscallMailbox;
-        }
+    match caller() {
+        Some(i) => STACKS[i].mb.load(Ordering::Acquire) as *mut SyscallMailbox,
+        None => MAILBOX.load(Ordering::Relaxed),
     }
-    MAILBOX.load(Ordering::Relaxed)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

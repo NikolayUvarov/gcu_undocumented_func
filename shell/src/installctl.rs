@@ -79,7 +79,7 @@ enum Got { Enter, Esc, Back, Char(char) }
 fn read_line(shell: &mut Shell, prompt: &str) -> Option<String> {
     let _ = write!(shell.term, "{}", prompt);
     shell.term.render(None);
-    let start = shell.term.position();
+    shell.term.mark();
     let mut line = String::new();
     let until = mind::time::uptime_ms() + TYPE_MS;
     while mind::time::uptime_ms() < until {
@@ -99,7 +99,7 @@ fn read_line(shell: &mut Shell, prompt: &str) -> Option<String> {
             Some(Got::Esc) => { let _ = writeln!(shell.term, "(ESC)"); return None; }
             Some(Got::Back) => {
                 if line.pop().is_some() {
-                    shell.term.truncate(start);
+                    shell.term.unmark();
                     let shown = line.clone();
                     say(shell, |term| { term.put_str(&shown); term.serial_str("\u{8} \u{8}"); });
                     shell.term.render(None);
@@ -110,7 +110,7 @@ fn read_line(shell: &mut Shell, prompt: &str) -> Option<String> {
                 shell.term.print_char(c as u8);
                 shell.term.render(None);
             }
-            _ => { mind::time::sleep(20); }
+            _ => { shell.term.render(None); mind::time::sleep(20); }
         }
     }
     let _ = writeln!(shell.term, "(NO ANSWER)");

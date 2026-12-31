@@ -2,7 +2,8 @@
 // rate-matching hub of an EHCI controller, whose ports the chipset cannot hand to xHCI. Polled like xhci.rs: control
 // and bulk transfers through queue heads on the asynchronous schedule, interrupt IN endpoints through rings of
 // transfer descriptors on the periodic schedule, split transactions for full- and low-speed devices behind a
-// high-speed hub, and one isochronous IN stream of a high-speed device through a ring of iTDs (a camera, 158). The bus
+// high-speed hub, one isochronous IN stream of a high-speed device through a ring of iTDs (a camera, 158), and bulk IN
+// endpoints kept polled through rings of descriptors of a page each (bulk cameras, 205-DRV-0169). The bus
 // (devices, hubs, interfaces) follows the xHCI one in main.rs. A full- or low-speed device on a root port is handed to
 // the companion controller by the port's owner bit, where the controller has one (100004-DRV-0067: the Allwinner
 // SoCs' OHCI, ohci.rs, which takes the tail of this controller's DMA region). tests/usb_ehci_host.rs runs this file
@@ -10,10 +11,12 @@
 use alloc::vec::Vec;
 use crate::classes::barrier;
 use crate::iso_ring::{Descriptors, Ring};
+use crate::spill::Spill;
+use crate::words;
 use crate::xhci::{wait, wait_for};
 use crate::{speed_name, Iface, CLASS_HUB, MAX_INTERFACES, SERVED};
 use mind::dev::{Dma, Mmio};
-use mind::usb::{EndpointInfo, Interface, CONTROL_MAX, MAX_ENDPOINTS};
+use mind::usb::{EndpointInfo, Interface, BULK_STREAM_BYTES, CONTROL_MAX, MAX_ENDPOINTS};
 
 // Passive inventory only: never allocate pipes or grant access for vendor interfaces.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -78,6 +81,11 @@ const CHUNK: usize = 16 * 1024; // bulk bytes per descriptor (five pages hold it
 const ITDS: usize = 0x20000; const ITD: usize = 128; const MAX_FRAMES: usize = 64;
 const ISO_DATA: usize = ITDS + MAX_FRAMES * ITD;
 const ISO_QUEUE: usize = 1 << 20;
+// Bulk IN endpoints kept polled (205-DRV-0169): POLLED transfers of a page each, POLLED_LEAST at least, their buffers taken
+// from the region's end, below the companion's. 64 pages last 7 ms at the most a high-speed bus moves. What the client
+// has not taken yet waits in a spill.
+const MAX_POLLED: usize = 2; const POLLED: usize = 64; const POLLED_LEAST: usize = 16; const POLLED_AREA: usize = POLLED * BULK_STREAM_BYTES;
+const POLLED_SPILL: usize = 1 << 20;
 // iTD transaction words: active, the errors (data buffer, babble, transaction), the length from bit 16.
 const ITD_ACTIVE: u32 = 1 << 31; const ITD_ERRORS: u32 = 7 << 28;
 
@@ -85,6 +93,9 @@ const ITD_ACTIVE: u32 = 1 << 31; const ITD_ERRORS: u32 = 7 << 28;
 const ACTIVE: u32 = 0x80; const HALTED: u32 = 0x40; const BUFFER_ERROR: u32 = 0x20; const BABBLE: u32 = 0x10; const XACT: u32 = 0x08; const MISSED: u32 = 0x04;
 const PID_OUT: u32 = 0; const PID_IN: u32 = 1 << 8; const PID_SETUP: u32 = 2 << 8; const CERR: u32 = 3 << 10; const IOC: u32 = 1 << 15; const TOGGLE: u32 = 1 << 31;
 const T: u32 = 1; const TYPE_QH: u32 = 2;
+const POLLED_TOKEN: u32 = ACTIVE | PID_IN | CERR | (BULK_STREAM_BYTES as u32) << 16;
+// A halted descriptor's status as the code xHCI has for it: a babble, a transaction error, a data buffer error or a stall.
+fn halt_code(token: u32) -> u32 { if token & BABBLE != 0 { 3 } else if token & (XACT | MISSED) != 0 { 4 } else if token & BUFFER_ERROR != 0 { 2 } else { 6 } }
 
 const RING: usize = 8; const QUEUE: usize = 8; const MAX_INTERRUPTS: usize = 16;
 pub const MAX_DEVICES: usize = 16; const MAX_PIPES: usize = 6; const MAX_DEPTH: u8 = 5;
@@ -132,6 +143,15 @@ impl Descriptors for Itds<'_> {
     }
 }
 
+// A polled bulk IN endpoint: its queue head, its ring's descriptors and the page each fills, the one that ends next, and
+// what ended. `halted`: an error stopped the queue head (as xHCI names it); its owner clears the device's halt.
+struct Polled { qh: usize, tds: Vec<usize>, area: usize, next: usize, spill: Spill, halted: Option<u32>, stats: PolledStats }
+
+/// What a polled bulk endpoint moved: transfers and their bytes, the errors that stopped it, the times every transfer of
+/// its ring had ended when it was looked at (the device waited), and the most bytes its spill held.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct PolledStats { pub transfers: u64, pub bytes: u64, pub errors: u32, pub dry: u32, pub spilled: usize, pub full: u64, pub left: usize }
+
 /// What a stream moved: packets and their bytes, those with errors, those the full queue dropped, frames armed too late.
 #[derive(Clone, Copy, Default)]
 pub struct IsoStats { pub packets: u64, pub bytes: u64, pub errors: u64, pub dropped: u64, pub late: u64 }
@@ -157,7 +177,8 @@ impl Packets {
         let head = (data.len() as u16 | if error { 0x8000 } else { 0 }).to_le_bytes();
         let at = (self.head + self.len) % ISO_QUEUE;
         ring_write(&mut self.queue, at, &head);
-        ring_write(&mut self.queue, (at + 2) % ISO_QUEUE, data);
+        let mut to = at + 2;
+        words::pieces(data, |piece| { ring_write(&mut self.queue, to % ISO_QUEUE, piece); to += piece.len(); });
         self.len += need;
         self.stats.packets += 1; self.stats.bytes += data.len() as u64;
         if error { self.stats.errors += 1; }
@@ -174,6 +195,7 @@ pub struct Ehci {
     mmio: Mmio, dma: Dma, op: usize, pub ports: usize, high: u32, pub companions: u8, pub per_companion: u8,
     qhs: u64, tds: [u64; MAX_TDS / 64], head: usize, chain: usize,
     interrupts: [Option<Interrupt>; MAX_INTERRUPTS], pub last: u32, iso: Option<Iso>, iso_end: usize,
+    polled: [Option<Polled>; MAX_POLLED],
 }
 
 fn qh_at(i: usize) -> usize { QHS + i * QH }
@@ -205,7 +227,7 @@ impl Ehci {
         dma.zero(0, LONG_AREA + LONG_SLOTS * RING * LONG);
         let (companions, per_companion) = ((hcs >> 12 & 0xF) as u8, (hcs >> 8 & 0xF) as u8);
         let mut ehci = Self { mmio, dma, op, ports: (hcs & 0xF) as usize, high: (base >> 32) as u32, companions, per_companion, qhs: 0, tds: [0; MAX_TDS / 64], head: 0, chain: 0,
-            interrupts: [const { None }; MAX_INTERRUPTS], last: 0, iso: None, iso_end: DMA_BYTES };
+            interrupts: [const { None }; MAX_INTERRUPTS], last: 0, iso: None, iso_end: DMA_BYTES, polled: [const { None }; MAX_POLLED] };
         // The asynchronous list's head (H, halted, linked to itself) and the periodic chain's head every frame names.
         ehci.head = ehci.qh_alloc().ok_or("NO QUEUE HEAD")?; ehci.chain = ehci.qh_alloc().ok_or("NO QUEUE HEAD")?;
         let (head, chain) = (qh_at(ehci.head), qh_at(ehci.chain));
@@ -231,7 +253,7 @@ impl Ehci {
     /// 100004-DRV-0067) before any stream: the isochronous stream keeps what is before them. Their offset.
     pub fn lend_tail(&mut self, bytes: usize) -> Option<usize> {
         let at = self.iso_end.checked_sub(bytes)? & !0xFFF;
-        if self.iso.is_some() || at < ISO_DATA + 4 * 4096 { return None; }
+        if self.iso.is_some() || self.polling() || at < ISO_DATA + 4 * 4096 { return None; }
         self.iso_end = at;
         Some(at)
     }
@@ -251,8 +273,11 @@ impl Ehci {
         let at = td_at(td);
         let next = next.map_or(T, |n| self.physical(td_at(n)));
         let page = self.physical(buffer);
-        self.dma.write32(at, next); self.dma.write32(at + 4, T); self.dma.write32(at + 8, token);
+        self.dma.write32(at, next); self.dma.write32(at + 4, T);
         for k in 0..5 { self.dma.write32(at + 12 + k * 4, if k == 0 { page } else { (page & !0xFFF).wrapping_add(k as u32 * 0x1000) }); self.dma.write32(at + 32 + k * 4, self.high); }
+        // The token last: on a ring the controller may read the descriptor as soon as it is active.
+        barrier();
+        self.dma.write32(at + 8, token);
     }
     fn token(&self, td: usize) -> u32 { self.dma.read32(td_at(td) + 8) }
 
@@ -314,14 +339,14 @@ impl Ehci {
         Some(qh)
     }
 
-    /// Unlinks a queue head (and an interrupt ring on it) once the controller no longer uses it, and frees it.
+    /// Unlinks a queue head (and an interrupt ring or a polled one on it) once the controller no longer uses it, and frees it.
     pub fn drop_pipe(&mut self, qh: usize) {
         if let Some(i) = self.interrupts.iter().position(|e| e.as_ref().is_some_and(|e| e.qh == qh)) {
             let tds = self.interrupts[i].as_ref().unwrap().tds;
             self.interrupts[i] = None;
             self.unlink(qh, true);
             for td in tds { self.td_free(td); }
-        } else { self.unlink(qh, self.in_chain(qh)); }
+        } else { self.stop_polled(qh); self.unlink(qh, self.in_chain(qh)); }
         self.qhs &= !(1 << qh);
     }
     fn in_chain(&self, qh: usize) -> bool {
@@ -360,25 +385,30 @@ impl Ehci {
         self.dma.write32(at + 16, first);
         let mut halted = 0;
         let done = wait_for(attempts, || {
+            self.pump_polled(); // a camera's transfers do not wait for this one
             if let Some(&td) = tds.iter().find(|&&td| self.token(td) & HALTED != 0) { halted = self.token(td); return true; }
             tds.iter().all(|&td| self.token(td) & ACTIVE == 0)
         });
-        let code = if !done { Some(0) } else if halted == 0 { None }
-                   else if halted & BABBLE != 0 { Some(3) } else if halted & (XACT | MISSED) != 0 { Some(4) } else if halted & BUFFER_ERROR != 0 { Some(2) } else { Some(6) };
+        let code = if !done { Some(0) } else if halted == 0 { None } else { Some(halt_code(halted)) };
         self.last = code.unwrap_or(1);
         let residue = data.iter().map(|&td| (self.token(td) >> 16) & 0x7FFF).sum();
-        if code.is_some() { self.reset(qh, tds); }
+        if code.is_some() { self.reset(qh, tds, 0); }
         for &td in tds { self.td_free(td); }
         match code { None => Ok(residue), Some(code) => Err(code) }
     }
 
-    // After a halt or no answer: the queue head is taken out, emptied (data toggle 0) and put back.
-    fn reset(&mut self, qh: usize, tds: &[usize]) {
+    // After a halt or no answer, or a polled endpoint's end: the queue head is taken out, emptied and put back with data
+    // toggle `toggle` (TOGGLE or 0).
+    fn reset(&mut self, qh: usize, tds: &[usize], toggle: u32) {
         let periodic = self.in_chain(qh);
         self.unlink(qh, periodic);
+        self.empty(qh, tds, toggle, periodic);
+    }
+    // Queue head `qh`, out of its schedule, emptied and put back.
+    fn empty(&mut self, qh: usize, tds: &[usize], toggle: u32, periodic: bool) {
         for &td in tds { self.dma.write32(td_at(td) + 8, 0); }
         let at = qh_at(qh);
-        self.dma.write32(at + 12, 0); self.dma.write32(at + 16, T); self.dma.write32(at + 20, T); self.dma.write32(at + 24, 0);
+        self.dma.write32(at + 12, 0); self.dma.write32(at + 16, T); self.dma.write32(at + 20, T); self.dma.write32(at + 24, toggle);
         let list = if periodic { self.chain } else { self.head };
         self.dma.write32(at, self.dma.read32(qh_at(list)));
         barrier();
@@ -451,6 +481,7 @@ impl Ehci {
     /// gives their descriptors back to it.
     pub fn pump(&mut self) {
         self.pump_iso();
+        self.pump_polled();
         for slot in 0..MAX_INTERRUPTS {
             loop {
                 let Some(e) = self.interrupts[slot].as_ref() else { break };
@@ -486,7 +517,8 @@ impl Ehci {
         if e.failed && count == 0 { return Err(()); }
         Ok(count)
     }
-    pub fn forget(&mut self, qh: usize) { if let Some(i) = self.armed(qh) { if let Some(e) = self.interrupts[i].as_mut() { e.count = 0; } } }
+    /// What endpoint `qh` still held for a client that is gone: a polled bulk one's ring ends.
+    pub fn forget(&mut self, qh: usize) { self.stop_polled(qh); if let Some(i) = self.armed(qh) { if let Some(e) = self.interrupts[i].as_mut() { e.count = 0; } } }
 
     // The frame the controller is in (FRINDEX's frame bits: the frame list's index).
     fn frame(&self) -> usize { ((self.mmio.read32(self.op + 0x0C) >> 3) & 0x3FF) as usize }
@@ -500,7 +532,7 @@ impl Ehci {
         let (slot, step) = (size * mult, 1usize << (interval.clamp(1, 4) - 1)); // microframes apart: 1, 2, 4 or 8
         let area = (8 / step * slot).next_multiple_of(4096);
         let mut frames = MAX_FRAMES;
-        let room = self.iso_end - ISO_DATA;
+        let room = self.polled.iter().flatten().map(|p| p.area).min().unwrap_or(self.iso_end) - ISO_DATA;
         while frames > 4 && frames * area > room { frames /= 2; }
         if frames * area > room { return Err("PACKETS TOO LARGE"); }
         let mut queue = Vec::new();
@@ -560,6 +592,101 @@ impl Ehci {
         }
         Some(written)
     }
+
+    fn polled_of(&self, qh: usize) -> Option<usize> { self.polled.iter().position(|p| p.as_ref().is_some_and(|p| p.qh == qh)) }
+    pub fn polled(&self, qh: usize) -> bool { self.polled_of(qh).is_some() }
+    /// Whether any bulk endpoint is kept polled.
+    pub fn polling(&self) -> bool { self.polled.iter().any(Option::is_some) }
+
+    /// Keeps idle bulk IN pipe `qh` polled (usb.wit 1.7, 205-DRV-0169): a ring of transfers of BULK_STREAM_BYTES, each
+    /// back on it once its bytes are in the spill, so the device never waits on the client. The transfers, or why not.
+    pub fn start_polled(&mut self, qh: usize) -> Result<usize, &'static str> {
+        if let Some(p) = self.polled_of(qh).and_then(|at| self.polled[at].as_ref()) { return Ok(p.tds.len()); }
+        let Some(at) = self.polled.iter().position(Option::is_none) else { return Err("TWO ENDPOINTS ARE POLLED ALREADY") };
+        let area = self.iso_end - (at + 1) * POLLED_AREA;
+        if area < ISO_DATA + self.iso.as_ref().map_or(0, |i| i.ring.frames * i.packets.area) { return Err("NO ROOM BESIDE THE ISOCHRONOUS STREAM"); }
+        let mut tds = Vec::new();
+        if tds.try_reserve_exact(POLLED).is_err() { return Err("NO MEMORY"); }
+        while tds.len() < POLLED { match self.td_alloc() { Some(td) => tds.push(td), None => break } }
+        if tds.len() < POLLED_LEAST { for td in tds { self.td_free(td); } return Err("TOO FEW DESCRIPTORS LEFT"); }
+        let count = tds.len();
+        self.polled[at] = Some(Polled { qh, tds, area, next: 0, spill: Spill::new(POLLED_SPILL), halted: None, stats: PolledStats::default() });
+        self.arm_polled(at);
+        Ok(count)
+    }
+    // Every transfer of ring `at` active, from its first, on its idle queue head, which keeps its data toggle.
+    fn arm_polled(&mut self, at: usize) {
+        let Some(mut p) = self.polled[at].take() else { return };
+        for (k, &td) in p.tds.iter().enumerate() { self.write_td(td, Some(p.tds[(k + 1) % p.tds.len()]), POLLED_TOKEN, p.area + k * BULK_STREAM_BYTES); }
+        let head = qh_at(p.qh);
+        let toggle = self.dma.read32(head + 24) & TOGGLE;
+        self.dma.write32(head + 20, T); self.dma.write32(head + 24, toggle);
+        barrier();
+        let first = self.physical(td_at(p.tds[0]));
+        self.dma.write32(head + 16, first);
+        (p.next, p.halted) = (0, None);
+        self.polled[at] = Some(p);
+    }
+    // The transfers that ended, in order, into their spills, and back on their rings; a full spill leaves them there.
+    fn pump_polled(&mut self) {
+        for at in 0..MAX_POLLED {
+            let Some(mut p) = self.polled[at].take() else { continue };
+            let mut ended = 0;
+            while p.halted.is_none() && ended < p.tds.len() {
+                let (td, buffer) = (p.tds[p.next], p.area + p.next * BULK_STREAM_BYTES);
+                let token = self.token(td);
+                if token & ACTIVE != 0 { break; }
+                barrier();
+                if token & HALTED != 0 {
+                    // Its bytes are lost with it: the client is given an error in their place.
+                    p.halted = Some(halt_code(token));
+                    p.stats.errors += 1;
+                    p.spill.push(&[], true);
+                    break;
+                }
+                let got = BULK_STREAM_BYTES - ((token >> 16) as usize & 0x7FFF).min(BULK_STREAM_BYTES);
+                if !p.spill.push(self.dma.bytes(buffer, got), false) { break; }
+                (p.stats.transfers, p.stats.bytes) = (p.stats.transfers + 1, p.stats.bytes + got as u64);
+                self.write_td(td, Some(p.tds[(p.next + 1) % p.tds.len()]), POLLED_TOKEN, buffer);
+                p.next = (p.next + 1) % p.tds.len();
+                ended += 1;
+            }
+            if ended == p.tds.len() { p.stats.dry += 1; }
+            self.polled[at] = Some(p);
+        }
+    }
+    /// The transfers of polled endpoint `qh` that ended, oldest first, into `out`: two length bytes each (bit 15 an
+    /// error), then the bytes, whole transfers only. The bytes written; None where it is not polled.
+    pub fn take_polled(&mut self, qh: usize, out: &mut [u8]) -> Option<usize> {
+        self.pump_polled();
+        Some(self.polled[self.polled_of(qh)?].as_mut()?.spill.take(out))
+    }
+    /// The error that stopped polled endpoint `qh`, as xHCI names it.
+    pub fn polled_halted(&self, qh: usize) -> Option<u32> { self.polled[self.polled_of(qh)?].as_ref()?.halted }
+    /// Ends the polling of bulk pipe `qh`, which keeps its data toggle for its later transfers; what it moved.
+    pub fn stop_polled(&mut self, qh: usize) -> Option<PolledStats> {
+        let at = self.polled_of(qh)?;
+        // Out of the schedule first: the toggle is final only then.
+        self.pump_polled();
+        let p = self.polled[at].take()?;
+        self.unlink(qh, false);
+        let toggle = if p.halted.is_some() { 0 } else { self.dma.read32(qh_at(qh) + 24) & TOGGLE };
+        self.empty(qh, &p.tds, toggle, false);
+        for &td in &p.tds { self.td_free(td); }
+        Some(PolledStats { spilled: p.spill.most, full: p.spill.refused, left: p.spill.len().0, ..p.stats })
+    }
+    /// The data toggle of pipe `qh` back at DATA0, as its device's is after CLEAR_FEATURE or SET_INTERFACE. A polled
+    /// ring starts anew, whether an error had stopped it or not; an interrupt ring runs on.
+    pub fn rewind(&mut self, qh: usize) {
+        self.pump_polled();
+        if let Some(at) = self.polled_of(qh) {
+            let Some(p) = self.polled[at].take() else { return };
+            self.reset(qh, &p.tds, 0);
+            self.polled[at] = Some(p);
+            self.arm_polled(at);
+        } else if self.armed(qh).is_none() { self.dma.write32(qh_at(qh) + 24, 0); }
+    }
+
     pub fn small(&mut self, length: usize) -> &mut [u8] { self.dma.bytes(SMALL, length) }
     pub fn data(&mut self, length: usize) -> &mut [u8] { self.dma.bytes(DATA, length) }
 }
@@ -613,7 +740,15 @@ impl Bus {
     pub fn control(&mut self, index: usize, request_type: u8, request: u8, value: u16, windex: u16, length: u16) -> Result<usize, u32> {
         let Some(device) = self.devices[index] else { return Err(0) };
         let result = self.hc.control(device.ep0, request_type, request, value, windex, length);
-        if let Err(code) = result { mind::println!("[USB] EHCI {} DEVICE {} REQUEST {:02X} {:02X} {:04X}: COMPLETION {}", self.name, device.address, request_type, request, value, code); }
+        if let Err(code) = result { mind::println!("[USB] EHCI {} DEVICE {} REQUEST {:02X} {:02X} {:04X}: COMPLETION {}", self.name, device.address, request_type, request, value, code); return result; }
+        // The device's data toggles begin again with these two (USB 2.0, 9.4.5 and 9.4.10): the host's with them.
+        match (request_type, request, value) {
+            (0x02, 1, 0) => if let Some(qh) = self.pipe_of(index, windex as u8) { self.hc.rewind(qh); },
+            (0x01, 11, _) => for iface in device.interfaces[..device.count].iter().filter(|i| i.info.number as u16 == windex) {
+                for e in iface.info.endpoints() { if let Some(qh) = self.pipe_of(index, e.address) { self.hc.rewind(qh); } }
+            },
+            _ => {}
+        }
         result
     }
 

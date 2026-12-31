@@ -96,4 +96,4 @@ The sweep of 1 MiB runs (rate × payload 256/512/1024 × pause 500/100/0 µs) is
 
 ## Related
 
-[800](../issues/800-mind-link.md), [800-LNK-0004](../issues/800-LNK-0004-mindlink-the-host-tool.md), [800-LNK-0002](../issues/800-LNK-0002-usb-serial-ftdi-and-ch340.md), [800-LNK-0018](../issues/800-LNK-0018-effector485-traffic.md), [docs/link/effector485.md](../docs/link/effector485.md), [docs/link/protocol.md](../docs/link/protocol.md), [knowledge/20](../knowledge/20-effector485-line-speed.md).
+[800](../issues/800-mind-link.md), [800-LNK-0004](../issues/800-LNK-0004-mindlink-the-host-tool.md), [800-LNK-0002](../issues/800-LNK-0002-usb-serial-ftdi-and-ch340.md), [800-LNK-0018](800-LNK-0018-effector485-traffic.done), [docs/link/effector485.md](../docs/link/effector485.md), [docs/link/protocol.md](../docs/link/protocol.md), [knowledge/20](../knowledge/20-effector485-line-speed.md).

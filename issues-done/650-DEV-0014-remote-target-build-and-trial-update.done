@@ -1,10 +1,10 @@
 # 650-DEV-0014 — Target-initiated remote builds (`mbuild` + `tools/mbuildd`) installed through self-update trial boot — done
 
-**Type:** system tool & host build/release server (`mbuild/`, `tools/mbuildd/`) · **Owner:** `DEV` (`agy/650-DEV-0014-remote-target-build`) · **Priority:** P1 · **Status:** done (2026-12-13) · **Blocked by:** — ([650-DEV-0001](../issues/650-DEV-0001-mini-git.md) and [351](../issues/351-self-update.md) are in `main`) · **Main task:** [650](../issues/650-building-on-the-target.md), stage 2 · **Constitution:** MC-3.1, MC-3.4, MC-9.1, MC-9.2, MC-9.3, MC-9.4, MC-9.6, MC-10.3, MC-11.5, MC-11.6, MC-11.11, MC-12.1, MC-12.2, MC-12.3, MC-12.4
+**Type:** system tool & host build/release server (`mbuild/`, `tools/mbuildd/`) · **Owner:** `DEV` (`agy/650-DEV-0014-remote-target-build`) · **Priority:** P1 · **Status:** done (2026-12-13) · **Blocked by:** — ([650-DEV-0001](650-DEV-0001-mini-git.done) and [351](../issues/351-self-update.md) are in `main`) · **Main task:** [650](../issues/650-building-on-the-target.md), stage 2 · **Constitution:** MC-3.1, MC-3.4, MC-9.1, MC-9.2, MC-9.3, MC-9.4, MC-9.6, MC-10.3, MC-11.5, MC-11.6, MC-11.11, MC-12.1, MC-12.2, MC-12.3, MC-12.4
 
 ## Problem
 
-Stage 1 of [650](../issues/650-building-on-the-target.md) (`mgit`, [650-DEV-0001](../issues/650-DEV-0001-mini-git.md)) lets MIND Core clone and verify source repositories on the target, while native compilation on the target awaits Stages 3–5. Stage 2 (*"2. Builds without a native compiler"*) specifies:
+Stage 1 of [650](../issues/650-building-on-the-target.md) (`mgit`, [650-DEV-0001](650-DEV-0001-mini-git.done)) lets MIND Core clone and verify source repositories on the target, while native compilation on the target awaits Stages 3–5. Stage 2 (*"2. Builds without a native compiler"*) specifies:
 
 - Sending the fetched commit and local working-tree edits made on the target to a host build server that compiles with the pinned toolchain (`rust-toolchain.toml`, `MC-9.1`) and produces a signed release;
 - Installing the resulting image **only through self-update ([351](../issues/351-self-update.md))**, verified under [350](../issues/350-signed-boot-images.md) and booted as an A/B **trial boot with last-known-good** (`MC-9.2`, `MC-9.3`), keeping key-role separation aligned with [351-UPD-0009](../issues/351-UPD-0009-rollback-policy-and-key-roles.md) (`MC-9.4`, `MC-9.6`, `MC-12.3`);
@@ -44,4 +44,4 @@ Stage 1 of [650](../issues/650-building-on-the-target.md) (`mgit`, [650-DEV-0001
 
 ## Related
 
-[650](../issues/650-building-on-the-target.md), [650-DEV-0001](../issues/650-DEV-0001-mini-git.md), [350](../issues/350-signed-boot-images.md), [351](../issues/351-self-update.md), [351-UPD-0009](../issues/351-UPD-0009-rollback-policy-and-key-roles.md), [501](../issues/501-effector.md), [docs/tools/mbuild.md](../docs/tools/mbuild.md).
+[650](../issues/650-building-on-the-target.md), [650-DEV-0001](650-DEV-0001-mini-git.done), [350](../issues/350-signed-boot-images.md), [351](../issues/351-self-update.md), [351-UPD-0009](../issues/351-UPD-0009-rollback-policy-and-key-roles.md), [501](../issues/501-effector.md), [docs/tools/mbuild.md](../docs/tools/mbuild.md).

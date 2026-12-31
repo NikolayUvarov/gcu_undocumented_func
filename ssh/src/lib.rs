@@ -5,7 +5,7 @@
 //! server's host key alone, nothing signed. It does no I/O and never waits: the caller gives it the server's bytes and
 //! takes what it sends (`client::Client`). No libmind, so `cargo test` runs it on the host against OpenSSH's server. Without its `client` feature it is
 //! `login` and `wire` alone: what a login signs, for the key service's check (351-NET-0027). Its `server` feature adds the
-//! server's role (112-NET-0071): `server::serve`, and the owner's list of login keys
+//! server's role (112-NET-0071), in steps as well: `server::Session`, and the owner's list of login keys
 //! (112-NET-0072): `keys`.
 #![no_std]
 #![forbid(unsafe_code)]
@@ -17,8 +17,14 @@ pub mod cipher;
 pub mod login;
 #[cfg(feature = "client")]
 pub mod client;
+#[cfg(feature = "client")]
+pub mod pipe;
 #[cfg(feature = "server")]
 pub mod keys;
+#[cfg(feature = "server")]
+pub mod line;
+#[cfg(feature = "server")]
+pub mod scp;
 #[cfg(feature = "server")]
 pub mod server;
 #[cfg(feature = "client")]

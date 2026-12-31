@@ -34,7 +34,7 @@ mod entry;
 mod eval;
 #[path = "../calc/src/files.rs"]
 mod files;
-#[path = "../calc/src/form.rs"]
+#[path = "../libmind/src/form.rs"]
 mod form;
 #[path = "../calc/src/filters.rs"]
 mod filters;
@@ -92,7 +92,7 @@ mod tui;
 mod util;
 #[path = "../calc/src/value.rs"]
 mod value;
-#[path = "../calc/src/waiting.rs"]
+#[path = "../libmind/src/waiting.rs"]
 mod waiting;
 #[path = "../calc/src/work.rs"]
 mod work;
@@ -1806,7 +1806,7 @@ fn what_a_script_asks_for() {
     assert_eq!(reading("a.csv --line --to b.ods --separator ~ --decimal point"), csv::Reading { separator: Some('~'), comma: Some(false), ..Default::default() });
     assert_eq!(["tab", "bar", "space", ",", "\" \""].map(|word| reading(&format!("a.csv --line --separator {word} B3")).separator.unwrap()), ['\t', '|', ' ', ',', ' ']);
     for (wrong, why) in [
-        ("a.csv --line --separator", "--separator takes"), ("a.csv --line --separator ab B1", "--separator takes"), ("a.csv --line --separator \"\"\"\" B1", "--separator takes"), ("a.csv --line --encoding latin1 B1", "takes one of UTF-8, UTF-16 LE"), ("a.csv --line --decimal dot B1", "point or comma"), ("a.csv --line --dates year B1", "month or day"),
+        ("a.csv --line --separator", "--separator takes"), ("a.csv --line --separator ab B1", "--separator takes"), ("a.csv --line --separator \"\"\"\" B1", "--separator takes"), ("a.csv --line --encoding latin2 B1", "takes one of UTF-8, UTF-16 LE"), ("a.csv --line --decimal dot B1", "point or comma"), ("a.csv --line --dates year B1", "month or day"),
         ("--line B3", "the file comes before"), ("data/ --line B3", "the file comes before"), ("a.ods --line", "nothing is asked"), ("a.ods --line --sheet X", "nothing is asked"), ("a.ods --line --sheet", "one name"),
         ("a.ods --line --to", "--to takes"), ("a.ods --line --to b.pdf", "ends with"), ("a.ods --line --to a.ods", "another file"), ("data/a.ods --line --to DATA/A.ODS", "another file"), ("a.ods --line --to csv B3", "values go without"),
         ("a.ods --line --chart", "--chart takes"), ("a.ods --line --sheets --to csv", "--to is not known, or not with"), ("a.ods --line --eval B3", "--eval is not known"), ("a.ods --line \"B3", "not closed"), ("a.ods --line 'B3", "not closed"),
@@ -1860,7 +1860,7 @@ fn a_file_that_takes_long_can_be_stopped() {
     for (name, shown) in [("a.ods", "a.ods is being read".to_string()), (&*format!("{}таблица.xlsx", "x".repeat(300)), format!("…{}таблица.xlsx is being read", "x".repeat(35)))] {
         let mut grid = Grid::new(&mut cells, 80, 25);
         s.draw(&mut grid, &CLASSIC);
-        waiting.draw(&mut grid, name, 12, &CLASSIC);
+        waiting.draw(&mut grid, "calc", name, 12, &CLASSIC);
         let lines: Vec<String> = cells.chunks(80).map(|row| row.iter().map(|cell| cell.ch).collect()).collect();
         for words in [&*shown, "12 s", "[ Esc: stop ]"] { assert!(lines.iter().any(|line| line.contains(words)), "{words}: {lines:#?}"); }
         let y = lines.iter().position(|line| line.contains("Esc: stop")).unwrap();

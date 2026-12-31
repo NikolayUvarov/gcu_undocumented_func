@@ -1,6 +1,6 @@
 //! Signed application packages through the gateway (750-EFF-0008, 264-UPD-0058, contract 1.5 `mind-package-1`): the
 //! Effector archive's `manifest.json` entry for this machine, the MIND package in that entry's directory
-//! (`MIND-APP-MANIFEST 2` and `MANIFEST.SIG`), and its streamed install under `apps:` or `data/apps/<name>/<version>/`
+//! (`MIND-APP-MANIFEST 3` and `MANIFEST.SIG`), and its streamed install under `apps:` or `data/apps/<name>/<version>/`
 //! with `current` switched last, in one rename. Neither the archive nor any payload file is held whole in memory:
 //! `StreamArchive` reads only the central directory, and each file is streamed in bounded chunks through SHA-256 and
 //! `Apps` before `current` changes, so any failure leaves the previous version in place. Host-tested in

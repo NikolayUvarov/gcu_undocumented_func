@@ -230,6 +230,7 @@ pub struct Nodes {
     /// The Zero 3's CCU and SID, for the CPUs' clock read at boot (100004-KRN-0372).
     pub cpu_clock: Option<crate::sunxi_cpu_clock::Binding>,
     /// The POCO C40's microSD host, DWC2 and PMIC arbiter; its eMMC host is refused (100005-MOB-0029).
+    pub jr510_meter: Option<usize>,
     pub jr510: crate::jr510_nodes::Nodes,
     /// The board's I2C bus for sunxi_i2c, bound on its exact tuple (100004-KRN-0366).
     pub twi: Option<crate::sunxi_twi_nodes::Binding>,
@@ -353,7 +354,7 @@ pub fn platform_nodes(link: &[u8]) -> Nodes {
             found.a733_sdio = crate::a733_sdio::find(&t, table.1.as_slice());
             found.jr510 = crate::jr510_nodes::find(&t, table.1.as_slice());
             match crate::jr510_gauge::discover(&t, table.1.as_slice()) {
-                Ok(Some(n)) => mind::println!("[INIT] JR510 I2C6 NODE {}: GAUGE BUS FOUND, NO CLOCK GRANT", n),
+                Ok(Some(n)) => found.jr510_meter = Some(n),
                 Ok(None) => (),
                 Err(reason) => mind::println!("[INIT] JR510 GAUGE REFUSED: {}", reason),
             }
@@ -501,4 +502,21 @@ pub fn dwc3_dma_fits(bar: usize, dma: usize, bytes: usize) -> bool {
     use crate::dwc3_platform::{self, Registers};
     let (Ok(map), Ok(base)) = (Mapping::new(bar), mind::mem::dma_physical(dma)) else { return false };
     UsbRegisters(map).read(0x10).filter(|&v| v != u32::MAX).is_some_and(|hcc| dwc3_platform::dma_fits(base, bytes, hcc & 1 != 0))
+}
+
+/// Test only (100004-KRN-0464): the first two empty VirtIO nodes of QEMU's `virt`, which no driver is lent; the first is kept.
+#[cfg(feature = "node-keep-test")]
+pub fn keep_a_node() -> [usize; 2] {
+    let table = platform::cap(PLATFORM_NODES, 0, 0).ok().and_then(map_object);
+    let mut found = [usize::MAX; 2];
+    if let Some((_, records)) = table.as_ref().and_then(|t| mind::nodes::read(t.1.as_slice())) {
+        for (at, (index, _)) in records.enumerate().filter(|(_, n)| n.compatible() == b"virtio,mmio").take(2).enumerate() { found[at] = index; }
+    }
+    mind::println!("[INIT] NODE TEST: NODES {} AND {}, BEFORE: {:x?} {:x?}, KEPT {:?}, PAST THE LAST {:?}", found[0], found[1], platform::node_update(found[0], 0, 0, 0),
+                   platform::node_update(found[1], 0, 0, 0), platform::cap(PLATFORM_NODE, found[0], 0).map(|slot| crate::cap_info(slot).0), platform::cap(PLATFORM_NODE, usize::MAX, 0).map(|_| ()));
+    found
+}
+#[cfg(feature = "node-keep-test")]
+pub fn kept_node_test(nodes: [usize; 2]) {
+    mind::println!("[INIT] NODE TEST: AFTER: {:x?} {:x?}", platform::node_update(nodes[0], 0, 0, 0), platform::node_update(nodes[1], 0, 0, 0));
 }

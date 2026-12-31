@@ -1,5 +1,5 @@
 #!msh
-requires: files sysinfo log lifecycle network camera
+requires: files sysinfo log lifecycle network camera microphone
 # diag/full.msh — the full run on real hardware (176-KRN-0087): every view of the system's state, every task's
 # details, and every check and measurement there is (check, kbench and bench with all their groups). Each step's
 # output goes to a file of its own in log:fullNNNN/ (NNNN: this boot's number), and summary.txt there names every

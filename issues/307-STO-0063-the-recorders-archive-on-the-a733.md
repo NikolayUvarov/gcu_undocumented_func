@@ -12,7 +12,7 @@ MOB's request of 2026-12-14 (`requests-STO.md`, "A733 durable recorder storage")
 The Linux demonstration's SSD and the recovery card are never written.
 
 **On 2026-12-16 the A733 has no medium it writes natively:**
-- **NVMe:** not read natively yet ([205-PRT-0023](205-PRT-0023-a733s-pcie-host-after-the-firmware.md): ownership pending). It is started read-only by `init`'s word ([205-KRN-0350](205-KRN-0350-the-a733s-nvme-started-read-only.md), [205-DRV-0137](205-DRV-0137-nvme-read-only-by-inits-word.md)).
+- **NVMe:** not read natively yet ([205-PRT-0023](205-PRT-0023-a733s-pcie-host-after-the-firmware.md): ownership pending). It is started read-only by `init`'s word ([205-KRN-0350](205-KRN-0350-the-a733s-nvme-started-read-only.md), [205-DRV-0137](../issues-done/205-DRV-0137-nvme-read-only-by-inits-word.done)).
 - **microSD:** bound read-only. Six sectors match Linux, and writes are modelled on the host alone ([205-MOB-0025](205-MOB-0025-a733-mmc-v5p3x.md), [205-KRN-0344](205-KRN-0344-a733s-sd-controller-in-init.md)). The slot holds the recovery card.
 - **USB:** the controllers carry Effector's cable and input ([205-KRN-0343](205-KRN-0343-a733s-usb-controllers-in-init.md), [205-DRV-0138](205-DRV-0138-the-a733s-ehci-registers-and-split-transactions.md)). A mass-storage stick on them is not shown.
 

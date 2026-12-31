@@ -26,7 +26,7 @@ use mind::input::{Input, Key, Pointer};
 use mind::ipc::Endpoint;
 use mind::staged::{self, describe};
 use mind::tui::{Terminal, CLASSIC};
-use reading::Seen;
+use mind::waited::Seen;
 
 // A million cells take 80 to 130 MiB, and as much once more while another file is opened; what can be undone 32 MiB, and a
 // change of 300 000 cells 60 MiB while it is made.
@@ -195,7 +195,7 @@ fn main(info: &'static mind::BootInfo) {
         // What was to follow a saved book: another one, or the end.
         match after {
             Outcome::Quit => break,
-            Outcome::Open(path) => match load(&path, screen.work.book.locale, Seen::Over(&mut term, &mut screen, &mut meanwhile)) {
+            Outcome::Open(path) => match load(&path, screen.work.book.locale, Seen::Over(&mut term, &mut |grid| { screen.draw(grid, &CLASSIC); }, &mut meanwhile)) {
                 Ok(opened) => { mind::println!("[CALC] OPENED {} CELLS OF {} RO={}", opened.book.cells(), path, opened.file.read_only as u8); screen.opened(opened); }
                 Err(error) => { mind::println!("[CALC] CANNOT OPEN {}", error); screen.refused(error); }
             },
@@ -203,7 +203,7 @@ fn main(info: &'static mind::BootInfo) {
                 Ok(bytes) => {
                     mind::println!("[CALC] {} BYTES OF {} TO BE READ ANOTHER WAY", bytes.as_slice().len(), path);
                     let (locale, reading) = (screen.work.book.locale, screen.reading());
-                    let first = reading::first(&bytes, &path, locale, reading, Seen::Over(&mut term, &mut screen, &mut meanwhile));
+                    let first = reading::first(&bytes, &path, locale, reading, Seen::Over(&mut term, &mut |grid| { screen.draw(grid, &CLASSIC); }, &mut meanwhile));
                     screen.text(first);
                     text = Some(bytes);
                 }
@@ -211,12 +211,12 @@ fn main(info: &'static mind::BootInfo) {
             },
             Outcome::First(reading) => if let Some(bytes) = &text {
                 let (path, locale) = (screen.file.path.clone(), screen.work.book.locale);
-                let first = reading::first(bytes, &path, locale, reading, Seen::Over(&mut term, &mut screen, &mut meanwhile));
+                let first = reading::first(bytes, &path, locale, reading, Seen::Over(&mut term, &mut |grid| { screen.draw(grid, &CLASSIC); }, &mut meanwhile));
                 screen.first(first);
             },
             Outcome::ReadSo(reading) => if let Some(bytes) = &text {
                 let (path, locale) = (screen.file.path.clone(), screen.work.book.locale);
-                match book(bytes, &path, locale, reading, Seen::Over(&mut term, &mut screen, &mut meanwhile)) { Ok(opened) => screen.opened(opened), Err(error) => screen.refused(error) }
+                match book(bytes, &path, locale, reading, Seen::Over(&mut term, &mut |grid| { screen.draw(grid, &CLASSIC); }, &mut meanwhile)) { Ok(opened) => screen.opened(opened), Err(error) => screen.refused(error) }
             },
             Outcome::List(dir) => match list(&dir) {
                 Ok(names) => { mind::println!("[CALC] {} NAMES IN {}", names.len(), dir); screen.listed(&dir, names); }

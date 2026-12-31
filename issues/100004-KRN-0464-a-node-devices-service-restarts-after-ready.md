@@ -1,6 +1,6 @@
 # 100004-KRN-0464 — A service whose device is a tree node restarts after READY
 
-**Type:** kernel (aarch64), `init` · **Owner:** `KRN` · **Priority:** P2 · **Status:** open (2026-12-30) · **Blocked by:** — · **Roadmap:** H / 100004, 205 · **Constitution:** MC-3.1, MC-3.12, MC-6.5, MC-12.3
+**Type:** kernel (aarch64), `init` · **Owner:** `KRN` · **Priority:** P2 · **Status:** in progress (2026-12-30: made, the QEMU check and the boards' runs left) · **Blocked by:** — · **Roadmap:** H / 100004, 205 · **Constitution:** MC-3.1, MC-3.12, MC-6.5, MC-12.3
 
 **Found by:** DRV with MOB, 2026-12-30, on the A733 (`a733_npu`) and by reading the rest.
 
@@ -11,7 +11,7 @@
 | Service | Board | On a restart `init` calls | Seen |
 |---|---|---|---|
 | `a733_npu` | A733 | `npu_power(false)` | yes: every `svc restart` ended in `A733 NPU NOT STOPPED: Io(Rights)`, `POOL RETAINED, NO RESTART` |
-| `sun8i_emac` | H5, H616 | `emac_open(.., true)` | no, read in the code |
+| `sun8i_emac` | H616 (the Zero 3) | `emac_open(.., true)` | no, read in the code |
 | `audio_gw` with the H5's codec | H5 | `codec_open(true)` | no, read in the code |
 | `sunxi_display` with the H616's nodes | H616 | `display_open(true)` | no, read in the code |
 
@@ -30,11 +30,21 @@ What is not proposed: keeping the platform privilege for these boards, which wou
 
 ## Acceptance criteria
 
-- [ ] The kernel refuses `NODE_UPDATE` on another node with this capability, and on this node without it (a test in QEMU's `virt`, both ways).
-- [ ] On the H5: `svc restart sun8i_emac` and a kill of it after READY, then the network again, without a restart of the machine; `audio_gw` likewise.
-- [ ] On the Zero 3: `sun8i_emac` and `sunxi_display` likewise.
+- [x] The kernel refuses `NODE_UPDATE` on another node with this capability, and on this node without it (a test in QEMU's `virt`, both ways).
+- [ ] On the Zero 3: `svc restart sun8i_emac` and a kill of it after READY, then the network again, without a restart of the machine; `sunxi_display` likewise.
+- [ ] On the H5: `audio_gw` likewise.
 - [ ] A board without such a service: `init` holds none of these capabilities after READY.
-- [ ] `docs/api` and `docs/profile/bootstrap.md` follow.
+- [x] `docs/api` and `docs/profile/bootstrap.md` follow.
+
+## Progress — 2026-12-30
+
+- **Kernel:** `PLATFORM_NODE` and `CAP_KIND_NODE`, ABI 59, one line more. `NODE_UPDATE` takes the platform privilege or this node's capability.
+- **`init`:** `init/src/node_restart.rs` names the nodes each restart writes. They are asked for just before the platform privilege is given up, for services that were started or prepared.
+- **Host test:** `tests/node_restart_host.rs`: the nodes kept for `sun8i_emac` and `sunxi_display` are exactly those their lists of writes name, and no other service keeps one. The codec's lists name no node, so the test only holds what `codec_open` does by reading.
+- **QEMU:** `node_keep_check` in the `devicetree` suite, with an `init` built to keep one empty VirtIO node of `virt`. Not run yet.
+- **A correction:** the table first gave `sun8i_emac` to the H5 as well. The H5 board has no wired port; `init` opens that driver's clocks on the H616 alone.
+
+**Landed in round 263** (`main` bbab095c0296, 2026-12-31). `node_keep_check` passed there on aarch64: the kernel refuses another node with this capability, and this one without it. The boards' runs are left.
 
 ## Related
 

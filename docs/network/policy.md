@@ -17,7 +17,7 @@ One line per rule, `#` starts a comment:
 | Line | Meaning |
 |---|---|
 | `program address tcp\|udp\|icmp [port [seconds [bytes]]]` | `program` may reach `address` (an IPv4 address or a host name) over the protocol, on `port` (0 or none: any), for a term of `seconds` (default 3600) and a volume of `bytes` (default 16 MiB); a grant takes the shortest term and the smallest volume its lines give |
-| `program dns` | `program` may ask the stack's DNS server (UDP port 53) |
+| `program dns` | `program` may ask the stack's DNS server (UDP port 53), and the server a `resolver` line names, which the stack then asks for plain names |
 | `resolver A.B.C.D[:PORT]` | host names in this file are looked up at this server (default: the stack's DNS server) |
 | `default card N` | card `N` (0 or 1: the wired cards, 2: the Wi-Fi station) is the default while its link is up and it has an address and a gateway, and is taken first for its own network's flows too; the last such line counts (550-NET-0025, 550-NET-0062) |
 | `card N off` | card `N` is out of use: no flow goes through it and it keeps no address, while its driver keeps the link; removing the line puts it back (550-NET-0062, below) |
@@ -37,7 +37,7 @@ One line per rule, `#` starts a comment:
 - **The audit.** The stack logs each new host a grant reaches through its browsing rule, once per host: `[NETSTACK] GRANT n BROWSES A NEW PUBLIC HOST A.B.C.D:PORT (k SO FAR)`. It remembers the last 256 hosts of a grant, so past them a host can be logged again.
 - **The broker's line** for such a grant says so: `[NETPOLICY] GRANT n TO program: k RULES, BROWSING ANY PUBLIC ADDRESS, …`.
 - **Names (`socket.wit` 2.16, 264-NET-0117).** A grant with a `browse` rule may call `socket::resolve` through the stack's configured resolver (the policy's `resolver A.B.C.D[:PORT]` told to the stack by `policy-resolver`, else the default card's DNS server on port 53) without a `dns` line. Raw UDP (`udp-open`, `udp-send`) and `resolve` to any other server or port stay `denied` unless granted by their own rule. The answer is plain DNS; connecting over TCP to a resolved private, loopback, link-local, multicast or reserved address is still `denied` (MC-11.6).
-- **A package's helper (`netpolicy.wit` 1.4, `socket.wit` 2.16–2.17, 264-NET-0117, 264-LBD-0003).** A `browse` line may name `<package>/<helper>` (without `.elf`, up to 63 bytes), such as `browse ladybird/requestserver public tcp 80,443`. Only a signed program installed under `apps:<package>/` or `data/apps/<package>/` whose verified file identity (`loader::program-of`, `mind::network::program_identity`) is `<package>/<helper>` may use that grant (`policy-program`, `grant-admit`); when a package's entry hub (`apps:ladybird/ladybird.elf`) lists `helper requestserver.elf` in its `MIND-APP-MANIFEST 2`, the shell lends that helper-bound capability to the hub so it can pass `SLOT_NETWORK` and `SLOT_TLS` to `requestserver.elf` via `loader::begin-helper`, while `netstack` and `tls::attach` refuse the hub itself, `webcontent.elf`, a boot-disk program of the same stem, and any other task (`Denied`, MC-3.1, MC-3.4, MC-3.8).
+- **A package's helper (`netpolicy.wit` 1.4, `socket.wit` 2.16–2.17, 264-NET-0117, 264-LBD-0003).** A `browse` line may name `<package>/<helper>` (without `.elf`, up to 63 bytes), such as `browse ladybird/requestserver public tcp 80,443`. Only a signed program installed under `apps:<package>/` or `data/apps/<package>/` whose verified file identity (`loader::program-of`, `mind::network::program_identity`) is `<package>/<helper>` may use that grant (`policy-program`, `grant-admit`); when a package's entry hub (`apps:ladybird/ladybird.elf`) lists `helper requestserver.elf` in its `MIND-APP-MANIFEST 3`, the shell lends that helper-bound capability to the hub so it can pass `SLOT_NETWORK` and `SLOT_TLS` to `requestserver.elf` via `loader::begin-helper`, while `netstack` and `tls::attach` refuse the hub itself, `webcontent.elf`, a boot-disk program of the same stem, and any other task (`Denied`, MC-3.1, MC-3.4, MC-3.8).
 
 ### The listening grant
 
@@ -113,16 +113,24 @@ One line makes every program but a named proxy and the Effector agent reach the 
   - its loopback lines and its other listening lines stay;
   - a question at run time is refused at once, `[NETPOLICY] QUESTION n REFUSED: PROXY ONLY (program, PID p)`, and no answer to one asked before the mode adds what the mode leaves out.
 - **The grant says where the proxy is.** `grant-proxy` (`idl/socket.wit` 2.15) gives 127.0.0.1 and PORT to a grant through the proxy, and none to any other: outside the mode, to the proxy's own and to `effector`'s. The broker registers it with the grant's rules (`policy-proxy`), so no other file names the proxy.
+- **How the clients get there** (104000-NET-0123):
+  - **Names:** `resolve` answers address 0 to a grant that has a proxy, with nothing sent (`socket.wit` 2.18): the proxy looks the name up.
+  - **TLS:** `tls` asks the flow lent to it for its proxy, sends it `CONNECT name:port` and runs the handshake through the tunnel, within the call's timeout (`tls.wit` 2.2). A client over `tls` needs no change. The updater is one; it says once a check `[UPDATER] FETCHING THROUGH THE PROXY 127.0.0.1:PORT` (104000-UPD-0059). What is checked of the server is checked end to end: its chain, its name, its pins.
+  - **Plain HTTP:** a client connects where `mind::proxy::way` says, and `mind::http` then names the whole URL in its request. `download` does; the others are asked of their tracks.
+  - **A refusal** by the proxy is `denied`, with the proxy's status line in `tls`'s log: `mind.test NOT REACHED THROUGH THE PROXY: HTTP/1.1 403 Forbidden`. A connection that went through says `VERIFIED THROUGH THE PROXY`.
+  - **What the proxy sees:** of a TLS connection the server's name and port, how many bytes go each way and when, not what TLS carries. Of a plain request, all of it.
 - **Turning it on by a change** (`netpolicy add proxy-only …`) ends every grant that reaches past loopback, the proxy's and `effector`'s aside: `[NETPOLICY] PROXY ONLY: GRANT n OF program: … COPIES REMOVED, … SOCKETS CLOSED`. A program asking again gets a grant through the proxy. Turning it off ends nothing: a grant made in the mode reaches only the proxy until it ends.
 - **The exception goes by name.** `effector`'s lines stay as written (104000-EFF-0041), as the loader reports the program's name, as every line does. It is as strong as that name: whatever the loader starts under the name `effector` reaches out directly.
 - **What it guarantees:** a grant other than the proxy's and the exception's reaches nothing past loopback but what the policy gives on 127/8, as every grant reaches only its rules. The stack's DHCP, the cards, the listening grants and MIND Link, which is no network, are unchanged.
 - **What it does not cover:**
-  - a program that cannot speak to a proxy loses the network in the mode;
+  - a program that speaks neither TLS through `tls` nor HTTP through `mind::proxy` loses the network in the mode: a raw TCP client, SSH and SFTP, UDP;
   - the proxy decides what it forwards: the mode gives it the network, not a rule for its clients;
   - `timed` has only NTP lines, which the mode leaves out, so it gets no grant (`init`'s part is 104000-KRN-0359).
 - **Tested:**
   - host tests of the rule (`tests/netpolicy_mode_host.rs`): each kind of line with the mode on and off, the proxy's and `effector`'s lines, a second line, a listening line on the proxy's port, the grants turning it on ends, and who may ask;
-  - in QEMU, x86 and aarch64, 4 CPUs (the `net` suite's `proxy_only_check`): pending.
+  - in QEMU, x86 and aarch64, 4 CPUs, the `net` suite's `proxy_only_check`: the mode, and what it refuses;
+  - host tests of the way through the proxy: `tests/tls_tunnel_host.rs` (the `CONNECT` request, and answers whole, a byte at a time, cut short, refused, too long and none of HTTP's), `tests/http_host.rs` (`the_request_to_a_proxy`);
+  - in QEMU, with `unred` as the proxy: the `tls` suite's `proxied_clients_check`, and an update fetched through it and refused by it (`updateproxied`, in the `updater` suite).
 - Not on a machine (MC-12.1).
 
 ### The time servers

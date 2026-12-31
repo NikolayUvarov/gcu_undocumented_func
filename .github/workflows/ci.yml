@@ -75,7 +75,7 @@ jobs:
             # against their stubs on the host (000-KRN-0364)
             args: --suites msg,mail,tgtxt,www,mast,ask,agent
           - name: a developer's release through the Effector agent
-            args: --suites effector-update
+            args: --suites effector-update,package
           - name: network benchmark (user networking and tap)
             args: --suites netbench
             tap: true
@@ -94,7 +94,7 @@ jobs:
           - name: the cable with no words
             args: --suites cable
           - name: NVMe boot disk
-            args: --disk nvme --suites vfs,nvme2
+            args: --disk nvme --suites vfs,nvme2,nvmeagain
           # Every CPU the machine has, beyond the former 8 (issue 171).
           - name: 16 CPUs
             args: --cpus 16 --suites normal
@@ -201,7 +201,7 @@ jobs:
           - group: the communication clients and the agents
             suites: msg,mail,tgtxt,www,mast,ask,agent
           - group: a developer's release through the Effector agent
-            suites: effector-update
+            suites: effector-update,package
           - group: the updater and the modes
             # the signed volume's refusals, the key file's among them (351-UPD-0029)
             suites: updater,modes,bootkeys

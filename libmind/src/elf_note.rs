@@ -170,3 +170,15 @@ pub fn section(read: &mut dyn FnMut(usize, &mut [u8]) -> usize, name: &str) -> O
     }
     None
 }
+
+/// The interpreter an ELF64 image asks for (`PT_INTERP`), as a program of a system with shared libraries does; the kernel
+/// runs no such image (205-UPD-0068). `None` for one without it, or whose headers are not whole.
+pub fn elf_interpreter(image: &[u8]) -> Option<&str> {
+    let number = |at: usize, bytes: usize| image.get(at..at.checked_add(bytes)?).map(|b| b.iter().rev().fold(0usize, |n, &b| n << 8 | b as usize));
+    if image.get(..5)? != b"\x7fELF\x02" || number(0x36, 2)? != 56 { return None; }
+    let (first, count) = (number(0x20, 8)?, number(0x38, 2)?);
+    let header = (0..count).filter_map(|i| first.checked_add(i * 56)).find(|&at| number(at, 4) == Some(3))?;
+    let (at, len) = (number(header + 8, 8)?, number(header + 32, 8)?);
+    let name = image.get(at..at.checked_add(len)?)?;
+    core::str::from_utf8(name.split(|&b| b == 0).next()?).ok().filter(|n| !n.is_empty() && n.bytes().all(|b| (0x20..0x7f).contains(&b)))
+}

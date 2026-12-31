@@ -40,27 +40,31 @@ pub fn field(words: &[usize; 2], word: usize, shift: u32, bits: u32) -> usize {
     (words[word] >> shift) & mask
 }
 
-// How long a word call waits for its reply in ms (0: no limit), set around calls with `with_timeout`.
-static TIMEOUT: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+// How long a word call waits for its reply in ms (0: no limit), set around calls with `with_timeout`: each thread's own,
+// so that one's limit neither ends nor lengthens another's call.
+static TIMEOUTS: [core::sync::atomic::AtomicU32; crate::abi::THREADS_MAX + 1] = [const { core::sync::atomic::AtomicU32::new(0) }; crate::abi::THREADS_MAX + 1];
+fn limit() -> &'static core::sync::atomic::AtomicU32 { &TIMEOUTS[crate::sys::thread_index()] }
 
 /// Runs `calls` with each word call in it giving up after `ms` milliseconds: for a server that may be busy with the
-/// user, as the shell is (211-APP-0044). A reply that comes later is discarded.
+/// user, as the shell is (211-APP-0044). A reply that comes later is discarded. The limit is the calling thread's own; the
+/// threads `mind::thread::spawn` did not start, such as a C library's, share the first thread's.
 pub fn with_timeout<T>(ms: u32, calls: impl FnOnce() -> T) -> T {
     use core::sync::atomic::Ordering::Relaxed;
-    let before = TIMEOUT.swap(ms, Relaxed);
+    let limit = limit();
+    let before = limit.swap(ms, Relaxed);
     let result = calls();
-    TIMEOUT.store(before, Relaxed);
+    limit.store(before, Relaxed);
     result
 }
 
-// The PID of the task whose reply answered this program's last call through these helpers (0: none yet).
-static REPLIED: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+// The PID of the task whose reply answered a thread's last call through these helpers (0: none yet).
+static REPLIED: [core::sync::atomic::AtomicU64; crate::abi::THREADS_MAX + 1] = [const { core::sync::atomic::AtomicU64::new(0) }; crate::abi::THREADS_MAX + 1];
 
-/// Who answered the last call: a client tells a server started again behind the same endpoint from the one before by
-/// it, whatever that server says of itself (MC-6.4, 801-NET-0085).
-pub fn replied_by() -> u64 { REPLIED.load(core::sync::atomic::Ordering::Relaxed) }
+/// Who answered the calling thread's last call: a client tells a server started again behind the same endpoint from the one before by
+/// it, whatever that server says of itself (MC-6.4, 801-NET-0085). Threads share it as they do `with_timeout`'s limit.
+pub fn replied_by() -> u64 { REPLIED[crate::sys::thread_index()].load(core::sync::atomic::Ordering::Relaxed) }
 
-fn replied(reply: &Received) { REPLIED.store(reply.sender, core::sync::atomic::Ordering::Relaxed) }
+fn replied(reply: &Received) { REPLIED[crate::sys::thread_index()].store(reply.sender, core::sync::atomic::Ordering::Relaxed) }
 
 pub fn call(endpoint: Endpoint, words: [usize; 2], cap: Option<(usize, bool)>) -> Result<[usize; 2]> {
     let message = match cap {
@@ -68,7 +72,7 @@ pub fn call(endpoint: Endpoint, words: [usize; 2], cap: Option<(usize, bool)>) -
         Some((handle, true)) => Message::new(words[0], words[1]).with_cap_moved(handle, PASSED),
         Some((handle, false)) => Message::new(words[0], words[1]).with_cap(handle, PASSED),
     };
-    endpoint.call_timeout(&message, 0, TIMEOUT.load(core::sync::atomic::Ordering::Relaxed)).map(|reply| { replied(&reply); reply.data })
+    endpoint.call_timeout(&message, 0, limit().load(core::sync::atomic::Ordering::Relaxed)).map(|reply| { replied(&reply); reply.data })
 }
 
 /// Validates a reply; returns true for an empty option result.
@@ -127,7 +131,7 @@ pub fn call_receiving(endpoint: Endpoint, words: [usize; 2], cap: Option<(usize,
         Some((handle, false)) => Message::new(words[0], words[1]).with_cap(handle, PASSED),
     };
     // Under `with_timeout` too, as calls with a buffer are (000-KRN-0075).
-    endpoint.call_timeout(&message, receive, TIMEOUT.load(core::sync::atomic::Ordering::Relaxed)).map(|reply| { replied(&reply); (reply.data, reply.cap_received) })
+    endpoint.call_timeout(&message, receive, limit().load(core::sync::atomic::Ordering::Relaxed)).map(|reply| { replied(&reply); (reply.data, reply.cap_received) })
 }
 
 /// Checks the reply of a capability result: None when the capability arrived with an empty ok reply, Some(code) for an
@@ -152,7 +156,7 @@ pub fn check_error(reply: &[usize; 2]) -> Result<()> {
 /// ends before the reply is read (revoke, MC-2.6): it cannot change the reply while the client decodes it.
 pub fn call_buffer(endpoint: Endpoint, method: usize, buffer: &Pages, length: usize) -> Result<[usize; 2]> {
     let cap = buffer.share()?;
-    let reply = endpoint.call_timeout(&Message::new(method | length << 16, 0).with_cap(cap, 0), 0, TIMEOUT.load(core::sync::atomic::Ordering::Relaxed));
+    let reply = endpoint.call_timeout(&Message::new(method | length << 16, 0).with_cap(cap, 0), 0, limit().load(core::sync::atomic::Ordering::Relaxed));
     let _ = ipc::revoke(cap); let _ = ipc::drop_cap(cap);
     let reply = reply?;
     replied(&reply);

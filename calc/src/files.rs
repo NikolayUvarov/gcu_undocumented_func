@@ -83,6 +83,7 @@ fn text(opened: csv::Opened, locale: Locale, reading: Reading) -> Parsed {
         Charset::Windows1251 => Left::from([("the encoding Windows-1251: UTF-8 is written".into(), 1)]),
         Charset::Koi8R => Left::from([("the encoding KOI8-R: UTF-8 is written".into(), 1)]),
         Charset::Cp866 => Left::from([("the encoding CP866: UTF-8 is written".into(), 1)]),
+        Charset::Windows1252 => Left::from([("the encoding Windows-1252: UTF-8 is written".into(), 1)]),
     };
     let at = At { sheet: book.sheets()[0], column: 0, row: 0 };
     Parsed { book, at, kind: Kind::Text(manner), left, reading: Reading { separator: Some(manner.separator), charset: Some(charset), comma: Some(manner.comma), day_first: Some(reading.day_first.unwrap_or(locale.russian)) } }

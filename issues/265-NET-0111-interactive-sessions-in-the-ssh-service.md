@@ -66,4 +66,4 @@ APP's request of 2026-12-09 (`requests-NET.md`, "Remote terminals", 1), at the m
 
 - [351-NET-0027](351-NET-0027-the-ssh-service.md): the service as it is.
 - [351-NET-0026](../issues-done/351-NET-0026-the-ssh-protocol.done): the protocol in `ssh/`.
-- [265-NET-0112](265-NET-0112-rekeying-in-both-roles-of-ssh.md): rekeying, which a long console needs as well.
+- [265-NET-0112](../issues-done/265-NET-0112-rekeying-in-both-roles-of-ssh.done): rekeying, which a long console needs as well.

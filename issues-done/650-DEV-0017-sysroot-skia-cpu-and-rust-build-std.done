@@ -34,4 +34,4 @@ Completing the `DEV` cross-toolchain and sysroot prerequisites for [264](../issu
 
 ## Related
 
-[650](../issues/650-building-on-the-target.md), [650-DEV-0002](../issues/650-DEV-0002-rust-posix-layer-core.md), [650-DEV-0003](../issues/650-DEV-0003-cross-toolchain-and-std-target.md), [650-DEV-0015](650-DEV-0015-sysroot-openssl-and-libcurl.done), [650-DEV-0016](650-DEV-0016-sysroot-brotli-and-woff2.done), [264](../issues/264-ladybird-on-mind-core-a-port-kept-outside-the-os.md).
+[650](../issues/650-building-on-the-target.md), [650-DEV-0002](650-DEV-0002-rust-posix-layer-core.done), [650-DEV-0003](650-DEV-0003-cross-toolchain-and-std-target.done), [650-DEV-0015](650-DEV-0015-sysroot-openssl-and-libcurl.done), [650-DEV-0016](650-DEV-0016-sysroot-brotli-and-woff2.done), [264](../issues/264-ladybird-on-mind-core-a-port-kept-outside-the-os.md).

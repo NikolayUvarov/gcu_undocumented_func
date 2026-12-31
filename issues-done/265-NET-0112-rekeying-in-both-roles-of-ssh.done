@@ -63,4 +63,4 @@ In `main` since round 218 (ed1e59647840, 2026-12-10). Its gate passed all 54 gro
 
 ## Related
 
-- [265-NET-0111](../issues/265-NET-0111-interactive-sessions-in-the-ssh-service.md), [265-NET-0115](../issues/265-NET-0115-the-old-scp-protocol-in-sshd.md): the sessions that grow long.
+- [265-NET-0111](../issues/265-NET-0111-interactive-sessions-in-the-ssh-service.md), [265-NET-0115](265-NET-0115-the-old-scp-protocol-in-sshd.done): the sessions that grow long.

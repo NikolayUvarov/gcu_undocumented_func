@@ -28,7 +28,7 @@ pub enum Bad { /** Its first bytes are no font's. */ NotAFont, /** A table it ne
 
 /// Big-endian numbers of a part of a file; what lies outside is `None`.
 #[derive(Clone, Copy, Default)]
-pub(crate) struct Bytes<'a>(pub &'a [u8]);
+pub struct Bytes<'a>(pub &'a [u8]);
 impl<'a> Bytes<'a> {
     pub fn u8(self, at: usize) -> Option<u8> { self.0.get(at).copied() }
     pub fn u16(self, at: usize) -> Option<u16> { self.0.get(at..at.checked_add(2)?).map(|b| u16::from_be_bytes([b[0], b[1]])) }
@@ -152,7 +152,8 @@ impl Font {
         Ok(Self { units, glyphs, wide, hmtx, cmap, shapes, tables: Rc::new(tables), data })
     }
 
-    pub(crate) fn table(&self, tag: &[u8; 4]) -> Bytes<'_> { Bytes(self.tables.iter().find(|t| t.0 == *tag).map_or(&[], |t| &self.data[t.1.clone()])) }
+    /// A table's bytes as they are in the file; none if it has none.
+    pub fn table(&self, tag: &[u8; 4]) -> Bytes<'_> { Bytes(self.tables.iter().find(|t| t.0 == *tag).map_or(&[], |t| &self.data[t.1.clone()])) }
     /// Units of the em, which a size is told by.
     pub fn units(&self) -> u16 { self.units }
     pub fn glyphs(&self) -> u16 { self.glyphs }
@@ -197,8 +198,8 @@ impl Font {
 
     /// How far the next glyph lies, in units.
     pub fn advance(&self, glyph: u16) -> u16 { Bytes(&self.data[self.hmtx.clone()]).u16(4 * glyph.min(self.wide - 1) as usize).unwrap_or(0) }
-    // Where its leftmost point lies.
-    fn bearing(&self, glyph: u16) -> Option<i16> {
+    /// Where its leftmost point lies.
+    pub fn bearing(&self, glyph: u16) -> Option<i16> {
         let hmtx = Bytes(&self.data[self.hmtx.clone()]);
         if glyph < self.wide { hmtx.i16(4 * glyph as usize + 2) } else { hmtx.i16(4 * self.wide as usize + 2 * (glyph - self.wide) as usize) }
     }
@@ -267,8 +268,8 @@ impl Font {
         bounds.0.map(|b| [b[0].div_euclid(UNIT), b[1].div_euclid(UNIT), -(-b[2]).div_euclid(UNIT), -(-b[3]).div_euclid(UNIT)])
     }
 
-    // The bytes of a glyph in `glyf`; empty for one that draws nothing.
-    fn part(&self, glyph: u16) -> Option<Bytes<'_>> {
+    /// The bytes of a glyph in `glyf`; empty for one that draws nothing.
+    pub fn part(&self, glyph: u16) -> Option<Bytes<'_>> {
         let Shapes::Glyf { loca, glyf, long } = &self.shapes else { return None };
         if glyph >= self.glyphs { return None; }
         let (loca, glyph) = (Bytes(&self.data[loca.clone()]), glyph as usize);

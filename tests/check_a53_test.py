@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """scripts/check_a53.py against instructions written by hand (000-KRN-0454): the sequence at both places of a page, with and
-without an instruction between, and what is not the sequence. With an assembler and a linker for aarch64 at hand, also what
-they make of it. No emulator."""
+without an instruction between, and what is not the sequence. With an assembler and a linker for aarch64 at hand, also that
+the script names just the places the linker parts, for each form of load and store (000-KRN-0462). No emulator."""
 import shutil
 import struct
 import subprocess
@@ -28,7 +28,9 @@ CASES = [
     ("in the page's last word", 0xFFC, [ADRP_X8, STR_X0_X1, STR_W2_X8], True),
     ("one instruction between", 0xFF8, [ADRP_X8, STP_X0_X2_X1, NOP, LDR_X2_X8], True),
     ("a vector register of the same number is loaded", 0xFF8, [ADRP_X8, 0x3DC00028, LDR_X2_X8], True),   # ldr q8, [x1]
-    ("a pair of vector registers", 0xFF8, [ADRP_X8, 0xAD400028, LDR_X2_X8], True),                       # ldp q8, q0, [x1]
+    ("a pair of vector registers stored", 0xFF8, [ADRP_X8, 0xAD000028, LDR_X2_X8], True),                # stp q8, q0, [x1]
+    ("a pair of vector registers loaded", 0xFF8, [ADRP_X8, 0xAD400028, LDR_X2_X8], False),               # ldp q8, q0, [x1]
+    ("a pair loaded", 0xFF8, [ADRP_X8, 0xA94CDFF6, LDR_X2_X8], False),                                   # ldp x22, x23, [sp, #200]
     ("a prefetch whose operation has the same number", 0xFF8, [ADRP_X8, 0xF9800028, LDR_X2_X8], True),   # prfm #8, [x1]
     ("elsewhere in the page", 0xFF4, [ADRP_X8, LDR_X0_X1, LDR_X2_X8], False),
     ("no load or store after it", 0xFF8, [ADRP_X8, ADD_X8_X8, LDR_X2_X8], False),
@@ -37,8 +39,15 @@ CASES = [
     ("through another register", 0xFF8, [ADRP_X8, LDR_X0_X1, LDR_X2_X9], False),
     ("the register loaded anew", 0xFF8, [ADRP_X8, 0xF9400028, LDR_X2_X8], False),                        # ldr x8, [x1]
     ("the register written back", 0xFF8, [ADRP_X8, 0xF8408500, LDR_X2_X8], False),                       # ldr x0, [x8], #8
-    ("a load from beside the code", 0xFF8, [ADRP_X8, 0x58000040, LDR_X2_X8], False),                     # ldr x0, #8
+    ("a load from beside the code", 0xFF8, [ADRP_X8, 0x58000040, LDR_X2_X8], True),                      # ldr x0, #8
 ]
+# Every form of load and store after the ADRP, each in a page of its own.
+FORMS = ["ldr x0, [x1]", "ldr x8, [x1]", "ldrb w0, [x1, #1]!", "ldur x0, [x1, #3]", "ldr x0, [x1, x2]", "ldtr x0, [x1]", "str x0, [x1]",
+         "str x0, [x8], #8", "ldr q8, [x1]", "ldr x0, there0", "ldr x8, there0", "prfm pldl1keep, [x1]", "ldxr x0, [x1]", "ldar x8, [x1]",
+         "stlr x0, [x1]", "stp x0, x2, [x1]", "stp x0, x2, [x1, #16]!", "stp q0, q1, [x1], #32", "stnp x0, x2, [x1]", "ldp x0, x2, [x1]",
+         "ldp x0, x2, [x1, #16]!", "ldp q0, q1, [x1]", "ldnp x0, x2, [x1]", "st1 {{v0.16b}}, [x1]", "st1 {{v0.8b, v1.8b}}, [x1], #16",
+         "st1 {{v0.b}}[1], [x1]", "st1 {{v0.d}}[1], [x1], #8", "ld1 {{v0.16b}}, [x1]", "ld1 {{v0.s}}[1], [x1]", "st2 {{v0.16b, v1.16b}}, [x1]",
+         "st2 {{v0.b, v1.b}}[1], [x1]", "add x0, x1, #1"]
 
 
 def text(at, words):
@@ -96,17 +105,27 @@ def linker():
 
 
 def linked(temp, lld):
-    """rust-lld, given the sequence by a compiler: without the option it stays, with it it goes."""
+    """rust-lld parts the forms the script names, and no other."""
     source, obj = temp / "a.rs", temp / "a.o"
-    source.write_text('#![no_std]\n#![no_main]\ncore::arch::global_asm!(".section .text._start,\\"ax\\"; .balign 4096; .globl _start; _start:",\n'
-                      '  ".space 0xff8", "adrp x8, there", "ldr x0, [x1]", "ldr x2, [x8, :lo12:there]", "ret", ".data; .balign 8; there: .quad 1");\n'
+    pages = "".join(f'".balign 4096", ".space 0xff8", "adrp x8, there", "{form}", "ldr x2, [x8, :lo12:there]", "ret", ' for form in FORMS)
+    source.write_text('#![no_std]\n#![no_main]\ncore::arch::global_asm!(".arch_extension simd", ".section .text._start,\\"ax\\"; .balign 4096; .globl _start; _start:",\n'
+                      + pages + '".balign 8; there0: .quad 1", ".data; .balign 8; there: .quad 1");\n'
                       '#[panic_handler] fn panic(_: &core::panic::PanicInfo) -> ! { loop {} }\n')
     subprocess.run(["rustc", "--edition=2021", "--target", "aarch64-unknown-none-softfloat", "-Cpanic=abort", "--emit=obj", "-o", obj, source], check=True, cwd=ROOT)
-    for option, wanted in (([], 1), (["--fix-cortex-a53-843419"], 0)):
+    images = []
+    for option in ([], ["--fix-cortex-a53-843419"]):
         out = temp / "linked.elf"
         subprocess.run([lld, "-flavor", "gnu", *option, "-o", out, obj], check=True)
-        found = [a for address, code in check.code(out.read_bytes()) for a in check.sequences(address, code)]
-        assert len(found) == wanted, (option, [hex(a) for a in found])
+        images.append(list(check.code(out.read_bytes())))
+    (address, before), = images[0]
+    named = {(at - address) // 0x2000 for at in check.sequences(address, before)}
+    # A form begins its page anew, after the one before ran into the next: every second page.
+    parted = {k for k in range(len(FORMS)) if struct.unpack_from("<I", images[1][0][1], 0x2000 * k + 0x1000)[0] >> 26 == 5}  # now a branch
+    # rust-lld takes a load of vector register 8 for one of x8 and leaves the place: the script names it all the same.
+    alone = {FORMS.index("ldr q8, [x1]")}
+    assert named == parted | alone and not parted & alone, ([FORMS[k] for k in named - parted], [FORMS[k] for k in parted - named])
+    left = {(at - address) // 0x2000 for part, code in images[1] for at in check.sequences(part, code)}
+    assert left == alone and len(parted) == 18, (left, len(parted))
 
 
 if __name__ == "__main__":

@@ -62,9 +62,40 @@ the tree and kernel table and refuses a second node or shared resources.
 It maps no registers and makes no changes to existing boot media. The
 paired loader deployed with B151 supplies no such handoff.
 
-A future reader needs the clock owner's narrow enable call and the
-partial battery reading agreed with PRT. Do not send the shared
+The runtime reader requires the I2C6 clock handoff and the partial
+battery reading agreed with PRT. Do not send the shared
 top_crg page to the reader. Do not display the boot percentage in wm.
+
+## B154 live charge, 2026-12-30 UTC
+
+POCO C40 frost BOE, SD56 test build `2cf355a25f`, same microSD and
+slot B on both boots. USB was connected through a hub. The paired
+loader on boot 208 supplies the I2C6 clock handoff. Updating only the
+slot left both processes without a device on boot 207.
+
+| Boot | Observation | Effector ring SHA-256 |
+|---|---|---|
+| 207 | At 2.679 and 2.680 s init reported NO DEVICE for battery and battery#1. | `252f46bd57fd6d19751326b52b32060f4a81dadbd638a0c12a8dfbf15e62caae` |
+| 208 | init started the reader and supervisor. At 0.591 s SH366101 gave 82%, 4216 mV. Supply was Unknown at 0.595 s and External at 3.597 s, PON_RT 0x810 Some(4). | `179f2fe99386c25907260157957817d24d52213b9790271f4a2a99d6a487e50c` |
+
+After verifying the phone and its active firmware slot, the bench
+wrote the 331776-byte paired loader to `boot_a` with FASTBOOT. Its
+SHA-256 is `b64a0ba3b966f379e0f17ea855e98695f09968d3947e72405ebc24b8718bc021`.
+The Android boot partition and the MIND slot on microSD have separate
+namespaces. A camera frame of boot 208 shows the percentage in the
+desktop status area (local JPEG SHA-256
+`04330025581b7156390e9ab8333077b66a4aed1d55b5acb6320598093cf2a3f3`).
+The USB health check completed. The observation covers one orientation.
+External supply alone does not establish charging current or direction.
+
+The paired policy in `battery/src/phone.rs` and
+`jr510_gauge/src/low_charge.rs` differs from the initial host model
+below. Detected external power cancels the countdown. Unknown supply
+does not by itself cancel it when fresh low readings continue. The
+supervisor requests a shutdown from init. Neither boot exercised a
+low threshold, a cable change during countdown, or shutdown during
+an update. Those checks require a controlled test threshold and a
+separate run.
 
 ## Host checks, 2026-12-29
 
@@ -102,7 +133,7 @@ and physical power checks are still pending.
 The owner reported finding the POCO C40 out of charge. The final cause
 was not logged. This observation does not establish a PMIC cutoff or a
 clean shutdown. B151 lacks a live battery device as documented above.
-The waiting A152 package (SD56 source `23bb5bca5`) changes steering.
+The installed A152 package (SD56 source `23bb5bca5`) changes steering.
 Neither version includes the low-charge decision below.
 
 On LEG9, `43cc8f56a`, rustc 1.101.0-nightly (c36f14571), the following
@@ -127,10 +158,9 @@ a gap of 10 s, time regression, power connection and recovery above
 intervals and again at the deadline.
 
 The host model cannot exclude writes or prepare the PMIC itself.
-[KRN-0408](../../issues/100005-KRN-0408-the-pocos-fuel-gauge-in-init.md)
-still needs the dedicated bus and clock. [MOB-0099](../../issues/100005-MOB-0099-poco-low-charge.md)
-also needs a live source independent of USB enumeration, an exclusive
-shutdown path in init and a visible warning. Require explicit liveness
+[MOB-0099](../../issues/100005-MOB-0099-poco-low-charge.md) needs
+separate evidence for supply transitions, update coordination and a
+visible warning. Require explicit liveness
 on every sample, including loss of the reader, and check again while
 holding the write exclusion. Use a controlled elevated threshold for
 hardware tests. A rejected or ambiguous PMIC prepare must never cause

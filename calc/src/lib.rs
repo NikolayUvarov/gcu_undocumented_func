@@ -4,7 +4,7 @@
 #![no_std]
 extern crate alloc;
 
-pub use mind::{abi, charset, chooser, deflate, font16, keys, tui, xml, zip};
+pub use mind::{abi, charset, chooser, deflate, font16, form, keys, tui, xml, zip};
 /// How long a text the system's clipboard takes.
 pub const CLIPBOARD: usize = mind::clipboard::MAX;
 
@@ -21,7 +21,6 @@ pub mod eval;
 pub mod face;
 pub mod files;
 pub mod filters;
-pub mod form;
 pub mod format;
 pub mod formula;
 pub mod functions;
@@ -40,7 +39,6 @@ pub mod script;
 pub mod sieve;
 pub mod text_form;
 pub mod value;
-pub mod waiting;
 pub mod wire;
 pub mod work;
 pub mod xlsx;

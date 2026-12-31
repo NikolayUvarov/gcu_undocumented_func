@@ -65,7 +65,7 @@ mod book;
 #[path = "../libmind/src/charset.rs"]
 mod charset;
 #[allow(dead_code)]
-#[path = "../read/src/css.rs"]
+#[path = "../libmind/src/css.rs"]
 mod css;
 #[allow(dead_code)]
 #[path = "../read/src/documents.rs"]
@@ -91,11 +91,15 @@ mod fb2;
 #[allow(dead_code)]
 #[path = "../read/src/find.rs"]
 mod find;
-#[path = "../read/src/letters.rs"]
+#[allow(dead_code)]
+#[path = "../libmind/src/letters.rs"]
 mod letters;
 #[allow(dead_code)]
-#[path = "../read/src/fonts.rs"]
-mod fonts;
+#[path = "../libmind/src/faces.rs"]
+mod faces;
+#[allow(dead_code)]
+#[path = "../libmind/src/breaking.rs"]
+mod breaking;
 #[allow(dead_code)]
 #[path = "../read/src/flow.rs"]
 mod flow;
@@ -103,7 +107,7 @@ mod flow;
 #[path = "../read/src/formats.rs"]
 mod formats;
 #[allow(dead_code)]
-#[path = "../read/src/hyphen.rs"]
+#[path = "../libmind/src/hyphen.rs"]
 mod hyphen;
 #[allow(dead_code)]
 #[path = "../read/src/keep.rs"]
@@ -118,7 +122,7 @@ mod looks;
 #[path = "../read/src/making.rs"]
 mod making;
 #[allow(dead_code)]
-#[path = "../read/src/numbers.rs"]
+#[path = "../libmind/src/numbers.rs"]
 mod numbers;
 #[allow(dead_code)]
 #[path = "../read/src/page.rs"]
@@ -156,7 +160,7 @@ mod reflow;
 mod sheets;
 
 use book::{Book, Look, Place, Target as Leads, Tone};
-use fonts::{Dots, Fonts};
+use faces::{Dots, Fonts};
 use page::{low, Painted, PAPERS};
 use pages::Pager;
 use pdf::pages::{Document, Spot, Target};

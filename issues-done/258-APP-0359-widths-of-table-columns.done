@@ -1,0 +1,70 @@
+# 258-APP-0359 — The columns of a table in `write` have the widths its file says — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2026-12-27) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-4.1, MC-11.3, MC-11.5, MC-12.1
+
+Part of [258](258-wysiwyg-document-editor.done): its plan has tables. [258-APP-0358](258-APP-0358-looks-of-single-paragraphs.done) named this as what most of the longer files differ by from LibreOffice's pages.
+
+## Problem
+
+The columns of a table are as wide on the pages as their words need, and a table stands at the left. What its file says of that (`w:tblGrid`, `w:tblW`, `w:tcW`, `w:jc` and `w:tblInd` in a `.docx`, the styles of the table and of its columns in an `.odt`) stays in the file and is not shown, and the user can set none of it. In a survey of the real files at hand 470 of 1972 `.docx` files have 774 tables, of which about 29 say no width at all; in 362 `.odt` files 373 of 425 tables say the width of each column.
+
+## Plan
+
+- A table says how wide its columns are, in millimetres or in parts of the text's width, or nothing: then it is as now. It says whether it stands at the left, in the middle or at the right, and how far in or out it begins.
+- It is read from `.docx` and `.odt` files and written back there only if it was changed.
+- In Markdown it stands in the braces before the table, in a page of ours in its `style` and a `<colgroup>`.
+- A dialog for the table at the cursor. Columns that come take their width from the one beside them.
+- Pages on the screen and in a PDF take it. The text view stays as it is: there a column is as wide as its words need.
+
+## Acceptance criteria
+
+- Any widths written into any of the formats are read back the same within a tenth of a millimetre or of a per cent, or it is told what is not kept.
+- The same for the files of other programs that are at hand; tables that nobody touched keep their bytes, and the parts stay valid by the schema.
+- As many pages as LibreOffice makes, or nearer to it than before, for the sample of 430 real files.
+- QEMU: the widths set by the dialog, the file saved in each format and opened again.
+
+## Resolution
+
+**For the user:** Alt+T, or the last item of the menu Table, asks for the widths of the columns, as `30 50.5 20 mm` or `25 25 50 %`, whether the table stands at the left, in the middle or at the right, and how far in it begins. The line above the keys says how wide the cell at the cursor is. [docs/tools/README.md](../docs/tools/README.md), section 4.23.
+
+**In the program:**
+
+- `Spread` (`write/src/doc.rs`) is one thing for all cells of a table: its columns in tenths of a millimetre, or in thousandths of the width there is, how it stands and how far in. A table without one is as wide as its words need, as before.
+- In Markdown it is `{align=center columns=30,50.5mm indent=-1.9mm}` before the table, in a page of ours the `style` of the table and its `<colgroup>`, read back from `data-write` ([docs/write/format.md](../docs/write/format.md), [docs/write/web.md](../docs/write/web.md)).
+- `write/src/docx/spread.rs` and `write/src/odt/spread.rs` (new) read it from a file and change it there; what else the file says of the table stays ([docs/write/docx.md](../docs/write/docx.md), [docs/write/odt.md](../docs/write/odt.md)).
+- A column that comes takes its width from the one beside it, and a pasted table brings its widths along.
+- On the pages a table may stand out into the margins to 5 mm from the paper's edge; one that is wider is made narrower ([docs/write/pages.md](../docs/write/pages.md)).
+- The form in which documents not saved are kept has another number (11): records of the form before are not read.
+
+**Mended on the way:**
+
+- A paragraph set in farther than its page or cell has room for went over the right edge ([258-APP-0358](258-APP-0358-looks-of-single-paragraphs.done), "Known limits"). It keeps the last 12 pt of the room, and its first line stays in the cell too.
+- A table of a `.docx` file that says nothing of its look got lines of ours when it was changed.
+- Taking a change back that began a page left what comes after it on the page before.
+- A pasted paragraph that begins a page is told as not recorded where changes are.
+
+**Learned** and written down in [knowledge/59](../knowledge/59-docx-files-changed-in-place.md) and [knowledge/58](../knowledge/58-opendocument-texts-changed-in-place.md): which of the widths a `.docx` file says is the one that counts, that a table's text and not its edge is at the margin where `compatibilityMode` is below 15 or not said, and how an `.odt` file says parts of a width.
+
+**Tested here** (2026-12-27, x86-64):
+
+- **`tests/write_widths.rs`** (new, 6 tests in `write_screen_host`): the dialog, columns that come and go, recording, the pages, indents within a cell, and each kind of file. The random documents of all other tests have such tables too.
+- **Host tests** as CI compiles them: `write_screen_host` 117, `write_host` 20, `write_docx_host` 18, `write_changes_host` 18, `write_odt_host` 17, `write_web_host` 11, `write_desk_host` 9, `write_comments_host` 7, `write_pdf_host` 6, those of `read`, `calc`, `edit`, `fm` and the spelling. With more random documents: 1200 rounds of keys, 5000 documents through `.docx` and `.odt` each, 20 000 with comments, 14 000 as PDF; and the 652 examples of CommonMark.
+- **Files of other programs:** other widths were set in 832 tables of 470 `.docx` files (the other two of 472 have a damaged part and are not saved) and in 457 tables of 169 `.odt` files, and read back as set. The parts of the `.docx` files are valid by ECMA-376's schema where the originals are. LibreOffice 24.2.7 reads widths, place and indent from both kinds of files as set. 1969 `.docx` files opened and saved are as they were.
+- **Beside LibreOffice 24.2.7:** as many pages for 339 of 430 real files; it was 338. Of the 35 with more than three pages 12 are within a tenth of its number, it was 10, and the median of our number to its is 0.86, it was 0.83.
+- **PDF:** 2008 Markdown, 1973 `.docx` and 362 `.odt` files, each checked by qpdf and PyMuPDF. All open and have all words in their order; in four `.docx` files a large first letter stands out of the top margin, as before.
+- **QEMU** (TCG, 4 CPUs): `write_widths_check` (new, in the `edit` suite), `write_check` and the other fourteen checks of `write`. All pass.
+- **Built** for x86-64 and AArch64, 0 warnings.
+
+**Not run** with this commit: the whole suites and the group "host tests"; AArch64 in QEMU; a real machine. The files were not opened in Word.
+
+**Known limits:**
+
+- In the text view a column is as wide as its words need, and so it is for a page of another program, whatever its CSS says.
+- Not looked at in a file: tables that float or stand from right to left, and what a style of tables says of the indent and of the room in cells.
+- Another width is not recorded as a change, and that is told.
+- Where a table without widths is written into a `.docx` file its grid is guessed from the words.
+- The lines between columns cannot be moved by the mouse: [258-APP-0360](258-APP-0360-a-ruler-above-the-pages.done).
+
+## Related
+
+- [docs/write/format.md](../docs/write/format.md), [docs/write/docx.md](../docs/write/docx.md), [docs/write/odt.md](../docs/write/odt.md), [docs/write/pages.md](../docs/write/pages.md)

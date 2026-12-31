@@ -29,7 +29,20 @@ pub fn poweroff(out: &mut Console, args: &[u8]) {
     down(out, force, true);
 }
 
+#[path = "../../common/frost_shell.rs"]
+mod frost_shell;
+
 fn down(out: &mut Console, force: bool, off: bool) {
+    if off && mind::process::args_str().split_ascii_whitespace().any(|s| s == frost_shell::SHELL_OFF) {
+        let result = mind::idl::wire::with_timeout(8000, || idl_init::power_off(Endpoint(mind::abi::SLOT_MODE), force));
+        match result {
+            Ok(Ok(())) => {}
+            Ok(Err(idl_init::Error::Denied)) => { let _ = writeln!(out, "ONLY THE OPERATOR SHELL CAN TURN THE PHONE OFF."); }
+            Ok(Err(_)) => { let _ = writeln!(out, "PMIC DID NOT CONFIRM. THE PHONE STAYS ON."); }
+            Err(_) => { let _ = writeln!(out, "NO ANSWER FROM INIT. THE PHONE MAY BE TURNING OFF."); }
+        }
+        return;
+    }
     files::flush_all();
     if !force {
         match idl_init::list(Endpoint::INIT) {
@@ -66,6 +79,13 @@ pub fn battery(out: &mut Console) {
     }
     let s = match mind::idl::battery::status(Endpoint(mind::abi::SLOT_BATTERY)) {
         Ok(Ok(s)) => s,
+        Ok(Err(mind::idl::battery::Error::SampleOnly)) => {
+            match mind::idl::battery::sample(Endpoint(mind::abi::SLOT_BATTERY)) {
+                Ok(Ok(s)) => { let _ = writeln!(out, "BATTERY: {}% {} MV, SUPPLY {:?}, CHARGING {:?}", s.percent, s.millivolts, s.supply, s.filling); }
+                _ => { let _ = writeln!(out, "BATTERY READING UNAVAILABLE"); }
+            }
+            return;
+        }
         Ok(Err(mind::idl::battery::Error::NoBattery)) => { let _ = writeln!(out, "NO BATTERY: NONE ANSWERS ON THE SMBUS"); return; }
         Ok(Err(mind::idl::battery::Error::Unavailable)) => { let _ = writeln!(out, "BATTERY UNAVAILABLE: THE EMBEDDED CONTROLLER DID NOT ANSWER THE LAST READING"); return; }
         Err(_) => { let _ = writeln!(out, "THE BATTERY SERVICE DOES NOT ANSWER"); return; }

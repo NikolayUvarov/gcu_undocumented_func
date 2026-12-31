@@ -1,6 +1,6 @@
 //! Host tests of the signed application package check (750-UPD-0019, 264-UPD-0058): a package that
-//! scripts/app_package.py signed with the test key (tests/fixture) passes; format 2 bounds (`FILES_MAX = 4096`,
-//! `MANIFEST_MAX = 512 KiB`, `HELPERS_MAX = 64`), format 1 explicit refusal naming `MIND-APP-MANIFEST 1`, and `helper`
+//! scripts/app_package.py signed with the test key (tests/fixture) passes; format 3 bounds (`FILES_MAX = 4096`,
+//! `MANIFEST_MAX = 512 KiB`, `HELPERS_MAX = 64`), formats 1 and 2 refused by name (205-UPD-0069), both request words read, and `helper`
 //! line rules (sorted, every helper naming a file the package holds) are checked.
 use apppkg::{
     key_id, parse, verify, verify_prefixed, Arch, Error, Installed, Trusted,
@@ -33,7 +33,7 @@ fn manifest(key: &SigningKey, name: &str, version: u64, arch: &str, system: u64,
 
 fn line(path: &str, data: &[u8]) -> String {
     let hash: String = Sha256::digest(data).iter().map(|b| format!("{b:02x}")).collect();
-    format!("file {path} {} {hash} 00000000 0", data.len())
+    format!("file {path} {} {hash} 00000000 00000000 0", data.len())
 }
 
 fn signed(key: &SigningKey, manifest: &[u8]) -> [u8; 64] { key.sign(&[PREFIX, manifest].concat()).to_bytes() }
@@ -59,20 +59,29 @@ fn the_tools_package_passes_and_its_files_match() {
 }
 
 #[test]
-fn version_1_is_refused_with_its_name() {
+fn an_earlier_format_is_refused_with_its_name() {
     let key = test_key();
     let id: String = key_id(&key.verifying_key().to_bytes()).iter().map(|b| format!("{b:02x}")).collect();
-    let v1 = format!("MIND-APP-MANIFEST 1\nkey {id}\nname hello\nversion 3\narch x86_64\nsystem 7\n{}\n", line("bin/hello", HELLO)).into_bytes();
-    let err = parse(&v1).unwrap_err();
-    assert_eq!(err, Error::Version1);
-    assert!(err.describe().contains("MIND-APP-MANIFEST 1"), "{}", err);
-    assert!(err.to_string().contains("MIND-APP-MANIFEST 1"), "{}", err);
-    // Refused through verify and verify_prefixed too, whether signed with format 2's prefix or format 1's obsolete prefix.
-    let sig_v2_prefix = signed(&key, &v1);
-    assert_eq!(verify(&v1, &sig_v2_prefix, &[trust(&key, "hello")], Arch::X86_64, 7, None, false).unwrap_err(), Error::Version1);
-    let v1_prefixed = [b"MIND application package 1\0".as_slice(), &v1].concat();
-    let sig_v1_prefix = key.sign(&v1_prefixed).to_bytes();
-    assert_eq!(verify_prefixed(&v1_prefixed, &sig_v1_prefix, &[trust(&key, "hello")], Arch::X86_64, 7, None, false).unwrap_err(), Error::Version1);
+    for format in [1u8, 2] {
+        let old = format!("MIND-APP-MANIFEST {format}\nkey {id}\nname hello\nversion 3\narch x86_64\nsystem 7\n{}\n", line("bin/hello", HELLO)).into_bytes();
+        let err = parse(&old).unwrap_err();
+        assert_eq!(err, Error::Replaced(format));
+        let name = format!("MIND-APP-MANIFEST {format} is unsupported; MIND-APP-MANIFEST 3 is required");
+        assert!(err.describe().starts_with(&name) && err.to_string().starts_with(&name), "{err}");
+        // Through verify too, whether signed with this format's prefix or its own.
+        let trusted = [trust(&key, "hello")];
+        assert_eq!(verify(&old, &signed(&key, &old), &trusted, Arch::X86_64, 7, None, false).unwrap_err(), Error::Replaced(format));
+        let prefixed = [format!("MIND application package {format}\0").as_bytes(), &old].concat();
+        assert_eq!(verify_prefixed(&prefixed, &key.sign(&prefixed).to_bytes(), &trusted, Arch::X86_64, 7, None, false).unwrap_err(), Error::Replaced(format));
+    }
+}
+
+#[test]
+fn both_request_words_and_the_memory_are_read_in_their_order() {
+    let hash = "0".repeat(64);
+    let text = manifest(&test_key(), "hello", 3, "x86_64", 0, &[&format!("file a 1 {hash} 00000021 00000004 160")]);
+    let file = parse(&text).unwrap().files().next().unwrap();
+    assert_eq!((file.requests, file.more, file.memory), (0x21, 4, 160));
 }
 
 #[test]
@@ -183,7 +192,7 @@ fn only_the_one_encoding_parses() {
         t.into_bytes()
     };
     assert!(parse(&base("hello", "3", "x86_64", "0", &[&ok])).is_ok());
-    assert_eq!(malformed(b"MIND-APP-MANIFEST 3\n"), Error::Malformed(1));
+    assert_eq!(malformed(b"MIND-APP-MANIFEST 4\n"), Error::Malformed(1));
     for (name, version, arch, system, line_no) in [("Hello", "3", "x86_64", "0", 3), ("-hello", "3", "x86_64", "0", 3), ("", "3", "x86_64", "0", 3),
                                                     ("hello", "0", "x86_64", "0", 4), ("hello", "03", "x86_64", "0", 4), ("hello", "18446744073709551616", "x86_64", "0", 4),
                                                     ("hello", "3", "x86", "0", 5), ("hello", "3", "x86_64", "-1", 6)] {
@@ -197,8 +206,8 @@ fn only_the_one_encoding_parses() {
         assert_eq!(malformed(&base("hello", "3", "x86_64", "0", &[&line(path, b"x")])), Error::Malformed(7), "{path:?}");
     }
     let hash = "0".repeat(64);
-    for file in [format!("file a 01 {hash} 00000000 0"), format!("file a 1 {} 00000000 0", "A".repeat(64)), format!("file a 1 {hash} 0000000 0"),
-                 format!("file a 1 {hash} 00000000 0 extra"), format!("file a 1 {hash} 00000000"), format!("dir a 1 {hash} 00000000 0")] {
+    for file in [format!("file a 01 {hash} 00000000 00000000 0"), format!("file a 1 {} 00000000 00000000 0", "A".repeat(64)), format!("file a 1 {hash} 0000000 0"),
+                 format!("file a 1 {hash} 00000000 00000000 0 extra"), format!("file a 1 {hash} 00000000"), format!("file a 1 {hash} 00000000 0"), format!("file a 1 {hash} 00000000 4 0"), format!("dir a 1 {hash} 00000000 00000000 0")] {
         assert_eq!(malformed(&base("hello", "3", "x86_64", "0", &[&file])), Error::Malformed(7), "{file}");
     }
     let good = base("hello", "3", "x86_64", "0", &[&ok]);
@@ -213,7 +222,7 @@ fn only_the_one_encoding_parses() {
 }
 
 #[test]
-fn version_2_at_its_bounds_is_read_and_past_them_is_refused() {
+fn the_format_at_its_bounds_is_read_and_past_them_is_refused() {
     let key = test_key();
     assert_eq!((MANIFEST_MAX, FILES_MAX, HELPERS_MAX), (512 * 1024, 4096, 64));
     // Exact FILES_MAX (4096 files) and HELPERS_MAX (64 helpers) pass; FILES_MAX + 1 or HELPERS_MAX + 1 is TooLarge.
@@ -236,23 +245,23 @@ fn version_2_at_its_bounds_is_read_and_past_them_is_refused() {
     let mut exact = header.into_bytes();
     let mut idx = 0usize;
     // Leave room for one final adjusted line so total length equals MANIFEST_MAX exactly.
-    while MANIFEST_MAX - exact.len() > 240 {
-        let entry = format!("file p{idx:04}/{} 1 {hash} 00000000 0\n", "a".repeat(80));
+    while MANIFEST_MAX - exact.len() > 279 {
+        let entry = format!("file p{idx:04}/{} 1 {hash} 00000000 00000000 0\n", "a".repeat(80));
         exact.extend_from_slice(entry.as_bytes());
         idx += 1;
     }
     let rem = MANIFEST_MAX - exact.len();
-    // Line template without filler: `file z0000/` (11) + filler + ` 1 ` (3) + hash (64) + ` 00000000 0\n` (12) = 90 + filler.
-    // Adjust if rem < 91 by adding one short line first when needed.
-    if rem > 218 {
+    // Line template without filler: `file z0000/` (11) + filler + ` 1 ` (3) + hash (64) + ` 00000000 00000000 0\n` (21) = 99 + filler.
+    // Adjust if rem < 100 by adding one short line first when needed.
+    if rem > 227 {
         let half = rem - 120;
-        let filler1 = "a".repeat(half - 90);
-        exact.extend_from_slice(format!("file y0000/{filler1} 1 {hash} 00000000 0\n").as_bytes());
+        let filler1 = "a".repeat(half - 99);
+        exact.extend_from_slice(format!("file y0000/{filler1} 1 {hash} 00000000 00000000 0\n").as_bytes());
     }
     let rem = MANIFEST_MAX - exact.len();
-    assert!((91..=218).contains(&rem), "rem={rem}");
-    let filler = "a".repeat(rem - 90);
-    exact.extend_from_slice(format!("file z0000/{filler} 1 {hash} 00000000 0\n").as_bytes());
+    assert!((100..=227).contains(&rem), "rem={rem}");
+    let filler = "a".repeat(rem - 99);
+    exact.extend_from_slice(format!("file z0000/{filler} 1 {hash} 00000000 00000000 0\n").as_bytes());
     assert_eq!(exact.len(), MANIFEST_MAX);
     assert!(parse(&exact).is_ok(), "manifest of exact MANIFEST_MAX bytes must parse");
 

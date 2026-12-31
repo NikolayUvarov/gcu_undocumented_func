@@ -487,12 +487,23 @@ fn pairing_joins_a_device_and_a_browser_and_revoking_ends_both() {
     w.commit(w.hub.revoke(w.now, &Actor::Device(id(1)), &id(2))).unwrap();
     assert!(w.hub.session(&token, w.now).is_none());
     assert_eq!(limit(w.hub.access(&id(2))), (403, "revoked".into()));
-    // A code lasts 10 minutes; three at once at most.
+    // A code lasts 30 minutes (CODE_MS); three at once at most, for both user pairing and admin sign-in codes.
+    assert_eq!(mindhub::hub::CODE_MS, 30 * 60_000);
     for c in ["22222222", "33333333", "44444444"] { w.commit(w.hub.make_code(w.now, Owner::User { user: 1, device: id(1) }, c)).unwrap(); }
     assert_eq!(limit(w.hub.make_code(w.now, Owner::User { user: 1, device: id(1) }, "55555555")), (429, "codes".into()));
-    w.later(10 * 60_000);
+    w.commit(w.hub.make_code(w.now, Owner::Admin("maintainer".into()), "ADM30MIN")).unwrap();
+    // Still valid after 29 minutes; expired at 30 minutes.
+    w.later(29 * 60_000);
+    w.commit(w.hub.open_session(w.now, "44444444", false, &[11u8; 32], "192.0.2.5")).unwrap();
+    w.commit(w.hub.open_session(w.now, "ADM30MIN", true, &[12u8; 32], "192.0.2.5")).unwrap();
+    w.commit(w.hub.make_code(w.now, Owner::Admin("maintainer".into()), "ADMEXP30")).unwrap();
+    w.later(60_000);
     let reg4 = registration(4, Joining::Pair { code: "22222222".into() });
-    assert_eq!(limit(w.hub.register(w.now, &reg4, &pk(4), &[0; 32], "192.0.2.5")), (403, "pair_code".into()));
+    let expired = w.hub.register(w.now, &reg4, &pk(4), &[0; 32], "192.0.2.5").unwrap_err();
+    assert_eq!((expired.status, expired.limit.as_str()), (403, "pair_code"));
+    assert!(expired.detail.contains("30 minutes"), "{}", expired.detail);
+    w.later(29 * 60_000);
+    assert_eq!(limit(w.hub.open_session(w.now, "ADMEXP30", true, &[13u8; 32], "192.0.2.5")), (403, "code".into()));
     // Wrong codes from one network wait after ten an hour.
     for _ in 0..10 { assert!(w.hub.open_session(w.now, "ZZZZZZZZ", false, &token, "192.0.2.9").is_err()); w.hub.note_failure("192.0.2.9", w.now); }
     assert_eq!(limit(w.hub.open_session(w.now, "ZZZZZZZZ", false, &token, "192.0.2.9")), (429, "sign-in".into()));

@@ -1,12 +1,13 @@
 //! The encodings of a text (266-APP-0274): UTF-8, UTF-16, and the three code pages Russian texts were written in, guessed
-//! from the bytes, decoded, and written again (257-APP-0322). No system calls: tested on the host by tests/read_host.rs and
+//! from the bytes, decoded, and written again (257-APP-0322); the Western page only where it is named (258-APP-0353). No system calls: tested on the host by tests/read_host.rs and
 //! tests/edit_host.rs.
 use alloc::string::String;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Charset { Utf8, Utf16Le, Utf16Be, Windows1251, Koi8R, Cp866 }
+pub enum Charset { Utf8, Utf16Le, Utf16Be, Windows1251, Koi8R, Cp866, Windows1252 }
 
-pub const ALL: [Charset; 6] = [Charset::Utf8, Charset::Utf16Le, Charset::Utf16Be, Charset::Windows1251, Charset::Koi8R, Charset::Cp866];
+pub const ALL: [Charset; 7] = [Charset::Utf8, Charset::Utf16Le, Charset::Utf16Be, Charset::Windows1251, Charset::Koi8R, Charset::Cp866, Charset::Windows1252];
+// Those a guess chooses from.
 const PAGES: [Charset; 3] = [Charset::Windows1251, Charset::Koi8R, Charset::Cp866];
 
 /// What a byte or a pair that stands for nothing is shown as.
@@ -16,6 +17,7 @@ const LOOKED: usize = 256 * 1024;
 
 // The characters of the bytes from 0x80 on.
 const WINDOWS_1251: &str = "ЂЃ‚ѓ„…†‡€‰Љ‹ЊЌЋЏђ‘’“”•–—\u{FFFD}™љ›њќћџ\u{A0}ЎўЈ¤Ґ¦§Ё©Є«¬\u{AD}®Ї°±Ііґµ¶·ё№є»јЅѕїАБВГДЕЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯабвгдежзийклмнопрстуфхцчшщъыьэюя";
+const WINDOWS_1252: &str = "€\u{FFFD}‚ƒ„…†‡ˆ‰Š‹Œ\u{FFFD}Ž\u{FFFD}\u{FFFD}‘’“”•–—˜™š›œ\u{FFFD}žŸ\u{A0}¡¢£¤¥¦§¨©ª«¬\u{AD}®¯°±²³´µ¶·¸¹º»¼½¾¿ÀÁÂÃÄÅÆÇÈÉÊËÌÍÎÏÐÑÒÓÔÕÖ×ØÙÚÛÜÝÞßàáâãäåæçèéêëìíîïðñòóôõö÷øùúûüýþÿ";
 const KOI8_R: &str = "─│┌┐└┘├┤┬┴┼▀▄█▌▐░▒▓⌠■∙√≈≤≥\u{A0}⌡°²·÷═║╒ё╓╔╕╖╗╘╙╚╛╜╝╞╟╠╡Ё╢╣╤╥╦╧╨╩╪╫╬©юабцдефгхийклмнопярстужвьызшэщчъЮАБЦДЕФГХИЙКЛМНОПЯРСТУЖВЬЫЗШЭЩЧЪ";
 const CP_866: &str = "АБВГДЕЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯабвгдежзийклмноп░▒▓│┤╡╢╖╕╣║╗╝╜╛┐└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀рстуфхцчшщъыьэюяЁёЄєЇїЎў°∙·√№¤■\u{A0}";
 
@@ -35,7 +37,7 @@ impl Charset {
     pub fn name(self) -> &'static str {
         match self {
             Charset::Utf8 => "UTF-8", Charset::Utf16Le => "UTF-16 LE", Charset::Utf16Be => "UTF-16 BE",
-            Charset::Windows1251 => "Windows-1251", Charset::Koi8R => "KOI8-R", Charset::Cp866 => "CP866",
+            Charset::Windows1251 => "Windows-1251", Charset::Koi8R => "KOI8-R", Charset::Cp866 => "CP866", Charset::Windows1252 => "Windows-1252",
         }
     }
     pub fn named(name: &str) -> Option<Self> { ALL.into_iter().find(|charset| charset.name() == name) }
@@ -45,6 +47,8 @@ impl Charset {
         Some(match name.as_str() {
             "utf8" => Charset::Utf8, "utf16" | "utf16le" => Charset::Utf16Le, "utf16be" => Charset::Utf16Be,
             "windows1251" | "win1251" | "cp1251" | "1251" => Charset::Windows1251, "koi8r" | "koi8" => Charset::Koi8R, "cp866" | "ibm866" | "dos866" | "866" => Charset::Cp866,
+            // Browsers read all of these by the one page.
+            "windows1252" | "win1252" | "cp1252" | "xcp1252" | "1252" | "iso88591" | "latin1" | "l1" | "usascii" | "ascii" => Charset::Windows1252,
             _ => return None,
         })
     }
@@ -53,7 +57,7 @@ impl Charset {
     pub fn unit(self) -> usize { if matches!(self, Charset::Utf16Le | Charset::Utf16Be) { 2 } else { 1 } }
 
     fn page(self) -> Option<[char; 128]> {
-        let text = match self { Charset::Windows1251 => WINDOWS_1251, Charset::Koi8R => KOI8_R, Charset::Cp866 => CP_866, _ => return None };
+        let text = match self { Charset::Windows1251 => WINDOWS_1251, Charset::Koi8R => KOI8_R, Charset::Cp866 => CP_866, Charset::Windows1252 => WINDOWS_1252, _ => return None };
         let mut page = [LOST; 128];
         for (to, ch) in page.iter_mut().zip(text.chars()) { *to = ch; }
         Some(page)
@@ -69,7 +73,7 @@ impl Charset {
 
     /// The character of one byte from 0x80 on, in an encoding where each has its own.
     pub fn letter(self, byte: u8) -> Option<char> {
-        let text = match self { Charset::Windows1251 => WINDOWS_1251, Charset::Koi8R => KOI8_R, Charset::Cp866 => CP_866, _ => return None };
+        let text = match self { Charset::Windows1251 => WINDOWS_1251, Charset::Koi8R => KOI8_R, Charset::Cp866 => CP_866, Charset::Windows1252 => WINDOWS_1252, _ => return None };
         text.chars().nth((byte as usize).checked_sub(0x80)?).filter(|&ch| ch != LOST)
     }
 
@@ -78,9 +82,13 @@ impl Charset {
         match self { Charset::Utf8 => &[0xEF, 0xBB, 0xBF], Charset::Utf16Le => &[0xFF, 0xFE], Charset::Utf16Be => &[0xFE, 0xFF], _ => &[] }
     }
 
-    // The same with a character for each byte, so that all of them can be written back: the one that Windows-1251 leaves out is a
-    // control sign, as browsers have it.
-    fn full(self) -> Option<[char; 128]> { self.page().map(|page| page.map(|ch| if ch == LOST { '\u{98}' } else { ch })) }
+    // The same with a character for each byte, so that all of them can be written back: those that a page leaves out are control
+    // signs, as browsers have them.
+    fn full(self) -> Option<[char; 128]> {
+        let mut page = self.page()?;
+        for (index, ch) in page.iter_mut().enumerate() { if *ch == LOST { *ch = (0x80 + index as u8) as char; } }
+        Some(page)
+    }
 
     /// The characters of `bytes` one after another, each with how many bytes it took; none for bytes that stand for nothing.
     pub fn letters(self, bytes: &[u8]) -> impl Iterator<Item = (Option<char>, usize)> + '_ {

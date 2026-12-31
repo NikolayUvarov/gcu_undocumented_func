@@ -4,7 +4,7 @@
 
 ## Problem
 
-The maintainer asks what is needed so that `wm` starts by itself after a restart; he runs it on the MacBook and the Ryzen. The shell runs `autorun.msh` once at its start ([000-APP-0079](000-APP-0079-the-shells-start-script.md)), but only a disk write can put that file at the boot volume's root, and a program a script starts gets only what the script's `requires:` declares, which holds nothing of what `wm` needs. The shell gives the screen back to a running `wm` after an `init` restart ([000-APP-0106](000-APP-0106-the-shell-survives-a-caller-that-gave-up.md)); nothing starts it at the first start of a boot.
+The maintainer asks what is needed so that `wm` starts by itself after a restart; he runs it on the MacBook and the Ryzen. The shell runs `autorun.msh` once at its start ([000-APP-0079](../issues/000-APP-0079-the-shells-start-script.md)), but only a disk write can put that file at the boot volume's root, and a program a script starts gets only what the script's `requires:` declares, which holds nothing of what `wm` needs. The shell gives the screen back to a running `wm` after an `init` restart ([000-APP-0106](../issues/000-APP-0106-the-shell-survives-a-caller-that-gave-up.md)); nothing starts it at the first start of a boot.
 
 ## Plan
 
