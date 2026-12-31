@@ -2,6 +2,7 @@
 //! system calls: tested on the host by tests/write_pdf_host.rs and tests/write_pictured.rs.
 use alloc::vec::Vec;
 use mind::deflate::Deflate;
+use mind::exif::Turn;
 use mind::jpeg::Encoder;
 use mind::zip::crc32_update;
 use mind::{png, webp};
@@ -74,14 +75,25 @@ pub fn laid(one: &webp::Frame, h: usize, line: &mut [u32], push: &mut dyn FnMut(
     while count < h { push(line); count += 1; }
 }
 
+/// Dots as they are seen, turned as their camera was held, and how many are beside and below one another. None: there is no memory for them.
+pub fn upright(dots: Vec<u32>, stored: (usize, usize), turn: Turn) -> Option<(Vec<u32>, (usize, usize))> {
+    if turn == Turn::default() { return Some((dots, stored)); }
+    let ((wide, high), way) = (turn.size(stored), turn.way(stored));
+    let mut out = Vec::new();
+    out.try_reserve_exact(wide * high).ok()?;
+    for y in 0..high as isize { out.extend((0..wide as isize).map(|x| dots[(way.first + x * way.across + y * way.down) as usize])); }
+    Some((out, (wide, high)))
+}
+
 /// The first picture of a WebP as a JPEG if it is a photo that nothing is clear in, or else as a PNG (000-APP-0394): for
-/// programs that know no WebP. None: it cannot be read, or there is no memory for it.
-pub fn usual(data: &[u8]) -> Option<Vec<u8>> {
+/// programs that know no WebP. It is turned as `turn` says. None: it cannot be read, or there is no memory for it.
+pub fn usual(data: &[u8], turn: Turn) -> Option<Vec<u8>> {
     let (w, h) = webp::size(data).filter(|&(w, h)| w > 0 && h > 0 && w <= LIMIT && h <= LIMIT)?;
     let one = webp::Pictures::open(data, LIMIT).and_then(|mut all| all.next()).ok()??;
     let (mut whole, mut line) = (Vec::new(), alloc::vec![0u32; w]);
     whole.try_reserve_exact(w * h).ok()?;
     laid(&one, h, &mut line, &mut |line| whole.extend_from_slice(line));
+    let (whole, (w, h)) = upright(whole, (w, h), turn)?;
     let clear = whole.iter().any(|dot| dot >> 24 < 255);
     let mut out = Vec::new();
     if !clear && !one.exact() { Encoder::new(QUALITY).encode(&whole, w, h, w, &mut out); return Some(out); }

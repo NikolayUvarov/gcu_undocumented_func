@@ -652,6 +652,21 @@ fn pictures_are_as_they_were() {
         for byte in &mut turned[at..at + 2] { if *byte != 0 { assert_eq!(*byte, 6); *byte = way; } }
         all.push((format!("turned{way}.jpg"), turned));
     }
+    // A WebP's too, though it is told behind its dots; one with so much before that, that it is not among its first bytes (000-APP-0398).
+    let exif = std::fs::read("tests/data/images/exif.webp").unwrap();
+    let at = exif.windows(4).position(|part| part == b"EXIF").unwrap();
+    let way_at = at + exif[at..].windows(8).position(|part| part == [0x12, 0x01, 0x03, 0x00, 0x01, 0, 0, 0] || part == [0x01, 0x12, 0x00, 0x03, 0, 0, 0, 1]).unwrap() + 8;
+    for (way, much) in (1..=8u8).map(|way| (way, 0)).chain([(6, 600 << 10)]) {
+        let mut turned = exif.clone();
+        for byte in &mut turned[way_at..way_at + 2] { if *byte != 0 { assert_eq!(*byte, 6); *byte = way; } }
+        if much > 0 {
+            turned.splice(at..at, b"JUNK".iter().copied().chain((much as u32).to_le_bytes()).chain(vec![0; much]));
+            let size = turned.len() as u32 - 8;
+            turned[4..8].copy_from_slice(&size.to_le_bytes());
+            assert!(exif::read(&turned[..crate::pictures::HEAD]).turn == exif::Turn::default() && exif::behind(&turned[..crate::pictures::HEAD]) && exif::read(&turned).turn == exif::Turn::of(6));
+        }
+        all.push((format!("turned{way}{}.webp", if much > 0 { "far" } else { "" }), turned));
+    }
     let palette: Vec<u8> = (0..16).flat_map(|n| [n * 17, 255 - n * 9, n * 5]).collect();
     let size = (37, 23);
     for (passes, way) in [(&[(0, 0, 1, 1)][..], ""), (&WOVEN[..], "woven")] { for depth in [1u8, 2, 4, 8, 16] {
@@ -702,7 +717,7 @@ fn pictures_are_as_they_were() {
             }).max().unwrap();
             // A WebP that is no exact one is a JPEG here: near to it on the whole (000-APP-0391).
             if webp::size(data).is_some() && webp::Pictures::open(data, 4096).unwrap().next().unwrap().is_some_and(|one| !one.exact()) {
-                let far: u32 = (0..w * h).map(|i| [16, 8, 0].iter().map(|n| (layer.pixels[i] >> n & 255).abs_diff(own.dots[i] >> n & 255)).sum::<u32>()).sum();
+                let far: u32 = (0..w * h).map(|i| [16, 8, 0].iter().map(|n| (layer.pixels[i] >> n & 255).abs_diff(own.dots[(way.first + (i % w) as isize * way.across + (i / w) as isize * way.down) as usize] >> n & 255)).sum::<u32>()).sum();
                 assert!(far as usize <= 3 * 3 * w * h, "{name}: {}", far as f64 / (3 * w * h) as f64);
                 continue;
             }
