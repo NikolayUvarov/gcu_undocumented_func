@@ -14,6 +14,7 @@ use crate::sunxi_dma::{self, Bus, Channel, Side, DESCRIPTOR_BYTES};
 /// The node's first compatible string, as init passes it.
 pub const COMPATIBLE: &str = "allwinner,sun8i-h3-codec";
 /// Where the codec's registers start in the page lent: the node's 0x01C22C00.
+#[allow(dead_code)] // the host tests'
 pub const IN_PAGE: usize = 0xC00;
 /// The size of the page init lends, 4 KiB.
 pub const PAGE: usize = 0x1000;
