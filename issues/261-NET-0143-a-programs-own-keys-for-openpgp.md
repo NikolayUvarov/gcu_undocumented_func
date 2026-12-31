@@ -32,4 +32,4 @@
 
 ## Related
 
-[261](261-mail-client.md), [000-NET-0045](../issues-done/000-NET-0045-program-secrets-in-keystore.done) (a program's secrets), [docs/profile/threat-model.md](../docs/profile/threat-model.md).
+[261](261-mail-client.md), [000-NET-0045](../issues-done/000-NET-0045-secrets-per-program-in-keystore.done) (a program's secrets), [docs/profile/threat-model.md](../docs/profile/threat-model.md).
