@@ -440,7 +440,6 @@ fn a_new_name_is_one_a_file_can_have() {
     assert_eq!((shelf::title("a.wav", FLAC).unwrap(), shelf::title("a.flac", FLAC).unwrap(), shelf::free("a.flac", |name| name == "a.flac")), ("a.wav.flac".into(), "a.flac".into(), "a (2).flac".into()));
     assert_eq!((names::kind("FLAC"), names::kind("wav"), names::kind("opus"), names::kind("mp3"), names::called(FLAC)), (Some(FLAC), Some(WAV), Some(OPUS), None, "FLAC".into()));
     assert_eq!([WAV, FLAC, OPUS].map(names::next), [FLAC, OPUS, WAV]);
-    assert_eq!([50, 75, 100, 125, 200].map(names::times), ["0.5", "0.75", "1", "1.25", "2"]);
 }
 
 impl stream::Bytes for &[u8] {

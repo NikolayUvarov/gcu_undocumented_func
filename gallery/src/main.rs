@@ -76,7 +76,7 @@ const TURN_MS: u32 = 10;
 const CALM_MS: u64 = 200;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Act { Open, Mark, Every, NoMarks, Shelve, Throw, Restore, Rename, Order, Tiles, Trash, Slides, Again, Previous, Next, Larger, Smaller, Fit, Full, Turn, Bars, All, Play, Back, On, FrameBack, FrameOn, Quit }
+enum Act { Open, Mark, Every, NoMarks, Shelve, Throw, Restore, Rename, Order, Tiles, Trash, Slides, Again, Previous, Next, Larger, Smaller, Fit, Full, Turn, Bars, All, Play, Back, On, Slower, Faster, FrameBack, FrameOn, Quit }
 
 const GRID: Buttons<Act> = &[("Enter view", Act::Open), ("Space mark", Act::Mark), ("A all", Act::Every), ("M to a folder", Act::Shelve), ("S slide show", Act::Slides), ("O order", Act::Order), ("+ - size", Act::Tiles), ("N rename", Act::Rename), ("D to the trash", Act::Throw), ("T trash", Act::Trash), ("R look again", Act::Again), ("Q close", Act::Quit)];
 /// While some are marked a press on a picture marks it too.
@@ -85,8 +85,8 @@ const MARKED_TRASH: Buttons<Act> = &[("Space mark", Act::Mark), ("A all", Act::E
 const TRASH: Buttons<Act> = &[("Enter view", Act::Open), ("Space mark", Act::Mark), ("A all", Act::Every), ("U put back", Act::Restore), ("D remove for good", Act::Throw), ("T pictures", Act::Trash), ("Q close", Act::Quit)];
 const VIEW: Buttons<Act> = &[("← before", Act::Previous), ("→ next", Act::Next), ("+ larger", Act::Larger), ("- smaller", Act::Smaller), ("0 fitted", Act::Fit), ("1 full size", Act::Full), ("R turn", Act::Turn), ("S slide show", Act::Slides), ("N rename", Act::Rename), ("D to the trash", Act::Throw), ("G all", Act::All), ("Q close", Act::Quit)];
 const MOVING: Buttons<Act> = &[("← before", Act::Previous), ("→ next", Act::Next), ("P stand or go", Act::Play), (", . by a picture", Act::FrameOn), ("+ larger", Act::Larger), ("- smaller", Act::Smaller), ("0 fitted", Act::Fit), ("1 full size", Act::Full), ("R turn", Act::Turn), ("S slide show", Act::Slides), ("N rename", Act::Rename), ("D to the trash", Act::Throw), ("G all", Act::All), ("Q close", Act::Quit)];
-const FILM: Buttons<Act> = &[("Space play", Act::Play), ("← 5 s back", Act::Back), ("→ 5 s on", Act::On), (", . by a frame", Act::FrameOn), ("PgUp before", Act::Previous), ("PgDn next", Act::Next), ("+ larger", Act::Larger), ("- smaller", Act::Smaller), ("0 fitted", Act::Fit), ("R turn", Act::Turn), ("N rename", Act::Rename), ("D to the trash", Act::Throw), ("G all", Act::All), ("Q close", Act::Quit)];
-const THROWN_FILM: Buttons<Act> = &[("Space play", Act::Play), ("← 5 s back", Act::Back), ("→ 5 s on", Act::On), ("PgUp before", Act::Previous), ("PgDn next", Act::Next), ("U put back", Act::Restore), ("D remove for good", Act::Throw), ("G all", Act::All), ("Q close", Act::Quit)];
+const FILM: Buttons<Act> = &[("Space play", Act::Play), ("← 5 s back", Act::Back), ("→ 5 s on", Act::On), ("[ slower", Act::Slower), ("] faster", Act::Faster), (", . by a frame", Act::FrameOn), ("PgUp before", Act::Previous), ("PgDn next", Act::Next), ("+ larger", Act::Larger), ("- smaller", Act::Smaller), ("0 fitted", Act::Fit), ("R turn", Act::Turn), ("N rename", Act::Rename), ("D to the trash", Act::Throw), ("G all", Act::All), ("Q close", Act::Quit)];
+const THROWN_FILM: Buttons<Act> = &[("Space play", Act::Play), ("← 5 s back", Act::Back), ("→ 5 s on", Act::On), ("[ slower", Act::Slower), ("] faster", Act::Faster), ("PgUp before", Act::Previous), ("PgDn next", Act::Next), ("U put back", Act::Restore), ("D remove for good", Act::Throw), ("G all", Act::All), ("Q close", Act::Quit)];
 const THROWN: Buttons<Act> = &[("← before", Act::Previous), ("→ next", Act::Next), ("+ larger", Act::Larger), ("- smaller", Act::Smaller), ("0 fitted", Act::Fit), ("1 full size", Act::Full), ("U put back", Act::Restore), ("D remove for good", Act::Throw), ("G all", Act::All), ("Q close", Act::Quit)];
 
 /// What the line asked for is: a new name, or the folder for so many pictures.
@@ -448,6 +448,7 @@ impl Gallery {
             Act::Slides => if !self.files().is_empty() { self.bars = false; self.open(); self.slide(); },
             Act::Play => match &mut self.view { Some(View { film: Some(film), .. }) => if film.plays() { film.pause(); } else { film.play(); }, Some(view) => view.play(), None => {} },
             Act::Back | Act::On => if let Some(film) = self.film() { film.skip(if act == Act::On { STEP } else { -STEP }); },
+            Act::Slower | Act::Faster => if let Some(film) = self.film() { film.pace(act == Act::Faster); },
             Act::FrameBack | Act::FrameOn => {
                 let by = if act == Act::FrameOn { 1 } else { -1 };
                 match &mut self.view { Some(View { film: Some(film), .. }) => film.step(by), Some(view) => view.step(by), None => {} }
@@ -871,6 +872,7 @@ fn letter(key: Key, shown: bool, film: bool, moving: bool, in_trash: bool) -> Op
     let act = match key.latin()?.to_ascii_uppercase() {
         'Q' => Act::Quit, 'D' => Act::Throw, 'U' => Act::Restore, 'S' => Act::Slides,
         ' ' if film => Act::Play, 'P' if moving => Act::Play, ',' if film || moving => Act::FrameBack, '.' if film || moving => Act::FrameOn,
+        '[' if film => Act::Slower, ']' if film => Act::Faster,
         ' ' if shown => Act::Next, ' ' => Act::Mark, 'A' if !shown => Act::Every, 'M' if !in_trash => Act::Shelve,
         '+' | '=' => Act::Larger, '-' => Act::Smaller, '0' => Act::Fit, '1' => Act::Full,
         'R' if shown => Act::Turn, 'G' if shown => Act::All,

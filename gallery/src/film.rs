@@ -7,6 +7,7 @@ use alloc::format;
 use alloc::string::String;
 use mind::fs::File;
 use mind::movie::Movie;
+use mind::stretch;
 
 pub struct Film {
     file: File, pub movie: Movie, sound: Option<Sound>, clock: Clock, frames: Frames,
@@ -25,7 +26,7 @@ impl Film {
         let (seconds, of) = (movie.length() / 1_000_000, movie.length() / 1000 % 1000);
         let told = match (&movie.sound, movie.mute) { (Some(track), _) => format!("SOUND {} HZ, {} CHANNELS, {} BITS", track.rate, track.channels, track.bits), (None, Some(why)) => why.to_uppercase(), _ => String::from("NO SOUND") };
         mind::println!("[GALLERY] VIDEO {}: {}x{}, {} FRAMES AT {}, {}:{:02}.{:03}, {}{}", path, movie.width, movie.height, movie.frames.len(), rate(&movie).to_uppercase(), seconds / 60, seconds % 60, of, told, if movie.whole { "" } else { ", CUT BEFORE ITS END" });
-        Self { file, movie, sound, clock: Clock::default(), frames, held: None, shown: 0, passed: 0, bad: 0, ended: false }
+        Self { file, movie, sound, clock: Clock::new(), frames, held: None, shown: 0, passed: 0, bad: 0, ended: false }
     }
 
     pub fn plays(&self) -> bool { self.clock.goes() }
@@ -35,7 +36,7 @@ impl Film {
 
     /// Goes on, or from the start when it was over.
     pub fn play(&mut self) {
-        if self.over() { (self.clock, self.held) = (Clock::default(), None); }
+        if self.over() { self.clock.stand(0); self.held = None; }
         // The one it stood at is the first.
         (self.shown, self.passed, self.bad) = (self.held.is_some() as u32, 0, 0);
         self.go();
@@ -60,10 +61,23 @@ impl Film {
     pub fn seek(&mut self, us: u64) {
         let plays = self.plays();
         if plays { self.halt(); }
-        self.clock = Clock::stand(us.min(self.movie.length()));
+        self.clock.stand(us.min(self.movie.length()));
         if plays { self.held = None; }
         if plays { self.go(); }
         mind::println!("[GALLERY] AT FRAME {}", self.movie.at(self.place()));
+    }
+
+    pub fn speed(&self) -> u32 { self.clock.speed() }
+
+    /// A step faster or slower, its sound at the pitch it has (267-APP-0402).
+    pub fn pace(&mut self, faster: bool) {
+        let (plays, speed) = (self.plays(), stretch::step(self.speed(), faster));
+        if speed == self.speed() { return; }
+        if plays { self.halt(); }
+        self.clock.set(speed);
+        if let Some(sound) = &mut self.sound { sound.speed(speed); }
+        if plays { self.go(); }
+        mind::println!("[GALLERY] SPEED {} % AT FRAME {}", speed, self.movie.at(self.place()));
     }
 
     /// Goes so many microseconds on or back.
@@ -84,7 +98,8 @@ impl Film {
             }
             if self.place() >= self.movie.length() {
                 self.halt();
-                (self.clock, self.ended) = (Clock::stand(self.movie.length()), true);
+                self.clock.stand(self.movie.length());
+                self.ended = true;
             }
         }
         let due = self.movie.picture(self.movie.at(self.place()));
@@ -118,7 +133,7 @@ impl Film {
     /// The milliseconds until something is to be done; None while it stands.
     pub fn wait(&self) -> Option<u64> {
         let place = self.place();
-        self.plays().then(|| (self.movie.time(self.movie.at(place) + 1).saturating_sub(place)).div_ceil(1000).clamp(1, 100))
+        self.plays().then(|| self.clock.takes(self.movie.time(self.movie.at(place) + 1).saturating_sub(place)).div_ceil(1000).clamp(1, 100))
     }
 }
 

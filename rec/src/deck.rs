@@ -1,13 +1,11 @@
 //! A recording played back (269-APP-0271): its sound read a piece at a time, at half to twice its speed with its pitch
 //! kept, from any place and from mark to mark. What it reads from is a trait: tests/rec_host.rs plays from memory.
 use alloc::vec::Vec;
-use mind::stretch::{Stretch, FASTEST, SLOWEST};
+use mind::stretch::{self, Stretch};
 
 /// Where the sound comes from: left and right samples of the frames from `frame` on; how many frames there were.
 pub trait Sound { fn read(&mut self, frame: u64, out: &mut [i16]) -> usize; }
 
-/// The speeds a key steps through, in per cent.
-pub const STEP: u32 = 25;
 /// The frames read at a time.
 const CHUNK: usize = 2048;
 /// Going back to a mark from so soon after it goes to the one before.
@@ -62,8 +60,7 @@ impl Deck {
 
     /// A step faster or slower, from the place `ms` heard now on.
     pub fn speed(&mut self, faster: bool, ms: u64) -> u32 {
-        let percent = if faster { self.percent() + STEP } else { self.percent() - STEP };
-        self.stretch.set(percent.clamp(SLOWEST, FASTEST));
+        self.stretch.set(stretch::step(self.percent(), faster));
         self.seek(ms);
         self.percent()
     }
