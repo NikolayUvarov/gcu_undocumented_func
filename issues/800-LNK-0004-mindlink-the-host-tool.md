@@ -57,4 +57,4 @@ The maintainer develops in WSL and Linux, so the link's other end runs there. It
 
 ## Related
 
-[800](800-mind-link.md), [800-LNK-0003](800-LNK-0003-the-link-service-on-mind-core.md), [800-LNK-0007](800-LNK-0007-the-windows-end.md).
+[800](800-mind-link.md), [800-LNK-0003](../issues-done/800-LNK-0003-the-link-service-on-mind-core.done), [800-LNK-0007](800-LNK-0007-the-windows-end.md).

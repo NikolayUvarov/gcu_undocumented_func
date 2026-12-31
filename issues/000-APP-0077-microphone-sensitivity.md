@@ -79,4 +79,4 @@ Once `audio.wit` has the capture's gain and the shell may change it:
 
 ## Related
 
-[000-APP-0076](000-APP-0076-output-volume.md) (the volume), [000-APP-0053](000-APP-0053-hear-shows-what-it-heard.md) (`hear`'s levels), [000-APP-0048](../issues-done/000-APP-0048-wm-settings.done) (`wm`'s Settings), [551-DRV-0010](551-DRV-0010-hda-controller-and-codecs.md) (HDA capture), [551](551-sound-on-pcs.md) (sound on PCs).
+[000-APP-0076](000-APP-0076-output-volume.md) (the volume), [000-APP-0053](000-APP-0053-hear-shows-what-it-heard.md) (`hear`'s levels), [000-APP-0048](../issues-done/000-APP-0048-wm-settings.done) (`wm`'s Settings), [551-DRV-0010](../issues-done/551-DRV-0010-hda-controller-and-codecs.done) (HDA capture), [551](551-sound-on-pcs.md) (sound on PCs).

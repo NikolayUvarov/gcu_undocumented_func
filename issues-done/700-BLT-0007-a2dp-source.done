@@ -75,7 +75,7 @@ Headphones need the A2DP profile, its codec SBC (mandatory for every sink), AVDT
 
 ## Related
 
-[700-BLT-0005](../issues/700-BLT-0005-connections-carry-data.md), [700-BLT-0006](700-BLT-0006-classic-pairing-and-link-keys.done), [551-DRV-0010](../issues/551-DRV-0010-hda-controller-and-codecs.md) (`audio_gw`).
+[700-BLT-0005](../issues/700-BLT-0005-connections-carry-data.md), [700-BLT-0006](700-BLT-0006-classic-pairing-and-link-keys.done), [551-DRV-0010](551-DRV-0010-hda-controller-and-codecs.done) (`audio_gw`).
 
 ## Resolution
 

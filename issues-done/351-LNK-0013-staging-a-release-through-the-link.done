@@ -1,0 +1,86 @@
+# 351-LNK-0013 — Staging a release through the link: `mindlink put -r` and `effector485`'s `stage` — done
+
+**Type:** tool · **Owner:** `LNK` · **Priority:** P1 · **Status:** done (2026-12-31) · **Blocked by:** — · **Main task:** [351](../issues/351-self-update.md), through [351-KRN-0141](351-KRN-0141-an-update-through-the-link.done) · **Constitution:** MC-9.2–9.4, MC-12.1, MC-12.3
+
+## Problem
+
+The kernel track asked on 2026-10-21 (`requests-LNK.md`, for 351-KRN-0141, at the maintainer's request) for an update of MIND Core through the link:
+- the agent puts a signed release into `data/link/rel/`;
+- the updater takes it from there (`update.txt`: `source data/link/rel`), boots it on trial and confirms it.
+
+**What it takes today:**
+- **The files.** A release in `scripts/release.py`'s layout (`blobs/`, `releases/<version>/<arch>/`, `channels/`) is about 40 files and a few MiB. With `mindlink` that is one `mkdir` per directory and one `put` per file.
+- **The outcome.** No single operation follows the update to its end. The machine restarts on trial, the cable's other end goes away, and the updater's verdict is in the next boot's log.
+
+## Plan
+
+1. **`mindlink put -r DIR [NAME]`:**
+   - puts a local tree under `NAME` (by default the directory's own name);
+   - makes each directory first (MKDIR; one already there is fine), then puts each file, each checked by SHA-256 as `put` checks one;
+   - says how many directories, files and bytes it moved.
+2. **`effector485`'s operation `stage`** (`dir`, an absolute local path; `name`, by default `rel`):
+   - it notes where the log ends, then puts the tree as `put -r` does;
+   - it reads the log from there until the updater gives its verdict:
+     - **completed:** `[UPDATER] SLOT … CONFIRMED ON THE DISK`, after the restart;
+     - **failed:** a step `REFUSED`, `INIT REFUSED THE TRIAL BOOT`, or a `ROLLBACK`, with that line as the error;
+   - **across the restart** it waits for the other end to answer again, then reads the new boot's log from its start;
+   - the operation's limit (`timeout_seconds`) covers the whole of it, and a cancel ends the wait.
+3. **The kernel track's `linkupdate` suite** puts the tree file by file until (1) exists, and uses `put -r` after.
+
+## Acceptance criteria
+
+- [x] **Host tests:**
+  - `mindlink put -r` against `mindlink serve`: a tree with nested directories arrives whole, a second run over it too;
+  - `effector485 stage` against `serve`: the verdict read from a log, and a restart of `serve` in the middle waited through.
+- [x] **The QEMU `link` suite** puts a tree with `put -r`.
+- [x] **The kernel track's `linkupdate` suite** uses `put -r` (351-KRN-0141).
+
+Evidence for the configurations named only (MC-12.1). `stage` reports what the updater logs. The release's checks are the updater's (MC-12.3).
+
+## Progress
+
+- **2026-10-21: the first update of the MacBook Pro through the link.** It used KRN's `scripts/link_update.py` (351-KRN-0141), which puts the release file by file and follows the log.
+  - **The image:** `build_and_write.sh --slots --link-dev --keep-wifi` (800-LNK-0014).
+  - **The release:** version 202610211847, built from `claude/LNK-link` with KRN's ABI 14 branch merged locally, to match the bootloader on the disk.
+  - **The run:**
+    - 43 files in 274 s over RS-485 at 460 800 bit/s;
+    - the updater fetched them into slot B and the Mac restarted on trial into slot B, by itself;
+    - `init` confirmed the trial boot 4 s after start, and `SLOT B CONFIRMED ON THE DISK`;
+    - `link_update.py` ended with 0, about ten minutes in all.
+  - **From WSL through COM22:** `mindlink.exe` needs Windows paths, so `tools/mindlink/mindlink-exe.sh` now passes them.
+  - **`mindlink delete`** is `rm`'s other name, as `effector485` calls it.
+- **Left of this task:**
+  - `put -r` and `effector485`'s `stage`: `link_update.py` already does the staging from the command line, so these serve Effector-style operations;
+  - the `link` suite's tree.
+
+## Related
+
+[351-KRN-0141](351-KRN-0141-an-update-through-the-link.done), [800-LNK-0010](800-LNK-0010-directories-in-data-link.done), [800-LNK-0011](800-LNK-0011-effector485.done), [docs/update/updater.md](../docs/update/updater.md), [docs/link/mindlink.md](../docs/link/mindlink.md), [docs/link/effector485.md](../docs/link/effector485.md).
+
+## Resolution
+
+**2026-12-31.** A release goes to a machine over the cable in one command, and `effector485` follows it to its end.
+
+- **`mindlink put -r DIR [NAME]`** (`tools/mindlink/src/tree.rs`, `main.rs`): makes each directory, then puts each file as `put` does, in the order of their names; a file the other end already holds is not sent. It says how many directories, files and bytes went.
+- **`effector485`'s `stage`** (`tools/mindlink/src/bin/effector485/stage.rs`, `worker.rs`, `ops.rs`; the API is 1.3):
+  - **the put** notes the log's place just before the last part of the tree, `timestamps/`, whose change starts the updater;
+  - **the wait** reads the log every second, between the other operations, through a restart of the machine and one of the daemon;
+  - **the place in the log** is the last answer's cursor with the hash of its text, since MIND Core's cursor counts entries and `mindlink serve`'s counts bytes. A log that does not have that text there is another boot's and is read from its start;
+  - **the verdict** is read by the rules of `scripts/link_update.py` as 800-LNK-0034 left them: only what ends an update ends the operation.
+- **Two things beside the plan:** a machine whose updater has no source and names no `data/link/<name>` is refused before anything is put; a log refused for a while is asked again until the limit (`log_error` in the result).
+- **The kernel track's `linkupdate` suite** puts the release with `put -r`, as the plan said.
+
+**Evidence** (MC-12.1), LEG9, 2026-12-31:
+- `tests/mindlink.rs` (`a_tree_put_whole`) and `tests/effector485.rs` (`a_release_staged_and_followed`) against `mindlink serve`;
+- QEMU x86_64: `link` puts a nested tree twice, the second time with nothing sent; `linkupdate` puts release 6 with it, sees an expired and a wrongly signed channel refused, and then the release staged, booted on trial and confirmed; `cable` stages release 7 into slot A by one `stage` and reads its confirmation.
+
+**On a real machine**, the MacBook Pro over the RS-485 cable (`COM17` at 460800 baud, this `effector485` on Windows), 2026-12-31, bench releases signed with the test key:
+
+| Release | Slot | Files the machine had already | Fetched by the updater | One `stage`, from its start to the slot confirmed |
+|---|---|---|---|---|
+| 202612310158 | B | 148 of 164 | 23.3 MB | 6 min 57 s, exit 0 |
+| 202612310219 | A | 153 of 164 | 3.2 MB | 4 min 25 s, exit 0 |
+
+The machine restarted on trial by itself in the middle of each, and the operation read its confirmation from the new boot's log.
+
+Documented in [docs/link/mindlink.md](../docs/link/mindlink.md) and [docs/link/effector485.md](../docs/link/effector485.md), both languages.

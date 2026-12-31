@@ -8,8 +8,9 @@
 // bus (devices, hubs, interfaces) follows ehci.rs's. Written from the core's registers as Linux's drivers/usb/dwc2 and
 // U-Boot's drivers/usb/host/dwc2.c name them; tests/usb_dwc2_host.rs runs this file against a model of the core.
 use alloc::vec::Vec;
-use crate::classes::barrier;
-use crate::{speed_name, Iface, CLASS_HUB, MAX_INTERFACES, SERVED};
+use crate::classes::{barrier, PortTries};
+use crate::revive;
+use crate::{speed_name, Iface, CLASS_HUB, MAX_INTERFACES};
 use mind::dev::{Dma, Mmio};
 use mind::usb::{EndpointInfo, Interface, CONTROL_MAX, MAX_ENDPOINTS};
 
@@ -83,7 +84,7 @@ const QUEUE: usize = 8; const LONG: usize = 512;
 pub const MAX_DEVICES: usize = 16; const MAX_PIPES: usize = 6; const MAX_DEPTH: u8 = 5; const MAX_HC_PIPES: usize = 64;
 const SCAN_TRIES: u8 = 3;
 const SWEEP_MS: u64 = 5_000; // every hub port is looked at this often; between, only those its status endpoint names
-const CONTROL_US: u64 = 5_000_000; const BULK_US: u64 = 5_000_000;
+const CONTROL_US: u64 = 5_000_000; const BRIEF_US: u64 = 1_000_000; /* xhci.rs's `control_attempts` */ const BULK_US: u64 = 5_000_000;
 const POLL_US: u64 = 20_000; // an interrupt poll's time, a NAK ending it in its (micro)frame
 const BULK_POLL_US: u64 = 2_000; // a polled bulk IN, which the core NAKs on by itself, is halted after this
 
@@ -100,8 +101,8 @@ pub enum Root { High, Full, Low, Nothing }
 struct Pipe { address: u8, endpoint: u8, speed: u8, packet: u16, tt: Option<(u8, u8)>, kind: Kind, toggle: u32 }
 
 // A polled endpoint: its pipe, report length and buffer, poll period and next poll (uptime ms), and the reports kept for
-// the client, QUEUE of `stride` bytes on the heap. `lossless` (bulk): a full queue stops the polls.
-struct Interrupt { pipe: usize, length: usize, buffer: usize, stride: usize, period: u64, due: u64, queue: Vec<u8>, lengths: [u16; QUEUE], head: usize, count: usize, failed: bool, reported: bool, lossless: bool }
+// the client, QUEUE of `stride` bytes on the heap. `lossless` (bulk, and what `keep_all` names): a full queue stops the polls.
+struct Interrupt { pipe: usize, length: usize, buffer: usize, stride: usize, period: u64, due: u64, queue: Vec<u8>, lengths: [u16; QUEUE], head: usize, count: usize, failed: bool, code: u32, revivals: u32, reported: bool, lossless: bool }
 
 // What a transfer did: the bytes it moved, the device's NAK (for a poll), or a completion code.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -130,7 +131,7 @@ pub struct Dwc2 {
     mmio: Mmio, dma: Dma, pub channels: usize, xfer_max: usize, packets_max: usize, high_phy: bool,
     id: u32, hw2: u32, hw3: u32, hw4: u32, pub full_only: bool,
     pipes: [Option<Pipe>; MAX_HC_PIPES], interrupts: [Option<Interrupt>; MAX_INTERRUPTS],
-    pub last: u32, pub last_int: u32, pub stuck: bool, said_ahb: bool, recoveries: u32, recovered: bool,
+    pub last: u32, pub brief: bool, pub last_int: u32, pub stuck: bool, said_ahb: bool, recoveries: u32, recovered: bool,
 }
 
 impl Dwc2 {
@@ -154,7 +155,7 @@ impl Dwc2 {
         let high_phy = (hw2 >> 6) & 3 != 0 && usbcfg & PHYSEL == 0;
         dma.zero(0, DATA);
         let hc = Self { mmio, dma, channels, xfer_max, packets_max, high_phy, id, hw2, hw3, hw4, full_only: hw2 & SINGLE_POINT != 0,
-            pipes: [None; MAX_HC_PIPES], interrupts: [const { None }; MAX_INTERRUPTS], last: 0, last_int: 0, stuck: false, said_ahb: false, recoveries: 0, recovered: false };
+            pipes: [None; MAX_HC_PIPES], interrupts: [const { None }; MAX_INTERRUPTS], last: 0, brief: false, last_int: 0, stuck: false, said_ahb: false, recoveries: 0, recovered: false };
         hc.setup()?;
         Ok(hc)
     }
@@ -430,7 +431,7 @@ impl Dwc2 {
         if length as usize > CONTROL_MAX { return Err(2); }
         let setup = [request_type, request, value as u8, (value >> 8) as u8, index as u8, (index >> 8) as u8, length as u8, (length >> 8) as u8];
         self.dma.bytes(SETUP, 8).copy_from_slice(&setup);
-        let until = now_us() + CONTROL_US;
+        let until = now_us() + if self.brief { BRIEF_US } else { CONTROL_US };
         let toggle = |hc: &mut Self, pid: u32| if let Some(q) = hc.pipes[p].as_mut() { q.toggle = pid; };
         toggle(self, PID_SETUP);
         let left = |until: u64| until.saturating_sub(now_us()).max(1);
@@ -462,10 +463,23 @@ impl Dwc2 {
         let period = if pipe.kind == Kind::Bulk { 1 } else if pipe.speed == 3 { ((1u64 << interval.clamp(1, 16).saturating_sub(1)) / 8).max(1) } else { (interval as u64).max(1) };
         let lossless = pipe.kind == Kind::Bulk;
         self.interrupts[slot] = Some(Interrupt { pipe: p, length, buffer: REPORTS + slot * REPORT_AREA, stride: length, period, due: 0, queue: alloc::vec![0; QUEUE * length],
-            lengths: [0; QUEUE], head: 0, count: 0, failed: false, reported: false, lossless });
+            lengths: [0; QUEUE], head: 0, count: 0, failed: false, code: 0, revivals: 0, reported: false, lossless });
         true
     }
+    /// The code (as xHCI names it) armed endpoint `p` failed with; None: it did not.
+    pub fn failure(&self, p: usize) -> Option<u32> { self.interrupts.iter().flatten().find(|e| e.pipe == p && e.failed).map(|e| e.code) }
+
+    /// Polls armed endpoint `p` again after a failure, from the toggle `transfer` left in its pipe; how often so far.
+    pub fn revive(&mut self, p: usize) -> Option<u32> {
+        let e = self.interrupts.iter_mut().flatten().find(|e| e.pipe == p && e.failed)?;
+        e.failed = false; e.due = 0; e.revivals += 1;
+        Some(e.revivals)
+    }
+    /// The data toggle of pipe `p` back at DATA0.
+    pub fn rewind(&mut self, p: usize) { if let Some(q) = self.pipes[p].as_mut() { q.toggle = DATA0; } }
     pub fn armed(&self, p: usize) -> Option<usize> { self.interrupts.iter().position(|e| e.as_ref().is_some_and(|e| e.pipe == p)) }
+    /// Armed endpoint `index` loses no report to a client that comes late (700-DRV-0178).
+    pub fn keep_all(&mut self, index: usize) { if let Some(e) = self.interrupts[index].as_mut() { e.lossless = true; } }
     /// The report length an armed endpoint polls with.
     pub fn armed_length(&self, index: usize) -> u32 { self.interrupts[index].as_ref().map_or(0, |e| e.length as u32) }
 
@@ -477,14 +491,17 @@ impl Dwc2 {
             let Some(e) = self.interrupts[slot].as_mut() else { continue };
             if e.failed || (e.lossless && e.count == QUEUE) || now < e.due { continue; }
             e.due = now + e.period;
-            let (p, length, buffer, lossless) = (e.pipe, e.length, e.buffer, e.lossless);
-            let us = if lossless && self.pipes[p].is_some_and(|q| q.tt.is_none()) { BULK_POLL_US } else { POLL_US };
+            let (p, length, buffer) = (e.pipe, e.length, e.buffer);
+            let us = if self.pipes[p].is_some_and(|q| q.kind == Kind::Bulk && q.tt.is_none()) { BULK_POLL_US } else { POLL_US };
             let got = self.transfer(p, true, buffer, length, us, true);
             let address = self.pipes[p].map_or(0, |q| q.address);
             let Some(e) = self.interrupts[slot].as_mut() else { continue };
             match got {
                 Got::Nak => {}
-                Got::Fail(code) => { e.failed = true; mind::println!("[USB] DWC2 DEVICE {} PIPE {}: POLL FAILED (COMPLETION {})", address, p, code); }
+                Got::Fail(code) => {
+                    e.failed = true; e.code = code;
+                    if revive::said(e.revivals) { mind::println!("[USB] DWC2 DEVICE {} PIPE {}: POLL FAILED (COMPLETION {})", address, p, code); }
+                }
                 Got::Done(n) => {
                     if !e.reported { e.reported = true; mind::println!("[USB] DWC2 DEVICE {} PIPE {}: FIRST REPORT ({} BYTES)", address, p, n); }
                     let at = (e.head + e.count) % QUEUE;
@@ -517,7 +534,7 @@ impl Dwc2 {
 pub struct Device {
     address: u8, depth: u8, speed: u8,
     parent: Option<(usize, u8)>, tt: Option<(u8, u8)>,
-    hub_ports: u8, failed: u16, status: Option<usize>, pending: u16,
+    hub_ports: u8, failed: u16, tries: PortTries, status: Option<usize>, pending: u16,
     pub generation: u16, ep0: usize, pipes: [(u8, usize); MAX_PIPES], pipe_count: usize,
     pub interfaces: [Iface; MAX_INTERFACES], pub count: usize,
 }
@@ -547,7 +564,9 @@ impl Bus {
     pub fn control(&mut self, index: usize, request_type: u8, request: u8, value: u16, windex: u16, length: u16) -> Result<usize, u32> {
         let Some(device) = self.devices[index] else { return Err(0) };
         let result = self.hc.control(device.ep0, request_type, request, value, windex, length);
-        if let Err(code) = result { mind::println!("[USB] DWC2 DEVICE {} REQUEST {:02X} {:02X} {:04X}: COMPLETION {} (HCINT {:03X})", device.address, request_type, request, value, code, self.hc.last_int & ALL_INT); }
+        if let Err(code) = result { mind::println!("[USB] DWC2 DEVICE {} REQUEST {:02X} {:02X} {:04X}: COMPLETION {} (HCINT {:03X})", device.address, request_type, request, value, code, self.hc.last_int & ALL_INT); return result; }
+        // The device's data toggle begins again with this one (USB 2.0, 9.4.5): the pipe's with it (000-DRV-0181).
+        if (request_type, request, value) == (0x02, 1, 0) { if let Some(p) = self.pipe_of(index, windex as u8) { self.hc.rewind(p); } }
         result
     }
 
@@ -569,7 +588,10 @@ impl Bus {
             let speed = match root { Root::High => 3, Root::Full => 1, Root::Low => 2, Root::Nothing => 0 };
             let set_up = if speed == 0 { None } else {
                 mind::println!("[USB] DWC2 PORT: A {}-SPEED DEVICE (HPRT0 {:08X})", speed_name(speed), self.hc.port_status());
-                self.enumerate(0, speed, None)
+                self.hc.brief = self.root_tries + 1 < SCAN_TRIES; // as on xHCI: all but the last try wait a second
+                let index = self.enumerate(0, speed, None);
+                self.hc.brief = false;
+                index
             };
             if set_up.is_none() {
                 self.root_tries += 1;
@@ -593,27 +615,42 @@ impl Bus {
             }
             if let Some(d) = self.devices[hub].as_mut() { d.pending = 0; }
             for port in (1..=device.hub_ports).filter(|&p| pending & 1 << p != 0) {
-                let Some((status, change)) = self.hub_port(hub, port) else { break };
+                let Some((status, change)) = self.hub_port(hub, port) else {
+                    // The hub did not answer: this port and those after it are asked for again, three times in a row at most.
+                    if let Some(d) = self.devices[hub].as_mut() { if d.tries.unanswered() { d.pending |= pending & u16::MAX << port; } }
+                    break
+                };
+                if let Some(d) = self.devices[hub].as_mut() { d.tries.answered(); }
                 if change & 1 != 0 { let _ = self.control(hub, 0x23, 1, 16, port as u16, 0); } // CLEAR_FEATURE C_PORT_CONNECTION
                 if change & 2 != 0 { let _ = self.control(hub, 0x23, 1, 17, port as u16, 0); }
                 if change & 8 != 0 { let _ = self.control(hub, 0x23, 1, 19, port as u16, 0); }
                 let bit = 1u16 << port;
-                if change & 1 != 0 { if let Some(d) = self.devices[hub].as_mut() { d.failed &= !bit; } }
+                if change & 1 != 0 { if let Some(d) = self.devices[hub].as_mut() { d.failed &= !bit; d.tries.settled(bit); } }
                 let child = (0..MAX_DEVICES).find(|&i| self.devices[i].is_some_and(|d| d.parent == Some((hub, port))));
                 let connected = status & 1 != 0;
                 if let Some(index) = child { if !connected || change & 1 != 0 { self.remove(index); } else { continue; } }
                 if !connected || self.devices[hub].is_none_or(|d| d.failed & bit != 0) { continue; }
+                self.hc.brief = device.tries.first(bit);
                 let set_up = self.reset_hub_port(hub, port).and_then(|speed| self.enumerate(device.depth + 1, speed, Some((hub, port))));
+                self.hc.brief = false;
+                let again = self.devices[hub].as_mut().is_some_and(|d| match set_up {
+                    Some(_) => { d.tries.settled(bit); false }
+                    None if d.tries.failed(bit) => { d.pending |= bit; true }
+                    None => { d.failed |= bit; false }
+                });
                 if set_up.is_none() {
-                    if let Some(d) = self.devices[hub].as_mut() { d.failed |= bit; }
-                    mind::println!("[USB] DWC2 HUB {} PORT {}: DEVICE NOT SET UP (COMPLETION {})", device.address, port, self.hc.last);
+                    mind::println!("[USB] DWC2 HUB {} PORT {}: DEVICE NOT SET UP (COMPLETION {}, TRY {} OF 2)", device.address, port, self.hc.last, 2 - again as u8);
                 }
             }
         }
     }
 
     fn hub_port(&mut self, hub: usize, port: u8) -> Option<(u16, u16)> {
-        let got = self.control(hub, 0xA3, 0, 0, port as u16, 4).ok()?; // GET_STATUS of the port
+        // Asked of a hub that was set up: a second is enough for its answer (USB 2.0, 9.2.6.5; 000-DRV-0185).
+        let brief = core::mem::replace(&mut self.hc.brief, true);
+        let got = self.control(hub, 0xA3, 0, 0, port as u16, 4); // GET_STATUS of the port
+        self.hc.brief = brief;
+        let got = got.ok()?;
         if got < 4 { return None; }
         let bytes = self.hc.small(4);
         Some((u16::from_le_bytes([bytes[0], bytes[1]]), u16::from_le_bytes([bytes[2], bytes[3]])))
@@ -640,7 +677,7 @@ impl Bus {
         let tt = parent.and_then(|(p, port)| { let hub = self.devices[p]?; if hub.speed == 3 && speed < 3 { Some((hub.address, port)) } else { hub.tt } });
         // Address 0 with the smallest packet size, for the first 8 bytes of the device descriptor and SET_ADDRESS.
         let zero = self.hc.pipe(0, 0, speed, if speed == 3 { 64 } else { 8 }, tt, Kind::Control)?;
-        let mut device = Device { address: 0, depth, speed, parent, tt, hub_ports: 0, failed: 0, status: None, pending: 0, generation: 0, ep0: zero, pipes: [(0, 0); MAX_PIPES], pipe_count: 0, interfaces: [Iface::default(); MAX_INTERFACES], count: 0 };
+        let mut device = Device { address: 0, depth, speed, parent, tt, hub_ports: 0, failed: 0, tries: PortTries::default(), status: None, pending: 0, generation: 0, ep0: zero, pipes: [(0, 0); MAX_PIPES], pipe_count: 0, interfaces: [Iface::default(); MAX_INTERFACES], count: 0 };
         self.devices[index] = Some(device);
         let first = self.control(index, 0x80, 6, 0x0100, 0, 8).ok().map(|_| self.hc.small(8)[7] as u16);
         let addressed = first.is_some() && self.control(index, 0x00, 5, address as u16, 0, 0).is_ok();
@@ -690,10 +727,9 @@ impl Bus {
         if let Some((hub, port)) = device.tt {
             mind::println!("[USB] DWC2 DEVICE {}: SPLIT TRANSACTIONS THROUGH THE TRANSACTION TRANSLATOR OF HUB {} PORT {}", device.address, hub, port);
         }
-        // Pipes for the endpoints of the interfaces a class driver serves, or a USB-serial converter's; a hub's are polled.
+        // Pipes for the endpoints of the interfaces a class driver serves; a hub's are polled.
         let mut pipes = [(0u8, 0usize); MAX_PIPES]; let mut pipe_count = 0;
-        let serial = mind::usb::is_serial(vendor, product);
-        for iface in interfaces[..count].iter().filter(|i| SERVED.contains(&i.info.class) || serial || mind::usb::is_bluetooth(&i.info)) {
+        for iface in interfaces[..count].iter().filter(|i| mind::usb::served(&i.info)) {
             for endpoint in iface.info.endpoints() {
                 if !(endpoint.is_bulk() || endpoint.is_interrupt()) || pipe_count == MAX_PIPES { continue; }
                 let kind = if endpoint.is_bulk() { Kind::Bulk } else { Kind::Interrupt };
@@ -719,6 +755,17 @@ impl Bus {
         Some(())
     }
 
+    /// Takes device `index` off its port, which the next scan resets and sets up again, as after a failed try
+    /// (000-DRV-0181).
+    pub fn reset(&mut self, index: usize) {
+        let Some(d) = self.devices[index] else { return };
+        self.remove(index);
+        match d.parent {
+            Some((hub, port)) => if let Some(h) = self.devices[hub].as_mut() { h.pending |= 1 << port; h.failed &= !(1 << port); h.tries.settled(1 << port); },
+            None => { self.root_failed = false; self.root_tries = 1; }
+        }
+    }
+
     /// Removes a device that went away, and everything behind it if it is a hub.
     pub fn remove(&mut self, index: usize) {
         for child in 0..MAX_DEVICES { if self.devices[child].is_some_and(|d| d.parent.is_some_and(|p| p.0 == index)) { self.remove(child); } }
@@ -730,6 +777,17 @@ impl Bus {
         mind::println!("[USB] DWC2 DEVICE {} GONE", device.address);
     }
 
+    /// A polled endpoint of device `index` that failed is polled again for its next owner, the device's halt cleared first
+    /// after a stall (000-DRV-0177): three packets lost to a neighbour's plug no longer end it until a replug.
+    pub fn revive(&mut self, index: usize, address: u8) {
+        let Some(p) = self.pipe_of(index, address) else { return };
+        let Some(code) = self.hc.failure(p) else { return };
+        if code == STALL { let _ = self.control(index, 0x02, 1, 0, address as u16, 0); } // CLEAR_FEATURE ENDPOINT_HALT
+        let Some(revivals) = self.hc.revive(p) else { return };
+        if !revive::said(revivals - 1) { return; }
+        mind::println!("[USB] DWC2 DEVICE {} ENDPOINT {:02X}: POLLED AGAIN FOR ITS NEXT OWNER AFTER COMPLETION {} ({}), {} TIMES SO FAR", self.address_of(index), address, code,
+            if code == STALL { "ITS HALT CLEARED ON THE DEVICE" } else { "ITS TOGGLE KEPT" }, revivals);
+    }
     /// The pipe of a device's endpoint.
     pub fn pipe_of(&self, index: usize, address: u8) -> Option<usize> {
         let device = self.devices[index]?;

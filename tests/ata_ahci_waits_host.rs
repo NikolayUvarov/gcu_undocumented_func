@@ -1,4 +1,5 @@
 //! `ata` and `ahci` against stand-ins (000-DRV-0064): a drive that never leaves BSY fails its request at the deadline,
+//! data that come after it are never taken for the next command's (000-DRV-0174),
 //! a request outside one command, the drive or the buffer is refused before the ports are touched, and AHCI's handoff
 //! ends taken, silent or kept by the firmware's bits. AHCI's ports against a model of their registers (307-DRV-0068):
 //! FIS receive on before SIG is read, SIG awaited to its deadline, a COMRESET when none came, a port that never answers
@@ -37,14 +38,81 @@ fn a_drive_that_stays_busy_fails_at_the_deadline() {
     let d = disk(ide::BSY);
     let mut out = [0u8; 512];
     assert_eq!(d.read(0, 1, &mut out), Err(ide::Fault::Busy));
+    // The request's deadline, then the reset (000-DRV-0174), and the drive waited for as long again at most.
     let at = d.bus.clock.get();
-    assert!(at >= ide::COMMAND_NS && at < ide::COMMAND_NS + 2_000_000, "{at}");
+    let reset = ide::COMMAND_NS + 2 * ide::RESET_HOLD_NS;
+    assert!(at >= ide::COMMAND_NS + reset && at < ide::COMMAND_NS + reset + 8_000_000, "{at}");
+    assert_eq!(d.bus.writes.borrow()[..], [(ide::CONTROL, ide::NIEN | ide::SRST), (ide::CONTROL, ide::NIEN)]);
     assert!(d.bus.sleeps.get() as u64 >= (ide::COMMAND_NS - ide::SPIN_NS) / 1_000_000 / 2, "{}", d.bus.sleeps.get());
     // The command was never written: its start waits for the drive.
     assert!(d.bus.writes.borrow().iter().all(|&(port, _)| port != ide::COMMAND));
     let d = disk(ide::BSY);
     assert_eq!(d.flush(0xEA), Err(ide::Fault::Busy));
-    assert!(d.bus.clock.get() < ide::COMMAND_NS + 2_000_000);
+    assert!(d.bus.clock.get() < ide::COMMAND_NS + reset + 8_000_000);
+}
+
+/// A drive that ends its first command `late` ns after it took it: DRQ then stays until its data are read, and a command
+/// written while the drive is busy or offers data is ignored, as QEMU's does (the standard leaves it undefined).
+struct Late { clock: Cell<u64>, late: Cell<u64>, ends: Cell<u64>, lba: Cell<u8>, asked: Cell<u8>, command: Cell<u8>, serving: Cell<bool>, resets: Cell<u32> }
+
+impl Late {
+    fn new(late: u64) -> Self {
+        Late { clock: Cell::new(0), late: Cell::new(late), ends: Cell::new(0), lba: Cell::new(0), asked: Cell::new(0), command: Cell::new(0), serving: Cell::new(false), resets: Cell::new(0) }
+    }
+    fn status(&self) -> u8 { if !self.serving.get() { 0x40 } else if self.clock.get() < self.ends.get() { ide::BSY } else { ide::DRQ } }
+}
+
+impl ide::Bus for Late {
+    fn in8(&self, port: u16) -> u8 { if port == ide::LBA1 || port == ide::LBA2 { 0 } else { self.status() } }
+    fn out8(&self, port: u16, value: u8) {
+        match port {
+            ide::LBA0 => self.asked.set(value),
+            ide::COMMAND if !self.serving.get() => { self.serving.set(true); self.command.set(value); self.lba.set(self.asked.get()); self.ends.set(self.clock.get() + self.late.replace(1_000)); }
+            ide::CONTROL if value & ide::SRST != 0 => { self.serving.set(false); self.resets.set(self.resets.get() + 1); }
+            _ => {}
+        }
+    }
+    fn read_words(&self, _port: u16, words: &mut [u16]) -> bool {
+        words.fill(self.lba.get() as u16);
+        if self.command.get() == 0xEC { words[60] = 1_000; }
+        self.serving.set(false);
+        true
+    }
+    fn write_words(&self, _port: u16, _words: &[u16]) -> bool { self.serving.set(false); true }
+    fn now_ns(&self) -> u64 { self.clock.set(self.clock.get() + 1_000); self.clock.get() }
+    fn sleep(&self) { self.clock.set(self.clock.get() + 1_000_000); }
+}
+
+#[test]
+fn data_that_come_late_are_never_the_next_reads() {
+    for late in [ide::COMMAND_NS + 1_000_000, ide::COMMAND_NS + 3_000_000_000, 60_000_000_000] {
+        let bus = Late::new(late);
+        let d = ide::Ide { bus, sectors: 1_000, identify: [0; 256] };
+        let mut out = [0u8; 512];
+        assert_eq!(d.read(7, 1, &mut out), Err(ide::Fault::Busy));
+        for lba in 8..20 {
+            assert_eq!(d.read(lba, 1, &mut out), Ok(()));
+            assert_eq!(out[0], lba as u8, "late by {late} ns");
+        }
+        assert_eq!(d.bus.resets.get(), 1, "a request that ends needs no reset");
+    }
+}
+
+#[test]
+fn a_drive_left_in_the_middle_of_a_command_is_found() {
+    // A read of the last instance's, killed while the drive was at it, or once its data were there (000-DRV-0174).
+    for late in [60_000_000_000, 1] {
+        let bus = Late::new(late);
+        ide::Bus::out8(&bus, ide::LBA0, 7);
+        ide::Bus::out8(&bus, ide::COMMAND, 0x20);
+        let d = ide::Ide::probe(bus).expect("the drive");
+        assert_eq!((d.sectors, d.bus.resets.get()), (1_000, 1));
+        let mut out = [0u8; 512];
+        assert_eq!((d.read(9, 1, &mut out), out[0]), (Ok(()), 9));
+    }
+    // A drive at rest is asked without a reset.
+    let d = ide::Ide::probe(Late::new(1)).expect("the drive");
+    assert_eq!((d.sectors, d.bus.resets.get()), (1_000, 0));
 }
 
 #[test]

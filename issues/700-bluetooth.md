@@ -61,4 +61,4 @@ It is split into `700-BLT-MMMM` tasks when the track is taken.
 
 ## Related
 
-[550](550-network-on-real-hardware.md) and [550-DRV-0006](550-DRV-0006-broadcom-wifi.md) (Wi-Fi first), [158](158-video-capture.md) (isochronous transfers in `usb_host`), [551-DRV-0010](551-DRV-0010-hda-controller-and-codecs.md) (`audio_gw`), [211-DRV-0018](211-DRV-0018-macbook-trackpad-gestures.md) (input from a Mac's devices).
+[550](550-network-on-real-hardware.md) and [550-DRV-0006](550-DRV-0006-broadcom-wifi.md) (Wi-Fi first), [158](158-video-capture.md) (isochronous transfers in `usb_host`), [551-DRV-0010](../issues-done/551-DRV-0010-hda-controller-and-codecs.done) (`audio_gw`), [211-DRV-0018](211-DRV-0018-macbook-trackpad-gestures.md) (input from a Mac's devices).

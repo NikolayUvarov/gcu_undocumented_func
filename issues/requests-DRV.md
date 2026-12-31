@@ -1,12 +1,13 @@
 # Requests for the drivers track (DRV), not numbered yet
 
-**Owner:** drivers track (`DRV`) · **Status:** (2026-12-31) waiting for numbering: POCO power review, Ryzen PHY restart, firmware-screen presence and digital audio, the A733's GPU and header buses, a write of several blocks that times out on the JR510. Numbered and being made: the EC25's command interface (100001-DRV-0184, on a branch), a serial converter behind EHCI (700-DRV-0178, on a branch), JPEG by the A733's video engine (205-DRV-0186, on a branch). Review pending for 213-DRV-0104. POCO OTG input follow-up under DRV-0151 (2026-12-16). Kept until they land: 178-DRV-0139, 205-DRV-0140, 205-DRV-0142, 205-DRV-0143. Landed: the EHCI checks (205-DRV-0138, board checks partial), the primary NVMe read-only argument (205-DRV-0137), the A733's Wi-Fi (205-DRV-0141)
+**Owner:** drivers track (`DRV`) · **Status:** (2026-12-31) waiting for numbering: POCO power review, Ryzen PHY restart, firmware-screen presence and digital audio, the A733's GPU and header buses, a write of several blocks that times out on the JR510. Numbered and being made: JPEG by the A733's video engine (205-DRV-0186, on a branch). Review pending for 213-DRV-0104. POCO OTG input follow-up under DRV-0151 (2026-12-16). Kept until they land: 178-DRV-0139, 205-DRV-0140, 205-DRV-0142, 205-DRV-0143. Landed: the EHCI checks (205-DRV-0138, board checks partial), the primary NVMe read-only argument (205-DRV-0137), the A733's Wi-Fi (205-DRV-0141)
 
 The drivers track numbers its own tasks (`NNN-DRV-MMMM`), so requests from other tracks wait here. It turns each into a task and removes it from this file. The file is kept while empty because other issues link to it; a new request goes below the list.
 
 **What the requests became:**
 - **Earlier:**
-  - transfers to a gone device: [211-DRV-0021](211-DRV-0021-a-gone-device-fails-at-once.md) (2026-10-09);
+  - the EC25's command interface on the H5 (MOB's, 2026-12-29): [100001-DRV-0184](100001-DRV-0184-a-modems-command-interface-for-one-client.md);
+  - transfers to a gone device: [211-DRV-0021](../issues-done/211-DRV-0021-a-gone-device-fails-at-once.done) (2026-10-09);
   - OFDM named in `idl/wlanhw.wit` 1.1: plan item 2 of [550-DRV-0029](550-DRV-0029-bcm4331-receives-ofdm.md) (2026-10-14);
   - BCM4331's transmit status checking its deadline on every path: [550-DRV-0027](../issues-done/550-DRV-0027-bcm4331-frame-service.done) (2026-10-20).
 - **2026-11-09:**
@@ -181,7 +182,7 @@ the inherited in-memory clock is not persistence evidence.
 
 ## CH340 on EHCI: pipes and polled bulk IN are missing (MOB, 2026-12-12)
 
-**Numbered:** part of 700-DRV-0178 on `claude/000-DRV-0181-a-real-stick-left-in-the-middle-of-a-command` (2026-12-30), not landed: `usb_host` makes a converter's pipes on EHCI and polls its bulk IN. The code path is the Bluetooth controller's, tested on the host model; no converter has run behind EHCI on a real machine yet. Open: MOB's native reconnect runs on the A733's EHCI ports.
+**Made** as part of [700-DRV-0178](../issues-done/700-DRV-0178-the-macbooks-bluetooth-controller-reaches-bt-hci.done) (2026-12-30): `usb_host` makes a converter's pipes on EHCI and polls its bulk IN. The code path is the Bluetooth controller's, tested on the host model; no converter has run behind EHCI on a real machine yet. Open: MOB's native reconnect runs on the A733's EHCI ports.
 
 **For:** 205-MOB-0023 / 205-DRV-0138 · **Priority:** P1 · **Roadmap:** H / 205 · **Constitution:** MC-12.1, MC-12.3
 
@@ -358,28 +359,6 @@ writable card, log volume and store activity. Please reconcile the
 hardware status in [100005-DRV-0146](100005-DRV-0146-the-poco-c40s-microsd-host.md).
 The failure window spans several writers. A write surviving a cold boot
 after this repair has yet to be checked. MOB owns the card comparison.
-
-## EC25 command interface on H5
-
-**Numbered:** 100001-DRV-0184, made on `claude/000-DRV-0181-a-real-stick-left-in-the-middle-of-a-command` (2026-12-30), not landed. The bench check on the H5 is open.
-
-MOB, 2026-12-29, for the USB prerequisite of
-[100001](100001-telephony-sms-and-calls-through-the-modem.md), MC-2.3,
-MC-3.3 and MC-12.1. Please number a DRV task or delegate it to MOB.
-The [H5 inventory](../hwdocs/quectel-ec25.md#expansion-hci3-2026-12-29)
-observed five functions. The candidate command interface is number 2
-on 2c7c:0125 with class FF/00/00 and bulk IN 84 OUT 03. Functions 1 and
-3 share its class triple. The current EHCI driver only opens pipes for
-the classes in SERVED. The serial converter badge is inappropriate.
-
-Please review a versioned USB client grant dedicated to this one
-interface on an explicitly selected development device, with no access
-to other functions or device-wide vendor control. Discover endpoints
-from the validated descriptor, reject ambiguous layouts, bound receive
-time, drop stale handles on disconnect and test with the H5 layout.
-Coordinate the opt-in grant with KRN. The first bench check needs only a
-bounded AT attention exchange. No registration, identity readout,
-messaging, call or data connection is requested.
 
 ## JR510 completion timeout after a multiblock write (MOB, 2026-12-30)
 

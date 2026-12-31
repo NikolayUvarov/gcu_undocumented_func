@@ -53,6 +53,7 @@ A driver's proprietary file thus goes to a running machine with no disk written 
 |---|---|
 | `hello` | the other end's name, protocol version and payload size, and the note it gives after its name on a line of its own: `note: files in memory, gone at the next boot` from MIND Core's `link` on a live boot (the protocol's additions of 2026-12-11, 205-LNK-0058). `put` and `ls` say the note too, on stderr. On an FTDI port, warns when the latency timer slows answers |
 | `put <file> [<name>] [--force]` | sends a file. Skipped when the other end has the same bytes (its SHA-256), unless `--force`. An interrupted put of the same name and size resumes |
+| `put -r <dir> [<name>] [--force]` | sends a directory and all in it, as `<name>` (default: its own name): makes each directory, then puts each file as `put` does, in the order of their names (351-LNK-0013). A second run sends only what is missing or differs. A link to a directory is refused. Nothing at the other end is deleted |
 | `get <name> [<file>]` | fetches a file into `<file>.part`, renamed once its SHA-256 matches |
 | `ls [<dir>]` | a directory's files with their sizes, and its directories, ending in `/`; the top without `<dir>` |
 | `stat <name>` | a file's size and SHA-256 |
@@ -282,6 +283,7 @@ mindlink --payload 256 /dev/pts/N hello
 - over a pseudo-terminal, the termios path: every command, with 1.5 MB each way;
 - over TCP;
 - against a stopped server, which must fail in bounded time;
+- a tree put with `put -r`: nested directories and an empty file, whole; again after one file changed, with that one alone sent (351-LNK-0013);
 - a tree made, moved and removed, with `ls` at each step; programs started with `serve --run`, their output and exit code, a stop; none started without `--run`.
 
 `tools/mindlink/tests/bus.rs` runs three `mindlink serve` with addresses 1 to 3 and one without, all on one simulated shared line (a TCP hub that repeats each end's bytes to the others): each address is answered by its own slave alone, the one without by itself, an unknown address by none.

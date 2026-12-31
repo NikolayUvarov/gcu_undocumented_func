@@ -70,4 +70,4 @@ Numbered from KRN's message of 2026-12-04 on `internal-dev-messages` (`DRV/2026-
 
 ## Resolution
 
-In `main` since 2026-12-09 (e57f2224ec), landed through a green gate with the check in it. "x86: USB image" has run with it in every gate since. The runs loaded and alone, and the ways the check fails, are in the progress above.
+Closed 2026-12-31. The change is in `main` since e57f2224ec, and the landing gates have run the USB image's suites of both architectures with it since. The criteria were met on LEG9 on 2026-12-09 (Progress).

@@ -88,7 +88,7 @@ X86_GROUPS=(
     "x86: the communication clients and the agents|$X86 --suites msg,mail,tgtxt,www,mast,ask,agent"
     "x86: a developer's release through the Effector agent|$X86 --suites effector-update,effector-packages,package"
     "x86: a release that loses the server, rolled back|$X86 --suites rollback"
-    "x86: services, storage, audio|$X86 --suites services,ahci,audio,tts,listen,hda,usbaudio,usbload,link,modes"
+    "x86: services, storage, audio|$X86 --suites services,ahci,audio,tts,listen,hda,usbaudio,usbload,usbpolls,link,modes"
     "x86: scheduling, isolation, heap|$X86 --suites busy,smp,isolation,heap,ladybird_kernel"
     "x86: keys, shell, tools|$X86 --suites keys,shell,tools,bench,windows,tablet,usb,ehci,ohci,nnd,iso,cameras"
     "x86: the window manager|$X86 --suites wm"
@@ -123,7 +123,7 @@ A64_GROUPS=(
     "aarch64: boot and fault containment|python3 tests/aarch64_smoke.py"
     # The image written to a stick, booted from xHCI, its log partition read on the host (000-KRN-0336): GitHub alone ran it.
     "aarch64: USB image|python3 scripts/make_usb_image.py --arch aarch64 --no-build --force && python3 tests/usb_image_smoke.py --arch aarch64"
-    "aarch64: programs, shell and four CPUs|$A64 --suites normal,shell,bench,smp,busy,usb,ehci,ohci,devicetree,efivar,nnd,ladybird_kernel"
+    "aarch64: programs, shell and four CPUs|$A64 --suites normal,shell,bench,smp,busy,usb,usbaudio,ehci,ohci,devicetree,efivar,nnd,ladybird_kernel"
     # The tools as aarch64's virt shows them: a 37-row screen, a VirtIO tablet, BOOTAA64.EFI (000-APP-0137, 000-KRN-0240).
     "aarch64: tools|$A64 --suites tools,iso,ladybird_kernel"
     "aarch64: files and the block store|$A64 --suites vfs,store,storefaults"

@@ -107,6 +107,9 @@ What shows it: `tests/ata_ahci_waits_host.rs` (the 10 s `Busy`) and `tests/block
 
 ## Resolution
 
-In `main`: `ata` and `ahci` wait to deadlines on the clock and check each request themselves (2798dcbc95, 059970f561). Their failures reach the client as `io` through [000-KRN-0228](000-KRN-0228-a-block-drivers-failure-reaches-the-client-as-io.done): `ahci` and `ata` answer `DriverError::Io`.
+Closed 2026-12-31. The last point, the failure's code, is in `main` since 6b69118178 with [000-KRN-0228](000-KRN-0228-a-block-drivers-failure-reaches-the-client-as-io.done): a drive that does not answer in time gives its client `io` (`ERR_IO`) after one call.
 
-Shown by host tests and QEMU only: no suite makes a drive fail, and no real drive has (MC-12.1).
+**The criteria:**
+- `vfs`, `disk` and `block` passed on IDE and AHCI (Progress, 2026-11-10).
+- The 10 s of a drive stuck busy is shown by `tests/ata_ahci_waits_host.rs`, and `io` at the client by `tests/block_host.rs`. No QEMU suite makes a drive fail.
+- Both drivers check every request against the drive, the buffer and the data area first.

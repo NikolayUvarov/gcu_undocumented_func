@@ -1,6 +1,6 @@
-# 800-LNK-0003 — `link`, MIND Core's end of the link: files, the log and a console, under explicit grants
+# 800-LNK-0003 — `link`, MIND Core's end of the link: files, the log and a console, under explicit grants — done
 
-**Type:** service · **Owner:** `LNK` · **Priority:** P1 · **Status:** in progress · **Blocked by:** [800-LNK-0002](800-LNK-0002-usb-serial-ftdi-and-ch340.md); `KRN`: `init` starting `link` with its grants · **Main task:** [800](800-mind-link.md) · **Constitution:** MC-2.3, MC-3.11, MC-10.2, MC-11.4
+**Type:** service · **Owner:** `LNK` · **Priority:** P1 · **Status:** done (2026-12-31) · **Blocked by:** [800-LNK-0002](../issues/800-LNK-0002-usb-serial-ftdi-and-ch340.md); `KRN`: `init` starting `link` with its grants · **Main task:** [800](../issues/800-mind-link.md) · **Constitution:** MC-2.3, MC-3.11, MC-10.2, MC-11.4
 
 ## Problem
 
@@ -56,4 +56,12 @@ A MIND Core machine needs an end of the link that the other machine can reach. T
 
 ## Related
 
-[800](800-mind-link.md), [800-LNK-0004](800-LNK-0004-mindlink-the-host-tool.md), 000-APP-0079 (the root as the only place for a start file).
+[800](../issues/800-mind-link.md), [800-LNK-0004](../issues/800-LNK-0004-mindlink-the-host-tool.md), 000-APP-0079 (the root as the only place for a start file).
+
+## Resolution
+
+Both criteria are met, and `init`'s part, the last item left, is in `main` since [800-KRN-0128](800-KRN-0128-init-starts-usb-serial-and-link.done).
+
+- **In QEMU** the `link` suite (`tests/qemu_smoke.py`, x86 and aarch64, in every gate) moves a file each way with its SHA-256 checked, reads the system log and has names outside `data/link/` refused. `link` holds a client confined to its directory by `vfs_server`.
+- **On the MacBook Pro** over the RS-485 converters, from a Windows PC (2026-10-20, above). That machine has been served by this link since: files, logs, slot updates, a shell.
+- **Not shown:** the FTDI converter in a MIND Core machine ([800-LNK-0002](../issues/800-LNK-0002-usb-serial-ftdi-and-ch340.md) keeps that).

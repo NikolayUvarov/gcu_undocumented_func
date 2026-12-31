@@ -3,7 +3,7 @@
 #[path = "../usb_storage/src/recovery.rs"]
 mod recovery;
 
-use recovery::{again, reclaim, verdict, Again, Answer, Claim, Found, Port, Verdict, Why, HELD, RETRIES};
+use recovery::{again, reclaim, reset_requests, verdict, Again, Answer, Claim, Found, Port, Verdict, Why, HELD, RETRIES};
 
 // One interface in the model's table: its handle, whether it is SCSI over Bulk-Only, its medium's sectors (0: none), the
 // round from which usb_host offers it (a device still being set up), and whether a client holds it.
@@ -151,6 +151,12 @@ fn the_verdicts() {
     assert_eq!(verdict(Found::Other(2000), true, 1000, None), Verdict::Unused(2000));
     // Each return is logged with what tests/usb_image_smoke.py looks for.
     for why in [Why::Enumerated, Why::NewHost, Why::MediumChanged] { assert!(why.text().contains("CAME BACK"), "{:?}", why); }
+}
+
+// 000-DRV-0181: the class's reset alone left a real stick silent; Bulk-Only Transport 5.3.4 asks for these three, in order.
+#[test]
+fn reset_recovery_resets_the_interface_then_clears_in_and_out() {
+    assert_eq!(reset_requests(1, 0x82, 0x03), [(0x21, 0xFF, 1), (0x02, 1, 0x82), (0x02, 1, 0x03)]);
 }
 
 // 000-DRV-0115: a refused READ or WRITE is tried again as Linux's SCSI layer would (scsi_check_sense, v7.0). The Ryzen's

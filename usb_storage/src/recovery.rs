@@ -97,6 +97,12 @@ pub fn verdict(found: Found, new_host: bool, sectors: u64, same: Option<Answer>)
     }
 }
 
+/// Reset recovery's requests in the order Bulk-Only Transport 5.3.4 gives: the class's reset of interface `number`, then
+/// CLEAR_FEATURE(ENDPOINT_HALT) of its bulk IN and bulk OUT endpoint. Each: request type, request, index.
+pub fn reset_requests(number: u8, input: u8, out: u8) -> [(u8, u8, u16); 3] {
+    [(0x21, 0xFF, number as u16), (0x02, 1, input as u16), (0x02, 1, out as u16)]
+}
+
 // A refused command tried again (000-DRV-0115), as Linux's SCSI layer does (scsi_check_sense, v7.0): a medium error
 // other than an unrecovered read (ASC 11h), a missing address mark (13h) or a record not found (14h), an aborted
 // command, and a device becoming ready are retried; a hardware error, an illegal request and a protected medium are

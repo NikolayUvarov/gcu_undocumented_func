@@ -15,8 +15,9 @@ extern crate alloc;
 
 #[path = "../usb_host/src/classes.rs"] mod classes;
 #[path = "../usb_host/src/dwc2.rs"] mod dwc2;
+#[path = "../usb_host/src/revive.rs"] mod revive;
 #[path = "../libmind/src/usb.rs"] pub mod usb;
-use classes::{speed_name, Iface, CLASS_HUB, MAX_INTERFACES, SERVED};
+use classes::{speed_name, Iface, CLASS_HUB, MAX_INTERFACES};
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -49,6 +50,7 @@ pub mod idl {
         pub fn attach(_: Endpoint, _: usize) -> Result<()> { unreachable!() }
         pub fn claim(_: Endpoint) -> Result<u32> { unreachable!() }
         pub fn release(_: Endpoint, _: u32) -> Result<()> { unreachable!() }
+        pub fn reset(_: Endpoint, _: u32) -> Result<()> { unreachable!() }
         pub fn control(_: Endpoint, _: u32, _: u8, _: u8, _: u16, _: u16, _: u16) -> Result<u16> { unreachable!() }
         pub fn bulk(_: Endpoint, _: u32, _: u8, _: u32, _: u32) -> Result<u32> { unreachable!() }
         pub fn reports(_: Endpoint, _: u32, _: u8) -> Result<u16> { unreachable!() }
@@ -117,6 +119,7 @@ struct Device {
     reports: VecDeque<Vec<u8>>, bulk_in: VecDeque<u8>, bulk_out: Vec<u8>, stalled: HashSet<u8>,
     requests: Vec<[u8; 8]>, resets: u32, wrong: Vec<String>,
     hub: Vec<HubPort>, // a hub's downstream ports; none for any other device
+    deaf: bool, // NAKs every IN of a request
 }
 
 /// A hub's downstream port (USB 2.0, 11.24.2.7): its device, power, enable, and the connection and reset changes.
@@ -148,7 +151,7 @@ impl Device {
         let total = config.len() as u16;
         config[2..4].copy_from_slice(&total.to_le_bytes());
         Self { speed, descriptor, config, packets, address: 0, configured: 0, control: None, toggles: HashMap::new(), reports: VecDeque::new(),
-            bulk_in: VecDeque::new(), bulk_out: Vec::new(), stalled: HashSet::new(), requests: Vec::new(), resets: 0, wrong: Vec::new(), hub: Vec::new() }
+            bulk_in: VecDeque::new(), bulk_out: Vec::new(), stalled: HashSet::new(), requests: Vec::new(), resets: 0, wrong: Vec::new(), deaf: false, hub: Vec::new() }
     }
     // A HID boot keyboard as QEMU's usb-kbd describes itself; a mass storage stick as its usb-storage does.
     fn keyboard(speed: Speed) -> Self { Self::new(speed, 0x0627, 0x0001, [3, 1, 1], &[(0x81, 3, 8, 7)]) }
@@ -212,6 +215,7 @@ impl Device {
         let packet = self.packets.get(&address).copied().unwrap_or(0).max(if endpoint == 0 { 8 } else { 0 });
         if endpoint == 0 {
             let toggle = self.toggle(0x80);
+            if self.deaf { return In::Nak; }
             let Some(input) = self.control.as_ref().map(|c| c.setup[0] & 0x80 != 0) else { return In::Stall };
             if input {
                 let c = self.control.as_mut().unwrap();
@@ -317,6 +321,8 @@ struct Model {
     ns: u64, tick: u64, frnum: u32, writes: u32, splits: u32, periodic_starts: Vec<u32>, wrong: Vec<String>,
     // High-speed OUT packets the device takes with NYET (no room for the next): the core halts after each.
     nyets: u32,
+    // Packets of endpoints other than 0 still to be lost: the core halts with a transaction error at each.
+    lose: u32,
     // The root port's device taken out at this time, whatever the driver is doing.
     unplug_at: Option<u64>,
 }
@@ -332,7 +338,7 @@ impl Model {
             intmsk: 0, rx: 0x321, nptx: 0x30 << 16 | 0x321, ptx: 0, hcfg: 0, pcgcctl: 0,
             host: true, host_at: None, reset_until: None, reset_done: false, resets: 0,
             device: None, conndet: false, enabled: false, enchng: false, port_reset: Some(0), power: true, port_resets: 0,
-            channels: [Channel::default(); 16], pending: None, ns: 0, tick: 0, frnum: 0, writes: 0, splits: 0, periodic_starts: Vec::new(), wrong: Vec::new(), nyets: 0, unplug_at: None };
+            channels: [Channel::default(); 16], pending: None, ns: 0, tick: 0, frnum: 0, writes: 0, splits: 0, periodic_starts: Vec::new(), wrong: Vec::new(), nyets: 0, lose: 0, unplug_at: None };
         (model, dev::Dma { at, len, physical: base })
     }
     fn high(&self) -> bool { self.enabled && self.device.as_ref().is_some_and(|d| d.speed == Speed::High) }
@@ -525,6 +531,7 @@ impl Model {
             return;
         }
         let toggle = pid == 2;
+        if self.lose > 0 && endpoint != 0 { self.lose -= 1; self.halt(n, XACTERR); return; }
         if input {
             match device.input(endpoint, mps) {
                 In::Data(data, t) => {
@@ -701,6 +708,62 @@ fn a_low_speed_keyboard_on_the_port_types() {
     nothing_wrong();
 }
 
+// 000-DRV-0177: a polled endpoint that failed is polled again once its interface is claimed anew, as on xHCI (213-DRV-0131).
+#[test]
+fn a_polled_endpoint_that_failed_is_polled_again_for_its_next_owner() {
+    for before in 0..3u8 {
+        for stall in [false, true] {
+            let mut bus = bus();
+            plug(Device::keyboard(Speed::Full));
+            bus.scan();
+            let index = index_of(&bus, 1);
+            let pipe = bus.pipe_of(index, 0x81).unwrap();
+            assert!(bus.hc.arm(pipe, 8, 7, None));
+            let armed = bus.hc.armed(pipe).unwrap();
+            let press = |keys: std::ops::Range<u8>| on_root(|d| for k in keys { d.reports.push_back(vec![0, 0, k, 0, 0, 0, 0, 0]); });
+            let collect = |bus: &mut dwc2::Bus| { let mut got = Vec::new(); for _ in 0..8 { sleep(8); bus.hc.pump(); if bus.hc.take_reports(armed, |r| got.push(r[2])).is_err() { return (got, false); } } (got, true) };
+            // Nothing failed: nothing is done and nothing said, though a claim asks.
+            bus.revive(index, 0x81);
+            press(0..before);
+            assert_eq!(collect(&mut bus), ((0..before).collect(), true));
+            assert!(!said("POLLED AGAIN"));
+            if stall { on_root(|d| { d.stalled.insert(0x81); }); } else { with(|m| m.lose = 3); }
+            press(10..11);
+            assert_eq!(collect(&mut bus), (vec![], false), "the polls end with the failure");
+            press(11..14);
+            assert_eq!(collect(&mut bus), (vec![], false), "and nothing but the next claim starts them again");
+            let asked = on_root(|d| d.requests.len());
+            bus.hc.forget(pipe);
+            bus.revive(index, 0x81);
+            assert_eq!(on_root(|d| d.requests[asked..].to_vec()), if stall { vec![[0x02, 1, 0, 0, 0x81, 0, 0, 0]] } else { vec![] }, "the device's halt is cleared after a stall alone");
+            assert_eq!(collect(&mut bus), ((10..14).collect(), true), "every report comes, in order, none twice");
+            assert!(said(if stall { "AFTER COMPLETION 6 (ITS HALT CLEARED ON THE DEVICE), 1 TIMES" } else { "AFTER COMPLETION 4 (ITS TOGGLE KEPT), 1 TIMES" }), "{:#?}", logged());
+            // A hundred more: no descriptor is lost to them, and the log does not fill.
+            for k in 0..100u8 {
+                with(|m| m.lose = 3);
+                press(k..k + 1);
+                assert_eq!(collect(&mut bus), (vec![], false));
+                bus.revive(index, 0x81);
+                assert_eq!(collect(&mut bus), (vec![k], true));
+            }
+            assert!(logged().iter().filter(|l| l.contains("POLLED AGAIN")).count() < 12 && logged().iter().filter(|l| l.contains("FAILED")).count() < 12, "{:#?}", logged());
+            nothing_wrong();
+            // Taken out while failed: gone as ever, and the next device is set up.
+            with(|m| m.lose = 3);
+            press(1..2);
+            assert_eq!(collect(&mut bus), (vec![], false));
+            with(|m| m.lose = 0); unplug();
+            bus.scan();
+            assert!(bus.hc.armed(pipe).is_none());
+            bus.revive(index, 0x81);
+            plug(Device::keyboard(Speed::Full));
+            bus.scan();
+            assert_eq!(index_of(&bus, 1), index);
+            nothing_wrong();
+        }
+    }
+}
+
 #[test]
 fn a_full_speed_stick_moves_bulk_data_with_its_toggles_in_step() {
     let mut bus = bus();
@@ -728,6 +791,58 @@ fn a_full_speed_stick_moves_bulk_data_with_its_toggles_in_step() {
     on_root(|d| d.bulk_in.extend([1, 2, 3]));
     assert_eq!(bus.hc.bulk(bulk_in, true, 64), Ok(3));
     nothing_wrong();
+    // A new owner clears both endpoints with no stall before it (000-DRV-0181): the toggles begin again on both sides.
+    if !on_root(|d| d.toggle(0x02)) { bus.hc.data(31).fill(1); assert_eq!(bus.hc.bulk(bulk_out, false, 31), Ok(31)); }
+    assert!(on_root(|d| d.toggle(0x81) && d.toggle(0x02)));
+    for address in [0x81, 0x02] { assert_eq!(bus.control(index, 0x02, 1, 0, address, 0), Ok(0)); }
+    on_root(|d| d.bulk_out.clear());
+    bus.hc.data(31).fill(3);
+    assert_eq!(bus.hc.bulk(bulk_out, false, 31), Ok(31));
+    assert_eq!(on_root(|d| d.bulk_out.clone()), [3; 31], "the command reached the device, not taken for a repeat");
+    on_root(|d| d.bulk_in.extend([4u8; 13]));
+    assert_eq!(bus.hc.bulk(bulk_in, true, 13), Ok(13));
+    nothing_wrong();
+}
+
+// 000-DRV-0181: a device its client asks to be set up anew: its port reset once, every handle of the old one ended.
+#[test]
+fn a_device_set_up_anew_is_reset_on_its_port() {
+    let mut bus = bus();
+    plug(Device::full_stick());
+    bus.scan();
+    let index = index_of(&bus, 1);
+    let (generation, resets) = (bus.devices[index].unwrap().generation, on_root(|d| d.resets));
+    bus.reset(index);
+    assert!(bus.devices.iter().all(Option::is_none));
+    bus.scan();
+    let index = index_of(&bus, 1);
+    assert_eq!(on_root(|d| (d.resets, d.configured)), (resets + 1, 1));
+    assert_ne!(bus.devices[index].unwrap().generation, generation);
+    let bulk_in = bus.pipe_of(index, 0x81).unwrap();
+    on_root(|d| d.bulk_in.extend([2u8; 13]));
+    assert_eq!(bus.hc.bulk(bulk_in, true, 13), Ok(13));
+    bus.scan();
+    assert_eq!(on_root(|d| d.resets), resets + 1);
+    nothing_wrong();
+}
+
+#[test]
+fn a_claim_says_once_that_its_last_owner_ended_without_a_release() {
+    let mut iface = classes::Iface::default();
+    assert!(!iface.claim(3).left && iface.owner == 3, "a device nobody had");
+    iface.owner = 0; // released
+    assert!(!iface.claim(3).left);
+    iface.leave(); // its owner's instance ended
+    assert_eq!(iface.owner, 0);
+    assert!(iface.claim(3).left);
+    iface.owner = 0;
+    assert!(!iface.claim(3).left, "said once");
+    // As it goes over the wire.
+    for left in [false, true] {
+        let (mut bytes, info) = ([0; usb::INTERFACE_BYTES], usb::Interface { left, vendor: 0xFFFF, count: 1, ..Default::default() });
+        info.encode(&mut bytes);
+        assert_eq!(usb::Interface::decode(&bytes), Some(info));
+    }
 }
 
 #[test]
@@ -747,6 +862,49 @@ fn a_device_that_never_answers_times_out_and_the_channel_is_halted() {
     on_root(|d| d.bulk_in.extend([9; 10]));
     assert_eq!(bus.hc.bulk(bulk_in, true, 64), Ok(10));
     nothing_wrong();
+}
+
+#[test]
+fn a_device_silent_from_the_start_is_waited_for_twice_a_second_then_five() {
+    // 000-DRV-0185: usb_host serves nobody else in a try, so only the last has USB 2.0 9.2.6.1's 5 s. Then it is left alone.
+    let mut bus = bus();
+    plug(Device::full_stick()); on_root(|d| d.deaf = true);
+    let mut took = Vec::new();
+    for _ in 0..5 {
+        let from = with(|m| m.ns);
+        bus.scan();
+        took.push((with(|m| m.ns) - from) / 1_000_000);
+    }
+    assert!(took[..2].iter().all(|ms| (1_000..1_500).contains(ms)) && (5_000..5_500).contains(&took[2]) && took[3..].iter().all(|&ms| ms < 100), "{took:?}");
+    assert!(said("TRY 3 OF 3") && !said("TRY 4 OF 3") && !bus.hc.brief);
+    // Plugged in again, it answers and is set up.
+    unplug();
+    bus.scan();
+    plug(Device::full_stick());
+    bus.scan();
+    index_of(&bus, 1);
+    nothing_wrong();
+}
+
+#[test]
+fn a_bluetooth_controllers_events_wait_for_a_late_client() {
+    // 700-DRV-0178: an event of many packets broken by one dropped is lost whole. Without `keep_all` the oldest goes.
+    for kept in [false, true] {
+        let mut bus = bus();
+        plug(Device::keyboard(Speed::Full));
+        bus.scan();
+        let index = index_of(&bus, 1);
+        let p = bus.pipe_of(index, 0x81).unwrap();
+        assert!(bus.hc.arm(p, 8, 10, None));
+        let armed = bus.hc.armed(p).unwrap();
+        if kept { bus.hc.keep_all(armed); }
+        on_root(|d| for n in 0..12u8 { d.reports.push_back(vec![n; 8]); });
+        for _ in 0..40 { sleep(10); bus.hc.pump(); }
+        let mut got = Vec::new();
+        for _ in 0..12 { let _ = bus.hc.take_reports(armed, |r| got.push(r[0])); sleep(10); bus.hc.pump(); }
+        assert_eq!(got, if kept { (0..12).collect::<Vec<_>>() } else { (4..12).collect() });
+        nothing_wrong();
+    }
 }
 
 #[test]

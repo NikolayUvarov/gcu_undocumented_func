@@ -51,4 +51,4 @@ The maintainer (2026-10-26) asked whether `effector485` could reach two or three
 
 ## Related
 
-[800-LNK-0004](800-LNK-0004-mindlink-the-host-tool.md), [800-LNK-0011](800-LNK-0011-effector485.md), [800-LNK-0021](800-LNK-0021-effector485-reservations.md), [800-LNK-0020](800-LNK-0020-the-remote-links-marks-on-the-screen.md).
+[800-LNK-0004](800-LNK-0004-mindlink-the-host-tool.md), [800-LNK-0011](../issues-done/800-LNK-0011-effector485.done), [800-LNK-0021](800-LNK-0021-effector485-reservations.md), [800-LNK-0020](800-LNK-0020-the-remote-links-marks-on-the-screen.md).
