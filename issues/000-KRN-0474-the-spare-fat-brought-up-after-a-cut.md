@@ -22,8 +22,8 @@ Nothing is harmed today: `vfs_server` reads the first copy only. What is lost is
 
 - [x] At every cut of the changes of 000-KRN-0456, on FAT16 and FAT32, the copies are equal after the mount check, and it wrote nothing but the later copy and the marks of the first sector.
 - [x] With equal copies the check writes nothing.
-- [x] In QEMU a boot volume whose second FAT is behind is brought up at the mount, and the log says so (x86-64).
-- [ ] The `vfs` suites pass on x86-64 and aarch64.
+- [x] In QEMU a boot volume whose second FAT is behind is brought up at the mount, and the log says so (x86-64 and aarch64).
+- [ ] The `vfs` suites pass on x86-64 and aarch64 (aarch64's did, at fdba2b5afe, a tree with KRN's and UPD's other branches; 2026-12-31).
 
 ## Progress
 
