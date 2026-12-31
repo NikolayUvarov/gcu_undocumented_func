@@ -28,6 +28,8 @@ use alloc::vec::Vec;
 const DEEPEST: usize = (DEPTH + 1) * (6 + crate::formula::PERCENTS);
 /// The longest words of a reader that are shown.
 const WORDS: usize = 300;
+/// The edition of the form a book is kept in (000-APP-0390): the functions go by their numbers in it.
+pub const FORM: u32 = (functions::ALL.len() as u32) << 8 | 1;
 /// The parts of charts' documents that are kept, by their names.
 const PARTS: [&str; 6] = ["content.xml", "styles.xml", "chart", "chartStyle", "chartColorStyle", "themeOverride"];
 
@@ -61,20 +63,49 @@ pub fn length(answer: &Answer) -> usize { written(answer, None) }
 /// Writes the answer.
 pub fn put(answer: &Answer, out: &mut [u8]) { written(answer, Some(out)); }
 fn written(answer: &Answer, out: Option<&mut [u8]>) -> usize {
-    let mut to = Put { out, at: 0, texts: BTreeMap::new(), formulas: BTreeMap::new() };
+    let mut to = Put::new(out);
     match answer { Err(why) => { to.byte(0); Cow::Borrowed(*why).put(&mut to); } Ok(parsed) => { to.byte(1); parsed.put(&mut to); } }
     to.at
 }
 
 /// The answer in these bytes.
 pub fn take(bytes: &[u8], locale: Locale) -> Result<Parsed, String> {
-    let mut from = Take { left: bytes, locale, sheets: 0, styles: Vec::new(), texts: Vec::new(), formulas: Vec::new(), depth: 0 };
+    let mut from = Take::new(bytes, locale);
     let answer = match from.byte() { Some(0) => Cow::take(&mut from).map(|why| Err(why.into_owned())), Some(1) => Parsed::take(&mut from).map(Ok), _ => None };
     answer.filter(|_| from.left.is_empty()).unwrap_or_else(|| Err(String::from("its reader gave no book")))
 }
 
-struct Put<'a> { /** None: it is only counted. */ out: Option<&'a mut [u8]>, at: usize, /** Those written already, by where they are. */ texts: BTreeMap<usize, u64>, formulas: BTreeMap<usize, u64> }
-impl Put<'_> {
+/// A book that is worked on, as it is now, and the cell it is at; none if that takes more than `most` bytes.
+pub fn pack(book: &Book, at: At, most: usize) -> Option<Vec<u8>> {
+    let packed = |out: Option<&mut [u8]>| {
+        let mut to = Put::new(out);
+        (book.locale.comma, book.locale.russian).put(&mut to);
+        put_book(book, &mut to);
+        at.put(&mut to);
+        to.at
+    };
+    let length = packed(None);
+    if length > most { return None; }
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(length).ok()?;
+    bytes.resize(length, 0);
+    packed(Some(&mut bytes));
+    Some(bytes)
+}
+/// The book in these bytes; its sheets have other numbers than they had.
+pub fn unpack(bytes: &[u8]) -> Option<(Book, At)> {
+    let mut from = Take::new(bytes, Locale::default());
+    let (comma, russian) = Wire::take(&mut from)?;
+    from.locale = Locale { comma, russian };
+    let found = (take_book(&mut from)?, At::take(&mut from)?);
+    from.left.is_empty().then_some(found)
+}
+
+struct Put<'a> { /** None: it is only counted. */ out: Option<&'a mut [u8]>, at: usize, /** Which one in their order a sheet of this number is. */ sheets: Vec<u32>, /** Those written already, by where they are. */ texts: BTreeMap<usize, u64>, formulas: BTreeMap<usize, u64> }
+impl<'a> Put<'a> {
+    fn new(out: Option<&'a mut [u8]>) -> Self { Self { out, at: 0, sheets: Vec::new(), texts: BTreeMap::new(), formulas: BTreeMap::new() } }
+    /// One that is gone is as many as there are.
+    fn sheet(&mut self, number: u32) { let at = self.sheets.get(number as usize).copied().unwrap_or(number); self.count(at as u64); }
     fn bytes(&mut self, bytes: &[u8]) {
         if let Some(out) = &mut self.out { out[self.at..self.at + bytes.len()].copy_from_slice(bytes); }
         self.at += bytes.len();
@@ -86,8 +117,10 @@ impl Put<'_> {
     }
 }
 
-struct Take<'a> { left: &'a [u8], locale: Locale, sheets: u32, /** The numbers the styles have here. */ styles: Vec<u16>, texts: Vec<Rc<str>>, formulas: Vec<Rc<Formula>>, depth: usize }
+struct Take<'a> { left: &'a [u8], locale: Locale, sheets: u32, /** Something is of a sheet that is gone. */ gone: bool, /** The numbers the styles have here. */ styles: Vec<u16>, texts: Vec<Rc<str>>, formulas: Vec<Rc<Formula>>, depth: usize }
 impl<'a> Take<'a> {
+    fn new(left: &'a [u8], locale: Locale) -> Self { Self { left, locale, sheets: 0, gone: false, styles: Vec::new(), texts: Vec::new(), formulas: Vec::new(), depth: 0 } }
+    fn sheet(&mut self) -> Option<u32> { let sheet = self.below(self.sheets + 1)?; self.gone |= sheet == self.sheets; Some(sheet) }
     fn bytes(&mut self, count: usize) -> Option<&'a [u8]> { let (taken, left) = self.left.split_at_checked(count)?; self.left = left; Some(taken) }
     fn byte(&mut self) -> Option<u8> { Some(self.bytes(1)?[0]) }
     fn count(&mut self) -> Option<u64> {
@@ -218,23 +251,24 @@ fn some_colour(from: &mut Take) -> Option<Option<u32>> { Some(<Option<Colour> as
 // --- Places and formulas ---
 
 impl Wire for At {
-    fn put(&self, to: &mut Put) { self.sheet.put(to); self.column.put(to); self.row.put(to); }
+    fn put(&self, to: &mut Put) { to.sheet(self.sheet); self.column.put(to); self.row.put(to); }
     fn take(from: &mut Take) -> Option<Self> { let sheets = from.sheets; Some(Self { sheet: from.below(sheets)?, column: from.below(COLUMNS)?, row: from.below(ROWS)? }) }
 }
 impl Wire for Area {
-    fn put(&self, to: &mut Put) { self.sheet.put(to); self.columns.put(to); self.rows.put(to); }
-    fn take(from: &mut Take) -> Option<Self> { let sheets = from.sheets; Some(Self { sheet: from.below(sheets)?, columns: from.span(COLUMNS)?, rows: from.span(ROWS)? }) }
+    fn put(&self, to: &mut Put) { to.sheet(self.sheet); self.columns.put(to); self.rows.put(to); }
+    fn take(from: &mut Take) -> Option<Self> { Some(Self { sheet: from.sheet()?, columns: from.span(COLUMNS)?, rows: from.span(ROWS)? }) }
 }
 
 impl Wire for Range {
     fn put(&self, to: &mut Put) {
         self.shape.put(to);
-        self.sheet.put(to);
+        self.sheet.is_some().put(to);
+        if let Some(sheet) = self.sheet { to.sheet(sheet); }
         for corner in [self.from, self.to] { for axis in [corner.column, corner.row] { axis.fixed.put(to); axis.at.put(to); } }
     }
     fn take(from: &mut Take) -> Option<Self> {
         let shape = Shape::take(from)?;
-        let sheet = if bool::take(from)? { let sheets = from.sheets; Some(from.below(sheets)?) } else { None };
+        let sheet = if bool::take(from)? { Some(from.sheet()?) } else { None };
         let mut axis = |size: u32| { let (fixed, at) = <(bool, i32)>::take(from)?; (at.unsigned_abs() < size && (at >= 0 || !fixed)).then_some(Axis { fixed, at }) };
         let mut corner = || Some(Corner { column: axis(COLUMNS)?, row: axis(ROWS)? });
         Some(Self { sheet, shape, from: corner()?, to: corner()? })
@@ -532,17 +566,18 @@ fn take_cell(from: &mut Take) -> Option<Cell> {
     Some(Cell { value, formula: if kind & FORMULA != 0 { Some(Wire::take(from)?) } else { None }, style, state: State::Done })
 }
 
-/// A book as a reader leaves it: its sheets have the numbers 0, 1, … in their order, and all is computed.
+/// A book in which all is computed. A sheet is known by its place in their order, as it is numbered in a book just read.
 fn put_book(book: &Book, to: &mut Put) {
+    to.sheets = alloc::vec![book.sheets().len() as u32; book.numbers()];
+    for (place, &sheet) in (0..).zip(book.sheets()) { if let Some(number) = to.sheets.get_mut(sheet as usize) { *number = place; } }
     to.count(book.sheets().len() as u64);
     let sheets = || book.sheets().iter().filter_map(|&sheet| book.sheet(sheet));
     for sheet in sheets() { sheet.name.put(to); }
     to.count(book.styles().len() as u64);
     book.usual.put(to);
     for style in book.styles() { style.format.put(to); style.face.put(to); }
-    let names: Vec<_> = book.names.iter().filter_map(|(name, area)| Some((name, area.as_ref().ok()?))).collect();
-    to.count(names.len() as u64);
-    for (name, area) in names { name.put(to); area.put(to); }
+    to.count(book.names.len() as u64);
+    for (name, area) in &book.names { name.put(to); area.ok().put(to); }
     for sheet in sheets() {
         sheet.look.put(to);
         let columns = || sheet.columns_in((0, COLUMNS - 1)).filter(|(_, column)| !column.is_empty());
@@ -566,7 +601,14 @@ fn take_book(from: &mut Take) -> Option<Book> {
     book.set_usual(Face::take(from)?, usual);
     from.styles.push(0);
     for _ in 1..styles { let format = <Rc<str>>::take(from)?; let style = book.style_of(&format, Face::take(from)?).ok()?; from.styles.push(style); }
-    for _ in 0..from.many()? { let name = <Rc<str>>::take(from)?; let area = Area::take(from)?; book.name(&name, Some(area)).ok()?; }
+    for _ in 0..from.many()? {
+        let name = <Rc<str>>::take(from)?;
+        // None: its cells are gone.
+        let area: Option<Area> = Wire::take(from)?;
+        if area.is_some_and(|area| area.sheet == from.sheets) { return None; }
+        book.name(&name, Some(area.unwrap_or(Area::cell(At { sheet: 0, column: 0, row: 0 })))).ok()?;
+        if area.is_none() { if let Some((_, area)) = book.names.last_mut() { *area = Err(Error::Ref); } }
+    }
     let mut left = CELLS;
     for sheet in 0..from.sheets {
         let look = Look::take(from)?;
@@ -582,6 +624,8 @@ fn take_book(from: &mut Take) -> Option<Book> {
             book.sheet_mut(sheet)?.lay(column, cells);
         }
     }
+    // A sheet added later is not taken for it.
+    if from.gone { book.leave_number(); }
     Some(book)
 }
 

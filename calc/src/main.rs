@@ -1,8 +1,9 @@
 #![no_std]
 #![no_main]
 // calc: a spreadsheet (calc::screen), in the console or in a wm window. It asks its launcher for its file (`REQUEST_FILE`),
-// as `edit` does: a client confined to the file's directory (`ram:` without a file), and for the clipboard. With `--line`
-// after the file it has no screen (calc::script). A file is read by a worker (reading.rs).
+// as `edit` does: a client confined to the file's directory (`ram:` without a file), for the clipboard, and for a directory
+// of its own, where what was not saved is kept. With `--line` after the file it has no screen (calc::script). A file is read
+// by a worker (reading.rs).
 extern crate alloc;
 mod reading;
 mod windows;
@@ -24,13 +25,15 @@ use mind::apart::Bytes;
 use mind::fs::{self, Error, File};
 use mind::input::{Input, Key, Pointer};
 use mind::ipc::Endpoint;
+use mind::own::{self, Directory};
 use mind::staged::{self, describe};
 use mind::tui::{Terminal, CLASSIC};
+use mind::unsaved::Kept;
 use mind::waited::Seen;
 
 // A million cells take 80 to 130 MiB, and as much once more while another file is opened; what can be undone 32 MiB, and a
-// change of 300 000 cells 60 MiB while it is made.
-mind::request!(REQUEST_FILE | REQUEST_CLIPBOARD | REQUEST_LINE, memory: 320, more: more::WORKER);
+// change of 300 000 cells 60 MiB while it is made; what is kept of a book for a crash 16 MiB (unsaved::MOST).
+mind::request!(REQUEST_FILE | REQUEST_CLIPBOARD | REQUEST_LINE | REQUEST_OWN, memory: 320, more: more::WORKER);
 mind::entry!(main);
 
 /// Now in days since 30 December 1899, local time; 0 without a clock.
@@ -109,8 +112,15 @@ fn without_screen(job: Job) -> Result<u32, String> {
 
 // What the user does next.
 enum Came { Key(Key), Pointer(Pointer), /** The window was closed (000-APP-0323). */ Close }
+// A little of what is to be kept for a crash.
+fn keep(screen: &mut Screen, own: &mut Option<Directory>) -> Kept {
+    let kept = own.as_mut().map(|own| screen.keep(mind::time::uptime_ms(), own)).unwrap_or_default();
+    for told in &kept.told { mind::println!("[CALC] {}", told); }
+    if kept.shown { mind::println!("[CALC] {}", screen.status()); }
+    kept
+}
 // None: something else is to be drawn again. With charts beside it their windows are looked at too.
-fn next(screen: &Screen, charts: &mut windows::Windows) -> Option<Came> {
+fn next(screen: &mut Screen, charts: &mut windows::Windows, own: &mut Option<Directory>) -> Option<Came> {
     let alone = charts.is_empty();
     loop {
         if !alone { charts.turn(screen); }
@@ -119,7 +129,10 @@ fn next(screen: &Screen, charts: &mut windows::Windows) -> Option<Came> {
         }
         if mind::windowed::closing() { return Some(Came::Close); }
         if charts.is_empty() != alone || mind::input::modifiers() != screen.modifiers || mind::windowed::resize_pending() { return None; }
-        mind::time::sleep(if alone { 1000 } else { charts.pause() });
+        let kept = keep(screen, own);
+        if kept.shown { return None; }
+        let pause = if alone { 1000 } else { charts.pause() };
+        if kept.again != Some(0) { mind::time::sleep(kept.again.map_or(pause, |ms| ms.min(pause))); }
     }
 }
 
@@ -154,6 +167,8 @@ fn main(info: &'static mind::BootInfo) {
     if named.ends_with('/') { match list(root) { Ok(names) => screen.listed(root, names), Err(error) => screen.refused(error) } }
     screen.system = mind::clipboard::client().is_some();
     screen.time(now());
+    let mut own = Directory::open();
+    screen.keeps_as(Directory::writer());
     mind::println!("[CALC] READY {}", screen.status());
     mind::input::pointer(true);
     term.show_pointer(true);
@@ -165,6 +180,8 @@ fn main(info: &'static mind::BootInfo) {
     // The text that is being asked how to read.
     let mut text: Option<Bytes> = None;
     loop {
+        let file = &mut screen.file;
+        if file.stamp.is_none() && !file.path.is_empty() { file.stamp = own::stamp(&file.path); }
         if !screen.asks_how() { text = None; }
         if closed && !screen.waits() { closed = false; mind::windowed::stays(); mind::println!("[CALC] STAYS"); }
         screen.modifiers = mind::input::modifiers();
@@ -172,8 +189,10 @@ fn main(info: &'static mind::BootInfo) {
         let cursor = { let mut grid = term.grid(); screen.draw(&mut grid, &CLASSIC) };
         term.set_cursor(cursor);
         term.present();
+        // What was not saved of the book last time is offered before the next key.
+        if screen.asks_kept() && keep(&mut screen, &mut own).shown { continue; }
         // Shift, Ctrl or Alt going down or up changes the key bar: drawn again.
-        let Some(input) = (if core::mem::take(&mut meanwhile) { Some(Came::Close) } else { next(&screen, &mut charts) }) else { continue };
+        let Some(input) = (if core::mem::take(&mut meanwhile) { Some(Came::Close) } else { next(&mut screen, &mut charts, &mut own) }) else { continue };
         let outcome = match input {
             Came::Close => { closed = true; mind::println!("[CALC] ITS WINDOW IS CLOSED"); screen.closes() }
             Came::Key(key) => screen.key(key),
@@ -184,7 +203,7 @@ fn main(info: &'static mind::BootInfo) {
         };
         let after = match outcome {
             Outcome::Save { path, sure } => {
-                if !sure && File::open(&path).is_ok() { screen.exists(path); Outcome::Redraw } else {
+                if screen.asks_first(&path, sure, own::stamp(&path)) { Outcome::Redraw } else {
                     let result = save(&path, &screen.bytes(stamp()));
                     match &result { Ok(bytes) => mind::println!("[CALC] SAVED {} BYTES TO {}", bytes, path), Err(error) => mind::println!("[CALC] NOT SAVED {}", error) }
                     screen.saved(result)
@@ -235,5 +254,6 @@ fn main(info: &'static mind::BootInfo) {
         }
         mind::println!("[CALC] {}", screen.status());
     }
+    if let Some(own) = &mut own { screen.leave(own); }
     mind::println!("[CALC] DONE");
 }

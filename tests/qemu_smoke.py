@@ -12785,6 +12785,97 @@ def write_check(vm):
     print("PASS: write (258-APP-0339): a letter with a heading, bold words, a list, a table and a note typed, saved as Markdown and read again, drawn in its looks, colours the file keeps in signs of its own, copies through the clipboard, a search and a replacement, a link to another file followed, a web page of it, an archive refused, and the shell's `write FILE TEXT` beside it", flush=True)
 
 
+def calc_kept_check(args):
+    """000-APP-0390: what is changed in `calc` and not saved comes back: the program killed, the machine switched off, a book
+    without a name, and one whose file cannot be opened from where `calc` was started; and a save asks when another program
+    changed the file."""
+    with tempfile.TemporaryDirectory(prefix="smoke-calc-kept-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/costs.csv": b"Tea,10\nCoffee,14.5\n"})
+        up, down, right, left_key = b"\x1b[A", b"\x1b[B", b"\x1b[C", b"\x1b[D"
+        f4, f5, f9, f10 = b"\x1bOS", b"\x1b[15~", b"\x1b[20~", b"\x1b[21~"
+        def begun():
+            vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False)
+            def keys(data, wanted, timeout=20):
+                vm.send_bytes(data)
+                return status_line(vm, wanted, timeout=timeout)
+            return vm, keys
+        def stopped():
+            vm.send_bytes(b"\x1a")
+            pid = re.search(r"PID=(\d+) BACKGROUND", vm.expect("BACKGROUND. SHELL RESUMED."))[1]
+            time.sleep(.1); vm.collect(); vm.output = ""
+            return pid
+        def killed():
+            pid = stopped()
+            require(vm.command(f"kill {pid}"), f"KILLED PID={pid}")
+            time.sleep(.1); vm.collect(); vm.output = ""
+        def left():
+            vm.send_bytes(f10)
+            require(vm.expect("EXITED. SHELL RESUMED."), "[CALC] DONE")
+            time.sleep(.1); vm.collect(); vm.output = ""
+        vm, keys = begun()
+        try:
+            keys(b"calc data/costs.csv\n", "[CALC] READY ")
+            keys(f5 + b"b3\r=SUM(B1:B2)\r", "AT=B4 SELECTED=B4 SHOWN= TYPED= UNDO=1/0 CHANGED")
+            status_line(vm, " BYTES OF data/costs.csv IN ")
+            killed()
+            require(vm.command("ls system/own/calc"), "DENIED")
+            keys(b"calc data/costs.csv\n", "DIALOG=KEPT")
+            time.sleep(.3)
+            screen = screen_text(vm)
+            assert any(canon("data/costs.csv as it was at 20") in line for line in screen) and any(canon("[ Restore ] [ Later ] [ Throw away ]") in line for line in screen), screen
+            assert not any("24.5" in line for line in screen), screen
+            vm.serial(enter=False)
+            keys(b"\r", "[CALC] RESTORED FROM ")
+            keys(up, "AT=B3 SELECTED=B3 SHOWN=24.5 TYPED==SUM(B1:B2) UNDO=1/0 CHANGED")
+            # Another program writes the file meanwhile.
+            pid = stopped()
+            require(vm.command("write data/costs.csv nothing at all"), "WROTE 15 BYTES")
+            vm.send(f"fg {pid}\n")
+            time.sleep(.3)
+            keys(f4, "DIALOG=LOSES")
+            keys(b"\r", "DIALOG=CHANGED")
+            keys(left_key + b"\r", "[CALC] SAVED 25 BYTES TO data/costs.csv")
+            status_line(vm, "[CALC] NO LONGER KEPT: ")
+            # The machine goes off with more of it.
+            keys(f5 + b"a4\rMilk\r", "AT=A5 ")
+            status_line(vm, " BYTES OF data/costs.csv IN ")
+        finally:
+            vm.close()
+        vm, keys = begun()
+        try:
+            # Without a file: the list has it, and `calc` was given `ram:` only, so it goes into a new book.
+            keys(b"calc\n", "SAID=A book was not saved last time: F9, File, Not saved last time")
+            keys(f9 + down * 6 + b"\r", "DIALOG=NOTSAVED")
+            keys(b"\r", "DIALOG=KEPT WRONG=data/costs.csv: ")
+            keys(b"\x1b", "[CALC] LEFT ")
+            keys(b"no name\r", "AT=A2 ")
+            status_line(vm, " IN ")
+            killed()
+            keys(b"calc data/costs.csv\n", "DIALOG=KEPT")
+            keys(b"\r", "[CALC] RESTORED FROM ")
+            keys(up, "AT=A4 SELECTED=A4 SHOWN=Milk TYPED=Milk UNDO=1/0 CHANGED")
+            keys(f4, "DIALOG=LOSES")
+            keys(b"\r", "[CALC] SAVED 30 BYTES TO data/costs.csv")
+            left()
+            # The one without a name, thrown away; nothing of it comes back.
+            keys(b"calc\n", "DIALOG=KEPT")
+            keys(right * 2 + b"\r", "[CALC] THROWN AWAY: ")
+            left()
+            began = len(vm.log)
+            keys(b"calc\n", "[CALC] READY ")
+            time.sleep(1); vm.collect()
+            assert "KEPT" not in vm.log[began:] and "last time" not in vm.log[began:], vm.log[began:]
+            left()
+        finally:
+            vm.close()
+        fsck_volume(image, start, sectors)
+        read = subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", "::/data/costs.csv"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        assert read == b"Tea,10\nCoffee,14.5\n,24.5\nMilk\n", read
+        rest = subprocess.run(["mdir", "-b", "-i", f"{image}@@{start * 512}", "::/system/own/calc"], env=MTOOLS_ENV, capture_output=True, text=True).stdout.split()
+        assert not [name for name in rest if name.endswith(".kept")], rest
+    print("PASS: calc's books not saved (000-APP-0390): put back with their formulas after the program was killed and after the machine went off, one whose file is out of reach offered in a new book, one without a name thrown away; a file changed by the shell asked about before it was written over", flush=True)
+
+
 def write_kept_check(args):
     """258-APP-0340: what is typed in `write` and not saved comes back: the program killed, the machine switched off, a
     document without a name, and one whose file cannot be opened from where `write` was started; how the user has the page
@@ -17814,7 +17905,8 @@ def gallery_moving_check(args):
             screen.asked(b".", "[GALLERY] STANDS AT PICTURE 4")
             shows(4, 4)
             screen.asked(b"0", "[GALLERY] AT 100 %: ")
-            # On, and stopped somewhere: the picture it names is the one that is shown.
+            # On, and stopped somewhere: the picture it names is the one that is shown. From its end all is shown again, for 6 s.
+            for number in (5, 6): screen.asked(b".", f"[GALLERY] STANDS AT PICTURE {number}")
             stood = []
             for wait in (.2, .9):
                 screen.asked(b"p", "[GALLERY] MOVES FROM PICTURE ")
@@ -40503,6 +40595,7 @@ def main():
             write_changes_check(args)
             write_recording_check(args)
             calc_large_check(args)
+            calc_kept_check(args)
             read_check(args)
             read_worker_check(args)
             read_book_check(args)
