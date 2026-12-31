@@ -11,8 +11,12 @@ const CHUNK: usize = 1024;
 
 pub struct Stream {
     device: u32, quota: usize, rate: u32, resampler: Option<Resampler>, decoded: Vec<i32>, resampled: Vec<i32>,
+    // Another rate's: made before its file is due, or the last one used, for the files that come back to it.
+    spare: Option<(u32, Resampler)>,
     /// 16-bit stereo samples made and not taken yet.
     pub pcm: Vec<i16>,
+    /// The last filter made ahead and its milliseconds, until its file's line in the log.
+    pub took: Option<(u32, u64)>,
     // Output frames made since the start; the one the resampler's first frame stands for, and the frames it took since.
     made: u64, from: u64, fed: u64, ended: bool,
 }
@@ -20,14 +24,24 @@ pub struct Stream {
 impl Stream {
     /// `quota`: bytes for the resampler of one rate.
     pub fn new(device: u32, quota: usize) -> Self {
-        Self { device, quota, rate: 0, resampler: None, decoded: alloc::vec![0; CHUNK * 2], resampled: Vec::new(), pcm: Vec::new(), made: 0, from: 0, fed: 0, ended: true }
+        Self { device, quota, rate: 0, resampler: None, spare: None, decoded: alloc::vec![0; CHUNK * 2], resampled: Vec::new(), pcm: Vec::new(), took: None, made: 0, from: 0, fed: 0, ended: true }
     }
 
     /// Drops what was made; the stream starts again with the next `begin`.
     pub fn clear(&mut self) { self.pcm.clear(); (self.made, self.from, self.fed, self.ended) = (0, 0, 0, true); }
 
     /// Whether a file of `rate` needs a new filter, which takes a while to make.
-    pub fn needs_filter(&self, rate: u32) -> bool { rate != self.device && (self.resampler.is_none() || rate != self.rate) }
+    pub fn needs_filter(&self, rate: u32) -> bool {
+        rate != self.device && (self.resampler.is_none() || rate != self.rate) && self.spare.as_ref().is_none_or(|(spare, _)| *spare != rate)
+    }
+
+    /// Makes the filter for a file of `rate` that comes next, while the sound before it plays (268-APP-0388).
+    pub fn prepare(&mut self, rate: u32) -> Result<(), Error> {
+        if !self.needs_filter(rate) { return Ok(()); }
+        self.spare = None; // its memory first
+        self.spare = Some((rate, Resampler::new(rate, self.device, 2, self.quota)?));
+        Ok(())
+    }
 
     /// A file of `rate` goes on from here: the output frame its first frame sounds at. At the rate of the file before it
     /// the same resampler goes on, as over one file; at another the sound so far is made to its end first.
@@ -37,8 +51,10 @@ impl Stream {
         match &mut self.resampler {
             Some(resampler) if rate == self.rate => resampler.reset(),
             _ => {
-                self.resampler = None; // its memory first
-                self.resampler = Some(Resampler::new(rate, self.device, 2, self.quota)?);
+                let mut other = match self.spare.take_if(|(spare, _)| *spare == rate) { Some((_, resampler)) => resampler, None => Resampler::new(rate, self.device, 2, self.quota)? };
+                other.reset();
+                // The filter used until now is kept: a list often goes back to its rate.
+                if let Some(last) = self.resampler.replace(other).filter(|_| self.rate != self.device) { self.spare = Some((self.rate, last)); }
                 self.rate = rate;
                 self.resampled.resize((CHUNK * self.device as usize / rate.min(self.device) as usize + 64) * 2, 0);
             }

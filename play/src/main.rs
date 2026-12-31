@@ -53,7 +53,7 @@ const QUOTA: usize = 8 << 20;
 const NEXT_S: u64 = 30;
 const SLICE: usize = 128 << 10;
 /// How far ahead of what has played the output is written.
-const AHEAD_MS: u64 = 400;
+const AHEAD_MS: u64 = 600;
 /// What a step of ← or → moves, in seconds.
 const STEP_S: u64 = 10;
 /// The place is kept this often while a file plays.
@@ -339,6 +339,9 @@ impl Ahead {
         true
     }
 
+    /// The rate of file `index` once it is ready.
+    fn rate(&self, index: usize) -> Option<u32> { match self { Ahead::Ready(track) if track.index == index => Some(track.rate), _ => None } }
+
     /// The track when it is ready.
     fn ready(&mut self, index: usize) -> Option<Track> {
         match core::mem::replace(self, Ahead::Nothing) { Ahead::Ready(track) if track.index == index => Some(track), other => { *self = other; None } }
@@ -428,11 +431,20 @@ fn ended(track: &Track, position: u64, underruns: u32) {
     mind::println!("[PLAY] {} ENDED AT {}:{:02}, {} UNDERRUNS{}", track.path, m, s, underruns, skipped);
 }
 
-// A file of `rate` joined to the stream: where it begins, and how long a new filter took.
+// The filter of `rate` made, if there is none: how long it took is kept for the log. False: there is one, or it cannot be made.
+fn filter(stream: &mut Stream, rate: u32) -> bool {
+    if !stream.needs_filter(rate) { return false; }
+    let started = mind::time::monotonic_ns();
+    let made = stream.prepare(rate).is_ok();
+    if made { stream.took = Some((rate, ((mind::time::monotonic_ns() - started) / 1_000_000) as u64)); }
+    made
+}
+
+// A file of `rate` joined to the stream: where it begins, and how long its filter took, if it is a new one.
 fn join(stream: &mut Stream, rate: u32) -> Result<(u64, Option<u64>), String> {
-    let (new, started) = (stream.needs_filter(rate), mind::time::monotonic_ns());
+    filter(stream, rate);
     let at = stream.begin(rate).map_err(|error| alloc::format!("{} HZ CANNOT BE PLAYED ({:?})", rate, error))?;
-    Ok((at, new.then(|| ((mind::time::monotonic_ns() - started) / 1_000_000) as u64)))
+    Ok((at, stream.took.take_if(|(made, _)| *made == rate).map(|(_, ms)| ms)))
 }
 
 // Turned, kept, and applied to what is made from now on: what is queued, at most AHEAD_MS, plays as it is.
@@ -457,7 +469,7 @@ fn play(view: &mut View, stream: &mut Stream, output: &mut Output, device: u32, 
     now.set_level(view.levels);
     announce(view, &now, device, origin, filter);
     let mut joined: Option<Joined> = None;
-    let most = (device as u64 * AHEAD_MS / 1000 / FRAMES_PER_BUFFER) * FRAMES_PER_BUFFER;
+    let most = (device as u64 * AHEAD_MS / 1000 / FRAMES_PER_BUFFER * FRAMES_PER_BUFFER).min(output.room().saturating_sub(2 * FRAMES_PER_BUFFER));
     // `kept`: the minute of the place last kept; `before`: the underruns of the files before.
     let (mut paused, mut shown, mut kept, mut before) = (false, u64::MAX, origin / now.rate as u64 / KEEP_S, output.underruns);
     // The cover is still to be shown: once enough sound is queued; the one of the file before stays until then.
@@ -607,5 +619,7 @@ fn make(view: &View, stream: &mut Stream, output: &mut Output, now: &mut Track, 
         stream.finish();
         if !stream.pcm.is_empty() { return Ok(true); }
     }
-    Ok(next.filter(|_| near || stream.ended()).is_some_and(|index| ahead.step(index, &view.files[index], room)))
+    let Some(index) = next.filter(|_| near || stream.ended()) else { return Ok(false) };
+    // Then the filter of its rate: made at the join, it would take a large part of what is queued.
+    Ok(ahead.step(index, &view.files[index], room) || ahead.rate(index).is_some_and(|rate| filter(stream, rate)))
 }
