@@ -532,6 +532,51 @@ fn tinted<const N: usize>(pixels: &mut [u32], luma: &[u8], cb: &[u8], cr: &[u8])
     }
 }
 
+/// A row of pixels from a luma sample each and chroma ones for two of them, Cb and Cr in turn (NV12 and NV16, as a video
+/// engine writes them): the very pixels `decode` makes of the same samples. As many as all three have.
+pub fn semi_planar_row(luma: &[u8], chroma: &[u8], pixels: &mut [u32]) {
+    let n = pixels.len().min(luma.len()).min(chroma.len() / 2 * 2);
+    #[cfg(target_arch = "aarch64")]
+    let done = if n >= 16 { let whole = n / 16 * 16; unsafe { sixteens(luma.as_ptr(), chroma.as_ptr(), pixels.as_mut_ptr(), whole); } whole } else { 0 };
+    #[cfg(not(target_arch = "aarch64"))]
+    let done = 0;
+    for ((pixels, luma), c) in pixels[done..n].chunks_mut(2).zip(luma[done..n].chunks(2)).zip(chroma[done..].chunks_exact(2)) {
+        let tint = tint(c[0], c[1]);
+        for (p, &y) in pixels.iter_mut().zip(luma) { *p = lit(y, tint); }
+    }
+}
+
+// `n` pixels, a multiple of 16, at least 16. What `tint` adds is whole for a pair: 91 881 is 65 536 + 26 345, and so on,
+// so that 16-bit factors and a rounding shift give the same sums.
+#[cfg(target_arch = "aarch64")]
+unsafe fn sixteens(luma: *const u8, chroma: *const u8, pixels: *mut u32, n: usize) {
+    const FACTORS: [i16; 4] = [26_345, -22_554, 18_734, -14_942];
+    macro_rules! rows { ($($clobbers:tt)*) => { core::arch::asm!(
+        ".arch_extension simd",
+        "ldr d15, [{factors}]", "movi v30.16b, #128",
+        "2:",
+        "ld2 {{v0.8b, v1.8b}}, [{chroma}], #16", "ldr q2, [{luma}], #16",
+        "usubl v0.8h, v0.8b, v30.8b", "usubl v1.8h, v1.8b, v30.8b",
+        "smull v3.4s, v1.4h, v15.h[0]", "smull2 v4.4s, v1.8h, v15.h[0]",
+        "smull v5.4s, v0.4h, v15.h[1]", "smull2 v6.4s, v0.8h, v15.h[1]", "smlal v5.4s, v1.4h, v15.h[2]", "smlal2 v6.4s, v1.8h, v15.h[2]",
+        "smull v7.4s, v0.4h, v15.h[3]", "smull2 v16.4s, v0.8h, v15.h[3]",
+        "rshrn v3.4h, v3.4s, #16", "rshrn2 v3.8h, v4.4s, #16", "rshrn v5.4h, v5.4s, #16", "rshrn2 v5.8h, v6.4s, #16", "rshrn v7.4h, v7.4s, #16", "rshrn2 v7.8h, v16.4s, #16",
+        "add v3.8h, v3.8h, v1.8h", "sub v5.8h, v5.8h, v1.8h", "add v7.8h, v7.8h, v0.8h", "add v7.8h, v7.8h, v0.8h",
+        "zip1 v17.8h, v3.8h, v3.8h", "zip2 v18.8h, v3.8h, v3.8h", "zip1 v19.8h, v5.8h, v5.8h", "zip2 v20.8h, v5.8h, v5.8h", "zip1 v21.8h, v7.8h, v7.8h", "zip2 v22.8h, v7.8h, v7.8h",
+        "uaddw v17.8h, v17.8h, v2.8b", "uaddw2 v18.8h, v18.8h, v2.16b", "uaddw v19.8h, v19.8h, v2.8b", "uaddw2 v20.8h, v20.8h, v2.16b", "uaddw v21.8h, v21.8h, v2.8b", "uaddw2 v22.8h, v22.8h, v2.16b",
+        "sqxtun v26.8b, v17.8h", "sqxtun2 v26.16b, v18.8h", "sqxtun v25.8b, v19.8h", "sqxtun2 v25.16b, v20.8h", "sqxtun v24.8b, v21.8h", "sqxtun2 v24.16b, v22.8h", "movi v27.16b, #0",
+        "st4 {{v24.16b, v25.16b, v26.16b, v27.16b}}, [{pixels}], #64",
+        "subs {n}, {n}, #16", "b.ne 2b",
+        factors = in(reg) FACTORS.as_ptr(), luma = inout(reg) luma => _, chroma = inout(reg) chroma => _, pixels = inout(reg) pixels => _, n = inout(reg) n => _,
+        $($clobbers)* options(nostack)) } }
+    #[cfg(target_feature = "neon")]
+    rows!(out("v0") _, out("v1") _, out("v2") _, out("v3") _, out("v4") _, out("v5") _, out("v6") _, out("v7") _, out("v16") _, out("v17") _, out("v18") _, out("v19") _,
+        out("v20") _, out("v21") _, out("v22") _, out("v24") _, out("v25") _, out("v26") _, out("v27") _, out("v15") _, out("v30") _,);
+    // The compiler uses no vector register on this target, so none holds a value of its own.
+    #[cfg(not(target_feature = "neon"))]
+    rows!();
+}
+
 // A row of MCUs as samples, `side` of them on a block's side: each component's plane, its width, and the sample in it for
 // each pixel's column (computed once, not a division a pixel). `each`: a luma sample for every pixel, and chroma ones for so
 // many; 0: any other way.

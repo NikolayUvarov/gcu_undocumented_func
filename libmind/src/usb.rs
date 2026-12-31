@@ -10,6 +10,8 @@ pub const BADGE_HID: u16 = 1;
 pub const BADGE_STORAGE: u16 = 2;
 /// A camera's interfaces (158): the video gateway's.
 pub const BADGE_VIDEO: u16 = 3;
+/// Where `video_gw` holds its client: not in SLOT_DEV1, which is SLOT_VFS too (205-KRN-0477).
+pub const SLOT_VIDEO: usize = 8;
 /// Audio interfaces (000-DRV-0073): the audio gateway's, a USB speaker, microphone or speakerphone.
 pub const BADGE_AUDIO: u16 = 6;
 /// The interface class a badge allows (HID 3, mass storage 8, video 0x0E, audio 1).

@@ -5,9 +5,10 @@ use crate::mmu;
 pub use crate::mmu::{activate, init, kernel_root, uncached};
 
 pub const PAGE: usize = 4096;
-/// How a user page is cached: memory (write-back), device registers (uncached), a framebuffer (write-combining).
+/// How a user page is cached: memory (write-back), device registers (uncached), a framebuffer (write-combining), a DMA
+/// region uncached, or write-back and kept with the device by its driver (`Maintained`: MEM_MAP_CACHED, DMA_SYNC).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Caching { Memory, Device, WriteCombining, Uncached }
+pub enum Caching { Memory, Device, WriteCombining, Uncached, Maintained }
 pub const USER_IMAGE: usize = mmu::USER_IMAGE; // the start of a task's window: the architecture's
 // The image's window holds IMAGE_MAX (262-KRN-0292); the others lie above it, an unmapped page below the stack.
 const ABOVE_IMAGE: usize = USER_IMAGE + crate::abi::IMAGE_MAX;
