@@ -199,6 +199,8 @@ pub fn size(data: &[u8]) -> Option<(usize, usize)> {
     while at + 4 <= data.len() {
         if data[at] != 0xFF { return None; }
         let marker = data[at + 1];
+        // Fill bytes may stand before a marker, as `segment` allows.
+        if marker == 0xFF { at += 1; continue; }
         let len = u16::from_be_bytes([data[at + 2], data[at + 3]]) as usize;
         if matches!(marker, 0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF) && at + 9 <= data.len() {
             return Some((u16::from_be_bytes([data[at + 7], data[at + 8]]) as usize, u16::from_be_bytes([data[at + 5], data[at + 6]]) as usize));

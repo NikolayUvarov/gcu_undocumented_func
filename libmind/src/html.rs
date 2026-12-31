@@ -122,6 +122,8 @@ pub fn render(html: &str, link_style: LinkStyle) -> ReducedHtml {
 
     let bytes = slice.as_bytes();
     let mut i = 0usize;
+    // Which `<` have an end, found once for all of them when one has none: else each looks to the end of the text again.
+    let mut closed: Option<Vec<bool>> = None;
 
     while i < bytes.len() {
         if out.len() >= MAX_TEXT_OUT {
@@ -169,7 +171,11 @@ pub fn render(html: &str, link_style: LinkStyle) -> ReducedHtml {
                 continue;
             }
 
-            if let Some(rel_end) = find_tag_end(&slice[i + 1..]) {
+            let end = if closed.as_ref().is_some_and(|closed| !closed[i + 1]) { None } else { find_tag_end(&slice[i + 1..]) };
+            if end.is_none() && closed.is_none() {
+                closed = Some(tags_closed(bytes));
+            }
+            if let Some(rel_end) = end {
                 let tag_body = &slice[i + 1..i + 1 + rel_end];
                 i += 1 + rel_end + 1;
                 handle_tag(
@@ -186,7 +192,7 @@ pub fn render(html: &str, link_style: LinkStyle) -> ReducedHtml {
         }
 
         // Plain text run up to next `<`.
-        let next_lt = slice[i + 1..].find('<').map(|r| i + 1 + r).unwrap_or(slice.len());
+        let next_lt = bytes[i + 1..].iter().position(|b| *b == b'<').map(|r| i + 1 + r).unwrap_or(slice.len());
         if !is_suppressed(&stack) {
             let decoded = decode_entities(&slice[i..next_lt]);
             emit_text(&decoded, &stack, &mut out, &mut active_anchor);
@@ -238,13 +244,12 @@ fn find_raw_end_tag(s: &str, from: usize, tag: &str) -> Option<usize> {
     while p + 2 + tag.len() < bytes.len() {
         if bytes[p] == b'<' && bytes[p + 1] == b'/' {
             let cand = &s[p + 2..];
-            if cand.len() >= tag.len() && cand[..tag.len()].eq_ignore_ascii_case(tag) {
+            if cand.get(..tag.len()).is_some_and(|name| name.eq_ignore_ascii_case(tag)) {
                 let rest = &cand[tag.len()..];
                 let first = rest.as_bytes().first().copied().unwrap_or(b'>');
                 if first == b'>' || first.is_ascii_whitespace() {
-                    if let Some(gt) = rest.find('>') {
-                        return Some(p + 2 + tag.len() + gt + 1);
-                    }
+                    // Without a `>` here there is none for a later end tag either.
+                    return rest.find('>').map(|gt| p + 2 + tag.len() + gt + 1);
                 }
             }
         }
@@ -266,6 +271,23 @@ fn find_tag_end(s: &str) -> Option<usize> {
         }
     }
     None
+}
+
+/// For each place whether `find_tag_end` from it finds an end, in one walk from the last byte back.
+fn tags_closed(bytes: &[u8]) -> Vec<bool> {
+    let mut closed = alloc::vec![false; bytes.len() + 1];
+    // Whether an end follows for one who is outside quotes, inside `"` and inside `'` here.
+    let (mut plain, mut double, mut single) = (false, false, false);
+    for (at, b) in bytes.iter().enumerate().rev() {
+        (plain, double, single) = match b {
+            b'>' => (true, double, single),
+            b'"' => (double, plain, single),
+            b'\'' => (single, double, plain),
+            _ => (plain, double, single),
+        };
+        closed[at] = plain;
+    }
+    closed
 }
 
 fn handle_tag(
@@ -2197,7 +2219,7 @@ fn parse_meta_refresh(content: &str) -> Option<MetaRefresh> {
     let secs_s = parts.next()?.trim();
     let rest = parts.next()?.trim();
     let seconds = secs_s.parse::<u32>().unwrap_or(0);
-    let url_part = if rest.len() >= 4 && rest[..4].eq_ignore_ascii_case("url=") {
+    let url_part = if rest.get(..4).is_some_and(|start| start.eq_ignore_ascii_case("url=")) {
         rest[4..].trim().trim_matches(|c| c == '\'' || c == '"')
     } else {
         return None;
@@ -2373,12 +2395,12 @@ pub fn resolve_url(base_url: &str, reference: &str) -> Result<String, &'static s
 
     // Explicit non-HTTP schemes handled directly by `www`.
     for scheme in ["mailto:", "file:"] {
-        if r.len() >= scheme.len() && r[..scheme.len()].eq_ignore_ascii_case(scheme) {
+        if r.get(..scheme.len()).is_some_and(|start| start.eq_ignore_ascii_case(scheme)) {
             return Ok(String::from(r));
         }
     }
     for scheme in ["javascript:", "vbscript:", "data:"] {
-        if r.len() >= scheme.len() && r[..scheme.len()].eq_ignore_ascii_case(scheme) {
+        if r.get(..scheme.len()).is_some_and(|start| start.eq_ignore_ascii_case(scheme)) {
             return Err("unsupported executable URL scheme");
         }
     }

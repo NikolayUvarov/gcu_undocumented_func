@@ -3083,10 +3083,9 @@ impl<'a> ImapCursor<'a> {
                 Err(())
             }
             Some(b'{') => self.read_literal_slice().map(|_| ()),
-            _ => {
-                let _ = self.read_fetch_attr_bytes();
-                Ok(())
-            }
+            // A line end inside parentheses is no atom: a caller that asks until `)` would ask forever (500-ASR-0019).
+            _ if self.read_fetch_attr_bytes().is_none() && !matches!(self.peek(), None | Some(b')')) => Err(()),
+            _ => Ok(()),
         }
     }
 }

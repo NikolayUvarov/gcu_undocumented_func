@@ -996,7 +996,7 @@ fn run_cli(opts: &Options) -> Result<(), Fail> {
         .url
         .as_deref()
         .ok_or_else(|| Fail(EXIT_USAGE, String::from("URL required")))?;
-    if url.len() >= 7 && url[..7].eq_ignore_ascii_case("mailto:") {
+    if url.get(..7).is_some_and(|start| start.eq_ignore_ascii_case("mailto:")) {
         mind::println!("mailto address (shown, not followed): {}", view::font_clean(url));
         return Ok(());
     }

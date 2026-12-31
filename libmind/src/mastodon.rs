@@ -698,7 +698,7 @@ impl Poll {
         for (idx, opt) in self.options.iter().enumerate() {
             let mark = if self.own_votes.contains(&idx) { "*" } else { " " };
             let pct = match opt.votes_count {
-                Some(v) if self.votes_count > 0 => format!(" ({v}, {}%)", (v * 100) / self.votes_count),
+                Some(v) if self.votes_count > 0 => format!(" ({v}, {}%)", u128::from(v) * 100 / u128::from(self.votes_count)),
                 Some(v) => format!(" ({v})"),
                 None => String::new(),
             };
@@ -806,10 +806,9 @@ impl Status {
 
 pub fn short_iso_timestamp(iso: &str) -> String {
     let s = iso.trim();
-    if s.len() >= 16 && s.as_bytes()[10] == b'T' {
-        format!("{} {}", &s[..10], &s[11..16])
-    } else {
-        String::from(s)
+    match (s.get(..10), s.get(10..11), s.get(11..16)) {
+        (Some(day), Some("T"), Some(minute)) => format!("{day} {minute}"),
+        _ => String::from(s),
     }
 }
 

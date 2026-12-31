@@ -854,8 +854,11 @@ impl<'a> ImapCursor<'a> {
                     self.skip_sexp(depth + 1)?;
                 }
             }
+            // A line end inside parentheses is no atom: a caller that asks until `)` would ask forever (500-ASR-0019).
             _ => {
-                let _ = self.read_atom_bytes();
+                if self.read_atom_bytes().is_none() && !matches!(self.peek(), None | Some(b')')) {
+                    return Err(MailError::Protocol("a line end inside a parenthesized list"));
+                }
             }
         }
         Ok(())

@@ -279,9 +279,9 @@ impl TgMedia {
 
 fn human_bytes(bytes: u64) -> String {
     if bytes >= 1024 * 1024 {
-        format!("{} MB", (bytes + 512 * 1024) / (1024 * 1024))
+        format!("{} MB", bytes.saturating_add(512 * 1024) / (1024 * 1024))
     } else if bytes >= 1024 {
-        format!("{} KB", (bytes + 512) / 1024)
+        format!("{} KB", bytes.saturating_add(512) / 1024)
     } else {
         format!("{bytes} B")
     }

@@ -184,7 +184,9 @@ impl<'a> Decoder<'a> {
         let kbps = if total > 0 { (audio * 8 * 48 / total) as u32 } else { 0 };
         let info = Info { channels: channels as u8, input_rate, gain, kbps, skip: skip as u32, total, memory: budget.used };
         Ok(Decoder {
-            bytes, info, packets: start, data, decoder, pcm: vec![0; MAX_PACKET * channels], order, gain: gain_factor(gain),
+            bytes, info, packets: start, data, decoder, pcm: vec![0; MAX_PACKET * channels], order,
+            // With 2^47 any sample but 0 is at its limit already, and a product of a larger factor would not fit.
+            gain: gain_factor(gain).min(1 << 47),
             index, position: 0, end, last: 0, after, tags, skipped: 0,
         })
     }

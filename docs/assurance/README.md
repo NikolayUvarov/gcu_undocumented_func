@@ -1,6 +1,6 @@
 # Assurance: models and fuzzing
 
-**Version:** 1.3 (2026-11-22, [158-ASR-0016](../../issues-done/158-ASR-0016-the-camera-interfaces-and-the-jpeg-decoder-fuzzed.done): the camera interfaces and the JPEG decoder); 1.2 (2026-10-25, [000-KRN-0104](../../issues-done/000-KRN-0104-revocation-bounded-by-the-profile.done): revocation in steps); 1.1 (2026-10-09, [500-ASR-0001](../../issues/500-ASR-0001-idl-decoder-fuzzing.md): fuzzing the IDL decoders); 1.0 (2026-10-06, issue [167](../../issues-done/167-models-of-revoke-and-move.done)) · **Constitution:** [v1.6](../../constitution/EN/MIND_CORE_Constitution_v1.6.md) MC-2.6, MC-3.4–3.6, MC-12.1, MC-12.2 · **Roadmap:** stage II exit, "Assurance models for revoke/MOVE"
+**Version:** 1.4 (2026-12-31, [500-ASR-0019](../../issues/500-ASR-0019-parsers-of-foreign-input-fuzzed.md): the parsers of the web, mail, chats and files); 1.3 (2026-11-22, [158-ASR-0016](../../issues-done/158-ASR-0016-the-camera-interfaces-and-the-jpeg-decoder-fuzzed.done): the camera interfaces and the JPEG decoder); 1.2 (2026-10-25, [000-KRN-0104](../../issues-done/000-KRN-0104-revocation-bounded-by-the-profile.done): revocation in steps); 1.1 (2026-10-09, [500-ASR-0001](../../issues/500-ASR-0001-idl-decoder-fuzzing.md): fuzzing the IDL decoders); 1.0 (2026-10-06, issue [167](../../issues-done/167-models-of-revoke-and-move.done)) · **Constitution:** [v1.6](../../constitution/EN/MIND_CORE_Constitution_v1.6.md) MC-2.6, MC-3.4–3.6, MC-12.1, MC-12.2 · **Roadmap:** stage II exit, "Assurance models for revoke/MOVE"
 
 Models of kernel mechanisms in TLA+, checked exhaustively by TLC within stated bounds. They are **models, not proofs of the implementation** (MC-12.2): each abstracts the code it names, and a result holds for the model within its bounds. What they add is a search of every interleaving the bounds allow, which tests do not give. Run them with `scripts/model_check.sh` (it fetches TLC 1.8.0 once and checks its SHA-256; Java 11+); CI runs them in the job "models".
 
@@ -95,6 +95,28 @@ This is evidence of the inputs that were run, not a proof that no input breaks a
 This is evidence of the inputs that were run, not a proof (MC-12.2). `MIND_FUZZ_SEED` and `MIND_FUZZ_ITERATIONS` change the seed and the count.
 
 **Not covered:** progressive and 12-bit pictures (refused before decoding), and frames from a real camera: the Ryzen's are to be recorded (158-DRV-0084, criterion 1).
+
+## Fuzzing the parsers of other people's data (500-ASR-0019)
+
+Two host tests run the parsers of `libmind`, `www` and `mail` unchanged, with overflow checks, on changed samples. [`tests/fuzz_inputs.rs`](../../tests/fuzz_inputs.rs) has what they share: the seeded generator, the changes, and a loop that keeps and names an input a target failed on, or one it does not end on within 60 s.
+
+- **The changes of a sample**, one to eight for each input: a bit, a byte, a cut, a piece taken out, doubled or moved, a number at its edge, a word of the format put in or repeated up to thousands of times; in JSON also whole values changed for others, so that the text stays JSON. An Ogg page and a PNG chunk mostly get their checksums again.
+- **[`tests/net_parsers_fuzz_host.rs`](../../tests/net_parsers_fuzz_host.rs)**, 13 targets with 3000 to 60 000 inputs each:
+  - HTML (as text and as a page), addresses, MIME letters and the parser service's session, mail headers, IMAP and SMTP answers, Telegram, Mastodon and its events, an HTTP answer's head, cookies;
+  - the screens of `www` and `mail` with keys pressed, in windows from 1 by 1 cell.
+- **[`tests/media_parsers_fuzz_host.rs`](../../tests/media_parsers_fuzz_host.rs)**, 13 targets with 100 to 20 000 inputs each: ALAC in MP4, FLAC, MP3, Ogg Vorbis, Ogg Opus and Opus packets, PNG, BMP, JPEG, EXIF, AVI, ZIP and OpenType.
+- **What every input must do**, beside no panic and an end:
+  - text for the screen has no control characters and no changes of direction;
+  - the name of an attachment or a saved file is a plain name;
+  - a server's answer reads the same however it was cut into pieces;
+  - a cookie goes to no other site;
+  - a picture's rows lie in the size its header says, a film's pieces in its file, an archive's names in its directory.
+
+**Results** (LEG9, 2026-12-31): twelve findings, all mended with the tests; the issue lists them, and which targets found nothing. The fixed seeds and five others with 200 000 inputs a target (30 000 for files) find nothing more.
+
+This is evidence of the inputs that were run, not a proof (MC-12.2). `MIND_FUZZ_SEED` and `MIND_FUZZ_ITERATIONS` change the seed and the count, `MIND_FUZZ_TARGET` runs one target, and `MIND_FUZZ_SLOW=<ms>` keeps an input that takes longer.
+
+**Not covered:** the documents of `read`, `write` and `calc` beyond their fonts and pictures; how much memory a parser takes beyond the limits it is given; whether a parser reads a format as its standard says (the parsers' own tests).
 
 ## Threat models
 

@@ -285,7 +285,7 @@ fn parse_header(bytes: &[u8], at: usize, info: &Info) -> Option<(Header, usize)>
     if b.len() < 6 || !is_sync(b, 0) || b[3] & 1 != 0 { return None; }
     let (size_code, rate_code, assignment, bits_code) = (b[2] >> 4, b[2] & 15, b[3] >> 4, (b[3] >> 1) & 7);
     let leading = b[4].leading_ones();
-    let (mut number, extra) = match leading { 0 => (b[4] as u64, 0), 2..=7 => ((b[4] & (0xFF >> (leading + 1))) as u64, leading as usize - 1), _ => return None };
+    let (mut number, extra) = match leading { 0 => (b[4] as u64, 0), 2..=7 => (b[4] as u64 & (0xFF >> (leading + 1)), leading as usize - 1), _ => return None };
     let mut i = 5;
     for _ in 0..extra {
         let c = *b.get(i)?;

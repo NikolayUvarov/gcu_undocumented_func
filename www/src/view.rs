@@ -547,7 +547,7 @@ impl BrowserView {
         match item.kind {
             PageItemKind::Link { href, .. } => match html::resolve_url(&self.doc.url, &href) {
                 Ok(resolved) => {
-                    if resolved.len() >= 7 && resolved[..7].eq_ignore_ascii_case("mailto:") {
+                    if resolved.get(..7).is_some_and(|start| start.eq_ignore_ascii_case("mailto:")) {
                         self.status = format!("mailto address (shown, not followed): {resolved}");
                         BrowserAction::None
                     } else {
@@ -802,9 +802,10 @@ pub fn default_download_name(url: &str) -> String {
         .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
         .take(48)
         .collect();
+    let clean = clean.trim_start_matches('.');
     if clean.is_empty() || !clean.contains('.') {
         String::from("page.html")
     } else {
-        clean
+        String::from(clean)
     }
 }

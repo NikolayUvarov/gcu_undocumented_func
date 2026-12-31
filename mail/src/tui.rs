@@ -165,7 +165,7 @@ fn normalize_msg_id(raw: &str) -> String {
 pub fn strip_re_prefix(subject: &str) -> &str {
     let mut s = subject.trim();
     loop {
-        if s.len() >= 3 && s[..3].eq_ignore_ascii_case("re:") {
+        if s.get(..3).is_some_and(|start| start.eq_ignore_ascii_case("re:")) {
             s = s[3..].trim_start();
         } else {
             return s;
