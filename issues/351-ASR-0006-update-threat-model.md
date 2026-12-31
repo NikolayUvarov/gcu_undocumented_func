@@ -50,7 +50,7 @@ The threat table exists and names a test for every attack it says is covered. Th
   - `tests/update_fuzz_test.py`: 500 signed channels in the gate; 3 000 once: no exception.
 - **In every gate:** all three run in `scripts/host_tests.sh`.
 - **A finding,** sent to `UPD` (`UPD/2026-12-30T2357Z-ASR-a-trial-at-the-last-sequence-never-ends.md`): a trial at one of the last two sequences the reader takes is never counted down. 351-UPD-0015's fix left them.
-- **A limit read in the code, not tried,** also sent to `UPD`: a trusted server that sends a byte every 14 s holds a fetch for ever (the plan's "a timeout for a slow server").
+- **A limit read in the code, not tried,** also sent to `UPD`: a trusted server that sends a byte every 14 s holds a fetch for ever (the plan's "a timeout for a slow server"). It is [351-UPD-0071](351-UPD-0071-a-server-that-trickles-ends-the-fetch.md).
 - **What remains:** the finding's fix, so that `update_fuzz_host.rs` passes.
 
 ## Related
