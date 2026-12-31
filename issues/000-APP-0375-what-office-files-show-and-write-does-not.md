@@ -18,7 +18,7 @@ Each gets a number of its own when it is taken.
 6. **Sheets of two sizes** in one document.
 7. **Pictures in the middle of a line** with words at both sides, and at a height of their own. **Done** (2026-12-31): [000-APP-0381](../issues-done/000-APP-0381-pictures-at-places-of-their-own.done).
 8. **GIF pictures and interlaced PNG ones,** and links that lead right when a document is saved in another directory in an office file.
-9. **Text boxes:** their words are kept in the file and not shown. Added on 2026-12-30, when they were counted.
+9. **Text boxes:** their words are kept in the file and not shown. Added on 2026-12-30, when they were counted. **Done** (2026-12-31): [000-APP-0383](../issues-done/000-APP-0383-text-boxes.done). Those in the line of words (31 of the 1973 `.docx` files) and in groups (75) stay kept.
 10. **Pictures with other sides than their dots have,** cut ones and turned ones. Added on 2026-12-31: `write` shows each whole, upright and as high as its dots make it.
 
 **The order** goes by how many real files have each. Of the files that the tests of `write` read (2026-12-30), 1973 `.docx` and 362 `.odt`:

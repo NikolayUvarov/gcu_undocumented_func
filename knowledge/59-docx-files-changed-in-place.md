@@ -259,6 +259,11 @@ From the 1986 files, of which 1949 could be asked (2026-12-27, [258-APP-0356](..
   - In a cell it moves a picture until it is inside the cell and the sheet: 38 pt up in 0370, 106 pt to the left in 0388. 20.4.2.3 says of `layoutInCell="1"` that the cell grows for it. `write` leaves it where the numbers say.
   - Pictures that overlap by their numbers and take room lie over one another there (0846). `write` puts the later one below the earlier.
   - Words stand beside a picture there in less than 72 pt of room (1263, 1334).
+- **Text boxes** (2026-12-31, [000-APP-0383](../issues-done/000-APP-0383-text-boxes.done)). 160 of the 1971 files that open have some that stand at a place of their own, 314 in all. Of the others 87 are in groups (75 files), 48 in the line of words (31), 17 have words from top to bottom, 7 are turned, 8 are ellipses.
+  - **A colour of the theme with `a:shade`** is darkened in light, not in its number: each part goes by sRGB's curve to light, is multiplied, and goes back. So `4F81BD` with 50000 is `385D8A`: that is the line of 39 older shapes in 0065, a file whose first accent is `4F81BD`. LibreOffice 24.2.7.2 draws `3A5F8B` for such a shape.
+    The part for older programs (`mc:Fallback`) of 87 shapes that say no other line has another, darker colour there (`243F60` for the same), so it does not tell which of them Word shows.
+  - **An older shape** (`v:shape`) has a `v:shapetype` before it with a `v:stroke` of its own. That one says how lines are joined, and nothing of the line's kind.
+  - **Room above a box's first paragraph** that is automatic (`w:beforeAutospacing`) is left out by LibreOffice (1004). `write` keeps it.
 - **Other sides than their dots have:** 35 of 229 pictures with more than 8 dots a side, in 19 files. 9 files have pictures that are cut (`a:srcRect`), 10 have turned ones.
 - **PNG pictures with interlaced rows:** 15 in 13 files. `write` does not decode them yet.
 

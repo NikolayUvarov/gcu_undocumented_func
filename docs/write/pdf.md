@@ -53,6 +53,7 @@ makes such files and does not open them: `read` does. A PDF file is always a cop
 | links | an address on the network, or a place in the document. One that would run a program (`javascript:` and the like) stays words |
 | the list of headings | each under the one before it of a higher level, with its place |
 | the number of a heading | words of the heading, on the page, in the tree and in the list of headings (000-APP-0376) |
+| a text box | a part of its own (`Div`), before the paragraph it goes with (000-APP-0383) |
 | a list of contents | each of its lines leads to its heading, and is an entry of the list (`TOC`, `TOCI`, `Reference`, `Link`); its dots are no part of the text |
 | a caption | a `Caption`, with its number among its words |
 | a reference | what it says, as words, and a link to the heading or the caption (000-APP-0377) |
@@ -67,7 +68,7 @@ the tree of what the parts are.
 
 `write` lists this before it makes the file, and asks (MC-11.5): Save it so, Another name or Cancel.
 
-- What an `.odt` or `.docx` file has and `write` does not edit: frames, charts, formulas.
+- What an `.odt` or `.docx` file has and `write` does not edit: frames that are no text boxes here, charts, formulas.
 - Blocks and tags of HTML that have no look here.
 - Pictures that are not found or are of another kind, such as an interlaced PNG or an SVG. Their words stand in their place.
 - Letters that no font here has: they are a box.

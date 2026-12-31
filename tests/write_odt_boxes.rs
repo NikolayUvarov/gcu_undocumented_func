@@ -63,6 +63,9 @@ fn a_box_is_read_with_its_place_and_its_look() {
     let part = says(bare, "style:rel-width=\"50%\"", "");
     let half = (paper::Paper::default().text() * 254.0 / 2.0 + 0.5) as u16;
     assert!(part.contains(&format!(" width={}mm", paper::millimetres(half))), "{part}");
+    // LibreOffice says beside it how wide it was; what no box can be was never laid out.
+    assert_eq!(says(bare, "style:rel-width=\"50%\" svg:width=\"0.0161in\"", ""), part);
+    assert!(says(bare, "style:rel-width=\"50%\" svg:width=\"41mm\"", "").contains(" width=41mm"));
 }
 
 /// A frame among the words, one without words of its own or with more than these, one whose words go on in another one, and one in

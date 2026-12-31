@@ -79,6 +79,11 @@ Made and looked at with LibreOffice 24.2.7, turned into PDF (2026-12-26, [258-AP
 - **Two frames at the same edge of one paragraph** lie over one another in LibreOffice 24.2.7. With its own `loext:allow-overlap="false"` in both styles they stand one below the other, but then two at opposite edges do too, so `write` does not say it. `allowOverlap="0"` of a `.docx` file it does not follow.
 - **Frames with pictures that are not in the line:** 9 of 362 real files have 19 of them: 13 without words beside them (`style:wrap="none"`), 4 with words at both sides (`parallel`), 2 that say nothing of it.
 - **A frame at a place of its own** (2026-12-30, [000-APP-0381](../issues-done/000-APP-0381-pictures-at-places-of-their-own.done)) says `style:horizontal-pos="from-left"` and `style:vertical-pos="from-top"` in its style, and how far in its own `svg:x` and `svg:y`. Without the first two LibreOffice 24.2.7.2 does not look at the lengths. Behind the words is `style:wrap="run-through"` with `style:run-through="background"`.
+- **Text boxes** (2026-12-31, [000-APP-0383](../issues-done/000-APP-0383-text-boxes.done)), with LibreOffice 24.2.7.2:
+  - **A `draw:frame` whose automatic style has no `style:parent-style-name`** is a drawing there and not a frame: its lists lose their look, a table in it is lost, and its line is `draw:stroke` and `svg:stroke-*`, not `fo:border`. Made from the style `Frame` it is a frame.
+  - **`svg:width` may be a size that was never laid out,** as 0.0161 in beside `style:rel-width="61%"` in `unoconv_001_document-example.odt`. LibreOffice shows it with 61 % of the text's width.
+  - **How high:** `fo:min-height` in the `draw:text-box` is the least, and 0.5 mm there is what it writes for one that is as high as its words. Without it `svg:height` is the height.
+  - Of 362 files 7 have text boxes, 14 in all.
 
 ## The sheet and its margins
 

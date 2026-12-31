@@ -1,14 +1,13 @@
 //! Boxes with words of an `.odt` file (000-APP-0383): a frame with a text in it that stands at a place of its own (OpenDocument 1.3,
 //! part 3, 10.4.2 and 10.4.3). What else is said of one, by itself or by its style, stays as it is.
 use super::cells::{bordered, lines, padded, rooms};
-use super::reading::{site, stated};
+use super::reading::site;
 use super::styles::{inches, Family, Parts, Styles};
 use super::writing::drop;
-use crate::boxes::{Boxed, USUAL};
+use crate::boxes::{Boxed, USUAL, WIDE};
 use crate::office::colour;
 use crate::office::xml::{find, first, past, put, value, Attributes};
 use crate::paper::{millimetres, Paper};
-use crate::pictures::Wide;
 use crate::site::Site;
 use crate::walls::{Drawn, Ground, High, Stand, Stroke, Walls, HIGH, NONE, THICKEST};
 use alloc::format;
@@ -59,7 +58,9 @@ pub fn look(raw: &str, styles: &Styles, paper: &Paper) -> Boxed {
     let (frame, body) = (first(raw), find(raw, "draw:text-box").and_then(|found| first(&raw[found.tag])));
     let name = frame.as_ref().map_or(String::new(), |frame| owned(frame, "style-name"));
     let of = |names: &[&str]| styles.first(Family::Frame, &name, names).map(|(_, said)| said);
-    let wide = match stated(raw) { Some(Wide::Of(wide)) => Some(wide), Some(Wide::Part(part)) => Some(paper.text() * f32::from(part) / 100.0), None => long(&body, "min-width") };
+    // A width that no box can have was never laid out: then the part of the text's holds.
+    let part = frame.as_ref().and_then(|frame| said(frame, "rel-width")).and_then(|part| part.strip_suffix('%')?.trim().parse::<f32>().ok()).filter(|part| (1.0..=100.0).contains(part)).map(|part| paper.text() * part / 100.0);
+    let wide = long(&frame, "width").filter(|wide| part.is_none() || tenths(*wide) >= *WIDE.start()).or(part).or_else(|| long(&body, "min-width"));
     let high = match (least(raw), long(&frame, "height")) { (Some(least), _) => High::Least(tenths(least)), (None, Some(own)) => High::Exact(tenths(own).max(1)), _ => High::Own };
     let stand = match of(&[STANDS]).as_deref() { Some("middle") => Stand::Middle, Some("bottom") => Stand::Bottom, _ => Stand::Top };
     // A drawing with words has the line of a drawing.
