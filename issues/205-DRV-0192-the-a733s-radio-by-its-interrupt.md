@@ -24,7 +24,7 @@ The line was left out when the driver was written (205-KRN-0388), because the ke
 - [x] The driver stopped while it listens starts again and joins: the first join after it was refused by the access point (status 1), the second one, 19 s later, had its address in 1 s. Whether the refusal has to do with the interrupt is not known.
 - [x] Host tests: the interrupt let through alone and kept back, a reset after a failed command, a start after a driver stopped while it listened, and the rule for a line that rings for nothing.
 - [x] KRN's word on the line in `init`: accepted on 2026-12-31 (`DRV/2026-12-31T1800Z-KRN-sdc1s-line-yes.md` on `internal-dev-messages`).
-- [ ] Asked by KRN, not needed before the landing: an hour with traffic, and what the 50 ms look found without a ring in it. A number that grows would mean lost interrupts, which the look hides.
+- [x] Asked by KRN, not needed before the landing: an hour with traffic, and what the 50 ms look found without a ring in it. A number that grows would mean lost interrupts, which the look hides. **It stayed at 0** (image RI14, 2026-12-31, booted at 19:30 UTC; 5 GHz, the gateway pinged with 1400 bytes without a pause): 261400 pings sent, 3 lost, in minutes 12, 32 and 44. By minute 32, the last that this log line names, 153830 interrupts, 610 of them with nothing to read, none missed. In all 59 minutes that `netstack` logged no call to the radio went unanswered and no visit was passed over. RI14 is RI13's image, so it holds an earlier form of 205-NET-0146 and 205-DRV-0193's 50 MHz too.
 
 ## What an idle radio costs
 
