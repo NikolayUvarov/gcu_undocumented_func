@@ -47,7 +47,7 @@ impl<'a> Paper<'a> {
         for look in document.paragraphs.iter().filter(|p| !crate::pages::flow::unseen(p)).flat_map(|p| &p.rich.runs).map(|run| run.look) {
             let Some(Thing::Image { from, .. }) = document.get(look.object) else { continue };
             if paper.known.contains_key(from.as_str()) { continue; }
-            let head = match document.source.picture(from, HEAD) { Some(bytes) => Some(Picture::of(&bytes).map(Picture::lying)), None => load(from, HEAD).map(|bytes| Picture::of(&bytes)) };
+            let head = match document.source.picture(from, HEAD) { Some(bytes) => Some(Picture::of(&bytes).map(Picture::lying)), None => crate::pictures::head(&|most| load(from, most)).map(|bytes| Picture::of(&bytes)) };
             match head {
                 Some(Ok(picture)) => { paper.known.insert(from, picture); }
                 Some(Err(_)) => leave(&mut paper.left, "pictures of a kind it cannot hold, whose words stay"),

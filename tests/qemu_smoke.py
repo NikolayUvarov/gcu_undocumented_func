@@ -14412,7 +14412,8 @@ def write_pose_check(args):
 def write_elsewhere_check(args):
     """000-APP-0387: a GIF picture and a PNG whose rows come in passes are on `write`'s pages and in `gallery` dot by dot. A document
     saved in another directory as `.docx`, `.odt` and Markdown leads to the same files from there, and its link opens the one meant.
-    000-APP-0394: a WebP picture goes into the `.docx` file as a PNG of the same dots."""
+    000-APP-0394: a WebP picture goes into the `.docx` file as a PNG of the same dots; 000-APP-0398: one whose camera was held on its
+    side is upright everywhere."""
     if not raw_tools():
         print("SKIP: write's check of documents saved elsewhere needs mkfs.fat and mtools", flush=True)
         return
@@ -14420,10 +14421,16 @@ def write_elsewhere_check(args):
     pictures = {name: (size, (images / f"{name}.rgb").read_bytes()) for name, size in (("noise.gif", (160, 96)), ("woven8.png", (40, 24)))}
     argb = (images / "smooth.webp.argb").read_bytes()
     pictures["smooth.webp"] = ((203, 90), bytes(argb[at + n] for at in range(0, len(argb), 4) for n in (1, 2, 3)))
+    # One without loss that says behind its dots that it is to be turned a quarter clockwise.
+    plain, argb = (images / "exact.webp").read_bytes(), (images / "exact.webp.argb").read_bytes()
+    said = b"II*\0\x08\0\0\0\x01\0" + struct.pack("<HHIII", 0x112, 3, 1, 6, 0)
+    body = b"WEBPVP8X" + struct.pack("<II", 10, 8) + bytes([39, 0, 0, 23, 0, 0]) + plain[12:] + b"EXIF" + struct.pack("<I", len(said)) + said
+    files = {**{name: (images / name).read_bytes() for name in pictures}, "held.webp": b"RIFF" + struct.pack("<I", len(body)) + body}
+    pictures["held.webp"] = ((24, 40), bytes(argb[((23 - x) * 40 + y) * 4 + n] for y in range(40) for x in range(24) for n in (1, 2, 3)))
     with tempfile.TemporaryDirectory(prefix="smoke-write-elsewhere-", dir=ROOT / IMAGE) as temp:
         image, start, sectors = raw_fat_image(Path(temp), extra={
-            "data/docs/a.md": b"[The plan](b.md) is beside it.\n\n![noise](pics/noise.gif)\n\n![woven](pics/woven8.png)\n\n![smooth](pics/smooth.webp)\n", "data/docs/b.md": b"The plan.\n", "data/docs/out/keep.txt": b"kept",
-            **{f"data/docs/pics/{name}": (images / name).read_bytes() for name in pictures}})
+            "data/docs/a.md": b"[The plan](b.md) is beside it.\n\n![noise](pics/noise.gif)\n\n![woven](pics/woven8.png)\n\n![smooth](pics/smooth.webp)\n\n![held](pics/held.webp)\n", "data/docs/b.md": b"The plan.\n", "data/docs/out/keep.txt": b"kept",
+            **{f"data/docs/pics/{name}": data for name, data in files.items()}})
         right, copy, over, follow = b"\x1b[C", b"\x1b[14;2~", b"\x7f" * 40, b"\x1b[23~"
         vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False)
         seen = Painted(vm)
@@ -14442,7 +14449,7 @@ def write_elsewhere_check(args):
                 places = [(y, at) for y, row in enumerate(rows[:-high]) for at in [row.find(line(0))] if at >= 0 and at % 3 == 0]
                 assert any(all(rows[y + n][at:at + wide * 3] == line(n) for n in range(high)) for y, at in places), f"{when}: {name} is not on the page as its file has it"
         try:
-            keys(b"write data/docs/a.md\n", "PARAGRAPH=1/4 ", timeout=40)
+            keys(b"write data/docs/a.md\n", "PARAGRAPH=1/5 ", timeout=40)
             seen.asked(b"\x10", "VIEW=PAGES ZOOM=100 PAGE=1/1")
             shown("opened")
             vm.keep("write-elsewhere", vm.screenshot())
@@ -14454,13 +14461,13 @@ def write_elsewhere_check(args):
             keys(follow, "PARAGRAPH=1/1 ")
             require(keys(b"\x1b[F", "AT=9/9 "), "FILE=data/docs/b.md")
             keys(b"\x1bOR", "DIALOG=OPEN")
-            keys(over + b"data/docs/out/a.docx\r", "PARAGRAPH=1/4 ")
+            keys(over + b"data/docs/out/a.docx\r", "PARAGRAPH=1/5 ")
             shown("opened again")
             for name in ("c.odt", "out/deep.md"):
                 keys(copy, "DIALOG=SAVEAS")
                 keys(over + f"data/docs/{name}\r".encode(), f"FILE=data/docs/{name} SAID=Saved ")
             done()
-            keys(b"write data/docs/a.md\n", "PARAGRAPH=1/4 ", timeout=40)
+            keys(b"write data/docs/a.md\n", "PARAGRAPH=1/5 ", timeout=40)
             keys(copy, "DIALOG=SAVEAS")
             # The program shows pages as it did when it was left.
             keys(over + b"data/docs/out/a.md\r", "VIEW=PAGES ZOOM=100 PAGE=1/1 FILE=data/docs/out/a.md SAID=Saved ")
@@ -14469,7 +14476,7 @@ def write_elsewhere_check(args):
             # In gallery, not enlarged.
             for name, ((wide, high), dots) in pictures.items():
                 text = seen.asked(f"gallery data/docs/pics/{name}\n".encode(), f"[GALLERY] SHOWN data/docs/pics/{name}: ")
-                x, y = map(int, re.search(rf" OF 3, {wide}x{high} AT (\d+),(\d+)", text).groups())
+                x, y = map(int, re.search(rf" OF 4, {wide}x{high} AT (\d+),(\d+)", text).groups())
                 assert b"".join(seen.rows(x, y, wide, high)) == dots, f"gallery: {name} is not as its file has it"
                 done(b"q", "GALLERY")
         finally:
@@ -14481,12 +14488,12 @@ def write_elsewhere_check(args):
         assert 'Target="../b.md"' in part("out/a.docx", "word/_rels/document.xml.rels"), part("out/a.docx", "word/_rels/document.xml.rels")
         kinds = lambda name, inner: sorted(entry.rsplit(".")[-1] for entry in zipfile.ZipFile(io.BytesIO(raw(name))).namelist() if entry.startswith(inner) and not entry.endswith("/"))
         # The .odt file is made from the .docx one.
-        assert (kinds("out/a.docx", "word/media/"), kinds("c.odt", "Pictures/")) == (["gif", "png", "png"], ["gif", "png", "png"]), (kinds("out/a.docx", "word/media/"), kinds("c.odt", "Pictures/"))
+        assert (kinds("out/a.docx", "word/media/"), kinds("c.odt", "Pictures/")) == (["gif", "png", "png", "png"], ["gif", "png", "png", "png"]), (kinds("out/a.docx", "word/media/"), kinds("c.odt", "Pictures/"))
         # An address in an .odt file leads from within it.
         assert 'xlink:href="../b.md"' in part("c.odt", "content.xml"), part("c.odt", "content.xml")
         for name, wanted in (("a.md", b"[The plan](b.md) is beside it.\n\n![noise](pics/noise.gif)"), ("out/a.md", b"[The plan](../b.md) is beside it.\n\n![noise](../pics/noise.gif)"), ("out/deep.md", b"[The plan](../b.md) is beside it.\n\n![noise](deep-pictures/")):
             assert wanted in raw(name), (name, raw(name))
-    print("PASS: a GIF picture and an interlaced PNG are on write's pages and in gallery dot by dot; a document saved in another directory as .docx, .odt and Markdown leads to the same files, and its link opens the one meant; a WebP picture is a PNG of the same dots in the .docx file", flush=True)
+    print("PASS: a GIF picture and an interlaced PNG are on write's pages and in gallery dot by dot; a document saved in another directory as .docx, .odt and Markdown leads to the same files, and its link opens the one meant; a WebP picture, one held on its side too, is a PNG of the same dots in the .docx file", flush=True)
 
 
 def write_box_check(args):

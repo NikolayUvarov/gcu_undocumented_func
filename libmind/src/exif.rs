@@ -56,6 +56,9 @@ fn chunk(mut data: &[u8]) -> Option<&[u8]> {
     }
 }
 
+/// Whether `head`, the beginning of a WebP, says that its file has this too, behind what is here.
+pub fn behind(head: &[u8]) -> bool { head.starts_with(b"RIFF") && head.get(8..16) == Some(b"WEBPVP8X") && head.get(20).is_some_and(|has| has & 8 != 0) && chunk(&head[12..]).is_none() }
+
 /// What `data`, a JPEG or its beginning or a whole WebP, says of itself.
 pub fn read(data: &[u8]) -> Exif {
     if data.starts_with(b"RIFF") && data.get(8..12) == Some(b"WEBP") { return chunk(&data[12..]).and_then(|tiff| parse(tiff.strip_prefix(b"Exif\0\0").unwrap_or(tiff))).unwrap_or_default(); }

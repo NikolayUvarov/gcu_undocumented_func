@@ -35,6 +35,13 @@ const KEPT: usize = 64 << 20;
 /// What is said when there is no memory for a file.
 pub const ROOMLESS: &str = "there is no memory to write it; end other programs, and try again";
 
+/// The first bytes of a picture that is beside the document, or all of a WebP that says behind its dots how its camera was held.
+pub fn head(load: &dyn Fn(usize) -> Option<Vec<u8>>) -> Option<Vec<u8>> {
+    let head = load(HEAD)?;
+    if head.len() < HEAD || !exif::behind(&head) { return Some(head); }
+    load(LARGEST + 1).or(Some(head))
+}
+
 /// What a picture is, by its first bytes. `packed`: it gets smaller when it is packed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Kind { pub end: &'static str, pub media: &'static str, packed: bool }
@@ -391,13 +398,19 @@ impl Pictures {
                 None if away(from) => None,
                 None => load(from, HEAD).filter(|head| kind(head).is_some_and(|kind| kind.fits(to))).and_then(|_| load(from, LARGEST + 1)).map(Rc::new),
             };
-            // Word knows no WebP (000-APP-0394).
-            if to == Format::Docx { got = got.and_then(|bytes| if kind(&bytes).is_some_and(|kind| kind.end == "webp") { (bytes.len() <= LARGEST).then(|| crate::dots::usual(&bytes))?.map(Rc::new) } else { Some(bytes) }); }
+            let fresh = !inside && known.is_none();
+            // Word knows no WebP (000-APP-0394), and no office program looks at how the camera of one was held (000-APP-0398).
+            got = got.and_then(|bytes| {
+                if kind(&bytes).is_none_or(|kind| kind.end != "webp") || bytes.len() > LARGEST { return Some(bytes); }
+                let turn = if fresh { exif::read(&bytes).turn } else { Turn::default() };
+                if to != Format::Docx && turn == Turn::default() { return Some(bytes); }
+                crate::dots::usual(&bytes, turn).map(Rc::new).or_else(|| (to != Format::Docx).then_some(bytes))
+            });
             let Some(kind) = got.as_ref().and_then(|bytes| kind(bytes)).filter(|kind| kind.fits(to) && got.as_ref().is_some_and(|bytes| bytes.len() <= LARGEST.min(room))) else {
                 if inside || known.is_some_and(|taken| taken.brought) { out.lost += 1; } else if !away(from) { out.outside += 1; }
                 continue;
             };
-            if !inside && known.is_none() { got = got.map(|bytes| turned(&bytes).map_or(bytes, Rc::new)); }
+            if fresh { got = got.map(|bytes| turned(&bytes).map_or(bytes, Rc::new)); }
             let Some(bytes) = got else { continue };
             room = room.saturating_sub(bytes.len());
             let name = named(from, folder, kind.end, &mut taken);
@@ -435,12 +448,7 @@ fn turned(bytes: &[u8]) -> Option<Vec<u8>> {
     if turn == Turn::default() { return None; }
     let (_, stored) = picture::size(bytes)?;
     let whole = picture::Picture::decode(bytes, 0, stored, &mut || {}).ok().filter(|whole| (whole.width, whole.height) == stored && !whole.coarse)?;
-    let (wide, high) = turn.size(stored);
-    let way = turn.way(stored);
-    let mut dots = Vec::new();
-    dots.try_reserve_exact(wide * high).ok()?;
-    for y in 0..high as isize { dots.extend((0..wide as isize).map(|x| whole.dots[(way.first + x * way.across + y * way.down) as usize])); }
-    drop(whole);
+    let (dots, (wide, high)) = crate::dots::upright(whole.dots, stored, turn)?;
     let mut out = Vec::new();
     // A photo is some five times smaller than that.
     out.try_reserve(wide * high * 3).ok()?;
