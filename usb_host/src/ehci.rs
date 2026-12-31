@@ -16,7 +16,7 @@ use crate::revive;
 use crate::spill::Spill;
 use crate::words;
 use crate::xhci::{control_attempts, wait, wait_for};
-use crate::{speed_name, Iface, CLASS_HUB, MAX_INTERFACES, SERVED};
+use crate::{speed_name, Iface, CLASS_HUB, MAX_INTERFACES};
 use mind::dev::{Dma, Mmio};
 use mind::usb::{EndpointInfo, Interface, BULK_STREAM_BYTES, CONTROL_MAX, MAX_ENDPOINTS};
 
@@ -1002,11 +1002,9 @@ impl Bus {
         if let Some((hub, port)) = device.tt {
             mind::println!("[USB] EHCI {} DEVICE {}: SPLIT TRANSACTIONS THROUGH THE TRANSACTION TRANSLATOR OF HUB {} PORT {}", self.name, device.address, hub, port);
         }
-        // Pipes for the endpoints of the interfaces a class driver serves, a USB-serial converter's and a Bluetooth
-        // controller's among them, as on xHCI; a hub's ports are polled instead.
+        // Pipes for the endpoints of the interfaces a class driver serves, as on xHCI; a hub's ports are polled instead.
         let mut pipes = [(0u8, 0usize); MAX_PIPES]; let mut pipe_count = 0;
-        let wanted = |info: &Interface| SERVED.contains(&info.class) || mind::usb::claims(mind::usb::BADGE_SERIAL, info) || mind::usb::is_bluetooth(info);
-        for iface in interfaces[..count].iter().filter(|i| wanted(&i.info)) {
+        for iface in interfaces[..count].iter().filter(|i| mind::usb::served(&i.info)) {
             for endpoint in iface.info.endpoints() {
                 if !(endpoint.is_bulk() || endpoint.is_interrupt()) || pipe_count == MAX_PIPES { continue; }
                 let kind = if endpoint.is_bulk() { Kind::Bulk } else { Kind::Interrupt };

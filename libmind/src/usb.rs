@@ -30,8 +30,17 @@ pub fn is_bluetooth(info: &Interface) -> bool {
     (info.subclass, info.protocol) == (1, 1) && (info.class == 0xE0 || info.class == 0xFF && info.vendor == APPLE)
         && info.endpoints().iter().any(|e| e.is_interrupt() && e.is_in())
 }
+/// A cellular modem's command interface (100001-DRV-0184): AT commands and their answers, over one pair of bulk endpoints.
+pub const BADGE_MODEM: u16 = 7;
+/// The modems whose command interface is known: vendor, product, and the interface's number. Quectel's EC25 and EG25-G.
+pub const MODEMS: [(u16, u16, u8); 1] = [(0x2C7C, 0x0125, 2)];
+/// Other functions of a modem have the class triple of its command port, so the number alone tells them apart; the endpoints come from the descriptor, and a layout without exactly one bulk endpoint each way is refused.
+pub fn is_modem(info: &Interface) -> bool {
+    let bulk = |input: bool| info.endpoints().iter().filter(|e| e.is_bulk() && e.is_in() == input).count();
+    (info.class, info.subclass, info.protocol) == (0xFF, 0, 0) && MODEMS.contains(&(info.vendor, info.product, info.number)) && (bulk(true), bulk(false)) == (1, 1)
+}
 /// Every badge that names a class driver; a new badge is added here.
-pub const ALL_BADGES: [u16; 6] = [BADGE_HID, BADGE_STORAGE, BADGE_VIDEO, BADGE_SERIAL, BADGE_BLUETOOTH, BADGE_AUDIO];
+pub const ALL_BADGES: [u16; 7] = [BADGE_HID, BADGE_STORAGE, BADGE_VIDEO, BADGE_SERIAL, BADGE_BLUETOOTH, BADGE_AUDIO, BADGE_MODEM];
 /// Entries in a table indexed by badge: one past the highest (700-DRV-0044).
 pub const BADGES: usize = {
     let (mut n, mut i) = (0, 0);
@@ -41,12 +50,15 @@ pub const BADGES: usize = {
 /// Whether `badge` names a class driver at all.
 pub fn known(badge: u16) -> bool { ALL_BADGES.contains(&badge) }
 /// Whether the client with `badge` may claim interface `info`: its class, for a converter its chip, for a Bluetooth
-/// controller its HCI interface.
+/// controller its HCI interface, for a modem its command interface.
 pub fn claims(badge: u16, info: &Interface) -> bool {
     if badge == BADGE_SERIAL { return info.class == 0xFF && is_serial(info.vendor, info.product); }
     if badge == BADGE_BLUETOOTH { return is_bluetooth(info); }
+    if badge == BADGE_MODEM { return is_modem(info); }
     class_of(badge) == Some(info.class)
 }
+/// Whether some class driver may claim interface `info`: its endpoints get pipes when its device is set up.
+pub fn served(info: &Interface) -> bool { ALL_BADGES.iter().any(|&badge| claims(badge, info)) }
 
 /// The client's buffer: control data and descriptions at its start, bulk data anywhere in it.
 pub const BUFFER: usize = 68 * 1024;

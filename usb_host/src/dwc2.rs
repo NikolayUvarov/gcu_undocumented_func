@@ -10,7 +10,7 @@
 use alloc::vec::Vec;
 use crate::classes::barrier;
 use crate::revive;
-use crate::{speed_name, Iface, CLASS_HUB, MAX_INTERFACES, SERVED};
+use crate::{speed_name, Iface, CLASS_HUB, MAX_INTERFACES};
 use mind::dev::{Dma, Mmio};
 use mind::usb::{EndpointInfo, Interface, CONTROL_MAX, MAX_ENDPOINTS};
 
@@ -707,10 +707,9 @@ impl Bus {
         if let Some((hub, port)) = device.tt {
             mind::println!("[USB] DWC2 DEVICE {}: SPLIT TRANSACTIONS THROUGH THE TRANSACTION TRANSLATOR OF HUB {} PORT {}", device.address, hub, port);
         }
-        // Pipes for the endpoints of the interfaces a class driver serves, or a USB-serial converter's; a hub's are polled.
+        // Pipes for the endpoints of the interfaces a class driver serves; a hub's are polled.
         let mut pipes = [(0u8, 0usize); MAX_PIPES]; let mut pipe_count = 0;
-        let serial = mind::usb::is_serial(vendor, product);
-        for iface in interfaces[..count].iter().filter(|i| SERVED.contains(&i.info.class) || serial || mind::usb::is_bluetooth(&i.info)) {
+        for iface in interfaces[..count].iter().filter(|i| mind::usb::served(&i.info)) {
             for endpoint in iface.info.endpoints() {
                 if !(endpoint.is_bulk() || endpoint.is_interrupt()) || pipe_count == MAX_PIPES { continue; }
                 let kind = if endpoint.is_bulk() { Kind::Bulk } else { Kind::Interrupt };

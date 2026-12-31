@@ -17,7 +17,7 @@ extern crate alloc;
 #[path = "../usb_host/src/dwc2.rs"] mod dwc2;
 #[path = "../usb_host/src/revive.rs"] mod revive;
 #[path = "../libmind/src/usb.rs"] pub mod usb;
-use classes::{speed_name, Iface, CLASS_HUB, MAX_INTERFACES, SERVED};
+use classes::{speed_name, Iface, CLASS_HUB, MAX_INTERFACES};
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};

@@ -24,7 +24,7 @@ mod spill;
 mod words;
 mod xhci;
 
-use classes::{speed_name, Iface, CLASS_HUB, GONE, MAX_INTERFACES, SERVED};
+use classes::{speed_name, Iface, CLASS_HUB, GONE, MAX_INTERFACES};
 use mind::abi::{BootInfo, SLOT_DEV0, SLOT_MEM, ERR_TIMEOUT};
 use mind::dev::{Dma, Mmio};
 use mind::idl::{usb, wire};
@@ -319,10 +319,8 @@ impl Controller {
             let h = hub::usb2(self.small(9))?;
             Some((h.ports, h.think, h.power_ms))
         };
-        // The endpoints of the interfaces a class driver serves, a USB-serial converter's included (800-DRV-0034), and a
-        // hub's status endpoint, in one Configure Endpoint.
-        let wanted = |info: &Interface| SERVED.contains(&info.class) || claims(mind::usb::BADGE_SERIAL, info) || mind::usb::is_bluetooth(info)
-            || (info.class == CLASS_HUB && hub.is_some());
+        // The endpoints of the interfaces a class driver serves, and a hub's status endpoint, in one Configure Endpoint.
+        let wanted = |info: &Interface| mind::usb::served(info) || info.class == CLASS_HUB && hub.is_some();
         let mut planned = [(0u8, 0u32, 0u16, 0u8); MAX_RINGS];
         let (mut add, mut entries, mut rings, mut ring_count, mut status) = (1u32, 1u32, [(0u8, Ring::default()); MAX_RINGS], 0, None);
         for iface in interfaces[..count].iter().filter(|i| wanted(&i.info)) {

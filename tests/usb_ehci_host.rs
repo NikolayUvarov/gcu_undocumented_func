@@ -18,7 +18,7 @@ extern crate alloc;
 #[path = "../usb_host/src/spill.rs"] mod spill;
 #[path = "../usb_host/src/words.rs"] mod words;
 #[path = "../libmind/src/usb.rs"] pub mod usb;
-use classes::{speed_name, Iface, CLASS_HUB, MAX_INTERFACES, SERVED};
+use classes::{speed_name, Iface, CLASS_HUB, MAX_INTERFACES};
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -1595,7 +1595,6 @@ fn modem_inventory_includes_fifth_interface_without_claiming_it() {
     assert_eq!(ports.len(), 5);
     assert_eq!(ports[2], ehci::QuectelPort { number: 2, class: 255, subclass: 255, protocol: 2, bulk_in: 0x83, bulk_out: 3 });
     assert_eq!((ports[4].number, ports[4].bulk_in, ports[4].bulk_out), (4, 0x85, 5));
-    assert!(!SERVED.contains(&0xff));
 }
 
 #[test]
@@ -1614,7 +1613,26 @@ fn modem_inventory_rejects_short_packets_and_inconsistent_layouts_as_a_unit() {
 }
 
 #[test]
-fn h5_quectel_enumeration_is_passive_and_never_grants_a_serial_converter() {
+fn a_modems_command_interface_is_the_one_its_number_names() {
+    let bulk = |address| usb::EndpointInfo { address, attributes: 2, packet: 512, ..Default::default() };
+    let events = usb::EndpointInfo { address: 0x85, attributes: 3, packet: 16, ..Default::default() };
+    let with = |number, triple: (u8, u8, u8), product, endpoints: &[usb::EndpointInfo]| {
+        let mut info = usb::Interface { vendor: 0x2C7C, product, number, class: triple.0, subclass: triple.1, protocol: triple.2, count: endpoints.len() as u8, ..Default::default() };
+        info.endpoints[..endpoints.len()].copy_from_slice(endpoints);
+        usb::is_modem(&info)
+    };
+    let (vendor, pair) = ((0xFF, 0, 0), [bulk(0x84), bulk(3)]);
+    assert!(with(2, vendor, 0x0125, &pair) && with(2, vendor, 0x0125, &[bulk(0x84), bulk(3), events]));
+    // Another function of the same modem, another triple, another product; a layout with none, one or two of a direction.
+    assert!(!(0..=4).filter(|&n| n != 2).any(|n| with(n, vendor, 0x0125, &pair)));
+    assert!(!with(2, (0xFF, 0xFF, 0xFF), 0x0125, &pair) && !with(2, (0x0A, 0, 0), 0x0125, &pair) && !with(2, vendor, 0x0126, &pair));
+    for endpoints in [&[][..], &[bulk(0x84)], &[bulk(3)], &[events, bulk(3)], &[bulk(0x84), bulk(3), bulk(0x86)], &[bulk(0x84), bulk(3), bulk(4)]] {
+        assert!(!with(2, vendor, 0x0125, endpoints), "{endpoints:?}");
+    }
+}
+
+#[test]
+fn h5_quectel_enumeration_is_passive_and_its_command_interface_alone_has_pipes() {
     let mut bus = bus(2, 0);
     let mut modem = Device::new(Speed::High, 0x2c7c, 0x0125, [255, 0, 0], &[]);
     // Bulk pairs observed on the H5. No string, interrupt or functional descriptors are needed here.
@@ -1623,7 +1641,7 @@ fn h5_quectel_enumeration_is_passive_and_never_grants_a_serial_converter() {
         let code = if number == 0 || number == 4 { 0xff } else { 0 };
         let info = usb::Interface { vendor: 0x2c7c, product: 0x0125, number: number as u8,
             class: 255, subclass: code, protocol: code, ..Default::default() };
-        assert!(!usb::claims(usb::BADGE_SERIAL, &info));
+        assert!(!usb::served(&info)); // without its endpoints no layout is known
         c.extend([9, 4, info.number, 0, 2, info.class, code, code, 0]);
         c.extend([7, 5, input, 2, 0, 2, 0]);
         c.extend([7, 5, info.number + 1, 2, 0, 2, 0]);
@@ -1636,7 +1654,13 @@ fn h5_quectel_enumeration_is_passive_and_never_grants_a_serial_converter() {
     assert!(said("QUECTEL IF 4 FF/FF/FF BULK IN 88 OUT 05"));
     let index = index_of(&bus, 1);
     for ep in 1..=15 {
-        assert!(bus.pipe_of(index, ep).is_none() && bus.pipe_of(index, ep | 0x80).is_none());
+        assert_eq!((bus.pipe_of(index, ep).is_some(), bus.pipe_of(index, ep | 0x80).is_some()), (ep == 3, ep == 4), "endpoint {ep}");
+    }
+    // Interface 2 is the modem driver's, and nobody else's; the others are nobody's (100001-DRV-0184).
+    let device = bus.devices[index].unwrap();
+    for iface in &device.interfaces[..device.count] {
+        let whose: Vec<u16> = usb::ALL_BADGES.into_iter().filter(|&badge| usb::claims(badge, &iface.info)).collect();
+        assert_eq!(whose, if iface.info.number == 2 { vec![usb::BADGE_MODEM] } else { vec![] }, "interface {}", iface.info.number);
     }
     on_port(1, |d| {
         assert_eq!(d.configured, 1);

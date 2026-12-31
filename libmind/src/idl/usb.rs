@@ -34,6 +34,10 @@
 //! `control` starts the controller's data toggle of that endpoint again with the device's, whether it was halted or not
 //! (on EHCI since 000-DRV-0175), unless the endpoint is polled or streams. The new `reset` sets a device up anew. A
 //! client of 1.7 reads the description as before; a 1.7 host rejects the new call.
+//!
+//! 1.9 (100001-DRV-0184): `mind::usb::BADGE_MODEM` names the driver of a cellular modem's command interface, one of the
+//! device's several, by its vendor and product ID and its number (`mind::usb::MODEMS`). Its `control` reaches that
+//! interface alone, not the device as a whole, and no client reaches the modem's other functions. The wire is unchanged.
 #![allow(clippy::all, unused_imports, unused_mut, unused_variables)]
 use crate::abi::*;
 use crate::ipc::{Endpoint, Received};
@@ -43,7 +47,7 @@ use super::codec::{self, List, Reader, Text, Wire, Writer};
 use super::wire::{self, Call, Reject};
 
 pub const PACKAGE: &str = "mind:usb";
-pub const VERSION: (u8, u8, u8) = (1, 8, 0);
+pub const VERSION: (u8, u8, u8) = (1, 9, 0);
 const MAJOR: usize = 1;
 
 /// Lends the client's transfer buffer (at least `mind::usb::BUFFER` bytes) to this host driver instance. A restarted
