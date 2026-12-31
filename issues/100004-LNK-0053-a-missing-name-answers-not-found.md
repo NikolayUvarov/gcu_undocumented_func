@@ -85,4 +85,4 @@ On 2026-11-29, on both Orange Pi boards, the cards were read-only and had no `da
 
 ## Related
 
-[100004-MOB-0004](100004-MOB-0004-effector-to-the-boards-over-their-uart.md), [100004-MOB-0005](100004-MOB-0005-the-allwinner-mmc-controller.md) (the card's writes), [100004-LNK-0052](100004-LNK-0052-effector485-notices-a-boards-reboot-and-keeps-out-of-its-firmware.md).
+[100004-MOB-0004](100004-MOB-0004-effector-to-the-boards-over-their-uart.md), [100004-MOB-0005](100004-MOB-0005-the-allwinner-mmc-controller.md) (the card's writes), [100004-LNK-0052](../issues-done/100004-LNK-0052-effector485-notices-a-boards-reboot-and-keeps-out-of-its-firmware.done).
