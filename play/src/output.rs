@@ -13,6 +13,8 @@ pub struct Output { max_free: usize, pub written: u64, pub underruns: u32 }
 impl Output {
     pub fn new() -> Self { Self { max_free: mind::audio::wait_space(1).unwrap_or(1).max(1), written: 0, underruns: 0 } }
     fn free(&mut self) -> usize { let free = mind::audio::wait_space(1).unwrap_or(self.max_free); self.max_free = self.max_free.max(free); free }
+    /// Frames the gateway's queue holds when it is full.
+    pub fn room(&self) -> u64 { self.max_free as u64 * FRAMES_PER_BUFFER }
     /// Frames still to be played.
     pub fn queued(&mut self) -> u64 { let free = self.free(); ((self.max_free - free) as u64 * FRAMES_PER_BUFFER).min(self.written) }
 

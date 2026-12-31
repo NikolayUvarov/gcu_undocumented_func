@@ -24,7 +24,7 @@ A native recorder cannot assume a Linux FFmpeg process. It needs to know, format
 
 ## Acceptance criteria
 
-- [x] The table in `docs/api` (or the recorder's guide from [205-APP-0195](../issues/205-APP-0195-the-native-recorders-integration-checks.md)), each line labelled present, gap with an owner, or out of scope.
+- [x] The table in `docs/api` (or the recorder's guide from [205-APP-0195](205-APP-0195-the-native-recorders-integration-checks.done)), each line labelled present, gap with an owner, or out of scope.
 - [x] The first path recorded in QEMU and checked on a Linux host as above, the numbers in this issue, labelled as QEMU's.
 - [x] Requests to DRV (hardware codecs) and STO (the durable target) where the table names them.
 
@@ -106,10 +106,10 @@ A native recorder cannot assume a Linux FFmpeg process. It needs to know, format
 
 **Tested here** (2026-12-31, x86-64, QEMU without KVM on 4 CPUs, whose figures are not a board's): the suite `cameras` passed whole. `camera -a` recorded 3 s with 144 000 samples at 48 kHz, none lost; the microphone began 37.7 ms from the first frame. A recording killed was repaired to 26 frames. `tests/camera_host.rs` 18 passed.
 
-**Not run:** AArch64 (the suite's microphone is x86's HD Audio), and a board, whose recording is part of [205-APP-0195](../issues/205-APP-0195-the-native-recorders-integration-checks.md).
+**Not run:** AArch64 (the suite's microphone is x86's HD Audio), and a board, whose recording is part of [205-APP-0195](205-APP-0195-the-native-recorders-integration-checks.done).
 
 ## Related
 
-- [205-APP-0194](205-APP-0194-a-pixel-window-for-the-recorder.done) and [205-APP-0195](../issues/205-APP-0195-the-native-recorders-integration-checks.md).
+- [205-APP-0194](205-APP-0194-a-pixel-window-for-the-recorder.done) and [205-APP-0195](205-APP-0195-the-native-recorders-integration-checks.done).
 - [267](../issues/267-camera-and-gallery.md): the camera and gallery, which share the formats.
 - [268](../issues/268-an-audio-player.md) and [269](../issues/269-a-voice-recorder.md): the sound formats.

@@ -1,6 +1,6 @@
 # A native program for a port: the `skeleton` example, and what a port can rely on
 
-**Issue:** [205-APP-0195](../../issues/205-APP-0195-the-native-recorders-integration-checks.md) · **Program:** [`skeleton/`](../../skeleton/src/main.rs) · **Interfaces:** the system calls `CLOCK` and `LOG` ([README](README.md)), `idl/rtc.wit`, `idl/sysinfo.wit`, the launch requests in `libmind/src/process.rs` · **Constitution:** MC-3.1, MC-3.3, MC-11.5, MC-12.1, MC-12.3
+**Issue:** [205-APP-0195](../../issues-done/205-APP-0195-the-native-recorders-integration-checks.done) · **Program:** [`skeleton/`](../../skeleton/src/main.rs) · **Interfaces:** the system calls `CLOCK` and `LOG` ([README](README.md)), `idl/rtc.wit`, `idl/sysinfo.wit`, the launch requests in `libmind/src/process.rs` · **Constitution:** MC-3.1, MC-3.3, MC-11.5, MC-12.1, MC-12.3
 
 This page is for a team that ports a program written for Linux, such as the external team's video recorder, to MIND Core. It says what a native program can rely on today, what is a gap, and whose the gap is. The recorder's own control interface belongs to that team, and this page names none of it. The window side has its own page: [pixel-window.md](pixel-window.md). How such a program is built outside this repository, signed and installed: [outside-package.md](outside-package.md).
 
@@ -61,7 +61,7 @@ What a program can pass on of its grants, to a second program or to a worker, is
 
 **Not there today: a stop with notice.** A program cannot ask for time to finish a file or close a stream before it ends. A port that writes files must keep each write safe to cut off: a journal, or a file renamed into place once it is complete.
 
-The console's keys and `kill` are the shell's, so a stop with notice is APP's to propose. It would need a new interface between the shell and the program. It is recorded in [205-APP-0195](../../issues/205-APP-0195-the-native-recorders-integration-checks.md) and not designed yet.
+The console's keys and `kill` are the shell's, so a stop with notice is APP's to propose. It would need a new interface between the shell and the program. It is recorded in [205-APP-0195](../../issues-done/205-APP-0195-the-native-recorders-integration-checks.done) and not designed yet.
 
 ## Grants passed on: a second program and a worker (step 4)
 
@@ -136,7 +136,7 @@ This is what the kernel does on the configuration where it was checked, not a gu
 
 **Within one program: covered.** One program can split a stream between a preview and a writer. `pixwin` keeps its source apart from its view ([pixel-window.md](pixel-window.md)).
 
-**A second reader across programs** follows the owner's stream: `video.wit` 1.3 `follow` ([205-DRV-0166](../../issues-done/205-DRV-0166-a-second-reader-of-one-camera.done)), at the owner's size and rate, 3 followers at most. Two programs show how to use it ([205-APP-0195](../../issues/205-APP-0195-the-native-recorders-integration-checks.md)):
+**A second reader across programs** follows the owner's stream: `video.wit` 1.3 `follow` ([205-DRV-0166](../../issues-done/205-DRV-0166-a-second-reader-of-one-camera.done)), at the owner's size and rate, 3 followers at most. Two programs show how to use it ([205-APP-0195](../../issues-done/205-APP-0195-the-native-recorders-integration-checks.done)):
 
 - **`pixwin -c n`**, a view beside a recorder: `open` says `busy`, so it calls `follow`, takes the size and rate from the answer and reads as it would its own stream (`Feed::open` in `pixwin/src/main.rs`). It ends with the stream.
 - **`camera`**, which goes on when the owner closes: a `read` that answers `not-open` ends what it was recording, then it looks for the owner's next stream for 2 s and only after that opens the camera itself (`Cameras::again` in `camera/src/stream.rs`). Without that wait a preview would take the camera from a recorder that closes it to change its size.
@@ -241,12 +241,14 @@ The same suite's `skeleton_check` also runs `skeleton --pass`: the first program
 - `run faces --view both 60 &`, then each face killed: the owner names each end, and ends when none is left;
 - `data/faces.conf` with `view = none`, then `faces 3`: no face, and the state logged each second.
 
-**Not checked:** the board, and frames read by `skeleton`. Only the `wm` suite's disk has the synthetic camera, and neither `skeleton` nor `pixwin`'s camera path is checked there yet.
+**On a board:** `camera` and `pixwin` followed a real camera that another `camera` held, on the A733 (DRV's run, 2026-12-31).
+
+**Not checked:** frames read by `skeleton`, and the other examples on a board.
 
 ## Not there yet
 
-Every step of the issue has a section above. Still to come:
+Every step of the issue has a section above. Not run:
 
-- the checks on aarch64;
-- `faces`' window face shown by `wm`, and a worker holding a grant;
-- step 3's check of two readers of one camera, once DRV gives it a form, and the frames relayed through lent pages until then.
+- the check of a followed camera on aarch64 in QEMU;
+- `faces`' window face shown by `wm`;
+- the network passed on to a second program, and a worker thread that holds a grant.
