@@ -1126,6 +1126,28 @@ impl Wm {
     /// it shows (100005-APP-0212), which stays unless Run's line asked for it.
     pub fn open_launcher(&mut self) { self.mode = Mode::Launcher(Launcher::new()); self.sync_keyboard(); }
 
+    /// The catalogue read from the loader in the place of the one shown; false: not now, as it would move entries under the
+    /// pointer or the finger. An open menu or launcher takes it only for its note "Looking for programs…" at its first
+    /// level: what stands before that stays where it is, and what is after it goes down (100005-APP-0382).
+    pub fn programs_read(&mut self, programs: &[menu::Item]) -> bool {
+        let noted = |old: &[menu::Item]| old.iter().position(|item| item.command.is_none() && item.children.is_empty()).is_some_and(|note| programs.starts_with(&old[..note]));
+        let fits = match &self.mode {
+            Mode::Menu(open) => {
+                let view = self.dialog_view();
+                let corner = |items: &[menu::Item]| open.rects(items, view.w, view.h).first().map(|r| (r.x, r.y));
+                open.levels.len() == 1 && noted(&self.programs) && corner(&self.programs) == corner(programs)
+            }
+            Mode::Launcher(open) => open.path.is_empty() && noted(&self.programs),
+            _ => true,
+        };
+        if !fits { return false; }
+        self.programs = programs.to_vec();
+        // A finger that came down on the note opens nothing of what is there now.
+        if let Mode::Launcher(open) = &mut self.mode { open.cancel(); }
+        self.keep_chosen();
+        true
+    }
+
     /// Time passing (`now` ms set by the caller): a press held still on a program in the launcher or on a shortcut
     /// becomes a hold. Whether that changed what is drawn.
     pub fn tick(&mut self) -> bool {

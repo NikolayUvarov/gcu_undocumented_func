@@ -4031,6 +4031,48 @@ fn settings_reflow_on_a_phone() {
 }
 
 #[test]
+fn the_list_of_programs_comes_into_an_open_launcher() {
+    let (note, read) = (Item::note("Looking for programs…", "not yet"), menu::with_shell(catalogue(&programs(true))));
+    let shell = || vec![read[0].clone(), note.clone()];
+    let press = |wm: &mut Wm, x: usize, y: usize, down: bool| wm.pointer(x, y, down as u8, 0);
+    // The launcher that shows the shell and the note takes the list; a finger on the note then lifts on nothing.
+    let mut wm = Wm::new(160, 50);
+    (wm.touch, wm.programs) = (true, shell());
+    wm.open_launcher();
+    press(&mut wm, 20, 13, true);
+    assert!(wm.programs_read(&read));
+    assert_eq!(wm.programs, read);
+    assert_eq!(press(&mut wm, 20, 13, false), Action::Redraw);
+    assert!(wm.status().contains("LAUNCHER=top "), "{}", wm.status());
+    press(&mut wm, 20, 13, true);
+    press(&mut wm, 20, 13, false);
+    assert!(wm.status().contains("LAUNCHER=Files "), "{}", wm.status());
+    // Another list does not move what is open: in a group, and at the top.
+    let other = catalogue(&programs(false));
+    assert!(!wm.programs_read(&other));
+    wm.open_launcher();
+    assert!(!wm.programs_read(&other) && wm.programs == read);
+    wm.mode = Mode::Normal;
+    assert!(wm.programs_read(&other) && wm.programs == other);
+    // Nor one that has something else before the note.
+    wm.programs = vec![Item::program("Other", "other"), note.clone()];
+    wm.open_launcher();
+    assert!(!wm.programs_read(&read));
+    // What stands behind the note goes down.
+    wm.programs = shell();
+    wm.programs.push(Item::submenu("Backgrounds", vec![Item::program("Text", "text")]));
+    wm.open_launcher();
+    assert!(wm.programs_read(&read));
+    // The menu takes it where it stays in its place, and not at the foot of the screen, where it would go up.
+    for (y, taken) in [(1, true), (45, false)] {
+        wm.programs = shell();
+        wm.mode = Mode::Menu(menu::Menu::new(10, y));
+        assert_eq!(wm.programs_read(&read), taken, "at row {}", y);
+        assert_eq!(wm.programs.len(), if taken { read.len() } else { 2 });
+    }
+}
+
+#[test]
 fn the_touch_launcher() {
     use launcher::{icon, target, Launcher, Outcome, HOLD_MS};
     let root = menu::with_shell(catalogue(&programs(true)));

@@ -1,0 +1,33 @@
+# 100005-APP-0382 — The list of programs comes into `wm`'s open launcher — done
+
+**Type:** defect, tools (`wm/`) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-31) · **Blocked by:** — · **Roadmap:** H / 100005 · **Constitution:** MC-12.1, MC-12.3
+
+## Problem
+
+MOB found it on the POCO C40 (100005-MOB-0101, `codex/100005-MOB-0101-poco-touch`): the first tap on the launcher's icon shows `Looking for programs…`, and that stays as long as the launcher is open. `wm` read no programs while the menu or the launcher was open, so that no entry would move under the pointer or the finger. With nothing but that note there, there is none to move, and the user looks at it until the launcher is closed and opened again.
+
+## Plan
+
+1. **The list is read** while they are open too, still only after half a second without input (205-APP-0193).
+2. **It is shown there** if the note is at the first level and what stands before it stays where it is; what is behind it (MOB's Backgrounds, 100005-MOB-0097) goes down. In the menu that also asks that its frame does not go up at the foot of the screen. Else it waits until they close, as before.
+
+## Acceptance criteria
+
+- [x] Host test: the launcher and the menu take the list in the place of the note, and in no other case while they are open; a finger that came down on the note opens nothing when it lifts.
+- [x] In QEMU: the launcher opened before the list is read, then a tap on a group of it.
+
+## Resolution
+
+`wm/src/desk.rs`, `programs_read`; `wm/src/main.rs` asks it with the list from the loader. The note says that the programs come there in a moment, and no longer to open the menu again.
+
+**Tested here** (2026-12-31, x86-64):
+
+- `the_list_of_programs_comes_into_an_open_launcher` in `tests/wm_host.rs`; all 98 tests there pass.
+- **QEMU:** the touch check of the suite `tablet` opens the launcher as soon as `wm` is ready, before the list is read, and then taps on Files. The whole suite passes (`exit=0`).
+- **Built** for x86-64 and AArch64, 0 warnings: `wm`.
+
+**Not run:** the POCO.
+
+## Related
+
+[100005-APP-0197](../issues/100005-APP-0197-wms-touch-mode.md) · [100005-APP-0212](../issues/100005-APP-0212-arrow-keys-on-the-screen-keyboard.md)
