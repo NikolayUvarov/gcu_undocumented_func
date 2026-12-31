@@ -375,7 +375,7 @@ impl<S: Sdio> Radio<S> {
         if self.st.moved { return Err(Refusal::Invalid); }
         if !(data::FRAME_MIN..=data::FRAME_MAX).contains(&frame.len()) { return Err(Refusal::Invalid); }
         let n = data::encode(&mut self.tx, frame, self.vif, sta, 0, data::HWQ_BE, 0).map_err(|_| Refusal::Invalid)?;
-        match bus::send_data(&mut self.ctl.sdio, &mut self.tx, n) {
+        match bus::send_data(&mut self.ctl.sdio, &mut self.tx, n, bus::FRAME_CREDIT_NS) {
             Ok(_) => Ok(()),
             Err(bus::Error::NoCredit(..)) => Err(Refusal::Busy),
             Err(_) => Err(Refusal::Failed),
@@ -549,7 +549,7 @@ impl<S: Sdio> Radio<S> {
         self.next_id = self.next_id % 0x7FFF + 1;
         let Ok(n) = data::encode(&mut self.tx, &frame[..14 + body.len()], self.vif, sta, 7, data::HWQ_VO, data::NEED_CONFIRM | id) else { return false };
         self.st.confirmed = None;
-        let sent = bus::send_data(&mut self.ctl.sdio, &mut self.tx, n).is_ok();
+        let sent = bus::send_data(&mut self.ctl.sdio, &mut self.tx, n, bus::CREDIT_NS).is_ok();
         self.tx.zeroize();
         self.st.trace(format_args!("JOIN TRACE: EAPOL ANSWER OF {} BYTES TO STA {}, ID {}: {} RECORD BYTES, SENT {}", body.len(), sta, id, n, sent));
         if !sent { return false; }
