@@ -8814,17 +8814,16 @@ def dmesg_check(vm):
     assert re.search(r"^\[\s*\d+\.\d{3}\] ", output, re.M), output
     # The text may claim any source; logd records the sender.
     forged = f"shell({pids['shell']}) vfs_server({pids['vfs_server']}) [VFS] FORGED LINE"
-    for _ in range(3):
+    for attempt in range(3):
         require(vm.command(f"logger vfs_server({pids['vfs_server']}) [VFS] FORGED LINE"), "LOGGED")
         # -n 3: the last three records when dmesg starts, then those sent while it reads (clipboard naming dmesg in front).
-        # On a loaded machine the kernel's lines of the minute may come between the two (000-KRN-0482): then once more.
+        # On a loaded machine a line of the minute may come before or after it (000-KRN-0482, 000-KRN-0485): then once more.
         last = vm.command("dmesg -n 3", raw=True)
-        if forged in last:
+        records = re.findall(r"^\[\s*\d+\.\d{3}\] (.*)$", last, re.M)
+        at = max((i for i, record in enumerate(records) if record.startswith(forged)), default=-1) + 1
+        if 0 < at <= 3 and all("[CLIPBOARD] IN FRONT:" in record for record in records[at:]):
             break
-    require(last, forged)
-    records = re.findall(r"^\[\s*\d+\.\d{3}\] (.*)$", last, re.M)
-    at = max(i for i, record in enumerate(records) if record.startswith(forged)) + 1
-    assert at <= 3 and all("[CLIPBOARD] IN FRONT:" in record for record in records[at:]), last
+        assert attempt < 2, last
     only = vm.command("dmesg -s vfs_server", raw=True)
     assert "FORGED" not in only and "[VFS] MOUNTED" in only and "[INIT]" not in only, only
     assert "[LOADER]" in vm.command(f"dmesg -s {pids['loader']}", raw=True)
