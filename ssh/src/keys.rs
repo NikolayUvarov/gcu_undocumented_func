@@ -98,9 +98,9 @@ pub fn parse(text: &str) -> (Vec<Listed>, Vec<(usize, &'static str)>) {
 pub const DIR: &str = "ssh";
 
 /// Whether a path below the files' root (`server::normal`'s form) is the keys' directory or below it, as a FAT volume
-/// matches names: in any case, with trailing dots and spaces dropped. The SFTP subsystem refuses such a path, so a key
-/// with the files' right cannot list another key (MC-3.4).
+/// matches names: in any case (Unicode's lower case, as `vfs_server`'s `same_name`), with trailing dots and spaces
+/// dropped. The SFTP subsystem refuses such a path, so a key with the files' right cannot list another key (MC-3.4).
 pub fn under_dir(path: &str) -> bool {
     let first = path.trim_start_matches('/').split('/').next().unwrap_or("");
-    first.trim_end_matches(['.', ' ']).eq_ignore_ascii_case(DIR)
+    first.trim_end_matches(['.', ' ']).chars().flat_map(char::to_lowercase).eq(DIR.chars())
 }

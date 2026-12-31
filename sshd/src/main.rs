@@ -6,23 +6,24 @@
 // keystore's client badged for `ssh-host` (the device key signs each key exchange; it never leaves keystore, MC-11.9),
 // and a writable scope of the owner's data/. Nothing else: no other files, no keys, no devices (MC-11.4).
 // The keys: data/ssh/authorized_keys, read at each connection; each line names what its key may do (`console`,
-// `files`). SFTP reaches data/ but data/ssh/. Nothing listens until the file lists a key. One session at a time; a
-// login within 30 s, then 10 min of silence at most; 10 connections a minute from one address. The console's commands
-// are the shell's, through its client in SLOT_SHELL, which init lends only once the shell takes a remote session's lines
-// on their own rule (requests-APP.md): without it a key's console right is not used. Each login with its key's
-// fingerprint, each refusal, each console command's word, each file written or removed and each session's end is one
-// line in the system log; no session's data is (MC-10.3).
+// `files`). SFTP reaches data/ but data/ssh/. Nothing listens until the file lists a key. Up to four sessions at once,
+// three of one key, so that another key always finds one (265-NET-0114), and two connections more that have not logged
+// in yet, the next ones waiting in the listener's queue: one task serves them all in turn. A login within 30 s, then
+// 10 min of silence at most; 10 connections a minute from one address. The console's commands are the shell's, through
+// its client in SLOT_SHELL, which init lends only once the shell takes a remote session's lines on their own rule
+// (requests-APP.md): without it a key's console right is not used. Each login with its key's fingerprint, each refusal,
+// each console command's word, each file written or removed and each session's end is one line in the system log; no
+// session's data is (MC-10.3).
 extern crate alloc;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use mind::abi::{BootInfo, SLOT_NETWORK, SLOT_SHELL, SLOT_VFS};
 use mind::idl::keystore::{self, Purpose};
 use mind::idl::{shell, socket};
 use mind::ipc::Endpoint;
 use ssh::keys::{self, Listed};
-use ssh::server::{self, Attrs, Event, Files, Owner, Rights, FAILURE, NO_SUCH_FILE, PERMISSION_DENIED};
+use ssh::server::{Attrs, Event, Files, Owner, Rights, Session, FAILURE, NO_SUCH_FILE, PERMISSION_DENIED};
 
 const FLOW: Endpoint = Endpoint(SLOT_NETWORK);
 const KEYS: Endpoint = Endpoint(4);
@@ -36,17 +37,17 @@ const BACKLOG: u8 = 4;
 const LOGIN_MS: u64 = 30_000; // from the connection to a login
 const IDLE_MS: u64 = 600_000; // the longest a session waits for its client
 const PER_MINUTE: u32 = 10; // connections a minute from one address
+const SESSIONS: usize = 4; // logged in at once
+const OF_ONE_KEY: usize = 3; // of them, with one key
+const LOGINS: usize = 2; // connections taken at once that have not logged in yet
+const FAREWELL_MS: u64 = 2_000; // the longest a session that ended is kept for what it has to send
+const PAUSE_MAX: usize = 50; // ms between looks while nothing moves
 const AGAIN_MS: usize = 10_000; // between looks for the keys file, and tries to listen
 const CHUNK: usize = 4096; // the most one socket call moves
 const WRITE_MAX: u64 = 1 << 30; // bytes one session may write
 const OPEN_MAX: usize = 8; // files one session holds open
 const ANSWER_MAX: usize = 7000; // shell.wit `run`'s answer
 const LINE_MAX: usize = 240; // shell.wit `run`'s line
-
-// When the connection being served started, and whether it logged in: its deadline is LOGIN_MS from the first until
-// then, IDLE_MS from each wait after.
-static CONNECTED: AtomicU64 = AtomicU64::new(0);
-static LOGGED_IN: AtomicBool = AtomicBool::new(false);
 
 fn now() -> u64 { mind::time::uptime_ms() as u64 }
 
@@ -56,50 +57,6 @@ fn random(out: &mut [u8]) -> bool { mind::random::fill(out) }
 
 // A user name or a word as the log may show it: printable ASCII, at most 64 bytes.
 fn printable(bytes: &[u8]) -> String { bytes.iter().take(64).map(|&b| if (0x21..0x7F).contains(&b) { b as char } else { '?' }).collect() }
-
-/// The TCP connection being served.
-struct Link(u32);
-
-impl Link {
-    fn deadline(waited_from: u64) -> u64 {
-        if LOGGED_IN.load(Ordering::Relaxed) { waited_from + IDLE_MS } else { CONNECTED.load(Ordering::Relaxed) + LOGIN_MS }
-    }
-}
-
-impl ssh::Io for Link {
-    fn send(&mut self, mut data: &[u8]) -> Result<(), ssh::Error> {
-        let from = now();
-        while !data.is_empty() {
-            let taken = match socket::tcp_send(FLOW, self.0, &data[..data.len().min(CHUNK)]) { Ok(Ok(n)) => n as usize, Ok(Err(socket::Error::Again)) => 0, _ => return Err(ssh::Error::Io) };
-            data = &data[taken.min(data.len())..];
-            if taken == 0 {
-                if now() > Self::deadline(from) { return Err(ssh::Error::Io); }
-                mind::time::sleep(5);
-            }
-        }
-        Ok(())
-    }
-
-    fn receive(&mut self, buffer: &mut [u8]) -> Result<usize, ssh::Error> {
-        let (from, length) = (now(), buffer.len().min(CHUNK));
-        let mut pause = 1;
-        loop {
-            match socket::tcp_receive(FLOW, self.0, length as u32, &mut buffer[..length]) {
-                Ok(Ok(n)) if n > 0 => return Ok(n),
-                Ok(Err(socket::Error::Closed)) => return Ok(0),
-                Ok(Ok(_)) | Ok(Err(socket::Error::Again | socket::Error::Timeout)) => {
-                    if now() > Self::deadline(from) { return Err(ssh::Error::Io); }
-                    // A client that types: short waits; a quiet one, up to 50 ms between looks.
-                    mind::time::sleep(pause);
-                    pause = (pause * 2).min(50);
-                }
-                _ => return Err(ssh::Error::Io),
-            }
-        }
-    }
-}
-
-impl Drop for Link { fn drop(&mut self) { let _ = socket::close(FLOW, self.0); } }
 
 /// The device key as the host key: its public half, and keystore's signature of each exchange hash (`ssh-host`).
 struct HostKey([u8; 32]);
@@ -182,14 +139,15 @@ impl Files for Disk {
     }
 }
 
-/// One connection's side of the owner: the keys read for it, its log lines, its files.
-struct Session { keys: Vec<Listed>, peer: String, console: bool, files: Disk }
+/// One connection's side of the owner: the keys read for it, its log lines, its files, the key it logged in with, and
+/// those of the other sessions, as they stand before each step.
+struct Peer { keys: Vec<Listed>, name: String, console: bool, files: Disk, key: Option<[u8; 32]>, others: Vec<[u8; 32]> }
 
 fn named(rights: Rights) -> &'static str {
     match (rights.console, rights.files) { (true, true) => "THE CONSOLE AND THE FILES", (true, false) => "THE CONSOLE", (false, true) => "THE FILES", _ => "NOTHING" }
 }
 
-impl Owner for Session {
+impl Owner for Peer {
     fn rights(&mut self, user: &[u8], key: &[u8; 32]) -> Option<Rights> {
         if user != USER { return None; }
         let listed = self.keys.iter().find(|k| &k.key == key)?;
@@ -209,13 +167,16 @@ impl Owner for Session {
     }
     fn prompt(&self) -> &str { "mind$ " }
     fn files(&mut self) -> &mut dyn Files { &mut self.files }
-    // The hour after which the keys are exchanged again (265-NET-0112).
-    fn clock(&self) -> Option<fn() -> u64> { Some(|| mind::time::uptime_ms() as u64) }
+    fn full(&mut self, key: &[u8; 32]) -> Option<&'static str> {
+        if self.others.len() >= SESSIONS { return Some("four sessions are open"); }
+        if self.others.iter().filter(|k| *k == key).count() >= OF_ONE_KEY { return Some("three sessions of this key are open"); }
+        self.key = Some(*key);
+        None
+    }
     fn event(&mut self, event: Event<'_>) {
-        let peer = &self.peer;
+        let peer = &self.name;
         match event {
             Event::Login { user, key } => {
-                LOGGED_IN.store(true, Ordering::Relaxed);
                 let listed = self.keys.iter().find(|k| mind::sha256::digest(&ssh::login::key_blob(&k.key)) == key);
                 let rights = listed.map_or(Rights { console: false, files: false }, |k| k.rights);
                 let unused = if rights.console && !self.console { ", ITS CONSOLE RIGHT UNUSED: THE SHELL LENDS NO REMOTE CONSOLE YET" } else { "" };
@@ -276,6 +237,50 @@ fn public_key() -> [u8; 32] {
     }
 }
 
+/// A connection being served: its bytes moved between the TCP socket and its session.
+struct Live { socket: u32, session: Session, peer: Peer, since: u64, heard: u64, ended: Option<u64> }
+
+impl Drop for Live { fn drop(&mut self) { let _ = socket::close(FLOW, self.socket); } }
+
+impl Live {
+    // What came given to the session, the session taken on, and what it has to send sent, without waiting. Whether
+    // anything moved, and whether the connection is over.
+    fn turn(&mut self, host: &mut HostKey) -> (bool, bool) {
+        let mut moved = false;
+        if self.ended.is_none() {
+            let mut buffer = [0u8; CHUNK];
+            let lost = loop {
+                let room = self.session.room().min(CHUNK);
+                if room == 0 { break false; }
+                match socket::tcp_receive(FLOW, self.socket, room as u32, &mut buffer[..room]) {
+                    Ok(Ok(n)) if n > 0 => { moved = true; let _ = self.session.input(&buffer[..n.min(room)]); }
+                    Ok(Err(socket::Error::Closed)) => { self.session.input_ended(); break false; }
+                    Ok(Ok(_)) | Ok(Err(socket::Error::Again | socket::Error::Timeout)) => break false,
+                    _ => break true,
+                }
+            };
+            let t = now();
+            if moved { self.heard = t; }
+            let silent = if self.session.logged_in() { t > self.heard + IDLE_MS } else { t > self.since + LOGIN_MS };
+            if lost || silent { self.session.end(&mut self.peer, if lost { "connection lost" } else if self.session.logged_in() { "silent for 10 min" } else { "no login in 30 s" }); return (true, true); }
+            if self.session.step(host, &mut self.peer).is_err() { self.ended = Some(t); }
+        }
+        loop {
+            let out = self.session.output();
+            if out.is_empty() { return (moved, self.ended.is_some()); }
+            let n = match socket::tcp_send(FLOW, self.socket, &out[..out.len().min(CHUNK)]) {
+                Ok(Ok(n)) => n as usize,
+                Ok(Err(socket::Error::Again)) => 0,
+                _ => { self.session.end(&mut self.peer, "connection lost"); return (true, true); }
+            };
+            if n == 0 { return (moved, self.ended.is_some_and(|t| now() > t + FAREWELL_MS)); }
+            self.session.sent(n);
+            moved = true;
+            self.heard = now();
+        }
+    }
+}
+
 mind::entry!(main);
 fn main(_info: &'static BootInfo) {
     mind::about!("sshd — the SSH server: logins with the keys data/ssh/authorized_keys lists, file copy over SFTP into data/, the host key in keystore.");
@@ -301,26 +306,43 @@ fn main(_info: &'static BootInfo) {
         }
         mind::time::sleep(AGAIN_MS);
     };
-    mind::println!("[SSHD] LISTENING ON TCP {}: ONE SESSION AT A TIME, A LOGIN WITHIN {} S, THE CONSOLE {}", PORT, LOGIN_MS / 1000,
+    mind::println!("[SSHD] LISTENING ON TCP {}: UP TO {} SESSIONS AT A TIME, A LOGIN WITHIN {} S, THE CONSOLE {}", PORT, SESSIONS, LOGIN_MS / 1000,
                    if console { "THROUGH THE SHELL" } else { "NOT LENT (THE FILES ALONE)" });
     let mut rate = Rate(Vec::new());
+    let mut live: Vec<Live> = Vec::new();
+    let mut pause = 1;
     loop {
-        let accepted = match socket::tcp_accept(FLOW, listener) {
-            Ok(Ok(accepted)) => accepted,
-            Ok(Err(socket::Error::Again)) => { mind::time::sleep(50); continue; }
-            other => { mind::println!("[SSHD] ACCEPT FAILED: {:?}", other.map(|r| r.map(|a| a.socket))); mind::time::sleep(1000); continue; }
-        };
-        let peer = format!("{}:{}", dotted(accepted.address), accepted.port);
-        let link = Link(accepted.socket);
-        if !rate.allow(accepted.address) {
-            mind::println!("[SSHD] {} REFUSED: MORE THAN {} CONNECTIONS A MINUTE FROM ITS ADDRESS", peer, PER_MINUTE);
-            continue;
+        let mut moved = false;
+        // Past LOGINS that have not logged in the next ones wait in the listener's queue.
+        let accepted = if live.iter().filter(|l| !l.session.logged_in()).count() < LOGINS { socket::tcp_accept(FLOW, listener) } else { Ok(Err(socket::Error::Again)) };
+        match accepted {
+            Ok(Ok(accepted)) => {
+                moved = true;
+                let name = format!("{}:{}", dotted(accepted.address), accepted.port);
+                match (rate.allow(accepted.address), Session::new(random)) {
+                    (true, Ok(mut session)) => {
+                        // The hour after which the keys are exchanged again (265-NET-0112).
+                        session.clock(now);
+                        let peer = Peer { keys: keyring.read(), name, console, files: Disk { open: Vec::new(), next: 0, written: 0 }, key: None, others: Vec::new() };
+                        live.push(Live { socket: accepted.socket, session, peer, since: now(), heard: now(), ended: None });
+                    }
+                    (allowed, _) => {
+                        if allowed { mind::println!("[SSHD] {} REFUSED: NO SESSION MADE", name); } else { mind::println!("[SSHD] {} REFUSED: MORE THAN {} CONNECTIONS A MINUTE FROM ITS ADDRESS", name, PER_MINUTE); }
+                        let _ = socket::close(FLOW, accepted.socket);
+                    }
+                }
+            }
+            Ok(Err(socket::Error::Again)) => {}
+            other => { mind::println!("[SSHD] ACCEPT FAILED: {:?}", other.map(|r| r.map(|a| a.socket))); mind::time::sleep(1000); }
         }
-        CONNECTED.store(now(), Ordering::Relaxed);
-        LOGGED_IN.store(false, Ordering::Relaxed);
-        let mut session = Session { keys: keyring.read(), peer, console, files: Disk { open: Vec::new(), next: 0, written: 0 } };
-        if let Err(error) = server::serve(link, &mut host, &mut session, random) {
-            mind::println!("[SSHD] SESSION FROM {}: {:?}", session.peer, error);
+        let mut i = 0;
+        while i < live.len() {
+            live[i].peer.others = live.iter().enumerate().filter(|&(k, _)| k != i).filter_map(|(_, l)| l.peer.key).collect();
+            let (went, over) = live[i].turn(&mut host);
+            moved |= went;
+            if over { live.swap_remove(i); } else { i += 1; }
         }
+        // Clients that type: short waits; nobody or quiet ones, up to 50 ms between looks.
+        if moved { pause = 1; } else { mind::time::sleep(pause); pause = (pause * 2).min(PAUSE_MAX); }
     }
 }

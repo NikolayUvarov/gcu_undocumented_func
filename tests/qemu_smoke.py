@@ -30622,7 +30622,12 @@ def sshd_check(args, disk, cpu):
     unlisted key and a password are refused; the console key runs `ps` through the shell (112-APP-0136's rule) and is
     refused `update`, and the files' key gets no console. Each login, refusal and write
     is one log line, with the key's fingerprint as ssh-keygen prints it. 265-NET-0112: 8 MiB up and back whole with
-    OpenSSH's RekeyLimit=1M, the keys exchanged again on the way."""
+    OpenSSH's RekeyLimit=1M, the keys exchanged again on the way. 265-NET-0113: a directory with a Cyrillic name made
+    over SFTP; a Cyrillic line typed in a console, edited with the arrows and brought back with the up arrow, reaches
+    the shell whole (`logger` writes it into the log); and the console takes the terminal's new size. 265-NET-0115: the
+    old SCP protocol (`scp -O`) copies up and down whole and is refused `data/ssh/`. 265-NET-0114: four sessions at once,
+    three of one key; a console answers while a file is copied; a fourth session of the key and a fifth in all are
+    refused, with the reason to the client and in the log."""
     if not (shutil.which("ssh") and shutil.which("scp") and shutil.which("sftp") and shutil.which("ssh-keygen")):
         print("SKIP: sshd needs OpenSSH's client on the host (ssh, scp, sftp, ssh-keygen)", flush=True)
         return
@@ -30647,7 +30652,7 @@ def sshd_check(args, disk, cpu):
         vm = VM(args, disk.relative_to(ROOT).as_posix(), rtc="utc", extra=[*network, "-cpu", cpu])
         try:
             log = vm.service_logs("sshd", "LISTENING ON TCP 22")
-            require(log, "[SSHD] LISTENING ON TCP 22: ONE SESSION AT A TIME, A LOGIN WITHIN 30 S, THE CONSOLE THROUGH THE SHELL")
+            require(log, "[SSHD] LISTENING ON TCP 22: UP TO 4 SESSIONS AT A TIME, A LOGIN WITHIN 30 S, THE CONSOLE THROUGH THE SHELL")
             require(log, "[SSHD] data/ssh/authorized_keys: 2 KEYS LISTED")
             require(log, "[SSHD] data/ssh/authorized_keys LINE 4 LEFT OUT: no rights before the key")
             device = re.search(r"ssh-ed25519 [A-Za-z0-9+/=]+", vm.command("dmesg -s keystore", raw=True))[0]
@@ -30664,8 +30669,8 @@ def sshd_check(args, disk, cpu):
                 auth = ["-o", "PreferredAuthentications=password", "-o", "PasswordAuthentication=yes", "-o", "NumberOfPasswordPrompts=1"] if password else ["-i", str(work / key), "-o", "BatchMode=yes"]
                 return subprocess.run(["ssh", *common, *auth, "-p", str(port), "mind@127.0.0.1", *command], capture_output=True, text=True, timeout=240, stdin=subprocess.DEVNULL)
 
-            def scp(*paths):
-                return subprocess.run(["scp", *common, "-s", "-i", str(work / "files"), "-o", "BatchMode=yes", "-P", str(port), *paths], capture_output=True, text=True, timeout=300)
+            def scp(*paths, protocol="-s"):
+                return subprocess.run(["scp", *common, protocol, "-i", str(work / "files"), "-o", "BatchMode=yes", "-P", str(port), *paths], capture_output=True, text=True, timeout=300)
 
             def sftp(batch):
                 (work / "batch").write_text(batch)
@@ -30677,15 +30682,23 @@ def sshd_check(args, disk, cpu):
             back = work / "back.bin"
             out = scp("mind@127.0.0.1:upload.bin", str(back))
             assert out.returncode == 0 and hashlib.sha256(back.read_bytes()).digest() == hashlib.sha256(upload.read_bytes()).digest(), out
-            out = sftp("mkdir d\nput " + str(upload) + " d/copy.bin\nls -l d\nrename d/copy.bin d/moved.bin\nls d\nrm d/moved.bin\nrmdir d\nls\n")
-            assert out.returncode == 0 and "copy.bin" in out.stdout and "moved.bin" in out.stdout and "upload.bin" in out.stdout and "ssh" not in out.stdout.split("sftp> ls\n")[-1].split(), out
+            out = sftp("mkdir d\nput " + str(upload) + " d/copy.bin\nls -l d\nrename d/copy.bin d/moved.bin\nls d\nrm d/moved.bin\nrmdir d\nmkdir Документы\nput " + str(upload) + " Документы/Ёж.bin\nget Документы/Ёж.bin " + str(work / "hedgehog.bin") + "\nls\n")
+            assert out.returncode == 0 and (work / "hedgehog.bin").read_bytes() == upload.read_bytes() and "copy.bin" in out.stdout and "moved.bin" in out.stdout and "upload.bin" in out.stdout and "ssh" not in out.stdout.split("sftp> ls\n")[-1].split(), out
             # The keys' directory and a path above the root: refused, so the files' right never reaches another key.
             for path in ("ssh/authorized_keys", "/SSH/authorized_keys", "../../x"):
                 out = sftp(f"get {path} {work / 'taken'}\n")
                 assert out.returncode != 0 and not (work / "taken").exists(), (path, out)
             out = scp(str(upload), "mind@127.0.0.1:ssh/authorized_keys")
             assert out.returncode != 0, out
-            # The files' part made 7 connections from 10.0.2.2, QEMU's address for the host; sshd takes 10 a minute from one
+            # The old SCP protocol (265-NET-0115), which OpenSSH uses by default before 9.0.
+            back.unlink()
+            out = scp(str(upload), "mind@127.0.0.1:Документы/old.bin", protocol="-O")
+            assert out.returncode == 0, out
+            out = scp("mind@127.0.0.1:Документы/old.bin", str(back), protocol="-O")
+            assert out.returncode == 0 and hashlib.sha256(back.read_bytes()).digest() == hashlib.sha256(upload.read_bytes()).digest(), out
+            out = scp(str(upload), "mind@127.0.0.1:ssh/authorized_keys", protocol="-O")
+            assert out.returncode != 0 and "/ssh/authorized_keys: permission denied" in out.stderr, out
+            # The files' part made 10 connections from 10.0.2.2, QEMU's address for the host; sshd takes 10 a minute from one
             # address, so the next 5 wait for the minute to pass.
             time.sleep(61)
             # Refused: an unlisted key, a password, the console to the files' key.
@@ -30700,6 +30713,7 @@ def sshd_check(args, disk, cpu):
             assert out.returncode == 0 and "PID" in out.stdout and "sshd" in out.stdout, out
             out = ssh("console", "update")
             assert "PID" not in out.stdout and ("Refused" in out.stdout or out.returncode != 0), out
+            sshd_console_check(["ssh", *common, "-i", str(work / "console"), "-o", "BatchMode=yes", "-p", str(port), "mind@127.0.0.1"])
             # Keys exchanged again (265-NET-0112): 8 MiB up and back, the client asking for new keys past each MiB, each
             # exchange signed by keystore; OpenSSH's debug log counts the exchanges it finished.
             big, big_back = work / "big.bin", work / "big-back.bin"
@@ -30725,11 +30739,14 @@ def sshd_check(args, disk, cpu):
             log = vm.service_logs("sshd", "REFUSED")
             for line in (f"[SSHD] LOGIN AS mind FROM 10.0.2.2:", f"WITH {fingerprint} (files@host): THE FILES", "[SSHD] 10.0.2.2:", " WROTE data/upload.bin",
                          " REMOVED data/d/moved.bin", " WROTE data/big.bin", " REMOVED data/big.bin", "REFUSED: a key not listed", "(console@host): THE CONSOLE", "CONSOLE FROM 10.0.2.2:", ": PS",
-                         ": UPDATE", " BYTES WRITTEN"):
+                         ": UPDATE", " WROTE data/Документы/Ёж.bin", " WROTE data/Документы/old.bin", ": LOGGER", " BYTES WRITTEN"):
                 require(log, line)
             shell_log = vm.command("dmesg -s shell", raw=True)
-            require_all(shell_log, "FOR AN SSH SESSION THE SHELL RAN PS", "FOR AN SSH SESSION THE SHELL REFUSED UPDATE")
+            require_all(shell_log, "Документы", "Документы и ёж", "FOR AN SSH SESSION THE SHELL RAN PS", "FOR AN SSH SESSION THE SHELL REFUSED UPDATE")
             require(vm.command("dmesg -s keystore"), "[KEYSTORE] SIGNED SshHost FOR PID")
+            time.sleep(61)
+            sshd_sessions_check(lambda key: ["-i", str(work / key), *common, "-o", "BatchMode=yes"], port, big)
+            require_all(vm.command("dmesg -s sshd", raw=True), "REFUSED: three sessions of this key are open", "REFUSED: four sessions are open")
             assert "PANIC" not in vm.log, vm.log[-2000:]
         finally:
             vm.close()
@@ -30745,7 +30762,120 @@ def sshd_check(args, disk, cpu):
           "keystore; scp up and down whole, sftp's directory work; data/ssh/ and paths above the root refused; an unlisted key, "
           "a password and the files' key's console refused; the console key's `ps` run by the shell and `update` refused; "
           "each login with the key's fingerprint, each command, refusal and write logged; 8 MiB up and back whole with the "
-          "keys exchanged again past each MiB (265-NET-0112)", flush=True)
+          "keys exchanged again past each MiB (265-NET-0112); a directory with a Cyrillic name made; a Cyrillic line typed, "
+          "edited and brought back in a console reached the shell whole, and the terminal's new size taken (265-NET-0113); "
+          "scp -O up and down whole, data/ssh/ refused (265-NET-0115); four sessions at once, a console answering while a file was copied, a fourth of one "
+          "key and a fifth in all refused (265-NET-0114)", flush=True)
+
+
+def sshd_sessions_check(login, port, big):
+    """265-NET-0114: `login(key)` gives OpenSSH's options for a key; `big` is a file of some MiB."""
+    console = ["ssh", *login("console"), "-tt", "-p", str(port), "mind@127.0.0.1"]
+    opened, printed = [], []
+    try:
+        for _ in range(3):
+            opened.append(subprocess.Popen(console, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT))
+            printed.append(bytearray())
+            threading.Thread(target=lambda out, held: [held.extend(part) for part in iter(lambda: out.read1(4096), b"")], args=(opened[-1].stdout, printed[-1]), daemon=True).start()
+
+        def until(i, count, text, seconds=120):
+            deadline = time.monotonic() + seconds
+            while printed[i].count(text) < count:
+                assert time.monotonic() < deadline and opened[i].poll() is None, (i, count, text, bytes(printed[i][-2000:]))
+                time.sleep(0.02)
+        for i in range(3):
+            until(i, 1, b"mind$ ")
+        out = subprocess.run(["ssh", *login("console"), "-p", str(port), "mind@127.0.0.1", "ps"], capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+        assert out.returncode == 255 and "three sessions of this key are open" in out.stderr, out
+        # The fourth session copies a file; the consoles answer meanwhile, each in its turn.
+        copy = subprocess.Popen(["sftp", *login("files"), "-P", str(port), "-b", "-", "mind@127.0.0.1"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        opened.append(copy)
+        copy.stdin.write(f"put {big} big2.bin\nls\n")
+        copy.stdin.flush()
+        first = copy.stdout.readline()
+        assert "put" in first, first
+        listed = []
+        reader = threading.Thread(target=lambda: listed.extend(iter(copy.stdout.readline, "")), daemon=True)
+        reader.start()
+        answers = 0
+        while not any("big2.bin" in line and "sftp>" not in line and "Uploading" not in line for line in listed):
+            i, before = answers % 3, printed[answers % 3].count(b"mind$ ")
+            opened[i].stdin.write(b"ps\r")
+            opened[i].stdin.flush()
+            until(i, before + 1, b"mind$ ")
+            if not any("sftp> ls" in line for line in listed):
+                answers += 1
+            assert copy.poll() is None, listed
+            time.sleep(.2)
+        assert answers > 0 and all(b"PID" in p for p in printed[:min(answers, 3)]), (answers, listed)
+        out = subprocess.run(["scp", *login("files"), "-s", "-P", str(port), str(big), "mind@127.0.0.1:big3.bin"], capture_output=True, text=True, timeout=120)
+        assert out.returncode != 0 and "four sessions are open" in out.stderr, out
+        copy.stdin.write("rm big2.bin\n")
+        copy.stdin.close()
+        assert copy.wait(timeout=120) == 0, listed
+        for process in opened[:3]:
+            process.stdin.write(b"exit\r")
+            process.stdin.close()
+            assert process.wait(timeout=60) == 0
+    finally:
+        for process in opened:
+            process.kill()
+            process.wait()
+
+
+def sshd_console_check(command):
+    """265-NET-0113: OpenSSH's client in a terminal of its own (`command`, a login with the console's right)."""
+    import fcntl, pty, select, signal, struct, termios
+    terminal, its = pty.openpty()
+    size = lambda columns: fcntl.ioctl(its, termios.TIOCSWINSZ, struct.pack("HHHH", 24, columns, 0, 0))
+    size(100)
+    client = subprocess.Popen([command[0], "-tt", *command[1:]], stdin=its, stdout=its, stderr=its, env={**os.environ, "TERM": "xterm"}, start_new_session=True)
+    seen = ""
+
+    def until(text, seconds=60):
+        # What came after what was read before, up to `text`.
+        nonlocal seen
+        deadline, held = time.monotonic() + seconds, seen.encode()
+        while text not in held.decode(errors="replace"):
+            assert time.monotonic() < deadline and client.poll() is None, (text, held[-2000:].decode(errors="replace"))
+            if select.select([terminal], [], [], 0.2)[0]:
+                held += os.read(terminal, 65536)
+        said, _, seen = held.decode(errors="replace").partition(text)
+        return said
+
+    def type_in(keys):
+        os.write(terminal, keys.encode())
+    try:
+        until("mind$ ", 120)
+        # A letter left out is put in with the arrows; the line then comes back with the up arrow, and gets an end.
+        type_in("logger Докменты")
+        until("Докменты")
+        for _ in range(5):
+            type_in("\x1b[D")
+        type_in("у\r")
+        out = until("mind$ ")
+        assert "LOGGED" in out, out
+        type_in("\x1b[A")
+        until("logger Документы")
+        type_in(" и ёж\r")
+        out = until("mind$ ")
+        assert "LOGGED" in out, out
+        # In 30 columns a line of 25 after the prompt goes on to the next row after its 24th.
+        size(30)
+        client.send_signal(signal.SIGWINCH)
+        time.sleep(1)
+        type_in("a" * 24 + "b")
+        until("a" * 24 + " \rb")
+        type_in("\x03")
+        until("^C")
+        until("mind$ ")
+        type_in("exit\r")
+        assert client.wait(timeout=60) == 0
+    finally:
+        client.kill()
+        client.wait()
+        os.close(terminal)
+        os.close(its)
 
 
 def passphrase_wait_check(args, cpu):

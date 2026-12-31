@@ -70,4 +70,9 @@ fn base64_and_fingerprints_as_openssh_writes_them() {
 fn the_keys_directory_as_fat_names_it() {
     for path in ["/ssh", "/ssh/authorized_keys", "/SSH/AUTHORIZED_KEYS", "/Ssh./x", "/ssh ./x", "ssh", "/ssh. . /x"] { assert!(keys::under_dir(path), "{path}"); }
     for path in ["/", "/sshd", "/x/ssh", "/ssh2/authorized_keys", "/.ssh", "/s sh"] { assert!(!keys::under_dir(path), "{path}"); }
+    // No character past ASCII stands for a letter of `ssh` in a volume's eyes, as `same_name` folds case (265-NET-0113).
+    for c in (0x80..=char::MAX as u32).filter_map(char::from_u32) {
+        let lower: String = c.to_lowercase().collect();
+        assert!(!lower.is_ascii() || !"ssh".contains(&lower), "{c:?} is {lower:?} in lower case");
+    }
 }

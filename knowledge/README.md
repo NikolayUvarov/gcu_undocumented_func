@@ -77,6 +77,7 @@ What the project has learned: verified findings about the code, the hardware and
 | [68-errors-injected-into-a-qemu-disk.md](68-errors-injected-into-a-qemu-disk.md) | Errors injected into a QEMU disk with `blkdebug`: a rule without `iotype` is used up by reads; what OVMF writes to a FAT volume before the system, the FAT in whole pages to every copy |
 | [64-stage4-on-target-rust-compiler-and-reproducible-elf.md](64-stage4-on-target-rust-compiler-and-reproducible-elf.md) | Stage 4 on-target Rust compilation (`650-DEV-0022`): evaluation of `rustc + LLVM + lld` (1.5 GiB sysroot, `> 1 GiB` RAM), `rustc + Cranelift` and Redox/relibc against MIND Core's limits, and `mrc` (`#![no_std]`, `#![forbid(unsafe_code)]`, 609 KiB on `x86_64`, 544 KiB on `aarch64`) compiling `libmind.rs` + multi-file Rust offline on target into `W^X` static-PIE ELF64 (`MINDREQ2`, Cortex-A53 843419-clean) matching host `tools/mrc` byte-for-byte (0 B diff on `x86_64` and `aarch64`) |
 | [65-one-virtual-cpu-held-back.md](65-one-virtual-cpu-held-back.md) | How to make on purpose what an overloaded host does to a guest: one virtual CPU's thread stopped through `ptrace` while the others and the clock run on; what it showed that stopping the whole QEMU did not |
+| [66-openssh-as-a-client-of-our-server.md](66-openssh-as-a-client-of-our-server.md) | OpenSSH as a client of `sshd`: how a terminal's keys and full rows arrive, the old SCP protocol's names and errors, what several sessions at once need of a server |
 
 A new topic file takes the next number and gets a row here in the same commit.
 
