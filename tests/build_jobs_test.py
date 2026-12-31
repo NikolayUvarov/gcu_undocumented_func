@@ -73,5 +73,22 @@ class RunJobs(unittest.TestCase):
             self.assertFalse(touched())  # a program without a script of its own
 
 
+class Yield(unittest.TestCase):
+    # 000-KRN-0478: the jobs of a script that yields run at the lowest priority, whatever its own was, and so do later commands.
+    def test_a_build_and_its_jobs_are_at_the_lowest_priority(self):
+        with tempfile.TemporaryDirectory() as work:
+            line = f"crate\t{work}\tnice\n"
+            for before in ("", "nice -n 10 "):
+                result = subprocess.run(f"{before}bash -c 'source \"{ROOT}/scripts/build_jobs.sh\" && yield_to_others && run_jobs \"{work}/logs\" 2 && nice'",
+                                        shell=True, input=line, capture_output=True, text=True, timeout=60)
+                self.assertEqual(result.stdout.splitlines()[-1], "19", result.stdout + result.stderr)
+                self.assertEqual(Path(work, "logs", "crate.log").read_text(), "19\n")
+
+    def test_both_builds_yield_before_their_jobs(self):
+        for script in ("02_build.sh", "scripts/build_aarch64.sh"):
+            text = (ROOT / script).read_text()
+            self.assertLess(text.index("\nyield_to_others\n"), text.index("run_jobs "), script)
+
+
 if __name__ == "__main__":
     unittest.main()
