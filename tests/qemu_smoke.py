@@ -34415,7 +34415,8 @@ def passphrase_wait_check(args, cpu):
         try:
             require(vm.log, "THE BOOT WAITS FOR keystore'S PASSPHRASE: NO TPM SEALS THE DEVICE KEY HERE, THE PASSPHRASE DOES")
             assert "MIND> " not in ANSI.sub("", vm.log), "the passphrase is asked in place of the first prompt"
-            typed(vm, "short", "(NOT TAKEN: SHORTER THAN 8 BYTES)")
+            # Up to the prompt that follows: one left to come would be taken for the next answer (308-KRN-0472).
+            require(typed(vm, "short", BOOT_PASSPHRASE), "(NOT TAKEN: SHORTER THAN 8 BYTES)")
             out = typed(vm, wrong, BOOT_PASSPHRASE)
             require(out, "(WRONG: 1 IN A ROW)")
             # Later: the services that need the key wait for it, prepared, while the rest and the shell run.
