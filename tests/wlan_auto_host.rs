@@ -1,7 +1,7 @@
 //! The station's automatic join (550-NET-0041): its schedule of tries and its choice among remembered networks.
 #[path = "../wlan/src/auto.rs"]
 mod auto;
-use auto::{choose, Auto, FIRST_MS, LATER_MS};
+use auto::{choose, Auto, FIRST_MS, LATER_MS, LOST_SPAN_MS};
 
 #[test]
 fn tries_every_ten_seconds_for_two_minutes_then_every_minute() {
@@ -20,6 +20,27 @@ fn tries_every_ten_seconds_for_two_minutes_then_every_minute() {
     assert_eq!(&waits[..10], &[FIRST_MS; 10]);
     assert!(waits[10..].iter().all(|&w| w == LATER_MS), "{waits:?}");
     assert_eq!(a.tries, 16);
+}
+
+#[test]
+fn after_a_loss_of_a_network_joined_this_boot_every_ten_seconds_for_ten_minutes() {
+    let mut a = Auto::new();
+    a.begin(0);
+    a.ended(200_000);
+    a.joined(); // and lost later: the search begins with its first try
+    let mut now = 1_000_000;
+    for _ in 0..70 {
+        assert!(a.due(now));
+        a.begin(now);
+        let wait = a.ended(now + 2_000);
+        let since = now + 2_000 - 1_000_000;
+        assert_eq!(wait, if since < LOST_SPAN_MS { FIRST_MS } else { LATER_MS }, "{since}");
+        now += 2_000 + wait;
+    }
+    // The next loss has its ten minutes again.
+    a.joined();
+    a.begin(now);
+    assert_eq!(a.ended(now + LOST_SPAN_MS - 1), FIRST_MS);
 }
 
 #[test]

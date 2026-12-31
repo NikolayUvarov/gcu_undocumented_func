@@ -508,6 +508,15 @@ class VM:
         self.collect()
 
 
+def no_faults(vm):
+    """No program has faulted in this boot; a failure names each fault and shows what the log and `ps` say of its program."""
+    faults = vm.command("faults")
+    if pids := re.findall(r"FAULT PID=(\d+)", faults):
+        log = vm.command("dmesg", raw=True).splitlines()
+        said = [line for line in log if any(f"({pid})" in line or re.search(fr"\bPID[= ]{pid}\b", line) for pid in pids)]
+        raise AssertionError("\n".join([faults, *said[-60:], vm.command("ps")]))
+
+
 def font16():
     import sys
     sys.path.insert(0, str(ROOT / "scripts"))
@@ -4073,7 +4082,7 @@ def smp_suite(vm):
     assert {int(row[3]) for row in second.values()} == set(range(vm.cpus)), second
     assert all(int(second[p][-2]) > int(first[p][-2]) for p in second), (first, second)
     assert all(int(row[-1]) == 1 for row in second.values()), second
-    assert "FAULT PID=" not in vm.command("faults")
+    no_faults(vm)
     # Reserve (C7): with every CPU saturated by applications, init (system band) still restarts a killed service.
     rtc = vm.services()["rtc"]
     start = time.monotonic()
@@ -4968,7 +4977,7 @@ def heap_suite(vm):
         heap_used(vm)  # concurrently exercises the IRQ-safe kernel allocator
     second = task_rows(vm)
     assert all(int(second[p][-1]) > int(first[p][-1]) for p in stress_pids), (first, second)
-    assert "FAULT PID=" not in vm.command("faults")
+    no_faults(vm)
     foreground(stress_pids[0])
     vm.send("e\n")
     exited(stress_pids[0])
@@ -5505,7 +5514,7 @@ def dzen_suite(vm):
     vm.expect("EXITED. SHELL RESUMED.")
     time.sleep(.1); vm.collect(); vm.output = ""
     assert heap_used(vm) == baseline
-    assert "FAULT PID=" not in vm.command("faults")
+    no_faults(vm)
     print("PASS: dzen-clock colors; small clockwise dot; darker C orbit; the grey zero tick and 10s ticks from the hour's top-right corner; UART/PS2 C/P/D/H; clean title/hint toggle; mode switching and erasure; independent instances; fg/exit/reclaim; the text faces of dzen-clock (T switches faces) and clock", flush=True)
 
 
@@ -8356,7 +8365,7 @@ def services_suite(vm):
     # A program in front that ends after it leaves it so: the last four ended programs' output is kept (205-KRN-0414).
     require(vm.command("uptime"), "NAME=uptime FOREGROUND")
     require(vm.command(f"logs {pid}"), " tasks")
-    assert "FAULT PID=" not in vm.command("faults")
+    no_faults(vm)
     dmesg_check(vm)
     console_flow_check(vm)
     held_cpu_check(vm)
@@ -21832,7 +21841,7 @@ def listen_suite(vm, starts):
     vm.send("\x1b\n")
     vm.expect(f"PID={pid} EXITED. SHELL RESUMED.")
     listen_times(vm)
-    assert "FAULT PID=" not in vm.command("faults")
+    no_faults(vm)
     print(f"PASS: microphone capture through audio_gw (48 kHz, AC97 PCM in, one owner), playback{' on an interrupt line shared with the network card, both drivers interrupted' if shared else ''}, program arguments, run by name, "
           f"speech detection on the microphone and in a WAV file ({len(starts)} phrases at {found} ms), "
           "voice commands recognized by hear, say's text on its screen (Cyrillic, whole), voice control in the shell (a tool started, the time spoken, a service stopped "
@@ -26282,15 +26291,33 @@ def wifi_join_check(vm):
     print("PASS: a failed --remember left the earlier key usable on automatic join after restart", flush=True)
     # The restarted station is a new card: its lease comes before the echo (000-NET-0053: gate 68 pinged at once, NoNetwork).
     leased_and_pinged()
-    # The network lost: the access point sends a deauthentication and is away for 25 s. The station's own rejoin finds no
-    # answer; the automatic join tries until it hears the network again, each try one line.
+    # 550-NET-0101: a client's join that gets no answer puts its access point last for the automatic tries, as a try of
+    # theirs does. The access point goes away as the station leaves it, so the join finds it in the last scan alone.
+    vm.command("ping 10.0.4.96", timeout=30)
+    run("wifi leave", 30, "[WIFI] LEFT")
+    require(vm.service_logs("wlansim", "GOES AWAY FOR 20 S"), "[WLANSIM] THE ACCESS POINT GOES AWAY FOR 20 S: THE STATION LEFT")
+    run("wifi join MIND-TEST", 60, "the access point does not answer")
+    require(wlan_until("TRIED LAST", 30), "[WLAN] AUTO-JOIN: THE ACCESS POINT 02:00:00:57:4C:A0 ON CHANNEL 6 TRIED LAST FOR 10 MIN (A CLIENT'S JOIN GOT NO ANSWER)")
+    time.sleep(20)  # it says it is back only once the station asks something of it
+    run("wifi join MIND-TEST", 90, "[WIFI] JOINED MIND-TEST 02:00:00:57:4C:A0 CHANNEL 6")
+    leased_and_pinged()
+    print("PASS: a client's join of an access point that went away got no answer, and the access point goes last in the tries "
+          "after it (550-NET-0101); back again, the same join joined it", flush=True)
+    # The network lost: the access point sends a deauthentication and is away for 150 s. The station's own rejoin finds no
+    # answer; the automatic join tries until it hears the network again, each try one line. The network was joined this
+    # boot, so every wait is 10 s, past the first two minutes too (550-NET-0126).
     vm.command("ping 10.0.4.98", timeout=30)
-    require(vm.service_logs("wlansim", "GOES AWAY"), "[WLANSIM] THE ACCESS POINT GOES AWAY FOR 25 S")
-    lost = wlan_until("[WLAN] AUTO-JOIN MIND-TEST: JOINED", 150)
+    require(vm.service_logs("wlansim", "GOES AWAY"), "[WLANSIM] THE ACCESS POINT GOES AWAY FOR 150 S")
+    lost = wlan_until("[WLAN] AUTO-JOIN MIND-TEST: JOINED", 400)
     require(lost, "[WLAN] Joining: LOST")
-    failed = re.findall(r"\[WLAN\] AUTO-JOIN[^\n]*\(TRY (\d+)\), AGAIN IN 10 S", lost)
+    failed = re.findall(r"\[WLAN\] AUTO-JOIN[^\n]*\(TRY (\d+)\), AGAIN IN (\d+) S", lost)
     rejoined = re.search(r"\[WLAN\] AUTO-JOIN MIND-TEST: JOINED \(TRY (\d+)\)", lost)
-    assert failed and [int(n) for n in failed] == list(range(1, len(failed) + 1)) and int(rejoined[1]) == len(failed) + 1, lost[-3000:]
+    assert failed and [int(n) for n, _ in failed] == list(range(1, len(failed) + 1)) and int(rejoined[1]) == len(failed) + 1, lost[-3000:]
+    assert {wait for _, wait in failed} == {"10"}, failed
+    moment = lambda service, line: float(re.findall(r"\[ *([\d.]+)\][^\n]*" + re.escape(line), vm.command(f"dmesg -s {service}", raw=True).replace("\r", ""))[-1])
+    back = moment("wlansim", "[WLANSIM] THE ACCESS POINT GOES AWAY FOR 150 S") + 150
+    print(f"PASS: the access point away for 150 s (550-NET-0126): {len(failed)} tries, each 10 s after the one before ended, the last "
+          f"ones past two minutes; joined {moment('wlan', f'AUTO-JOIN MIND-TEST: JOINED (TRY {rejoined[1]})') - back:.1f} s after it was back", flush=True)
     run("wifi status", 30, "[WIFI] STATUS JOINED MIND-TEST")
     run("wifi leave", 30, "[WIFI] LEFT")
     # After wifi leave the station joins nothing by itself: past two tries' waits it is still off.
@@ -26942,9 +26969,9 @@ def net_suite(args, disk):
     rdrand = ["-cpu", "qemu64,+rdrand"] if args.arch == "x86_64" and args.wlansim_elf else []
     if args.wlansim_elf:
         # wifi_join_check pings the station's gateway: a rule beside the policy the download checks left (550-NET-0018);
-        # the shell's ping of 10.0.4.98 sends the access point away (550-NET-0041).
+        # the shell's ping of 10.0.4.98 sends the access point away (550-NET-0041), of 10.0.4.96 once the station leaves.
         with open(disk / "netpolicy.txt", "a") as policy:
-            policy.write("wifiping 10.0.4.1 icmp\nconsole 10.0.4.98 icmp\n")
+            policy.write("wifiping 10.0.4.1 icmp\nconsole 10.0.4.98 icmp\nconsole 10.0.4.96 icmp\n")
     vm = VM(args, disk.relative_to(ROOT).as_posix(), extra=["-nic", "user,model=e1000"] if args.arch == "aarch64" else rdrand)
     try:
         assert "virtio_net" not in vm.services()
@@ -27111,7 +27138,7 @@ def silent_resolver_check(args, disk):
             require_all(said, "[NETPOLICY] timed: two.mind.test NOT RESOLVED (Timeout)", "[NETPOLICY] timed: two.mind.test IS 10.0.2.2", " RULES ADDED, ")
             require(vm.command(f"nslookup lost.mind.test 10.0.2.2:{dns_port}"), "NAME lost.mind.test ADDRESS 10.0.2.2")
             assert max(n for query, n in copies.items() if b"\x04lost" in query) == 2, copies
-            assert "FAULT PID=" not in vm.command("faults")
+            no_faults(vm)
         finally:
             vm.close()
     finally:
@@ -27794,7 +27821,7 @@ def late_attach_check(args):
             # The services' lines are read with `logs`, not on the serial line.
             driver = vm.command(f"logs {first}", raw=True)
             assert driver.count("[VIRTIO_NET] FRAME RING ATTACHED") == 1, driver
-            assert "FAULT PID=" not in vm.command("faults")
+            no_faults(vm)
             log += vm.command(f"logs {vm.services()['netstack']}", raw=True)
             assert "DRIVER WITHOUT OUR RING" not in log, log
         finally:
@@ -28029,7 +28056,7 @@ def slow_radio_check(args):
                               r"SINCE IT BEGAN (\d+) FRAMES TAKEN, \d+ REFUSED, \d+ UNANSWERED, \d+ WITH THE LINK DOWN", lost)
             assert ended and 15 <= int(ended[1]) <= 60 and int(ended[2]) > 0, lost
             require(vm.command(f"logs {vm.services()['wlansim']}", raw=True), "[WLANSIM] DHCP RENEWAL NOT ANSWERED")
-            assert "FAULT PID=" not in vm.command("faults")
+            no_faults(vm)
         finally:
             vm.close()
             web.shutdown()
@@ -30475,7 +30502,7 @@ def nts_check(args, disk, cpu, certificates):
             shown = re.search(r"DATE: (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)", vm.command("date"))[1]
             gap = abs(datetime.datetime.strptime(shown, "%Y-%m-%d %H:%M:%S").replace(tzinfo=datetime.timezone.utc).timestamp() - (time.time() + 0.1))
             assert gap < 3, (shown, gap)
-            assert "FAULT PID=" not in vm.command("faults")
+            no_faults(vm)
         finally:
             vm.close()
             (Path(tempfile.gettempdir()) / f"mind-core-nts-{args.cpus}cpu.log").write_text(vm.log)
@@ -30644,7 +30671,7 @@ def socket_and_tls_reserve_check(args, disk, cpu, certificates):
                 while not list(eff_server.beats) and time.monotonic() < deadline:
                     time.sleep(1)
                 assert list(eff_server.beats), vm.command("dmesg -s effector", raw=True)[-2500:]
-                assert "FAULT PID=" not in vm.command("faults")
+                no_faults(vm)
             finally:
                 vm.close()
     finally:
