@@ -101,7 +101,7 @@ const HOLDS: [&str; BOOT_IMAGES] = [
     "its endpoint, which badges its clients; the block store's client that may get, put and publish", "nothing but its endpoint (a test radio)",
     "the radio's client; keystore's client for the station's keys", "clients of the network card drivers and of the Wi-Fi station",
     "network stack clients: minting source and policy control; a VFS client", "the flow of program timed; the RTC's setting client; a VFS client of system/timed", "nothing but its endpoint", "the key service's signer client; RTC and VFS clients", "the key service's client for SSH logins; no network of its own", "its own program client",
-    "observe privilege", "read-only scopes of data/models/ and models:; its quota and workers by its line of data/memory.conf, read at each start",
+    "observe privilege", "read-only scopes of data/models/ and models:; its quota and workers by its line of data/memory.conf, read at each start; with npu-job, the one client of a733_npu",
     "TLS and VFS clients; a network grant; a lifecycle client that may restart the machine; the firmware's variables; a loader client for helpers only",
     "the log to read, sysinfo, the screen to capture and the volumes to read; its private directory; a lifecycle client limited to the owner's policy; a scope of its delivery root to write; only in a mode",
     "RTC; a network grant; TLS without the device certificate; the parser; the gateway; its private directory and data/effector/ to read; only in a mode",
@@ -125,14 +125,15 @@ const HOLDS: [&str; BOOT_IMAGES] = [
     "the POCO C40's ssi1 page and GPIO block page (U-Boot opened ssi1's clocks and pins); data/firmware/novatek/ read-only; input; polled",
     "the flow of program unred (its lines and a proxy-only line's loopback listening grant); a TLS client with the right to the device certificate when tls runs; a read-only scope of data/unred/",
     "the flow of program msgd (its listening grant); a TLS client with the right to the device certificate; the parser; a read-only scope of data/msgd/; its private directory in SLOT_OWN",
-    "with npu-job only: the A733 NPU's page after init powered, reset and clocked it; its line, SPI 65; a 64 KiB pool below 4 GiB; its own endpoint for npu.wit",
+    "with npu-job only: the A733 NPU's page after init powered, reset and clocked it; its line, SPI 65; a 1076 KiB pool below 4 GiB, its page tables in it; its own endpoint for npu.wit",
     "its wlanfm 1.1 endpoint, for wlan; the A733's SDC1 registers (its radio, after init read its rails and set its clock, pins and WLAN_REG_ON); a read-only scope of data/firmware/aic8800d80; a client of sunxi_i2c#1 for the AXP8191's three rail registers, read only; polled",
     "screen; process control; input; the serial line"];
 const CLIENT: u8 = CAP_WRITE | CAP_GRANT;
 // Whether the A733's R_PPU gate was off before init powered the NPU, to put it back so at the stop (178-KRN-0341).
 static NPU_R_PPU_OFF: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
-// a733_npu's pool: commands, descriptor, coefficients, input and output regions, a guard (178-DRV-0154).
-const A733_NPU_POOL_BYTES: usize = 0x10000;
+// a733_npu's pool: 1 MiB for a job's commands, descriptors, coefficients, input and outputs (178-DRV-0172); then 52 KiB
+// for the NPU's page tables, which give the core that job's pages alone (178-DRV-0154).
+const A733_NPU_POOL_BYTES: usize = 0x10d000;
 // DMA buffer sizes of the drivers; the regions are minted once and survive driver restarts.
 const SERVICE_QUOTA: u16 = 256; // tasks and endpoints init keeps for the services and their restarts (issue 171)
 const AHCI_DMA_BYTES: usize = 128 * 1024; // commands, FIS and a 64 KiB data buffer
@@ -1113,6 +1114,9 @@ impl Init {
         mind::println!("[INIT] A733 SDC1: MSI-LITE1 OPEN, 24 MHZ OSCILLATOR, PG0..PG5 SDC1, PM1 PULSED");
         Ok(())
     }
+
+    // The A733's NPU where it runs jobs: with link.conf's `npu-job` alone (178-KRN-0341, 178-KRN-0470).
+    fn npu_for_jobs(&self) -> Option<a733_npu::Binding> { self.nodes.a733_npu.filter(|_| self.link_word("npu-job")) }
 
     // The A733's NPU with link.conf's `npu-identity` (178-KRN-0341): powered, its resets released and clocked by the kernel's
     // masked writes from a733_npu's list, its identity read through its page held for that moment, then stopped again, as
@@ -2280,8 +2284,14 @@ impl Init {
             "parse" => { grants.add(SLOT_SERVICE, self.server(&mut minted, "parse")?, ALL); }
             // The model service (262-KRN-0178, docs/nn/runtime.md): its endpoint and the log; read-only scopes of the models
             // (`scopes_of`); its quota and workers by data/memory.conf at each start (`nnd_memory`). No network, device or
-            // lifecycle client.
-            "nnd" => { grants.add(SLOT_SERVICE, self.server(&mut minted, "nnd")?, ALL); }
+            // lifecycle client; with `npu-job`, the one client of a733_npu (178-KRN-0470).
+            "nnd" => {
+                grants.add(SLOT_SERVICE, self.server(&mut minted, "nnd")?, ALL);
+                if self.npu_for_jobs().is_some() {
+                    grants.add(mind::nodes::SLOT_NPU, self.badged(&mut minted, "a733_npu", mind::nodes::BADGE_NPU)?, CLIENT);
+                    mind::println!("[INIT] nnd: THE ONE CLIENT OF a733_npu (npu-job)");
+                }
+            }
             // The system clipboard (000-KRN-0235): its endpoint and nothing else; the shell gets the one client of it.
             // With the right to badge: it mints the BADGE_PROGRAM client a window manager asks for each program
             // (clipboard.wit 1.1 `program-client`, 000-APP-0032), as no copy on the wire carries that right (000-KRN-0073).
@@ -2451,11 +2461,11 @@ impl Init {
                 self.lend(&mut grants, SLOT_PARSE, "parse")?;
             }
             // The A733's NPU (178-KRN-0341 part B, for 178-DRV-0154's service), only with link.conf's `npu-job`: init powers,
-            // resets and clocks it by a733_npu's checked list, then lends its page, its line (SPI 65, 205-KRN-0398) and a 64 KiB
+            // resets and clocks it by a733_npu's checked list, then lends its page, its line (SPI 65, 205-KRN-0398) and a 116 KiB
             // pool below 4 GiB (uncached: the tree has no dma-coherent), and keeps its endpoint for idl/npu.wit. A grant that
-            // fails stops the NPU again. Its MMU stays off, so a733_npu is in the TCB for memory (the A733 profile).
+            // fails stops the NPU again. a733_npu writes the NPU's page tables and holds its registers, so it is in the TCB for memory.
             "a733_npu" => {
-                let b = self.nodes.a733_npu.filter(|_| self.link_word("npu-job")).ok_or(Error::NotFound)?;
+                let b = self.npu_for_jobs().ok_or(Error::NotFound)?;
                 if self.npu_power(true).is_err() { return Err(Error::NotFound); }
                 let page = match minted.mint(PLATFORM_MMIO, b.npu, 0) { Ok(p) => p, Err(e) => { let _ = self.npu_power(false); return Err(e); } };
                 grants.add(SLOT_DEV0, page, 0);
@@ -2468,7 +2478,7 @@ impl Init {
                 grants.copy(SLOT_MEM, pool, 0);
                 let server = match self.server(&mut minted, name) { Ok(s) => s, Err(e) => { let _ = self.npu_power(false); return Err(e); } };
                 grants.add(SLOT_SERVICE, server, ALL);
-                let _ = core::fmt::Write::write_str(&mut args, "vip9000nanodi pid=0x1000003b");
+                let _ = core::fmt::Write::write_fmt(&mut args, format_args!("vip9000nanodi pid=0x1000003b client={}", mind::nodes::BADGE_NPU));
             }
             // The SSH server (112-NET-0072): the flow the policy gives program `sshd`, whose listening grant names its port;
             // keystore's client for `ssh-host` alone (the device key signs each key exchange and stays in keystore); a writable
