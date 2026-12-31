@@ -21,6 +21,9 @@ Of an interlaced PNG or GIF ([000-APP-0387](../issues-done/000-APP-0387-gif-and-
 - `mind::png` and `mind::gif` tell how much of an interlaced picture was read, before its rows come.
 - The next file is read, opened and given its filter by a thread of the program, while the sound is made.
 - What `play` keeps for itself is written a call at a time, while enough sound is queued.
+- `play_check`'s own files follow what the emulated machine can do. Its demands stay as they were: no underrun, no silence inside a file or between two.
+  - 3.5 s of the FLAC's tones come before the file of 1.4 MB. That disk gives 1.4 to 2.1 MB/s, which is about that file's own rate, and 1.5 s were not enough on a busy machine.
+  - The large cover is looked at in a file of 9 s. The files go on while a cover is read, so in one of 1.5 s it was sometimes gone before the picture was taken.
 
 ## Acceptance criteria
 
