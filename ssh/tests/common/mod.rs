@@ -80,3 +80,28 @@ impl Driven {
         Ok(())
     }
 }
+
+/// The server's side of one connection (265-NET-0114) over `io`, whose reads wait: what the session queued sent, then
+/// the client's bytes given, until it ends.
+#[cfg(feature = "server")]
+pub fn serve(mut io: impl ssh::Io, host: &mut dyn Keys, owner: &mut dyn ssh::server::Owner, random: fn(&mut [u8]) -> bool, limit: Option<u64>) -> Result<(), Error> {
+    let mut session = ssh::server::Session::new(random)?;
+    if let Some(limit) = limit { session.rekey_limit(limit); }
+    let mut buffer = vec![0u8; 16 * 1024];
+    loop {
+        let stepped = session.step(host, owner);
+        let out = session.output().to_vec();
+        if !out.is_empty() && io.send(&out).is_err() { session.end(owner, "connection lost"); return Err(Error::Io); }
+        session.sent(out.len());
+        stepped?;
+        // More may be due once what was queued has gone.
+        if !out.is_empty() { continue; }
+        let room = session.room().min(buffer.len());
+        assert!(room > 0, "the session's input is full after a step that queued nothing");
+        match io.receive(&mut buffer[..room]) {
+            Ok(0) => session.input_ended(),
+            Ok(n) => session.input(&buffer[..n])?,
+            Err(e) => { session.end(owner, "connection lost"); return Err(e); }
+        }
+    }
+}
