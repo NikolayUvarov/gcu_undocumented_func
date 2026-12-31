@@ -2,6 +2,8 @@
 // open it beside the streams held, and how many test patterns the boot disk asks for. No system calls:
 // tests/video_gw_host.rs.
 
+use alloc::vec::Vec;
+
 /// What a stream reads: test pattern `n` (from 0), or the USB camera of that streaming interface handle.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Key { Pattern(u8), Camera(u32) }
@@ -29,6 +31,30 @@ pub fn admit(held: &[(u64, Key)], sender: u64, key: Option<Key>) -> Result<Optio
     if held.iter().any(|&(owner, k)| owner != sender && k == key) { return Err(Refused::Busy); }
     Ok(held.iter().position(|&(owner, _)| owner == sender))
 }
+
+/// How many programs may follow one stream besides its owner (video.wit 1.3).
+pub const FOLLOWERS: usize = 3;
+
+/// Why a stream is not followed: no such camera, nobody streams it, the caller's own, or FOLLOWERS follow it already.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unfollowed { NotFound, NotOpen, Own, Full }
+
+/// Whether `sender` may follow `key`'s stream among those `held` (each its key and its readers, the owner first).
+pub fn follow(held: &[(Key, Vec<u64>)], sender: u64, key: Option<Key>) -> Result<(), Unfollowed> {
+    let key = key.ok_or(Unfollowed::NotFound)?;
+    let (_, readers) = held.iter().find(|(k, _)| *k == key).ok_or(Unfollowed::NotOpen)?;
+    if readers.first() == Some(&sender) { return Err(Unfollowed::Own); }
+    if readers.iter().skip(1).filter(|&&pid| pid != sender).count() >= FOLLOWERS { return Err(Unfollowed::Full); }
+    Ok(())
+}
+
+/// Whether a reader that saw frame `seen` last (0: none) is given the frame `made` last (None: none yet) at once: one it
+/// has not seen, whole in the stream's pixels (`torn`: a frame dropped since left its rows there).
+pub fn at_once(made: Option<u32>, seen: u32, torn: bool) -> bool { !torn && made.is_some_and(|n| n > seen) }
+
+/// The number of the frame made for a read that was promised `due`: past the last one made, which another reader's
+/// read may have taken meanwhile.
+pub fn number(due: u32, made: u32) -> u32 { due.max(made.saturating_add(1)) }
 
 /// The test patterns `video/synthetic` asks for, from its first byte: none without the file, two when it is `2`, else one.
 pub fn patterns(first: Option<Option<u8>>) -> usize {
