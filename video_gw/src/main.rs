@@ -61,7 +61,7 @@ struct Live {
     packets: u64, bytes: u64, damaged: u64, header: [u8; 12], header_len: usize, bits: (u8, u8), given: u32, good_ns: u64, opened_ns: u64,
     // Its camera went (or usb_host restarted): no more packets are asked for, and its reader gets not-found.
     gone: bool,
-    // A bulk camera's endpoint kept polled by usb_host (usb.wit 1.6), its transfers taken without waiting; else read
+    // A bulk camera's endpoint kept polled by usb_host (usb.wit 1.6, on EHCI 1.7), its transfers taken without waiting; else read
     // by waiting transfers (EHCI). Its pumps, and the longest time between two, for the log (158-DRV-0082).
     streamed: bool, pumps: u64, pumped_ns: u64, longest_gap_ns: u64,
     // Where the gateway's loop spent its longest turns while the stream was open, by phase (Phase), and the most bytes
