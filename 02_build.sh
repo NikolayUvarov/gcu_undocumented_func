@@ -221,6 +221,7 @@ USER_CRATES=(
 
 # The kernel, every service and program, and the UEFI bootloader build in parallel, a log each (000-KRN-0020).
 source "$BUILD_SCRIPT_DIR/scripts/build_jobs.sh"
+yield_to_others
 JOBS=$(build_jobs)
 JOB_LOGS="$LOG_DIR/build"
 STEP="installing the pinned toolchain (rust-toolchain.toml)"

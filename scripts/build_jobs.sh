@@ -43,6 +43,11 @@ relink_if_changed() {
     find src -name '*.rs' -exec touch {} + && mkdir -p target && cat "${scripts[@]}" > "$kept"
 }
 
+# yield_to_others: this script and what it starts at the lowest priority (000-KRN-0478). A build starts a compiler for each
+# processor and each of those its threads; a test beside it, with a guest whose time is its own, got too little of the
+# machine and ran out of time. On an idle machine the build is as fast as before.
+yield_to_others() { renice -n 19 -p $$ > /dev/null 2>&1 || true; }
+
 # The number of jobs at once: $MIND_BUILD_JOBS, or one per processor.
 build_jobs() { echo "${MIND_BUILD_JOBS:-$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)}"; }
 
