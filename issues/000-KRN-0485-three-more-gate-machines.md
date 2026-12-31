@@ -54,7 +54,25 @@ Read on them through Effector on 2026-12-31. The user is `gater`, without root.
 
 So `scripts/fetch_aavmf.sh` gives the suites Ubuntu 24.04's firmware where the system's is 2025 or newer: fetched once, checked by SHA-256, without root. It is also the firmware of CI. The suites take its directory from `MIND_AAVMF`.
 
-**`un-i9`, x86:** four groups of eight failed at timed waits while the second lane built beside them (a load of 42 on 16 threads). The gate never does that (000-KRN-0397). `dev-ubuntu26`, with the same system, passed three of those kinds of groups alone. To be run again.
+**`un-i9`, x86:** four groups of eight failed at timed waits while the second lane built beside them (a load of 42 on 16 threads). The gate never does that (000-KRN-0397). `dev-ubuntu26`, with the same system, passed three of those kinds of groups alone. Run again alone, they passed (below).
+
+**`un-i9` before its BIOS update** (the maintainer's plan, 2026-12-31): Gigabyte B360M D3H-CF, BIOS F15 of 2021-11-05, microcode 0xf8, Linux 7.0.0-56, the clock source `tsc`, the governor `powersave`. 9f02a02697 alone, passed: the network, TLS and Effector 3128 s, the files 4099 s, keys, shell and tools 1701 s, the window manager 1430 s; build (aarch64) 1327 s, aarch64's programs 1044 s, boot 220 s, USB image 316 s, NVMe 210 s. "x86: services, storage, audio" failed in its last but one suite, `link`, for the check's own fault: `effector485`'s `log` gives the first 64 KiB of a log that was longer by then (LNK is told).
+
+- [ ] After the update: nothing runs there before the maintainer's word. Then `gater_diag.sh` as `gater` with 20 minutes of load, the board's fifth sensor beside the 109 C of before, and one group whose time is above. A BIOS update puts the settings back to the maker's, so the limits of power and the fans are looked at anew.
+
+**`un-MS-7808`,** 2026-12-31: its hour of load passed (62 C at most, the file written and read back 59 times, no slowing down), as `gater`; root's look is still to come. 6add330e08 (a trial tree), alone: boot, display, shell, memory and clock 1972 s, the window manager 1694 s, NVMe 315 s, the USB image 434 s passed. "x86: services, storage, audio" failed in `rec`: the sound broke up into pieces of 0.1 to 0.5 s, as on PCU, so the group is kept off it.
+
+**How fast each is,** beside acc-1, acc-2 and x32-128 in the runs of 2026-12-29 to 31, the median over the groups, and a clean build of the x86 image with its test programs:
+
+| Machine | A group | The x86 build |
+|---|---|---|
+| `un-i9` | 1.03 times | about 20 min |
+| `un-MS-7808` | 1.4 | 52 min |
+| `dev-ubuntu26` | 1.55 | about 50 min |
+| `un-i7-930` | 1.6 | 60 min |
+| acc-1, acc-2 | 1 | 28 and 33 min |
+
+**What they would give,** in simulation by `land.py`'s estimates (it says nothing of runs again): 226 min on the four lanes of today, 189 with `un-i9`, 188 with `dev-ubuntu26` and `un-MS-7808`, 162 with all three. `un-i7-930` adds nothing to these.
 
 ## Related
 

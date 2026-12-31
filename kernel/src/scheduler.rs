@@ -548,6 +548,9 @@ impl Scheduler {
     // sleep ended 30-60 ms late in QEMU (000-KRN-0231). Its place, which spawn balances and `ps` shows, stays `home`. One
     // preempted while ready on its own CPU stays and shares it as before; one preempted on the CPU it borrowed, by a task
     // placed there, may move again. A worker (262-KRN-0163) and a task that runs or is held stay.
+    // A system-band task moves so too while the one before it goes on running: usb_host, woken in time, waited behind
+    // video_gw's slice of 10 ms beside idle CPUs, and a camera lost half its pictures (000-KRN-0484, DRV's measurement). One
+    // before it that waits now, as after a call, leaves the CPU at once, so nothing moves then.
     // While its CPU zeroes a large block or revokes in steps, which no task switch interrupts, a ready task of either band
     // runs on an idle CPU as well, even one preempted there: behind 1 GiB blocks zeroed on CPU 0, vfs_server waited
     // there more than 8 s beside another gate lane (round 220, 262-KRN-0348).
@@ -555,10 +558,10 @@ impl Scheduler {
         for from in 0..count {
             let (running, block) = (self.current[from], ZEROING[from].load(Ordering::Relaxed) != 0);
             if !ready.has(from) || !block && (running == 0 || self.tasks[self.leader(running)].as_ref().is_none_or(|t| t.band != BAND_SYSTEM as u8)) { continue; }
-            let mut i = 0;
+            let (system, mut i) = (block || self.tasks[running].as_ref().is_some_and(|t| !t.thread_exited && t.state == State::Ready), 0);
             while i < self.on_cpu[from].len() {
                 let slot = self.on_cpu[from][i];
-                if slot == 0 || slot == running || !(self.ready(slot, from, BAND_APPLICATION as u8) || block && self.ready(slot, from, BAND_SYSTEM as u8)) || self.tasks[slot].as_ref().is_some_and(|t| (t.ran_out && t.cpu == t.home && !block) || t.worker_of.is_some()) { i += 1; continue; }
+                if slot == 0 || slot == running || !(self.ready(slot, from, BAND_APPLICATION as u8) || system && self.ready(slot, from, BAND_SYSTEM as u8)) || self.tasks[slot].as_ref().is_some_and(|t| (t.ran_out && t.cpu == t.home && !block) || t.worker_of.is_some()) { i += 1; continue; }
                 let free = |j: usize| j != from && self.current[j] == 0 && !self.woken[j] && !ready.has(j) && cpu::ONLINE[j].load(Ordering::Acquire);
                 let Some(to) = (0..count).find(|&j| free(j)) else { return };
                 if !self.relist(slot, from, to) { return; }
@@ -713,15 +716,17 @@ impl Scheduler {
     }
     fn push_notice(&mut self, value: usize) { if self.notice_count < self.notices.len() { self.notices[self.notice_count] = value; self.notice_count += 1; } }
     // Input event: the focus owner gets the `owner` byte, any other focused task the `app` byte; an attention key
-    // (Ctrl+Z) takes the focus back to the owner.
-    fn route_key(&mut self, app: usize, owner: usize, attention: bool) {
+    // (Ctrl+Z) takes the focus back to the owner. The room left in the queue it went to (000-KRN-0489).
+    fn route_key(&mut self, app: usize, owner: usize, attention: bool) -> usize {
         let target = self.foreground;
         if attention {
             if target != self.focus_owner && self.live(target) && self.live(self.focus_owner) {
                 let pid = self.tasks[target].as_ref().unwrap().pid; self.focus(self.focus_owner); self.push_notice(pid as usize);
             }
-            return;
+            return INPUT_ROOM_ALL;
         }
+        // Asked alone: nothing is queued, and a program that sleeps sleeps on.
+        if app == 0 && owner == 0 { return if self.live(target) { self.tasks[target].as_ref().unwrap().input.room() } else { INPUT_ROOM_ALL }; }
         let (key, pressed) = (event_key(owner), event_pressed(owner));
         // A listened key goes to its listener; its release follows the press even if the modifiers changed meanwhile.
         let taken = self.listeners.iter().position(|l| l.is_some_and(|l| l.key == key && if pressed { event_mods(owner) & LISTEN_MODS == l.mods } else { l.down }));
@@ -730,15 +735,17 @@ impl Scheduler {
             if self.tasks[listener.slot].as_ref().is_some_and(|t| t.pid == listener.pid) && self.live(listener.slot) {
                 let task = self.tasks[listener.slot].as_mut().unwrap(); task.input.push(owner);
                 if matches!(task.state, State::Sleeping(_)) { task.state = State::Ready; self.readied.mark(task.cpu); }
+                return task.input.room();
             }
-            return;
+            return INPUT_ROOM_ALL;
         }
-        if !self.live(target) { return; }
+        if !self.live(target) { return INPUT_ROOM_ALL; }
         let event = if target == self.focus_owner { owner } else { app };
         let task = self.tasks[target].as_mut().unwrap();
-        if event_key(event) == KEY_POINTER && !task.pointer { return; } // only tasks that asked for the pointer (INPUT_POINTER)
+        if event_key(event) == KEY_POINTER && !task.pointer { return INPUT_ROOM_ALL; } // only tasks that asked for the pointer (INPUT_POINTER)
         task.input.push(event);
         if matches!(task.state, State::Sleeping(_)) { task.state = State::Ready; self.readied.mark(task.cpu); }
+        task.input.room()
     }
 
     fn mailbox(&self, slot: usize) -> *mut SyscallMailbox {
@@ -2559,15 +2566,17 @@ impl Scheduler {
                 (None, _) => Err(ERR_INVALID),
                 _ => Err(ERR_NO_SLOT),
             },
-            SYSCALL_MEM_MAP => if request.arg2 & !MEM_MAP_PRIVATE != 0 { Err(ERR_INVALID) } else {
+            SYSCALL_MEM_MAP => if request.arg2 > MEM_MAP_CACHED { Err(ERR_INVALID) } else {
                 // The mapping remembers the capability's node: revoking that capability unmaps it.
-                let private = request.arg2 & MEM_MAP_PRIVATE != 0;
+                let (private, cached) = (request.arg2 == MEM_MAP_PRIVATE, request.arg2 == MEM_MAP_CACHED);
                 let (cap, node) = (self.cap(leader, request.arg1), self.index(leader, request.arg1).map_or(0, |i| task.nodes[i].id));
                 let through = self.index(leader, request.arg1).map(|i| (task.nodes[i], At::Slot { task: leader, pid: task.pid, index: i }));
                 // The boot framebuffer, or a part of it, is mapped write-combining (000-KRN-0081).
                 let (fb, fb_bytes) = (self.boot.fb_ptr as usize, frame_bytes(&self.boot));
                 let screen = |physical: usize, size: usize| fb != 0 && physical >= fb && physical.saturating_add(size) <= fb + fb_bytes;
                 let (physical, size, writable, caching) = match cap {
+                    Some(Capability::Dma(physical, size)) if cached => (physical, size, true, paging::Caching::Maintained),
+                    Some(_) if cached => return { core::ptr::write_volatile(core::ptr::addr_of_mut!((*ptr).result), ERR_INVALID); sp },
                     Some(Capability::Memory(physical, size, rights)) if rights & CAP_READ != 0 =>
                         (physical, size, rights & CAP_WRITE != 0, if screen(physical, size) { paging::Caching::WriteCombining } else { paging::Caching::Memory }),
                     Some(Capability::Dma(physical, size)) if !private => (physical, size, true, if platform::dma_coherent() { paging::Caching::Memory } else { paging::Caching::Uncached }),
@@ -2590,6 +2599,14 @@ impl Scheduler {
                     if let (Ok(_), Some((source, at))) = (mapped, through) { self.mapped(source, at, leader, task.pid); }
                     mapped
                 }
+            },
+            SYSCALL_DMA_SYNC => match (request.msg[0], task.heap.maintained(request.arg1, request.arg2)) {
+                // Through the kernel's own mapping, so nothing rests on the caller's page tables; bounded, as the kernel is not left meanwhile.
+                (direction @ (DMA_TO_DEVICE | DMA_FROM_DEVICE), Some(at)) if request.arg2 <= DMA_SYNC_MAX => {
+                    if !platform::dma_coherent() { if direction == DMA_TO_DEVICE { cpu::write_back(at, request.arg2) } else { cpu::write_back_and_drop(at, request.arg2) } }
+                    Ok(0)
+                }
+                _ => Err(ERR_INVALID),
             },
             SYSCALL_MEM_PROTECT => match task.heap.protect(&mut task.space, request.arg1, request.arg2, request.msg[0]) {
                 Err(e) => Err(e),
@@ -2673,7 +2690,7 @@ impl Scheduler {
                 // Only a holder of the input capability (keyboard driver, shell for the UART) may inject input.
                 if !self.holds(leader, Capability::Input) { Err(ERR_RIGHTS) } else {
                     let word = |full: usize, byte: usize| if full != 0 { full } else if byte as u8 != 0 { input_event(byte as u8, 0, 0, true, 0) } else { 0 };
-                    self.route_key(word(request.msg[1], request.arg1), word(request.msg[2], request.arg2), request.msg[0] != 0); Ok(0)
+                    Ok(self.route_key(word(request.msg[1], request.arg1), word(request.msg[2], request.arg2), request.msg[0] != 0))
                 }
             }
             SYSCALL_COMPOSITOR_PULL => {

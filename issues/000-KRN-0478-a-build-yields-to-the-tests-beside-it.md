@@ -36,3 +36,7 @@ It works between tracks: on x32 and acc-2 every operation runs in one scheduling
 ## Related
 
 [000-KRN-0020](../issues-done/000-KRN-0020-parallel-build.done) (builds in parallel), [000-KRN-0419](../issues-done/000-KRN-0419-the-gate-under-reservations-and-its-stop-at-a-confirmed-failure.done).
+
+## Progress
+
+**Landed in round 264 (`main` c6c937dd4091, 2026-12-31).** Left: the last criterion as it stands. The four groups were not run again on those two trees.

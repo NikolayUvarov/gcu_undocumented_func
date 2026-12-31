@@ -76,7 +76,8 @@ commands: submit <kind> [<field>=<value>...] --key <idempotency key> --reason <r
                 run name=<program there> [args=<arguments>] [timeout_seconds=<n>]
                 install file=<path here> [name=<file name>]    into apps/, replacing any
                 uninstall name=<file name>                     from apps/
-                log [from=<cursor>] [max_bytes=<n>]
+                log [from=<cursor>] [max_bytes=<n>]            the log's last n bytes (65536), or n from the cursor on, which
+                                                               the operation before it gave as `next`
                 reboot                                         restarts the other end (MIND Core: init's lifecycle client)
                 shell line=<line> [timeout_seconds=<n>]        one line for the other end's shell (MIND Core: init's shell
                                                                client)

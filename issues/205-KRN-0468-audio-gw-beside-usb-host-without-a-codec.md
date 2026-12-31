@@ -29,3 +29,5 @@ The `usbaudio` suite runs on aarch64 now, in the group "aarch64: programs, shell
 The `normal` and `usb` suites pass on aarch64 with it too, in the same container.
 
 On a gate machine "aarch64: programs, shell and four CPUs", which holds the `usbaudio` suite, and "x86: services, storage, audio" passed (2026-12-30, on 5bb99790d174, the tree of the round of 2026-12-31 as requested by 20:00 UTC with this change, 000-KRN-0469 and 0471). `usb_host` starts before `audio_gw` there; the second criterion was checked later the same day by a restart of `usb_host` added to the suite, in the container only (QEMU virt, 4 CPUs, TCG): the first device heard 4.72 s of tone, two `beep`s.
+
+**Landed in round 264 (`main` c6c937dd4091, 2026-12-31).** Left: the A733's own run.

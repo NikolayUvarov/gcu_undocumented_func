@@ -392,7 +392,7 @@ struct Region(*mut u8, usize);
 impl sunxi_codec::Memory for Region { fn bytes(&mut self) -> &mut [u8] { unsafe { std::slice::from_raw_parts_mut(self.0, self.1) } } }
 struct Clock(Rc<RefCell<Model>>);
 impl sunxi_codec::Clock for Clock { fn now_ms(&mut self) -> u64 { self.0.borrow().now / 1_000_000 } }
-type Driver = Codec<Port, Region, Clock>;
+type Driver = Codec<sunxi_codec::Digital<Port>, Port, Region, Clock>;
 
 impl Bench {
     // The kernel's NODE_UPDATE (100004-KRN-0305): the register's mask bits set to the value's, read back.
@@ -553,7 +553,7 @@ fn playback_at_44_1_khz() {
     let b = bench();
     b.open(44_100, &[]);
     let mut c = b.start(44_100);
-    assert_eq!(c.rate.hz, 44_100);
+    assert_eq!(c.rate(), 44_100);
     let pcm = pcm(44_100, 5);
     let mut g = Gateway::new(pcm.clone());
     g.run(&b, &mut c, 2_000, 20, false);
