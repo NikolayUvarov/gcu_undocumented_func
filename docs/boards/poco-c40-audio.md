@@ -54,3 +54,17 @@ both into DDR would overwrite part of one. The offline check reports
 this as a blocker. The meaning of the stock load map and the order of
 the transfers still need independent verification. No raw loader or
 amplifier writes have been enabled.
+
+## The companion map
+
+On this ROM only, the separate 43008-byte adsp.lma has 105 populated
+84-byte records and zero padding. A 64-byte name and five little-endian
+32-bit fields (size, virtual address, physical destination, ELF file
+offset and tag) match the ELF by section. All 105 SHF_ALLOC sections
+match once, including four of zero length. Tag 5 matches the four
+SHT_NOBITS sections (6533488 bytes). Tag 0 matches the SHT_PROGBITS
+sections (11267620 bytes). With the companion destinations there is no
+physical overlap. Some virtual addresses repeat. The check deliberately
+uses the physical column for the overlap test. This is consistent with
+a section-based transfer. How the OEM software starts and synchronizes
+the DSP still requires evidence. The tool does no loading.

@@ -1,4 +1,4 @@
-"""Check the POCO C40 loudspeaker description with the loader's own code, offline."""
+"""Check the POCO C40 loudspeaker description and factory DSP layout offline."""
 import argparse
 from hashlib import sha256
 from pathlib import Path
@@ -45,12 +45,64 @@ def inspect_segments(data):
     return len(spans), overlaps
 
 
+def inspect_map(elf, lma):
+    """Match every allocated section in the pinned ELF to one physical destination."""
+    if len(elf) < 52 or len(lma) % 84:
+        raise ValueError("incomplete DSP map")
+    table, = unpack_from("<I", elf, 32)
+    stride, count, names = unpack_from("<HHH", elf, 46)
+    if stride != 40 or names >= count or table + count * stride > len(elf):
+        raise ValueError("invalid DSP section table")
+    sections = [unpack_from("<10I", elf, table + i * stride) for i in range(count)]
+    start, length = sections[names][4:6]
+    if sections[names][1] != 3 or start + length > len(elf):
+        raise ValueError("invalid DSP name table")
+    pending = set()
+    for pos, kind, flags, address, offset, size, *_ in sections:
+        if not flags & 2:
+            continue
+        end = elf.find(b"\\0", start + pos, start + length)
+        if end <= start + pos or end - start - pos >= 64 or kind not in (1, 8):
+            raise ValueError("unrecognized DSP section")
+        if kind == 1 and offset + size > len(elf):
+            raise ValueError("truncated DSP section")
+        name = elf[start + pos:end].ljust(64, b"\\0")
+        key = (name, size, address, offset, 5 if kind == 8 else 0)
+        if key in pending:
+            raise ValueError("ambiguous DSP section")
+        pending.add(key)
+    total = len(pending)
+    if not total or total * 84 > len(lma) or any(lma[total * 84:]):
+        raise ValueError("unexpected DSP map length or padding")
+    spans, copied, zero = [], 0, 0
+    for index in range(total):
+        name, size, virtual, physical, offset, tag = unpack_from("<64s5I", lma, 84 * index)
+        key = (name, size, virtual, offset, tag)
+        if key not in pending:
+            raise ValueError("unmatched or repeated map entry")
+        pending.remove(key)
+        if not size:
+            continue
+        if not any(base <= physical and physical + size <= base + limit for base, limit in WINDOWS):
+            raise ValueError("map entry outside the described windows")
+        if any(a < physical + size and physical < b for a, b in spans):
+            raise ValueError("overlapping map entries")
+        spans.append((physical, physical + size))
+        if tag == 5:
+            zero += size
+        else:
+            copied += size
+    return total, copied, zero
+
+
 def check_dsp(image):
     verified(image, 15894016, DSP)
+    parts = {}
     for name, (size, digest) in PARTS.items():
         data = subprocess.check_output(["mtype", "-i", image, "::/image/" + name], timeout=15)
         if len(data) != size or sha256(data).hexdigest() != digest:
             raise ValueError("unexpected firmware member: " + name)
+        parts[name] = data
         if name == "adsp.bin":
             count, overlaps = inspect_segments(data)
             print(count, "load segments in the four described windows")
@@ -58,6 +110,10 @@ def check_dsp(image):
                 raise ValueError("unrecognized DSP layout")
             print("BLOCKED: PT_LOAD 25 and 28 overlap in physical memory, no direct loading")
         print(name, size, "bytes verified")
+    result = inspect_map(parts["adsp.bin"], parts["adsp.lma"])
+    if result != (105, 11267620, 6533488):
+        raise ValueError("unexpected ADSP section totals")
+    print("LMA: %d matched sections, %d data bytes and %d zero-fill bytes, no physical overlap" % result)
 
 
 def check_board(images, indices, work):
