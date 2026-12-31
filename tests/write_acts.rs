@@ -65,7 +65,7 @@ pub fn acts(dice: &mut Dice, e: &mut Editor, clip: &mut Option<Document>) -> &'s
             let _ = e.heads([dice.roll(2) == 0, dice.roll(2) == 0], paper);
             return "heads";
         }
-        _ => { if dice.roll(2) == 0 { let _ = e.set_link("/u", ""); } else { let _ = e.set_image(Thing::Image { from: "p".into(), words: "w".into(), title: String::new(), width: 0, align: Align::Own }); } return "link"; }
+        _ => { if dice.roll(2) == 0 { let _ = e.set_link("/u", ""); } else { let _ = e.set_image(Thing::Image { from: "p".into(), words: "w".into(), title: String::new(), width: 0, site: None }); } return "link"; }
     };
     "nothing"
 }

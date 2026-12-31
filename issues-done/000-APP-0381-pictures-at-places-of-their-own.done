@@ -1,0 +1,59 @@
+# 000-APP-0381 — Pictures at places of their own in `write` — done
+
+**Type:** task, tools (`write/`) · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2026-12-31) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-4.1, MC-11.5, MC-12.1, MC-12.3
+
+## Problem
+
+The seventh point of [000-APP-0375](../issues/000-APP-0375-what-office-files-show-and-write-does-not.md). Since [258-APP-0371](258-APP-0371-pictures-at-the-edge-of-the-text.done) a picture is among the words or at an edge of the text. Office files put it anywhere: of 105 pictures in 1973 `.docx` files that are not in a line, 83 say a length from the left, 27 are behind the words or over them, and 20 are measured from the sheet's upper edge. `write` showed them at the nearer edge or among the words, and those of heads and feet that are behind the page not at all.
+
+## Plan
+
+1. **A place:** how far across, how far down from the paragraph or the sheet's edge, and what the words do.
+2. **On the pages:** lines in two or three parts beside pictures; pictures under the words and over them; the same in cells, notes, heads and feet, in a PDF and as far as it goes in a web page.
+3. **In the files:** words in braces in Markdown, `wp:anchor` in `.docx`, `draw:frame` with a style of its own in `.odt`. What nobody changed stays as it is.
+4. **By hand:** in the dialog of a picture, and by the mouse.
+5. **So made that text boxes** can stand in the same way later.
+
+## Acceptance criteria
+
+- [x] Host tests: pictures at any place become the same in each kind of file and out of it again; nothing of the text lies over one that takes room, in any document; steps back.
+- [x] Real files: left as they are and written anew without a loss; the pages of those with such pictures beside LibreOffice's.
+- [x] In QEMU: a place by the dialog and by the mouse, seen on the page dot by dot, and what the files have.
+- [x] The pages in `docs/write/` and `docs/tools/` say what is there and what is not.
+
+## Resolution
+
+**For the user:** "Where it stands" in the dialog of a picture, and the mouse. [docs/tools/README.md](../docs/tools/README.md), section 4.23.
+
+**In the program:**
+
+- `write/src/site.rs`: the place, and its words in Markdown.
+- `write/src/pages/flow.rs`: where a picture stands on a page and what room it leaves to lines. `text.rs`, `margins.rs`: pictures of heads and feet, also those that take no room there. `paging.rs`: a note is parted between two pages with the height of the pictures beside its lines. It was parted by the height of the lines alone before, and a picture could hang below the text; the longer random rounds found that.
+- `write/src/desk/`, `paged.rs`: pictures under and over the words, taken and carried by the mouse. `screen.rs`: the dialog. `pdf/drawing.rs`: the same order in a PDF.
+- `write/src/docx/reading.rs`, `docx/writing.rs`, `odt/reading.rs`, `odt/writing.rs`: the place in both kinds of office files. `hypertext.rs`, `web/walk.rs`: in web pages.
+- `write/src/packed.rs`: its form is 21.
+
+What the rules are is in [docs/write/pages.md](../docs/write/pages.md), section 4, [format.md](../docs/write/format.md), [docx.md](../docs/write/docx.md), [odt.md](../docs/write/odt.md) and [web.md](../docs/write/web.md). What real files have and what LibreOffice makes of them is in [knowledge/59](../knowledge/59-docx-files-changed-in-place.md) and [knowledge/58](../knowledge/58-opendocument-texts-changed-in-place.md).
+
+**Tested here** (2026-12-30 and 31, x86-64):
+
+- **All nine host tests of `write`** pass, 384 in all. The random documents of all tests have pictures at any place now. Longer rounds without a failure: 4000 Markdown, 4000 `.docx`, 2000 `.odt`, 4000 web pages, 1500 PDF files, and 24 000 documents in which nothing lies over a picture that takes room.
+- **Real files:** 1969 of 1971 `.docx` files stay as they were and 1966 are the same after they were written anew as a whole; of 362 `.odt` files all in both. The numbers for `.docx` are those of [000-APP-0380](000-APP-0380-lines-and-grounds-of-paragraphs.done). All Markdown files at hand are left as they were.
+- **The pages of 2297 real office files:** 2260 are the same as before. The 37 others have pictures at places of their own, or in heads and feet.
+- **Beside LibreOffice 24.2.7.2:** of 57 files with such pictures 30 have all of them at the same places, within 4 pt across and 12 pt down. The reasons for the others that were looked up: pictures whose file says other sides than their dots, cut and turned ones, kinds that `write` does not decode, words that break otherwise before the picture, and pictures that LibreOffice moves into their cell ([knowledge/59](../knowledge/59-docx-files-changed-in-place.md)).
+- **300 random `.docx` files** are valid by the schema. Of 300 random `.odt` files 25 are not, the same ones for the same reasons as in [000-APP-0378](000-APP-0378-lines-and-grounds-of-tables.done).
+- **QEMU:** `write_site_check` is new in the `edit` suite: 60 mm from the left and 10 mm lower by the dialog, carried by the mouse and given up by a key, over the words and behind them by counting dots, and the same place out of a `.docx` and an `.odt` file. It passes, and so do all 30 checks of `write`. `write_aside_check` chose the right edge as the last of the dialog's three places; there are five now, so it takes one step.
+- **Built** for x86-64 and AArch64, 0 warnings: `write`.
+
+**Not run:** the whole suites; the group "host tests"; a real machine; Word.
+
+**Known limits:**
+
+- **A picture is as high as its dots make it,** whole and upright, also where the file stretches, cuts or turns it. That is a point of its own in 000-APP-0375.
+- **Words stand beside the box of a picture,** not along its outline, and only where they have 72 pt or more.
+- **A table does not stand beside a picture:** it begins below one that takes room.
+- **In a web page** a picture stands at the side it is nearer to, or by itself in the middle. A page has no sheets to measure from.
+
+## Related
+
+[000-APP-0375](../issues/000-APP-0375-what-office-files-show-and-write-does-not.md) · [258-APP-0371](258-APP-0371-pictures-at-the-edge-of-the-text.done)

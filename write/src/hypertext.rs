@@ -3,6 +3,7 @@ use crate::attributes::{self, Attributes};
 use crate::changes::clean;
 use crate::contents::{self, Contents};
 use crate::doc::*;
+use crate::site::{Across, Site, Wrap};
 use crate::headings::Gap;
 use crate::layers::{steps, Layer, Step};
 use crate::paper::{millimetres as tenths, numbers, Paper};
@@ -92,10 +93,12 @@ impl<'a> Html<'a> {
 
     fn object(&mut self, id: Id) {
         match self.document.get(id) {
-            Some(Thing::Image { from, words, title: more, width, align }) => {
+            Some(Thing::Image { from, words, title: more, width, site }) => {
                 let mut style = if *width > 0 { format!("width:{width}%") } else { String::new() };
                 // With the room beside it that it has on the pages here.
-                match align { Align::Left => style.push_str(";float:left;margin:0 9pt 4pt 0"), Align::Right => style.push_str(";float:right;margin:0 0 4pt 9pt"), _ => {} }
+                if let Some(site) = site { style.push_str(&stood(site)); }
+                // What a page cannot say of that is told beside it.
+                let told = site.filter(|site| !matches!(*site, Site::LEFT | Site::RIGHT)).map_or(String::new(), |site| format!(" {STANDS}=\"{}\"", attributes::pictured(0, Some(&site))));
                 let style = if style.is_empty() { style } else { format!(" style=\"{}\"", style.trim_start_matches(';')) };
                 // One that is in the document's file goes into the page.
                 let from = match within(&self.document.source, from) {
@@ -103,7 +106,7 @@ impl<'a> Html<'a> {
                     Some(Ok(data)) if self.out.len() + data.len() <= LIMIT => data,
                     Some(other) => { leave(&mut self.left, other.err().unwrap_or("pictures that would make it too large, whose words stay")); return self.out.push_str(&escaped(words)); }
                 };
-                self.out.push_str(&format!("<img src=\"{from}\" alt=\"{}\"{}{style} />", escaped(words), title(more)));
+                self.out.push_str(&format!("<img src=\"{from}\" alt=\"{}\"{}{style}{told} />", escaped(words), title(more)));
             }
             Some(Thing::Note(_)) => {
                 let nth = self.notes.iter().position(|&note| note == id).unwrap_or_else(|| { self.notes.push(id); self.notes.len() - 1 }) + 1;
@@ -459,4 +462,16 @@ pub fn page(document: &Document, name: &str, leads: Leads) -> Page {
     text.insert_str(0, &format!("<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\" />\n<meta name=\"generator\" content=\"{GENERATOR}\" />\n<title>{}</title>\n{}{SHEET}{}{}{}</style>\n</head>\n<body>\n", escaped(title.trim()), document.styles.said().iter().map(|(name, words)| format!("{LOOKS}{name}\" content=\"{}\" />\n", escaped(words))).collect::<String>(), if document.paper == Paper::default() { String::new() } else { format!("{PAPER}{};margin:{}}}", document.paper.size("mm ") + "mm", document.paper.sides("mm ") + "mm") }, if document.styles == Styles::default() { String::from(STYLE) } else { sheet(&document.styles) }, if text.contains(TAB) { format!("body{{tab-size:{}mm}}", tenths(document.styles.step)) } else { String::new() } + &listed));
     text.push_str("</body>\n</html>\n");
     Page { text, left }
+}
+
+// Where a picture stands, as a page can say it: at the side it is nearer to with the words beside it, or by itself between them. How far down
+// it is, is not said: a page has no sheets.
+fn stood(site: &Site) -> String {
+    let left = match site.across { Across::Right => return String::from(if site.wrap == Wrap::Apart { ";display:block;margin:0 0 4pt auto" } else { ";float:right;margin:0 0 4pt 9pt" }), Across::At(n) => n.max(0), _ => 0 };
+    let far = if left > 0 { format!("{}mm", crate::styles::millimetres(left)) } else { String::from("0") };
+    match (site.wrap, site.across) {
+        (_, Across::Middle) => String::from(";display:block;margin:0 auto 4pt auto"),
+        (Wrap::Apart, _) => format!(";display:block;margin:0 0 4pt {far}"),
+        _ => format!(";float:left;margin:0 9pt 4pt {far}"),
+    }
 }

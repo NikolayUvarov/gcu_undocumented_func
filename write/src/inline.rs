@@ -491,7 +491,7 @@ impl<'a, 'b> Reader<'a, 'b> {
                 self.seal();
                 return 1 + used;
             }
-            if let Some((given, used)) = attributes::read(&text[end..]).filter(|(given, _)| given.marks != 0 || (given.colour, given.behind) != (None, None) || (given.font, given.size) != (None, None)) {
+            if let Some((given, used)) = attributes::read(&text[end..]).filter(|(given, _)| given.marks != 0 || (given.colour, given.behind) != (None, None) || (given.font, given.size) != (None, None)).filter(|(given, _)| given.of_words()) {
                 self.match_signs(bracket.signs);
                 self.pieces[bracket.piece].to = self.pieces[bracket.piece].from;
                 self.spans.push(Span { from: bracket.piece + 1, to: self.pieces.len(), marks: given.marks, ink: Look { colour: given.colour, behind: given.behind, font: given.font, size: given.size, ..Look::default() }, ..Span::default() });
@@ -502,11 +502,12 @@ impl<'a, 'b> Reader<'a, 'b> {
         let Some((to, title, mut after)) = found else { self.say("]"); return 1 };
         self.match_signs(bracket.signs);
         if bracket.image {
-            let (mut width, mut align) = (0, Align::Own);
-            if context.own { if let Some((given, used)) = attributes::read(&text[after..]).filter(|(given, _)| match given.align { Align::Own => given.width > 0, align => align.edge() }) { (width, align) = (given.width, given.align); after += used; } }
+            let (mut width, mut site) = (0, None);
+            // Among the words one is no wider than the text.
+            if context.own { if let Some((given, used, stands)) = attributes::read(&text[after..]).and_then(|(given, used)| { let site = given.site.site(given.align)?; Some((given, used, site)) }).filter(|(given, _, site)| site.is_some() || (1..=100).contains(&given.width)) { (width, site) = (given.width, stands); after += used; } }
             let words = self.plain(bracket.piece + 1).replace([SOFT, HARD], " ");
             self.cut(&bracket);
-            self.object(Thing::Image { from: to, words, title, width, align });
+            self.object(Thing::Image { from: to, words, title, width, site });
         } else if self.pieces[bracket.piece + 1..].iter().all(|piece| piece.from == piece.to && piece.signs == 0) {
             // No words can carry such a link: its tags stand for it.
             self.cut(&bracket);

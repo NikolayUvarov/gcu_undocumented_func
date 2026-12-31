@@ -1,7 +1,6 @@
 //! Where on a page the text is (258-APP-0344): its lines with the bytes each holds, the place at a point, and where a cursor
 //! stands. Lengths are those of `pages`, from the sheet's upper left corner. No system calls: tested on the host by
 //! tests/write_desk_host.rs.
-use crate::doc::*;
 use crate::editing::Place;
 use crate::ends;
 use crate::pages::flow::{Of, Piece, Sign, What};
@@ -74,7 +73,10 @@ impl Leaf {
             }
         };
         for sign in &piece.signs { if let (Sign::Box(_), Of::Item(_)) = (&sign.sign, sign.of) { self.boxes.push(Boxed { paragraph, x: left + sign.x, y, high: piece.high }); } }
-        self.spots.push(Spot { paragraph, line, x, y, high: piece.high, from, to, above: y, below: y + piece.high, part });
+        // Lines beside one another have the height of all, and each its own part of the room.
+        let (mut high, mut from, mut to) = (piece.high, from, to);
+        if let Some((text, nth)) = &line { let line = &text.lines[*nth]; if let Some((first, last)) = line.part { let begins = x - if *nth == 0 { text.stand.first } else { 0 }; (high, from, to) = (line.up + line.down, begins + first, begins + last); } }
+        self.spots.push(Spot { paragraph, line, x, y, high, from, to, above: y, below: y + high, part });
     }
 
     /// The line a place is on.
@@ -225,17 +227,25 @@ impl Spot {
 
     /// Where its words are: what is beside pictures above them is not theirs, and how high.
     pub fn ground(&self) -> (i32, i32) { let gap = self.line.as_ref().map_or(0, |(text, nth)| text.lines[*nth].gap); (self.y + gap, self.high - gap) }
-    /// The pictures on the line, and those at the text's edges that begin beside it: each with its thing, its byte and its box (x, y,
+    /// From where to where the letters of the line go, without fonts to measure it anew: none if it has none.
+    pub fn words(&self) -> Option<(i32, i32)> {
+        let (text, line, _) = self.own()?;
+        let first = text.sets.partition_point(|set| set.at < line.from);
+        let own = text.sets[first..].iter().take_while(|set| set.at < line.to);
+        let (from, to) = own.fold((i32::MAX, i32::MIN), |(from, to), set| (from.min(set.x), to.max(set.x + set.advance)));
+        (from < to).then(|| (self.x + line.x, self.x + line.x + if line.wide > 0 { line.wide } else { to - from }))
+    }
+    /// The pictures on the line, and beside the first one those that are none of the words: each with what it is, its byte and its box (x, y,
     /// how wide, how high).
-    pub fn pictures(&self, fonts: &mut Fonts) -> Vec<(Id, usize, [i32; 4])> {
+    pub fn pictures(&self, fonts: &mut Fonts) -> Vec<(&Shown, usize, [i32; 4])> {
         let Some((text, nth)) = &self.line else { return Vec::new() };
         let line = &text.lines[*nth];
         let own = |picture: &&Shown| if picture.aside() { *nth == 0 } else { (line.from..line.to).contains(&picture.at) };
         if !text.pictures.iter().any(|picture| own(&picture)) { return Vec::new(); }
         let (_, sets) = text.glyphs(line, fonts);
         text.pictures.iter().filter(own).map(|picture| {
-            let (x, y) = if picture.aside() { (self.x + picture.x, self.y + picture.y) } else { (self.x + line.x + self.far(text, line, &sets, picture.at, fonts), self.y + line.up - picture.high) };
-            (picture.thing, Self::byte(text, picture.at), [x, y, picture.wide, picture.high])
+            let (x, y) = if picture.aside() { (self.x + picture.x, picture.top(self.y)) } else { (self.x + line.x + self.far(text, line, &sets, picture.at, fonts), self.y + line.up - picture.high) };
+            (picture, Self::byte(text, picture.at), [x, y, picture.wide, picture.high])
         }).collect()
     }
 }

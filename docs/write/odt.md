@@ -43,6 +43,7 @@ character, or as one paragraph where it stands between paragraphs, like the two 
 | a link's title | `office:name`: LibreOffice keeps no other |
 | a picture | `draw:frame` in the line, with its width and height, around a `draw:image` that leads to `Pictures/` (section 3) |
 | a picture at an edge of the text | the same frame at `text:anchor-type="char"`, with a style of its own (`WFrame1`): `style:wrap="parallel"`, `style:horizontal-pos` `left` or `right`, at the paragraph's top, 0.125 inch from the words |
+| a picture at a place of its own | the same with `style:horizontal-pos="from-left"` and `svg:x`, `style:vertical-pos="from-top"` and `svg:y`, from the paragraph or the `page`; `style:wrap` `parallel`, `left`, `right`, `none`, or `run-through` with `style:run-through` `foreground` or `background` |
 | a list of contents | `text:table-of-content`, with its title in `text:index-title` and a `text:p` for each heading after it |
 | a caption | the style `Caption` |
 | a number that counts its series | `text:sequence` with its name, `text:formula="ooow:Figure+1"` and the number; the name is in `text:sequence-decls` too |
@@ -218,9 +219,11 @@ What a document shows goes into its file (258-APP-0350, `write/src/pictures.rs`)
   512 KiB of a picture tell its size; if they do not, it has its width in hundredths.
 - **A picture whose width is not changed** keeps its frame as the file has it. Another width changes both sides, in the relation they
   have in the file, and leaves the rest of the frame.
-- **At an edge of the text** (258-APP-0371) stands what the file has beside its words. Of what is around it, `style:wrap="left"` or `wrapText="left"` puts the words at its left and it at the right.
-  If they are at both sides (`parallel`, `dynamic`, `biggest`; `wrapSquare`, `wrapTight`, `wrapThrough`; `w10:wrap` of the older kind), it stands where the file puts it: at the right, at the left, or at so many inches; then it is
-  the edge it is nearer to. One with nothing beside it (`none`, `run-through`; `wrapTopAndBottom`, `wrapNone`) is among the words.
+- **Where it stands** (258-APP-0371, 000-APP-0381) is what the file says of a picture that is not in the line: so far across from the text, its margins or the sheet, or by a word (`left`, `center`, `right`), and so far down from the paragraph, the line, the margins or the sheet. Here it becomes a
+  distance from the text's left edge and one from the paragraph or the sheet's upper edge ([pages.md](pages.md), section 4). At 0 from the text's left edge it is at the left; where it ends at the right one, at the right.
+  - What is around it: `parallel`, `dynamic`, `biggest`, `wrapSquare`, `wrapTight`, `wrapThrough` and `w10:wrap` of the older kind put the words beside its box, not along its outline; `left`, `right` and `largest` at one side; `none` and `wrapTopAndBottom` at none. `run-through` and `wrapNone` are over the words, or behind them with
+    `background` and `behindDoc`.
+  - Pictures in heads and feet are shown as well, those behind the whole page too.
   - Nobody having moved it, the file keeps it as it is, with its height and its outline for the words. Moved, it is written as one of ours; its size, its words and what was done to the picture stay. A shape of the older kind is made anew.
   - Its width in an `.odt` file is in inches alone: `style:rel-width` of a frame that is not in the line is not of the text's width.
 - **When the paper becomes another one** (258-APP-0354) it keeps its part of the text's width, so it grows or shrinks with the text. One that

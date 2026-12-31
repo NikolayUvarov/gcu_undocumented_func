@@ -13936,7 +13936,7 @@ def write_aside_check(args):
             # The text is 165 mm wide, 624 dots; the words are 9 points from the picture, 12 dots.
             assert picture[1] - picture[0] == 95 and abs(below[0] - picture[0]) <= 2, f"at the left: {picture}, the words below it {below}"
             assert 11 <= beside[0] - picture[1] <= 14 and abs(beside[1] - below[1]) < 90 and below[1] - picture[0] > 540, f"words beside it: {beside}, below it {below}"
-            dialog(right * 2, "picture red.png at the right UNDO=2/0")
+            dialog(right, "picture red.png at the right UNDO=2/0")
             other = places()
             assert other[0] == high and abs(other[1][1] - picture[0] - 623) <= 1, f"at the right: {other[1]}"
             assert abs(other[2][0] - picture[0]) <= 2 and 9 < other[1][0] - other[2][1] < 90, f"words beside it: {other[2]}"
@@ -13982,6 +13982,135 @@ def write_aside_check(args):
             assert "<wp:anchor " in document and f"<wp:align>{side}</wp:align>" in document and "<wp:wrapSquare " in document and "<wp:inline" not in document, document
             assert f'style:horizontal-pos="{side}"' in content and 'text:anchor-type="char"' in content and 'style:wrap="parallel"' in content, content
     print("PASS: a picture in write is put at the left or the right edge of the text by its dialog (Shift+F8), the words stand beside it on the pages, and it stays there in a text's braces, in .docx and .odt files, which are opened with it at the same dots and change it, in a web page and in a PDF file", flush=True)
+
+
+def write_site_check(args):
+    """000-APP-0381: a picture in `write` stands at a place of its own on the page: so far from the text's left edge and so far
+    below its paragraph's top, with the words at both its sides, by the dialog; the mouse carries it to another place; over the
+    words it hides them, behind them they are seen on it. `.docx` and `.odt` files keep the place, a web page and a PDF file show
+    it."""
+    if not raw_tools():
+        print("SKIP: write's check of pictures at a place of their own needs mkfs.fat and mtools", flush=True)
+        return
+    piece = lambda kind, data: struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    # A square inch of red.
+    red = b"\x89PNG\r\n\x1a\n" + piece(b"IHDR", struct.pack(">IIBBBBB", 96, 96, 8, 2, 0, 0, 0)) + piece(b"IDAT", zlib.compress((b"\0" + b"\xe0\x10\x10" * 96) * 96)) + piece(b"IEND", b"")
+    words = b"Some words that stand at both sides of the picture and go on below it. " * 14
+    with tempfile.TemporaryDirectory(prefix="smoke-write-site-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/a.md": b"![red](red.png) " + words.strip() + b"\n\nAfter.\n", "data/red.png": red})
+        right, copy, over = b"\x1b[C", b"\x1b[14;2~", b"\x7f" * 40
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        seen = Painted(vm)
+        def keys(data, wanted, timeout=20):
+            vm.send_bytes(data)
+            return status_line(vm, wanted, timeout=timeout)
+        def done():
+            vm.send_bytes(b"\x1b[21~")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+        # The red dots' box, how many of them there are, and the words' sides in its lines.
+        def places():
+            time.sleep(.5)
+            rows = [[row[at:at + 3] for at in range(0, len(row), 3)] for row in seen.rows(250, 60, 780, 400)]
+            dots = [(x, y) for y, row in enumerate(rows) for x, dot in enumerate(row) if dot == b"\xe0\x10\x10"]
+            assert dots, "the picture is on the page"
+            (left, right), (top, bottom) = ((min(side), max(side)) for side in zip(*dots))
+            across = [x for row in rows[top + 8:bottom - 8] for x, dot in enumerate(row) if max(dot) < 120 and dot[0] < 100]
+            return (left, top, right, bottom), len(dots), (min(across), max([x for x in across if x < left], default=None), min([x for x in across if x > right], default=None), max(across))
+        # Where it stands, how far from the left and how far down, from what, and how the words stand to it.
+        def dialog(steps, wanted):
+            keys(b"\x1b[19;2~", "DIALOG=FORM")
+            return keys(b"\t" * 4 + steps + b"\r", wanted)
+        hold = lambda held: vm.qmp("input-send-event", events=[{"type": "btn", "data": {"down": held, "button": "left"}}])
+        mm = lambda n: n / 25.4 * 96
+        near = lambda box, wanted: all(abs(a - b) <= 1 for a, b in zip(box, wanted))
+        try:
+            keys(b"write data/a.md\n", "PARAGRAPH=1/2 ", timeout=40)
+            seen.asked(b"\x10", "VIEW=PAGES ZOOM=100 PAGE=1/1")
+            first, _, _ = places()
+            dialog(right * 4 + b"\t" + b"\x7f" * 8 + b"60\t" + b"\x7f" * 8 + b"10", "picture red.png 60 mm from the left 10 mm lower UNDO=1/0")
+            box, count, sides = places()
+            vm.keep("write-site", vm.screenshot())
+            # The text begins where the picture did, and is 165 mm wide; the words are 9 points from the picture, 12 dots.
+            text = first[0]
+            assert abs(box[0] - text - mm(60)) <= 1 and (box[2] - box[0], box[3] - box[1], count) == (95, 95, 96 * 96), f"60 mm from the left: {box}, {count} dots; the text is at {text}"
+            assert abs(sides[0] - text) <= 2 and 9 <= box[0] - sides[1] < 90 and 11 <= sides[2] - box[2] <= 14 and sides[3] - text > 540, f"words at both its sides: {sides}, it is at {box}"
+            # The mouse carries it 20 mm to the right and 15 down; a key gives up what is held.
+            def drag(by, given_up=False):
+                x, y = 250 + (box[0] + box[2]) // 2, 60 + (box[1] + box[3]) // 2
+                since = len(vm.log)
+                vm.tablet_at(x, y)
+                time.sleep(.2)
+                hold(True)
+                time.sleep(.2)
+                for part in (.5, 1):
+                    vm.tablet_at(round(x + mm(by[0]) * part), round(y + mm(by[1]) * part))
+                    time.sleep(.2)
+                vm.logged("SAID=", since, timeout=20)
+                if given_up:
+                    vm.send_bytes(b"\x1b")
+                    time.sleep(.5)
+                hold(False)
+                time.sleep(.5)
+                vm.collect()
+            drag((20, 15), given_up=True)
+            assert near(places()[0], box), "what is given up stays where it was"
+            since = len(vm.log)
+            drag((20, 15))
+            vm.logged("UNDO=2/0", since, timeout=20)
+            moved = places()[0]
+            assert all(abs(a - b - c) <= 2 for a, b, c in zip(moved, box, (mm(20), mm(15)) * 2)), f"carried by the mouse: {moved}, it was at {box}"
+            keys(b"\x15", "UNDO=1/1")
+            # No frame of a selected one stands on it.
+            keys(b"\x1b[D", "10 mm lower UNDO=1/1")
+            # Over the words nothing of them is seen on it; behind them they are.
+            dialog(b"\t" * 4 + right * 4, "10 mm lower, over the words UNDO=2/0")
+            top, count, sides = places()
+            assert near(top, box) and count == 96 * 96 and box[0] - sides[1] < 9, f"over the words: {top}, {count} dots, words at {sides}"
+            dialog(b"\t" * 4 + right, "10 mm lower, behind the words UNDO=3/0")
+            under, count, _ = places()
+            assert near(under, box) and 96 * 96 // 2 < count < 96 * 96 * 97 // 100, f"behind the words: {under}, {count} dots"
+            keys(b"\x1bOS", "SAID=Saved ")
+            for name in ("a.html", "a.pdf"):
+                keys(copy, "DIALOG=SAVEAS")
+                keys(over + name.encode() + b"\r", f"SAID=A copy in {name}: ")
+            done()
+            for kind in ("docx", "odt"):
+                keys(b"write data/a.md\n", "PARAGRAPH=1/2 ", timeout=40)
+                keys(copy, "DIALOG=SAVEAS")
+                keys(over + f"a.{kind}\r".encode(), f"FILE=data/a.{kind} SAID=Saved ")
+                done()
+                # Opened from there it stands where it stood; from the sheet's upper edge, the words above and below it, in a file of the same kind.
+                require(keys(f"write data/a.{kind}\n".encode(), "PARAGRAPH=1/2 ", timeout=40), "VIEW=PAGES ")
+                again, count, _ = places()
+                assert near(again, box) and 96 * 96 // 2 < count < 96 * 96 * 97 // 100, f"in the .{kind} file: {again}, {count} dots; it was at {box}"
+                dialog(b"\t\t" + b"\x7f" * 8 + b"50\t" + right + b"\t" + b"\x1b[D" * 2, "60 mm from the left 50 mm from the top, no words beside it UNDO=1/0")
+                keys(copy, "DIALOG=SAVEAS")
+                keys(over + f"b.{kind}\r".encode(), f"FILE=data/b.{kind} SAID=Saved ")
+                done()
+                keys(f"write data/b.{kind}\n".encode(), "PARAGRAPH=1/2 ", timeout=40)
+                keys(copy, "DIALOG=SAVEAS")
+                keys(over + f"{kind}.md\r".encode(), f"FILE=data/{kind}.md SAID=Saved ")
+                done()
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-site.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        raw = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        text = raw("a.md")
+        assert text.startswith(b"---\nwrite: 2\n---\n\n![red](red.png){from-left=60mm lower=10mm wrap=behind} Some words"), text
+        for kind in ("docx", "odt"):
+            assert re.search(rb"\n!\[red\]\([^)]*\)\{from-left=60mm from-top=50mm wrap=apart\} Some words", raw(f"{kind}.md")), raw(f"{kind}.md")
+        page = raw("a.html").decode()
+        assert re.search(r'<img [^>]*data-write="from-left=60mm lower=10mm wrap=behind"', page), page[-2000:]
+        assert raw("a.pdf").startswith(b"%PDF-"), raw("a.pdf")[:40]
+        part = lambda name, inner: zipfile.ZipFile(io.BytesIO(raw(name))).read(inner).decode()
+        document, content = part("a.docx", "word/document.xml"), part("a.odt", "content.xml")
+        assert "<wp:posOffset>2160000</wp:posOffset>" in document and 'behindDoc="1"' in document and "<wp:wrapNone/>" in document, document
+        assert 'svg:x="2.3622in"' in content and 'style:run-through="background"' in content and 'style:wrap="run-through"' in content, content
+        document, content = part("b.docx", "word/document.xml"), part("b.odt", "content.xml")
+        assert '<wp:positionV relativeFrom="page"><wp:posOffset>1800000</wp:posOffset>' in document and "<wp:wrapTopAndBottom/>" in document, document
+        assert 'style:vertical-rel="page"' in content and 'svg:y="1.9685in"' in content and 'style:wrap="none"' in content, content
+    print("PASS: a picture in write stands so far from the left and so far down as its dialog says (Shift+F8), with the words at both its sides, over them or behind them; the mouse carries it; .docx and .odt files keep its place at the same dots, a web page and a PDF file show it (000-APP-0381)", flush=True)
 
 
 def write_ruler_check(args):
@@ -39971,6 +40100,7 @@ def main():
             write_walls_check(args)
             write_frames_check(args)
             write_aside_check(args)
+            write_site_check(args)
             write_ruler_check(args)
             write_stops_check(args)
             write_ends_check(args)

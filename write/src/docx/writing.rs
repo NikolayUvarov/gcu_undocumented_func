@@ -4,7 +4,7 @@
 use super::{blank, captions, cells, contents, looks, refers};
 use super::ends::{Plan, Shown as Which};
 use super::package::{packed, program, spaces, Leads, Stretches, Texts, PARTS};
-use super::reading::{deleted, edge, image, noted, parsed, sides, stated, styled, EMUS};
+use super::reading::{deleted, image, noted, parsed, sides, site as sited, stated, styled, EMUS};
 use super::styles::{called, inside, marker, Dress, Family, Styles};
 use super::ranks::{self, Rank, Ranks};
 use super::{numbering, remarks, section, spread, Around};
@@ -21,6 +21,7 @@ use crate::office::looks::{same, used, Book, Look as Shown, Names, Put, Puts, St
 use crate::office::own::{led, single, Ground, Grounds, Lacks, Place};
 use crate::stops::{self, Stops};
 use crate::paper::Paper;
+use crate::site::{Across, Down, Site, Wrap};
 use crate::tables::guessed;
 use crate::styles::{allowed, sort, Says, Styles as Looks, BODY, CAPTION, CODE as CODES, HEADING, QUOTE, TITLE};
 use crate::usual;
@@ -201,7 +202,7 @@ fn written(document: &Document, when: Option<((u32, u32, u32), u32)>, load: Load
         };
         let (content, parts) = if same { (document.source.text.clone(), texts.parts.clone()) } else { writer.whole(&groups) };
         let (styled, numbered) = (writer.styled(), writer.numbered());
-        let now = Around { styles: Styles::read(&styled, &texts.letters), numbers: numbering::read(&numbered), relations: writer.leads.all.clone(), comments: remarks::names(&remarks), blank: core::array::from_fn(|nth| ends.wanted[nth] == Which::Blank), series: Some(series.clone()), refers: Some(fitted.refers.clone()), others: 0, room: around.room, out: around.out };
+        let now = Around { styles: Styles::read(&styled, &texts.letters), numbers: numbering::read(&numbered), relations: writer.leads.all.clone(), comments: remarks::names(&remarks), blank: core::array::from_fn(|nth| ends.wanted[nth] == Which::Blank), series: Some(series.clone()), refers: Some(fitted.refers.clone()), others: 0, out: around.out };
         let columns = section::columns(&content[parts[0].clone()]);
         let again = parsed(content, &parts, &now).map(|mut again| {
             gathered(&mut again, remarks::told(&remarks), |_, kept| remarks::sign(kept));
@@ -1209,8 +1210,8 @@ impl<'a> Writer<'a> {
 
     fn picture(&mut self, id: Id, picture: &Thing, raw: Option<&str>) -> String {
         let Thing::Image { from, words, title, .. } = picture else { return String::new() };
-        // Hundredths of the text's, or 0: its own; and at which edge of the text it stands.
-        let (width, align) = self.of.stands.get(&id).copied().unwrap_or_default();
+        // Hundredths of the text's, or 0: its own; and where it stands.
+        let (width, site) = self.of.stands.get(&id).copied().unwrap_or_default();
         if let Some(raw) = raw {
             // It may have come from another part.
             for part in 0..PARTS {
@@ -1218,8 +1219,8 @@ impl<'a> Writer<'a> {
                 if old != *from { continue; }
                 let mut out = if part == self.part { String::from(raw) } else { self.leads.moved(raw, part, self.part) };
                 if (said, called) != (words.clone(), title.clone()) { let Some(other) = titled(&out, words, title) else { continue }; out = other; }
-                if self.sizes.part(stated(raw), from) != width { if let Some(wide) = self.sizes.wide(from, width) { out = sized(&out, wide); } }
-                if edge(raw, &self.sizes.was) != align { self.pictures += 1; let Some(other) = stood(&out, align, self.pictures) else { continue }; out = other; }
+                if self.sizes.part(stated(raw), from, site.as_ref()) != width { if let Some(wide) = self.sizes.wide(from, width) { out = sized(&out, wide); } }
+                if sited(raw, &self.sizes.was) != site { self.pictures += 1; let Some(other) = stood(&out, site.as_ref(), self.pictures) else { continue }; out = other; }
                 return out;
             }
         }
@@ -1234,25 +1235,30 @@ impl<'a> Writer<'a> {
         let kind = if self.texts.strict { "http://purl.oclc.org/ooxml/drawingml/picture" } else { "http://schemas.openxmlformats.org/drawingml/2006/picture" };
         let extent = format!("<wp:extent cx=\"{cx}\" cy=\"{cy}\"/>");
         let rest = format!("<wp:docPr id=\"{nth}\" name=\"Picture {nth}\" descr=\"{}\"{titled}/><wp:cNvGraphicFramePr><a:graphicFrameLocks noChangeAspect=\"1\"/></wp:cNvGraphicFramePr><a:graphic><a:graphicData uri=\"{kind}\"><pic:pic><pic:nvPicPr><pic:cNvPr id=\"{nth}\" name=\"Picture {nth}\"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:{}=\"{link}\"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"{cx}\" cy=\"{cy}\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic>", escaped(words), if inside { "embed" } else { "link" });
-        format!("<w:drawing>{}</w:drawing>", holder(align, self.pictures, "", &extent, &rest))
+        format!("<w:drawing>{}</w:drawing>", holder(site.as_ref(), self.pictures, "", &extent, &rest))
     }
 }
 
-/// What holds something drawn: among the words, or at an edge of the text with the words beside it, as far from them as Word has it;
-/// `spaces`: the names that its tag declares.
-fn holder(align: Align, nth: usize, spaces: &str, extent: &str, rest: &str) -> String {
-    let side = match align { Align::Left => "left", Align::Right => "right", _ => return format!("<wp:inline{spaces} distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\">{extent}{rest}</wp:inline>") };
-    format!("<wp:anchor{spaces} distT=\"0\" distB=\"0\" distL=\"114300\" distR=\"114300\" simplePos=\"0\" relativeHeight=\"{}\" behindDoc=\"0\" locked=\"0\" layoutInCell=\"1\" allowOverlap=\"0\"><wp:simplePos x=\"0\" y=\"0\"/><wp:positionH relativeFrom=\"column\"><wp:align>{side}</wp:align></wp:positionH><wp:positionV relativeFrom=\"paragraph\"><wp:posOffset>0</wp:posOffset></wp:positionV>{extent}<wp:wrapSquare wrapText=\"bothSides\"/>{rest}</wp:anchor>", 251_658_240 + nth)
+/// What holds something drawn: among the words, or where it stands of its own, as far from words beside it as Word has it; `spaces`: the
+/// names that its tag declares.
+fn holder(site: Option<&Site>, nth: usize, spaces: &str, extent: &str, rest: &str) -> String {
+    let Some(site) = site else { return format!("<wp:inline{spaces} distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\">{extent}{rest}</wp:inline>") };
+    // A tenth of a millimetre is 3600 of its units.
+    let far = |tenths: i16| format!("<wp:posOffset>{}</wp:posOffset>", i32::from(tenths) * 3600);
+    let across = match site.across { Across::Left => "<wp:align>left</wp:align>".into(), Across::Middle => "<wp:align>center</wp:align>".into(), Across::Right => "<wp:align>right</wp:align>".into(), Across::At(n) => far(n) };
+    let (of, down) = match site.down { Down::Lower(n) => ("paragraph", far(n)), Down::Sheet(n) => ("page", far(n)) };
+    let (wrap, behind, over) = match site.wrap { Wrap::Both => ("<wp:wrapSquare wrapText=\"bothSides\"/>", 0, 0), Wrap::Left => ("<wp:wrapSquare wrapText=\"left\"/>", 0, 0), Wrap::Right => ("<wp:wrapSquare wrapText=\"right\"/>", 0, 0), Wrap::Apart => ("<wp:wrapTopAndBottom/>", 0, 0), Wrap::Over => ("<wp:wrapNone/>", 0, 1), Wrap::Behind => ("<wp:wrapNone/>", 1, 1) };
+    format!("<wp:anchor{spaces} distT=\"0\" distB=\"0\" distL=\"114300\" distR=\"114300\" simplePos=\"0\" relativeHeight=\"{}\" behindDoc=\"{behind}\" locked=\"0\" layoutInCell=\"1\" allowOverlap=\"{over}\"><wp:simplePos x=\"0\" y=\"0\"/><wp:positionH relativeFrom=\"column\">{across}</wp:positionH><wp:positionV relativeFrom=\"{of}\">{down}</wp:positionV>{extent}{wrap}{rest}</wp:anchor>", 251_658_240 + nth)
 }
 /// Something drawn that stands otherwise, if it is said in the newer way.
-fn stood(raw: &str, align: Align, nth: usize) -> Option<String> {
+fn stood(raw: &str, site: Option<&Site>, nth: usize) -> Option<String> {
     let old = find(raw, "wp:anchor").or_else(|| find(raw, "wp:inline"))?;
     let within = &raw[old.inside.clone()];
     let part = |name: &str| find(within, name).map(|found| &within[found.whole]);
     let spaces: String = first(&raw[old.tag.clone()])?.attributes().filter(|(name, _)| name.starts_with(b"xmlns")).map(|(name, value)| format!(" {}=\"{}\"", String::from_utf8_lossy(name), String::from_utf8_lossy(value))).collect();
     let extent = [part("wp:extent")?, part("wp:effectExtent").unwrap_or_default()].concat();
     let rest = [part("wp:docPr")?, part("wp:cNvGraphicFramePr").unwrap_or_default(), part("a:graphic")?].concat();
-    Some([&raw[..old.whole.start], &holder(align, nth, &spaces, &extent, &rest), &raw[old.whole.end..]].concat())
+    Some([&raw[..old.whole.start], &holder(site, nth, &spaces, &extent, &rest), &raw[old.whole.end..]].concat())
 }
 /// Something drawn with other words said of it.
 fn titled(raw: &str, words: &str, title: &str) -> Option<String> {

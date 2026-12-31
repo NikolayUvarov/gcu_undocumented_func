@@ -3,6 +3,7 @@
 //! tests/write_screen_host.rs (tests/write_pictured.rs).
 use crate::doc::*;
 use crate::paper::Paper;
+use crate::site::{Site, WIDEST};
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::rc::Rc;
@@ -132,17 +133,17 @@ pub fn size(head: &[u8]) -> Option<(u32, u32)> {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Wide { Part(u8), Of(f32) }
 /// The width that a document here has for it: hundredths of the text's width, `text` inches, or 0 if it is as large as its dots say.
-pub fn part(wide: Option<Wide>, text: f32, own: impl FnOnce() -> Option<(u32, u32)>) -> u8 {
-    let part = |wide: f32| (wide / text * 100.0).min(100.0);
+/// One that is none of the words may be wider than the text.
+pub fn part(wide: Option<Wide>, text: f32, site: Option<&Site>, own: impl FnOnce() -> Option<(u32, u32)>) -> u8 {
+    let most = if site.is_some() { f32::from(WIDEST) } else { 100.0 };
+    let part = |wide: f32| (wide / text * 100.0).min(most);
     match wide {
         None => 0,
         Some(Wide::Part(part)) => part,
         // As near to its own size as to a whole hundredth is its own.
-        Some(Wide::Of(wide)) => if own().is_some_and(|(w, _)| (part(w as f32 / DOTS) - part(wide)).abs() <= 0.5) { 0 } else { (part(wide) + 0.5).max(1.0) as u8 },
+        Some(Wide::Of(wide)) => if own().is_some_and(|(w, _)| (part(w as f32 / DOTS).min(100.0) - part(wide)).abs() <= 0.5) { 0 } else { (part(wide) + 0.5).max(1.0) as u8 },
     }
 }
-/// The edge of the text, so many inches wide, that a picture is nearer to which begins so far from its left one.
-pub fn nearer(from: f32, wide: f32, text: f32) -> Align { if from <= text - from - wide { Align::Left } else { Align::Right } }
 
 /// How many dots of a picture are an inch.
 const DOTS: f32 = 96.0;
@@ -166,11 +167,11 @@ impl<'a> Heads<'a> {
 }
 
 impl Document {
-    /// The pictures of a document that was read get the widths its file says, and the edge they stand at; `says`: what it says of one.
-    pub fn widened(&mut self, files: &Files, text: f32, says: &dyn Fn(&str) -> (Option<Wide>, Align)) {
+    /// The pictures of a document that was read get the widths its file says, and where they stand; `says`: what it says of one.
+    pub fn widened(&mut self, files: &Files, text: f32, says: &dyn Fn(&str) -> (Option<Wide>, Option<Site>)) {
         let heads = Heads::new(Some(files));
         for (&id, raw) in &self.originals {
-            if let Some(Thing::Image { from, width, align, .. }) = self.things.get_mut((id as usize).wrapping_sub(1)) { let wide; (wide, *align) = says(raw); *width = part(wide, text, || heads.size(from)); }
+            if let Some(Thing::Image { from, width, site, .. }) = self.things.get_mut((id as usize).wrapping_sub(1)) { let wide; (wide, *site) = says(raw); *width = part(wide, text, site.as_ref(), || heads.size(from)); }
         }
     }
 }
@@ -181,8 +182,8 @@ pub struct Sizes<'a> { pub put: &'a Pictures, pub heads: &'a Heads<'a>, pub load
 impl Sizes<'_> {
     fn of(&self, from: &str) -> Option<(u32, u32)> { self.put.sizes.get(from).copied().or_else(|| self.heads.size(from)).or_else(|| if away(from) { None } else { size(&(self.load)(from, HEAD)?) }) }
     /// The width that a document that was read has for what its file says.
-    pub fn part(&self, wide: Option<Wide>, from: &str) -> u8 { part(wide, self.text, || self.heads.size(from)) }
-    /// How wide one is shown, in inches, but no wider than the text.
+    pub fn part(&self, wide: Option<Wide>, from: &str, site: Option<&Site>) -> u8 { part(wide, self.text, site, || self.heads.size(from)) }
+    /// How wide one is shown, in inches; of its own no wider than the text.
     pub fn wide(&self, from: &str, width: u8) -> Option<f32> { if width > 0 { Some(self.text * f32::from(width) / 100.0) } else { Some((self.of(from)?.0 as f32 / DOTS).min(self.text)) } }
     /// How high one is that is so wide.
     pub fn high(&self, from: &str, wide: f32) -> Option<f32> { let (w, h) = self.of(from)?; Some(wide * h as f32 / w as f32) }

@@ -3,6 +3,7 @@ use crate::doc::*;
 use crate::ends::{End, ENDS};
 use crate::headings::{Rule, Rules, Short, FIGURES, GAPS, WAYS};
 use crate::paper::{Paper, NAMED};
+use crate::site::{Across, Down, Site, Wrap};
 use crate::stops::{self, Stop, Stops};
 use crate::styles::{allowed, Font, Line, Says, Styles};
 use crate::walls::{Drawn, Ground, High, Known, Stand, Stroke, Walls, NONE, USUAL};
@@ -21,6 +22,18 @@ pub const SCRAPS: [&str; 64] = [
 
 pub fn words(dice: &mut Dice, most: usize) -> String { (0..dice.roll(most + 1)).map(|_| *dice.one(&SCRAPS)).collect() }
 
+/// Where a picture with these words stands: among the words, at an edge of the text, or anywhere.
+pub fn stood(words: &str) -> Option<Site> {
+    let sum = words.bytes().map(usize::from).sum::<usize>();
+    if sum % 3 > 0 { return [None, Some(Site::LEFT), Some(Site::RIGHT), None][words.len() % 4]; }
+    let sum = sum / 3;
+    Some(Site {
+        across: [Across::Middle, Across::At(330), Across::At(-120), Across::Left, Across::Right, Across::At(700), Across::At(1100)][sum % 7],
+        down: [Down::Lower(0), Down::Lower(85), Down::Sheet(900), Down::Lower(-40), Down::Lower(0)][sum / 7 % 5],
+        wrap: [Wrap::Both, Wrap::Both, Wrap::Left, Wrap::Right, Wrap::Apart, Wrap::Over, Wrap::Behind][sum / 35 % 7],
+    })
+}
+
 pub fn dressed(dice: &mut Dice, document: &mut Document, own: bool, notes: &[Id]) -> Rich {
     let mut rich = Rich::default();
     for _ in 0..dice.roll(6) {
@@ -33,8 +46,8 @@ pub fn dressed(dice: &mut Dice, document: &mut Document, own: bool, notes: &[Id]
             0 => {
                 let (words, title) = (words(dice, 3).replace(['\t'], " "), words(dice, 1));
                 // At an edge of the text or among its words, as its own ones say: the dice are for what was there before.
-                let align = if own { [Align::Own, Align::Left, Align::Right, Align::Own][words.len() % 4] } else { Align::Own };
-                look.object = document.thing(Thing::Image { from: "p.png".into(), words, title, width: if own { dice.roll(2) as u8 * 50 } else { 0 }, align }); look.marks &= !CODE;
+                let site = if own { stood(&words) } else { None };
+                look.object = document.thing(Thing::Image { from: "p.png".into(), words, title, width: if own { dice.roll(2) as u8 * 50 } else { 0 }, site }); look.marks &= !CODE;
             }
             1 if !notes.is_empty() => { look.object = *dice.one(notes); look.marks &= !CODE; look.link = 0; }
             2 => { look.object = document.thing(Thing::Tag(["<b>", "</b>", "<i class='x'>"][dice.roll(3)].into())); look.marks &= !CODE; }

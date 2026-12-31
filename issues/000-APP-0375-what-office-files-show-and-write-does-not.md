@@ -16,9 +16,10 @@ Each gets a number of its own when it is taken.
 4. **Grounds and lines** of paragraphs and cells, and the height of a table's rows. **The tables: done** (2026-12-30): [000-APP-0378](../issues-done/000-APP-0378-lines-and-grounds-of-tables.done). **The paragraphs: done** (2026-12-30): [000-APP-0380](../issues-done/000-APP-0380-lines-and-grounds-of-paragraphs.done).
 5. **Paragraphs of one kind without room between them** (`w:contextualSpacing`).
 6. **Sheets of two sizes** in one document.
-7. **Pictures in the middle of a line** with words at both sides, and at a height of their own.
-8. **GIF pictures,** and links that lead right when a document is saved in another directory in an office file.
+7. **Pictures in the middle of a line** with words at both sides, and at a height of their own. **Done** (2026-12-31): [000-APP-0381](../issues-done/000-APP-0381-pictures-at-places-of-their-own.done).
+8. **GIF pictures and interlaced PNG ones,** and links that lead right when a document is saved in another directory in an office file.
 9. **Text boxes:** their words are kept in the file and not shown. Added on 2026-12-30, when they were counted.
+10. **Pictures with other sides than their dots have,** cut ones and turned ones. Added on 2026-12-31: `write` shows each whole, upright and as high as its dots make it.
 
 **The order** goes by how many real files have each. Of the files that the tests of `write` read (2026-12-30), 1973 `.docx` and 362 `.odt`:
 
@@ -35,13 +36,15 @@ Each gets a number of its own when it is taken.
 | (6) sheets of two sizes | 27 | not counted |
 | (5) paragraphs that this brings together, outside of lists | 24 | not counted |
 | (8) GIF pictures | 23 | 8 |
+| (10) pictures with other sides; cut; turned | 19, 9, 10 | not counted |
+| (8) interlaced PNG pictures | 13 | not counted |
 | (3) a list of figures or tables | 1 | 0 |
 
-So tables came first, then the paragraphs' own lines and grounds; then come 7 and 9, which stand on the page in the same way, 6, 5 and 8, and the lists of figures last. In 104 of the 243 files with text boxes, more than half of the text is in them.
+So tables came first, then the paragraphs' own lines and grounds; then come 7 and 9, which stand on the page in the same way, 6, 5, 10 and 8, and the lists of figures last. In 104 of the 243 files with text boxes, more than half of the text is in them.
 
 ## Acceptance criteria
 
-- [ ] Each of the nine is done in a task of its own, or said not to be wanted, with the reason.
+- [ ] Each of the ten is done in a task of its own, or said not to be wanted, with the reason.
 
 ## Related
 

@@ -100,7 +100,7 @@ pub fn sized(document: &mut Document, load: Load) {
         let (Ok(inches), Some(Thing::Image { from, .. })) = (said.parse(), document.get(id)) else { continue };
         let from = from.clone();
         let own = || *known.entry(from).or_insert_with_key(|from| [LITTLE, pictures::HEAD].into_iter().find_map(|most| pictures::size(&document.source.picture(from, most).or_else(|| if pictures::away(from) { None } else { load(from, most) })?)));
-        let part = pictures::part(Some(Wide::Of(inches)), text, own);
+        let part = pictures::part(Some(Wide::Of(inches)), text, None, own);
         if let Some(Thing::Image { width, .. }) = document.things.get_mut(id as usize - 1) { *width = part; }
     }
 }

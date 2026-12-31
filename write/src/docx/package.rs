@@ -200,7 +200,7 @@ impl Texts {
     /// What they say of the text.
     pub fn around(&self) -> Around {
         let of = |nth: usize, name: &str| relations(&self.relations[nth], name);
-        Around { series: None, refers: None, out: self.out(), styles: Styles::read(&self.styles, &self.letters), numbers: numbering::read(&self.numbering), relations: core::array::from_fn(|nth| of(nth, self.names.text(nth))), comments: super::remarks::names(&self.remarks), blank: core::array::from_fn(|nth| self.ends.shown[nth] == Shown::Blank), others: self.ends.others, room: { let paper = self.ends.paper.unwrap_or_default(); [(0, 0), (1, 2)].map(|(end, side)| f32::from(paper.margins[side].saturating_sub(paper.ends[end])) / 254.0) } }
+        Around { series: None, refers: None, out: self.out(), styles: Styles::read(&self.styles, &self.letters), numbers: numbering::read(&self.numbering), relations: core::array::from_fn(|nth| of(nth, self.names.text(nth))), comments: super::remarks::names(&self.remarks), blank: core::array::from_fn(|nth| self.ends.shown[nth] == Shown::Blank), others: self.ends.others }
     }
 }
 

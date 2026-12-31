@@ -82,7 +82,7 @@ pub fn renumbered(document: &mut Document) -> Option<Range<usize>> {
 pub fn pictured(document: &Document, paragraph: &Paragraph) -> bool {
     let mut any = false;
     paragraph.kind == Kind::Body && paragraph.rich.spans().filter(|(_, look)| !document.gone(look.change)).all(|(range, look)| match document.get(look.object) {
-        Some(Thing::Image { align, .. }) => { any |= !align.edge(); !align.edge() }
+        Some(Thing::Image { site, .. }) => { any |= site.is_none(); site.is_none() }
         Some(Thing::Kept(kept)) => kept.stands == Stands::Mark,
         Some(Thing::Spot(_)) => true,
         Some(_) => false,

@@ -368,7 +368,7 @@ fn any_paper_goes_through_every_file() {
             assert_eq!(meant(last.paper, next, format, &editor.document), next, "seed {seed} {format:?} from {paper:?}");
             let fitted = crate::office::fitted(&editor.document, format);
             let mut wanted = fitted.wanted();
-            for (&id, &stands) in &fitted.stands { if let Some(Thing::Image { width, align, .. }) = wanted.things.get_mut(id as usize - 1) { (*width, *align) = stands; } }
+            for (&id, &stands) in &fitted.stands { if let Some(Thing::Image { width, site, .. }) = wanted.things.get_mut(id as usize - 1) { (*width, *site) = stands; } }
             if let Some(at) = random::unnamed(wanted).differs(&random::unnamed(last.clone())) { panic!("seed {seed} {format:?} at {at}, {:?} {:?}: {} / {}", written.lost, written.left, random::said(&editor.document, at), random::said(&last, at)); }
         }
         assert_eq!(web::read(&hypertext::page(&document, "a", &|from| from.into()).text).unwrap().paper, paper, "seed {seed}");
@@ -403,9 +403,9 @@ fn files_are_turned() {
         let written = match files::written(&editor.document, format, None, &|_, _| None, NOWHERE) { Ok(written) => written, Err(why) => { println!("{path}: {why}"); continue } };
         let last = files::read_named(&written.bytes, named).unwrap().0;
         let mut wanted = crate::office::fitted(&editor.document, format).wanted();
-        for thing in &mut wanted.things { if let Thing::Image { width, align, .. } = thing { (*width, *align) = (0, Align::Own); } }
+        for thing in &mut wanted.things { if let Thing::Image { width, site, .. } = thing { (*width, *site) = (0, None); } }
         let mut found = last.clone();
-        for thing in &mut found.things { if let Thing::Image { width, align, .. } = thing { (*width, *align) = (0, Align::Own); } }
+        for thing in &mut found.things { if let Thing::Image { width, site, .. } = thing { (*width, *site) = (0, None); } }
         let told: Vec<&str> = written.left.iter().map(|(what, _)| what.as_str()).collect();
         if last.paper == now && written.lost.is_none() && told.is_empty() && wanted.differs(&found).is_none() { good += 1; } else { println!("{path}: {} for {}, lost {:?}, told {told:?}, differs {:?}", last.paper.said(), was.said(), written.lost, wanted.differs(&found).map(|at| (at, random::said(&wanted, at), random::said(&found, at)))); }
         if let Ok(to) = std::env::var("MIND_TO") { std::fs::write(format!("{to}/{all:04}_{}", path.rsplit('/').next().unwrap()), &written.bytes).unwrap(); }

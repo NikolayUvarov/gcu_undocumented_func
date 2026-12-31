@@ -48,6 +48,7 @@ The rules are those of `.odt` files:
 | a link's title | `w:tooltip` |
 | a picture | `w:drawing` that leads to a part of the file, in `word/media/`: which ones and how large, as in `.odt` files ([odt.md](odt.md), section 3). One that is not there is a link to its address |
 | a picture at an edge of the text | `wp:anchor` with `wp:wrapSquare`: at the paragraph's top, `wp:align` `left` or `right` of the column, 0.125 inch from the words. Which ones are read so is in [odt.md](odt.md), section 3 |
+| a picture at a place of its own | `wp:anchor` with `wp:posOffset` from the `column`, and from the `paragraph` or the `page`; `wp:wrapSquare` with the side of the words, `wp:wrapTopAndBottom`, or `wp:wrapNone` with `behindDoc` |
 | a note | a footnote; an endnote stays one |
 | a list of contents | a field `TOC \o "1-3" \h \z \u`, whose result has a paragraph for each heading, in a control (`w:sdt`) with the title before it |
 | a caption | the style named `caption` |
@@ -240,8 +241,8 @@ is one of the body here, with the room and the letters of `Address` as its own.
   one of the first page in the first section. Of one that was taken off the part stays with an empty paragraph in it, so its words are gone from the file.
 - **A part that several sections have** is changed for all of them, since it is one.
 - **Comments** have no place there (ECMA-376-1, 11.3.9, does not let a head lead to them), and neither have notes. The list before a save names comments that would be lost.
-- **A number in a frame** (`w:framePr`), as Word puts one into a corner, stands at the side that the frame has, on a line of its own. Text boxes and other frames are things that stay, and are not shown. So are pictures that stand
-  behind the text or are higher than the margin; the line below the page names these.
+- **A number in a frame** (`w:framePr`), as Word puts one into a corner, stands at the side that the frame has, on a line of its own. Text boxes and other frames are things that stay, and are not shown.
+  Pictures there stand where the file puts them, also behind the words or over the whole page (000-APP-0381).
 
 ## 3. Saving
 

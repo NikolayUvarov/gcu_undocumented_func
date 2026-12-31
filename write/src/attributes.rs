@@ -1,6 +1,7 @@
 //! What `write`'s own files say in braces (docs/write/format.md): `{.title align=center page-break}` on a line before a block,
 //! `[words]{.underline color=#c00000}` in a text, `{width=50% align=left}` after a picture. Whatever is not known makes the braces text.
 use crate::doc::*;
+use crate::site::{Said, Site, WIDEST};
 use crate::stops::Stops;
 use crate::styles::{from_points, millimetres, points, Font, Says, FONTS, SIZES};
 use crate::walls::{Told, Walls};
@@ -9,7 +10,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Attributes { /** What references call the paragraph. */ pub name: String, pub title: bool, pub caption: bool, /** It is the title of a list of the headings down to this level; 0: it is none. */ pub contents: u8, pub page: bool, pub align: Align, pub marks: u8, pub colour: Option<[u8; 3]>, pub behind: Option<[u8; 3]>, pub font: Option<Font>, pub size: Option<u16>, pub width: u8, pub down: u16, pub across: u16, /** What a paragraph says of itself. */ pub own: Says, /** And where its tabs lead to. */ pub stops: Stops, /** How wide a table's columns are, and how far in it stands: `Spread`. */ pub columns: Vec<u16>, pub part: bool, pub indent: i16, /** How the cells of a table look, or one of them. */ pub walls: Told }
+pub struct Attributes { /** What references call the paragraph. */ pub name: String, pub title: bool, pub caption: bool, /** It is the title of a list of the headings down to this level; 0: it is none. */ pub contents: u8, pub page: bool, pub align: Align, pub marks: u8, pub colour: Option<[u8; 3]>, pub behind: Option<[u8; 3]>, pub font: Option<Font>, pub size: Option<u16>, pub width: u8, pub down: u16, pub across: u16, /** What a paragraph says of itself. */ pub own: Says, /** And where its tabs lead to. */ pub stops: Stops, /** How wide a table's columns are, and how far in it stands: `Spread`. */ pub columns: Vec<u16>, pub part: bool, pub indent: i16, /** How the cells of a table look, or one of them. */ pub walls: Told, /** Where a picture stands, beside `align`. */ pub site: Said }
 impl Attributes {
     /// What is said of a table.
     pub fn spread(&self) -> Spread { Spread { columns: self.columns.clone(), part: self.part, align: self.align, indent: self.indent }.sound().unwrap_or_default() }
@@ -63,7 +64,8 @@ pub fn read(text: &str) -> Option<(Attributes, usize)> {
             // Letters of one width are code, which has signs of its own.
             "font" => found.font = Some(FONTS.iter().find(|(font, _, name)| *name == value && *font != Font::Mono)?.0),
             "size" => found.size = Some(from_points(value.strip_suffix("pt")?).filter(|size| SIZES.contains(size))?),
-            "width" => found.width = value.strip_suffix('%')?.parse().ok().filter(|width| (1..=100).contains(width))?,
+            "width" => found.width = value.strip_suffix('%')?.parse().ok().filter(|width| (1..=WIDEST).contains(width))?,
+            "from-left" | "lower" | "from-top" | "wrap" => found.site.takes(name, value)?,
             "down" => found.down = value.parse().ok().filter(|&rows| rows > 0)?,
             "above" | "below" | "line" | "left" | "right" | "first" if value != "body" => found.own.takes(word)?,
             "bold" | "italic" | "new-page" | "number" if value == "no" => found.own.takes(word)?,
@@ -236,5 +238,17 @@ pub fn written(attributes: &Attributes) -> String {
     if attributes.indent != 0 { words.push(format!("indent={}mm", millimetres(attributes.indent))); }
     attributes.walls.words(&mut words);
     if attributes.page { words.push("page-break".into()); }
+    words.join(" ")
+}
+
+impl Attributes {
+    /// None of it is what only a picture can say.
+    pub fn of_words(&self) -> bool { !self.site.any() && self.width <= 100 }
+}
+/// What is said of a picture, without the braces.
+pub fn pictured(width: u8, site: Option<&Site>) -> String {
+    let mut words: Vec<String> = Vec::new();
+    if let Some(site) = site { site.words(&mut words); }
+    if width > 0 { words.push(format!("width={width}%")); }
     words.join(" ")
 }

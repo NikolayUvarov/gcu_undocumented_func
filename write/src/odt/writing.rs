@@ -26,6 +26,7 @@ use crate::office::{fitted_beside, heads, spoken, Fitted, Has, Says, Written, BO
 use crate::office::looks::{same, used, Book, Look as Shown, Names, Puts, Stands};
 use crate::office::own::{led, single, Ground, Grounds, Lacks, Place};
 use crate::paper::Paper;
+use crate::site::{self, Across, Down, Site, Wrap};
 use crate::stops::{self, Lead, Side, Stop, Stops};
 use crate::styles::{allowed, points, sort, BODY, CAPTION, CODE as CODES, HEADING, QUOTE, TITLE};
 use crate::styles::Says as Stand;
@@ -1234,13 +1235,13 @@ impl<'a> Writer<'a> {
         self.gap = false;
     }
 
-    /// `width`: hundredths of the text's; 0: its own; `align`: at which edge of the text it stands.
-    fn picture(&mut self, image: &Thing, (width, align): (u8, Align), raw: Option<&str>) {
+    /// `width`: hundredths of the text's; 0: its own; `site`: where it stands.
+    fn picture(&mut self, image: &Thing, (width, site): (u8, Option<Site>), raw: Option<&str>) {
         let Thing::Image { from, words, title, .. } = image else { return };
         let homed = raw.and_then(|raw| homed(raw, &|name| self.foreign(name)));
         let raw = homed.as_deref().or(raw);
         let (mut own, mut same) = (Attributes::new(), false);
-        let stands = raw.map_or(Align::Own, |raw| reading::edge(raw, self.styles, &self.sizes.was));
+        let stands = raw.and_then(|raw| reading::site(raw, self.styles, &self.sizes.was));
         // The picture itself may be the one that was there.
         let mut inside = String::new();
         if let Some(raw) = raw {
@@ -1248,8 +1249,8 @@ impl<'a> Writer<'a> {
             if let Some(tag) = frame { own = told(raw[tag.tag.clone()].trim_start_matches("<draw:frame").trim_end_matches('>')); }
             if let (Some(old), Some(found)) = (reading::image(raw, self.has), find(raw, "draw:image")) {
                 if matches!(&old, Thing::Image { from: old, .. } if old == from) {
-                    same = self.sizes.part(reading::stated(raw), from) == width && !(width > 0 && self.sizes.turned);
-                    if same && stands == align && old == *image { self.out.push_str(raw); return; }
+                    same = self.sizes.part(reading::stated(raw), from, stands.as_ref()) == width && !(width > 0 && self.sizes.turned);
+                    if same && stands == site && old == *image { self.out.push_str(raw); return; }
                     inside.push_str(&raw[found.whole]);
                 }
             }
@@ -1259,16 +1260,24 @@ impl<'a> Writer<'a> {
             let _ = write!(inside, "<draw:image xlink:href=\"{}\" xlink:type=\"simple\" xlink:show=\"embed\" xlink:actuate=\"onLoad\"/>", escaped(&placed(from, self.has)));
         }
         if own.is_empty() { own.push(("text:anchor-type".into(), "as-char".into())); }
-        if stands != align {
+        if stands != site {
             same = false;
             let mut parts = value(&own, "draw:style-name").map_or_else(Parts::default, |name| self.styles.parts(Family::Frame, name));
-            drop(&mut parts.block, &["fo:margin", "style:number-wrapped-paragraphs", "style:horizontal-rel", "style:horizontal-pos", "style:vertical-pos", "style:vertical-rel", "style:wrap"]);
+            drop(&mut parts.block, &["fo:margin", "fo:margin-left", "fo:margin-right", "fo:margin-top", "fo:margin-bottom", "style:number-wrapped-paragraphs", "style:horizontal-rel", "style:horizontal-pos", "style:vertical-pos", "style:vertical-rel", "style:wrap", "style:run-through", "style:flow-with-text"]);
             drop(&mut own, &["svg:x", "svg:y"]);
-            put(&mut own, "text:anchor-type", if align == Align::Own { "as-char" } else { "char" });
-            let side = if align == Align::Right { ["right", "fo:margin-left", "fo:margin-right"] } else { ["left", "fo:margin-right", "fo:margin-left"] };
-            let says: &[(&str, &str)] = if align == Align::Own { &[("style:vertical-pos", "top"), ("style:vertical-rel", "baseline")] } else {
-                &[("style:vertical-pos", "top"), ("style:vertical-rel", "paragraph"), ("style:horizontal-pos", side[0]), ("style:horizontal-rel", "paragraph"), ("style:wrap", "parallel"), ("style:number-wrapped-paragraphs", "no-limit"), (side[1], "0.125in"), (side[2], "0in"), ("fo:margin-top", "0in"), ("fo:margin-bottom", "0.0556in")]
-            };
+            put(&mut own, "text:anchor-type", if site.is_none() { "as-char" } else { "char" });
+            let far = |tenths: i16| format!("{:.4}in", site::inches(tenths));
+            let mut says = alloc::vec![("style:vertical-pos", "top"), ("style:vertical-rel", "baseline")];
+            if let Some(site) = &site {
+                let across = match site.across { Across::Left => "left", Across::Middle => "center", Across::Right => "right", Across::At(n) => { put(&mut own, "svg:x", &far(n)); "from-left" } };
+                let (down, of) = match site.down { Down::Lower(0) => ("top", "paragraph"), Down::Lower(n) => { put(&mut own, "svg:y", &far(n)); ("from-top", "paragraph") } Down::Sheet(n) => { put(&mut own, "svg:y", &far(n)); ("from-top", "page") } };
+                says = alloc::vec![("style:vertical-pos", down), ("style:vertical-rel", of), ("style:horizontal-pos", across), ("style:horizontal-rel", "paragraph")];
+                says.push(("style:wrap", match site.wrap { Wrap::Both => "parallel", Wrap::Left => "left", Wrap::Right => "right", Wrap::Apart => "none", Wrap::Over | Wrap::Behind => "run-through" }));
+                // As far from the words as it is on the pages here; at an edge of the text it touches that.
+                let [left, right] = [Across::Left, Across::Right].map(|edge| if site.wrap.takes() && site.across != edge { "0.125in" } else { "0in" });
+                says.extend([("style:number-wrapped-paragraphs", "no-limit"), ("fo:margin-left", left), ("fo:margin-right", right), ("fo:margin-top", "0in"), ("fo:margin-bottom", if site.wrap.takes() { "0.0556in" } else { "0in" })]);
+                if !site.wrap.takes() { says.push(("style:run-through", if site.wrap == Wrap::Behind { "background" } else { "foreground" })); }
+            }
             for (name, value) in says { put(&mut parts.block, name, value); }
             let name = self.make(Family::Frame, parts);
             put(&mut own, "draw:style-name", &name);
