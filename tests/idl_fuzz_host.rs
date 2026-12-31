@@ -437,7 +437,7 @@ types! {
     init: Error Service Boot Mode ModeState Planned Configuration StopReason AgentStep FaultKind Fault Unfinished;
     install: Bus Refusal Error Disk Layout;
     keyboard: Layout SwitchKey State;
-    keystore: Error Purpose Usage WifiNetwork KeyState;
+    keystore: Error Purpose Usage WifiNetwork KeyState OwnKeyKind OwnKey SignedData Agreement;
     loader: Error Note Program Needs HelperKind;
     log: Error Entry State;
     net: Error Info Counters;
