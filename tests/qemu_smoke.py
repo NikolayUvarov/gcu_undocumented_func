@@ -5557,6 +5557,41 @@ def files_check(vm, pid):
     return output
 
 
+def installer_disks_check(args, temp, iso, cdrom):
+    """352-KRN-0473: on a live boot the installer holds every disk a driver serves. From the CD-ROM five blank disks of
+    five sizes, one on each kind of controller, more than the three places for whole disks; from a USB stick a PC with
+    a SATA controller and no disk on it, whose one disk is NVMe's."""
+    x86 = args.arch == "x86_64"
+    blanks = {}
+    for n, kind in enumerate(("first", "ahci", "nvme", "usb", "virtio")):
+        blanks[kind] = (path := temp / f"blank-{kind}.img", 513 + n)
+        with path.open("wb") as f:
+            f.truncate((513 + n) << 20)
+    file = lambda kind: blanks[kind][0].relative_to(ROOT).as_posix().replace(",", ",,")
+    devices = {"ahci": ("ahci,id=blanks", "ide-hd,drive=ahci,bus=blanks.0"), "nvme": ("nvme,serial=mind,drive=nvme",),
+               "usb": ("qemu-xhci,id=blankx", "usb-storage,drive=usb,bus=blankx.0"), "virtio": ("virtio-blk-pci,drive=virtio",)}
+    extra = lambda *kinds: [word for kind in kinds for word in ("-drive", f"file={file(kind)},format=raw,if=none,id={kind}", *(w for device in devices[kind] for w in ("-device", device)))]
+    names = {"first": "ATA" if x86 else "VIRTIO", "ahci": "AHCI", "nvme": "NVME", "usb": "USB", "virtio": "VIRTIO"}
+    machines = {
+        "five blank disks beside the CD-ROM": (dict(disk=file("first"), raw=True, extra=(*cdrom, *extra("ahci", "nvme", "usb", "virtio"))), list(blanks)),
+        "an NVMe disk beside a SATA controller with none": (dict(disk=iso.relative_to(ROOT).as_posix(), usb=True, extra=("-device", "ahci,id=empty", *extra("nvme"))), ["nvme"]),
+    }
+    for what, (options, kinds) in machines.items():
+        vm = VM(args, options.pop("disk"), **options)
+        try:
+            held = vm.service_logs("vfs_server", "[VFS] NO UPDATE ZONE: A LIVE BOOT")
+            found = sorted((bus, int(mib)) for bus, mib in re.findall(r"\[VFS\] INSTALLER: DISK \d+: (\w+) (\d+) EMPTY, None", held))
+            assert found == sorted((names[kind], blanks[kind][1]) for kind in kinds), (what, found, held[-3000:])
+            listed = vm.command("install", raw=True)
+            assert all(re.search(rf"\b{blanks[kind][1]} MIB  EMPTY", listed) for kind in kinds), (what, listed)
+            assert "NO PLACE LEFT IN VFS_SERVER" not in vm.service_logs("init"), what
+        finally:
+            vm.close()
+    for path, _ in blanks.values():
+        path.unlink()
+    print(f"PASS: the installer lists every disk a driver serves on a live boot (352-KRN-0473): {'; '.join(machines)}", flush=True)
+
+
 def iso_suite(args):
     """352-UPD-0047, 352-KRN-0268: the hybrid ISO make_iso.py makes of this build, booted as a CD-ROM (IDE on x86, SCSI
     on aarch64's virt) and, the same file, as a USB disk. The firmware (OVMF, AAVMF) starts the loader from the El Torito
@@ -5652,6 +5687,7 @@ def iso_suite(args):
             vm.close()
         with iso.open("rb") as f:
             assert hashlib.sha256(f.read()).hexdigest() == digest, "the ISO changed"
+        installer_disks_check(args, temp, iso, cdrom)
         # 205-KRN-0353: a separate maintenance image exercises init and both badges without a server or a token.
         payloads = slots(read_payloads(ROOT / IMAGE, args.arch), args.arch)
         payloads["data/mode.conf"] = b"maintenance\n"
