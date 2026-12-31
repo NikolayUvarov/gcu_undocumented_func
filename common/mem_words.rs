@@ -25,6 +25,24 @@ unsafe fn copy_words<const N: usize>(to: *mut u8, from: *const u8, at: usize) {
     for (n, &w) in words.iter().enumerate() { write_volatile(to.add(at + n * WORD) as *mut u64, w); }
 }
 
+// Copies words from `i` on while the source is off its boundary and the destination on it; returns where it stopped. Each
+// word of the source is loaded once, on its own boundary and only if all of it is in the range, and each word written is
+// joined from two of them (000-KRN-0469). A load per byte is a bus access each in a driver's uncached DMA memory.
+#[inline(always)]
+unsafe fn copy_joined(to: *mut u8, from: *const u8, mut i: usize, n: usize) -> usize {
+    let off = (from as usize + i) % WORD;
+    if off == 0 || i + 2 * WORD > n { return i; }
+    let (low, high) = (off as u32 * 8, (WORD - off) as u32 * 8);
+    let mut held = 0;
+    for b in 0..WORD - off { held |= (read_volatile(from.add(i + b)) as u64) << (b * 8); }
+    while i + 2 * WORD - off <= n {
+        let next = read_volatile(from.add(i + WORD - off) as *const u64);
+        write_volatile(to.add(i) as *mut u64, held | next << high);
+        (held, i) = (next >> low, i + WORD);
+    }
+    i
+}
+
 #[cfg_attr(not(test), no_mangle)]
 #[cfg_attr(not(any(test, target_arch = "wasm64")), link_section = ".text.mem_words")]
 pub unsafe extern "C" fn memset(to: *mut c_void, value: i32, n: usize) -> *mut c_void {
@@ -43,6 +61,7 @@ pub unsafe extern "C" fn memset(to: *mut c_void, value: i32, n: usize) -> *mut c
 pub unsafe extern "C" fn memcpy(to: *mut c_void, from: *const c_void, n: usize) -> *mut c_void {
     let (d, s, mut i) = (to as *mut u8, from as *const u8, 0);
     while i < n && (d as usize + i) % WORD != 0 { copy_byte(d, s, i); i += 1; }
+    if cfg!(any(test, target_arch = "aarch64")) { i = copy_joined(d, s, i, n); }
     while i + FOUR <= n { copy_words::<4>(d, s, i); i += FOUR; }
     while i + WORD <= n { copy_words::<1>(d, s, i); i += WORD; }
     while i < n { copy_byte(d, s, i); i += 1; }
