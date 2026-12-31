@@ -25,6 +25,8 @@ What a group spends on each of its suites was not known: the logs had no times.
 2. **`host tests` is not split: its tests run four at once.** On x32-128 the group took 1100 s: 101 s compiling, 730 s of tests one after another, the longest `write_screen` with 111 s, `calc_files` 84 s and `rec` 70 s. Each test's output is kept and printed in name order, the first failure alone. The tests that measure time have lines of their own and still run alone.
 3. **The two groups of the network and the one of the files are split** by the measured times, in `scripts/ci_local.sh` and CI together. `tests/gate_suites_test.py` holds that no suite is lost.
 
+4. **A failed group runs again as soon as a machine is quiet,** not once every lane is. In round 264's gate "x86: services, storage, audio" failed on acc-1 at 20:37 UTC, and its run alone had to wait for groups of up to an hour on acc-2 and x32-128 while acc-1 stood idle. "Alone" means that nothing else runs on that machine. No other group starts until the failed one has run, as the maintainer decided on 2026-12-19; what runs elsewhere goes on to its end. A build still waits for the whole pool.
+
 **The network, x86-64,** on `un-i9` alone, 2026-12-31, 9f02a02697, 3128 s in all: `net` 1331, `tls` 788, `effector` 849, `hub` 107, `hubupdate` 53. So "x86: network" is `net`, `hub` and `hubupdate` (1491 s), and "x86: TLS and Effector" the other two (1637 s). aarch64's is split the same way; its suites are not timed yet.
 
 ## Acceptance criteria
