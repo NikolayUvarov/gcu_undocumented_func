@@ -1,6 +1,7 @@
 // The radio as a service (550-DRV-0027): idl/wlanhw.wit 2.0 served on the service endpoint, which init lends to the
 // station `wlan` alone (MC-2.3). Received frames are polled from the ring every few milliseconds; `wait` answers when
 // one is queued. No shared ring yet: frames go by `receive`, as the station takes them.
+use crate::microcode::{Counters, Growth, TAKE_MS};
 use crate::radio::{Counts, Error, Filter, Radio, Sent, FRAME_MAX, OFDM_RATES, RADIO_HEADER};
 use mind::idl::codec::List;
 use mind::idl::{wire, wlanhw};
@@ -33,19 +34,22 @@ fn channel_list(c: Option<Country>) -> List<u8, 64> {
 /// The radio's traffic over a period (550-DRV-0036), logged when unicast data went out in it and something was lost, so
 /// a ping's loss can be placed: the data frames sent to the access point, acknowledged or not and after how many tries,
 /// by rate; and what came in meanwhile, by modulation and outcome. Periods without a loss are summed in one line every
-/// QUIET_MS: each line logged is a save of the system log to the boot disk (211-DRV-0053).
-struct Tally { start: u64, sent: u32, acked: u32, retried: u32, tries: u32, rates: [(u8, u16, u16); 8], seen: Counts, quiet: Quiet }
+/// QUIET_MS: each line logged is a save of the system log to the boot disk (211-DRV-0053). The microcode's counters over the
+/// same time (550-DRV-0182): in a period with beacons missed they tell whether the receiver was busy with something else.
+struct Tally { start: u64, sent: u32, acked: u32, retried: u32, tries: u32, rates: [(u8, u16, u16); 8], seen: Counts, quiet: Quiet, microcode: Growth, taken: u64 }
 const TALLY_MS: u64 = 10_000;
 const QUIET_MS: u64 = 600_000;
 
-// The periods with data sent and nothing lost since `since`: how many, their data frames and those retried.
+// The periods with data sent and nothing lost since `since`: how many, their data frames and those retried, and the false
+// starts in them, OFDM's and CCK's: what a period with a loss is compared with.
 #[derive(Clone, Copy)]
-struct Quiet { since: u64, periods: u32, sent: u32, retried: u32 }
+struct Quiet { since: u64, periods: u32, sent: u32, retried: u32, false_starts: [u32; 2] }
 
 impl Tally {
     fn new(radio: &Radio) -> Self {
         let now = mind::time::uptime_ms() as u64;
-        Tally { start: now, sent: 0, acked: 0, retried: 0, tries: 0, rates: [(0, 0, 0); 8], seen: radio.counts, quiet: Quiet { since: now, periods: 0, sent: 0, retried: 0 } }
+        Tally { start: now, sent: 0, acked: 0, retried: 0, tries: 0, rates: [(0, 0, 0); 8], seen: radio.counts, quiet: Quiet { since: now, periods: 0, sent: 0, retried: 0, false_starts: [0; 2] },
+                microcode: Growth::from(radio.microcode()), taken: now }
     }
 
     fn sent(&mut self, frame: &[u8], rate: u8, s: &Sent) {
@@ -63,7 +67,10 @@ impl Tally {
 
     fn tick(&mut self, radio: &Radio) {
         let now = mind::time::uptime_ms() as u64;
-        if now < self.start + TALLY_MS { return; }
+        let over = now >= self.start + TALLY_MS;
+        if over || now >= self.taken + TAKE_MS { self.microcode.take(radio.microcode()); self.taken = now; }
+        if !over { return; }
+        let own = self.microcode.counters();
         // In the counting test the receiving side is logged even when nothing was sent.
         let test = COUNTING.load(Ordering::Relaxed);
         let (k, b) = (radio.counts, self.seen);
@@ -74,6 +81,7 @@ impl Tally {
             self.quiet.periods += 1;
             self.quiet.sent += self.sent;
             self.quiet.retried += self.retried;
+            for (sum, n) in self.quiet.false_starts.iter_mut().zip([own.false_ofdm, own.false_cck]) { *sum = sum.saturating_add(n); }
         } else if self.sent > 0 || test {
             let f = |kind: usize, outcome: usize| k.frames[kind][outcome].wrapping_sub(b.frames[kind][outcome]);
             let mut rates = [0u8; 96];
@@ -93,18 +101,25 @@ impl Tally {
                            k.queued.wrapping_sub(b.queued), k.filtered.wrapping_sub(b.filtered), k.bad.wrapping_sub(b.bad),
                            k.acks_cck.wrapping_sub(b.acks_cck), k.acks_ofdm.wrapping_sub(b.acks_ofdm), k.dma_errors.wrapping_sub(b.dma_errors));
             beacon_line(seconds, (mind::time::uptime_ms() as u64 - self.start) as u32, &k, &b);
+            microcode_line(seconds, &own);
             if test { ofdm_lines(seconds, &k, &b); }
         }
         if now >= self.quiet.since + QUIET_MS {
             let q = self.quiet;
             if q.periods > 0 {
-                mind::println!("[BCM] {} S: {} PERIODS OF {} S WITH DATA SENT AND NOTHING LOST ({} DATA, {} RETRIED); THEIRS NOT LOGGED ONE BY ONE",
-                               (now - q.since) / 1000, q.periods, TALLY_MS / 1000, q.sent, q.retried);
+                mind::println!("[BCM] {} S: {} PERIODS OF {} S WITH DATA SENT AND NOTHING LOST ({} DATA, {} RETRIED; {} OFDM AND {} CCK FALSE STARTS EACH); THEIRS NOT LOGGED ONE BY ONE",
+                               (now - q.since) / 1000, q.periods, TALLY_MS / 1000, q.sent, q.retried, q.false_starts[0] / q.periods, q.false_starts[1] / q.periods);
             }
-            self.quiet = Quiet { since: now, periods: 0, sent: 0, retried: 0 };
+            self.quiet = Quiet { since: now, periods: 0, sent: 0, retried: 0, false_starts: [0; 2] };
         }
         *self = Tally { quiet: self.quiet, ..Tally::new(radio) };
     }
+}
+
+/// What the microcode counted over a period.
+fn microcode_line(seconds: u64, c: &Counters) {
+    mind::println!("[BCM] {} S MICROCODE: {} FRAMES BEGUN; FALSE STARTS {} OFDM, {} CCK; BAD PLCP {}, {}; BEACONS {} OF THE NETWORK, {} OF OTHERS; {} ACKS, {} NOT COME; {} OVERFLOWS",
+                   seconds, c.begun, c.false_ofdm, c.false_cck, c.bad_plcp_ofdm, c.bad_plcp_cck, c.beacons, c.others_beacons, c.acks, c.no_answer, c.overflows);
 }
 
 /// OFDM received over a period, good and with a bad FCS, by rate and by length, and the mean powers of each by core: a

@@ -12,6 +12,7 @@ use mind::dev::{cap_info, device_config, Dma, Mmio};
 
 mod country;
 mod level;
+mod microcode;
 mod radio;
 mod serve;
 mod stage3;

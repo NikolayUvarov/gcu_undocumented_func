@@ -325,6 +325,8 @@ impl<'a> Radio<'a> {
         Ok(())
     }
 
+    // The microcode's own counters as they stand (microcode.rs).
+    pub fn microcode(&self) -> [u16; crate::microcode::PLACES.len()] { crate::microcode::PLACES.map(|at| self.c.shm16(at)) }
     // What the MAC shows when it does not suspend: its control word, the interrupt reason, the microcode's status.
     pub fn state(&self) -> (u32, u32, u16) { (self.c.r32(MAC_CONTROL), self.c.r32(IRQ_REASON), self.c.shm16(0x0040)) }
 
