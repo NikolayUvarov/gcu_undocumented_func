@@ -19,7 +19,23 @@ Seen on the Orange Pi 4 Pro on 2026-12-31: in RI11 and in RI13 one call unanswer
 ## Acceptance criteria
 
 - [x] Host tests: `busy` within two milliseconds with no buffer free, a frame received meanwhile taken, the same frame sent once when buffers come free (`aic8800/src/radio/tests.rs`); the limit is the caller's (`tests/aic8800_proto_host.rs`).
-- [ ] The board: how long frames waited before (image RI15), and that no call goes unanswered with the change (RI16).
+- [x] The board: how long frames waited before (image RI15), and with the change (RI16). No frame waited in either (below).
+- Not met: "no call goes unanswered with the change". Under a steady stream calls do go unanswered, and the wait for buffers is not why. That is 205-NET-0149's subject.
+
+## The board
+
+Two bench images of the evening of 2026-12-31, the same access point on channel 8, a counter around the wait in the driver.
+
+| Image | Frames sent in the busiest minutes | Waited 1 ms or more for buffers | The longest look at the buffers |
+|---|---|---|---|
+| RI15, before the change | 705 | 0 | 26 us |
+| RI16, with it | 2085 to 3727 | 0 | 27 us |
+| RI17, with it, at 5220 MHz | 11916 | 0 | 27 us |
+
+- So the chip never ran out of buffers in these runs. The change has not been exercised on the board: it bounds a wait that the code allowed and that was not seen.
+- With pings alone no call went unanswered: RI15's five minutes, RI16's last three.
+- In every minute of `netbench` 9 to 24 calls did, in RI16 and in RI17. `netstack` was then at its limit of 2000 ms in 5 s for the card, about 2.4 ms a frame. RI15 had no `netbench`, so these minutes have nothing to be compared with.
+- The two unanswered calls of RI11 and RI13 are not explained by this.
 
 ## Related
 
