@@ -66,6 +66,8 @@ cargo test --quiet --manifest-path tools/mindhub/Cargo.toml --target-dir "$OUT/h
 cargo test --quiet --manifest-path improve/host/Cargo.toml --target-dir "$OUT/httpd-target" # improve on a host: every command against a hub on loopback (100003-APP-0150)
 cargo test --quiet --manifest-path tools/msgd/Cargo.toml --target-dir "$OUT/httpd-target" # the micro-messenger server: store crash-cuts, limits, Ed25519 sessions, SSE and TLS (950-COM-0002)
 cargo test --quiet --manifest-path tools/mbuildd/Cargo.toml --target-dir "$OUT/httpd-target" # the target build & 351 release server: version transition, HMAC auth, confinement and TLS (650-DEV-0014)
+cargo test --quiet --manifest-path tools/mrc/Cargo.toml --target-dir "$OUT/mrc-target" # Stage 4 deterministic native Rust-subset compiler & static-PIE ELF64 linker host CLI (650-DEV-0022)
+(cd mrc && cargo build --quiet --release --no-default-features --target x86_64-unknown-none --target-dir "$OUT/mrc-target") # and still no_std, as MIND Core's mrc.elf links it
 # The multi-device firmware's logic: frames between the boards, credits, control commands, the LED (800-LNK-0005).
 cc -std=c11 -Wall -Wextra -Werror -O1 -o "$OUT/rp2-link-tests" devices/rp2-link/tests/host_test.c devices/rp2-link/src/bridge.c devices/rp2-link/src/control.c devices/rp2-link/src/led.c
 "$OUT/rp2-link-tests"
