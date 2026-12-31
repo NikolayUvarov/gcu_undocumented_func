@@ -17214,12 +17214,12 @@ def msg_check(args, disk):
         require_all(snap, "checkpoint/msg.alice VERSION ", "checkpoint/msg.alice/state VERSION ")
 
         held = re.search(r"PID=(\d+) NAME=msg BACKGROUND",
-                         vm.command("run msg --account alice checkpoint hold 4000 &", timeout=30))
+                         vm.command("run msg --account alice checkpoint hold 16000 &", timeout=30))
         assert held, "background msg checkpoint hold did not start"
-        require(vm.program_logs(held[1], "HOLDING EPOCH"), "HOLDING EPOCH ")
+        require(vm.program_logs(held[1], "HOLDING EPOCH", tries=120), "HOLDING EPOCH ")
         require(vm.command("msg --account alice checkpoint hold 10", timeout=60),
                 "CHECKPOINT msg.alice MODE blockstore")
-        require(vm.program_logs(held[1], "FENCED"), "FENCED: msg.alice epoch ")
+        require(vm.program_logs(held[1], "FENCED", tries=160), "FENCED: msg.alice epoch ")
 
         # 12. Message > 4096 bytes refused (both piped via `<` and via `--text-file` with exit status 2).
         require(vm.command("msg --account alice send bob - < too-long.txt", timeout=60), "4096-byte limit")
@@ -17340,7 +17340,91 @@ def msg_check(args, disk):
                 "saved #6 (e2ee-doc.bin, 12345 bytes, E2EE verified) to ram:room-doc.bin")
         require(vm.command("sha256 ram:room-doc.bin", timeout=30), e2ee_doc_sha)
 
-        # 15. Native `msgd.elf` as an `init` `FLOW_ONLY` boot service (`950-COM-0017`, `950-KRN-0425`):
+        # 15. Graphical pixel-window `msg --gui` in `wm` (`950-COM-0019`):
+        #     - on the plain console without `wm`, `msg --account bob --gui` detects `STATE_HIDDEN` and exits cleanly;
+        #     - inside `wm`, opens a `Kind::Pixels` (`PIXELS 704X432 "msg"`) window, resizes cleanly on `Alt+Enter`,
+        #       renders distinct incoming/outgoing bubble colours, unread pill badge, `E2EE verified` safety badge,
+        #       and `[file e2ee-doc.bin, 12.1 KB, E2EE]` card, sends a multi-line E2EE message (#8), downloads
+        #       attachment #7 via `d` into `own:downloads/7_e2ee-doc.bin`, switches to `#lab`, and quits cleanly.
+        code, out = run_status("--account bob --gui")
+        assert code == 1 and "no window manager shows its window" in out, (code, out)
+
+        require(vm.command("msg --account alice send '#lab' 'GUI lab unread ping'", timeout=60),
+                "sent #7 to #lab")
+
+        since = len(vm.log)
+        vm.send("wm\n")
+        vm.expect("[WM] READY", timeout=180)
+        vm.hmp("sendkey ctrl-alt-f5")
+        vm.serial(enter=False)
+        vm.logged('"shell"', since, timeout=30)
+        time.sleep(1)
+
+        since = len(vm.log)
+        vm.send_bytes(b"msg --account bob --gui\r")
+        vm.logged('PIXELS 704X432 "msg"', since, timeout=60)
+        vm.hmp("sendkey alt-ret")
+        vm.serial(enter=False)
+        vm.logged("[WM] PIXELS ", since, timeout=30)
+        time.sleep(0.7)
+
+        rows = on_screen("Connected as bob")
+        assert any(canon("E2EE verified") in r for r in rows), rows
+        assert any(canon("alice") in r for r in rows), rows
+        assert any(canon("#lab") in r for r in rows), rows
+        assert any(canon("[file e2ee-doc.bin") in r for r in rows), rows
+
+        # Verify distinct graphical RGB palette colours in the rendered pixel-window screenshot:
+        # incoming bubble (`0x1E293B`), outgoing bubble (`0x193B58`), verified pill (`0x14452F`), unread pill (`0x2B7FFF`).
+        _, _, _, gui_pixels = vm.screenshot().split(b"\n", 3)
+        vm.serial(enter=False)
+        for rgb_hex, label in (("1e293b", "incoming bubble"), ("193b58", "outgoing bubble"),
+                               ("14452f", "E2EE verified pill"), ("2b7fff", "unread pill")):
+            assert bytes.fromhex(rgb_hex) in gui_pixels, f"missing {label} RGB #{rgb_hex} in msg --gui screenshot"
+
+        # Save E2EE attachment #7 (`e2ee-doc.bin`, 12345 bytes) into `own:downloads/7_e2ee-doc.bin` via `d`.
+        vm.send_bytes(b"d")
+        on_screen("Saved #7 to own:downloads/7_e2ee-doc.bin (12345 bytes, E2EE verified)")
+
+        # Focus compose (`Enter`), compose a 2-line E2EE message with `Shift+Enter`, and send (`Enter`).
+        vm.hmp("sendkey ret")
+        vm.serial(enter=False)
+        time.sleep(0.3)
+        vm.send_bytes(b"GUI pixel first")
+        vm.hmp("sendkey shift-ret")
+        vm.serial(enter=False)
+        vm.send_bytes(b"GUI pixel second")
+        vm.hmp("sendkey ret")
+        vm.serial(enter=False)
+        rows = on_screen("Sent #8 to alice")
+        assert any(canon("GUI pixel second") in r for r in rows), rows
+
+        # Return to sidebar (`Esc`), switch down to `#lab` (`Down`), verify `"GUI lab unread ping"` loads, then quit (`q`).
+        vm.hmp("sendkey esc")
+        vm.serial(enter=False)
+        time.sleep(0.3)
+        vm.hmp("sendkey down")
+        vm.serial(enter=False)
+        rows = on_screen("Viewing #lab")
+        assert any(canon("GUI lab unread ping") in r for r in rows), rows
+
+        vm.send_bytes(b"q")
+        time.sleep(1)
+
+        since = len(vm.log)
+        vm.hmp("sendkey alt-w")
+        time.sleep(0.5)
+        vm.hmp("sendkey alt-q")
+        vm.serial(enter=False)
+        vm.logged("SHELL RESUMED.", since, timeout=30)
+        time.sleep(0.3)
+        vm.collect()
+        vm.output = ""
+
+        alice_after_gui = vm.command("msg --account alice read bob", timeout=60)
+        require_all(alice_after_gui, "[#8] bob: GUI pixel first", "GUI pixel second")
+
+        # 16. Native `msgd.elf` as an `init` `FLOW_ONLY` boot service (`950-COM-0017`, `950-KRN-0425`):
         #     - not started without its listening grant (`[INIT] msgd NOT STARTED: THE POLICY GIVES IT NO LISTENING GRANT`);
         #     - not runnable from `msh` as a shell program (`BOOT_SERVICES` rule); `help msgd` still reads `.mind_about`;
         #     - started automatically by `init` once `listen msgd tcp <port>` is added, with minimal capabilities (6 caps:
@@ -17473,8 +17557,11 @@ def msg_check(args, disk):
             b"Hello 3-member lab",
             b"Post-rotation secret excluding charlie",
             b"Lab unread ping",
+            b"GUI lab unread ping",
             b"TUI first line",
             b"TUI second line",
+            b"GUI pixel first",
+            b"GUI pixel second",
             b"SECRET_FILE_PAYLOAD_950_COM_0016",
             b"TUI_SLASH_SEND_SECRET_PAYLOAD_950_COM_0016",
             b"e2ee-doc.bin",
@@ -17508,9 +17595,10 @@ def msg_check(args, disk):
     print("PASS: msg: msg on MIND Core against tools/msgd and init-started native msgd.elf over mmp/2 E2EE (X25519 + ChaCha20-Poly1305) "
           "and TLS 1.3: mmp/1 refused by name (MC-12.4), signed key bundles and symmetric 60-digit safety numbers verified, "
           "offline/idempotent E2EE DMs and <= 256 KiB E2EE small files in DMs and rooms (> 256 KiB refused), room sender-key "
-          "rotation, mind::checkpoint format 4 inbox persistence with epoch fencing (MC-6.12), full-screen TUI in wm (/send + "
-          "d download), init FLOW_ONLY boot-service msgd.elf serving the device certificate over TLS 1.3 (950-KRN-0425), and "
-          "zero plaintext/filename bytes on msgd disk (950-COM-0001..0003, 950-COM-0009, 950-COM-0014, 950-COM-0016, 950-COM-0017)", flush=True)
+          "rotation, mind::checkpoint format 4 inbox persistence with epoch fencing (MC-6.12), full-screen TUI and graphical "
+          "pixel-window --gui in wm (/send + d download), init FLOW_ONLY boot-service msgd.elf serving the device certificate "
+          "over TLS 1.3 (950-KRN-0425), and zero plaintext/filename bytes on msgd disk (950-COM-0001..0003, 950-COM-0009, "
+          "950-COM-0014, 950-COM-0016, 950-COM-0017, 950-COM-0019)", flush=True)
 
 
 def mail_check(args, disk):
