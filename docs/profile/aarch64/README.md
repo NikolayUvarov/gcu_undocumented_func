@@ -51,8 +51,12 @@ Subsequent A733 trials have separate evidence for each build.
 The A733 NPU (178-KRN-0341 part B, 178-DRV-0154) is lent only with link.conf's
 `npu-job`, which is off by default. init powers it by a checked list, lends
 `a733_npu` its page, its line SPI 65 (205-KRN-0398) and a 64 KiB pool below
-4 GiB, and stops it before a restart. A stop that does not take quarantines
-the NPU and keeps the pool. The NPU's own MMU stays off, so its command
+4 GiB, and stops it before a restart. After READY, without the platform
+privilege, init stops the DMA through the one page it retains, and the NPU's
+clocks and domain stay on; on the board a restart and a kill within a job each
+gave the pool back and the service started again (2026-12-30). A stop that does
+not take quarantines the NPU and keeps the pool (a model test, not shown on the
+board). The NPU's own MMU stays off, so its command
 stream carries physical addresses: with `npu-job`, `a733_npu` and the NPU as
 a bus master are in the TCB for memory, and no isolation of the NPU is
 claimed (KRN's review, variant (b)).
