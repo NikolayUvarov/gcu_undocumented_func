@@ -68,4 +68,4 @@ On the branch `claude/308-KRN-0204-the-recovery-client`, ABI 30:
 
 ## Related
 
-[308-STO-0028](308-STO-0028-a-recovery-key-and-a-passphrase.done), [308-KRN-0205](308-KRN-0205-the-boot-waits-for-keystores-passphrase.done), [308-NET-0055](308-NET-0055-keystores-passphrase-without-a-tpm.done), [308-APP-0122](../issues/308-APP-0122-a-recovery-key-shown-once-and-typed-back.md), 351-KRN-0115 (`REQUEST_SSH`).
+[308-STO-0028](308-STO-0028-a-recovery-key-and-a-passphrase.done), [308-KRN-0205](308-KRN-0205-the-boot-waits-for-keystores-passphrase.done), [308-NET-0055](308-NET-0055-keystores-passphrase-without-a-tpm.done), [308-APP-0122](308-APP-0122-a-recovery-key-shown-once-and-typed-back.done), 351-KRN-0115 (`REQUEST_SSH`).

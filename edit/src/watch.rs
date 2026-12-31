@@ -4,11 +4,9 @@ use crate::buffer::{Buffer, Refused};
 use crate::chooser::same;
 use crate::editor::{Dialog, Editor, Then};
 use crate::kept::Kept;
+pub use crate::kept::Stamp;
 use alloc::format;
 use alloc::string::String;
-
-/// A file's size and time; none if there is no file.
-pub type Stamp = Option<(u32, u32)>;
 
 /// The milliseconds between two looks. A file counts as changed once two of them see the same: until then it is being written.
 const LOOK: usize = 1000;

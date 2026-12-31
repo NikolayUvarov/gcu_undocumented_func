@@ -19,6 +19,8 @@ use mind::voice::{Detector, Microphone, Source, Stream, Utterance, Wav};
 mod ring;
 use ring::Ring;
 
+mind::request!(0, more: more::MICROPHONE);
+
 const RATE: usize = 48_000;
 const BACKGROUND: u32 = 0x00101018;
 const USAGE: &str = "USAGE: LISTEN [TIME] [--until-key] | LISTEN --vad [TIME] [--until-key] | LISTEN --live [TIME] [--until-key] | LISTEN [--vad] --wav FILE  (TIME: 12, 90s, 5m)";

@@ -1,5 +1,5 @@
-// The A733 NPU model core of the host tests (178-DRV-0154): included by tests/a733_npu_first_host.rs and
-// tests/a733_npu_serve_host.rs, which declare the `fe`, `job` and `first` modules it uses.
+// The A733 NPU model core of the host tests (178-DRV-0154): included by tests/a733_npu_first_host.rs,
+// tests/a733_npu_serve_host.rs and tests/a733_npu_large_host.rs, which declare the `fe`, `job` and `first` modules it uses.
 // How the model reads the descriptor's y strides: as the fourth and fifth board runs (2026-12-16) showed this core doing
 // (the distance between channels in bytes; the default), or as Mesa's code means them (rows per plane). Bytes outside
 // the pool are neither read (0) nor written.
@@ -94,27 +94,74 @@ fn known8() -> Vec<(Vec<u8>, Vec<u8>)> {
     list
 }
 
+// The streams and weights of jobs of the board check's shapes, for the model to know them.
+#[allow(dead_code)] // of the tests that run such jobs
+fn known_shapes(jobs: &[&[first::Shape]]) -> Vec<(Vec<u8>, Vec<i64>, Option<usize>)> {
+    jobs.iter().flat_map(|layers| layers.iter().enumerate()).map(|(l, s)| {
+        let n = (s.out_ch * if s.depthwise { 1 } else { s.in_ch } * s.kernel * s.kernel) as usize;
+        let w: Vec<u8> = (0..n).map(|i| first::shape_weight(i, i / (n / s.out_ch as usize))).collect();
+        let b: Vec<i32> = (0..s.out_ch as usize).map(first::shape_bias).collect();
+        let q = first::shape_quant(l);
+        let user = job::Conv { width: s.side, height: s.side, in_ch: s.in_ch, out_ch: s.out_ch, kernel: s.kernel, pad: s.pad, relu: s.relu, tiling_stride: 1, depthwise: s.depthwise, fc: false,
+            input: q[0], weight: q[1], output: q[2], weights: &w, bias: &b };
+        let mut lowered = vec![0u8; 4 * n];
+        let c = if s.stride == 2 { job::lower_stride2(&user, &mut lowered).unwrap() } else { user };
+        (conv_stream(&c), c.weights.iter().map(|&v| v as i64).collect(), None)
+    }).collect()
+}
+
 // A core that, when started, reads its commands from the pool: a WAIT first means a stream that never ends; otherwise
 // it runs each NN job the commands name, in order, with the arithmetic Mesa's encoding implies, then raises event 4.
 struct Exec { regs: HashMap<usize, u32>, pool: *mut u8, base: u64, clock: u64, pending: u32, left: Option<u32>, kind: Kind, known: Vec<(Vec<u8>, Vec<i64>, Option<usize>)>,
-    transpose_kernel: bool, identity: [u32; 3], skew: i32, never: bool, stuck_reset: bool, starts: u32, resets: u32 }
+    transpose_kernel: bool, identity: [u32; 3], skew: i32, never: bool, stuck_reset: bool, starts: u32, resets: u32,
+    // The page tables: the last refused access (status, address), the flushes run, and a core that does not take them.
+    refused: std::cell::Cell<Option<(u32, u32)>>, flushes: u32, open: bool, size: u64 }
 impl Exec {
     fn new(pool: *mut u8, base: u64) -> Self {
         Exec { regs: HashMap::new(), pool, base, clock: 0, pending: 0, left: None, kind: Kind::Bytes, known: known(true), transpose_kernel: false,
-            identity: [0x9000, 0x9202, 0x1000_003b], skew: 0, never: false, stuck_reset: false, starts: 0, resets: 0 }
+            identity: [0x9000, 0x9202, 0x1000_003b], skew: 0, never: false, stuck_reset: false, starts: 0, resets: 0,
+            refused: std::cell::Cell::new(None), flushes: 0, open: false, size: first::POOL_BYTES as u64 }
     }
-    fn inside(&self, address: u64) -> bool { address >= self.base && address < self.base + first::POOL_NEEDED as u64 }
-    fn byte(&self, address: u64) -> u8 { if self.inside(address) { unsafe { *self.pool.add((address - self.base) as usize) } } else { 0 } }
-    fn put(&self, address: u64, v: u8) { if self.inside(address) { unsafe { *self.pool.add((address - self.base) as usize) = v; } } }
+    // A word of the tables, read as the core's walker does: by its physical address, which must lie in the pool.
+    fn physical(&self, address: u64) -> u32 {
+        assert!(address >= self.base && address + 4 <= self.base + self.size, "the walker left the pool: {address:#x}");
+        u32::from_le_bytes(std::array::from_fn(|b| unsafe { *self.pool.add((address - self.base) as usize + b) }))
+    }
+    // The physical address of a device address, by vipcore's formats; none, and the fault kept, where it is refused.
+    fn translate(&self, address: u64, write: bool) -> Option<u64> {
+        if self.regs.get(&fe::MMU_CONTROL).copied().unwrap_or(0) & 1 == 0 { return Some(address); }
+        let refuse = |why: u32| { if self.refused.get().is_none() { self.refused.set(Some((why, address as u32))); } None };
+        let descriptor = self.regs[&fe::MMU_DESCRIPTOR];
+        assert_eq!(descriptor & 0xf, 1, "a directory of 256 entries");
+        let entry = self.physical(((descriptor >> 4) as u64) << 12 | (address >> 24) << 2);
+        if entry & 1 == 0 { assert_eq!(entry, 2, "an absent section is a fault"); return refuse(1); }
+        assert_eq!(entry & 0x3e, 0, "4 KiB pages");
+        let page = self.physical((entry & !0x3f) as u64 | (address >> 12 & 0xfff) << 2);
+        if page & 1 == 0 { assert_eq!(page, 2, "an absent page is a fault"); return refuse(2); }
+        if write && page & 4 == 0 { return refuse(3); }
+        Some((page & !0xfff) as u64 | ((page >> 4 & 0xff) as u64) << 32 | address & 0xfff)
+    }
+    fn inside(&self, address: u64) -> bool { address >= self.base && address < self.base + self.size }
+    fn byte(&self, address: u64) -> u8 { let Some(address) = self.translate(address, false) else { return 0 }; if self.inside(address) { unsafe { *self.pool.add((address - self.base) as usize) } } else { 0 } }
+    fn put(&self, address: u64, v: u8) { let Some(address) = self.translate(address, true) else { return }; if self.inside(address) { unsafe { *self.pool.add((address - self.base) as usize) = v; } } }
     fn word(&self, address: u64) -> u32 { u32::from_le_bytes(std::array::from_fn(|b| self.byte(address + b as u64))) }
     fn start(&mut self) {
-        self.starts += 1;
         let at = self.regs[&fe::CMD_ADDRESS] as u64;
+        if self.word(at) == mmu::FLUSH[0] {
+            assert!((0..8).all(|i| self.word(at + 4 * i as u64) == mmu::FLUSH[i]) && self.refused.get().is_none());
+            self.flushes += 1;
+            return; // no event: its end is the idle front end
+        }
+        self.starts += 1;
         if self.word(at) >> 27 == 7 || self.never { return; } // WAIT: never ends
         let descriptors: Vec<u64> = (0..job::command_words(job::MAX_OPS) as u64 / 2).map(|i| (self.word(at + 8 * i), self.word(at + 8 * i + 4)))
             .filter(|&(h, _)| h == 0x0801_0428).map(|(_, v)| v as u64).collect();
         // A stream the model does not know hangs its job, as the bit16 streams of the thirteenth board run did.
-        for descriptor in descriptors { if !self.run_job(descriptor) { return; } }
+        for descriptor in descriptors {
+            let known = self.run_job(descriptor);
+            if self.refused.get().is_some() { self.pending |= fe::MMU_FAULT; return; } // a refused access stops the core
+            if !known { return; }
+        }
         self.left = Some(2);
     }
     fn run_job(&mut self, descriptor: u64) -> bool {
@@ -151,12 +198,14 @@ impl Exec {
         let in_at = |x: u64, y: u64, z: u64| match self.kind { Kind::Mesa => input + ie * x + ix * y + ix * iy * z, Kind::Bytes => input + ie * x + ix * y + iy * z };
         let out_at = |x: u64, y: u64, c: u64| match self.kind { Kind::Mesa => output + oe * x + ox * y + ox * oy * c, Kind::Bytes => output + oe * x + ox * y + oy * c };
         let read = |at: u64| if in16 { i16::from_le_bytes([self.byte(at), self.byte(at + 1)]) as i64 } else { self.byte(at) as i64 };
+        // The input read once, so a layer of 64 x 64 takes a test's time.
+        let image: Vec<i64> = (0..if depthwise { out_ch } else { nz } * h * w).map(|i| read(in_at((i % w) as u64, (i / w % h) as u64, (i / (w * h)) as u64))).collect();
         for oc in 0..out_ch { for y in 0..oh { for x in 0..ow {
             let mut acc = bias[oc as usize];
             for z in 0..kz { for ky in 0..kyn { for kx in 0..k {
                 let (sy, sx) = (y + ky - pad, x + kx - pad);
                 let zc = if depthwise { oc } else { z };
-                let v = if sy >= 0 && sx >= 0 && sy < h && sx < w { read(in_at(sx as u64, sy as u64, zc as u64)) } else { border };
+                let v = if sy >= 0 && sx >= 0 && sy < h && sx < w { image[((zc * h + sy) * w + sx) as usize] } else { border };
                 let (a, b) = if self.transpose_kernel && k == kyn { (kx, ky) } else { (ky, kx) };
                 acc += (weights[(((oc * kz + z) * kyn + a) * k + b) as usize] - wz) * (v - 128);
             } } }
@@ -183,13 +232,17 @@ impl fe::Registers for Exec {
             }
             fe::IDLE => if self.stuck_reset { 0x7fff_fffe } else { fe::IDLE_ALL },
             fe::CLOCK => self.regs.get(&fe::CLOCK).copied().unwrap_or(first::START_CLOCK) | if self.stuck_reset { 0 } else { 0x3_0000 },
+            fe::MMU_STATUS => self.refused.get().map_or(0, |f| f.0),
+            fe::MMU_ADDRESS => self.refused.get().map_or(0, |f| f.1),
+            fe::MMU_CONTROL if self.open => 0,
             o => self.regs.get(&o).copied().unwrap_or(0),
         }
     }
     fn write(&mut self, offset: usize, value: u32) {
         self.regs.insert(offset, value);
         if offset == fe::CMD_CONTROL && value & 0x1_0000 != 0 { self.start(); }
-        if offset == fe::SOFT_RESET && value == 0 && !self.stuck_reset { self.resets += 1; self.left = None; self.pending = 0; }
+        if offset == fe::SOFT_RESET && value == 0 && !self.stuck_reset { self.resets += 1; self.left = None; self.pending = 0; self.refused.set(None);
+            self.regs.remove(&fe::MMU_CONTROL); self.regs.remove(&fe::MMU_DESCRIPTOR); }
     }
     fn delay_us(&mut self, us: u32) { self.clock += us as u64 * 1000; }
 }

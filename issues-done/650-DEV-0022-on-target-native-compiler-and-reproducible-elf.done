@@ -1,0 +1,51 @@
+# 650-DEV-0022 — Stage 4 first milestone: shared `#![no_std]` deterministic native Rust-subset compiler and static-PIE ELF64 linker (`mrc` + `tools/mrc`) — done
+
+**Type:** on-target native compiler & static-PIE ELF64 linker (`mrc/`, `tools/mrc/`) · **Owner:** `DEV` (`agy/650-DEV-0022-stage4-on-target-compiler`) · **Priority:** P2 · **Status:** done (2026-12-30) · **Blocked by:** — (stages 2 and 3 of [650](../issues/650-building-on-the-target.md) done in QEMU) · **Roadmap:** [650](../issues/650-building-on-the-target.md), stage 4 · **Constitution:** MC-2.6, MC-3.1, MC-3.3, MC-9.1, MC-11.1, MC-12.1, MC-12.2, MC-12.3
+
+## Problem
+
+Stages 1–3 of [650](../issues/650-building-on-the-target.md) delivered read-only Git source checkout on the target (`mgit`), authenticated host-delegated builds installed through A/B trial boot (`mbuild` + `tools/mbuildd`), and the freestanding `#![no_std]` POSIX layer and C11/C++23/Rust `std` cross-toolchain (`ports/posix/`, `ports/toolchain/`).
+
+Stage 4 (*"4. The Rust toolchain"*) states:
+
+- Evaluate the three paths for native Rust compilation on MIND Core:
+  1. `rustc` with LLVM and `lld` over Stage 3;
+  2. `rustc` with `rustc_codegen_cranelift` (`cg_clif`);
+  3. Redox/relibc self-hosting precedent alongside a self-contained `#![no_std]` native Rust-subset compiler and static-PIE ELF64 linker sharing one deterministic codegen engine between host and target.
+- *First goal and acceptance:* `libmind` and one program built on the target, cross-built tools first. The program runs, and its image is compared with the host's build.
+
+Today MIND Core caps ordinary application private memory at `APP_MEMORY_MAX = 1024 MiB` over a 504 MiB FAT16 boot volume without a separate data partition (`211`). Full upstream `rustc` + LLVM/Cranelift + `lld` requires multi-gigabyte task memory, a persistent multi-gigabyte sysroot/crate store, and multi-process `cargo` driver coordination, which must be documented honestly as unimplemented (`MC-12.3`) rather than overstated. At the same time, Stage 4's first milestone — compiling a `#![no_std]` `libmind` core source module and a multi-file Rust program natively on the target offline into a runnable static-PIE ELF64 image that matches the host build byte-for-byte (`MC-9.1`) — can be achieved directly with a deterministic `#![no_std]` compiler and linker crate shared by `mrc.elf` on MIND Core and `tools/mrc` on the host.
+
+## Plan
+
+1. **Stage 4 Engineering Evaluation (`knowledge/64-stage4-on-target-rust-compiler-and-reproducible-elf.md`, `docs/tools/mrc.md`, `docs/tools/mrc_RU.md`):**
+   - Record measured constraints and requirements of `rustc + LLVM + lld`, `rustc + Cranelift`, Redox/relibc's toolchain port, and `mrc`, stating clearly what `mrc` provides now versus what full `rustc + cargo` still needs (`MC-12.1`, `MC-12.3`).
+2. **Shared `#![no_std]` `#![forbid(unsafe_code)]` Native Compiler & Static-PIE ELF64 Linker (`mrc/` and `tools/mrc/`):**
+   - Implement lexer, recursive-descent parser, multi-file module and `use` resolver, `const` evaluator, struct/array/slice type checker, deterministic stack-slot IR, native `x86_64` and `aarch64` position-independent machine-code backends (including Cortex-A53 erratum 843419 page-boundary avoidance on `aarch64`), and a static-PIE ELF64 (`ET_DYN`, `W^X` `PT_LOAD` `R`/`RX`/`RW`, `PT_NOTE` `MIND\0` `MINDREQ2`, `PT_GNU_STACK`, `.mind_about`) emitter.
+   - Author the on-target `#![no_std]` `libmind` core source module (`mrc/libmind_core/libmind.rs`: `mind::abi` matching `ABI_VERSION = 57`, `mind::sys` raw mailbox syscalls and startup ABI check `MC-11.1`, `mind::console` formatted output over `SYSCALL_LOG` and `SLOT_CONSOLE`, and `mind::vfs` `mind:vfs@2` IPC file read/write with `CAP_REVOKE` `MC-2.6`).
+   - Package the compiler as `mrc` (`mrc.elf`, requesting `REQUEST_CONSOLE | REQUEST_FILES` with `SLOT_NETWORK` empty, `MC-3.1`) and host CLI `tools/mrc`.
+3. **Host & Multi-Arch QEMU Verification (`tests/mrc_host.rs`, `tests/qemu_smoke.py --suites mrc`):**
+   - Verify ELF64 headers, `W^X` segments (`MC-3.3`), `PT_NOTE` `MINDREQ2`, `scripts/check_a53.py` compliance, deterministic reproducibility across runs, and malformed-source diagnostics in `tests/mrc_host.rs` and `tools/mrc` tests.
+   - In offline QEMU (`-nic none`) on both `x86_64` and `aarch64`, compile `libmind.rs` + multi-file application sources on the target with `mrc`, execute the target-built `.elf` live via `shell` and `loader`, verify its output, VFS round-trip, and exit code `0`, and verify its byte size and `SHA-256` match the host `tools/mrc` build byte-for-byte (`0` byte difference).
+
+## Acceptance criteria
+
+- [x] `mrc` (`#![no_std]`, `#![forbid(unsafe_code)]` across compiler and linker modules) compiles `libmind.rs` + multi-file Rust-subset programs into static-PIE ELF64 (`ET_DYN`, strict `W^X` `R`/`RX`/`RW` `PT_LOAD`, `PT_NOTE` `MIND\0` `MINDREQ2`, `.mind_about`) images for both `x86_64` and `aarch64`, passing `scripts/check_a53.py` and `tests/mrc_host.rs`.
+- [x] In offline QEMU (`-nic none`, `SLOT_NETWORK` empty) on both `x86_64` and `aarch64`, `mrc` compiles `libmind.rs` + a multi-file program into VFS, `loader` executes the target-built `.elf` live with exit code `0` and zero faults, and the target-built `.elf` matches the host `tools/mrc` build byte-for-byte (`SHA-256` diff = `0` bytes, `MC-9.1`).
+- [x] Stage 4's three-path engineering evaluation and honest scope boundaries (`MC-12.1`, `MC-12.2`, `MC-12.3`) are recorded in `knowledge/` and bilingual `docs/tools/mrc.md` + `docs/tools/mrc_RU.md`.
+
+## Resolution
+
+- **Shared `#![no_std]` `#![forbid(unsafe_code)]` compiler & static-PIE ELF64 linker (`mrc/`, `tools/mrc/`):**
+  - Implemented `mrc` (`mrc/src/{lib,lexer,parser,ast,sema,ir,lower,x86_64,aarch64,elf,cli,sha256,main}.rs`, `7,416` lines, `#![no_std]` + `alloc`, `#![forbid(unsafe_code)]` across all compiler/linker modules) and host CLI `tools/mrc` (`tools/mrc/src/main.rs`, `tools/mrc/tests/cli.rs`), wired into `02_build.sh` (`mrc.elf`: `623,672` B on `x86_64`, `557,472` B on `aarch64`, `REQUEST_CONSOLE | REQUEST_FILES, memory: 64` with `SLOT_NETWORK` empty, `MC-3.1`) and `scripts/host_tests.sh`.
+  - Authored the on-target `#![no_std]` `libmind` core source module `mrc/libmind_core/libmind.rs` (`493` lines, `15,885` B, SHA-256 `bf226d80f6f61e03d9c3b2c92a5505cffec9bd5e796b93c4935750ca8b440e2e`): `mind::abi` (`ABI_VERSION = 57`), `mind::sys` (`SyscallMailbox` `int 0x80` / `svc #0` traps, `check_abi()` `MC-11.1`, `uptime_ms`, `clock_ns`, `sleep_ms`, `copy_args`, `stdin_read`, `exit`), `mind::console` (`SYSCALL_LOG` + `SLOT_CONSOLE` 15-byte IPC mirror), and `mind::vfs` (`mind:vfs@2` `read_file` / `write_file` with `CAP_REVOKE` `MC-2.6` and buffer wipe before `SYSCALL_FREE`).
+  - Emits pure PC-relative static-PIE ELF64 (`ET_DYN`) with three non-overlapping 4 KiB-aligned `PT_LOAD` segments (`R--`, `R-X`, `RW-`, strict `W^X` `MC-3.3`), non-executable 256 KiB `PT_GNU_STACK`, 40-byte `PT_NOTE` `MIND\0` `MINDREQ2`, `.mind_about`, and Cortex-A53 erratum 843419 `ADRP` page-tail avoidance on `aarch64` (`000-KRN-0454`).
+- **Engineering evaluation & bilingual documentation (`MC-12.1`, `MC-12.2`, `MC-12.3`):**
+  - Recorded the Stage 4 three-path evaluation (`rustc + LLVM + lld`, `rustc + rustc_codegen_cranelift`, Redox/relibc precedent, and `mrc`), exact platform limits (`APP_MEMORY_MAX = 1024 MiB`, `1.5 GiB` `nightly-2026-10-02` sysroot vs `504 MiB` boot FAT16, process model), and negative findings in [knowledge/64-stage4-on-target-rust-compiler-and-reproducible-elf.md](../knowledge/64-stage4-on-target-rust-compiler-and-reproducible-elf.md) and bilingual tool guides [docs/tools/mrc.md](../docs/tools/mrc.md) and [docs/tools/mrc_RU.md](../docs/tools/mrc_RU.md). Full upstream `rustc + cargo` on target remains open for later Stage 4–5 tasks.
+- **Verification evidence (`LEG9`, Ubuntu 24.04 WSL2, QEMU 8.2.2 TCG, OVMF/AAVMF 2024.02):**
+  - Host suites: `tests/mrc_host.rs` (`4 passed`), `tools/mrc` `tests/cli.rs` (`1 passed`), `tests/ports_boundary_host.rs` (`1 passed`), `tests/check_a53_test.py` (`PASS`), `tests/manifest_test.py` (`8 passed`), and `tests/gate_test.py` (`PASS`, 806 host test calls).
+  - 4-CPU air-gapped QEMU (`tests/qemu_smoke.py --cpus 4 --suites mrc` on both `x86_64` and `aarch64`, `-nic none`): offline on-target compilation of `libmind.rs + data/stage4/app.rs + data/stage4/math.rs` produced `x86_64` `41,464` B (SHA-256 `6763e277b1cb9e183373917d5a13c85d1db569dbc54caf06329d8fc5baa65702`) and `aarch64` `45,560` B (SHA-256 `b2b4e39e10ddb4bcba59feb6787683975a5fd80f2dd1e9c266d4795a1a234ecb`), matching host `tools/mrc` byte-for-byte (`0` B difference, `MC-9.1`), and target-built `ram:out/app.elf` ran live via `shell` and `loader` on both `x86_64` and `aarch64` (`ABI=57`, `mind:vfs@2` read/write, `uptime_ms`, exit `0`, `0` faults).
+
+## Related
+
+[650](../issues/650-building-on-the-target.md), [650-DEV-0001](650-DEV-0001-mini-git.done), [650-DEV-0014](650-DEV-0014-remote-target-build-and-trial-update.done), [650-DEV-0002](650-DEV-0002-rust-posix-layer-core.done), [650-DEV-0003](650-DEV-0003-cross-toolchain-and-std-target.done), [650-DEV-0020](650-DEV-0020-dwarf-cxx-exceptions-rtti-and-vcpkg-triplets.done), [350](../issues/350-signed-boot-images.md), [000-KRN-0454](000-KRN-0454-the-cortex-a53-erratum-843419.done).

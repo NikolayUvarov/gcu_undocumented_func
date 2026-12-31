@@ -24,6 +24,8 @@
 //! (`mind::usb::BULK_STREAM_BYTES`) queued on it, and `isochronous` gives them in order, so a client reads several
 //! devices that stream at once (two bulk cameras) without waiting on one while the other's buffer overflows. The calls
 //! of 1.5 are unchanged; a 1.5 host rejects the new call.
+//! 1.7 (205-DRV-0169): `bulk-stream` is answered on EHCI as well, for two endpoints of a controller at once. The calls
+//! and their wire are those of 1.6, whose host answers invalid there.
 #![allow(clippy::all, unused_imports, unused_mut, unused_variables)]
 use crate::abi::*;
 use crate::ipc::{Endpoint, Received};
@@ -33,7 +35,7 @@ use super::codec::{self, List, Reader, Text, Wire, Writer};
 use super::wire::{self, Call, Reject};
 
 pub const PACKAGE: &str = "mind:usb";
-pub const VERSION: (u8, u8, u8) = (1, 6, 0);
+pub const VERSION: (u8, u8, u8) = (1, 7, 0);
 const MAJOR: usize = 1;
 
 /// Lends the client's transfer buffer (at least `mind::usb::BUFFER` bytes) to this host driver instance. A restarted
@@ -152,7 +154,7 @@ pub fn isochronous_out(endpoint: Endpoint, handle: u32, address: u8, offset: u32
 
 /// 1.6 (158-DRV-0082): with `on`, keeps the claimed interface's bulk IN endpoint `address` polled, its transfers
 /// taken by `isochronous`, and `bulk` refused on it meanwhile; without, stops it and gives what was queued back to
-/// the controller. Errors as for `control`; invalid, no such endpoint, or EHCI or OHCI (which keep no such stream);
+/// the controller. Errors as for `control`; invalid, no such endpoint, or OHCI or DWC2 (which keep no such stream);
 /// no-memory, no room for the transfers on this controller.
 pub fn bulk_stream(endpoint: Endpoint, handle: u32, address: u8, on: bool) -> Result<()> {
     let words = [11 | MAJOR << 8 | ((handle) as usize) << 16 | ((address) as usize) << 48 | ((on) as usize) << 56, 0];

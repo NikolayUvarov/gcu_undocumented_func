@@ -37,4 +37,4 @@ The MIND Core messenger client (`msg`), the host server (`tools/msgd`), the host
 
 ## Related
 
-[950](../issues/950-our-own-micro-messenger.md), [950-COM-0002](950-COM-0002-msgd-server.done), [950-COM-0003](../issues/950-COM-0003-msg-console-client.md), [100003-APP-0145](100003-APP-0145-the-hub-protocol-crate.done).
+[950](../issues/950-our-own-micro-messenger.md), [950-COM-0002](950-COM-0002-msgd-server.done), [950-COM-0003](950-COM-0003-msg-console-client.done), [100003-APP-0145](100003-APP-0145-the-hub-protocol-crate.done).

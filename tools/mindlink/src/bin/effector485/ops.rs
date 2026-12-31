@@ -21,11 +21,11 @@ pub const RUN_TIMEOUT_MAX: u64 = 86_400;
 const ENDED_KEPT: usize = 500;
 
 /// The kinds, and the fields each needs besides `kind`, `idempotency_key` and `reason`.
-pub const KINDS: [(&str, &[&str]); 18] = [
+pub const KINDS: [(&str, &[&str]); 19] = [
     ("hello", &[]), ("put", &["file"]), ("get", &["name", "file"]), ("list", &[]), ("stat", &["name"]), ("mkdir", &["name"]),
     ("move", &["from", "to"]), ("delete", &["name"]), ("rmdir", &["name"]), ("run", &["name"]), ("install", &["file"]),
     ("uninstall", &["name"]), ("log", &[]), ("reboot", &[]), ("shell", &["line"]), ("replace", &["unit"]),
-    ("key", &["names"]), ("type", &["text"]),
+    ("key", &["names"]), ("type", &["text"]), ("pointer", &["steps"]),
 ];
 /// The kinds that only read the other end: they pass a lease that is not theirs.
 pub const READS: [&str; 5] = ["hello", "log", "list", "stat", "get"];
@@ -219,7 +219,7 @@ impl Lease {
 
 /// What the daemon knows of a machine on the cable: its name in the API, its address, and whether it answers.
 #[derive(Default)]
-pub struct Link { pub agent: String, pub address: u8, pub port: String, pub online: bool, pub name: String, pub last_seen: u64, pub error: String }
+pub struct Link { pub agent: String, pub address: u8, pub port: String, pub online: bool, pub name: String, pub last_seen: u64, pub error: String, pub busy: bool }
 
 /// `changes` counts the changes, so that the page's feeds see one without taking the lock. `links` are the machines
 /// on the cable, one for each address the daemon serves; `leases` at most one for each, kept in reservation.json (the
@@ -228,6 +228,9 @@ pub struct Link { pub agent: String, pub address: u8, pub port: String, pub onli
 /// the machines that do not answer get no hello now, `typed` or `printing` (800-LNK-0043).
 pub struct State { pub ops: Vec<Op>, next: u64, file: PathBuf, pub links: Vec<Link>, dirty: bool, pub changes: Arc<AtomicU64>, pub leases: Vec<Lease>,
                    pub consoles: Vec<crate::console::Console>, pub hello_held: Option<&'static str> }
+
+/// Why a machine that is online is given nothing but reads for now (000-LNK-0066, 000-LNK-0069).
+const BUSY: &str = "its shell runs a line: until it ends only reads are asked of the machine";
 
 /// The console of the bytes outside frames on a cable of several machines.
 pub const LINE: &str = "line";
@@ -403,7 +406,7 @@ impl State {
         self.links.iter().map(|l| obj(vec![
             ("agent_id", s(&l.agent)), ("address", Value::Num(l.address as f64)), ("port", s(&l.port)), ("online", Value::Bool(l.online)), ("mode", s(self.mode())),
             ("hello_held", if l.online { Value::Null } else { self.hello_held.map_or(Value::Null, s) }),
-            ("name", s(&l.name)), ("last_seen", Value::Num(l.last_seen as f64)), ("error", s(&l.error)), ("parallel_limit", Value::Num(1.0)),
+            ("name", s(&l.name)), ("last_seen", Value::Num(l.last_seen as f64)), ("error", s(&l.error)), ("busy", if l.busy { s(BUSY) } else { Value::Null }), ("parallel_limit", Value::Num(1.0)),
             ("queued", Value::Num(self.queued(&l.agent) as f64)), ("running", Value::Num(self.running(&l.agent) as f64)),
             ("reservation", self.lease_at(&l.agent, now).map_or(Value::Null, |lease| lease.json(now))),
         ])).collect()

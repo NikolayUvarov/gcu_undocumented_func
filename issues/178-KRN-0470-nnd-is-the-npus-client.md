@@ -1,6 +1,6 @@
 # 178-KRN-0470 — `nnd` is the client of the A733's NPU service
 
-**Type:** init · **Owner:** `KRN` · **Priority:** P2 · **Status:** open (2026-12-30) · **Blocked by:** 178-DRV-0172 (`npu.wit` 2.0) · **Roadmap:** H / 178 · **Constitution:** MC-3.3, MC-3.7
+**Type:** init · **Owner:** `KRN` · **Priority:** P2 · **Status:** in progress (2026-12-30) · **Blocked by:** 178-DRV-0172 (`npu.wit` 2.0) · **Roadmap:** H / 178 · **Constitution:** MC-3.3, MC-3.7
 
 ## Problem
 
@@ -22,8 +22,14 @@ DRV asked on 2026-12-30 (`KRN/2026-12-30T1606Z-DRV-npu-wit-1-1-tensors-in-lent-m
 
 - [ ] With `npu-job` on the A733, `nnd` holds the client and no other program does; without the word, nobody does.
 - [ ] A program in `nnd`'s place runs a job through it on the board, and again after `svc restart a733_npu`.
-- [ ] `docs/profile` names the client.
+- [x] `docs/profile` names the client ([bootstrap.md](../docs/profile/bootstrap.md)).
 
 ## Related
 
-[178](178-models-on-every-accelerator.md), [178-KRN-0341](178-KRN-0341-a733s-npu-memory-interrupt-and-dma.md), [178-DRV-0154](178-DRV-0154-the-a733s-npu-service.md), [178-DRV-0155](178-DRV-0155-the-a733s-npu-job-builder.md).
+[178](178-models-on-every-accelerator.md), [178-KRN-0341](178-KRN-0341-a733s-npu-memory-interrupt-and-dma.md), [178-DRV-0154](../issues-done/178-DRV-0154-the-a733s-npu-service.done), [178-DRV-0155](../issues-done/178-DRV-0155-the-a733s-npu-job-builder.done).
+
+## Progress
+
+2026-12-30: made on `claude/178-KRN-0470-nnd-is-the-npus-client`, for DRV to merge into 178-DRV-0172's branch. `mind::nodes::SLOT_NPU` (4) and `mind::nodes::BADGE_NPU` (1) are the two names a program in `nnd`'s place needs; `a733_npu` is told `client=1` in its arguments; `init` says `nnd: THE ONE CLIENT OF a733_npu (npu-job)`. `init` builds for both processors. Nothing ran on the board.
+
+**Landed in round 263** (`main` bbab095c0296, 2026-12-31). It came inside DRV's request (178-DRV-0172). The board's run with `nnd` in the client's place is left.

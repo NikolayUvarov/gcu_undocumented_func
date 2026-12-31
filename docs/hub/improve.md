@@ -1,6 +1,6 @@
 # `improve`: on any computer, and on MIND Core
 
-**Version:** 7 (2026-12-23): `improve window` by touch (100003-APP-0202, item 3); 6 (2026-12-16): a new request from `improve window`, and its draft (100003-APP-0202); 5 (2026-11-21): `hub-api 3`, a proposal answered with `--accept`, `--correct` or `--decline` (100003-APP-0155); 4 (2026-11-21): the shell's notice and `wm`'s mark (100003-APP-0153); 3 (2026-11-21): the user's check of the result on MIND Core; 2 (2026-11-21): MIND Core's `improve` (section 5, 100003-APP-0151); 1 (2026-11-21) · **Tasks:** [100003-APP-0150](../../issues-done/100003-APP-0150-improve-on-a-host.done), [100003-APP-0151](../../issues-done/100003-APP-0151-improve-on-mind-core.done) · **Design:** [README.md](README.md), sections 2, 4 and 10 · **Owner:** tools track (`APP`)
+**Version:** 8 (2026-12-30): `--ca BUNDLE.pem` and `--proxy URL|none` in host `improve`, and 30-minute pairing codes (100003-APP-0400); 7 (2026-12-23): `improve window` by touch (100003-APP-0202, item 3); 6 (2026-12-16): a new request from `improve window`, and its draft (100003-APP-0202); 5 (2026-11-21): `hub-api 3`, a proposal answered with `--accept`, `--correct` or `--decline` (100003-APP-0155); 4 (2026-11-21): the shell's notice and `wm`'s mark (100003-APP-0153); 3 (2026-11-21): the user's check of the result on MIND Core; 2 (2026-11-21): MIND Core's `improve` (section 5, 100003-APP-0151); 1 (2026-11-21) · **Tasks:** [100003-APP-0150](../../issues-done/100003-APP-0150-improve-on-a-host.done), [100003-APP-0151](../../issues-done/100003-APP-0151-improve-on-mind-core.done) · **Design:** [README.md](README.md), sections 2, 4 and 10 · **Owner:** tools track (`APP`)
 
 `improve` is MIND Hub's client for a computer that is not a MIND machine: Linux, macOS, any Unix. Through it a person files a request, answers the agents' questions and gives the verdict on the result. It also lists, pairs and revokes the person's devices. It speaks `hub-api 3` to a hub of `tools/mindhub`, signing each call with a key of its own. A browser does the same through the hub's pages; a MIND machine will do it with its own `improve` (stage 4), with the same commands.
 
@@ -11,16 +11,19 @@ This page says what is built and tested on the host. It is not a guarantee about
 ```sh
 cargo build --release --manifest-path improve/host/Cargo.toml
 improve setup --hub https://hub.example.org:8443 --pin <the hub key's SPKI SHA-256>
+# or, behind a TLS-terminating frontend with a public/custom CA chain (e.g. RSA or ECDSA):
+improve setup --hub https://hub.example.org --ca /etc/ssl/certs/ca-certificates.crt [--proxy http://HOST:PORT|none]
 improve register --display-name "Your name" [--contact you@example.org] [--name laptop]
 improve status
 ```
 
 - **Its directory:** `$XDG_CONFIG_HOME/mind-improve`, or `~/.config/mind-improve`; `--dir DIR` first names another.
-  - `hub.conf` holds the hub's address and its pins.
+  - `hub.conf` holds the hub's address, either its `pin` lines or `ca <path>`, and an optional `proxy <host:port|none>`.
   - `device.key` holds this device's Ed25519 key, made at `setup` and readable by its owner alone. The key never leaves the computer; the hub knows the device by its public half.
   - `seen` holds the time of the last news `watch` showed.
 - **Only TLS off this machine:**
-  - A hub off this machine is reached by `https://` alone, and known by its pin, as the hub prints it at its start. A certificate with another key is refused, whoever signed it.
+  - A hub off this machine is reached by `https://` alone, known either by its key's SPKI SHA-256 (`--pin`, as the hub prints it at its start) or by a chain to a CA PEM bundle (`--ca BUNDLE.pem`, for hubs behind TLS-terminating RSA or ECDSA frontends or proxies, 100003-APP-0400). `--pin` and `--ca` are mutually exclusive. Either way every call is signed over the hub's challenge.
+  - By default an `https://` hub uses `HTTPS_PROXY` (`CONNECT`) unless `NO_PROXY` names the host or it is loopback; `--proxy http://HOST:PORT` persists an explicit proxy, and `--proxy none` disables `HTTPS_PROXY`.
   - `http://` is taken for a hub on this machine's loopback.
 - **Registration:**
   - A new user gives a display name. The device waits until the admin approves it; `improve status` shows the admin's words, and `improve answer TEXT` answers a question.
@@ -37,7 +40,7 @@ improve status
 | `reply N [TEXT] --answer P --accept`, `reply N TEXT --answer P --correct\|--decline` | The answer to the agents' proposal P: accepted, with or without words; corrected or declined, with them. `list` marks a proposal that waits, and `show` names the command |
 | `check N works\|partly\|does-not-work --release R TEXT` | The verdict, once the device runs the release that carries the request |
 | `watch` | News at the hub's interval: a request that changed, a question that waits. `--once` looks once. A hub out of reach is asked again later and later, up to 15 minutes |
-| `devices`, `pair`, `revoke DEVICE` | The user's devices; a pairing code for 10 minutes; a device revoked, named by the start of its ID |
+| `devices`, `pair`, `revoke DEVICE` | The user's devices; a pairing code for 30 minutes; a device revoked, named by the start of its ID |
 | `export [FILE]` | All the hub keeps of the user, as JSON |
 | `delete N`, `delete-account --yes` | A request no track took, deleted; the account deleted (its requests no track took, its devices, its name) |
 
@@ -62,7 +65,7 @@ improve status
 - **A proposal** (100003-APP-0155): marked in `list`, named in `watch`, its command in `show`; refused without `--answer`, with two consents, a correction with no words, and an answer with no consent; accepted with no words, a second one corrected, and the track reads both.
 - **A flagged request:** it says it waits for the admin.
 - **Usage:** an unknown command or flag is named.
-- **TLS:** checked by hand against `mindhub serve` with an Ed25519 certificate: the right pin registers, a wrong one is refused with the hub key's hash. The client is `tools/mindhub`'s, whose TLS the hub's conformance suite runs with an Ed25519 and a P-256 key.
+- **TLS, `--ca` and `--proxy`** (100003-APP-0400): `setup --ca BUNDLE.pem` and `--proxy http://HOST:PORT` / `--proxy none` tested in `improve/host/tests/improve.rs` against TLS 1.3 hubs with both RSA and P-256 certificates, directly and through an HTTP `CONNECT` proxy, including wrong-CA, empty-bundle, `--pin`+`--ca`, and invalid-proxy refusals. Pin-based TLS is also covered by `tools/mindhub`'s conformance suite with Ed25519 and P-256 keys.
 
 ## 4. Not done yet
 

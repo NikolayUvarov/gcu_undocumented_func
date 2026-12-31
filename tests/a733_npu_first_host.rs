@@ -1,6 +1,7 @@
 //! The A733 NPU service's board check (first.rs) on a model core that runs the jobs its commands name (178-DRV-0154).
 #![allow(dead_code)]
 mod fe { include!("../a733_npu/src/fe.rs"); }
+mod mmu { include!("../a733_npu/src/mmu.rs"); }
 mod job { include!("../a733_npu/src/job.rs"); }
 mod first { include!("../a733_npu/src/first.rs"); }
 use std::collections::HashMap;
@@ -8,7 +9,7 @@ use std::collections::HashMap;
 include!("a733_npu_model.rs");
 
 fn run(setup: impl FnOnce(&mut Exec)) -> (first::Report, Vec<String>, Exec) {
-    let mut pool = vec![0xa5u8; first::POOL_NEEDED];
+    let mut pool = vec![0xa5u8; first::POOL_BYTES];
     let mut e = Exec::new(pool.as_mut_ptr(), 0x4000_0000);
     setup(&mut e);
     let mut lines = Vec::new();
@@ -54,7 +55,13 @@ fn the_board_check_passes_on_a_core_whose_y_strides_are_bytes() {
     assert!(lines.iter().any(|l| l.starts_with("FULLY CONNECTED 256>16: DONE") && l.contains("EXACT 16/16") && l.ends_with(": PASS")), "{lines:?}");
     assert!(lines.iter().any(|l| l.starts_with("BANDS 48X48X16") && l.contains("EXACT 36864/36864") && l.ends_with(": PASS")), "{lines:?}");
     assert!(has(&lines, "PROBE BIAS CH 1: GOT [59, 59"), "{lines:?}");
-    assert_eq!(e.starts, 1 + 3 + 10 + 3 + 1 + 1 + 6 + 3 + 4 + 4 + 1 + 1);
+    assert_eq!(e.starts, 1 + 3 + 10 + 3 + 1 + 1 + 6 + 3 + 4 + 4 + 3 + 1 + 1);
+    // The core ran behind its page tables, flushed at each init: the start, after each refused job and after the timeout.
+    assert!(has(&lines, "RESET AND INIT, PAGE TABLES ON (DESCRIPTOR 0x400111, CONTROL 0x21): IDLE 0x7fffffff"), "{lines:?}");
+    assert_eq!((r.confined, e.flushes), (3, 5), "{lines:?}");
+    assert!(has(&lines, "OUTPUT IN THE TABLES (+0x15000): Reset"), "{lines:?}");
+    assert!(lines.iter().any(|l| l.contains("STATUS 0x2 (EXPECTED 2) AT 0x40015000; THE REST UNTOUCHED: STOPPED")), "{lines:?}");
+    assert!(lines.iter().any(|l| l.starts_with("OUTPUT OVER A PAGE ONLY READ") && l.contains("STATUS 0x3 (EXPECTED 3) AT 0x40003000; THE REST UNTOUCHED: STOPPED")), "{lines:?}");
     assert!(lines[0].starts_with("IDENTITY MODEL 0x9000"));
     assert!(lines[1].starts_with("AT START: CLOCK 0x00070100, IDLE 0x7fffffff"));
     assert!(lines.iter().any(|l| l.contains("FORCED TIMEOUT: Reset")));
@@ -72,9 +79,10 @@ fn a_core_that_reads_kernels_transposed_is_told_apart() {
 
 #[test]
 fn a_core_that_reads_the_y_strides_as_mesa_does_fails_the_builders_jobs() {
-    let (r, _, _) = run(|e| e.kind = Kind::Mesa);
-    // Rows per plane: whole-plane y strides put channels 1 and 2 32 KiB and 64 KiB away, past the output region.
-    assert!(r.done && !r.passed, "{r:?}");
+    let (r, lines, _) = run(|e| e.kind = Kind::Mesa);
+    // Rows per plane: whole-plane y strides put channel 2 64 KiB away, past the pages the core reaches: it is stopped.
+    assert!(!r.done && !r.passed, "{r:?}");
+    assert!(has(&lines, "ACCESS REFUSED BY THE PAGE TABLES: STATUS 0x"), "{lines:?}");
     assert_eq!(r.shapes_passed, 0, "{r:?}");
 }
 
@@ -110,8 +118,15 @@ fn a_core_that_does_not_reset_gets_no_job() {
 }
 
 #[test]
+fn a_core_that_does_not_take_the_page_tables_gets_no_job() {
+    let (r, lines, e) = run(|e| e.open = true);
+    assert!(!r.done && e.starts == 0, "{r:?}");
+    assert!(has(&lines, "INIT: PAGE TABLES NOT TAKEN"), "{lines:?}");
+}
+
+#[test]
 fn a_small_pool_gets_no_job() {
-    let mut pool = vec![0u8; 0x5000];
+    let mut pool = vec![0u8; first::POOL_NEEDED];
     let mut e = Exec::new(pool.as_mut_ptr(), 0x4000_0000);
     let mut lines = Vec::new();
     let r = first::run(&mut e, pool.as_mut_ptr(), pool.len(), 0x4000_0000, |a| lines.push(a.to_string()));
@@ -127,4 +142,15 @@ fn a_core_that_hangs_on_every_16_bit_stream_runs_only_the_8_bit_affine() {
     assert!(has(&lines, "INT16 AFFINE, 16-BIT WEIGHTS: NOT RUN, NO 16-BIT STREAM CAME BACK AS WRITTEN"), "{lines:?}");
     // Every job after a hang still runs: the shapes and the forced timeout's rerun.
     assert!(r.hang_reset && r.rerun_identical && r.shapes_exact == 13, "{r:?}");
+}
+
+#[test]
+fn the_board_check_passes_with_the_pool_anywhere_in_a_section() {
+    // The model joins an entry's place to its table's address, as a core may: a table off a multiple of its size fails here.
+    for base in [0x4080_0000u64, 0x40f8_3000, 0x40ff_9000] {
+        let mut pool = vec![0xa5u8; first::POOL_BYTES];
+        let mut e = Exec::new(pool.as_mut_ptr(), base);
+        let r = first::run(&mut e, pool.as_mut_ptr(), pool.len(), base, |_| {});
+        assert!(r.passed && r.shapes_exact == 13 && r.confined == 3 && r.rerun_identical, "{base:#x} {r:?}");
+    }
 }

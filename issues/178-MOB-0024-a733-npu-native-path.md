@@ -1,6 +1,6 @@
 # 178-MOB-0024 — A733 NPU: native execution path and reproducible baseline
 
-**Type:** accelerator feasibility and board integration · **Owner:** MOB / Codex, with DRV, KRN and NRL · **Priority:** P1 · **Status:** in progress (2026-12-16: path decided, the open stack without NBG; Linux identity reference read; native first contact built, board run waits for a hardware window) · **Blocked by:** a hardware window on the board (reserved for the Linux demonstration, `ALL/2026-12-14T2124Z-HUMAN-…`), [178-KRN-0341](178-KRN-0341-a733s-npu-memory-interrupt-and-dma.md), [178-DRV-0154](178-DRV-0154-the-a733s-npu-service.md), [178-DRV-0155](178-DRV-0155-the-a733s-npu-job-builder.md), [NRL graphs](requests-NRL.md#a733-compiled-graphs-2026-12-09) · **Roadmap:** A, G, H / [178](178-models-on-every-accelerator.md), steps 0 and 6 · **Constitution:** MC-1.5, MC-5.1, MC-12.1, MC-12.3
+**Type:** accelerator feasibility and board integration · **Owner:** MOB / Codex, with DRV, KRN and NRL · **Priority:** P1 · **Status:** in progress (2026-12-16: path decided, the open stack without NBG; Linux identity reference read; native first contact built, board run waits for a hardware window) · **Blocked by:** a hardware window on the board (reserved for the Linux demonstration, `ALL/2026-12-14T2124Z-HUMAN-…`), [178-KRN-0341](178-KRN-0341-a733s-npu-memory-interrupt-and-dma.md), [178-DRV-0154](../issues-done/178-DRV-0154-the-a733s-npu-service.done), [178-DRV-0155](../issues-done/178-DRV-0155-the-a733s-npu-job-builder.done), [NRL graphs](requests-NRL.md#a733-compiled-graphs-2026-12-09) · **Roadmap:** A, G, H / [178](178-models-on-every-accelerator.md), steps 0 and 6 · **Constitution:** MC-1.5, MC-5.1, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -21,7 +21,7 @@ The board's VIPLite NPU executes the vendor graph under Ubuntu, but no MIND driv
 - [x] A path whose source MIND may carry chosen, with evidence (2026-12-16, below).
 - [ ] Driver, kernel grants and runtime integration have agreed owners and numbered implementation tasks. DRV: 178-DRV-0154 and 0155. KRN: 178-KRN-0341, its delegation for init's part asked. NRL: open.
 - [x] MIND powers, clocks and resets the NPU and reads its identity on the board, matching the Linux reference below. Seen 2026-12-16 after a warm reboot with the firmware's clocks ([178-KRN-0341](178-KRN-0341-a733s-npu-memory-interrupt-and-dma.md#on-the-board-2026-12-16-inits-steps-and-the-identity-read)).
-- [x] A MIND service executes a known graph and matches CPU reference outputs within stated tolerances; timings are for the same graph/input on CPU and NPU. Met in the 8-bit form, on the Orange Pi 4 Pro only, on 2026-12-16 (fifth run, [178-DRV-0154](178-DRV-0154-the-a733s-npu-service.md#fifth-boot-2026-12-16-1332-utc-with-whole-planes-in-the-y-strides-the-affine-job-meets-its-bounds)): the fixed affine job, within the predeclared bounds 0.0235 and 0.039, 1.02 ms on the NPU and 1.99 ms on the CPU (soft float). The FP16 target stays open.
+- [x] A MIND service executes a known graph and matches CPU reference outputs within stated tolerances; timings are for the same graph/input on CPU and NPU. Met in the 8-bit form, on the Orange Pi 4 Pro only, on 2026-12-16 (fifth run, [178-DRV-0154](../issues-done/178-DRV-0154-the-a733s-npu-service.done#fifth-boot-2026-12-16-1332-utc-with-whole-planes-in-the-y-strides-the-affine-job-meets-its-bounds)): the fixed affine job, within the predeclared bounds 0.0235 and 0.039, 1.02 ms on the NPU and 1.99 ms on the CPU (soft float). The FP16 target stays open.
 - [ ] Device memory isolation, bounds, cache/address-width handling and cancellation/reset tested; failure logs identify CPU fallback and resource reclamation.
 - [ ] Profile states supported operators/precisions, firmware/compiler TCB, tested board and remaining limitations. Ubuntu baseline alone cannot close this task.
 
@@ -102,7 +102,7 @@ a concrete dependency, separate from MIND boot and DMA/interrupt support.
 - **The device side** comes from VeriSilicon's own vipcore v2 kernel sources, used under their MIT licence. That covers hardware states, the page-descriptor MMU, the front end's WAIT/LINK ring, completion, cancellation and reset.
 - **The jobs** come from Mesa's MIT etnaviv ML code, ported for the operations we need. That covers the NN v8 descriptors and the coefficient encoding.
 
-The vendor's NBG runtime is not used on MIND. Owners: DRV for [178-DRV-0154](178-DRV-0154-the-a733s-npu-service.md) (the service) and [178-DRV-0155](178-DRV-0155-the-a733s-npu-job-builder.md) (the job builder), KRN for init's part ([178-KRN-0341](178-KRN-0341-a733s-npu-memory-interrupt-and-dma.md)).
+The vendor's NBG runtime is not used on MIND. Owners: DRV for [178-DRV-0154](../issues-done/178-DRV-0154-the-a733s-npu-service.done) (the service) and [178-DRV-0155](../issues-done/178-DRV-0155-the-a733s-npu-job-builder.done) (the job builder), KRN for init's part ([178-KRN-0341](178-KRN-0341-a733s-npu-memory-interrupt-and-dma.md)).
 
 | Candidate | Source we may carry | Evidence | Size | Risk | Decision |
 |---|---|---|---|---|---|
@@ -177,7 +177,7 @@ The board run waits for two things: a hardware window, since the board is reserv
 
 ### First native job, 2026-12-16: it ran, its outputs fail
 
-[178-DRV-0154](178-DRV-0154-the-a733s-npu-service.md#on-the-board-2026-12-16-the-first-job-ran-natively-its-outputs-fail-the-8-bit-bounds) has the details. In short:
+[178-DRV-0154](../issues-done/178-DRV-0154-the-a733s-npu-service.done#on-the-board-2026-12-16-the-first-job-ran-natively-its-outputs-fail-the-8-bit-bounds) has the details. In short:
 
 - MIND submitted its own NN job on the A733's NPU after a warm reboot with the firmware's clocks (seeded image `cee5cf18…`, bench 823e40e05).
 - The job reached its event within 2.4 ms. The CPU's soft-float transform of the same input took 1.9 ms.
@@ -186,7 +186,7 @@ The board run waits for two things: a hardware window, since the board is reserv
 
 The acceptance criterion "a MIND service executes a known graph and matches CPU reference outputs" stays unmet.
 
-A third, agreed boot (12:11 UTC, bench 6c9382209) showed, for this board and build only, that this core reads and writes the job's tensors in 128-byte rows, with channel 0 at bytes 0–31 and channel 1 at bytes 32–63 of each row, not in planes. Its saturation matches the simulation (0 and 255). Mesa's v8 descriptor does not describe that layout on this core. Details: [178-DRV-0154](178-DRV-0154-the-a733s-npu-service.md#third-boot-2026-12-16-1211-utc-the-probes-and-the-layout-this-core-uses).
+A third, agreed boot (12:11 UTC, bench 6c9382209) showed, for this board and build only, that this core reads and writes the job's tensors in 128-byte rows, with channel 0 at bytes 0–31 and channel 1 at bytes 32–63 of each row, not in planes. Its saturation matches the simulation (0 and 255). Mesa's v8 descriptor does not describe that layout on this core. Details: [178-DRV-0154](../issues-done/178-DRV-0154-the-a733s-npu-service.done#third-boot-2026-12-16-1211-utc-the-probes-and-the-layout-this-core-uses).
 
 **A fourth, agreed boot (13:16 UTC, bench c1eb81baa)** changed one descriptor field per job. It showed, for this board and build only:
 
@@ -200,7 +200,7 @@ A third, agreed boot (12:11 UTC, bench 6c9382209) showed, for this board and bui
 - The fully open sources did not settle this.
 - Nor did the ACUITY graph of our model, read for facts only under the maintainer's word of 2026-12-16: it runs on the shader cores and has no NN descriptor.
 
-Details: [178-DRV-0154](178-DRV-0154-the-a733s-npu-service.md#fourth-boot-2026-12-16-1316-utc-the-layout-experiments).
+Details: [178-DRV-0154](../issues-done/178-DRV-0154-the-a733s-npu-service.done#fourth-boot-2026-12-16-1316-utc-the-layout-experiments).
 
 **The fifth, agreed boot (13:32 UTC, bench b5ec88d7c)** set both y strides to one plane (1024 bytes). The affine job's outputs then equalled the integer simulation byte for byte. Against float64 they were within 0.01601, inside the predeclared bounds 0.0235 and 0.039. This held with tile height 4 or 1, and with 2048. The job took 1.02 ms on the NPU (submit to event, polled) and 1.99 ms for the CPU's soft-float transform of the same input.
 

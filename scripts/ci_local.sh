@@ -86,7 +86,7 @@ X86_GROUPS=(
     "x86: network, TLS and Effector|$X86 --suites net,tls,effector,hub,hubupdate"
     # The communication clients, `ask` and `agent` against their stubs on the host (000-KRN-0364, for COM and AGT).
     "x86: the communication clients and the agents|$X86 --suites msg,mail,tgtxt,www,mast,ask,agent"
-    "x86: a developer's release through the Effector agent|$X86 --suites effector-update,effector-packages"
+    "x86: a developer's release through the Effector agent|$X86 --suites effector-update,effector-packages,package"
     "x86: a release that loses the server, rolled back|$X86 --suites rollback"
     "x86: services, storage, audio|$X86 --suites services,ahci,audio,tts,listen,hda,usbaudio,usbload,link,modes"
     "x86: scheduling, isolation, heap|$X86 --suites busy,smp,isolation,heap,ladybird_kernel"
@@ -96,7 +96,7 @@ X86_GROUPS=(
     "x86: the updater and an update through the link|$X86 --suites updater,linkupdate"
     "x86: the cable with no words|$X86 --suites cable"
     "x86: an update from the previous release|OVMF=$OVMF scripts/previous_release.sh x86_64"
-    "x86: NVMe boot disk|$X86 --disk nvme --suites vfs,nvme2"
+    "x86: NVMe boot disk|$X86 --disk nvme --suites vfs,nvme2,nvmeagain"
     "x86: 16 CPUs|$X86 --cpus 16 --suites normal"
     "x86: RAM above 4 GiB|$X86 --memory 6G --suites normal,display,net,vfs,fill"
     "x86: one CPU|$X86 --cpus 1 --suites smp,isolation,heap,services,ladybird_kernel"
@@ -129,7 +129,7 @@ A64_GROUPS=(
     "aarch64: files and the block store|$A64 --suites vfs,store,storefaults"
     "aarch64: network, TLS and Effector|$A64 --suites net,tls,effector"
     "aarch64: the communication clients and the agents|$A64 --suites msg,mail,tgtxt,www,mast,ask,agent"
-    "aarch64: a developer's release through the Effector agent|$A64 --suites effector-update,effector-packages"
+    "aarch64: a developer's release through the Effector agent|$A64 --suites effector-update,effector-packages,package"
     "aarch64: a release that loses the server, rolled back|$A64 --suites rollback"
     "aarch64: the updater and the modes|$A64 --suites updater,modes,bootkeys"
     "aarch64: an update through the link|$A64 --suites linkupdate"
@@ -144,7 +144,7 @@ A64_GROUPS=(
     # phone's core: no PAN, and no RNDR, so no device key for net's SFTP login (net runs on the other groups). At EL2, where
     # U-Boot starts EFI applications on the Allwinner boards and the phone (100004-PRT-0014).
     "aarch64: the board from a device tree, under U-Boot|$A64 --suites normal,smp --uboot \$(scripts/fetch_uboot.sh) --machine virt,acpi=off,gic-version=2,highmem=off,virtualization=on --cpu-model cortex-a53"
-    "aarch64: NVMe boot disk|$A64 --suites vfs --disk nvme"
+    "aarch64: NVMe boot disk|$A64 --suites vfs,nvmeagain --disk nvme"
     "aarch64: 16 CPUs|$A64 --cpus 16 --suites normal"
 )
 [[ $LADYBIRD == 1 ]] && A64_GROUPS+=("aarch64: the Ladybird browser|$A64 --suites ladybird && python3 tests/ladybird_wm_net_qemu.py --arch aarch64")

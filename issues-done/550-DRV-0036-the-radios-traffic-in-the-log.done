@@ -1,6 +1,6 @@
 # 550-DRV-0036 — `bcm_wifi` logs its traffic, so a lost ping can be placed — done
 
-**Type:** driver · **Owner:** `DRV` · **Priority:** P1 · **Status:** done (2026-12-31) · **Blocked by:** — · **Main task:** [550](../issues/550-network-on-real-hardware.md), through [550-DRV-0006](../issues/550-DRV-0006-broadcom-wifi.md) · **Constitution:** MC-10.2, MC-12.1, MC-12.3
+**Type:** driver · **Owner:** `DRV` · **Priority:** P1 · **Status:** done (2026-12-30) · **Blocked by:** — · **Main task:** [550](../issues/550-network-on-real-hardware.md), through [550-DRV-0006](../issues/550-DRV-0006-broadcom-wifi.md) · **Constitution:** MC-10.2, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -100,11 +100,11 @@ Evidence for this machine only (MC-12.1). The line counts what the driver sees; 
 
 ## Resolution
 
-`bcm_wifi` logs every 10 s of traffic: data frames sent, lost and their tries by rate; frames received by modulation, outcome and signal; the network's beacons heard against those due.
+The runs of 2026-10-22 and 23 above met both criteria: a lost ping was a request that never got out, and `NET` raised `wlan`'s tries from 4 to 7 and then 15 (550-NET-0042, 550-NET-0043).
 
-**What the numbers placed,** all on the MacBook Pro (MC-12.1):
-- a lost ping was a request that never got out, not an answer that never came back: 11 of 11. Seven tries instead of four kept them (8.0% to 0.8% of data frames lost). `wlan` tries 15 times now;
-- the receiver was overloaded by the external LNA: [550-DRV-0039](550-DRV-0039-the-external-lna-held-off.done) holds it off, and beacons heard rose from 66–85% to 93–95%;
-- OFDM is received at every rate since then, and one data frame of about 11,000 was lost on 2026-12-30: [550-DRV-0029](../issues/550-DRV-0029-bcm4331-receives-ofdm.md).
+**The same machine with 15 tries, 2026-12-30** (release 202612130732, joined on channel 8, the log read over the cable for uptimes of 9 minutes to 11.4 hours):
+- **200 pings** to 1.1.1.1, four a second: 200 answered, 41 ms at least and 58 ms on average, three replies of the first hundred later than 100 ms.
+- **Data frames:** 102,111 sent, none lost; 35,091 of them (34%) needed more than one try. By rate, in the periods logged one by one: 11 Mbit/s 17,776, 5.5 Mbit/s 7,600, 2 Mbit/s 2,464, 1 Mbit/s 2,088, all acknowledged.
+- **Beacons missed in a row:** 1,251 of the 4,110 periods with traffic had five or more, 2,318 such spells in all; 55% of the beacons due were heard in those periods. The microcode's counters have shown since that the receiver is not deaf then: [550-DRV-0182](../issues/550-DRV-0182-the-microcodes-counters-beside-the-radios-traffic.md).
 
-**The next tasks** are named there and in [550-DRV-0028](550-DRV-0028-bcm4331-transmit-power.done), the transmit power.
+**After it:** [550-DRV-0039](550-DRV-0039-the-external-lna-held-off.done) holds the external LNA off, which overloaded the receiver (beacons heard rose from 66–85% to 93–95%); [550-DRV-0029](../issues/550-DRV-0029-bcm4331-receives-ofdm.md) receives OFDM; [550-DRV-0028](550-DRV-0028-bcm4331-transmit-power.done) holds the transmit power. Evidence for this machine, place and access point only (MC-12.1).

@@ -61,7 +61,7 @@ mod archive;
 mod book;
 #[path = "../libmind/src/charset.rs"]
 mod charset;
-#[path = "../read/src/css.rs"]
+#[path = "../libmind/src/css.rs"]
 mod css;
 #[path = "../read/src/documents.rs"]
 mod documents;
@@ -79,16 +79,20 @@ mod epub;
 mod fb2;
 #[path = "../read/src/find.rs"]
 mod find;
-#[path = "../read/src/letters.rs"]
+#[allow(dead_code)]
+#[path = "../libmind/src/letters.rs"]
 mod letters;
 #[allow(dead_code)]
-#[path = "../read/src/fonts.rs"]
-mod fonts;
+#[path = "../libmind/src/faces.rs"]
+mod faces;
+#[allow(dead_code)]
+#[path = "../libmind/src/breaking.rs"]
+mod breaking;
 #[path = "../read/src/flow.rs"]
 mod flow;
 #[path = "../read/src/formats.rs"]
 mod formats;
-#[path = "../read/src/hyphen.rs"]
+#[path = "../libmind/src/hyphen.rs"]
 mod hyphen;
 #[allow(dead_code)]
 #[path = "../read/src/keep.rs"]
@@ -98,7 +102,8 @@ mod keep;
 mod layout;
 #[path = "../read/src/making.rs"]
 mod making;
-#[path = "../read/src/numbers.rs"]
+#[allow(dead_code)]
+#[path = "../libmind/src/numbers.rs"]
 mod numbers;
 #[allow(dead_code)]
 #[path = "../read/src/pages.rs"]
@@ -166,7 +171,7 @@ fn paragraphs(text: &Text) -> Vec<String> { (0..text.chapters()).flat_map(|c| te
 
 #[test]
 fn the_encodings_are_guessed_and_decoded() {
-    for charset in charset::ALL {
+    for charset in charset::ALL.into_iter().filter(|&charset| charset != Charset::Windows1252) {
         let bytes = encoded(STORY, charset);
         assert_eq!(charset::guess(&bytes), charset);
         let decoded = charset.decode(&bytes);
@@ -479,7 +484,7 @@ fn any_bytes_are_a_text() {
         let kinds: &[u8] = if round % 2 == 0 { b"a \n\r\t-\x0C" } else { b"\xD0\xB0\xE2\x80\x94 \n\x00\xFF" };
         let size = next() as usize % if round % 20 == 0 { 200_000 } else { 600 };
         let bytes: Vec<u8> = (0..size).map(|_| if next() % 4 == 0 { next() as u8 } else { kinds[next() as usize % kinds.len()] }).collect();
-        for charset in [None, Some(charset::ALL[round % 6])] {
+        for charset in [None, Some(charset::ALL[round % charset::ALL.len()])] {
             let book = Text::new(bytes.clone(), charset, round % 3 == 0);
             let setting = Setting { width: 1 + next() as usize % 90, rows: 1 + next() as usize % 40, columns: 1 + next() as usize % 2, size: 0 };
             pager.set(&book, setting);

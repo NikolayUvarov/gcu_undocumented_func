@@ -440,6 +440,47 @@ class Update(unittest.TestCase):
         with self.assertRaises(ValueError):
             ota.NoRedirect().redirect_request(None, None, 302, "", {}, "https://example.com/")
 
+    def test_timestamp_preflight(self):
+        held = (b"[ 2.851] updater(29) [UPDATER] TIMESTAMP VERSION 148 OF CHANNEL stable "
+                b"FROM system/updater/timestamp, TAKEN BEFORE\n")
+
+        def bundle(version):
+            r = ota.release
+            body = r.timestamp_bytes("stable", "a"*64, "2030-01-01T00:00:00Z", version)
+            stream = ota.io.BytesIO()
+            with ota.zipfile.ZipFile(stream, "w") as z:
+                z.writestr("timestamps/stable", body + r.signature_lines(body, [r.TEST_TIMESTAMP_SEED]))
+            return stream.getvalue()
+
+        stale = bundle(1)
+        client = Mock(agent="phone")
+        client.ring.return_value = held + OLD
+        with self.assertRaisesRegex(ValueError, "stable timestamp 1 below handset 148"):
+            ota.submit(client, stale, 31, "B", "a"*64)
+        client.call.assert_not_called()
+        for n in (148, 149):
+            ota.check_timestamp(bundle(n), held)
+        for log in (OLD, held.replace(b"stable", b"other"), held.replace(b"updater(", b"shell(")):
+            ota.check_timestamp(stale, log)
+
+        early, live = self.usb_pair()
+        client.ready.return_value = "mind-boot-7"
+        client.ring.return_value = live
+        client.ring_bytes.return_value = held + early
+        with self.assertRaisesRegex(ValueError, "below handset 148"):
+            ota.submit(client, stale, 32, "A", "b"*64, "usb", "receipt")
+        client.call.assert_called_once_with("operations?id=receipt")
+
+        client = Mock(agent="phone")
+        client.ready.return_value = "mind-boot-7"
+        client.ring.side_effect = [OLD + b"\n" + WIFI, held + OLD + b"\n" + WIFI]
+        client.call.side_effect = [{"available_bytes": len(stale)},
+                                   dict(size=len(stale), sha256="a"*64, metadata={"truncated": False})]
+        with self.assertRaisesRegex(ValueError, "below handset 148"):
+            ota.submit(client, stale, 31, "B", "a"*64, "wifi")
+        self.assertEqual(client.call.call_count, 2)
+        self.assertTrue(client.call.call_args.args[0].startswith("files?"))
+
     def test_signed_arm64_release(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)

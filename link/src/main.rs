@@ -7,7 +7,8 @@
 // reads only `baud=<rate>` and `address=<n>`, and its own `files=<directory>` (conf.rs); none, or no link.conf, serves
 // at 460800 bit/s. No word limits the cable (801-LNK-0044, the
 // maintainer's decision of 2026-11-14): it starts programs from data/link/ (800-LNK-0009) and built-in ones by name,
-// lends them the network, the Wi-Fi station and the system monitor, takes shell lines, restarts the machine on REBOOT,
+// lends them the network, the Wi-Fi station, the system monitor, the parser, TLS over their own flow and data/link/ for
+// their files (000-LNK-0067), takes shell lines, restarts the machine on REBOOT,
 // replaces a service and posts the master's key events (800-LNK-0032) wherever init granted it the client each needs.
 // Files may lie in directories below data/link/ (800-LNK-0010). Everything from the line is checked by linkproto before
 // use (MC-11.4); hellos, files, programs, input and refusals are logged (MC-10.2).
@@ -15,12 +16,13 @@ mod conf;
 mod names;
 mod refusal;
 
+use core::sync::atomic::{AtomicBool, Ordering};
 use linkproto::app::{FileService, Files, RunOutput, COMMAND_MAX, EXIT_UNKNOWN, NOTE_VOLATILE, RUN_ENDED, RUN_FAULTED, RUN_RUNNING, RUN_STOPPED};
 use linkproto::endpoint::{channel, code, kind};
 use linkproto::{Line, Service, Slave};
-use mind::abi::{BootInfo, CAP_KIND_ENDPOINT, CAP_KIND_INPUT, CAP_READ, CAP_WRITE, SLOT_CONSOLE, SLOT_DEV0, SLOT_DISPLAY, SLOT_FILE, SLOT_INPUT, SLOT_LIFECYCLE, SLOT_NETPOLICY, SLOT_NETWORK, SLOT_SHELL, SLOT_SYSINFO, SLOT_VFS, SLOT_WIFI};
+use mind::abi::{BootInfo, CAP_KIND_ENDPOINT, CAP_KIND_INPUT, CAP_READ, CAP_WRITE, SLOT_CONSOLE, SLOT_DEV0, SLOT_DISPLAY, SLOT_FILE, SLOT_INPUT, SLOT_LIFECYCLE, SLOT_NETPOLICY, SLOT_NETWORK, SLOT_PARSE, SLOT_SHELL, SLOT_SYSINFO, SLOT_TLS, SLOT_VFS, SLOT_WIFI};
 use mind::fs::{self, File};
-use mind::idl::{display, init as lifecycle, loader, netpolicy, serial, shell};
+use mind::idl::{display, init as lifecycle, loader, netpolicy, serial, shell, vfs};
 use mind::ipc::{self, Endpoint};
 use names::{hidden, DIR};
 use refusal::Fault;
@@ -31,6 +33,8 @@ const MARK_MS: u64 = 1000;
 const PEER_MS: u64 = 5000;
 /// The longest path `loader` takes (idl/loader.wit `begin`).
 const LOADER_PATH_MAX: usize = 64;
+/// Where a client for a program is received, lent from and dropped: link holds nothing in this slot between.
+const RECEIVE: usize = SLOT_NETWORK;
 
 /// The port as linkproto's line: bytes through usb_serial, waiting with its `wait`.
 struct Port { endpoint: Endpoint, pending: [u8; 4096], at: usize, len: usize }
@@ -122,9 +126,13 @@ fn remove_tree(top: &str) -> Result<(), u8> {
 /// SLOT_CONSOLE, `mind::output`'s 15-byte messages) and the last KEEP bytes of each are kept for OUTPUT. Their exit
 /// notices arrive there too, through the loader's watch (`notices`, a receiving copy; 800-KRN-0138), and the loader
 /// ends them on STOP. With a loader that cannot, the end is seen by `alive` and its reason stays unknown.
-/// A COMMAND's line waits in `pending` for the shell until its answer is out (800-LNK-0015).
+/// A COMMAND's line waits in `pending` until its answer is out and the shell is done with the one before (800-LNK-0015);
+/// `asked` is the run whose line the shell has, on a thread of its own, so that the cable is served meanwhile (000-LNK-0069).
 struct Programs { inbox: Option<Endpoint>, output: usize, notices: usize, reboot_at: u64, next: u32, runs: [Run; RUNS], checked: u64,
-                  pending: Option<(u32, [u8; COMMAND_MAX], usize)> }
+                  pending: Option<(u32, [u8; COMMAND_MAX], usize)>, asked: Option<(u32, mind::thread::JoinHandle<ShellAnswer>)> }
+type ShellAnswer = mind::Result<Result<usize, shell::Error>>;
+/// Whether the shell's thread has its answer, and COMMAND_OUT with it: that thread only writes these, `take_answer` reads them.
+static ANSWERED: AtomicBool = AtomicBool::new(false);
 
 /// Whether init granted link an endpoint in `slot` (the developer mode's clients, 800-LNK-0012).
 fn holds(slot: usize) -> bool { mind::dev::cap_info(slot).0 == CAP_KIND_ENDPOINT }
@@ -165,7 +173,8 @@ fn log_whole(head: &str, id: u32, label: &str, text: &str, tail: &str) {
         first = false;
     }
 }
-struct Run { id: u32, pid: u64, state: u8, exit: u32, watched: bool, gone: u64, name: [u8; LOADER_PATH_MAX], name_len: usize, total: u64, kept: [u8; KEEP] }
+/// `files`: it was lent link's directory, and what link knows of the files there was not dropped since it ended.
+struct Run { id: u32, pid: u64, files: bool, state: u8, exit: u32, watched: bool, gone: u64, name: [u8; LOADER_PATH_MAX], name_len: usize, total: u64, kept: [u8; KEEP] }
 const RUNS: usize = 8;
 const KEEP: usize = 16 * 1024;
 /// How long a watched program may be gone before its notice is given up on.
@@ -175,7 +184,7 @@ const COMMAND_WAIT_MS: u32 = 60_000;
 /// What the shell's `run` answers at most (`idl/shell.wit`).
 const COMMAND_OUTPUT: usize = 7000;
 static mut COMMAND_OUT: [u8; COMMAND_OUTPUT] = [0; COMMAND_OUTPUT];
-const NO_RUN: Run = Run { id: 0, pid: 0, state: RUN_ENDED, exit: EXIT_UNKNOWN, watched: false, gone: 0, name: [0; LOADER_PATH_MAX], name_len: 0, total: 0, kept: [0; KEEP] };
+const NO_RUN: Run = Run { id: 0, pid: 0, files: false, state: RUN_ENDED, exit: EXIT_UNKNOWN, watched: false, gone: 0, name: [0; LOADER_PATH_MAX], name_len: 0, total: 0, kept: [0; KEEP] };
 
 fn loader_code(error: loader::Error) -> u8 {
     match error {
@@ -203,11 +212,11 @@ impl Run {
 }
 
 impl Programs {
-    /// Output taken from the inbox, and the ends of programs seen; whether one still runs.
+    /// Output taken from the inbox, the shell's answer, and the ends of programs seen; whether one still runs.
     fn pump(&mut self) -> bool {
-        let Some(inbox) = self.inbox else { return false };
+        self.take_answer();
         let mut chunk = [0u8; mind::output::CHUNK];
-        while let Ok(m) = inbox.recv_timeout(0, 1) {
+        while let Some(Ok(m)) = self.inbox.as_ref().map(|inbox| inbox.recv_timeout(0, 1)) {
             // A program's exit notice: it printed all it did before, since each piece waits for link to take it.
             if let Some(e) = m.exit {
                 let Some(run) = self.runs.iter_mut().find(|r| r.id != 0 && r.pid == e.pid) else { continue };
@@ -225,7 +234,8 @@ impl Programs {
         let now = mind::time::uptime_ms() as u64;
         if now >= self.checked + 200 {
             self.checked = now;
-            for run in self.runs.iter_mut().filter(|r| r.id != 0 && r.state == RUN_RUNNING && !mind::process::alive(r.pid)) {
+            // A COMMAND's run has no program (PID 0): the shell's answer ends it.
+            for run in self.runs.iter_mut().filter(|r| r.id != 0 && r.pid != 0 && r.state == RUN_RUNNING && !mind::process::alive(r.pid)) {
                 // A watched program's notice may still be on its way.
                 if run.watched && run.gone == 0 { run.gone = now; continue; }
                 if run.watched && now < run.gone + NOTICE_WAIT_MS { continue; }
@@ -258,23 +268,39 @@ impl Programs {
         self.next = self.next.wrapping_add(1).max(1);
         let run = &mut self.runs[index];
         (run.id, run.pid, run.state, run.exit, run.watched, run.gone, run.total, run.name_len) = (id, pid, RUN_RUNNING, EXIT_UNKNOWN, watched, 0, 0, full.len());
+        run.files |= !lent[3].is_empty();
         run.name[..full.len()].copy_from_slice(full.as_bytes());
-        mind::println!("[LINK] RUN {}: STARTED {} AS PID {}{}{}{}{}", id, full, pid, if lent.iter().any(|l| !l.is_empty()) { ", LENT" } else { "" }, lent[0], lent[1], lent[2]);
+        mind::println!("[LINK] RUN {}: STARTED {} AS PID {}{}{}{}{}{}{}{}", id, full, pid, if lent.iter().any(|l| !l.is_empty()) { ", LENT" } else { "" }, lent[0], lent[1], lent[2], lent[3], lent[4], lent[5]);
         if !args.is_empty() { log_whole("RUN", id, "ARGUMENTS ", args, ""); }
         Ok((id, pid))
     }
 
     /// The clients a program asks for (`mind::request!`) and init granted link, lent in its slots as
-    /// the shell lends them: the station's (REQUEST_WIFI), the system monitor's (REQUEST_SYSINFO) and a network grant
-    /// from the policy broker (REQUEST_NETWORK), which `start` binds to the program. What was lent, and the grant's badge.
-    fn lend(&self, session: u32, full: &str) -> ([&'static str; 3], Option<u16>) {
+    /// the shell lends them: the station's (REQUEST_WIFI), the system monitor's (REQUEST_SYSINFO), the parser's
+    /// (REQUEST_PARSE, which holds nothing), a client confined to link's own directory (REQUEST_FILES), a network grant
+    /// from the policy broker (REQUEST_NETWORK), which `start` binds to the program, and with it TLS (REQUEST_TLS), never
+    /// as the device. What is missing is said before a flow is asked for. What was lent, and the grant's badge.
+    fn lend(&self, session: u32, full: &str) -> ([&'static str; 6], Option<u16>) {
         let requests = match loader::inspect_requests(Endpoint::LOADER, full) { Ok(Ok(r)) => r, _ => 0 };
+        let asks = |request: u32| requests & request != 0;
         let give = |slot: usize, cap: usize| matches!(loader::grant(Endpoint::LOADER, session, slot as u8, cap), Ok(Ok(())));
-        let mut lent = [""; 3];
-        if requests & mind::process::REQUEST_WIFI != 0 && holds(SLOT_WIFI) && give(SLOT_WIFI, SLOT_WIFI) { lent[0] = " WIFI"; }
-        if requests & mind::process::REQUEST_SYSINFO != 0 && holds(SLOT_SYSINFO) && give(SLOT_SYSINFO, SLOT_SYSINFO) { lent[1] = " SYSINFO"; }
+        let missing = |what: &str| mind::println!("[LINK] NO {} FOR {}: INIT GAVE LINK NONE TO LEND", what, full);
+        let mut lent = [""; 6];
+        if asks(mind::process::REQUEST_WIFI) && holds(SLOT_WIFI) && give(SLOT_WIFI, SLOT_WIFI) { lent[0] = " WIFI"; }
+        if asks(mind::process::REQUEST_SYSINFO) && holds(SLOT_SYSINFO) && give(SLOT_SYSINFO, SLOT_SYSINFO) { lent[1] = " SYSINFO"; }
+        if asks(mind::process::REQUEST_PARSE) {
+            if !holds(SLOT_PARSE) { missing("PARSER"); } else if give(SLOT_PARSE, SLOT_PARSE) { lent[2] = " PARSE"; }
+        }
+        if asks(mind::process::REQUEST_FILES) {
+            // A client of its own, which ends with the program: a scope serves one task, and link's serves link.
+            match own_directory(RECEIVE) {
+                Ok(()) => { if give(SLOT_FILE, RECEIVE) { lent[3] = " FILES"; } let _ = ipc::drop_cap(RECEIVE); }
+                Err(e) => mind::println!("[LINK] NO FILES FOR {}: {:?}", full, e),
+            }
+        }
+        if asks(mind::process::REQUEST_TLS) && !holds(SLOT_TLS) { missing("TLS"); }
         let mut flow = None;
-        if requests & mind::process::REQUEST_NETWORK != 0 && holds(SLOT_NETPOLICY) {
+        if asks(mind::process::REQUEST_NETWORK) && holds(SLOT_NETPOLICY) {
             let mut id_buf = [0u8; 64];
             let Some(program) = mind::network::program_identity(full, &mut id_buf) else {
                 mind::println!("[LINK] NO NETWORK FOR {}: INVALID IDENTITY", full);
@@ -282,16 +308,25 @@ impl Programs {
             };
             let broker = Endpoint(SLOT_NETPOLICY);
             match netpolicy::prepare(broker, program) {
-                // Taken into SLOT_NETWORK, which link holds nothing in, lent from there and dropped: the loader keeps its copy.
-                Ok(Ok(badge)) if matches!(netpolicy::take(broker, badge, SLOT_NETWORK), Ok(Ok(()))) => {
-                    if give(SLOT_NETWORK, SLOT_NETWORK) { (lent[2], flow) = (" NETWORK", Some(badge)); }
-                    let _ = ipc::drop_cap(SLOT_NETWORK);
+                // Taken into RECEIVE, lent from there and dropped: the loader keeps its copy.
+                Ok(Ok(badge)) if matches!(netpolicy::take(broker, badge, RECEIVE), Ok(Ok(()))) => {
+                    if give(SLOT_NETWORK, RECEIVE) { (lent[4], flow) = (" NETWORK", Some(badge)); }
+                    let _ = ipc::drop_cap(RECEIVE);
                 }
                 Ok(Err(e)) => mind::println!("[LINK] NO NETWORK FOR {}: {:?}", program, e),
                 _ => mind::println!("[LINK] NO NETWORK FOR {}: THE POLICY BROKER DID NOT ANSWER", program),
             }
         }
+        // Without a flow TLS reaches nothing, so it is not lent.
+        if flow.is_some() && asks(mind::process::REQUEST_TLS) && holds(SLOT_TLS) && give(SLOT_TLS, SLOT_TLS) { lent[5] = " TLS"; }
         (lent, flow)
+    }
+
+    /// Whether a program may have changed link's files since this was last asked: one with them runs, or has ended.
+    fn files_changed(&mut self) -> bool {
+        let mut changed = false;
+        for run in self.runs.iter_mut().filter(|r| r.files) { changed = true; run.files = run.state == RUN_RUNNING; }
+        changed
     }
 
     /// A free run entry, else the one that ended longest ago.
@@ -325,12 +360,34 @@ impl Programs {
         Ok(id)
     }
 
-    /// The line waiting for the shell, run now: its answer is the run's output with exit 0, a refusal exit 1.
-    fn run_pending(&mut self) {
+    /// The line waiting for the shell, given to it now unless it still has one: on a thread, since the shell may take
+    /// COMMAND_WAIT_MS and the cable is served meanwhile (000-LNK-0069).
+    fn ask_shell(&mut self) {
+        if self.asked.is_some() { return; }
         let Some((id, line, len)) = self.pending.take() else { return };
-        let line = core::str::from_utf8(&line[..len]).unwrap_or("");
-        let out: &'static mut [u8; COMMAND_OUTPUT] = unsafe { &mut *core::ptr::addr_of_mut!(COMMAND_OUT) };
-        let answer = mind::idl::wire::with_timeout(COMMAND_WAIT_MS, || shell::run(Endpoint(SLOT_SHELL), line, &mut out[..]));
+        ANSWERED.store(false, Ordering::Relaxed);
+        let thread = mind::thread::spawn(move || {
+            let line = core::str::from_utf8(&line[..len]).unwrap_or("");
+            let out: &'static mut [u8; COMMAND_OUTPUT] = unsafe { &mut *core::ptr::addr_of_mut!(COMMAND_OUT) };
+            let answer = mind::idl::wire::with_timeout(COMMAND_WAIT_MS, || shell::run(Endpoint(SLOT_SHELL), line, &mut out[..]));
+            ANSWERED.store(true, Ordering::Release);
+            answer
+        });
+        match thread {
+            Ok(answer) => self.asked = Some((id, answer)),
+            Err(e) => {
+                mind::println!("[LINK] COMMAND {}: NO THREAD TO ASK THE SHELL ON: {:?}", id, e);
+                if let Ok(run) = self.find(id) { run.print(b"the link has no thread to ask the shell on\n"); run.end(RUN_ENDED, 1); }
+            }
+        }
+    }
+
+    /// The shell's answer, once it is there: the run's output with exit 0, a refusal exit 1.
+    fn take_answer(&mut self) {
+        if !ANSWERED.load(Ordering::Acquire) { return; }
+        let Some((id, thread)) = self.asked.take() else { return };
+        let answer = thread.join();
+        let out: &'static [u8; COMMAND_OUTPUT] = unsafe { &*core::ptr::addr_of!(COMMAND_OUT) };
         let Ok(run) = self.find(id) else { return };
         match answer {
             Ok(Ok(n)) => { run.print(&out[..n]); run.end(RUN_ENDED, 0); }
@@ -421,6 +478,8 @@ impl Programs {
         self.pump();
         let run = self.find(id)?;
         if run.state != RUN_RUNNING { return Ok(()); }
+        // A COMMAND's line is the shell's to finish: it takes no word to stop one.
+        if run.pid == 0 { return Err(code::UNSUPPORTED); }
         match loader::stop(Endpoint::LOADER, run.pid) {
             Ok(Ok(())) => { mind::println!("[LINK] RUN {}: STOP ASKED BY THE MASTER", run.id); run.end(RUN_STOPPED, EXIT_UNKNOWN); Ok(()) }
             // It ended meanwhile.
@@ -431,7 +490,7 @@ impl Programs {
     }
 }
 
-static mut PROGRAMS: Programs = Programs { inbox: None, output: 0, notices: 0, reboot_at: 0, next: 1, runs: [NO_RUN; RUNS], checked: 0, pending: None };
+static mut PROGRAMS: Programs = Programs { inbox: None, output: 0, notices: 0, reboot_at: 0, next: 1, runs: [NO_RUN; RUNS], checked: 0, pending: None, asked: None };
 fn programs() -> &'static mut Programs { unsafe { &mut *core::ptr::addr_of_mut!(PROGRAMS) } }
 
 /// The files of data/link/ and the system log. A put's data is gathered and written 16 KiB at a time, a get's read 16
@@ -554,6 +613,7 @@ impl Files for Store {
 
     fn open(&mut self, name: &str) -> Result<u64, u8> {
         let mut buf = [0u8; names::PATH_MAX];
+        self.get = None; // closed before the next is opened: its number may be another file's by then (000-LNK-0068)
         let file = File::open(self.place(name, &mut buf, kind::GET_OPEN)?).map_err(io(kind::GET_OPEN))?;
         self.get_firmware = names::firmware(name);
         let size = file.size() as u64;
@@ -581,6 +641,7 @@ impl Files for Store {
     fn stat(&mut self, name: &str) -> Result<(u64, [u8; 32]), u8> {
         let mut buf = [0u8; names::PATH_MAX];
         let file = File::open(self.place(name, &mut buf, kind::STAT)?).map_err(io(kind::STAT))?;
+        if programs().files_changed() { self.known = [UNKNOWN; KNOWN]; }
         if let Some(k) = self.known.iter().find(|k| k.len > 0 && &k.name[..k.len] == name.as_bytes() && k.size == file.size() as u64) { return Ok((k.size, k.digest)); }
         let mut sha = mind::sha256::Sha256::new();
         let mut chunk = [0u8; 4096];
@@ -805,12 +866,22 @@ fn address() -> u8 {
 /// Where link's files are: init's `files=` word, data/link/ without one (205-KRN-0346).
 fn files() -> &'static str { conf::files(mind::process::args_str(), DIR) }
 
+/// A client confined to link's own directory, received in `slot`, asked for beside libmind's `fs`, whose client in use is `Store`'s to change.
+fn own_directory(slot: usize) -> Result<(), vfs::Error> {
+    let server = Endpoint(SLOT_VFS);
+    let answer = |r: mind::Result<Result<u32, vfs::Error>>| r.unwrap_or(Err(vfs::Error::Denied));
+    let root = answer(vfs::root(server, fs::split(files()).0))?;
+    let scope = vfs::scope(server, root, true, slot).unwrap_or(Err(vfs::Error::Denied));
+    let _ = vfs::close(server, root);
+    scope
+}
+
 /// What init granted link, said once, and the endpoint its programs' output comes to: no word in link.conf is asked.
 fn prepare_programs() {
     let p = programs();
     let has = |slot: usize, what: &'static str| if holds(slot) { what } else { "" };
     let input = if mind::dev::cap_info(SLOT_INPUT).0 == CAP_KIND_INPUT { " INPUT" } else { "" };
-    mind::println!("[LINK] NO WORD IN link.conf LIMITS THE CABLE (801-LNK-0044); FROM INIT:{}{}{}{}{}{}{}", has(SLOT_NETPOLICY, " NETWORK"), has(SLOT_WIFI, " WIFI"),
+    mind::println!("[LINK] NO WORD IN link.conf LIMITS THE CABLE (801-LNK-0044); FROM INIT:{}{}{}{}{}{}{}{}{}", has(SLOT_NETPOLICY, " NETWORK"), has(SLOT_PARSE, " PARSE"), has(SLOT_TLS, " TLS"), has(SLOT_WIFI, " WIFI"),
                    has(SLOT_SYSINFO, " SYSINFO"), has(SLOT_LIFECYCLE, " REBOOT"), has(SLOT_SHELL, " SHELL"), input, has(SLOT_FILE, " FIRMWARE (data/firmware/ AS firmware/)"));
     p.next = (mind::time::rdtsc() as u32 & 0xFFFF_0000) | 1;
     // One endpoint (init's quota, 800-KRN-0137): a send copy for the programs' output, a receiving one for the loader's watch.
@@ -863,8 +934,8 @@ fn main(_info: &'static BootInfo) {
         mark.tick(slave.stats.requests, changing);
         // A REBOOT is carried out once its answer has gone; the line has had time to turn round.
         let p = programs();
-        // So is a COMMAND's line, whose output the master then reads.
-        p.run_pending();
+        // So is a COMMAND's line given to the shell, whose output the master then reads.
+        p.ask_shell();
         if p.reboot_at != 0 && mind::time::uptime_ms() as u64 >= p.reboot_at {
             p.reboot_at = 0;
             match lifecycle::reboot(Endpoint(SLOT_LIFECYCLE)) {

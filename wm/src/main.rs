@@ -32,6 +32,7 @@ use wm::phases::{Drawn, Phase, Phases, Spans};
 
 // REQUEST_GPIO: the pin controller's client where the board has one, passed on to pins and pinmap (issue u017).
 // REQUEST_CAMERA: the video gateway's client, passed on to camera (158-APP-0043; the shell lends it without a question).
+// more::MICROPHONE: the client that captures sound, for the Sound page's meter and passed on alike (205-KRN-0429).
 // REQUEST_SHELL: the shell's commands, for the menu's Shell item, the shell's own window (211-APP-0044).
 // REQUEST_BATTERY: the battery service's client, for the top bar's item and the background's line, passed on (211-APP-0070).
 // SLOT_WIFI: a copy of the shell's client of the Wi-Fi station (shell.wit 1.5), passed on to wifi from Settings (550-APP-0033).
@@ -39,7 +40,7 @@ use wm::phases::{Drawn, Phase, Phases, Spans};
 // 128 MiB: the desktop background's frame and picture (000-APP-0047, 000-APP-0050), up to 4 MiB each, and a picture's
 // file of up to 32 MiB as it is decoded, beside the rest; the desk of up to four screens (display.wit 1.7), 4 bytes a
 // pixel: three 2560x1600 and one 1920x1080 hold 57 MiB.
-mind::request!(REQUEST_WINDOW_MANAGER | REQUEST_FILES | REQUEST_SYSINFO | REQUEST_GPIO | REQUEST_CAMERA | REQUEST_SHELL | REQUEST_BATTERY | REQUEST_NET_COUNTERS | REQUEST_CLIPBOARD | REQUEST_DISPLAY, memory: 128);
+mind::request!(REQUEST_WINDOW_MANAGER | REQUEST_FILES | REQUEST_SYSINFO | REQUEST_GPIO | REQUEST_CAMERA | REQUEST_SHELL | REQUEST_BATTERY | REQUEST_NET_COUNTERS | REQUEST_CLIPBOARD | REQUEST_DISPLAY, memory: 128, more: more::MICROPHONE);
 
 const BROKER: Endpoint = Endpoint(SLOT_WINDOW);
 const DISPLAY: Endpoint = Endpoint(SLOT_DISPLAY);
@@ -95,6 +96,12 @@ fn list_dir(dir: &str) -> Result<Vec<(String, bool)>, String> {
 fn battery(last: Option<Power>) -> Option<Power> {
     match mind::idl::battery::status(Endpoint(SLOT_BATTERY)) {
         Ok(Ok(s)) => Some(Power { on_ac: s.on_ac, charging: s.charging, percent: s.percent.min(100), to_empty: s.to_empty, to_full: s.to_full }),
+        Ok(Err(mind::idl::battery::Error::SampleOnly)) => {
+            let s = mind::idl::battery::sample(Endpoint(SLOT_BATTERY)).ok()?.ok()?;
+            Some(Power { on_ac: s.supply == mind::idl::battery::Supply::External,
+                         charging: s.filling == mind::idl::battery::Filling::Yes,
+                         percent: s.percent.min(100), to_empty: u16::MAX, to_full: u16::MAX })
+        }
         Ok(Err(mind::idl::battery::Error::Unavailable)) => last,
         _ => None,
     }
@@ -234,6 +241,7 @@ fn start(command: &str, front: Option<u32>, pass: bool) -> Result<Started, Strin
     let lost = || format!("cannot start {}: the loader does not answer", name);
     let needs = loader::inspect(Endpoint::LOADER, name).map_err(|_| lost())?.map_err(failed)?;
     let requests = loader::inspect_requests(Endpoint::LOADER, name).map_err(|_| lost())?.map_err(failed)?;
+    let more = loader::inspect_more_requests(Endpoint::LOADER, name).map_err(|_| lost())?.map_err(failed)?;
     // A console program runs in a window of `console`, which shows what it prints (issue u004).
     let display = requests & mind::process::REQUEST_DISPLAY != 0;
     if needs.console || mind::process::console_run(requests, args) {
@@ -284,6 +292,7 @@ fn start(command: &str, front: Option<u32>, pass: bool) -> Result<Started, Strin
     if requests & mind::process::REQUEST_PARSE != 0 { missing.push("parse"); }
     if requests & mind::process::REQUEST_GPIO != 0 { if holds(SLOT_GPIO) && grant(SLOT_GPIO, SLOT_GPIO) { lent.push("gpio"); } else { missing.push("gpio"); } }
     if requests & mind::process::REQUEST_CAMERA != 0 { if holds(SLOT_CAMERA) && grant(SLOT_CAMERA, SLOT_CAMERA) { lent.push("camera"); } else { missing.push("camera"); } }
+    if mind::process::more::MICROPHONE.in_word(more) { if holds(SLOT_MICROPHONE) && grant(SLOT_MICROPHONE, SLOT_MICROPHONE) { lent.push("microphone"); } else { missing.push("microphone"); } }
     if requests & mind::process::REQUEST_BATTERY != 0 { if holds(SLOT_BATTERY) && grant(SLOT_BATTERY, SLOT_BATTERY) { lent.push("battery"); } else { missing.push("battery"); } }
     if requests & mind::process::REQUEST_WIFI != 0 { if holds(SLOT_WIFI) && grant(SLOT_WIFI, SLOT_WIFI) { lent.push("wifi"); } else { missing.push("wifi"); } }
     if requests & mind::process::REQUEST_NET_COUNTERS != 0 { if holds(SLOT_NET) && grant(SLOT_NET, SLOT_NET) { lent.push("net-counters"); } else { missing.push("net-counters"); } }

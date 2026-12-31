@@ -43,4 +43,4 @@ Revised 2026-11-05 at EFF's request. Workers replace the earlier plan of a secon
 
 ## Related
 
-[750-KRN-0158](750-KRN-0158-the-effector-sessions-memory-for-its-benchmark.md), [262-KRN-0163](../issues-done/262-KRN-0163-workers-on-several-cpus.done) (workers).
+[750-KRN-0158](../issues-done/750-KRN-0158-the-effector-sessions-memory-for-its-benchmark.done), [262-KRN-0163](../issues-done/262-KRN-0163-workers-on-several-cpus.done) (workers).

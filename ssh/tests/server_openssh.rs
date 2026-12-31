@@ -172,6 +172,7 @@ fn start_with(tag: &str, limit: Option<u64>) -> Fixture {
     std::fs::create_dir_all(&files).unwrap();
     let both = keygen(&dir.join("both"));
     let only_files = keygen(&dir.join("files-only"));
+    let only_console = keygen(&dir.join("console-only"));
     let _ = keygen(&dir.join("stranger"));
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -183,11 +184,10 @@ fn start_with(tag: &str, limit: Option<u64>) -> Fixture {
         for stream in listener.incoming() {
             let Ok(stream) = stream else { continue };
             let ours = ed25519_dalek::SigningKey::from_bytes(&OUR_CLIENT).verifying_key().to_bytes();
-            let mut owner = TestOwner { keys: vec![(both, Rights { console: true, files: true }), (only_files, Rights { console: false, files: true }), (ours, Rights { console: false, files: true })],
+            let mut owner = TestOwner { keys: vec![(both, Rights { console: true, files: true }), (only_files, Rights { console: false, files: true }), (only_console, Rights { console: true, files: false }), (ours, Rights { console: true, files: true })],
                                         files: Dir { root: root.clone(), open: HashMap::new(), next: 0 }, log: thread_log.clone() };
-            let _ = server::serve_with(Tcp(stream), &mut HostKey(ed25519_dalek::SigningKey::from_bytes(&seed)), &mut owner, random, |t| {
-                if let Some(limit) = limit { t.rekey_limit(limit); }
-            });
+            // Each connection in a thread of its own, as `sshd` serves several in turn.
+            std::thread::spawn(move || common::serve(Tcp(stream), &mut HostKey(ed25519_dalek::SigningKey::from_bytes(&seed)), &mut owner, random, limit));
         }
     });
     // known_hosts names the host key as the server's own: StrictHostKeyChecking=yes then proves its signature.
@@ -209,7 +209,11 @@ impl Fixture {
         child.stdin.take().unwrap().write_all(stdin).unwrap();
         child.wait_with_output().unwrap()
     }
-    // `-s`: SFTP, which scp uses by default only from OpenSSH 9.0; the old SCP protocol is 112's stage 2.
+    // The old SCP protocol, the default until OpenSSH 9.0 (265-NET-0115).
+    fn old_scp(&self, key: &str, more: &[&str], from: &str, to: &str) -> Output {
+        Command::new("scp").args(self.options(key)).args(more).args(["-O", "-P", &self.port.to_string(), from, to]).output().expect("scp")
+    }
+    // `-s`: SFTP, which scp uses by default only from OpenSSH 9.0; the old one is `old_scp`'s.
     fn scp(&self, key: &str, from: &str, to: &str) -> Output {
         Command::new("scp").args(self.options(key)).args(["-s", "-P", &self.port.to_string(), from, to]).output().expect("scp")
     }
@@ -275,6 +279,183 @@ fn a_command_and_a_console() {
 }
 
 #[test]
+fn a_console_edits_its_line() {
+    // 265-NET-0113, through OpenSSH's client with a terminal: Cyrillic whole, the keys, the lines before, the bound.
+    let f = start("editing");
+    let long = "ж".repeat(server::LINE_MAX + 9);
+    let keys = format!("echo Привет, мир\necho two\x1b[D\x1b[D\x1b[3~T\x1b[1;5D\x1b[1;5D\x1b[C\x7fE\x1b[F!\n\x1b[A\x1b[A\n\x1b[A\x1b[A?\n{long}\nexit\n");
+    let o = f.ssh("both", &["-tt", "mind@127.0.0.1"], keys.as_bytes());
+    let out = String::from_utf8_lossy(&o.stdout);
+    assert!(out.contains("MIND> echo Привет, мир\r\nПривет, мир\r\nMIND> echo two"), "{}", text(&o));
+    let log = f.log();
+    let commands: Vec<&str> = log.lines().filter_map(|l| l.strip_prefix("COMMAND ")).collect();
+    let bound = "ж".repeat(server::LINE_MAX);
+    assert_eq!(commands, ["echo Привет, мир", "Echo tTo!", "echo Привет, мир", "Echo tTo!?", &bound, "exit"], "{}", text(&o));
+    // One command, given with the login, is bounded in characters as well.
+    let o = f.ssh("both", &["mind@127.0.0.1", &format!("echo {}", "ж".repeat(server::LINE_MAX - 5))], b"");
+    assert!(o.status.success() && o.stdout.len() == 2 * (server::LINE_MAX - 5) + 1, "{}", o.stdout.len());
+    let o = f.ssh("both", &["mind@127.0.0.1", &format!("echo {}", "ж".repeat(server::LINE_MAX - 4))], b"");
+    assert!(!o.status.success() && o.stdout.is_empty(), "{}", text(&o));
+    let _ = std::fs::remove_dir_all(&f.dir);
+}
+
+#[test]
+fn several_channels_in_one_connection() {
+    // 265-NET-0114: OpenSSH's connection sharing (ControlMaster) opens each later session as a channel of the first.
+    let f = start("channels");
+    let control = f.dir.join("control");
+    let shared = |master: &str| ["-o".to_string(), format!("ControlPath={}", control.display()), "-o".into(), format!("ControlMaster={master}")];
+    let port = f.port.to_string();
+    // The first: a console with a terminal, its keys typed below while the others run.
+    let mut console = Command::new("ssh").args(f.options("both")).args(shared("yes")).args(["-tt", "-p", &port, "mind@127.0.0.1"])
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    for _ in 0..400 { if control.exists() { break; } std::thread::sleep(std::time::Duration::from_millis(25)); }
+    let (local, back) = (f.dir.join("blob.bin"), f.dir.join("back.bin"));
+    let data: Vec<u8> = (0..20_000_000u32).map(|i| (i * 31 % 251) as u8).collect();
+    std::fs::write(&local, &data).unwrap();
+    let copy = |old: bool, from: &str, to: &str| Command::new("scp").args(f.options("both")).args(shared("no")).args([if old { "-O" } else { "-s" }, "-P", &port, from, to]).spawn().unwrap();
+    let mut up = copy(false, local.to_str().unwrap(), "mind@127.0.0.1:/up.bin");
+    let mut old = copy(true, local.to_str().unwrap(), "mind@127.0.0.1:/old.bin");
+    let mut keys = console.stdin.take().unwrap();
+    let mut lines = 0;
+    while up.try_wait().unwrap().is_none() || old.try_wait().unwrap().is_none() {
+        writeln!(keys, "echo {lines}").unwrap();
+        lines += 1;
+        f.logged(&format!("COMMAND echo {}", lines - 1));
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(up.wait().unwrap().success() && old.wait().unwrap().success(), "{}", f.log());
+    for name in ["up.bin", "old.bin"] { assert!(std::fs::read(f.files.join(name)).unwrap() == data, "{name} written whole"); }
+    assert!(copy(false, "mind@127.0.0.1:/up.bin", back.to_str().unwrap()).wait().unwrap().success());
+    assert!(std::fs::read(&back).unwrap() == data, "read back whole");
+    // Every line ran while the copies went on: the console waited for neither.
+    let log = f.log();
+    let at = |line: &str| log.lines().position(|l| l == line).unwrap_or_else(|| panic!("{line}: {log}"));
+    assert!(lines > 5 && at("WROTE /up.bin") < at(&format!("COMMAND echo {}", lines - 1)), "{lines} lines");
+    // One connection, one login: the channels are its own.
+    assert_eq!(log.matches("LOGIN mind").count(), 1, "{log}");
+    keys.write_all(b"exit\n").unwrap();
+    let o = console.wait_with_output().unwrap();
+    assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).contains("echo 0\r\n0\r\n"), "{}", text(&o));
+    let _ = std::fs::remove_dir_all(&f.dir);
+}
+
+// A transport logged in with this crate's client key, its channels opened and driven by hand.
+struct Raw { t: ssh::transport::Transport<Tcp>, random: fn(&mut [u8]) -> bool }
+
+impl Raw {
+    fn login(f: &Fixture) -> Raw {
+        use ed25519_dalek::Signer;
+        use ssh::wire::Writer;
+        let mut rnd = |b: &mut [u8]| random(b);
+        let mut t = ssh::transport::Transport::new(Tcp(TcpStream::connect(("127.0.0.1", f.port)).unwrap()));
+        let mut kex = t.start(&mut rnd).unwrap();
+        let pin: [u8; 32] = { use sha2::Digest; sha2::Sha256::digest(ssh::login::key_blob(&f.host)).into() };
+        assert_eq!(t.exchange(&mut kex, Some(&pin), &mut rnd), Ok(ssh::transport::Kexed::Done));
+        let key = ed25519_dalek::SigningKey::from_bytes(&OUR_CLIENT);
+        let public = key.verifying_key().to_bytes();
+        let mut raw = Raw { t, random };
+        raw.send(Writer::new(5).string(b"ssh-userauth"));
+        assert_eq!(raw.next()[0], 6);
+        let mut sig = Writer::default();
+        sig.string(b"ssh-ed25519").string(&key.sign(&ssh::login::signed_data(&raw.t.session_id, b"mind", &public)).to_bytes());
+        raw.send(Writer::new(50).string(b"mind").string(b"ssh-connection").string(b"publickey").bool(true).string(b"ssh-ed25519").string(&ssh::login::key_blob(&public)).string(&sig.data));
+        assert_eq!(raw.next(), [52]);
+        raw
+    }
+    fn send(&mut self, w: &ssh::wire::Writer) { let random = self.random; self.t.send(&w.data, &mut |b| random(b)).unwrap(); }
+    fn next(&mut self) -> Vec<u8> { let random = self.random; self.t.next(&mut |b| random(b)).unwrap() }
+    // A channel with a window of `window` for the server; its number there, or the reason it was refused for.
+    fn open(&mut self, window: u32) -> Result<u32, u32> {
+        self.send(ssh::wire::Writer::new(90).string(b"session").u32(77).u32(window).u32(32768));
+        let p = self.next();
+        let mut r = ssh::wire::Reader::new(&p[1..]);
+        assert_eq!(r.u32(), Ok(77));
+        let n = r.u32().unwrap();
+        if p[0] == 91 { Ok(n) } else { assert_eq!(p[0], 92); Err(n) }
+    }
+    fn sftp(&mut self, channel: u32) {
+        self.send(ssh::wire::Writer::new(98).u32(channel).string(b"subsystem").bool(true).string(b"sftp"));
+        assert_eq!(self.next()[0], 99);
+    }
+    // One SFTP request (`body` after its id) and its answer's kind and what follows its id.
+    fn ask(&mut self, channel: u32, kind: u8, body: &[u8]) -> (u8, Vec<u8>) {
+        let mut m = ssh::wire::Writer::new(kind);
+        m.u32(1).raw(body);
+        let mut framed = ssh::wire::Writer::default();
+        framed.string(&m.data);
+        self.send(ssh::wire::Writer::new(94).u32(channel).string(&framed.data));
+        let p = self.next();
+        assert_eq!(p[0], 94, "{p:?}");
+        let mut r = ssh::wire::Reader::new(&p[5..]);
+        let message = r.string().unwrap();
+        (message[4], message[9..].to_vec())
+    }
+}
+
+#[test]
+fn channels_are_bounded_and_keep_to_themselves() {
+    use ssh::wire::{Reader, Writer};
+    let f = start("bounded");
+    std::fs::write(f.files.join("a"), b"hello").unwrap();
+    let mut raw = Raw::login(&f);
+    let open: Vec<u32> = (0..server::CHANNELS).map(|_| raw.open(1 << 20).unwrap()).collect();
+    // A fifth is refused (resource shortage), the connection goes on; one closed makes room.
+    assert_eq!(raw.open(1 << 20), Err(4));
+    for &c in &open[..2] { raw.sftp(c); }
+    let mut body = Writer::default();
+    body.string(b"/a").u32(1).u32(0);
+    let (kind, handle) = raw.ask(open[0], 3, &body.data);
+    assert_eq!(kind, 102);
+    let mut read = Writer::default();
+    read.raw(&handle).u64(0).u32(16);
+    assert_eq!(raw.ask(open[0], 5, &read.data), (103, [&[0, 0, 0, 5][..], b"hello"].concat()));
+    // The other channel does not reach the first one's file, by reading, by its attributes or by closing it.
+    for (ask, body) in [(5, &read.data), (8, &handle), (4, &handle)] {
+        let (kind, status) = raw.ask(open[1], ask, body);
+        assert!(kind == 101 && Reader::new(&status).u32() == Ok(server::FAILURE), "request {ask}: {kind} {status:?}");
+    }
+    assert_eq!(raw.ask(open[0], 5, &read.data).0, 103);
+    raw.send(Writer::new(97).u32(open[0]));
+    assert_eq!(raw.next()[0], 97);
+    assert_eq!(raw.open(1 << 20), Ok(open[0]));
+    // More data than the window it was given ends the connection: a console whose output the client gives no room for.
+    raw.send(Writer::new(97).u32(open[3]));
+    assert_eq!(raw.next()[0], 97);
+    let chunk = vec![b'x'; 32 * 1024];
+    let stuck = raw.open(0).unwrap();
+    raw.send(Writer::new(98).u32(stuck).string(b"shell").bool(true));
+    let mut failed = None;
+    for i in 0..64 {
+        let mut w = Writer::new(94);
+        w.u32(stuck).string(&chunk);
+        let random = raw.random;
+        if raw.t.send(&w.data, &mut |b| random(b)).is_err() { failed = Some(i); break; }
+    }
+    assert!(f.logged("END protocol").contains("END protocol"), "{failed:?} {}", f.log());
+    let _ = std::fs::remove_dir_all(&f.dir);
+}
+
+#[test]
+fn a_terminals_new_size_is_taken() {
+    // The columns of `pty-req`, then of `window-change`, by where a long line goes on to the next row (a space, then CR).
+    let f = start("resized");
+    let pin: [u8; 32] = { use sha2::Digest; sha2::Sha256::digest(ssh::login::key_blob(&f.host)).into() };
+    let mut key = ClientKey(ed25519_dalek::SigningKey::from_bytes(&OUR_CLIENT));
+    let terminal = ssh::Terminal { term: b"xterm".to_vec(), cols: 20, rows: 24, command: Vec::new() };
+    let mut session = Driven::connect(Purpose::Terminal(terminal), f.port, "mind", pin, &mut key).expect("logged in");
+    session.read_until(&mut key, "MIND> ").unwrap();
+    session.write(&mut key, b"echo 6789012345678").unwrap();
+    assert_eq!(session.read_until(&mut key, "8").unwrap(), "echo 678901234 \r5678");
+    session.write(&mut key, b"\r").unwrap();
+    session.read_until(&mut key, "MIND> ").unwrap();
+    session.client.resize(12, 24).unwrap();
+    session.write(&mut key, b"echo 6789").unwrap();
+    assert_eq!(session.read_until(&mut key, "9").unwrap(), "echo 6 \r789");
+    let _ = std::fs::remove_dir_all(&f.dir);
+}
+
+#[test]
 fn refusals() {
     let f = start("refusals");
     let o = f.ssh("stranger", &["mind@127.0.0.1", "ps"], b"");
@@ -316,13 +497,89 @@ fn files_with_scp_and_sftp() {
     assert!(!f.dir.join("outside.bin").exists());
     // sftp's directory work.
     let batch = f.dir.join("batch");
-    std::fs::write(&batch, "mkdir sub\nput blob.bin sub/b2.bin\nls -l sub\nrename sub/b2.bin sub/b3.bin\nget sub/b3.bin\nrm sub/b3.bin\nrmdir sub\n").unwrap();
+    std::fs::write(&batch, "mkdir sub\nput blob.bin sub/b2.bin\nls -l sub\nrename sub/b2.bin sub/b3.bin\nget sub/b3.bin\nrm sub/b3.bin\nrmdir sub\nmkdir Документы\nput blob.bin Документы/Ёж.bin\n").unwrap();
     let o = Command::new("sftp").args(f.options("files-only")).args(["-P", &f.port.to_string(), "-b"]).arg(&batch).arg("mind@127.0.0.1").current_dir(&f.dir).output().unwrap();
     assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).contains("b2.bin"), "{}", text(&o));
     assert_eq!(std::fs::read(f.dir.join("b3.bin")).unwrap(), data);
     assert!(!f.files.join("sub").exists());
+    // Names past ASCII (265-NET-0113).
+    assert_eq!(std::fs::read(f.files.join("Документы/Ёж.bin")).unwrap(), data);
     let log = f.log();
     assert!(log.contains("WROTE /blob.bin") && log.contains("WROTE /sub/b2.bin") && log.contains("REMOVED /sub/b3.bin") && log.contains("REMOVED /sub"), "{log}");
+    let _ = std::fs::remove_dir_all(&f.dir);
+}
+
+#[test]
+fn files_with_the_old_scp_protocol() {
+    let f = start("old-scp");
+    let (local, back) = (f.dir.join("blob.bin"), f.dir.join("back.bin"));
+    // More than the window the client gives, and a length of no bytes.
+    let data: Vec<u8> = (0..5_000_000u32).map(|i| (i * 31 % 251) as u8).collect();
+    std::fs::write(&local, &data).unwrap();
+    std::fs::create_dir(f.files.join("Документы")).unwrap();
+    let local_name = local.to_str().unwrap();
+    for (to, written) in [("mind@127.0.0.1:", "blob.bin"), ("mind@127.0.0.1:/other.bin", "other.bin"), ("mind@127.0.0.1:Документы", "Документы/blob.bin"), ("mind@127.0.0.1:'my file.bin'", "my file.bin"), ("mind@127.0.0.1:it\\'s\\ new", "it's new")] {
+        // With `-p` the times come first, and are read past.
+        let o = f.old_scp("files-only", &["-p"], local_name, to);
+        assert!(o.status.success(), "{to}: {}\n{}", text(&o), f.log());
+        assert!(std::fs::read(f.files.join(written)).unwrap() == data, "{written} written whole");
+        assert!(f.log().contains(&format!("WROTE /{written}")), "{}", f.log());
+    }
+    // OpenSSH's client compares the name with what it asked for, by a shell's backslashes alone.
+    for from in ["mind@127.0.0.1:/blob.bin", "mind@127.0.0.1:Документы/blob.bin", "mind@127.0.0.1:my\\ file.bin"] {
+        let _ = std::fs::remove_file(&back);
+        let o = f.old_scp("files-only", &[], from, back.to_str().unwrap());
+        assert!(o.status.success(), "{from}: {}\n{}", text(&o), f.log());
+        assert!(std::fs::read(&back).unwrap() == data, "{from} read back whole");
+    }
+    let empty = f.dir.join("empty");
+    std::fs::write(&empty, b"").unwrap();
+    assert!(f.old_scp("both", &[], empty.to_str().unwrap(), "mind@127.0.0.1:").status.success());
+    assert!(f.old_scp("both", &[], "mind@127.0.0.1:empty", back.to_str().unwrap()).status.success());
+    assert_eq!(std::fs::read(&back).unwrap(), b"");
+    // Two files at once go into a directory alone.
+    let two = |to: &str| Command::new("scp").args(f.options("files-only")).args(["-O", "-P", &f.port.to_string(), local_name, empty.to_str().unwrap(), to]).output().unwrap();
+    assert!(two("mind@127.0.0.1:Документы").status.success() && f.files.join("Документы/empty").exists());
+    let o = two("mind@127.0.0.1:blob.bin");
+    assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("/blob.bin: not a directory"), "{}", text(&o));
+    // Refused, each with its reason: a path above the root, a directory, a file that is not there, `-r` both ways.
+    std::fs::create_dir(f.dir.join("tree")).unwrap();
+    for (more, from, to, reason) in [(&[][..], local_name, "mind@127.0.0.1:../outside.bin", "a path outside the files"), (&[], "mind@127.0.0.1:/Документы", back.to_str().unwrap(), "not a regular file"),
+                                     (&[], "mind@127.0.0.1:none", back.to_str().unwrap(), "/none: no such file"), (&[], local_name, "mind@127.0.0.1:none/x.bin", "/none/x.bin: no such file"),
+                                     (&["-r"], f.dir.join("tree").to_str().unwrap(), "mind@127.0.0.1:", "SFTP alone"), (&["-r"], "mind@127.0.0.1:Документы", f.dir.to_str().unwrap(), "SFTP alone")] {
+        let o = f.old_scp("files-only", more, from, to);
+        assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains(reason), "{from} {to}: {}", text(&o));
+    }
+    assert!(!f.dir.join("outside.bin").exists() && !f.files.join("tree").exists());
+    let _ = std::fs::remove_dir_all(&f.dir);
+}
+
+#[test]
+fn the_old_protocols_lines_are_checked() {
+    // What OpenSSH's `scp` would not send, over its `ssh`: a name that is a way elsewhere, a line without end, a file cut
+    // short; and a key without the files' right.
+    let f = start("old-scp-lines");
+    std::fs::create_dir(f.files.join("d")).unwrap();
+    let send = |key: &str, command: &str, bytes: &[u8]| f.ssh(key, &["mind@127.0.0.1", command], bytes);
+    for name in ["../up", "..", ".", "a/b", ""] {
+        let o = send("files-only", "scp -t d", format!("C0644 1 {name}\nx\0").as_bytes());
+        assert!(o.status.code() == Some(1) && String::from_utf8_lossy(&o.stdout).contains("not a file's name"), "{name:?}: {}", text(&o));
+    }
+    for line in ["C0644 -1 a\n", "C0644 99999999999999999999999 a\n", "C 1 a\n", "Cxx 1 a\n", "\n", "hello\n"] {
+        let o = send("files-only", "scp -t d", line.as_bytes());
+        assert!(o.status.code() == Some(1) && String::from_utf8_lossy(&o.stdout).contains("not a file's line"), "{line:?}: {}", text(&o));
+    }
+    let o = send("files-only", "scp -t d", &[b'C'; 5000]);
+    assert!(o.status.code() == Some(1) && String::from_utf8_lossy(&o.stdout).contains("a line too long"), "{}", text(&o));
+    assert_eq!(std::fs::read_dir(f.files.join("d")).unwrap().count(), 0, "nothing written");
+    let o = send("files-only", "scp -t d", b"C0644 10 short\n12345");
+    assert_eq!(o.status.code(), Some(1), "{}", text(&o));
+    let o = send("files-only", "scp -t d", b"T1 0 1 0\nC0644 2 a\nok\0C0644 3 b\nyes\0");
+    assert!(o.status.success() && o.stdout == [0; 6], "{}", text(&o));
+    assert!(std::fs::read(f.files.join("d/a")).unwrap() == b"ok" && std::fs::read(f.files.join("d/b")).unwrap() == b"yes");
+    // Without the files' right the command is a console's line, which knows no `scp`; without the console's, no line is run.
+    assert!(String::from_utf8_lossy(&send("console-only", "scp -t d", b"C0644 1 c\nx\0").stdout).contains("UNKNOWN COMMAND"));
+    assert!(!send("files-only", "scp d", b"").status.success() && !f.files.join("d/c").exists());
     let _ = std::fs::remove_dir_all(&f.dir);
 }
 
@@ -357,6 +614,8 @@ fn paths_stay_below_the_root() {
     assert_eq!(server::normal(".").as_deref(), Some("/"));
     assert_eq!(server::normal("/a/../.."), None);
     assert_eq!(server::normal("/a\u{1}"), None);
+    assert_eq!(server::normal("/a\u{9b}"), None);
+    assert_eq!(server::normal("Документы/../Ёж").as_deref(), Some("/Ёж"));
 }
 
 #[test]
@@ -419,7 +678,8 @@ fn an_exchange_that_does_not_agree_ends_the_session() {
     let server = std::thread::spawn(move || {
         let (stream, _) = listener.accept().unwrap();
         let mut rnd = |b: &mut [u8]| random(b);
-        let mut t = Transport::accept(Tcp(stream), &mut HostKey(ed25519_dalek::SigningKey::from_bytes(&[7; 32])), &mut rnd).unwrap();
+        let (mut t, mut accept) = Transport::serve(Tcp(stream)).unwrap();
+        assert_eq!(t.accept(&mut accept, &mut HostKey(ed25519_dalek::SigningKey::from_bytes(&[7; 32])), &mut rnd), Ok(true));
         t.send(&kexinit_without_our_cipher(), &mut rnd).unwrap();
         let _ = t.next(&mut rnd);
     });

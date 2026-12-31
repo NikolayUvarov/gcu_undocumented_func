@@ -2,7 +2,7 @@
 # Mesa's own NN v8 coefficient streams and NN descriptors for the A733 NPU's first job and the shapes of 2026-12-16, as
 # the hex golden vectors of tests/a733_npu_job_host.rs and tests/data/a733_npu_mesa_golden.txt (178-DRV-0155). Fetches three files of Mesa at the pinned commit, checks them, compiles
 # their encoder and create_nn_config with stub.h's stand-ins and main.c's inputs, and prints the bytes. Nothing of Mesa
-# is kept in this repository.
+# is kept in this repository. `golden.sh DIRECTORY large`: hashes for layers of real size (tests/data/a733_npu_mesa_large.txt).
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WORK="${1:-$(mktemp -d)}"
@@ -28,4 +28,4 @@ SUMS
     cat "$HERE/main.c"
 } > "$WORK/golden.c"
 cc -std=gnu11 -O1 -Wno-unused-function -o "$WORK/golden" "$WORK/golden.c" -lm
-"$WORK/golden"
+"$WORK/golden" ${2:+"$2"}

@@ -17,7 +17,7 @@ use mind::script::{parse, Host, Interpreter, Script, Value};
 /// The functions the shell gives scripts (beside mind::script's).
 pub const HOST_FUNCTIONS: [&str; 8] = ["capture", "ps", "services", "files", "glob", "log", "sleep", "now"];
 // `firmware` and `camera` still ask the user each time; declaring them only lets a program ask (211-APP-0013).
-const WORDS: [&str; 25] = ["console", "sysinfo", "file", "files", "lifecycle", "log", "network", "authority", "window", "window-manager", "display", "gpio", "camera", "blockstore", "firmware", "tls", "parse", "battery", "wifi", "ssh", "nn", "recover", "clipboard", "update-read", "bench"];
+const WORDS: [&str; 26] = ["console", "sysinfo", "file", "files", "lifecycle", "log", "network", "authority", "window", "window-manager", "display", "gpio", "camera", "blockstore", "firmware", "tls", "parse", "battery", "wifi", "ssh", "nn", "recover", "clipboard", "update-read", "bench", "microphone"];
 const MAX_SCRIPT: usize = 64 * 1024;
 
 // The shell's commands that need a declared word in a script.
@@ -254,7 +254,7 @@ pub(super) fn ask(shell: &mut Shell, question: &str) -> bool {
         match byte.map(|c| c.to_ascii_lowercase()) {
             Some('y') => { let _ = writeln!(shell.term, "Y"); return true; }
             Some('n') => { let _ = writeln!(shell.term, "N"); return false; }
-            _ => { mind::time::sleep(20); }
+            _ => { shell.term.render(None); mind::time::sleep(20); } // its window may get another size
         }
     }
     let _ = writeln!(shell.term, "(NO ANSWER)");
