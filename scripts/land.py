@@ -294,7 +294,7 @@ SECONDS = {
     "x86: USB image": 187, "x86: a developer's release through the Effector agent": 62,
     "x86: a release that loses the server, rolled back": 822, "x86: an update from the previous release": 252,
     "x86: boot, display, shell, memory, clock": 1681, "x86: files and block writes": 1213,
-    "x86: keys, shell, tools": 796, "x86: network benchmark": 42, "x86: network, TLS and Effector": 2306,
+    "x86: keys, shell, tools": 796, "x86: network benchmark": 42, "x86: network": 1491, "x86: TLS and Effector": 1637,
     "x86: no PIT": 128, "x86: one CPU": 211, "x86: padded vector area": 127, "x86: protection probes": 39,
     "x86: reproducible build": 1745, "x86: scheduling, isolation, heap": 154, "x86: services, storage, audio": 1311,
     "x86: the cable with no words": 899, "x86: the updater and an update through the link": 1696,
@@ -307,7 +307,7 @@ SECONDS = {
     "aarch64: a release that loses the server, rolled back": 734, "aarch64: an update from the previous release": 92,
     "aarch64: an update through the link": 825, "aarch64: boot and fault containment": 165,
     "aarch64: files and the block store": 1023, "aarch64: network above 4 GiB": 779,
-    "aarch64: network, TLS and Effector": 1690, "aarch64: programs, shell and four CPUs": 526,
+    "aarch64: network": 1000, "aarch64: TLS and Effector": 1400, "aarch64: programs, shell and four CPUs": 526,
     "aarch64: the board from a device tree, under U-Boot": 110, "aarch64: the cable with no words": 623,
     "aarch64: the link": 253, "aarch64: the updater and the modes": 1171, "aarch64: tools": 277,
     "aarch64: the communication clients and the agents": 476,
@@ -378,7 +378,7 @@ PACE = {"pcu": 1.6}
 PACE_GROUPS, PACE_SECONDS = 5, 60  # a pace needs this many groups, each at least so long
 LOOK_AGAIN = 60  # s until a lane that left what remains to a faster one looks again
 
-# Groups a machine does not take in the pool (000-KRN-0227): "x86: network, TLS and Effector" failed on x32-128 beside
+# Groups a machine does not take in the pool (000-KRN-0227): the network, TLS and Effector suites, one group then, failed on x32-128 beside
 # its other lane in rounds 105, 106 and 107, each time at a different timed wait, and passed there alone each time.
 # i9 (000-KRN-0296): under TCG the guest's TSC is WSL2's raw TSC, which is not its clock, so the groups that hold the
 # guest's clock to the host's (timed_check, clock_suite) fail there at times.
@@ -387,7 +387,7 @@ LOOK_AGAIN = 60  # s until a lane that left what remains to a faster one looks a
 # minutes (000-KRN-0439). It has no python3-virt-firmware, which the Secure Boot group needs: the group failed there in 2 s
 # and held round 260's pool for 18 minutes (000-KRN-0452). play reads its large cover there for longer than the
 # sound it plays (000-KRN-0439).
-KEPT_OFF = {"x86: network, TLS and Effector": {"x32", "i9"}, "x86: TSC measured again": {"i9"}, "x86: 16 CPUs": {"pcu"},
+KEPT_OFF = {"x86: network": {"x32", "i9"}, "x86: TLS and Effector": {"x32", "i9"}, "x86: TSC measured again": {"i9"}, "x86: 16 CPUs": {"pcu"},
             "x86: an update from the previous release": {"pcu"}, "x86: reproducible build": {"pcu"},
             "x86: Secure Boot with our keys": {"pcu"}, "x86: services, storage, audio": {"pcu"}}
 
@@ -641,11 +641,13 @@ class Gate:
         # {lane: (session, PIN)}: the queue each lane holds, kept in `leases_path` (mode 0600) so that a gate started again
         # renews it; renewed every RENEW_SECONDS until `stopped` (000-KRN-0419).
         self.leases, self.leases_path, self.stopped, self.fresh = {}, None, threading.Event(), set()
-        # The stop on a confirmed failure (000-KRN-0419): a group that fails holds the pool; once no group runs it runs
-        # again alone, and a second failure ends the gate red. `busy` counts the operations running, `failed` the groups
-        # waiting for their run alone, `ready` each lane's images built.
+        # The stop on a confirmed failure (000-KRN-0419): a group that fails holds the pool; it runs again on a machine where
+        # nothing else runs, as soon as there is one (000-KRN-0487), and a second failure ends the gate red. `busy` counts the
+        # operations running, `running` those of each machine, `failed` the groups waiting for their run alone, `ready`
+        # each lane's images built.
         self.held = threading.Condition(self.lock)
         self.hold, self.red, self.busy, self.failed, self.done, self.ready, self.reruns = False, None, 0, [], False, {}, 0
+        self.running = {}
         self.rerun_lane = None
         self.treeless = set()  # the pool's lanes that took groups in an earlier run and have no tree yet (000-KRN-0455)
         # {machine: factor} and {lane: when it is free}, for `pick` (000-KRN-0483).
@@ -788,12 +790,12 @@ class Gate:
                 self.held.wait_for(lambda: not self.hold or self.red)
                 if self.red:
                     return None
-            self.busy += 1
+            self.busy += 1; self.running[name.split("-")[0]] = self.running.get(name.split("-")[0], 0) + 1
         try:
             status, code, output = self.submit(machine, command, GRACE, f"{TRACK} landing gate {self.tag}: {group} on {name}", key, lane=name)
         finally:
             with self.held:
-                self.busy -= 1
+                self.busy -= 1; self.running[name.split("-")[0]] -= 1
                 self.held.notify_all()
         rows = parse_summary(output)
         if not rows:
@@ -871,35 +873,49 @@ class Gate:
             return others[0] if others else ran
         return self.rerun_lane if self.rerun_lane in self.trees and able(self.rerun_lane) else ran
 
+    def quiet_lane(self, lanes):
+        """Where the first failed group can run again now with nothing beside it: `again_lane` once no operation runs; before
+        that a lane whose machine runs nothing, the rerun lane first and the one it failed on last. None while there is
+        none. A build waits for the whole pool, as before."""
+        part, group, ran = self.failed[0]
+        if self.busy == 0:
+            return self.again_lane(part, group, ran, lanes)
+        if any(group in names for names in BUILDS.values()):
+            return None
+        fits = lambda lane: (lane in self.trees and not self.running.get(lane.split("-")[0]) and part in POOL_PARTS[lane.split("-")[0]]
+                             and lane.split("-")[0] not in KEPT_OFF.get(group, ()) and self.pace.get(lane.split("-")[0], 1) < 1.5)
+        return next((lane for lane in [self.rerun_lane, *(lane for lane in lanes if lane != ran), ran] if lane and fits(lane)), None)
+
     def confirm(self, lanes, part_of):
-        """While the pool runs: once no operation runs, each failed group runs again, alone; a second failure ends the
-        gate red, so that a round's red costs minutes, not the rest of the gate (the maintainer, 2026-12-19)."""
+        """While the pool runs: each failed group runs again, alone on its machine (`quiet_lane`), and no other group starts
+        until it has; a second failure ends the gate red, so that a round's red costs minutes, not the rest of the gate (the
+        maintainer, 2026-12-19). What runs elsewhere meanwhile goes on to its end."""
         while True:
             with self.held:
-                self.held.wait_for(lambda: self.done or (self.failed and self.busy == 0))
+                self.held.wait_for(lambda: self.quiet_lane(lanes) if self.failed else self.done)
                 if not self.failed:
                     return
-                failed, self.failed = self.failed, []
+                lane = self.quiet_lane(lanes)
+                part, group, ran = self.failed.pop(0)
             red = None
-            for part, group, ran in failed:
-                lane = self.again_lane(part, group, ran, lanes)
-                built = {r["group"] for r in self.results if r["lane"] == lane and r["state"] == "PASS"}
-                arch = next((a for a, names in BUILDS.items() if group in names), None)
-                entries = builds_for({part}, part_of, built) if arch else builds_for({part}, part_of, built) + [(part, group)]
-                self.log(f"{lane}: {group} runs again, alone")
-                self.lane_run(lane, entries, start=90 + 5 * self.reruns, alone=True); self.reruns += 1
-                last = [r["state"] for r in self.results if r["group"] == group and r["lane"] == lane]
-                if not last or last[-1] != "PASS":
-                    red = group
-                    break
-                if arch:
-                    self.ready.setdefault(lane, set()).add(arch)
+            built = {r["group"] for r in self.results if r["lane"] == lane and r["state"] == "PASS"}
+            arch = next((a for a, names in BUILDS.items() if group in names), None)
+            entries = builds_for({part}, part_of, built) if arch else builds_for({part}, part_of, built) + [(part, group)]
+            self.log(f"{lane}: {group} runs again, alone")
+            self.lane_run(lane, entries, start=90 + 5 * self.reruns, alone=True); self.reruns += 1
+            last = [r["state"] for r in self.results if r["group"] == group and r["lane"] == lane]
+            if not last or last[-1] != "PASS":
+                red = group
+            elif arch:
+                self.ready.setdefault(lane, set()).add(arch)
             with self.held:
                 if red:
                     self.red = red
-                else:
+                elif not self.failed:
                     self.hold = False
                 self.held.notify_all()
+                if not red and self.failed:
+                    continue
             self.log(f"{red} failed again: the gate stops red (000-KRN-0419)" if red else "the failed groups passed alone; the pool goes on")
             if red:
                 return

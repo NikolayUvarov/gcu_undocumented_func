@@ -960,6 +960,7 @@ Requests that wait for a track to number them: [requests-BLT.md](requests-BLT.md
 | [000-KRN-0488](000-KRN-0488-a-start-that-takes-minutes.md) | A program that is read for more than a minute starts, or the reason is told | `KRN` | P3 | — | A / 000 |
 | [000-KRN-0481](000-KRN-0481-a-polling-client-does-not-starve-the-loaders-reading.md) | The loader reads the programs' request words on while a client asks for its list again and again | `KRN` | P2 | — | A / 000 |
 
+| [000-KRN-0481](000-KRN-0481-a-polling-client-does-not-starve-the-loaders-reading.md) | The loader reads the programs' request words on while a client asks for its list again and again | `KRN` | P2 | — | A / 000 |
 | [000-KRN-0482](000-KRN-0482-a-start-refused-for-its-device.md) | `svc start` says why when a service's device did not stop; the gate machines' QEMU with `usb-redir`; a check a loaded machine failed | `KRN` | P3 | — | A / 000 |
 | [205-KRN-0398](../issues-done/205-KRN-0398-a-nodes-line-above-spi-15-lent-on-aarch64.done) | A node's line above SPI 15 lent on aarch64 (MOB's report: the A733's NPU, SDC1 and GMAC lines) | `NODE_SPI` lines past the MSI lines, `PLATFORM_NODE_IRQ`; test kernel and devicetree suite; round 246. The A733 board run moved to 178-KRN-0341 (2026-12-19) |
 | [100005-MOB-0086](../issues-done/100005-MOB-0086-poco-windows-relay.done) | POCO Windows COM supervisor | Bounded inventory retries, 16 supervisor tests, physical USB reconnect and fresh Effector log on LEG9. |

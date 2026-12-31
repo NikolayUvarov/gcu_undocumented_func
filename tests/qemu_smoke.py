@@ -20555,7 +20555,8 @@ def update_consent_suite(args):
                     lines = screen_text(vm, cells)
                     vm.serial(enter=False)
                     said = next((n for n, l in enumerate(lines) if "NOT APPLIED" in l), None)
-                    if said is not None and any("MIND>" in l for l in lines[said + 1:said + 3]):  # the window's prompt again; the line takes two rows of a narrow window
+                    # The window's prompt again; what was said takes two rows of a narrow window.
+                    if said is not None and any("MIND>" in l for l in lines[said + 1:said + 3]):
                         break
                 else:
                     raise AssertionError(lines)

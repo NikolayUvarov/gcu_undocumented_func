@@ -22,7 +22,7 @@ rustc --edition=2021 --test tests/tts_host.rs -o "$OUT/tts-tests"
 "$OUT/tts-tests"
 # Every tests/*_host.rs, but those built on a line of their own (flags, a crate, an order): a new test needs no line
 # here, so tracks that add tests do not meet in this file (000-KRN-0238). They compile side by side, MIND_HOST_JOBS at
-# once (8 by default), the first failure stopping the rest, and run one after another in name order (000-KRN-0405).
+# once (8 by default), the first failure stopping the rest (000-KRN-0405).
 OWN_LINES=" aquarium blockstore bt_h4 gfx9_kernels hostname index journal listen network_budget nts regdb rtw89_service rtw89_station_filter tls_exporter tts vector voice "
 tests=()
 for file in tests/*_host.rs; do
@@ -31,10 +31,12 @@ for file in tests/*_host.rs; do
 done
 printf '%s\n' "${tests[@]}" | xargs -P "${MIND_HOST_JOBS:-8}" -I{} sh -c \
     'rustc --edition=2021 --test "tests/$1_host.rs" -o "$0/$1-tests" > "$0/$1-build.log" 2>&1 || { cat "$0/$1-build.log"; exit 255; }' "$OUT" {}
-for test in "${tests[@]}"; do
-    cat "$OUT/$test-build.log" # its warnings, beside its run
-    "$OUT/$test-tests"
-done
+# They run MIND_HOST_RUNS at once too (4 by default), each with its output kept, which is printed in name order at the end
+# (000-KRN-0487): one after another they took 12 of the group's 18 minutes. A test names what it writes by its process or its
+# own name; one that measures time has a line of its own below. The first failure is printed alone, and ends the run.
+printf '%s\n' "${tests[@]}" | xargs -P "${MIND_HOST_RUNS:-4}" -I{} bash -c \
+    'start=$SECONDS; if "$0/$1-tests" > "$0/$1-run.log" 2>&1; then echo "NOTE: $1: $((SECONDS - start)) s" >> "$0/$1-run.log"; else cat "$0/$1-run.log"; echo "FAIL: tests/$1_host.rs"; exit 255; fi' "$OUT" {}
+for test in "${tests[@]}"; do cat "$OUT/$test-build.log" "$OUT/$test-run.log"; done # its warnings, beside its run
 fi
 if crates; then
 # The WPA2-PSK library uses RustCrypto crates, so Cargo builds its tests and the station's (550-NET-0016, 0017).
