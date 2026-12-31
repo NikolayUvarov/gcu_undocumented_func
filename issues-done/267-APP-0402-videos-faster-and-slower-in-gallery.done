@@ -1,0 +1,45 @@
+# 267-APP-0402 — Videos faster and slower in `gallery` — done
+
+**Type:** task, tools (`gallery/`) · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2026-12-31) · **Blocked by:** — · **Roadmap:** track G (user services; sight) · **Constitution:** MC-3.1, MC-12.1, MC-12.3
+
+## Problem
+
+A video in `gallery` had one speed. A long recording cannot be looked through quickly, nor a fast movement slowly, and what is said in it is lost when frames are stepped by hand. `rec` plays its recordings at half to twice their speed since 269-APP-0271 (`mind::stretch`).
+
+## Plan
+
+- Two keys and two buttons change the speed by a quarter, from half to twice, as `rec` does.
+- The sound keeps its pitch and leads the pictures, as at the video's own speed.
+- At its own speed the sound is the same as before, sample for sample.
+
+## Acceptance criteria
+
+- [x] At 150, 200, 75 and 50 % a second of the video lasts as long as the speed says, by the sound recorded from the device.
+- [x] The sound has its own pitch at each speed.
+- [x] The frame shown is the one the sound is at, when the speed changes while the video plays as well.
+
+## Resolution
+
+**For the user:** `]` makes a video faster, `[` slower: 0.5, 0.75, 1, 1.25, 1.5, 1.75 and 2 times. The line under it says `1.5x`. Each video begins at its own speed.
+
+**In the program:**
+- `gallery/src/clock.rs`: the clock of a video has a speed. `gallery/src/film.rs` (`pace`) stands, sets it and goes on from the same place.
+- `gallery/src/sound.rs`: the samples at the device's rate pass through `mind::stretch::Stretch` at another speed than the video's own. The place heard is what the device has played times the speed.
+- `libmind/src/stretch.rs` has the steps and their names (`step`, `times`) for `rec` and `gallery` both.
+
+**Tested here** (2026-12-31, x86-64, QEMU without KVM):
+- `gallery_speed_check` (new, suite `edit`): a video of 20 s whose sound has another tone in each second. The tones in the capture come in their order, each second as long as its speed says to within 0.09 s, 11 whole seconds at 100, 150, 200, 75 and 50 %. The last change was made while it played.
+- `gallery_film_check`, `gallery_moving_check` and `camera_app_check`; of `rec`, `rec_check` and `rec_list_check`.
+- `tests/gallery_host.rs`: 22 passed, the clock at five speeds a buffer or less from the device's. `tests/stretch_host.rs`: 5. `tests/rec_host.rs`: 23.
+- `gallery` and `rec` build for both processors without warnings.
+
+**Not run:** a real machine; aarch64 in QEMU.
+
+**Known limits:**
+- At a change the sound begins anew at the place heard: what was queued for the device, up to 0.4 s, is made again.
+- Music at another speed has the faults of the method: it is made for speech.
+- At twice the speed twice as many frames come due, and a slow machine passes more of them over.
+
+## Related
+
+[267-camera-and-gallery](../issues/267-camera-and-gallery.md), [269-APP-0271](269-APP-0271-rec-plays-renames-and-keeps-its-recordings.done)

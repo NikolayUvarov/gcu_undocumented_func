@@ -242,7 +242,8 @@ impl View {
         let Some(picture) = &self.picture else { return String::from(name) };
         if let Some(film) = &self.film {
             let sound = match (&film.movie.sound, film.movie.mute) { (Some(_), _) => "with sound", (None, Some(why)) => why, _ => "without sound" };
-            return format!("{}   {} / {}   {}×{}   {}   {} %   {}{}", name, clock(film.place()), clock(film.movie.length()), film.movie.width, film.movie.height, film.rate(), self.look.percent(), sound, if film.movie.whole { "" } else { ", cut before its end" });
+            let speed = if film.speed() == 100 { String::new() } else { format!("   {}x", mind::stretch::times(film.speed())) };
+            return format!("{}   {} / {}{}   {}×{}   {}   {} %   {}{}", name, clock(film.place()), clock(film.movie.length()), speed, film.movie.width, film.movie.height, film.rate(), self.look.percent(), sound, if film.movie.whole { "" } else { ", cut before its end" });
         }
         let size = self.turn.size(picture.stored);
         let moves = self.moving.as_ref().map_or(String::new(), |moving| { let moves = &moving.moves; if moves.goes() { format!(", {} pictures", moves.of) } else { format!(", picture {} of {}", moves.at + 1, moves.of) } });

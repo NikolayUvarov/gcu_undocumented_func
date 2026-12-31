@@ -78,7 +78,8 @@
 - **Several pictures at once, and folders** ([267-APP-0395](../issues-done/267-APP-0395-several-pictures-at-once-in-gallery.done), 2026-12-31): marked by a key, the right button or a press, they go into the trash, back, away for good or into a folder together.
 - **A turn given by hand is kept** ([267-APP-0396](../issues-done/267-APP-0396-turns-given-by-hand-kept-in-gallery.done), 2026-12-31), of a picture and of a video, for the next time and wherever `gallery` puts the file; the file stays as it was.
 - **The next picture is read ahead** ([267-APP-0397](../issues-done/267-APP-0397-the-next-picture-read-ahead-in-gallery.done), 2026-12-31), and no key waits for a large file.
-- **Left of the player:** the parts of an OpenDML file after its first gigabyte, other codecs, a faster and a slower speed.
+- **A video goes faster and slower** ([267-APP-0402](../issues-done/267-APP-0402-videos-faster-and-slower-in-gallery.done), 2026-12-31), from half its speed to twice, its sound at its own pitch.
+- **Left of the player:** the parts of an OpenDML file after its first gigabyte, other codecs.
 - **Left of the application:** the camera's controls; a trial with a real camera and a real microphone; buttons of a size for a finger on a phone's screen.
 
 **Budgets:** the gallery's memory and its cache are its own quotas (MC-5.1). The cache is cut oldest first when full, and says so.

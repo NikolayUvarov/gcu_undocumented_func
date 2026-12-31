@@ -95,3 +95,9 @@ fn the_speed_may_change_and_the_place_too() {
     assert_eq!((&out[..480], stretch.percent()), (&samples[2000..2480], 100));
     assert_eq!((Stretch::new(8000, 10).percent(), Stretch::new(8000, 900).percent()), (stretch::SLOWEST, stretch::FASTEST));
 }
+
+#[test]
+fn the_speeds_a_key_goes_through() {
+    let walk = |faster: bool| { let mut percent = 100; (0..5).map(|_| { percent = stretch::step(percent, faster); stretch::times(percent) }).collect::<Vec<_>>().join(" ") };
+    assert_eq!((stretch::times(100), walk(true), walk(false)), ("1".into(), "1.25 1.5 1.75 2 2".into(), "0.75 0.5 0.5 0.5 0.5".into()));
+}
