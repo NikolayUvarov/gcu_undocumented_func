@@ -41,14 +41,16 @@ In QEMU 8.2.2 (x86-64, TCG, 4 CPUs, this track's container, 2026-12-23), with `p
 - At each change of files the place in the list was written in one go (open, write, flush, close): 361 to 1736 ms, with at most 600 ms queued. Five of the 24 underruns seen came right after it.
 - The next file was read 128 KiB at a time: up to 830 ms each.
 
-Both are now cut into calls, with sound made between them: the place is written once enough is queued, and a file is read for 40 ms at a time. The longest call to the disk was then 384 ms, one of those that keep the place, which are made only with the queue full.
+Both were then cut into calls, with sound made between them: the place is written once enough is queued, and a file was read for 40 ms at a time. The longest call to the disk was then 384 ms, one of those that keep the place, which are made only with the queue full.
 
 | Beside | Files | Underruns before 268-APP-0388's filter and steps | After |
 |---|---|---|---|
 | 1 busy loop and another QEMU (load 4.5) | 8 times 7 | 1 | 0 |
 | 4 busy loops and another QEMU (load 8) | 6 times 7 | 44 | 25 |
 
-**What is left is the processor itself.** At the second load the sound was made more slowly than it plays for longer than the queue lasts, with no long step in it. QEMU's `-icount`, which counts the guest's time by its instructions, does not help the check: at `shift=2` (250 million a second for all processors together) the guest was too slow for the same files and had underruns of its own, and at `shift=1` it did not reach the shell in 90 s beside the 4 loops.
+**Short steps came too late for a short file.** On PCU (4 CPUs at a load of 2 to 6, QEMU TCG, x86-64, 2026-12-31) the 1.4 MB WAV that follows a sound of 1.5 s was not read when that sound ended, in both of two runs of `play`'s check: one counted an underrun at its start, the other heard 613 ms of silence before it. The file was read only while the queue was full. Since then a thread of the program reads the next file, 256 KiB a call into pages lent to the file service, opens it and makes its filter, from the moment a quarter of the queue is there. The sound is made meanwhile. Beside 8 busy loops this gives no fewer underruns than the short steps did (34 and 26 in 8 times 7 files, this container, one boot); beside 1 and 4 loops neither had any in 6 times 7.
+
+**What is left is the processor itself.** At the load of 8 above the sound was made more slowly than it plays for longer than the queue lasts, with no long step in it. QEMU's `-icount`, which counts the guest's time by its instructions, does not help the check: at `shift=2` (250 million a second for all processors together) the guest was too slow for the same files and had underruns of its own, and at `shift=1` it did not reach the shell in 90 s beside the 4 loops.
 
 The spread between runs is larger than between rates. It is likely TCG's pace on a shared host, not the work (a guess).
 

@@ -11,12 +11,10 @@ const CHUNK: usize = 1024;
 
 pub struct Stream {
     device: u32, quota: usize, rate: u32, resampler: Option<Resampler>, decoded: Vec<i32>, resampled: Vec<i32>,
-    // Another rate's: made before its file is due, or the last one used, for the files that come back to it.
+    // Another rate's: given before its file is due, or the last one used, for the files that come back to it.
     spare: Option<(u32, Resampler)>,
     /// 16-bit stereo samples made and not taken yet.
     pub pcm: Vec<i16>,
-    /// The last filter made ahead and its milliseconds, until its file's line in the log.
-    pub took: Option<(u32, u64)>,
     // Output frames made since the start; the one the resampler's first frame stands for, and the frames it took since.
     made: u64, from: u64, fed: u64, ended: bool,
 }
@@ -24,7 +22,7 @@ pub struct Stream {
 impl Stream {
     /// `quota`: bytes for the resampler of one rate.
     pub fn new(device: u32, quota: usize) -> Self {
-        Self { device, quota, rate: 0, resampler: None, spare: None, decoded: alloc::vec![0; CHUNK * 2], resampled: Vec::new(), pcm: Vec::new(), took: None, made: 0, from: 0, fed: 0, ended: true }
+        Self { device, quota, rate: 0, resampler: None, spare: None, decoded: alloc::vec![0; CHUNK * 2], resampled: Vec::new(), pcm: Vec::new(), made: 0, from: 0, fed: 0, ended: true }
     }
 
     /// Drops what was made; the stream starts again with the next `begin`.
@@ -35,13 +33,11 @@ impl Stream {
         rate != self.device && (self.resampler.is_none() || rate != self.rate) && self.spare.as_ref().is_none_or(|(spare, _)| *spare != rate)
     }
 
-    /// Makes the filter for a file of `rate` that comes next, while the sound before it plays (268-APP-0388).
-    pub fn prepare(&mut self, rate: u32) -> Result<(), Error> {
-        if !self.needs_filter(rate) { return Ok(()); }
-        self.spare = None; // its memory first
-        self.spare = Some((rate, Resampler::new(rate, self.device, 2, self.quota)?));
-        Ok(())
-    }
+    /// The device's rate and those whose filters it has: a file of one of them needs no new one. 0: none.
+    pub fn rates(&self) -> [u32; 3] { [self.device, self.resampler.as_ref().map_or(0, |_| self.rate), self.spare.as_ref().map_or(0, |(rate, _)| *rate)] }
+
+    /// The filter for a file of `rate` that comes next, made while the sound before it plays (268-APP-0388).
+    pub fn give(&mut self, rate: u32, filter: Resampler) { self.spare = Some((rate, filter)); }
 
     /// A file of `rate` goes on from here: the output frame its first frame sounds at. At the rate of the file before it
     /// the same resampler goes on, as over one file; at another the sound so far is made to its end first.
