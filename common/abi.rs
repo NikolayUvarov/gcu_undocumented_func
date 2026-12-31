@@ -174,9 +174,9 @@ pub const ABI_VERSION: u32 = 60;
 // Handoff 56: `aic8800`, the A733's Wi-Fi on SDC1, after `a733_npu` and last before the shell (205-DRV-0141,
 // 205-KRN-0400), adds one image (first written as 52 on the A733 bench branch; renumbered above those landed since).
 // Handoff 57: cpu_count is the AArch64 limit including the boot CPU. On x86 it counts the supplied APIC IDs (100005-KRN-0420).
-// Handoff 63: `sunxi_ve`, the A733's video engine, after `aic8800` and last before the shell (205-KRN-0477, for
-// 205-DRV-0186), adds one image. 61 and 62 are the POCO C40's bench branches', so that no loader of theirs passes for this one.
-pub const BOOT_HANDOFF_VERSION: u32 = 63;
+// Handoff 64: `sunxi_ve`, the A733's video engine, after `aic8800` and last before the shell (205-KRN-0477, for
+// 205-DRV-0186), adds one image. 63 is `i2c_hid`'s (100006-KRN-0417), 61 and 62 are written by the POCO C40's bench branches.
+pub const BOOT_HANDOFF_VERSION: u32 = 64;
 // BootInfo.boot_flags: BOOT_SAFE, a safe start asked at the bootloader (a key held), in which init ignores
 // data/services.txt (173-KRN-0036).
 pub const BOOT_SAFE: u32 = 1;

@@ -21,7 +21,7 @@
 
    A grant that fails switches the engine off again.
 3. **The stop,** before a restart or a power-off: through the page `init` keeps, as it has no platform privilege after READY. The picture in work is waited for, since a reset under it hung the whole board ([hwdocs/a733-ve.md](../hwdocs/a733-ve.md)). A stop that does not take keeps the pool and starts nothing.
-4. **A boot image:** `sunxi_ve` after `aic8800`, last before the shell. The handoff becomes 63: 61 and 62 are written by bench branches of the POCO C40, and a loader of theirs must not pass for this one.
+4. **A boot image:** `sunxi_ve` after `aic8800`, last before the shell. The handoff becomes 64: 63 is `i2c_hid`'s (100006-KRN-0417, on its way to `main`), and 61 and 62 are written by bench branches of the POCO C40; a loader of theirs must not pass for this one.
 5. **`video_gw`:**
    - Its USB client was in slot 3, where its `vfs_server` client is as well, and the last grant wins. So with a USB controller in the machine `video/synthetic` was never found. The USB client moves to slot 8.
    - 48 MiB in place of the default 16: on image AP the fourth camera did not open at 1280×720.
