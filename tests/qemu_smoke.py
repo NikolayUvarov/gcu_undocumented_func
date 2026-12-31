@@ -24732,6 +24732,111 @@ def play_check(args, disk):
           "a text refused; " + "; ".join(results) + "; " + keys + "; " + mouse, flush=True)
 
 
+def play_speed_check(args):
+    """268-APP-0403: play faster and slower, on a raw disk of its own. Two files joined, their seconds one sound's, at once
+    and a half to the end of both; a third at twice and at half its speed; play alone goes on with the last list at the
+    speed it had, and another list begins at its own. Each second is heard in QEMU's capture at its own pitch, for as long as
+    the speed says from the places the program names."""
+    if not raw_tools():
+        print("SKIP: play's speeds need mkfs.fat and mtools", flush=True)
+        return
+    import wave
+
+    def sound(first, seconds):
+        # Second k of the sound is a tone of 1000 + 50 k Hz.
+        data = b"".join(struct.pack("<h", round(12000 * math.sin(2 * math.pi * (1000 + 50 * (i // 48000)) * i / 48000))) for i in range(first * 48000, (first + seconds) * 48000))
+        return struct.pack("<4sI4s4sIHHIIHH4sI", b"RIFF", 36 + len(data), b"WAVE", b"fmt ", 16, 1, 1, 48000, 96000, 2, 16, b"data", len(data)) + data
+    capture = Path(tempfile.gettempdir()) / "mind-core-play-speed.wav"
+    parts = []  # from which second to which it plays, and at what speed
+    with tempfile.TemporaryDirectory(prefix="smoke-pace-", dir=ROOT / IMAGE) as temp:
+        image, start, _ = raw_fat_image(Path(temp), extra={"data/a.wav": sound(0, 4), "data/b.wav": sound(4, 4), "data/c.wav": sound(8, 24)})
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, audio=str(capture), audio_card="HDA")
+        try:
+            def said(since):
+                return ANSI.sub("", vm.log[since:]).replace("\r", "")
+
+            def speeds(keys, begin, was, of):
+                # A key at a time, each a step from the place it names; where the last one was.
+                for key, speed in keys:
+                    since = len(vm.log)
+                    vm.send_bytes(key)
+                    vm.logged(f"[PLAY] {speed} % OF ITS SPEED FROM ", since, timeout=15)
+                    at = of + int(re.search(r"OF ITS SPEED FROM (\d+) MS", said(since))[1]) / 1000
+                    parts.append((begin, at, was))
+                    begin, was = at, speed
+                return begin
+
+            since = len(vm.log)
+            vm.send("play data/a.wav data/b.wav\n")
+            vm.logged("[PLAY] data/a.wav: WAV", since, timeout=30)
+            time.sleep(1)
+            begin = speeds([(b"]", 125), (b"]", 150)], 0, 100, 0)
+            time.sleep(.5)
+            shown = screen_text(vm)
+            vm.serial(enter=False)
+            assert any("1.5x" in row for row in shown), shown
+            vm.logged("[PLAY] DONE", since, timeout=60)
+            require_all(said(since), "[PLAY] data/a.wav ENDED AT 0:04, 0 UNDERRUNS", "[PLAY] data/b.wav ENDED AT 0:04, 0 UNDERRUNS")
+            parts.append((begin, 8, 150))
+            vm.logged("MIND> ", since, timeout=10)
+            since = len(vm.log)
+            vm.send("play data/c.wav\n")
+            vm.logged("[PLAY] data/c.wav: WAV", since, timeout=30)
+            assert "OF ITS SPEED" not in said(since), said(since)
+            time.sleep(.5)
+            begin = speeds([(b"]", 125), (b"]", 150), (b"]", 175), (b"]", 200)], 8, 100, 8)
+            vm.send_bytes(b"]")  # no faster
+            time.sleep(3)
+            begin = speeds([(b"[", 175), (b"[", 150), (b"[", 125), (b"[", 100), (b"[", 75), (b"[", 50)], begin, 200, 8)
+            time.sleep(3)
+            speeds([(b"]", 75)], begin, 50, 8)
+            vm.send_bytes(b"q")
+            vm.logged("[PLAY] DONE", since, timeout=15)
+            second = re.search(r"data/c\.wav ENDED AT 0:(\d\d), 0 UNDERRUNS", said(since))
+            assert second, said(since)
+            vm.logged("MIND> ", since, timeout=10)
+            since = len(vm.log)
+            vm.send("play\n")
+            vm.logged(f"[PLAY] THE LAST LIST: 1 FILES, FROM FILE 1 AT 0:{second[1]}, AT 75 % OF ITS SPEED", since, timeout=15)
+            vm.logged("[PLAY] data/c.wav: WAV", since, timeout=15)
+            time.sleep(2)
+            speeds([(b"[", 50)], 8 + int(second[1]), 75, 8)
+            vm.send_bytes(b"q")
+            vm.logged("[PLAY] DONE", since, timeout=15)
+            vm.logged("MIND> ", since, timeout=10)
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-play-speed.log").write_text(vm.log)
+    with wave.open(str(capture)) as audio:
+        frames, rate = audio.readframes(audio.getnframes()), audio.getframerate()
+    left = struct.unpack(f"<{len(frames) // 2}h", frames)[0::2]
+    due, heard = [], []
+    def more(to, second, length):
+        if to and to[-1][0] == second:
+            to[-1][1] += length
+        else:
+            to.append([second, length])
+    for begin, end, speed in parts:
+        for second in range(int(begin), math.ceil(end)):
+            more(due, second, (min(second + 1, end) - max(second, begin)) * 100 / speed)
+    for hz, first, last in tone_runs(left, rate, 0, len(left), [1000 + 50 * k for k in range(32)], step=.01):
+        if hz:
+            more(heard, (hz - 1000) // 50, (last - first) / rate + .04)
+    at, off = 0, []
+    for second, length in due:
+        if length < .2:
+            continue
+        while at < len(heard) and heard[at][0] != second:
+            assert heard[at][1] < .3, (second, heard[at], due, heard)
+            at += 1
+        assert at < len(heard) and abs(heard[at][1] - length) < .12, (second, length, heard[at:at + 1], due, heard)
+        off.append(heard[at][1] - length)
+        at += 1
+    assert len(off) >= 12, (due, heard)
+    print(f"PASS: play faster and slower (268-APP-0403): two files joined at 150 %, one at 200 and 50 %, and on at 75 % when started again: {len(off)} seconds heard at their own pitch, "
+          f"each as long as its speed says to within {max(map(abs, off)) * 1000:.0f} ms, 0 underruns; another list begins at its own speed", flush=True)
+
+
 def play_lists_check(vm):
     """268-APP-0260: K keeps the list under the name typed; play alone goes on with the last list from the file and the
     second it stopped at, repeating as before; L shows the kept lists, Enter plays one and Del removes it; `play @NAME`
@@ -41533,6 +41638,7 @@ def main():
             if suite == "audio":  # the levels across a reboot, on machines of their own first (000-APP-0076, 000-APP-0077)
                 sound_kept_check(args, disk)
                 play_check(args, disk)  # 268-APP-0255, on AC'97 and HD Audio
+                play_speed_check(args)  # 268-APP-0403, on another
                 rec_check(args)  # 269-APP-0270, on a raw disk of its own
                 rec_list_check(args)  # 269-APP-0271, on another
                 rec_flac_check(args)  # 269-APP-0272, on a third

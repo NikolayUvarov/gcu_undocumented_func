@@ -1,10 +1,12 @@
 //! The sound for the gateway as one stream over the files it joins (268-APP-0261): each file's frames changed to the
-//! gateway's rate, one file after another with nothing between them. No system calls: tests/play_host.rs runs it on the
-//! host.
+//! gateway's rate, one file after another with nothing between them, and at another speed than their own laid nearer
+//! together or farther apart (268-APP-0403). Its places are in frames at the files' own speed. No system calls:
+//! tests/play_host.rs runs it on the host.
 use crate::level::Level;
 use crate::source::Source;
 use alloc::vec::Vec;
 use mind::resample::{Error, Resampler};
+use mind::stretch::Stretch;
 
 /// Source frames decoded at a time.
 const CHUNK: usize = 1024;
@@ -13,20 +15,29 @@ pub struct Stream {
     device: u32, quota: usize, rate: u32, resampler: Option<Resampler>, decoded: Vec<i32>, resampled: Vec<i32>,
     // Another rate's: given before its file is due, or the last one used, for the files that come back to it.
     spare: Option<(u32, Resampler)>,
+    // What another speed is made of, and the samples of it just made.
+    stretch: Stretch, even: Vec<i16>,
     /// 16-bit stereo samples made and not taken yet.
     pub pcm: Vec<i16>,
-    // Output frames made since the start; the one the resampler's first frame stands for, and the frames it took since.
+    // Frames at the files' own speed made since the start; the one the resampler's first frame stands for, and the frames it took since.
     made: u64, from: u64, fed: u64, ended: bool,
 }
 
 impl Stream {
     /// `quota`: bytes for the resampler of one rate.
     pub fn new(device: u32, quota: usize) -> Self {
-        Self { device, quota, rate: 0, resampler: None, spare: None, decoded: alloc::vec![0; CHUNK * 2], resampled: Vec::new(), pcm: Vec::new(), made: 0, from: 0, fed: 0, ended: true }
+        Self { device, quota, rate: 0, resampler: None, spare: None, decoded: alloc::vec![0; CHUNK * 2], resampled: Vec::new(), stretch: Stretch::new(device, 100), even: Vec::new(), pcm: Vec::new(), made: 0, from: 0, fed: 0, ended: true }
     }
 
     /// Drops what was made; the stream starts again with the next `begin`.
-    pub fn clear(&mut self) { self.pcm.clear(); (self.made, self.from, self.fed, self.ended) = (0, 0, 0, true); }
+    pub fn clear(&mut self) { self.pcm.clear(); self.stretch.seek(0); (self.made, self.from, self.fed, self.ended) = (0, 0, 0, true); }
+
+    pub fn speed(&self) -> u32 { self.stretch.percent() }
+    /// Another speed, in per cent, once it is cleared.
+    pub fn set_speed(&mut self, percent: u32) { self.stretch.set(percent); }
+
+    /// Where so many of the frames given out are, in frames at the files' own speed.
+    pub fn place(&self, given: u64) -> u64 { given * self.speed() as u64 / 100 }
 
     /// Whether a file of `rate` needs a new filter, which takes a while to make.
     pub fn needs_filter(&self, rate: u32) -> bool {
@@ -39,11 +50,11 @@ impl Stream {
     /// The filter for a file of `rate` that comes next, made while the sound before it plays (268-APP-0388).
     pub fn give(&mut self, rate: u32, filter: Resampler) { self.spare = Some((rate, filter)); }
 
-    /// A file of `rate` goes on from here: the output frame its first frame sounds at. At the rate of the file before it
+    /// A file of `rate` goes on from here: the place its first frame sounds at. At the rate of the file before it
     /// the same resampler goes on, as over one file; at another the sound so far is made to its end first.
     pub fn begin(&mut self, rate: u32) -> Result<u64, Error> {
         if !self.ended && rate == self.rate { return Ok(self.from + (self.fed * self.device as u64).div_ceil(rate as u64)); }
-        self.finish();
+        self.flush();
         match &mut self.resampler {
             Some(resampler) if rate == self.rate => resampler.reset(),
             _ => {
@@ -71,8 +82,15 @@ impl Stream {
         true
     }
 
-    /// The end of the last file: what the resampler still owes is made.
+    /// The end of the last file: what is still owed is made.
     pub fn finish(&mut self) {
+        if self.ended { return; }
+        self.flush();
+        if self.speed() != 100 { self.stretch.finish(&mut self.pcm); }
+    }
+
+    // The end of what comes at one rate: what the resampler still owes.
+    fn flush(&mut self) {
         if core::mem::replace(&mut self.ended, true) { return; }
         while let Some(made) = self.resampler.as_mut().map(|resampler| resampler.finish(&mut self.resampled)).filter(|&made| made > 0) { self.keep(made); }
     }
@@ -80,12 +98,15 @@ impl Stream {
     /// The sound was made to its end.
     pub fn ended(&self) -> bool { self.ended }
 
-    /// Output frames made since the start.
+    /// Frames at the files' own speed made since the start.
     pub fn made(&self) -> u64 { self.made }
 
     // The frames just made, as 16-bit samples with rounding.
     fn keep(&mut self, made: usize) {
-        self.pcm.extend(self.resampled[..made * 2].iter().map(|&sample| ((sample + 128) >> 8).clamp(-32_768, 32_767) as i16));
+        let own = self.speed() == 100;
+        let to = if own { &mut self.pcm } else { self.even.clear(); &mut self.even };
+        to.extend(self.resampled[..made * 2].iter().map(|&sample| ((sample + 128) >> 8).clamp(-32_768, 32_767) as i16));
+        if !own { self.stretch.take(&self.even, &mut self.pcm); }
         self.made += made as u64;
     }
 }
