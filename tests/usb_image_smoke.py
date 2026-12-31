@@ -417,11 +417,11 @@ def slots_check(args, work):
         assert parsers == 1, parsers
         # 351-APP-0088: files reads the kernel from the slot that booted, whole; the root has none.
         pid = int(re.search(r"PID=(\d+) NAME=files BACKGROUND", vm.command("run files &"))[1])
-        output = ""
-        for _ in range(50):
+        # Until its last line, not for a count of looks: after the start the block store, the report and the updater read
+        # the same stick, and the kernel's 792 KiB took 2 to 9 s here, past 10 on a loaded machine (000-DRV-0188).
+        output, until = "", time.monotonic() + 60
+        while "[FILES] DONE" not in output and time.monotonic() < until:
             output += vm.command(f"logs {pid}")
-            if "[FILES] DONE" in output:
-                break
             time.sleep(.2)
         # The path names the slot; the line's end may come in the next `logs`, which drains as the output arrives.
         size = len(payloads["kernel.elf"])
