@@ -64,6 +64,8 @@ ANSI = re.compile(r"\x1b\[[0-9;?=]*[A-Za-z]|Resetting rate control \(\d+ frames\
 # 000-KRN-0214: a wait of at least this many seconds that runs out records the CPUs' state, at most twice a VM.
 STUCK_AFTER, STUCK_RECORDS = 5, 2
 STUCK_AGAIN = 1  # s between the record's two readings of the tasks and the drives (000-KRN-0234)
+FIRMWARE_WAIT = 45  # s: AAVMF names what it boots within 6 to 15 s, or has stopped (000-KRN-0479)
+FIRMWARE_STARTS = 4  # on an overloaded host it stopped twice in a row
 # System services (PID 1..N, started by init); ahci/usb_storage/virtio_blk/virtio_net/virtio_input exist only when their device is present.
 # Where a task's windows above its image start: IMAGE_MAX past the image's (kernel/src/paging.rs, 262-KRN-0292).
 ABOVE_IMAGE = 512 << 20
@@ -156,6 +158,9 @@ class VM:
         self.qmp_file = None
         self.temporary = []
         self.monitor_used, self.monitor_cpu = False, None
+        # AAVMF under TCG now and then stops before it loads anything (000-KRN-0479): the machine is started again then,
+        # unless a socket of the test's (a TPM, a pty) was for this start alone.
+        again = getattr(args, "arch", "x86_64") == "aarch64" and not getattr(args, "uboot", None) and serial == "mon:stdio" and not any("socket," in str(x) for x in extra)
         extra = (*extra, "-qmp", f"unix:{self.qmp_path},server=on,wait=off", *(["-D", str(trace[0])] if trace else []))
         if tablet:
             extra = (*extra, "-device", "virtio-tablet-pci")
@@ -211,10 +216,16 @@ class VM:
                 *(["-device", "intel-hda", "-device", "hda-duplex,audiodev=snd0"] if audio_card == "HDA" else ["-device", "AC97,audiodev=snd0"])] if audio else [])],
             cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         )
-        self.queue = queue.Queue()
-        self.output = ""
-        self.log = ""
-        threading.Thread(target=self._read, daemon=True).start()
+        self.listen()
+        for start in range(2, FIRMWARE_STARTS + 1) if again else ():
+            if self.firmware_done():
+                break
+            self.stuck("the firmware to name what it boots", self.output)
+            print(f"NOTE: the firmware stopped before it loaded anything; the machine is started again, start {start} (000-KRN-0479)", flush=True)
+            self.end()
+            shutil.copyfile(args.aavmf_vars, variables)
+            self.process = subprocess.Popen(self.process.args, cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            self.listen()
         if not prompt:
             return
         try:
@@ -233,6 +244,32 @@ class VM:
         except BaseException:
             self.close()
             raise
+
+    def listen(self):
+        self.queue = queue.Queue()
+        self.output = ""
+        self.log = ""
+        threading.Thread(target=self._read, args=(self.process, self.queue), daemon=True).start()
+
+    def end(self):
+        if self.qmp_file is not None:
+            self.qmp_file.close()
+            self.qmp_file = None
+        if self.process.poll() is None:
+            self.process.terminate()
+            self.process.wait(timeout=10)
+
+    def firmware_done(self):
+        """000-KRN-0479: whether the firmware has named what it boots (`BdsDxe: loading …`), waited for FIRMWARE_WAIT s. What it
+        printed stays in the output. A QEMU that ended is the caller's to report."""
+        deadline = time.monotonic() + FIRMWARE_WAIT
+        while time.monotonic() < deadline:
+            ended = self.process.poll() is not None
+            self.collect()
+            if ended or "BdsDxe" in self.output:
+                return True
+            time.sleep(.05)
+        return False
 
     def qmp(self, command, **arguments):
         # One QMP command (the tablet's events: input-send-event); the reply.
@@ -320,12 +357,13 @@ class VM:
             time.sleep(.25)
         return text
 
-    def _read(self):
+    @staticmethod
+    def _read(process, output):
         # The UART carries UTF-8 (Cyrillic in program output).
         decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
-        while data := self.process.stdout.read(1):
+        while data := process.stdout.read(1):
             if text := decoder.decode(data):
-                self.queue.put(text)
+                output.put(text)
 
     def collect(self):
         while True:
@@ -519,11 +557,7 @@ class VM:
         (Path(tempfile.gettempdir()) / f"mind-core-{name}.ppm").write_bytes(shot)
 
     def close(self):
-        if self.qmp_file is not None:
-            self.qmp_file.close()
-        if self.process.poll() is None:
-            self.process.terminate()
-            self.process.wait(timeout=10)
+        self.end()
         shutil.rmtree(self.qmp_path.parent, ignore_errors=True)
         for path in self.temporary:
             shutil.rmtree(path, ignore_errors=True)
