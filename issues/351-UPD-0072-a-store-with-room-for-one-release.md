@@ -29,7 +29,7 @@ The update itself and the return to the other slot do not depend on it.
 ## Acceptance criteria
 
 - [x] QEMU, a store with room for one release (`updatestore`): release 8 refused beside 5 before a block of it is written, and the line that says so; at the fetch of release 9 the pin of 5 ends, 8 is kept whole, then slot A is written. This is also the second criterion of [351-UPD-0061](351-UPD-0061-the-running-release-kept-after-a-quota-refusal.md).
-- [ ] The updater's groups pass on x86-64 and aarch64.
+- [x] The updater's groups pass on x86-64 and aarch64. The landing gate of round 264.
 - [ ] On the MacBook Pro with the 128 MiB store (LNK): the next two updates' logs.
 
 ## Progress — 2026-12-31
@@ -47,6 +47,8 @@ On `claude/351-UPD-0072-a-store-with-room-for-one-release`, which stands on 1000
 | 123.9 s | version 9 not kept, for the quota; the store keeps 8 |
 
 The tree of version 8 read back whole. Not run: a store that other owners fill, where the refusal comes only while the blocks are written.
+
+**Landed in round 264 (`main` c6c937dd4091, 2026-12-31).** Left: the MacBook Pro's next two updates (LNK).
 
 ## Related
 

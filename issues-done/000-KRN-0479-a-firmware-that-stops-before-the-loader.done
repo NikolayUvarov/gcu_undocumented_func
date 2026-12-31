@@ -1,6 +1,6 @@
-# 000-KRN-0479 — An aarch64 firmware that stops before the loader ends a whole group of the gate
+# 000-KRN-0479 — An aarch64 firmware that stops before the loader ends a whole group of the gate — done
 
-**Type:** tests · **Owner:** `KRN` · **Priority:** P1 · **Status:** in progress (2026-12-31) · **Blocked by:** none · **Roadmap:** I · **Constitution:** MC-12.1, MC-12.2
+**Type:** tests · **Owner:** `KRN` · **Priority:** P1 · **Status:** done (2026-12-31) · **Blocked by:** none · **Roadmap:** I · **Constitution:** MC-12.1, MC-12.2
 
 ## Problem
 
@@ -32,9 +32,13 @@ It hides nothing of ours: no byte of the loader has run by then. A loader or ker
 
 - [x] On the host, with a script in QEMU's place: started again after one stop and after two, four times at most, the variables as shipped each time, the record kept; not for a firmware that got on, a QEMU that ended, x86, a socket, a pty (`tests/qemu_firmware_test.py`).
 - [x] With real QEMU: a machine judged too early (the wait cut to 2 s) is started again and its suite passes ("aarch64: NVMe boot disk" on acc2, fb8ddcb9a8f2, a trial tree, 2026-12-31: twelve machines, each started twice, the CPUs' state kept, the group passed in 251 s).
-- [ ] The aarch64 groups pass with it.
+- [x] The aarch64 groups pass with it. The landing gate of round 264.
 - [x] Two stops in a row, seen on acc-2 on 2026-12-31 (16:04 UTC, a trial tree, "aarch64: the updater and the modes", the load at 25 on 8 threads): the first form of this change started the machine once more after 60 s, and that start stood at the same address, with the same registers, for two minutes. So one more start is not enough on an overloaded host.
 - [x] The knowledge base says what was measured (`knowledge/71-the-firmware-under-the-gates-machines.md`).
+
+## Resolution
+
+Landed in round 264 (`main` c6c937dd4091, 2026-12-31). A machine whose firmware stopped before the loader is started again, four times at most; every group of its gate passed, the aarch64 ones among them.
 
 ## Related
 

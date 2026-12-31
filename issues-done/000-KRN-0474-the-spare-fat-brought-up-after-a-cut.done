@@ -1,6 +1,6 @@
-# 000-KRN-0474 — The second FAT is brought up to the first after a power cut
+# 000-KRN-0474 — The second FAT is brought up to the first after a power cut — done
 
-**Type:** `vfs_server` · **Owner:** `KRN` · **Priority:** P3 · **Status:** made (2026-12-31), waits for the round after 2026-12-31's · **Blocked by:** — · **Roadmap:** storage · **Constitution:** MC-4.8, MC-6.6, MC-12.3
+**Type:** `vfs_server` · **Owner:** `KRN` · **Priority:** P3 · **Status:** done (2026-12-31) · **Blocked by:** — · **Roadmap:** storage · **Constitution:** MC-4.8, MC-6.6, MC-12.3
 
 ## Problem
 
@@ -23,7 +23,7 @@ Nothing is harmed today: `vfs_server` reads the first copy only. What is lost is
 - [x] At every cut of the changes of 000-KRN-0456, on FAT16 and FAT32, the copies are equal after the mount check, and it wrote nothing but the later copy and the marks of the first sector.
 - [x] With equal copies the check writes nothing.
 - [x] In QEMU a boot volume whose second FAT is behind is brought up at the mount, and the log says so (x86-64 and aarch64).
-- [ ] The `vfs` suites pass on x86-64 and aarch64 (aarch64's did, at fdba2b5afe, a tree with KRN's and UPD's other branches; 2026-12-31).
+- [x] The `vfs` suites pass on x86-64 and aarch64 (aarch64's did, at fdba2b5afe, a tree with KRN's and UPD's other branches; 2026-12-31). x86-64's with the landing gate, "x86: files and block writes".
 
 ## Progress
 
@@ -31,6 +31,10 @@ Nothing is harmed today: `vfs_server` reads the first copy only. What is lost is
 
 **Seen on the way:** OVMF's FAT driver writes the FAT in pages of 32 KiB from the first copy to both, so it brings up the pages it changes by itself.
 
+## Resolution
+
+Landed in round 264 (`main` c6c937dd4091, 2026-12-31). `Volume::level_copies` at the mount check; every group of its gate passed, those with the `vfs` suite on both architectures among them. No real disk was cut.
+
 ## Related
 
-[000-KRN-0456](000-KRN-0456-a-change-cut-short-leaves-no-entry-on-free-clusters.md), [000-KRN-0457](000-KRN-0457-a-move-cut-short-keeps-the-file-under-one-name.md), [100005-KRN-0465](100005-KRN-0465-a-fat-sector-looked-at-before-it-is-written.md), 351-ASR-0005.
+[000-KRN-0456](000-KRN-0456-a-change-cut-short-leaves-no-entry-on-free-clusters.done), [000-KRN-0457](000-KRN-0457-a-move-cut-short-keeps-the-file-under-one-name.done), [100005-KRN-0465](../issues/100005-KRN-0465-a-fat-sector-looked-at-before-it-is-written.md), 351-ASR-0005.

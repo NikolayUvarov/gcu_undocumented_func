@@ -32,3 +32,7 @@
 ## Related
 
 [000-KRN-0439](000-KRN-0439-dev-ubuntu26-in-the-landing-gate.md) (the gate's machines), 205-KRN-0477 (where it was seen).
+
+## Progress
+
+**Landed in round 264 (`main` c6c937dd4091, 2026-12-31).** Left: `services` on aarch64, a device that does not stop, and the new QEMU on the three machines.
