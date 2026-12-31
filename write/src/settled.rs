@@ -91,7 +91,8 @@ pub fn simple(document: &Document, paragraphs: &[Paragraph], range: Range<usize>
 pub fn own(document: &Document) -> bool {
     let paragraphs = &document.paragraphs;
     if document.recording || document.paper != Paper::default() || document.styles != Styles::default() || !standing(document).is_empty() || any(document) { return true; }
-    let looks = |rich: &Rich| rich.runs.iter().any(|run| run.look.marks & (UNDERLINE | RAISED | LOWERED) != 0 || dressed(&run.look) || matches!(document.get(run.look.object), Some(Thing::Image { width: 1.., .. } | Thing::Image { site: Some(_), .. } | Thing::Box(_) | Thing::Count(_) | Thing::Nth { .. } | Thing::Refer { .. })));
+    let posed = |id: Id| matches!(document.get(id), Some(Thing::Image { pose, .. }) if *pose != crate::pose::Pose::default());
+    let looks = |rich: &Rich| rich.runs.iter().any(|run| run.look.marks & (UNDERLINE | RAISED | LOWERED) != 0 || dressed(&run.look) || posed(run.look.object) || matches!(document.get(run.look.object), Some(Thing::Image { width: 1.., .. } | Thing::Image { site: Some(_), .. } | Thing::Box(_) | Thing::Count(_) | Thing::Nth { .. } | Thing::Refer { .. })));
     paragraphs.iter().any(|p| matches!(p.kind, Kind::Title | Kind::Caption | Kind::Contents(_)) || crate::ends::of(p).is_some() || p.within.iter().any(|frame| matches!(frame, Frame::Cell(cell) if (cell.spread, cell.walls) != (0, 0))) || !p.name.is_empty() || p.align != Align::Own || p.page.on() || p.own != Says::default() || p.stops.is_some() || p.walls != 0 || (!p.raw() && looks(&p.rich))) || !tables(document, paragraphs, 0..paragraphs.len(), 0)
 }
 

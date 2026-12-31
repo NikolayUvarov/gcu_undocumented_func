@@ -57,7 +57,7 @@ fn a_kind_looks_as_most_of_its_words() {
     document.source.format = Format::Odt;
     let text = writing::write(&document).text;
     assert_eq!(text, "---\nwrite: 2\nwrite-body: font=sans size=9pt\nwrite-heading-1: font=serif\nwrite-quote: font=serif size=11pt\n---\n\n# Head\n\nWords\n\n> Quoted\n");
-    let page = hypertext::page(&document, "a", &|to| to.into()).text;
+    let page = hypertext::page(&document, "a", &|to| to.into(), &|_| None).text;
     assert!(!page.contains("<span") && page.contains("content=\"font=sans size=9pt\""), "{page}");
     let mut any = 0;
     for seed in 0..random::rounds(3000) {
@@ -165,7 +165,7 @@ fn files_have_any_of_them() {
 #[test]
 fn a_web_page_says_them() {
     let document = of("---\nwrite: 2\n---\n\none [two]{font=sans size=14.5pt} [three]{font=serif}\n\n# [four]{font=sans}\n");
-    let page = hypertext::page(&document, "a", &|to| to.into()).text;
+    let page = hypertext::page(&document, "a", &|to| to.into(), &|_| None).text;
     assert!(page.contains("font-size:14.5pt") && page.contains("sans-serif"), "{page}");
     let (again, _) = files::read(page.as_bytes()).unwrap();
     assert_eq!(said(&again), "one <A14.5>two<> <S>three|<A>four");

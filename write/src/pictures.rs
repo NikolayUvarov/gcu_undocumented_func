@@ -3,6 +3,7 @@
 //! tests/write_screen_host.rs (tests/write_pictured.rs).
 use crate::doc::*;
 use crate::paper::Paper;
+use crate::pose::Pose;
 use crate::site::{Site, WIDEST};
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
@@ -133,26 +134,62 @@ pub fn size(head: &[u8]) -> Option<(u32, u32)> {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Wide { Part(u8), Of(f32) }
 /// The width that a document here has for it: hundredths of the text's width, `text` inches, or 0 if it is as large as its dots say.
-/// One that is none of the words may be wider than the text.
-pub fn part(wide: Option<Wide>, text: f32, site: Option<&Site>, own: impl FnOnce() -> Option<(u32, u32)>) -> u8 {
+/// One that is none of the words may be wider than the text. `own`: how many dots of it are shown across.
+pub fn part(wide: Option<Wide>, text: f32, site: Option<&Site>, own: Option<f32>) -> u8 {
     let most = if site.is_some() { f32::from(WIDEST) } else { 100.0 };
     let part = |wide: f32| (wide / text * 100.0).min(most);
     match wide {
         None => 0,
         Some(Wide::Part(part)) => part,
         // As near to its own size as to a whole hundredth is its own.
-        Some(Wide::Of(wide)) => if own().is_some_and(|(w, _)| (part(w as f32 / DOTS).min(100.0) - part(wide)).abs() <= 0.5) { 0 } else { (part(wide) + 0.5).max(1.0) as u8 },
+        Some(Wide::Of(wide)) => if own.is_some_and(|w| (part(w / DOTS).min(100.0) - part(wide)).abs() <= 0.5) { 0 } else { (part(wide) + 0.5).max(1.0) as u8 },
     }
 }
 
 /// How many dots of a picture are an inch.
 const DOTS: f32 = 96.0;
 
+/// What a file of a picture says of itself: how many dots it has, and how large it is by what it says of them, in inches.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Own { pub dots: (u32, u32), pub inches: (f32, f32) }
+impl Own { pub fn of(head: &[u8]) -> Option<Own> { let dots = size(head)?; let (across, down) = inch(head); Some(Own { dots, inches: (dots.0 as f32 / across, dots.1 as f32 / down) }) } }
+/// How many of its dots are an inch, across and down, as LibreOffice takes it.
+fn inch(head: &[u8]) -> (f32, f32) {
+    let number = |at: usize, count: usize| head.get(at..at + count).map_or(0, |bytes| bytes.iter().fold(0u32, |all, &byte| all << 8 | u32::from(byte))) as f32;
+    let said = match head {
+        [0x89, b'P', b'N', b'G', ..] => {
+            let mut at = 8;
+            loop {
+                match head.get(at + 4..at + 8) { Some(b"pHYs") if head.get(at + 16) == Some(&1) => break (number(at + 8, 4) * 0.0254, number(at + 12, 4) * 0.0254), None | Some(b"IDAT" | b"pHYs") => break (0.0, 0.0), _ => {} }
+                at = at.saturating_add(12).saturating_add(number(at, 4) as usize);
+            }
+        }
+        [0xFF, 0xD8, 0xFF, 0xE0, _, _, b'J', b'F', b'I', b'F', ..] => { let one = match head.get(13) { Some(1) => 1.0, Some(2) => 2.54, _ => 0.0 }; (number(14, 2) * one, number(16, 2) * one) }
+        [b'B', b'M', ..] => { let metre = |at: usize| head.get(at..at + 4).and_then(|bytes| bytes.try_into().ok()).map_or(0, i32::from_le_bytes) as f32 * 0.0254; (metre(38), metre(42)) }
+        _ => (0.0, 0.0),
+    };
+    if said.0 >= 1.0 && said.1 >= 1.0 { said } else { (DOTS, DOTS) }
+}
+
+/// What a file says of a picture in it: how wide it is, its two sides in inches, where it stands, and how it is cut, mirrored and turned.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Said { pub wide: Option<Wide>, pub sides: (f32, f32), pub site: Option<Site>, pub pose: Pose }
+/// How a document here has it: hundredths of the text's width or 0, where it stands, and how it is shown.
+pub type Shows = (u8, Option<Site>, Pose);
+impl Said {
+    /// `text`: how wide the text is that it stands in, in inches.
+    pub fn shows(&self, text: f32, own: Option<Own>) -> Shows {
+        let dots = own.map(|own| own.dots);
+        let pose = self.pose.heightened(self.sides, dots);
+        (part(self.wide, text, self.site.as_ref(), dots.map(|dots| pose.shown(dots).0)), self.site, pose)
+    }
+}
+
 /// How large the pictures inside a file are, by the first bytes of each, looked at once.
-pub struct Heads<'a> { files: Option<&'a Files<'a>>, known: RefCell<(BTreeMap<String, Option<(u32, u32)>>, usize)> }
+pub struct Heads<'a> { files: Option<&'a Files<'a>>, known: RefCell<(BTreeMap<String, Option<Own>>, usize)> }
 impl<'a> Heads<'a> {
     pub fn new(files: Option<&'a Files<'a>>) -> Self { Self { files, known: RefCell::new((BTreeMap::new(), 0)) } }
-    fn size(&self, from: &str) -> Option<(u32, u32)> {
+    pub fn own(&self, from: &str) -> Option<Own> {
         let (known, looked) = &mut *self.known.borrow_mut();
         if let Some(size) = known.get(from) { return *size; }
         let mut head = Vec::new();
@@ -160,18 +197,18 @@ impl<'a> Heads<'a> {
             let _ = archive.read(&entry, &mut |piece| { head.extend_from_slice(&piece[..piece.len().min(HEAD - head.len())]); head.len() < HEAD });
         }
         *looked += head.len();
-        let size = size(&head);
-        known.insert(from.into(), size);
-        size
+        let own = Own::of(&head);
+        known.insert(from.into(), own);
+        own
     }
 }
 
 impl Document {
-    /// The pictures of a document that was read get the widths its file says, and where they stand; `says`: what it says of one.
-    pub fn widened(&mut self, files: &Files, says: &dyn Fn(&str, &Paper) -> (Option<Wide>, Option<Site>)) {
+    /// The pictures of a document that was read get the widths its file says, where they stand and how they are shown; `says`: what it says of one.
+    pub fn widened(&mut self, files: &Files, says: &dyn Fn(&str, &Paper, Option<Own>) -> Said) {
         let heads = Heads::new(Some(files));
         for (&id, raw) in &self.originals {
-            if let Some(Thing::Image { from, width, site, .. }) = self.things.get_mut((id as usize).wrapping_sub(1)) { let paper = self.source.paper_of(id, raw); let wide; (wide, *site) = says(raw, &paper); *width = part(wide, paper.text(), site.as_ref(), || heads.size(from)); }
+            if let Some(Thing::Image { from, width, site, pose, .. }) = self.things.get_mut((id as usize).wrapping_sub(1)) { let (paper, own) = (self.source.paper_of(id, raw), heads.own(from)); (*width, *site, *pose) = says(raw, &paper, own).shows(paper.text(), own); }
         }
     }
 }
@@ -183,13 +220,11 @@ impl Sizes<'_> {
     /// The paper that what the file has was on, and whether that has another width of the text.
     pub fn was(&self, id: Id, raw: &str) -> Paper { self.source.paper_of(id, raw) }
     pub fn turned(&self, id: Id, raw: &str) -> bool { self.was(id, raw).text() != self.paper.text() }
-    fn of(&self, from: &str) -> Option<(u32, u32)> { self.put.sizes.get(from).copied().or_else(|| self.heads.size(from)).or_else(|| if away(from) { None } else { size(&(self.load)(from, HEAD)?) }) }
-    /// The width that a document that was read has for what its file says.
-    pub fn part(&self, wide: Option<Wide>, from: &str, site: Option<&Site>) -> u8 { part(wide, self.paper.text(), site, || self.heads.size(from)) }
-    /// How wide one is shown, in inches; of its own no wider than the text.
-    pub fn wide(&self, from: &str, width: u8) -> Option<f32> { let text = self.paper.text(); if width > 0 { Some(text * f32::from(width) / 100.0) } else { Some((self.of(from)?.0 as f32 / DOTS).min(text)) } }
+    pub fn own(&self, from: &str) -> Option<Own> { self.put.sizes.get(from).copied().or_else(|| self.heads.own(from)).or_else(|| if away(from) { None } else { Own::of(&(self.load)(from, HEAD)?) }) }
+    /// How wide one is shown before it is turned, in inches; of its own no wider than the text.
+    pub fn wide(&self, from: &str, width: u8, pose: &Pose) -> Option<f32> { let text = self.paper.text(); if width > 0 { Some(text * f32::from(width) / 100.0) } else { Some((pose.shown(self.own(from)?.dots).0 / DOTS).min(text)) } }
     /// How high one is that is so wide.
-    pub fn high(&self, from: &str, wide: f32) -> Option<f32> { let (w, h) = self.of(from)?; Some(wide * h as f32 / w as f32) }
+    pub fn high(&self, from: &str, wide: f32, pose: &Pose) -> Option<f32> { let (w, h) = pose.shown(self.own(from)?.dots); Some(wide * h / w) }
 }
 
 /// A picture that a file has of its own: its name there, and its bytes unless they are in the file the document came from.
@@ -286,7 +321,7 @@ impl Part { pub fn packed(&self) -> bool { self.kind.packed } }
 /// The pictures that a file gets. `names`: what they are called there, by the numbers of the things they are; `outside`: how many
 /// stay beside it, and `lost` those of another file that it cannot have.
 #[derive(Default)]
-pub struct Pictures { pub names: BTreeMap<Id, String>, pub parts: Vec<Part>, pub album: Album, sizes: BTreeMap<String, (u32, u32)>, pub outside: usize, pub lost: usize }
+pub struct Pictures { pub names: BTreeMap<Id, String>, pub parts: Vec<Part>, pub album: Album, sizes: BTreeMap<String, Own>, pub outside: usize, pub lost: usize }
 
 /// The pictures a document shows, by the things they are.
 fn shown(document: &Document) -> BTreeMap<Id, &str> { document.paragraphs.iter().flat_map(|p| &p.rich.runs).filter_map(|run| match document.get(run.look.object) { Some(Thing::Image { from, .. }) => Some((run.look.object, from.as_str())), _ => None }).collect() }
@@ -370,7 +405,7 @@ impl Pictures {
             let Some(bytes) = got else { continue };
             room = room.saturating_sub(bytes.len());
             let name = named(from, folder, kind.end, &mut taken);
-            if let Some(size) = size(&bytes) { out.sizes.insert(name.clone(), size); }
+            if let Some(own) = Own::of(&bytes) { out.sizes.insert(name.clone(), own); }
             out.names.insert(id, name.clone());
             met.insert(from, Some(name.clone()));
             out.album.insert(from.into(), Taken { name: name.clone(), bytes: (!inside).then(|| bytes.clone()), brought: known.is_some_and(|taken| taken.brought) });

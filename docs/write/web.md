@@ -45,6 +45,7 @@ A page's design, scripts and forms have no place in a document. So a page is rea
 | `img`, `alt`, `title`, `width` | a picture, as wide as the page says; one in the page (`data:`) becomes one of the document's own |
 | `float` in the `style` of an `img`, `align=left`, `align=right`, the classes `alignleft`, `float-left`, `pull-left` and their like | a picture at that edge of the text, with the words beside it |
 | `data-write="from-left=60mm lower=10mm wrap=behind"` in a page of `write`'s own | a picture at a place of its own (000-APP-0381) |
+| `data-write="cut=0,50,0,0% turn=30deg"` in a page of `write`'s own | a picture that is stretched, cut, mirrored or turned (000-APP-0386). For a browser it stands in a `span` as large as the room it takes, moved, turned (`transform`) and cut (`clip-path`) by its `style`. That needs its size, so one whose file is not found is only mirrored there, and `write` says so. What other programs' pages do so is not looked at |
 | `<aside data-box="box-1">` in a page of `write`'s own | a text box (000-APP-0383); a browser shows it beside the words, before the paragraph it goes with |
 | `math`, `ruby` | its TeX or its words; the reading in brackets |
 

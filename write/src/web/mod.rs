@@ -10,7 +10,7 @@ pub mod walk;
 use crate::containers::mended;
 use crate::doc::*;
 use crate::styles::allowed;
-use crate::pictures::{self, Load, Taken, Wide};
+use crate::pictures::{self, Load, Own, Said, Taken, Wide};
 use alloc::borrow::Cow;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::rc::Rc;
@@ -95,15 +95,16 @@ pub fn read(text: &str) -> Result<Document, String> {
 /// How much of a picture's file is looked at first: most say there how large they are.
 const LITTLE: usize = 8 << 10;
 
-/// The pictures of a page that was read get the widths it says; `load`: gives those beside it.
+/// The pictures of a page that was read get the widths and heights it says; `load`: gives those beside it.
 pub fn sized(document: &mut Document, load: Load) {
     let (first, papers) = (document.paper, crate::sheets::things(document));
-    let mut known: BTreeMap<String, Option<(u32, u32)>> = BTreeMap::new();
+    let mut known: BTreeMap<String, Option<Own>> = BTreeMap::new();
     for (id, said) in core::mem::take(&mut document.originals) {
-        let (Ok(inches), Some(Thing::Image { from, .. })) = (said.parse(), document.get(id)) else { continue };
+        let (Some((Ok(wide), Ok(high))), Some(Thing::Image { from, .. })) = (said.split_once(' ').map(|(wide, high)| (wide.parse::<f32>(), high.parse::<f32>())), document.get(id)) else { continue };
         let from = from.clone();
-        let own = || *known.entry(from).or_insert_with_key(|from| [LITTLE, pictures::HEAD].into_iter().find_map(|most| pictures::size(&document.source.picture(from, most).or_else(|| if pictures::away(from) { None } else { load(from, most) })?)));
-        let part = pictures::part(Some(Wide::Of(inches)), papers.get(&id).unwrap_or(&first).text(), None, own);
-        if let Some(Thing::Image { width, .. }) = document.things.get_mut(id as usize - 1) { *width = part; }
+        let own = *known.entry(from).or_insert_with_key(|from| [LITTLE, pictures::HEAD].into_iter().find_map(|most| Own::of(&document.source.picture(from, most).or_else(|| if pictures::away(from) { None } else { load(from, most) })?)));
+        let wide = if wide > 0.0 { wide } else if let Some(own) = own { high * own.dots.0 as f32 / own.dots.1 as f32 } else { continue };
+        let shows = Said { wide: Some(Wide::Of(wide)), sides: (wide, high), ..Said::default() }.shows(papers.get(&id).unwrap_or(&first).text(), own);
+        if let Some(Thing::Image { width, pose, .. }) = document.things.get_mut(id as usize - 1) { (*width, *pose) = (shows.0, shows.2); }
     }
 }

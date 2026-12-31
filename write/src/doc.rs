@@ -41,7 +41,7 @@ pub struct Run { pub len: u32, pub look: Look }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Thing {
     Link { to: String, title: String },
-    /** `width`: hundredths of the text's width; 0: its own. `site`: where it stands; none: it is one of the words. */ Image { from: String, words: String, title: String, width: u8, site: Option<crate::site::Site> },
+    /** `width`: hundredths of the text's width; 0: its own. `site`: where it stands; none: it is one of the words. `pose`: how it is cut, stretched, mirrored and turned. */ Image { from: String, words: String, title: String, width: u8, site: Option<crate::site::Site>, pose: crate::pose::Pose },
     /** A footnote by its name: its paragraphs stand in `Frame::Note` of the same number. */ Note(String),
     /** A box with words of its own, which stand in `Frame::Box` of the same number. */ Box(crate::boxes::Boxed),
     /** A tag of HTML, kept as it is. */ Tag(String),

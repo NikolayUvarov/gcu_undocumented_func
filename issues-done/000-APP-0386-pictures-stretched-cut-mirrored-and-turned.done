@@ -1,0 +1,58 @@
+# 000-APP-0386 — Pictures in `write` stretched, cut, mirrored and turned — done
+
+**Type:** task, tools (`write/`) · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2026-12-31) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-4.1, MC-11.5, MC-12.1, MC-12.3
+
+## Problem
+
+The tenth point of [000-APP-0375](../issues/000-APP-0375-what-office-files-show-and-write-does-not.md). A file may show a picture with other sides than its dots give, without a part of it, mirrored or turned. `write` showed each whole, upright and as high as its dots make it: of 291 pictures in 1959 real `.docx` files 54 have other sides than their dots give, 12 are cut, 10 turned and 2 mirrored. None of that could be done by hand.
+
+## Plan
+
+1. **In the document:** a picture says what is cut away at its four sides, how high the rest is for its width, whether it is mirrored, and how far it is turned.
+2. **On the pages:** it is drawn so, on the screen and in a PDF, and takes the room its corners need, in the line, at an edge and at a place of its own.
+3. **By hand:** a dialog for all of it, and handles in the middles of its sides.
+4. **In the files:** Markdown, web pages, `.docx`, `.odt`, read and written.
+
+## Acceptance criteria
+
+- [x] Host tests: random documents with such pictures become the same in each kind of file and out of it again; the screen and a PDF show each quarter of a picture where it belongs.
+- [x] Real files: left as they are and written anew without a loss; their pictures beside LibreOffice's.
+- [x] In QEMU: by the mouse and by the dialog, seen on the screen dot by dot, and what the files have.
+- [x] The pages in `docs/write/` and `docs/tools/` say what is there and what is not.
+
+## Resolution
+
+**For the user:** "Picture: cut it, turn it, its height", the last item of the menu "Insert". The handles in the middles of a picture's sides make it wider or higher alone. [docs/tools/README.md](../docs/tools/README.md), section 4.23.
+
+**In the program:**
+
+- `write/src/pose.rs`: how a picture is shown, the room it takes, its words in Markdown.
+- `write/src/pages/text.rs`, `desk/pictures.rs`, `pdf/drawing.rs`: its room, and how it is drawn. `desk/mod.rs`, `screen.rs`, `walling.rs`: the handles and the dialog.
+- `write/src/pictures.rs`, `docx/`, `odt/`: in files. `attributes.rs`, `inline.rs`, `hypertext.rs`, `web/`: in Markdown and web pages.
+- `write/src/pages/text.rs`, `paging.rs`: two faults of pages that random documents with high pictures showed. In a cell pictures with words beside them that together with one among the words are higher than the page stand among the words too. The room below a picture in a note counts where the note goes on over leaf.
+- `write/src/packed.rs`: its form is 25.
+
+What the rules are is in [docs/write/format.md](../docs/write/format.md), [pages.md](../docs/write/pages.md), [docx.md](../docs/write/docx.md), [odt.md](../docs/write/odt.md) and [web.md](../docs/write/web.md). What real files have and what LibreOffice makes of them is in [knowledge/59](../knowledge/59-docx-files-changed-in-place.md) and [knowledge/58](../knowledge/58-opendocument-texts-changed-in-place.md).
+
+**Tested here** (2026-12-31, x86-64):
+
+- **All nine host tests of `write`** pass, 438 in all; `tests/write_poses.rs` is new. The random documents of all tests have such pictures now. Longer rounds without a failure: 4000 Markdown, 4000 `.docx`, 2000 `.odt`, 4000 web pages, 1500 PDF files, 20 000 for what lies over a picture.
+- **Real files:** 1965 of 1971 `.docx` files are the same after they were written anew as a whole, and 362 of 362 `.odt` files; the others are damaged or were known.
+- **Beside LibreOffice 24.2.7.2:** nine turned pictures of real files are as large as there within 2.2 pt and stand at the same place within 2.3 pt, but for two in the line of words that begin farther to the left. Its pages of a `.docx` and an `.odt` file of `write` with eight such pictures were looked at, and Chromium's of the web page: the pictures are the same.
+- **The PDF files of 2335 real office files:** 2267 are the same byte for byte as before, 68 have pictures of other sides, cut or turned ones, or what stands below these.
+- **Schemas:** in 300 random `.docx` files nothing is wrong. Of 300 random `.odt` files 25 are not valid, for the reasons known before ([000-APP-0378](000-APP-0378-lines-and-grounds-of-tables.done)).
+- **QEMU:** the new `write_pose_check` passes. It found that a picture of its own size whose cut was changed in a `.docx` file kept the width it had when it was cut; that is mended, and a host test has it.
+- **Built** for x86-64 and AArch64, 0 warnings: `write`.
+
+**Not run:** the whole suites; the group "host tests"; a real machine; Word.
+
+**Known limits:**
+
+- **What else a file does to a picture** (a line around it, round corners, a shadow, other colours) is not shown. The file keeps it.
+- **Text boxes** cannot be turned.
+- **Several pictures of one paragraph** in the body that together are higher than a page may run over its foot, as before.
+- **Longer rounds still find faults:** one in 12 000 random PDF files (a picture as high as the page and one below the sheet's edge in one paragraph: words below the foot), one in 40 000 random documents (words 5 pt over a picture's edge; not looked into). The program before this task fails in rounds as long, with other documents.
+
+## Related
+
+[258-APP-0352](258-APP-0352-pictures-as-large-as-their-file-says.done) (how wide pictures are), [000-APP-0381](000-APP-0381-pictures-at-places-of-their-own.done) (where they stand).

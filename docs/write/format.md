@@ -57,6 +57,7 @@ plain text, so a file of somebody else's is never read otherwise than its author
 | A picture's width | `![words](file){width=50%}`, of the text's width |
 | Where a picture stands | `![words](file){align=left}` or `right`: at that edge of the text, with the words beside it; without it among the words ([pages.md](pages.md), section 4) |
 | A place of its own for a picture | `![words](file){from-left=60mm lower=10mm wrap=behind}` (below) |
+| A picture stretched, cut, mirrored or turned | `![words](file){stretch=150% cut=0,50,0,0% mirrored turn=30deg}` (below) |
 | A table whose cells hold blocks, or are merged | lines beginning with `:::` (below) |
 | A comment | `[what is said]{.comment-start id="1" author="Ann" date="2026-12-26T10:00:00"}` before the words it is on, `[]{.comment-end id="1"}` after them |
 | Words that somebody put in or took out | `[words]{.insertion author="Ann" date="2026-12-26T10:00:00"}`, `[words]{.deletion …}`, one within the other for both |
@@ -346,6 +347,19 @@ The bridge ([#]{.reference to="bridge" by=number}, page [#]{.reference to="bridg
 - Braces that say how far down without how far across, or both `from-left` and `align`, are no braces of ours, and stay the text they are.
 - So do these words before a paragraph or behind other words.
 - Other programs show the picture among the words.
+
+**A picture that is not shown as its file has it** (000-APP-0386) says so in the same braces. What is said is done in this order:
+
+| Word | What it says |
+|------|------|
+| `cut=10,5,0,2.5%` | so much of it is away above, at the right, below and at the left, in hundredths of the whole picture; less than 0 is empty room there. 1 % of each side is left at least |
+| `stretch=150%` | how high the rest is, in hundredths of what its width gives; 1 to 6000 |
+| `mirrored` | its left is at the right |
+| `turn=30deg` | turned around its middle, as the hand of a clock goes; 0 to 359.9 |
+
+- **`width` and the place** are those of what is left of it: the width before it is turned, the place that of the room it takes once it is turned.
+- One digit behind the point. A number out of these limits makes the braces no braces of ours.
+- Other programs show the picture whole and upright.
 
 **Tab stops of a paragraph** (258-APP-0361) say where the words behind its tabs stand. They are in the braces before it too:
 

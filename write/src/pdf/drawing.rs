@@ -220,7 +220,7 @@ impl<'a, 'f> Drawing<'a, 'f> {
 
     // A picture that is none of the words, or a box with its own: what is behind these comes after all that was drawn before.
     fn float(&mut self, to: &mut Canvas, text: &Text, picture: &Shown, (x, y): (i32, i32), again: bool) -> Result<(), String> {
-        let Some(piece) = text.inside(picture) else { return self.picture(to, text.paragraph, picture.thing, (x, y + picture.high, picture.wide, picture.high), again) };
+        let Some(piece) = text.inside(picture) else { return self.picture(to, text.paragraph, picture, (x, y + picture.high), again) };
         to.ends();
         let mut own = Canvas { over: core::mem::take(&mut to.over), boxes: core::mem::take(&mut to.boxes), lines: core::mem::take(&mut to.lines), rules: core::mem::take(&mut to.rules), leads: core::mem::take(&mut to.leads), ground: to.ground.take(), ..Canvas::new(to.number, to.high) };
         (to.ink, to.font) = (None, None);
@@ -352,7 +352,7 @@ impl<'a, 'f> Drawing<'a, 'f> {
             } else if let Some(picture) = picture {
                 if picture.aside() { continue; }
                 self.shows(to, run.take(), y, tall);
-                self.picture(to, text.paragraph, picture.thing, (x + set.x, y, picture.wide, picture.high), again)?;
+                self.picture(to, text.paragraph, picture, (x + set.x, y), again)?;
             } else {
                 self.of(to, of, dress.link);
                 let end = sets[nth + 1..].iter().find(|next| next.at > set.at).map_or(chars.len(), |next| next.at);
@@ -439,9 +439,9 @@ impl<'a, 'f> Drawing<'a, 'f> {
         Ok(())
     }
 
-    fn picture(&mut self, to: &mut Canvas, paragraph: usize, thing: Id, (x, y, wide, high): (i32, i32, i32, i32), again: bool) -> Result<(), String> {
-        let document = self.set.document;
-        let Some(Thing::Image { from, words, .. }) = document.get(thing) else { return Ok(()) };
+    fn picture(&mut self, to: &mut Canvas, paragraph: usize, picture: &Shown, (x, y): (i32, i32), again: bool) -> Result<(), String> {
+        let (document, id, wide, high) = (self.set.document, picture.thing, picture.wide, picture.high);
+        let Some(Thing::Image { from, words, pose, .. }) = document.get(id) else { return Ok(()) };
         let Some(&known) = self.pictures.known.get(from.as_str()) else { return Ok(()) };
         let number = match self.placed.get(from.as_str()) {
             Some(&number) => number,
@@ -459,6 +459,18 @@ impl<'a, 'f> Drawing<'a, 'f> {
             let element = self.tree.figure(paragraph, words, &place, &mut self.file);
             if let Some(id) = to.marked(Some(("Figure", element)), false) { self.tree.marks_figure(element, to.number, id); }
         }
+        // One that is cut, mirrored or turned is told from its middle on, as it is itself; no more is seen of it than is left.
+        let (mut own, (mut x, mut foot, mut wide, mut high)) = (String::new(), (x, foot, wide, high));
+        if !pose.plain() {
+            let ((sin, cos), (across, down), [w, h]) = (pose.sines(), pose.left(), picture.own);
+            let part = |n: f32| decimal((n * 1e6) as i64, 6);
+            let (a, b) = if pose.mirrored { (-cos, sin) } else { (cos, -sin) };
+            own = format!("{} {} {} {} {} {} cm ", part(a), part(b), part(sin), part(cos), points(x + wide / 2), points(foot + high / 2));
+            if pose.cut != [0; 4] { own.push_str(&format!("{} {} {} {} re W n ", points(-w / 2), points(-h / 2), points(w), points(h))); }
+            (wide, high) = ((w as f32 / across) as i32, (h as f32 / down) as i32);
+            let away = |side: usize, of: i32| (i64::from(of) * i64::from(pose.cut[side]) / 1000) as i32;
+            (x, foot) = (-w / 2 - away(3, wide), -h / 2 - away(2, high));
+        }
         // The square of 1 by 1 that a picture fills, mirrored and turned as its camera was.
         let (right, top) = (points(x + wide), points(foot + high));
         let (x, y, w, h) = (points(x), points(foot), points(wide), points(high));
@@ -470,7 +482,7 @@ impl<'a, 'f> Drawing<'a, 'f> {
             (false, 2) => format!("{} 0 0 {} {right} {top}", less(&w), less(&h)), (true, 2) => format!("{w} 0 0 {} {x} {top}", less(&h)),
             (false, _) => format!("0 {h} {} 0 {right} {y}", less(&w)), (true, _) => format!("0 {} {} 0 {right} {top}", less(&h), less(&w)),
         };
-        to.over.push_str(&format!("q {matrix} cm /P{number} Do Q\n"));
+        to.over.push_str(&format!("q {own}{matrix} cm /P{number} Do Q\n"));
         to.shown.insert(number);
         Ok(())
     }

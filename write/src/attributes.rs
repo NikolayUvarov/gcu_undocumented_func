@@ -3,6 +3,7 @@
 use crate::boxes::{self, Boxed};
 use crate::doc::*;
 use crate::paper::Paper;
+use crate::pose::Pose;
 use crate::site::{Said, Site, WIDEST};
 use crate::stops::Stops;
 use crate::styles::{from_points, millimetres, points, Font, Says, FONTS, SIZES};
@@ -12,7 +13,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Attributes { /** What references call the paragraph. */ pub name: String, pub title: bool, pub caption: bool, /** It is the title of a list of the headings down to this level; 0: it is none. */ pub contents: u8, pub page: Opens, pub align: Align, pub marks: u8, pub colour: Option<[u8; 3]>, pub behind: Option<[u8; 3]>, pub font: Option<Font>, pub size: Option<u16>, pub width: u8, pub down: u16, pub across: u16, /** What a paragraph says of itself. */ pub own: Says, /** And where its tabs lead to. */ pub stops: Stops, /** How wide a table's columns are, and how far in it stands: `Spread`. */ pub columns: Vec<u16>, pub part: bool, pub indent: i16, /** How the cells of a table look, or one of them. */ pub walls: Told, /** Where a picture stands, beside `align`. */ pub site: Said }
+pub struct Attributes { /** What references call the paragraph. */ pub name: String, pub title: bool, pub caption: bool, /** It is the title of a list of the headings down to this level; 0: it is none. */ pub contents: u8, pub page: Opens, pub align: Align, pub marks: u8, pub colour: Option<[u8; 3]>, pub behind: Option<[u8; 3]>, pub font: Option<Font>, pub size: Option<u16>, pub width: u8, pub down: u16, pub across: u16, /** What a paragraph says of itself. */ pub own: Says, /** And where its tabs lead to. */ pub stops: Stops, /** How wide a table's columns are, and how far in it stands: `Spread`. */ pub columns: Vec<u16>, pub part: bool, pub indent: i16, /** How the cells of a table look, or one of them. */ pub walls: Told, /** Where a picture stands, beside `align`. */ pub site: Said, /** And how it is shown. */ pub pose: Pose }
 impl Attributes {
     /// What is said of a table.
     pub fn spread(&self) -> Spread { Spread { columns: self.columns.clone(), part: self.part, align: self.align, indent: self.indent }.sound().unwrap_or_default() }
@@ -55,8 +56,9 @@ pub fn read(text: &str) -> Option<(Attributes, usize)> {
         if let Some(name) = word.strip_prefix('#') { found.name = Some(name).filter(|name| found.name.is_empty() && crate::refers::sound(name))?.into(); continue; }
         if let Some((_, mark)) = MARKS.iter().find(|(name, _)| *name == word) { found.marks |= mark; continue; }
         match word { ".title" => { found.title = true; continue; } ".caption" => { found.caption = true; continue; } ".contents" => { found.contents = crate::contents::USUAL; continue; } "page-break" => { found.page = Opens::page(); continue; } _ => {} }
-        let (name, value) = word.split_once('=')?;
+        let Some((name, value)) = word.split_once('=') else { if found.pose.takes(word, None)? { continue; } return None };
         match name {
+            "stretch" | "cut" | "turn" => { found.pose.takes(name, Some(value))?; }
             "paper" => paper.insert(Paper::default()).takes(name, value)?,
             "margins" | "ends" => paper.as_mut()?.takes(name, value)?,
             "levels" => levels = Some(value.parse().ok().filter(|levels| (1..=6).contains(levels))?),
@@ -249,7 +251,7 @@ pub fn written(attributes: &Attributes) -> String {
 
 impl Attributes {
     /// None of it is what only a picture can say.
-    pub fn of_words(&self) -> bool { !self.site.any() && self.width <= 100 }
+    pub fn of_words(&self) -> bool { !self.site.any() && self.width <= 100 && self.pose == Pose::default() }
 }
 /// What stands after the sign of a box, `{from-left=60mm width=50mm wrap=left background=#fff2cc}`: where it stands and how it looks,
 /// and the bytes that says it. Its width says that it is one.
@@ -277,9 +279,10 @@ pub fn boxing(of: &Boxed) -> String {
     words.join(" ")
 }
 /// What is said of a picture, without the braces.
-pub fn pictured(width: u8, site: Option<&Site>) -> String {
+pub fn pictured(width: u8, site: Option<&Site>, pose: &Pose) -> String {
     let mut words: Vec<String> = Vec::new();
     if let Some(site) = site { site.words(&mut words); }
     if width > 0 { words.push(format!("width={width}%")); }
+    pose.words(&mut words);
     words.join(" ")
 }

@@ -117,6 +117,8 @@ mod layers;
 mod packed;
 #[path = "../write/src/settled.rs"]
 mod settled;
+#[path = "../write/src/pose.rs"]
+mod pose;
 #[path = "../write/src/site.rs"]
 mod site;
 #[path = "../write/src/spelling.rs"]
@@ -656,7 +658,7 @@ fn pictures_are_drawn_and_sized() {
         let before = dots;
         let after = drawn(&mut desk, &editor, size, DAY);
         assert_ne!(before[top * size.0 + left - 4], after[top * size.0 + left - 4]);
-        desk.sizing = Some(desk.scale.back(wide as i32 / 2));
+        desk.sizing = Some([desk.scale.back(wide as i32 / 2), desk.scale.back((bottom - top) as i32 / 2)]);
         assert_ne!(after, drawn(&mut desk, &editor, size, DAY));
         desk.sizing = None;
         assert_eq!(after, drawn(&mut desk, &editor, size, DAY));
@@ -689,7 +691,7 @@ fn words_at(spot: &desk::spots::Spot, fonts: &mut faces::Fonts) -> Option<([i32;
 /// Which of a page's pictures and boxes take room from the words, where they are, whether at an edge or in the middle, and among what.
 fn aside_at(leaf: &desk::spots::Leaf, fonts: &mut faces::Fonts) -> Vec<([i32; 4], bool, Part)> {
     leaf.spots.iter().flat_map(|spot| {
-        spot.pictures(fonts).into_iter().filter(|(shown, _, _)| shown.takes()).map(|(shown, _, place)| (place, !matches!(shown.site, Some(site::Site { across: site::Across::At(_), .. })), spot.part)).collect::<Vec<_>>()
+        spot.pictures(fonts).into_iter().filter(|(shown, _, _)| shown.takes()).map(|(shown, _, place)| (place, !matches!(shown.site, Some(site::Site { across: site::Across::At(_), .. } | site::Site { down: site::Down::Lower(..0), .. })), spot.part)).collect::<Vec<_>>()
     }).collect()
 }
 

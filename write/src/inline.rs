@@ -6,6 +6,7 @@ use crate::changes::{hand, Changes, CHANGE};
 use crate::comments::COMMENT;
 use crate::doc::*;
 use crate::hypertext;
+use crate::pose::Pose;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -507,12 +508,12 @@ impl<'a, 'b> Reader<'a, 'b> {
         let Some((to, title, mut after)) = found else { self.say("]"); return 1 };
         self.match_signs(bracket.signs);
         if bracket.image {
-            let (mut width, mut site) = (0, None);
+            let (mut width, mut site, mut pose) = (0, None, Pose::default());
             // Among the words one is no wider than the text.
-            if context.own { if let Some((given, used, stands)) = attributes::read(&text[after..]).and_then(|(given, used)| { let site = given.site.site(given.align)?; Some((given, used, site)) }).filter(|(given, _, site)| site.is_some() || (1..=100).contains(&given.width)) { (width, site) = (given.width, stands); after += used; } }
+            if context.own { if let Some((given, used, stands)) = attributes::read(&text[after..]).and_then(|(given, used)| { let site = given.site.site(given.align)?; Some((given, used, site)) }).filter(|(given, _, site)| site.is_some() || (1..=100).contains(&given.width) || given.width == 0 && given.pose != Pose::default()) { (width, site, pose) = (given.width, stands, given.pose); after += used; } }
             let words = self.plain(bracket.piece + 1).replace([SOFT, HARD], " ");
             self.cut(&bracket);
-            self.object(Thing::Image { from: to, words, title, width, site });
+            self.object(Thing::Image { from: to, words, title, width, site, pose });
         } else if self.pieces[bracket.piece + 1..].iter().all(|piece| piece.from == piece.to && piece.signs == 0) {
             // No words can carry such a link: its tags stand for it.
             self.cut(&bracket);

@@ -168,6 +168,8 @@ mod screen;
 mod settings;
 #[path = "../write/src/settled.rs"]
 mod settled;
+#[path = "../write/src/pose.rs"]
+mod pose;
 #[path = "../write/src/site.rs"]
 mod site;
 #[path = "../write/src/spelling.rs"]
@@ -190,6 +192,8 @@ mod looks;
 mod dressed;
 #[path = "write_styles.rs"]
 mod restyled;
+#[path = "write_poses.rs"]
+mod posing;
 #[path = "write_places.rs"]
 mod places;
 #[path = "write_widths.rs"]
@@ -650,7 +654,7 @@ fn files_are_opened_saved_and_asked_about() {
     assert!(s.status().contains("FILE=ram:docs/letter.md SAID=A copy in letter.html"), "{}", s.status());
     // Pages of it: what they have not is told first, and the file is made while it is written.
     s.load = |path, most| if path == "ram:docs/a cat.png" { Some(CAT[..CAT.len().min(most)].to_vec()) } else { None };
-    s.editor.set_image(Thing::Image { from: "a%20cat.png".into(), words: "a cat".into(), title: String::new(), width: 0, site: None }).unwrap();
+    s.editor.set_image(Thing::Image { from: "a%20cat.png".into(), words: "a cat".into(), title: String::new(), width: 0, site: None, pose: Default::default() }).unwrap();
     menu(&mut s, "File", "A copy as PDF");
     has(&mut s, "ram:docs/letter.pdf");
     assert_eq!(press(&mut s, KEY_ENTER), Outcome::Save { path: "ram:docs/letter.pdf".into(), sure: false });
@@ -668,7 +672,7 @@ fn files_are_opened_saved_and_asked_about() {
     s.saved(result);
     assert!(s.status().contains(&format!("FILE=ram:docs/letter.md SAID=A copy in other.pdf: 1 page, {} bytes", out.len())), "{}", s.status());
     // Save as takes the names of both, and pages that lack something ask.
-    s.editor.set_image(Thing::Image { from: "no.png".into(), words: "none".into(), title: String::new(), width: 0, site: None }).unwrap();
+    s.editor.set_image(Thing::Image { from: "no.png".into(), words: "none".into(), title: String::new(), width: 0, site: None, pose: Default::default() }).unwrap();
     assert_eq!(named(&mut s, "p.pdf"), Outcome::Redraw);
     for words in ["Not all of it goes into the file", "p.pdf has no place for:", "pictures that were not found, whose words stay"] { has(&mut s, words); }
     assert_eq!(press(&mut s, KEY_ENTER), Outcome::Save { path: "ram:docs/p.pdf".into(), sure: false });

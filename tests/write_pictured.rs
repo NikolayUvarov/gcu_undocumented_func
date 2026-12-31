@@ -35,7 +35,7 @@ fn beside(path: &str, most: usize) -> Option<Vec<u8>> {
 }
 fn begun(text: &str) -> Screen { GONE.with(|gone| gone.set(false)); let mut s = open(text); (s.load, s.root) = (beside, "ram:".into()); s }
 /// Saves it under a name; what was asked about is agreed to. Gives the file.
-fn saved(s: &mut Screen, name: &str) -> Vec<u8> {
+pub fn saved(s: &mut Screen, name: &str) -> Vec<u8> {
     let mut out = named(s, name);
     if s.status().contains("DIALOG=LEFT") { out = press(s, KEY_ENTER); }
     assert!(matches!(out, Outcome::Save { .. }), "{name}: {}", s.status());
@@ -46,7 +46,7 @@ fn saved(s: &mut Screen, name: &str) -> Vec<u8> {
     file
 }
 fn again(s: &mut Screen) -> Vec<u8> { assert!(matches!(press(s, f(4)), Outcome::Save { .. }), "{}", s.status()); let file = s.bytes().to_vec(); s.saved(Ok(file.len())); file }
-fn opened(file: &[u8], path: &str) -> Screen {
+pub fn opened(file: &[u8], path: &str) -> Screen {
     let mut s = Screen::new(Document::default());
     s.load = |_, _| None;
     s.root = "ram:".into();
@@ -56,9 +56,9 @@ fn opened(file: &[u8], path: &str) -> Screen {
     s.opened(document.clone(), File { path: path.into(), format: document.source.format, ..File::default() }, said);
     s
 }
-fn parts(file: &[u8]) -> Vec<String> { let files = Files::open(file, 1 << 26, "").unwrap(); files.archive.entries().map(|entry| entry.name.to_string()).filter(|name| name.contains("ictures/") || name.contains("media/")).collect() }
+pub fn parts(file: &[u8]) -> Vec<String> { let files = Files::open(file, 1 << 26, "").unwrap(); files.archive.entries().map(|entry| entry.name.to_string()).filter(|name| name.contains("ictures/") || name.contains("media/")).collect() }
 fn part(file: &[u8], name: &str) -> Vec<u8> { Files::open(file, 1 << 26, "").unwrap().read(name).unwrap().unwrap_or_else(|| panic!("no {name}")) }
-fn words(file: &[u8], name: &str) -> String { String::from_utf8(part(file, name)).unwrap() }
+pub fn words(file: &[u8], name: &str) -> String { String::from_utf8(part(file, name)).unwrap() }
 /// The addresses of the pictures, in the order they are shown.
 fn shown(document: &Document) -> Vec<String> { document.paragraphs.iter().flat_map(|p| &p.rich.runs).filter_map(|run| match document.get(run.look.object) { Some(Thing::Image { from, .. }) => Some(from.clone()), _ => None }).collect() }
 
@@ -98,7 +98,7 @@ fn a_photo_is_turned_for_good() {
         let bytes = photo(orientation);
         let mut document = Document::default();
         document.paragraphs = crate::blocks::read("![a](a.jpg)\n").unwrap().paragraphs;
-        document.things = vec![Thing::Image { from: "a.jpg".into(), words: "a".into(), title: String::new(), width: 0, site: None }];
+        document.things = vec![Thing::Image { from: "a.jpg".into(), words: "a".into(), title: String::new(), width: 0, site: None, pose: Default::default() }];
         let file = files::written(&document, Format::Odt, None, &|_, most| Some(bytes[..bytes.len().min(most)].to_vec()), NOWHERE).unwrap().bytes;
         let there = part(&file, "Pictures/a.jpg");
         if orientation == 1 { assert_eq!(there, bytes); continue; }
@@ -155,7 +155,7 @@ fn what_a_file_has_stays_as_it_is() {
     let same = again(&mut s);
     assert_eq!((parts(&same).len(), words(&same, "content.xml")), (0, words(&odt, "content.xml")));
     s.key(key(KEY_END, MOD_CTRL));
-    s.editor.set_image(Thing::Image { from: "p.png".into(), words: "new".into(), title: String::new(), width: 0, site: None }).unwrap();
+    s.editor.set_image(Thing::Image { from: "p.png".into(), words: "new".into(), title: String::new(), width: 0, site: None, pose: Default::default() }).unwrap();
     let more = again(&mut s);
     let content = words(&more, "content.xml");
     assert_eq!((parts(&more), content.matches("\"../p.png\"").count(), content.matches("\"Pictures/p.png\"").count()), (vec!["Pictures/p.png".to_string()], 1, 1), "{content}");
@@ -163,7 +163,7 @@ fn what_a_file_has_stays_as_it_is() {
     let mut s = opened(&more, "ram:a.odt");
     s.load = beside;
     s.key(key(KEY_END, MOD_CTRL));
-    s.editor.set_image(Thing::Image { from: "other/P.PNG".into(), words: "new".into(), title: String::new(), width: 30, site: None }).unwrap();
+    s.editor.set_image(Thing::Image { from: "other/P.PNG".into(), words: "new".into(), title: String::new(), width: 30, site: None, pose: Default::default() }).unwrap();
     let more = again(&mut s);
     assert_eq!(parts(&more), ["Pictures/P-2.png", "Pictures/p.png"]);
     assert!(words(&more, "content.xml").contains("style:rel-width=\"30%\"") && s.status().contains(", 1 picture put in it"), "{}", s.status());
@@ -172,7 +172,7 @@ fn what_a_file_has_stays_as_it_is() {
     let mut s = opened(&docx, "ram:a.docx");
     s.load = beside;
     s.key(key(KEY_END, MOD_CTRL));
-    s.editor.set_image(Thing::Image { from: "few.gif".into(), words: "new".into(), title: String::new(), width: 0, site: None }).unwrap();
+    s.editor.set_image(Thing::Image { from: "few.gif".into(), words: "new".into(), title: String::new(), width: 0, site: None, pose: Default::default() }).unwrap();
     let more = again(&mut s);
     let leads = words(&more, "word/_rels/document.xml.rels");
     assert!(parts(&more) == ["word/media/few.gif"] && leads.contains("Target=\"p.png\" TargetMode=\"External\"") && leads.contains("Target=\"/word/media/few.gif\"/>"), "{leads}");
@@ -239,7 +239,7 @@ fn a_file_with_pictures_has_bounds() {
 }
 
 /// A file with one of its parts changed.
-fn with(file: &[u8], name: &str, change: &dyn Fn(String) -> String) -> Vec<u8> {
+pub fn with(file: &[u8], name: &str, change: &dyn Fn(String) -> String) -> Vec<u8> {
     let files = Files::open(file, 1 << 26, "").unwrap();
     let mut out = crate::deflate::Archive::new(None);
     for entry in files.archive.entries() { let bytes = files.read(entry.name).unwrap().unwrap(); out.file(entry.name, entry.name != "mimetype"); out.write(&if entry.name == name { change(String::from_utf8_lossy(&bytes).into()).into_bytes() } else { bytes }); }
@@ -468,7 +468,7 @@ fn addresses_lead_from_elsewhere() {
 }
 
 /// The widths of the pictures, in the order they are shown.
-fn widths(document: &Document) -> Vec<u8> { document.paragraphs.iter().flat_map(|p| &p.rich.runs).filter_map(|run| match document.get(run.look.object) { Some(Thing::Image { width, .. }) => Some(*width), _ => None }).collect() }
+pub fn widths(document: &Document) -> Vec<u8> { document.paragraphs.iter().flat_map(|p| &p.rich.runs).filter_map(|run| match document.get(run.look.object) { Some(Thing::Image { width, .. }) => Some(*width), _ => None }).collect() }
 /// What the files say of how wide and how high their pictures are, in thousandths of an inch.
 fn sides(file: &[u8]) -> Vec<(u32, u32)> {
     let (name, tag, wide, high) = if Files::open(file, 1 << 26, "").unwrap().has("content.xml") { ("content.xml", "<draw:frame", " svg:width=\"", " svg:height=\"") } else { ("word/document.xml", "<wp:extent", " cx=\"", " cy=\"") };
@@ -516,7 +516,7 @@ fn pictures_are_as_large_as_the_file_says() {
         assert_eq!(widths(&opened(&other, "ram:b").editor.document), [if width == 6 { 0 } else { width }], "{name}: {:?}", sides(&other));
         let mut s = opened(&file, &format!("ram:{name}"));
         let text = String::from_utf8(saved(&mut s, "b.md")).unwrap();
-        assert!(if width > 0 { text.contains(&format!("width={width}%}} two")) } else { text.contains("p.png) two") }, "{text}");
+        assert!(if width > 0 { text.contains(&format!("width={width}%")) } else { !text.contains("width=") }, "{text}");
     }
     // Other words leave its size, and another width leaves the relation of its sides as the file has it.
     let changed = |file: &[u8], name: &str, words: &str, width: u8| {
@@ -524,8 +524,8 @@ fn pictures_are_as_large_as_the_file_says() {
         let from = shown(&s.editor.document)[0].clone();
         s.key(key(KEY_HOME, MOD_CTRL));
         for _ in 0..4 { s.key(key(KEY_RIGHT, 0)); }
-        let site = stands(&s.editor.document)[0];
-        s.editor.set_image(Thing::Image { from, words: words.into(), title: String::new(), width, site }).unwrap();
+        let (site, pose) = (stands(&s.editor.document)[0], poses(&s.editor.document)[0]);
+        s.editor.set_image(Thing::Image { from, words: words.into(), title: String::new(), width, site, pose }).unwrap();
         assert_eq!(widths(&s.editor.document), [width]);
         let file = again(&mut s);
         assert_eq!(widths(&opened(&file, &format!("ram:{name}")).editor.document), [width], "{name} {width}: {:?}", sides(&file));
@@ -698,7 +698,7 @@ fn a_name_with_a_space_stays() {
         // Another word, and another width, for which the frame is made anew.
         for step in 0..2 {
             s.key(key(KEY_HOME, MOD_CTRL));
-            if step == 0 { typed(&mut s, "Some "); } else { for _ in 0..9 { s.key(key(KEY_RIGHT, 0)); } s.editor.set_image(Thing::Image { from: from[0].clone(), words: "b".into(), title: String::new(), width: 40, site: None }).unwrap(); }
+            if step == 0 { typed(&mut s, "Some "); } else { for _ in 0..9 { s.key(key(KEY_RIGHT, 0)); } s.editor.set_image(Thing::Image { from: from[0].clone(), words: "b".into(), title: String::new(), width: 40, site: None, pose: Default::default() }).unwrap(); }
             let file = again(&mut s);
             let other = opened(&file, &format!("ram:{name}")).editor.document;
             assert_eq!((shown(&other), parts(&file)), (from.clone(), vec![spaced.clone()]), "{name} {step}");
@@ -707,7 +707,9 @@ fn a_name_with_a_space_stays() {
 }
 
 /// Where the pictures of a document stand, in their order.
-fn stands(document: &Document) -> Vec<Option<Site>> { document.paragraphs.iter().flat_map(|p| &p.rich.runs).filter_map(|run| match document.get(run.look.object) { Some(Thing::Image { site, .. }) => Some(*site), _ => None }).collect() }
+/// How they are shown.
+pub fn poses(document: &Document) -> Vec<crate::pose::Pose> { document.paragraphs.iter().flat_map(|p| &p.rich.runs).filter_map(|run| match document.get(run.look.object) { Some(Thing::Image { pose, .. }) => Some(*pose), _ => None }).collect() }
+pub fn stands(document: &Document) -> Vec<Option<Site>> { document.paragraphs.iter().flat_map(|p| &p.rich.runs).filter_map(|run| match document.get(run.look.object) { Some(Thing::Image { site, .. }) => Some(*site), _ => None }).collect() }
 fn put(across: Across, wrap: Wrap) -> Option<Site> { Some(Site { across, down: Down::Lower(0), wrap }) }
 
 /// Where a picture stands is told by what the file says of it (258-APP-0371, 000-APP-0381). The text is 165 mm wide and begins 25 from the
@@ -804,7 +806,7 @@ fn a_picture_goes_to_an_edge_in_files() {
             let mut o = opened(&file, &format!("ram:{name}"));
             o.key(key(KEY_HOME, MOD_CTRL));
             for _ in 0..4 { o.key(key(KEY_RIGHT, 0)); }
-            o.editor.set_image(Thing::Image { from: shown(&o.editor.document)[0].clone(), words: "a".into(), title: String::new(), width: 30, site: to }).unwrap();
+            o.editor.set_image(Thing::Image { from: shown(&o.editor.document)[0].clone(), words: "a".into(), title: String::new(), width: 30, site: to, pose: Default::default() }).unwrap();
             let was = of(&file);
             file = again(&mut o);
             assert_eq!(now(&file), (vec![to, right, left], vec![30, 30, 0]), "{name} {to:?}");

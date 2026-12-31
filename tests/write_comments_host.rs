@@ -93,6 +93,8 @@ mod acts;
 mod random;
 #[path = "../write/src/settled.rs"]
 mod settled;
+#[path = "../write/src/pose.rs"]
+mod pose;
 #[path = "../write/src/site.rs"]
 mod site;
 #[path = "../write/src/tables.rs"]

@@ -15,6 +15,7 @@ use crate::editing::{Editor, Place};
 use crate::ends;
 use crate::pages::flow::unseen;
 use crate::pages::{long, Known, Setting, Sheet, POINT};
+use crate::pose::Pose;
 use crate::site::{Across, Down, Site, FAR, WIDEST};
 use crate::spelling::Spelling;
 use alloc::collections::{BTreeMap, BTreeSet};
@@ -63,7 +64,11 @@ const SNAP: i32 = long(20);
 
 /// A picture or a box (`boxed`) that is selected, and where it is on its page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Chosen { pub thing: Id, pub boxed: bool, pub place: Place, page: usize, pub frame: [i32; 4], /** Where it stands if it is none of the words; the text that is measured from, and the top of its paragraph. */ pub site: Option<Site>, text: [i32; 2], top: i32, sheet: Sheet }
+pub struct Chosen { pub thing: Id, pub boxed: bool, pub place: Place, page: usize, pub frame: [i32; 4], /** How wide and how high it is itself, and whether each can be changed alone. */ own: [i32; 2], pub sides: bool, /** Where it stands if it is none of the words; the text that is measured from, and the top of its paragraph. */ pub site: Option<Site>, text: [i32; 2], top: i32, sheet: Sheet }
+
+/// A side of a picture whose handle is held.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Edge { Left, Right, Top, Bottom }
 
 pub struct Desk {
     pub zoom: Zoom,
@@ -89,8 +94,8 @@ pub struct Desk {
     ended: (usize, Place),
     pub(crate) fonts: Fonts,
     pub shelf: Shelf,
-    /// A picture is being made larger or smaller: how wide it would be.
-    pub sizing: Option<i32>,
+    /// A picture is being made larger or smaller: how wide and how high it would be.
+    pub sizing: Option<[i32; 2]>,
     /// One is moved: where its upper left corner would be.
     pub moving: Option<[i32; 2]>,
     /// Something is moved across the page.
@@ -101,7 +106,7 @@ pub struct Desk {
 
 // All that makes one picture of a desk another one than the last.
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct Drawn { version: u64, leaded: u32, cursor: Place, selection: Option<(Place, Place)>, top: (usize, i32), origin: Option<usize>, left: i32, scale: Scale, size: (i32, i32), sizing: Option<i32>, moving: Option<[i32; 2]>, guide: Option<ruler::Guide>, numbered: bool, total: Option<usize>, night: bool, caret: bool, words: Option<(u32, Option<Place>)>, talks: (usize, Option<(usize, u32)>) }
+struct Drawn { version: u64, leaded: u32, cursor: Place, selection: Option<(Place, Place)>, top: (usize, i32), origin: Option<usize>, left: i32, scale: Scale, size: (i32, i32), sizing: Option<[i32; 2]>, moving: Option<[i32; 2]>, guide: Option<ruler::Guide>, numbered: bool, total: Option<usize>, night: bool, caret: bool, words: Option<(u32, Option<Place>)>, talks: (usize, Option<(usize, u32)>) }
 
 /// What the comments show on the pages: where they are and whether it is the one at the cursor, and how far down the line to its
 /// card is.
@@ -690,7 +695,8 @@ impl Desk {
                 let leaf = desk.leaf(page, set)?;
                 let spot = &leaf.spots[spot];
                 let (shown, _, frame) = spot.pictures(&mut desk.fonts).into_iter().find(|(_, at, _)| *at == from.at)?;
-                Some(Chosen { thing, boxed: matches!(editor.document.get(thing), Some(Thing::Box(_))), place: from, page, frame, site: shown.site, text: [spot.x + shown.text[0], shown.text[1]], top: spot.y, sheet: leaf.page.sheet })
+                let (own, sides) = (shown.own, matches!(editor.document.get(thing), Some(Thing::Image { pose, .. }) if pose.turn == 0) && frame[2..].iter().all(|&side| desk.scale.px(side) >= 5 * HANDLE));
+                Some(Chosen { thing, boxed: matches!(editor.document.get(thing), Some(Thing::Box(_))), place: from, page, frame, own, sides, site: shown.site, text: [spot.x + shown.text[0], shown.text[1]], top: spot.y, sheet: leaf.page.sheet })
             })
         })
     }
@@ -704,9 +710,42 @@ impl Desk {
         let side = sides.iter().position(|&side| near(x, side))?;
         ends.iter().any(|&end| near(y, end)).then_some((chosen, side == 0))
     }
+    /// Whether a point is on a handle in the middle of a side of it, which makes it wider or higher alone.
+    pub fn side(&mut self, editor: &Editor, x: i32, y: i32) -> Option<(Chosen, Edge)> {
+        let chosen = self.chosen(editor).filter(|chosen| chosen.sides)?;
+        let (left, top) = self.corner(editor, chosen.page)?;
+        let [fx, fy, wide, high] = chosen.frame;
+        let near = |a: i32, b: i32| (x - left - a).abs() <= HANDLE && (y - top - b).abs() <= HANDLE;
+        let (x0, x1, y0, y1) = (self.scale.px(fx), self.scale.px(fx + wide), self.scale.px(fy), self.scale.px(fy + high));
+        [(x0, (y0 + y1) / 2, Edge::Left), (x1, (y0 + y1) / 2, Edge::Right), ((x0 + x1) / 2, y0, Edge::Top), ((x0 + x1) / 2, y1, Edge::Bottom)].into_iter().find(|&(a, b, _)| near(a, b)).map(|(_, _, edge)| (chosen, edge))
+    }
+    /// How a picture is whose side was drawn so many dots to the right or down: hundredths of the text's width, and how high it is for that.
+    pub fn stretched(&self, chosen: &Chosen, edge: Edge, by: i32, (width, pose): (u8, Pose)) -> (u8, Pose) {
+        let by = self.scale.back(if matches!(edge, Edge::Left | Edge::Top) { -by } else { by });
+        let part = |now: i64, was: i32| Pose { high: (i64::from(pose.high) * now / i64::from(was.max(1))).clamp(10, 60_000) as u16, ..pose };
+        let [wide, high] = chosen.own;
+        if matches!(edge, Edge::Top | Edge::Bottom) { return (width, part(i64::from(high + by).max(1), high)); }
+        let now = self.sized(chosen, 0, false).max(1);
+        let to = self.parts_of(chosen, wide + by);
+        if to == now { return (width, pose); }
+        // It is as high as it was.
+        (to.min(255) as u8, part(i64::from(wide), (i64::from(chosen.sheet.wide()) * i64::from(to) / 100) as i32))
+    }
+    /// How large that is on the page.
+    pub fn frame_of(&self, chosen: &Chosen, was: &Pose, (width, pose): (u8, Pose), edge: Edge) -> [i32; 2] {
+        let [wide, high] = chosen.own;
+        if matches!(edge, Edge::Top | Edge::Bottom) { [wide, (i64::from(high) * i64::from(pose.high) / i64::from(was.high.max(1))) as i32] } else { [if width > 0 { (i64::from(chosen.sheet.wide()) * i64::from(width) / 100) as i32 } else { wide }, high] }
+    }
     fn corner(&mut self, editor: &Editor, page: usize) -> Option<(i32, i32)> { self.on(editor, |desk, set| desk.seen(set).into_iter().find(|seen| seen.nth == page).map(|seen| (seen.x, seen.y))) }
-    /// How wide it is that `sized` says is so wide.
-    pub fn wide_of(&self, chosen: &Chosen, sized: u16) -> i32 { if chosen.boxed { long(sized.into()) } else { (chosen.sheet.wide() as i64 * sized as i64 / 100) as i32 } }
+    /// How wide and how high it is that `sized` says is so wide; how high a box is its words tell, once it is let go.
+    pub fn sides_of(&self, chosen: &Chosen, sized: u16) -> [i32; 2] {
+        let [_, _, wide, high] = chosen.frame;
+        if chosen.boxed { return [long(sized.into()), high]; }
+        let now = chosen.sheet.wide() as i64 * sized as i64 / 100;
+        [wide, high].map(|side| (side as i64 * now / chosen.own[0].max(1) as i64) as i32)
+    }
+    // Hundredths of the text's width.
+    fn parts_of(&self, chosen: &Chosen, wide: i32) -> u16 { ((wide as i64 * 100 + chosen.sheet.wide() as i64 / 2) / chosen.sheet.wide() as i64).clamp(1, if chosen.site.is_some() { WIDEST.into() } else { 100 }) as u16 }
     /// How wide it is whose handle was drawn so many dots to the right: a picture in hundredths of the text's width, a box in tenths of a
     /// millimetre, whole ones if the hand moved it.
     pub fn sized(&self, chosen: &Chosen, by: i32, left: bool) -> u16 {
@@ -715,7 +754,8 @@ impl Desk {
             let tenths = (wide as i64 * 254 + 36 * i64::from(POINT)) / (72 * i64::from(POINT));
             return (if by == 0 { tenths } else { (tenths + 5) / 10 * 10 }).clamp((*boxes::WIDE.start()).into(), (*boxes::WIDE.end()).into()) as u16;
         }
-        ((wide as i64 * 100 + chosen.sheet.wide() as i64 / 2) / chosen.sheet.wide() as i64).clamp(1, if chosen.site.is_some() { WIDEST.into() } else { 100 }) as u16
+        // One that is turned takes more room than it is wide.
+        self.parts_of(chosen, (wide as i64 * chosen.own[0] as i64 / chosen.frame[2].max(1) as i64) as i32)
     }
     /// Where a picture would stand that was drawn so many dots to the right and down, but no farther than its sheet goes. Near an edge of the
     /// text, or its middle, it is there; `fine`: only where the hand is.
@@ -798,9 +838,8 @@ impl Desk {
                 if let Some(chosen) = chosen.filter(|chosen| chosen.page == seen.nth) {
                     let [x, y, wide, high] = chosen.frame;
                     let [x, y] = desk.moving.unwrap_or([x, y]);
-                    // How high a box is its words tell, once it is let go.
-                    let now = desk.sizing.map_or([x, y, wide, high], |now| [x, y, now, if chosen.boxed { high } else { (high as i64 * now as i64 / wide.max(1) as i64) as i32 }]);
-                    easel.handles(now);
+                    let [wide, high] = desk.sizing.unwrap_or([wide, high]);
+                    easel.handles([x, y, wide, high], chosen.sides);
                 }
             }
             // Where what is moved would be, on all the pages.

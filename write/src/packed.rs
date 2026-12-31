@@ -6,6 +6,7 @@ use crate::editing::Place;
 use crate::ends::ENDS;
 use crate::headings::{Rule, Short, FIGURES, GAPS};
 use crate::paper::Paper;
+use crate::pose::Pose;
 use crate::site::{Across, Down, Site, WRAPS};
 use crate::stops::{self, Stop, Stops, LEADS, SIDES};
 use crate::styles::{Font, Line, Says, Styles, FONTS, SIZES, SORTS};
@@ -15,7 +16,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 /// The edition of this form; a record of another one is not read.
-pub const FORM: u32 = 24;
+pub const FORM: u32 = 25;
 
 pub(crate) fn number(out: &mut Vec<u8>, mut n: u64) { while n > 127 { out.push(n as u8 | 128); n >>= 7; } out.push(n as u8); }
 pub(crate) fn text(out: &mut Vec<u8>, text: &str) { number(out, text.len() as u64); out.extend_from_slice(text.as_bytes()); }
@@ -53,6 +54,14 @@ fn sited(out: &mut Vec<u8>, site: Option<&Site>) {
     for n in far.into_iter().chain([low]) { number(out, signed(n)); }
 }
 
+// How a picture is shown: 0 as its file has it.
+fn posed(out: &mut Vec<u8>, pose: &Pose) {
+    out.push(u8::from(*pose != Pose::default()) + u8::from(pose.mirrored));
+    if *pose == Pose::default() { return; }
+    for side in pose.cut { number(out, (i64::from(side) + 32_768) as u64); }
+    for n in [pose.high, pose.turn] { number(out, n.into()); }
+}
+
 fn walled(out: &mut Vec<u8>, walls: &Walls) {
     for line in walls.lines { out.extend([line.thick, line.drawn as u8]); out.extend(line.ink); }
     match walls.ground { Ground::Own => out.push(0), Ground::Bare => out.push(1), Ground::Ink(ink) => { out.push(2); out.extend(ink); } }
@@ -73,7 +82,7 @@ pub fn pack(document: &Document, cursor: Place) -> Vec<u8> {
         match thing {
             Thing::Link { to, title } => { out.push(0); text(&mut out, to); text(&mut out, title); }
             // One that went into the file is known by its name there.
-            Thing::Image { from, words, title, width, site } => { out.extend([1, *width]); sited(&mut out, site.as_ref()); let from = document.source.album.get(from).map(|taken| &taken.name).filter(|name| !name.is_empty()).unwrap_or(from); for one in [from, words, title] { text(&mut out, one); } }
+            Thing::Image { from, words, title, width, site, pose } => { out.extend([1, *width]); sited(&mut out, site.as_ref()); posed(&mut out, pose); let from = document.source.album.get(from).map(|taken| &taken.name).filter(|name| !name.is_empty()).unwrap_or(from); for one in [from, words, title] { text(&mut out, one); } }
             Thing::Note(name) => { out.push(2); text(&mut out, name); }
             Thing::Box(one) => { out.push(17); text(&mut out, &one.name); sited(&mut out, Some(&one.site)); number(&mut out, u64::from(one.wide)); walled(&mut out, &one.walls); }
             Thing::Tag(tag) => { out.push(3); text(&mut out, tag); }
@@ -204,6 +213,13 @@ impl<'a> Reader<'a> {
         let low = far(self)?;
         Site { across, down: if how & 4 > 0 { Down::Sheet(low) } else { Down::Lower(low) }, wrap: WRAPS.get(usize::from(how >> 3))?.1 }.sound().map(Some)
     }
+    fn pose(&mut self) -> Option<Pose> {
+        let how = self.byte().filter(|how| *how < 3)?;
+        if how == 0 { return Some(Pose::default()); }
+        let mut cut = [0; 4];
+        for side in &mut cut { *side = i16::try_from(self.small::<u32>()? as i64 - 32_768).ok()?; }
+        Pose { cut, high: self.small()?, turn: self.small()?, mirrored: how == 2 }.sound().filter(|pose| *pose != Pose::default())
+    }
     pub fn text(&mut self) -> Option<String> {
         let len = self.count(1)?;
         let (text, rest) = self.bytes.split_at(len);
@@ -225,7 +241,7 @@ pub fn unpack(bytes: &[u8]) -> Option<(Document, Place)> {
     for _ in 0..count {
         things.push(match from.byte()? {
             0 => Thing::Link { to: from.text()?, title: from.text()? },
-            1 => { let (width, site) = (from.byte()?, from.site()?); Thing::Image { from: from.text()?, words: from.text()?, title: from.text()?, width, site } }
+            1 => { let (width, site, pose) = (from.byte()?, from.site()?, from.pose()?); Thing::Image { from: from.text()?, words: from.text()?, title: from.text()?, width, site, pose } }
             2 => Thing::Note(from.text()?),
             3 => Thing::Tag(from.text()?),
             4 => Thing::Style(from.text()?),

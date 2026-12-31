@@ -63,7 +63,7 @@ pub struct File { pub path: String, pub format: Format, pub read_only: bool, /**
 const TITLES: [&str; 8] = ["File", "Edit", "Insert", "Words", "Paragraph", "Table", "View", "Review"];
 const FILE: [&str; 8] = ["New  Ctrl+N", "Open  F3", "Save  F4", "Save as  Shift+F4", "A copy as a web page", "A copy as PDF", "Not saved last time", "Quit  F10"];
 const EDIT: [&str; 15] = ["Undo  Ctrl+U", "Redo  Ctrl+Y", "Cut  Ctrl+X", "Copy  Ctrl+C", "Paste  Ctrl+V", "Paste the words only", "Copy as Markdown", "Paste as Markdown", "Select all  Ctrl+A", "Find  F7", "Find next  Shift+F7", "Find before  Alt+F7", "Replace  Ctrl+F7", "Count words", "Check the spelling  Shift+F1"];
-const INSERT: [&str; 17] = ["Link  F8", "Picture  Shift+F8", "Table", "Footnote  Alt+N", "Line across the page", "New page  Ctrl+Enter", "Line end  Shift+Enter", "A tab  Ctrl+Tab", "Head of the pages", "Foot of the pages", "The page's number", "How many pages there are", "Heads and feet: which pages, where", "List of contents", "Caption with a number", "Reference to a heading or a caption", "Text box: a new one, or this one"];
+const INSERT: [&str; 18] = ["Link  F8", "Picture  Shift+F8", "Table", "Footnote  Alt+N", "Line across the page", "New page  Ctrl+Enter", "Line end  Shift+Enter", "A tab  Ctrl+Tab", "Head of the pages", "Foot of the pages", "The page's number", "How many pages there are", "Heads and feet: which pages, where", "List of contents", "Caption with a number", "Reference to a heading or a caption", "Text box: a new one, or this one", "Picture: cut it, turn it, its height"];
 const WORDS: [&str; 12] = ["Bold  Ctrl+B", "Italic  Ctrl+I", "Underlined  Alt+U", "Struck  Alt+S", "Code  Alt+C", "Raised", "Lowered", "Colours and letters", "All looks  F2", "Larger  Alt+.", "Smaller  Alt+,", "Plain again  Ctrl+Space"];
 const PARAGRAPH: [&str; 22] = ["Kind  F6", "List with bullets  Ctrl+L", "Numbered list  Alt+L", "List with boxes  Alt+B", "Tick the box  Alt+X", "Quote  Alt+Q", "Under the item before  Tab", "Out again  Shift+Tab", "As the page has it", "Left", "Middle", "Right", "From edge to edge", "Room, lines, indents  Shift+F6", "Farther in  Alt+I", "Less far in  Alt+O", "Tab stops", "Begins a page", "What the code is in", "Numbers of headings", "How each kind looks  Shift+F2", "Lines and ground"];
 const TABLE: [&str; 17] = ["New table", "Row above", "Row below", "Column before", "Column after", "Take rows out", "Take columns out", "Take the table out", "Join the cells selected", "Part the cell again", "A head or none", "Column: left", "Column: middle", "Column: right", "Column: as usual", "Widths, where it stands  Alt+T", "Lines and grounds"];
@@ -127,7 +127,7 @@ pub(crate) const COLOURS: [(&str, [u8; 3]); 9] = [("Black", [0, 0, 0]), ("Grey",
 const ALIGNS: [Align; 5] = [Align::Own, Align::Left, Align::Centre, Align::Right, Align::Both];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Asked { SaveAs, WebPage, Paper, /** The size of the sheet and its margins (258-APP-0354). */ Sheet, /** Which pages have heads and feet of their own, and where these stand (258-APP-0362). */ Ends, /** Which headings a list of contents has (258-APP-0366). */ Contents, /** A caption with a number (258-APP-0372). */ Caption, /** What a reference to this paragraph says (000-APP-0377). */ Reference(usize), Link, Image, Box, Table, Looks, /** How all of a kind look (258-APP-0355). */ Style(usize), /** The numbers of headings (000-APP-0376). */ Numbers, /** The room, lines and indents of single paragraphs (258-APP-0358). */ Stand, /** Where tabs lead to (258-APP-0361). */ Stops, /** The widths of a table's columns (258-APP-0359). */ Spread, /** The lines and grounds of its cells (000-APP-0378). */ Walls, /** Those of paragraphs (000-APP-0380). */ Around, Info, Find, Replace, /** What a comment says (258-APP-0346). */ Words(Saying), /** Who makes the changes that are recorded (258-APP-0348). */ Name }
+pub(crate) enum Asked { SaveAs, WebPage, Paper, /** The size of the sheet and its margins (258-APP-0354). */ Sheet, /** Which pages have heads and feet of their own, and where these stand (258-APP-0362). */ Ends, /** Which headings a list of contents has (258-APP-0366). */ Contents, /** A caption with a number (258-APP-0372). */ Caption, /** What a reference to this paragraph says (000-APP-0377). */ Reference(usize), Link, Image, /** How it is cut and turned (000-APP-0386). */ Pose, Box, Table, Looks, /** How all of a kind look (258-APP-0355). */ Style(usize), /** The numbers of headings (000-APP-0376). */ Numbers, /** The room, lines and indents of single paragraphs (258-APP-0358). */ Stand, /** Where tabs lead to (258-APP-0361). */ Stops, /** The widths of a table's columns (258-APP-0359). */ Spread, /** The lines and grounds of its cells (000-APP-0378). */ Walls, /** Those of paragraphs (000-APP-0380). */ Around, Info, Find, Replace, /** What a comment says (258-APP-0346). */ Words(Saying), /** Who makes the changes that are recorded (258-APP-0348). */ Name }
 pub(crate) enum Dialog { Help, Form(Asked, Form), /** A word that is in no dictionary (258-APP-0345). */ Spelling(Misspelt, Going), Kinds(ListState), /** The kinds, and how each looks (258-APP-0355). */ Styles(ListState), /** All that is said in a comment, and all comments (258-APP-0346). */ Talk(Talk), Comments(Vec<(Id, Place, String)>, ListState), /** The headings that hold what was typed. */ Heads(Vec<(u8, String, usize)>, ListState), /** What a reference can lead to (000-APP-0377). */ Targets(Vec<Target>, ListState), Choose(Chooser),
     /** What was not saved, and the button chosen; all there is of it (258-APP-0340). */ Kept(Offer, usize), NotSaved(Vec<Offer>, ListState), /** Another program changed this file since. */ Changed(String, usize),
     /** The document has changed: save it, not, or stay. */ Unsaved(usize), /** This path is there already. */ Over(String, usize), /** This paragraph is not in the file as it is here. */ Lost(String, bool, usize, usize), /** What the file has no place for. */ Left(String, bool, Left, usize), /** A few lines to be read. */ Told(&'static str, Vec<String>) }
@@ -319,7 +319,7 @@ impl Screen {
         if let Some(size) = look.size { all.push(format!("{} pt", points(size))); }
         if let Some((id, ..)) = self.editor.link() { if let Some(Thing::Link { to, .. }) = self.editor.document.get(id) { all.push(if log { String::from("link") } else { format!("link to {}", single(to)) }); } }
         if let Some(id) = self.editor.reference() { if let Some(Thing::Refer { by, .. }) = self.editor.document.get(id) { all.push(format!("reference {}", refers::WAYS[*by as usize].3)); } }
-        if let Some((_, id)) = self.editor.image() { if let Some(Thing::Image { from, width, site, .. }) = self.editor.document.get(id) { all.push(format!("picture {}{}{}", single(from), if *width > 0 { format!(" of {width}%") } else { String::new() }, site.map_or(String::new(), |site| site.told()))); } }
+        if let Some((_, id)) = self.editor.image() { if let Some(Thing::Image { from, width, site, pose, .. }) = self.editor.document.get(id) { all.push(format!("picture {}{}{}{}", single(from), if *width > 0 { format!(" of {width}%") } else { String::new() }, site.map_or(String::new(), |site| site.told()), pose.told())); } }
         if let Some(kept) = self.kept_here() { all.push(if log || kept.words.is_empty() { kept.what.clone() } else { format!("{}: {}", kept.what, single(&kept.words)) }); }
         if !log { all.extend(self.change_in_words()); all.extend(self.talk_here()); }
         all.join(", ")
@@ -526,6 +526,7 @@ impl Screen {
             (2, 14) => return self.ask(Asked::Caption),
             (2, 15) => { self.targets(); return Outcome::Redraw; }
             (2, 16) => return self.ask(Asked::Box),
+            (2, 17) => return self.ask(Asked::Pose),
             (2, item) => {
                 // The page that is seen, where pages are.
                 let page = self.page();
@@ -673,10 +674,11 @@ impl Screen {
                 Form::new("Link").note(String::from("Without an address the link goes and its words stay")).text("Where it leads:", &to).text("A title, shown when it is pointed at:", &title)
             }
             Asked::Image => {
-                let (from, words, title, width, site) = editor.image().and_then(|(_, id)| match editor.document.get(id) { Some(Thing::Image { from, words, title, width, site }) => Some((from.clone(), words.clone(), title.clone(), *width, *site)), _ => None }).unwrap_or_default();
+                let (from, words, title, width, site) = editor.image().and_then(|(_, id)| match editor.document.get(id) { Some(Thing::Image { from, words, title, width, site, .. }) => Some((from.clone(), words.clone(), title.clone(), *width, *site)), _ => None }).unwrap_or_default();
                 let form = Form::new("Picture").text("The file or address:", &from).text("What it shows, in words:", &words).text("A title:", &title).text("Its width in % of the text's; empty: its own", &if width > 0 { format!("{width}") } else { String::new() });
                 walling::standing(form, site, true)
             }
+            Asked::Pose => match editor.image().and_then(|(_, id)| editor.document.get(id)) { Some(Thing::Image { pose, .. }) => walling::posing(pose), _ => { self.say(false, "Put the cursor before a picture first"); return Outcome::Redraw; } },
             Asked::Box => {
                 // One that is new is at the right, beside the words.
                 let own = editor.box_here().and_then(|id| match editor.document.get(id) { Some(Thing::Box(own)) => Some(own.clone()), _ => None });
@@ -721,8 +723,13 @@ impl Screen {
                 let site = match walling::stood(&form, 4, true) { Ok(site) => site, Err(why) => wrong!(why) };
                 let most = if site.is_some() { WIDEST } else { 100 };
                 let width = match form.typed(3).trim().trim_end_matches('%') { "" => 0, typed => match typed.parse::<u8>() { Ok(width) if (1..=most).contains(&width) => width, _ => wrong!(if site.is_some() { "the width is 1 to 250, or nothing" } else { "the width is 1 to 100, or nothing" }) } };
-                let image = Thing::Image { from: String::from(from), words: String::from(form.typed(1).trim()), title: String::from(form.typed(2).trim()), width, site };
+                let pose = match self.editor.image().and_then(|(_, id)| self.editor.document.get(id)) { Some(Thing::Image { pose, .. }) => *pose, _ => Default::default() };
+                let image = Thing::Image { from: String::from(from), words: String::from(form.typed(1).trim()), title: String::from(form.typed(2).trim()), width, site, pose };
                 self.editor.set_image(image)
+            }
+            Asked::Pose => {
+                let new = match walling::posed(&form) { Ok(new) => new, Err(why) => wrong!(why) };
+                match self.editor.image().and_then(|(_, id)| self.editor.document.get(id)).cloned() { Some(Thing::Image { from, words, title, width, site, pose }) if pose != new => self.editor.set_image(Thing::Image { from, words, title, width, site, pose: new }), _ => Ok(()) }
             }
             Asked::Box => {
                 let own = self.editor.box_here().and_then(|id| match self.editor.document.get(id) { Some(Thing::Box(own)) => Some(own.clone()), _ => None });
@@ -878,7 +885,7 @@ impl Screen {
         (self.leaves, self.putting) = (Left::new(), Putting::default());
         self.saving = Some(Saving { path: path.clone(), shape, copy: true });
         let written = match shape {
-            As::Page => { let hypertext::Page { text, left } = hypertext::page(&self.editor.document, name_of(&path), &|from| led(self.put(from), parent(&self.file.path), parent(&path))); (self.written, self.leaves) = (text.into_bytes(), left); return self.offered(path, sure); }
+            As::Page => { let hypertext::Page { text, left } = hypertext::page(&self.editor.document, name_of(&path), &|from| led(self.put(from), parent(&self.file.path), parent(&path)), &|from| { let head = self.editor.document.source.picture(from, crate::pictures::HEAD).or_else(|| self.picture(from, crate::pictures::HEAD))?; pdf::pictures::Picture::of(&head).ok().map(|head| head.size()).or_else(|| crate::pictures::size(&head)) }); (self.written, self.leaves) = (text.into_bytes(), left); return self.offered(path, sure); }
             // The file itself is made while it is written.
             As::Paper => files::room(&self.editor.document).map(|()| None),
             As::Document(Format::Markdown) => files::room(&self.editor.document).map(|()| {

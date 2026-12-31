@@ -50,7 +50,11 @@ pub fn leads<'p>(set: &Setting, pages: impl Iterator<Item = &'p Vec<Begins>>) ->
 #[derive(Clone)]
 pub struct Pager { /** The part of the document that is set. */ part: usize, flow: Flow, /** What was made and is not on a page yet. */ held: VecDeque<Piece>, /** What is left of notes the page before had no room for. */ owed: VecDeque<Piece>, /** The notes that are at the foot of a page already, in their order. */ told: Vec<Id>, known: BTreeSet<Id>, number: usize, /** It began with the document. */ sure: bool }
 
-fn high(pieces: &[Piece]) -> i32 { pieces.iter().map(|piece| piece.high).sum() }
+fn high(pieces: &[Piece]) -> i32 {
+    // The room below a picture at the edge may be a piece that goes on over leaf.
+    let (high, low) = pieces.iter().fold((0, 0), |(high, low): (i32, i32), piece| (high + piece.high, low.max(high + piece.needs())));
+    high.max(low)
+}
 fn foot(notes: &[Piece]) -> i32 { if notes.is_empty() { 0 } else { high(notes) + APART } }
 
 impl Pager {
