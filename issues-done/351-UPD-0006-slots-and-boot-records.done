@@ -32,7 +32,7 @@ In QEMU on x86 and aarch64:
 
 ## Related
 
-[351](../issues/351-self-update.md), [351-KRN-0014](../issues-done/351-KRN-0014-trial-boot-and-confirmation.done), [351-ASR-0005](../issues/351-ASR-0005-power-loss-during-update.md).
+[351](../issues/351-self-update.md), [351-KRN-0014](../issues-done/351-KRN-0014-trial-boot-and-confirmation.done), [351-ASR-0005](351-ASR-0005-power-loss-during-update.done).
 
 ## Resolution
 
