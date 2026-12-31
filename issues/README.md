@@ -957,6 +957,7 @@ Requests that wait for a track to number them: [requests-BLT.md](requests-BLT.md
 | [000-KRN-0419](../issues-done/000-KRN-0419-the-gate-under-reservations-and-its-stop-at-a-confirmed-failure.done) | The gate under reservations, PCU without aarch64 builds, the quick checks first and a stop at a confirmed failure | `scripts/land.py`: lanes under renewed Effector reservations (`timeout_mode: reservation`), `GROUP_LIMIT` only a 10800 s hang guard, PCU x86 only, a failed group run again alone before the gate is red; first used in rounds 251 and 251b (r251 stopped red after 71 min; r251b green after three runs alone). |
 | [000-KRN-0479](000-KRN-0479-a-firmware-that-stops-before-the-loader.md) | An aarch64 machine whose firmware stopped before the loader is started once more, its CPUs' state kept, as `aarch64_smoke.py` does | `KRN` | P1 | — | I |
 
+| [000-KRN-0488](000-KRN-0488-a-start-that-takes-minutes.md) | A program that is read for more than a minute starts, or the reason is told | `KRN` | P3 | — | A / 000 |
 | [000-KRN-0481](000-KRN-0481-a-polling-client-does-not-starve-the-loaders-reading.md) | The loader reads the programs' request words on while a client asks for its list again and again | `KRN` | P2 | — | A / 000 |
 
 | [000-KRN-0482](000-KRN-0482-a-start-refused-for-its-device.md) | `svc start` says why when a service's device did not stop; the gate machines' QEMU with `usb-redir`; a check a loaded machine failed | `KRN` | P3 | — | A / 000 |

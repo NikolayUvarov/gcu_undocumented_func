@@ -1,6 +1,6 @@
 # 000-KRN-0481 — A client that asks the loader's list again and again holds off the reading of the request words
 
-**Type:** `loader` · **Owner:** `KRN` · **Priority:** P2 · **Status:** in progress (2026-12-31) · **Blocked by:** none · **Roadmap:** A / 000 · **Constitution:** MC-6.3, MC-12.2
+**Type:** `loader` · **Owner:** `KRN` · **Priority:** P2 · **Status:** in review (2026-12-31) · **Blocked by:** none · **Roadmap:** A / 000 · **Constitution:** MC-6.3, MC-12.2
 
 ## Problem
 
@@ -20,7 +20,10 @@ It is not the machine's speed: the same machine had read 157 by then. A program 
 ## Acceptance criteria
 
 - [x] On the host, in a model of the loader's loop (`tests/words_host.rs`): after one turn of 300 ms a client that asks every 100 ms gets every word, where the old pacing stopped after that turn; a client without a pause gets a turn a second; no turn begins between the twelve requests of a launch; without a client the disk rests as long as it works.
-- [ ] In QEMU: `check`'s row passes, on x86-64 and aarch64 (`bench`), and the suites that count what the loader does pass. x86-64's `bench` did (QEMU 8.2.2, TCG, 4 CPUs, this session's container, an image of 7f975cb427 with this loader, 2026-12-31). No run in QEMU made the slow turn itself.
+- [x] In QEMU: `check`'s row passes, on x86-64 and aarch64 (`bench`), and the suites that count what the loader does pass. No run in QEMU made the slow turn itself.
+  - x86-64: `bench` in this session's container (QEMU 8.2.2, TCG, 4 CPUs, an image of 7f975cb427 with this loader); "x86: keys, shell, tools" and "x86: services, storage, audio" on acc-1, 26615a7a48;
+  - aarch64: "aarch64: programs, shell and four CPUs" and "aarch64: tools" on acc-2, 26615a7a48.
+  - 26615a7a48 is a trial tree, `main` with the landing requests of 2026-12-31 merged. All of 2026-12-31.
 
 ## Related
 
