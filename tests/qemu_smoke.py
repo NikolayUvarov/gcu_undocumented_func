@@ -18662,7 +18662,8 @@ def update_suite(args):
             stall.join(60)
             assert stalled and stalled[0].endswith("answered nothing for 14 s"), stalled
             # One fetch, which waited: a try given at once was not sent to the drive, and the one past the silence went through.
-            assert log.count("[UPDATER] FETCH: VERSION 6 INTO SLOT") == 1 and "[UPDATER] FETCH: REFUSED" not in attempt, log[-4000:]
+            begun = log.rpartition("[UPDATER] FETCH: REFUSED: Digest")[2].count("[UPDATER] FETCH: VERSION 6 INTO SLOT")  # past the changed file's
+            assert begun == 1 and "[UPDATER] FETCH: REFUSED" not in attempt, (begun, log[-4000:])
             waited = re.findall(r"\[UPDATER\] [^\n]* REFUSED \(Io\) AFTER (\d+) MS: DONE AGAIN IN (\d+) MS, TRY (\d) OF 6", attempt)
             assert waited and int(waited[0][0]) >= 1000 and ("11000", "5") in {(ms, n) for _, ms, n in waited} and " REFUSED 6 TIMES" not in attempt, (waited, attempt[-4000:])
             print(f"PASS: update: {stalled[0]} while the slot was written: the fetch went on by itself (100005-UPD-0070; refused after, ms: {[int(w[0]) for w in waited]})", flush=True)
