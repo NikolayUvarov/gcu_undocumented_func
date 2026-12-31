@@ -164,7 +164,7 @@ fn a_new_box_is_written() {
     let text = "one[^box-1]{align=right lower=5mm width=60mm line-above=1pt,#000000 line-below=2pt,#c00000 height=10mm} and[^b]{align=left width=30mm} so[^box-1]\n\n[^box-1]: a[^n]\n\n    - b\n\n    ::: table\n    ::: row head\n    ::: cell\n    c\n    :::\n\n[^b]: d\n\n[^n]: note\n";
     let document = blocks::read(&format!("---\nwrite: 2\n---\n\n{text}")).unwrap();
     let written = made(&document);
-    assert_eq!((written.lost, written.left.iter().map(|(what, _)| what.as_str()).collect::<Vec<_>>()), (None, vec!["notes in boxes, whose signs now stand beside the boxes", "second signs of one box", "least heights of boxes, which grow and shrink with their words there", "lines of boxes that are not alike at all sides"]));
+    assert_eq!((written.lost, written.left.iter().map(|(what, _)| what.as_str()).collect::<Vec<_>>()), (None, vec!["notes in boxes, whose signs now stand beside the boxes", "second signs of one box", "lines of boxes that are not alike at all sides"]));
     let again = opened(&written.bytes).unwrap();
     assert_eq!(words(&again), ["one\u{FFFC}\u{FFFC} and\u{FFFC} so", "a", "b", "c", "", "d", "note"]);
     assert_eq!(boxes(&again), ["align=right lower=5mm width=60mm lines=2pt,#c00000", "align=left width=30mm"]);
@@ -189,4 +189,24 @@ fn what_boxes_cannot_have_there_is_told() {
     assert!(part(&written.bytes, "word/document.xml").contains("cx=\"2160000\" cy=\"1440000\""));
     let said: Vec<&str> = again.paragraphs.iter().flat_map(|p| p.rich.spans().filter(|(_, look)| look.said != 0).map(|(range, _)| &p.text()[range])).collect();
     assert_eq!((again.comments.len(), said), (1, vec!["\u{FFFC}"]));
+}
+
+/// Numbers of captions in boxes are counted where these stand; what older programs are to show says them again and does not count.
+#[test]
+fn captions_in_boxes_are_counted() {
+    let number = |is: &str| format!("<w:r><w:t xml:space=\"preserve\">Figure </w:t></w:r><w:fldSimple w:instr=\" SEQ Figure \\* ARABIC \"><w:r><w:t>{is}</w:t></w:r></w:fldSimple>");
+    let words = format!("<w:p>{}</w:p>", number("2"));
+    let drawn = Shape { words: &words, ..SHAPE }.drawn().replace("<w:r><w:t>aside, as it was</w:t></w:r>", &number("2"));
+    let file = holding(&format!("<w:p>{}</w:p><w:p><w:r><w:t>x</w:t></w:r>{drawn}{}</w:p><w:p>{}</w:p>", number("1"), number("3"), number("4")));
+    let mut document = opened(&file).unwrap();
+    let numbers = |document: &Document| document.paragraphs.iter().flat_map(|p| p.rich.spans().filter_map(|(_, look)| match document.get(look.object) { Some(Thing::Nth { is, .. }) => Some(*is), _ => None })).collect::<Vec<_>>();
+    // In the order of the paragraphs: those of the box stand behind the text.
+    assert_eq!(numbers(&document), [1, 3, 4, 2]);
+    assert_eq!(content(&document), (part(&file, "word/document.xml"), Left::new()));
+    document.paragraphs.remove(0);
+    refers::followed(&mut document);
+    assert_eq!(numbers(&document), [2, 3, 1]);
+    let (text, left) = content(&document);
+    let shows: Vec<&str> = text.split("SEQ Figure").skip(1).map(|rest| rest.split_once("<w:t>").unwrap().1.split('<').next().unwrap()).collect();
+    assert!(left.is_empty() && shows == ["1", "2", "3"], "{left:?} {shows:?} {text}");
 }

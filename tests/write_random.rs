@@ -417,6 +417,12 @@ pub fn unnamed(mut document: Document) -> Document {
     document
 }
 
+/// A document without what is told of its boxes beside its text.
+pub fn unboxed(mut document: Document) -> Document {
+    for thing in &mut document.things { if let Thing::Box(one) = thing { *one = crate::boxes::Boxed::named(core::mem::take(&mut one.name)); } }
+    document
+}
+
 /// References of dice to headings, captions and other paragraphs, each of which says something.
 pub fn referring(dice: &mut Dice, document: &mut Document) {
     crate::series::renumbered(document);

@@ -7,7 +7,7 @@ use super::pictures::Picture;
 use super::tree::Tree;
 use crate::doc::*;
 use crate::hypertext::{harmless, plain};
-use crate::pages::around::Rounds;
+use crate::pages::around::{joined, Reach, Rounds};
 use crate::pages::flow::{Piece, Sign, Signed, What};
 use crate::pages::paging::Page;
 use crate::pages::tabs::{signs, Tab};
@@ -55,7 +55,7 @@ struct Canvas { number: u32, high: i32, /** Boxes under the words: x, y, how wid
 impl Canvas {
     fn new(number: u32, high: i32) -> Self { Self { number, high, boxes: Vec::new(), lines: String::new(), rules: String::new(), leads: String::new(), ground: None, over: String::new(), front: String::new(), behind: String::new(), mark: None, texts: false, ink: None, font: None, elements: Vec::new(), notes: Vec::new(), shown: BTreeSet::new() } }
     /// A line of a table.
-    fn rule(&mut self, [x0, y0, x1, y1]: [i32; 4], line: Stroke) {
+    fn rule(&mut self, [x0, y0, x1, y1]: [i32; 4], line: Stroke, ends: Reach) {
         if line.thick == 0 { return; }
         let ([r, g, b], thick) = (line.ink, i32::from(line.thick) * POINT / 8);
         let (colour, wide) = if line == USUAL { (BAR, decimal(THIN, 2)) } else { (u32::from_be_bytes([0, r, g, b]), points(thick)) };
@@ -63,9 +63,10 @@ impl Canvas {
         let dash = match line.drawn { Drawn::Solid | Drawn::Double => String::from("[] 0 d 2 J"), Drawn::Dotted => format!("[{0} {0}] 0 d 0 J", points(thick)), Drawn::Dashed => format!("[{} {}] 0 d 0 J", points(thick * 3), points(thick * 2)) };
         self.rules.push_str(&format!("{}{wide} w {dash}\n", stroke(colour)));
         let high = self.high;
-        for aside in if line.drawn == Drawn::Double { &[-1, 1][..] } else { &[0][..] } {
-            let (x, y) = if y0 == y1 { (0, aside * thick) } else { (aside * thick, 0) };
-            self.rules.push_str(&format!("{} {} m {} {} l S\n", points(x0 + x), points(high - y0 - y), points(x1 + x), points(high - y1 - y)));
+        for (nth, aside) in if line.drawn == Drawn::Double { &[-1, 1][..] } else { &[0][..] }.iter().enumerate() {
+            let [first, last] = ends[nth];
+            let [x0, y0, x1, y1] = if y0 == y1 { [x0 - first, y0 + aside * thick, x1 + last, y1 + aside * thick] } else { [x0 + aside * thick, y0 - first, x1 + aside * thick, y1 + last] };
+            self.rules.push_str(&format!("{} {} m {} {} l S\n", points(x0), points(high - y0), points(x1), points(high - y1)));
         }
     }
     fn fill(&mut self, x: i32, y: i32, wide: i32, high: i32, colour: u32) {
@@ -127,7 +128,7 @@ impl Canvas {
 fn rounds<'p>(to: &mut Canvas, left: i32, top: i32, pieces: impl Iterator<Item = (i32, &'p Piece)>) {
     let all = Rounds::of(pieces);
     for ([x, y, wide, high], ground) in all.grounds { to.fill(left + x, top + y, wide, high, ground); }
-    for ([x0, y0, x1, y1], line) in all.lines { to.rule([left + x0, top + y0, left + x1, top + y1], line); }
+    for ([x0, y0, x1, y1], line, ends) in joined(all.lines) { to.rule([left + x0, top + y0, left + x1, top + y1], line, ends); }
 }
 
 pub struct Drawing<'a, 'f> { pub set: &'a Setting<'a>, pub fonts: Fonts, pub file: File<'f>, pub letters: Letters, /** The list of the fonts. */ pub list: u32, pub pictures: Pictures<'a>, placed: BTreeMap<&'a str, u32>, pub tree: Tree, /** The first ones of these paragraphs are looked for. */ pub wanted: BTreeSet<usize>, pub spots: BTreeMap<usize, Spot>, pub pages: Vec<u32>, /** What holds a hundred pages each. */ pub holders: Vec<u32>, /** Whether pages have numbers. */ pub numbered: bool }
@@ -196,7 +197,7 @@ impl<'a, 'f> Drawing<'a, 'f> {
                 to.ground = around;
             }
             What::Rows(band) => {
-              for ([x0, y0, x1, y1], line) in band.ruled() { to.rule([left + x0, y + y0, left + x1, y + y1], line); }
+              for ([x0, y0, x1, y1], line, ends) in joined(band.ruled().collect()) { to.rule([left + x0, y + y0, left + x1, y + y1], line, ends); }
               for cell in &band.cells {
                 let (down, high) = band.span(cell);
                 if let Some(behind) = cell.behind { to.fill(left + cell.x, y + down, cell.wide, high, behind); }

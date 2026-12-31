@@ -5,7 +5,7 @@ use super::spots::{Caret, Part, Under};
 use super::Scale;
 use crate::doc::*;
 use crate::editing::Place;
-use crate::pages::around::Rounds;
+use crate::pages::around::{joined, Reach, Rounds};
 use crate::pages::flow::{Piece, Sign, Signed, What};
 use crate::pages::paging::Page;
 use crate::pages::tabs::{signs, Tab};
@@ -113,7 +113,7 @@ impl Easel<'_, '_> {
     fn rounds<'p>(&mut self, left: i32, top: i32, pieces: impl Iterator<Item = (i32, &'p Piece)>, under: bool) {
         let all = Rounds::of(pieces);
         if under { for ([x, y, wide, high], ground) in all.grounds { self.fill(left + x, top + y, wide, high, self.paper.colour(ground, Some(ground))); } }
-        else { for ([x0, y0, x1, y1], line) in all.lines { self.rule([left + x0, top + y0, left + x1, top + y1], line); } }
+        else { for ([x0, y0, x1, y1], line, ends) in joined(all.lines) { self.rule([left + x0, top + y0, left + x1, top + y1], line, ends); } }
     }
 
     // What is behind the words, or the words.
@@ -151,10 +151,10 @@ impl Easel<'_, '_> {
             },
         }
         // Lines that are said one by one, over all that stands in the cells.
-        if let (What::Rows(band), false) = (&piece.what, under) { for ([x0, y0, x1, y1], line) in band.ruled() { self.rule([left + x0, y + y0, left + x1, y + y1], line); } }
+        if let (What::Rows(band), false) = (&piece.what, under) { for ([x0, y0, x1, y1], line, ends) in joined(band.ruled().collect()) { self.rule([left + x0, y + y0, left + x1, y + y1], line, ends); } }
     }
     // A line of a table; a little longer at both ends than between them, so that corners are whole.
-    fn rule(&mut self, [x0, y0, x1, y1]: [i32; 4], line: Stroke) {
+    fn rule(&mut self, [x0, y0, x1, y1]: [i32; 4], line: Stroke, ends: Reach) {
         let across = y0 == y1;
         let usual = line == USUAL || line.thick == 0;
         let colour = match line { USUAL => self.paper.colour(BAR, None), _ if line.thick == 0 => PALE[usize::from(self.paper.night)], _ => { let [r, g, b] = line.ink; self.paper.colour(u32::from_be_bytes([0, r, g, b]), None) } };
@@ -164,7 +164,10 @@ impl Easel<'_, '_> {
         let (before, after) = (thick / 2, thick - thick / 2);
         match line.drawn {
             Drawn::Solid => lay(from - before, to + after, at - before),
-            Drawn::Double => for own in [at - before - thick, at - before + thick] { lay(from - before - thick, to + after + thick, own); },
+            Drawn::Double => for (own, ends) in [at - before - thick, at - before + thick].into_iter().zip(ends) {
+                let [first, last] = ends.map(|end| self.scale.px(end.abs()).max(i32::from(end != 0)) * end.signum());
+                lay(from - before - first, to + after + last, own);
+            },
             Drawn::Dotted | Drawn::Dashed => {
                 let (long, gap) = if line.drawn == Drawn::Dotted { (thick, thick.max(2)) } else { ((3 * thick).max(4), (2 * thick).max(3)) };
                 let mut own = from;

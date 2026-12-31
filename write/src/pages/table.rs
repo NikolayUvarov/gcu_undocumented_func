@@ -183,7 +183,9 @@ impl Piece {
 
 /// What stands in a box, from its own left edge on: a cell by itself.
 pub fn boxed(set: &Setting, range: Range<usize>, walls: &Walls, wide: i32, fonts: &mut Fonts) -> Piece {
-    let [over, beside, under, before] = room(walls);
+    // Its lines stand on its edges, half of them within: no words are under them.
+    let own = room(walls);
+    let [over, beside, under, before] = core::array::from_fn(|side| own[side].max(super::around::thick(&walls.lines[side]) / 2));
     // Of a narrow one no more than five of six parts is room.
     let most = wide / 6 * 5;
     let (before, beside) = if before + beside > most { (most * (before / 64) / ((before + beside) / 64).max(1), most * (beside / 64) / ((before + beside) / 64).max(1)) } else { (before, beside) };

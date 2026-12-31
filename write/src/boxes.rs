@@ -23,6 +23,8 @@ impl Boxed {
     pub fn sound(mut self) -> Boxed {
         self.wide = self.wide.clamp(*WIDE.start(), *WIDE.end());
         self.walls = self.walls.sound();
+        // Two millimetres are lower than any words.
+        if matches!(self.walls.high, crate::walls::High::Least(..=20)) { self.walls.high = crate::walls::High::Own; }
         if self.walls.ground == Ground::Own { self.walls.ground = Ground::Bare; }
         self
     }

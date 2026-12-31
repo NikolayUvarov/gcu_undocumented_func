@@ -638,8 +638,8 @@ fn a_large_one() {
 
 /// A document without what is told beside its text: how large pictures are, and where they and boxes stand.
 fn undrawn(mut document: Document) -> Document {
-    for thing in &mut document.things { match thing { Thing::Image { width, site, .. } => (*width, *site) = (0, None), Thing::Box(one) => *one = Boxed::named(std::mem::take(&mut one.name)), _ => {} } }
-    document
+    for thing in &mut document.things { if let Thing::Image { width, site, .. } = thing { (*width, *site) = (0, None); } }
+    unboxed(document)
 }
 
 /// How the boxes of a document stand and look that was written, and how they do now: a height that is the least one is not said there.

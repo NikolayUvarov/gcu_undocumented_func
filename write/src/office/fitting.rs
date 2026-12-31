@@ -155,10 +155,10 @@ pub fn fitted_beside(document: &Document, to: Format, taken: &BTreeSet<String>, 
         let mut boxes = core::mem::take(&mut apart.boxes);
         for paragraph in boxes.iter_mut().flat_map(|(_, of)| of) { referred(&mut other, paragraph, &mut apart, &mut told, &kept); }
         apart.boxes = boxes;
-        for (id, _) in &apart.boxes {
+        for (id, words) in &apart.boxes {
             let Some(own) = told.looks.get_mut(id) else { continue };
-            // A box there is as high as its words or exactly so high.
-            if matches!(own.walls.high, High::Least(_)) { leave(&mut told.left, "least heights of boxes, which grow and shrink with their words there"); }
+            // A box there is as high as its words or exactly so high; words may be higher than what is said, too.
+            if matches!(own.walls.high, High::Least(least) if least > crate::boxes::high(&other, words, own)) { leave(&mut told.left, "least heights of boxes, which grow and shrink with their words there"); }
             if own.walls.lines.iter().all(|line| *line == own.walls.lines[0]) { continue; }
             own.walls.lines = [own.walls.lines.into_iter().reduce(Stroke::heavier).unwrap_or(NONE); 4];
             leave(&mut told.left, "lines of boxes that are not alike at all sides");

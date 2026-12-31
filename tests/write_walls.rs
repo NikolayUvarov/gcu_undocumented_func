@@ -2,7 +2,7 @@
 //! the changes of a table make of it, what the pages show, and what a web page keeps.
 use super::*;
 use super::restyled::paged;
-use crate::pages::around::Rounds;
+use crate::pages::around::{joined, Rounds};
 use crate::pages::flow::What;
 use crate::pages::table::Band;
 use crate::pages::{long, POINT};
@@ -369,6 +369,23 @@ fn frames_go_over_pages_and_stand_in_cells() {
     let plain = bands(&open(&own("::: table\n::: row\n::: cell\na\n::: cell\nb\n:::\n")).editor.document)[0][0].high();
     assert_eq!(all.lines.len(), 4);
     assert!(near(band.high() - plain, 2 * (long(4) + POINT)), "{} {plain}", band.high());
+}
+
+/// Where two double lines meet, the outer ones of both do, and the inner ones; a line that another one only touches goes on.
+#[test]
+fn double_lines_meet_at_their_corners() {
+    let double = Stroke { thick: 8, drawn: Drawn::Double, ink: [0; 3] };
+    let single = Stroke { drawn: Drawn::Solid, ..double };
+    let frame = |right: Stroke| vec![([0, 0, 1000, 0], double), ([0, 500, 1000, 500], double), ([0, 0, 0, 500], double), ([1000, 0, 1000, 500], right)];
+    let ends = |lines: Vec<([i32; 4], Stroke)>| joined(lines).map(|(_, _, ends)| ends.map(|ends| ends.map(|end| end / POINT))).collect::<Vec<_>>();
+    // The upper one of the line above is the longer one, the lower one of that below; so are the left and the right one of the others.
+    assert_eq!(ends(frame(double)), [[[1, 1], [-1, -1]], [[-1, -1], [1, 1]], [[1, 1], [-1, -1]], [[-1, -1], [1, 1]]]);
+    assert_eq!(ends(frame(single)), [[[1, 0], [-1, 0]], [[-1, 0], [1, 0]], [[1, 1], [-1, -1]], [[0, 0], [0, 0]]]);
+    // One between two parts of a table ends at the nearer one of each line it meets, and these go on.
+    let mut parted = frame(double);
+    parted.push(([500, 0, 500, 500], Stroke { thick: 16, ..double }));
+    let all = ends(parted);
+    assert_eq!((all[0], all[4]), ([[1, 1], [-1, -1]], [[-1, -1], [-1, -1]]));
 }
 
 #[test]
