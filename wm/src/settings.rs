@@ -408,7 +408,7 @@ pub type Lister = fn(&str) -> Result<Vec<(String, bool)>, String>;
 pub fn no_files(_: &str) -> Result<Vec<(String, bool)>, String> { Err(String::from("no files")) }
 
 /// The pictures `wm` reads (000-APP-0050).
-pub const PICTURES: [&str; 5] = ["bmp", "png", "gif", "jpg", "jpeg"];
+pub const PICTURES: [&str; 6] = ["bmp", "png", "gif", "webp", "jpg", "jpeg"];
 
 /// Browsing for the picture (000-APP-0072): a directory (`""` the boot disk's root, `ram:`, `data/x`), its directories
 /// and pictures, the one chosen, and why it could not be read.
@@ -1012,7 +1012,7 @@ impl Settings {
             _ => String::new(),
         };
         match row {
-            FILE if file.is_empty() => String::from("Type the image's file here (BMP, PNG, GIF or JPEG), then Enter; F3 or Enter: browse"),
+            FILE if file.is_empty() => String::from("Type the image's file here (BMP, PNG, GIF, WebP or JPEG), then Enter; F3 or Enter: browse"),
             FILE => format!("{} is the picture already: choose another, or Esc", file),
             3..=6 | 9 | 15 | FRAMES_ROW => format!("{} is at its {} already: {}", ROWS[row], if step < 0 { "lowest" } else { "highest" }, value),
             _ => format!("{} stays as it is", ROWS[row]),
@@ -1144,7 +1144,7 @@ impl Settings {
     /// The background page's lines as shown: each row's name and value.
     pub fn rows(&self, config: &Config) -> Vec<(&'static str, String)> {
         let check = |on: bool| String::from(if on { "[x]" } else { "[ ]" });
-        let picture = match config.picture { Picture::None => "none (the ░ desktop)", Picture::Abstract => "abstract (a moving pattern)", Picture::Image(_) => "image (BMP, PNG, GIF or JPEG)",
+        let picture = match config.picture { Picture::None => "none (the ░ desktop)", Picture::Abstract => "abstract (a moving pattern)", Picture::Image(_) => "image (BMP, PNG, GIF, WebP or JPEG)",
                                              Picture::Combined(_) => "combined (the image, lit by the pattern)", Picture::Aquarium => "aquarium (fish on a reef, in letters)" };
         let pattern = PATTERNS.iter().find(|p| p.1 == config.pattern).map_or("waves", |p| p.0);
         let place = match config.place { Place::TopLeft => "top left", Place::TopRight => "top right", Place::Center => "centre", Place::BottomLeft => "bottom left", Place::BottomRight => "bottom right" };
@@ -1234,7 +1234,7 @@ impl Settings {
         if let (PICTURE, Some(b)) = (self.page, &self.browser) {
             // The picture's file (000-APP-0072): the directory, its directories and pictures, the one chosen.
             let shown = if b.dir.is_empty() { String::from("/") } else { b.dir.clone() };
-            grid.text_max(x, top, &format!("Choose the picture (BMP, PNG, GIF, JPEG): {}", shown), w, theme.dialog);
+            grid.text_max(x, top, &format!("Choose the picture (BMP, PNG, GIF, WebP, JPEG): {}", shown), w, theme.dialog);
             let room = page.h.saturating_sub(3);
             let first = b.selected.saturating_sub(room.saturating_sub(1));
             for (i, (name, dir)) in b.entries.iter().enumerate().skip(first).take(room) {

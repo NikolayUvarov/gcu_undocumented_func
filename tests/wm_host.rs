@@ -28,6 +28,14 @@ mod bmp;
 #[allow(dead_code)]
 #[path = "../libmind/src/gif.rs"]
 mod gif;
+#[path = "../libmind/src/webp.rs"]
+mod webp;
+#[path = "../libmind/src/vp8.rs"]
+mod vp8;
+#[path = "../libmind/src/vp8_tables.rs"]
+mod vp8_tables;
+#[path = "../libmind/src/vp8l.rs"]
+mod vp8l;
 #[path = "../libmind/src/inflate.rs"]
 mod inflate;
 #[path = "../libmind/src/png.rs"]
@@ -1510,7 +1518,8 @@ fn an_image_covers_the_desktop() {
     cover(&stripes, &mut small, 2, 1).unwrap();
     assert_eq!(small, [0x305070, 0x305070]);
     // Not a picture it reads, or one cut short: refused, and why.
-    assert_eq!(cover(b"RIFF", &mut frame, 4, 4), Err("not a BMP, PNG, GIF or JPEG"));
+    assert_eq!(cover(b"%PDF", &mut frame, 4, 4), Err("not a BMP, PNG, GIF, WebP or JPEG"));
+    assert_eq!(cover(b"RIFF", &mut frame, 4, 4), Err("a picture cut short"));
     assert_eq!(cover(b"GIF89a", &mut frame, 4, 4), Err("a picture cut short"));
     let short = image(false);
     assert!(cover(&short[..short.len() - 4], &mut frame, 4, 4).is_err());
@@ -1538,6 +1547,9 @@ fn png_and_jpeg_pictures_cover_the_desktop() {
     let mut frame = vec![0u32; 160 * 96];
     assert_eq!(cover(&picture("noise.gif"), &mut frame, 160, 96), Ok(()));
     assert_eq!(frame.iter().flat_map(|dot| [(dot >> 16) as u8, (dot >> 8) as u8, *dot as u8]).collect::<Vec<_>>(), picture("noise.gif.rgb"));
+    // And a WebP (000-APP-0391), as libwebp does.
+    assert_eq!(cover(&picture("rough.webp"), &mut frame, 160, 96), Ok(()));
+    assert_eq!(frame.iter().flat_map(|dot| (dot | 0xFF00_0000).to_be_bytes()).collect::<Vec<_>>(), picture("rough.webp.argb"));
     // A larger picture shrunk: 160 × 96 into 40 × 24, each frame pixel the average of 4 × 4 (the JPEG's: as libjpeg
     // decodes it, tests/data/images/big444.jpg.rgb).
     let (mut png_frame, mut jpeg_frame) = (vec![0u32; 40 * 24], vec![0u32; 40 * 24]);
@@ -2730,7 +2742,7 @@ fn the_picture_is_chosen_by_browsing() {
     let mut grid = Grid::new(&mut cells, 160, 50);
     s.draw(&mut grid, &DARK, &config);
     let text: String = (0..50).map(|y| (0..160).map(|x| grid.get(x, y).ch).collect::<String>()).collect();
-    assert!(text.contains("Choose the picture (BMP, PNG, GIF, JPEG): ram:") && text.contains("ram: cannot be read: NotFound"), "{}", text);
+    assert!(text.contains("Choose the picture (BMP, PNG, GIF, WebP, JPEG): ram:") && text.contains("ram: cannot be read: NotFound"), "{}", text);
     // Back to data/ and a picture taken: it is the background, the row names it, the list closes.
     s.key(key(KEY_BACKSPACE), &config);
     s.key(key(KEY_HOME), &config);

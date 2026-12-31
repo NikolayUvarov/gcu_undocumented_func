@@ -49,7 +49,7 @@ makes such files and does not open them: `read` does. A PDF file is always a cop
 | letters only the screen's font has | a font of drawn shapes (Type 3), with their texts too |
 | words | lines of glyphs with their places. The hyphen that breaks a word at a line's end is a soft one (U+00AD) in the text, so that a program can join the word again |
 | tabs | a space in the text, so that the words on both sides stay apart when they are copied. The dots and lines that lead over it are drawn, and are no part of the text |
-| pictures | a JPEG as its file is, with the turn its camera wrote down; a PNG as it is packed, or packed anew if it has alpha or its rows come in passes (interlaced); a GIF, its first picture, and a BMP packed anew |
+| pictures | a JPEG as its file is, with the turn its camera wrote down; a PNG as it is packed, or packed anew if it has alpha or its rows come in passes (interlaced); a GIF, its first picture, a WebP without loss and a BMP packed anew; another WebP as a JPEG of quality 95, since a PDF has no kind for it, and what is clear in it as a mask (000-APP-0391) |
 | links | an address on the network, or a place in the document. One that would run a program (`javascript:` and the like) stays words |
 | the list of headings | each under the one before it of a higher level, with its place |
 | the number of a heading | words of the heading, on the page, in the tree and in the list of headings (000-APP-0376) |
@@ -70,7 +70,7 @@ the tree of what the parts are.
 
 - What an `.odt` or `.docx` file has and `write` does not edit: frames that are no text boxes here, charts, formulas.
 - Blocks and tags of HTML that have no look here.
-- Pictures that are not found or are of another kind, such as an SVG or a WebP. Their words stand in their place.
+- Pictures that are not found or are of another kind, such as an SVG. Their words stand in their place.
 - Letters that no font here has: they are a box.
 - **The order of Hebrew and Arabic words.** Such letters are set from left to right, which is wrong, and Arabic ones are not joined.
 
@@ -78,7 +78,7 @@ Comments are not in it either. That is said when the file is made, without a que
 (258-APP-0347) the file has what it is once all of them are accepted.
 
 **Pictures beside the document are read by `write` itself,** not by its worker (MC-11.11): of a JPEG the head, of a PNG its parts, and one
-with alpha or in passes, a GIF or a BMP is unpacked. The code is Rust with its bounds checked, and a damaged picture is white where it breaks off.
+with alpha or in passes, a GIF, a WebP or a BMP is unpacked. The code is Rust with its bounds checked, and a damaged picture is white where it breaks off.
 
 **What is not claimed.** The file follows ISO 32000-1 as far as the checks below say. It is not a PDF/A or PDF/UA file and does not
 say that it is one. It is not signed and has no password.

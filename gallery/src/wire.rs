@@ -1,8 +1,8 @@
 //! What a worker is asked of a picture or a video, and how it answers (267-APP-0336). An answer is trusted no more than the
 //! file it was made of: what it says is checked before anything is shown of it. No system calls: tests/gallery_host.rs.
 use crate::exif::{self, Exif, Turn};
-use crate::gif::{self, Stage};
 use crate::movie::Movie;
+use crate::moving::{self, Stage};
 use crate::picture::{draw, room, shrink, shrunk, Drawn};
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -13,7 +13,7 @@ pub enum Ask {
     /// The picture in the bytes, shrunk to fit in so many dots across and down: as it is stored or, `upright`, as it is
     /// seen when it lies as its camera says.
     Picture { most: (usize, usize), upright: bool },
-    /// The picture `at` of the moving GIF in the bytes, 0 the first, with those before it that are seen under it, shrunk so.
+    /// The picture `at` of the moving GIF or WebP in the bytes, 0 the first, with those before it that are seen under it, shrunk so.
     Moving { most: (usize, usize), at: usize },
     /// Where the frames and the sound of a video are, whose file is so long.
     Index { length: usize },
@@ -41,9 +41,10 @@ const PICTURE: u32 = 0x5049_4354;
 const INDEX: u32 = 0x494E_4458;
 const REFUSED: u32 = 0x5245_4655;
 /// What a picture is.
-const KINDS: [&str; 5] = ["JPEG", "PROGRESSIVE JPEG", "PNG", "GIF", "BMP"];
-const GIF: u32 = 3;
-/// The most pictures of a moving GIF that are counted, the most dots of one, and what is said of a larger one.
+const KINDS: [&str; 6] = ["JPEG", "PROGRESSIVE JPEG", "PNG", "BMP", "GIF", "WEBP"];
+/// Those from here on may move.
+const GIF: usize = 4;
+/// The most pictures of a moving one that are counted, the most dots of one, and what is said of a larger one.
 const MOST: usize = 0xFF_FFFF;
 const STAGE: usize = 1 << 23;
 /// The largest side of one, and the most bytes and characters of a text in the head.
@@ -51,7 +52,7 @@ const LIMIT: usize = 16_384;
 const TEXT: usize = 160;
 /// Where in the head a picture's camera is told, and why there is none.
 const CAMERA: usize = 64;
-/// Which of its words tell of a moving GIF: how many pictures it has, how often they are shown again (0 for ever, `ONCE` not
+/// Which of its words tell of a moving picture: how many pictures it has, how often they are shown again (0 for ever, `ONCE` not
 /// at all), and how long this one is shown, in milliseconds.
 const MOVES: usize = 56;
 const ONCE: u32 = u32::MAX;
@@ -60,15 +61,15 @@ const WHY: usize = 8;
 pub const BROKEN: &str = "its reader broke off: it is damaged";
 
 /// What a worker answers.
-pub enum Answer<'a> { Picture { data: &'a [u8], most: (usize, usize), under: u32, exif: Exif }, Moving { stage: &'a Stage, most: (usize, usize), of: (usize, Option<u16>), pause: u32 }, Index(Vec<u8>), Refused(&'static str) }
+pub enum Answer<'a> { Picture { data: &'a [u8], most: (usize, usize), under: u32, exif: Exif }, Moving { kind: usize, stage: &'a Stage, most: (usize, usize), of: (usize, Option<u16>), pause: u32 }, Index(Vec<u8>), Refused(&'static str) }
 
-/// Answers a question about `data`; what is clear in a picture is `under`, `stage` is that of the moving GIF asked for before,
+/// Answers a question about `data`; what is clear in a picture is `under`, `stage` is that of the moving picture asked for before,
 /// and `open` opens a video's file of so many bytes.
 pub fn answer<'a>(ask: Ask, data: &'a [u8], under: u32, stage: &'a mut Option<Stage>, open: impl FnOnce(usize) -> Result<Movie, &'static str>) -> Answer<'a> {
     match ask {
         Ask::Moving { most, at } => {
             let shown = match stage.take().map_or_else(|| Stage::new(data, under, STAGE), Ok) { Ok(new) => stage.insert(new).show(data, at), Err(why) => Err(why) };
-            match (shown, stage) { (Ok(pause), Some(stage)) => Answer::Moving { stage, most, of: gif::count(data), pause }, (shown, _) => Answer::Refused(shown.err().unwrap_or(BROKEN)) }
+            match (shown, stage) { (Ok(pause), Some(stage)) => Answer::Moving { kind: GIF + usize::from(data.starts_with(b"RIFF")), stage, most, of: moving::count(data), pause }, (shown, _) => Answer::Refused(shown.err().unwrap_or(BROKEN)) }
         }
         Ask::Picture { most, upright } => { let exif = exif::read(data); Answer::Picture { data, most: if upright { exif.turn.size(most) } else { most }, under, exif } }
         Ask::Index { length } => open(length).map_or_else(Answer::Refused, |movie| Answer::Index(movie.packed())),
@@ -97,8 +98,8 @@ impl Answer<'_> {
         match self {
             Answer::Refused(why) => refuse(head, why),
             Answer::Index(index) => { set(head, 0, INDEX); rest.copy_from_slice(index); }
-            Answer::Moving { stage, most, of, pause } => match shrink(&stage.dots, (stage.width, stage.height), *most, unsafe { rest.align_to_mut::<u32>() }.1) {
-                Ok((width, height)) => { words(head, 0, &[PICTURE, GIF, 0, stage.width as u32, stage.height as u32, width as u32, height as u32]); moves(head, *of, *pause); }
+            Answer::Moving { kind, stage, most, of, pause } => match shrink(&stage.dots, (stage.width, stage.height), *most, unsafe { rest.align_to_mut::<u32>() }.1) {
+                Ok((width, height)) => { words(head, 0, &[PICTURE, *kind as u32, 0, stage.width as u32, stage.height as u32, width as u32, height as u32]); moves(head, *of, *pause); }
                 Err(why) => refuse(head, why),
             },
             Answer::Picture { data, most, under, exif } => {
@@ -110,7 +111,7 @@ impl Answer<'_> {
                         words(head, 0, &[PICTURE, kind as u32, coarse as u32, stored.0 as u32, stored.1 as u32, width as u32, height as u32, exif.turn.quarters as u32 | (exif.turn.mirrored as u32) << 2, exif.camera.len() as u32]);
                         if let Some(((year, month, day), (hour, minute, second))) = exif.taken { words(head, 9, &[year, month, day, hour, minute, second]); }
                         head[CAMERA..CAMERA + exif.camera.len()].copy_from_slice(exif.camera.as_bytes());
-                        if kind as u32 == GIF && stored.0 * stored.1 <= STAGE { moves(head, gif::count(data), gif::Gif::open(data, LIMIT).map_or(0, |first| first.pause())); }
+                        if kind >= GIF && stored.0 * stored.1 <= STAGE { moves(head, moving::count(data), moving::pause(data)); }
                     }
                     Err(why) => refuse(head, why),
                 }
@@ -123,7 +124,7 @@ impl Answer<'_> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Seen {
     pub kind: &'static str, pub stored: (usize, usize), pub coarse: bool, pub width: usize, pub height: usize, pub exif: Exif,
-    /** Of a GIF that can be shown moving: how many pictures it has, how often they are shown again, and how long this one is. */ pub of: usize, pub repeats: Option<u16>, pub pause: u32,
+    /** Of one that can be shown moving: how many pictures it has, how often they are shown again, and how long this one is. */ pub of: usize, pub repeats: Option<u16>, pub pause: u32,
 }
 
 // The text of the head there, if it is one that can be shown.
@@ -152,7 +153,7 @@ fn seen(bytes: &[u8]) -> Option<Seen> {
     let fits = |side: usize, of: usize| side > 0 && side <= of && of <= LIMIT;
     if !fits(width, stored.0) || !fits(height, stored.1) || bytes.len() < HEAD + width * height * 4 { return None; }
     // Longer than a file can say is not believed.
-    let (of, repeats, pause) = (at(MOVES) as usize & MOST, u16::try_from(at(MOVES + 1)).ok(), at(MOVES + 2).min(655_350));
+    let (of, repeats, pause) = (at(MOVES) as usize & MOST, u16::try_from(at(MOVES + 1)).ok(), at(MOVES + 2).min(0xFF_FFFF));
     Some(Seen { of, repeats, pause, kind: KINDS.get(at(1) as usize)?, stored, coarse: at(2) != 0, width, height, exif: Exif { turn, taken, camera: String::from(text(bytes, CAMERA, at(8) as usize)?) } })
 }
 

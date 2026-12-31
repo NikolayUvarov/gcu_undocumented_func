@@ -1,6 +1,6 @@
 #![no_std]
 #![no_main]
-// gallery: the user's pictures (267-APP-0281), JPEG, PNG, GIF and BMP, and videos (267-APP-0283), Motion JPEG in AVI: a grid of
+// gallery: the user's pictures (267-APP-0281), JPEG, PNG, GIF, WebP and BMP, and videos (267-APP-0283), Motion JPEG in AVI: a grid of
 // thumbnails, the newest first under the day they were written on, and each one alone, fitted or at a size of its own,
 // turned, renamed, put into a trash; a video plays with its sound. It draws pixels, on a screen of its own or in a wm
 // window.
@@ -38,7 +38,7 @@ use canvas::{foot, Canvas, BAR, BRIGHT, DIM, GROUND, LINE, TEXT, TEXT_LINE};
 use mind::abi::{BootInfo, POINTER_LEFT, POINTER_RIGHT};
 use mind::input::{Input, Pointer};
 use mind::keys::{Code, Key};
-use mind::{exif, gif, movie, picture};
+use mind::{exif, movie, moving, picture};
 use mind::tui::widgets::{input_dialog, Buttons as Foot, Edit, InputLine};
 use mind::tui::DARK;
 use film::{clock, Film};
@@ -98,7 +98,7 @@ fn now_ms() -> u64 { mind::time::monotonic_ns() / 1_000_000 }
 mind::entry!(main);
 fn main(boot: &'static BootInfo) {
     reading::serve();
-    mind::about!("gallery — the pictures and videos there are: JPEG, PNG, GIF, BMP, and Motion JPEG in AVI.\nUsage: gallery [DIRECTORY|FILE]\nIt shows those of a directory and of the directories in it, the newest first under the day they were written on or, after O, by directory; alone, those in data/photos and data/videos, where camera writes, and in data/media, where screenshot and record do. The arrows choose one, Enter or a press shows it. A picture is fitted into the window; + and - or the wheel make it larger and smaller, 1 shows it at its full size, 0 fitted; the arrows or a drag move what is seen of it, and of a fitted one go to the next and the one before, as PgDn, PgUp and a swipe do; R turns it, S shows all one after another, Tab or a press in the middle hides the buttons, G or Esc goes back to all. The pictures of a moving GIF follow one another: P makes it stand or go on, . and , go to the next one of them and the one before.\nA video plays with its sound: Space or a press in the middle pauses it, the arrows go 5 s on and back, . and , a frame, a press on the line under it goes to that place.\nN renames a file. D puts it into the trash, a directory beside it, for 30 days; T shows the trash, where U puts it back and D pressed twice removes it for good. The program may write in the directory shown and nowhere else. Its thumbnails are kept in its own directory, and made again when a file changes.");
+    mind::about!("gallery — the pictures and videos there are: JPEG, PNG, GIF, WebP, BMP, and Motion JPEG in AVI.\nUsage: gallery [DIRECTORY|FILE]\nIt shows those of a directory and of the directories in it, the newest first under the day they were written on or, after O, by directory; alone, those in data/photos and data/videos, where camera writes, and in data/media, where screenshot and record do. The arrows choose one, Enter or a press shows it. A picture is fitted into the window; + and - or the wheel make it larger and smaller, 1 shows it at its full size, 0 fitted; the arrows or a drag move what is seen of it, and of a fitted one go to the next and the one before, as PgDn, PgUp and a swipe do; R turns it, S shows all one after another, Tab or a press in the middle hides the buttons, G or Esc goes back to all. The pictures of a moving GIF or WebP follow one another: P makes it stand or go on, . and , go to the next one of them and the one before.\nA video plays with its sound: Space or a press in the middle pauses it, the arrows go 5 s on and back, . and , a frame, a press on the line under it goes to that place.\nN renames a file. D puts it into the trash, a directory beside it, for 30 days; T shows the trash, where U puts it back and D pressed twice removes it for good. The program may write in the directory shown and nowhere else. Its thumbnails are kept in its own directory, and made again when a file changes.");
     let typed = mind::process::args_str().trim();
     // A name with a slash at its end is a directory's, whatever is there.
     let path = if typed.len() > 1 { typed.trim_end_matches('/') } else { typed };
@@ -136,7 +136,7 @@ impl Gallery {
     fn alone(&self) -> Buttons<Act> { match (self.in_trash, self.is_film()) { (false, false) if self.moves() => MOVING, (false, false) => VIEW, (true, false) => THROWN, (false, true) => FILM, (true, true) => THROWN_FILM } }
     /// The chosen one is a video.
     fn is_film(&self) -> bool { self.files().get(self.chosen).is_some_and(|file| names::is_video(&file.path)) }
-    /// The one shown alone is a GIF that moves.
+    /// The one shown alone is a picture that moves.
     fn moves(&self) -> bool { self.view.as_ref().is_some_and(|view| view.moving.is_some()) }
     fn film(&mut self) -> Option<&mut Film> { self.view.as_mut()?.film.as_mut() }
     /// What the grid has of the frame: from under the line at the top to the line said and the buttons.
@@ -225,7 +225,7 @@ impl Gallery {
         self.slide = Some(now_ms() + if film { 0 } else { SLIDE_MS });
     }
 
-    // The video or the GIF goes on: its next picture, when it is due, and the line that says where it is. Returns when it goes
+    // The video or the moving picture goes on: its next picture, when it is due, and the line that says where it is. Returns when it goes
     // on next.
     fn on(&mut self) -> Option<u64> {
         let (area, asked) = (self.area(), self.asked.is_some());

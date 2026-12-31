@@ -451,7 +451,7 @@ fn navigation_open_run_and_view() {
     fm.panels[0].arrange(Some("IMG 1.JPG"));
     fm.key(code(KEY_ENTER), &mut disk);
     assert_eq!((fm.viewing(), disk.runs.last().map(String::as_str), disk.args.last().map(String::as_str)), (false, Some("gallery"), Some("IMG 1.JPG")));
-    for (name, is) in [("a.jpeg", true), ("a.png", true), ("a.BMP", true), ("a.avi", true), ("a.gif", true), ("a.webp", false), (".png", false)] { assert_eq!(panel::Entry { name: String::from(name), ..Default::default() }.is_picture(), is, "{}", name); }
+    for (name, is) in [("a.jpeg", true), ("a.png", true), ("a.BMP", true), ("a.avi", true), ("a.gif", true), ("a.webp", true), (".png", false)] { assert_eq!(panel::Entry { name: String::from(name), ..Default::default() }.is_picture(), is, "{}", name); }
     // A table is calc's (259-APP-0291).
     disk.add_file("Costs.ODS", b"");
     fm.key(ctrl('r'), &mut disk);

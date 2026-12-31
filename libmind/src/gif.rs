@@ -1,6 +1,6 @@
 //! GIF pictures (000-APP-0387): the first one of a file, a row at a time as its codes are read; one whose rows come interlaced
-//! is held whole first. A dot is a number in its palette, or clear. The pictures of one that moves (267-APP-0389) are drawn one
-//! over another on a stage. No system calls: host-tested in tests/image_host.rs.
+//! is held whole first. A dot is a number in its palette, or clear. Those of one that moves (267-APP-0389) `moving` draws one
+//! over another. No system calls: host-tested in tests/image_host.rs.
 use alloc::boxed::Box;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -22,7 +22,7 @@ pub fn size(data: &[u8]) -> Option<(usize, usize)> {
 /// A picture of a file: its palette, and the codes of its dots where they lie.
 pub struct Gif<'a> {
     pub width: usize, pub height: usize, pub palette: &'a [u8], clear: Option<u8>, left: usize, top: usize, wide: usize, high: usize, interlaced: bool, least: u32, codes: &'a [u8],
-    /** How long it is shown, in hundredths of a second, and what becomes of it before the next one. */ pause: u16, after: u8,
+    /** How long it is shown, in hundredths of a second, and what becomes of it before the next one. */ pause: u16, pub after: u8,
 }
 
 /// The palette that a byte of flags tells of, and what is behind it.
@@ -37,7 +37,7 @@ fn behind(mut data: &[u8]) -> Result<&[u8], Error> {
 /// The pictures of a file, one after another.
 pub struct Pictures<'a> {
     pub width: usize, pub height: usize, palette: &'a [u8],
-    /** What was not looked at yet, and whether it begins with the codes of the last picture. */ rest: &'a [u8], within: bool,
+    /** What was not looked at yet, and whether it begins with the codes of the last picture. */ pub rest: &'a [u8], pub within: bool,
     /** How often they are shown again after the first time, 0: for ever; none if the file does not say. */ pub repeats: Option<u16>,
 }
 
@@ -86,20 +86,15 @@ impl<'a> Pictures<'a> {
     }
 }
 
-/// How many pictures a file has, up to where it is damaged, and how often they are shown again (`Pictures::repeats`).
-pub fn count(data: &[u8]) -> (usize, Option<u16>) {
-    let Ok(mut pictures) = Pictures::open(data, usize::MAX) else { return (0, None) };
-    let mut count = 0;
-    while let Ok(Some(_)) = pictures.next() { count += 1; }
-    (count, pictures.repeats)
-}
-
 impl<'a> Gif<'a> {
     /// The first of a file; refuses pictures wider or taller than `limit` dots.
     pub fn open(data: &'a [u8], limit: usize) -> Result<Self, Error> { Pictures::open(data, limit)?.next()?.ok_or("a GIF without a picture") }
 
     /// How long it is shown, in milliseconds; of a hundredth of a second or none nothing would be seen.
     pub fn pause(&self) -> u32 { if self.pause < 2 { 100 } else { u32::from(self.pause) * 10 } }
+
+    /// Where it stands: its left edge, its upper one, its width and its height.
+    pub fn place(&self) -> (usize, usize, usize, usize) { (self.left, self.top, self.wide, self.high) }
 
     // The row that comes so many rows after the first: interlaced each eighth, those between them, and so on.
     fn way(&self, mut nth: usize) -> usize {
@@ -145,6 +140,12 @@ impl<'a> Gif<'a> {
         line.fill(CLEAR);
         for y in self.top + self.high..self.height { row(y, &line); }
         Ok(())
+    }
+
+    /// Draws its rows over what is there: `at` is given each one's number and what draws it on the dots under it.
+    pub fn over(&self, under: u32, at: &mut dyn FnMut(usize, &mut dyn FnMut(&mut [u32]))) -> Result<(), Error> {
+        let colours = self.colours(under);
+        self.stored(&mut |nth, dots| at(self.way(nth), &mut |line| for (to, &dot) in line.iter_mut().zip(dots) { if self.clear != Some(dot) { *to = colours[dot as usize]; } }))
     }
 
     /// The rows as they are stored (LZW, the lowest bits first).
@@ -197,82 +198,6 @@ impl<'a> Gif<'a> {
             }
         }
         Err("the picture's data ends early")
-    }
-}
-
-/// What becomes of the last picture before the next one is drawn.
-#[derive(Default)]
-enum Gone { #[default] Stays, Clears(Place), /** What was there before it. */ Returns(Place, Vec<u32>) }
-
-/// The part of the stage that a picture takes: its columns and rows.
-#[derive(Clone)]
-struct Place { across: core::ops::Range<usize>, down: core::ops::Range<usize> }
-
-/// Where the pictures of a moving GIF are drawn one over another.
-pub struct Stage { pub width: usize, pub height: usize, pub dots: Vec<u32>, under: u32, /** How many were drawn, how long the last one is shown, */ drawn: usize, pause: u32, /** how much of the file is after it, */ left: usize, gone: Gone }
-
-impl Stage {
-    /// An empty one for the file; what is clear is `under`. Refuses one of more than `most` dots.
-    pub fn new(data: &[u8], under: u32, most: usize) -> Result<Self, Error> {
-        let Pictures { width, height, rest, .. } = Pictures::open(data, usize::MAX)?;
-        if width * height > most { return Err("too large a moving GIF"); }
-        let mut dots = Vec::new();
-        dots.try_reserve_exact(width * height).map_err(|_| "not enough memory for the picture")?;
-        dots.resize(width * height, under);
-        Ok(Self { width, height, dots, under, drawn: 0, pause: 0, left: rest.len(), gone: Gone::Stays })
-    }
-
-    /// Draws those up to the picture `number` of the same file, 0 the first, after those it has; from the first again if it
-    /// is before them. Returns how long it is shown, in milliseconds. One that cannot be read leaves the stage empty.
-    pub fn show(&mut self, data: &[u8], number: usize) -> Result<u32, Error> {
-        if number + 1 < self.drawn { self.clear(data)?; }
-        let shown = self.up_to(data, number);
-        if shown.is_err() { self.clear(data)?; }
-        shown.map(|_| self.pause)
-    }
-
-    fn clear(&mut self, data: &[u8]) -> Result<(), Error> {
-        self.dots.fill(self.under);
-        (self.drawn, self.gone, self.left) = (0, Gone::Stays, Pictures::open(data, usize::MAX)?.rest.len());
-        Ok(())
-    }
-
-    fn up_to(&mut self, data: &[u8], number: usize) -> Result<(), Error> {
-        let mut pictures = Pictures::open(data, usize::MAX)?;
-        if (pictures.width, pictures.height) != (self.width, self.height) { return Err("another GIF"); }
-        (pictures.rest, pictures.within) = (data.get(data.len().saturating_sub(self.left)..).unwrap_or(&[]), self.drawn > 0);
-        while self.drawn <= number {
-            let picture = pictures.next()?.ok_or("a GIF of fewer pictures")?;
-            self.draw(&picture)?;
-            (self.drawn, self.pause, self.left) = (self.drawn + 1, picture.pause(), pictures.rest.len());
-        }
-        Ok(())
-    }
-
-    fn draw(&mut self, gif: &Gif) -> Result<(), Error> {
-        let (width, under) = (self.width, self.under);
-        match core::mem::take(&mut self.gone) {
-            Gone::Stays => {}
-            Gone::Clears(Place { across, down }) => for y in down { self.dots[y * width..][across.clone()].fill(under); },
-            Gone::Returns(Place { across, down }, was) => for (y, row) in down.zip(was.chunks_exact(across.len().max(1))) { self.dots[y * width..][across.clone()].copy_from_slice(row); },
-        }
-        let place = Place { across: gif.left.min(width)..(gif.left + gif.wide).min(width), down: gif.top.min(self.height)..(gif.top + gif.high).min(self.height) };
-        self.gone = match gif.after {
-            2 => Gone::Clears(place.clone()),
-            3 => {
-                let mut was = Vec::new();
-                was.try_reserve_exact(place.across.len() * place.down.len()).map_err(|_| "not enough memory for the picture")?;
-                for y in place.down.clone() { was.extend_from_slice(&self.dots[y * width..][place.across.clone()]); }
-                Gone::Returns(place.clone(), was)
-            }
-            _ => Gone::Stays,
-        };
-        let colours = gif.colours(under);
-        gif.stored(&mut |nth, dots| {
-            let y = gif.top + gif.way(nth);
-            if y >= place.down.end { return; }
-            for (to, &dot) in self.dots[y * width..][place.across.clone()].iter_mut().zip(dots) { if gif.clear != Some(dot) { *to = colours[dot as usize]; } }
-        })
     }
 }
 
