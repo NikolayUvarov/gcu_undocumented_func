@@ -28,8 +28,9 @@ fn a_fill_writes_its_range_alone() {
 
 #[test]
 fn a_copy_at_every_alignment() {
+    // Built for a test, memcpy joins a source off its boundary by shifts, as aarch64's does (000-KRN-0469).
     let mut rng = Rng(2);
-    for to in 0..9 { for from in 0..9 { for n in 0..100 {
+    for to in 0..9 { for from in 0..9 { for n in 0..200 {
         let source = Bytes::random(&mut rng);
         let mut got = Bytes::random(&mut rng); let mut wanted = got.clone();
         wanted.0[to..to + n].copy_from_slice(&source.0[from..from + n]);
