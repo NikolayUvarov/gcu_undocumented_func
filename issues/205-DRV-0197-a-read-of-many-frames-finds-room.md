@@ -25,7 +25,22 @@ Also, over WPA2 the driver did not ask whether a received data frame had been pr
 ## Acceptance criteria
 
 - [x] Host tests: the ring against a model with 200000 random steps on three sizes; an aggregate of six packets, a cut one, one that is none, one of another sender; 400 frames of 40 reads, three times what the ring holds, none lost and all in order; a frame without protection over WPA2 and over an open network; a fragment; 200000 records changed at random or cut, none read past its end (`aic8800/src/queue.rs`, `aic8800/src/radio/tests.rs`; 33 tests in all).
-- [ ] The board: `netbench` over 5 GHz before and after, frames dropped, aggregates seen.
+- [x] The board: `netbench` over 5 GHz before and after, frames dropped, aggregates seen (below).
+
+## The board
+
+Two bench images one after the other in the night to 2027-01-01, the same access point at 5220 MHz, `netbench` with 8 MiB each way. RI18 holds this change; RI17 does not. RI18 also has the last form of 205-NET-0146.
+
+| | RI17, before | RI18, with this change |
+|---|---|---|
+| Down, KiB/s | 448, 409 | 657, 711, 716, 633, 655 |
+| Up, KiB/s | 188, 203 | 247, 264, 255, 286, 270 |
+| Frames waiting for the station service at most | not counted, 8 was the limit | 36 |
+| Frames dropped by the driver | not counted | 0 |
+
+- 36 frames waited at most where the old queue held 8, so the old one did lose frames under this load. How many, the old image did not count.
+- No aggregate came and no frame without protection. The parts of this change that deal with them have only the host tests behind them.
+- The evening's radio was not the same for both images, so the gain is no measure of this change alone.
 
 ## Not covered
 
