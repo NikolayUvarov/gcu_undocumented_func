@@ -2,20 +2,17 @@
 //! the line would be left empty; titles in the middle, verse and citations set in, an epigraph at the right
 //! (266-APP-0275); a picture has lines of its own, with its words under it (266-APP-0276). No system calls: tested on the host by tests/read_host.rs.
 use crate::book::{Align, Block, Look, Tone, PICTURE, PICTURE_END};
-use crate::hyphen::Hyphens;
 use alloc::vec::Vec;
+use mind::breaking::{dash, LAST, SOFT};
+use mind::hyphen::Hyphens;
 use mind::picture;
 
-/// A place a word may be broken at that the text itself gives; it is shown only there.
-pub const SOFT: char = '\u{AD}';
 /// How far a paragraph's first line is set in, and a step of what is set in as a whole.
 const INDENT: usize = 3;
 /// A word is broken when more than this part of the line would be left empty.
 const EMPTY: usize = 8;
 /// The narrowest page with a third of it left empty beside an epigraph.
 const ASIDE: usize = 36;
-/// A break in a paragraph's last word leaves so many characters for its last line, at least.
-pub const LAST: usize = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind { Text, /** An empty line. */ Blank, /** A strip of a picture. */ Picture }
@@ -116,8 +113,6 @@ impl Laid {
         text.iter().enumerate().filter(|(_, &ch)| ch != SOFT).map(move |(i, &ch)| (from + i, ch))
     }
 }
-
-pub fn dash(ch: char) -> bool { matches!(ch, '—' | '–' | '-') }
 
 // Where a line of `text` from `pos` on ends, its spaces kept: at the last space that fits, else where the width ends.
 pub fn fixed(text: &[char], pos: usize, width: usize) -> (usize, bool) {
