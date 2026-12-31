@@ -42352,7 +42352,8 @@ def efivar_check(args, disk):
     shell once, and the boot after it is MIND Core again, with BootNext consumed by the firmware. 351-KRN-0195: the
     firmware's network boot (OVMF's PXE entry for QEMU's default card, which has a boot ROM) is marked and refused as
     BootNext and in BootOrder."""
-    vm = VM(args, disk.relative_to(ROOT).as_posix(), reboot=True)
+    # OVMF 2025.11 starts its network only with a random source, here RDRAND, so without one it lists no network boot (000-KRN-0439).
+    vm = VM(args, disk.relative_to(ROOT).as_posix(), reboot=True, extra=("-cpu", "qemu64,+rdrand") if args.arch == "x86_64" else ())
 
     def efivar(line, answer):
         vm.send(line + "\n")
