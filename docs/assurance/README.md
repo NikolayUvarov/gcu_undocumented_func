@@ -1,6 +1,6 @@
 # Assurance: models and fuzzing
 
-**Version:** 1.3 (2026-11-22, [158-ASR-0016](../../issues-done/158-ASR-0016-the-camera-interfaces-and-the-jpeg-decoder-fuzzed.done): the camera interfaces and the JPEG decoder); 1.2 (2026-10-25, [000-KRN-0104](../../issues/000-KRN-0104-revocation-bounded-by-the-profile.md): revocation in steps); 1.1 (2026-10-09, [500-ASR-0001](../../issues/500-ASR-0001-idl-decoder-fuzzing.md): fuzzing the IDL decoders); 1.0 (2026-10-06, issue [167](../../issues-done/167-models-of-revoke-and-move.done)) · **Constitution:** [v1.6](../../constitution/EN/MIND_CORE_Constitution_v1.6.md) MC-2.6, MC-3.4–3.6, MC-12.1, MC-12.2 · **Roadmap:** stage II exit, "Assurance models for revoke/MOVE"
+**Version:** 1.4 (2026-12-31, [351-ASR-0006](../../issues/351-ASR-0006-update-threat-model.md): the update's threats and the fuzzers of its metadata); 1.3 (2026-11-22, [158-ASR-0016](../../issues-done/158-ASR-0016-the-camera-interfaces-and-the-jpeg-decoder-fuzzed.done): the camera interfaces and the JPEG decoder); 1.2 (2026-10-25, [000-KRN-0104](../../issues/000-KRN-0104-revocation-bounded-by-the-profile.md): revocation in steps); 1.1 (2026-10-09, [500-ASR-0001](../../issues/500-ASR-0001-idl-decoder-fuzzing.md): fuzzing the IDL decoders); 1.0 (2026-10-06, issue [167](../../issues-done/167-models-of-revoke-and-move.done)) · **Constitution:** [v1.6](../../constitution/EN/MIND_CORE_Constitution_v1.6.md) MC-2.6, MC-3.4–3.6, MC-12.1, MC-12.2 · **Roadmap:** stage II exit, "Assurance models for revoke/MOVE"
 
 Models of kernel mechanisms in TLA+, checked exhaustively by TLC within stated bounds. They are **models, not proofs of the implementation** (MC-12.2): each abstracts the code it names, and a result holds for the model within its bounds. What they add is a search of every interleaving the bounds allow, which tests do not give. Run them with `scripts/model_check.sh` (it fetches TLC 1.8.0 once and checks its SHA-256; Java 11+); CI runs them in the job "models".
 
@@ -98,6 +98,9 @@ This is evidence of the inputs that were run, not a proof (MC-12.2). `MIND_FUZZ_
 
 ## Threat models
 
+- **[The update's threats](update-threats.md)** (351-ASR-0006, 2.0, 2026-12-31): releases, slots and boot records against a hostile server, a stolen key and someone with the disk.
+  - Each attack is listed with what stops it, the test that shows it, and what is not covered.
+  - The fuzzers of the update's metadata, what each must hold, and their findings.
 - **[The remote update's threats](remote-update-threats.md)** (751-ASR-0013, 0.1, 2026-10-29): a developer's release installed through Effector under the owner's `remote-update`.
   - Each attack is listed with the check asked of its track and the test asked for it.
   - The test keys' risk: on the development disks the path installs anyone's code.

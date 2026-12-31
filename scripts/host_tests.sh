@@ -20,7 +20,7 @@ rustc --edition=2021 --test tests/tts_host.rs -o "$OUT/tts-tests"
 # Every tests/*_host.rs, but those built on a line of their own (flags, a crate, an order): a new test needs no line
 # here, so tracks that add tests do not meet in this file (000-KRN-0238). They compile side by side, MIND_HOST_JOBS at
 # once (8 by default), the first failure stopping the rest, and run one after another in name order (000-KRN-0405).
-OWN_LINES=" aquarium blockstore bt_h4 gfx9_kernels hostname index journal listen network_budget nts regdb rtw89_service rtw89_station_filter tls_exporter tts vector voice "
+OWN_LINES=" aquarium blockstore bt_h4 gfx9_kernels hostname index journal listen network_budget nts regdb rtw89_service rtw89_station_filter tls_exporter tts update_fuzz vector voice "
 tests=()
 for file in tests/*_host.rs; do
     test=$(basename "$file" _host.rs)
@@ -73,6 +73,7 @@ cc -std=c11 -Wall -Wextra -Werror -O1 -o "$OUT/rp2-link-tests" devices/rp2-link/
 cargo test --quiet --manifest-path ssh/Cargo.toml --target-dir "$OUT/ssh-target"
 # The server's role against OpenSSH's client (ssh, scp, sftp), and its fuzz target (112-NET-0071).
 cargo test --quiet --features server --manifest-path ssh/Cargo.toml --target-dir "$OUT/ssh-target" --test server_openssh --test server_fuzz --test keys
+cargo test --quiet --release --manifest-path tests/manifest_fuzz/Cargo.toml --target-dir "$OUT/manifest-fuzz-target" # the bootloader's manifest reader fuzzed with its own crates (351-ASR-0006)
 fi
 if files; then
 # wm's aquarium crosses 10 000 segments and eight hours of its clock: optimized, its checks of overflow and assertions
@@ -90,6 +91,10 @@ rustc --edition=2021 -O -C debug-assertions=on --test tests/journal_host.rs -o "
 # each word scanned too: optimized, its checks of overflow and assertions kept, 4 s rather than 44 (312-STO-0035).
 rustc --edition=2021 -O -C debug-assertions=on --test tests/index_host.rs -o "$OUT/index-tests"
 "$OUT/index-tests"
+# The update's fuzzers: its boot records, key files, metadata and bundles, 100 000 inputs of each (351-ASR-0006): optimized,
+# its checks of overflow and assertions kept, 4 s.
+rustc --edition=2021 -O -C debug-assertions=on --test tests/update_fuzz_host.rs -o "$OUT/update_fuzz-tests"
+"$OUT/update_fuzz-tests"
 # The vector index's tests score every vector of journals of hundreds of embeddings for each query, also by the exact
 # scan: optimized, its checks of overflow and assertions kept, 1 s rather than 13 (312-STO-0047).
 rustc --edition=2021 -O -C debug-assertions=on --test tests/vector_host.rs -o "$OUT/vector-tests"
@@ -106,6 +111,7 @@ python3 scripts/kernel_budget.py # the kernel's size against kernel/size-budget.
 python3 tests/font_test.py
 python3 tests/manifest_test.py
 python3 tests/release_test.py
+python3 tests/update_fuzz_test.py # release.py's channel checker on 500 signed channels of other shapes (351-ASR-0006)
 python3 tests/boot_slots_test.py # the suites' images with slots hold their files and room to stage a release (000-UPD-0057)
 python3 tests/qemu_trial_test.py # a trial boot's confirmation read from the console's log (000-KRN-0210)
 python3 tests/mcopy_test.py # every mcopy out of an image passes -n, so none asks on a terminal (000-KRN-0384)

@@ -12,7 +12,7 @@ This document covers a developer agent installing a release on a machine through
 
 The "Stopped by" column names the check each part is asked for. The "Test" column names the test asked for in 751-ASR-0013. Each row becomes a claim only when its test passes on the configuration it names.
 
-The update path as it stands (`updater`, the slots, the signed manifest and channel) is [351-ASR-0006](../../issues/351-ASR-0006-update-threat-model.md)'s. Its document is on `claude/351-ASR-0006-update-threats`, not yet in `main`. This one adds only what the remote path changes.
+The update path as it stands (`updater`, the slots, the signed manifest and channel) is [351-ASR-0006](../../issues/351-ASR-0006-update-threat-model.md)'s. Its document is [update-threats.md](update-threats.md). This one adds only what the remote path changes.
 
 ## What the path is
 

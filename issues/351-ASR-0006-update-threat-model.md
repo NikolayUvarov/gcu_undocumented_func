@@ -39,11 +39,20 @@ The threat table exists and names a test for every attack it says is covered. Th
 - **Two findings, sent to the update track** in requests-UPD.md, which numbered them [351-UPD-0014](../issues-done/351-UPD-0014-a-channel-checked-field-by-field.done) and [351-UPD-0015](../issues-done/351-UPD-0015-a-sequence-that-cannot-count-down.done), both done (2026-10-10):
   - `release.check` raises on signed channels it should refuse;
   - the trial's count-down stops at the largest sequence number.
-- **Where it is.** The document and the fuzzers are on `claude/351-ASR-0006-update-threats`.
-- **What remains:**
-  - their CI lines (the kernel track's files): the manifest fuzzer at once, the other two once the update track's fixes pass them;
-  - the device's channel parser, fuzzed when the updater (351-UPD-0007) has one.
+- **Where it was.** That document and the fuzzers stayed on `claude/351-ASR-0006-update-threats` and never reached `main`: no landing request was made for them.
+
+**2026-12-31,** on `claude/351-ASR-0006-the-updates-threats-today`, brought to today's system:
+
+- **The threat table, version 2.0.** The updater, the version floor, expiry, the key roles and their rotation, timestamps, recovery orders and bundles came since October; each attack now names what stops it on the device and the test, and what is left.
+- **The fuzzers on today's code,** and more of it:
+  - `tests/update_fuzz_host.rs`: beside the boot records, the updater's own records, timestamps, recovery orders, manifests, bundles and the key files' chain, 100 000 inputs each;
+  - `tests/manifest_fuzz/`: the bootloader's manifest reader with the key file's `boot` role;
+  - `tests/update_fuzz_test.py`: 500 signed channels in the gate; 3 000 once: no exception.
+- **In every gate:** all three run in `scripts/host_tests.sh`.
+- **A finding,** sent to `UPD` (`UPD/2026-12-30T2357Z-ASR-a-trial-at-the-last-sequence-never-ends.md`): a trial at one of the last two sequences the reader takes is never counted down. 351-UPD-0015's fix left them.
+- **A limit read in the code, not tried,** also sent to `UPD`: a trusted server that sends a byte every 14 s holds a fetch for ever (the plan's "a timeout for a slow server").
+- **What remains:** the finding's fix, so that `update_fuzz_host.rs` passes.
 
 ## Related
 
-[351](351-self-update.md), [500](500-fuzzing-abi-and-idl.md).
+[351](351-self-update.md), [500](500-fuzzing-abi-and-idl.md), [351-ASR-0017](../issues-done/351-ASR-0017-the-key-file-and-its-signature-lines-fuzzed.done) (the key files' parser), [751-ASR-0013](751-ASR-0013-the-remote-update-path-threat-model-and-refusals.md) (the remote path).
