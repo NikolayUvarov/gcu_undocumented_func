@@ -291,7 +291,7 @@ impl Editor {
     /// A stretch of paragraphs replaced; what is to be recorded of it is said in them. Those that come out other than they were
     /// are no longer the file's.
     pub(crate) fn lay(&mut self, range: Range<usize>, mut by: Vec<Paragraph>) {
-        for paragraph in &mut by { paragraph.own = allowed(paragraph, paragraph.own); if !stops::takes(paragraph) { paragraph.stops = None; } if !walls::takes(paragraph) { paragraph.walls = 0; } }
+        for paragraph in &mut by { if paragraph.page.sheet().is_some() && !crate::sheets::may(paragraph) { paragraph.page = paragraph.page.bare(); } paragraph.own = allowed(paragraph, paragraph.own); if !stops::takes(paragraph) { paragraph.stops = None; } if !walls::takes(paragraph) { paragraph.walls = 0; } }
         let old = &self.document.paragraphs[range.clone()];
         let was: BTreeMap<(usize, usize), &Paragraph> = old.iter().filter_map(|p| p.origin.map(|origin| ((origin.block(), origin.nth()), p))).collect();
         for paragraph in &mut by { if let Some(origin) = paragraph.origin { if was.get(&(origin.block(), origin.nth())).is_none_or(|was| !unspoken(was, paragraph)) { paragraph.origin = None; } } }
@@ -666,6 +666,8 @@ impl Editor {
             by.push(Paragraph { within: paragraph.within[..=depth].to_vec(), ..Paragraph::default() });
         }
         if by.is_empty() { by.push(Paragraph { within: around, ..Paragraph::default() }); }
+        // A table that is gone whole began a page: what comes next does.
+        by[0].page = by[0].page.or(&paragraphs[first].page);
         self.put(first..last + 1, by);
         self.put_cursor(first, from.at);
     }

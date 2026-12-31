@@ -407,7 +407,7 @@ fn beside(out: &[Paragraph], of_text: &BTreeMap<usize, usize>, regions: &[Taken]
 /// `groups`: how each block is written; `text`: the file that is there.
 pub fn folded(fitted: &Fitted, groups: &[Group], text: &str) -> Folded {
     let of = &fitted.document;
-    let document = Document { things: of.things.clone(), last: of.last, containers: of.containers.clone(), originals: of.originals.clone(), ..Document::default() };
+    let document = Document { things: of.things.clone(), last: of.last, containers: of.containers.clone(), originals: of.originals.clone(), paper: of.paper, ..Document::default() };
     let old = ["text:id=\"", "text:id='", "xml:id=\"", "xml:id='"].iter().flat_map(|what| text.match_indices(what).filter_map(|(at, what)| text[at + what.len()..].split(['"', '\'']).next())).filter(|name| name.starts_with("ct")).collect();
     let mut folder = Folder { of, document, out: Vec::with_capacity(of.paragraphs.len()), ways: Vec::new(), regions: Vec::new(), parts: BTreeMap::new(), of_text: BTreeMap::new(), of_regions: Vec::new(), old, last: 0, open: None, tables: BTreeMap::new() };
     let text = |folder: &mut Folder, groups: &[Group]| {

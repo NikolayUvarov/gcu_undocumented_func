@@ -118,7 +118,7 @@ pub fn fitted_beside(document: &Document, to: Format, taken: &BTreeSet<String>, 
     let along = |pair: &[Option<(usize, usize)>]| matches!(pair, [Some(a), Some(b)] if a < b);
     // Among other margins a picture has another part of the text's width than its file says.
     let (first, things) = (crate::sheets::first(document), crate::sheets::things(document));
-    let turned = |other: &Document, id: Id| ours && matches!(other.get(id), Some(Thing::Image { .. })) && other.originals.get(&id).is_some_and(|raw| document.source.paper_of(raw).text() != things.get(&id).unwrap_or(&first).text());
+    let turned = |other: &Document, id: Id| ours && matches!(other.get(id), Some(Thing::Image { .. })) && other.originals.get(&id).is_some_and(|raw| document.source.paper_of(id, raw).text() != things.get(&id).unwrap_or(&first).text());
     let intact = |other: &Document| {
         let mut all = intact(&other.paragraphs, &document.source.blocks, to);
         for paragraph in &other.paragraphs { if let Some(origin) = paragraph.origin { if paragraph.rich.runs.iter().any(|run| turned(other, run.look.object)) { all.remove(&origin.block()); } } }

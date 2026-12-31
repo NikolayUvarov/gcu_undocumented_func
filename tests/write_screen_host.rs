@@ -198,6 +198,8 @@ mod widths;
 mod walled;
 #[path = "write_boxes.rs"]
 mod boxed;
+#[path = "write_sheets.rs"]
+mod sheeted;
 #[path = "write_ruler.rs"]
 mod ruled;
 #[path = "write_stops.rs"]

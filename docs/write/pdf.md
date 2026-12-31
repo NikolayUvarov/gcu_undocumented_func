@@ -14,7 +14,7 @@ makes such files and does not open them: `read` does. A PDF file is always a cop
 ([pages.md](pages.md)).
 
 - **The sheet** is the document's own (258-APP-0354), with its margins. If the document says none, it is A4 with 25 mm at the left and 20 mm at
-  the other sides, as a new `.docx` file has.
+  the other sides, as a new `.docx` file has. Parts of a document may have sheets of their own (000-APP-0384).
 - **The fonts** are PT Serif at 11 points for the text and PT Mono at 9.5 for programs, unless the document says otherwise of a kind of its
   paragraphs (258-APP-0355, [format.md](format.md), section 2). Letters they do not have come from Arimo, and the rest from the screen's font.
   Letters without serifs are Arimo's; it has no slanted ones here, so they are leant.

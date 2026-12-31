@@ -105,7 +105,7 @@ impl Editor {
         if weight(&self.document.paragraphs) + weight(&clip.paragraphs) > ROOM { return Err("There is no room for so much text"); }
         if clip.paragraphs.is_empty() { return Err("There is nothing to put in"); }
         if !self.document.has_room(clip) { return Err("There is no room for so many pictures"); }
-        self.step(|editor| { editor.erase_selected()?; let by = editor.imported(clip); editor.pasted(by) })
+        self.step(|editor| { editor.erase_selected()?; let by = editor.imported(clip); editor.beside_sheets(|editor| editor.pasted(by)) })
     }
 
     // Its containers and things with numbers of this document.

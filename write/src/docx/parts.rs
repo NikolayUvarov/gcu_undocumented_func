@@ -180,10 +180,12 @@ pub fn settle(document: &Document, other: &mut Document) -> Settled {
     // Each begins as its first words do, and is on their paper.
     let papers = sheets::papers(other);
     for at in 0..all.len() {
-        let Some(nth) = (if at == 0 { shown.first().copied() } else { all[at - 1].end.and_then(next) }) else { continue };
+        let words = (if at == 0 { shown.first().copied() } else { all[at - 1].end.and_then(next) }).filter(|&nth| all[at].end.is_none_or(|end| nth <= end.nth));
+        // One that has nothing but what is kept whole begins as it did.
+        let (Some(nth), begins) = (words.or(all[at].end.map(|end| end.nth)), words.is_some()) else { continue };
         let one = &mut all[at];
         // A page that begins on the same paper is said of the paragraph itself.
-        let kind = match &other.paragraphs[nth].page { page if !page.on() && turns(&one.raw) => "continuous", page if page.sheet().is_some() && !turns(&one.raw) => "nextPage", _ => "" };
+        let kind = match &other.paragraphs[nth].page { _ if !begins => "", page if !page.on() && turns(&one.raw) => "continuous", page if page.sheet().is_some() && !turns(&one.raw) => "nextPage", _ => "" };
         if at > 0 && !loose && !kind.is_empty() && sheets::takes(&other.paragraphs, nth) { (one.raw, one.other) = (begun(&one.raw, kind, |_, whole| Some(whole.into())), true); }
         let paper = papers[sheets::part(&papers, nth)].1;
         if paper == one.papers[usize::from(!headed)] { continue; }

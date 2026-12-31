@@ -653,7 +653,7 @@ impl<'a> Writer<'a> {
         for (to, at) in listing.into_iter().rev() {
             let (here, list) = (self.paragraph(at), self.listing(at));
             let Kind::Contents(levels) = here.kind else { continue };
-            let was = of.document.originals.get(&here.face).map_or(self.document.source.paper, |raw| self.sizes.was(raw));
+            let was = of.document.originals.get(&here.face).map_or(self.document.source.paper, |raw| self.sizes.was(here.face, raw));
             let making = contents::Making { styles, numbers: &numbers, wide: [twips(&was), twips(&self.on(at))], before: &before };
             let mut all = making.lines(list.as_ref(), levels, lines, &mut |level| self.need(Family::Paragraph, &format!("toc {level}")));
             if self.turns(at) && here.rich.text.is_empty() && !list.is_some_and(|list| list.title.is_some_and(contents::blank)) {
@@ -1256,7 +1256,7 @@ impl<'a> Writer<'a> {
         let (Some(look), Some(range)) = (of.looks.get(&id), of.boxes.get(&id)) else { return };
         self.pictures += 1;
         let high = crate::boxes::high(&of.document, &of.document.paragraphs[range.clone()], look);
-        let [before, behind] = super::boxes::written(raw, look, high, self.pictures, &raw.map_or(self.sizes.paper, |raw| self.sizes.was(raw)), &self.texts.theme);
+        let [before, behind] = super::boxes::written(raw, look, high, self.pictures, &raw.map_or(self.sizes.paper, |raw| self.sizes.was(id, raw)), &self.texts.theme);
         let way = self.boxes.get(&id).copied().unwrap_or(Way::Strict);
         // Its lists are none of those around it, which go on with the numbers they had.
         let (way, bullets) = (core::mem::replace(&mut self.way, way), self.bullets.clone());
@@ -1280,7 +1280,7 @@ impl<'a> Writer<'a> {
                 let mut out = if part == self.part { String::from(raw) } else { self.leads.moved(raw, part, self.part) };
                 if (said, called) != (words.clone(), title.clone()) { let Some(other) = titled(&out, words, title) else { continue }; out = other; }
                 if self.sizes.part(stated(raw), from, site.as_ref()) != width { if let Some(wide) = self.sizes.wide(from, width) { out = sized(&out, wide); } }
-                if sited(raw, &self.sizes.was(raw)) != site { self.pictures += 1; let Some(other) = stood(&out, site.as_ref(), self.pictures) else { continue }; out = other; }
+                if sited(raw, &self.sizes.was(id, raw)) != site { self.pictures += 1; let Some(other) = stood(&out, site.as_ref(), self.pictures) else { continue }; out = other; }
                 return out;
             }
         }

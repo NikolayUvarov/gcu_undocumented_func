@@ -59,7 +59,11 @@ fn made(files: &Files, content: String, named: &str, manifest: &str, refers: Opt
     let mut document = parsed(content, named, manifest, &|name| files.has(name), None, refers)?;
     super::remarks::gather(&mut document);
     (document.paper, document.source.apart) = super::layouts::most(&document.source.text[parts(&document.source.text).main], named).unwrap_or_default();
+    let heads = crate::sheets::heads(&document);
+    crate::sheets::headed(&mut document, heads);
+    settled(&mut document);
     document.source.paper = document.paper;
+    crate::sheets::held(&mut document);
     let settings = text(files.read("settings.xml")?.unwrap_or_default()).unwrap_or_default();
     let mut styles = Styles::default().set(&settings);
     styles.read(named, false);
@@ -76,6 +80,13 @@ fn made(files: &Files, content: String, named: &str, manifest: &str, refers: Opt
     crate::boxes::dressed(&mut document, |raw, paper| boxes::look(raw, &styles, paper));
     if files.archive.entries().any(|entry| entry.name.starts_with("Basic/") || entry.name.starts_with("Scripts/")) { leave(&mut document.source.beside, "programs of its own"); }
     Ok(document)
+}
+
+/// A sheet that is the same as that before it is but a page that begins; so is the first, which stays where a kind of pages is asked for.
+pub fn settled(document: &mut Document) {
+    let first = document.paragraphs.iter().position(|p| !crate::sheets::aside(p)).filter(|&first| document.paragraphs[first].page.sheet().is_some());
+    crate::sheets::settled(document, |a, b| a == b);
+    if let Some(first) = first { document.paragraphs[first].page = Opens::page(); }
 }
 
 /// The document in the parts of a package; `series`: those of captions whose numbers are counted, if not the file says which can be;
@@ -102,8 +113,9 @@ fn counting(content: String, (shown, others): (&[Shown], usize), named: &str, ma
     let mut styles = Styles::default();
     styles.read(named, false);
     styles.held(&content);
+    let papers = super::layouts::papers(&content[all.main.clone()], named).map(|(_, papers)| papers).unwrap_or_default();
     let mut reader = Reader {
-        xml: Xml::within(content.as_bytes(), 0, all.main.end), series, refers, text: &content, styles: &styles, has, document: Document::default(), within: Vec::new(), notes: Vec::new(), rich: Rich::default(), gap: true,
+        papers, xml: Xml::within(content.as_bytes(), 0, all.main.end), series, refers, text: &content, styles: &styles, has, document: Document::default(), within: Vec::new(), notes: Vec::new(), rich: Rich::default(), gap: true,
         met: BTreeMap::new(), dresses: BTreeMap::new(), walls: Default::default(), kinds: kinds(manifest), numbered: BTreeMap::new(), deepest: 0, bare: Vec::new(), spare: 4 << 20, away: false, torn: false, quote: None, code: false, coded: false, note: false, boxed: false, fragile: Vec::new(), odd: 0,
         regions: BTreeMap::new(), ends: BTreeSet::new(), open: Vec::new(), came: 0, splits: Vec::new(), changes: Changes::default(), removed: BTreeSet::new(), lists: BTreeMap::new(), known: BTreeMap::new(), near: BTreeSet::new(), signs: BTreeMap::new(),
     };
@@ -147,6 +159,8 @@ struct Pen { says: Says, names: String, link: Id }
 struct Split { at: usize, first: Option<Paragraph>, between: Vec<Paragraph>, last: Option<Paragraph> }
 
 struct Reader<'a> {
+    /// The papers of the kinds of pages that parts of the text begin with, if there are several.
+    papers: BTreeMap<String, Paper>,
     xml: Xml<'a>,
     text: &'a str,
     styles: &'a Styles,
@@ -433,7 +447,7 @@ impl<'a> Reader<'a> {
                 self.paragraph(tag, deep)?;
                 if core::mem::replace(&mut self.xml, after).damaged > 0 { return Err(DAMAGED); }
             }
-            None => self.add(Paragraph { page: dress.page.into(), ..Paragraph::default() }),
+            None => { let page = self.opens(Family::Paragraph, &name, dress.page); self.add(Paragraph { page, ..Paragraph::default() }) }
         }
         let face = self.document.thing(Thing::Style(if list.title().is_some() { name } else { String::new() }));
         self.document.originals.insert(face, raw.into());
@@ -441,9 +455,15 @@ impl<'a> Reader<'a> {
         Ok(true)
     }
 
+    // What page begins with something of a style: with a kind of pages that is on another paper that one comes.
+    fn opens(&self, family: Family, name: &str, page: bool) -> Opens {
+        if self.papers.is_empty() { return page.into(); }
+        self.styles.master(family, name).and_then(|kind| self.papers.get(kind)).map_or(page.into(), |paper| (*paper).into())
+    }
     fn paragraph(&mut self, tag: Tag<'a>, deep: usize) -> Done {
         let name = owned(&tag, "style-name");
         let mut dress = self.dress(&name);
+        let page = self.opens(Family::Paragraph, &name, dress.page);
         if local(tag.name) == b"h" {
             let level = number(&tag, "outline-level").unwrap_or(1u8).max(1);
             (dress.kind, dress.quote) = (Kind::Heading(level.min(6)), false);
@@ -473,11 +493,11 @@ impl<'a> Reader<'a> {
             if self.came != 0 || words.runs.iter().any(|run| run.look.change != 0) { self.fragile("changes in a program's text, which is shown as if they were accepted"); }
             let left: String = words.spans().filter(|(_, look)| !self.document.gone(look.change)).map(|(range, _)| &words.text[range]).collect();
             let line: String = left.chars().filter(|c| *c != OBJECT).map(|c| if c == HARD { '\n' } else { c }).collect();
-            let more = code && !dress.page;
+            let more = code && !page.on();
             let to = self.to();
             match to.last_mut().filter(|last| more && last.within == within) {
                 Some(last) => { last.rich.text.push('\n'); last.rich.text.push_str(&line); let len = last.rich.text.len() as u32; last.rich.runs = alloc::vec![Run { len, look: Look::default() }]; self.coded = true; }
-                None => to.push(Paragraph { kind: Kind::Code, rich: Rich::plain(&line), within, page: dress.page.into(), face, ..Paragraph::default() }),
+                None => to.push(Paragraph { kind: Kind::Code, rich: Rich::plain(&line), within, page, face, ..Paragraph::default() }),
             }
             (self.quote, self.code) = (None, !dress.ends);
             return Ok(());
@@ -493,7 +513,7 @@ impl<'a> Reader<'a> {
         // Words in a heading of a table's column say so.
         if words.text.is_empty() { words.runs.clear(); }
         let end = if dress.kind == Kind::Rule { 0 } else { self.came };
-        let whole = Paragraph { kind: dress.kind, rich: words, within, align, page: dress.page.into(), face, end, ..Paragraph::default() };
+        let whole = Paragraph { kind: dress.kind, rich: words, within, align, page, face, end, ..Paragraph::default() };
         if splits.is_empty() { self.to().push(whole); } else { self.parted(whole, splits); }
         Ok(())
     }
@@ -910,7 +930,7 @@ impl<'a> Reader<'a> {
         if !tag.empty { self.rows(tag.name, &mut table, false, deep + 1)?; }
         if self.to().len() == first { self.alone("table", String::new(), begins..self.xml.at()); return Ok(()); }
         let own = attributes(&tag);
-        let page = value(&own, "table:style-name").is_some_and(|name| self.styles.page(name));
+        let page = value(&own, "table:style-name").map_or_else(Opens::default, |name| self.opens(Family::Table, name, self.styles.page(name)));
         let heads: Vec<bool> = self.to()[first..].iter().map(|p| p.face).collect::<Vec<_>>().into_iter().map(|face| match self.document.get(face) { Some(Thing::Style(name)) => self.dresses.get(bare(name)).is_some_and(|dress| dress.head), _ => false }).collect();
         let count = self.to()[first..].iter().filter_map(|p| if let Some(Frame::Cell(cell)) = p.within.get(depth) { Some(cell.column + cell.across) } else { None }).max().unwrap_or(0);
         let columns = spread::columns(&table.ahead, usize::from(count));
@@ -933,7 +953,7 @@ impl<'a> Reader<'a> {
         let mut whole = crate::tables::filled(whole, depth);
         self.looking(&mut whole, depth, value(&own, "table:style-name").unwrap_or(""), &columns, &there);
         narrowed(&mut whole, depth);
-        if page { whole[0].page = Opens::page(); }
+        if page.on() { whole[0].page = page; }
         self.to().extend(whole);
         (self.quote, self.code) = (None, false);
         Ok(())

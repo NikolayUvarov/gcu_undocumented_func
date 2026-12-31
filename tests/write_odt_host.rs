@@ -108,6 +108,8 @@ mod ended;
 mod contents_there;
 #[path = "write_odt_boxes.rs"]
 mod boxed;
+#[path = "write_odt_sheets.rs"]
+mod sheeted;
 #[path = "write_odt_headings.rs"]
 mod counted;
 #[path = "write_odt_walls.rs"]
@@ -763,7 +765,9 @@ fn kept(document: &Document) -> Result<Vec<u8>, String> {
     let content = uncounted(&odt::read(&written.bytes)?.source.text.replace('\u{FDD0}', ""));
     if let Some(nth) = written.lost { let wanted = fitted.wanted(); let other = odt::read(&written.bytes)?; return Err(format!("paragraph {nth} of {}/{}\n  WANT {}\n  GOT  {}", wanted.paragraphs.len(), other.paragraphs.len(), said(&wanted, nth), said(&other, nth))); }
     let twice = fitted.left.iter().any(|(what, _)| what.starts_with("second signs"));
-    for &block in fitted.intact.iter().filter(|_| !twice) { let bytes = &uncounted(&document.source.text[document.source.blocks[block].bytes.clone()].replace('\u{FDD0}', "")); if !content.contains(bytes.as_str()) && !bytes.contains("\"Preformatted_20_Text\"") && !bytes.starts_with("<text:section") && !bytes.starts_with("<text:list") && !bytes.starts_with("</") { return Err(format!("block {block} is another one: {bytes}")); } }
+    // The kind of pages that the first paragraph asked for goes on with the one that is the first now.
+    let first = document.paragraphs.iter().find(|p| !matches!(p.within.first(), Some(Frame::Note(_) | Frame::Box(_) | Frame::End(_)))).and_then(|p| p.origin).map(|from| from.block()).filter(|&block| block > 0 && document.source.text.contains("style:master-page-name="));
+    for &block in fitted.intact.iter().filter(|&&block| !twice && Some(block) != first) { let bytes = &uncounted(&document.source.text[document.source.blocks[block].bytes.clone()].replace('\u{FDD0}', "")); if !content.contains(bytes.as_str()) && !bytes.contains("\"Preformatted_20_Text\"") && !bytes.starts_with("<text:section") && !bytes.starts_with("<text:list") && !bytes.starts_with("</") { return Err(format!("block {block} is another one: {bytes}")); } }
     Ok(written.bytes)
 }
 

@@ -6,7 +6,7 @@ use super::*;
 use crate::faces::{Face, Fonts};
 use crate::pages::flow::What;
 use crate::pages::paging::Pager;
-use crate::pages::{Setting, Sheet, Style};
+use crate::pages::{Setting, Style};
 use crate::styles::{next_size, sort, Font, Styles, BODY};
 
 fn of(words: &str) -> Document { files::read(words.as_bytes()).unwrap().0 }

@@ -200,6 +200,8 @@ fn shown(document: &Document) -> Document {
     let deeper = |nth: usize| [nth.checked_sub(1), Some(nth + 1)].into_iter().flatten().any(|other| all.get(other).is_some_and(|p| shared(&p.within, &all[nth].within) == all[nth].within.len()));
     let loose: std::collections::BTreeSet<Id> = (0..all.len()).filter_map(|nth| match all[nth].within.last() { Some(Frame::Item(item)) if all[nth].kind == Kind::Body && all[nth].align == Align::Own && !all[nth].page.on() && all[nth].name.is_empty() && crate::styles::allowed(&all[nth], all[nth].own) == Default::default() && all[nth].stops.is_none() && (item.loose || near(nth, true) || all[nth].text().is_empty()) && (!all[nth].text().is_empty() || deeper(nth)) => Some(item.list), _ => None }).collect();
     for frame in document.paragraphs.iter_mut().flat_map(|p| &mut p.within) { if let Frame::Item(item) = frame { item.loose = loose.contains(&item.list); } }
+    // What was between two parts on the same paper may be gone.
+    sheets::settled(&mut document, |a, b| a == b);
     document
 }
 
