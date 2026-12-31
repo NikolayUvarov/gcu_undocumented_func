@@ -30,7 +30,7 @@ The Ryzen kept both releases with the same release.
 ## Acceptance criteria
 
 - [x] A host test of the order: with a store at its quota that holds the running release's predecessor and an older one, the older one is let go before the running one is pinned.
-- [ ] A QEMU check (`updatestore`): a store full at confirmation keeps the running release and the last known good; a store that stays full says `STORE FULL` and keeps the fallback.
+- [ ] A QEMU check (`updatestore`): a store full at confirmation keeps the running release and the last known good; a store that stays full says so and keeps the fallback. The second half is checked since 351-UPD-0072 (x86-64, 2026-12-31).
 - [ ] On the MacBook, the next release's run keeps two releases, recorded with the build ID (MC-12.1).
 
 ## Progress (UPD, 2026-12-13)

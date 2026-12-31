@@ -79,6 +79,7 @@ const PARSE: Endpoint = Endpoint(SLOT_PARSE);
 const ASK_MS: usize = 1000; // while a trial waits, init is asked this often how the boot went (init.wit 1.4, 351-UPD-0021)
 const TRIES_MAX: u8 = 9;
 const RETRY_MS: usize = 30_000; // an automatic run the source did not answer is tried again after this
+const HELD_MS: usize = 61_000; // the store gives no block's room back for a minute after its start (its leases, 351-UPD-0072)
 const RECEIVED: usize = 9; // the buffer of an install call (update.wit 1.3) lands here
 // A bundle the gateway hands over lies in the other slot's INSTALL directory, which neither the bootloader nor a fetch
 // reads, until it is staged or dropped (751-UPD-0032).
@@ -361,6 +362,10 @@ struct Updater {
     /// When a block store that did not answer is asked again, and whether the log said that it did not (801-UPD-0065).
     store_at: Option<usize>,
     store_said: bool,
+    /// Whether the running release found no room in the store beside an older one (351-UPD-0072).
+    crowded: bool,
+    /// When the store answered first.
+    store_since: usize,
 }
 
 /// Where the channel the updater holds came from.
@@ -782,6 +787,9 @@ impl Updater {
             mind::println!("[UPDATER] {}: THE CHANNEL NAMES VERSION {}, NOT {}: CHANGED, NOTHING STAGED", step, channel.version, expect.unwrap_or(0));
             return Err(Error::Changed);
         }
+        drop(parser);
+        self.keep_ahead();
+        let mut parser = self::parser();
         let (fetched, manifest, signature, files) = self.write_slot(source, step, &channel, &channel_file, &keys_file, &mut parser)?;
         drop(parser);
         self.staged = channel.version;
@@ -1059,7 +1067,8 @@ impl Updater {
 
     /// File `f` of slot `slot` put into the store as an object, checked by size and SHA-256 as it is read: the slot's
     /// copy, with the root fallback for pre-351-UPD-0023 applications allowed only on the first pass.
-    fn put_file(&self, slot: &str, f: &release::File, slot_only: bool) -> Result<kept::Blob, String> {
+    /// An error says why, and whether it was the store's room that lacked.
+    fn put_file(&self, slot: &str, f: &release::File, slot_only: bool) -> Result<kept::Blob, (String, bool)> {
         let mut buffer = alloc::vec![0u8; mind::fs::CHUNK];
         let slot_path = format!("MIND/{}/{}", slot, plan::in_slot(f.path.as_str()));
         for path in core::iter::once(slot_path.as_str()).chain((!slot_only).then_some(f.path.as_str())) {
@@ -1067,34 +1076,41 @@ impl Updater {
             if file.size() as u64 != f.size { continue; }
             let builder = builder();
             builder.reset();
+            let refused = |e| (format!("THE STORE REFUSED A BLOCK OF {} ({:?})", path, e), e == mind::dag::Error::Full);
             let (mut hash, mut at) = (mind::sha256::Sha256::new(), 0);
             while at < file.size() {
-                let got = file.read_at(at, &mut buffer).map_err(|_| format!("{} NOT READ", path))?;
-                if got == 0 { return Err(format!("{} NOT READ", path)); }
+                let got = file.read_at(at, &mut buffer).map_err(|_| (format!("{} NOT READ", path), false))?;
+                if got == 0 { return Err((format!("{} NOT READ", path), false)); }
                 hash.update(&buffer[..got]);
-                builder.write(&mut Store, &buffer[..got]).map_err(|e| format!("THE STORE REFUSED A BLOCK OF {} ({:?})", path, e))?;
+                builder.write(&mut Store, &buffer[..got]).map_err(refused)?;
                 at += got;
             }
             if hash.finish() != f.digest { continue; }
-            let (cid, size) = builder.finish(&mut Store).map_err(|e| format!("THE STORE REFUSED A BLOCK OF {} ({:?})", path, e))?;
+            let (cid, size) = builder.finish(&mut Store).map_err(refused)?;
             return Ok(kept::Blob { digest: f.digest, size, cid });
         }
-        Err(format!("{} IS NOT AS THE MANIFEST LISTS IT", f.path.as_str()))
+        Err((format!("{} IS NOT AS THE MANIFEST LISTS IT", f.path.as_str()), false))
     }
 
     /// Release `channel` of slot `slot` kept in the block store, pinned, unless it is already (351-UPD-0033): each file
     /// its manifest lists for a slot put from the slot (`put_file`), or taken from a kept release that holds its blob.
-    /// Logged; a failure changes nothing else.
-    fn keep(&mut self, slot: &str, channel: &Channel, channel_file: &[u8], keys_file: &[u8], manifest: &[u8], signature: &[u8], files: &[release::File]) {
-        let Some(store) = &self.store else { return };
+    /// Logged; a failure changes nothing else. Whether it is the store's room that lacked (351-UPD-0072).
+    fn keep(&mut self, slot: &str, channel: &Channel, channel_file: &[u8], keys_file: &[u8], manifest: &[u8], signature: &[u8], files: &[release::File]) -> bool {
+        let Some(store) = &self.store else { return false };
         let (started, releases) = (mind::time::uptime_ms(), self.stored());
-        if releases.iter().any(|r| r.2 == channel.version) { return; }
+        if releases.iter().any(|r| r.2 == channel.version) { return false; }
         let (mut buffer, mut known) = (chunk(), BTreeMap::new());
         let mut left = BLOBS_MAX;
         for (_, root, _) in &releases {
             if let Err(e) = kept::blobs(&mut Store, root, &mut buffer, &mut left, |b| { known.insert(b.digest, (b, true)); }) {
                 mind::println!("[UPDATER] STORE: THE BLOBS OF {} NOT READ ({:?})", root, e);
             }
+        }
+        // One that cannot lie beside what the store keeps is not written at all, at every boot anew.
+        let new: BTreeMap<[u8; 32], u64> = files.iter().filter(|f| !known.contains_key(&f.digest)).map(|f| (f.digest, f.size)).collect();
+        if store.outgrown(new.values().sum()) {
+            mind::println!("[UPDATER] STORE: VERSION {} NOT KEPT: THE STORE'S DISK IS SMALLER THAN IT AND WHAT IS KEPT", channel.version);
+            return true;
         }
         let (mut blobs, mut put, mut taken) = (Vec::with_capacity(files.len()), 0u64, 0);
         let mut reused = false;
@@ -1107,16 +1123,16 @@ impl Updater {
             }
             match self.put_file(slot, f, false) {
                 Ok(b) => { put += b.size; known.insert(b.digest, (b, false)); blobs.push(b); }
-                Err(why) => { mind::println!("[UPDATER] STORE: VERSION {} NOT KEPT: {}", channel.version, why); return; }
+                Err((why, full)) => { mind::println!("[UPDATER] STORE: VERSION {} NOT KEPT: {}", channel.version, why); return full; }
             }
         }
         let release = kept::Release { keys_file, channel: channel.name.as_str(), channel_file, version: channel.version, arch: ARCH, manifest, signature };
         use mind::idl::blockstore::Error as StoreError;
-        enum Failure { Pin(Option<StoreError>), Other(String) }
+        enum Failure { Pin(Option<StoreError>), Other(String, bool) }
         let mut rebuilt = None;
         let result = kept::pin_with_retry(&mut Store, &mut blobs, reused, |blocks, blobs| {
             let root = kept::put(blocks, builder(), &release, blobs, &mut buffer)
-                .map_err(|e| Failure::Other(format!("ITS TREE REFUSED ({:?})", e)))?;
+                .map_err(|e| Failure::Other(format!("ITS TREE REFUSED ({:?})", e), e == mind::dag::Error::Full))?;
             store.pin(&root).map(|id| (id, root)).map_err(Failure::Pin)
         }, |e| matches!(e, Failure::Pin(Some(StoreError::Incomplete))), |_, i| {
             if i == 0 {
@@ -1125,7 +1141,7 @@ impl Updater {
                 taken = 0;
             }
             let count = rebuilt.get_or_insert(0);
-            let b = self.put_file(slot, &files[i], true).map_err(Failure::Other)?;
+            let b = self.put_file(slot, &files[i], true).map_err(|(why, full)| Failure::Other(why, full))?;
             put += b.size;
             *count += 1;
             Ok(b)
@@ -1133,13 +1149,14 @@ impl Updater {
         if let Some(rebuilt) = rebuilt {
             mind::println!("[UPDATER] STORE: VERSION {} PUT {} OF {} FILES AGAIN FROM SLOT {}", channel.version, rebuilt, files.len(), slot);
         }
-        match result {
+        match &result {
             Ok((id, root)) => mind::println!("[UPDATER] STORE: VERSION {} KEPT AS PIN {}, ROOT {}: {} FILES, {} BYTES PUT FROM SLOT {}, {} TAKEN FROM A KEPT RELEASE, IN {} MS",
                                              channel.version, id, root, files.len(), put, slot, taken, mind::time::uptime_ms() - started),
-            Err(Failure::Other(why)) => mind::println!("[UPDATER] STORE: VERSION {} NOT KEPT: {}", channel.version, why),
+            Err(Failure::Other(why, _)) => mind::println!("[UPDATER] STORE: VERSION {} NOT KEPT: {}", channel.version, why),
             Err(Failure::Pin(Some(StoreError::Quota))) => mind::println!("[UPDATER] STORE: VERSION {} NOT KEPT: STORE FULL, THE PIN REFUSED FOR THE UPDATER'S QUOTA", channel.version),
             Err(Failure::Pin(e)) => mind::println!("[UPDATER] STORE: VERSION {} NOT KEPT: THE PIN REFUSED ({:?})", channel.version, e),
         }
+        matches!(result, Err(Failure::Pin(Some(StoreError::Full | StoreError::Quota)) | Failure::Other(_, true)))
     }
 
     /// The running release kept in the store if it is not yet: its slot's manifest the one booted and signed by the
@@ -1163,9 +1180,41 @@ impl Updater {
             .map(|c| (c, slot_files(&manifest, parser.endpoint())));
         drop(parser);
         match checked {
-            Some((channel, Ok(files))) => self.keep(slot, &channel, &channel_file, &keys_file, &manifest, &signature, &files),
+            Some((channel, Ok(files))) => {
+                self.crowded = self.keep(slot, &channel, &channel_file, &keys_file, &manifest, &signature, &files);
+                if self.crowded && !self.older().is_empty() {
+                    mind::println!("[UPDATER] STORE: NO ROOM FOR A SECOND RELEASE: VERSION {} TAKES THE OLDER ONE'S PLACE BEFORE THE NEXT FETCH", self.running);
+                }
+            }
             _ => mind::println!("[UPDATER] STORE: SLOT {}'S CHANNEL OR MANIFEST NOT READ: VERSION {} NOT KEPT", slot, self.running),
         }
+    }
+
+    // The pins of the kept releases below the running one, and their versions.
+    fn older(&self) -> Vec<(u32, u64)> { self.stored().iter().filter(|r| r.2 < self.running).map(|r| (r.0, r.2)).collect() }
+
+    // Whether the store started so lately that letting a release go would give no room for another.
+    fn held_still(&self) -> bool { mind::time::uptime_ms() < self.store_since + HELD_MS }
+
+    /// Before a fetch writes over the other slot, in a store without room for two releases: the running one, which the fetch
+    /// makes the last known good, takes the older one's place (351-UPD-0072). Not when the other slot is not whole: then
+    /// the older one in the store is the only one to go back to, and stays.
+    fn keep_ahead(&mut self) {
+        if !self.crowded || self.stored().iter().any(|r| r.2 == self.running) { return; }
+        let older = self.older();
+        if older.is_empty() { return; }
+        if self.held_still() { return mind::println!("[UPDATER] STORE: THE OLDER RELEASE STAYS: ITS ROOM IS NOT GIVEN BACK IN THE STORE'S FIRST MINUTE"); }
+        if let Err(why) = self.verify_other() {
+            return mind::println!("[UPDATER] STORE: SLOT {} IS NOT WHOLE ({:?}): THE OLDER RELEASE STAYS, VERSION {} IS NOT KEPT", self.other(), why, self.running);
+        }
+        for (id, version) in older {
+            let Some(store) = &self.store else { return };
+            match store.unpin(id) {
+                Ok(()) => mind::println!("[UPDATER] STORE: VERSION {} LET GO (PIN {}) FOR THE RUNNING VERSION {}", version, id, self.running),
+                Err(e) => return mind::println!("[UPDATER] STORE: VERSION {}: PIN {} NOT ENDED ({:?})", version, id, e),
+            }
+        }
+        self.keep_running();
     }
 
     /// The pins of the releases the store no longer keeps ended (`plan::keeps`): the running one, the last known good
@@ -1395,7 +1444,10 @@ impl Updater {
         let patience = if self.store_at.take().is_none() { 3_000 } else { 250 };
         if self.store.is_none() {
             match Store::open(patience) {
-                Ok(store) => { mind::println!("[UPDATER] STORE: RELEASES ARE KEPT IN THE BLOCK STORE"); self.store = Some(store); }
+                Ok(store) => {
+                    mind::println!("[UPDATER] STORE: RELEASES ARE KEPT IN THE BLOCK STORE");
+                    (self.store, self.store_since) = (Some(store), mind::time::uptime_ms());
+                }
                 Err(store::Closed::Silent) => return self.store_silent(),
                 Err(store::Closed::Never(why)) => mind::println!("[UPDATER] STORE: {}: NO RELEASE IS KEPT THERE", why),
             }
@@ -1529,6 +1581,8 @@ impl Updater {
         let checked = checked.map(drop);
         if checked.is_err() || what == Automatic::Check { return unanswered(checked); }
         if self.refused_again(version) { return false; }
+        // In a crowded store the release running now takes the older one's place first: a minute after its start (351-UPD-0072).
+        if self.crowded && self.held_still() { return true; }
         let fetched = self.fetch().map(drop);
         if fetched.is_err() || what == Automatic::Fetch { return unanswered(fetched); }
         let tries = self.config.tries;
@@ -1571,7 +1625,7 @@ fn main(info: &'static BootInfo) {
     let slot = match info.boot_slot.slot { _ if live => 0, BOOT_SLOT_A => b'A', BOOT_SLOT_B => b'B', _ => 0 };
     let mut updater = Updater { config: config(), slot, trial: info.boot_slot.trial != 0, manifest: info.boot_slot.manifest, running: 0, staged: 0, minimum: 0, held: None,
                                 failure: String::new(), install: None, handles: 0, store: None, trusted: None, stamp_seen: 0,
-                                order_seen: 0, order_refused: None, cable_seen: [0; 32], refused_said: 0, layout_asked: None, layout_why: String::new(), store_at: None, store_said: false };
+                                order_seen: 0, order_refused: None, cable_seen: [0; 32], refused_said: 0, layout_asked: None, layout_why: String::new(), store_at: None, store_said: false, crowded: false, store_since: 0 };
     // The highest timestamp version taken before (351-UPD-0028): a lower one is refused.
     updater.stamp_seen = kept_stamp(&updater.config.channel);
     // The recovery orders applied before (351-UPD-0030): one not above them is refused.

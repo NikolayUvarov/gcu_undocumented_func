@@ -138,6 +138,10 @@ Tracks work in parallel; open tracks can be taken now. Their codes, ranges, owne
 | [351-UPD-0071](351-UPD-0071-a-server-that-trickles-ends-the-fetch.md) | A server that sends a byte now and then does not hold a fetch for ever: less than 64 KiB in five minutes counts as cut (ASR's finding) | `UPD` | P3 | — | 351 |
 | [351-UPD-0062](351-UPD-0062-what-the-user-saw-is-what-is-fetched-and-applied.md) | The strictest update mode: `plan`, `fetch-version` and `apply-version` in `update.wit` 2.2, so what the user saw is what is fetched and applied (the maintainer's, through MOB) | `UPD` | P2 | — | 351 |
 | [351-UPD-0061](351-UPD-0061-the-running-release-kept-after-a-quota-refusal.md) | The running release kept after the store refused its pin for its quota: trim first, one more try, `STORE FULL` said (MOB's request) | `UPD` | P2 | — | 351 |
+
+
+| [351-UPD-0072](351-UPD-0072-a-store-with-room-for-one-release.md) | A block store with room for one release: the running one takes the older one's place before a fetch writes over the other slot | `UPD` | P3 | — | 351 |
+| [205-LNK-0058](205-LNK-0058-link-files-on-a-live-boot.md) | Live Link in `ram:link/` with the volatile HELLO note, in main. QEMU checks and the post-landing A733 xHCI transfer, readback and run reported for LNK review | `LNK` | P0 | — | H / 205 |
 | [310-KRN-0351](310-KRN-0351-sha2-in-cpu-features.md) | aarch64's SHA-256 instructions in `BootInfo.cpu_features` (`FEATURE_SHA2`, part of ABI 46), so that STO's hashing uses them (310-STO-0059) (in `main` since round 228; the boards' run left) | `KRN` | P2 | — | track B / 310 |
 | [205-PRT-0022](205-PRT-0022-the-loaders-copied-kernel-made-visible-to-instruction-fetch.md) | The loader's copied kernel made visible to instruction fetch on aarch64 (data cache cleaned, instruction cache invalidated), and the firmware's memory attributes stated | `PRT` | P1 | — | H / 205 |
 | [205-PRT-0023](205-PRT-0023-a733s-pcie-host-after-the-firmware.md) | A733 PCIe configuration read on board in trials 13 and 15, NVMe ownership and disk I/O pending | `PRT`; MOB / Codex may make it | P2 | KRN-0375 and KRN-0350 | H / 205 |
