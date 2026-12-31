@@ -13,6 +13,7 @@ import cmath
 import codecs
 import collections
 import datetime
+import functools
 import hashlib
 import io
 import json
@@ -124,6 +125,14 @@ def task_states_text(page):
     return "\n".join(lines)
 
 
+@functools.lru_cache
+def has_i8042_switch(qemu):
+    """Whether this QEMU can leave the PS/2 controller out (7.0 on). Ubuntu 22.04's 6.2 cannot, and it is the one with
+    usb-redir on the gate's machines (000-DRV-0188): there the guest has a PS/2 keyboard too, but `sendkey` goes to the
+    keyboard made last, the USB one."""
+    return "i8042=" in subprocess.run([qemu, "-machine", "pc,help"], capture_output=True, text=True, timeout=30).stdout
+
+
 class VM:
     wait = 8  # s: how long command() and expect() wait by default; a suite may set its own
 
@@ -188,7 +197,7 @@ class VM:
                        *firmware, *([] if getattr(args, "headless", False) else ["-device", display]), *([] if usb_input or not virtio_input else ["-device", "virtio-keyboard-pci"]),
                        *([] if "virtio-tablet-pci" in extra or usb_input or not virtio_input else ["-device", "virtio-tablet-pci"])]
         else:
-            machine = ["-bios", args.firmware, *(["-machine", "pc,i8042=off"] if usb_input else []), *(["-machine", m] if (m := getattr(args, "machine", None)) else [])]
+            machine = ["-bios", args.firmware, *(["-machine", "pc,i8042=off"] if usb_input and has_i8042_switch(args.qemu) else []), *(["-machine", m] if (m := getattr(args, "machine", None)) else [])]
         self.process = subprocess.Popen(
             [args.qemu, *machine, *storage,
              *(["-snapshot"] if snapshot else []), "-m", getattr(args, "memory", None) or "512", "-smp", f"{args.cpus},sockets=1,cores={args.cpus},threads=1",
