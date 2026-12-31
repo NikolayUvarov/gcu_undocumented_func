@@ -1146,13 +1146,16 @@ impl Init {
         Ok(slot)
     }
 
-    // A PCI device BAR of the expected kind (port range or MMIO), or NotFound.
-    fn bar(minted: &mut Minted, device: usize, bar: usize, kind: usize) -> Result<usize> {
+    // A PCI device BAR of the expected kind (port range or MMIO), or NotFound; the device may master at once.
+    fn bar(minted: &mut Minted, device: usize, bar: usize, kind: usize) -> Result<usize> { Self::bar_as(PLATFORM_DEVICE_BAR, minted, device, bar, kind) }
+
+    // `grant`: PLATFORM_DEVICE_BAR, or PLATFORM_DEVICE_BAR_IDLE, with which the device masters once its driver asks for it.
+    fn bar_as(grant: usize, minted: &mut Minted, device: usize, bar: usize, kind: usize) -> Result<usize> {
         // A BAR that shared its page with another kind of device moves when granted (211-KRN-0021): logged here, as a
         // machine without COM1 shows no kernel line by then.
         let at = || mind::dev::device_config_at(SLOT_DEV0, device, 0x10 + 4 * bar).map(|v| v & !0xF).unwrap_or(0);
         let before = at();
-        let slot = minted.mint(PLATFORM_DEVICE_BAR, device, bar)?;
+        let slot = minted.mint(grant, device, bar)?;
         let after = at();
         if after != before { mind::println!("[INIT] DEVICE {} BAR {}: REGISTERS MOVED FROM {:08X} TO {:08X}, A PAGE OF THEIR OWN", device, bar, before, after); }
         if cap_info(slot).0 == kind { Ok(slot) } else { Err(Error::NotFound) }
@@ -1166,7 +1169,7 @@ impl Init {
             // A restart, or a start a safe start prepared: the device was stopped; the same capabilities are granted, and
             // a flow the policy names since (801-KRN-0250).
             if let Some(device) = self.devices[index] {
-                if matches!(services::base(name), "rtl8168" | "rtw89_wifi" | "rtw88_wifi") {
+                if matches!(services::base(name), "rtl8168" | "rtw89_wifi" | "rtw88_wifi" | "nvme") {
                     platform::registers_only(device)?;
                 } else { platform::resume(device)?; }
             }
@@ -1696,10 +1699,14 @@ impl Init {
                 // The instance's NVMe controller (class 01:08:02) in PCI order: registers in BAR0; commands are polled, so no
                 // interrupt. nvme#1 is told its instance ("1") and is read-only (213-KRN-0282, for 213-DRV-0060); it is given to
                 // neither vfs_server nor the block store: on the Ryzen it holds a system the machine's other users boot.
+                // The registers alone: the driver stops the controller, which may still hold the queues of the driver before
+                // it, and only then lets it master, by the index in its last word (205-KRN-0449).
                 let device = platform::find_device(0x01_08_02, 0xFF_FF_FF, instance)?; self.devices[index] = Some(device);
-                grants.add(SLOT_DEV0, Self::bar(&mut minted, device, 0, CAP_KIND_MMIO)?, 0);
+                grants.add(SLOT_DEV0, Self::bar_as(PLATFORM_DEVICE_BAR_IDLE, &mut minted, device, 0, CAP_KIND_MMIO)?, 0);
                 grants.add(SLOT_SERVICE, self.server(&mut minted, name)?, ALL); grants.copy(SLOT_MEM, self.dma(index, NVME_DMA_BYTES)?, 0);
                 self.nodes.nvme.argument(instance, &mut args).map_err(|_| Error::Invalid)?;
+                let space = if args.as_bytes().is_empty() { "" } else { " " };
+                let _ = core::fmt::Write::write_fmt(&mut args, format_args!("{}pci={}", space, device));
                 if instance == 0 && !self.nodes.nvme.may_lend(name) {
                     let mode = if self.nodes.nvme == nvme_policy::Policy::ReadOnly { "READ-ONLY" } else { "nvme-write" };
                     mind::println!("[INIT] nvme: {}, NO CLIENT FOR VFS_SERVER OR BLOCKSTORE", mode);
