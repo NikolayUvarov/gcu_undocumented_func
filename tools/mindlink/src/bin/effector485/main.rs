@@ -9,6 +9,7 @@ mod feed;
 mod http;
 mod json;
 mod ops;
+mod stage;
 mod traffic;
 mod worker;
 mod ws;
@@ -29,13 +30,14 @@ use std::time::Duration;
 const AT: &str = "127.0.0.1:8485";
 
 /// The API's version (800-LNK-0039): a change of its fields makes a new one (MC-12.4), and CHANGES says what each brought.
-const API_VERSION: &str = "1.2";
-const CHANGES: [(&str, &str); 3] = [
+const API_VERSION: &str = "1.3";
+const CHANGES: [(&str, &str); 4] = [
     ("1.0", "operations, endpoints, terminal reservations, the page's stream (800-LNK-0011 to 0033)"),
     ("1.1", "GET /api/v1/version; the console: GET /api/v1/console, POST /api/v1/console/input; daemon --supervised (800-LNK-0039)"),
     ("1.2", "the line's \"mode\" in GET /api/v1/endpoints and GET /api/v1/console: console while no machine answers, then its input is \
              written as it is with \"pace_ms\"; POST /api/v1/console/break; both refused (409, link_mode) while one answers; \
              \"hello_held\" in GET /api/v1/endpoints, typed or printing (800-LNK-0043)"),
+    ("1.3", "the operation stage: a release put and followed to the updater's verdict (351-LNK-0013)"),
 ];
 
 /// A console input's pause between characters on a line no machine answers, by default and at most; a break's length.
@@ -87,6 +89,10 @@ commands: submit <kind> [<field>=<value>...] --key <idempotency key> --reason <r
                                                                at X Y (percent of the screen), move DX DY, click, double,
                                                                down, up (left, right or middle after it), wheel N,
                                                                across N: steps=\"at 50 25 click\"
+                stage dir=<tree here> [name=<there>] [timeout_seconds=<n>]
+                                                               puts a release's tree (scripts/release.py) as rel/ and
+                                                               follows the other end's log until its updater confirmed
+                                                               the new slot or refused it, across the restart
                 replace unit=<service> file=<path here> [name=<there>] | unit=<service> back=true
                                                                starts a service from the file, unverified, until the
                                                                next boot; back=true: from its boot image (MIND Core:
@@ -515,7 +521,7 @@ fn call_with(at: &str, key: Option<&str>, headers: &[(&str, &str)], method: &str
 /// What a `field=value` gives: true, false and numbers as such; a path here made absolute, since the daemon's
 /// directory is not the caller's.
 fn field(name: &str, value: &str) -> Value {
-    if name == "file" { return s(&std::path::absolute(value).unwrap_or_else(|e| die(format!("{value}: {e}"))).to_string_lossy()); }
+    if matches!(name, "file" | "dir") { return s(&std::path::absolute(value).unwrap_or_else(|e| die(format!("{value}: {e}"))).to_string_lossy()); }
     match value {
         "true" => Value::Bool(true),
         "false" => Value::Bool(false),

@@ -1,10 +1,10 @@
-# 100004-LNK-0052 — effector485 notices a board's reboot and sends nothing through U-Boot's countdown
+# 100004-LNK-0052 — effector485 notices a board's reboot and sends nothing through U-Boot's countdown — done
 
-**Type:** tool (`tools/mindlink/src/bin/effector485`) · **Owner:** `LNK` · **Priority:** P2 · **Status:** in progress (2026-11-29) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Constitution:** MC-12.1
+**Type:** tool (`tools/mindlink/src/bin/effector485`) · **Owner:** `LNK` · **Priority:** P2 · **Status:** done (2026-12-31) · **Blocked by:** — · **Main task:** [100004](../issues/100004-two-allwinner-boards-before-the-phone.md) · **Constitution:** MC-12.1
 
 ## Problem
 
-On 2026-11-29 MOB ran effector485 from `main` 58a6d0355 (API 1.2) on both Orange Pi boards over their UART0 at 115200 ([100004-MOB-0004](100004-MOB-0004-effector-to-the-boards-over-their-uart.md)'s progress). A board's console UART carries the firmware's lines and U-Boot's countdown before `link` answers, so the daemon's frames there are typed into U-Boot.
+On 2026-11-29 MOB ran effector485 from `main` 58a6d0355 (API 1.2) on both Orange Pi boards over their UART0 at 115200 ([100004-MOB-0004](../issues/100004-MOB-0004-effector-to-the-boards-over-their-uart.md)'s progress). A board's console UART carries the firmware's lines and U-Boot's countdown before `link` answers, so the daemon's frames there are typed into U-Boot.
 
 1. **A reboot is not noticed with the default 8 tries.** On the H618, the line stayed `online=true mode=link` for the whole 150 s watch, and the daemon's log names no restart. Reading `worker.rs`, the keep-alive poll is retried through the firmware's stage, and the new `link` answers one of those tries. This reading was not observed directly.
    - **Then U-Boot's prompt cannot be reached:** the countdown falls while the line is still in `link` mode, so typed input does not reach it.
@@ -65,7 +65,7 @@ On 2026-11-29 MOB ran effector485 from `main` 58a6d0355 (API 1.2) on both Orange
   - **the host:** LEG9, Windows 11, `effector485.exe` started from WSL2, its state on `\\wsl.localhost\…`;
   - **the binary:** from this branch's tree, `tools/mindlink/build.sh` (`x86_64-pc-windows-gnu`), "effector485 0.1.0", API 1.2, SHA-256 `91b54c5eec143c67…`;
   - **the daemons:** `effector485 daemon COM16 --baud 115200 --listen 127.0.0.1:8486` and `… COM3 … 127.0.0.1:8487`: no `--tries` and no `--timeout`, so 8 tries of 562 ms first;
-  - **the boards and cards** as in [100004-MOB-0004](100004-MOB-0004-effector-to-the-boards-over-their-uart.md): the H5 on COM16 and the H618 on COM3 (FTDI), cards from `fast-test` 79e8ff7ac, read-only, `link.conf` `baud=115200 run dev uart`; U-Boot 2026.10 with `bootdelay=2` and the keyed `stop`.
+  - **the boards and cards** as in [100004-MOB-0004](../issues/100004-MOB-0004-effector-to-the-boards-over-their-uart.md): the H5 on COM16 and the H618 on COM3 (FTDI), cards from `fast-test` 79e8ff7ac, read-only, `link.conf` `baud=115200 run dev uart`; U-Boot 2026.10 with `bootdelay=2` and the keyed `stop`.
 - **A plain `reboot`.** Times after the watch began (`GET /api/v1/endpoints` and `/api/v1/console` every 50 ms); the console's `time_ms` gives when each line came:
 
   | | H5 | H618 |
@@ -145,4 +145,8 @@ On 2026-11-29 MOB ran effector485 from `main` 58a6d0355 (API 1.2) on both Orange
 
 ## Related
 
-[100004-MOB-0004](100004-MOB-0004-effector-to-the-boards-over-their-uart.md), [800-LNK-0043](800-LNK-0043-effector485-a-line-without-link.md), [100004-LNK-0053](100004-LNK-0053-a-missing-name-answers-not-found.md).
+[100004-MOB-0004](../issues/100004-MOB-0004-effector-to-the-boards-over-their-uart.md), [800-LNK-0043](800-LNK-0043-effector485-a-line-without-link.done), [100004-LNK-0053](../issues/100004-LNK-0053-a-missing-name-answers-not-found.md).
+
+## Resolution
+
+Both criteria were met on 2026-11-29, and the code is in `main`. What "Not shown" above names stays so on the boards: a restart told by the uptime alone, and stale bytes at the port's opening. The host tests show both.

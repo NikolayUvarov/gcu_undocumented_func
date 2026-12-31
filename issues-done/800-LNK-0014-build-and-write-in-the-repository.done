@@ -1,6 +1,6 @@
-# 800-LNK-0014 — The maintainer's `build-and-write.sh` in the repository, as `scripts/build_and_write.sh`
+# 800-LNK-0014 — The maintainer's `build-and-write.sh` in the repository, as `scripts/build_and_write.sh` — done
 
-**Type:** tool · **Owner:** `LNK` · **Priority:** P2 · **Status:** in progress · **Blocked by:** — · **Main task:** [800](800-mind-link.md) · **Constitution:** MC-12.1
+**Type:** tool · **Owner:** `LNK` · **Priority:** P2 · **Status:** done (2026-12-31) · **Blocked by:** — · **Main task:** [800](../issues/800-mind-link.md) · **Constitution:** MC-12.1
 
 ## Problem
 
@@ -39,4 +39,8 @@ The maintainer asked on 2026-10-21 to keep it in the repository, and to leave a 
 
 ## Related
 
-[800-LNK-0012](../issues-done/800-LNK-0012-the-developer-mode.done) (`--link-dev`), [550-ASR-0007](550-ASR-0007-wifi-join-tests.md) (`--wifijoin`, `--keep-wifi`), [550-DRV-0029](550-DRV-0029-bcm4331-receives-ofdm.md) (`--wifi-ofdm`), [docs/write-disk.md](../docs/write-disk.md).
+[800-LNK-0012](800-LNK-0012-the-developer-mode.done) (`--link-dev`), [550-ASR-0007](../issues/550-ASR-0007-wifi-join-tests.md) (`--wifijoin`, `--keep-wifi`), [550-DRV-0029](../issues/550-DRV-0029-bcm4331-receives-ofdm.md) (`--wifi-ofdm`), [docs/write-disk.md](../docs/write-disk.md).
+
+## Resolution
+
+Both criteria were met on 2026-10-21 on the maintainer's machine, and the script is in `main`. Its later options are tasks of their own ([800-LNK-0023](../issues/800-LNK-0023-keep-the-effector-agent-across-a-write.md), [800-LNK-0024](../issues/800-LNK-0024-keep-the-owners-settings-across-a-write.md), [800-LNK-0025](../issues/800-LNK-0025-build-and-write-runs-its-new-self.md)).
