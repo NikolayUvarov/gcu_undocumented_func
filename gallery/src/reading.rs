@@ -2,6 +2,7 @@
 //! What it answers is checked (`wire`), and while it reads the user goes on, to another picture or out.
 use crate::canvas::GROUND;
 use crate::files;
+use crate::moves::Moves;
 use crate::wire::{self, Ask, Seen};
 use alloc::format;
 use alloc::string::String;
@@ -17,8 +18,9 @@ const FRAME_MS: u32 = 5000;
 
 /// At the start of `main`: a worker lives and ends here.
 pub fn serve() {
+    let mut stage = None;
     apart::serve(|asked| {
-        let answer = wire::answer(Ask::of_word(asked.question), asked.bytes, GROUND, |length| Movie::open(length, &mut |at, buffer| asked.read(at, buffer)));
+        let answer = wire::answer(Ask::of_word(asked.question), asked.bytes, GROUND, &mut stage, |length| Movie::open(length, &mut |at, buffer| asked.read(at, buffer)));
         asked.answer(answer.length(), |out| answer.put(out))
     })
 }
@@ -80,19 +82,46 @@ impl Frames {
         let got = file.read_at(piece.at as usize, data.as_mut_slice());
         let data = &*self.data.insert(data);
         if got.map_err(|error| format!("{:?}", error))? < piece.len as usize { return Err(String::from("cut short")); }
-        let ask = Ask::Picture { most: to, upright: false }.word();
-        let mut reader = match self.reader.take() {
-            Some(mut reader) => { reader.ask(data, ask, self.spare.take()).map_err(why)?; reader }
-            None => Reader::start(data, ask).map_err(why)?,
-        };
-        let answer = reader.wait(FRAME_MS).ok_or("it takes too long to read")?.map_err(why)?;
-        self.reader = Some(reader);
-        Picture::of(answer)
+        read(&mut self.reader, data, Ask::Picture { most: to, upright: false }, self.spare.take())
     }
 
     /// A picture shown no longer: the next one may have its room.
     pub fn done(&mut self, picture: Option<Picture>) { if let Some(picture) = picture { self.spare = Some(picture.bytes); } }
 }
+
+// What the worker answers about the bytes; one that broke off or is given up is there no longer, and the next is a new one.
+fn read(kept: &mut Option<Reader>, data: &Bytes, ask: Ask, spare: Option<Bytes>) -> Result<Picture, String> {
+    let mut reader = match kept.take() {
+        Some(mut reader) => { reader.ask(data, ask.word(), spare).map_err(why)?; reader }
+        None => Reader::start(data, ask.word()).map_err(why)?,
+    };
+    let answer = reader.wait(FRAME_MS).ok_or("it takes too long to read")?.map_err(why)?;
+    *kept = Some(reader);
+    Picture::of(answer)
+}
+
+/// A moving GIF (267-APP-0389): its file's bytes, and the worker that keeps what its pictures are drawn on.
+pub struct Moving { data: Bytes, reader: Option<Reader>, spare: Option<Bytes>, pub moves: Moves, /** How long the picture held is shown. */ pause: u32 }
+
+impl Moving {
+    /// The first picture of it was read.
+    pub fn new(data: Bytes, first: &Picture) -> Self { Self { data, reader: None, spare: None, moves: Moves::new(first.of, first.repeats), pause: first.pause } }
+
+    /// The picture `at` in place of `held`, shrunk to fit in `to`; whether it is there. If it cannot be read, the one held stays.
+    pub fn take(&mut self, at: usize, to: (usize, usize), held: &mut Option<Picture>) -> Result<(), String> {
+        let picture = read(&mut self.reader, &self.data, Ask::Moving { most: to, at }, self.spare.take())?;
+        self.pause = picture.pause;
+        self.spare = held.replace(picture).map(|before| before.bytes);
+        Ok(())
+    }
+
+    /// The one held was shown from now on.
+    pub fn shown(&mut self, at: usize) { self.moves.shown(at, now_ms(), self.pause); }
+    pub fn go(&mut self) { self.moves.go(now_ms(), self.pause); }
+}
+
+/// The time in milliseconds by which pictures move.
+pub fn now_ms() -> u64 { mind::time::monotonic_ns() / 1_000_000 }
 
 fn why(lost: Lost) -> String {
     match lost {

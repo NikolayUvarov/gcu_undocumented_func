@@ -35,6 +35,9 @@ mod png;
 #[path = "../libmind/src/bmp.rs"]
 mod bmp;
 #[allow(dead_code)]
+#[path = "../libmind/src/gif.rs"]
+mod gif;
+#[allow(dead_code)]
 #[path = "../libmind/src/picture.rs"]
 mod picture;
 #[allow(dead_code)]
@@ -753,7 +756,7 @@ fn a_books_pictures_are_found_and_read() {
     assert_eq!(lines_of(&*book, 0), ["Picture: [picture]", "| Title: Маяк"]);
     assert_eq!(lines_of(&*book, 1), ["| Picture: [picture]", "Title: Глава", "| > Text: До карты.", "| Picture: [picture: Карта берега]", "| > Picture: [picture]", "> Text: Слово [picture] внутри.", "| Picture: [picture]", "| Picture: [picture]", "| Picture: [picture]", "| Picture: [picture]", "| > Text: После."]);
     let sizes: Vec<_> = (0..2).flat_map(|chapter| book.chapter(chapter).0).filter(|block| block.look == Look::Picture).map(|block| block.picture).collect();
-    assert_eq!(sizes, [Some((160, 96)), Some((64, 40)), Some((160, 96)), Some((64, 40)), None, None, None, None]);
+    assert_eq!(sizes, [Some((160, 96)), Some((64, 40)), Some((160, 96)), Some((64, 40)), None, Some((16, 16)), None, None]);
     let links = pictures_of(&*book);
     for (&link, name) in links.iter().zip(["big.jpg", "halves.png", "big.png", "halves.png"]) { assert!(book.picture(link) == Some(image(name)), "{name}"); }
     // One among words, and those that are not there or are of another kind.

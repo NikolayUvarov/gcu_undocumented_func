@@ -2,7 +2,7 @@
 
 **Type:** driver, interface · **Owner:** `DRV` · **Priority:** P1 · **Status:** in work (2026-12-30) · **Blocked by:** [205-KRN-0429](205-KRN-0429-the-microphone-lent-like-the-camera-and-its-mark.md) (the grants, and `display.wit` 1.8 for the mark); the two land together · **Roadmap:** H / 205 · **Constitution:** MC-3.1, MC-11.4, MC-12.3, MC-12.4
 
-**Asked by:** APP, 2026-12-21, for [205-APP-0196](205-APP-0196-the-recorders-media-path.md) (formerly a section of [requests-DRV.md](requests-DRV.md))
+**Asked by:** APP, 2026-12-21, for [205-APP-0196](../issues-done/205-APP-0196-the-recorders-media-path.done) (formerly a section of [requests-DRV.md](requests-DRV.md))
 
 ## Problem
 

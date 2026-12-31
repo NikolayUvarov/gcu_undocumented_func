@@ -6,7 +6,7 @@ use super::*;
 use crate::faces::{Face, Fonts};
 use crate::pages::flow::What;
 use crate::pages::paging::Pager;
-use crate::pages::{Setting, Sheet, Style};
+use crate::pages::{Setting, Style};
 use crate::styles::{next_size, sort, Font, Styles, BODY};
 
 fn of(words: &str) -> Document { files::read(words.as_bytes()).unwrap().0 }
@@ -57,7 +57,7 @@ fn a_kind_looks_as_most_of_its_words() {
     document.source.format = Format::Odt;
     let text = writing::write(&document).text;
     assert_eq!(text, "---\nwrite: 2\nwrite-body: font=sans size=9pt\nwrite-heading-1: font=serif\nwrite-quote: font=serif size=11pt\n---\n\n# Head\n\nWords\n\n> Quoted\n");
-    let page = hypertext::page(&document, "a", &|to| to.into()).text;
+    let page = hypertext::page(&document, "a", &|to| to.into(), &|_| None).text;
     assert!(!page.contains("<span") && page.contains("content=\"font=sans size=9pt\""), "{page}");
     let mut any = 0;
     for seed in 0..random::rounds(3000) {
@@ -165,7 +165,7 @@ fn files_have_any_of_them() {
 #[test]
 fn a_web_page_says_them() {
     let document = of("---\nwrite: 2\n---\n\none [two]{font=sans size=14.5pt} [three]{font=serif}\n\n# [four]{font=sans}\n");
-    let page = hypertext::page(&document, "a", &|to| to.into()).text;
+    let page = hypertext::page(&document, "a", &|to| to.into(), &|_| None).text;
     assert!(page.contains("font-size:14.5pt") && page.contains("sans-serif"), "{page}");
     let (again, _) = files::read(page.as_bytes()).unwrap();
     assert_eq!(said(&again), "one <A14.5>two<> <S>three|<A>four");
@@ -176,7 +176,7 @@ fn pages_show_them() {
     let lines = |text: &str| {
         let document = of(&format!("---\nwrite: 2\n---\n\n{text}\n"));
         let none = |_: &str| None;
-        let set = Setting::new(&document, Sheet::of(&document.paper), &none);
+        let set = Setting::new(&document, &none);
         let (mut pager, mut fonts, mut all) = (Pager::new(&set), Fonts::new(), Vec::new());
         while let Some(page) = pager.next(&set, &mut fonts) { for (_, piece) in page.pieces { if let What::Line { text, nth, .. } = piece.what { let line = &text.lines[nth]; all.push((line.up, line.down, (line.from..line.to).map(|at| { let dress = text.dress(at); (dress.way.face, dress.way.size, dress.up) }).collect::<Vec<_>>())); } } }
         all
@@ -206,7 +206,7 @@ fn pages_show_them() {
 fn signs_of_items_are_as_their_words() {
     let document = of("---\nwrite: 2\n---\n\n1. [One]{font=sans size=20pt} two\n2. two\n3. [`a`]{size=40pt}\n4. [Four]{size=60pt}\n");
     let none = |_: &str| None;
-    let set = Setting::new(&document, Sheet::of(&document.paper), &none);
+    let set = Setting::new(&document, &none);
     let (mut pager, mut fonts, mut all) = (Pager::new(&set), Fonts::new(), Vec::new());
     while let Some(page) = pager.next(&set, &mut fonts) { for (_, piece) in page.pieces { for sign in piece.signs { all.push((sign.way.face, sign.way.size, sign.x)); } } }
     assert_eq!(all.iter().map(|sign| (sign.0, sign.1)).collect::<Vec<_>>(), [(Face::Sans, 320), (Face::Plain, 176), (Face::Plain, 176), (Face::Plain, all[3].1)]);

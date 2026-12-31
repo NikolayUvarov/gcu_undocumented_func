@@ -3,12 +3,13 @@
 #![no_std]
 extern crate alloc;
 
-pub use mind::{abi, bmp, jpegdec, keys, png, tui, window};
+pub use mind::{abi, bmp, gif, jpegdec, keys, png, tui, window};
 
 pub mod aquarium;
 pub mod background;
 pub mod bands;
 pub mod cellpaint;
+pub mod charge;
 pub mod closing;
 pub mod damage;
 pub mod desk;
@@ -30,5 +31,8 @@ pub mod screens;
 pub mod shortcuts;
 pub mod settings;
 /// MIND Hub's requests that wait for the user, which `improve` keeps in the user's files (100003-APP-0153).
+#[allow(dead_code)]
+#[path = "../../shell/src/found.rs"]
+pub mod found;
 #[path = "../../improve/app/src/waiting.rs"]
 pub mod waiting;

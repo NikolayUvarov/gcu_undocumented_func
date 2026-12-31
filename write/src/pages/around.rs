@@ -4,7 +4,7 @@
 use super::flow::{Piece, What};
 use super::*;
 use crate::walls::{Drawn, Stroke, Walls, ABOVE, BELOW, LEFT, RIGHT};
-use alloc::vec::Vec;
+use alloc::{collections::BTreeMap, vec::Vec};
 
 /// What a piece stands in: from where on and how wide, without the lines and their room; the lines, how far each is from the words, and
 /// what is behind this piece.
@@ -21,7 +21,7 @@ impl Round {
     pub fn same(&self, other: &Round) -> bool { self.between(other) == other.between(self) }
     /// The same between this one and another that goes on with it: with nothing behind it where their grounds differ.
     pub fn between(&self, other: &Round) -> Self { Self { ground: self.ground.filter(|_| self.ground == other.ground), ..*self } }
-    fn thick(&self, side: usize) -> i32 { let line = self.lines[side]; i32::from(line.thick) * if line.drawn == Drawn::Double { 3 } else { 1 } * POINT / 8 }
+    fn thick(&self, side: usize) -> i32 { thick(&self.lines[side]) }
     fn deep(&self, side: usize) -> i32 { self.room[side] + self.thick(side) }
     /// How high the line and its room are, above the words and below them.
     pub fn above(&self) -> i32 { self.deep(ABOVE) }
@@ -65,6 +65,34 @@ impl Rounds {
         }
         for (side, at) in [(ABOVE, [left, top, right, top]), (BELOW, [left, bottom, right, bottom]), (LEFT, [left, top, left, bottom]), (RIGHT, [right, top, right, bottom])] { if has(side) { self.lines.push((at, round.lines[side])); } }
     }
+}
+
+/// How thick a line is with all it consists of.
+pub fn thick(line: &Stroke) -> i32 { line.whole() as i32 * POINT / 8 }
+
+/// How much longer each of a double line's two is than said, the upper or left one first, at its beginning and at its end.
+pub type Reach = [[i32; 2]; 2];
+/// Lines that may meet, each from where to where and how it is. Where double ones meet at their ends, the outer of the two goes on up
+/// to the outer one of the other line, and the inner one ends at the inner one.
+pub fn joined(lines: Vec<([i32; 4], Stroke)>) -> impl Iterator<Item = ([i32; 4], Stroke, Reach)> {
+    // By where they run: from where to where, and how far apart their two are from the middle.
+    let mut ways: [BTreeMap<i32, Vec<(i32, i32, i32)>>; 2] = Default::default();
+    for ([x0, y0, x1, y1], line) in lines.iter().filter(|(_, line)| line.drawn == Drawn::Double) {
+        let (way, at, from, to) = if y0 == y1 { (0, *y0, *x0, *x1) } else { (1, *x0, *y0, *y1) };
+        ways[way].entry(at).or_default().push((from, to, i32::from(line.thick) * POINT / 8));
+    }
+    lines.into_iter().map(move |([x0, y0, x1, y1], line)| {
+        let across = y0 == y1;
+        let (at, ends) = if across { (y0, [x0, x1]) } else { (x0, [y0, y1]) };
+        let reach = |second: bool, last: bool| {
+            // Those that meet it at this end: whether one goes on at the side where this one of the two is, and at the other side.
+            let met = ways[usize::from(across)].get(&ends[usize::from(last)]).into_iter().flatten().filter(|(from, to, _)| (*from..=*to).contains(&at));
+            let [same, other] = met.fold([0; 2], |[same, other], &(from, to, thick)| { let (up, down) = (from < at, to > at); if second { [same.max(if down { thick } else { 0 }), other.max(if up { thick } else { 0 })] } else { [same.max(if up { thick } else { 0 }), other.max(if down { thick } else { 0 })] } });
+            if same > 0 { -same } else { other }
+        };
+        let ends = if line.drawn == Drawn::Double { [false, true].map(|second| [false, true].map(|last| reach(second, last))) } else { Reach::default() };
+        ([x0, y0, x1, y1], line, ends)
+    })
 }
 
 struct Run { round: Round, y: i32, end: i32, /** Its first piece is the line above. */ opened: bool, /** Its last one is that below. */ closed: bool, grounds: Vec<(i32, i32, Option<u32>)> }

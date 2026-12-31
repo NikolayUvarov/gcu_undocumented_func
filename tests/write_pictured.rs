@@ -4,6 +4,7 @@ use super::*;
 use crate::jpeg::Encoder;
 use crate::package::Files;
 use crate::pictures::{self, kind, size};
+use crate::site::{Across, Down, Site, Wrap};
 use std::cell::Cell;
 
 thread_local! { static GONE: Cell<bool> = const { Cell::new(false) }; }
@@ -34,7 +35,7 @@ fn beside(path: &str, most: usize) -> Option<Vec<u8>> {
 }
 fn begun(text: &str) -> Screen { GONE.with(|gone| gone.set(false)); let mut s = open(text); (s.load, s.root) = (beside, "ram:".into()); s }
 /// Saves it under a name; what was asked about is agreed to. Gives the file.
-fn saved(s: &mut Screen, name: &str) -> Vec<u8> {
+pub fn saved(s: &mut Screen, name: &str) -> Vec<u8> {
     let mut out = named(s, name);
     if s.status().contains("DIALOG=LEFT") { out = press(s, KEY_ENTER); }
     assert!(matches!(out, Outcome::Save { .. }), "{name}: {}", s.status());
@@ -45,7 +46,7 @@ fn saved(s: &mut Screen, name: &str) -> Vec<u8> {
     file
 }
 fn again(s: &mut Screen) -> Vec<u8> { assert!(matches!(press(s, f(4)), Outcome::Save { .. }), "{}", s.status()); let file = s.bytes().to_vec(); s.saved(Ok(file.len())); file }
-fn opened(file: &[u8], path: &str) -> Screen {
+pub fn opened(file: &[u8], path: &str) -> Screen {
     let mut s = Screen::new(Document::default());
     s.load = |_, _| None;
     s.root = "ram:".into();
@@ -55,9 +56,9 @@ fn opened(file: &[u8], path: &str) -> Screen {
     s.opened(document.clone(), File { path: path.into(), format: document.source.format, ..File::default() }, said);
     s
 }
-fn parts(file: &[u8]) -> Vec<String> { let files = Files::open(file, 1 << 26, "").unwrap(); files.archive.entries().map(|entry| entry.name.to_string()).filter(|name| name.contains("ictures/") || name.contains("media/")).collect() }
-fn part(file: &[u8], name: &str) -> Vec<u8> { Files::open(file, 1 << 26, "").unwrap().read(name).unwrap().unwrap_or_else(|| panic!("no {name}")) }
-fn words(file: &[u8], name: &str) -> String { String::from_utf8(part(file, name)).unwrap() }
+pub fn parts(file: &[u8]) -> Vec<String> { let files = Files::open(file, 1 << 26, "").unwrap(); files.archive.entries().map(|entry| entry.name.to_string()).filter(|name| name.contains("ictures/") || name.contains("media/")).collect() }
+pub fn part(file: &[u8], name: &str) -> Vec<u8> { Files::open(file, 1 << 26, "").unwrap().read(name).unwrap().unwrap_or_else(|| panic!("no {name}")) }
+pub fn words(file: &[u8], name: &str) -> String { String::from_utf8(part(file, name)).unwrap() }
 /// The addresses of the pictures, in the order they are shown.
 fn shown(document: &Document) -> Vec<String> { document.paragraphs.iter().flat_map(|p| &p.rich.runs).filter_map(|run| match document.get(run.look.object) { Some(Thing::Image { from, .. }) => Some(from.clone()), _ => None }).collect() }
 
@@ -97,7 +98,7 @@ fn a_photo_is_turned_for_good() {
         let bytes = photo(orientation);
         let mut document = Document::default();
         document.paragraphs = crate::blocks::read("![a](a.jpg)\n").unwrap().paragraphs;
-        document.things = vec![Thing::Image { from: "a.jpg".into(), words: "a".into(), title: String::new(), width: 0, align: Align::Own }];
+        document.things = vec![Thing::Image { from: "a.jpg".into(), words: "a".into(), title: String::new(), width: 0, site: None, pose: Default::default() }];
         let file = files::written(&document, Format::Odt, None, &|_, most| Some(bytes[..bytes.len().min(most)].to_vec()), NOWHERE).unwrap().bytes;
         let there = part(&file, "Pictures/a.jpg");
         if orientation == 1 { assert_eq!(there, bytes); continue; }
@@ -154,7 +155,7 @@ fn what_a_file_has_stays_as_it_is() {
     let same = again(&mut s);
     assert_eq!((parts(&same).len(), words(&same, "content.xml")), (0, words(&odt, "content.xml")));
     s.key(key(KEY_END, MOD_CTRL));
-    s.editor.set_image(Thing::Image { from: "p.png".into(), words: "new".into(), title: String::new(), width: 0, align: Align::Own }).unwrap();
+    s.editor.set_image(Thing::Image { from: "p.png".into(), words: "new".into(), title: String::new(), width: 0, site: None, pose: Default::default() }).unwrap();
     let more = again(&mut s);
     let content = words(&more, "content.xml");
     assert_eq!((parts(&more), content.matches("\"../p.png\"").count(), content.matches("\"Pictures/p.png\"").count()), (vec!["Pictures/p.png".to_string()], 1, 1), "{content}");
@@ -162,7 +163,7 @@ fn what_a_file_has_stays_as_it_is() {
     let mut s = opened(&more, "ram:a.odt");
     s.load = beside;
     s.key(key(KEY_END, MOD_CTRL));
-    s.editor.set_image(Thing::Image { from: "other/P.PNG".into(), words: "new".into(), title: String::new(), width: 30, align: Align::Own }).unwrap();
+    s.editor.set_image(Thing::Image { from: "other/P.PNG".into(), words: "new".into(), title: String::new(), width: 30, site: None, pose: Default::default() }).unwrap();
     let more = again(&mut s);
     assert_eq!(parts(&more), ["Pictures/P-2.png", "Pictures/p.png"]);
     assert!(words(&more, "content.xml").contains("style:rel-width=\"30%\"") && s.status().contains(", 1 picture put in it"), "{}", s.status());
@@ -171,7 +172,7 @@ fn what_a_file_has_stays_as_it_is() {
     let mut s = opened(&docx, "ram:a.docx");
     s.load = beside;
     s.key(key(KEY_END, MOD_CTRL));
-    s.editor.set_image(Thing::Image { from: "few.gif".into(), words: "new".into(), title: String::new(), width: 0, align: Align::Own }).unwrap();
+    s.editor.set_image(Thing::Image { from: "few.gif".into(), words: "new".into(), title: String::new(), width: 0, site: None, pose: Default::default() }).unwrap();
     let more = again(&mut s);
     let leads = words(&more, "word/_rels/document.xml.rels");
     assert!(parts(&more) == ["word/media/few.gif"] && leads.contains("Target=\"p.png\" TargetMode=\"External\"") && leads.contains("Target=\"/word/media/few.gif\"/>"), "{leads}");
@@ -238,7 +239,7 @@ fn a_file_with_pictures_has_bounds() {
 }
 
 /// A file with one of its parts changed.
-fn with(file: &[u8], name: &str, change: &dyn Fn(String) -> String) -> Vec<u8> {
+pub fn with(file: &[u8], name: &str, change: &dyn Fn(String) -> String) -> Vec<u8> {
     let files = Files::open(file, 1 << 26, "").unwrap();
     let mut out = crate::deflate::Archive::new(None);
     for entry in files.archive.entries() { let bytes = files.read(entry.name).unwrap().unwrap(); out.file(entry.name, entry.name != "mimetype"); out.write(&if entry.name == name { change(String::from_utf8_lossy(&bytes).into()).into_bytes() } else { bytes }); }
@@ -268,19 +269,21 @@ fn parts_are_declared_as_the_file_does() {
 }
 
 thread_local! { static DISK: std::cell::RefCell<std::collections::BTreeMap<String, Vec<u8>>> = const { std::cell::RefCell::new(std::collections::BTreeMap::new()) }; }
-fn on_disk(path: &str, most: usize) -> Option<Vec<u8>> { DISK.with(|disk| disk.borrow().get(path).map(|bytes| bytes[..bytes.len().min(most)].to_vec())) }
-fn puts(path: &str, bytes: &[u8]) { DISK.with(|disk| disk.borrow_mut().insert(path.into(), bytes.to_vec())); }
+pub fn on_disk(path: &str, most: usize) -> Option<Vec<u8>> { DISK.with(|disk| disk.borrow().get(path).map(|bytes| bytes[..bytes.len().min(most)].to_vec())) }
+pub fn puts(path: &str, bytes: &[u8]) { DISK.with(|disk| disk.borrow_mut().insert(path.into(), bytes.to_vec())); }
+/// A file is no more.
+pub fn gone(path: &str) { DISK.with(|disk| disk.borrow_mut().remove(path)); }
 fn names() -> Vec<String> { DISK.with(|disk| disk.borrow().keys().cloned().collect()) }
 /// Another document in the same window.
-fn turned_to(s: &mut Screen, path: &str) {
+pub fn turned_to(s: &mut Screen, path: &str) {
     let file = on_disk(path, usize::MAX).unwrap();
     opens(s, &file, path);
     if s.editor.document.source.format == Format::Docx { s.editor.document.source.package = file; }
 }
 /// A window over the disk with a document of it.
-fn at(path: &str) -> Screen { let mut s = Screen::new(Document::default()); (s.load, s.root) = (on_disk, "ram:".into()); turned_to(&mut s, path); s }
+pub fn at(path: &str) -> Screen { let mut s = Screen::new(Document::default()); (s.load, s.root) = (on_disk, "ram:".into()); turned_to(&mut s, path); s }
 /// Saves it, with all that is written beside it; gives how many pictures were.
-fn stored(s: &mut Screen, path: &str) -> usize {
+pub fn stored(s: &mut Screen, path: &str) -> usize {
     let mut out = named(s, path);
     while matches!(out, Outcome::Redraw) && s.waits() { assert!(!s.status().contains("DIALOG=FORM"), "{}", s.status()); out = press(s, KEY_ENTER); }
     let Outcome::Save { path, .. } = out else { panic!("{}", s.status()) };
@@ -294,8 +297,8 @@ fn stored(s: &mut Screen, path: &str) -> usize {
 }
 /// What each picture of a document shows, as the pages and the files have it.
 fn seen(s: &Screen) -> Vec<Option<Vec<u8>>> { shown(&s.editor.document).iter().map(|from| s.editor.document.source.picture(from, usize::MAX).or_else(|| s.picture(from, usize::MAX))).collect() }
-fn copied(s: &mut Screen) { s.key(letter('a', MOD_CTRL)); s.key(letter('c', MOD_CTRL)); }
-fn pasted(s: &mut Screen) { s.key(key(KEY_END, MOD_CTRL)); s.key(letter('v', MOD_CTRL)); }
+pub fn copied(s: &mut Screen) { s.key(letter('a', MOD_CTRL)); s.key(letter('c', MOD_CTRL)); }
+pub fn pasted(s: &mut Screen) { s.key(key(KEY_END, MOD_CTRL)); s.key(letter('v', MOD_CTRL)); }
 
 /// Two files with pictures of one name, `Pictures/p.png` or `word/media/p.png`.
 fn two() -> (Vec<u8>, Vec<u8>) {
@@ -347,7 +350,7 @@ fn a_markdown_text_has_its_pictures_beside_it() {
     let mut s = at("ram:a/one.odt");
     assert_eq!(stored(&mut s, "ram:c/my text.md"), 1);
     let text = String::from_utf8(on_disk("ram:c/my text.md", 1 << 20).unwrap()).unwrap();
-    assert_eq!(text, "Look: ![it](my-text-pictures/p.png) and [there](o.md) and [here](#x).\n");
+    assert_eq!(text, "Look: ![it](my-text-pictures/p.png) and [there](../a/o.md) and [here](#x).\n");
     assert!(on_disk("ram:c/my-text-pictures/p.png", 1 << 20) == Some(one.clone()) && s.status().ends_with(&format!("FILE=ram:c/my text.md SAID=Saved {} bytes, 1 picture in my-text-pictures", text.len())), "{}", s.status());
     // It is that file's now, and is not written again.
     typed(&mut s, "x");
@@ -467,7 +470,7 @@ fn addresses_lead_from_elsewhere() {
 }
 
 /// The widths of the pictures, in the order they are shown.
-fn widths(document: &Document) -> Vec<u8> { document.paragraphs.iter().flat_map(|p| &p.rich.runs).filter_map(|run| match document.get(run.look.object) { Some(Thing::Image { width, .. }) => Some(*width), _ => None }).collect() }
+pub fn widths(document: &Document) -> Vec<u8> { document.paragraphs.iter().flat_map(|p| &p.rich.runs).filter_map(|run| match document.get(run.look.object) { Some(Thing::Image { width, .. }) => Some(*width), _ => None }).collect() }
 /// What the files say of how wide and how high their pictures are, in thousandths of an inch.
 fn sides(file: &[u8]) -> Vec<(u32, u32)> {
     let (name, tag, wide, high) = if Files::open(file, 1 << 26, "").unwrap().has("content.xml") { ("content.xml", "<draw:frame", " svg:width=\"", " svg:height=\"") } else { ("word/document.xml", "<wp:extent", " cx=\"", " cy=\"") };
@@ -515,7 +518,7 @@ fn pictures_are_as_large_as_the_file_says() {
         assert_eq!(widths(&opened(&other, "ram:b").editor.document), [if width == 6 { 0 } else { width }], "{name}: {:?}", sides(&other));
         let mut s = opened(&file, &format!("ram:{name}"));
         let text = String::from_utf8(saved(&mut s, "b.md")).unwrap();
-        assert!(if width > 0 { text.contains(&format!("p.png){{width={width}%}} two")) } else { text.contains("p.png) two") }, "{text}");
+        assert!(if width > 0 { text.contains(&format!("width={width}%")) } else { !text.contains("width=") }, "{text}");
     }
     // Other words leave its size, and another width leaves the relation of its sides as the file has it.
     let changed = |file: &[u8], name: &str, words: &str, width: u8| {
@@ -523,7 +526,8 @@ fn pictures_are_as_large_as_the_file_says() {
         let from = shown(&s.editor.document)[0].clone();
         s.key(key(KEY_HOME, MOD_CTRL));
         for _ in 0..4 { s.key(key(KEY_RIGHT, 0)); }
-        s.editor.set_image(Thing::Image { from, words: words.into(), title: String::new(), width, align: Align::Own }).unwrap();
+        let (site, pose) = (stands(&s.editor.document)[0], poses(&s.editor.document)[0]);
+        s.editor.set_image(Thing::Image { from, words: words.into(), title: String::new(), width, site, pose }).unwrap();
         assert_eq!(widths(&s.editor.document), [width]);
         let file = again(&mut s);
         assert_eq!(widths(&opened(&file, &format!("ram:{name}")).editor.document), [width], "{name} {width}: {:?}", sides(&file));
@@ -557,16 +561,15 @@ fn a_picture_goes_with_its_text() {
         assert_eq!(sides(&was), [(417, 250), (3248, 1949)], "{name}");
         // 100 mm of text, then what it was.
         let mut o = opened(&was, &format!("ram:{name}"));
-        let docx = name == "a.docx";
         let old = o.editor.document.paper;
         let new = crate::paper::Paper { margins: [200, 550, 200, 550], ..old };
-        let turned = |o: &mut Screen, from: crate::paper::Paper, to: crate::paper::Paper| o.editor.turned(to, &|kept| if docx { crate::docx::section::papered(&kept.file, &from, &to) } else { None }).unwrap();
-        turned(&mut o, old, new);
+        let turned = |o: &mut Screen, to: crate::paper::Paper| o.editor.papered(to, crate::sheets::For::All).unwrap();
+        turned(&mut o, new);
         let now = again(&mut o);
         assert_eq!(sides(&now), [(417, 250), (1969, 1181)], "{name}");
         let mut o = opened(&now, &format!("ram:{name}"));
         assert_eq!((widths(&o.editor.document), o.editor.document.paper), (vec![0, 50], new), "{name}");
-        turned(&mut o, new, old);
+        turned(&mut o, old);
         assert_eq!(sides(&again(&mut o)), sides(&was), "{name}");
     }
 }
@@ -697,7 +700,7 @@ fn a_name_with_a_space_stays() {
         // Another word, and another width, for which the frame is made anew.
         for step in 0..2 {
             s.key(key(KEY_HOME, MOD_CTRL));
-            if step == 0 { typed(&mut s, "Some "); } else { for _ in 0..9 { s.key(key(KEY_RIGHT, 0)); } s.editor.set_image(Thing::Image { from: from[0].clone(), words: "b".into(), title: String::new(), width: 40, align: Align::Own }).unwrap(); }
+            if step == 0 { typed(&mut s, "Some "); } else { for _ in 0..9 { s.key(key(KEY_RIGHT, 0)); } s.editor.set_image(Thing::Image { from: from[0].clone(), words: "b".into(), title: String::new(), width: 40, site: None, pose: Default::default() }).unwrap(); }
             let file = again(&mut s);
             let other = opened(&file, &format!("ram:{name}")).editor.document;
             assert_eq!((shown(&other), parts(&file)), (from.clone(), vec![spaced.clone()]), "{name} {step}");
@@ -706,35 +709,53 @@ fn a_name_with_a_space_stays() {
 }
 
 /// Where the pictures of a document stand, in their order.
-fn stands(document: &Document) -> Vec<Align> { document.paragraphs.iter().flat_map(|p| &p.rich.runs).filter_map(|run| match document.get(run.look.object) { Some(Thing::Image { align, .. }) => Some(*align), _ => None }).collect() }
+/// How they are shown.
+pub fn poses(document: &Document) -> Vec<crate::pose::Pose> { document.paragraphs.iter().flat_map(|p| &p.rich.runs).filter_map(|run| match document.get(run.look.object) { Some(Thing::Image { pose, .. }) => Some(*pose), _ => None }).collect() }
+pub fn stands(document: &Document) -> Vec<Option<Site>> { document.paragraphs.iter().flat_map(|p| &p.rich.runs).filter_map(|run| match document.get(run.look.object) { Some(Thing::Image { site, .. }) => Some(*site), _ => None }).collect() }
+fn put(across: Across, wrap: Wrap) -> Option<Site> { Some(Site { across, down: Down::Lower(0), wrap }) }
 
-/// At which edge of the text a picture stands is told by what the file says of the words beside it, or else by where the picture is
-/// (258-APP-0371). The text is 6.496 inches wide and begins 0.984 from the sheet's edge, the picture is 1.949 inches wide.
+/// Where a picture stands is told by what the file says of it (258-APP-0371, 000-APP-0381). The text is 165 mm wide and begins 25 from the
+/// sheet's edge, the picture is 1.949 inches wide.
 #[test]
-fn files_have_pictures_at_an_edge() {
+fn files_have_pictures_anywhere() {
     let mut s = begun("---\nwrite: 2\n---\n\nOne ![a](p.png){width=30%} two.\n");
     let (odt, docx) = (saved(&mut s, "a.odt"), saved(&mut s, "a.docx"));
-    let (left, right, own) = (Align::Left, Align::Right, Align::Own);
+    let (left, right, own) = (Some(Site::LEFT), Some(Site::RIGHT), None);
     let read = |file: &[u8]| stands(&files::read(file).unwrap().0);
     assert_eq!((read(&odt), read(&docx)), (vec![own], vec![own]));
     // What is around the picture's own part in the newer way of drawing.
-    let anchored = |place: &str, wrap: &str| with(&docx, "word/document.xml", &|text| {
+    let placed = |place: &str, wrap: &str| with(&docx, "word/document.xml", &|text| {
         let (from, to) = (text.find("<wp:inline").unwrap(), text.find("</wp:inline>").unwrap());
         let inside = &text[text[from..].find('>').unwrap() + from + 1..to];
         let (extent, rest) = inside.split_at(inside.find("<wp:docPr").unwrap());
-        format!("{}<wp:anchor behindDoc=\"0\"><wp:simplePos x=\"0\" y=\"0\"/>{place}<wp:positionV relativeFrom=\"paragraph\"><wp:posOffset>99</wp:posOffset></wp:positionV>{extent}{wrap}{rest}</wp:anchor>{}", &text[..from], &text[to + 12..])
+        let behind = u8::from(wrap.contains("behind"));
+        format!("{}<wp:anchor behindDoc=\"{behind}\"><wp:simplePos x=\"0\" y=\"0\"/>{place}{extent}{}{rest}</wp:anchor>{}", &text[..from], wrap.replace("behind", "<wp:wrapNone/>"), &text[to + 12..])
     });
-    let at = |of: &str, inches: f32| format!("<wp:positionH relativeFrom=\"{of}\"><wp:posOffset>{}</wp:posOffset></wp:positionH>", (inches * 914_400.0) as i64);
+    let anchored = |place: &str, wrap: &str| placed(&format!("{place}<wp:positionV relativeFrom=\"paragraph\"><wp:posOffset>99</wp:posOffset></wp:positionV>"), wrap);
+    let far = |of: &str, inches: f32| format!("<wp:positionH relativeFrom=\"{of}\"><wp:posOffset>{}</wp:posOffset></wp:positionH>", (inches * 914_400.0) as i64);
     let align = |side: &str| format!("<wp:positionH relativeFrom=\"margin\"><wp:align>{side}</wp:align></wp:positionH>");
     let both = "<wp:wrapSquare wrapText=\"bothSides\"/>";
     for (place, wrap, stands) in [
-        // The words are at the other side of it.
-        (at("column", 0.0), "<wp:wrapSquare wrapText=\"left\"/>", right), (at("column", 4.0), "<wp:wrapSquare wrapText=\"right\"/>", left),
-        (align("right"), both, right), (align("left"), both, left), (align("center"), both, left), (align("outside"), both, right), (align("right"), "<wp:wrapTight wrapText=\"bothSides\"><wp:wrapPolygon edited=\"0\"/></wp:wrapTight>", right), (align("right"), "<wp:wrapThrough wrapText=\"largest\"/>", right),
-        (at("column", 0.5), both, left), (at("column", 4.0), both, right), (at("margin", -0.4), both, left), (at("page", 1.0), both, left), (at("page", 5.0), both, right), (at("page", 3.2), both, left), (at("page", 3.4), both, right), (at("rightMargin", -2.0), both, right), (at("leftMargin", 0.2), both, left),
+        (far("column", 0.0), "<wp:wrapSquare wrapText=\"left\"/>", put(Across::Left, Wrap::Left)), (far("column", 4.0), "<wp:wrapSquare wrapText=\"right\"/>", put(Across::At(1016), Wrap::Right)),
+        (align("right"), both, right), (align("left"), both, left), (align("center"), both, put(Across::Middle, Wrap::Both)), (align("outside"), both, right), (align("right"), "<wp:wrapTight wrapText=\"bothSides\"><wp:wrapPolygon edited=\"0\"/></wp:wrapTight>", right),
+        (align("right"), "<wp:wrapThrough wrapText=\"largest\"/>", put(Across::Right, Wrap::Left)), (far("column", 0.5), "<wp:wrapSquare wrapText=\"largest\"/>", put(Across::At(127), Wrap::Right)), (far("column", 4.0), "<wp:wrapSquare wrapText=\"largest\"/>", put(Across::At(1016), Wrap::Left)),
+        (far("column", 0.5), both, put(Across::At(127), Wrap::Both)), (far("margin", -0.4), both, put(Across::At(-102), Wrap::Both)), (far("page", 1.0), both, put(Across::At(4), Wrap::Both)), (far("page", 5.0), both, put(Across::At(1020), Wrap::Both)),
+        (far("rightMargin", -2.0), both, put(Across::At(1142), Wrap::Both)), (far("leftMargin", 0.2), both, put(Across::At(-199), Wrap::Both)),
+        ("<wp:positionH relativeFrom=\"page\"><wp:align>right</wp:align></wp:positionH>".into(), both, put(Across::At(1850 - 495), Wrap::Both)), ("<wp:positionH relativeFrom=\"page\"><wp:align>center</wp:align></wp:positionH>".into(), both, put(Across::At(552), Wrap::Both)),
+        // Where hundredths are told, the length stands in a place of its own after them.
+        (format!("<mc:AlternateContent xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\"><mc:Choice Requires=\"wp14\"><wp:positionH relativeFrom=\"column\"><wp14:pctPosHOffset xmlns:wp14=\"x\">9000</wp14:pctPosHOffset></wp:positionH></mc:Choice><mc:Fallback>{}</mc:Fallback></mc:AlternateContent>", far("column", 0.5)), both, put(Across::At(127), Wrap::Both)),
         // No words are beside these.
-        (at("column", 4.0), "<wp:wrapTopAndBottom/>", own), (at("column", 4.0), "<wp:wrapNone/>", own),
+        (far("column", 4.0), "<wp:wrapTopAndBottom/>", put(Across::At(1016), Wrap::Apart)), (far("column", 4.0), "<wp:wrapNone/>", put(Across::At(1016), Wrap::Over)), (align("left"), "behind", put(Across::Left, Wrap::Behind)),
     ] { assert_eq!(read(&anchored(&place, wrap)), [stands], "{place} {wrap}"); }
+    // How far down: the sheet is 297 mm high with 20 above and below the text, and the picture of 2 by 1 dots 24.8.
+    for (place, down) in [
+        ("paragraph\"><wp:posOffset>360000</wp:posOffset>", Down::Lower(100)), ("line\"><wp:posOffset>-360000</wp:posOffset>", Down::Lower(-100)), ("paragraph\"><wp:align>top</wp:align>", Down::Lower(0)), ("page\"><wp:posOffset>720000</wp:posOffset>", Down::Sheet(200)),
+        ("margin\"><wp:posOffset>720000</wp:posOffset>", Down::Sheet(400)), ("margin\"><wp:align>top</wp:align>", Down::Sheet(200)), ("topMargin\"><wp:posOffset>720000</wp:posOffset>", Down::Sheet(200)), ("bottomMargin\"><wp:posOffset>0</wp:posOffset>", Down::Sheet(2770)),
+        ("page\"><wp:align>top</wp:align>", Down::Sheet(0)),
+    ] { assert_eq!(read(&placed(&format!("{}<wp:positionV relativeFrom=\"{place}</wp:positionV>", align("left")), both)), [Some(Site { down, ..Site::LEFT })], "{place}"); }
+    let low = |of: &str, side: &str| match read(&placed(&format!("{}<wp:positionV relativeFrom=\"{of}\"><wp:align>{side}</wp:align></wp:positionV>", align("left")), both))[0] { Some(Site { down: Down::Sheet(low), .. }) => low, other => panic!("{other:?}") };
+    let high = 2970 - low("page", "bottom");
+    assert!((100..1000).contains(&high) && low("margin", "bottom") == 2770 - high && (low("page", "center") - (2970 - high) / 2).abs() <= 1, "{high}");
     // The older way of drawing.
     let old = |style: &str, wrap: &str| with(&docx, "word/document.xml", &|text| {
         let (from, to) = (text.find("<w:drawing>").unwrap(), text.find("</w:drawing>").unwrap() + 12);
@@ -742,8 +763,10 @@ fn files_have_pictures_at_an_edge() {
         format!("{}<w:pict><v:shape id=\"x\" style='{style};width:144pt;height:72pt' alt=\"a\"><v:imagedata r:id=\"{id}\"/>{wrap}</v:shape></w:pict>{}", text[..from].replacen("<w:document ", "<w:document xmlns:v=\"urn:schemas-microsoft-com:vml\" xmlns:w10=\"urn:schemas-microsoft-com:office:word\" ", 1), &text[to..])
     });
     let square = "<w10:wrap type=\"square\"/>";
-    for (style, wrap, stands) in [("position:absolute;margin-left:0", square, left), ("position:absolute;margin-left:300pt;margin-top:0", square, right), ("position:absolute;margin-left:3in", "<w10:wrap type=\"tight\" side=\"right\"/>", left), ("position:absolute;margin-left:0;mso-position-horizontal:right", square, right),
-        ("position:absolute;margin-left:300pt", "<w10:wrap type=\"topAndBottom\"/>", own), ("position:absolute;margin-left:300pt", "", own), ("margin-left:300pt", square, own)] { assert_eq!(read(&old(style, wrap)), [stands], "{style} {wrap}"); }
+    for (style, wrap, stands) in [("position:absolute;margin-left:0", square, left), ("position:absolute;margin-left:300pt;margin-top:0", square, put(Across::At(1058), Wrap::Both)), ("position:absolute;margin-left:3in", "<w10:wrap type=\"tight\" side=\"right\"/>", put(Across::At(762), Wrap::Right)), ("position:absolute;margin-left:0;mso-position-horizontal:right", square, right),
+        ("position:absolute;margin-left:300pt", "<w10:wrap type=\"topAndBottom\"/>", put(Across::At(1058), Wrap::Apart)), ("position:absolute;margin-left:300pt", "", put(Across::At(1058), Wrap::Over)), ("position:absolute;margin-left:300pt;z-index:-5", "", put(Across::At(1058), Wrap::Behind)), ("margin-left:300pt", square, own),
+        ("position:absolute;margin-left:0;margin-top:72pt", square, Some(Site { down: Down::Lower(254), ..Site::LEFT })), ("position:absolute;margin-left:0;margin-top:72pt;mso-position-vertical-relative:page", square, Some(Site { down: Down::Sheet(254), ..Site::LEFT })),
+        ("position:absolute;margin-left:0;mso-position-horizontal:center;mso-position-horizontal-relative:page;mso-position-vertical:top;mso-position-vertical-relative:margin", square, Some(Site { across: Across::At(546), down: Down::Sheet(200), wrap: Wrap::Both }))] { assert_eq!(read(&old(style, wrap)), [stands], "{style} {wrap}"); }
     // A frame's style says it in an .odt file, or one that this is based on.
     let framed = |anchor: &str, more: &str, says: &str| with(&with(&odt, "styles.xml", &|text| { assert!(text.contains("</office:styles>")); text.replace("</office:styles>", &format!("<style:style style:name=\"F1\" style:family=\"graphic\"><style:graphic-properties {says}/></style:style></office:styles>")) }), "content.xml", &|text| {
         assert!(text.contains("<draw:frame text:anchor-type=\"as-char\"") && text.contains("<office:automatic-styles/>"), "{text}");
@@ -751,11 +774,13 @@ fn files_have_pictures_at_an_edge() {
             .replace("<office:automatic-styles/>", "<office:automatic-styles><style:style style:name=\"F2\" style:family=\"graphic\" style:parent-style-name=\"F1\"/></office:automatic-styles>")
     });
     for (anchor, more, says, stands) in [
-        ("paragraph", "", "style:wrap=\"left\" style:horizontal-pos=\"left\"", right), ("char", "", "style:wrap=\"right\" style:horizontal-pos=\"right\"", left),
-        ("char", "", "style:wrap=\"parallel\" style:horizontal-pos=\"right\"", right), ("char", "", "style:wrap=\"parallel\" style:horizontal-pos=\"left\"", left), ("char", "", "style:wrap=\"dynamic\" style:horizontal-pos=\"center\"", left),
-        ("paragraph", " svg:x=\"4in\"", "style:wrap=\"parallel\" style:horizontal-pos=\"from-left\"", right), ("paragraph", " svg:x=\"1in\"", "style:wrap=\"biggest\" style:horizontal-pos=\"from-left\"", left),
-        ("paragraph", " svg:x=\"3.2in\"", "style:wrap=\"parallel\" style:horizontal-pos=\"from-left\" style:horizontal-rel=\"page\"", left), ("paragraph", " svg:x=\"3.4in\"", "style:wrap=\"parallel\" style:horizontal-pos=\"from-left\" style:horizontal-rel=\"page\"", right),
-        ("paragraph", "", "style:wrap=\"none\" style:horizontal-pos=\"right\"", own), ("char", "", "style:wrap=\"run-through\" style:horizontal-pos=\"right\"", own), ("as-char", "", "style:wrap=\"parallel\" style:horizontal-pos=\"right\"", own), ("page", "", "style:wrap=\"parallel\" style:horizontal-pos=\"right\"", own),
+        ("paragraph", "", "style:wrap=\"left\" style:horizontal-pos=\"left\"", put(Across::Left, Wrap::Left)), ("char", "", "style:wrap=\"right\" style:horizontal-pos=\"right\"", put(Across::Right, Wrap::Right)),
+        ("char", "", "style:wrap=\"parallel\" style:horizontal-pos=\"right\"", right), ("char", "", "style:wrap=\"parallel\" style:horizontal-pos=\"left\"", left), ("char", "", "style:wrap=\"dynamic\" style:horizontal-pos=\"center\"", put(Across::Middle, Wrap::Both)),
+        ("paragraph", " svg:x=\"4in\"", "style:wrap=\"parallel\" style:horizontal-pos=\"from-left\"", put(Across::At(1016), Wrap::Both)), ("paragraph", " svg:x=\"1in\"", "style:wrap=\"biggest\" style:horizontal-pos=\"from-left\"", put(Across::At(254), Wrap::Right)),
+        ("paragraph", " svg:x=\"3.2in\"", "style:wrap=\"parallel\" style:horizontal-pos=\"from-left\" style:horizontal-rel=\"page\"", put(Across::At(563), Wrap::Both)), ("paragraph", " svg:x=\"3.2in\" svg:y=\"1in\"", "style:wrap=\"parallel\" style:horizontal-pos=\"left\" style:vertical-pos=\"from-top\" style:vertical-rel=\"page\"", Some(Site { down: Down::Sheet(254), ..Site::LEFT })),
+        ("paragraph", " svg:y=\"1in\"", "style:wrap=\"parallel\" style:horizontal-pos=\"left\" style:vertical-pos=\"from-top\" style:vertical-rel=\"paragraph\"", Some(Site { down: Down::Lower(254), ..Site::LEFT })), ("paragraph", " svg:y=\"1in\"", "style:wrap=\"parallel\" style:horizontal-pos=\"left\" style:vertical-pos=\"from-top\" style:vertical-rel=\"page-content\"", Some(Site { down: Down::Sheet(454), ..Site::LEFT })),
+        ("paragraph", "", "style:wrap=\"none\" style:horizontal-pos=\"right\"", put(Across::Right, Wrap::Apart)), ("char", "", "style:wrap=\"run-through\" style:horizontal-pos=\"right\"", put(Across::Right, Wrap::Over)), ("char", "", "style:wrap=\"run-through\" style:run-through=\"background\" style:horizontal-pos=\"right\"", put(Across::Right, Wrap::Behind)),
+        ("as-char", "", "style:wrap=\"parallel\" style:horizontal-pos=\"right\"", own), ("page", "", "style:wrap=\"parallel\" style:horizontal-pos=\"right\"", own),
     ] { assert_eq!(read(&framed(anchor, more, says)), [stands], "{anchor} {more} {says}"); }
 }
 
@@ -763,7 +788,8 @@ fn files_have_pictures_at_an_edge() {
 /// file has it (258-APP-0371).
 #[test]
 fn a_picture_goes_to_an_edge_in_files() {
-    let (left, right, own) = (Align::Left, Align::Right, Align::Own);
+    let (left, right, own) = (Some(Site::LEFT), Some(Site::RIGHT), None);
+    let anywhere = |across, down, wrap| Some(Site { across, down, wrap });
     let mut s = begun("---\nwrite: 2\n---\n\nOne ![a](p.png){width=30%} two ![b](p.png){width=30% align=right} three ![c](p.png){align=left}.\n");
     let mut s = { let odt = saved(&mut s, "a.odt"); let docx = saved(&mut opened(&odt, "ram:a.odt"), "b.docx"); let odt = saved(&mut opened(&docx, "ram:b.docx"), "c.odt"); assert_eq!(stands(&opened(&odt, "ram:c.odt").editor.document), [own, right, left]); opened(&odt, "ram:c.odt") };
     for name in ["d.odt", "d.docx"] {
@@ -777,12 +803,12 @@ fn a_picture_goes_to_an_edge_in_files() {
         o.key(key(KEY_END, MOD_CTRL));
         typed(&mut o, " more");
         assert_eq!(of(&again(&mut o)), of(&file));
-        // The first one goes to an edge, to the other, among the words again, and it is as wide as it was. The others stay.
-        for to in [left, right, own] {
+        // The first one goes to an edge, to the other, anywhere, among the words again, and it is as wide as it was. The others stay.
+        for to in [left, right, anywhere(Across::At(-150), Down::Sheet(333), Wrap::Behind), anywhere(Across::Middle, Down::Lower(-77), Wrap::Over), anywhere(Across::At(481), Down::Lower(120), Wrap::Both), anywhere(Across::At(481), Down::Lower(0), Wrap::Left), anywhere(Across::Left, Down::Sheet(1), Wrap::Right), anywhere(Across::Right, Down::Lower(1), Wrap::Apart), own] {
             let mut o = opened(&file, &format!("ram:{name}"));
             o.key(key(KEY_HOME, MOD_CTRL));
             for _ in 0..4 { o.key(key(KEY_RIGHT, 0)); }
-            o.editor.set_image(Thing::Image { from: shown(&o.editor.document)[0].clone(), words: "a".into(), title: String::new(), width: 30, align: to }).unwrap();
+            o.editor.set_image(Thing::Image { from: shown(&o.editor.document)[0].clone(), words: "a".into(), title: String::new(), width: 30, site: to, pose: Default::default() }).unwrap();
             let was = of(&file);
             file = again(&mut o);
             assert_eq!(now(&file), (vec![to, right, left], vec![30, 30, 0]), "{name} {to:?}");

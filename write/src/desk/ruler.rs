@@ -1,6 +1,7 @@
 //! The ruler above the pages (258-APP-0360): how far the text is from the paper's edges, the paragraph at the cursor from those
 //! of the text, its tab stops (258-APP-0361), and where the columns of its table end; and what becomes of them when the mouse moves one, there or on the
 //! page. No system calls: tested on the host by tests/write_ruler.rs.
+use super::spots::{Border, Part};
 use super::{Desk, Scale};
 use crate::doc::*;
 use crate::editing::Editor;
@@ -34,9 +35,9 @@ const PART: i32 = 20;
 pub enum Grip { /** A margin of the paper: whether it is the right one. */ Margin(bool), First, Left, Right, /** An edge of a table's columns. */ Edge(usize), /** A tab stop, by where it is. */ Stop(i16) }
 
 /// What the ruler shows: the sheet, where its zero is, how the paragraph at the cursor stands if that can be another way, whether
-/// its first line can stand otherwise, and its table. Lengths are from the sheet's left edge, those of `columns` from the text's.
+/// its first line can stand otherwise, and its table. Lengths are from the sheet's left edge, those of `columns` from `left` on.
 #[derive(Clone)]
-pub struct Marks { pub sheet: Sheet, pub zero: i32, pub stand: Option<Stand>, pub first: bool, pub tabs: Option<Tabs>, pub columns: Option<Rc<Columns>>, pub table: Align }
+pub struct Marks { pub sheet: Sheet, /** The part of the document that has it. */ pub part: usize, pub left: i32, pub zero: i32, pub stand: Option<Stand>, pub first: bool, pub tabs: Option<Tabs>, pub columns: Option<Rc<Columns>>, pub table: Align }
 
 /// The stops of the paragraph: from where they are told, how wide the text is there, its own, and how far those behind them are
 /// from one another.
@@ -45,7 +46,7 @@ pub struct Tabs { pub x: i32, pub wide: i32, pub stops: Vec<Stop>, pub step: u16
 
 /// Where what is held is now, from the sheet's left edge, and of which table it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Guide { pub grip: Grip, pub x: i32, /** It would be taken away. */ pub off: bool, table: Option<(usize, usize)> }
+pub struct Guide { pub grip: Grip, pub x: i32, /** It would be taken away. */ pub off: bool, /** How wide the sheet is. */ pub wide: i32, table: Option<(usize, usize)> }
 
 /// A length in tenths of a millimetre.
 fn tenths(n: i32) -> i32 { ((n as i64 * 254 + 36 * POINT as i64).div_euclid(72 * POINT as i64)) as i32 }
@@ -63,7 +64,7 @@ impl Marks {
         if let Some(tabs) = &self.tabs { all.extend(tabs.stops.iter().filter(|stop| i32::from(stop.at) <= tenths(tabs.wide)).map(|stop| (Grip::Stop(stop.at), tabs.x + long(stop.at.into())))); }
         if let Some(columns) = &self.columns {
             let last = columns.edges.len() - 1;
-            all.extend(columns.edges.iter().enumerate().filter(|(nth, _)| moves(self.table, *nth, last)).map(|(nth, x)| (Grip::Edge(nth), self.sheet.left + x)));
+            all.extend(columns.edges.iter().enumerate().filter(|(nth, _)| moves(self.table, *nth, last)).map(|(nth, x)| (Grip::Edge(nth), self.left + x)));
         }
         all
     }
@@ -77,7 +78,7 @@ pub struct Pull { pub grip: Grip, /** A stop that there was none of before the p
 
 /// What became of it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Moved { Paper(Paper), Stand(Stands), /** One stop in the place of another: none of a new one, or by one that was taken off. */ Stop(Option<Stop>, Option<Stop>), /** The table that begins with a paragraph, whose container of this number it is. */ Spread(usize, usize, Spread) }
+pub enum Moved { /** That of a part of the document. */ Paper(usize, Paper), Stand(Stands), /** One stop in the place of another: none of a new one, or by one that was taken off. */ Stop(Option<Stop>, Option<Stop>), /** The table that begins with a paragraph, whose container of this number it is. */ Spread(usize, usize, Spread) }
 
 impl Pull {
     /// Where it goes that is moved by so many tenths of a millimetre: to whole millimetres and hundredths, unless `fine`. What it
@@ -100,7 +101,7 @@ impl Pull {
                 let most = i32::from(paper.wide) - i32::from(paper.margins[other]) - i32::from(LEAST);
                 paper.margins[own] = snapped(i32::from(paper.margins[own]) + if right { -by } else { by }, fine).clamp(0, most.max(0)) as u16;
                 let far = long(paper.margins[own].into());
-                (Some(Moved::Paper(paper)).filter(|_| paper != self.paper), if right { sheet.width - far } else { far })
+                (Some(Moved::Paper(self.marks.part, paper)).filter(|_| paper != self.paper), if right { sheet.width - far } else { far })
             }
             Grip::First | Grip::Left | Grip::Right => {
                 let stand = self.marks.stand.unwrap_or_default();
@@ -119,7 +120,7 @@ impl Pull {
             Grip::Edge(nth) => {
                 let Some(columns) = &self.marks.columns else { return (None, 0) };
                 let (spread, x) = drawn(&self.spread, columns, nth, by, fine);
-                (spread.filter(|spread| *spread != self.spread).map(|spread| Moved::Spread(columns.first, columns.depth, spread)), sheet.left + x)
+                (spread.filter(|spread| *spread != self.spread).map(|spread| Moved::Spread(columns.first, columns.depth, spread)), self.marks.left + x)
             }
             Grip::Stop(_) => (None, 0),
         }
@@ -130,7 +131,7 @@ impl Pull {
         let says = |stand: Option<&Stands>| stand.map_or((self.says.left, self.says.right, self.says.first), |stand| (stand.left.flatten(), stand.right.flatten(), stand.first.flatten()));
         let stand = match moved { Some(Moved::Stand(stand)) => Some(stand), _ => None };
         match self.grip {
-            Grip::Margin(right) => { let paper = if let Some(Moved::Paper(paper)) = moved { paper } else { &self.paper }; format!("The margin at the {}: {} mm", if right { "right" } else { "left" }, millimetres(paper.margins[if right { 1 } else { 3 }])) }
+            Grip::Margin(right) => { let paper = if let Some(Moved::Paper(_, paper)) = moved { paper } else { &self.paper }; format!("The margin at the {}: {} mm", if right { "right" } else { "left" }, millimetres(paper.margins[if right { 1 } else { 3 }])) }
             Grip::Stop(at) => {
                 let was = self.marks.tabs.as_ref().and_then(|tabs| tabs.stops.iter().find(|stop| stop.at == at)).copied();
                 match if let Some(Moved::Stop(_, now)) = moved { *now } else { was } { Some(stop) => { let words = stops::one(&stop); let (at, more) = words.split_once(' ').unwrap_or((&words, "")); format!("A stop at {at} mm{}{more}", if more.is_empty() { "" } else { ", " }) } None => String::from("The stop is taken off") }
@@ -200,19 +201,22 @@ impl Desk {
     /// What the ruler shows of the place the cursor is at.
     pub fn marks(&mut self, editor: &Editor) -> Marks {
         let cursor = Self::seen_place(&editor.document, editor.cursor());
-        let sheet = self.sheet;
-        let bare = Marks { sheet, zero: sheet.left, stand: None, first: false, tabs: None, columns: None, table: Align::Own };
+        let part = crate::pages::part_of(&self.known.parts, cursor.paragraph);
+        let sheet = self.known.parts[part].sheet;
+        let bare = Marks { sheet, part, left: sheet.left, zero: sheet.left, stand: None, first: false, tabs: None, columns: None, table: Align::Own };
         self.on(editor, |desk, set| {
             let (page, spot) = desk.reach(set, cursor)?;
             let leaf = desk.leaf(page, set)?;
+            let (sheet, part) = (leaf.page.sheet, leaf.page.part);
             let own = &set.document.paragraphs[cursor.paragraph];
-            let stand = leaf.spots[spot].line.as_ref().map(|(text, _)| Stand { x: sheet.left + text.stand.x, ..text.stand });
+            let (left, boxed) = (leaf.spots[spot].left, leaf.spots[spot].part.boxed());
+            let stand = leaf.spots[spot].line.as_ref().map(|(text, _)| Stand { x: left + text.stand.x, ..text.stand });
             let cell = editor.cell(cursor.paragraph);
             let columns = cell.and_then(|(depth, _)| { let first = editor.table(cursor.paragraph, depth).start; leaf.borders.iter().map(|border| &border.columns).find(|columns| (columns.first, columns.depth) == (first, depth)).cloned() });
-            let zero = stand.filter(|_| cell.is_some()).map_or(sheet.left, |stand| stand.x);
+            let zero = stand.filter(|_| cell.is_some() || boxed).map_or(sheet.left, |stand| stand.x);
             let table = cell.and_then(|(_, cell)| set.document.spread(cell.spread)).map_or(Align::Own, |spread| spread.align);
             let tabs = stand.filter(|_| stops::takes(own)).map(|stand| Tabs { x: stand.x, wide: stand.wide, stops: stops::of(own).to_vec(), step: set.document.styles.step });
-            Some(Marks { zero, stand: stand.filter(|_| aside(own)), first: leads(set.document, own), tabs, columns, table, ..bare.clone() })
+            Some(Marks { sheet, part, left, zero, stand: stand.filter(|_| aside(own)), first: leads(set.document, own), tabs, columns, table })
         }).unwrap_or(bare)
     }
 
@@ -221,11 +225,12 @@ impl Desk {
         // The first paragraph of those selected that can be set in says how it is.
         let says = document.paragraphs[editor.lines()].iter().find(|p| aside(p)).map_or(Says::default(), |p| usual::stands(&document.styles, p));
         let spread = marks.columns.as_ref().and_then(|columns| match document.paragraphs[columns.first].within.get(columns.depth) { Some(Frame::Cell(cell)) => document.spread(cell.spread), _ => None }).cloned().unwrap_or_default();
-        Pull { grip, fresh: false, marks, paper: document.paper, says, spread }
+        Pull { grip, fresh: false, paper: { let papers = crate::sheets::papers(document); papers[marks.part.min(papers.len() - 1)].1 }, says, spread, marks }
     }
     /// What is at a dot of the ruler; where nothing is a stop comes to be, if the paragraph has room there.
     pub fn grip(&mut self, editor: &Editor, x: i32, y: i32) -> Option<Pull> {
-        let (marks, left) = (self.marks(editor), self.left());
+        let marks = self.marks(editor);
+        let left = self.left(marks.sheet.width);
         let upper = y < HIGH as i32 / 2;
         let far = |(grip, at): (Grip, i32)| {
             let at = left + self.scale.px(at) + match grip { Grip::Margin(false) => -BESIDE, Grip::Margin(true) => BESIDE, _ => 0 };
@@ -244,23 +249,26 @@ impl Desk {
         let marks = self.on(editor, |desk, set| {
             let (seen, _, down, on) = desk.point(set, x, y)?;
             let far = |at: i32| (seen.x + desk.scale.px(at) - x).abs();
-            let border = seen.leaf.borders.iter().filter(|border| on && far(border.x) <= CLOSE && (border.y..border.y + border.high).contains(&down)).min_by_key(|border| far(border.x))?;
+            // One that a box lies over is not taken.
+            let clear = |border: &Border| seen.leaf.framed_at(border.x, down).is_none_or(|one| Part::Box(one.thing) == border.part);
+            let border = seen.leaf.borders.iter().filter(|border| on && far(border.x) <= CLOSE && (border.y..border.y + border.high).contains(&down) && clear(border)).min_by_key(|border| far(border.x))?;
             let columns = &border.columns;
             let table = match set.document.paragraphs[columns.first].within.get(columns.depth) { Some(Frame::Cell(cell)) => set.document.spread(cell.spread).map_or(Align::Own, |spread| spread.align), _ => return None };
-            moves(table, border.nth, columns.edges.len() - 1).then(|| (Marks { sheet: desk.sheet, zero: 0, stand: None, first: false, tabs: None, columns: Some(columns.clone()), table }, border.nth))
+            moves(table, border.nth, columns.edges.len() - 1).then(|| (Marks { sheet: seen.leaf.page.sheet, part: seen.leaf.page.part, left: border.left, zero: 0, stand: None, first: false, tabs: None, columns: Some(columns.clone()), table }, border.nth))
         })?;
         Some(self.pull(editor, Grip::Edge(marks.1), marks.0))
     }
     /// The mouse went so many dots to the right with what it holds, which is drawn there; `off`: and away from the ruler.
     pub fn pulls(&mut self, pull: &Pull, by: i32, off: bool, fine: bool) -> Option<Moved> {
         let (moved, x) = pull.to(tenths(self.scale.back(by)), off, fine);
-        self.guide = Some(Guide { grip: pull.grip, x, off: matches!(moved, Some(Moved::Stop(_, None))) || off && pull.fresh, table: pull.marks.table_at() });
+        self.guide = Some(Guide { grip: pull.grip, x, off: matches!(moved, Some(Moved::Stop(_, None))) || off && pull.fresh, wide: pull.marks.sheet.width, table: pull.marks.table_at() });
         moved
     }
 
     /// Draws the ruler, as wide as the pages' dots.
     pub fn rule(&mut self, editor: &Editor, to: &mut Dots, paper: super::drawing::Paper) {
-        let (marks, left, scale, high) = (self.marks(editor), self.left(), self.scale, to.height as i32);
+        let marks = self.marks(editor);
+        let (left, scale, high) = (self.left(marks.sheet.width), self.scale, to.height as i32);
         let at = |x: i32| left + scale.px(x);
         let (sheet, edge) = (marks.sheet, paper.edge);
         let (from, to_x) = (at(sheet.left), at(sheet.width - sheet.right));

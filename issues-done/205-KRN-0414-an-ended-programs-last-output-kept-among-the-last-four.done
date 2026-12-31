@@ -4,7 +4,7 @@
 
 ## Problem
 
-Round 245's gate (r245c, candidate 201084bd4436) failed APP's `faces_check` ([205-APP-0195](../issues/205-APP-0195-the-native-recorders-integration-checks.md)) three times in four runs, on x86 and aarch64, on x32 and x32-2.
+Round 245's gate (r245c, candidate 201084bd4436) failed APP's `faces_check` ([205-APP-0195](205-APP-0195-the-native-recorders-integration-checks.done)) three times in four runs, on x86 and aarch64, on x32 and x32-2.
 - **What was seen.** The shell ran `faces --view both --auto 8` in front. Its output stopped after `[FACES] THE TEXT FACE SHOWS STATE 2`, and the prompt came back without the owner's last line, `[FACES] ENDED AFTER 8 S …`. `logs <owner>` answered `NO SUCH PID`.
 - **Why.** The kernel kept the unread console output of one ended program only (`exited_console`).
   - A program in front, or a console program (no screen), leaves its unread lines there when it ends. Its launcher drains them after the exit (`CONSOLE_READ`, `TASK_LOGS`).
@@ -38,7 +38,7 @@ Left: the gate's run in its round, and APP's `faces_check` there once APP's bran
 
 ## Related
 
-[205-APP-0195](../issues/205-APP-0195-the-native-recorders-integration-checks.md); issue 074 (an exited console program's output); `LANDING/2026-12-16T2345Z-KRN-returned-app-faces-last-line-and-camera-drift.md` on `internal-dev-messages`.
+[205-APP-0195](205-APP-0195-the-native-recorders-integration-checks.done); issue 074 (an exited console program's output); `LANDING/2026-12-16T2345Z-KRN-returned-app-faces-last-line-and-camera-drift.md` on `internal-dev-messages`.
 
 ## Resolution
 

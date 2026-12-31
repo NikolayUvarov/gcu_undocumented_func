@@ -1,0 +1,69 @@
+# 000-APP-0383 — Text boxes in `write` — done
+
+**Type:** task, tools (`write/`) · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2026-12-31) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-4.1, MC-11.5, MC-12.1, MC-12.3
+
+## Problem
+
+The ninth point of [000-APP-0375](000-APP-0375-what-office-files-show-and-write-does-not.done). 243 of 1973 real `.docx` files and 6 of 362 `.odt` files have text boxes, and in 104 of the 243 more than half of the text is in them. `write` kept them in the file and showed a grey word in their place, so such a document looked empty. One could not be made there.
+
+## Plan
+
+1. **A box in the document:** its mark stands in a paragraph, and its words are paragraphs of the document like others, as those of a note are.
+2. **On the pages:** it stands as a picture at a place of its own does ([000-APP-0381](000-APP-0381-pictures-at-places-of-their-own.done)), with lines, a ground and room as a cell has ([000-APP-0378](000-APP-0378-lines-and-grounds-of-tables.done)).
+3. **By hand:** a dialog, a press into it, the mouse on its edge.
+4. **In the files:** Markdown, web pages, PDF, `.docx`, `.odt`. What nobody changed stays as it is.
+
+## Acceptance criteria
+
+- [x] Host tests: documents with boxes of any kind become the same in each kind of file and out of it again; what is done in them is undone; the pages after changes are those of a document set anew.
+- [x] Real files: left as they are and written anew without a loss; the pages of those with boxes beside LibreOffice's.
+- [x] In QEMU: a box by the dialog, typed in, carried by the mouse, seen on the page dot by dot, and what the files have.
+- [x] The pages in `docs/write/` and `docs/tools/` say what is there and what is not.
+
+## Resolution
+
+**For the user:** "Text box" in the menu Insert, and the mouse. [docs/tools/README.md](../docs/tools/README.md), section 4.23.
+
+**In the program:**
+
+- `write/src/boxes.rs`: what a box is and what can be done with one. `attributes.rs`, `inline.rs`, `blocks.rs`, `writing.rs`: in Markdown. `hypertext.rs`, `web/`: in web pages.
+- `write/src/pages/`, `desk/`, `paged.rs`, `walling.rs`: on the pages, by the mouse and in the dialog. `pdf/`: in a PDF.
+- `write/src/docx/boxes.rs`, `odt/boxes.rs`: which shapes and frames of a file are boxes, how they look, and how a new or changed one is written.
+- `write/src/series.rs`, `refers.rs`, `office/captions.rs`: captions in boxes are counted at the place of the box, as Word and LibreOffice do it.
+- `write/src/packed.rs`: its form is 22.
+
+**Double lines** meet at their corners now, the outer one with the outer one, in tables, boxes and around paragraphs (`write/src/pages/around.rs`, `joined`). They crossed before.
+
+**Found by the random rounds and mended,** all of them older than this task:
+
+- a panic (`index out of bounds` in `write/src/pages/paging.rs`) where a list of contents or a number of a page was made again after a change;
+- the cursor could not go down past a list of contents without a title;
+- a press behind a number that is parted between two lines put the cursor before it;
+- two labels of dialogs were cut.
+
+What the rules are is in [docs/write/format.md](../docs/write/format.md), [pages.md](../docs/write/pages.md), section 4, [docx.md](../docs/write/docx.md), [odt.md](../docs/write/odt.md), [web.md](../docs/write/web.md) and [pdf.md](../docs/write/pdf.md). What real files have and what LibreOffice makes of them is in [knowledge/59](../knowledge/59-docx-files-changed-in-place.md) and [knowledge/58](../knowledge/58-opendocument-texts-changed-in-place.md).
+
+**Tested here** (2026-12-31, x86-64):
+
+- **All nine host tests of `write`** pass, 403 in all. The random documents of all tests have boxes now. Longer rounds without a failure: 4000 Markdown, 4000 `.docx`, 2000 `.odt`, 4000 web pages, 1500 PDF files, 3000 documents in which nothing lies over what takes room, and 5000 documents with keys and the mouse on the pages.
+- **Real files:** 1969 of 1971 `.docx` files stay as they were and 1966 are the same after they were written anew as a whole, as before. Of 362 `.odt` files 361 and 362; the other one (`lpod-python_003_text.ott`) was known. 314 boxes in 160 `.docx` files and 14 in 7 `.odt` files are read.
+- **The PDF files of 2335 real office files:** 2157 are the same byte for byte as before. Of the 178 others 167 have boxes, 4 have double lines, and 7 look the same.
+- **Beside LibreOffice 24.2.7.2:** of the 160 `.docx` files 135 have as many pages as there. Our own sample with four boxes looks alike as `.docx` and as `.odt`, and so do the 7 real `.odt` files in the boxes' places and sizes.
+- **300 random `.odt` files,** 39 of them with boxes: 25 are not valid by the schema, for the same reasons as in [000-APP-0378](000-APP-0378-lines-and-grounds-of-tables.done). In 400 random `.docx` files nothing is wrong, and none of the 91 shapes and their anchors by the schema of Microsoft's extensions.
+- **QEMU:** the new `write_box_check` passes, and so do the 30 others of `write`, `read_worker_check` and `read_words_check`.
+- **Built** for x86-64 and AArch64, 0 warnings: `write`.
+
+**Three checks could fail by their own timing,** as KRN and DRV reported. `write_desk_check` asked for the number of pages before all were made, `read_words_check` took a number of the log before its line was whole, and `read_worker_check` pressed for a stop when the text was open already. They wait for the right thing now.
+
+**Not run:** the whole suites; the group "host tests"; a real machine; Word.
+
+**Known limits:**
+
+- **Kept and not shown** are boxes in the line of words, in groups, turned ones, ellipses and other outlines, words from top to bottom or that go on in another box, and boxes in heads, feet, notes and other boxes. Of the real `.docx` files 75 have boxes in groups and 31 in the line of words.
+- **A box higher than a page** loses its end there. One beyond the sheet's edge is not seen there.
+- **A shadow** is kept in the file and not drawn.
+- **One random `.odt` document** (seed 2273) of 4000 is another after it was written and read, as before ([000-APP-0380](000-APP-0380-lines-and-grounds-of-paragraphs.done)).
+
+## Related
+
+[000-APP-0375](000-APP-0375-what-office-files-show-and-write-does-not.done) · [000-APP-0381](000-APP-0381-pictures-at-places-of-their-own.done) · [000-APP-0378](000-APP-0378-lines-and-grounds-of-tables.done)

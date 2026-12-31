@@ -22,7 +22,8 @@ use mind::keys::Key;
 use mind::mem::{Mapping, Pages};
 use mind::tui::{Rect, Terminal, DARK};
 use mind::window::{Grant, Kind, Surface, LAYOUT, STATE_CLOSE, TITLE};
-use wm::background::{self, Backdrop, Cells, Config, Info, Power, CLEAR};
+use wm::background::{self, Backdrop, Cells, Config, Info, Power, CLEAR, NO_MINUTES};
+use wm::charge::Battery;
 use wm::closing::{Closing, Turn};
 use wm::damage::{Damage, Px};
 use wm::desk::{is_unset, Action, Content, Mode, WholeNews, Win, Wm, BACKGROUND};
@@ -91,20 +92,20 @@ fn list_dir(dir: &str) -> Result<Vec<(String, bool)>, String> {
     Ok(found)
 }
 
-// The battery as its service reads it (211-APP-0070): None without one (no service, or no battery fitted); a reading
-// the controller missed keeps the last.
-fn battery(last: Option<Power>) -> Option<Power> {
-    match mind::idl::battery::status(Endpoint(SLOT_BATTERY)) {
-        Ok(Ok(s)) => Some(Power { on_ac: s.on_ac, charging: s.charging, percent: s.percent.min(100), to_empty: s.to_empty, to_full: s.to_full }),
-        Ok(Err(mind::idl::battery::Error::SampleOnly)) => {
-            let s = mind::idl::battery::sample(Endpoint(SLOT_BATTERY)).ok()?.ok()?;
-            Some(Power { on_ac: s.supply == mind::idl::battery::Supply::External,
-                         charging: s.filling == mind::idl::battery::Filling::Yes,
-                         percent: s.percent.min(100), to_empty: u16::MAX, to_full: u16::MAX })
-        }
-        Ok(Err(mind::idl::battery::Error::Unavailable)) => last,
-        _ => None,
-    }
+// The battery as its service reads it (211-APP-0070): the charge, its supply and whether it fills from `sample` alone
+// (100005-APP-0369), so that a reading the service has no more is not shown on. The minutes, which only a Smart Battery
+// gives, from `status`, asked as long as it does not answer that it has samples only (`minutes`).
+fn battery(minutes: &mut bool) -> Battery {
+    use mind::idl::battery::{sample, status, Error, Filling, Supply};
+    let s = match sample(Endpoint(SLOT_BATTERY)) {
+        Ok(Ok(sample)) => sample,
+        Ok(Err(Error::NoBattery)) => return Battery::Missing,
+        _ => return Battery::Unread,
+    };
+    let left = if *minutes { status(Endpoint(SLOT_BATTERY)).ok() } else { None };
+    if let Some(Err(Error::SampleOnly)) = left { *minutes = false; }
+    let (to_empty, to_full) = left.and_then(Result::ok).map_or((NO_MINUTES, NO_MINUTES), |s| (s.to_empty, s.to_full));
+    Battery::Read(Power { on_ac: s.supply == Supply::External, charging: s.filling == Filling::Yes, percent: s.percent.min(100), to_empty, to_full })
 }
 
 // MIND Hub's requests that wait for the user, from data/improve/waiting: none when it is missing or not of its format.
@@ -113,6 +114,13 @@ fn hub_waiting() -> Vec<u64> {
     let mut buffer = [0u8; wm::waiting::BYTES];
     let n = file.read_at(0, &mut buffer).unwrap_or(0);
     core::str::from_utf8(&buffer[..n]).ok().and_then(wm::waiting::read).map(|w| w.ids).unwrap_or_default()
+}
+
+// The update the updater found, from data/update/found (351-APP-0201): nothing when it is missing or not of its format.
+fn update_found() -> wm::found::Found {
+    let mut buffer = [0u8; wm::found::BYTES];
+    let read = mind::fs::File::open(wm::found::FILE).ok().and_then(|file| file.read_at(0, &mut buffer).ok());
+    read.and_then(|n| core::str::from_utf8(&buffer[..n]).ok()).and_then(wm::found::read).unwrap_or_default()
 }
 
 // The lease of window `id`'s surface and its wake endpoint.
@@ -150,14 +158,15 @@ fn title(surface: &Surface) -> String {
 // The desktop menu's programs (issue u003): those on the boot disk that are not services, by what they ask for, as the
 // loader's list says it (loader.wit 2.0). The loader reads the programs' files one after another from its start on, and
 // the list is asked for again while some are not read; what it does not come to read is asked for by itself.
-struct Programs { unread: Vec<String>, found: Vec<(String, ProgramKind)>, since: usize, listed: Option<usize>, idle: u8 }
+// `read`: every program is known.
+struct Programs { unread: Vec<String>, found: Vec<(String, ProgramKind)>, since: usize, listed: Option<usize>, idle: u8, read: bool }
 
 // The loader's time for more programs between two lists, and the lists without a new one after which wm asks by itself.
 const LIST_MS: usize = 500;
 const IDLE_LISTS: u8 = 6;
 
 impl Programs {
-    fn new() -> Self { Self { unread: Vec::new(), found: Vec::new(), since: mind::time::uptime_ms(), listed: None, idle: 0 } }
+    fn new() -> Self { Self { unread: Vec::new(), found: Vec::new(), since: mind::time::uptime_ms(), listed: None, idle: 0, read: false } }
     fn add(&mut self, name: String, requests: u32) {
         let kind = if requests & mind::process::REQUEST_WINDOW_MANAGER != 0 { ProgramKind::Manager }
                    else if requests & mind::process::REQUEST_CONSOLE != 0 { ProgramKind::Console } else { ProgramKind::Window };
@@ -609,13 +618,17 @@ impl Manager {
 }
 
 // Copies a pixel window at 1:1 over all of its whole screen's raster `r` (100005-APP-0213), the cells' rounding left
-// out: the content's top left at the raster's, black where the content is smaller.
-fn blit_whole(screen: &Screen, r: Px, surface: &Surface) {
+// out: the content's top left at the raster's, black where the content is smaller. `over` is wm's own there, drawn already
+// (the warning of a low battery, 100005-APP-0369).
+fn blit_whole(screen: &Screen, r: Px, surface: &Surface, over: Option<Px>) {
     let Some((Kind::Pixels, width, height)) = surface.check() else { return };
     let pixels = surface.content() as *const u32;
     let (x0, y0, w, h) = r;
+    let (ox, oy, ow, oh) = over.unwrap_or((0, 0, 0, 0));
     for y in 0..h {
-        for x in 0..w {
+        // The columns of `over` in this row, from the raster's left.
+        let (from, to) = if (oy..oy + oh).contains(&(y0 + y)) { (ox.saturating_sub(x0), (ox + ow).saturating_sub(x0)) } else { (0, 0) };
+        for x in (0..from.min(w)).chain(to..w) {
             // Inside the size the header had when it was checked: within the surface's memory.
             let color = if x < width && y < height { unsafe { core::ptr::read_volatile(pixels.add(y * width + x)) } } else { 0 };
             screen.pixel(x0 + x, y0 + y, color);
@@ -1277,7 +1290,7 @@ fn main(info: &'static BootInfo) {
     let mut manager = Manager { wm: Wm::new(term.cols(), term.rows()), lives: Vec::new(), generation: u64::MAX, saved: Vec::new(), recordings: Vec::new(), screens: (Vec::new(), 0, 0), unset: Vec::new(), leaving: None };
     fish_lines(&mut backdrop, &mut manager.wm);
     manager.wm.modes = screen_modes(info);
-    // The safe area from data/wm.conf (100005-APP-0198); the board's comes with display.wit 1.8's `safe-area`, not read yet.
+    // The safe area from data/wm.conf (100005-APP-0198); display.wit has none of the board's yet (100005-KRN-0385).
     manager.wm.safe = backdrop.config.safe_edges(None);
     if let Some([t, r, b, l, radius]) = manager.wm.safe { mind::println!("[WM] SAFE AREA {} {} {} {} PX, CORNERS {} PX", t, r, b, l, radius); }
     manager.wm.relayout(layout_of(lent.as_ref(), &term, cell, (x0, y0)), scale);
@@ -1359,7 +1372,7 @@ fn main(info: &'static BootInfo) {
     // When the last input came, in ms of uptime: the catalogue is read only after a quiet while (205-APP-0193).
     let mut input_ms = 0usize;
     manager.wm.programs = vec![if run.is_some() { menu::Item::note("A run of the aquarium", "wm reef measures the aquarium alone: no programs are read for the menu") }
-                               else { menu::Item::note("Looking for programs…", "wm is still reading the programs on the boot disk: open the menu again in a moment") }];
+                               else { menu::Item::note("Looking for programs…", "wm is still reading the programs on the boot disk: they come here in a moment") }];
     manager.wm.shell = holds(SLOT_SHELL);
     manager.wm.lister = list_dir;
     if holds(SLOT_SHELL) { manager.wm.programs = menu::with_shell(core::mem::take(&mut manager.wm.programs)); }
@@ -1390,7 +1403,7 @@ fn main(info: &'static BootInfo) {
     let mut net_why: Option<&'static str> = None; // the last reason without a rate the log named
     let mut shell_quiet_until = 0usize;
     let has_battery = holds(SLOT_BATTERY);
-    let mut next_battery = 0;
+    let (mut next_battery, mut battery_minutes) = (0, true);
     let mut next_hub = 0;
     let mut buttons = 0u8;
     let mut last_sync = 0usize;
@@ -1581,6 +1594,20 @@ fn main(info: &'static BootInfo) {
                     mind::println!("[WM] HUB WINDOW: {}", text);
                     manager.wm.notice = Some(text);
                 }
+                Action::UpdateWindow => {
+                    // Shown and asked about in the shell's window, which alone holds a client that fetches and applies.
+                    let said = wm::found::said(&manager.wm.update);
+                    let text = if !holds(SLOT_SHELL) { said } else {
+                        match mind::idl::wire::with_timeout(SETTING_MS, || mind::idl::shell::update_window(Endpoint(SLOT_SHELL))) {
+                            Ok(Ok(())) => String::from("The update: shown and asked about in the shell's window"),
+                            Ok(Err(mind::idl::shell::Error::Busy)) => format!("The shell's window runs a program: {said}"),
+                            Ok(Err(error)) => format!("The shell did not ask ({error:?}): {said}"),
+                            Err(_) => format!("The shell does not answer: {said}"),
+                        }
+                    };
+                    mind::println!("[WM] UPDATE WINDOW: {}", text);
+                    manager.wm.notice = Some(text);
+                }
                 Action::Detach => {
                     // The screens show the first again at once (177-APP-0094); the compositor would at wm's end too.
                     if lent.as_ref().is_some_and(|l| l.taken) { let _ = mind::idl::wire::with_timeout(DESK_MS, || display::desk_gone(DISPLAY)); }
@@ -1766,15 +1793,19 @@ fn main(info: &'static BootInfo) {
             if log { mind::println!("[WM] {}", manager.wm.status()); }
         }
         // The menu's programs, while nothing else happens and not until input has been quiet a while: the loader may be
-        // reading a program's file, 0.1 s in QEMU, and the next input waits behind it (205-APP-0193). The menu and the
-        // touch launcher are not changed while they are open, so that no entry moves under the pointer or the finger.
-        if !busy && mind::time::uptime_ms().saturating_sub(input_ms) >= CATALOGUE_QUIET_MS && !matches!(manager.wm.mode, Mode::Menu(_) | Mode::Launcher(_)) {
+        // reading a program's file, 0.1 s in QEMU, and the next input waits behind it (205-APP-0193). Read while the menu
+        // or the touch launcher is open too, and shown there if that moves no entry (100005-APP-0382), else once it closes.
+        if !busy && mind::time::uptime_ms().saturating_sub(input_ms) >= CATALOGUE_QUIET_MS {
             if let Some(p) = programs.as_mut() {
-                if p.step() {
-                    manager.wm.programs = menu::catalogue(&p.found);
-                    if holds(SLOT_SHELL) { manager.wm.programs = menu::with_shell(core::mem::take(&mut manager.wm.programs)); }
-                    mind::println!("[WM] PROGRAMS: {} IN {} CATEGORIES IN {} MS", p.found.len(), manager.wm.programs.len(), mind::time::uptime_ms() - p.since);
-                    programs = None;
+                if p.read || p.step() {
+                    p.read = true;
+                    let mut items = menu::catalogue(&p.found);
+                    if holds(SLOT_SHELL) { items = menu::with_shell(items); }
+                    if manager.wm.programs_read(&items) {
+                        mind::println!("[WM] PROGRAMS: {} IN {} CATEGORIES IN {} MS", p.found.len(), items.len(), mind::time::uptime_ms() - p.since);
+                        programs = None;
+                        relayout = true;
+                    }
                 }
             }
         }
@@ -1824,8 +1855,13 @@ fn main(info: &'static BootInfo) {
         // The battery for the top bar and the background (211-APP-0070).
         if has_battery && now >= next_battery {
             next_battery = now + BATTERY_MS;
-            let read = battery(manager.wm.battery);
-            if read != manager.wm.battery { manager.wm.battery = read; relayout = true; }
+            let (read, warned) = (battery(&mut battery_minutes), manager.wm.low.shown());
+            if manager.wm.battery_read(read) { relayout = true; }
+            match (warned, manager.wm.low.shown()) {
+                (was, Some((charge, step))) if was.map(|w| w.1) != Some(step) => mind::println!("[WM] LOW BATTERY: {}%, THE WARNING OF {}% SHOWN", charge, step),
+                (Some(_), None) => mind::println!("[WM] LOW BATTERY: THE WARNING TAKEN AWAY"),
+                _ => {}
+            }
         }
         // MIND Hub's requests that wait for the user, as improve keeps them (100003-APP-0153).
         if now >= next_hub {
@@ -1834,6 +1870,12 @@ fn main(info: &'static BootInfo) {
             if read != manager.wm.hub {
                 mind::println!("[WM] HUB: REQUESTS THAT WAIT FOR THE USER: {}", read.len());
                 manager.wm.hub = read;
+                relayout = true;
+            }
+            let found = update_found();
+            if found != manager.wm.update {
+                mind::println!("[WM] UPDATE: OFFERED {}, STAGED {}", found.offered, found.staged);
+                manager.wm.update = found;
                 relayout = true;
             }
         }
@@ -2050,7 +2092,8 @@ fn main(info: &'static BootInfo) {
             for id in pixels {
                 let (Some(index), Some(live)) = (manager.wm.desk.index(id), manager.live(id)) else { continue };
                 if let Some(r) = whole.filter(|w| w.0 == id).and_then(|(_, s)| raster_at(lent.as_ref(), (own.width, own.height), s)) {
-                    blit_whole(&screen, r, &live.surface);
+                    let over = manager.wm.low_area().map(|r| (x0 + r.x * cell.0, y0 + r.y * cell.1, r.w * cell.0, r.h * cell.1));
+                    blit_whole(&screen, r, &live.surface, over);
                     damage.add(r);
                     // Counted only for a frame not handed on yet: a redraw of the same frame (the pointer moved) is not one.
                     if manager.raster(id).is_some() && live.changes != live.handed { handed = Some((id, live.changes)); }

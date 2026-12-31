@@ -3,7 +3,7 @@ use alloc::format;
 use alloc::string::String;
 
 /// What the names of the pictures and the videos end with (`fm/src/panel.rs` has the same).
-pub const KINDS: [&str; 5] = [".jpg", ".jpeg", ".png", ".bmp", VIDEO];
+pub const KINDS: [&str; 6] = [".jpg", ".jpeg", ".png", ".gif", ".bmp", VIDEO];
 const VIDEO: &str = ".avi";
 
 /// Whether a file or a path is a video's.

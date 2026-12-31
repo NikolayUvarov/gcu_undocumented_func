@@ -116,14 +116,15 @@ One line makes every program but a named proxy and the Effector agent reach the 
 - **How the clients get there** (104000-NET-0123):
   - **Names:** `resolve` answers address 0 to a grant that has a proxy, with nothing sent (`socket.wit` 2.18): the proxy looks the name up.
   - **TLS:** `tls` asks the flow lent to it for its proxy, sends it `CONNECT name:port` and runs the handshake through the tunnel, within the call's timeout (`tls.wit` 2.2). A client over `tls` needs no change. The updater is one; it says once a check `[UPDATER] FETCHING THROUGH THE PROXY 127.0.0.1:PORT` (104000-UPD-0059). What is checked of the server is checked end to end: its chain, its name, its pins.
-  - **Plain HTTP:** a client connects where `mind::proxy::way` says, and `mind::http` then names the whole URL in its request. `download` does; the others are asked of their tracks.
+  - **Plain HTTP:** a client connects where `mind::proxy::way` says, and `mind::http` then names the whole URL in its request. `download`, `get` and `webcheck` do (104000-APP-0183); the others are asked of their tracks.
+  - **A tunnel of a program's own:** `telnet` asks the proxy with `CONNECT host:port` and speaks through the tunnel (104000-APP-0183). The proxy reads what passes, since nothing encrypts it.
   - **A refusal** by the proxy is `denied`, with the proxy's status line in `tls`'s log: `mind.test NOT REACHED THROUGH THE PROXY: HTTP/1.1 403 Forbidden`. A connection that went through says `VERIFIED THROUGH THE PROXY`.
   - **What the proxy sees:** of a TLS connection the server's name and port, how many bytes go each way and when, not what TLS carries. Of a plain request, all of it.
 - **Turning it on by a change** (`netpolicy add proxy-only …`) ends every grant that reaches past loopback, the proxy's and `effector`'s aside: `[NETPOLICY] PROXY ONLY: GRANT n OF program: … COPIES REMOVED, … SOCKETS CLOSED`. A program asking again gets a grant through the proxy. Turning it off ends nothing: a grant made in the mode reaches only the proxy until it ends.
 - **The exception goes by name.** `effector`'s lines stay as written (104000-EFF-0041), as the loader reports the program's name, as every line does. It is as strong as that name: whatever the loader starts under the name `effector` reaches out directly.
 - **What it guarantees:** a grant other than the proxy's and the exception's reaches nothing past loopback but what the policy gives on 127/8, as every grant reaches only its rules. The stack's DHCP, the cards, the listening grants and MIND Link, which is no network, are unchanged.
 - **What it does not cover:**
-  - a program that speaks neither TLS through `tls` nor HTTP through `mind::proxy` loses the network in the mode: a raw TCP client, SSH and SFTP, UDP;
+  - a program that speaks neither TLS through `tls` nor HTTP through `mind::proxy` loses the network in the mode: a raw TCP client without a tunnel of its own, SSH and SFTP, UDP. `ssh` says which line keeps it;
   - the proxy decides what it forwards: the mode gives it the network, not a rule for its clients;
   - `timed` has only NTP lines, which the mode leaves out, so it gets no grant (`init`'s part is 104000-KRN-0359).
 - **Tested:**

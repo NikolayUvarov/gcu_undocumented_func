@@ -3,6 +3,7 @@
 //! halves, quarters and the whole screen; what each cell of the screen shows. No system calls: tests/wm_host.rs.
 use crate::keys::{Code, Key};
 use crate::background::{hours, Config, Power};
+use crate::charge::{Battery, Warning};
 use crate::keyboard::{self, Keyboard};
 use crate::launcher::{self, Edge, Gesture, Launcher};
 use crate::menu::{self, Menu};
@@ -572,6 +573,8 @@ pub enum Action {
     Run(String),
     /// MIND Hub's window, which the shell starts in its window (shell.wit 1.13, 100003-APP-0163).
     HubWindow,
+    /// The update the updater found, shown and asked about in the shell's window (351-APP-0201).
+    UpdateWindow,
     /// Leave: the programs keep running, their windows hidden, until the next `wm`.
     Detach,
     /// Ask every program to end, then leave.
@@ -770,14 +773,19 @@ pub struct Wm {
     pub shell: bool,
     /// How Settings read a directory when browsing for the picture (000-APP-0072).
     pub lister: crate::settings::Lister,
-    /// The battery as last read (211-APP-0070), None without one; its item shows the minutes in place of the charge.
-    pub battery: Option<Power>,
+    /// The battery as last read (211-APP-0070; `battery_read`), and the warning that it is nearly empty (100005-APP-0369).
+    pub battery: Battery, pub low: Warning,
+    // A press that put the warning away: its rest, until every button is up, is nobody's.
+    low_press: bool,
     /// The aquarium's fish followed and every live fish's number (000-APP-0172), and whether a tilt sensor spoke
     /// (100005-APP-0206), for the Settings page.
     pub fish: (Option<u32>, Vec<u32>), pub tilt: bool,
+    /// The battery's item shows the minutes in place of the charge.
     pub battery_minutes: bool,
     /// MIND Hub's requests that wait for the user, as `improve` last saw them (100003-APP-0153): a mark left of the battery.
     pub hub: Vec<u64>,
+    /// The update the updater found, as the shell last saw it (351-APP-0201): a mark left of the hub's.
+    pub update: crate::found::Found,
     /// The lines entered in the Run window, ↑ and ↓ bringing them back (000-APP-0154), and whether one came since they were
     /// last kept (`RUNS_FILE`).
     pub runs: alloc::boxed::Box<History<RUNS>>,
@@ -834,6 +842,15 @@ fn area_above(layout: &Layout, s: usize, kept: usize) -> Rect {
     Rect::new(r.x, r.y, r.w, foot - r.y)
 }
 
+/// The warning that the battery is nearly empty (100005-APP-0369): its width in cells, its colours, and its lines.
+const LOW_WIDTH: usize = 34;
+const LOW: Style = Style::new(0xFFFFFF, 0xB02020);
+fn low_lines(charge: u8, step: u8) -> Vec<String> {
+    let left = format!("{}% of the battery is left.", charge);
+    if step > 3 { return Vec::from([left, String::from("Plug the charger in.")]); }
+    Vec::from([left, String::from("Plug the charger in now: the"), String::from("machine may turn itself off.")])
+}
+
 /// The Run dialog's size in cells: its prompt, the line typed, a blank row and its buttons, in a frame.
 const RUN_SIZE: (usize, usize) = (60, 6);
 
@@ -878,7 +895,7 @@ pub fn runs_read(text: &str, runs: &mut History<RUNS>) {
 }
 
 impl Wm {
-    pub fn new(cols: usize, rows: usize) -> Self { Self { desk: Desk::new(cols, rows), mode: Mode::Normal, notice: None, offer: None, drag: None, pointer: None, buttons: 0, grab: None, programs: Vec::new(), background: Config::default(), shell: false, lister: crate::settings::no_files, battery: None, fish: (None, Vec::new()), tilt: false, battery_minutes: false, hub: Vec::new(), runs: alloc::boxed::Box::new(History::new()), runs_changed: false, now: 0, pixels: (cols * 8, rows * 16), scale: 100, screens: Vec::new(), modes: crate::settings::ScreenModes::default(), title_press: None, menu_screen: 0, touch: false, native: (cols * 8, rows * 16), tap: None, finger: None, giving: false, owed: Vec::new(), keyboard: Keyboard::new(), keyboard_asked: false, text_field: None, safe: None, laid: screens::layout((cols, rows), &[]), whole_news: Vec::new() } }
+    pub fn new(cols: usize, rows: usize) -> Self { Self { desk: Desk::new(cols, rows), mode: Mode::Normal, notice: None, offer: None, drag: None, pointer: None, buttons: 0, grab: None, programs: Vec::new(), background: Config::default(), shell: false, lister: crate::settings::no_files, battery: Battery::Unread, low: Warning::default(), low_press: false, fish: (None, Vec::new()), tilt: false, battery_minutes: false, hub: Vec::new(), update: crate::found::Found::default(), runs: alloc::boxed::Box::new(History::new()), runs_changed: false, now: 0, pixels: (cols * 8, rows * 16), scale: 100, screens: Vec::new(), modes: crate::settings::ScreenModes::default(), title_press: None, menu_screen: 0, touch: false, native: (cols * 8, rows * 16), tap: None, finger: None, giving: false, owed: Vec::new(), keyboard: Keyboard::new(), keyboard_asked: false, text_field: None, safe: None, laid: screens::layout((cols, rows), &[]), whole_news: Vec::new() } }
 
     /// wm's scale became `scale`, its grid `cols` × `rows` (000-APP-0061): the frames follow, an open Settings
     /// window too; the pointer is placed again by the next mouse event.
@@ -1116,6 +1133,28 @@ impl Wm {
     /// it shows (100005-APP-0212), which stays unless Run's line asked for it.
     pub fn open_launcher(&mut self) { self.mode = Mode::Launcher(Launcher::new()); self.sync_keyboard(); }
 
+    /// The catalogue read from the loader in the place of the one shown; false: not now, as it would move entries under the
+    /// pointer or the finger. An open menu or launcher takes it only for its note "Looking for programs…" at its first
+    /// level: what stands before that stays where it is, and what is after it goes down (100005-APP-0382).
+    pub fn programs_read(&mut self, programs: &[menu::Item]) -> bool {
+        let noted = |old: &[menu::Item]| old.iter().position(|item| item.command.is_none() && item.children.is_empty()).is_some_and(|note| programs.starts_with(&old[..note]));
+        let fits = match &self.mode {
+            Mode::Menu(open) => {
+                let view = self.dialog_view();
+                let corner = |items: &[menu::Item]| open.rects(items, view.w, view.h).first().map(|r| (r.x, r.y));
+                open.levels.len() == 1 && noted(&self.programs) && corner(&self.programs) == corner(programs)
+            }
+            Mode::Launcher(open) => open.path.is_empty() && noted(&self.programs),
+            _ => true,
+        };
+        if !fits { return false; }
+        self.programs = programs.to_vec();
+        // A finger that came down on the note opens nothing of what is there now.
+        if let Mode::Launcher(open) = &mut self.mode { open.cancel(); }
+        self.keep_chosen();
+        true
+    }
+
     /// Time passing (`now` ms set by the caller): a press held still on a program in the launcher or on a shortcut
     /// becomes a hold. Whether that changed what is drawn.
     pub fn tick(&mut self) -> bool {
@@ -1196,6 +1235,8 @@ impl Wm {
 
     /// A key press (`wm` keys are Alt combinations; others go to the focused window).
     pub fn key(&mut self, key: Key) -> Action {
+        // While the warning of a low battery shows, its key puts it away (100005-APP-0369).
+        if self.low.shown().is_some() && key.alt() && key.letter() == Some('b') { self.low.put_away(); return Action::Redraw; }
         let action = self.key_event(key);
         self.sync_keyboard();
         action
@@ -1396,6 +1437,13 @@ impl Wm {
             if buttons == 0 { self.grab = None; }
             return self.to_window(id, x, y, buttons, wheel, across).unwrap_or(Action::Redraw);
         }
+        // The warning of a low battery (100005-APP-0369) over everything: a press on it puts it away, and what is under it
+        // gets nothing of that; a button already held stays with what it was pressed on.
+        if self.low_press { self.low_press = buttons != 0; return Action::Redraw; }
+        if self.low_area().is_some_and(|r| r.contains(x, y)) && (pressed || other_pressed || (buttons == 0 && !released)) {
+            if pressed || other_pressed { self.low.put_away(); self.low_press = true; }
+            return Action::Redraw;
+        }
         // The on-screen keyboard (100005-APP-0197) over everything: its keys take a press and the finger until it lifts;
         // its icon opens it, over the desk or beside Run.
         if let Some(panel) = self.keyboard_panel() {
@@ -1420,8 +1468,10 @@ impl Wm {
             // The battery's item: a click shows the minutes, or the charge again (211-APP-0070).
             if self.chip().is_some_and(|chip| bx + chip.chars().count() >= first.w) { self.battery_minutes = !self.battery_minutes; return Action::Redraw; }
             // The hub's mark (100003-APP-0153): a click opens MIND Hub's window, where what waits is answered (100003-APP-0163).
-            let (battery, hub) = self.right_chips();
+            let (battery, hub, update) = self.right_chips();
             if hub > 0 && bx + battery < first.w && bx + battery + hub >= first.w { return Action::HubWindow; }
+            // The update's mark (351-APP-0201), left of it.
+            if update > 0 && bx + battery + hub < first.w && bx + battery + hub + update >= first.w { return Action::UpdateWindow; }
             if let Some(&(at, _, item)) = self.top_bar().0.iter().find(|&&(at, width, _)| bx >= at && bx < at + width) { return self.bar(item, at); }
         }
         // The status line's notice offers a command: a click on it runs that.
@@ -1688,19 +1738,51 @@ impl Wm {
     }
 
     /// The battery's item now (`battery_chip`).
-    pub fn chip(&self) -> Option<String> { battery_chip(self.battery.as_ref(), self.battery_minutes) }
+    pub fn chip(&self) -> Option<String> { battery_chip(self.battery.power(), self.battery_minutes) }
+
+    /// The battery read anew (100005-APP-0369); whether something wm shows of it changed.
+    pub fn battery_read(&mut self, battery: Battery) -> bool {
+        let warned = self.low.read(&battery);
+        core::mem::replace(&mut self.battery, battery) != battery || warned
+    }
+
+    /// Where the warning that the battery is nearly empty shows, over everything on the first screen: inside its safe
+    /// area, under the top bar and the compositor's marks, which end 24 pixels down, and above the on-screen keyboard.
+    pub fn low_area(&self) -> Option<Rect> {
+        let (charge, step) = self.low.shown()?;
+        let (first, rows) = (self.first(), low_lines(charge, step).len() + 3);
+        let foot = self.keyboard_panel().map_or(first.bottom(), |p| p.y);
+        let (w, h) = (LOW_WIDTH.min(first.w), rows.min(foot.saturating_sub(first.y)));
+        Some(Rect::new(first.x + (first.w - w) / 2, (first.y + 2).min(foot.saturating_sub(h)), w, h))
+    }
+
+    // The warning's box, in the colours of a low battery's item, and the text cursor unless it is under the box.
+    fn draw_low(&self, grid: &mut Grid, cursor: Option<(usize, usize)>) -> Option<(usize, usize)> {
+        let (Some(area), Some((charge, step))) = (self.low_area(), self.low.shown()) else { return cursor };
+        grid.fill(area, ' ', LOW);
+        grid.frame(area, Line::Single, LOW);
+        let inner = area.inner();
+        for (row, line) in low_lines(charge, step).iter().enumerate() { grid.text_centered(inner, inner.y + row, line, LOW); }
+        let (ok, key) = ("[ OK ]", if self.touch { "" } else { " Alt+B" });
+        let x = inner.x + inner.w.saturating_sub(ok.len() + key.len()) / 2;
+        grid.text(x, inner.bottom().saturating_sub(1), ok, Style::new(0x000000, 0xFFFFFF));
+        grid.text(x + ok.len(), inner.bottom().saturating_sub(1), key, LOW);
+        cursor.filter(|&(x, y)| !area.contains(x, y))
+    }
 
     /// MIND Hub's mark now, left of the battery (100003-APP-0153).
     pub fn hub_chip(&self) -> Option<String> { crate::waiting::mark(&self.hub) }
 
-    // The cells the battery's item and the hub's mark take at the bar's right end.
-    fn right_chips(&self) -> (usize, usize) { (self.chip().map_or(0, |c| c.chars().count()), self.hub_chip().map_or(0, |c| c.chars().count())) }
+    // The cells the battery's item, the hub's mark and the update's take at the bar's right end.
+    fn right_chips(&self) -> (usize, usize, usize) {
+        (self.chip().map_or(0, |c| c.chars().count()), self.hub_chip().map_or(0, |c| c.chars().count()), crate::found::mark(&self.update).map_or(0, str::len))
+    }
 
     /// The top bar now: its items and those in `more ▼`'s menu, the title and the battery kept at its right
     /// (`bar_layout`).
     pub fn top_bar(&self) -> (Vec<(usize, usize, Bar)>, Vec<Bar>) {
-        let (battery, hub) = self.right_chips();
-        let right = self.title_chip().map_or(0, |t| t.chars().count()) + battery + hub;
+        let (battery, hub, update) = self.right_chips();
+        let right = self.title_chip().map_or(0, |t| t.chars().count()) + battery + hub + update;
         bar_layout(self.first().w, right)
     }
 
@@ -1840,18 +1922,21 @@ impl Wm {
             // On another screen than the first, it leaves the first its bars (177-APP-0094).
             if self.full_first() {
                 dialogs(self, grid, &mut shown);
+                shown = self.draw_low(grid, shown);
                 for (index, tag) in owner.iter_mut().enumerate() { if *tag != 0 && grid.get(index % cols, index / cols) != PIXELS { *tag = 0; } }
                 return (owner, shown);
             }
             self.bars(grid);
             self.draw_touch(grid);
             dialogs(self, grid, &mut shown);
+            shown = self.draw_low(grid, shown);
             for (index, tag) in owner.iter_mut().enumerate() { if *tag != 0 && grid.get(index % cols, index / cols) != PIXELS { *tag = 0; } }
             return (owner, shown);
         }
         if !self.whole_first() { self.bars(grid); self.draw_touch(grid); }
         let mut shown = match self.desk.focused() { Some(w) if w.content == Content::Text => cursor.map(|(x, y)| (w.rect.x + 1 + x, w.rect.y + 1 + y)).filter(|&(x, y)| x + 1 < w.rect.right() && y + 1 < w.rect.bottom()), _ => None };
         dialogs(self, grid, &mut shown);
+        shown = self.draw_low(grid, shown);
         // A dialog over a pixel window: its cells are no longer the window's.
         for (index, tag) in owner.iter_mut().enumerate() {
             if *tag != 0 && grid.get(index % cols, index / cols) != PIXELS { *tag = 0; }
@@ -1904,7 +1989,7 @@ impl Wm {
         let chip = self.chip();
         let chip_w = chip.as_ref().map_or(0, |c| c.chars().count());
         if let Some(chip) = &chip {
-            let low = self.battery.is_some_and(|p| p.low());
+            let low = self.battery.power().is_some_and(|p| p.low());
             let hovered = pointer.is_some_and(|(x, y)| y == 0 && x + chip_w >= cols);
             grid.text_right(cols, 0, chip, if low { Style::new(0xFFFFFF, 0xB02020) } else if hovered { lit } else { Style::new(0xFFFFFF, 0x203848) });
         }
@@ -1915,7 +2000,13 @@ impl Wm {
             let hovered = pointer.is_some_and(|(x, y)| y == 0 && x + chip_w < cols && x + chip_w + hub_w >= cols);
             grid.text_right(cols.saturating_sub(chip_w), 0, hub, if hovered { lit } else { Style::new(0x000000, 0xE0C040) });
         }
-        if let Some(title) = title { grid.text_right(cols.saturating_sub(chip_w + hub_w), 0, &title, Style::new(0xFFFFFF, 0x305070)); }
+        // The update's mark left of that (351-APP-0201).
+        let update_w = self.right_chips().2;
+        if let Some(mark) = crate::found::mark(&self.update) {
+            let hovered = pointer.is_some_and(|(x, y)| y == 0 && x + chip_w + hub_w < cols && x + chip_w + hub_w + update_w >= cols);
+            grid.text_right(cols.saturating_sub(chip_w + hub_w), 0, mark, if hovered { lit } else { Style::new(0x000000, 0x80D080) });
+        }
+        if let Some(title) = title { grid.text_right(cols.saturating_sub(chip_w + hub_w + update_w), 0, &title, Style::new(0xFFFFFF, 0x305070)); }
         let status_y = grid.rows.saturating_sub(1);
         let status = match (&self.mode, &self.notice) {
             (Mode::Move { .. }, _) => String::from("MOVE: arrows move (Ctrl: 8 cells), Shift+arrows resize; Enter: done (snaps at the edges); Esc: back"),
@@ -2025,8 +2116,10 @@ impl Wm {
             Mode::Settings(s) => format!(" SETTINGS={}{}", crate::settings::PAGES[s.page], if s.on_pages { String::new() } else if s.page == crate::settings::DATE { format!(":{}", crate::settings::CLOCK_ROWS[s.clock_row]) } else if s.page == crate::settings::SCREEN { format!(":{}", s.screen_row_name()) } else if s.page == crate::settings::NETWORK { format!(":{}", crate::settings::NETWORK_ROWS.get(s.net_row).map_or("Name", |r| r.0)) } else if s.page == crate::settings::KEYBOARD { format!(":{}", crate::settings::KEYBOARD_ROWS[s.key_row]) } else if s.page == crate::settings::SOUND { format!(":{}", crate::settings::SOUND_ROWS[s.sound_row]) } else { format!(":{}", crate::settings::row_name(&self.background, s.row)) }),
             _ => String::new(),
         };
-        let battery = self.chip().map_or(String::new(), |c| format!(" BATTERY={}", c.trim()));
-        let hub = if self.hub.is_empty() { String::new() } else { format!(" HUB={}", self.hub.len()) };
+        let mut battery = self.chip().map_or(String::new(), |c| format!(" BATTERY={}", c.trim()));
+        if let Some((charge, step)) = self.low.shown() { battery.push_str(&format!(" LOW={}/{}", charge, step)); }
+        let mut hub = if self.hub.is_empty() { String::new() } else { format!(" HUB={}", self.hub.len()) };
+        if self.update.any() { hub.push_str(&format!(" UPDATE={}/{}", self.update.offered, self.update.staged)); }
         // Touch mode and the shortcuts, when there are (100005-APP-0197, 100005-APP-0203).
         let touch = if self.touch { " TOUCH=ON" } else { "" };
         let pinned = if self.background.shortcuts.is_empty() { String::new() } else { format!(" SHORTCUTS={}", self.background.shortcuts.iter().map(|s| s.label.as_str()).collect::<Vec<_>>().join(",")) };

@@ -1,4 +1,4 @@
-//! A program's own directory (`system/own/<name>/`, `REQUEST_OWN`) as `mind::unsaved` uses it, for `edit`, `fm` and `write`.
+//! A program's own directory (`system/own/<name>/`, `REQUEST_OWN`) as `mind::unsaved` uses it, for `edit`, `fm`, `write` and `calc`.
 use crate::abi::SLOT_OWN;
 use crate::fs::{self, Error};
 use crate::idl::vfs;
