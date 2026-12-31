@@ -37,5 +37,5 @@ Not tested on a machine: the cut read came once, at a restart, and cannot be ask
 
 ## Related
 
-- [800-LNK-0034](../issues/800-LNK-0034-link-update-takes-no-old-line-for-new.md): a read that lost its anchor.
+- [800-LNK-0034](800-LNK-0034-link-update-takes-no-old-line-for-new.done): a read that lost its anchor.
 - 000-DRV-0079 (on DRV's branch): the release that was being put.
