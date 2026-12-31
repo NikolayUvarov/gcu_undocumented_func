@@ -43753,6 +43753,14 @@ def boot_suite(args, disk):
     efivar_check(args, disk)
 
 
+def timed(suites):
+    # Each suite with a line of how long it took, for the gate's groups to be cut by measured times (000-KRN-0487).
+    for suite in suites:
+        start = time.monotonic()
+        yield suite
+        print(f"NOTE: suite {suite}: {time.monotonic() - start:.0f} s", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--arch", choices=("x86_64", "aarch64"), default="x86_64", help="aarch64: QEMU virt with the aarch64_root build (scripts/build_aarch64.sh)")
@@ -43896,7 +43904,7 @@ def main():
         suites = ["normal", "shell", "bench", "vfs", "store", "storefaults", "net", "tls", "effector"] + (["busy", "smp"] if args.busy_elf else []) + (["updater"] if args.updater_elf else [])  # the suites that run on virt (issues 202-203)
     if args.suites:
         suites = args.suites.split(",")
-    for suite in suites:
+    for suite in timed(suites):
         if suite == "block":
             block_suite(args, args.block_elf)
             continue
