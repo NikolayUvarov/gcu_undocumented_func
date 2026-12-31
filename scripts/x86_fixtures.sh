@@ -5,7 +5,7 @@
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 OUT=${MIND_TEST_OUT:-${TMPDIR:-/tmp}}
-for fixture in busy_app isolation_app heap_app block_app; do
+for fixture in busy_app isolation_app heap_app block_app syscall_fuzz_app; do
     rustc --edition=2021 --target x86_64-unknown-none --crate-type bin -C opt-level=3 -C panic=abort \
         -C relocation-model=pic -Z relax-elf-relocations=yes -C link-arg=-Tapp/linker.ld \
         "tests/$fixture.rs" -o "$OUT/mind-core-$fixture.elf"
@@ -17,11 +17,13 @@ done
 (cd tests/clip_stub && cargo build --release --target-dir "$OUT/mind-clip-target") # the clipboard from a program in front and behind (000-APP-0032)
 (cd tests/updread_stub && cargo build --release --target-dir "$OUT/mind-updread-target") # the updater's reading client lent to a program (100003-APP-0151)
 (cd tests/latewin_stub && cargo build --release --target-dir "$OUT/mind-latewin-target") # a window whose program says its size late (000-APP-0302)
+(cd tests/charge_stub && cargo build --release --target-dir "$OUT/mind-charge-target") # the battery service's stand-in (100005-APP-0369)
 (cd tests/writes_stub && cargo build --release --target-dir "$OUT/mind-writes-target") # files written without a pause while the machine restarts (100005-KRN-0459)
 (cd tests/levels_stub && cargo build --release --target-dir "$OUT/mind-levels-target") # the audio levels through a plain client (000-DRV-0057)
 (cd tests/video_stub && cargo build --release --target-dir "$OUT/mind-video-target") # two cameras at once through the video gateway (158-DRV-0082)
 (cd tests/audio_stub && cargo build --release --target-dir "$OUT/mind-audio-target") # capture and playback together through audio_gw (000-DRV-0093)
 (cd usb_host && cargo build --release --features defer-every-bulk --target-dir "$OUT/mind-usbhost-defer-target") # every bulk transfer answered from the loop (000-DRV-0101)
+(cd usb_host && cargo build --release --features lose-a-poll --target-dir "$OUT/mind-usbhost-poll-target") # a polled endpoint that fails once (000-DRV-0177)
 (cd nvme && cargo build --release --features write-probe --target-dir "$OUT/mind-nvme-probe-target") # a read-only instance tries every way to change its disk (213-DRV-0060)
 (cd nvme && cargo build --release --features write-probe,read-only-word --target-dir "$OUT/mind-nvme-word-target") # the first instance read-only by init's word, tried the same way (205-DRV-0137)
 (cd tests/wlansim && cargo build --release --target-dir "$OUT/mind-wlansim-target") # the stand-in radio (550-NET-0018)

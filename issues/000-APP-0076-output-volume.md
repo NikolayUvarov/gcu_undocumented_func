@@ -74,4 +74,4 @@ Once `audio.wit` has the output's level and the shell may change it:
 
 ## Related
 
-[000-APP-0077](000-APP-0077-microphone-sensitivity.md) (the microphone), [000-APP-0048](../issues-done/000-APP-0048-wm-settings.done) (`wm`'s Settings), [551-DRV-0010](551-DRV-0010-hda-controller-and-codecs.md) (HDA in `audio_gw`), [211-APP-0044](../issues-done/211-APP-0044-console-joined-to-the-shell.done) (the shell's commands for `wm`).
+[000-APP-0077](000-APP-0077-microphone-sensitivity.md) (the microphone), [000-APP-0048](../issues-done/000-APP-0048-wm-settings.done) (`wm`'s Settings), [551-DRV-0010](../issues-done/551-DRV-0010-hda-controller-and-codecs.done) (HDA in `audio_gw`), [211-APP-0044](../issues-done/211-APP-0044-console-joined-to-the-shell.done) (the shell's commands for `wm`).

@@ -146,3 +146,109 @@ exif = Image.Exif()
 exif[0x112], exif[0x10F], exif[0x110], exif[0x132] = 6, "MIND", "MIND Phone 1", "2026:12:01 00:00:00"
 exif.get_ifd(0x8769)[0x9003] = "2026:11:30 09:08:07"
 rgb.save(HERE / "exif.jpg", quality=75, exif=exif)
+
+# GIF pictures and interlaced PNG ones of 000-APP-0387, each with Pillow's own decoding over GROUND beside it.
+GROUND = (0x33, 0x66, 0x99)
+
+
+def over_ground(name):
+    im = Image.open(HERE / name)
+    im.seek(0)
+    ground = Image.new("RGBA", im.size, GROUND + (255,))
+    ground.alpha_composite(im.convert("RGBA"))
+    (HERE / f"{name}.rgb").write_bytes(ground.convert("RGB").tobytes())
+
+
+def noise(x, y):
+    n = (x * 7919 + y * 104_729 + x * y * 31) % 65_521
+    return (n * n % 65_521) & 255
+
+
+few = little.quantize(5)
+few.save(HERE / "few.gif", interlace=0)
+rgb.quantize(64).save(HERE / "clear.gif", interlace=1, transparency=7, comment=b"a comment " * 40)
+# Noise: its codes fill their table of 4096 several times.
+grains = Image.frombytes("P", (160, 96), bytes(noise(x, y) for y in range(96) for x in range(160)))
+grains.putpalette([v for n in range(256) for v in (n, 255 - n, n * 7 & 255)])
+grains.save(HERE / "noise.gif", interlace=0)
+# Two pictures of half a second; the first is the one shown.
+few.save(HERE / "moving.gif", save_all=True, append_images=[few.transpose(Image.FLIP_LEFT_RIGHT)], duration=500, loop=0)
+
+
+def stored(im, left, top, interlace, clear=None):
+    """A picture as Pillow stores it, at a place of its own and with its own palette. A low one it does not interlace: its
+    rows are put in that order before."""
+    if interlace:
+        rows = [row for first, step in ((0, 8), (4, 8), (2, 4), (1, 2)) for row in range(first, im.height, step)]
+        woven = im.copy()
+        for to, row in enumerate(rows):
+            woven.paste(im.crop((0, row, im.width, row + 1)), (0, to))
+        im = woven
+    out = io.BytesIO()
+    im.save(out, "GIF", interlace=0)
+    data = out.getvalue()
+    size = data[10] & 7
+    at = 13 + (6 << size)
+    palette = data[13:at]
+    while data[at] == 0x21:
+        at += 2
+        while data[at]:
+            at += data[at] + 1
+        at += 1
+    place = b"," + left.to_bytes(2, "little") + top.to_bytes(2, "little") + data[at + 5:at + 9]
+    return place + bytes([0x80 | interlace << 6 | size]) + palette + data[at + 10:].rstrip(b";")
+
+
+# A GIF that moves (267-APP-0389), shown four times: six pictures, each at its place, which stay, go or give back what was
+# there. What is seen is put together here: ImageMagick and ffmpeg show the same, while Pillow fills what goes with a colour.
+def part(w, h, shift, colours):
+    return Image.frombytes("RGB", (w, h), bytes(v & 255 for y in range(h) for x in range(w) for v in (x * 11 + shift, y * 17 + shift * 3, (x ^ y) * 15 + shift))).quantize(colours)
+
+
+body, shown, seen = b"", b"", Image.new("RGB", (24, 16), GROUND)
+for w, h, left, top, colours, interlace, clear, pause, after in (
+    (24, 16, 0, 0, 32, 0, None, 20, 0), (8, 6, 3, 2, 8, 0, 2, 5, 2), (10, 5, 10, 8, 16, 1, 5, 0, 3),
+    (6, 9, 0, 0, 4, 0, None, 70, 1), (24, 16, 0, 0, 64, 1, 9, 12, 2), (5, 5, 19, 11, 6, 0, 1, 33, 0)):
+    one, before = part(w, h, 40 * after + w, colours), seen.copy()
+    body += b"!\xf9\x04" + bytes([after << 2 | (clear is not None), pause, 0, clear or 0, 0]) + stored(one, left, top, interlace)
+    seen.paste(one.convert("RGB"), (left, top), one.point([0 if n == clear else 255 for n in range(256)], "L"))
+    shown += seen.tobytes()
+    if after == 2:
+        seen.paste(GROUND, (left, top, left + w, top + h))
+    elif after == 3:
+        seen = before
+(HERE / "moves.gif").write_bytes(b"GIF89a" + bytes([24, 0, 16, 0, 0, 0, 0]) + b"!\xff\x0bNETSCAPE2.0\x03\x01\x03\x00\x00" + body + b";")
+(HERE / "moves.gif.rgb").write_bytes(shown)
+
+
+def woven(name, depth, colour, samples, w=BW, h=BH, more=b""):
+    """An interlaced PNG, `samples(x, y)` the numbers of a pixel; the rows' filters in turn."""
+    channels = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}[colour]
+    step, data = max(channels * depth // 8, 1), b""
+    for left, top, across, down in ((0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4), (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2)):
+        if left >= w or top >= h:
+            continue
+        above = None
+        for nth, y in enumerate(range(top, h, down)):
+            bits = "".join(f"{sample:0{depth}b}" for x in range(left, w, across) for sample in samples(x, y))
+            bits += "0" * (-len(bits) % 8)
+            row = int(bits, 2).to_bytes(len(bits) // 8, "big")
+            above, kind = above or bytes(len(row)), nth % 5
+            out = bytes([kind])
+            for i, byte in enumerate(row):
+                a, b, c = (row[i - step] if i >= step else 0), above[i], (above[i - step] if i >= step else 0)
+                nearest = min((abs(b - c), 0, a), (abs(a - c), 1, b), (abs(a + b - 2 * c), 2, c))[2]
+                out += bytes([(byte - (0, a, b, (a + b) // 2, nearest)[kind]) & 255])
+            data, above = data + out, row
+    chunk = lambda kind, body: len(body).to_bytes(4, "big") + kind + body + zlib.crc32(kind + body).to_bytes(4, "big")
+    head = w.to_bytes(4, "big") + h.to_bytes(4, "big") + bytes([depth, colour, 0, 0, 1])
+    (HERE / name).write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", head) + more + chunk(b"IDAT", zlib.compress(data, 9)) + chunk(b"IEND", b""))
+
+
+woven("woven1.png", 1, 0, lambda x, y: [(x * x + 3 * y) // 4 & 1])
+colours = bytes(v & 255 for n in range(16) for v in (n * 17, 255 - n * 9, n * 40))
+woven("woven4.png", 4, 3, lambda x, y: [(x * 5 + y * 3) % 16], more=len(colours).to_bytes(4, "big") + b"PLTE" + colours + zlib.crc32(b"PLTE" + colours).to_bytes(4, "big"))
+woven("woven8.png", 8, 2, small, W, H)
+woven("woven16.png", 16, 6, lambda x, y: [x * 4999, y * 9001, (x + y) * 3001, 65535 - x * 5000])
+for name in ("few.gif", "clear.gif", "noise.gif", "moving.gif", "woven1.png", "woven4.png", "woven8.png", "woven16.png"):
+    over_ground(name)

@@ -30,7 +30,7 @@ The Ryzen kept both releases with the same release.
 ## Acceptance criteria
 
 - [x] A host test of the order: with a store at its quota that holds the running release's predecessor and an older one, the older one is let go before the running one is pinned.
-- [ ] A QEMU check (`updatestore`): a store full at confirmation keeps the running release and the last known good; a store that stays full says `STORE FULL` and keeps the fallback.
+- [x] A QEMU check (`updatestore`): a store full at confirmation keeps the running release and the last known good; a store that stays full says so and keeps the fallback. The second half is checked since 351-UPD-0072 (x86-64, 2026-12-31). The first half since round 264, on both.
 - [ ] On the MacBook, the next release's run keeps two releases, recorded with the build ID (MC-12.1).
 
 ## Progress (UPD, 2026-12-13)
@@ -39,6 +39,8 @@ The Ryzen kept both releases with the same release.
 - **No timed retry:** the store's quota counts what each owner retains at the call, and an unpin ends a pin at once (`blockstore/src/store.rs`, `within_quota` and `unpin`). So trimming first frees the room, and a timed retry would add nothing. This replaces plan step 2.
 - **The line:** a pin refused for the quota is logged as `NOT KEPT: STORE FULL, THE PIN REFUSED FOR THE UPDATER'S QUOTA`. A slot not yet confirmed never reaches `keep_store` (`may_stage`), so the two stay distinct.
 - **Tests:** `tests/updater_host.rs`'s `a_trim_before_the_running_releases_pin_keeps_the_fallback` passes. The updater builds for aarch64.
+
+**2026-12-31:** `small_store` in the `updatestore` suite (351-UPD-0072) landed in round 264 (`main` c6c937dd4091, 2026-12-31): the running release takes the older one's place before a fetch writes over its slot. It passed on both architectures. Left: the MacBook's run.
 
 ## Related
 

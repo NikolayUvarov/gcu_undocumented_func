@@ -3,10 +3,11 @@
 use super::blank::SPACES;
 use super::styles::{Counts, bare, Dress, Family, Styles, NUMBERS};
 use super::changes::{named, regions, rooms, solid, stands_there, ticked, Region};
-use super::{captions, contents, refers};
+use super::{boxes, captions, contents, refers};
 use super::ends::{self, joined, parts, Shown};
 use super::{address, cells, spread, DOCUMENT};
 use crate::attributes;
+use crate::boxes::Boxed;
 use crate::changes::{caged, unseen, Changes, CHANGE};
 use crate::comments::COMMENT;
 use crate::doc::*;
@@ -16,7 +17,9 @@ use crate::office::own::single;
 use crate::office::refers::{resolved, Known};
 use crate::office::{boxed, narrowed, spaced, Has, Says, BOXES, LARGEST};
 use crate::paper::Paper;
-use crate::pictures::{nearer, Wide};
+use crate::pictures::{Own, Said, Wide};
+use crate::pose::{thousandths, turned, Pose};
+use crate::site::{falls, inches, lies, Across, At, From, Site, Wrap};
 use crate::styles::Styles as Looks;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
@@ -57,7 +60,11 @@ fn made(files: &Files, content: String, named: &str, manifest: &str, refers: Opt
     let mut document = parsed(content, named, manifest, &|name| files.has(name), None, refers)?;
     super::remarks::gather(&mut document);
     (document.paper, document.source.apart) = super::layouts::most(&document.source.text[parts(&document.source.text).main], named).unwrap_or_default();
+    let heads = crate::sheets::heads(&document);
+    crate::sheets::headed(&mut document, heads);
+    settled(&mut document);
     document.source.paper = document.paper;
+    crate::sheets::held(&mut document);
     let settings = text(files.read("settings.xml")?.unwrap_or_default()).unwrap_or_default();
     let mut styles = Styles::default().set(&settings);
     styles.read(named, false);
@@ -70,10 +77,17 @@ fn made(files: &Files, content: String, named: &str, manifest: &str, refers: Opt
     document.source.styles = document.styles;
     let there = stands_there(&document, &document.paragraphs);
     single(&mut document, &there, (&book, &names), |face| styles.stood(face), |face, words| styles.words(bare(face), words));
-    let paper = document.paper;
-    document.widened(files, paper.text(), &|raw| (stated(raw), edge(raw, &styles, &paper)));
+    document.widened(files, &|raw, paper, own| drawn(raw, &styles, paper, own));
+    crate::boxes::dressed(&mut document, |raw, paper| boxes::look(raw, &styles, paper));
     if files.archive.entries().any(|entry| entry.name.starts_with("Basic/") || entry.name.starts_with("Scripts/")) { leave(&mut document.source.beside, "programs of its own"); }
     Ok(document)
+}
+
+/// A sheet that is the same as that before it is but a page that begins; so is the first, which stays where a kind of pages is asked for.
+pub fn settled(document: &mut Document) {
+    let first = document.paragraphs.iter().position(|p| !crate::sheets::aside(p)).filter(|&first| document.paragraphs[first].page.sheet().is_some());
+    crate::sheets::settled(document, |a, b| a == b);
+    if let Some(first) = first { document.paragraphs[first].page = Opens::page(); }
 }
 
 /// The document in the parts of a package; `series`: those of captions whose numbers are counted, if not the file says which can be;
@@ -100,13 +114,16 @@ fn counting(content: String, (shown, others): (&[Shown], usize), named: &str, ma
     let mut styles = Styles::default();
     styles.read(named, false);
     styles.held(&content);
+    let papers = super::layouts::papers(&content[all.main.clone()], named).map(|(_, papers)| papers).unwrap_or_default();
     let mut reader = Reader {
-        xml: Xml::within(content.as_bytes(), 0, all.main.end), series, refers, text: &content, styles: &styles, has, document: Document::default(), within: Vec::new(), notes: Vec::new(), rich: Rich::default(), gap: true,
-        met: BTreeMap::new(), dresses: BTreeMap::new(), walls: Default::default(), kinds: kinds(manifest), numbered: BTreeMap::new(), deepest: 0, bare: Vec::new(), spare: 4 << 20, away: false, torn: false, quote: None, code: false, coded: false, note: false, fragile: Vec::new(), odd: 0,
+        papers, xml: Xml::within(content.as_bytes(), 0, all.main.end), series, refers, text: &content, styles: &styles, has, document: Document::default(), within: Vec::new(), notes: Vec::new(), rich: Rich::default(), gap: true,
+        met: BTreeMap::new(), dresses: BTreeMap::new(), walls: Default::default(), kinds: kinds(manifest), numbered: BTreeMap::new(), deepest: 0, bare: Vec::new(), spare: 4 << 20, away: false, torn: false, quote: None, code: false, coded: false, note: false, boxed: false, fragile: Vec::new(), odd: 0,
         regions: BTreeMap::new(), ends: BTreeSet::new(), open: Vec::new(), came: 0, splits: Vec::new(), changes: Changes::default(), removed: BTreeSet::new(), lists: BTreeMap::new(), known: BTreeMap::new(), near: BTreeSet::new(), signs: BTreeMap::new(),
     };
     reader.whole()?;
-    let notes = core::mem::take(&mut reader.notes);
+    // The words of the boxes stand before those of the notes.
+    let (boxes, notes): (Vec<Paragraph>, Vec<Paragraph>) = core::mem::take(&mut reader.notes).into_iter().partition(|p| crate::boxes::of(p).is_some());
+    reader.document.paragraphs.extend(boxes);
     reader.document.paragraphs.extend(notes);
     if reader.document.paragraphs.is_empty() { reader.document.paragraphs.push(Paragraph::default()); }
     for (nth, shown) in shown.iter().enumerate().filter(|(_, shown)| **shown != Shown::Same) { reader.end(nth, if *shown == Shown::Own { all.ends[nth].clone() } else { all.ends[nth].start..all.ends[nth].start })?; }
@@ -143,6 +160,8 @@ struct Pen { says: Says, names: String, link: Id }
 struct Split { at: usize, first: Option<Paragraph>, between: Vec<Paragraph>, last: Option<Paragraph> }
 
 struct Reader<'a> {
+    /// The papers of the kinds of pages that parts of the text begin with, if there are several.
+    papers: BTreeMap<String, Paper>,
     xml: Xml<'a>,
     text: &'a str,
     styles: &'a Styles,
@@ -178,8 +197,9 @@ struct Reader<'a> {
     quote: Option<Id>,
     code: bool,
     coded: bool,
-    /// A note is being read: those in it have none.
+    /// A note or a box is being read: neither has one of those in it; whether it is a box.
     note: bool,
+    boxed: bool,
     fragile: Vec<String>,
     /// Paragraphs with something of their own that has no place here.
     odd: usize,
@@ -312,7 +332,10 @@ impl<'a> Reader<'a> {
         if self.document.paragraphs.len() == first && core::mem::take(&mut self.coded) { if let Some(last) = blocks.last_mut() { last.bytes.end = bytes.end; last.whole.end = bytes.end; } } else {
             self.coded = false;
             let block = blocks.len();
-            let mine = self.document.paragraphs[first..].iter_mut().chain(self.notes.iter_mut().rev().take_while(|p| p.origin.is_none()).collect::<Vec<_>>().into_iter().rev());
+            let from = self.notes.iter().rposition(|p| p.origin.is_some()).map_or(0, |last| last + 1);
+            // The words of the boxes come before those of the notes.
+            self.notes[from..].sort_by_key(|p| crate::boxes::of(p).is_none());
+            let mine = self.document.paragraphs[first..].iter_mut().chain(&mut self.notes[from..]);
             let mut count = 0;
             for (nth, paragraph) in mine.enumerate() { paragraph.origin = Some(Origin::of(block, nth)); count = nth + 1; }
             if let (Some(before), Some(here)) = (first.checked_sub(1).map(|at| &self.document.paragraphs[at]), self.document.paragraphs.get(first)) {
@@ -425,7 +448,7 @@ impl<'a> Reader<'a> {
                 self.paragraph(tag, deep)?;
                 if core::mem::replace(&mut self.xml, after).damaged > 0 { return Err(DAMAGED); }
             }
-            None => self.add(Paragraph { page: dress.page, ..Paragraph::default() }),
+            None => { let page = self.opens(Family::Paragraph, &name, dress.page); self.add(Paragraph { page, ..Paragraph::default() }) }
         }
         let face = self.document.thing(Thing::Style(if list.title().is_some() { name } else { String::new() }));
         self.document.originals.insert(face, raw.into());
@@ -433,9 +456,15 @@ impl<'a> Reader<'a> {
         Ok(true)
     }
 
+    // What page begins with something of a style: with a kind of pages that is on another paper that one comes.
+    fn opens(&self, family: Family, name: &str, page: bool) -> Opens {
+        if self.papers.is_empty() { return page.into(); }
+        self.styles.master(family, name).and_then(|kind| self.papers.get(kind)).map_or(page.into(), |paper| (*paper).into())
+    }
     fn paragraph(&mut self, tag: Tag<'a>, deep: usize) -> Done {
         let name = owned(&tag, "style-name");
         let mut dress = self.dress(&name);
+        let page = self.opens(Family::Paragraph, &name, dress.page);
         if local(tag.name) == b"h" {
             let level = number(&tag, "outline-level").unwrap_or(1u8).max(1);
             (dress.kind, dress.quote) = (Kind::Heading(level.min(6)), false);
@@ -465,11 +494,11 @@ impl<'a> Reader<'a> {
             if self.came != 0 || words.runs.iter().any(|run| run.look.change != 0) { self.fragile("changes in a program's text, which is shown as if they were accepted"); }
             let left: String = words.spans().filter(|(_, look)| !self.document.gone(look.change)).map(|(range, _)| &words.text[range]).collect();
             let line: String = left.chars().filter(|c| *c != OBJECT).map(|c| if c == HARD { '\n' } else { c }).collect();
-            let more = code && !dress.page;
+            let more = code && !page.on();
             let to = self.to();
             match to.last_mut().filter(|last| more && last.within == within) {
                 Some(last) => { last.rich.text.push('\n'); last.rich.text.push_str(&line); let len = last.rich.text.len() as u32; last.rich.runs = alloc::vec![Run { len, look: Look::default() }]; self.coded = true; }
-                None => to.push(Paragraph { kind: Kind::Code, rich: Rich::plain(&line), within, page: dress.page, face, ..Paragraph::default() }),
+                None => to.push(Paragraph { kind: Kind::Code, rich: Rich::plain(&line), within, page, face, ..Paragraph::default() }),
             }
             (self.quote, self.code) = (None, !dress.ends);
             return Ok(());
@@ -485,7 +514,7 @@ impl<'a> Reader<'a> {
         // Words in a heading of a table's column say so.
         if words.text.is_empty() { words.runs.clear(); }
         let end = if dress.kind == Kind::Rule { 0 } else { self.came };
-        let whole = Paragraph { kind: dress.kind, rich: words, within, align, page: dress.page, face, end, ..Paragraph::default() };
+        let whole = Paragraph { kind: dress.kind, rich: words, within, align, page, face, end, ..Paragraph::default() };
         if splits.is_empty() { self.to().push(whole); } else { self.parted(whole, splits); }
         Ok(())
     }
@@ -579,7 +608,7 @@ impl<'a> Reader<'a> {
         let id = done(self, 0);
         Ok((all, id))
     }
-    fn cage(&self) -> usize { self.within.iter().rposition(|frame| matches!(frame, Frame::Cell(_) | Frame::Note(_) | Frame::End(_))).map_or(0, |at| at + 1) }
+    fn cage(&self) -> usize { self.within.iter().rposition(|frame| frame.cages()).map_or(0, |at| at + 1) }
     // It is put back among the words where it stood.
     fn put_in(&mut self, all: Vec<Paragraph>) {
         if all.is_empty() { return; }
@@ -643,7 +672,7 @@ impl<'a> Reader<'a> {
             let here = if nth == own { Some(Paragraph { rich: Rich::default(), ..whole.clone() }) } else { last.or(first) };
             // Nothing stands between what is no paragraph and the end of this one.
             if here.is_some() || !rich.runs.is_empty() {
-                let mut here = here.unwrap_or_else(|| Paragraph { page: false, ..whole.clone() });
+                let mut here = here.unwrap_or_else(|| Paragraph { page: Opens::default(), ..whole.clone() });
                 (here.rich, here.end) = (rich, end);
                 if here.rich.text.is_empty() { here.rich.runs.clear(); }
                 out.push(here);
@@ -902,7 +931,7 @@ impl<'a> Reader<'a> {
         if !tag.empty { self.rows(tag.name, &mut table, false, deep + 1)?; }
         if self.to().len() == first { self.alone("table", String::new(), begins..self.xml.at()); return Ok(()); }
         let own = attributes(&tag);
-        let page = value(&own, "table:style-name").is_some_and(|name| self.styles.page(name));
+        let page = value(&own, "table:style-name").map_or_else(Opens::default, |name| self.opens(Family::Table, name, self.styles.page(name)));
         let heads: Vec<bool> = self.to()[first..].iter().map(|p| p.face).collect::<Vec<_>>().into_iter().map(|face| match self.document.get(face) { Some(Thing::Style(name)) => self.dresses.get(bare(name)).is_some_and(|dress| dress.head), _ => false }).collect();
         let count = self.to()[first..].iter().filter_map(|p| if let Some(Frame::Cell(cell)) = p.within.get(depth) { Some(cell.column + cell.across) } else { None }).max().unwrap_or(0);
         let columns = spread::columns(&table.ahead, usize::from(count));
@@ -925,7 +954,7 @@ impl<'a> Reader<'a> {
         let mut whole = crate::tables::filled(whole, depth);
         self.looking(&mut whole, depth, value(&own, "table:style-name").unwrap_or(""), &columns, &there);
         narrowed(&mut whole, depth);
-        if page { whole[0].page = true; }
+        if page.on() { whole[0].page = page; }
         self.to().extend(whole);
         (self.quote, self.code) = (None, false);
         Ok(())
@@ -1045,7 +1074,7 @@ impl<'a> Reader<'a> {
         Ok(paragraphs.into_iter().map(|mut p| {
             for (at, frame) in p.within.iter_mut().enumerate().skip(depth) {
                 let mut other = |id: Id| *ids.entry(id).or_insert_with(|| { let new = self.document.number(); if let Some(said) = self.document.containers.get(&id).cloned() { self.document.containers.insert(new, said); } new });
-                match frame { Frame::Cell(cell) if at == depth => change(cell), Frame::Cell(cell) => cell.table = other(cell.table), Frame::Item(item) => (item.list, item.item) = (other(item.list), other(item.item)), Frame::Quote(id) => *id = other(*id), Frame::Note(_) | Frame::End(_) => {} }
+                match frame { Frame::Cell(cell) if at == depth => change(cell), Frame::Cell(cell) => cell.table = other(cell.table), Frame::Item(item) => (item.list, item.item) = (other(item.list), other(item.item)), Frame::Quote(id) => *id = other(*id), Frame::Note(_) | Frame::Box(_) | Frame::End(_) => {} }
             }
             p
         }).collect())
@@ -1113,7 +1142,7 @@ impl<'a> Reader<'a> {
                 b"change" | b"change-start" | b"change-end" if self.marked(&tag) => self.mark(tag, true, deep + 1)?,
                 b"page-number" if counts(&tag) => { self.skip(tag)?; self.thing(Thing::Count(Count::Page), pen); }
                 b"page-count" if counts(&tag) => { self.skip(tag)?; self.thing(Thing::Count(Count::Pages), pen); }
-                b"sequence" if !tag.empty && !self.note && !matches!(self.within.first(), Some(Frame::End(_))) && self.series.contains(&owned(&tag, "name").to_lowercase()) && captions::usual(&tag) => {
+                b"sequence" if !tag.empty && (!self.note || self.boxed) && !matches!(self.within.first(), Some(Frame::End(_))) && self.series.contains(&owned(&tag, "name").to_lowercase()) && captions::usual(&tag) => {
                     let (of, name) = (owned(&tag, "name"), owned(&tag, "ref-name"));
                     self.skip(tag)?;
                     let id = self.thing(Thing::Nth { of, is: 0 }, pen);
@@ -1129,7 +1158,7 @@ impl<'a> Reader<'a> {
                 }
                 b"note" if !self.note && !matches!(self.within.first(), Some(Frame::End(_))) && !tag.empty => self.foot(tag, pen, deep + 1)?,
                 b"meta" if !tag.empty => { self.fragile("what is said of words for programs"); self.words(tag.name, pen, deep + 1)?; }
-                b"frame" if !tag.empty => self.frame(tag, pen)?,
+                b"frame" if !tag.empty => match boxes::words(&self.text[self.xml.start..]).filter(|_| !self.note && crate::boxes::allowed(&self.within)) { Some(words) => self.boxed(tag, words, pen, deep + 1)?, None => self.frame(tag, pen)? },
                 _ => self.keep(tag, pen)?,
             }
         }
@@ -1181,26 +1210,8 @@ impl<'a> Reader<'a> {
 
     fn foot(&mut self, tag: Tag<'a>, pen: &Pen, deep: usize) -> Done {
         let begins = self.xml.start;
-        let mut file = String::new();
         let id = self.document.thing(Thing::Note(String::new()));
-        let within = core::mem::replace(&mut self.within, alloc::vec![Frame::Note(id)]);
-        let around = (self.quote, self.code, self.gap, core::mem::take(&mut self.came), core::mem::take(&mut self.open), core::mem::take(&mut self.splits));
-        let first = self.notes.len();
-        self.note = true;
-        let torn = core::mem::take(&mut self.torn);
-        loop {
-            match self.xml.next().ok_or(DAMAGED)? {
-                Event::Start(body) if local(body.name) == b"note-body" => { file = self.text[begins..self.xml.start].into(); if !body.empty { (self.quote, self.code) = (None, false); let rich = core::mem::take(&mut self.rich); self.content(body.name, deep)?; self.rich = rich; } }
-                Event::Start(other) => { self.skip(other)?; }
-                Event::End(end) => if end == tag.name { break; } else { return Err(DAMAGED); },
-                _ => {}
-            }
-        }
-        if self.notes.len() == first { self.notes.push(Paragraph { within: alloc::vec![Frame::Note(id)], ..Paragraph::default() }); }
-        self.note = false;
-        self.torn = torn;
-        self.within = within;
-        (self.quote, self.code, self.gap, self.came, self.open, self.splits) = around;
+        let file = self.aside(tag.name, b"note-body", Frame::Note(id), deep)?.map_or(String::new(), |body| self.text[begins..body].into());
         // Notes are known by their numbers, as they stand.
         let count = self.document.things.iter().filter(|thing| matches!(thing, Thing::Note(_))).count();
         self.document.things[id as usize - 1] = Thing::Note(format!("{count}"));
@@ -1208,6 +1219,42 @@ impl<'a> Reader<'a> {
         self.push(OBJECT.encode_utf8(&mut [0; 4]), pen, id);
         self.gap = false;
         Ok(())
+    }
+    // A box, whose `words` stand there from its beginning on: the rest is kept as the file has it.
+    fn boxed(&mut self, tag: Tag<'a>, words: Range<usize>, pen: &Pen, deep: usize) -> Done {
+        let begins = self.xml.start;
+        let count = self.document.things.iter().filter(|thing| matches!(thing, Thing::Box(_))).count();
+        let id = self.document.thing(Thing::Box(Boxed::named(format!("box-{}", count + 1))));
+        self.boxed = true;
+        self.aside(tag.name, b"text-box", Frame::Box(id), deep)?;
+        self.boxed = false;
+        self.document.originals.insert(id, [&self.text[begins..begins + words.start], &self.text[begins + words.end..self.xml.at()]].concat());
+        self.push(OBJECT.encode_utf8(&mut [0; 4]), pen, id);
+        self.gap = false;
+        Ok(())
+    }
+    // Words that stand beside the text, in the element `body` of the one of this name, that is being read; where that begins.
+    fn aside(&mut self, name: &[u8], body: &[u8], frame: Frame, deep: usize) -> Done<Option<usize>> {
+        let mut begins = None;
+        let within = core::mem::replace(&mut self.within, alloc::vec![frame]);
+        let around = (self.quote, self.code, self.gap, core::mem::take(&mut self.came), core::mem::take(&mut self.open), core::mem::take(&mut self.splits));
+        let first = self.notes.len();
+        self.note = true;
+        let torn = core::mem::take(&mut self.torn);
+        loop {
+            match self.xml.next().ok_or(DAMAGED)? {
+                Event::Start(one) if local(one.name) == body => { begins = Some(self.xml.start); if !one.empty { (self.quote, self.code) = (None, false); let rich = core::mem::take(&mut self.rich); self.content(one.name, deep)?; self.rich = rich; } }
+                Event::Start(other) => { self.skip(other)?; }
+                Event::End(end) => if end == name { break; } else { return Err(DAMAGED); },
+                _ => {}
+            }
+        }
+        if self.notes.len() == first { self.notes.push(Paragraph { within: alloc::vec![frame], ..Paragraph::default() }); }
+        self.note = false;
+        self.torn = torn;
+        self.within = within;
+        (self.quote, self.code, self.gap, self.came, self.open, self.splits) = around;
+        Ok(begins)
     }
 }
 
@@ -1252,7 +1299,7 @@ pub fn image(file: &str, has: Has) -> Option<Thing> {
     let (_, from) = inside.iter().find(|(name, _)| name == b"image").filter(|(_, from)| !from.is_empty())?;
     // A title alone is the words of a picture.
     let (title, words) = match (element(file, b"title"), element(file, b"desc")) { (Some(title), Some(words)) => (title, words), (Some(title), None) => (String::new(), title), (None, words) => (String::new(), words.unwrap_or_default()) };
-    Some(Thing::Image { from: address(from, has), words, title, width: 0, align: Align::Own })
+    Some(Thing::Image { from: address(from, has), words, title, width: 0, site: None, pose: Pose::default() })
 }
 /// How wide a frame says it is; a part of the text's width is told only of one among words.
 pub fn stated(file: &str) -> Option<Wide> {
@@ -1262,21 +1309,65 @@ pub fn stated(file: &str) -> Option<Wide> {
     if said(&tag, "anchor-type").is_some_and(|anchor| anchor != "as-char") && own.is_some() { own } else { part.map(Wide::Part).or(own) }
 }
 
-/// At which edge of the text a frame stands, with the words beside it: the one it is nearer to.
-pub fn edge(file: &str, styles: &Styles, paper: &Paper) -> Align {
-    let Some(tag) = first(file).filter(|tag| matches!(said(tag, "anchor-type"), Some("paragraph" | "char"))) else { return Align::Own };
+/// What a frame says of the picture in it. `own`: what that says of itself: what is cut away is told in its own lengths.
+pub fn drawn(file: &str, styles: &Styles, paper: &Paper, own: Option<Own>) -> Said {
+    let tag = first(file);
+    let name = tag.as_ref().map_or_else(String::new, |tag| owned(tag, "style-name"));
+    let says = |what: &str| styles.first(Family::Frame, &name, &[what]).map(|(_, value)| value);
+    let side = |name: &str| tag.as_ref().and_then(|tag| said(tag, name)).map_or(0.0, super::styles::inches);
+    let (mut across, mut down, mut pose) = (false, false, Pose::default());
+    for way in says("style:mirror").unwrap_or_default().split_whitespace() { match way { "horizontal" => across = true, "vertical" => down = true, _ => {} } }
+    if let (Some(own), Some(clip)) = (own, says("fo:clip")) {
+        let mut sides = clip.trim().trim_start_matches("rect(").trim_end_matches(')').split([',', ' ']).filter(|side| !side.is_empty()).map(super::styles::inches);
+        let cut = [own.inches.1, own.inches.0, own.inches.1, own.inches.0].map(|of| thousandths(sides.next().unwrap_or(0.0) / of));
+        pose.cut = Pose { cut, ..pose }.sound().map_or([0; 4], |pose| pose.cut);
+    }
+    let turn = tag.as_ref().and_then(turning).map_or(0.0, |(turn, _)| turn);
+    // One whose upper side is below is mirrored too, and turned half around.
+    (pose.mirrored, pose.turn) = (across != down, turned(turn + if down { 180.0 } else { 0.0 }));
+    Said { wide: stated(file), sides: (side("width"), side("height")), site: site(file, styles, paper), pose }
+}
+/// How far a frame is turned around its upper left corner, in degrees as the hand of a clock goes, and where that is then, in inches.
+fn turning(tag: &Tag) -> Option<(f32, (f32, f32))> {
+    let (mut turn, mut to) = (0.0, (0.0, 0.0));
+    for one in said(tag, "transform")?.split(')') {
+        let Some((name, of)) = one.split_once('(') else { continue };
+        let mut of = of.split([' ', ',']).filter(|one| !one.is_empty());
+        match name.trim() {
+            "rotate" => turn -= of.next().and_then(|turn| turn.parse::<f32>().ok()).unwrap_or(0.0) * 180.0 / core::f32::consts::PI,
+            "translate" => to = (of.next().map_or(0.0, super::styles::inches), of.next().map_or(0.0, super::styles::inches)),
+            _ => {}
+        }
+    }
+    Some((turn, to))
+}
+
+/// Where a frame stands; none: it is one of the words. The place of one that is turned is that of all of it.
+pub fn site(file: &str, styles: &Styles, paper: &Paper) -> Option<Site> {
+    let tag = first(file).filter(|tag| matches!(said(tag, "anchor-type"), Some("paragraph" | "char")))?;
     let name = owned(&tag, "style-name");
     let says = |what: &str| styles.first(Family::Frame, &name, &[what]).map(|(_, value)| value);
-    match says("style:wrap").as_deref() { Some("left") => return Align::Right, Some("right") => return Align::Left, Some("parallel" | "dynamic" | "biggest") => {} _ => return Align::Own }
-    match says("style:horizontal-pos").as_deref() {
-        Some("right" | "outside") => Align::Right,
-        Some("from-left" | "from-inside") => {
-            let long = |name: &str| said(&tag, name).map_or(0.0, super::styles::inches);
-            let wide = match stated(file) { Some(Wide::Part(part)) => paper.text() * f32::from(part) / 100.0, Some(Wide::Of(wide)) => wide, None => 0.0 };
-            nearer(long("x") - if says("style:horizontal-rel").is_some_and(|of| of == "page") { f32::from(paper.margins[3]) / 254.0 } else { 0.0 }, wide, paper.text())
-        }
-        _ => Align::Left,
-    }
+    let long = |name: &str| said(&tag, name).map_or(0.0, super::styles::inches);
+    let wide = match stated(file) { Some(Wide::Part(part)) => paper.text() * f32::from(part) / 100.0, Some(Wide::Of(wide)) => wide, None => 0.0 };
+    let high = Some(long("height")).filter(|high| *high > 0.0).or_else(|| boxes::least(file)).unwrap_or(0.0);
+    let ((wide, high), (x, y)) = match turning(&tag) {
+        Some((turn, to)) => { let pose = Pose { turn: turned(turn), ..Pose::default() }; let corner = pose.corner((wide, high)); (pose.around((wide, high)), (to.0 - corner.0, to.1 - corner.1)) }
+        None => ((wide, high), (long("x"), long("y"))),
+    };
+    // From the sheet, a margin of it, or else the text.
+    let across = match says("style:horizontal-rel").as_deref() { Some("page") => From::Sheet, Some("page-start-margin") => From::Before, Some("page-end-margin") => From::After, _ => From::Text };
+    let across = lies(across, match says("style:horizontal-pos").as_deref() { Some("from-left" | "from-inside") => At::Of(x), Some("center") => At::Middle, Some("right" | "outside") => At::Last, _ => At::First }, wide, paper);
+    let down = match says("style:vertical-rel").as_deref() { Some("page") => Some(From::Sheet), Some("page-content") => None, _ => Some(From::Text) };
+    let down = falls(down, match says("style:vertical-pos").as_deref() { Some("from-top") => At::Of(y), Some("middle") => At::Middle, Some("bottom" | "below") => At::Last, _ => At::First }, high, paper);
+    let wrap = match says("style:wrap").as_deref() {
+        Some("left") => Wrap::Left,
+        Some("right") => Wrap::Right,
+        Some("parallel" | "dynamic") => Wrap::Both,
+        Some("biggest") => match across { Across::Left | Across::Middle => Wrap::Right, Across::Right => Wrap::Left, Across::At(at) => if inches(at) > paper.text() - inches(at) - wide { Wrap::Left } else { Wrap::Right } },
+        Some("run-through") => if says("style:run-through").as_deref() == Some("background") { Wrap::Behind } else { Wrap::Over },
+        _ => Wrap::Apart,
+    };
+    Site { across, down, wrap }.sound()
 }
 
 /// The words in something of the file: of a comment and of a frame those of all paragraphs, up to so many.

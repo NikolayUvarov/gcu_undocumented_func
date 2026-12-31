@@ -4,8 +4,8 @@
 /// asks the user in its own window before one that changes the machine, except the clock its window manager sets (1.3),
 /// the keyboard's layout (1.10) and the machine's name (1.11). A console program's secret line (1.12) comes through a
 /// copy of the client badged for that alone. MIND Hub's window (1.13) and a program of the window manager's menu that
-/// needs what only the shell lends (1.14) start in the shell's window.
-package mind:shell@1.14.0;
+/// needs what only the shell lends (1.14) start in the shell's window, and an update is asked about there (1.15).
+package mind:shell@1.15.0;
 
 interface shell {
     /// Why the shell did not do it: no window broker client, or no memory for the window; (1.1) a command it does not
@@ -94,4 +94,10 @@ interface shell {
     /// program runs in the front of that window; `unavailable` or `no-memory` when the window cannot open, and
     /// `unavailable` when the loader has no program of that name.
     start-program: func(line: string<240>) -> result<_, error>;
+    /// Runs `update install` in the shell's window, opened if need be, as typed there (1.15, 351-APP-0201): for the
+    /// window manager the shell started, whose mark for an update a click asks it. The answer comes before the command
+    /// runs: what a newer release would fetch is shown there, and the user is asked before it is fetched and again before
+    /// the machine restarts into it. `refused` for any other client; `busy` while a program runs in the front of that
+    /// window; `unavailable` without a client of the updater, or when the window cannot open.
+    update-window: func() -> result<_, error>;
 }

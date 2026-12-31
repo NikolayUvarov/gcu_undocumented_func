@@ -53,4 +53,4 @@ From USB 3.2 chapter 10:
 
 ## Related
 
-`usb_host/src/main.rs` (`configure`, `reset_hub_port`, `scan`), [800-DRV-0034](800-DRV-0034-usb-host-serves-serial-converters.md).
+`usb_host/src/main.rs` (`configure`, `reset_hub_port`, `scan`), [800-DRV-0034](../issues-done/800-DRV-0034-usb-host-serves-serial-converters.done).

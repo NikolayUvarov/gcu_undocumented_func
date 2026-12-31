@@ -1,6 +1,6 @@
 # 205-KRN-0468 — `audio_gw` beside `usb_host` on an aarch64 machine without a codec
 
-**Type:** init · **Owner:** `KRN` · **Priority:** P2 · **Status:** open (2026-12-30) · **Blocked by:** none · **Roadmap:** H / 205 · **Constitution:** MC-3.3
+**Type:** init · **Owner:** `KRN` · **Priority:** P2 · **Status:** in progress (2026-12-30) · **Blocked by:** none · **Roadmap:** H / 205 · **Constitution:** MC-3.3
 
 ## Problem
 
@@ -12,10 +12,22 @@ DRV's request of 2026-12-30 (`KRN/2026-12-30T1445Z-DRV-audio-gw-without-a-codec-
 
 ## Acceptance criteria
 
-- [ ] QEMU aarch64 with a USB controller and no codec: `audio_gw` runs, with `usb_host`'s audio client; with neither, it is `NOT FOUND` as before.
-- [ ] `audio_gw` that started before `usb_host` gets its client without a hand's help.
+- [x] QEMU aarch64 with a USB controller and no codec: `audio_gw` runs, with `usb_host`'s audio client (`usbaudio`, `usb`); with neither, it is `NOT STARTED: NO DEVICE` as before (`normal`).
+- [x] `audio_gw` that started before `usb_host` gets its client without a hand's help (`usbaudio` on aarch64, 2026-12-30: `svc restart usb_host`, and the gateway from before it finds the device again and plays).
 - [ ] DRV's run on the A733 (205-DRV-0170).
 
 ## Related
 
 100004-KRN-0316, 205-KRN-0429, 205-DRV-0170.
+
+## Progress
+
+2026-12-30: made on `claude/205-KRN-0468-audio-gw-beside-usb-host`, on 100004-KRN-0464's branch. `usb_controller()` in `init` says whether the machine has a controller `usb_host` drives, for both services. `audio_gw` gets `usb_host`'s audio client wherever there is one: the endpoint is the service's own, kept while no server runs.
+
+The `usbaudio` suite runs on aarch64 now, in the group "aarch64: programs, shell and four CPUs". In QEMU (aarch64 virt, 4 CPUs, TCG, the same change on `main` at ef0bd8841): QEMU's `usb-audio` attached, a tone of 2.37 s heard by the device, a second device in its place and back, and no output once both were gone. Seen there too: QEMU prints a line of its own into the guest's text after the host stalls; the tests take it out.
+
+The `normal` and `usb` suites pass on aarch64 with it too, in the same container.
+
+On a gate machine "aarch64: programs, shell and four CPUs", which holds the `usbaudio` suite, and "x86: services, storage, audio" passed (2026-12-30, on 5bb99790d174, the tree of the round of 2026-12-31 as requested by 20:00 UTC with this change, 000-KRN-0469 and 0471). `usb_host` starts before `audio_gw` there; the second criterion was checked later the same day by a restart of `usb_host` added to the suite, in the container only (QEMU virt, 4 CPUs, TCG): the first device heard 4.72 s of tone, two `beep`s.
+
+**Landed in round 264 (`main` c6c937dd4091, 2026-12-31).** Left: the A733's own run.

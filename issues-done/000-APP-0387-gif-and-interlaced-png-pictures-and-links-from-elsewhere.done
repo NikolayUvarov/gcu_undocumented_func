@@ -1,0 +1,60 @@
+# 000-APP-0387 — GIF and interlaced PNG pictures, and links that lead right from another directory — done
+
+**Type:** task, tools (`write/`, `libmind/`) · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2026-12-31) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-4.1, MC-11.5, MC-12.1, MC-12.3
+
+## Problem
+
+The eighth point of [000-APP-0375](000-APP-0375-what-office-files-show-and-write-does-not.done), in two parts:
+
+- **Pictures:** `write` showed the words of a GIF picture and of a PNG whose rows come in passes (interlaced), not the picture. 44 of 2333 real office files have one. The other programs that show pictures could not read them either.
+- **Links:** a document saved in another directory kept addresses like `b.md` or `../plan.odt` as they were, so they led nowhere from there. The known limits of [258-APP-0351](258-APP-0351-pictures-go-along.done) name it.
+
+## Plan
+
+1. **`mind::gif`,** and interlaced pictures in `mind::png`; `mind::picture` knows both, so every program that shows pictures has them.
+2. **In a PDF:** both are packed anew.
+3. **Addresses:** what leads from the document's directory leads to the same place from the one it is saved in, in each kind of file. What nobody changed otherwise stays as it was.
+
+## Acceptance criteria
+
+- [x] Host tests: the decoders beside another program's; the pictures on the screen of each program and in a PDF; random documents saved in other directories lead where they led.
+- [x] Real files: all office files and Markdown texts at hand, saved in another directory in each kind of file.
+- [x] In QEMU: both pictures on the pages of `write` and in `gallery`, dot by dot; a document saved in another directory in three kinds of file, a link followed there, and the addresses in the files.
+- [x] The pages in `docs/` say what is there and what is not.
+
+## Resolution
+
+**For the user:** GIF pictures (of a moving one the first picture) and interlaced PNG ones show in `write`, `read`, `gallery`, `play` (covers), as the background of `wm`, and `fm` opens them. "Save as" in another directory needs no care for links.
+
+**In the program:**
+
+- `libmind/src/gif.rs` is new; `png.rs`: the seven passes; `picture.rs`: the kind.
+- `write/src/elsewhere.rs` is new: which addresses lead from the document's directory, and what they are from another one.
+- `write/src/writing.rs`, `docx/writing.rs`, `odt/writing.rs`, `office/xml.rs`, `screen.rs`: where it is used.
+- `write/src/pdf/pictures.rs`: GIF and interlaced PNG. Rows of a palette are packed without a filter, which is smaller: one real file's PDF 565 487 bytes in place of 683 851.
+
+The rules are in [docs/write/format.md](../docs/write/format.md). What real files have, and what the decoders were compared with, is in [knowledge/71](../knowledge/71-gif-and-interlaced-png-pictures.md) and [knowledge/59](../knowledge/59-docx-files-changed-in-place.md).
+
+**Tested here** (2026-12-31, x86-64):
+
+- **All nine host tests of `write`** pass, 445 in all; `tests/write_elsewhere.rs` is new. Longer rounds without a failure: 5000 random documents saved in other directories, 4000 `.docx`, 2000 `.odt`, 4000 web pages, 4000 Markdown, 1500 PDF files.
+- **The host tests of the other programs** that show pictures pass: `movie`, `gallery`, `image`, `play`, `read` (three), `wm`, `fm`.
+- **The decoders beside Pillow:** 400 random GIF files and the 47 pictures of the real files: the same dots, but for a step of 1 of 255 in half-clear ones.
+- **Real files in another directory:** 2331 of 2332 office files and 2074 of 2081 Markdown texts lead where they led, saved as `.md`, `.docx` and `.odt`. The other office file has two web addresses that come out in another spelling; the seven texts have names of places that `.docx` cannot have.
+- **The PDF files of 2335 real office files:** 2305 are the same byte for byte as before; the 30 others have such a picture. Four were looked at beside LibreOffice 24.2.7.2's: the same pictures at the same places.
+- **QEMU:** the new `write_elsewhere_check` passes (TCG). It found that the pages lost the pictures beside a Markdown text once it was saved in another directory: they asked for them from the old one. That is mended, and a host test has it. The test found one more fault, older than this task: the address of a picture typed in a new document led from the root of the disk, not from where the document was saved.
+- **Built** for x86-64 and AArch64, 0 warnings: `write`, `gallery`, `read`, `wm`, `fm`, `play`, `init`.
+
+**Not run:** the whole suites; the group "host tests"; a real machine; Word.
+
+**Known limits:**
+
+- **A moving GIF** stands still at its first picture.
+- **An interlaced PNG is held whole** while it is decoded, up to eight bytes a dot; if there is no memory for that, the picture is said not to be readable.
+- **Pictures as signs of lists and in shapes' grounds** in office files are not shown (12 of the 44 files).
+- **Not led:** addresses in tags of HTML in Markdown, in fields that `write` keeps as they are, of a chart's table and of a template.
+- **A document opened alone from the shell** is lent its own directory only (MC-3.4): pictures beyond it do not show then, although their addresses are right.
+
+## Related
+
+[258-APP-0350](258-APP-0350-pictures-go-into-the-files.done), [258-APP-0351](258-APP-0351-pictures-go-along.done) (pictures in the files), [000-APP-0050](000-APP-0050-wm-background-pictures-and-pattern-settings.done) (`mind::png`).

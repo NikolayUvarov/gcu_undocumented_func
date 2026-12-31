@@ -26,3 +26,8 @@
 ## Progress
 
 **Landed in round 263** (`main` bbab095c0296, 2026-12-31). The `updatestore` part of the `updater` suites passed there on x86-64 and aarch64, and so did the suites that apply a release of the same layout.
+
+## Mended — 2026-12-31
+
+The updater's own check wrote over the reason. Without a network it fails every 30 s, and `update` then said `check: Network` in place of why the first `apply` was refused and that a second one within ten minutes counts. Seen once, in the `updatestore` part of the `updater` suite on PCU (x86-64). Now the reason stays for those ten minutes, whatever such a check finds. The suite waits for a failed check before it reads the reason.
+

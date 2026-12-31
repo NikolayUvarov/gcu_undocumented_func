@@ -44,6 +44,9 @@ What holds for all of them: **the sign leads to a place whose words lead back to
 - **A colour alone says little.** White words are readable only on the ground they were written for, and a sheet's colour for links is no wish of the author's about these words. Both are left out.
 - **What a sheet says for one kind of screen** (`@media`) is passed over as a whole, and so is a `style` element whose `media` asks for a size: a narrow screen's rules hide half of a page.
 
+- **A picture that is turned and cut** (2026-12-31, [000-APP-0386](../issues-done/000-APP-0386-pictures-stretched-cut-mirrored-and-turned.done)) needs an element around it for its room: `transform` and `clip-path` change how an `img` is drawn, and the words stand as if they did not.
+  In a `span` with `display:inline-block`, a `width` in percent and an `aspect-ratio`, the picture has `position:absolute` and all its lengths in percent, and `transform-origin` in the middle of what is left of it. Looked at in Chromium.
+
 ## Encodings
 
 - **`iso-8859-1`, `latin1` and `us-ascii` mean Windows-1252** in browsers, as the Encoding standard has it, and pages use its quotes and dashes under those names. Five of its bytes stand for nothing and are control signs then.

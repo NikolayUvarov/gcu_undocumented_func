@@ -17,7 +17,7 @@ use cid::{Cid, Codec};
 use dag::{Blocks, CHUNK};
 use fs::{Client, Error, Fs, Roots, CHUNKS, CHUNKS_EACH, FILES, FILES_EACH, FILE_MAX, HANDLES, HANDLES_EACH, PAGE, SCOPES, SCOPES_EACH, SCOPE_BADGE_FIRST, TREES, TREES_EACH};
 use mind::abi::{BootInfo, CAP_GRANT, CAP_KIND_ENDPOINT, CAP_WRITE, SLOT_BLOCKSTORE, SLOT_SERVICE};
-use mind::fs::{BADGE_USER, ENTRY_DIR};
+use mind::fs::{BADGE_OWNERS, BADGE_USER, ENTRY_DIR, OWN_VOLUME};
 use mind::idl::blockstore;
 use mind::idl::codec::Text;
 use mind::idl::vfs::Request;
@@ -81,9 +81,14 @@ impl Roots for Remote {
     }
 }
 
-// Whether a client may write a volume: the user's badge (the shell's client, 311-KRN-0190) writes every volume, every
-// other badge reads. A scope's badge (from SCOPE_BADGE_FIRST) is never asked: fs.rs gives it what its scope says.
-fn writable(badge: u16, _volume: &str) -> bool { badge == BADGE_USER }
+// Whether a client may write a volume: the user's badge (the shell's client, 311-KRN-0190) writes every volume but the
+// programs' own directories, which the loader's client writes and alone opens (`closed`); every other badge reads. A
+// scope's badge (from SCOPE_BADGE_FIRST) is never asked: fs.rs gives it what its scope says.
+fn writable(badge: u16, volume: &str) -> bool { if volume == OWN_VOLUME { badge == BADGE_OWNERS } else { badge == BADGE_USER } }
+
+// The volume of the programs' own directories is closed to every client but the loader's and its scopes', as system/own/
+// is on vfs_server (000-KRN-0170, 311-KRN-0237); the store's history of it is `blocks`'s, by the name fs/own.
+fn closed(badge: u16, volume: &str) -> bool { volume.eq_ignore_ascii_case(OWN_VOLUME) && badge != BADGE_OWNERS && badge < SCOPE_BADGE_FIRST }
 
 // An entry as `vfs.wit` gives it: a directory's size is 0, as FAT's, and no time is kept.
 fn entry(name: &[u8], kind: Kind, size: u64) -> vfs::Entry {
@@ -118,6 +123,12 @@ fn serve(fs: &mut Fs, store: &mut Remote, client: Client, request: Request, call
     match request {
         Request::Root { name } => {
             sweep(fs);
+            if closed(client.badge, name.as_str()) { return vfs::reply_root(call, Err(vfs::Error::Denied)); }
+            // A store on a RAM disk would lose them at the next start: the program is given none, and the log says why.
+            if client.badge == BADGE_OWNERS && !matches!(mind::idl::blockstore::stat(STORE), Ok(Ok(s)) if s.durability != mind::idl::blockstore::Durability::Volatile) {
+                mind::println!("[STOREFS] {}: NOT OPENED FOR THE PROGRAMS: THE STORE IS IN MEMORY OR DOES NOT ANSWER, AND THEY WOULD LOSE WHAT THEY KEEP", OWN_VOLUME);
+                return vfs::reply_root(call, Err(vfs::Error::ReadOnly));
+            }
             vfs::reply_root(call, fs.root(store, client, name.as_str(), writable).map_err(Error::wire))
         }
         Request::OpenDir { dir, path, create } => {

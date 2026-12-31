@@ -123,7 +123,7 @@ pub fn mended(paragraphs: &mut [Paragraph], last: &mut Id, said: &mut BTreeMap<I
                 }
                 (_, Frame::Cell(cell)) => Frame::Cell(Cell { table: match before { Some((Frame::Cell(old), Frame::Cell(new))) if old.table == cell.table => new.table, _ => number(&mut seen, 2, cell.table) }, ..cell }),
                 (_, Frame::Quote(id)) => Frame::Quote(number(&mut seen, 3, id)),
-                (_, Frame::Note(_) | Frame::End(_)) => frame,
+                (_, Frame::Note(_) | Frame::Box(_) | Frame::End(_)) => frame,
             });
             along &= same;
         }
@@ -148,7 +148,7 @@ fn stand(all: &[Paragraph], depth: usize, last: Id, seen: &mut BTreeSet<(u8, Id)
         let count = |of: &[Paragraph], one: &dyn Fn(&Frame) -> bool| of.iter().take_while(|p| p.within.get(depth).is_some_and(one)).count();
         let (mut parts, after) = rest.split_at(count(rest, &|other| other.akin(frame)));
         rest = after;
-        let (what, id) = match *frame { Frame::Item(item) => (0, item.list), Frame::Cell(cell) => (2, cell.table), Frame::Quote(id) => (3, id), Frame::Note(id) => (4, id), Frame::End(end) => (5, end.nth() as Id) };
+        let (what, id) = match *frame { Frame::Item(item) => (0, item.list), Frame::Cell(cell) => (2, cell.table), Frame::Quote(id) => (3, id), Frame::Note(id) | Frame::Box(id) => (4, id), Frame::End(end) => (5, end.nth() as Id) };
         if (what < 4 && id > last) || !seen.insert((what, id)) { return false; }
         let mut cells = Vec::new();
         while let Some(own) = parts.first().map(|p| p.within[depth]) {
@@ -342,7 +342,7 @@ impl Editor {
             }
             // Around whole items and cells, where more than one is selected.
             let depth = all[range.clone()].windows(2).map(|pair| shared(&pair[0].within, &pair[1].within)).min().unwrap_or(all[range.start].within.len());
-            if all[range.clone()].iter().any(|p| matches!(p.within.get(depth), Some(Frame::Note(_) | Frame::End(_)))) { return Err("A note or a head of pages stands in no quote"); }
+            if all[range.clone()].iter().any(|p| matches!(p.within.get(depth), Some(Frame::Note(_) | Frame::Box(_) | Frame::End(_)))) { return Err("A note, a box or a head of pages stands in no quote"); }
             // A table is quoted whole.
             let around = |nth: usize| match all[nth].within.get(depth) { None => nth..nth + 1, Some(Frame::Cell(_)) => whole(all, nth, depth), Some(_) => span(all, nth, depth) };
             let (from, to) = (around(range.start).start, around(range.end - 1).end);
@@ -354,8 +354,8 @@ impl Editor {
 
     // --- Notes ---
 
-    /// The note a place's mark leads to.
-    pub fn note_at(&self, place: Place) -> Option<Id> { let id = self.document.paragraphs[place.paragraph].rich.look(place.at).object; matches!(self.document.get(id), Some(Thing::Note(_))).then_some(id) }
+    /// The note, or the box, that a place's mark leads to.
+    pub fn note_at(&self, place: Place) -> Option<Id> { let id = self.document.paragraphs[place.paragraph].rich.look(place.at).object; self.document.get(id).is_some_and(Thing::calls).then_some(id) }
 
     /// A note's mark at the cursor, and an empty note at the end, to be typed.
     pub fn note(&mut self) -> Done {
@@ -363,9 +363,9 @@ impl Editor {
             editor.erase_selected()?;
             let here = editor.here();
             if here.raw() || matches!(here.kind, Kind::Rule | Kind::Kept) { return Err("A note's mark stands in a text"); }
-            if here.within.iter().any(|frame| matches!(frame, Frame::Note(_))) { return Err("A note has no notes"); }
+            if here.within.iter().any(|frame| frame.called().is_some()) { return Err("A note or a box has no notes"); }
             if crate::ends::of(here).is_some() { return Err("The heads and feet of pages have no notes"); }
-            let taken: BTreeSet<&str> = editor.document.things.iter().filter_map(|thing| match thing { Thing::Note(name) => Some(name.as_str()), _ => None }).collect();
+            let taken: BTreeSet<&str> = editor.document.things.iter().filter_map(|thing| match thing { Thing::Note(name) | Thing::Box(crate::boxes::Boxed { name, .. }) => Some(name.as_str()), _ => None }).collect();
             let name = (1..).map(|n| format!("{n}")).find(|name| !taken.contains(name.as_str())).unwrap_or_default();
             let id = editor.document.thing(Thing::Note(name));
             editor.object(id);
@@ -452,7 +452,7 @@ impl Editor {
                     if of == series::Of::Picture { caption.align = beside.align; }
                     if above {
                         // The page that began with it begins with its caption.
-                        if beside.page { caption.page = true; let mut other = beside; other.page = false; editor.lay(range.start..range.start + 1, alloc::vec![other]); }
+                        if beside.page.on() { let mut other = beside; caption.page = core::mem::take(&mut other.page); editor.lay(range.start..range.start + 1, alloc::vec![other]); }
                         editor.lay(range.start..range.start, alloc::vec![caption]);
                         range.start
                     } else {
@@ -502,6 +502,7 @@ impl Editor {
         self.step(|editor| {
             editor.missed |= editor.document.recording && editor.document.paper != paper;
             editor.told_paper(paper);
+            editor.each_sheet(|sheet| Paper { ends: paper.ends, ..*sheet }.sound().unwrap_or(*sheet).into());
             // Where the cursor goes: into the first that is made, or where it was.
             let (mut was, mut new) = (Some(editor.selected.cursor), None::<Place>);
             for (on, own) in [On::First, On::Even].into_iter().zip(own) {
@@ -539,11 +540,11 @@ impl Editor {
         let cursor = self.selected.cursor;
         let near = [Some(cursor), Some(self.beside(cursor, true, false)).filter(|before| before.paragraph == cursor.paragraph)];
         if let Some(id) = near.into_iter().flatten().find_map(|place| self.note_at(place)) {
-            let Some(to) = self.document.paragraphs.iter().position(|p| p.within.contains(&Frame::Note(id))) else { return false };
+            let Some(to) = self.document.paragraphs.iter().position(|p| p.within.iter().any(|frame| frame.called() == Some(id))) else { return false };
             self.go(Place { paragraph: to, at: 0 }, false);
             return true;
         }
-        let Some(id) = self.here().within.iter().find_map(|frame| if let Frame::Note(id) = frame { Some(*id) } else { None }) else { return false };
+        let Some(id) = self.here().within.iter().find_map(Frame::called) else { return false };
         let mark = self.document.paragraphs.iter().enumerate().find_map(|(paragraph, p)| p.rich.spans().find(|(_, look)| look.object == id).map(|(range, _)| Place { paragraph, at: range.end }));
         if let Some(to) = mark { self.go(to, false); }
         mark.is_some()

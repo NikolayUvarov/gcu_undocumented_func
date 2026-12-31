@@ -1,6 +1,7 @@
 """scripts/build_jobs.sh's run_jobs with stand-in jobs (000-KRN-0020): a failing job is named with its errors at the end,
 the build fails, and the jobs still running finish with complete logs."""
 from pathlib import Path
+import os
 import subprocess
 import tempfile
 import unittest
@@ -45,6 +46,48 @@ class RunJobs(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("line 40", result.stdout)
         self.assertNotIn("line 5\n", result.stdout)
+
+    def test_a_changed_linker_script_alone_touches_the_sources(self):
+        # 000-KRN-0471: cargo does not see the script, so run_jobs makes the sources newer than the last build.
+        with tempfile.TemporaryDirectory() as work:
+            crate = Path(work, "crate")
+            (crate / "src").mkdir(parents=True)
+            source, script = crate / "src/main.rs", crate / "linker.ld"
+            source.write_text("fn main() {}\n")
+            script.write_text("SECTIONS {}\n")
+
+            def touched():
+                os.utime(source, (1000, 1000))
+                result = subprocess.run(["bash", "-c", f'source "{ROOT}/scripts/build_jobs.sh" && run_jobs "{work}/logs" 1'],
+                                        input=f"crate\t{crate}\techo built\n", capture_output=True, text=True, timeout=60)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(Path(work, "logs/crate.log").read_text(), "built\n")
+                return source.stat().st_mtime > 1000
+
+            self.assertTrue(touched())  # nothing is known of the last build
+            self.assertFalse(touched())
+            script.write_text("SECTIONS { }\n")
+            self.assertTrue(touched())
+            self.assertFalse(touched())
+            script.unlink()
+            self.assertFalse(touched())  # a program without a script of its own
+
+
+class Yield(unittest.TestCase):
+    # 000-KRN-0478: the jobs of a script that yields run at the lowest priority, whatever its own was, and so do later commands.
+    def test_a_build_and_its_jobs_are_at_the_lowest_priority(self):
+        with tempfile.TemporaryDirectory() as work:
+            line = f"crate\t{work}\tnice\n"
+            for before in ("", "nice -n 10 "):
+                result = subprocess.run(f"{before}bash -c 'source \"{ROOT}/scripts/build_jobs.sh\" && yield_to_others && run_jobs \"{work}/logs\" 2 && nice'",
+                                        shell=True, input=line, capture_output=True, text=True, timeout=60)
+                self.assertEqual(result.stdout.splitlines()[-1], "19", result.stdout + result.stderr)
+                self.assertEqual(Path(work, "logs", "crate.log").read_text(), "19\n")
+
+    def test_both_builds_yield_before_their_jobs(self):
+        for script in ("02_build.sh", "scripts/build_aarch64.sh"):
+            text = (ROOT / script).read_text()
+            self.assertLess(text.index("\nyield_to_others\n"), text.index("run_jobs "), script)
 
 
 if __name__ == "__main__":

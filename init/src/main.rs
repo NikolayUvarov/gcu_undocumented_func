@@ -127,6 +127,7 @@ const HOLDS: [&str; BOOT_IMAGES] = [
     "the flow of program msgd (its listening grant); a TLS client with the right to the device certificate; the parser; a read-only scope of data/msgd/; its private directory in SLOT_OWN",
     "with npu-job only: the A733 NPU's page after init powered, reset and clocked it; its line, SPI 65; a 1076 KiB pool below 4 GiB, its page tables in it; its own endpoint for npu.wit",
     "its wlanfm 1.1 endpoint, for wlan; the A733's SDC1 registers (its radio, after init read its rails and set its clock, pins and WLAN_REG_ON); a read-only scope of data/firmware/aic8800d80; a client of sunxi_i2c#1 for the AXP8191's three rail registers, read only; polled",
+    "an LPSS I2C function's BAR0 (registers only), where the ACPI tables put GDIX1002 on it; input",
     "screen; process control; input; the serial line"];
 const CLIENT: u8 = CAP_WRITE | CAP_GRANT;
 // Whether the A733's R_PPU gate was off before init powered the NPU, to put it back so at the stop (178-KRN-0341).
@@ -399,6 +400,14 @@ const COOL_MAX_MS: usize = 1_800_000;
 
 impl Init {
     fn running(&self, index: usize) -> bool { self.pids[index] != 0 && mind::process::alive(self.pids[index]) }
+
+    // The POCO C40's DWC2 (100005-KRN-0361, for DRV's 100005-DRV-0151), only when U-Boot set it up for the host role.
+    fn usb_dwc2(&self) -> Option<usize> { self.nodes.jr510.dwc2.filter(|_| self.nodes.jr510.dwc2_host_ready) }
+    // Whether the machine has a controller `usb_host` drives: an xHCI, OHCI or EHCI on PCI, or a board's node.
+    fn usb_controller(&self) -> bool {
+        [0x0C_03_30, 0x0C_03_10, 0x0C_03_20].into_iter().any(|class| platform::find_device(class, 0xFF_FF_FF, 0).is_ok())
+            || self.nodes.dwc3.is_some() || self.nodes.ehci[0].is_some() || self.usb_dwc2().is_some()
+    }
 
     // Keeper of the endpoint of service `name`, created on first use and kept across restarts, so clients granted
     // earlier reach the restarted server; while no server runs, sends fail with ERR_PEER. It alone may badge clients:
@@ -713,6 +722,13 @@ impl Init {
             .map(|mut disk| partition::read_table(disk.sectors(), &mut |lba, out| disk.read(lba, 1).map(|s| out.copy_from_slice(&s[..partition::SECTOR])).is_ok()));
         let _ = ipc::drop_cap(client);
         table
+    }
+    // Whether `driver` has a disk that answers now.
+    fn has_disk(&mut self, driver: &str) -> bool {
+        let Some(client) = self.keeper(driver).and_then(|keeper| ipc::mint_badged(keeper, CLIENT, 0).map_err(Into::into)).ok() else { return false };
+        let answers = mind::block::Device::open(Endpoint(client)).is_ok_and(|disk| disk.sectors() > 0);
+        let _ = ipc::drop_cap(client);
+        answers
     }
     // vfs_server's windows of `driver`'s disk (307-KRN-0229), set before it gets them, in `vfs_parts`: on a disk with a
     // partition table, one for each partition it may mount (an MBR entry of a FAT type, or the GPT partition the firmware
@@ -1476,10 +1492,8 @@ impl Init {
                 // First xHCI controller (class 0C:03:30): registers in BAR0 (issue 164). Without one usb_host drives EHCIs
                 // alone, a PCI one or a board's node (100004-KRN-0302): SLOT_DEV0 and SLOT_MEM stay empty then.
                 let xhci = platform::find_device(0x0C_03_30, 0xFF_FF_FF, 0).ok();
-                let ohci = platform::find_device(0x0C_03_10, 0xFF_FF_FF, 0).ok();
-                // The POCO C40's DWC2 (100005-KRN-0361, for DRV's 100005-DRV-0151), only when U-Boot set it up for the host role.
-                let dwc2 = self.nodes.jr510.dwc2.filter(|_| self.nodes.jr510.dwc2_host_ready);
-                if xhci.is_none() && self.nodes.dwc3.is_none() && ohci.is_none() && platform::find_device(0x0C_03_20, 0xFF_FF_FF, 0).is_err() && self.nodes.ehci[0].is_none() && dwc2.is_none() { return Err(Error::NotFound); }
+                let dwc2 = self.usb_dwc2();
+                if !self.usb_controller() { return Err(Error::NotFound); }
                 if let Some(device) = xhci {
                     self.devices[index] = Some(device);
                     grants.add(SLOT_DEV0, Self::bar(&mut minted, device, 0, CAP_KIND_MMIO)?, 0);
@@ -1558,7 +1572,7 @@ impl Init {
                 }
                 // PCI OHCI controllers (class 0C:03:10, 100004-KRN-0308, for 100004-DRV-0067), alone or an EHCI's companion:
                 // each its BAR0 and its own DMA region in mind::usb::OHCI's slots.
-                for (nth, &(bar_slot, dma_slot)) in mind::usb::OHCI.iter().enumerate().filter(|_| ohci.is_some()) {
+                for (nth, &(bar_slot, dma_slot)) in mind::usb::OHCI.iter().enumerate() {
                     let Ok(ohci) = platform::find_device(0x0C_03_10, 0xFF_FF_FF, nth) else { break };
                     let bar = match Self::bar(&mut minted, ohci, 0, CAP_KIND_MMIO) { Ok(bar) => bar, Err(e) => {
                         let at = mind::dev::device_config_at(SLOT_DEV0, ohci, 0x10).unwrap_or(0) & !0xF;
@@ -2096,30 +2110,37 @@ impl Init {
                 // VFS sees only block devices whose drivers are actually running; it alone may write to them (B.6).
                 // It badges the file clients it hands out (idl/vfs.wit), so its endpoint keeps the right to (000-KRN-0073).
                 grants.add(SLOT_SERVICE, self.server(&mut minted, "vfs_server")?, ALL | CAP_BADGE);
-                let (mut slot, mut part_slot) = (SLOT_BLOCK_FIRST, SLOT_VFS_PARTS_FIRST);
+                let mut part_slot = SLOT_VFS_PARTS_FIRST;
                 let store = self.store_disks(); // the block store's disk and its copy's: never a file system's (Appendix B.6)
                 // A partitioned disk as windows of the partitions it mounts (307-KRN-0229), and in its arguments where they
-                // lie: `parts`, then for each disk its MBR signature (0 on GPT) and its windows' first sectors, in slot order.
+                // lie: `parts`, then for each disk its MBR signature (0 on GPT) and its windows' first sectors, in slot order,
+                // and `whole` for each whole disk past the slots for those (352-KRN-0473).
                 let mut parts = mind::util::FixedBuf::<ARGS_KEPT>::new();
                 let _ = core::fmt::Write::write_str(&mut parts, "parts");
                 (self.vfs_parts, self.vfs_whole) = ([None; VFS_PARTS], [false; UNITS]);
+                // The disks given whole, those of drivers with a disk that answers before the others, which may have none.
+                let mut whole = [None; services::VFS_DRIVERS.len()];
                 // The live system's volume in memory first: on a disc no other driver shows it (352-KRN-0268).
-                for driver in services::VFS_DRIVERS {
+                for (n, driver) in services::VFS_DRIVERS.into_iter().enumerate() {
                     if !self.nodes.nvme.may_lend(driver) || Some(driver) == store.0 || Some(driver) == store.1 || !self.running(service_index(driver)) { continue; }
                     let before = self.vfs_parts.iter().flatten().count();
-                    if self.vfs_windows(driver).is_none() {
-                        if slot < SLOT_BLOCK_FIRST + BLOCK_DEVICES {
-                            grants.add(slot, self.badged(&mut minted, driver, mind::block::BADGE_WRITE)?, CLIENT);
-                            (slot, self.vfs_whole[service_index(driver)]) = (slot + 1, true);
-                        }
-                        continue;
-                    }
+                    if self.vfs_windows(driver).is_none() { whole[n] = Some((driver, self.has_disk(driver))); continue; }
                     for (n, vfs) in self.vfs_parts.into_iter().flatten().skip(before).enumerate() {
                         grants.add(part_slot, self.badged(&mut minted, driver, mind::block::badge_for(vfs.window, true))?, CLIENT);
                         part_slot += 1;
                         let signature = match vfs.id { partition::Id::Mbr { signature, .. } => signature, partition::Id::Gpt(_) => 0 };
                         let _ = if n == 0 { core::fmt::Write::write_fmt(&mut parts, format_args!(" {:08x}:{}", signature, vfs.first)) } else { core::fmt::Write::write_fmt(&mut parts, format_args!(",{}", vfs.first)) };
                     }
+                }
+                let answering = whole.iter().flatten().filter(|(_, answers)| *answers);
+                for (n, &(driver, answers)) in answering.chain(whole.iter().flatten().filter(|(_, answers)| !*answers)).enumerate() {
+                    let slot = if n < BLOCK_DEVICES { SLOT_BLOCK_FIRST + n } else if part_slot < SLOT_VFS_PARTS_FIRST + VFS_PARTS { part_slot } else {
+                        if answers { mind::println!("[INIT] {}: NO PLACE LEFT IN VFS_SERVER: ITS DISK IS NOT GIVEN", driver); }
+                        continue;
+                    };
+                    grants.add(slot, self.badged(&mut minted, driver, mind::block::BADGE_WRITE)?, CLIENT);
+                    self.vfs_whole[service_index(driver)] = true;
+                    if slot == part_slot { part_slot += 1; let _ = core::fmt::Write::write_str(&mut parts, " whole"); }
                 }
                 if part_slot > SLOT_VFS_PARTS_FIRST { let _ = core::fmt::Write::write_str(&mut args, parts.as_str()); }
                 if self.running(service_index("ramdisk")) { grants.add(SLOT_RAMDISK, self.badged(&mut minted, "ramdisk", mind::block::BADGE_WRITE)?, CLIENT); }
@@ -2144,12 +2165,18 @@ impl Init {
                 self.lend(&mut grants, 6, "tts")?;
                 // The client that alone opens system/own/, where it makes and scopes each program's own directory (000-KRN-0170).
                 grants.add(7, self.badged(&mut minted, "vfs_server", mind::fs::BADGE_OWNERS)?, CLIENT);
+                // The same in the store, for an owner whose store.txt says `own store`: storefs's volume `own`, asked at a
+                // program's start, when storefs, which starts later, serves or does not (311-KRN-0237).
+                grants.add(10, self.badged(&mut minted, "storefs", mind::fs::BADGE_OWNERS)?, CLIENT);
                 // keystore's client that asks for each program's secrets client, which it lends in SLOT_SECRETS (000-KRN-0182).
                 grants.add(8, self.badged(&mut minted, "keystore", mind::network::BADGE_KEY_LOADER)?, CLIENT);
             }
             "audio_gw" => {
-                // On aarch64 it has only the H5's codec to drive (100004-KRN-0316); elsewhere there, no device.
-                if cfg!(target_arch = "aarch64") && self.nodes.codec.is_none() { return Err(Error::NotFound); }
+                // On aarch64 it has the H5's codec to drive (100004-KRN-0316) or a device on USB (205-KRN-0468); without a
+                // codec and a USB host controller, no device. By what the machine has, not by whether usb_host runs now:
+                // its client reaches a usb_host that starts later, and one that starts again.
+                let usb = self.usb_controller();
+                if cfg!(target_arch = "aarch64") && self.nodes.codec.is_none() && !usb { return Err(Error::NotFound); }
                 grants.add(SLOT_SERVICE, self.server(&mut minted, "audio_gw")?, ALL);
                 // Intel HD Audio (class 04:03, 551-DRV-0010): BAR0's registers, its line where it has one below 16 (else
                 // the gateway polls) and a DMA region. Every PC has it; it wins over AC97.
@@ -2192,7 +2219,7 @@ impl Init {
                 if self.running(service_index("compositor")) { grants.add(SLOT_DISPLAY, self.badged(&mut minted, "compositor", mind::display::BADGE_MICROPHONE)?, CLIENT); }
                 // A USB audio device's interfaces (213-KRN-0263, 000-DRV-0073): after the codecs, so a machine with only
                 // a USB device gets it too.
-                if self.running(service_index("usb_host")) { grants.add(SLOT_AUDIO_USB, self.badged(&mut minted, "usb_host", mind::usb::BADGE_AUDIO)?, CLIENT); }
+                if usb { grants.add(SLOT_AUDIO_USB, self.badged(&mut minted, "usb_host", mind::usb::BADGE_AUDIO)?, CLIENT); }
             }
             "tts" => { grants.add(SLOT_SERVICE, self.server(&mut minted, "tts")?, ALL); self.lend(&mut grants, SLOT_AUDIO, "audio_gw")?; }
             // The video gateway (issue 158): the boot disk for video/synthetic, the compositor for the camera mark, and
@@ -2437,6 +2464,36 @@ impl Init {
                 self.lend(&mut grants, SLOT_TLS, "tls")?;
                 self.lend(&mut grants, SLOT_PARSE, "parse")?;
                 self.lend(&mut grants, SLOT_RTC, "rtc")?;
+            }
+            // UN-F9B's touch screen (100006-KRN-0417, made by DRV under KRN's delegation, for 100006-DRV-0159): on x86 only, the
+            // device GDIX1002 the DSDT or an SSDT puts on an I2C bus, whose controller's `_ADR` (bus 0) is an Intel LPSS I2C
+            // function, 8086:54E8 to 54EB; its BAR0 as registers only (no mastering, no DMA) and the input privilege; polled,
+            // no line. Arguments: the function's index, then what the tables give as constants (the address, the HID
+            // descriptor register, the bus speed and the controller's counts); the driver finds the rest.
+            "i2c_hid" if cfg!(target_arch = "x86_64") => {
+                let place = hardware::i2c_place(b"GDIX1002").ok_or(Error::NotFound)?;
+                let d = place.device;
+                let controller = core::str::from_utf8(&d.controller).unwrap_or("?");
+                let found = place.adr.filter(|adr| adr >> 16 < 32 && adr & 0xFFFF < 8).and_then(|adr| hardware::function_at((adr >> 16) as u8, (adr & 7) as u8));
+                let device = match found {
+                    Some((device, id)) if (0x54E8_8086..=0x54EB_8086).contains(&id) && id & 0xFFFF == 0x8086 => device,
+                    other => {
+                        mind::println!("[INIT] i2c_hid: THE ACPI TABLES PUT GDIX1002 ON {} (_ADR {:X?}), WHERE NO INTEL LPSS I2C FUNCTION IS ({:X?})", controller, place.adr, other.map(|f| f.1));
+                        self.waits_for = Some("ITS CONTROLLER IS NO LPSS I2C FUNCTION");
+                        return Err(Error::NotFound);
+                    }
+                };
+                self.devices[index] = Some(device);
+                let registers = minted.mint(PLATFORM_DEVICE_BAR_IDLE, device, 0)?;
+                if cap_info(registers).0 != CAP_KIND_MMIO { return Err(Error::NotFound); }
+                grants.add(SLOT_DEV0, registers, 0);
+                grants.add(SLOT_PRIV, minted.privilege(CAP_KIND_INPUT)?, 0);
+                let _ = core::fmt::Write::write_fmt(&mut args, format_args!("{}", device));
+                if let Some(address) = d.address { let _ = core::fmt::Write::write_fmt(&mut args, format_args!(" addr={:#x}", address)); }
+                if let Some(register) = d.hid_register { let _ = core::fmt::Write::write_fmt(&mut args, format_args!(" hid={:#x}", register)); }
+                if let Some(speed) = d.speed { let _ = core::fmt::Write::write_fmt(&mut args, format_args!(" hz={}", speed)); }
+                if let Some((h, l, hold)) = place.counts { let _ = core::fmt::Write::write_fmt(&mut args, format_args!(" {}={},{},{}", if d.speed == Some(100_000) { "sscn" } else { "fmcn" }, h, l, hold)); }
+                mind::println!("[INIT] i2c_hid: GDIX1002 ON {} (_ADR {:X?}): DEVICE {}; ADDRESS {:X?}, HID REGISTER {:X?}, {:?} HZ, COUNTS {:?} FROM THE TABLES", controller, place.adr, device, d.address, d.hid_register, d.speed, place.counts);
             }
             // The proxy of the proxy-only mode (104000-KRN-0359): the flow the policy gives program `unred`, its own lines
             // and the `proxy-only` line's listening grant on loopback; a TLS client with the right to the device
@@ -2822,7 +2879,10 @@ impl Init {
             mind::println!("[INIT] {} NOT STARTED: NO MODE IS ON", unit_name(index));
             return Err(Error::Rights);
         }
-        if !self.running(index) { self.quarantined[index] = false; self.restarts[index] = [0; RESTART_BUDGET]; self.cool[index] = (0, 0); if self.pids[index] != 0 { self.quiesce(index)?; } }
+        if !self.running(index) { self.quarantined[index] = false; self.restarts[index] = [0; RESTART_BUDGET]; self.cool[index] = (0, 0); if self.pids[index] != 0 {
+            // Not `quiesce`'s own ERR_BUSY, which here says that the service runs (000-KRN-0482).
+            self.quiesce(index).map_err(|_| Error::Other(ERR_IO))?;
+        } }
         self.start(index)
     }
 
@@ -3768,7 +3828,8 @@ fn read_policy_file(files: Endpoint, text: &mut [u8]) -> Option<Option<usize>> {
 
 fn not_found(name: &str) -> &'static str {
     match name { "timed" => "THE POLICY GIVES IT NO TIME SERVER", "httpd" | "sshd" | "msgd" => "THE POLICY GIVES IT NO LISTENING GRANT", "compositor" => "NO SCREEN",
-                 "unred" => "NO LINE OF THE POLICY NAMES IT", "aic8800" => "NO SDC1 RADIO, OR ITS RAILS NOT READ ON AT 1.8 V (205-KRN-0389)",
+                 "unred" => "NO LINE OF THE POLICY NAMES IT", "i2c_hid" => "NO GDIX1002 ON AN I2C BUS IN THE ACPI TABLES",
+                 "aic8800" => "NO SDC1 RADIO, OR ITS RAILS NOT READ ON AT 1.8 V (205-KRN-0389)",
                  "ramdisk#2" => "NO BOOT VOLUME IN MEMORY: NOT A LIVE BOOT", _ => "NO DEVICE" }
 }
 

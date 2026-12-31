@@ -15,12 +15,14 @@ use crate::headings;
 use crate::rows::{self, INKS, NOWHERE};
 use crate::series::{self, Of};
 use crate::settled;
+use crate::sheets::{self, For};
+use crate::site::WIDEST;
 use crate::tables::Cells;
 use crate::view::View;
 use crate::kept::Keeping;
 use crate::paged::{Held, Size, CELL};
 use crate::paper::{millimetres, number, numbers, Paper, NAMED};
-use crate::pictures::{carried, led, Album, Part, Pictures};
+use crate::pictures::{carried, Album, Part, Pictures};
 use crate::refers::{self, Target};
 use crate::review::{Saying, Talk, Talks, REVIEW};
 use crate::settings::Settings;
@@ -28,7 +30,7 @@ use crate::spelling::Spelling;
 use crate::styles::{from_points, points, sort, FONTS, SIZES, SORTS};
 use crate::usual::{self, Stand};
 use crate::walls::Walls;
-use crate::{blocks, hypertext, office, pdf, restyling, walling, walls, writing};
+use crate::{blocks, boxes, hypertext, office, pdf, restyling, walling, walls, writing};
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -61,14 +63,14 @@ pub struct File { pub path: String, pub format: Format, pub read_only: bool, /**
 const TITLES: [&str; 8] = ["File", "Edit", "Insert", "Words", "Paragraph", "Table", "View", "Review"];
 const FILE: [&str; 8] = ["New  Ctrl+N", "Open  F3", "Save  F4", "Save as  Shift+F4", "A copy as a web page", "A copy as PDF", "Not saved last time", "Quit  F10"];
 const EDIT: [&str; 15] = ["Undo  Ctrl+U", "Redo  Ctrl+Y", "Cut  Ctrl+X", "Copy  Ctrl+C", "Paste  Ctrl+V", "Paste the words only", "Copy as Markdown", "Paste as Markdown", "Select all  Ctrl+A", "Find  F7", "Find next  Shift+F7", "Find before  Alt+F7", "Replace  Ctrl+F7", "Count words", "Check the spelling  Shift+F1"];
-const INSERT: [&str; 16] = ["Link  F8", "Picture  Shift+F8", "Table", "Footnote  Alt+N", "Line across the page", "New page  Ctrl+Enter", "Line end  Shift+Enter", "A tab  Ctrl+Tab", "Head of the pages", "Foot of the pages", "The page's number", "How many pages there are", "Heads and feet: which pages, where", "List of contents", "Caption with a number", "Reference to a heading or a caption"];
+const INSERT: [&str; 18] = ["Link  F8", "Picture  Shift+F8", "Table", "Footnote  Alt+N", "Line across the page", "New page  Ctrl+Enter", "Line end  Shift+Enter", "A tab  Ctrl+Tab", "Head of the pages", "Foot of the pages", "The page's number", "How many pages there are", "Heads and feet: which pages, where", "List of contents", "Caption with a number", "Reference to a heading or a caption", "Text box: a new one, or this one", "Picture: cut it, turn it, its height"];
 const WORDS: [&str; 12] = ["Bold  Ctrl+B", "Italic  Ctrl+I", "Underlined  Alt+U", "Struck  Alt+S", "Code  Alt+C", "Raised", "Lowered", "Colours and letters", "All looks  F2", "Larger  Alt+.", "Smaller  Alt+,", "Plain again  Ctrl+Space"];
 const PARAGRAPH: [&str; 22] = ["Kind  F6", "List with bullets  Ctrl+L", "Numbered list  Alt+L", "List with boxes  Alt+B", "Tick the box  Alt+X", "Quote  Alt+Q", "Under the item before  Tab", "Out again  Shift+Tab", "As the page has it", "Left", "Middle", "Right", "From edge to edge", "Room, lines, indents  Shift+F6", "Farther in  Alt+I", "Less far in  Alt+O", "Tab stops", "Begins a page", "What the code is in", "Numbers of headings", "How each kind looks  Shift+F2", "Lines and ground"];
 const TABLE: [&str; 17] = ["New table", "Row above", "Row below", "Column before", "Column after", "Take rows out", "Take columns out", "Take the table out", "Join the cells selected", "Part the cell again", "A head or none", "Column: left", "Column: middle", "Column: right", "Column: as usual", "Widths, where it stands  Alt+T", "Lines and grounds"];
 const VIEW: [&str; 16] = ["Headings  F5", "Follow the link or note  F11", "Pages / text  Ctrl+P", "Pages larger  Ctrl +", "Pages smaller  Ctrl -", "Pages: the text's width", "Pages: the sheet's width", "Pages: a whole sheet", "Paper / night", "Text: narrow / whole width", "Unknown words: marked / not", "Not saved: kept / not kept", "Keys  F1", "About this place", "The paper and its margins", "Ruler: shown / hidden"];
 const ITEMS: [&[&str]; 8] = [&FILE, &EDIT, &INSERT, &WORDS, &PARAGRAPH, &TABLE, &VIEW, &REVIEW];
 const KEYS: KeyBars<'static> = KeyBars { plain: ["Help", "Looks", "Open", "Save", "Heads", "Kind", "Find", "Link", "Menu", "Quit"], shift: ["Spelling", "Styles", "", "Save as", "Comment", "Room", "Next", "Picture", "", ""], ctrl: ["", "", "", "", "Pages", "", "Replace", "", "", ""], alt: ["", "", "", "", "", "", "Before", "", "", ""] };
-const HELP: [&str; 37] = [
+const HELP: [&str; 38] = [
     "Type as on paper. Enter: a new paragraph. Shift+Enter: a new line in the same one",
     "At the beginning of a line and a space after: # to ###### a heading, - or * a",
     "list, 1. a numbered one, [ ] a box, > a quote. Enter in an empty item ends the list",
@@ -94,7 +96,8 @@ const HELP: [&str; 37] = [
     "Alt+E: what you do is recorded as changes, or no longer",
     "F3 open, F4 save, Shift+F4 under another name. F9: menu. F10: quit",
     "Ctrl+P: the pages as on paper, or the text. Ctrl and +, -, the wheel: their size",
-    "A picture on its page is taken by a press and made larger by its corners",
+    "A picture on its page, or a box by its edge, is taken by a press, moved, and made",
+    "larger by its corners. F9, Insert: a text box, with words of its own beside the text",
     "F9, Insert: heads and feet of the pages, and their numbers. A press leads into one",
     "F9, Insert: a list of contents, always as the headings are. Ctrl and a press: to one",
     "F9, Insert: a caption with a number, and a reference to it, a heading or its page",
@@ -122,11 +125,9 @@ const LETTERS: usize = 2;
 const MARKS: [(&str, u8); 7] = [("Bold", STRONG), ("Italic", EMPHASIS), ("Underlined", UNDERLINE), ("Struck", STRUCK), ("Code", CODE), ("Raised", RAISED), ("Lowered", LOWERED)];
 pub(crate) const COLOURS: [(&str, [u8; 3]); 9] = [("Black", [0, 0, 0]), ("Grey", [0x80, 0x80, 0x80]), ("Red", [0xC0, 0, 0]), ("Orange", [0xD0, 0x60, 0]), ("Green", [0, 0x80, 0]), ("Blue", [0, 0x40, 0xC0]), ("Violet", [0x80, 0, 0xA0]), ("Yellow", [0xFF, 0xF0, 0x60]), ("White", [0xFF, 0xFF, 0xFF])];
 const ALIGNS: [Align; 5] = [Align::Own, Align::Left, Align::Centre, Align::Right, Align::Both];
-/// Where a picture stands.
-const EDGES: [(&str, Align); 3] = [("Among the words", Align::Own), ("At the left, words beside it", Align::Left), ("At the right, words beside it", Align::Right)];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Asked { SaveAs, WebPage, Paper, /** The size of the sheet and its margins (258-APP-0354). */ Sheet, /** Which pages have heads and feet of their own, and where these stand (258-APP-0362). */ Ends, /** Which headings a list of contents has (258-APP-0366). */ Contents, /** A caption with a number (258-APP-0372). */ Caption, /** What a reference to this paragraph says (000-APP-0377). */ Reference(usize), Link, Image, Table, Looks, /** How all of a kind look (258-APP-0355). */ Style(usize), /** The numbers of headings (000-APP-0376). */ Numbers, /** The room, lines and indents of single paragraphs (258-APP-0358). */ Stand, /** Where tabs lead to (258-APP-0361). */ Stops, /** The widths of a table's columns (258-APP-0359). */ Spread, /** The lines and grounds of its cells (000-APP-0378). */ Walls, /** Those of paragraphs (000-APP-0380). */ Around, Info, Find, Replace, /** What a comment says (258-APP-0346). */ Words(Saying), /** Who makes the changes that are recorded (258-APP-0348). */ Name }
+pub(crate) enum Asked { SaveAs, WebPage, Paper, /** The size of the sheet and its margins (258-APP-0354). */ Sheet, /** Which pages have heads and feet of their own, and where these stand (258-APP-0362). */ Ends, /** Which headings a list of contents has (258-APP-0366). */ Contents, /** A caption with a number (258-APP-0372). */ Caption, /** What a reference to this paragraph says (000-APP-0377). */ Reference(usize), Link, Image, /** How it is cut and turned (000-APP-0386). */ Pose, Box, Table, Looks, /** How all of a kind look (258-APP-0355). */ Style(usize), /** The numbers of headings (000-APP-0376). */ Numbers, /** The room, lines and indents of single paragraphs (258-APP-0358). */ Stand, /** Where tabs lead to (258-APP-0361). */ Stops, /** The widths of a table's columns (258-APP-0359). */ Spread, /** The lines and grounds of its cells (000-APP-0378). */ Walls, /** Those of paragraphs (000-APP-0380). */ Around, Info, Find, Replace, /** What a comment says (258-APP-0346). */ Words(Saying), /** Who makes the changes that are recorded (258-APP-0348). */ Name }
 pub(crate) enum Dialog { Help, Form(Asked, Form), /** A word that is in no dictionary (258-APP-0345). */ Spelling(Misspelt, Going), Kinds(ListState), /** The kinds, and how each looks (258-APP-0355). */ Styles(ListState), /** All that is said in a comment, and all comments (258-APP-0346). */ Talk(Talk), Comments(Vec<(Id, Place, String)>, ListState), /** The headings that hold what was typed. */ Heads(Vec<(u8, String, usize)>, ListState), /** What a reference can lead to (000-APP-0377). */ Targets(Vec<Target>, ListState), Choose(Chooser),
     /** What was not saved, and the button chosen; all there is of it (258-APP-0340). */ Kept(Offer, usize), NotSaved(Vec<Offer>, ListState), /** Another program changed this file since. */ Changed(String, usize),
     /** The document has changed: save it, not, or stay. */ Unsaved(usize), /** This path is there already. */ Over(String, usize), /** This paragraph is not in the file as it is here. */ Lost(String, bool, usize, usize), /** What the file has no place for. */ Left(String, bool, Left, usize), /** A few lines to be read. */ Told(&'static str, Vec<String>) }
@@ -232,6 +233,15 @@ pub(crate) fn colours(colour: Option<[u8; 3]>, none: &str) -> (Vec<String>, usiz
 fn single(text: &str) -> String { text.chars().map(|c| if c.is_control() || c == HARD { ' ' } else { c }).collect() }
 fn letters(mut column: usize) -> String { let mut name = String::new(); loop { name.insert(0, (b'A' + (column % 26) as u8) as char); if column < 26 { return name; } column = column / 26 - 1; } }
 
+/// What another paper can be for at the cursor, the usual first.
+fn papered_for(editor: &Editor) -> Vec<(&'static str, For)> {
+    let papers = sheets::papers(&editor.document);
+    let mut all = alloc::vec![("the whole document", For::All)];
+    if papers.len() > 1 { all.insert(0, ("this part", For::Part(sheets::part(&papers, sheets::home(&editor.document, editor.cursor().paragraph))))); }
+    all.push(if editor.selection().is_some() { ("what is selected", For::Selected) } else { ("from here on", For::Rest) });
+    all
+}
+
 impl Screen {
     pub fn new(document: Document) -> Self {
         let editor = Editor::new(document);
@@ -277,13 +287,14 @@ impl Screen {
         let mut around = Vec::new();
         self.editor.document.said_box(paragraph).words(&mut around);
         if !around.is_empty() { words += &format!(", {}", around.join(" ")); }
-        if paragraph.page { words += ", begins a page"; }
+        if paragraph.page.on() { words += ", begins a page"; }
         for (depth, frame) in paragraph.within.iter().enumerate().rev() {
             match frame {
                 Frame::Quote(_) => words += ", in a quote",
                 Frame::End(end) => words += &format!(", in {}", end.told()),
                 Frame::Item(item) => match List::of(item) { List::Bullets => words += ", in a list", List::Numbers => words += &self.view_number(item.item), List::Boxes => words += if item.ticked == Some(true) { ", in a list, ticked" } else { ", in a list, not ticked" } },
                 Frame::Note(id) => if let Some(Thing::Note(name)) = self.editor.document.get(*id) { words += &format!(", in note {}", single(name)); },
+                Frame::Box(id) => if let Some(Thing::Box(one)) = self.editor.document.get(*id) { words += &format!(", in box {}", single(&one.name)); },
                 Frame::Cell(cell) => {
                     let range = self.editor.table(nth, depth);
                     let (rows, columns) = self.editor.document.paragraphs[range].iter().filter_map(|p| match p.within.get(depth) { Some(Frame::Cell(cell)) => Some((cell.row + u32::from(cell.down), cell.column + cell.across)), _ => None }).fold((0, 0), |a, b| (a.0.max(b.0), a.1.max(b.1)));
@@ -308,7 +319,7 @@ impl Screen {
         if let Some(size) = look.size { all.push(format!("{} pt", points(size))); }
         if let Some((id, ..)) = self.editor.link() { if let Some(Thing::Link { to, .. }) = self.editor.document.get(id) { all.push(if log { String::from("link") } else { format!("link to {}", single(to)) }); } }
         if let Some(id) = self.editor.reference() { if let Some(Thing::Refer { by, .. }) = self.editor.document.get(id) { all.push(format!("reference {}", refers::WAYS[*by as usize].3)); } }
-        if let Some((_, id)) = self.editor.image() { if let Some(Thing::Image { from, width, align, .. }) = self.editor.document.get(id) { all.push(format!("picture {}{}{}", single(from), if *width > 0 { format!(" of {width}%") } else { String::new() }, match align { Align::Left => " at the left", Align::Right => " at the right", _ => "" })); } }
+        if let Some((_, id)) = self.editor.image() { if let Some(Thing::Image { from, width, site, pose, .. }) = self.editor.document.get(id) { all.push(format!("picture {}{}{}{}", single(from), if *width > 0 { format!(" of {width}%") } else { String::new() }, site.map_or(String::new(), |site| site.told()), pose.told())); } }
         if let Some(kept) = self.kept_here() { all.push(if log || kept.words.is_empty() { kept.what.clone() } else { format!("{}: {}", kept.what, single(&kept.words)) }); }
         if !log { all.extend(self.change_in_words()); all.extend(self.talk_here()); }
         all.join(", ")
@@ -333,8 +344,12 @@ impl Screen {
         out += &format!(" UNDO={}/{}{}", done, undone, if self.editor.modified() { " CHANGED" } else { "" });
         out += &page;
         out += &self.talks_in_words();
-        if self.editor.document.paper != Paper::default() { out += &format!(" PAPER={} MARGINS={}", self.editor.document.paper.size("x"), self.editor.document.paper.sides(",")); }
-        if self.editor.document.paper.ends != crate::paper::ENDS { out += &format!(" ENDS={}", self.editor.document.paper.ends.map(millimetres).join(",")); }
+        let papers = sheets::papers(&self.editor.document);
+        let part = sheets::part(&papers, sheets::home(&self.editor.document, cursor.paragraph));
+        let paper = papers[part].1;
+        if papers.len() > 1 { out += &format!(" PART={}/{}", part + 1, papers.len()); }
+        if paper != Paper::default() { out += &format!(" PAPER={} MARGINS={}", paper.size("x"), paper.sides(",")); }
+        if paper.ends != crate::paper::ENDS { out += &format!(" ENDS={}", paper.ends.map(millimetres).join(",")); }
         let changed = self.editor.document.styles.changed().count();
         if changed > 0 { out += &format!(" STYLES={changed}"); }
         if !self.file.path.is_empty() { out += &format!(" FILE={}", self.file.path); }
@@ -379,7 +394,7 @@ impl Screen {
         // Into a program's text or one word after another it goes as it is.
         let unseen = self.unseen_beside(None, false).or_else(|| self.takes_talks(None, false));
         let done = self.editor.paste(&clip);
-        if done.is_ok() && self.editor.document.recording && clip.paragraphs.iter().any(|p| p.page) { self.say(true, "Not recorded as a change: where a page begins"); }
+        if done.is_ok() && self.editor.document.recording && clip.paragraphs.iter().any(|p| p.page.on()) { self.say(true, "Not recorded as a change: where a page begins"); }
         if let (Some(unseen), Ok(())) = (unseen, done) { self.say(true, unseen); }
         if own && done.is_ok() { self.clip = self.clip.take().map(Document::unmarked); }
         self.told(done);
@@ -510,6 +525,8 @@ impl Screen {
             (2, 13) => return self.ask(Asked::Contents),
             (2, 14) => return self.ask(Asked::Caption),
             (2, 15) => { self.targets(); return Outcome::Redraw; }
+            (2, 16) => return self.ask(Asked::Box),
+            (2, 17) => return self.ask(Asked::Pose),
             (2, item) => {
                 // The page that is seen, where pages are.
                 let page = self.page();
@@ -560,7 +577,7 @@ impl Screen {
             (6, 14) => return self.ask(Asked::Sheet),
             (6, 15) => { self.setting(|settings| settings.ruler = !settings.ruler); return Outcome::Redraw; }
             (7, item) => return self.review(item),
-            _ => { let mut lines = alloc::vec![self.place_in_words()]; let look = self.look_in_words(false); if !look.is_empty() { lines.push(look); } let styles = &self.editor.document.styles; let sort = sort(self.editor.here()); lines.push(format!("{}: {}", SORTS[sort].0, styles.of(sort).told(colour_name))); lines.push(format!("Paper: {}", self.editor.document.paper.told())); self.dialog = Some(Dialog::Told("Here", lines)); return Outcome::Redraw; }
+            _ => { let mut lines = alloc::vec![self.place_in_words()]; let look = self.look_in_words(false); if !look.is_empty() { lines.push(look); } let styles = &self.editor.document.styles; let sort = sort(self.editor.here()); lines.push(format!("{}: {}", SORTS[sort].0, styles.of(sort).told(colour_name))); lines.push(format!("Paper: {}", sheets::at(&self.editor.document, self.editor.cursor().paragraph).told())); self.dialog = Some(Dialog::Told("Here", lines)); return Outcome::Redraw; }
         };
         self.told(done)
     }
@@ -627,25 +644,25 @@ impl Screen {
             Asked::WebPage => Form::new("A copy as a web page").text("The file, .html:", &own(".html")),
             Asked::Paper => Form::new("A copy as PDF").text("The file, .pdf:", &own(".pdf")),
             Asked::Sheet => {
-                let paper = editor.document.paper;
+                let paper = sheets::at(&editor.document, editor.cursor().paragraph);
                 let names: Vec<String> = NAMED.iter().map(|(name, wide, high)| format!("{name}  {} x {}", millimetres(*wide), millimetres(*high))).chain([String::from("another one")]).collect();
                 let at = paper.name().and_then(|(name, _)| NAMED.iter().position(|(other, ..)| *other == name)).unwrap_or(NAMED.len());
-                Form::new("The paper and its margins").pick("Its size, mm", names, at).tick("On its side", paper.wide > paper.high).text("Another size, width x height in mm:", &paper.size(" x ")).text("Margins, mm: above, right, below, left; or one for all", &paper.sides(", "))
+                Form::new("The paper and its margins").pick("Its size, mm", names, at).tick("On its side", paper.wide > paper.high).text("Another size, width x height in mm:", &paper.size(" x ")).text("Margins, mm: above, right, below, left; or one for all", &paper.sides(", ")).pick("For", papered_for(editor).iter().map(|(name, _)| String::from(*name)).collect(), 0)
             }
             Asked::Ends => {
-                let (ends, [head, foot]) = (Ends::new(&editor.document), editor.document.paper.ends);
+                let (ends, [head, foot]) = (Ends::new(&editor.document), sheets::first(&editor.document).ends);
                 Form::new("Heads and feet of the pages").tick("The first page has its own", ends.has(On::First)).tick("Even pages have their own", ends.has(On::Even)).text("The head from the paper's upper edge, mm:", &millimetres(head)).text("The foot from its lower edge, mm:", &millimetres(foot))
             }
             Asked::Contents => {
                 let here = editor.here();
                 if let Err(why) = editor.lists_contents() { self.say(false, why); return Outcome::Redraw; }
                 let form = Form::new(if contents::levels(here).is_some() { "This list of contents" } else { "List of contents" }).note(String::from("It is made of the headings, and is always as they are"));
-                form.pick("Which of them", (1..=6).map(|level| format!("headings {}", down_to(level))).collect(), usize::from(contents::levels(here).unwrap_or(contents::USUAL)) - 1)
+                form.pick("Of", (1..=6).map(|level| format!("headings {}", down_to(level))).collect(), usize::from(contents::levels(here).unwrap_or(contents::USUAL)) - 1)
             }
             Asked::Caption => {
                 let of = editor.captioned().map_or(Of::Picture, |(of, ..)| of);
                 let form = Form::new("Caption").note(String::from("The number is counted: it is always right")).text("The word before the number:", &series::usual(&editor.document, of));
-                if editor.here().kind == Kind::Caption { form } else { form.text("What it says:", "").pick("Where it stands", ["Below", "Above"].map(String::from).to_vec(), usize::from(of == Of::Table)) }
+                if editor.here().kind == Kind::Caption { form } else { form.text("What it says:", "").pick("It stands", ["Below", "Above"].map(String::from).to_vec(), usize::from(of == Of::Table)) }
             }
             Asked::Reference(nth) => {
                 let ways = refers::ways(&editor.document, nth);
@@ -657,9 +674,16 @@ impl Screen {
                 Form::new("Link").note(String::from("Without an address the link goes and its words stay")).text("Where it leads:", &to).text("A title, shown when it is pointed at:", &title)
             }
             Asked::Image => {
-                let (from, words, title, width, align) = editor.image().and_then(|(_, id)| match editor.document.get(id) { Some(Thing::Image { from, words, title, width, align }) => Some((from.clone(), words.clone(), title.clone(), *width, *align)), _ => None }).unwrap_or_default();
-                Form::new("Picture").text("The file or address:", &from).text("What it shows, in words:", &words).text("A title:", &title).text("Its width in % of the text's; empty: its own", &if width > 0 { format!("{width}") } else { String::new() })
-                    .pick("Where it stands", EDGES.iter().map(|(name, _)| String::from(*name)).collect(), EDGES.iter().position(|(_, edge)| *edge == align).unwrap_or(0))
+                let (from, words, title, width, site) = editor.image().and_then(|(_, id)| match editor.document.get(id) { Some(Thing::Image { from, words, title, width, site, .. }) => Some((from.clone(), words.clone(), title.clone(), *width, *site)), _ => None }).unwrap_or_default();
+                let form = Form::new("Picture").text("The file or address:", &from).text("What it shows, in words:", &words).text("A title:", &title).text("Its width in % of the text's; empty: its own", &if width > 0 { format!("{width}") } else { String::new() });
+                walling::standing(form, site, true)
+            }
+            Asked::Pose => match editor.image().and_then(|(_, id)| editor.document.get(id)) { Some(Thing::Image { pose, .. }) => walling::posing(pose), _ => { self.say(false, "Put the cursor before a picture first"); return Outcome::Redraw; } },
+            Asked::Box => {
+                // One that is new is at the right, beside the words.
+                let own = editor.box_here().and_then(|id| match editor.document.get(id) { Some(Thing::Box(own)) => Some(own.clone()), _ => None });
+                if own.is_none() { if let Err(why) = editor.calls_box() { self.say(false, why); return Outcome::Redraw; } }
+                walling::boxed(&own.unwrap_or_else(boxes::Boxed::usual))
             }
             Asked::Table => Form::new("New table").text("Columns:", "3").text("Rows:", "3").tick("The first row is a head", true),
             Asked::Looks => {
@@ -696,9 +720,21 @@ impl Screen {
             Asked::Image => {
                 let from = form.typed(0).trim();
                 if from.is_empty() { wrong!("a picture needs a file or an address"); }
-                let width = match form.typed(3).trim().trim_end_matches('%') { "" => 0, typed => match typed.parse::<u8>() { Ok(width @ 1..=100) => width, _ => wrong!("the width is 1 to 100, or nothing") } };
-                let image = Thing::Image { from: String::from(from), words: String::from(form.typed(1).trim()), title: String::from(form.typed(2).trim()), width, align: EDGES[form.picked(4).min(EDGES.len() - 1)].1 };
+                let site = match walling::stood(&form, 4, true) { Ok(site) => site, Err(why) => wrong!(why) };
+                let most = if site.is_some() { WIDEST } else { 100 };
+                let width = match form.typed(3).trim().trim_end_matches('%') { "" => 0, typed => match typed.parse::<u8>() { Ok(width) if (1..=most).contains(&width) => width, _ => wrong!(if site.is_some() { "the width is 1 to 250, or nothing" } else { "the width is 1 to 100, or nothing" }) } };
+                let pose = match self.editor.image().and_then(|(_, id)| self.editor.document.get(id)) { Some(Thing::Image { pose, .. }) => *pose, _ => Default::default() };
+                let image = Thing::Image { from: String::from(from), words: String::from(form.typed(1).trim()), title: String::from(form.typed(2).trim()), width, site, pose };
                 self.editor.set_image(image)
+            }
+            Asked::Pose => {
+                let new = match walling::posed(&form) { Ok(new) => new, Err(why) => wrong!(why) };
+                match self.editor.image().and_then(|(_, id)| self.editor.document.get(id)).cloned() { Some(Thing::Image { from, words, title, width, site, pose }) if pose != new => self.editor.set_image(Thing::Image { from, words, title, width, site, pose: new }), _ => Ok(()) }
+            }
+            Asked::Box => {
+                let own = self.editor.box_here().and_then(|id| match self.editor.document.get(id) { Some(Thing::Box(own)) => Some(own.clone()), _ => None });
+                let new = match walling::reboxed(&form, own.as_ref().unwrap_or(&boxes::Boxed::usual())) { Ok(new) => new, Err(why) => wrong!(why) };
+                if own.is_some() { self.editor.set_box(new) } else { self.editor.put_box(new) }
             }
             Asked::Table => match (form.typed(0).trim().parse(), form.typed(1).trim().parse()) {
                 (Ok(columns), Ok(rows)) => match self.editor.insert_table(rows, columns, form.ticked(2)) { Err(why) => wrong!(why), done => done },
@@ -765,7 +801,7 @@ impl Screen {
                 done
             }
             Asked::Sheet => {
-                let was = self.editor.document.paper;
+                let was = sheets::at(&self.editor.document, self.editor.cursor().paragraph);
                 let mut paper = was;
                 if form.typed(2).trim() != was.size(" x ") {
                     let Some(&[wide, high]) = numbers(form.typed(2)).as_deref() else { wrong!("a size is two numbers, as 210 x 297") };
@@ -779,12 +815,14 @@ impl Screen {
                 paper.margins = margins;
                 paper.ends = paper.ends.map(|end| end.min(paper.high / 2));
                 let Some(paper) = paper.sound() else { wrong!("25.4 mm of text each way; no side over 1200 mm") };
-                let done = self.papered(paper);
-                if paper != was { self.say(true, format!("The paper: {}", paper.told())); }
+                let Some(&(_, what)) = papered_for(&self.editor).get(form.picked(4)) else { return Outcome::Redraw };
+                let version = self.editor.version;
+                let done = self.editor.papered(paper, what);
+                if self.editor.version != version { let of = match what { For::All => "", For::Part(_) => " of this part", For::Rest => " from here on", For::Selected => " of what is selected" }; self.say(true, format!("The paper{of}: {}", paper.told())); }
                 done
             }
             Asked::Ends => {
-                let was = self.editor.document.paper;
+                let was = sheets::first(&self.editor.document);
                 let (Some(head), Some(foot)) = (number(form.typed(2).trim()), number(form.typed(3).trim())) else { wrong!("how far they stand from the edges is a number each") };
                 let Some(paper) = (Paper { ends: [head, foot], ..was }).sound() else { wrong!("no farther than the middle of the page") };
                 let (own, ends) = ([form.ticked(0), form.ticked(1)], Ends::new(&self.editor.document));
@@ -806,12 +844,6 @@ impl Screen {
             }
         };
         self.told(done)
-    }
-
-    /// Another paper for the document, and for the sections of a file that had the one before.
-    pub(crate) fn papered(&mut self, paper: Paper) -> Done {
-        let (was, docx) = (self.editor.document.paper, self.editor.document.source.format == Format::Docx);
-        self.editor.turned(paper, &|kept| if docx && kept.what == "section" { crate::docx::section::papered(&kept.file, &was, &paper) } else { None })
     }
 
     // --- Files ---
@@ -852,8 +884,9 @@ impl Screen {
     fn save_to(&mut self, path: String, shape: As, sure: bool) -> Outcome {
         (self.leaves, self.putting) = (Left::new(), Putting::default());
         self.saving = Some(Saving { path: path.clone(), shape, copy: true });
+        let led = self.editor.document.leads((&self.file.path, self.file.format), &path, if let As::Document(format) = shape { Some(format) } else { None });
         let written = match shape {
-            As::Page => { let hypertext::Page { text, left } = hypertext::page(&self.editor.document, name_of(&path), &|from| led(self.put(from), parent(&self.file.path), parent(&path))); (self.written, self.leaves) = (text.into_bytes(), left); return self.offered(path, sure); }
+            As::Page => { let hypertext::Page { text, left } = hypertext::page(&self.editor.document, name_of(&path), &|from| crate::pictures::led(self.put(from), parent(&self.file.path), parent(&path)), &|from| { let head = self.editor.document.source.picture(from, crate::pictures::HEAD).or_else(|| self.picture(from, crate::pictures::HEAD))?; pdf::pictures::Picture::of(&head).ok().map(|head| head.size()).or_else(|| crate::pictures::size(&head)) }); (self.written, self.leaves) = (text.into_bytes(), left); self.editor.document.returns(led); return self.offered(path, sure); }
             // The file itself is made while it is written.
             As::Paper => files::room(&self.editor.document).map(|()| None),
             As::Document(Format::Markdown) => files::room(&self.editor.document).map(|()| {
@@ -861,10 +894,15 @@ impl Screen {
                 Some(files::marked(&self.editor.document, Pictures::beside(&self.editor.document, &path, (&self.file.path, self.file.format), &load)))
             }),
             As::Document(format) => {
-                let load = |from: &str, most: usize| self.picture(from, most);
-                files::written(&self.editor.document, format, self.now, &load, &|document| pdf::pages(document, &load)).map(Some)
+                let load = |from: &str, most: usize| self.picture(led.pictures.get(from).map_or(from, String::as_str), most);
+                files::written(&self.editor.document, format, self.now, &load, &|document| pdf::pages(document, &load)).map(|mut written| {
+                    // By their addresses in the document.
+                    written.album = written.album.into_iter().map(|(from, taken)| (led.pictures.get(&from).cloned().unwrap_or(from), taken)).collect();
+                    Some(written)
+                })
             }
         };
+        self.editor.document.returns(led);
         let written = match written {
             Ok(Some(written)) => written,
             Ok(None) => { self.leaves = pdf::Paper::new(&crate::changes::clean(&self.editor.document), &|from, most| self.picture(from, most)).left; return self.offered(path, sure); }
@@ -920,9 +958,12 @@ impl Screen {
     /// Writes the file for [`Outcome::Save`], a part at a time; gives how many bytes it has.
     pub fn write(&mut self, sink: &mut pdf::file::Sink) -> Result<usize, String> {
         if let Some(Saving { path, shape: As::Paper, .. }) = &self.saving {
+            let led = self.editor.document.leads((&self.file.path, self.file.format), path, None);
             let load = |from: &str, most: usize| self.picture(from, most);
             let name = name_of(path);
-            let (pages, bytes) = pdf::Paper::new(&crate::changes::clean(&self.editor.document), &load).write(name.rsplit_once('.').map_or(name, |name| name.0), self.now, sink)?;
+            let written = pdf::Paper::new(&crate::changes::clean(&self.editor.document), &load).write(name.rsplit_once('.').map_or(name, |name| name.0), self.now, sink);
+            self.editor.document.returns(led);
+            let (pages, bytes) = written?;
             self.sheets = pages;
             return Ok(bytes as usize);
         }
@@ -962,8 +1003,12 @@ impl Screen {
         if copy { return self.copied(then, format!("A copy in {}: {bytes} bytes{beside}. The document itself is in {}", name_of(&path), self.title())); }
         self.editor.is_saved();
         let another = self.file.path != path;
-        self.file = File { path, format, read_only: false, stamp: None };
+        let was = core::mem::replace(&mut self.file, File { path, format, read_only: false, stamp: None });
+        // What was copied leads from there as well.
+        if another { self.clip = self.clip.take().map(|clip| carried(clip, &self.editor.document.source, (&was.path, was.format), &self.file.path)); }
+        let led = self.editor.document.settles((&was.path, was.format), &self.file.path, format, &put.album);
         let said = self.puts(put, another);
+        if let Some(desk) = self.desk.as_mut().filter(|_| led) { desk.shelf.renew(); }
         let document = &self.editor.document;
         // The first time its file gets signs that only this program knows.
         let own = format == Format::Markdown && !document.source.own && settled::own(document);

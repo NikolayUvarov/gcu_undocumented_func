@@ -6,7 +6,7 @@ Numbered from the kernel track's request in `requests-APP.md` (2026-10-09), afte
 
 ## Problem
 
-`tts` runs its 16 kHz formant synthesizer and upsamples to 48 kHz for `audio_gw`. On the Mac's speakers Russian is hard to follow, and there are clicks. The clicks are looked for in the driver as well ([551-DRV-0010](551-DRV-0010-hda-controller-and-codecs.md): polled playback without an interrupt). How intelligible the voice is, is the synthesizer's.
+`tts` runs its 16 kHz formant synthesizer and upsamples to 48 kHz for `audio_gw`. On the Mac's speakers Russian is hard to follow, and there are clicks. The clicks are looked for in the driver as well ([551-DRV-0010](../issues-done/551-DRV-0010-hda-controller-and-codecs.done): polled playback without an interrupt). How intelligible the voice is, is the synthesizer's.
 
 ## Plan
 
@@ -68,4 +68,4 @@ Numbered from the kernel track's request in `requests-APP.md` (2026-10-09), afte
 
 ## Related
 
-[252](252-neural-speech-synthesis.md), [087](../issues-done/087-tts-idle-tone.done), [551-DRV-0010](551-DRV-0010-hda-controller-and-codecs.md), [252-APP-0027](../issues-done/252-APP-0027-russian-voice-speaks-in-the-system.done).
+[252](252-neural-speech-synthesis.md), [087](../issues-done/087-tts-idle-tone.done), [551-DRV-0010](../issues-done/551-DRV-0010-hda-controller-and-codecs.done), [252-APP-0027](../issues-done/252-APP-0027-russian-voice-speaks-in-the-system.done).

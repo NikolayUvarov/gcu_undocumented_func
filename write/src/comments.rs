@@ -240,14 +240,14 @@ pub fn placed(document: &mut Document, before: &[(Id, Extent)]) {
 pub fn storied(document: &mut Document, out: impl Fn(Id) -> bool) -> [usize; 2] {
     // No note has a number as high as those that stand for heads and feet here.
     const ENDS: Id = Id::MAX - 6;
-    let note = |p: &Paragraph| p.within.iter().rev().find_map(|frame| match frame { Frame::Note(id) => Some(*id), Frame::End(end) => Some(ENDS + end.nth() as Id), _ => None });
+    let note = |p: &Paragraph| p.within.iter().rev().find_map(|frame| match frame { Frame::Note(id) | Frame::Box(id) => Some(*id), Frame::End(end) => Some(ENDS + end.nth() as Id), _ => None });
     if document.comments.is_empty() || !document.paragraphs.iter().any(|p| note(p).is_some()) { return [0; 2]; }
     // Where each comment begins, and where the sign of each note stands.
     let (mut first, mut signs): (BTreeMap<Id, Option<Id>>, BTreeMap<Id, Option<Id>>) = (BTreeMap::new(), BTreeMap::new());
     for p in &document.paragraphs {
         for run in &p.rich.runs {
             for id in document.said(run.look.said) { first.entry(*id).or_insert_with(|| note(p)); }
-            if let Some(Thing::Note(_)) = document.get(run.look.object) { signs.entry(run.look.object).or_insert_with(|| note(p)); }
+            if document.get(run.look.object).is_some_and(Thing::calls) { signs.entry(run.look.object).or_insert_with(|| note(p)); }
         }
     }
     let mut gone: BTreeMap<Id, Vec<Id>> = BTreeMap::new();

@@ -32,7 +32,7 @@ pub fn listed(document: &Document, other: &mut Document, to: Format, left: &mut 
     let there: Vec<usize> = (0..other.paragraphs.len()).filter(|&at| levels(&other.paragraphs[at]).is_some()).collect();
     if there.is_empty() { return lists; }
     let source = &document.source;
-    if source.format == to && document.paper == source.paper { let now = sums(&heads(other)); lists.same = core::array::from_fn(|nth| now[nth] == source.heads[nth]); }
+    if source.format == to && crate::sheets::stay(document) { let now = sums(&heads(other)); lists.same = core::array::from_fn(|nth| now[nth] == source.heads[nth]); }
     let mut deepest = 0;
     for at in there {
         let raw = other.originals.get(&other.paragraphs[at].face).and_then(|raw| old(raw));

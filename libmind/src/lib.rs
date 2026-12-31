@@ -21,6 +21,7 @@ pub mod arrow; // the pointer on a program's own screen
 pub mod assertion;
 pub mod audio;
 pub mod battery;
+pub mod acpi_i2c; // an I2C device and its controller in the ACPI tables, for i2c_hid (100006-KRN-0417)
 pub mod block;
 pub mod block_protocol;
 pub mod blockstore;
@@ -106,6 +107,8 @@ pub mod avi;
 pub mod movie; // Motion JPEG videos in AVI files read for the gallery (267-APP-0283)
 #[cfg(feature = "alloc")]
 pub mod bmp; // BMP pictures read by rows, for wm's backgrounds and gallery (267-APP-0281)
+#[cfg(feature = "alloc")]
+pub mod gif; // the first picture of a GIF file read by rows (000-APP-0387)
 #[cfg(feature = "alloc")]
 pub mod llm; // language-model provider interface and streaming SSE wire adapters (260-AGT-0001)
 #[cfg(feature = "alloc")]
@@ -212,7 +215,7 @@ pub mod waited; // a worker's answer waited for with that dialog, in `calc` and 
 #[cfg(feature = "alloc")]
 pub mod exif; // how a camera held a JPEG's picture, when and which, for `gallery` and `write` (267-APP-0281)
 #[cfg(feature = "alloc")]
-pub mod picture; // a JPEG or PNG shrunk and drawn in cells, for play's covers and read's books (268-APP-0264, 266-APP-0276)
+pub mod picture; // a JPEG, PNG, GIF or BMP shrunk and drawn in cells, for play's covers and read's books (268-APP-0264, 266-APP-0276)
 #[cfg(feature = "alloc")]
 pub mod spell; // Russian and English words, and what may have been meant by one that is not known (257-APP-0321)
 #[cfg(feature = "alloc")]

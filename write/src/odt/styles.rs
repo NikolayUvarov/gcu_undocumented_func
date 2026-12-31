@@ -24,6 +24,8 @@ pub enum Family { Paragraph, Text, Table, Column, Row, Cell, /** Of what is draw
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Parts { pub own: Attributes, pub block: Attributes, pub inside: String, pub words: Attributes, pub within: String, pub rest: String }
 
+/// What says which kind of pages begins with a paragraph or a table.
+pub const MASTER: &str = "style:master-page-name";
 /// What says that a paragraph leaves no room beside others of its style.
 pub const CLOSE: &str = "style:contextual-spacing";
 
@@ -145,7 +147,7 @@ impl Styles {
             let (Event::Start(tag), from) = (event, reader.start) else { continue };
             if local(tag.name) != b"style" { continue; }
             let parts = parts(&mut reader, xml, &tag);
-            let family = match value(&parts.own, "style:family") { Some("paragraph") => Family::Paragraph, Some("text") => Family::Text, _ => continue };
+            let family = match value(&parts.own, "style:family") { Some("paragraph") => Family::Paragraph, Some("text") => Family::Text, Some("graphic") => Family::Frame, _ => continue };
             let key = (family, String::from(value(&parts.own, "style:name").unwrap_or("")));
             if !self.named.contains_key(&key) { let style = Style { says: self.says(&parts), parts }; let raw = &xml[from..reader.at()]; let raw = if puts.contains_key(&key.1) { restyled(raw, puts) } else { raw.into() }; self.spare.insert(key, (style, raw)); }
         }
@@ -405,6 +407,11 @@ impl Styles {
     pub fn parted(&self, name: &str) -> Option<String> {
         self.chain(Family::Table, name).find(|(_, style, _)| value(&style.parts.block, "style:width").is_some() || value(&style.parts.block, "style:rel-width").is_some()).and_then(|(_, style, _)| value(&style.parts.block, "style:rel-width").map(String::from))
     }
+
+    /// The kind of pages that something of a style begins one of.
+    pub fn master<'a>(&'a self, family: Family, name: &'a str) -> Option<&'a str> { self.chain(family, name).find_map(|(_, style, _)| value(&style.parts.own, MASTER)).filter(|name| !name.is_empty()) }
+    /// The same of a style that is being made.
+    pub fn mastered<'a>(&'a self, family: Family, parts: &'a Parts) -> Option<&'a str> { match value(&parts.own, MASTER) { Some(own) => Some(own).filter(|own| !own.is_empty()), None => self.master(family, value(&parts.own, "style:parent-style-name")?) } }
 
     /// Whether a page begins with a table of this style.
     pub fn page(&self, name: &str) -> bool { self.get(Family::Table, name).is_some_and(|(style, _)| value(&style.parts.block, "fo:break-before") == Some("page") || value(&style.parts.own, "style:master-page-name").is_some_and(|name| !name.is_empty())) }

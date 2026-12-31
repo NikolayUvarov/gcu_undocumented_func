@@ -7,16 +7,20 @@
 // Stage 3 sets up the radio; the radio module keeps it running for the station (550-DRV-0027), and stage 4 tests it.
 // Register facts come from Broadcom's published headers and the b43 specifications; no driver code is taken.
 use core::sync::atomic::{AtomicUsize, Ordering};
+use power::PowerData;
 use mind::abi::{BootInfo, CAP_KIND_ENDPOINT, CAP_KIND_IRQ, SLOT_DEV0, SLOT_IRQ, SLOT_MEM, SLOT_SERVICE};
 use mind::dev::{cap_info, device_config, Dma, Mmio};
 
 mod country;
 mod level;
+mod microcode;
+mod power;
 mod radio;
 mod serve;
 mod stage3;
 mod stage4;
 mod tables;
+mod txpower;
 mod txwait;
 
 // PCI configuration: the backplane addresses BAR0's first two 4 KiB windows show.
@@ -66,8 +70,8 @@ const MICROCODE_MAX: usize = 64 * 1024;
 // The stages run as a test when this file exists (the maintainer's request), and the radio comes up for the station when
 // init gives bcm_wifi its service endpoint (550-DRV-0027); without either the core stays in reset.
 const STAGE2_FLAG: &str = "data/wifitest.txt";
-/// With this file, 802.11g is offered to the station (550-DRV-0037). `cores-off=<0 to 7>` in it switches off the front
-/// ends of the cores in that mask (core 0 is bit 0) instead of core 2's alone, for a test (550-DRV-0029).
+/// With this file, OFDM received is counted by rate and length, good and with a bad FCS (550-DRV-0029). `cores-off=<0 to 7>`
+/// in it switches off the front ends of the cores in that mask (core 0 is bit 0), for a test.
 const OFDM_FLAG: &str = "data/wifi-ofdm.txt";
 const CORES_OFF_WORD: &[u8] = b"cores-off=";
 // Each step is logged, then waited for longer than the journal's save period, so a hang leaves its step as the last line.
@@ -144,19 +148,19 @@ fn main(_info: &'static BootInfo) {
     mind::println!("[BCM] PCIE CORE: {:08X} {:08X} {:08X} {:08X}", bar.read32(PCIE), bar.read32(PCIE + 4), bar.read32(PCIE + 8), bar.read32(PCIE + 12));
     let _ = WINDOW;
 
-    let mac = sprom(&bar, capabilities);
+    let board = sprom(&bar, capabilities);
     if index == CORE_80211 {
         let test = mind::fs::File::open(STAGE2_FLAG).is_ok();
         let ofdm = mind::fs::File::open(OFDM_FLAG).ok();
-        serve::offer_ofdm(ofdm.is_some());
-        mind::println!("[BCM] 2.4 GHZ OFFERED TO THE STATION: {}", if ofdm.is_some() { "802.11G (data/wifi-ofdm.txt)" } else { "802.11B ONLY, CCK (data/wifi-ofdm.txt OFFERS 802.11G)" });
+        serve::count_ofdm(ofdm.is_some());
+        mind::println!("[BCM] 2.4 GHZ OFFERED TO THE STATION: 802.11G{}", if ofdm.is_some() { "; OFDM RECEIVED COUNTED (data/wifi-ofdm.txt)" } else { "" });
         if let Some(mask) = ofdm.and_then(|f| cores_off(&f)) { radio::set_cores_off_at_up(mask); }
         let serving = cap_info(SLOT_SERVICE).0 == CAP_KIND_ENDPOINT;
         if test { STEP_WAIT.store(STEP_MS, Ordering::Relaxed); }
         mind::println!("[BCM] TEST {} ({}), A STATION TO SERVE: {}", if test { "ASKED FOR" } else { "NOT ASKED FOR" }, STAGE2_FLAG, if serving { "YES" } else { "NO" });
         // The station is answered during the test, so that it and the stack do not wait for the test's end.
-        if let (true, true, Some(own)) = (test, serving, mac) { serve::hold(own); mind::println!("[BCM] THE STATION IS ANSWERED BUSY UNTIL THE TEST ENDS"); }
-        microcode(&bar, mac, test, serving);
+        if let (true, true, Some((own, _))) = (test, serving, board) { serve::hold(own); mind::println!("[BCM] THE STATION IS ANSWERED BUSY UNTIL THE TEST ENDS"); }
+        microcode(&bar, board, test, serving);
         if test { test_done(); }
         if serving { serve::absent(); }
     }
@@ -172,8 +176,11 @@ fn cores_off(file: &mind::fs::File) -> Option<u8> {
     match text.get(at) { Some(&d @ b'0'..=b'7') => Some(d - b'0'), _ => None }
 }
 
+// What the SPROM gives: the MAC address, and the transmit power data where it is there.
+type Board = ([u8; 6], Option<PowerData>);
+
 // The SPROM, read where it may appear, its revision, CRC and MAC address logged.
-fn sprom(bar: &Mmio, capabilities: u32) -> Option<[u8; 6]> {
+fn sprom(bar: &Mmio, capabilities: u32) -> Option<Board> {
     if capabilities & CAP_SPROM == 0 { mind::println!("[BCM] NO SPROM FITTED (OTP SIZE CODE {})", capabilities >> 19 & 7); return None; }
     // The SPROM's pins are shared with the external amplifier lines; they are given back as they were after the read.
     let chip_control = bar.read32(CC + CC_CHIP_CONTROL);
@@ -194,7 +201,7 @@ fn sprom(bar: &Mmio, capabilities: u32) -> Option<[u8; 6]> {
                                at, revision, mac[0], mac[1], mac[2], mac[3], mac[4], mac[5], words[0], words[1], words[2], words[3]);
                 // Revision 9's board flags (bytes 0x84, 0x86), chains (0xA2) and front end (0xAE), as read; b43's HT path uses none.
                 mind::println!("[BCM] SPROM BYTES 84 {:04X}, 86 {:04X} (BOARD FLAGS), A2 {:04X} (CHAINS), AE {:04X} (FRONT END)", words[0x42], words[0x43], words[0x51], words[0x57]);
-                found = Some(mac.map(|b| b as u8));
+                found = Some((mac.map(|b| b as u8), if revision == 9 { PowerData::from_words(&words) } else { None }));
             }
             None => mind::println!("[BCM] SPROM AT CHIPCOMMON+{:03X}: NOT VALID (FIRST WORDS {:04X} {:04X} {:04X} {:04X}, LAST {:04X}, CRC OF THE REST {:02X})",
                                    at, words[0], words[1], words[2], words[3], words[SPROM_WORDS - 1], sprom_crc(&words)),
@@ -261,7 +268,7 @@ fn step(n: u32, what: &str) { mind::println!("[BCM] STAGE 2, STEP {}: {}", n, wh
 // The maintainer's sign that the disk may go back: logged after a wait longer than the journal's save period.
 fn test_done() { serve::pause(STEP_MS); mind::println!("*** WIFI TEST Complete. Data collected ***"); }
 
-fn microcode(bar: &Mmio, mac: Option<[u8; 6]>, test: bool, serving: bool) {
+fn microcode(bar: &Mmio, board: Option<Board>, test: bool, serving: bool) {
     if !test && !serving { mind::println!("[BCM] NO TEST AND NO STATION: THE CORE STAYS IN RESET"); return; }
     let Ok(file) = mind::fs::File::open(MICROCODE) else { mind::println!("[BCM] NO MICROCODE AT {} (FILE ACCESS OR scripts/proprietary.sh copy): STAGE 2 SKIPPED", MICROCODE); return };
     let Some(mut pages) = mind::mem::Pages::new(MICROCODE_MAX) else { mind::println!("[BCM] NO MEMORY FOR THE MICROCODE"); return };
@@ -355,10 +362,10 @@ fn microcode(bar: &Mmio, mac: Option<[u8; 6]>, test: bool, serving: bool) {
             let (revision, patch, date, time) = (shared(0), shared(2), shared(4), shared(6));
             mind::println!("[BCM] MICROCODE RUNS: {} WORDS LOADED; REVISION {}.{}, DATE {:04X}, TIME {:04X}", count, revision, patch, date, time);
             let core = stage3::Core::new(bar);
-            match mac {
-                Some(mac) => if stage3::run(&core, mac) {
+            match board {
+                Some((mac, power)) => if stage3::run(&core, mac) {
                     // The test's stages leave the radio running; for the station alone it comes straight up.
-                    let radio = if test { stage4::run(&core, mac) } else { radio::Radio::up(&core, mac) };
+                    let radio = if test { stage4::run(&core, mac) } else { radio::Radio::up(&core, mac, power) };
                     if let Some(mut radio) = radio {
                         if serving {
                             if test { test_done(); }

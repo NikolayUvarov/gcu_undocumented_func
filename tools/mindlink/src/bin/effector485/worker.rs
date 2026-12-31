@@ -5,7 +5,8 @@
 use crate::bus::{Bus, BusLine};
 use crate::console::{HUSH, QUIET};
 use crate::json::{s, Value};
-use crate::ops::{now, State, RUN_TIMEOUT};
+use crate::ops::{now, State, RUN_TIMEOUT, STAGE_TIMEOUT};
+use crate::stage::{self, End, Place, Verdict};
 use linkproto::app::{hello_note, Client, EXIT_UNKNOWN, RUN_FAULTED, RUN_RUNNING, RUN_STOPPED};
 use linkproto::endpoint::code;
 use linkproto::frame::{MAX_PAYLOAD, MAX_WIRE};
@@ -53,6 +54,10 @@ const KEEP_WARM: Duration = Duration::from_secs(2);
 /// How often an idle machine's console is read while it offers one, and the most input one read carries (800-LNK-0039).
 const CONSOLE_POLL: Duration = Duration::from_millis(250);
 const CONSOLE_INPUT: usize = 512;
+
+/// How often a `stage` that waits for the updater reads the machine's log (351-LNK-0013), and the most it takes at once.
+const LOG_POLL: Duration = Duration::from_secs(1);
+const LOG_TURN: usize = 64 * 1024;
 
 /// Channel 1 once: the input waiting, as much as a frame carries, and what the console printed since. A machine that
 /// refuses is not asked again until it says hello again.
@@ -141,6 +146,12 @@ fn with<T>(state: &Shared, id: &str, f: impl FnOnce(&mut crate::ops::Op) -> T) -
     Some(r)
 }
 
+/// What `f` reads of operation `id`: no change, so the state file is not written for it.
+fn look<T>(state: &Shared, id: &str, f: impl FnOnce(&crate::ops::Op) -> T) -> Option<T> {
+    let st = lock(state);
+    st.find(id).map(|i| f(&st.ops[i]))
+}
+
 /// The worker of machine `index` in the state's links: on a cable of one, the only one.
 pub fn work(state: Shared, index: usize, bus: Arc<Bus>, o: Options) {
     let (agent, address, shared) = { let st = lock(&state); (st.links[index].agent.clone(), st.links[index].address, st.links.len() > 1) };
@@ -150,6 +161,7 @@ pub fn work(state: Shared, index: usize, bus: Arc<Bus>, o: Options) {
     let mut online = false;
     let mut spoke = Instant::now();
     let mut console_at = Instant::now();
+    let mut log_at = Instant::now();
     // When the machine last said hello, until when it gets none after a reboot's answer, and the uptime its last POLL
     // gave since that hello, where it gives one.
     let mut since = Instant::now();
@@ -226,6 +238,20 @@ pub fn work(state: Shared, index: usize, bus: Arc<Bus>, o: Options) {
             }
         }
         (c.master.tries, c.master.timeout_ms) = asked;
+        // The updater's verdict on a release put here is looked for in the log, between the other operations.
+        if lost.is_none() && shell.is_none() && log_at.elapsed() >= LOG_POLL {
+            let waiting: Vec<String> = lock(&state).ops.iter().filter(|o| o.agent == agent && o.status == "running" && o.place.is_some()).map(|o| o.id.clone()).collect();
+            for id in &waiting {
+                spoke = Instant::now();
+                match watch(c, &state, id) {
+                    Err(e) if line_lost(e) => { lost = Some(why(c, &bus, e)); break; }
+                    // A log refused once, as while the machine starts, may be read later: noted, and asked until the limit.
+                    Err(e) => { let note = explain(e); if look(&state, id, |op| op.result.str("log_error") != Some(&note)) == Some(true) { with(&state, id, |op| op.result.set("log_error", s(&note))); } }
+                    Ok(()) => {}
+                }
+            }
+            log_at = Instant::now();
+        }
         // While its shell runs a line only reads are asked of it: what changes it waits for the line's end, in its order.
         let line_runs = {
             let mut st = lock(&state);
@@ -311,7 +337,7 @@ fn forgotten(state: &Shared, id: &str) {
 
 /// A started program's new output, and its end; a cancel or the time limit stops it.
 fn follow(c: &mut Client<BusLine>, state: &Shared, id: &str) -> Result<(), Error> {
-    let Some((run, cursor, cancel, late)) = with(state, id, |op| (op.run.unwrap(), op.cursor, op.cancel.is_some(), op.deadline.is_some_and(|d| now() >= d))) else { return Ok(()) };
+    let Some((run, cursor, cancel, late)) = look(state, id, |op| (op.run.unwrap(), op.cursor, op.cancel.is_some(), op.deadline.is_some_and(|d| now() >= d))) else { return Ok(()) };
     if cancel || late {
         let why = if cancel { "cancel" } else { "timeout" };
         match c.stop(run) {
@@ -340,6 +366,8 @@ fn follow(c: &mut Client<BusLine>, state: &Shared, id: &str) -> Result<(), Error
             Err(Error::Refused(code::NOT_FOUND)) => { forgotten(state, id); return Ok(()); }
             Err(e) => return Err(e),
         };
+        // Nothing new: nothing to keep.
+        if o.len == 0 && o.from == cursor && o.state == RUN_RUNNING { break; }
         with(state, id, |op| {
             if o.from > cursor { op.print(format!("\n[{} bytes of output were no longer held]\n", o.from - cursor).as_bytes()); }
             op.print(&buf[..o.len]);
@@ -359,7 +387,90 @@ fn follow(c: &mut Client<BusLine>, state: &Shared, id: &str) -> Result<(), Error
     Ok(())
 }
 
-fn cancelled(state: &Shared, id: &str) -> bool { with(state, id, |op| op.cancel.is_some()).unwrap_or(true) }
+fn cancelled(state: &Shared, id: &str) -> bool { look(state, id, |op| op.cancel.is_some()).unwrap_or(true) }
+
+/// The other end's log from `place` to its end, given to `each` line by line; answers the place reached. A log that no
+/// longer holds the place is another boot's, or its lines there are gone: it is read from its start (351-LNK-0013).
+fn read_log(c: &mut Client<BusLine>, mut place: Place, most: usize, mut each: impl FnMut(&str)) -> Result<Place, Error> {
+    let mut buf = [0u8; MAX_PAYLOAD];
+    let (mut at, mut read, mut part) = (place.cursor, 0, Vec::new());
+    let mut known = Some(place.clone());
+    loop {
+        let (n, next) = c.log(at, &mut buf)?;
+        let fresh = match known.take() { Some(p) => p.fresh(&buf[..n]), None => Some(&buf[..n]) };
+        let Some(fresh) = fresh else { (place, at) = (Place::default(), 0); part.clear(); continue };
+        if n == 0 { break; }
+        part.extend_from_slice(fresh);
+        while let Some(end) = part.iter().position(|&b| b == b'\n') {
+            let line: Vec<u8> = part.drain(..=end).collect();
+            each(String::from_utf8_lossy(&line).trim_end());
+        }
+        // A line not at its end yet is read again, whole.
+        if part.len() < n { place = Place::at(at, &buf[..n - part.len()]); }
+        read += n;
+        if next <= at || read >= most { break; }
+        at = next;
+    }
+    Ok(place)
+}
+
+/// A `stage` that waits: the lines the log holds since, and its end when one of them gives the updater's verdict.
+fn watch(c: &mut Client<BusLine>, state: &Shared, id: &str) -> Result<(), Error> {
+    let Some((Some(place), mut verdict)) = look(state, id, |op| (op.place.clone(), Verdict::load(&op.result))) else { return Ok(()) };
+    let (mut end, mut said) = (None, String::new());
+    let reached = read_log(c, place.clone(), LOG_TURN, |line| {
+        if end.is_some() { return; }
+        if line.contains("[UPDATER]") || line.contains("TRIAL") { said.push_str(line); said.push('\n'); }
+        end = verdict.line(line).map(|e| (e, line.to_string()));
+    })?;
+    if reached == place && end.is_none() { return Ok(()); }
+    with(state, id, |op| {
+        op.place = Some(reached);
+        op.print(said.as_bytes());
+        verdict.store(&mut op.result);
+        match end {
+            Some((End::Confirmed, line)) => { op.result.set("confirmed", s(&line)); op.finish("completed"); }
+            Some((End::Refused, line)) => op.fail(&line),
+            None => {}
+        }
+    });
+    Ok(())
+}
+
+/// A release's tree put, its timestamps/ last, and the operation left waiting for the updater (351-LNK-0013). Inside,
+/// this machine's own failure, or the other end's updater without a source.
+fn stage(c: &mut Client<BusLine>, state: &Shared, id: &str, dir: &Path, name: &str, limit: u64) -> Result<Result<(), String>, Error> {
+    let ends = now() + limit;
+    let tree = match mindlink::tree::walk(dir, name) { Ok(t) => t, Err(e) => return Ok(Err(e)) };
+    let Some(last) = tree.files.iter().position(|f| f.1.starts_with(&format!("{name}/timestamps/"))).or(tree.files.len().checked_sub(1)) else { return Ok(Err(format!("{}: no files", dir.display()))) };
+    let (mut sourceless, mut named) = (false, false);
+    let mut place = read_log(c, Place::default(), usize::MAX, |line| {
+        sourceless |= line.contains(stage::NO_SOURCE);
+        named |= line.contains(&format!("data/link/{name}"));
+    })?;
+    if sourceless && !named { return Ok(Err(format!("the other end's updater has no source and names no data/link/{name} in its log: put update.txt there with \"source data/link/{name}\" (801-LNK-0044)"))); }
+    for d in std::iter::once(name).chain(tree.dirs.iter().map(String::as_str)) { c.mkdir(d)?; }
+    let (count, mut sent, mut bytes) = (tree.files.len(), 0u64, 0u64);
+    for (i, (file, there, size)) in tree.files.iter().enumerate() {
+        // The updater's lines from here on are this release's: until its timestamp is there it keeps the channel it had.
+        if i == last { place = read_log(c, place, usize::MAX, |_| {})?; }
+        if now() >= ends { with(state, id, |op| { op.result.set("error", s(&format!("{i} of {count} files put in the time given"))); op.finish("timeout"); }); return Ok(Ok(())); }
+        with(state, id, |op| { op.result.set("put", s(&format!("{i} of {count}"))); op.result.set("sent", Value::Bool(false)); });
+        if let Err(e) = put(c, state, id, file, there, false)? { return Ok(Err(e)); }
+        let (ended, moved) = look(state, id, |op| (op.ended(), op.result.bool("sent") == Some(true))).unwrap_or((true, false));
+        if ended { return Ok(Ok(())); }
+        if moved { sent += 1; bytes += size; }
+    }
+    with(state, id, |op| {
+        op.print(format!("put {name}: {} directories, {count} files, {sent} of them sent, {bytes} bytes; now the updater\n", tree.dirs.len() + 1).as_bytes());
+        for (key, value) in [("put", s(&format!("{count} of {count}"))), ("name", s(name)), ("files", Value::Num(count as f64)), ("files_sent", Value::Num(sent as f64)), ("bytes_sent", Value::Num(bytes as f64))] { op.result.set(key, value); }
+        Verdict { version: stage::version(&tree, name), ..Verdict::default() }.store(&mut op.result);
+        // All of it was there already: the updater may have given its verdict before, so its log is read from the start.
+        op.place = Some(if sent == 0 { Place::default() } else { place });
+        op.deadline = Some(ends);
+    });
+    Ok(Ok(()))
+}
 
 /// A put; skipped when the other end holds the same bytes, unless forced. Inside, this machine's own failure.
 fn put(c: &mut Client<BusLine>, state: &Shared, id: &str, file: &Path, name: &str, force: bool) -> Result<Result<(), String>, Error> {
@@ -499,6 +610,12 @@ fn execute(c: &mut Client<BusLine>, state: &Shared, id: &str, kind: &str, p: &Va
                 (op.run, op.cursor, op.deadline) = (Some(run), 0, Some(now() + limit));
                 op.result.set("run", Value::Num(run as f64));
             });
+            return Ok(());
+        }
+        // A release, followed by `work` until the updater confirmed or refused it.
+        "stage" => {
+            let limit = p.num("timeout_seconds").map_or(STAGE_TIMEOUT, |t| t as u64);
+            if let Err(e) = stage(c, state, id, Path::new(p.str("dir").unwrap()), if name.is_empty() { "rel" } else { name }, limit)? { with(state, id, |op| op.fail(&e)); }
             return Ok(());
         }
         // Keys (800-LNK-0032) and the pointer (800-LNK-0035) on the other end's machine: each chord, character or event of

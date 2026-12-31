@@ -1,11 +1,14 @@
 //! `write`'s screen while the document is seen as its pages (258-APP-0344): the desk is drawn into dots that the program
 //! gives, under the menus and the dialogs, which stay cells. No system calls: tested on the host by tests/write_screen_host.rs.
+use crate::boxes::Boxed;
 use crate::desk::drawing::{Paper, DAY, NIGHT};
 use crate::desk::ruler::{Grip, Moved, Pull, HIGH};
-use crate::desk::{Chosen, Desk, Talks, Zoom};
+use crate::desk::{Chosen, Desk, Edge, Talks, Zoom};
+use crate::pose::Pose;
 use crate::doc::*;
 use crate::editing::Place;
 use crate::screen::{Asked, Outcome, Screen};
+use crate::site::Site;
 use alloc::string::String;
 use alloc::vec::Vec;
 use mind::abi::{MOD_CTRL, MOD_SHIFT};
@@ -23,7 +26,9 @@ pub fn clear(cell: Cell) -> bool { cell.ch == ' ' && cell.style.fg == MARK }
 
 /// What the mouse holds, and where it took it.
 pub(crate) enum Held {
-    /** A picture's handle: whether it is one at its left. */ Picture { chosen: Chosen, left: bool, from: i32, width: u8 },
+    /** A handle of a picture or a box: whether it is one at its left, and how wide it is made, as `Desk::sized` has it. */ Picture { chosen: Chosen, left: bool, from: i32, width: u16 },
+    /** A side of a picture alone: where it was taken, how wide and how high it was, and how it is made. */ Stretched { chosen: Chosen, edge: Edge, from: (i32, i32), was: (u8, Pose), now: (u8, Pose) },
+    /** A picture that is none of the words, or a box: where it was taken, where it would stand, and whether that press selected it. */ Moved { chosen: Chosen, from: (i32, i32), site: Option<Site>, fresh: bool },
     /** What is moved across the page, taken at a dot of the pages or, with none, on the ruler; whether it went anywhere, and what it makes of the document. */ Pull { pull: Pull, from: i32, page: Option<(i32, i32)>, went: bool, moved: Option<Moved> },
 }
 /// So many dots from the ruler what is held is no longer on it.
@@ -184,8 +189,8 @@ impl Screen {
     /// The place under the mouse.
     pub(crate) fn sheet_place(&mut self, selects: bool) -> Option<Place> { let (x, y) = self.on_sheets(); let from = selects.then(|| self.editor.anchor()); self.desk.as_mut()?.place(&self.editor, x, y, from) }
 
-    /// A press on something else than the text: the ruler, a handle of a picture, an item's box, a picture, or a line between a
-    /// table's columns.
+    /// A press on something else than the text: the ruler, a handle of a picture or a box, an item's box to tick, a picture, the edge of
+    /// a box, or a line between a table's columns.
     pub(crate) fn press_sheet(&mut self) -> Option<Outcome> {
         let (x, y) = self.on_sheets();
         let ruler = self.ruler() as i32;
@@ -205,17 +210,27 @@ impl Screen {
             self.held = Some(Held::Picture { chosen, left, from: x, width });
             return Some(Outcome::Ignored);
         }
+        if let Some((chosen, edge)) = desk.side(&self.editor, x, y) {
+            if let Some(Thing::Image { width, pose, .. }) = self.editor.document.get(chosen.thing) { self.held = Some(Held::Stretched { chosen, edge, from: (x, y), was: (*width, *pose), now: (*width, *pose) }); }
+            return Some(Outcome::Ignored);
+        }
         if let Some(paragraph) = desk.box_at(&self.editor, x, y) { return self.editor.tick_of(paragraph).ok().map(|()| Outcome::Redraw); }
         if let Some(pull) = desk.edge_at(&self.editor, x, y) { self.held = Some(Held::Pull { pull, from: x, page: Some((x, y)), went: false, moved: None }); return Some(Outcome::Ignored); }
         let place = desk.picture_at(&self.editor, x, y)?;
         if self.modifiers & (MOD_SHIFT | MOD_CTRL) != 0 { return None; }
         // One more press on it asks what it is to be.
         let end = Place { at: place.at + OBJECT.len_utf8(), ..place };
-        if self.editor.selection() == Some((place, end)) { return Some(self.ask(Asked::Image)); }
-        self.editor.select(place, end);
+        let fresh = self.editor.selection() != Some((place, end));
+        if fresh { self.editor.select(place, end); }
+        // One that stands anywhere goes with the hand.
+        if let Some(chosen) = self.desk.as_mut().and_then(|desk| desk.chosen(&self.editor)).filter(|chosen| chosen.site.is_some()) { self.held = Some(Held::Moved { chosen, from: (x, y), site: None, fresh }); }
+        else if !fresh { return Some(self.asks_chosen()); }
         self.follows(false);
         Some(Outcome::Redraw)
     }
+
+    // What the picture or the box that is selected is to be.
+    fn asks_chosen(&mut self) -> Outcome { self.ask(if self.editor.box_here().is_some() { Asked::Box } else { Asked::Image }) }
 
     /// The mouse goes on with what is held.
     pub(crate) fn draws_handle(&mut self) -> Outcome {
@@ -229,8 +244,23 @@ impl Screen {
                 let now = desk.sized(chosen, x - *from, *left);
                 if now == *width { return Outcome::Ignored; }
                 *width = now;
-                desk.sizing = Some(desk.wide_of(now));
-                alloc::format!("{now}% of the text's width")
+                desk.sizing = Some(desk.sides_of(chosen, now));
+                if chosen.boxed { alloc::format!("{} mm wide", crate::paper::millimetres(now)) } else { alloc::format!("{now}% of the text's width") }
+            }
+            Held::Stretched { chosen, edge, from, was, now } => {
+                let to = desk.stretched(chosen, *edge, if matches!(edge, Edge::Left | Edge::Right) { x - from.0 } else { y - from.1 }, *was);
+                if to == *now { return Outcome::Ignored; }
+                *now = to;
+                desk.sizing = Some(desk.frame_of(chosen, &was.1, to, *edge));
+                alloc::format!("{}{}% high", if to.0 > 0 { alloc::format!("{}% of the text's width, ", to.0) } else { String::new() }, crate::pose::tenths(to.1.high.into()))
+            }
+            Held::Moved { chosen, from, site, .. } => {
+                let by = (x - from.0, y - from.1);
+                if site.is_none() && by.0.abs() < 3 && by.1.abs() < 3 { return Outcome::Ignored; }
+                let now = desk.moved(chosen, by, fine);
+                if now == *site { return Outcome::Ignored; }
+                *site = now;
+                now.map_or(String::new(), |site| String::from(site.told().trim_start()))
             }
             Held::Pull { pull, from, went, moved, .. } => {
                 // A hand that only presses moves a little too.
@@ -247,19 +277,40 @@ impl Screen {
     /// It is let go: the document gets what was made of it; or it stays as it was.
     pub(crate) fn leaves_handle(&mut self, takes: bool) -> Option<Outcome> {
         let held = self.held.take()?;
-        let sized = self.desk.as_mut().and_then(|desk| { desk.guide = None; desk.sizing.take() });
+        let sized = self.desk.as_mut().and_then(|desk| { (desk.guide, desk.moving) = (None, None); desk.sizing.take() });
         self.notice = None;
         match held {
             _ if !takes => Some(Outcome::Redraw),
             Held::Picture { chosen, width, .. } => {
                 if sized.is_none() { return Some(Outcome::Redraw); }
-                let Some(Thing::Image { from, words, title, align, .. }) = self.editor.document.get(chosen.thing).cloned() else { return Some(Outcome::Redraw) };
-                let done = self.editor.set_image(Thing::Image { from, words, title, width, align });
+                let done = match self.editor.document.get(chosen.thing).cloned() {
+                    Some(Thing::Image { from, words, title, site, pose, .. }) => self.editor.set_image(Thing::Image { from, words, title, width: width.min(255) as u8, site, pose }),
+                    Some(Thing::Box(own)) => self.editor.set_box(Boxed { wide: width, ..own }),
+                    _ => return Some(Outcome::Redraw),
+                };
                 Some(self.told(done))
             }
+            Held::Stretched { chosen, was, now: (width, pose), .. } => {
+                if (width, pose) == was { return Some(Outcome::Redraw); }
+                let Some(Thing::Image { from, words, title, site, .. }) = self.editor.document.get(chosen.thing).cloned() else { return Some(Outcome::Redraw) };
+                let done = self.editor.set_image(Thing::Image { from, words, title, width, site, pose });
+                Some(self.told(done))
+            }
+            Held::Moved { chosen, site: Some(now), .. } => {
+                if chosen.site == Some(now) { return Some(Outcome::Redraw); }
+                let done = match self.editor.document.get(chosen.thing).cloned() {
+                    Some(Thing::Image { from, words, title, width, pose, .. }) => self.editor.set_image(Thing::Image { from, words, title, width, site: Some(now), pose }),
+                    Some(Thing::Box(own)) => self.editor.set_box(Boxed { site: now, ..own }),
+                    _ => return Some(Outcome::Redraw),
+                };
+                Some(self.told(done))
+            }
+            // A press alone on one that was selected.
+            Held::Moved { fresh: false, .. } => Some(self.asks_chosen()),
+            Held::Moved { .. } => Some(Outcome::Redraw),
             Held::Pull { moved: Some(moved), pull, .. } => {
                 let words = pull.told(Some(&moved));
-                let done = match moved { Moved::Paper(paper) => self.papered(paper), Moved::Stand(stand) => self.editor.stand(stand), Moved::Stop(was, now) => self.editor.stop(was, now), Moved::Spread(nth, depth, spread) => self.editor.spread_at(nth, depth, spread) };
+                let done = match moved { Moved::Paper(part, paper) => self.editor.papered(paper, crate::sheets::For::Part(part)), Moved::Stand(stand) => self.editor.stand(stand), Moved::Stop(was, now) => self.editor.stop(was, now), Moved::Spread(nth, depth, spread) => self.editor.spread_at(nth, depth, spread) };
                 if done.is_ok() { self.say(true, words); }
                 Some(self.told(done))
             }

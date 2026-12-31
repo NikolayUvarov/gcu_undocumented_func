@@ -24,7 +24,8 @@ const DATA: usize = 0x10000;
 
 // `said`: the flush lines already said.
 // `refused`: the device answered VIRTIO_BLK_S_UNSUPP to a flush, until the driver restarts (block.wit 2.2, 307-STO-0055).
-struct VirtioBlk { modern: Modern, dma: Dma, size: u16, notify: usize, last_used: u16, sectors: u64, features: u64, said: u8, refused: bool }
+// `lost`: it left a request unanswered and did not start again; nothing more is asked of it until the service does (000-DRV-0174).
+struct VirtioBlk { modern: Modern, dma: Dma, size: u16, notify: usize, last_used: u16, sectors: u64, features: u64, said: u8, refused: bool, lost: bool }
 
 // The kinds of flush line, each said once (307-DRV-0055).
 const DONE: u8 = 1; const NO_CACHE: u8 = 2; const REFUSED: u8 = 4; const UNANSWERED: u8 = 8;
@@ -39,15 +40,37 @@ impl VirtioBlk {
         let layout = Layout::read(SLOT_DEV0)?;
         layout.single_bar()?;
         let modern = Modern { bar: Mmio::map(SLOT_DEV0).ok()?, layout };
-        let features = modern.negotiate(F_RO | F_FLUSH)?;
         let mut dma = Dma::map(SLOT_MEM).ok()?;
         if dma.len() < DATA + BLOCK_MAX_SECTORS * 512 { return None; }
+        let (features, size, notify) = Self::start(&modern, &mut dma)?;
+        let sectors = modern.bar.read64(modern.layout.device.offset as usize); // capacity, in 512-byte sectors
+        Some(Self { modern, dma, size, notify, last_used: 0, sectors, features, said: 0, refused: false, lost: false })
+    }
+
+    // The device reset, which ends every request it holds, and started with its queue empty: the features, the queue's size
+    // and where it is notified.
+    fn start(modern: &Modern, dma: &mut Dma) -> Option<(u64, u16, usize)> {
+        let features = modern.negotiate(F_RO | F_FLUSH)?;
         dma.zero(0, DATA);
         let (size, notify) = modern.queue(0, QUEUE, dma.physical(0), dma.physical(AVAIL), dma.physical(USED), NO_VECTOR)?;
         if size < 3 { return None; }
-        let sectors = modern.bar.read64(modern.layout.device.offset as usize); // capacity, in 512-byte sectors
         modern.ready();
-        Some(Self { modern, dma, size, notify, last_used: 0, sectors, features, said: 0, refused: false })
+        Some((features, size, notify))
+    }
+
+    // After a request with no answer: until the device is reset it may still answer it, and move its data, in the next one's
+    // time (000-DRV-0174). The request itself is answered failed, not sent again.
+    fn start_again(&mut self, kind: u32, sector: u64) {
+        match Self::start(&self.modern, &mut self.dma) {
+            Some((features, size, notify)) => {
+                (self.features, self.size, self.notify, self.last_used) = (features, size, notify, 0);
+                mind::println!("[VIRTIO_BLK] REQUEST {} AT {} NOT ANSWERED BY ITS DEADLINE: ANSWERED FAILED, THE DEVICE RESET AND STARTED AGAIN", kind, sector);
+            }
+            None => {
+                self.lost = true;
+                mind::println!("[VIRTIO_BLK] REQUEST {} AT {} NOT ANSWERED BY ITS DEADLINE, AND THE DEVICE DID NOT START AGAIN: EVERY REQUEST IS ANSWERED FAILED UNTIL THIS SERVICE STARTS AGAIN", kind, sector);
+            }
+        }
     }
 
     fn descriptor(&mut self, index: usize, address: u64, length: u32, flags: u16, next: u16) {
@@ -59,6 +82,7 @@ impl VirtioBlk {
     // One request: header, `bytes` of the data buffer (device-written for reads), status; the status the device wrote,
     // None when it did not end in time.
     fn request(&mut self, kind: u32, sector: u64, bytes: usize) -> Option<u8> {
+        if self.lost { return None; }
         self.dma.write32(HEADER, kind); self.dma.write32(HEADER + 4, 0); self.dma.write64(HEADER + 8, sector);
         self.dma.bytes(STATUS, 1)[0] = 0xFF;
         let (header, data, status) = (self.dma.physical(HEADER), self.dma.physical(DATA), self.dma.physical(STATUS));
@@ -75,7 +99,7 @@ impl VirtioBlk {
         let expected = self.last_used.wrapping_add(1);
         let dma = &mut self.dma;
         let done = wait(|| { fence(Ordering::SeqCst); u16::from_le_bytes(dma.bytes(USED + 2, 2).try_into().unwrap()) == expected });
-        if !done { return None; }
+        if !done { self.start_again(kind, sector); return None; }
         self.last_used = expected;
         fence(Ordering::SeqCst);
         Some(self.dma.bytes(STATUS, 1)[0])

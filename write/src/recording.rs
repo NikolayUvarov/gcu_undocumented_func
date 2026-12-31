@@ -103,7 +103,7 @@ impl Editor {
         let all = &self.document.paragraphs;
         if all[first..=last].iter().any(|p| p.raw() || fixed(p)) { return false; }
         // The tables that are among it whole go; of others the words of cells do.
-        let cage = |depth: &usize| matches!((all[first].within.get(*depth), all[last].within.get(*depth)), (Some(a @ (Frame::Cell(_) | Frame::Note(_) | Frame::End(_))), Some(b)) if a.joins(b));
+        let cage = |depth: &usize| matches!((all[first].within.get(*depth), all[last].within.get(*depth)), (Some(a @ (Frame::Cell(_) | Frame::Note(_) | Frame::Box(_) | Frame::End(_))), Some(b)) if a.joins(b));
         let base = (0..all[first].within.len()).rev().find(cage).map_or(0, |depth| depth + 1);
         let end = all[last].text().len();
         let inside = |nth: usize| (base..all[nth].within.len()).filter(|&depth| matches!(all[nth].within[depth], Frame::Cell(_))).any(|depth| {

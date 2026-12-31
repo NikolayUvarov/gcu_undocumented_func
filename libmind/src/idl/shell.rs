@@ -5,7 +5,7 @@
 //! asks the user in its own window before one that changes the machine, except the clock its window manager sets (1.3),
 //! the keyboard's layout (1.10) and the machine's name (1.11). A console program's secret line (1.12) comes through a
 //! copy of the client badged for that alone. MIND Hub's window (1.13) and a program of the window manager's menu that
-//! needs what only the shell lends (1.14) start in the shell's window.
+//! needs what only the shell lends (1.14) start in the shell's window, and an update is asked about there (1.15).
 #![allow(clippy::all, unused_imports, unused_mut, unused_variables)]
 use crate::abi::*;
 use crate::ipc::{Endpoint, Received};
@@ -15,7 +15,7 @@ use super::codec::{self, List, Reader, Text, Wire, Writer};
 use super::wire::{self, Call, Reject};
 
 pub const PACKAGE: &str = "mind:shell";
-pub const VERSION: (u8, u8, u8) = (1, 14, 0);
+pub const VERSION: (u8, u8, u8) = (1, 15, 0);
 const MAJOR: usize = 1;
 
 /// Why the shell did not do it: no window broker client, or no memory for the window; (1.1) a command it does not
@@ -318,6 +318,19 @@ pub fn start_program(endpoint: Endpoint, line: &str) -> Result<core::result::Res
     Ok(Ok(()))
 }
 
+/// Runs `update install` in the shell's window, opened if need be, as typed there (1.15, 351-APP-0201): for the
+/// window manager the shell started, whose mark for an update a click asks it. The answer comes before the command
+/// runs: what a newer release would fetch is shown there, and the user is asked before it is fetched and again before
+/// the machine restarts into it. `refused` for any other client; `busy` while a program runs in the front of that
+/// window; `unavailable` without a client of the updater, or when the window cannot open.
+pub fn update_window(endpoint: Endpoint) -> Result<core::result::Result<(), Error>> {
+    let words = [17 | MAJOR << 8, 0];
+    let reply = wire::call(endpoint, words, None)?;
+    if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
+    wire::check_reply(&reply, [0, 0], false)?;
+    Ok(Ok(()))
+}
+
 /// A request to the `shell` interface that passed the receiver's schema check.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Request {
@@ -337,6 +350,7 @@ pub enum Request {
     SecretLine { prompt: Text<80> },
     HubWindow,
     StartProgram { line: Text<240> },
+    UpdateWindow,
 }
 
 /// Checks a received message against the schema (MC-2.4): method, major version, unused bits, capability kind, and
@@ -442,6 +456,10 @@ pub fn decode(request: &Received, cap: usize) -> core::result::Result<(Request, 
             if !r.done() { return Err(Reject::Invalid); }
             Ok((Request::StartProgram { line }, call))
         }
+        17 => {
+            wire::body(request, cap, [0x0, 0x0], CAP_KIND_NONE, false)?;
+            Ok((Request::UpdateWindow, Call::words(request, cap)))
+        }
         _ => { wire::discard(request, cap); Err(Reject::Invalid) }
     }
 }
@@ -511,4 +529,8 @@ pub fn reply_hub_window(call: Call, value: core::result::Result<(), Error>) -> R
 pub fn reply_start_program(call: Call, value: core::result::Result<(), Error>) -> Result<()> {
     let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
     wire::reply_buffer(call, |_| Some(()))
+}
+pub fn reply_update_window(call: Call, value: core::result::Result<(), Error>) -> Result<()> {
+    let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
+    wire::finish(call, [0, 0])
 }

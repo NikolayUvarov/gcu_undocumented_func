@@ -142,7 +142,7 @@ queue with the Effector owner. That project integrated the server source as
 in main `bd7b5493`; source integration is not deployment.
 
 The first full gate at `9a47d0dd` found an environmental network-test defect:
-the host silently filters fixed TCP port 1. [000-ASR-0010](../issues/000-ASR-0010-owned-tcp-refusal-fixture.md)
+the host silently filters fixed TCP port 1. [000-ASR-0010](../issues-done/000-ASR-0010-owned-tcp-refusal-fixture.done)
 reserves a non-listening ephemeral socket and retains the exact `Refused`
 assertion. Captured packets establish the missing reset on port 1 and the
 immediate reset on the reserved port. The isolated four-CPU QEMU network
@@ -154,7 +154,7 @@ these checks do not turn the failed earlier gate into a passing one.
 The same earlier gate also failed its TSC elapsed-rate check. An instrumented
 repeat established a host realtime offset change: 31.470069 seconds of
 realtime versus 30.050605 seconds of host monotonic time, with 29.772393
-seconds in the guest. [000-ASR-0011](../issues/000-ASR-0011-monotonic-tsc-reference.md)
+seconds in the guest. [000-ASR-0011](../issues-done/000-ASR-0011-monotonic-tsc-reference.done)
 changes only the test's elapsed-time reference to the host monotonic clock,
 retaining its sampling, 30-second interval, calibration check and 3% bound.
 The corrected focused run passed with a ratio of 1.003.

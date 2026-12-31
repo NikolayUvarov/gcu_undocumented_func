@@ -7,7 +7,7 @@ use crate::headings::{self, Rule, Short, FIGURES, GAPS, LEVELS, WAYS};
 use crate::paper::{millimetres as tenths, number, numbers};
 use crate::screen::{colours, COLOURS};
 use crate::stops::{self, Stops};
-use crate::styles::{allowed, from_line, from_millimetres, from_points, line, millimetres, points, sort, Says, Styles, BODY, FONTS, HEADING, SORTS};
+use crate::styles::{allowed, from_line, from_millimetres, from_points, line, millimetres, near, points, sort, Says, Styles, BODY, FONTS, HEADING, SORTS};
 use crate::usual::{aside, roomy, stands, Stand};
 use alloc::format;
 use alloc::string::String;
@@ -38,7 +38,8 @@ pub fn form(styles: &Styles, sort: usize) -> Form {
         .text("Room above and below, in points:", &rooms(styles, sort))
         .text("How far in, mm: left, right, the first line more", &manner.aside())
         .tick("All as in a new document", false);
-    if other { form.tick("Each begins a page", manner.page) } else { form }
+    let form = if other { form.tick("Each begins a page", manner.page) } else { form };
+    form.tick("No room between two of them", manner.close)
 }
 
 /// So many numbers, with a comma, a space or both between them; a comma without a space is that of a number where there are enough.
@@ -62,6 +63,7 @@ pub fn answered(form: &Form, was: &Styles, sort: usize) -> Result<Styles, &'stat
     if form.ticked(3) != manner.bold { says.bold = Some(form.ticked(3)); }
     if form.ticked(4) != manner.italic { says.italic = Some(form.ticked(4)); }
     if other && form.ticked(10) != manner.page { says.page = Some(form.ticked(10)); }
+    if form.ticked(10 + own) != manner.close { says.close = Some(form.ticked(10 + own)); }
     let all = |parts: Option<[&str; 3]>| { let [left, right, first] = parts?; Some((from_millimetres(left)?, from_millimetres(right)?, from_millimetres(first)?)) };
     if let Some(text) = typed(5) { put!(size: if text.is_empty() { None } else { Some((from_points(text).ok_or("the size is a number of points, as 11 or 10.5")?,)) }); }
     if let Some(text) = typed(6) { put!(line: if text.is_empty() { None } else { Some((from_line(text).ok_or("a line is as 120 %, 14 pt, or 14 pt+ for no less")?,)) }); }
@@ -97,7 +99,7 @@ pub fn numbering(styles: &Styles, here: &Paragraph) -> Form {
         .tick("It goes on over the headings above it", rule.through);
     if allowed(here, NUMBERLESS).number.is_some() { form.tick("This heading has no number", here.own.number.is_some()) } else { form }
 }
-const NUMBERLESS: Says = Says { number: Some(false), font: None, size: None, bold: None, italic: None, colour: None, align: None, above: None, below: None, line: None, left: None, right: None, first: None, page: None };
+const NUMBERLESS: Says = Says { number: Some(false), font: None, size: None, bold: None, italic: None, colour: None, align: None, above: None, below: None, line: None, left: None, right: None, first: None, close: None, page: None };
 /// What was answered of them: the styles, and what the headings chosen say from now on; or what is wrong with it.
 pub fn numbered(form: &Form, was: &Styles, here: &Paragraph) -> Result<(Styles, Stand), String> {
     let (mut styles, level, bare) = (*was, level(here), self::numbering(was, here));
@@ -118,21 +120,25 @@ pub fn numbered(form: &Form, was: &Styles, here: &Paragraph) -> Result<(Styles, 
     Ok((styles, Stand { number: (form.ticked(6) != bare.ticked(6)).then(|| form.ticked(6).then_some(false)), ..Stand::default() }))
 }
 
+// The paragraph that is asked of: the first one that can say all of it, or else most.
+fn asked(paragraphs: &[Paragraph]) -> Option<&Paragraph> { paragraphs.iter().find(|p| aside(p)).or_else(|| paragraphs.iter().find(|p| roomy(p))) }
 /// What is asked of single paragraphs, and how the first of them that can say so stands now (258-APP-0358).
 pub fn stand(styles: &Styles, paragraphs: &[Paragraph]) -> Result<Form, &'static str> {
-    let Some(one) = paragraphs.iter().find(|p| aside(p)).or_else(|| paragraphs.iter().find(|p| roomy(p))) else { return Err("Code and what is kept as it is stand as their kind does") };
+    let Some(one) = asked(paragraphs) else { return Err("Code and what is kept as it is stand as their kind does") };
     let (says, mm) = (stands(styles, one), |n: Option<i16>| millimetres(n.unwrap_or(0)));
     let form = Form::new("Room, lines and indents here").note(format!("What you empty is as all of the kind have it: {}", SORTS[sort(one)].0))
         .text("Room above, in points:", &points(says.above.unwrap_or(0))).text("Room below, in points:", &points(says.below.unwrap_or(0)))
         .text("A line: 120 % of what is needed, 14 pt, or 14 pt+", &says.line.map_or(String::new(), line));
     let form = if aside(one) { form.text("In from the left, in mm:", &mm(says.left)).text("In from the right, in mm:", &mm(says.right)).text("The first line farther in, in mm; -10: less far", &mm(says.first)) } else { form };
+    let form = if near(one) { form.tick("No room between it and others of the kind", says.close == Some(true)) } else { form };
     Ok(form.tick("All of it as the kind has it", false))
 }
 /// What was answered of them, or what is wrong with it. What was not touched stays as each has it.
 pub fn stood(form: &Form, styles: &Styles, paragraphs: &[Paragraph]) -> Result<Stand, &'static str> {
     let (bare, aside) = (self::stand(styles, paragraphs)?, paragraphs.iter().any(aside));
-    if form.ticked(if aside { 6 } else { 3 }) { return Ok(Stand { all: true, ..Stand::default() }); }
-    let mut stand = Stand::default();
+    let (last, near) = (if aside { 6 } else { 3 }, asked(paragraphs).is_some_and(near));
+    if form.ticked(last + usize::from(near)) { return Ok(Stand { all: true, ..Stand::default() }); }
+    let mut stand = Stand { close: (near && form.ticked(last) != bare.ticked(last)).then(|| Some(form.ticked(last))), ..Stand::default() };
     // A unit may be typed too.
     let typed = |at: usize, unit: &str| Some(form.typed(at).trim()).filter(|text| *text != bare.typed(at)).map(|text| String::from(text.strip_suffix(unit).unwrap_or(text).trim_end()));
     macro_rules! put { ($($field:ident $at:literal $unit:literal $read:expr, $wrong:literal);+) => { $(if let Some(text) = typed($at, $unit) { stand.$field = Some(if text.is_empty() { None } else { Some($read(&text).ok_or($wrong)?) }); })+ } }

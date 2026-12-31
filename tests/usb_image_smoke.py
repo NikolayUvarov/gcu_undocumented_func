@@ -21,7 +21,7 @@ import qemu_smoke
 sys.path.insert(0, str(ROOT / "scripts"))
 import release as release_tool  # noqa: E402
 import sign_manifest  # noqa: E402
-from qemu_smoke import MTOOLS_ENV, VM, canon, files_check, fsck_volume, heap_used, require, screen_text, status_line, task_rows
+from qemu_smoke import MTOOLS_ENV, VM, canon, files_check, fsck_volume, heap_used, other_disk, require, screen_text, status_line, task_rows
 
 
 def main():
@@ -47,9 +47,12 @@ def main():
     shutil.copyfile(args.image, booted)
     try:
         run(args, booted)
+        other_stick_check(args, work)
         store_partition_check(args, work)
         gpt_log_check(args, work)
         slots_check(args, work)
+        if args.arch == "x86_64":
+            gone_on_ehci_check(args, work)
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
@@ -76,6 +79,62 @@ def store_lines(vm):
             return ready, vm.command("dmesg -s init", raw=True)
         time.sleep(1)
     raise AssertionError(f"the block store never got ready: {ready[-1500:]}")
+
+
+def other_stick_check(args, work):
+    """000-DRV-0179: a second stick of the same layout on the port before the boot stick's. usb_storage serves the one the
+    system was started from, before and after restarts of the driver, one of them idle and two in the middle of a command
+    (000-DRV-0180), and says so; the other is never written. Started from another bus, with that other stick alone on xHCI, it serves the stick and says that it is the first."""
+    stick = work / "stick-beside-another.img"
+    shutil.copyfile(args.image, stick)
+    other = other_disk(stick, work / "another-stick.img")
+    before = hashlib.sha256(other.read_bytes()).hexdigest()
+    vm = VM(args, qemu_path(stick, args.qemu), usb=True, snapshot=False, other=qemu_path(other, args.qemu))
+    try:
+        def chosen():
+            log = vm.service_logs("usb_storage", "[USB] MASS STORAGE: ").replace("\r", "")
+            assert re.search(r"\[USB\] STORAGE: \w{4}:\w{4}, \d+ SECTORS, IS NOT THE DISK THE SYSTEM WAS STARTED FROM; THE NEXT DEVICE\n"
+                             r"(?:.*\n)*\[USB\] MASS STORAGE: .*, THE DISK THE SYSTEM WAS STARTED FROM\n", log), log
+            return log
+        chosen()
+        vfs = vm.command("dmesg -s vfs_server", raw=True)
+        require(vfs, "[VFS] MOUNTED FAT16 FROM USB")
+        assert "ON NO BLOCK DEVICE" not in vfs, vfs[-2000:]
+        require(vm.command("write log:beside.txt SECOND-STICK-CHECK"), "WROTE")
+        require(vm.command("sync"), "OK")
+        # Killed with nothing asked of the stick, then twice while it is in the middle of a command: the disk is slowed to 3
+        # requests a second as the log's lines are saved, and the next instance has to reset the stick (000-DRV-0180).
+        for rate in (0, 3, 3):
+            if rate:
+                vm.qmp("block_set_io_throttle", device="usbdisk", bps=0, bps_rd=0, bps_wr=0, iops=rate, iops_rd=0, iops_wr=0)
+                require(vm.command("logger IN-A-COMMAND"), "LOGGED")
+                time.sleep(2.5)  # the log is saved every 2 s
+            require(vm.command(f"kill {vm.services()['usb_storage']}", raw=True), "KILLED PID=")
+            time.sleep(1)
+            vm.qmp("block_set_io_throttle", device="usbdisk", bps=0, bps_rd=0, bps_wr=0, iops=0, iops_rd=0, iops_wr=0)
+            require(vm.service_logs("init", "usb_storage RESTARTED"), "usb_storage RESTARTED")
+            assert "WAS HELD BY A DRIVER THAT ENDED: ITS PORT IS RESET BEFORE ANYTHING IS ASKED OF IT" in chosen()  # 000-DRV-0181
+            # vfs_server compares the medium first, and asks a drive that did not answer in time again after 10 s.
+            for _ in range(20):
+                if "SECOND-STICK-CHECK" in (read := vm.command("cat log:beside.txt", raw=True, timeout=30)):
+                    break
+                time.sleep(1)
+            require(read, "SECOND-STICK-CHECK")
+    finally:
+        vm.close()
+        (Path(tempfile.gettempdir()) / f"mind-core-usb-beside{'' if args.arch == 'x86_64' else '-' + args.arch}.log").write_text(vm.log)
+    assert hashlib.sha256(other.read_bytes()).hexdigest() == before, "the other stick was written"
+    vm = VM(args, qemu_path(stick, args.qemu), raw=True, extra=(
+        "-drive", f"format=raw,file={qemu_path(other, args.qemu)},if=none,id=other", "-device", "qemu-xhci", "-device", "usb-storage,drive=other"))
+    try:
+        log = vm.service_logs("usb_storage", "[USB] MASS STORAGE: ").replace("\r", "")
+        assert re.search(r"\[USB\] MASS STORAGE: .*, THE FIRST: NO USB DISK IS THE ONE THE SYSTEM WAS STARTED FROM\n", log), log
+        vfs = vm.command("dmesg -s vfs_server", raw=True)
+        assert "[VFS] THE BOOT VOLUME: MBR DISK" in vfs and "MOUNTED FAT16 FROM USB" not in vfs, vfs[-2000:]
+    finally:
+        vm.close()
+    print(f"PASS ({args.arch}): a second stick of the same layout on an earlier port (000-DRV-0179): the stick the system was started from "
+          "served, before and after usb_storage was killed, idle and in the middle of a command (000-DRV-0180); the other named in the log and never written; with the system on another bus the only stick served as the first", flush=True)
 
 
 def store_partition_check(args, work):
@@ -358,11 +417,11 @@ def slots_check(args, work):
         assert parsers == 1, parsers
         # 351-APP-0088: files reads the kernel from the slot that booted, whole; the root has none.
         pid = int(re.search(r"PID=(\d+) NAME=files BACKGROUND", vm.command("run files &"))[1])
-        output = ""
-        for _ in range(50):
+        # Until its last line, not for a count of looks: after the start the block store, the report and the updater read
+        # the same stick, and the kernel's 792 KiB took 2 to 9 s here, past 10 on a loaded machine (000-DRV-0188).
+        output, until = "", time.monotonic() + 60
+        while "[FILES] DONE" not in output and time.monotonic() < until:
             output += vm.command(f"logs {pid}")
-            if "[FILES] DONE" in output:
-                break
             time.sleep(.2)
         # The path names the slot; the line's end may come in the next `logs`, which drains as the output arrives.
         size = len(payloads["kernel.elf"])
@@ -383,6 +442,43 @@ def slots_check(args, work):
         powered_off(image)
     print(f"PASS ({args.arch}): the image packed with slots boots from slot A; the update zone is slot B; the updater reads "
           "the running version from the release channel kept in slot A; its applications run from slot A; files reads slot A's kernel whole", flush=True)
+
+
+def gone_on_ehci_check(args, work):
+    """211-DRV-0021: the boot stick unplugged from an EHCI controller, whose QEMU model never ends a transfer to a device that
+    is gone: usb_host ends it itself and removes the device at once, so a program on the stick is refused as soon as on xHCI
+    (`unplugged`), not after 40 s; the stick plugged in again is read as before."""
+    stick = work / "stick-on-ehci.img"
+    shutil.copyfile(args.image, stick)
+    path = qemu_path(stick, args.qemu)
+    vm = VM(args, path, raw=True, snapshot=False, drive=",if=none,id=usbdisk", extra=(
+        "-device", "usb-ehci,id=ehci", "-device", "usb-storage,drive=usbdisk,bus=ehci.0,bootindex=1,id=usbstick"))
+    try:
+        require(vm.command("dmesg -s vfs_server", raw=True), "[VFS] MOUNTED FAT16 FROM USB")
+        assert vm.hmp("device_del usbstick").strip() == ""
+        # Under the 30 s one transfer waited before; each client whose request stands before the shell's costs CLAIM_WAIT.
+        started = time.monotonic()
+        require(vm.command("run memmap", timeout=25), "CANNOT READ THE PROGRAM")
+        took = time.monotonic() - started
+        host = vm.service_logs("usb_host", "DEVICE 1 GONE").replace("\r", "")
+        assert re.search(r"\[USB\] EHCI 0 PORT \d+: DISCONNECTED .*\n\[USB\] EHCI 0 DEVICE 1 GONE\n", host), host[-2000:]
+        # Not removed at once, the stick was claimed again and passed for one that is back: 10 s more.
+        vfs = vm.service_logs("vfs_server", "DRIVE DOES NOT ANSWER")
+        assert "ANSWERED NOT FOUND" not in vfs, vfs[-1500:]
+        for command in (f"drive_add 0 if=none,id=usbagain,format=raw,file={path}", "device_add usb-storage,drive=usbagain,bus=ehci.0,id=again"):
+            answer = vm.hmp(command)
+            assert answer.strip() in ("", "OK"), (command, answer)
+        for _ in range(40):  # vfs_server asks the drive again after its quiet time
+            time.sleep(2)
+            if "NAME=memmap" in vm.command("run memmap &"):
+                break
+        else:
+            raise AssertionError("memmap does not start after the stick is plugged in again")
+        require(vm.service_logs("vfs_server", "DRIVE ANSWERS AGAIN"), "DRIVE ANSWERS AGAIN WITH THE SAME MEDIUM")
+    finally:
+        vm.close()
+        (Path(tempfile.gettempdir()) / "mind-core-usb-ehci-gone.log").write_text(vm.log)
+    print(f"PASS ({args.arch}): the boot stick unplugged from an EHCI controller: run memmap refused in {took:.1f} s; plugged in again, it runs (211-DRV-0021)", flush=True)
 
 
 def powered_off(image):
@@ -672,15 +768,11 @@ def run(args, booted):
         entries, signature = partitions(booted)
         _, _, store_first, store_count = entries[2]
         ready = vm.service_logs("blockstore", "[BLOCKSTORE] READY")
-        init = vm.service_logs("init", "[INIT] THE BLOCK STORE'S PARTITION")
-        require(init, "[INIT] usb_storage: MBR, 3 PARTITIONS")
-        require(init, f"[INIT] usb_storage PARTITION 3: TYPE 7F, {store_count} SECTORS FROM {store_first}, PARTUUID {signature:08x}-03")
-        require(init, f"[INIT] THE BLOCK STORE'S PARTITION: usb_storage PARTITION 3 (ITS TYPE AND SUPERBLOCK), {store_count} SECTORS FROM {store_first}, WINDOW 1")
         require(usb + vm.service_logs("usb_storage"), f"[BLOCK] WINDOW 1 SET: {store_count} SECTORS FROM {store_first}")
         # 307-KRN-0229: vfs_server holds the boot and log partitions as windows 2 and 3 of the same driver, its slots 16 and
         # 17, written through (badges 5 and 7), and no client of the whole disk.
-        for (number, _, first, count), window in zip(entries[:2], (2, 3)):
-            require(init, f"[INIT] usb_storage PARTITION {number}: WINDOW {window} FOR VFS_SERVER, {count} SECTORS FROM {first}")
+        windows = [(number, window, first, count) for (number, _, first, count), window in zip(entries[:2], (2, 3))]
+        for number, window, first, count in windows:
             require(usb + vm.service_logs("usb_storage"), f"[BLOCK] WINDOW {window} SET: {count} SECTORS FROM {first}")
         real = vm.services()
         held = lambda name: re.findall(r"^SLOT=(\d+) GEN=\d+ KIND=1 .*BADGE=(\d+) EP=(\d+)", vm.command(f"stat caps {real[name]}", raw=True), re.M)
@@ -693,6 +785,14 @@ def run(args, booted):
         files_check(vm, 5)
         vm.command("kill 5")
         assert "FAULT PID=" not in vm.command("faults")
+        # init's lines from the system log: `logs` keeps the last 4096 bytes, and each service not started adds a line to them
+        # (100006-KRN-0417). dmesg is a program, so not before the PIDs above were checked.
+        init = vm.command("dmesg -s init", raw=True)
+        require(init, "[INIT] usb_storage: MBR, 3 PARTITIONS")
+        require(init, f"[INIT] usb_storage PARTITION 3: TYPE 7F, {store_count} SECTORS FROM {store_first}, PARTUUID {signature:08x}-03")
+        require(init, f"[INIT] THE BLOCK STORE'S PARTITION: usb_storage PARTITION 3 (ITS TYPE AND SUPERBLOCK), {store_count} SECTORS FROM {store_first}, WINDOW 1")
+        for number, window, first, count in windows:
+            require(init, f"[INIT] usb_storage PARTITION {number}: WINDOW {window} FOR VFS_SERVER, {count} SECTORS FROM {first}")
         # The log partition (211-PRT-0006, 211-KRN-0019): mounted as log:, this boot's system log saved there.
         vfs = vm.command("dmesg -s vfs_server", raw=True)  # its buffered output was read above
         require(vfs, "[VFS] MOUNTED FAT16 AT LBA ")

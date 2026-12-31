@@ -1,0 +1,34 @@
+# 211-DRV-0004 — An EHCI driver, for an Intel Mac's internal keyboard and trackpad — done
+
+**Type:** driver · **Owner:** `DRV` (open) · **Priority:** P2 · **Status:** done (2026-12-31) · **Blocked by:** — · **Main task:** [211](../issues/211-intel-pc-from-a-sata-ssd.md) · **Constitution:** MC-12.1
+
+## Problem
+
+On the MacBook Pro Retina 15" (211-PRT-0004) an external USB keyboard and mouse work through xHCI, but the internal keyboard and trackpad never appear on the xHCI controller.
+
+`usb_host` logs `INTEL ROUTING: USB 2 1E0043 OF MASK 0`: only xHCI's USB 2 ports 1 and 2 are routed to it, and the firmware locks the rest. `devices` on the machine lists two EHCI functions, `00:1a.0` and `00:1d.0` (class `0C0320`, a 1 KiB BAR each), held by no driver, next to the xHCI function `00:14.0` held by `usb_host`. On Intel 7-series chipsets the internal devices of such Macs are expected to sit behind the EHCI controllers' rate-matching hubs; that the keyboard is there is still to be seen once a driver lists their ports. MIND Core has no EHCI driver.
+
+## Plan
+
+- **Kernel** (generic PCI code, `KRN`): the EHCI legacy hand-off at enumeration. That is the `USBLEGSUP` semaphore in PCI configuration space, which drivers cannot write.
+- **`ehci`, a ring-3 driver:**
+  - reset and run the controller;
+  - the asynchronous schedule (control and bulk queue heads) and the periodic schedule (interrupt queue heads);
+  - port reset;
+  - the rate-matching hub (a high-speed hub) and split transactions to its full- and low-speed devices.
+- **To class drivers** it serves `idl/usb.wit` as `usb_host` does. init starts a second `usb_hid` instance on it.
+- **Tests:** QEMU's `usb-ehci` with a keyboard and a tablet behind a USB 2 hub, and on the MacBook Pro.
+
+## Acceptance criteria
+
+The MacBook Pro's internal keyboard types in the shell. The trackpad moves the pointer in `wm` as a relative mouse, without multi-touch. QEMU's EHCI suite passes.
+
+## Related
+
+[211-DRV-0003](211-DRV-0003-usb-host-on-real-hardware.done), issue 164, [211-PRT-0004](../issues/211-PRT-0004-first-run-on-an-intel-pc.md).
+
+## Resolution
+
+EHCI became a second controller of `usb_host` (`usb_host/src/ehci.rs`), not a driver of its own, so the class drivers did not change. The `ehci` suite runs in the gate.
+
+On the MacBook Pro, from [211-DRV-0016](211-DRV-0016-hid-interfaces-not-ours-claimed-once.done) on: the internal keyboard, `05AC:0263` behind a high-speed hub, types in the shell, and its trackpad moves the pointer in `wm`. The multi-touch gestures are [211-DRV-0018](../issues/211-DRV-0018-macbook-trackpad-gestures.md)'s, the pointer's delay [211-DRV-0017](../issues/211-DRV-0017-usb-input-delayed-by-hub-polling.md)'s.

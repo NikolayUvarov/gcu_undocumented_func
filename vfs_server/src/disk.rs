@@ -14,7 +14,7 @@ use mind::sys::{Error, Result};
 const LINES: usize = 64;
 const READ_AHEAD: usize = 32;
 const SLOW_MS: u64 = 1000; // a failure that took this long: the drive does not answer (unplugged), not a bad sector
-const QUIET_MS: u64 = 10_000; // then requests fail at once for this long, before the drive is asked again (211-KRN-0050)
+pub const QUIET_MS: u64 = 10_000; // then requests fail at once for this long, before the drive is asked again (211-KRN-0050)
 const BACK_MS: u64 = 10_000; // a driver that answered "not found" is tried this long before it is said not to answer (a fresh
 // instance and init's windows: 6 s in QEMU)
 const RETRY_MS: u64 = 500; // meanwhile, between tries

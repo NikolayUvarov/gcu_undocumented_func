@@ -142,7 +142,7 @@ pub fn settled(walk: &mut Walk) -> Vec<Paragraph> {
     for (body, id, says) in bodies.into_values() {
         let (mut own, start) = (Vec::new(), body.drafts.start);
         // The line that parts the notes from the page is none of its text.
-        if let Some(before) = start.checked_sub(1).and_then(|before| drafts.get_mut(before)) { if before.as_ref().is_some_and(|before| before.paragraph.kind == Kind::Rule && !before.paragraph.page) { *before = None; } }
+        if let Some(before) = start.checked_sub(1).and_then(|before| drafts.get_mut(before)) { if before.as_ref().is_some_and(|before| before.paragraph.kind == Kind::Rule && !before.paragraph.page.on()) { *before = None; } }
         let count = body.drafts.len();
         for (nth, draft) in body.drafts.enumerate() {
             let Some(mut paragraph) = drafts.get_mut(draft).and_then(Option::take).map(|draft| draft.paragraph) else { continue };
@@ -152,7 +152,7 @@ pub fn settled(walk: &mut Walk) -> Vec<Paragraph> {
             // One that had nothing but its sign.
             if !walk.exact && count > 1 && !was && paragraph.kind == Kind::Body && paragraph.rich.text.is_empty() && !(nth + 1 == count && own.is_empty()) { continue; }
             paragraph.within = core::iter::once(Frame::Note(id)).chain(paragraph.within.iter().skip(body.depth).copied()).collect();
-            paragraph.page &= walk.exact;
+            if !walk.exact { paragraph.page = Opens::default(); }
             own.push(paragraph);
         }
         notes.push((id, own));

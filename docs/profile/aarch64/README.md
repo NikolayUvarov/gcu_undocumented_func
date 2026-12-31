@@ -57,9 +57,9 @@ clocks and domain stay on; on the board a restart and a kill within a job each
 gave the pool back and the service started again (2026-12-30). A stop that does
 not take quarantines the NPU and keeps the pool (a model test, not shown on the
 board). The service runs the NPU behind page tables of its own (178-DRV-0154):
-the core reaches the loaded job's pages of the pool, writes only its outputs'
-(178-DRV-0172: tables written anew for each job, a model test) and one page of
-commands, the tables are out of its reach, and no job starts with them off. On the
+the core reaches the loaded job's pages of the pool, writes only those of its
+tensors (178-DRV-0172, 178-DRV-0183: tables written anew for each job, a model
+test) and one page of commands, the tables are out of its reach, and no job starts with them off. On the
 board three jobs aimed past those pages were each stopped by the core's MMU
 with nothing written (2026-12-30). `a733_npu` writes the tables and holds the
 core's registers, so with `npu-job` it stays in the TCB for memory, and no
