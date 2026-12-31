@@ -82,16 +82,25 @@ pub fn days(name: &str) -> Option<u32> {
 fn failed(error: fs::Error) -> String { match error { fs::Error::NotFound => String::from("no such file"), fs::Error::Denied | fs::Error::ReadOnly => String::from("this place is only read"), error => format!("{:?}", error) } }
 
 /// A file to be read a piece at a time.
+/// So much of a file is read before the keys are looked at again.
+const PIECE: usize = 64 << 10;
+
 pub fn open(path: &str) -> Result<fs::File, String> { fs::File::open(path).map_err(failed) }
 
-/// The whole of a file, as a worker can be lent it.
-pub fn bytes(path: &str) -> Result<Bytes, String> {
+/// A picture's file, and room for the whole of it, as a worker can be lent it.
+pub fn whole(path: &str) -> Result<(fs::File, Bytes), String> {
     let file = open(path)?;
     if file.size() > LARGEST { return Err(format!("larger than {} MB", LARGEST >> 20)); }
-    let mut bytes = Bytes::new(file.size()).ok_or("not enough memory for the file")?;
-    let got = file.read_at(0, bytes.as_mut_slice()).map_err(failed)?;
-    if got < file.size() { return Err(String::from("ends before its size")); }
-    Ok(bytes)
+    let bytes = Bytes::new(file.size()).ok_or("not enough memory for the file")?;
+    Ok((file, bytes))
+}
+
+/// The next piece of a file comes after the `got` bytes of it that are there; how many are there now.
+pub fn piece(file: &fs::File, bytes: &mut Bytes, got: usize) -> Result<usize, String> {
+    let room = &mut bytes.as_mut_slice()[got..];
+    let most = room.len().min(PIECE);
+    if file.read_at(got, &mut room[..most]).map_err(failed)? < most { return Err(String::from("ends before its size")); }
+    Ok(got + most)
 }
 
 fn there(path: &str) -> bool { fs::File::open(path).is_ok() }

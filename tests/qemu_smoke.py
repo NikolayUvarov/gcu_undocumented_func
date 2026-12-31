@@ -17748,7 +17748,8 @@ def gallery_check(args):
 def gallery_reading_check(args):
     """267-APP-0336: gallery's files are read by a worker. While a picture of 12 megapixels is read, for its thumbnail and
     alone, the next one is shown at once; read to its end, its rows are its own. The worker killed as it reads it at its
-    full size, the picture stays as it was, and the next ones are read. A machine that has it at once is not kept waiting."""
+    full size, the picture stays as it was, and the next ones are read. A machine that has it at once is not kept waiting.
+    The next picture is read while one is looked at (267-APP-0397): once it is, it is shown at once, the same rows."""
     if not raw_tools():
         print("SKIP: the check of gallery's reader needs mkfs.fat and mtools", flush=True)
         return
@@ -17787,7 +17788,16 @@ def gallery_reading_check(args):
                 since = len(vm.log)
                 vm.send_bytes(keys)
                 vm.logged("[GALLERY] data/photos/large.png: ", since, line=True)
-                return "BEING READ BY PID=" in vm.log[since:]
+                return "BEING READ" in vm.log[since:]
+
+            def own_rows(since):
+                vm.collect()
+                across, down, x, y = map(int, re.search(r"SHOWN data/photos/large\.png: 1 OF 3, (\d+)x(\d+) AT (\d+),(\d+)", ANSI.sub("", vm.log[since:])).groups())
+                assert abs(across * 3 - down * 4) <= 4 and y == 0, (across, down, x, y)
+                for row, line in enumerate(screen.rows(x, 0, across, down)):
+                    want = [sum(channel) / len(channel) for channel in zip(*map(large, range(-(-row * 3000 // down), max(-(-(row + 1) * 3000 // down), 1))))]
+                    assert all(abs(got - want) <= 1 for got, want in zip(line[:3], want)) and line == line[:3] * across, (row, line[:6], want)
+                return across, down, x
 
             since = len(vm.log)
             vm.send("gallery\n")
@@ -17802,12 +17812,7 @@ def gallery_reading_check(args):
             vm.logged("[GALLERY] SHOWN data/photos/large.png: 1 OF 3, ", since, timeout=300)
             whole = time.monotonic() - began
             time.sleep(.3)
-            vm.collect()
-            across, down, x, y = map(int, re.search(r"SHOWN data/photos/large\.png: 1 OF 3, (\d+)x(\d+) AT (\d+),(\d+)", ANSI.sub("", vm.log[since:])).groups())
-            assert abs(across * 3 - down * 4) <= 4 and y == 0, (across, down, x, y)
-            for row, line in enumerate(screen.rows(x, 0, across, down)):
-                want = [sum(channel) / len(channel) for channel in zip(*map(large, range(-(-row * 3000 // down), max(-(-(row + 1) * 3000 // down), 1))))]
-                assert all(abs(got - want) <= 1 for got, want in zip(line[:3], want)) and line == line[:3] * across, (row, line[:6], want)
+            across, down, x = own_rows(since)
             asked(b"1", "[GALLERY] AT 100 %: 4000x3000 FROM ")
             if slow:
                 # The rows read before stay until there are more.
@@ -17826,7 +17831,25 @@ def gallery_reading_check(args):
                 time.sleep(.5)
                 assert (told := words(down + 2)).startswith(canon("1/3   large.png   4000×3000 PNG   100 %")) and canon("not to be read at this size") in told, told
             left_for(b" ", "small.png")  # the arrows move a picture larger than the screen
+            since = len(vm.log)
             left_for(b" ", "third.png")
+            # Round the end the large one is next. While it is read ahead the user goes back at once.
+            time.sleep(1)
+            if slow:
+                vm.collect()
+                assert "READ AHEAD: data/photos/large.png" not in vm.log[since:], "read too soon to be left"
+                left_for(b"\x7f", "small.png")
+                since = len(vm.log)
+                left_for(b" ", "third.png")
+            # Read while the third is looked at, it is there at once.
+            vm.logged("[GALLERY] READ AHEAD: data/photos/large.png", since, timeout=300)
+            since = len(vm.log)
+            left_for(b" ", "large.png")
+            soon = waits[-1]
+            time.sleep(.3)
+            own_rows(since)
+            assert "BEING READ" not in vm.log[since:], vm.log[since:]
+            left_for(b"\x7f", "third.png")
             since = len(vm.log)
             asked(b"g", "[GALLERY] THUMBNAILS: 3 MADE, 0 KEPT FROM BEFORE, 0 NOT TO BE READ", timeout=300)
             asked(b"q", "[GALLERY] DONE")
@@ -17836,7 +17859,101 @@ def gallery_reading_check(args):
         assert not slow or max(waits) < max(whole / 2, 2), ("another picture waited for the large one", waits, whole)
         fsck_volume(image, start, sectors)
     print(f"PASS: gallery reads in a worker (267-APP-0336): a picture of 12 megapixels in {whole:.1f} s, each of its rows its own; "
-          + (f"left as it was read, the next one there after {max(waits):.1f} s at most; its reader killed at its full size, the picture and gallery stay" if slow else "read at once here"), flush=True)
+          + (f"left as it was read, the next one there after {max(waits):.1f} s at most; its reader killed at its full size, the picture and gallery stay; read ahead it was there after {soon:.1f} s" if slow else "read at once here"), flush=True)
+
+
+def gallery_ahead_check(args):
+    """267-APP-0397: while a picture is looked at, gallery reads the next one the way the user goes: a file of 14 MB is there at
+    once when it is come to, its own pixels, turned as it was left. While its file is read, ahead or to be shown, keys are taken:
+    another picture is shown at once. Zoomed, the picture shown has the memory and nothing is read ahead."""
+    if not raw_tools():
+        print("SKIP: gallery's reading ahead needs mkfs.fat and mtools", flush=True)
+        return
+    across, down = 2360, 2000
+    # Columns of one colour each: shrunk they are the means of theirs.
+    line = b"".join(bytes((x * 255 // across, 200, 255 - x * 255 // across)) for x in range(across))
+    big = b"BM" + struct.pack("<IIIIiiHHIIiiII", 54 + len(line) * down, 0, 54, 40, across, down, 1, 24, 0, 0, 2835, 2835, 0, 0) + line * down
+    data = ROOT / "tests/data/images"
+    files = {"a.png": ((data / "rgb.png").read_bytes(), 12), "b.bmp": (big, 11), "c.bmp": ((data / "bmp565.bmp").read_bytes(), 10)}
+    with tempfile.TemporaryDirectory(prefix="smoke-ahead-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/keep.txt": b"kept"})
+        photos = Path(temp) / "data/photos"
+        photos.mkdir(parents=True)
+        for name, (content, hour) in files.items():
+            (photos / name).write_bytes(content)
+            seconds = calendar.timegm((2026, 12, 24, hour, 0, 0))
+            os.utime(photos / name, (seconds, seconds))
+        subprocess.run(["mcopy", "-s", "-m", "-i", f"{image}@@{start * 512}", str(photos), "::/data"], check=True, env={**MTOOLS_ENV, "TZ": "UTC"}, capture_output=True)
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False)
+        try:
+            screen, waits = Painted(vm), {}
+            asked, before, after = screen.asked, b"\x7f", b" "
+
+            def goes(keys, name, what):
+                # The time until a picture is shown.
+                began = time.monotonic()
+                text = asked(keys, f"[GALLERY] SHOWN data/photos/{name}: ", timeout=120)
+                waits[what] = time.monotonic() - began
+                return text
+
+            def own_columns(text, turned):
+                across_shown, down_shown, x, y = map(int, re.search(r"SHOWN data/photos/b\.bmp: 2 OF 3, (\d+)x(\d+) AT (\d+),(\d+)", text).groups())
+                time.sleep(.3)
+                rows = screen.rows(x, y, across_shown, down_shown)
+                long = down_shown if turned else across_shown
+                got = [(rows[at] if turned else rows[0][at * 3:])[:3] for at in range(long)]
+                for at, pixel in enumerate(got):
+                    source = ((at + .5) * across / long) * 255 / across
+                    # The file has blue first; turned clockwise its left is above.
+                    assert all(abs(a - b) <= 2 for a, b in zip(pixel, (255 - source, 200, source))), (turned, at, pixel, source)
+                assert all(row == (row[:3] * across_shown if turned else rows[0]) for row in rows), "a column is not of one colour"
+
+            asked(b"gallery\n", "[GALLERY] THUMBNAILS: 3 MADE, ", timeout=120)
+            goes(b"\r", "a.png", "first")
+            # Its file is read from the disk now, unless it is read already: another one is shown at once.
+            time.sleep(.6)
+            slow = "[GALLERY] READ AHEAD: data/photos/b.bmp" not in vm.log
+            goes(before, "c.bmp", "left while the next one is read")
+            goes(b"\x1b[H", "a.png", "back")
+            vm.send_bytes(after)
+            time.sleep(.6)
+            goes(after, "c.bmp", "left while it is read itself")
+            goes(b"\x1b[H", "a.png", "back")
+            goes(after, "b.bmp", "read when it is asked for")
+            # From the first picture on the way is forward: b.bmp is read while a.png is shown.
+            goes(b"\x1b[H", "a.png", "back")
+            since = len(vm.log)
+            vm.logged("[GALLERY] READ AHEAD: data/photos/b.bmp", since, timeout=120)
+            text = goes(after, "b.bmp", "read ahead")
+            own_columns(text, False)
+            asked(b"r", "")
+            # The other way: c.bmp, and back to it, turned as it was left.
+            goes(after, "c.bmp", "on")
+            goes(before, "b.bmp", "turned, read when it is asked for")
+            goes(before, "a.png", "back")
+            since = len(vm.log)
+            goes(before, "c.bmp", "round the end")
+            vm.logged("[GALLERY] READ AHEAD: data/photos/b.bmp", since, timeout=120)
+            text = goes(before, "b.bmp", "turned, read ahead")
+            own_columns(text, True)
+            # Zoomed, nothing is read ahead; fitted again it is.
+            asked(b"1", "[GALLERY] AT 100 %: ")
+            since = len(vm.log)
+            time.sleep(1.5)
+            vm.collect()
+            assert "READ AHEAD" not in vm.log[since:], vm.log[since:]
+            asked(b"0", "[GALLERY] READ AHEAD: data/photos/a.png", timeout=60)
+            asked(b"g", "[GALLERY] THUMBNAILS: ")
+            asked(b"q", "[GALLERY] DONE")
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-gallery-ahead.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        quick = [waits[what] for what in ("left while the next one is read", "left while it is read itself", "read ahead", "turned, read ahead")]
+        whole = waits["read when it is asked for"]
+        assert not slow or max(quick) < max(whole / 2, 1.5), (waits, "keys waited for a file, or what was read ahead was read again")
+    print(f"PASS: gallery reads the next picture ahead (267-APP-0397): one of 14 MB, {whole:.1f} s when it is read as it is asked for, there after {waits['read ahead']:.1f} s, "
+          f"turned by hand after {waits['turned, read ahead']:.1f} s; another one shown after {max(quick[:2]):.1f} s while its file is read", flush=True)
 
 
 def flat_jpeg(greys, across):
@@ -40880,6 +40997,7 @@ def main():
             read_fonts_check(args)
             gallery_check(args)
             gallery_reading_check(args)
+            gallery_ahead_check(args)
             gallery_film_check(args)
             gallery_moving_check(args)
             gallery_webp_check(args)
