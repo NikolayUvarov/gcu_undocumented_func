@@ -17,8 +17,8 @@ use mind::picture::Picture;
 /// A picture's thumbnail as it lies, or that of a video's first picture, and what is known of it; or why there is none.
 pub enum Thumb { Missing, Ready { size: (usize, usize), dots: Vec<u32>, of: Shown }, Bad(String) }
 
-/// How many were made and how many found kept; the one being made, and of which file.
-pub struct Thumbs { encoder: Encoder, pub made: usize, pub kept: usize, pub bad: usize, work: Option<(File, Work)> }
+/// How many were made and how many found kept; the one being made, of which file, and the quarters that is turned by.
+pub struct Thumbs { encoder: Encoder, pub made: usize, pub kept: usize, pub bad: usize, work: Option<(File, u8, Work)> }
 
 /// The quality they are kept at.
 const QUALITY: u8 = 85;
@@ -29,10 +29,10 @@ impl Thumbs {
     pub fn new() -> Self { Self { encoder: Encoder::new(QUALITY), made: 0, kept: 0, bad: 0, work: None } }
 
     /// That of a file, when it was kept or there can be none; else it is being made from now on.
-    pub fn get(&mut self, file: &File) -> Option<Thumb> {
+    pub fn get(&mut self, file: &File, by_hand: u8) -> Option<Thumb> {
         if let Some(thumb) = kept(file) { self.kept += 1; return Some(thumb); }
         let work = if names::is_video(&file.path) { Work::film(&file.path) } else { files::bytes(&file.path).and_then(|data| Work::picture(data, Ask::Picture { most: cache::SIZE, upright: true })) };
-        match work { Ok(work) => { self.work = Some((file.clone(), work)); None } Err(why) => Some(self.bad(file, why)) }
+        match work { Ok(work) => { self.work = Some((file.clone(), by_hand, work)); None } Err(why) => Some(self.bad(file, why)) }
     }
     pub fn busy(&self) -> bool { self.work.is_some() }
     /// The one being made is left: it is asked for again.
@@ -40,20 +40,20 @@ impl Thumbs {
 
     /// Waits for the one being made, so many milliseconds at most.
     pub fn wait(&mut self, ms: u32) -> Option<(File, Thumb)> {
-        let (file, work) = self.work.take()?;
-        let read = match work.wait(ms) { Ok(read) => read, Err(work) => { self.work = Some((file, work)); return None; } };
-        let thumb = match read.and_then(|read| self.made(&file, read)) { Ok(thumb) => { self.made += 1; thumb } Err(why) => self.bad(&file, why) };
+        let (file, by_hand, work) = self.work.take()?;
+        let read = match work.wait(ms) { Ok(read) => read, Err(work) => { self.work = Some((file, by_hand, work)); return None; } };
+        let thumb = match read.and_then(|read| self.made(&file, read, by_hand)) { Ok(thumb) => { self.made += 1; thumb } Err(why) => self.bad(&file, why) };
         Some((file, thumb))
     }
 
     fn bad(&mut self, file: &File, why: String) -> Thumb { self.bad += 1; mind::println!("[GALLERY] {}: {}", file.path, why.to_uppercase()); Thumb::Bad(why) }
 
-    fn made(&mut self, file: &File, read: Read) -> Result<Thumb, String> {
+    fn made(&mut self, file: &File, read: Read, by_hand: u8) -> Result<Thumb, String> {
         let (picture, turn, ms) = match read {
             Read::Film(file, movie, mut frames) => (frames.picture(&file, &movie, movie.picture(0), cache::SIZE)?, Turn::default(), (movie.length() / 1000).max(1) as u32),
             Read::Picture(picture, _) => { let turn = picture.exif.turn; (picture, turn, 0) }
         };
-        let held = (picture.width, picture.height);
+        let (turn, held) = (turn.on(by_hand), (picture.width, picture.height));
         let size = turn.size(held);
         let mut dots = vec![0; size.0 * size.1];
         paint(picture.dots(), held, turn, size, (0, 0), &mut dots, size.0, size);

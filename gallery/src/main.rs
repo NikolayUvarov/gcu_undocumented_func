@@ -27,6 +27,7 @@ mod reading;
 mod shelf;
 mod sound;
 mod thumbs;
+mod turns;
 mod view;
 mod wire;
 
@@ -37,6 +38,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use buttons::Buttons;
 use canvas::{foot, Canvas, BAR, BRIGHT, DIM, GROUND, LINE, TEXT, TEXT_LINE};
+use mind::fs::own;
 use mind::abi::{BootInfo, POINTER_LEFT, POINTER_RIGHT};
 use mind::input::{Input, Pointer};
 use mind::keys::{Code, Key};
@@ -45,6 +47,7 @@ use mind::tui::widgets::{input_dialog, Buttons as Foot, Edit, InputLine};
 use mind::tui::DARK;
 use film::{clock, Film};
 use marks::Marks;
+use turns::Turns;
 use thumbs::{Thumb, Thumbs};
 use view::View;
 
@@ -100,7 +103,7 @@ struct Gallery {
     thumbs: Vec<Thumb>, layout: Layout, chosen: usize, top: usize, making: Thumbs, told: bool,
     view: Option<View>, bars: bool,
     /// Those marked in the list shown, and the folder that pictures were put into last.
-    marks: Marks, folder: String,
+    marks: Marks, folder: String, /** The turns given by hand. */ turns: Turns,
     asked: Option<InputLine>, asks: Asks, /** The buttons under it. */ foot: Foot, /** The files that go for good when it is asked for once more. */ sure: Option<Vec<String>>,
     said: String, held: Option<Held>, /** The right button is down. */ right: bool, /** A video still being read is to play. */ plays: bool, /** When the next picture of the slide show comes; a video plays to its end first. */ slide: Option<u64>,
     /// What the line under a video showed last: whether it plays, the second, and the pixel its place is at.
@@ -127,7 +130,7 @@ fn main(boot: &'static BootInfo) {
     let writes = files::confine(base);
     let Some(canvas) = Canvas::open(boot, ((boot.width * 3 / 4).clamp(320, 1100), (boot.height * 3 / 4).clamp(240, 760)), "gallery") else { mind::println!("[GALLERY] NO SCREEN"); return };
     let mut gallery = Gallery { canvas, dirs, flat: named.is_some(), single: named.is_some(), pictures: Vec::new(), trash: Vec::new(), in_trash: false, order: Order::Date, thumbs: Vec::new(), layout: Layout::default(), chosen: 0, top: 0, making: Thumbs::new(), told: false,
-        view: None, bars: true, marks: Marks::default(), folder: String::new(), asked: None, asks: Asks::Name, foot: Foot::default(), sure: None, said: String::new(), held: None, right: false, plays: false, slide: None, at: Default::default() };
+        view: None, bars: true, marks: Marks::default(), folder: String::new(), turns: turns(), asked: None, asks: Asks::Name, foot: Foot::default(), sure: None, said: String::new(), held: None, right: false, plays: false, slide: None, at: Default::default() };
     if !writes { gallery.said = String::from("this place is only read"); }
     gallery.look();
     thumbs::cut();
@@ -139,6 +142,7 @@ fn main(boot: &'static BootInfo) {
         gallery.act(Act::Open);
     }
     gallery.run();
+    gallery.keep();
     mind::input::pointer(false);
     mind::println!("[GALLERY] DONE");
 }
@@ -290,7 +294,7 @@ impl Gallery {
         if self.thumbs.iter().filter(|thumb| matches!(thumb, Thumb::Ready { .. })).count() >= THUMBS {
             for far in 0..self.thumbs.len() { if far.abs_diff(index) > THUMBS / 3 && matches!(self.thumbs[far], Thumb::Ready { .. }) { self.thumbs[far] = Thumb::Missing; } }
         }
-        if let Some(thumb) = self.making.get(if self.in_trash { &self.trash[index] } else { &self.pictures[index] }) { self.made(index, thumb); }
+        if let Some(thumb) = self.making.get(if self.in_trash { &self.trash[index] } else { &self.pictures[index] }, self.turns.of(&self.files()[index])) { self.made(index, thumb); }
     }
 
     fn made(&mut self, index: usize, thumb: Thumb) {
@@ -322,7 +326,8 @@ impl Gallery {
         self.view = None;
         self.making.stop();
         (self.sure, self.plays) = (None, false);
-        self.view = Some(View::open(&file, self.area()));
+        self.keep();
+        self.view = Some(View::open(&file, self.area(), self.turns.of(&file)));
         self.canvas.title(&format!("gallery {}", names::part(&file.path).1));
         self.draw();
         self.shown();
@@ -345,7 +350,7 @@ impl Gallery {
         self.open();
     }
 
-    fn shut(&mut self) { self.view = None; self.single = false; self.slide = None; self.bars = true; self.canvas.title("gallery"); self.lay(); }
+    fn shut(&mut self) { self.view = None; self.single = false; self.slide = None; self.bars = true; self.canvas.title("gallery"); self.lay(); self.keep(); }
 
     fn key(&mut self, key: Key) -> Option<Act> {
         if let Some(line) = &mut self.asked {
@@ -409,7 +414,12 @@ impl Gallery {
             Act::Next => self.next(1),
             Act::All => self.shut(),
             Act::Larger | Act::Smaller | Act::Fit | Act::Full => self.zoom(act, None),
-            Act::Turn => if let Some(view) = &mut self.view { view.turned(); },
+            Act::Turn => if let (Some(view), Some(file)) = (&mut self.view, if self.in_trash { &self.trash } else { &self.pictures }.get(self.chosen)) {
+                view.turned();
+                self.turns.turn(file);
+                thumbs::forget(&file.path);
+                self.thumbs[self.chosen] = Thumb::Missing;
+            },
             Act::Bars => self.bars = !self.bars,
             Act::Slides => if !self.files().is_empty() { self.bars = false; self.open(); self.slide(); },
             Act::Play => match &mut self.view { Some(View { film: Some(film), .. }) => if film.plays() { film.pause(); } else { film.play(); }, Some(view) => view.play(), None => {} },
@@ -500,6 +510,12 @@ impl Gallery {
         self.top = self.layout.clamp(self.top, self.page());
     }
 
+    // The turns given by hand are written, if there are others.
+    fn keep(&mut self) {
+        let Some(data) = self.turns.write() else { return };
+        if let Err(error) = if own::given() { own::write(turns::NAME, &data) } else { Err(mind::fs::Error::Denied) } { mind::println!("[GALLERY] THE TURNS ARE NOT KEPT: {:?}", error); }
+    }
+
     // Each of the pictures goes where `goes` puts it, which gives its path there, or none when it is gone; `log` and `done` say so. Esc
     // ends it between two. One that stays keeps its mark.
     fn each(&mut self, paths: Vec<String>, log: &str, done: &str, goes: &dyn Fn(&str) -> Result<Option<String>, String>) {
@@ -516,7 +532,7 @@ impl Gallery {
                 if core::iter::from_fn(mind::input::read_input).any(|input| matches!(input, Input::Key(event) if Key::from_event(event.to_word()).is_some_and(|key| key.code() == Code::Esc))) { why = Some(String::from("stopped")); break; }
             }
             match goes(path) {
-                Ok(to) => { mind::println!("[GALLERY] {}: {}", log, to.as_deref().unwrap_or(path)); if to.as_ref() != Some(path) { thumbs::forget(path); } went.insert(path.clone(), to); }
+                Ok(to) => { mind::println!("[GALLERY] {}: {}", log, to.as_deref().unwrap_or(path)); if to.as_ref() != Some(path) { thumbs::forget(path); } self.turns.moved(path, to.as_deref()); went.insert(path.clone(), to); }
                 Err(error) => { mind::println!("[GALLERY] {}: {}", path, error); why.get_or_insert(error); }
             }
         }
@@ -540,6 +556,7 @@ impl Gallery {
         for path in went.keys() { if self.marks.has(path) { self.marks.turn(path); } }
         self.arrange(had);
         self.choose(chosen);
+        self.keep();
         self.said = match why { None => format!("{}: {}", done, went.len()), Some(why) => format!("{}: {} of {}; {}", done, went.len(), total, why) };
         mind::println!("[GALLERY] {} OF {} DONE", went.len(), total);
     }
@@ -569,6 +586,7 @@ impl Gallery {
     // The picture at `path`, the chosen one, is at `to` now, in the other list, or gone; the next one takes its place.
     fn moved(&mut self, path: &str, to: Option<&str>) {
         thumbs::forget(path);
+        self.turns.moved(path, to);
         let (from, other) = if self.in_trash { (&mut self.trash, &mut self.pictures) } else { (&mut self.pictures, &mut self.trash) };
         from.retain(|file| file.path != path);
         if let Some(file) = to.and_then(|to| files::one(to).ok()) { other.push(file); let order = self.order; other.sort_by(|a, b| order.compare(a, b)); }
@@ -596,7 +614,9 @@ impl Gallery {
                 if let Some(thumb) = had.remove(&self.pictures[self.chosen]) { had.insert(file.clone(), thumb); }
                 self.pictures[self.chosen] = file;
                 self.arrange(had);
+                self.turns.moved(&path, Some(&to));
                 self.choose(Some(to));
+                self.keep();
                 let said = core::mem::take(&mut self.said);
                 self.kept(said);
             }
@@ -794,6 +814,9 @@ fn count(files: &[File]) -> String {
     let one = |n: usize, word: &str| format!("{} {}{}", n, word, if n == 1 { "" } else { "s" });
     match (files.len() - videos, videos) { (pictures, 0) => one(pictures, "picture"), (0, videos) => one(videos, "video"), (pictures, videos) => format!("{} and {}", one(pictures, "picture"), one(videos, "video")) }
 }
+
+// The turns kept from before.
+fn turns() -> Turns { Some(turns::NAME).filter(|_| own::given()).and_then(|name| files::kept(name, turns::LARGEST)).map_or(Turns::default(), |data| Turns::read(&data)) }
 
 fn wants_text(on: bool) { if let Some(surface) = mind::windowed::surface() { surface.set_wants_text(on); } }
 

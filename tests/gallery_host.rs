@@ -49,6 +49,8 @@ mod moves;
 mod names;
 #[path = "../rec/src/shelf.rs"]
 mod shelf;
+#[path = "../gallery/src/turns.rs"]
+mod turns;
 #[path = "../gallery/src/wire.rs"]
 mod wire;
 
@@ -428,6 +430,42 @@ fn several_are_marked_and_go_into_folders() {
     assert_eq!((marks::folder("data/photos", " Лето 2026. "), marks::folder("ram:", "x"), marks::folder("data", "  ")), (Ok("data/photos/Лето 2026".into()), Ok("ram:x".into()), Ok("data".into())));
     for typed in ["a/b", "..", ".x", "a:b", "Trash", &"x".repeat(61)] { assert!(marks::folder("data", typed).is_err(), "{typed}"); }
     assert_eq!(marks::folders(&dirs, &files).into_iter().collect::<Vec<_>>(), ["x"]);
+}
+
+#[test]
+fn turns_given_by_hand_are_kept() {
+    use turns::Turns;
+    let (a, b, c) = (listed("data/photos/a b.jpg", 7), listed("data/photos/Вид.png", 8), listed("c.avi", 9));
+    let mut turns = Turns::default();
+    assert_eq!(turns.write(), None);
+    for file in [&a, &b, &b, &c, &c, &c, &c] { turns.turn(file); }
+    assert_eq!([&a, &b, &c].map(|file| turns.of(file)), [1, 2, 0]);
+    let kept = turns.write().unwrap();
+    assert_eq!((String::from_utf8_lossy(&kept), turns.write()), ("MIND GALLERY TURNS 1\n1 1 7 data/photos/a b.jpg\n2 1 8 data/photos/Вид.png\n".into(), None));
+    // Read again it is the same; a file written anew is as it says itself.
+    let mut turns = Turns::read(&kept);
+    assert_eq!((turns.of(&a), turns.of(&b), turns.of(&File { modified: 9, ..a.clone() }), turns.of(&File { size: 2, ..a.clone() }), turns.write()), (1, 2, 0, 0, None));
+    // The turn goes where the file goes, over one that was there, and away with it.
+    turns.moved(&a.path, Some(&b.path));
+    assert_eq!((turns.of(&a), turns.of(&b), turns.of(&File { path: b.path.clone(), ..a.clone() })), (0, 0, 1));
+    turns.moved("data/none.png", None);
+    turns.moved(&b.path, None);
+    assert_eq!(turns.write().unwrap(), b"MIND GALLERY TURNS 1\n");
+    // Lines that say nothing are passed over, and another kind of file is none.
+    let damaged = "MIND GALLERY TURNS 1\n4 1 7 a\n0 1 7 a\nx\n1 1 7\n1 1 7 \n\n3 1 7 a\n1 -1 7 b\n2 1 99999999999 b";
+    assert_eq!((Turns::read(damaged.as_bytes()).of(&listed("a", 7)), Turns::read(damaged.as_bytes()).of(&listed("b", 7))), (3, 0));
+    for data in [&b"1 1 7 a\n"[..], b"MIND GALLERY TURNS 11 7 a", b"\xFF", b""] { assert_eq!(Turns::read(data).of(&listed("a", 7)), 0); }
+    // Past the most, or too many bytes, the first ones go.
+    for (count, name) in [(turns::MOST + 5, "x".to_string()), (3000, "x".repeat(250))] {
+        let files: Vec<File> = (0..count).map(|n| listed(&format!("{name}{n}"), 7)).collect();
+        let mut turns = Turns::default();
+        for file in &files { turns.turn(file); }
+        let data = turns.write().unwrap();
+        let again = Turns::read(&data);
+        let there = files.iter().filter(|file| again.of(file) == 1).count();
+        assert!(data.len() <= turns::LARGEST && files[count - there..].iter().all(|file| again.of(file) == 1), "{count}");
+        assert!(there == turns::MOST || data.len() + 300 > turns::LARGEST, "{there}");
+    }
 }
 
 // What a worker answers about `data`, in memory that begins where a dot may.
