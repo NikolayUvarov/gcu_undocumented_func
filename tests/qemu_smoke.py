@@ -4951,6 +4951,78 @@ def memory_beyond_the_arena(vm):
     print("PASS: 128 MiB of heap beyond the arena within the requested quota (one block more refused); a 64 MiB sealed object mapped by two tasks; frames returned", flush=True)
 
 
+def syscalls_suite(vm):
+    """500-ASR-0002: system calls of random numbers and arguments from ring 3 (tests/syscall_fuzz_app.rs): by one thread
+    without a capability to a service, by four that share memory and capabilities, by as many programs at once as there are
+    CPUs, and by one that keeps the capabilities the shell gives. Each run ends by itself with its own memory as it was, the
+    clock beside it goes on, and the kernel's memory is back where it was. MIND_FUZZ_SEED and MIND_FUZZ_ITERATIONS change
+    the first seed and the calls of a thread, a quarter of them where several programs run."""
+    seed, rounds = int(os.environ.get("MIND_FUZZ_SEED", "5002")), int(os.environ.get("MIND_FUZZ_ITERATIONS", "20000"))
+    # A quarter of the calls for each of several programs bounds the run's time.
+    wait, several = 60 + rounds // 100, max(rounds // 4, 1)
+    heap = heap_used(vm)
+    require(vm.command("run clock &"), "PID=1")
+    clock_heap, frames = heap_used(vm), frames_free(vm)
+
+    def load():
+        vm.send("run app2\n")
+        return int(re.search(r"\[PID (\d+)\] FUZZ READY", vm.expect("FUZZ READY"))[1])
+
+    def start(mode, seed):
+        pid = load()
+        vm.send(f"{mode} {seed} {rounds}\n")
+        return pid
+
+    def ended(pid, seed):
+        output = vm.expect(f"PID={pid} EXITED. SHELL RESUMED.", timeout=wait)
+        done = re.search(fr"FUZZ DONE: SEED {seed}, (\d+) CALLS, (\d+) ANSWERED", output)
+        assert done and "FUZZ FAILED" not in output, output[-3000:]
+        time.sleep(.1); vm.collect(); vm.output = ""
+        return int(done[1]), int(done[2])
+
+    def as_before(what):
+        rows = task_rows_reaped(vm)
+        assert set(rows) == {1}, f"{what}: {rows}"
+        assert (heap_used(vm), frames_free(vm)) == (clock_heap, frames), f"{what}: arena {heap_used(vm)} (was {clock_heap}), frames {frames_free(vm)} (was {frames})"
+
+    for mode, threads in (("k", 1), ("t", 4), ("s", 1)):
+        began = time.monotonic()
+        calls, answered = ended(start(mode, seed), seed)
+        assert calls == threads * rounds and answered > calls // 50, (mode, calls, answered)
+        print(f"  {mode}: {calls} calls, {answered} answered, {time.monotonic() - began:.0f} s", flush=True)
+        as_before(f"mode {mode}")
+    ran = int(task_rows(vm)[1][4])
+    # All are loaded before the first begins: a load through the disk driver takes long beside them.
+    pids, began = [], time.monotonic()
+    for _ in range(vm.cpus):
+        pids.append(load())
+        vm.background(pids[-1])
+    for i, pid in enumerate(pids):
+        vm.send(f"fg {pid}\n")
+        vm.expect(f"FOREGROUND PID={pid}", timeout=wait)
+        vm.send(f"w {seed + 1 + i} {several}\n")
+        vm.expect("FUZZ BEGINS", timeout=wait)
+        vm.background(pid)
+    for i, pid in enumerate(pids):
+        # What a program prints behind the console is in its log alone.
+        until, came = time.monotonic() + wait, ""
+        while "FUZZ WAITS" not in came:
+            assert time.monotonic() < until and "FUZZ FAILED" not in came, f"PID {pid}: {came[-2000:]}"
+            time.sleep(.5)
+            came += vm.command(f"logs {pid}")
+        vm.send(f"fg {pid}\n")
+        vm.expect(f"FOREGROUND PID={pid}", timeout=wait)
+        vm.send("\n")
+        calls, answered = ended(pid, seed + 1 + i)
+        assert calls == 4 * several and answered > calls // 50, (pid, calls, answered)
+    print(f"  {vm.cpus} programs at once: {4 * several * vm.cpus} calls, {time.monotonic() - began:.0f} s", flush=True)
+    as_before("several at once")
+    assert int(task_rows(vm)[1][4]) > ran, "the clock stood still"
+    require(vm.command("kill 1"), "KILLED")
+    assert heap_used(vm) == heap, "the arena's use after the clock"
+    print(f"PASS: 500-ASR-0002: {(1 + 4 + 1) * rounds + 4 * several * vm.cpus} system calls of random numbers and arguments from ring 3, from seed {seed}: the kernel and the programs beside it went on, and memory is back", flush=True)
+
+
 def heap_suite(vm):
     baseline = heap_used(vm)
     require(vm.command("run clock &"), "PID=1")
@@ -41028,6 +41100,7 @@ def main():
     parser.add_argument("--firmware", default="OVMF.fd")
     parser.add_argument("--busy-elf", help="test-only ELF built from tests/busy_app.rs")
     parser.add_argument("--isolation-elf", help="test-only ELF built from tests/isolation_app.rs")
+    parser.add_argument("--syscalls-elf", help="test-only ELF built from tests/syscall_fuzz_app.rs")
     parser.add_argument("--heap-elf", help="test-only ELF built from tests/heap_app.rs")
     parser.add_argument("--block-elf", help="test-only ELF built from tests/block_app.rs (stands in for vfs_server)")
     parser.add_argument("--updater-elf", help="test-only ELF built from tests/updater_stub (stands in for the updater, 351-KRN-0022)")
@@ -41055,7 +41128,7 @@ def main():
     parser.add_argument("--previous-tree", help="a built tree of the release before, for the previous suite (scripts/previous_release.sh, 801-UPD-0038)")
     parser.add_argument("--bar-kernel", help="test-only kernel built with --features bar-move-test (boot suite, 211-KRN-0021)")
     parser.add_argument("--kernel", help="run the suites with this kernel, in a copy of the image directory (e.g. --features x2apic-test)")
-    parser.add_argument("--suites", help="comma-separated subset: boot,display,net,download,tls,sshd (112-NET-0072, also in tls),effector,effector-update (751-EFF-0023, its own group),hub (100003-APP-0151, in the network group),rollback (801-UPD-0041, its own group),netbench,devicetree (aarch64),efivar,windows,wm,tablet,usb,normal,memory,dzen,services,store,storefaults,ahci,audio,tts,listen,keys,shell,tools,vfs,edit,disk,busy,smp,isolation,heap,block,updater,updatestore (351-UPD-0033; also in updater),hda,ehci,stack,workers,bigmem,fill,power (000-KRN-0216, x86),mrnpilot,ask,reef (000-APP-0171: wm's aquarium for --reef-minutes, at 1920x1080 on x86),latency (205-APP-0193: wm's input to present at --latency-mode, x86),phone (100005-APP-0204: wm at 720x1650 and 1648x720, x86; also in tablet)")
+    parser.add_argument("--suites", help="comma-separated subset: boot,display,net,download,tls,sshd (112-NET-0072, also in tls),effector,effector-update (751-EFF-0023, its own group),hub (100003-APP-0151, in the network group),rollback (801-UPD-0041, its own group),netbench,devicetree (aarch64),efivar,windows,wm,tablet,usb,normal,memory,dzen,services,store,storefaults,ahci,audio,tts,listen,keys,shell,tools,vfs,edit,disk,busy,smp,isolation,heap,syscalls (500-ASR-0002),block,updater,updatestore (351-UPD-0033; also in updater),hda,ehci,stack,workers,bigmem,fill,power (000-KRN-0216, x86),mrnpilot,ask,reef (000-APP-0171: wm's aquarium for --reef-minutes, at 1920x1080 on x86),latency (205-APP-0193: wm's input to present at --latency-mode, x86),phone (100005-APP-0204: wm at 720x1650 and 1648x720, x86; also in tablet)")
     parser.add_argument("--bench-mib", type=int, default=4, help="MiB moved each way by the netbench suite")
     parser.add_argument("--bench-runs", type=int, default=1, help="netbench runs per offload setting")
     parser.add_argument("--reef-minutes", type=float, default=30, help="how long the reef suite runs wm's aquarium (000-APP-0171)")
@@ -41076,6 +41149,8 @@ def main():
         args.qemu, args.cpus = args.qemu or "qemu-system-aarch64", args.cpus or 4
         fixture = ROOT / IMAGE / "fixture-busy_app.elf"
         args.busy_elf = args.busy_elf or (str(fixture) if fixture.exists() else None)
+        fixture = ROOT / IMAGE / "fixture-syscall_fuzz_app.elf"
+        args.syscalls_elf = args.syscalls_elf or (str(fixture) if fixture.exists() else None)
         fixture = ROOT / IMAGE / "fixture-updater.elf"
         args.updater_elf = args.updater_elf or (str(fixture) if fixture.exists() else None)
     args.qemu, args.cpus = args.qemu or "qemu-system-x86_64", args.cpus or 4
@@ -41433,6 +41508,8 @@ def main():
                 shutil.copyfile(args.isolation_elf, disk / "app2.elf")
             elif suite == "heap":
                 shutil.copyfile(args.heap_elf, disk / "app2.elf")
+            elif suite == "syscalls":
+                shutil.copyfile(args.syscalls_elf, disk / "app2.elf")
             elif suite == "linux":
                 linux_programs(disk)
             elif suite == "memory":
@@ -41672,7 +41749,7 @@ def main():
                     serial_load_suite(vm)
                 else:
                     {"normal": normal_suite, "busy": busy_suite, "memory": memory_suite,
-                     "smp": smp_suite, "isolation": isolation_suite, "heap": heap_suite, "ladybird_kernel": ladybird_kernel_suite,
+                     "smp": smp_suite, "isolation": isolation_suite, "heap": heap_suite, "syscalls": syscalls_suite, "ladybird_kernel": ladybird_kernel_suite,
                      "dzen": dzen_suite, "services": services_suite, "store": store_suite, "storefaults": store_faults_suite, "ahci": ahci_suite, "keys": keys_suite, "shell": shell_suite, "tools": tools_suite, "bench": bench_suite, "windows": windows_suite, "wm": wm_suite, "usb": usb_suite, "stack": stack_check, "linux": linux_suite, "workers": workers_check, "nnd": nnd_suite, "bigmem": big_memory_check}[suite](vm)
             finally:
                 vm.close()
