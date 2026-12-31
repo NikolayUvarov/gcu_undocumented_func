@@ -10,6 +10,8 @@ The MacBook Pro's radio has deaf spells: for minutes most of the access point's 
 
 **Bluetooth beside it is not the cause.** The radio shares its front end with the Bluetooth controller, so the controller was taken in turns of 62 s on 2026-12-31, 02:50 to 03:02 UTC, with every period logged: brought up by `bt_hci` and left idle, 92% to 95% of the beacons were heard; reset and left alone, 92% to 97%. The deaf minutes, about 02:24 to 02:45 UTC, ended before that. An inquiry or a connection beside the radio was not tried.
 
+**2026-12-31, five spells in 4.4 hours, with the counters.** In four of them the receiver begins as many frames, hears as many beacons of other networks and gets as many acknowledgements as between them. Three begin within a minute of the time when a neighbour's beacon, drifting, meets the access point's; the fourth lies where another neighbour's does. So beacons collide in the air, and the radio is not deaf. The fifth is of another kind and stays unexplained. No cure is needed: no data frame was lost in any.
+
 ## Plan
 
 - The microcode keeps counters in shared memory: frames begun, false starts, bad headers, beacons, waits for an answer, overflows. `bcm_wifi/src/microcode.rs` names those used and where they lie, and sums them over a period. They are 16 bits wide and are taken once a second, so that none wraps unseen.
@@ -20,7 +22,7 @@ The MacBook Pro's radio has deaf spells: for minutes most of the access point's 
 
 - [x] Host test (`tests/bcm_microcode_host.rs`): each counter from its place in a reading of the board, a counter that wraps, what was counted before the period left out.
 - [x] The MacBook Pro: the counters agree with the driver's own over the same 10 s: beacons 89 and 89, bad FCS 156 and 156, acknowledgements 30 and 30 ([hwdocs](../hwdocs/bcm4331.md)).
-- [ ] The MacBook Pro: a deaf spell with the counters in the log, and what they say of it.
+- [x] The MacBook Pro: a deaf spell with the counters in the log, and what they say of it: the receiver hears as before, only the access point's beacons are missing ([hwdocs](../hwdocs/bcm4331.md), "Spells of missed beacons are not deafness").
 - [ ] The x86 build and boot, and all host tests.
 
 ## Related
