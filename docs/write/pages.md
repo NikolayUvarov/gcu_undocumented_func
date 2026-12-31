@@ -15,6 +15,12 @@ How the program is used is in [docs/tools](../tools/README.md), section 4.23. Ho
   them to where the cells are left clear. Nothing is drawn while nothing changed.
 - **The sheets are as large as the document says** (258-APP-0354): the size, the orientation and the four margins are its own. In the
   menu View, "The paper and its margins" changes them.
+- **Parts of a document have sheets of their own** (000-APP-0384), such as one that lies on its side for a wide table. The last field of that dialog says what the paper is for: the
+  whole document, the part the cursor is in, all from here on, or what is selected. A part begins a page.
+  - The line above the page and the line below it name the part and its paper, and the text view shows ` new page: A4 on its side, …` where one begins.
+  - The part holds until the next one. If its first paragraph is taken out, the one after it begins the part; if its beginning is deleted from behind with Backspace, or with words of the part before, its text goes on in that part, on that paper.
+  - A copy of a whole part brings its paper along, and what stands after the place it is put in keeps its own. Only text, lists, quotes and tables begin one, no cell, note or box.
+  - Heads and feet are the same on all parts, as wide as the sheet they are on.
 - **How each kind of paragraphs looks** (258-APP-0355) is the document's own too: letters, size, colour, lines and the room around
   them, for the body, the title, six headings, quotes and code. In the menu Paragraph, "How each kind looks" changes one of
   them, and all pages are set anew ([format.md](format.md), section 2). Of a `.docx` or `.odt` file it is what the styles of its text and
@@ -127,7 +133,7 @@ A long document has thousands of pages, and a key may change where each of them 
   - Beside it the lines have two parts, or three beside two pictures, and the words go on from the left part into the right one. A part narrower than 72 points stays empty.
   - It is measured from the text's own edge, in a list or a quote too, but in a cell from the cell's. There, and in a note, one that takes room stays inside.
   - One that takes room is not above what is on the page already: it stands below that, or in the margin if it is the first there. One over the words or behind them stands where it says, on the margins and over other paragraphs too. It goes with its paragraph when that comes to another page.
-  - In a head it is the same. In a foot, one that says how far below the sheet's edge it is stands there and takes no room; so does one in either that is higher than they may be. It is behind the words then.
+  - In a head it is the same. In a foot, one that says how far below the sheet's edge it is stands there and takes no room; so does one in either that is higher than they may be. So does one that would end lower than a head or a foot may go. It is behind the words then.
 - **A text box** (000-APP-0383) stands where a picture at a place of its own would, and the words go around it in the same way. "Text box" in the menu "Insert" asks where it stands, how wide and high it is, and for its lines, its ground and the room in it; the same item in a box or at its mark changes it.
   - **To type in it** press in it. The line below says `in box box-1`. The cursor leaves it by a press elsewhere, or by F11, which leads to its mark, and from the mark into it.
   - **The mouse carries it by its edge** as it does a picture, and its corners make it wider or narrower. One more press on the edge asks for all of it.
@@ -154,7 +160,7 @@ A long document has thousands of pages, and a key may change where each of them 
   - It goes to whole millimetres, or to whole per cents where a table has parts of the width; with Shift to tenths.
   - The document changes once, when it is let go. That is one step to undo. A key gives it up.
   - A press that moves nothing asks for the numbers in the dialog there is for them. Beside a line of a table on a page it puts the cursor there.
-- **What is changed:** the margins of the document's paper; the indents of all paragraphs selected, as the dialog does it. A line between two columns gives to one what the other loses,
+- **What is changed:** the margins of the paper of the part the cursor is in; the indents of all paragraphs selected, as the dialog does it. A line between two columns gives to one what the other loses,
   so the table stays as wide. The outer ones make it wider or narrower; the left one also moves where it begins, one of a table in the middle moves both sides, and a table at the right has none at the right.
   A table that said no widths says those it was seen with from then on.
 - **The limits:** 25.4 mm of text between the margins, 10 mm between the indents, 4 mm or 2 % for a column, and no table farther out than 5 mm from the paper's edge. A first line begins no farther in than half of what the others are wide.
@@ -164,7 +170,7 @@ A long document has thousands of pages, and a key may change where each of them 
 
 - **A ruler at the side:** the margins above and below, and how high a row is, are numbers in a dialog or come from the words.
 - **An endless sheet** without pages. The text view is one.
-- **Sheets of two sizes** in one document.
+- **Parts with heads and feet of their own,** in columns, or with page numbers that begin anew: a `.docx` or `.odt` file keeps what it has of them, and is shown with one kind of heads and in one column.
 - **Text boxes in the line of words,** in groups or turned, and those in heads and feet: a `.docx` or `.odt` file keeps them, and the pages do not show their words. Pictures that a file turns or cuts are whole and upright here, and as high as their dots make them.
 - **Lists of figures,** and lists of contents that have something else than the headings of the text ([docx.md](docx.md), section 2), stay in a `.docx` or `.odt` file as they are, and are not on the pages.
 
@@ -175,7 +181,7 @@ A long document has thousands of pages, and a key may change where each of them 
   - moves go over all lines, down and up;
   - the line under an unknown word is as wide as the word;
   - pages made after changes are those of a document set anew;
-  - what is drawn after any step is what is drawn at once, dot by dot;
+  - what is drawn after any step is what is drawn at once, dot by dot, with sheets of several sizes as well;
   - what is moved on the ruler or on a page is afterwards where it was shown, and undone the document is as before (`tests/write_ruler.rs`);
   - no word, picture or line of a table lies over a picture that takes room, in any document (`nothing_lies_over_a_picture_at_an_edge`), nor do the words of heads, feet and notes;
   - pictures at places of their own stand there, with the words at the sides they say (`pictures_stand_where_they_are_told`), and under or over the words (`a_picture_is_behind_the_words_or_over_them`; for a PDF `pictures_are_behind_the_words_or_over_them`);

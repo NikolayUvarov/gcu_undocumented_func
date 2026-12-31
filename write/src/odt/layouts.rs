@@ -1,6 +1,6 @@
 //! The paper of an `.odt` file (258-APP-0354, 0364): the layouts of its pages, with the room that heads and feet have on them,
 //! read and changed.
-use super::ends::{edited, kinds, turns, Kind};
+use super::ends::{along, asked, edited, kinds, turns, Kind, Turns};
 use super::styles::inches;
 use crate::office::xml::{attributes, first, past, put, text, Attributes};
 use crate::paper::{millimetres, Paper};
@@ -190,24 +190,129 @@ fn paper(named: &str, layout: &Layout, takes: &[Option<Takes>; 2]) -> Option<Pap
     Some(Paper { ends: [end(0, top), end(1, bottom)], ..own })
 }
 
+/// The kinds of pages of a file with all that says how they are laid out.
+struct Pages<'a> { named: &'a str, layouts: BTreeMap<String, Layout>, kinds: Vec<Kind>, sizes: Sizes }
+impl<'a> Pages<'a> {
+    fn of(named: &'a str) -> Self { Self { named, layouts: layouts(named), kinds: kinds(named), sizes: Sizes::of(named) } }
+    fn paper(&self, nth: usize) -> Option<Paper> { let layout = self.layouts.get(&self.kinds[nth].layout)?; paper(self.named, layout, &takes(layout, &self.kinds[nth], self.named, &self.sizes)) }
+    // That of most pages of a text on these kinds, and how far a head and a foot are from it at the least.
+    fn most(&self, turns: &Turns) -> Option<(Paper, [u16; 2])> {
+        let main = &self.kinds[turns.main];
+        let layout = self.layouts.get(&main.layout)?;
+        let mut all = self.paper(turns.main)?;
+        let apart = [0, 1].map(|foot| layout.rooms[foot].as_ref().filter(|room| main.seen(foot).is_some() && !room.fixed && !room.grows).map_or(0, |room| room.between.min(1000) as u16));
+        // One that these pages do not have stands as far from the edge as on the others.
+        for foot in [0, 1] {
+            if main.seen(foot).is_some() { continue; }
+            let other = Some(turns.first).into_iter().chain(turns.even).find(|&nth| self.kinds[nth].seen(foot).is_some());
+            if let Some(own) = other.and_then(|nth| self.paper(nth)) { all.ends[foot] = own.ends[foot].min(all.high / 2); }
+        }
+        Some((all, apart))
+    }
+    // The paper of a part of the text that begins with a kind; `first`: that of the text, whose heads are as far from the edge as those
+    // that are not there; `heads`: which there are in the text.
+    fn part(&self, name: &str, first: &Paper, heads: [bool; 2]) -> Option<Paper> {
+        let turns = turns(&self.kinds, Some(name))?;
+        let own = self.most(&turns)?.0;
+        Some(Paper { ends: [0, 1].map(|foot| if heads[foot] && self.kinds[turns.main].seen(foot).is_some() { own.ends[foot] } else { first.ends[foot].min(own.high / 2) }), ..own })
+    }
+}
+
 /// The paper of most pages of a document, and how far a head and a foot are from the text at the least where they are higher than
 /// their room.
-pub fn most(content: &str, named: &str) -> Option<(Paper, [u16; 2])> {
-    let (layouts, kinds, sizes) = (layouts(named), kinds(named), Sizes::of(named));
-    let turns = turns(&kinds, begins(content, named).as_deref())?;
-    let main = &kinds[turns.main];
-    let layout = layouts.get(&main.layout)?;
-    let takes = takes(layout, main, named, &sizes);
-    let apart = [0, 1].map(|foot| layout.rooms[foot].as_ref().filter(|room| takes[foot].is_some() && !room.fixed && !room.grows).map_or(0, |room| room.between.min(1000) as u16));
-    let mut all = paper(named, layout, &takes)?;
-    // One that these pages do not have stands as far from the edge as on the others.
-    for foot in [0, 1] {
-        if main.seen(foot).is_some() { continue; }
-        let other = Some(turns.first).into_iter().chain(turns.even).map(|nth| &kinds[nth]).find(|kind| kind.seen(foot).is_some());
-        let Some(end) = other.and_then(|kind| { let layout = layouts.get(&kind.layout)?; Some(paper(named, layout, &self::takes(layout, kind, named, &sizes))?.ends[foot]) }) else { continue };
-        all.ends[foot] = end.min(all.high / 2);
+pub fn most(content: &str, named: &str) -> Option<(Paper, [u16; 2])> { let all = Pages::of(named); all.most(&turns(&all.kinds, begins(content, named).as_deref())?) }
+
+/// The first paper of a text, and the papers of its parts by the names of the kinds of pages that they begin with, if some are on
+/// another one (000-APP-0384).
+pub fn papers(content: &str, named: &str) -> Option<(Paper, BTreeMap<String, Paper>)> {
+    if !content.contains("style:master-page-name=\"") { return None; }
+    let all = Pages::of(named);
+    let first = all.most(&turns(&all.kinds, begins(content, named).as_deref())?)?.0;
+    let own: BTreeMap<String, Paper> = all.kinds.iter().filter(|kind| asked(&kind.name, content, "")).filter_map(|kind| Some((kind.name.clone(), all.part(&kind.name, &first, [true; 2])?))).collect();
+    own.values().any(|paper| *paper != first).then_some((first, own))
+}
+
+/// The kinds of pages for the parts of a document that is written.
+#[derive(Default)]
+pub struct Masters { /** The papers of the parts that begin with those of the file. */ papers: BTreeMap<String, Paper>, /** Which one a part on a paper begins with. */ names: Vec<(Paper, String)>, /** Those that the file does not have. */ made: Vec<(String, Paper)>, /** A text that asks for none begins on another paper than this one. */ other: bool }
+
+// What the names of those that are made begin with, and those of their layouts.
+const MADE: [&str; 2] = ["Wmp", "Wpl"];
+fn ours(name: &str, begins: &str) -> bool { name.strip_prefix(begins).is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit())) }
+
+impl Masters {
+    /// `old`, `was`: styles.xml as it was, and the paper then; `parts`: the papers of the parts, and where each begins; `heads`: whether
+    /// the text has a head and a foot.
+    pub fn new(content: &str, (old, named): (&str, &str), was: &Paper, parts: &[(usize, Paper)], heads: [bool; 2]) -> Masters {
+        let mut out = Masters::default();
+        if parts.len() < 2 && !content.contains("style:master-page-name=\"") { return out; }
+        let first = parts[0].1;
+        let named = laid(old, named.into(), was, &first).0;
+        let all = Pages::of(&named);
+        let Some(turns) = turns(&all.kinds, begins(content, &named).as_deref()) else { return out };
+        out.papers = all.kinds.iter().filter_map(|kind| Some((kind.name.clone(), all.part(&kind.name, &first, heads)?))).collect();
+        out.other = self::turns(&all.kinds, None).and_then(|usual| out.papers.get(&all.kinds[usual.main].name)).is_some_and(|usual| *usual != out.papers.get(&all.kinds[turns.main].name).copied().unwrap_or(first));
+        out.names.push((first, all.kinds[turns.main].name.clone()));
+        let along = along(&all.kinds, &turns, content, &named);
+        for (_, paper) in &parts[1..] {
+            if out.names.iter().any(|(other, _)| other == paper) { continue; }
+            let own = along.iter().map(|&nth| &all.kinds[nth].name).find(|name| out.papers.get(*name) == Some(paper)).cloned();
+            let name = own.unwrap_or_else(|| {
+                let name = (1..).map(|nth| format!("{}{nth}", MADE[0])).find(|name| !out.papers.contains_key(name) && !all.kinds.iter().any(|kind| kind.name == *name)).unwrap_or_default();
+                out.papers.insert(name.clone(), *paper);
+                out.made.push((name.clone(), *paper));
+                name
+            });
+            out.names.push((*paper, name));
+        }
+        out
     }
-    Some((all, apart))
+    /// The one that a text begins with which has to ask for it.
+    pub fn first(&self) -> Option<&str> { self.names.first().filter(|_| self.other).map(|(_, name)| name.as_str()) }
+    /// The one that a part on this paper begins with: `own`, which its first words ask for, if that is on it.
+    pub fn name<'a>(&'a self, paper: &Paper, own: &'a str) -> &'a str { if !own.is_empty() && self.papers.get(own) == Some(paper) { own } else { self.names.iter().find(|(other, _)| other == paper).map_or("", |(_, name)| name) } }
+    /// Whether a page of this kind is on that paper, as far as that is known.
+    pub fn on(&self, name: &str, paper: &Paper) -> bool { self.papers.get(name).is_none_or(|own| own == paper) }
+
+    /// styles.xml with those that are new, which are like most pages of the text but for their paper; those that were made for a text
+    /// before and that nothing asks for any more go.
+    pub fn told(&self, content: &str, mut named: String) -> String {
+        let (kinds, all) = (kinds(&named), layouts(&named));
+        let gone: Vec<&Kind> = kinds.iter().filter(|kind| ours(&kind.name, MADE[0]) && ![content, &named].iter().any(|text| text.contains(&format!("-name=\"{}\"", kind.name)))).collect();
+        if !gone.is_empty() {
+            let spare = |name: &str| ours(name, MADE[1]) && kinds.iter().filter(|kind| kind.layout == name).all(|kind| gone.iter().any(|other| other.name == kind.name));
+            let edits = gone.iter().map(|kind| (kind.whole.clone(), String::new())).chain(all.iter().filter(|(name, _)| spare(name)).map(|(_, layout)| (layout.whole.clone(), String::new()))).collect();
+            named = edited(&named, edits);
+        }
+        if self.made.is_empty() { return named; }
+        let all = Pages::of(&named);
+        let Some((turns, layout)) = turns(&all.kinds, begins(content, &named).as_deref()).and_then(|turns| Some((turns, all.layouts.get(&all.kinds[turns.main].layout)?))) else { return named };
+        let (main, own) = (&all.kinds[turns.main], all.paper(turns.main));
+        let has = [0, 1].map(|foot| main.seen(foot).is_some());
+        let words = [0, 1].map(|foot| main.seen(foot).map_or(0, |found| all.sizes.high(&named[found.inside.clone()])));
+        let mut names: Vec<String> = all.layouts.keys().cloned().collect();
+        let mut edits: Vec<(Range<usize>, String)> = Vec::new();
+        for (name, paper) in self.made.iter().filter(|(name, _)| asked(name, content, &named)) {
+            let new = (1..).map(|nth| format!("{}{nth}", MADE[1])).find(|name| !names.contains(name)).unwrap_or_default();
+            names.push(new.clone());
+            let Some(raw) = renamed(&dressed(&named, layout, (own, own), paper, (has, has), words), &new) else { continue };
+            edits.push((layout.whole.end..layout.whole.end, raw));
+            let Some(tag) = first(&named[main.tag.clone()]) else { continue };
+            let mut says = attributes(&tag);
+            says.retain(|(name, _)| !matches!(name.as_str(), "style:next-style-name" | "style:display-name"));
+            put(&mut says, "style:name", name);
+            put(&mut says, "style:page-layout-name", &new);
+            edits.push((main.whole.end..main.whole.end, format!("<style:master-page{}>{}</style:master-page>", text(&says), super::ends::copied(&all.kinds, &turns, &named))));
+        }
+        edited(&named, edits)
+    }
+}
+// A layout with another name.
+fn renamed(raw: &str, name: &str) -> Option<String> {
+    let (tag, rest) = raw.split_once('>')?;
+    let mut says = attributes(&first(&format!("{tag}>"))?);
+    put(&mut says, "style:name", name);
+    Some(format!("<style:page-layout{}>{rest}", text(&says)))
 }
 
 /// The kind of page that the first paragraph or table begins with, by its style or those it comes from.
@@ -285,9 +390,8 @@ pub fn laid(old: &str, new: String, was: &Paper, now: &Paper) -> (String, Option
             let new_name = match made.iter().find(|(other, _)| *other == raw) { Some((_, name)) => name.clone(), None => {
                 let name = (1..).map(|nth| format!("Wpm{nth}")).find(|name| !names.contains(name)).unwrap_or_default();
                 names.push(name.clone());
-                let Some((tag, rest)) = raw.split_once('>') else { continue };
-                let Some(says) = first(&format!("{tag}>")).map(|tag| { let mut says = attributes(&tag); put(&mut says, "style:name", &name); text(&says) }) else { continue };
-                edits.push((whole.end..whole.end, format!("<style:page-layout{says}>{rest}")));
+                let Some(raw_new) = renamed(raw, &name) else { continue };
+                edits.push((whole.end..whole.end, raw_new));
                 made.push((raw, name.clone()));
                 name
             } };

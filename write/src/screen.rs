@@ -808,10 +808,10 @@ impl Screen {
                 paper.margins = margins;
                 paper.ends = paper.ends.map(|end| end.min(paper.high / 2));
                 let Some(paper) = paper.sound() else { wrong!("25.4 mm of text each way; no side over 1200 mm") };
-                let Some(&(name, what)) = papered_for(&self.editor).get(form.picked(4)) else { return Outcome::Redraw };
+                let Some(&(_, what)) = papered_for(&self.editor).get(form.picked(4)) else { return Outcome::Redraw };
                 let version = self.editor.version;
                 let done = self.editor.papered(paper, what);
-                if self.editor.version != version { self.say(true, format!("The paper{}: {}", if what == For::All { String::new() } else { format!(" for {name}") }, paper.told())); }
+                if self.editor.version != version { let of = match what { For::All => "", For::Part(_) => " of this part", For::Rest => " from here on", For::Selected => " of what is selected" }; self.say(true, format!("The paper{of}: {}", paper.told())); }
                 done
             }
             Asked::Ends => {

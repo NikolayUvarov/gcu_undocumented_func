@@ -119,6 +119,8 @@ and which row a table has are not recorded: a heading whose end is taken out tak
 - `margins=` is one number for all sides, or four of them: above, right, below, left, as in CSS. They are millimetres, to a tenth.
 - `ends=` is how far the head of the pages stands from the paper's upper edge and the foot from the lower one (258-APP-0362): two numbers, or one for
   both. In a new document it is 12.5 mm. Neither is more than half of the paper's height.
+- **A part on another paper** (000-APP-0384) begins with a paragraph that says `paper=` and `margins=`, and `ends=` where that is another, in the braces before it: `{paper=A4-landscape margins=20,20,20,25}`. The paragraph begins
+  a page, and the paper holds until the next such one. A table says it in its own braces. `write` writes the paper and the margins both; if one is not there, it is that of a new document. In a cell, a note or a box only the page's beginning is taken of it.
 - They stand after the version, `recording` before them. Only what is not as in a new document is written. A paper that leaves less than
   25.4 mm for the text either way, or has a side of more than 1200 mm, is a word that `write` does not know.
 
@@ -371,7 +373,7 @@ Item&#9;in the middle&#9;12.50&#9;7
 - If there is another number of columns than of widths, those that are too many are left out; if there are too few, none counts.
 - `align=center` or `right` is where the table stands. At the left, `indent=5mm` says how far in it begins, and `indent=-2mm` that it begins that far
   out of the text; to 200 mm.
-- `page-break` in the same braces begins a page with the table.
+- `page-break` in the same braces begins a page with the table, and `paper=` and `margins=` a part on another paper (above).
 
 **How the cells of a table look** (000-APP-0378): their lines, the ground behind them, where their words stand, how high their rows are and the room around the words. What nothing is said
 of has grey lines of half a point, shade behind the head's cells, its words above, and room of 1.1 mm above and below them and 1.9 mm beside them.

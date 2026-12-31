@@ -137,8 +137,11 @@ The rules are those of `.odt` files:
 
 **The paper** (258-APP-0354) is what `w:pgSz` and `w:pgMar` of a section say, the gutter added to the left margin:
 
-- A document here has one paper, and a file may have several sections. The one that most of the text is on counts, the first of them if
-  two have as much. Sizes within 0.3 mm of a named one are that one.
+- **A section that begins a page begins one here,** and a part with a paper of its own if its paper is another one (000-APP-0384). One that goes on in the page (`continuous`, `nextColumn`) does neither, whatever it says of its sheet:
+  of such sections one after another the paper counts that most of their text is on, the first of them if two have as much. Sizes within 0.3 mm of a named one are that one.
+- **A part made here** gets a section of its own: the one it stood in is parted, with its columns and its heads. Behind a table, a list or code the section's end needs a paragraph of its own, as low as one can be. If a
+  part goes, the section stays and goes on in the page (`continuous`). A page that begins on the same paper is said of the paragraph, and by a section only where the file has it so.
+- A section may end within something that is kept whole, such as an index. What comes after that begins the part.
 - A section that says no size is on Letter, one that says no margins has an inch on all sides, as in LibreOffice. A paper that leaves no
   room for text is not taken: the document is on A4 then.
 - **Another paper** is written into each section that had the old one: only the numbers that are others now, with `w:orient`, and without the
@@ -238,7 +241,7 @@ is one of the body here, with the room and the letters of `Address` as its own.
 
 **Heads and feet of pages** (258-APP-0363) stand in parts of their own (`w:hdr`, `w:ftr`), which each section names with `w:headerReference` and `w:footerReference`:
 
-- **Those of one section are shown on all pages:** of the sections on the document's paper the one whose heads and feet most of the text has. One that it does not name it has from the section before it; the first section's are empty then.
+- **Those of one section are shown on all pages:** of the sections on the first part's paper the one whose heads and feet most of the text has. One that it does not name it has from the section before it; the first section's are empty then.
   Those of even pages count with `w:evenAndOddHeaders` in the settings.
 - **The first page has those of the first section:** its own for the first page with `w:titlePg`, else those it has for all. A first or an even page whose part nobody names has an empty head, and not that of all pages.
 - **What other sections have beside** is told in the line below the page when the file is opened, and stays in the file.

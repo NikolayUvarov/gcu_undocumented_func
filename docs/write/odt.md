@@ -182,7 +182,10 @@ named style that is not the one of its kind. What differs:
 
 **The paper** (258-APP-0354) is that of the kind of pages (`style:master-page`) that the first paragraph is on, by its style or as `Standard`:
 the size and the margins of its `style:page-layout` in `styles.xml`. A first page of a kind that another one follows (`style:next-style-name`)
-is passed over, for the text goes on on the other. Kinds of pages that begin further on in the text are not looked at.
+is passed over, for the text goes on on the other.
+
+- **A paragraph or a table whose style asks for a kind of pages** (`style:master-page-name`) begins a page here, and a part with a paper of its own if that kind's is another one (000-APP-0384).
+- **A part made here** is on a kind of pages with that paper that the text asks for already, or on a new one: `Wmp1` with the layout `Wpl1`, a copy of the kind most of the text is on, heads and feet included. A made one that no style asks for any more goes.
 
 - **A head or a foot takes room from the text:** it stands within the margins of the file, and the text begins below it. In `write` the margin goes up to the text, so it is the
   file's margin and the room of the head together, and how far the head is from the edge is the file's margin.

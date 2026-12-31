@@ -171,7 +171,7 @@ impl Document {
     pub fn widened(&mut self, files: &Files, says: &dyn Fn(&str, &Paper) -> (Option<Wide>, Option<Site>)) {
         let heads = Heads::new(Some(files));
         for (&id, raw) in &self.originals {
-            if let Some(Thing::Image { from, width, site, .. }) = self.things.get_mut((id as usize).wrapping_sub(1)) { let paper = self.source.paper_of(raw); let wide; (wide, *site) = says(raw, &paper); *width = part(wide, paper.text(), site.as_ref(), || heads.size(from)); }
+            if let Some(Thing::Image { from, width, site, .. }) = self.things.get_mut((id as usize).wrapping_sub(1)) { let paper = self.source.paper_of(id, raw); let wide; (wide, *site) = says(raw, &paper); *width = part(wide, paper.text(), site.as_ref(), || heads.size(from)); }
         }
     }
 }
@@ -181,8 +181,8 @@ impl Document {
 pub struct Sizes<'a> { pub put: &'a Pictures, pub heads: &'a Heads<'a>, pub load: Load<'a>, /** The paper that what is written is on. */ pub paper: Paper, /** What the document came from. */ pub source: &'a Source }
 impl Sizes<'_> {
     /// The paper that what the file has was on, and whether that has another width of the text.
-    pub fn was(&self, raw: &str) -> Paper { self.source.paper_of(raw) }
-    pub fn turned(&self, raw: &str) -> bool { self.was(raw).text() != self.paper.text() }
+    pub fn was(&self, id: Id, raw: &str) -> Paper { self.source.paper_of(id, raw) }
+    pub fn turned(&self, id: Id, raw: &str) -> bool { self.was(id, raw).text() != self.paper.text() }
     fn of(&self, from: &str) -> Option<(u32, u32)> { self.put.sizes.get(from).copied().or_else(|| self.heads.size(from)).or_else(|| if away(from) { None } else { size(&(self.load)(from, HEAD)?) }) }
     /// The width that a document that was read has for what its file says.
     pub fn part(&self, wide: Option<Wide>, from: &str, site: Option<&Site>) -> u8 { part(wide, self.paper.text(), site, || self.heads.size(from)) }

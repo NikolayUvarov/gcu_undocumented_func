@@ -112,6 +112,8 @@ mod counted;
 mod walled;
 #[path = "write_docx_boxes.rs"]
 mod boxed;
+#[path = "write_docx_sheets.rs"]
+mod sheeted;
 #[path = "../write/src/settled.rs"]
 mod settled;
 #[path = "../write/src/site.rs"]

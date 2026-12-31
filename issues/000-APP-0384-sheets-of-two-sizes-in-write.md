@@ -17,7 +17,7 @@ Of 1973 real `.docx` files (counted 2026-12-31) 170 have several sections. In 10
 
 ## Progress
 
-2026-12-31: points 1 to 3 are written, and of point 4 Markdown and `.docx`. An `.odt` file does not have the sheets of parts yet, and `write` does not say so.
+2026-12-31: all four points are written, with their host tests and documents. Left: a check in QEMU, and the numbers of real files in this file.
 
 ## Acceptance criteria
 

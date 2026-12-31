@@ -103,7 +103,7 @@ pub struct Place { pub range: Range<usize>, pub depth: usize, pub x: i32, pub wi
 impl Place { /** It is a cell of a table or a page's head or foot: the room of its first and its last paragraph is within it. */ fn cell(&self, set: &Setting) -> bool { self.depth.checked_sub(1).is_some_and(|depth| matches!(set.document.paragraphs[self.range.start].within.get(depth), Some(Frame::Cell(_) | Frame::Box(_) | Frame::End(_)))) } }
 
 #[derive(Clone)]
-pub struct Flow { place: Place, /** The next paragraph. */ at: usize, /** The one before it that is seen, the room below it, and whether it holds the next. */ before: Option<(usize, i32, bool)>, table: Option<Table>, /** The list of contents that goes on: its paragraph, and the heading from which on its next line is. */ list: Option<(usize, usize)>, /** The frame the last paragraph stands in, and the bars beside it. */ round: Option<(Rc<Round>, Vec<Side>)>, ready: VecDeque<Piece>, /** Signs whose line is still to come. */ signs: Vec<Signed>, /** Pictures at the edges of the text that what comes next stands beside. */ hung: Vec<Hung>, /** How far that is below where the first of them was met. */ down: i32, /** How far below the sheet's upper edge the next piece will stand, if that is known. */ pub far: Option<i32>, /** Nothing stands on its page yet. */ pub bare: bool }
+pub struct Flow { place: Place, /** The next paragraph. */ at: usize, /** The one before it that is seen, the room below it, and whether it holds the next. */ before: Option<(usize, i32, bool)>, table: Option<Table>, /** The list of contents that goes on: its paragraph, and the heading from which on its next line is. */ list: Option<(usize, usize)>, /** The frame the last paragraph stands in, and the bars beside it. */ round: Option<(Rc<Round>, Vec<Side>)>, ready: VecDeque<Piece>, /** Signs whose line is still to come. */ signs: Vec<Signed>, /** Pictures at the edges of the text that what comes next stands beside. */ hung: Vec<Hung>, /** How far that is below where the first of them was met. */ down: i32, /** How far below the sheet's upper edge the next piece will stand, if that is known. */ pub far: Option<i32>, /** Nothing stands on its page yet. */ pub bare: bool, /** How much farther down a head or a foot may go. */ left: Option<i32> }
 
 /// A picture that the words leave room for: from where to where it is across, and where there are no words; and from where to where it
 /// goes down.
@@ -186,7 +186,7 @@ fn set_in(set: &Setting, paragraph: &Paragraph) -> [i32; 3] {
 }
 
 impl Flow {
-    pub fn new(place: Place) -> Self { Self { at: place.range.start, place, before: None, table: None, list: None, round: None, ready: VecDeque::new(), signs: Vec::new(), hung: Vec::new(), down: 0, far: None, bare: false } }
+    pub fn new(place: Place) -> Self { Self { at: place.range.start, place, before: None, table: None, list: None, round: None, ready: VecDeque::new(), signs: Vec::new(), hung: Vec::new(), down: 0, far: None, bare: false, left: None } }
 
     /// Whether boxes stand beside what is made and was not given yet.
     pub fn boxes(&self) -> bool { self.ready.iter().any(Piece::boxes) || self.table.as_ref().is_some_and(Table::boxes) }
@@ -203,7 +203,7 @@ impl Flow {
         let mut flow = Self::new(place);
         (flow.far, flow.bare) = (far, far.is_some());
         let (mut all, mut high, mut low) = (Vec::new(), 0i32, 0);
-        while let Some(piece) = flow.next(set, fonts) {
+        while let Some(piece) = { flow.left = (most < i32::MAX).then(|| most - high); flow.next(set, fonts) } {
             if matches!(piece.what, What::Page) { continue; }
             // What stands beside the words of a line goes no farther either, and has its room below the last of them.
             let needs = high.saturating_add(piece.needs());
@@ -261,6 +261,11 @@ impl Flow {
     // `begins`: where its first line does; `page`: how high all may be that stand beside one another; `held`: they
     // stand in a cell or a note, whose words have no others beside them.
     fn hangs(&mut self, text: &mut Text, (x, wide): (i32, i32), begins: i32, page: i32, held: bool) {
+        while !self.hung_up(text, (x, wide), begins, page, held) {}
+    }
+    // Whether each has its place now. In a head or a foot one that would go farther down than these may takes no room: it is behind
+    // the words, and the others are placed anew.
+    fn hung_up(&mut self, text: &mut Text, (x, wide): (i32, i32), begins: i32, page: i32, held: bool) -> bool {
         // How far across each is, and how far below the top of the paragraph, or of the sheet.
         for picture in &mut text.pictures {
             let Some(site) = picture.site else { continue };
@@ -281,7 +286,7 @@ impl Flow {
                 Down::Lower(n) | Down::Sheet(n) => long(n.into()),
             };
         }
-        if !text.pictures.iter().any(|picture| picture.takes()) { return; }
+        if !text.pictures.iter().any(|picture| picture.takes()) { return true; }
         let top = self.below();
         let mut all = self.hung.clone();
         let lower: Vec<i32> = text.pictures.iter().map(|picture| picture.y).collect();
@@ -308,7 +313,12 @@ impl Flow {
             all = self.hung.clone();
             place(&mut all, top, text);
         }
+        if let Some(left) = self.left {
+            let from: i32 = self.ready.iter().map(|piece| piece.high).sum();
+            if let Some(over) = text.pictures.iter_mut().find(|picture| picture.takes() && from + picture.y + picture.high > left) { over.loose = true; return false; }
+        }
         self.hung = all;
+        true
     }
     // What the pictures there take of a paragraph's room, whose text stands from `x` on and is so wide; and how many of its bars and of its
     // signs stand before them.
