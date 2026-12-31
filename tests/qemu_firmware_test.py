@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Host test of qemu_smoke.py's start of an aarch64 machine whose firmware stops before it loads anything (000-KRN-0479): the
-machine is started once more, its state kept and the stop said; a firmware that got on, a QEMU that ended, another
+machine is started again, up to FIRMWARE_STARTS times, its state kept and the stop said; a firmware that got on, a QEMU that ended, another
 architecture and a machine with a socket of the test's are started once. QEMU is a script that says what each start says."""
 import argparse, contextlib, importlib.util, io, pathlib, sys, tempfile, time, unittest
 
@@ -56,7 +56,7 @@ class Firmware(unittest.TestCase):
         time.sleep(.2)
         self.assertEqual(count(), times)
 
-    def test_a_firmware_that_stops_is_started_once_more(self):
+    def test_a_firmware_that_stops_is_started_again(self):
         vm, said = self.boot(STOPS, BOOTS)
         vm.expect("MIND> ", timeout=5)
         self.started(2)
@@ -66,11 +66,17 @@ class Firmware(unittest.TestCase):
         # Each start has the variables as shipped, not as the start before left them.
         self.assertEqual([(self.at / f"vars-{n}").read_text() for n in (1, 2)], ["as shipped"] * 2)
 
-    def test_only_once(self):
-        vm, _ = self.boot(STOPS, STOPS, BOOTS)
+    def test_twice_in_a_row(self):
+        vm, said = self.boot(STOPS, STOPS, BOOTS, BOOTS)
+        vm.expect("MIND> ", timeout=5)
+        self.started(3)
+        self.assertEqual([said.count(f"started again, start {n} ") for n in (2, 3, 4)], [1, 1, 0])
+
+    def test_not_for_ever(self):
+        vm, _ = self.boot(*[STOPS] * smoke.FIRMWARE_STARTS, BOOTS)
         with self.assertRaisesRegex(AssertionError, "Timeout waiting for 'MIND> '"):
             vm.expect("MIND> ", timeout=1)
-        self.started(2)
+        self.started(smoke.FIRMWARE_STARTS)
 
     def test_a_firmware_that_got_on_is_left_alone_and_its_text_kept(self):
         vm, said = self.boot("BdsDxe: loading Boot0001\\n", BOOTS)

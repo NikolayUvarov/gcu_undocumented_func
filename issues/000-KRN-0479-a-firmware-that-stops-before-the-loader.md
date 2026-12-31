@@ -23,16 +23,17 @@ Both that stopped waited in the firmware: the only CPU it uses stood at one addr
 
 ## Plan
 
-1. `VM` waits for the firmware to name what it boots (`BdsDxe`), 60 s at most, on aarch64 with AAVMF alone. A firmware that did not: the CPUs' registers are kept (000-KRN-0214's record), a line says so, and the machine is started once more, with the firmware's variables as shipped. A second stop fails as before.
+1. `VM` waits for the firmware to name what it boots (`BdsDxe`), 45 s at most, on aarch64 with AAVMF alone. A firmware that did not: the CPUs' registers are kept (000-KRN-0214's record), a line says so, and the machine is started again, with the firmware's variables as shipped, four times in all. A fourth stop fails as before.
 2. Not where a socket of the test's own was for one start (the TPM, a pty), nor under U-Boot, nor on x86, where no such stop was seen.
 
 It hides nothing of ours: no byte of the loader has run by then. A loader or kernel that stops comes after `BdsDxe`, and fails as it did.
 
 ## Acceptance criteria
 
-- [x] On the host, with a script in QEMU's place: started once more and only once, the variables as shipped each time, the record kept; not for a firmware that got on, a QEMU that ended, x86, a socket, a pty (`tests/qemu_firmware_test.py`).
+- [x] On the host, with a script in QEMU's place: started again after one stop and after two, four times at most, the variables as shipped each time, the record kept; not for a firmware that got on, a QEMU that ended, x86, a socket, a pty (`tests/qemu_firmware_test.py`).
 - [x] With real QEMU: a machine judged too early (the wait cut to 2 s) is started again and its suite passes ("aarch64: NVMe boot disk" on acc2, fb8ddcb9a8f2, a trial tree, 2026-12-31: twelve machines, each started twice, the CPUs' state kept, the group passed in 251 s).
 - [ ] The aarch64 groups pass with it.
+- [x] Two stops in a row, seen on acc-2 on 2026-12-31 (16:04 UTC, a trial tree, "aarch64: the updater and the modes", the load at 25 on 8 threads): the first form of this change started the machine once more after 60 s, and that start stood at the same address, with the same registers, for two minutes. So one more start is not enough on an overloaded host.
 - [x] The knowledge base says what was measured (`knowledge/71-the-firmware-under-the-gates-machines.md`).
 
 ## Related
