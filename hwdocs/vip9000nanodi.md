@@ -99,6 +99,28 @@ Seven jobs of up to 64 channels a side and up to 75 million multiplications, uin
 - Writing the pool costs next to nothing; reading it, by words of 8 bytes, is most of a run: 1.3 ms for 64 KiB, as elsewhere on this board ([a733-usb.md](a733-usb.md)).
 - Read by pairs of vector registers (178-DRV-0173, image AH, ring `b6605f3f…`), the same outputs took 1.94, 1.82 and 0.15 ms, and the three calls 2.85, 2.76 and 0.56 ms.
 
+## A trained network, and what it asked of the core (2026-12-31, images AN and AO, rings `01a02a33…`, `309cad5b…`, `c8ce40a9…`; 178-DRV-0183)
+
+tflite-micro's person detection model (MobileNetV1 0.25, 96×96×1, int8) as **one submit of 27 layers** with 16-bit weights, through `npu.wit` 3.0 from `tests/npu_stub`. The firmware's clocks, the NPU behind its MMU, the line bound.
+
+- **Exact:** every byte of all 27 layers for 8 drawn pictures (231552 bytes each), and the last layer's 2304 bytes for 202 photographs, equal to the CPU's integer arithmetic (one float scale a layer, halves to even).
+- **Time:** 1.10 ms from submit to the core's event, 1.38 ms with the 9 KiB in and the 2 KiB out; the same arithmetic in scalar Rust on one of the board's CPUs, 111 ms. That CPU code has no vector instructions, so it says little of what the CPU could do at best. `load` of 425856 bytes of parameters: 38 to 39 ms, once.
+- **Small layers cost their start, not their arithmetic:** each layer alone took 56 to 66 µs, whether it multiplies 10 or 590 thousand times, and only the last (256→256, 2 bytes a weight, 128 KiB of them) 117. The 27 in one submit took 41 µs each on average, 1.62 ms in sum one by one. What of it is the core's fetch of descriptor and weights and what its flush after each layer was not measured.
+
+What was asked in single-layer jobs first (AN, each against the CPU, 16×16 images unless named):
+
+| Asked | Answer |
+|---|---|
+| Stride 2 by the core itself (word 20, bit 30, as Mesa's merge request 47528 has it for depthwise jobs; the output sizes in word 3 doubled, strides and tiles by the real output) | Exact: depthwise from 6×6×128 to 96×96×16, valid and "same", 3×3 and 5×5, odd sides; **ordinary convolutions as well** (3→16, and 96×96×1→8 in 63 µs). No pooling, no reshuffled input |
+| Images over 64 points a side | Exact to 128×128 (depthwise ×8 in 368 µs, 1×1 4→8 in 134), several tiles across |
+| 256 channels a side | Exact (1×1 on 3×3, 8-bit weights: 240 µs in that run) |
+| **uint8 tensors with 16-bit weights** (data types 0, kernel type 4, the 16-bit stream, the weights' zero point 0) | Exact: 1×1, 3×3, depthwise 3×3 in the channel order of the 8-bit stream, sums up to 2^31. The biases must be 48-bit: 32-bit ones gave wrong outputs in every channel. The bits only ACUITY sets change nothing |
+| int16 tensors with 16-bit 3×3 and depthwise weights | Exact |
+| A scale for each channel (word 18, bit 26, `per_channel_post_mul` in Mesa's descriptor) | **Hangs** until the deadline, with the scales left out and in five places: after the biases, on the next 64 bytes, before the biases, and beside each bias in either order. No public source says where they go |
+
+- **The caches in the descriptor must not overlap.** Two probes with longer 16-bit streams moved the kernels' end (word 12) and left the image tiles' start (words 13 and 14) where it was: channels 10 to 15 were wrong from the second tile on, where the last kernels and biases had been overwritten. With both computed from the stream's length the same shape is exact (AO).
+- **The core takes a layer's output over an older tensor's place:** the network ran the same with its tensors in turn at the two ends of 54 KiB as with 235 KiB for all of them.
+
 ## The NN descriptor as this core reads it (Mesa's `etna_nn_params`, 34 words)
 
 | Field | What this core does | Evidence |
@@ -108,10 +130,10 @@ Seven jobs of up to 64 channels a side and up to 75 million multiplications, uin
 | Mesa's values (y = 32 for a 32×32 image) | Each channel starts one row after the one before. Channels overlap inside a tile with their bytes OR'd, and the next tile overwrites them | boots 2–4 |
 | Rounding (word 4, bits 14–15) | 1 (Mesa's) rounds a half step **to even**: every output of nine shapes; 0 rounds away from zero (3136/3136); 2 and 3 moved about half the outputs by one step | boot 7, log `fe922672…` |
 | Data types (word 1, bits 0–5; word 15, bits 19–21; 3 bits each) | Mesa writes 0 (int8) and names 2 (uint8). In = out = 1 or 7: hung. 5: ended, wrote nothing. 3: each value plus 32768 (boot 7). 4: int16 in and out, strides in bytes (an input y stride of 256 read channel 1 256 bytes in). The core subtracts 128 from each input, and each channel's bias carries the correction, moving its output by half its value at weight scale 0.5 (boot 9, log `a2afa332…`). **The bias words (corrected 2026-12-16 after boot 12, log `90b316ab…`):** channel 0's bias stays at the word where the builder's 8-bit stream puts it (+0), and channel 1's starts 6 bytes on, at byte 6, not at +4. 256 at byte 6 made channel 1 exact (256/256), and 512 there gave input + 128, as predicted. The earlier readings fit this. "+4 moved nothing" (boot 9): 256 at +4 lies in bytes 4–5, below channel 1's field. "+8 saturates even at 1" (boots 10 and 11): byte 8 is bit 16 of channel 1's field. +12 moved nothing (boot 10). Kernel type 4: with 256 in bytes 4–5, channel 0 saturated for every weight (boot 11). With 0 there and the biases at bytes 0 and 6, both channels came back exact (boot 12). Channel 1 reads the 8-bit weight as it is ((input − 128) × w / 2 without a bias, boot 11). Kernel type 4 reads each bias as 48 bits (corrected 2026-12-17): ACUITY writes six bytes from an i64 table, and boot 15's 16-bit affine needed biases past 2^31 (up to about 4.3 × 10^9) and came back exact. That type 0 reads only the low 32 is still a guess. **16-bit weights (corrected 2026-12-17, boot 15, log `459ebab5…`):** the stream's header sets `bit16` (byte 0 bit 1), and each value — the kernel count, then the weights in Mesa's order and blocks of nine — is its low byte as 8 raw bits followed by its high byte coded as Mesa's byte coder codes a byte. Use run-length size 0. The form was read from ACUITY 6.30.22's int16 compiles of MIND's own models: facts only, under the maintainer's word of 2026-12-16 and 2026-12-17. Kernel type 4 with that stream: weights 258 and −3 exact, and the int16 affine exact against its simulation, 0.00010 from float64. Boots 13–14 hung on every other form tried: two bytes a weight in three orders, one value a weight, and the flag over the 8-bit stream. | boots 7–15, logs `fe922672…`, `2cd7538f…`, `a2afa332…`, `56626dff…`, `464e9960…`, `90b316ab…`, `695d9c2b…`, `409d530c…`, `459ebab5…` |
-| Pooling (word 0, bits 27–28) and size bit 29 | Field 1 wrote 98–442 bytes matching neither 2×2 maximum nor average, with the output sizes before or after pooling. Field 2 hung. Mesa's first pixel (3) with this job hung as well. Not settled | boots 7 and 8 |
+| Pooling (word 0, bits 27–28) and size bit 29 | Field 1 wrote 98–442 bytes matching neither 2×2 maximum nor average, with the output sizes before or after pooling. Field 2 hung. Mesa's first pixel (3) with this job hung as well. Not settled, and not needed: the core's own stride of 2 is bit 30 of word 20 (above) | boots 7 and 8 |
 | Depthwise bit (word 22 bit 17), relu (word 2 bit 24), "same" offsets | As Mesa encodes them: exact outputs (3×3 depthwise, relu, 3×3 same) | boots 6 and 7 |
 
-- **No TP unit:** the hwdb row has `tp_core_count` 0. Mesa's stride-2 lowering needs its input reshuffled, which the CPU does here.
+- **No TP unit:** the hwdb row has `tp_core_count` 0. Mesa's stride-2 lowering would need its input reshuffled by the CPU; since 2026-12-31 the builder uses the core's own stride instead.
 - **The core rounds to even, so the job builder keeps Mesa's field 1** and the CPU's simulation rounds to even.
 
 ## What ACUITY's int16 descriptor and stream showed (2026-12-17, facts only)
@@ -158,9 +180,10 @@ Read from ACUITY 6.30.22's compiles of MIND's own models for VIP9000NANODI_PID0X
 - **3×3 shapes:**
   - valid 3→16;
   - same 16→16, with and without relu;
-  - stride 2 same 3→16 (lowered to 2×2 on 12 channels);
+  - stride 2 same 3→16 (lowered to 2×2 on 12 channels; since 2026-12-31 by the core's own stride);
   - depthwise 3×3 same (16 channels) and valid (12 channels).
 - **1×1 shapes:** 3→16 and 16→16.
+- **16-bit weights over uint8 tensors** (AO): 3×3 same 3→16, depthwise 3×3 same 16, 5×5 stride 2 same 3→12 with relu (an odd count of values in a stream), 96×96 3×3 stride 2 1→8, 96×96 depthwise stride 2 16, 12×12 1×1 128→128; and the network above.
 - **Per-channel** 3×3 same 3→8, requantized as Mesa does.
 - **Two layers in one submit:** 8192/8192 (boot 8).
 - **Element-wise addition** (Mesa's plain form, 16×16×4 + 16×16×4): 1024/1024 against its simulation, and within one step of a + b requantized (boot 8, log `2cd7538f…`; again in boot 9).

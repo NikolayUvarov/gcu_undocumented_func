@@ -600,3 +600,13 @@ Numbered on 2026-12-30 as [105000-APP-0370](../issues-done/105000-APP-0370-mapp-
 ## POCO C40 low charge
 
 Numbered on 2026-12-30 as [100005-APP-0369](100005-APP-0369-low-charge-shown-in-wm.md). `wm` warns at 10, 5 and 3 % and shows no countdown, as it is not told of the turning off. Kept as a heading because [100005-MOB-0099](100005-MOB-0099-poco-low-charge.md) links to it.
+
+## `play` underruns while it reads a large cover on a slow machine (from `KRN`, 2026-12-31)
+
+**For:** 268-APP-0264 · **Priority:** P3
+
+`play covers` on PCU (4 CPUs, QEMU under TCG, x86-64) read the PNG cover of 1500 by 1500 dots in 1480 to 1497 ms and had one underrun in the second of sound that played meanwhile. The group failed so twice, on fdba2b5afe. On x32 the same tree took 328 ms and had none.
+
+`show_cover` calls `between` while it decodes, so either the call comes too seldom (inflating the whole picture before the first row?), or 1.5 s of work does not fit beside the decoding of the sound there. The machine is slower than our boards may be, so a board of the H5's kind may be heard to stop as well. I did not try one.
+
+"x86: services, storage, audio" is kept off PCU in the gate for this, so your suite stays as it is.
