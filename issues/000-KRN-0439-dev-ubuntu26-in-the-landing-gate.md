@@ -83,6 +83,8 @@ So the reboot did not cure it, and the machine stays out. To try: another cable,
 - **An hour of load on the new disk, 14:37 to 15:38 by the machine's clock: no error.** 94 GiB written past the page cache, 94 GiB read back and compared, 18,000 small synced files, eight processes computing beside it. The line's record, `iotmo_cnt`, the link's speed and the file system's error count stood as before. On `/work` the same load had stopped after 11 min 40 s and 22 GiB.
 - **Next:** the packages the gate still needs there, then its groups. The machine stays out of the gate until they pass.
 
+**2026-12-31: "x86: services, storage, audio" is kept off PCU** (`claude/000-KRN-0439-the-sound-group-kept-off-pcu`). The group failed there twice on fdba2b5afe, each time at one underrun while `play` read a cover of 1500 by 1500 dots: 1480 and 1497 ms. On x32 the same tree passed in 2,137 s, the cover in 328 ms. APP is asked about `play` itself (`requests-APP.md`).
+
 ## Related
 
 [000-KRN-0419](../issues-done/000-KRN-0419-the-gate-under-reservations-and-its-stop-at-a-confirmed-failure.done) (the pool and PCU's part), [000-KRN-0435](../issues-done/000-KRN-0435-a-machine-without-java-builds-for-the-gate.done) (PCU in the pool again), [docs/effector.md](../docs/effector.md).
