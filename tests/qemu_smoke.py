@@ -13507,7 +13507,7 @@ def write_styles_check(args):
 def write_letters_check(args):
     """258-APP-0357: words in `write` get letters and a size of their own, by the dialog of looks and by keys, are drawn so on the
     pages, and have them in every kind of file: in a text's braces, in `.docx` and `.odt` files, which are opened with them and
-    changed again, in a web page and in a PDF file."""
+    changed again, in a web page and in a PDF file. 000-APP-0392: 60 letters that come together take fewer than 30 pictures."""
     if not raw_tools():
         print("SKIP: write's check of letters and sizes needs mkfs.fat and mtools", flush=True)
         return
@@ -13533,6 +13533,13 @@ def write_letters_check(args):
             keys(b"write data/a.md\n", "PARAGRAPH=1/2 ", timeout=40)
             seen.asked(b"\x10", "VIEW=PAGES ZOOM=100 PAGE=1/1")
             before = lines()
+            # Letters that come together are taken before the next picture, not each with one of its own (000-APP-0392).
+            since = len(vm.log)
+            keys(b"x" * 60, "PARAGRAPH=1/2 AT=60/74 ")
+            pictures = vm.log[since:].count("[WRITE] PARAGRAPH=")
+            assert pictures < 30, f"60 letters at once took {pictures} pictures"
+            keys(b"\x15", "UNDO=0/1")
+            keys(b"\x1b[1;5H", "PARAGRAPH=1/2 AT=0/14 ")
             keys(b"\x1b[1;6C", "SELECTED=1:0-1:4")
             keys(b"\x1bOQ", "DIALOG=FORM")
             keys(down * 9 + right * 2 + down + b"28\r", "LOOK=sans, 28 pt SELECTED=1:0-1:4 UNDO=1/0 CHANGED VIEW=PAGES")
@@ -13583,7 +13590,7 @@ def write_letters_check(args):
         part = lambda name, inner: zipfile.ZipFile(io.BytesIO(raw(name))).read(inner).decode()
         assert '<w:sz w:val="56"/>' in part("b.docx", "word/document.xml") and '<w:sz w:val="24"/>' in part("b.docx", "word/document.xml"), part("b.docx", "word/document.xml")
         assert 'fo:font-size="28pt"' in part("b.odt", "content.xml") and 'fo:font-size="12pt"' in part("b.odt", "content.xml"), part("b.odt", "content.xml")
-    print("PASS: words in write get letters and a size of their own by the dialog of looks and by Alt+. and Alt+,: drawn on the pages, in a text's braces, in .docx and .odt files, which are opened with them and changed again, in a web page and in a PDF file", flush=True)
+    print(f"PASS: 60 letters sent to write at once taken with {pictures} pictures; words in write get letters and a size of their own by the dialog of looks and by Alt+. and Alt+,: drawn on the pages, in a text's braces, in .docx and .odt files, which are opened with them and changed again, in a web page and in a PDF file", flush=True)
 
 
 def write_room_check(args):
@@ -15438,7 +15445,8 @@ def write_contents_files_check(args):
                 seen.asked(b"\x7f" * 40 + f"b.{kind}\r".encode(), f"PARAGRAPHS OF data/b.{kind}", timeout=60)
                 seen.asked(b"\x1b[1;5H", "AT=0/13 KIND=List of contents, headings 1 to 2")
                 assert listed() == ["  One", "  Two", "    Inside", "  Three"], listed()
-                seen.asked(last + up + end + b" and more", "AT=14/14 KIND=Heading 1")
+                # "Three and more" and the place that the list leads to: two marks in a Word file, one in an OpenDocument text.
+                seen.asked(last + up + end + b" and more", f"AT={'16/16' if kind == 'docx' else '15/15'} KIND=Heading 1")
                 seen.asked(up + end, "PARAGRAPH=6/8 ")
                 seen.asked(b"\x1b[20~" + b"\x1b[C" * 2 + b"\x1b[B" * 5 + b"\r", "PARAGRAPH=7/9 AT=0/0 KIND=Text, begins a page")
                 seen.asked(b"Another page", "PARAGRAPH=7/9 AT=12/12 ")
