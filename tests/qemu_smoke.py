@@ -17706,9 +17706,17 @@ def gallery_check(args):
             assert b"".join(rows(628, (down - 40) // 2, 24, 40)) == turned, "the turn given by hand was not kept"
             asked(b"rrr", "")
             asked(b"\x1b[H", "[GALLERY] SHOWN data/photos/2026-12/sea.bmp: 1 OF 4, ")
+            asked(b"r", "")
             asked(b"\x1b[C", "[GALLERY] SHOWN data/media/screen-001.bmp: 2 OF 4, 13x7 AT ")
             asked(b"r", "")
-            asked(b"g", "[GALLERY] THUMBNAILS: 3 MADE, 3 KEPT FROM BEFORE, 0 NOT TO BE READ")
+            asked(b"g", "[GALLERY] THUMBNAILS: 4 MADE, 3 KEPT FROM BEFORE, 0 NOT TO BE READ")
+            # One larger than its tile fits into it on its side too: 75 by 120 dots of 1280 by 800.
+            asked(b"\x1b[H", "")
+            assert words(foot).startswith(canon("sea.bmp   800×1280")), words(foot)
+            x, y = tile(0, 32)
+            inside, around = rows(x + 46, y + 4, 75, 120), rows(x + 8, y + 4, 36, 120) + rows(x + 124, y + 4, 36, 120)
+            ground = b"".join(around)[:3]
+            assert b"".join(around) == ground * (72 * 120) and sum(row != ground * 75 for row in inside) > 110, "a large picture turned by hand is not in its tile"
             # By directory the phone's picture is the first of the second one's.
             asked(b"o", "")
             assert words(title) == canon("4 pictures, by folder"), words(title)
@@ -17732,7 +17740,7 @@ def gallery_check(args):
             (Path(tempfile.gettempdir()) / "mind-core-gallery.log").write_text(vm.log)
         fsck_volume(image, start, sectors)
         kept = subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", "::/system/own/gallery/turns"], env=MTOOLS_ENV, capture_output=True).stdout.decode()
-        assert re.fullmatch(rf"MIND GALLERY TURNS 1\n1 {len(files['media/screen-001.bmp'][0])} \d+ data/media/screen-001\.bmp\n", kept), kept
+        assert re.fullmatch(rf"MIND GALLERY TURNS 1\n1 3072054 \d+ data/photos/2026-12/sea\.bmp\n1 {len(files['media/screen-001.bmp'][0])} \d+ data/media/screen-001\.bmp\n", kept), kept
     print("PASS: gallery (267-APP-0281): pictures by date with their thumbnails, one at its full size pixel for pixel, moved by keys and a drag, the next ones, a slide show, one turned for the next time too, one renamed, thrown away, put back and removed for good, thumbnails kept, and a picture opened from fm", flush=True)
 
 

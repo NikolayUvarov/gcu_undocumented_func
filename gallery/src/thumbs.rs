@@ -23,6 +23,9 @@ pub struct Thumbs { encoder: Encoder, pub made: usize, pub kept: usize, pub bad:
 /// The quality they are kept at.
 const QUALITY: u8 = 85;
 
+// What a thumbnail has room for before it is turned by hand.
+fn room(by_hand: u8) -> (usize, usize) { Turn::default().on(by_hand).size(cache::SIZE) }
+
 fn source(file: &File) -> Source<'_> { Source { path: &file.path, size: file.size, modified: file.modified } }
 
 impl Thumbs {
@@ -31,7 +34,7 @@ impl Thumbs {
     /// That of a file, when it was kept or there can be none; else it is being made from now on.
     pub fn get(&mut self, file: &File, by_hand: u8) -> Option<Thumb> {
         if let Some(thumb) = kept(file) { self.kept += 1; return Some(thumb); }
-        let work = if names::is_video(&file.path) { Work::film(&file.path) } else { files::bytes(&file.path).and_then(|data| Work::picture(data, Ask::Picture { most: cache::SIZE, upright: true })) };
+        let work = if names::is_video(&file.path) { Work::film(&file.path) } else { files::bytes(&file.path).and_then(|data| Work::picture(data, Ask::Picture { most: room(by_hand), upright: true })) };
         match work { Ok(work) => { self.work = Some((file.clone(), by_hand, work)); None } Err(why) => Some(self.bad(file, why)) }
     }
     pub fn busy(&self) -> bool { self.work.is_some() }
@@ -50,7 +53,7 @@ impl Thumbs {
 
     fn made(&mut self, file: &File, read: Read, by_hand: u8) -> Result<Thumb, String> {
         let (picture, turn, ms) = match read {
-            Read::Film(file, movie, mut frames) => (frames.picture(&file, &movie, movie.picture(0), cache::SIZE)?, Turn::default(), (movie.length() / 1000).max(1) as u32),
+            Read::Film(file, movie, mut frames) => (frames.picture(&file, &movie, movie.picture(0), room(by_hand))?, Turn::default(), (movie.length() / 1000).max(1) as u32),
             Read::Picture(picture, _) => { let turn = picture.exif.turn; (picture, turn, 0) }
         };
         let (turn, held) = (turn.on(by_hand), (picture.width, picture.height));
