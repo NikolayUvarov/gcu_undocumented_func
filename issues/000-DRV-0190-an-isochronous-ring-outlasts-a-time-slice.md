@@ -1,6 +1,6 @@
 # 000-DRV-0190 — An isochronous IN ring on the xHCI runs dry while another service has the CPU
 
-**Type:** fix (`usb_host`) · **Owner:** `DRV` · **Priority:** P2 · **Status:** in progress (2026-12-31: written, QEMU and the board to run) · **Blocked by:** — · **Main task:** none · **Roadmap:** A / 158 · **Constitution:** MC-6.5, MC-12.1
+**Type:** fix (`usb_host`) · **Owner:** `DRV` · **Priority:** P2 · **Status:** in progress (2026-12-31: written, shown on the A733; the QEMU suites to run) · **Blocked by:** — · **Main task:** none · **Roadmap:** A / 158 · **Constitution:** MC-6.5, MC-12.1
 
 ## Problem
 
@@ -29,11 +29,29 @@ The kernel's half is the kernel track's to decide. A driver whose ring is shorte
 - The xHCI's event ring has 1024 entries, as each TD ends with an event.
 - `usb_host`'s DMA region for an xHCI is 1 MiB (`init`).
 
+## On the A733, 2026-12-31
+
+One run of each image, four cameras at 1280x720 in Motion JPEG, 30 pictures a second asked. The images hold the board's branch (205-DRV-0186) and 000-DRV-0189. Counts of the camera 26E0:6203, good / broken:
+
+| Phase | AY: the ring of 4 ms | AZ: the same, and a kernel that moves a waiting service to an idle CPU | BA: the ring of 16 ms, the kernel of AY |
+|---|---|---|---|
+| Four cameras, pictures decoded by the video engine, 45 s | 526 / 414 | 1053 / 5 | 1112 / 0 |
+| Four cameras, decoded by the CPU, 45 s | none / 101; the program gave up after 5 s | 1098 / 4 | 1119 / 0 |
+| This camera alone, by the CPU, 40 s | 248 / 267 | 987 / 2 | 992 / 0 |
+| This camera alone, by the engine, 40 s | 724 / 83 | 979 / 2 | 991 / 0 |
+| Its ring without a TD, all four phases | 3271 times, 7.2 s, at most 12.1 ms at once | 14 times, 31 ms, at most 2.6 ms | never |
+| Waits that ended over 2 ms late behind another task, in the three minutes read | 58, 4295, 2592 | 1, 0, 0 | 25, 3643, 3968 |
+
+- The longer ring ends the loss by itself. The driver still waits behind other services' slices, and its ring outlasts them.
+- The other three cameras lost 0 to 4 pictures in each phase of every image.
+- AZ's kernel is a bench change of one condition. The kernel track makes it as 000-KRN-0484 (`DRV/2026-12-31T1517Z-KRN-0484-a-ready-service-moves-to-an-idle-cpu.md` on `internal-dev-messages`). The longer ring stays right beside it: a driver has to bear a wait of a slice when every CPU is busy.
+- Logs, private, on LEG9 in `~/.local/share/mind-bench/a733-round1230/`: AY-8 `2714a6f6dd4a…`, AZ-8 `b979b35aa15d…`, BA-8 `67f5955b1cab…`.
+
 ## Acceptance criteria
 
 - [x] `tests/usb_isoch_host.rs`: the ring's length for each kind of stream, and the pool.
 - [ ] QEMU: the suites `normal`, `usb`, `usbaudio`, `usbload`, `cameras`, `hda` on x86; `normal`, `usb`, `usbaudio` on aarch64.
-- [ ] On the A733: the same camera with and without the longer ring, `video_gw` computing.
+- [x] On the A733: the same camera with and without the longer ring, `video_gw` computing.
 
 ## Related
 

@@ -1195,6 +1195,7 @@ Twelve Live boots, each a one-shot from Ubuntu, on trial (`--trial`, slot A, one
 
   - Before those changes 26E0:6203 gave no frame at 640x480 (V), and the two bulk cameras' frames were nearly all broken (W2, X).
   - A second program followed the first one's stream on 26E0:6203 and on the capture stick (Y, 205-DRV-0166).
+  - **At 1280x720 in Motion JPEG, with every picture decoded (AY, AZ, BA of 2026-12-31):** 26E0:6203 lost up to all of its pictures while the services computed, as its ring of 4 ms ran dry behind another service's time slice. With 16 ms it gave 4214 whole pictures and no broken one in four phases ([000-DRV-0190](../../issues/000-DRV-0190-an-isochronous-ring-outlasts-a-time-slice.md) has the table).
 - **The capture stick's sound (V, AB).** The board's only USB microphone is the capture stick's, on EHCI 1. On V a video with sound (`camera -t 10 -a`) ended at once with 0 frames: `usb_host` kept one isochronous stream a controller, and `audio_gw` is not started on a board without a codec.
   - With 205-DRV-0170 (AB) the sound ran at 48000 frames a second with no error and nothing dropped: alone, beside the stick's own video whichever started first, and beside the camera V's stream too (10003 to 10005 packets in 10 s).
   - The board's HDMI carried no sound, so what was captured is silence: the stream is shown, not what it holds. The descriptor's format is wrong; what the stick sends goes into `hwdocs/ms2109-hdmi-capture.md` with that change.

@@ -17,7 +17,7 @@ Found by reading, while the pictures of the A733's cameras were compared. No cam
 
 - [x] `tests/uvc_host.rs` has the cases, and they fail without the change.
 - [x] The suite `cameras` passes in QEMU (x86-64, 4 CPUs, 2026-12-31).
-- [ ] Four cameras at once on the A733: the counts of good and broken pictures beside those of 2026-12-31.
+- [x] Four cameras at once on the A733, 2026-12-31, image AY of [000-DRV-0190](000-DRV-0190-an-isochronous-ring-outlasts-a-time-slice.md): 526 good and 414 broken on the camera that loses packets, 1346 / 2, 1325 / 0 and 747 / 0 on the others. Whether a cut picture was among those the earlier code called good cannot be read from the counts.
 
 ## Related
 
