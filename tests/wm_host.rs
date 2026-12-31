@@ -3917,6 +3917,11 @@ fn the_list_of_programs_comes_into_an_open_launcher() {
     wm.programs = vec![Item::program("Other", "other"), note.clone()];
     wm.open_launcher();
     assert!(!wm.programs_read(&read));
+    // What stands behind the note goes down.
+    wm.programs = shell();
+    wm.programs.push(Item::submenu("Backgrounds", vec![Item::program("Text", "text")]));
+    wm.open_launcher();
+    assert!(wm.programs_read(&read));
     // The menu takes it where it stays in its place, and not at the foot of the screen, where it would go up.
     for (y, taken) in [(1, true), (45, false)] {
         wm.programs = shell();

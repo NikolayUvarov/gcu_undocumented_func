@@ -9,7 +9,7 @@ MOB found it on the POCO C40 (100005-MOB-0101, `codex/100005-MOB-0101-poco-touch
 ## Plan
 
 1. **The list is read** while they are open too, still only after half a second without input (205-APP-0193).
-2. **It is shown there** if the note is the last entry of the first level and what stands before it stays where it is. In the menu that also asks that its frame does not go up at the foot of the screen. Else it waits until they close, as before.
+2. **It is shown there** if the note is at the first level and what stands before it stays where it is; what is behind it (MOB's Backgrounds, 100005-MOB-0097) goes down. In the menu that also asks that its frame does not go up at the foot of the screen. Else it waits until they close, as before.
 
 ## Acceptance criteria
 

@@ -1117,10 +1117,10 @@ impl Wm {
     pub fn open_launcher(&mut self) { self.mode = Mode::Launcher(Launcher::new()); self.sync_keyboard(); }
 
     /// The catalogue read from the loader in the place of the one shown; false: not now, as it would move entries under the
-    /// pointer or the finger. An open menu or launcher takes it only for its note "Looking for programs…", the last entry
-    /// of its first level: what stands before that stays where it is (100005-APP-0382).
+    /// pointer or the finger. An open menu or launcher takes it only for its note "Looking for programs…" at its first
+    /// level: what stands before that stays where it is, and what is after it goes down (100005-APP-0382).
     pub fn programs_read(&mut self, programs: &[menu::Item]) -> bool {
-        let noted = |old: &[menu::Item]| old.split_last().is_some_and(|(last, before)| last.command.is_none() && last.children.is_empty() && programs.starts_with(before));
+        let noted = |old: &[menu::Item]| old.iter().position(|item| item.command.is_none() && item.children.is_empty()).is_some_and(|note| programs.starts_with(&old[..note]));
         let fits = match &self.mode {
             Mode::Menu(open) => {
                 let view = self.dialog_view();
