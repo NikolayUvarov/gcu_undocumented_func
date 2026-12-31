@@ -54,7 +54,7 @@ mod turns;
 #[path = "../gallery/src/wire.rs"]
 mod wire;
 
-use album::{groups, File, Layout, Order, GAP, HEAD, TILE};
+use album::{groups, File, Layout, Wish, Order, GAP, HEAD, TILES};
 use look::{paint, Look};
 use moves::Moves;
 use picture::{shrunk, Picture};
@@ -91,19 +91,28 @@ fn pictures_are_ordered_and_grouped() {
 
 #[test]
 fn the_grid_finds_its_tiles() {
-    // Three across: 5 under one heading, 1 under the next, 4 under the last.
-    let width = 3 * (TILE.0 + GAP) + GAP + 7;
-    let grid = Layout::new(width, &[5, 1, 4]);
-    let tall = TILE.1 + GAP;
+    // Three across at each size: 5 under one heading, 1 under the next, 4 under the last. Smaller tiles take the room left over.
+    for (size, tile) in [(0, (168, 128)), (1, (130, 99)), (2, (90, 69))] { grid_of_three(size, tile); }
+    // One column where not even one fits, and no pictures at all.
+    assert_eq!(Layout::new(50, &[2], 0).rows.len(), 3);
+    let none = Layout::new(500, &[], 0);
+    assert_eq!((none.height, none.step(0, 1), none.at(9, 9), none.reveal(0, 7, 100), none.shown(0, 100).len()), (0, 0, None, 0, 0));
+}
+
+fn grid_of_three(size: usize, tile: (usize, usize)) {
+    let width = 3 * (TILES[size] + GAP) + GAP + 7;
+    let grid = Layout::new(width, &[5, 1, 4], size);
+    assert_eq!(grid.tile, tile);
+    let tall = tile.1 + GAP;
     assert_eq!(grid.rows.iter().map(|row| (row.first, row.count)).collect::<Vec<_>>(), [(0, 0), (0, 3), (3, 2), (5, 0), (5, 1), (6, 0), (6, 3), (9, 1)]);
     assert_eq!(grid.height, 3 * HEAD + 5 * tall);
     // Each tile is found by its corners and nothing beside it.
     for index in 0..10 {
         let (x, y) = grid.place(index).unwrap();
-        for (dx, dy) in [(0, 0), (TILE.0 - 1, 0), (0, TILE.1 - 1), (TILE.0 - 1, TILE.1 - 1)] { assert_eq!(grid.at(x + dx, y + dy), Some(index)); }
-        assert_ne!(grid.at(x + TILE.0, y), Some(index));
-        assert_eq!((grid.at(x, y + TILE.1), grid.at(x.saturating_sub(grid.left + 1), y).filter(|&at| at == index)), (None, None));
-        assert!(x + TILE.0 <= width);
+        for (dx, dy) in [(0, 0), (tile.0 - 1, 0), (0, tile.1 - 1), (tile.0 - 1, tile.1 - 1)] { assert_eq!(grid.at(x + dx, y + dy), Some(index)); }
+        assert_ne!(grid.at(x + tile.0, y), Some(index));
+        assert_eq!((grid.at(x, y + tile.1), grid.at(x.saturating_sub(grid.left + 1), y).filter(|&at| at == index)), (None, None));
+        assert!(x + tile.0 <= width);
     }
     assert_eq!((grid.place(10), grid.at(0, 0), grid.at(grid.left, 5), grid.at(grid.left, grid.height + 5)), (None, None, None, None));
     // Up and down keep the column, or take the row's last.
@@ -113,11 +122,35 @@ fn the_grid_finds_its_tiles() {
     assert_eq!(grid.shown(HEAD, 1), &grid.rows[1..2]);
     let page = 200;
     assert_eq!(grid.reveal(0, 500, page), 0);
-    for index in 0..10 { for top in (0..grid.height).step_by(37) { let (top, y) = (grid.reveal(index, top, page), grid.place(index).unwrap().1); assert!(y >= top && y + TILE.1 <= top + page, "{index}: {y} from {top}"); assert_eq!(grid.reveal(index, top, page), top); } }
-    // One column where not even one fits, and no pictures at all.
-    assert_eq!(Layout::new(50, &[2]).rows.len(), 3);
-    let none = Layout::new(500, &[]);
-    assert_eq!((none.height, none.step(0, 1), none.at(9, 9), none.reveal(0, 7, 100), none.shown(0, 100).len()), (0, 0, None, 0, 0));
+    for index in 0..10 { for top in (0..grid.height).step_by(37) { let (top, y) = (grid.reveal(index, top, page), grid.place(index).unwrap().1); assert!(y >= top && y + tile.1 <= top + page, "{index}: {y} from {top}"); assert_eq!(grid.reveal(index, top, page), top); } }
+}
+
+#[test]
+fn tiles_go_side_by_side_on_a_narrow_screen() {
+    let (free, asked) = (Wish::default(), |tiles| Wish { tiles: Some(tiles), ..Wish::default() });
+    // A phone's 720 dots at 200 %: three across, and nothing left over beside them; two when the middle size is asked for, one at the largest.
+    let across = |width: usize, wish: Wish| { let grid = Layout::new(width, &[100], wish.size(width)); (grid.rows[1].count, grid.tile, grid.left) };
+    assert_eq!((across(344, free), across(344, asked(1)), across(344, asked(0))), ((3, (104, 80), 8), (2, (160, 122), 8), (1, (168, 128), 88)));
+    // Windows of an ordinary width have the largest, as many as fit, in the middle.
+    assert_eq!((across(960, free), across(1280, free), across(540, free)), ((5, (168, 128), 44), (7, (168, 128), 28), (3, (168, 128), 10)));
+    assert_eq!((across(1280, asked(1)), across(1280, asked(2))), ((9, (133, 101), 9), (13, (89, 68), 13)));
+    // Nothing is wider than the grid but a tile that is wider alone, none is below its size or above the largest, and a thumbnail fits in it.
+    for width in 60..2000 { for size in 0..TILES.len() {
+        let grid = Layout::new(width, &[100], size);
+        let count = grid.rows[1].count;
+        assert!((TILES[size]..=TILES[0]).contains(&grid.tile.0) && (count == 1 || 2 * GAP + count * (grid.tile.0 + GAP) - GAP <= width), "{width}: {:?}", grid.tile);
+        let most = grid.fitted((160, 120));
+        assert!(most.0 <= 160 && most.0 + 8 <= grid.tile.0 && most.1 + 8 <= grid.tile.1 && most.0 + 10 >= grid.tile.0, "{width}: {most:?} in {:?}", grid.tile);
+    } }
+    assert_eq!((Layout::new(1280, &[1], 0).fitted((160, 90)), Layout::new(1280, &[1], 0).fitted((20, 10)), Layout::new(344, &[1], 2).fitted((160, 40))), ((160, 90), (20, 10), (96, 24)));
+}
+
+#[test]
+fn the_grid_is_as_it_was_left() {
+    for order in [Order::Date, Order::Folder] { for tiles in [None, Some(0), Some(1), Some(2)] { let wish = Wish { order, tiles }; assert_eq!(Wish::read(wish.write().as_bytes()), wish); } }
+    // Of a file that is not ours, or damaged, what says something is taken.
+    for data in [&b""[..], b"order folder\n", b"MIND GALLERY GRID 2\norder folder\n", b"MIND GALLERY GRID 1\norder up\ntiles 3\ntiles\n\n", b"\xFF"] { assert_eq!(Wish::read(data), Wish::default()); }
+    assert_eq!(Wish::read(b"MIND GALLERY GRID 1\nnew thing\ntiles 2"), Wish { order: Order::Date, tiles: Some(2) });
 }
 
 #[test]
