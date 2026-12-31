@@ -403,6 +403,14 @@ const COOL_MAX_MS: usize = 1_800_000;
 impl Init {
     fn running(&self, index: usize) -> bool { self.pids[index] != 0 && mind::process::alive(self.pids[index]) }
 
+    // The POCO C40's DWC2 (100005-KRN-0361, for DRV's 100005-DRV-0151), only when U-Boot set it up for the host role.
+    fn usb_dwc2(&self) -> Option<usize> { self.nodes.jr510.dwc2.filter(|_| self.nodes.jr510.dwc2_host_ready) }
+    // Whether the machine has a controller `usb_host` drives: an xHCI, OHCI or EHCI on PCI, or a board's node.
+    fn usb_controller(&self) -> bool {
+        [0x0C_03_30, 0x0C_03_10, 0x0C_03_20].into_iter().any(|class| platform::find_device(class, 0xFF_FF_FF, 0).is_ok())
+            || self.nodes.dwc3.is_some() || self.nodes.ehci[0].is_some() || self.usb_dwc2().is_some()
+    }
+
     // Keeper of the endpoint of service `name`, created on first use and kept across restarts, so clients granted
     // earlier reach the restarted server; while no server runs, sends fail with ERR_PEER. It alone may badge clients:
     // what init hands out lacks CAP_BADGE unless the grant names it (000-KRN-0073).
@@ -1508,10 +1516,8 @@ impl Init {
                 // First xHCI controller (class 0C:03:30): registers in BAR0 (issue 164). Without one usb_host drives EHCIs
                 // alone, a PCI one or a board's node (100004-KRN-0302): SLOT_DEV0 and SLOT_MEM stay empty then.
                 let xhci = platform::find_device(0x0C_03_30, 0xFF_FF_FF, 0).ok();
-                let ohci = platform::find_device(0x0C_03_10, 0xFF_FF_FF, 0).ok();
-                // The POCO C40's DWC2 (100005-KRN-0361, for DRV's 100005-DRV-0151), only when U-Boot set it up for the host role.
-                let dwc2 = self.nodes.jr510.dwc2.filter(|_| self.nodes.jr510.dwc2_host_ready);
-                if xhci.is_none() && self.nodes.dwc3.is_none() && ohci.is_none() && platform::find_device(0x0C_03_20, 0xFF_FF_FF, 0).is_err() && self.nodes.ehci[0].is_none() && dwc2.is_none() { return Err(Error::NotFound); }
+                let dwc2 = self.usb_dwc2();
+                if !self.usb_controller() { return Err(Error::NotFound); }
                 if let Some(device) = xhci {
                     self.devices[index] = Some(device);
                     grants.add(SLOT_DEV0, Self::bar(&mut minted, device, 0, CAP_KIND_MMIO)?, 0);
@@ -1590,7 +1596,7 @@ impl Init {
                 }
                 // PCI OHCI controllers (class 0C:03:10, 100004-KRN-0308, for 100004-DRV-0067), alone or an EHCI's companion:
                 // each its BAR0 and its own DMA region in mind::usb::OHCI's slots.
-                for (nth, &(bar_slot, dma_slot)) in mind::usb::OHCI.iter().enumerate().filter(|_| ohci.is_some()) {
+                for (nth, &(bar_slot, dma_slot)) in mind::usb::OHCI.iter().enumerate() {
                     let Ok(ohci) = platform::find_device(0x0C_03_10, 0xFF_FF_FF, nth) else { break };
                     let bar = match Self::bar(&mut minted, ohci, 0, CAP_KIND_MMIO) { Ok(bar) => bar, Err(e) => {
                         let at = mind::dev::device_config_at(SLOT_DEV0, ohci, 0x10).unwrap_or(0) & !0xF;
@@ -2188,8 +2194,11 @@ impl Init {
                 grants.add(8, self.badged(&mut minted, "keystore", mind::network::BADGE_KEY_LOADER)?, CLIENT);
             }
             "audio_gw" => {
-                // On aarch64 it has the H5's codec to drive (100004-KRN-0316) or the A733's (205-KRN-0399); elsewhere there, no device.
-                if cfg!(target_arch = "aarch64") && self.nodes.codec.is_none() && self.nodes.a733_audio.is_none() { return Err(Error::NotFound); }
+                // On aarch64 it has the H5's codec to drive (100004-KRN-0316), the A733's (205-KRN-0399) or a device on USB
+                // (205-KRN-0468); without a codec and a USB host controller, no device. By what the machine has, not by whether
+                // usb_host runs now: its client reaches a usb_host that starts later, and one that starts again.
+                let usb = self.usb_controller();
+                if cfg!(target_arch = "aarch64") && self.nodes.codec.is_none() && self.nodes.a733_audio.is_none() && !usb { return Err(Error::NotFound); }
                 grants.add(SLOT_SERVICE, self.server(&mut minted, "audio_gw")?, ALL);
                 // Intel HD Audio (class 04:03, 551-DRV-0010): BAR0's registers, its line where it has one below 16 (else
                 // the gateway polls) and a DMA region. Every PC has it; it wins over AC97.
@@ -2247,7 +2256,7 @@ impl Init {
                 if self.running(service_index("compositor")) { grants.add(SLOT_DISPLAY, self.badged(&mut minted, "compositor", mind::display::BADGE_MICROPHONE)?, CLIENT); }
                 // A USB audio device's interfaces (213-KRN-0263, 000-DRV-0073): after the codecs, so a machine with only
                 // a USB device gets it too.
-                if self.running(service_index("usb_host")) { grants.add(SLOT_AUDIO_USB, self.badged(&mut minted, "usb_host", mind::usb::BADGE_AUDIO)?, CLIENT); }
+                if usb { grants.add(SLOT_AUDIO_USB, self.badged(&mut minted, "usb_host", mind::usb::BADGE_AUDIO)?, CLIENT); }
             }
             "tts" => { grants.add(SLOT_SERVICE, self.server(&mut minted, "tts")?, ALL); self.lend(&mut grants, SLOT_AUDIO, "audio_gw")?; }
             // The video gateway (issue 158): the boot disk for video/synthetic, the compositor for the camera mark, and

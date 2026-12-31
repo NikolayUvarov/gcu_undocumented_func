@@ -124,7 +124,7 @@ A64_GROUPS=(
     "aarch64: boot and fault containment|python3 tests/aarch64_smoke.py"
     # The image written to a stick, booted from xHCI, its log partition read on the host (000-KRN-0336): GitHub alone ran it.
     "aarch64: USB image|python3 scripts/make_usb_image.py --arch aarch64 --no-build --force && python3 tests/usb_image_smoke.py --arch aarch64"
-    "aarch64: programs, shell and four CPUs|$A64 --suites normal,shell,bench,smp,busy,usb,ehci,ohci,devicetree,efivar,nnd,ladybird_kernel"
+    "aarch64: programs, shell and four CPUs|$A64 --suites normal,shell,bench,smp,busy,usb,usbaudio,ehci,ohci,devicetree,efivar,nnd,ladybird_kernel"
     # The tools as aarch64's virt shows them: a 37-row screen, a VirtIO tablet, BOOTAA64.EFI (000-APP-0137, 000-KRN-0240).
     "aarch64: tools|$A64 --suites tools,iso,ladybird_kernel"
     "aarch64: files and the block store|$A64 --suites vfs,store,storefaults"
