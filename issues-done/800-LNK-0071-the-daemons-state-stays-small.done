@@ -1,0 +1,30 @@
+# 800-LNK-0071 — `effector485`'s state file stays small — done
+
+**Type:** defect (host tool) · **Owner:** `LNK` · **Priority:** P2 · **Status:** done (2026-12-31) · **Blocked by:** — · **Roadmap:** development on real hardware · **Constitution:** MC-5.1
+
+## Problem
+
+The daemon keeps its last 500 ended operations with up to 256 KiB of output each, and writes its state file whole at every change: when an operation comes, begins and ends. So the file may grow to 125 MB, and each operation writes it several times.
+
+Seen on LEG9 on 2026-12-31, after a day of taking the MacBook Pro's log once in two minutes: `operations.json` held 524 operations in 57.5 MB, of which 257 `log` operations made 57.4 MB.
+
+## Plan
+
+Keep the outputs of the ended operations up to a limit for all of them together, the newest first. An older operation keeps its result, its idempotency key and the number of bytes it printed.
+
+## Acceptance criteria
+
+- [x] The outputs of ended operations take 2 MiB at most in the state file. One that has not ended keeps its own.
+- [x] An idempotency key used before is still known, also after a restart.
+- [x] A file an older daemon left is cut at the start.
+- [x] A reader is told that an output is no longer kept.
+
+## Resolution
+
+`State::prune` in `tools/mindlink/src/bin/effector485/ops.rs`, called by the worker between operations and once at the start. The API needed no new field: `/operations/output` already answers `from`, the first byte it still has. The command `output` says on stderr how many bytes are gone.
+
+**Evidence** (MC-12.1): LEG9, 2026-12-31. The unit test `the_outputs_of_older_operations_are_let_go`; all 24 tests of the daemon. A copy of the file of that day, given to the new daemon with no machine on its line: 57,549,539 bytes before, 2,316,878 after the first operation.
+
+## Related
+
+[800-LNK-0070](800-LNK-0070-a-state-file-whole-after-a-power-cut.done), [the daemon's document](../docs/link/effector485.md).
