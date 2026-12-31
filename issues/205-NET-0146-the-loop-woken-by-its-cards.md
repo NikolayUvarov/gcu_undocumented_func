@@ -25,7 +25,8 @@ Under Ubuntu on the same board the quickest answer over 5 GHz took 1.6 ms; its m
 NET's conditions are in the message named above.
 
 1. **`mind::held_wait`** (`libmind/src/held_wait.rs`): one thread for each driver a service reads. It holds the driver's `wait`, then calls the service's own endpoint, then waits again. It carries no frame and decides nothing.
-2. **Whose call it is.** The loop takes a wake only from its own PID, which `process::own_pid` learns over an endpoint nobody else holds. The capability's badge is 0, the service's own endpoint as `init` gave it. No grant has that badge: they are 1 to `0xFFFD`. `netpolicy` holds an unbadged client too, so the PID decides, not the badge. `netstack` has no right to badge its endpoint, and needs none for this.
+2. **Whose call it is.** The loop takes a wake only from its own PID. It learns that PID from the first wake, which carries a 64-bit word drawn from the kernel's random source at the start and known only to this process's threads; every later wake must carry it too. A client can neither guess the word nor have the PID. Without a random source no thread is started, and the loop keeps its look every 10 ms. The capability's badge is 0, the service's own endpoint as `init` gave it. No grant has that badge: they are 1 to `0xFFFD`. `netpolicy` holds an unbadged client too, so the badge decides nothing. `netstack` has no right to badge its endpoint, and needs none for this.
+   - The first form learned the PID over an endpoint of its own. It never worked: `init` gives its services a quota of no endpoints. The A733 showed it on 2026-12-31 (RI7: no wake in either service, 7.7 ms a wired ping). The host tests could not, since they stood in for that call.
 3. **When it is answered.** `netstack` answers after the card's next visit. A card passed over because its budget is spent keeps its thread in the call. `wlan` answers after it asked the radio, and not while the stack's queue is full.
 4. **No spinning.** A `wait` that fails is followed by 10 ms of sleep, and so are four wakes in a row that brought nothing. A card out of use, or a radio that is gone, has its thread parked on a word.
 5. **The drivers** count a ring that holds frames in `wait`, and answer it also for the frames a `kick` brought.
@@ -33,7 +34,7 @@ NET's conditions are in the message named above.
 
 ## Acceptance criteria
 
-- [x] Host tests: only a call of the service itself is a wake; a driver passed over is not asked for again; one out of use is not waited for; a failed `wait` keeps to the 10 ms (`tests/held_wait_host.rs`, 5 tests; `the_thread_at_the_radios_wait_is_told_once_what_the_asks_brought`; `netring_host`).
+- [x] Host tests: only a call of the service itself is a wake; a driver passed over is not asked for again; one out of use is not waited for; a failed `wait` keeps to the 10 ms (`tests/held_wait_host.rs`, 6 tests; `the_thread_at_the_radios_wait_is_told_once_what_the_asks_brought`; `netring_host`).
 - [ ] QEMU x86-64: `netbench` before and after on one machine, with 4 CPUs and with 1.
 - [ ] QEMU x86-64 and aarch64: the gate's groups "network, TLS and Effector" and the communication clients; `slowradio`.
 - [ ] A driver stopped under a held `wait`, and the connection going on afterwards (`svckill`, 500-ASR-0020).

@@ -25,8 +25,10 @@ next loop's poll; there is no second full poll between client receives.
 A frame ends that client receive wait where the card's driver answers `wait`
 (205-NET-0146): a thread of the stack holds the call, one a card in use, and
 then calls the stack's own endpoint. It carries no frame. The loop accepts the
-call from its own PID alone, and answers it after the card's next visit, so a
-card passed over because its budget is spent is not asked for again meanwhile.
+call from its own PID alone, which it learns from the first such call: that one
+carries a random word that only the stack's threads know. It answers after the
+card's next visit, so a card passed over because its budget is spent is not
+asked for again meanwhile. Without a random source there is no such thread.
 A failed `wait`, or four wakes in a row that found nothing, is followed by a
 10 ms pause. `wlan` holds a FullMAC radio's `wait` in the same way.
 

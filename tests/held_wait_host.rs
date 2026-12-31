@@ -5,8 +5,13 @@ extern crate alloc;
 #[allow(dead_code)]
 mod held_wait;
 
-mod sys { #[derive(Debug, PartialEq)] pub enum Error { Peer } pub type Result<T> = core::result::Result<T, Error>; }
-mod process { pub fn own_pid() -> crate::sys::Result<u64> { Ok(crate::OWN) } }
+mod sys { #[derive(Debug, PartialEq)] pub enum Error { Peer, NotFound } pub type Result<T> = core::result::Result<T, Error>; }
+mod random {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    pub static NEXT: AtomicU64 = AtomicU64::new(0x1234_5678_9ABC_DEF0);
+    std::thread_local! { pub static NONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+    pub fn u64() -> Option<u64> { (!NONE.get()).then(|| NEXT.fetch_add(0x1_0001, Ordering::Relaxed)) }
+}
 mod time { pub fn sleep(ms: usize) -> usize { std::thread::sleep(std::time::Duration::from_millis(ms as u64)); 0 } }
 mod thread {
     use std::sync::atomic::{AtomicU32, Ordering};
@@ -63,17 +68,29 @@ fn only_a_call_of_the_service_itself_is_a_wake() {
     let mut waits = HeldWaits::<3>::new(Endpoint(1), |_| { WAITS.fetch_add(1, Ordering::SeqCst); true });
     waits.want(2, true).unwrap();
     let wake = Endpoint(1).recv(2000).unwrap();
-    assert_eq!(source(&wake, OWN, 3), Some(2));
-    // The same words from a client, whatever they say, are its request.
-    assert_eq!(source(&Received { sender: 78, ..wake }, OWN, 3), None);
-    assert_eq!(source(&Received { is_call: false, ..wake }, OWN, 3), None);
-    assert_eq!(source(&Received { irq: Some(5), ..wake }, OWN, 3), None);
-    assert_eq!(source(&Received { data: [wake.data[0] + 1, 2], ..wake }, OWN, 3), None);
-    assert_eq!(source(&Received { data: [wake.data[0], 3], ..wake }, OWN, 3), None);
-    // A service that could not learn its own PID takes none.
-    assert_eq!(source(&Received { sender: 0, ..wake }, 0, 3), None);
+    let word = wake.data[0];
+    assert_eq!(source(&wake, word, None, 3), Some(2));
+    assert_eq!(source(&wake, word, Some(OWN), 3), Some(2));
+    // A client's request is no wake: it does not know the word, and with it would still have a PID of its own.
+    let client = Received { sender: 78, data: [word ^ 1, 2], ..wake };
+    assert!(!waits.take(&client), "before the first wake too, when the service has not learned its PID yet");
     assert!(waits.take(&wake) && waits.held(2) && !waits.held(0));
+    assert!(!waits.take(&client) && !waits.take(&Received { data: wake.data, ..client }));
+    assert_eq!(source(&Received { is_call: false, ..wake }, word, Some(OWN), 3), None);
+    assert_eq!(source(&Received { irq: Some(5), ..wake }, word, Some(OWN), 3), None);
+    assert_eq!(source(&Received { data: [word, 3], ..wake }, word, Some(OWN), 3), None);
     assert_eq!(waits.wakes, [0, 0, 1]);
+}
+
+#[test]
+fn without_a_random_source_the_loop_keeps_its_own_period_and_says_so_once() {
+    random::NONE.set(true);
+    let service = Endpoint(5);
+    let mut waits = HeldWaits::<1>::new(service, |_| true);
+    assert_eq!(waits.want(0, true), Err(sys::Error::NotFound));
+    assert_eq!(waits.want(0, true), Ok(()));
+    assert!(service.recv(40).is_none());
+    assert!(!waits.take(&Received { data: [0, 0], sender: OWN, is_call: true, irq: None }));
 }
 
 #[test]
