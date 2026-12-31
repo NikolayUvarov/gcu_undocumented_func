@@ -452,7 +452,7 @@ impl Editor {
                     if of == series::Of::Picture { caption.align = beside.align; }
                     if above {
                         // The page that began with it begins with its caption.
-                        if beside.page { caption.page = true; let mut other = beside; other.page = false; editor.lay(range.start..range.start + 1, alloc::vec![other]); }
+                        if beside.page.on() { let mut other = beside; caption.page = core::mem::take(&mut other.page); editor.lay(range.start..range.start + 1, alloc::vec![other]); }
                         editor.lay(range.start..range.start, alloc::vec![caption]);
                         range.start
                     } else {
@@ -502,6 +502,7 @@ impl Editor {
         self.step(|editor| {
             editor.missed |= editor.document.recording && editor.document.paper != paper;
             editor.told_paper(paper);
+            editor.each_sheet(|sheet| Paper { ends: paper.ends, ..*sheet }.sound().unwrap_or(*sheet).into());
             // Where the cursor goes: into the first that is made, or where it was.
             let (mut was, mut new) = (Some(editor.selected.cursor), None::<Place>);
             for (on, own) in [On::First, On::Even].into_iter().zip(own) {

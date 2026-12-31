@@ -3,6 +3,7 @@
 //! tests/write_boxes.rs.
 use crate::doc::*;
 use crate::editing::{Done, Editor, Place, Selected};
+use crate::paper::Paper;
 use crate::site::{Across, Site};
 use crate::styles::Line;
 use crate::walls::{Ground, Walls};
@@ -43,9 +44,9 @@ pub fn unused(document: &Document) -> String {
 }
 
 /// The boxes of a document that was read stand and look as its file says; `says`: what it says of one.
-pub fn dressed(document: &mut Document, says: impl Fn(&str) -> Boxed) {
+pub fn dressed(document: &mut Document, says: impl Fn(&str, &Paper) -> Boxed) {
     for (&id, raw) in &document.originals {
-        if let Some(Thing::Box(one)) = document.things.get_mut((id as usize).wrapping_sub(1)) { *one = Boxed { name: core::mem::take(&mut one.name), ..says(raw) }; }
+        if let Some(Thing::Box(one)) = document.things.get_mut((id as usize).wrapping_sub(1)) { *one = Boxed { name: core::mem::take(&mut one.name), ..says(raw, &document.source.paper_of(raw)) }; }
     }
 }
 

@@ -101,6 +101,8 @@ mod site;
 mod tables;
 #[path = "../write/src/boxes.rs"]
 mod boxes;
+#[path = "../write/src/sheets.rs"]
+mod sheets;
 #[path = "../write/src/walls.rs"]
 mod walls;
 #[path = "../write/src/writing.rs"]
@@ -219,7 +221,7 @@ fn a_file_of_our_own_says_more() {
     let p = &document.paragraphs;
     assert_eq!((p[0].kind, p[0].text()), (Kind::Matter, "---\nauthor: A\n---"));
     assert_eq!((p[1].kind, p[1].text()), (Kind::Title, "Report"));
-    assert_eq!((p[2].align, p[2].page, p[2].text()), (Align::Centre, true, "In the middle, H2O and xy."));
+    assert_eq!((p[2].align, p[2].page.on(), p[2].text()), (Align::Centre, true, "In the middle, H2O and xy."));
     let look = |word: &str| p[2].rich.look(p[2].text().find(word).unwrap());
     assert_eq!((look("middle").marks, look("middle").colour, look("2O").marks, look("xy").behind, look("y.").marks), (UNDERLINE, Some([0xC0, 0, 0]), LOWERED, Some([255, 255, 0]), RAISED));
     assert!(matches!(document.get(p[3].rich.look(0).object), Some(Thing::Image { width: 50, words, .. }) if words == "A lake"));

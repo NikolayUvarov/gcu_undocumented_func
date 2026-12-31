@@ -176,7 +176,7 @@ fn pages_show_them() {
     let lines = |text: &str| {
         let document = of(&format!("---\nwrite: 2\n---\n\n{text}\n"));
         let none = |_: &str| None;
-        let set = Setting::new(&document, Sheet::of(&document.paper), &none);
+        let set = Setting::new(&document, &none);
         let (mut pager, mut fonts, mut all) = (Pager::new(&set), Fonts::new(), Vec::new());
         while let Some(page) = pager.next(&set, &mut fonts) { for (_, piece) in page.pieces { if let What::Line { text, nth, .. } = piece.what { let line = &text.lines[nth]; all.push((line.up, line.down, (line.from..line.to).map(|at| { let dress = text.dress(at); (dress.way.face, dress.way.size, dress.up) }).collect::<Vec<_>>())); } } }
         all
@@ -206,7 +206,7 @@ fn pages_show_them() {
 fn signs_of_items_are_as_their_words() {
     let document = of("---\nwrite: 2\n---\n\n1. [One]{font=sans size=20pt} two\n2. two\n3. [`a`]{size=40pt}\n4. [Four]{size=60pt}\n");
     let none = |_: &str| None;
-    let set = Setting::new(&document, Sheet::of(&document.paper), &none);
+    let set = Setting::new(&document, &none);
     let (mut pager, mut fonts, mut all) = (Pager::new(&set), Fonts::new(), Vec::new());
     while let Some(page) = pager.next(&set, &mut fonts) { for (_, piece) in page.pieces { for sign in piece.signs { all.push((sign.way.face, sign.way.size, sign.x)); } } }
     assert_eq!(all.iter().map(|sign| (sign.0, sign.1)).collect::<Vec<_>>(), [(Face::Sans, 320), (Face::Plain, 176), (Face::Plain, 176), (Face::Plain, all[3].1)]);

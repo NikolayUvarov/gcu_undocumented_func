@@ -215,7 +215,7 @@ fn a_paragraph_begins_no_page_though_its_kind_does() {
     assert_eq!(pages(&s), [0, 1, 1, 2]);
     go(&mut s, 1);
     menu(&mut s, "Paragraph", "Begins a page");
-    assert_eq!((pages(&s), own(&s, 1), s.editor.document.paragraphs[1].page), (vec![0, 0, 0, 1], Says { page: Some(false), ..PLAIN }, false));
+    assert_eq!((pages(&s), own(&s, 1), s.editor.document.paragraphs[1].page.on()), (vec![0, 0, 0, 1], Says { page: Some(false), ..PLAIN }, false));
     assert!(s.status().contains(", begins no page"), "{}", s.status());
     let text = writing::write(&s.editor.document).text;
     assert!(text.contains("\n\n{new-page=no}\n# two\n"), "{text}");
@@ -230,9 +230,9 @@ fn a_paragraph_begins_no_page_though_its_kind_does() {
     assert!(page.contains("<h1 style=\"break-before:auto\" data-write=\"new-page=no\">two</h1>"), "{page}");
     assert_eq!(web::read(&page).unwrap().paragraphs.iter().map(|p| p.own).collect::<Vec<_>>(), [PLAIN, Says { page: Some(false), ..PLAIN }, PLAIN, PLAIN]);
     menu(&mut s, "Paragraph", "Begins a page");
-    assert_eq!((pages(&s), own(&s, 1), s.editor.document.paragraphs[1].page), (vec![0, 1, 1, 2], PLAIN, false));
+    assert_eq!((pages(&s), own(&s, 1), s.editor.document.paragraphs[1].page.on()), (vec![0, 1, 1, 2], PLAIN, false));
     // One whose kind begins none says it itself.
     go(&mut s, 2);
     menu(&mut s, "Paragraph", "Begins a page");
-    assert_eq!((pages(&s), own(&s, 2), s.editor.document.paragraphs[2].page), (vec![0, 1, 2, 3], PLAIN, true));
+    assert_eq!((pages(&s), own(&s, 2), s.editor.document.paragraphs[2].page.on()), (vec![0, 1, 2, 3], PLAIN, true));
 }

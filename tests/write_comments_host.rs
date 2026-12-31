@@ -99,6 +99,8 @@ mod site;
 mod tables;
 #[path = "../write/src/boxes.rs"]
 mod boxes;
+#[path = "../write/src/sheets.rs"]
+mod sheets;
 #[path = "../write/src/walls.rs"]
 mod walls;
 #[path = "../write/src/writing.rs"]

@@ -186,7 +186,8 @@ impl<'a> Html<'a> {
         }
         let mut style = String::new();
         if let Some(side) = side(paragraph.align) { style = format!("text-align:{side}"); }
-        if paragraph.page { if !style.is_empty() { style.push(';'); } style.push_str("break-before:page"); }
+        if paragraph.page.on() { if !style.is_empty() { style.push(';'); } style.push_str("break-before:page"); }
+        let sheet = paragraph.page.sheet().map(|paper| format!(" {ON}=\"{}\"", paper.said()));
         let own = allowed(paragraph, paragraph.own);
         if own != Says::default() {
             for said in stands(&own, &self.document.styles.manner(paragraph)) { if !style.is_empty() { style.push(';'); } style.push_str(&said); }
@@ -197,6 +198,7 @@ impl<'a> Html<'a> {
         let stops = Attributes { walls: Told::between(&walls::PLAIN, &walls), name: if self.leads.is_some() { paragraph.name.text() } else { String::new() }, contents: contents::levels(paragraph).unwrap_or(0), own, stops: paragraph.stops.clone().filter(|_| stops::takes(paragraph)), ..Attributes::default() };
         let words = attributes::written(&stops);
         if !words.is_empty() { style.push_str(&format!(" {STANDS}=\"{words}\"")); }
+        style.extend(sheet);
         let name = match paragraph.kind {
             Kind::Matter | Kind::Kept => return,
             Kind::Html => { if self.tags { self.out.push_str(paragraph.text()); self.out.push('\n'); } return; }
@@ -318,6 +320,8 @@ pub fn styles(page: &str) -> Styles {
 }
 /// What a paragraph of a page written here says of itself, in the words that a file of Markdown has for it.
 pub const STANDS: &str = "data-write";
+/// The paper from there on, in the same words: for a browser all pages are as the first.
+pub const ON: &str = "data-paper";
 /// The series that a number in a caption is of.
 pub const NUMBER: &str = "data-number";
 /// The box that a sign calls by its name, and the name of one.
@@ -464,6 +468,15 @@ pub fn page(document: &Document, name: &str, leads: Leads) -> Page {
         let mut paragraphs = document.paragraphs.clone();
         let styles = usual::led(&document.styles, &mut paragraphs);
         if styles != document.styles { document = Cow::Owned(Document { paragraphs, styles, paper: document.paper, things: document.things.clone(), comments: document.comments.clone(), originals: document.originals.clone(), ..Document::default() }); }
+    }
+    if document.paragraphs.iter().any(|p| p.page.sheet().is_some()) {
+        // Nothing says there how far heads and feet are from the edges.
+        let mut other = document.into_owned();
+        for paragraph in &mut other.paragraphs { if let Some(paper) = paragraph.page.sheet().copied() { paragraph.page = Paper { ends: crate::paper::ENDS, ..paper }.into(); } }
+        other.paper.ends = crate::paper::ENDS;
+        crate::sheets::settled(&mut other, |a, b| a == b);
+        if crate::sheets::papers(&other).len() > 1 { leave(&mut lacks, "sheets of other sizes: a browser prints all pages on the first"); }
+        document = Cow::Owned(other);
     }
     let document = &*document;
     let heading = document.paragraphs.iter().find(|p| p.kind == Kind::Title).or_else(|| document.paragraphs.iter().find(|p| matches!(p.kind, Kind::Heading(_))));

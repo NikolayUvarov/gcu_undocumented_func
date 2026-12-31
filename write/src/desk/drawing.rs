@@ -59,7 +59,7 @@ impl Easel<'_, '_> {
 
     /// The sheet and all that is on it. `numbered`: with its number at the foot.
     pub fn page(&mut self, page: &Page, numbered: bool) {
-        let sheet = self.set.sheet;
+        let sheet = page.sheet;
         let (wide, high) = (self.scale.px(sheet.width), self.scale.px(sheet.height));
         self.to.fill(self.left - 1, self.top - 1, wide + 2, high + 2, self.paper.edge);
         self.to.fill(self.left, self.top, wide, high, self.paper.sheet);
@@ -97,7 +97,7 @@ impl Easel<'_, '_> {
     }
     // The pictures of a page that stand over its words, or behind them.
     fn floats(&mut self, page: &Page, over: bool) {
-        let left = self.set.sheet.left;
+        let left = page.sheet.left;
         for (y, piece) in page.all() { piece.floats(left, y, &mut |text, picture, x, y| if if over { picture.over() } else { picture.behind() } { self.float(text, picture, x, y); }); }
     }
 
@@ -273,9 +273,9 @@ impl Easel<'_, '_> {
         let (x, y) = (self.left + self.scale.px(at.x), self.top + self.scale.px(at.top));
         for line in 0..5 { self.to.fill(x - 4 + line, y - 2 + line, 9 - 2 * line, 1, self.paper.spot); }
     }
-    /// A line from the sheet's right edge to the end of the dots, where the card of a comment is.
-    pub fn thread(&mut self, y: i32, colour: u32) {
-        let right = self.left + self.scale.px(self.set.sheet.width);
+    /// A line from the edge of a sheet so wide to the end of the dots, where the card of a comment is.
+    pub fn thread(&mut self, wide: i32, y: i32, colour: u32) {
+        let right = self.left + self.scale.px(wide);
         self.to.fill(right, y, self.to.width as i32 - right, 1, colour);
     }
     /// A box around a picture, with a handle at each corner.

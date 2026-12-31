@@ -147,18 +147,22 @@ const USUAL: &str = "<w:sectPr><w:pgSz w:w=\"12240\" w:h=\"15840\"/><w:pgMar w:t
 fn sections_of_a_docx_file_have_papers() {
     let line = |text: &str| format!("<w:p><w:r><w:t>{text}</w:t></w:r></w:p>");
     let end = |text: &str, section: &str| format!("<w:p><w:pPr>{section}</w:pPr><w:r><w:t>{text}</w:t></w:r></w:p>");
-    // Three sections: one paragraph on its side, two and one on the paper of a letter. That has most of them.
+    // Three sections: one paragraph on its side, two and one on the paper of a letter, each on a page of its own.
     let body = [end("one", WIDE), line("two"), end("three", USUAL), line("four"), USUAL.into()].concat();
     let mut s = Screen::new(Document::default());
     opens(&mut s, &docx(&body), "ram:a.docx");
     let usual = Paper { wide: 2159, high: 2794, margins: [254, 318, 254, 318], ends: [127; 2] };
-    assert_eq!((s.editor.document.paper, s.editor.document.source.paper), (usual, usual));
+    let side = Paper { wide: 2970, high: 2100, margins: [127; 4], ends: [18, 35] };
+    assert_eq!((s.editor.document.paper, s.editor.document.source.paper), (side, side));
+    assert_eq!(crate::sheets::papers(&s.editor.document), [(0, side), (1, usual)]);
+    assert_eq!(s.editor.document.paragraphs.iter().map(|p| p.page.on()).collect::<Vec<_>>(), [false, true, false, true]);
     // Nothing changed is nothing changed.
     typed(&mut s, "x");
     let text = part(&saves(&mut s), "word/document.xml");
     assert!(text.contains(WIDE) && text.matches(USUAL).count() == 2, "{text}");
     press(&mut s, KEY_BACKSPACE);
-    // Another right margin: both sections of that paper get it, and say all else as before.
+    // Another right margin: both sections of that part get it, and say all else as before.
+    press(&mut s, KEY_DOWN);
     turned(&mut s, 0, false, None, Some("25.4, 20, 25.4, 31.8"));
     let text = part(&saves(&mut s), "word/document.xml");
     let now = USUAL.replace("w:right=\"1800\"", "w:right=\"1134\"");
@@ -170,15 +174,15 @@ fn sections_of_a_docx_file_have_papers() {
     let now = "<w:sectPr><w:pgSz w:w=\"15840\" w:h=\"12240\" w:orient=\"landscape\"/><w:pgMar w:top=\"1701\" w:right=\"1134\" w:bottom=\"1440\" w:left=\"1134\" w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/><w:cols w:space=\"720\"/><w:docGrid w:linePitch=\"360\"/></w:sectPr>";
     assert!(text.contains(WIDE) && text.matches(now).count() == 2, "{text}");
     let again = files::read_named(&bytes, files::Named::of("a.docx")).unwrap().0;
-    assert_eq!(again.paper, Paper { wide: 2794, high: 2159, margins: [300, 200, 254, 200], ends: [127; 2] });
+    assert_eq!(crate::sheets::papers(&again), [(0, side), (1, Paper { wide: 2794, high: 2159, margins: [300, 200, 254, 200], ends: [127; 2] })]);
     // Taken back, the file is as it was.
     while s.editor.undo(false) {}
     assert_eq!(part(&saves(&mut s), "word/document.xml"), part(&docx(&body), "word/document.xml"));
 
-    // The paper on its side, where most is on that; the others stay.
+    // The paper of the first part; the other stays.
     let body = [line("a"), line("b"), end("one", WIDE), line("two"), USUAL.into()].concat();
     opens(&mut s, &docx(&body), "ram:a.docx");
-    assert_eq!(s.editor.document.paper, Paper { wide: 2970, high: 2100, margins: [127; 4], ends: [18, 35] });
+    assert_eq!(s.editor.document.paper, side);
     turned(&mut s, 1, false, None, None);
     let text = part(&saves(&mut s), "word/document.xml");
     assert!(text.contains(USUAL) && text.contains("<w:type w:val=\"nextPage\"/><w:pgSz w:w=\"11906\" w:h=\"8391\" w:orient=\"landscape\"/><w:pgMar w:top=\"720\" w:right=\"720\"") && text.contains("w:header=\"100\" w:footer=\"200\" w:gutter=\"0\"/><w:cols w:num=\"2\""), "{text}");
@@ -361,8 +365,7 @@ fn any_paper_goes_through_every_file() {
             again.source.package = written.bytes.as_slice().into();
             let next = random::sheet(seed + 1000);
             let mut editor = editing::Editor::new(again);
-            let docx = format == Format::Docx;
-            editor.turned(next, &|kept| if docx && kept.what == "section" { crate::docx::section::papered(&kept.file, &paper, &next) } else { None }).unwrap();
+            editor.papered(next, crate::sheets::For::All).unwrap();
             let written = files::written(&editor.document, format, None, &|_, _| None, NOWHERE).unwrap();
             let last = files::read_named(&written.bytes, files::Named::of(files::end(format))).unwrap().0;
             assert_eq!(meant(last.paper, next, format, &editor.document), next, "seed {seed} {format:?} from {paper:?}");
@@ -399,7 +402,7 @@ fn files_are_turned() {
         document.source.package = bytes.as_slice().into();
         let (was, format) = (document.paper, document.source.format);
         let mut editor = editing::Editor::new(document);
-        editor.turned(now, &|kept| if format == Format::Docx && kept.what == "section" { crate::docx::section::papered(&kept.file, &was, &now) } else { None }).unwrap();
+        editor.papered(now, crate::sheets::For::All).unwrap();
         let written = match files::written(&editor.document, format, None, &|_, _| None, NOWHERE) { Ok(written) => written, Err(why) => { println!("{path}: {why}"); continue } };
         let last = files::read_named(&written.bytes, named).unwrap().0;
         let mut wanted = crate::office::fitted(&editor.document, format).wanted();

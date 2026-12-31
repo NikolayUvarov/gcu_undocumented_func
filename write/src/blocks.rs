@@ -488,10 +488,8 @@ fn own(line: &str) -> Option<Own> {
     for word in words {
         match word.split_once('=') {
             None if word == "recording" => own.recording = true,
-            Some(("paper", size)) => (own.paper.wide, own.paper.high) = Paper::sized(size)?,
-            Some(("margins", sides)) => own.paper.margins = Paper::margined(sides)?,
-            Some(("ends", ends)) => own.paper.ends = crate::paper::ended(ends)?,
-            _ => return None,
+            Some((name, value)) => own.paper.takes(name, value)?,
+            None => return None,
         }
     }
     own.paper = own.paper.sound()?;
@@ -606,7 +604,7 @@ impl<'a, 'b> Flat<'a, 'b> {
         // The size of an empty one is said as that of words is.
         let own = Says { size: attributes.size, ..attributes.own };
         let walls = self.walls.boxed(self.document, attributes.walls.on(&walls::PLAIN));
-        self.document.paragraphs.push(Paragraph { kind, rich, within: self.within.clone(), align: attributes.align, page: attributes.page, own, stops: attributes.stops.clone(), walls, info: info.into(), name: attributes.name.clone().into(), ..Paragraph::default() });
+        self.document.paragraphs.push(Paragraph { kind, rich, within: self.within.clone(), align: attributes.align, page: attributes.page.clone(), own, stops: attributes.stops.clone(), walls, info: info.into(), name: attributes.name.clone().into(), ..Paragraph::default() });
     }
 
     fn inside(&mut self, frame: Frame, children: &[usize]) {

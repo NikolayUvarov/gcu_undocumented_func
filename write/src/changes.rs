@@ -257,7 +257,7 @@ fn settled(of: &mut Document, judge: &mut Judge, from: Place, to: Place, mut pla
     // One whose end is gone: what comes next goes on in it.
     let mut open: Option<Paragraph> = None;
     // One that is gone whole began a page: what comes next does.
-    let mut begins = false;
+    let mut begins = Opens::default();
     // What stood on in the item of one that went into another paragraph stands on in the item of that: those containers and these.
     let mut moved: Vec<(Vec<Frame>, Vec<Frame>)> = Vec::new();
     let mut nth = from.paragraph;
@@ -269,12 +269,12 @@ fn settled(of: &mut Document, judge: &mut Judge, from: Place, to: Place, mut pla
             if along { within = new.iter().take(depth).chain(&within[depth..]).copied().collect(); }
             along
         });
-        if nth >= count || !(nth < to.paragraph || nth == to.paragraph && to.at > 0 || open.is_some() || begins || !moved.is_empty()) { break; }
+        if nth >= count || !(nth < to.paragraph || nth == to.paragraph && to.at > 0 || open.is_some() || begins.on() || !moved.is_empty()) { break; }
         let here = Paragraph { within, ..of.paragraphs[nth].clone() };
-        if rows.paragraphs.contains(&nth) { begins |= here.page; if place.paragraph == nth { place = Place { paragraph: from.paragraph + out.len(), at: 0 }; } nth += 1; continue; }
+        if rows.paragraphs.contains(&nth) { begins = begins.or(&here.page); if place.paragraph == nth { place = Place { paragraph: from.paragraph + out.len(), at: 0 }; } nth += 1; continue; }
         let len = here.rich.text.len();
         let (start, end) = (if nth == from.paragraph { from.at } else { 0 }, if nth < to.paragraph { len } else if nth == to.paragraph { to.at } else { 0 });
-        let mut new = Paragraph { rich: Rich::default(), page: here.page | core::mem::take(&mut begins), ..here.clone() };
+        let mut new = Paragraph { rich: Rich::default(), page: here.page.or(&core::mem::take(&mut begins)), ..here.clone() };
         let before = open.as_ref().map_or(0, |open| open.rich.text.len());
         let mut at = 0;
         for (range, look) in here.rich.spans() {
@@ -310,7 +310,7 @@ fn settled(of: &mut Document, judge: &mut Judge, from: Place, to: Place, mut pla
             } else {
                 // Nothing is left of the one before: this one stands in its place.
                 if !new.raw() { before.rich.append(&new.rich); new.rich = before.rich; }
-                new.page |= before.page;
+                new.page = new.page.or(&before.page);
             }
         }
         if ends == Say::Out {

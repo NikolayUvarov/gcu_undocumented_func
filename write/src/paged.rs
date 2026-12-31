@@ -291,7 +291,7 @@ impl Screen {
             Held::Moved { .. } => Some(Outcome::Redraw),
             Held::Pull { moved: Some(moved), pull, .. } => {
                 let words = pull.told(Some(&moved));
-                let done = match moved { Moved::Paper(paper) => self.papered(paper), Moved::Stand(stand) => self.editor.stand(stand), Moved::Stop(was, now) => self.editor.stop(was, now), Moved::Spread(nth, depth, spread) => self.editor.spread_at(nth, depth, spread) };
+                let done = match moved { Moved::Paper(part, paper) => self.editor.papered(paper, crate::sheets::For::Part(part)), Moved::Stand(stand) => self.editor.stand(stand), Moved::Stop(was, now) => self.editor.stop(was, now), Moved::Spread(nth, depth, spread) => self.editor.spread_at(nth, depth, spread) };
                 if done.is_ok() { self.say(true, words); }
                 Some(self.told(done))
             }

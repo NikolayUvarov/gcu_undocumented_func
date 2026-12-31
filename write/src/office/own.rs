@@ -295,7 +295,7 @@ pub fn single(document: &mut Document, there: &[bool], (book, names): (&Book, &N
         let walls = if walls::takes(paragraph) { stood.walls } else { walls::PLAIN };
         document.paragraphs[at].walls = known.boxed(document, walls);
         let paragraph = &mut document.paragraphs[at];
-        match begins { Some((false, true)) => paragraph.page = true, Some((true, false)) => own.page = Some(false), _ => {} }
+        match begins { Some((false, true)) if !paragraph.page.on() => paragraph.page = Opens::page(), Some((true, false)) => own.page = Some(false), _ => {} }
         paragraph.own = allowed(paragraph, own);
         if !stood.stops.is_empty() && stops::takes(paragraph) { paragraph.stops = stops::sound(stops::shifted(&stood.stops, -stood.counted.from(&styles, paragraph))); }
         if let Some(align) = align { paragraph.align = align; if matches!(paragraph.within.last(), Some(Frame::Cell(_))) { deepest = deepest.max(paragraph.within.len()); } }

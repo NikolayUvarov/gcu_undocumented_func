@@ -85,7 +85,7 @@ impl Editor {
             let part = start > 0 || end < paragraph.text().len();
             paragraph.rich = paragraph.rich.part(start..end);
             paragraph.within.drain(..common);
-            (paragraph.origin, paragraph.page) = (None, paragraph.page && nth > 0);
+            (paragraph.origin, paragraph.page) = (None, if nth > 0 { core::mem::take(&mut paragraph.page) } else { Opens::default() });
             // Words out of a heading or a block are words.
             if one && (part || !(fixed(paragraph) || paragraph.kind == Kind::Code)) { *paragraph = Paragraph { rich: core::mem::take(&mut paragraph.rich), ..Paragraph::default() }; }
             if part && fixed(paragraph) { *paragraph = Paragraph { rich: Rich::plain(&paragraph.rich.text), within: core::mem::take(&mut paragraph.within), ..Paragraph::default() }; }
@@ -179,7 +179,7 @@ impl Editor {
     fn pasted_here(&mut self, mut by: Vec<Paragraph>) -> Done {
         let Place { paragraph: nth, at } = self.selected.cursor;
         let here = self.here().clone();
-        let bare = |p: &Paragraph| p.within.is_empty() && p.kind == Kind::Body && p.align == Align::Own && !p.page && p.own == Says::default() && p.stops.is_none() && p.walls == 0;
+        let bare = |p: &Paragraph| p.within.is_empty() && p.kind == Kind::Body && p.align == Align::Own && !p.page.on() && p.own == Says::default() && p.stops.is_none() && p.walls == 0;
         if fixed(&here) { return Err("This is kept as the file has it"); }
         // What is put in the midst of a comment's words is one of them.
         let around = self.document.around(self.selected.cursor);
@@ -188,7 +188,7 @@ impl Editor {
         let mine = if self.document.recording && !by.iter().any(|p| p.raw() || fixed(p)) { self.mine() } else { 0 };
         if mine != 0 { for paragraph in &mut by { let end = paragraph.rich.text.len(); paragraph.rich.dress(0..end, |look| look.change = mine); paragraph.end = mine; } }
         // A change does not say that a page begins: taken back, one that was put in leaves that to what comes after it.
-        self.missed |= mine != 0 && by.iter().any(|p| p.page);
+        self.missed |= mine != 0 && by.iter().any(|p| p.page.on());
         let lay = |editor: &mut Self, range: core::ops::Range<usize>, by: Vec<Paragraph>| if mine != 0 { editor.lay(range, by) } else { editor.put(range, by) };
         if here.kind == Kind::Code {
             let clip = Document { paragraphs: by, things: self.document.things.clone(), ..Document::default() };
@@ -217,7 +217,7 @@ impl Editor {
         let (mut head, mut tail) = (here.clone(), here.clone());
         (head.rich, head.end) = (here.rich.part(0..at), mine);
         tail.rich = here.rich.part(at..here.text().len());
-        tail.page = false;
+        tail.page = Opens::default();
         if head.text().is_empty() { head.name.clear(); } else { tail.name.clear(); }
         halved(&self.document, &mut head, &mut tail);
         let mut all = Vec::with_capacity(by.len() + 2);
@@ -226,7 +226,7 @@ impl Editor {
         if here.kind == Kind::Rule { all.push(here.clone()); }
         else if by[0].0 && !head.text().is_empty() { head.rich.append(&by.remove(0).1.rich); all.push(head); }
         else if !head.text().is_empty() { all.push(head); }
-        else if here.page { by[0].1.page = true; }
+        else if here.page.on() { by[0].1.page = here.page.or(&by[0].1.page); }
         let words = by.last().is_some_and(|(plain, _)| *plain);
         all.extend(by.into_iter().map(|(_, p)| p));
         let mut to = Place { paragraph: nth + all.len() - 1, at: all.last().map_or(0, |p| p.text().len()) };

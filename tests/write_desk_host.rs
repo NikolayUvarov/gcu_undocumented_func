@@ -125,6 +125,8 @@ mod spelling;
 mod tables;
 #[path = "../write/src/boxes.rs"]
 mod boxes;
+#[path = "../write/src/sheets.rs"]
+mod sheets;
 #[path = "../write/src/walls.rs"]
 mod walls;
 #[path = "../write/src/wire.rs"]
@@ -281,13 +283,16 @@ fn said(page: &Page) -> String {
 fn ends_said(page: &Page) -> String { said(&Page { pieces: page.ends.clone(), ..Page::default() }) }
 fn editor(seed: u64) -> Editor { on_small(random::any(seed)) }
 fn on_small(mut document: Document) -> Editor { document.paper = SMALL; Editor::new(document) }
+/// The sheet of a page by its number.
+fn sheet(desk: &mut Desk, editor: &Editor, page: usize) -> Sheet { desk.with(&editor.document, |desk, set| desk.leaf(page, set).unwrap().page.sheet) }
+
 fn desk(editor: &Editor) -> Desk { Desk::new(editor, nothing, String::new()) }
 
 /// The pages made in one go, as the PDF file has them.
 fn pages_of(editor: &Editor) -> Vec<(String, String)> {
     let none = |_: &str| None;
     let mut fonts = faces::Fonts::new();
-    let set = Setting::new(&editor.document, Sheet::of(&editor.document.paper), &none).roomed(&mut fonts);
+    let set = Setting::new(&editor.document, &none).roomed(&mut fonts);
     let (mut pager, mut all) = (Pager::new(&set), Vec::new());
     while let Some(page) = pager.next(&set, &mut fonts) { all.push(page); }
     let count = all.len();
@@ -357,7 +362,7 @@ fn each_line_is_on_the_pages_once() {
 /// The places of the text that are on pages, in their order.
 fn places(editor: &Editor) -> Vec<Place> {
     let none = |_: &str| None;
-    let set = Setting::new(&editor.document, Sheet::of(&editor.document.paper), &none);
+    let set = Setting::new(&editor.document, &none);
     let shown = |nth: usize| !pages::flow::unseen(&editor.document.paragraphs[nth]) && !set.is_note(nth) && ends::of(&editor.document.paragraphs[nth]).is_none();
     (0..editor.document.paragraphs.len()).filter(|&nth| shown(nth)).flat_map(|paragraph| {
         let text = editor.document.paragraphs[paragraph].text();
@@ -416,8 +421,8 @@ fn moves_go_over_all_lines() {
                     // The middle of it, or its top if it is as high as most of the screen.
                     // What is outside its sheet, in a cell higher than a page or a box there, comes as near as the pages go.
                     let seen = desk.with(&editor.document, |desk, set| desk.caret(set, cursor)).map(|(page, caret)| {
-                        if caret.top >= desk.sheet.height { return 0; }
-                        let [top, bottom] = [caret.top, caret.bottom].map(|y| (page as i32 - desk.top.0 as i32) * desk.step() - desk.top.1 + desk.scale.px(y));
+                        if caret.top >= sheet(&mut desk, &editor, page).height { return 0; }
+                        let [top, bottom] = [caret.top, caret.bottom].map(|y| desk.down(page) as i32 + desk.scale.px(y));
                         if bottom - top > size.1 as i32 / 2 { top } else { (top + bottom) / 2 }
                     });
                     assert!(seen.is_some_and(|y| (0..size.1 as i32).contains(&y)), "seed {seed}: {cursor:?} is seen at {seen:?}");
@@ -574,18 +579,18 @@ fn anything_is_done_to_a_desk() {
             let cursor = editor.cursor();
             // A column can be narrower than what is before the text in it: that is over the next one then.
             let shown = desk.with(&editor.document, |desk, set| {
-                let (page, caret) = desk.caret(set, Desk::seen_place(set.document, cursor))?; let seen = desk.seen(set).into_iter().find(|seen| seen.nth == page)?; Some((seen.x + desk.scale.px(caret.x), seen.y + desk.scale.px((caret.top + caret.bottom) / 2), caret, !seen.leaf.spots.iter().any(|spot| spot.paragraph == cursor.paragraph && spot.covers(cursor.at) && caret.x >= spot.to), (0..set.sheet.height).contains(&((caret.top + caret.bottom) / 2)) && seen.leaf.framed_at(caret.x, (caret.top + caret.bottom) / 2).map(|one| one.thing) == boxes::of(&set.document.paragraphs[cursor.paragraph])))
+                let (page, caret) = desk.caret(set, Desk::seen_place(set.document, cursor))?; let seen = desk.seen(set).into_iter().find(|seen| seen.nth == page)?; Some((seen.x + desk.scale.px(caret.x), seen.y + desk.scale.px((caret.top + caret.bottom) / 2), caret, !seen.leaf.spots.iter().any(|spot| spot.paragraph == cursor.paragraph && spot.covers(cursor.at) && caret.x >= spot.to), (0..seen.leaf.page.sheet.height).contains(&((caret.top + caret.bottom) / 2)) && seen.leaf.framed_at(caret.x, (caret.top + caret.bottom) / 2).map(|one| one.thing) == boxes::of(&set.document.paragraphs[cursor.paragraph]), seen.leaf.page.sheet))
             });
             // Where a box lies over the place, or the place is outside its own one or outside the sheet, a press finds the other.
             // Between a letter and its mark a press puts it before both.
             let within = editor.document.paragraphs[cursor.paragraph].text()[cursor.at..].chars().next().is_some_and(shape::mark);
-            let Some((x, y, caret, held, clear)) = shown else {
+            let Some((x, y, caret, held, clear, own)) = shown else {
                 // A note that nothing names is on no page, and what goes over the end of its sheet is not seen.
-                assert!(desk.with(&editor.document, |desk, set| desk.caret(set, Desk::seen_place(set.document, cursor)).is_none_or(|(_, caret)| caret.top >= set.sheet.height)), "seed {seed} step {step}: the cursor is not seen");
+                assert!(desk.with(&editor.document, |desk, set| desk.caret(set, Desk::seen_place(set.document, cursor)).is_none_or(|(page, caret)| caret.top >= desk.leaf(page, set).unwrap().page.sheet.height)), "seed {seed} step {step}: the cursor is not seen");
                 continue;
             };
             let high = desk.scale.px(caret.bottom - caret.top);
-            let on = (0..=desk.sheet.width).contains(&caret.x) && caret.top < desk.sheet.height;
+            let on = (0..=own.width).contains(&caret.x) && caret.top < own.height;
             assert!(!on || (-1..=size.0 as i32).contains(&x) && (0..size.1 as i32).contains(&y) || high > size.1 as i32 / 2, "seed {seed} step {step}: the cursor at {x}, {y} of {size:?}");
             let place = desk.place(&editor, x, y, None).unwrap();
             let other = desk.with(&editor.document, |desk, set| desk.caret(set, place)).unwrap();
@@ -627,7 +632,7 @@ fn pictures_are_drawn_and_sized() {
         let (left, right) = (body.iter().map(|at| at.0).min().unwrap(), body.iter().map(|at| at.0).max().unwrap());
         let (top, bottom) = (head.iter().map(|at| at.1).min().unwrap(), body.iter().map(|at| at.1).max().unwrap());
         // Half as wide as the text, half as high as that.
-        let wide = desk.scale.px(desk.sheet.wide()) as usize / 2;
+        let wide = desk.scale.px(Sheet::of(&editor.document.paper).wide()) as usize / 2;
         assert!((right - left + 1).abs_diff(wide) <= 2 && (bottom - top + 1).abs_diff(wide / 2) <= 2, "{zoom:?}: {left}..{right} {top}..{bottom} for {wide}");
         // A press on it.
         assert_eq!(desk.picture_at(&editor, left as i32 - 4, top as i32 + 4), None);
@@ -643,7 +648,7 @@ fn pictures_are_drawn_and_sized() {
             assert_eq!(left, first);
             assert_eq!(desk.sized(&chosen, 0, left), 50);
             // A fifth of the text's width to the outside, and far to each side.
-            let by = desk.scale.px(desk.sheet.wide()) / 5 * if left { -1 } else { 1 };
+            let by = desk.scale.px(Sheet::of(&editor.document.paper).wide()) / 5 * if left { -1 } else { 1 };
             assert!(desk.sized(&chosen, by, left).abs_diff(70) <= 1);
             assert_eq!((desk.sized(&chosen, by * 90, left), desk.sized(&chosen, -by * 90, left)), (100, 1));
         }
@@ -666,7 +671,7 @@ fn pictures_are_drawn_and_sized() {
 /// The pages of a document with what is on them, its pictures 200 dots wide and `high`.
 fn leaves(document: &Document, high: u32, fonts: &mut faces::Fonts) -> Vec<desk::spots::Leaf> {
     let size = |_: &str| Some((200, high));
-    let set = Setting::new(document, Sheet::of(&document.paper), &size).roomed(fonts);
+    let set = Setting::new(document, &size).roomed(fonts);
     let (mut pager, mut all) = (Pager::new(&set), Vec::new());
     while let Some(page) = pager.next(&set, fonts) { all.push(desk::spots::Leaf::new(&set, page.dressed(&set, None, fonts))); }
     all
@@ -696,26 +701,31 @@ fn nothing_lies_over_a_picture_at_an_edge() {
     let (mut seen, mut beside) = (0, 0);
     for seed in seeds(400) {
         let mut document = random::any(seed);
-        document.paper = SMALL;
-        let sheet = Sheet::of(&SMALL);
+        // On a sheet of the usual size the heads and feet have pictures as well.
+        document.paper = if seed / 3 % 2 == 0 { SMALL } else { paper::Paper { wide: 2159, high: 2794, margins: [214; 4], ends: [125; 2] } };
         for leaf in leaves(&document, [40, 100, 300][seed as usize % 3], &mut fonts) {
+            let sheet = leaf.page.sheet;
+            // The pictures of one paragraph may be more than a page has room for.
+            if leaf.page.pieces.iter().chain(&leaf.page.notes).any(|(_, piece)| piece.needs() > leaf.page.high) { continue; }
             // One is 12 points wide at least, in a cell that is narrower as well.
             let all: Vec<_> = aside_at(&leaf, &mut fonts).into_iter().filter(|(place, ..)| place[2] > 12 * POINT).collect();
             let among = |a: Part, b: Part| a == b || !a.boxed() && !b.boxed();
+            // One whose place somebody chose may reach into the margin, where a head is.
+            let beyond = |held: bool, a: Part, b: Part| !held && a.end() != b.end();
             let over = |a: &[i32; 4], b: &[i32; 4], by: i32| a[0] + by < b[0] + b[2] && b[0] + by < a[0] + a[2] && a[1] + by < b[1] + b[3] && b[1] + by < a[1] + a[3];
             for (nth, (one, held, part)) in all.iter().enumerate() {
                 seen += 1;
                 // Tables may be set out of the text by themselves, and a picture may be wider than the text.
                 let cell = leaf.spots.iter().any(|spot| document.paragraphs[spot.paragraph].within.iter().any(|frame| matches!(frame, doc::Frame::Cell(_))) && spot.pictures(&mut fonts).iter().any(|(_, _, place)| place == one));
                 assert!(cell || !held || part.boxed() || one[2] > sheet.wide() || one[0] >= sheet.left && one[0] + one[2] <= sheet.width - sheet.right, "seed {seed}: {one:?} is outside");
-                assert!(all[..nth].iter().all(|(other, _, its)| !among(*part, *its) || !over(one, other, 0)), "seed {seed}: {all:?}");
+                assert!(all[..nth].iter().all(|(other, too, its)| !among(*part, *its) || beyond(*held && *too, *part, *its) || !over(one, other, 0)), "seed {seed}: {all:?}");
                 // In a cell without any room it begins at the line itself.
-                for border in leaf.borders.iter().filter(|border| among(*part, border.part)) { assert!(border.x == one[0] || !over(one, &[border.x, border.y, 1, border.high], 0), "seed {seed}: {one:?} on the line of a table at {}, {}+{}", border.x, border.y, border.high); }
+                for border in leaf.borders.iter().filter(|border| among(*part, border.part) && !beyond(*held, *part, border.part)) { assert!(border.x == one[0] || !over(one, &[border.x, border.y, 1, border.high], 0), "seed {seed}: {one:?} on the line of a table at {}, {}+{}", border.x, border.y, border.high); }
             }
             for spot in &leaf.spots {
                 // What an italic letter leans over its room is no fault.
                 let Some((words, text)) = words_at(spot, &mut fonts) else { continue };
-                for (one, _, _) in all.iter().filter(|(_, _, part)| among(*part, spot.part)) {
+                for (one, _, _) in all.iter().filter(|(_, held, part)| among(*part, spot.part) && !beyond(*held, *part, spot.part)) {
                     assert!(!over(&words, one, POINT), "seed {seed}: {text:?} at {words:?} over {one:?}");
                     beside += usize::from(words[1] < one[1] + one[3] && one[1] < words[1] + words[3]);
                 }
@@ -895,7 +905,7 @@ fn a_picture_at_an_edge_is_taken_and_sized() {
         let (body, head) = (of(red), of(green));
         let (left, right) = (body.iter().map(|at| at.0).min().unwrap(), body.iter().map(|at| at.0).max().unwrap());
         let (top, bottom) = (head.iter().map(|at| at.1).min().unwrap(), body.iter().map(|at| at.1).max().unwrap());
-        let wide = desk.scale.px(desk.sheet.wide()) * 2 / 5;
+        let wide = desk.scale.px(Sheet::of(&editor.document.paper).wide()) * 2 / 5;
         assert!((right - left + 1 - wide).abs() <= 2 && (bottom - top + 1 - wide / 2).abs() <= 2, "{align}: {left}..{right} {top}..{bottom} for {wide}");
         // It is the thing in the middle of the paragraph's words.
         let at = editor.document.paragraphs[1].text().find('\u{FFFC}').unwrap();
@@ -912,7 +922,7 @@ fn a_picture_at_an_edge_is_taken_and_sized() {
         editor.go(Place { paragraph: 1, at: at + 3 }, true);
         assert!(desk.chosen(&editor).is_some());
         let (chosen, first) = desk.handle(&editor, right + 3, bottom + 3).unwrap();
-        assert!(!first && desk.sized(&chosen, 0, false) == 40 && desk.sized(&chosen, desk.scale.px(desk.sheet.wide()) / 5, false).abs_diff(60) <= 1);
+        assert!(!first && desk.sized(&chosen, 0, false) == 40 && desk.sized(&chosen, desk.scale.px(Sheet::of(&editor.document.paper).wide()) / 5, false).abs_diff(60) <= 1);
         assert!(desk.handle(&editor, left - 3, top - 3).is_some_and(|(_, first)| first));
     }
 }

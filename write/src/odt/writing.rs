@@ -82,7 +82,7 @@ fn counting(document: &Document, when: Option<((u32, u32, u32), u32)>, load: Loa
     let has = |name: &str| there.contains(name) || pictures.has(name);
     let series = had(&fitted.document);
     let heads = Heads::new(old.as_ref());
-    let sizes = Sizes { put: &pictures, heads: &heads, load, text: document.paper.text(), was: document.source.paper, turned: document.paper.text() != document.source.paper.text() };
+    let sizes = Sizes { put: &pictures, heads: &heads, load, paper: document.paper, source: &document.source };
     // How the kinds look is said in their styles, before anything else is made of those.
     let known = |named: &str, puts: &Puts| { let mut styles = Styles::default(); styles.read(named, false); styles.held(content); styles.offer(blank::STYLES, puts); styles.set(&settings) };
     if looks::step(&named) != document.styles.step { named = looks::stepped(&named, document.styles.step); }
@@ -514,7 +514,7 @@ impl<'a> Writer<'a> {
         let quote = matches!(here.within.get(depth), Some(Frame::Quote(_)));
         // What its list says of the room after it.
         let around = depth.checked_sub(1).and_then(|depth| here.within.get(depth));
-        let mut want = Want { kind: match here.kind { Kind::Title => 7, Kind::Heading(level) => level, Kind::Code => 8, Kind::Rule => 9, Kind::Caption => SAID, Kind::Contents(_) => LISTING, _ => 0 }, count: None, quote, head: None, align: usual::aligned(here), page: here.page, ends: None, words: false, letters: false, sizes: false, within: place, stand: Place::default(), own: here.own, stops: None, walls: walls::takes(here).then(|| self.of.document.boxed(here.walls)) };
+        let mut want = Want { kind: match here.kind { Kind::Title => 7, Kind::Heading(level) => level, Kind::Code => 8, Kind::Rule => 9, Kind::Caption => SAID, Kind::Contents(_) => LISTING, _ => 0 }, count: None, quote, head: None, align: usual::aligned(here), page: here.page.on(), ends: None, words: false, letters: false, sizes: false, within: place, stand: Place::default(), own: here.own, stops: None, walls: walls::takes(here).then(|| self.of.document.boxed(here.walls)) };
         // Where it stands is seen where nothing is put aside.
         let (all, nth) = self.whole(at, false);
         (want.stand, want.own) = (Place::of(self.table, all, &self.there, nth), allowed(&all[nth], here.own));
@@ -528,7 +528,7 @@ impl<'a> Writer<'a> {
             let first = at == 0 || shared(&self.paragraph(at - 1).within, &here.within) < depth;
             if first && here.kind == Kind::Body && !quote && !(self.head && !face.is_empty()) { want.head = Some(cell.head); }
             // A page that begins with a table is said of that.
-            if here.page && !self.away && self.begins(at, depth - 1) { want.page = false; }
+            if here.page.on() && !self.away && self.begins(at, depth - 1) { want.page = false; }
         }
         (want, face)
     }
@@ -591,7 +591,7 @@ impl<'a> Writer<'a> {
     }
 
     fn program(&mut self, here: &Paragraph, want: Want, face: &str, next: Option<&Paragraph>, depth: usize) {
-        let beside = next.is_some_and(|next| next.kind == Kind::Code && !next.page && next.within.len() == depth && next.within.iter().zip(&here.within).all(|(a, b)| a.joins(b)));
+        let beside = next.is_some_and(|next| next.kind == Kind::Code && !next.page.on() && next.within.len() == depth && next.within.iter().zip(&here.within).all(|(a, b)| a.joins(b)));
         let count = here.text().split('\n').count();
         for (nth, line) in here.text().split('\n').enumerate() {
             let last = nth + 1 == count;
@@ -618,16 +618,16 @@ impl<'a> Writer<'a> {
         let stays = list.as_ref().is_some_and(|list| of.lists.stays(list.levels, levels));
         // Which paragraph says that a page begins with it.
         let first = list.as_ref().filter(|_| stays).map(|list| list.first()).filter(|first| !first.is_empty() && !titled && old.is_none());
-        let turns = here.page && !titled && old.is_none() && !of.lists.lines.iter().any(|line| line.level <= levels) && first.is_none();
+        let turns = here.page.on() && !titled && old.is_none() && !of.lists.lines.iter().any(|line| line.level <= levels) && first.is_none();
         let name = list.as_ref().map(|list| list.name()).filter(|name| !name.is_empty() && !self.ids.contains(&self::titled(name))).unwrap_or_else(|| (1..).map(|nth| format!("Table of Contents{nth}")).find(|name| !self.ids.contains(&self::titled(name)) && !self.source.text.contains(&format!("text:name=\"{name}\""))).unwrap_or_default());
         self.ids.insert(self::titled(&name));
         let words = contents::words(&{ let mut raw = String::from("<x>"); for (range, _) in here.rich.spans().filter(|(_, look)| look.object == 0 && !of.document.gone(look.change)) { escape(&here.rich.text[range], &mut raw); } raw + "</x>" });
         let (before, after) = contents::begun(list.as_ref(), &name, levels, (titled || old.is_some() || turns).then_some(words.as_str()));
         self.out.push_str(&before);
-        if titled { self.said(at, depth, place, next); } else if let Some(old) = old { let title = self.turned(old, here.page); self.out.push_str(&title); } else if turns { let title = self.turned("<text:p/>", true); self.out.push_str(&title); }
+        if titled { self.said(at, depth, place, next); } else if let Some(old) = old { let title = self.turned(old, here.page.on()); self.out.push_str(&title); } else if turns { let title = self.turned("<text:p/>", true); self.out.push_str(&title); }
         self.out.push_str(&after);
         match list.as_ref().filter(|_| stays) {
-            Some(list) => match first.map(|first| (first, self.turned(first, here.page))) {
+            Some(list) => match first.map(|first| (first, self.turned(first, here.page.on()))) {
                 Some((first, new)) if new != first => self.out.push_str(&list.lines.replacen(first, &new, 1)),
                 _ => self.out.push_str(list.lines),
             },
@@ -666,7 +666,7 @@ impl<'a> Writer<'a> {
         for (to, at) in listing.into_iter().rev() {
             let (here, list) = (self.paragraph(at), self.listing(at));
             let Kind::Contents(levels) = here.kind else { continue };
-            self.lines(list.as_ref(), levels, here.page && here.rich.text.is_empty(), &numbers);
+            self.lines(list.as_ref(), levels, here.page.on() && here.rich.text.is_empty(), &numbers);
             text.insert_str(to, &core::mem::take(&mut self.out));
         }
         self.out = text;
@@ -719,7 +719,7 @@ impl<'a> Writer<'a> {
         let mut parts = self.styles.parts(Family::Paragraph, name);
         let paged = self.dress(name).page;
         if paged { drop(&mut parts.own, &["style:master-page-name"]); drop(&mut parts.block, &["fo:break-before", "style:page-number"]); }
-        let (was, now) = ((self.source.paper.text() * 254.0) as i16, (self.sizes.text * 254.0) as i16);
+        let (was, now) = ((self.source.paper.text() * 254.0) as i16, (self.sizes.paper.text() * 254.0) as i16);
         let indent = if self.styles.edge { 0 } else { value(&parts.block, "fo:margin-left").map(String::from).or_else(|| self.styles.first(Family::Paragraph, name, &["fo:margin-left"]).map(|(_, left)| left)).map_or(0, |left| (inches(&left) * 254.0) as i16) };
         let old = self.styles.stands(&parts).stops;
         let mut stops = old.clone();
@@ -818,7 +818,7 @@ impl<'a> Writer<'a> {
         there &= homed(ahead, &|name| self.foreign(name)).is_none();
         let wide = if there { Vec::new() } else { guessed(&of.document, &cells, spread, columns_of, of.document.paper.text()) };
         // A page that begins with it.
-        let page = self.paragraph(range.start).page;
+        let page = self.paragraph(range.start).page.on();
         let style = value(&own, "table:style-name").filter(|name| self.styles.has(Family::Table, name)).map(String::from);
         let begins = style.as_ref().is_some_and(|name| self.styles.page(name));
         if page != begins || !there || style.as_ref().is_some_and(|name| self.foreign(name)) {
@@ -1243,7 +1243,7 @@ impl<'a> Writer<'a> {
         let (Some(own), Some(range)) = (of.looks.get(&id), of.boxes.get(&id)) else { return };
         let (before, behind) = match raw.and_then(|raw| Some((raw, boxes::words(raw)?))) {
             Some((raw, at)) => {
-                let was = boxes::look(raw, self.styles, &self.sizes.was);
+                let was = boxes::look(raw, self.styles, &self.sizes.was(raw));
                 let same = boxes::same(&was, own);
                 // LibreOffice takes one whose style is made from no other one for a drawing, which has no tables and other lines.
                 let drawing = boxes::bare(raw, self.styles) && (!same || of.document.paragraphs[range.clone()].iter().any(|p| p.within.iter().any(|frame| matches!(frame, Frame::Cell(_)))));
@@ -1285,7 +1285,7 @@ impl<'a> Writer<'a> {
         let homed = raw.and_then(|raw| homed(raw, &|name| self.foreign(name)));
         let raw = homed.as_deref().or(raw);
         let (mut own, mut same) = (Attributes::new(), false);
-        let stands = raw.and_then(|raw| reading::site(raw, self.styles, &self.sizes.was));
+        let stands = raw.and_then(|raw| reading::site(raw, self.styles, &self.sizes.was(raw)));
         // The picture itself may be the one that was there.
         let mut inside = String::new();
         if let Some(raw) = raw {
@@ -1293,7 +1293,7 @@ impl<'a> Writer<'a> {
             if let Some(tag) = frame { own = told(raw[tag.tag.clone()].trim_start_matches("<draw:frame").trim_end_matches('>')); }
             if let (Some(old), Some(found)) = (reading::image(raw, self.has), find(raw, "draw:image")) {
                 if matches!(&old, Thing::Image { from: old, .. } if old == from) {
-                    same = self.sizes.part(reading::stated(raw), from, stands.as_ref()) == width && !(width > 0 && self.sizes.turned);
+                    same = self.sizes.part(reading::stated(raw), from, stands.as_ref()) == width && !(width > 0 && self.sizes.turned(raw));
                     if same && stands == site && old == *image { self.out.push_str(raw); return; }
                     inside.push_str(&raw[found.whole]);
                 }

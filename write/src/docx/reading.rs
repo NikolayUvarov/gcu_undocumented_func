@@ -278,7 +278,7 @@ impl<'a> Reader<'a> {
     // The paragraphs from `first` on were read of one block. `waits`: the one before it ended a page.
     fn block(&mut self, first: usize, bytes: Range<usize>, waits: bool) {
         let count = self.document.paragraphs.len() - first;
-        let goes = core::mem::take(&mut self.coded) && count == 0 || waits && (count == 0 || self.document.paragraphs[first].page);
+        let goes = core::mem::take(&mut self.coded) && count == 0 || waits && (count == 0 || self.document.paragraphs[first].page.on());
         let blocks = &mut self.document.source.blocks;
         let (block, before) = match blocks.last_mut().filter(|_| goes) {
             // More of a program's text, or the page that the block before ends begins here.
@@ -459,7 +459,7 @@ impl<'a> Reader<'a> {
             None => {
                 let own = contents::own(list.first());
                 let page = self.page.take().is_some() || self.around.styles.dress(own, &self.around.numbers).page;
-                self.document.paragraphs.push(Paragraph { kind: Kind::Contents(list.levels), page, ..Paragraph::default() });
+                self.document.paragraphs.push(Paragraph { kind: Kind::Contents(list.levels), page: page.into(), ..Paragraph::default() });
             }
         }
         let own = self.document.paragraphs.last().and_then(|p| match self.document.get(p.face) { Some(Thing::Style(raw)) => Some(raw.clone()), _ => None }).unwrap_or_default();
@@ -531,7 +531,7 @@ impl<'a> Reader<'a> {
             let more = self.code && !page;
             match self.document.paragraphs.last_mut().filter(|last| more && last.within == within) {
                 Some(last) => { last.rich.text.push('\n'); last.rich.text.push_str(&line); let len = last.rich.text.len() as u32; last.rich.runs = alloc::vec![Run { len, look: Look::default() }]; self.coded = true; }
-                None => self.document.paragraphs.push(Paragraph { kind, rich: Rich::plain(&line), within, page, face, ..Paragraph::default() }),
+                None => self.document.paragraphs.push(Paragraph { kind, rich: Rich::plain(&line), within, page: page.into(), face, ..Paragraph::default() }),
             }
             (self.code, self.page) = (!dress.apart && ends.is_none(), ends);
             return Ok(());
@@ -543,7 +543,7 @@ impl<'a> Reader<'a> {
             let id = last.unwrap_or_else(|| self.document.number());
             within.push(Frame::Quote(id));
         }
-        self.document.paragraphs.push(Paragraph { kind, rich, within, align, page, face, end, ..Paragraph::default() });
+        self.document.paragraphs.push(Paragraph { kind, rich, within, align, page: page.into(), face, end, ..Paragraph::default() });
         self.page = ends;
         Ok(())
     }

@@ -72,9 +72,8 @@ fn made(files: &Files, content: String, named: &str, manifest: &str, refers: Opt
     document.source.styles = document.styles;
     let there = stands_there(&document, &document.paragraphs);
     single(&mut document, &there, (&book, &names), |face| styles.stood(face), |face, words| styles.words(bare(face), words));
-    let paper = document.paper;
-    document.widened(files, paper.text(), &|raw| (stated(raw), site(raw, &styles, &paper)));
-    crate::boxes::dressed(&mut document, |raw| boxes::look(raw, &styles, &paper));
+    document.widened(files, &|raw, paper| (stated(raw), site(raw, &styles, paper)));
+    crate::boxes::dressed(&mut document, |raw, paper| boxes::look(raw, &styles, paper));
     if files.archive.entries().any(|entry| entry.name.starts_with("Basic/") || entry.name.starts_with("Scripts/")) { leave(&mut document.source.beside, "programs of its own"); }
     Ok(document)
 }
@@ -434,7 +433,7 @@ impl<'a> Reader<'a> {
                 self.paragraph(tag, deep)?;
                 if core::mem::replace(&mut self.xml, after).damaged > 0 { return Err(DAMAGED); }
             }
-            None => self.add(Paragraph { page: dress.page, ..Paragraph::default() }),
+            None => self.add(Paragraph { page: dress.page.into(), ..Paragraph::default() }),
         }
         let face = self.document.thing(Thing::Style(if list.title().is_some() { name } else { String::new() }));
         self.document.originals.insert(face, raw.into());
@@ -478,7 +477,7 @@ impl<'a> Reader<'a> {
             let to = self.to();
             match to.last_mut().filter(|last| more && last.within == within) {
                 Some(last) => { last.rich.text.push('\n'); last.rich.text.push_str(&line); let len = last.rich.text.len() as u32; last.rich.runs = alloc::vec![Run { len, look: Look::default() }]; self.coded = true; }
-                None => to.push(Paragraph { kind: Kind::Code, rich: Rich::plain(&line), within, page: dress.page, face, ..Paragraph::default() }),
+                None => to.push(Paragraph { kind: Kind::Code, rich: Rich::plain(&line), within, page: dress.page.into(), face, ..Paragraph::default() }),
             }
             (self.quote, self.code) = (None, !dress.ends);
             return Ok(());
@@ -494,7 +493,7 @@ impl<'a> Reader<'a> {
         // Words in a heading of a table's column say so.
         if words.text.is_empty() { words.runs.clear(); }
         let end = if dress.kind == Kind::Rule { 0 } else { self.came };
-        let whole = Paragraph { kind: dress.kind, rich: words, within, align, page: dress.page, face, end, ..Paragraph::default() };
+        let whole = Paragraph { kind: dress.kind, rich: words, within, align, page: dress.page.into(), face, end, ..Paragraph::default() };
         if splits.is_empty() { self.to().push(whole); } else { self.parted(whole, splits); }
         Ok(())
     }
@@ -652,7 +651,7 @@ impl<'a> Reader<'a> {
             let here = if nth == own { Some(Paragraph { rich: Rich::default(), ..whole.clone() }) } else { last.or(first) };
             // Nothing stands between what is no paragraph and the end of this one.
             if here.is_some() || !rich.runs.is_empty() {
-                let mut here = here.unwrap_or_else(|| Paragraph { page: false, ..whole.clone() });
+                let mut here = here.unwrap_or_else(|| Paragraph { page: Opens::default(), ..whole.clone() });
                 (here.rich, here.end) = (rich, end);
                 if here.rich.text.is_empty() { here.rich.runs.clear(); }
                 out.push(here);
@@ -934,7 +933,7 @@ impl<'a> Reader<'a> {
         let mut whole = crate::tables::filled(whole, depth);
         self.looking(&mut whole, depth, value(&own, "table:style-name").unwrap_or(""), &columns, &there);
         narrowed(&mut whole, depth);
-        if page { whole[0].page = true; }
+        if page { whole[0].page = Opens::page(); }
         self.to().extend(whole);
         (self.quote, self.code) = (None, false);
         Ok(())

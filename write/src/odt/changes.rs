@@ -169,7 +169,7 @@ fn items(document: &mut Document, range: Range<usize>, kept: &dyn Fn(&Paragraph)
             // A page that begins with a table begins with its first words.
             let before = at.checked_sub(1).filter(|&before| before >= range.start).map_or(&[][..], |before| &document.paragraphs[before].within);
             let table = document.paragraphs[at].within.iter().zip(&of).enumerate().any(|(depth, (frame, own))| matches!(frame, Frame::Cell(_)) && frame.akin(own) && !before.get(depth).is_some_and(|before| before.akin(own)));
-            if own > at && table && core::mem::take(&mut document.paragraphs[own].page) { document.paragraphs[at].page = true; }
+            if own > at && table { let page = core::mem::take(&mut document.paragraphs[own].page); document.paragraphs[at].page = document.paragraphs[at].page.or(&page); }
             let other = |p: &Paragraph, depth: usize| match (p.within.get(depth), of.get(depth)) { (Some(Frame::Item(item)), Some(Frame::Item(own))) => (item.item != own.item).then_some(item.item), (Some(Frame::Item(item)), _) => Some(item.item), _ => None };
             for (inside, after) in [(end - 1, true), (at, false)] {
                 let p = document.paragraphs[inside].clone();
@@ -444,7 +444,7 @@ pub fn folded(fitted: &Fitted, groups: &[Group], text: &str) -> Folded {
     let Folder { mut document, mut out, ways, regions, of_text, of_regions, parts, old, .. } = folder;
     let regions = regions.into_iter().enumerate().map(|(nth, (name, change, mut paragraphs, way))| {
         // Words of one paragraph are no item and begin no page.
-        if let [one] = &mut paragraphs[..] { let (quote, cage) = (one.within.last().copied().filter(|frame| matches!(frame, Frame::Quote(_))), caged(one)); one.within.truncate(cage); one.within.extend(quote); (one.page, one.own) = (false, crate::styles::Says { bold: one.own.bold, italic: one.own.italic, ..Default::default() }); }
+        if let [one] = &mut paragraphs[..] { let (quote, cage) = (one.within.last().copied().filter(|frame| matches!(frame, Frame::Quote(_))), caged(one)); one.within.truncate(cage); one.within.extend(quote); (one.page, one.own) = (Opens::default(), crate::styles::Says { bold: one.own.bold, italic: one.own.italic, ..Default::default() }); }
         // Something between two of them, so that none goes on in another one.
         out.push(Paragraph::default());
         let begins = out.len();
@@ -458,7 +458,7 @@ pub fn folded(fitted: &Fitted, groups: &[Group], text: &str) -> Folded {
     let words = regions.iter().filter(|one| one.range.len() == 1).map(|one| one.range.start).collect::<BTreeSet<usize>>();
     let parts = parts.into_iter().map(|(at, parts)| (at, parts.into_iter().map(|(end, nth)| (end, away.iter().find(|(at, of)| Some(*of) == nth && !words.contains(at)).map(|(at, _)| *at))).collect())).collect();
     let was = of_text.iter().map(|(&at, &nth)| (at, nth)).chain(away).collect();
-    let of = Fitted { document, told: Vec::new(), to: fitted.to, left: Left::new(), intact: fitted.intact.clone(), refers: fitted.refers.clone(), body, notes, boxes, looks: fitted.looks.clone(), ends, lists: fitted.lists.clone(), stands: fitted.stands.clone() };
+    let of = Fitted { document, told: Vec::new(), to: fitted.to, left: Left::new(), intact: fitted.intact.clone(), refers: fitted.refers.clone(), body, notes, boxes, looks: fitted.looks.clone(), sections: Default::default(), ends, lists: fitted.lists.clone(), stands: fitted.stands.clone() };
     let mut groups = super::writing::groups(&of, true);
     for group in &mut groups { group.way = ways[group.range.clone()].iter().copied().max().unwrap_or(Way::Kept); }
     Folded { of, groups, regions, lists, was, words, parts }

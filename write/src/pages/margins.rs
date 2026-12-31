@@ -64,12 +64,12 @@ impl Page {
     pub fn dressed(mut self, set: &Setting, pages: Option<usize>, fonts: &mut Fonts) -> Self {
         let within = set.ends.within || set.contents.paged();
         if !set.ends.any() && !within { return self; }
-        let own = Setting { shows: Shows { page: self.known(), pages }, ..set.clone() };
+        let own = Setting { shows: Shows { page: self.known(), pages }, ..set.part(self.part) };
         if within { told(self.pieces.iter_mut().chain(&mut self.notes).map(|(_, piece)| piece), &own, &mut Vec::new(), fonts); }
         for foot in [false, true] {
             let Some(end) = set.ends.on(self.known(), foot) else { continue };
             let pieces = laid(&own, end, fonts);
-            let mut y = if foot { set.sheet.height - set.sheet.ends[1] - high(&pieces) } else { set.sheet.ends[0] };
+            let mut y = if foot { self.sheet.height - self.sheet.ends[1] - high(&pieces) } else { self.sheet.ends[0] };
             // On the smallest paper there may be no room beside the text.
             for piece in pieces { let own = y; y += piece.high; if if foot { own >= self.top + self.high } else { y <= self.top } { self.ends.push((own, piece)); } }
         }

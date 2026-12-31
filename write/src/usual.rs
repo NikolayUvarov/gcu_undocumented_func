@@ -47,7 +47,7 @@ pub fn around(paragraph: &Paragraph) -> Around {
 /// Whether its kind can make a paragraph begin a page: not in a cell and in a note.
 pub fn turns(paragraph: &Paragraph) -> bool { !matches!(paragraph.kind, Kind::Rule | Kind::Html | Kind::Matter | Kind::Kept) && !paragraph.within.iter().any(|frame| frame.cages()) }
 /// Whether a page begins with it.
-pub fn begins(styles: &Styles, paragraph: &Paragraph) -> bool { paragraph.page || turns(paragraph) && styles.manner(paragraph).page }
+pub fn begins(styles: &Styles, paragraph: &Paragraph) -> bool { paragraph.page.on() || turns(paragraph) && styles.manner(paragraph).page }
 
 /// How a paragraph stands of which nothing is said: the room above and below, its lines, and how far it is set in, in tenths of a
 /// millimetre. The room of items that stand close is that of the list, at its ends. Only what stands in the text itself is set in
@@ -192,7 +192,7 @@ fn placed(was: &Styles, paragraphs: &mut [Paragraph]) -> Styles {
     let mut now = *was;
     // A kind most of which begins no page begins none, and the others say that they do.
     let turned: [bool; SORTS.len()] = core::array::from_fn(|nth| was.of(nth).page && counts[nth].0 > 0 && pages[nth] * 2 <= counts[nth].0);
-    for paragraph in paragraphs.iter_mut().filter(|p| turned[sort(p)]) { paragraph.page = begins(was, paragraph); paragraph.own.page = None; }
+    for paragraph in paragraphs.iter_mut().filter(|p| turned[sort(p)]) { paragraph.page = paragraph.page.or(&begins(was, paragraph).into()); paragraph.own.page = None; }
     for nth in (0..SORTS.len()).filter(|&nth| turned[nth]) { now.all[nth].page = None; }
     for nth in (0..SORTS.len()).filter(|&nth| nth == BODY || counts[nth].0 > 0) {
         let Says { above, below, line, left, right, first, .. } = now.all[nth];

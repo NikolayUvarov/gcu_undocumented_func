@@ -121,6 +121,8 @@ mod site;
 mod tables;
 #[path = "../write/src/boxes.rs"]
 mod boxes;
+#[path = "../write/src/sheets.rs"]
+mod sheets;
 #[path = "../write/src/walls.rs"]
 mod walls;
 #[path = "../write/src/wire.rs"]
@@ -179,7 +181,7 @@ const COUNTS: [char; 2] = ['\u{E000}', '\u{E001}'];
 fn words_of(document: &Document, load: printed::Load) -> String {
     let paper = printed::Paper::new(document, load);
     let size = |from: &str| paper.size(from);
-    let set = pages::Setting::new(document, pages::Sheet::default(), &size);
+    let set = pages::Setting::new(document, &size);
     let mut out = String::new();
     // A note that no words name is on no page.
     let there = |nth: usize| !set.is_note(nth) || set.notes.values().any(|note| note.1.contains(&nth));
@@ -400,6 +402,14 @@ fn said(words: &str, wanted: &str, count: usize) -> bool {
 fn wrong(document: &Document) -> Option<String> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unlike(document))).unwrap_or_else(|why| Some(why.downcast_ref::<String>().cloned().unwrap_or_else(|| "a panic".into())))
 }
+/// The sheet of each page.
+fn sheets_of(document: &Document, load: &dyn Fn(&str, usize) -> Option<Vec<u8>>) -> Vec<pages::Sheet> {
+    let size = |from: &str| crate::pictures::size(&load(from, usize::MAX)?);
+    let mut fonts = mind::faces::Fonts::new();
+    let set = pages::Setting::new(document, &size).roomed(&mut fonts);
+    let mut pager = pages::paging::Pager::new(&set);
+    core::iter::from_fn(|| pager.next(&set, &mut fonts)).map(|page| page.sheet).collect()
+}
 fn unlike(document: &Document) -> Option<String> {
     // A part of it may have references to what is not in it.
     let document = &{ let mut document = document.clone(); refers::followed(&mut document); document };
@@ -411,16 +421,15 @@ fn unlike(document: &Document) -> Option<String> {
     let bare = |text: &str| text.chars().filter(|&c| !c.is_whitespace() && !shape::unseen(c)).collect::<String>();
     let (words, wanted) = (bare(&told.said), bare(&words_of(document, &cat)));
     if !said(&words, &wanted, count) { return Some(format!("{words:?}, not {wanted:?}")); }
-    let sheet = pages::Sheet::of(&document.paper);
+    let sheets = sheets_of(document, &cat);
+    if sheets.len() != count { return Some(format!("{} sheets for {count} pages", sheets.len())); }
     let point = |n: i32| n as f32 / pages::POINT as f32;
-    if let Some(page) = told.book.pages.iter().find(|page| { let (wide, high) = page.size(); (wide as f32 - point(sheet.width)).abs() > 0.01 || (high as f32 - point(sheet.height)).abs() > 0.01 }) { return Some(format!("a sheet of {:?} points on {:?}", page.size(), document.paper)); }
+    if let Some((page, sheet)) = told.book.pages.iter().zip(&sheets).find(|(page, sheet)| { let (wide, high) = page.size(); (wide as f32 - point(sheet.width)).abs() > 0.01 || (high as f32 - point(sheet.height)).abs() > 0.01 }) { return Some(format!("a sheet of {:?} points on {sheet:?}", page.size())); }
     // A head or a foot stands nearer to the sheet's edge than the text.
     let own = ends::Ends::new(document);
     let has = |foot: bool| [None, Some(1), Some(2)].into_iter().any(|page| own.on(page, foot).is_some());
-    let upper = point(if has(false) { sheet.top.min(sheet.ends[0]) } else { sheet.top });
-    let lower = point(sheet.number().unwrap_or(sheet.height - sheet.bottom).max(if has(true) { sheet.height - sheet.ends[1] } else { 0 }));
     // A list or a table in one of several columns, or on a narrow sheet, may be left with less room than a letter takes.
-    let deep = point(sheet.width - sheet.left - sheet.right) < 100.0 || document.paragraphs.iter().any(|p| p.within.iter().position(|frame| matches!(frame, Frame::Cell(_))).is_some_and(|at| at + 1 < p.within.len()));
+    let within = document.paragraphs.iter().any(|p| p.within.iter().position(|frame| matches!(frame, Frame::Cell(_))).is_some_and(|at| at + 1 < p.within.len()));
     // A table by itself may stand out into the margins, up to half a centimetre from the paper's edge.
     let out = document.paragraphs.iter().any(|p| matches!(p.within.iter().find(|frame| matches!(frame, Frame::Cell(_) | Frame::Note(_))), Some(Frame::Cell(cell)) if document.spread(cell.spread).is_some()));
     // A box may stand anywhere, beyond the sheet as well.
@@ -428,7 +437,10 @@ fn unlike(document: &Document) -> Option<String> {
     // And one letter may be larger than all the room there is, once it is chosen to be.
     let big = (0..styles::SORTS.len()).map(|sort| f32::from(document.styles.of(sort).size) / 20.0).fold(0.0, f32::max);
     let big = if big > 30.0 { big } else { 0.0 };
-    for (nth, page) in told.book.pages.iter().enumerate() {
+    for (nth, (page, sheet)) in told.book.pages.iter().zip(&sheets).enumerate() {
+        let upper = point(if has(false) { sheet.top.min(sheet.ends[0]) } else { sheet.top });
+        let lower = point(sheet.number().unwrap_or(sheet.height - sheet.bottom).max(if has(true) { sheet.height - sheet.ends[1] } else { 0 }));
+        let deep = within || point(sheet.width - sheet.left - sheet.right) < 100.0;
         for letter in letters(&told.book.file, page, &mut Store::default(), &|| true) {
             let ((x, y), end) = (letter.at, letter.at.0 + letter.along.0);
             let (left, right) = (point(sheet.left) - 0.1, point(sheet.width - sheet.right) + if deep { 12.0 } else { 2.5 } + big);

@@ -163,7 +163,7 @@ fn the_text_shows_them() {
 
 pub fn paged(document: &Document) -> Vec<Vec<(i32, Piece)>> {
     let none = |_: &str| None;
-    let set = Setting::new(document, Sheet::of(&document.paper), &none);
+    let set = Setting::new(document, &none);
     let (mut pager, mut fonts, mut all) = (Pager::new(&set), Fonts::new(), Vec::new());
     while let Some(page) = pager.next(&set, &mut fonts) { all.push(page.pieces); }
     all

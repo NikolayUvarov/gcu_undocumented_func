@@ -50,7 +50,7 @@ What the rules are is in [docs/write/format.md](../docs/write/format.md), [pages
 - **The PDF files of 2335 real office files:** 2157 are the same byte for byte as before. Of the 178 others 167 have boxes, 4 have double lines, and 7 look the same.
 - **Beside LibreOffice 24.2.7.2:** of the 160 `.docx` files 135 have as many pages as there. Our own sample with four boxes looks alike as `.docx` and as `.odt`, and so do the 7 real `.odt` files in the boxes' places and sizes.
 - **300 random `.odt` files,** 39 of them with boxes: 25 are not valid by the schema, for the same reasons as in [000-APP-0378](000-APP-0378-lines-and-grounds-of-tables.done). In 400 random `.docx` files nothing is wrong, and none of the 91 shapes and their anchors by the schema of Microsoft's extensions.
-- **QEMU:** the new `write_box_check` passes, and so do `read_worker_check`, `read_words_check`, `write_desk_check` and seven others of `write`. The rest of `write`'s 31 checks run as this is written; their result follows here.
+- **QEMU:** the new `write_box_check` passes, and so do the 30 others of `write`, `read_worker_check` and `read_words_check`.
 - **Built** for x86-64 and AArch64, 0 warnings: `write`.
 
 **Three checks could fail by their own timing,** as KRN and DRV reported. `write_desk_check` asked for the number of pages before all were made, `read_words_check` took a number of the log before its line was whole, and `read_worker_check` pressed for a stop when the text was open already. They wait for the right thing now.

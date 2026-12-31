@@ -334,7 +334,7 @@ impl Editor {
                 by.push(Paragraph { within, ..Paragraph::default() });
             } }
             // Where changes are recorded, what was here stays.
-            let empty = here.text().is_empty() && here.kind == Kind::Body && !here.page && !editor.document.recording;
+            let empty = here.text().is_empty() && here.kind == Kind::Body && !here.page.on() && !editor.document.recording;
             // Somewhere to go on after it.
             if editor.document.paragraphs.get(nth + 1).is_none_or(|next| shared(&next.within, &here.within) < here.within.len() || matches!(next.within.get(here.within.len()), Some(Frame::Cell(_)))) { by.push(Paragraph { within: here.within.clone(), ..Paragraph::default() }); }
             let mine = editor.mine();
@@ -358,7 +358,7 @@ impl Editor {
         let mut to = (here.row, here.column);
         let mut spread = self.document.spread(here.spread).cloned().unwrap_or_default();
         if spread.columns.len() != usize::from(width) { spread.columns.clear(); }
-        let most = if table.around.iter().any(|frame| matches!(frame, Frame::Cell(_))) { 0 } else { (self.document.paper.text() * 254.0) as u32 };
+        let most = if table.around.iter().any(|frame| matches!(frame, Frame::Cell(_))) { 0 } else { (crate::sheets::at(&self.document, table.range.start).text() * 254.0) as u32 };
         // Rows are recorded; columns and joined cells have no change that would say it.
         let mine = if matches!(what, Cells::Above | Cells::Below) { self.mine() } else { 0 };
         if self.document.recording && matches!(what, Cells::RowsOut | Cells::Out) {

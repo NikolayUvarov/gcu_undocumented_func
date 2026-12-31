@@ -559,16 +559,15 @@ fn a_picture_goes_with_its_text() {
         assert_eq!(sides(&was), [(417, 250), (3248, 1949)], "{name}");
         // 100 mm of text, then what it was.
         let mut o = opened(&was, &format!("ram:{name}"));
-        let docx = name == "a.docx";
         let old = o.editor.document.paper;
         let new = crate::paper::Paper { margins: [200, 550, 200, 550], ..old };
-        let turned = |o: &mut Screen, from: crate::paper::Paper, to: crate::paper::Paper| o.editor.turned(to, &|kept| if docx { crate::docx::section::papered(&kept.file, &from, &to) } else { None }).unwrap();
-        turned(&mut o, old, new);
+        let turned = |o: &mut Screen, to: crate::paper::Paper| o.editor.papered(to, crate::sheets::For::All).unwrap();
+        turned(&mut o, new);
         let now = again(&mut o);
         assert_eq!(sides(&now), [(417, 250), (1969, 1181)], "{name}");
         let mut o = opened(&now, &format!("ram:{name}"));
         assert_eq!((widths(&o.editor.document), o.editor.document.paper), (vec![0, 50], new), "{name}");
-        turned(&mut o, new, old);
+        turned(&mut o, old);
         assert_eq!(sides(&again(&mut o)), sides(&was), "{name}");
     }
 }

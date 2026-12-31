@@ -95,13 +95,13 @@ const LITTLE: usize = 8 << 10;
 
 /// The pictures of a page that was read get the widths it says; `load`: gives those beside it.
 pub fn sized(document: &mut Document, load: Load) {
-    let text = document.paper.text();
+    let (first, papers) = (document.paper, crate::sheets::things(document));
     let mut known: BTreeMap<String, Option<(u32, u32)>> = BTreeMap::new();
     for (id, said) in core::mem::take(&mut document.originals) {
         let (Ok(inches), Some(Thing::Image { from, .. })) = (said.parse(), document.get(id)) else { continue };
         let from = from.clone();
         let own = || *known.entry(from).or_insert_with_key(|from| [LITTLE, pictures::HEAD].into_iter().find_map(|most| pictures::size(&document.source.picture(from, most).or_else(|| if pictures::away(from) { None } else { load(from, most) })?)));
-        let part = pictures::part(Some(Wide::Of(inches)), text, None, own);
+        let part = pictures::part(Some(Wide::Of(inches)), papers.get(&id).unwrap_or(&first).text(), None, own);
         if let Some(Thing::Image { width, .. }) = document.things.get_mut(id as usize - 1) { *width = part; }
     }
 }

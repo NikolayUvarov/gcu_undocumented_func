@@ -111,6 +111,8 @@ mod tables;
 mod web;
 #[path = "../write/src/boxes.rs"]
 mod boxes;
+#[path = "../write/src/sheets.rs"]
+mod sheets;
 #[path = "../write/src/walls.rs"]
 mod walls;
 #[path = "../write/src/wire.rs"]
@@ -152,6 +154,11 @@ fn shown(document: &Document) -> Document {
         }
     }
     goes(&mut document.paragraphs, |p| matches!(p.kind, Kind::Html | Kind::Matter | Kind::Kept));
+    // Nothing says there how far heads and feet are from the edges, and the first paper is the document's.
+    let bare = |paper: paper::Paper| paper::Paper { ends: paper::ENDS, ..paper };
+    document.paper = bare(document.paper);
+    for p in &mut document.paragraphs { if let Some(own) = p.page.sheet().copied() { p.page = bare(own).into(); } }
+    sheets::settled(&mut document, |a, b| a == b);
     for p in &mut document.paragraphs {
         if p.kind == Kind::Code { p.info = p.info.split_ascii_whitespace().next().unwrap_or("").to_string().into(); p.rich = Rich::plain(if p.text() == "\n" { "" } else { &p.rich.text }); continue; }
         let mut rich = Rich::default();
@@ -191,7 +198,7 @@ fn shown(document: &Document) -> Document {
     let beside = |nth: usize, other: Option<&Paragraph>| other.is_some_and(|other| other.within.len() == all[nth].within.len() && shared(&other.within, &all[nth].within) == other.within.len());
     let near = |nth: usize, body: bool| [nth.checked_sub(1), Some(nth + 1)].into_iter().flatten().any(|other| beside(nth, all.get(other).filter(|p| !body || p.kind == Kind::Body)));
     let deeper = |nth: usize| [nth.checked_sub(1), Some(nth + 1)].into_iter().flatten().any(|other| all.get(other).is_some_and(|p| shared(&p.within, &all[nth].within) == all[nth].within.len()));
-    let loose: std::collections::BTreeSet<Id> = (0..all.len()).filter_map(|nth| match all[nth].within.last() { Some(Frame::Item(item)) if all[nth].kind == Kind::Body && all[nth].align == Align::Own && !all[nth].page && all[nth].name.is_empty() && crate::styles::allowed(&all[nth], all[nth].own) == Default::default() && all[nth].stops.is_none() && (item.loose || near(nth, true) || all[nth].text().is_empty()) && (!all[nth].text().is_empty() || deeper(nth)) => Some(item.list), _ => None }).collect();
+    let loose: std::collections::BTreeSet<Id> = (0..all.len()).filter_map(|nth| match all[nth].within.last() { Some(Frame::Item(item)) if all[nth].kind == Kind::Body && all[nth].align == Align::Own && !all[nth].page.on() && all[nth].name.is_empty() && crate::styles::allowed(&all[nth], all[nth].own) == Default::default() && all[nth].stops.is_none() && (item.loose || near(nth, true) || all[nth].text().is_empty()) && (!all[nth].text().is_empty() || deeper(nth)) => Some(item.list), _ => None }).collect();
     for frame in document.paragraphs.iter_mut().flat_map(|p| &mut p.within) { if let Frame::Item(item) = frame { item.loose = loose.contains(&item.list); } }
     document
 }

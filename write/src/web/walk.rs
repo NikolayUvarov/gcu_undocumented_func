@@ -9,7 +9,7 @@ use crate::doc::*;
 use crate::site::{Site, WIDEST};
 use crate::editing::{weight, ROOM};
 use crate::attributes::{spread, walls, Attributes};
-use crate::hypertext::{harmless, standing, HEAD, NUMBER, REFER, STANDS, BOX};
+use crate::hypertext::{harmless, standing, HEAD, NUMBER, ON, REFER, STANDS, BOX};
 use crate::office;
 use crate::pictures::{self, Wide};
 use crate::stops::Stops;
@@ -94,7 +94,7 @@ struct List { id: Id, numbers: bool, next: u32, from: u32, last: Option<Item>, /
 struct Table { id: Id, /** The containers around it. */ depth: usize, /** The paragraphs before it. */ before: usize, grid: Grid, spread: Id, /** Something says that it is one to be read. */ told: bool, /** Another stands in it, or it says that it only puts things beside each other. */ layout: bool }
 
 /// A paragraph being read.
-struct Current { rich: Rich, kind: Kind, info: String, align: Align, page: bool, /** A space met that no word follows yet. */ space: Option<Look>, breaks: u32, broken: Look, marks: Vec<(usize, String)>, holder: u32, /** In a `<p>` or a `<div>` of its own. */ own: bool, paragraph: bool, stands: Stands, stops: u32, name: u32, walls: Id }
+struct Current { rich: Rich, kind: Kind, info: String, align: Align, page: Opens, /** A space met that no word follows yet. */ space: Option<Look>, breaks: u32, broken: Look, marks: Vec<(usize, String)>, holder: u32, /** In a `<p>` or a `<div>` of its own. */ own: bool, paragraph: bool, stands: Stands, stops: u32, name: u32, walls: Id }
 
 /// A paragraph with what is known of its place in the page.
 #[derive(Default)]
@@ -108,7 +108,7 @@ pub struct Walk<'a> {
     /** The numbers of cells' looks. */ looks: Known, /** The boxes of our own page, by their names. */ boxes: BTreeMap<String, Id>, open: Vec<Open>, within: Vec<Frame>, current: Option<Current>, lists: Vec<List>, tables: Vec<Table>,
     /** The stops of tabs that paragraphs have; the first are none. */ stops: Vec<Stops>, /** What references call them, in the same way. */ names: Vec<String>,
     sheets: Sheets, active: Vec<u16>, /** The next text is a sheet of styles. */ sheet: bool, mono: Vec<u32>,
-    /** The names of places that no paragraph has yet. */ pending: Vec<String>, page: bool, foreign: Option<Foreign>, /** Elements deeper than are known of. */ deeper: usize,
+    /** The names of places that no paragraph has yet. */ pending: Vec<String>, page: Opens, foreign: Option<Foreign>, /** Elements deeper than are known of. */ deeper: usize,
     count: u32, weight: usize, titled: bool, /** The page was written by `write`. */ pub exact: bool, base: Option<String>, russian: bool,
     /** The lists whose items stand apart, those whose items are notes, and the links that lead to notes. */ pub loose: BTreeSet<Id>, pub noted: BTreeSet<Id>, pub leading: BTreeSet<Id>, /** Lists that Google Docs has beside those they are in, and what the paragraph that begins says of its list. */ pub leads: BTreeMap<Id, Lead>, lead: Option<Lead>, /** A `<pre>` was just begun. */ first: bool, /** Pictures within the page, by how it has them. */ known: BTreeMap<&'a str, Option<usize>>, pub pictures: Vec<Vec<u8>>, held: usize,
 }
@@ -126,7 +126,7 @@ impl<'a> Walk<'a> {
     pub fn new() -> Self {
         Self {
             document: Document::default(), drafts: Vec::new(), looks: Known::default(), boxes: BTreeMap::new(), open: Vec::new(), within: Vec::new(), current: None, lists: Vec::new(), tables: Vec::new(), stops: alloc::vec![None], names: alloc::vec![String::new()], sheets: Sheets::default(), active: Vec::new(), sheet: false,
-            mono: MONO.iter().map(|name| number(0, name.as_bytes())).collect(), pending: Vec::new(), page: false, foreign: None, deeper: 0, count: 0, weight: 0, titled: false, exact: false, base: None, russian: false, loose: BTreeSet::new(), noted: BTreeSet::new(), leading: BTreeSet::new(), leads: BTreeMap::new(), lead: None, first: false, known: BTreeMap::new(), pictures: Vec::new(), held: 0,
+            mono: MONO.iter().map(|name| number(0, name.as_bytes())).collect(), pending: Vec::new(), page: Opens::default(), foreign: None, deeper: 0, count: 0, weight: 0, titled: false, exact: false, base: None, russian: false, loose: BTreeSet::new(), noted: BTreeSet::new(), leading: BTreeSet::new(), leads: BTreeMap::new(), lead: None, first: false, known: BTreeMap::new(), pictures: Vec::new(), held: 0,
         }
     }
 
@@ -167,6 +167,8 @@ impl<'a> Walk<'a> {
         Look { marks, colour: colour.filter(|&colour| behind.is_some() || !pale(colour)), behind, font: font.filter(|_| marks & CODE == 0), size, link, ..Look::default() }
     }
 
+    // The page that begins with a tag, and its paper in a page written here.
+    fn sheet(&self, tag: &Tag) -> Opens { tag.get(ON).filter(|_| self.exact).and_then(|words| crate::attributes::read(&alloc::format!("{{{words}}}"))).map_or(Opens::page(), |(said, _)| said.page.or(&Opens::page())) }
     fn begun(&mut self) -> &mut Current {
         if self.current.is_none() {
             self.stray();
@@ -256,7 +258,7 @@ impl<'a> Walk<'a> {
         if empty {
             // One line that was left empty on purpose is one here.
             if !(current.own && matches!(current.kind, Kind::Body | Kind::Contents(_) | Kind::Caption) && (current.breaks > 0 || !current.rich.text.is_empty())) {
-                self.page |= current.page;
+                self.page = current.page.or(&self.page);
                 self.pending = current.marks.into_iter().map(|(_, name)| name).chain(core::mem::take(&mut self.pending)).collect();
                 return;
             }
@@ -347,7 +349,7 @@ impl<'a> Walk<'a> {
                     _ => {}
                 }
                 self.within.truncate(one.frames);
-                self.page |= one.page_after;
+                if one.page_after { self.page = self.page.or(&Opens::page()); }
             }
         }
     }
@@ -413,7 +415,7 @@ impl<'a> Walk<'a> {
         let outer = self.style();
         if let Role::Foreign(what) = role { return self.drawn(tag, what, outer.hidden); }
         let (element, own, says) = self.said(tag, role);
-        if says.page == Some(true) && !outer.hidden { self.page = true; if role == Role::Break { return; } }
+        if says.page == Some(true) && !outer.hidden { self.page = self.sheet(tag); if role == Role::Break { return; } }
         let shown = !outer.hidden && !own.hidden;
         if !shown && !outer.hidden { if let Role::Hidden(what) = role { if name == "style" { self.sheet = !self.exact && tag.raw("media").is_none_or(|media| { let media = media.trim().to_ascii_lowercase(); media.is_empty() || (media.contains("all") || media.contains("screen")) && !media.contains('(') }); } self.left(what); } }
         let inline = matches!(role, Role::Inline | Role::Styled | Role::Reading | Role::Break | Role::Image | Role::Input | Role::Hidden(_));
@@ -426,7 +428,7 @@ impl<'a> Walk<'a> {
             Role::Input => { if shown { self.input(tag); } return; }
             Role::Rule => {
                 if shown && !pre { self.stray(); let page = core::mem::take(&mut self.page); self.draft(Draft { paragraph: Paragraph { kind: Kind::Rule, page, ..Paragraph::default() }, ..Draft::default() }); }
-                self.page |= says.page_after == Some(true) && !outer.hidden;
+                if says.page_after == Some(true) && !outer.hidden { self.page = self.page.or(&Opens::page()); }
                 return;
             }
             _ => {}
@@ -543,7 +545,7 @@ impl<'a> Walk<'a> {
         self.pop_to(keeps + 1, false);
         if self.open.len() >= DEEPEST { self.deeper += 1; return; }
         let (hidden, (element, mut own, says)) = (self.style().hidden, self.said(tag, role));
-        if says.page == Some(true) && !hidden { self.page = true; }
+        if says.page == Some(true) && !hidden { self.page = self.sheet(tag); }
         if role == Role::Row { self.row(element, own, tag.name); self.named(tag); return; }
         let align = own.over(self.style()).align;
         if matches!(role, Role::Cell(_)) { own.align = Some(Align::Own); }

@@ -202,11 +202,13 @@ impl Flow {
     pub fn filled(set: &Setting, place: Place, most: i32, far: Option<i32>, fonts: &mut Fonts) -> Vec<Piece> {
         let mut flow = Self::new(place);
         (flow.far, flow.bare) = (far, far.is_some());
-        let (mut all, mut high) = (Vec::new(), 0i32);
+        let (mut all, mut high, mut low) = (Vec::new(), 0i32, 0);
         while let Some(piece) = flow.next(set, fonts) {
             if matches!(piece.what, What::Page) { continue; }
-            high = high.saturating_add(piece.high);
-            if high > most { return all; }
+            // What stands beside the words of a line goes no farther either, and has its room below the last of them.
+            let needs = high.saturating_add(piece.needs());
+            if needs > most { if low > high { all.push(Piece::space((low + BELOW).min(most) - high, Vec::new(), false)); } return all; }
+            (high, low) = (high + piece.high, low.max(needs));
             (flow.far, flow.bare) = (far.map(|far| far + high), false);
             all.push(piece);
         }
@@ -360,7 +362,7 @@ impl Flow {
         let round = (paragraph.walls != 0 && inner.cell.is_none() && walls::takes(paragraph)).then(|| Rc::new(round(set, paragraph, &inner)));
         self.signs.append(&mut inner.signs);
         let style = Style::of(&set.document.styles, paragraph, self.place.small);
-        let begins = paragraph.page || style.page && inner.cell.is_none() && paragraph.kind != Kind::Rule;
+        let begins = paragraph.page.on() || style.page && inner.cell.is_none() && paragraph.kind != Kind::Rule;
         // Whether it goes on with the frame of the one before it.
         let goes = !begins && self.round.as_ref().zip(round.as_ref()).is_some_and(|((was, _), now)| was.same(now));
         if !goes && (inner.cell.is_some() || !unseen(paragraph)) { self.shut(); }

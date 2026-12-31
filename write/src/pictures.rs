@@ -168,23 +168,26 @@ impl<'a> Heads<'a> {
 
 impl Document {
     /// The pictures of a document that was read get the widths its file says, and where they stand; `says`: what it says of one.
-    pub fn widened(&mut self, files: &Files, text: f32, says: &dyn Fn(&str) -> (Option<Wide>, Option<Site>)) {
+    pub fn widened(&mut self, files: &Files, says: &dyn Fn(&str, &Paper) -> (Option<Wide>, Option<Site>)) {
         let heads = Heads::new(Some(files));
         for (&id, raw) in &self.originals {
-            if let Some(Thing::Image { from, width, site, .. }) = self.things.get_mut((id as usize).wrapping_sub(1)) { let wide; (wide, *site) = says(raw); *width = part(wide, text, site.as_ref(), || heads.size(from)); }
+            if let Some(Thing::Image { from, width, site, .. }) = self.things.get_mut((id as usize).wrapping_sub(1)) { let paper = self.source.paper_of(raw); let wide; (wide, *site) = says(raw, &paper); *width = part(wide, paper.text(), site.as_ref(), || heads.size(from)); }
         }
     }
 }
 
 /// How large the pictures in a file that is written are: those that go into it, those of the file it came from, and those beside it.
 #[derive(Clone, Copy)]
-pub struct Sizes<'a> { pub put: &'a Pictures, pub heads: &'a Heads<'a>, pub load: Load<'a>, /** The text's width, in inches. */ pub text: f32, /** The paper of the file the document came from, and whether that has another width of the text. */ pub was: Paper, pub turned: bool }
+pub struct Sizes<'a> { pub put: &'a Pictures, pub heads: &'a Heads<'a>, pub load: Load<'a>, /** The paper that what is written is on. */ pub paper: Paper, /** What the document came from. */ pub source: &'a Source }
 impl Sizes<'_> {
+    /// The paper that what the file has was on, and whether that has another width of the text.
+    pub fn was(&self, raw: &str) -> Paper { self.source.paper_of(raw) }
+    pub fn turned(&self, raw: &str) -> bool { self.was(raw).text() != self.paper.text() }
     fn of(&self, from: &str) -> Option<(u32, u32)> { self.put.sizes.get(from).copied().or_else(|| self.heads.size(from)).or_else(|| if away(from) { None } else { size(&(self.load)(from, HEAD)?) }) }
     /// The width that a document that was read has for what its file says.
-    pub fn part(&self, wide: Option<Wide>, from: &str, site: Option<&Site>) -> u8 { part(wide, self.text, site, || self.heads.size(from)) }
+    pub fn part(&self, wide: Option<Wide>, from: &str, site: Option<&Site>) -> u8 { part(wide, self.paper.text(), site, || self.heads.size(from)) }
     /// How wide one is shown, in inches; of its own no wider than the text.
-    pub fn wide(&self, from: &str, width: u8) -> Option<f32> { if width > 0 { Some(self.text * f32::from(width) / 100.0) } else { Some((self.of(from)?.0 as f32 / DOTS).min(self.text)) } }
+    pub fn wide(&self, from: &str, width: u8) -> Option<f32> { let text = self.paper.text(); if width > 0 { Some(text * f32::from(width) / 100.0) } else { Some((self.of(from)?.0 as f32 / DOTS).min(text)) } }
     /// How high one is that is so wide.
     pub fn high(&self, from: &str, wide: f32) -> Option<f32> { let (w, h) = self.of(from)?; Some(wide * h as f32 / w as f32) }
 }

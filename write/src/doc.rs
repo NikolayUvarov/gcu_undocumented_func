@@ -155,6 +155,22 @@ impl Origin {
     pub fn nth(self) -> usize { self.nth as usize }
 }
 
+/// Whether a page begins with a paragraph, and the paper from there on if that is another one (`sheets`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Opens(Option<Box<Option<Paper>>>);
+impl Opens {
+    /// A page on the paper there is.
+    pub fn page() -> Self { Self(Some(Box::new(None))) }
+    pub fn on(&self) -> bool { self.0.is_some() }
+    pub fn sheet(&self) -> Option<&Paper> { self.0.as_deref()?.as_ref() }
+    /// What stands where another one stood too: a page begins there if one did, and a paper does not get lost.
+    pub fn or(&self, other: &Self) -> Self { if self.sheet().is_some() || !other.on() { self.clone() } else { other.clone() } }
+    /// Without its paper.
+    pub fn bare(&self) -> Self { self.on().into() }
+}
+impl From<bool> for Opens { fn from(on: bool) -> Self { if on { Self::page() } else { Self::default() } } }
+impl From<Paper> for Opens { fn from(paper: Paper) -> Self { Self(Some(Box::new(Some(paper)))) } }
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Paragraph {
     pub kind: Kind,
@@ -162,8 +178,8 @@ pub struct Paragraph {
     /// The containers it stands in, the outermost first.
     pub within: Vec<Frame>,
     pub align: Align,
-    /// It begins a page.
-    pub page: bool,
+    /// It begins a page, and which paper that is.
+    pub page: Opens,
     /// What else it says of itself that its kind does not have so: `styles::allowed`.
     pub own: Says,
     /// Where its tabs lead to: `stops::takes`.
@@ -217,7 +233,7 @@ pub struct Marked { pub origin: Origin, pub at: usize, pub comment: Id, pub name
 
 /// The file a document was read from, for what of it stays as it was. In an archive `text` is the document in it, or several, one after another.
 #[derive(Clone, Debug, Default)]
-pub struct Source { pub format: Format, /** It is a web page, which stays as it is: what is made of it gets a file of its own. */ pub page: bool, /** The file says itself what stands in the margins of its pages: no number is put there that it has not. */ pub dressed: bool, /** The file asks for changes to be recorded. */ pub recording: bool, /** The sheet it is for, by the file. */ pub paper: Paper, /** How far a head and a foot of its pages are from the text at the least, in tenths of a millimetre, where they are higher than their room. */ pub apart: [u16; 2], /** How its kinds of paragraphs look, by the file. */ pub styles: Styles, /** The styles of the kinds there, by their names, if it is an office file. */ /** What its headings were, for its lists of contents. */ pub heads: crate::contents::Sums, /** The lists its headings are of, if it is a `.docx` file. */ pub places: crate::headings::Places, pub named: [String; SORTS.len()], /** The archive. */ pub package: Vec<u8>, /** The pictures of files that were made of the document since. */ pub album: crate::pictures::Album, /** What the file has beside its text. */ pub beside: Left, /** Parts of `text` that are no blocks: those before all of them in an `.odt` file; in a `.docx` file what stands before and after the text, and the footnotes and the endnotes, which are parts of their own there. */ pub ahead: Vec<Range<usize>>, /** What a block has that would be lost if it was written anew. */ pub fragile: Vec<(usize, String)>, pub text: String, /** It said it was of our own format. */ pub own: bool, pub blocks: Vec<Block>, pub definitions: Vec<Definition>, /** The marks of its comments, in its order. */ pub marks: Vec<Marked>, /** Where the words of each comment began and ended when it was read. */ pub stood: BTreeMap<Id, [(Origin, usize); 2]> }
+pub struct Source { pub format: Format, /** It is a web page, which stays as it is: what is made of it gets a file of its own. */ pub page: bool, /** The file says itself what stands in the margins of its pages: no number is put there that it has not. */ pub dressed: bool, /** The file asks for changes to be recorded. */ pub recording: bool, /** The sheet it is for, by the file: that of its first part. */ pub paper: Paper, /** The papers of the parts that the sections of a `.docx` file are in: as the file has them, and as the document does. */ pub sections: Vec<[Paper; 2]>, /** Those that things of the file are on, if it is not the first. */ pub papers: BTreeMap<u64, Paper>, /** The papers of its parts, but for the first. */ pub parts: Vec<Paper>, /** How far a head and a foot of its pages are from the text at the least, in tenths of a millimetre, where they are higher than their room. */ pub apart: [u16; 2], /** How its kinds of paragraphs look, by the file. */ pub styles: Styles, /** The styles of the kinds there, by their names, if it is an office file. */ /** What its headings were, for its lists of contents. */ pub heads: crate::contents::Sums, /** The lists its headings are of, if it is a `.docx` file. */ pub places: crate::headings::Places, pub named: [String; SORTS.len()], /** The archive. */ pub package: Vec<u8>, /** The pictures of files that were made of the document since. */ pub album: crate::pictures::Album, /** What the file has beside its text. */ pub beside: Left, /** Parts of `text` that are no blocks: those before all of them in an `.odt` file; in a `.docx` file what stands before and after the text, and the footnotes and the endnotes, which are parts of their own there. */ pub ahead: Vec<Range<usize>>, /** What a block has that would be lost if it was written anew. */ pub fragile: Vec<(usize, String)>, pub text: String, /** It said it was of our own format. */ pub own: bool, pub blocks: Vec<Block>, pub definitions: Vec<Definition>, /** The marks of its comments, in its order. */ pub marks: Vec<Marked>, /** Where the words of each comment began and ended when it was read. */ pub stood: BTreeMap<Id, [(Origin, usize); 2]> }
 
 #[derive(Clone, Debug, Default)]
 pub struct Document {
