@@ -62,4 +62,4 @@
 
 ## Related
 
-[110](110-our-own-web-server.md), [110-NET-0052](../issues-done/110-NET-0052-listening-tcp-sockets.done), [351-NET-0004](351-NET-0004-ssh-client.md), [351-NET-0026](../issues-done/351-NET-0026-the-ssh-protocol.done), [351-NET-0027](351-NET-0027-the-ssh-service.md), [800-KRN-0155](../issues-done/800-KRN-0155-the-links-console-mode.done), [000-ASR-0008](000-ASR-0008-test-only-openssh-path.md).
+[110](110-our-own-web-server.md), [110-NET-0052](../issues-done/110-NET-0052-listening-tcp-sockets.done), [351-NET-0004](351-NET-0004-ssh-client.md), [351-NET-0026](../issues-done/351-NET-0026-the-ssh-protocol.done), [351-NET-0027](351-NET-0027-the-ssh-service.md), [800-KRN-0155](../issues-done/800-KRN-0155-the-links-console-mode.done), [000-ASR-0008](../issues-done/000-ASR-0008-test-only-openssh-path.done).
