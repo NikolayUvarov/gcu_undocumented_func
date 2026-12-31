@@ -41,3 +41,16 @@ authenticate a vendor signature or authorize loading. The reserved
 adsp_mem_1 through adsp_mem_3 areas in jr510.c must remain reserved.
 Keep the mailbox, firmware ownership, reset, power, DMA and rollback
 contracts explicit before any hardware attempt. No firmware is distributed.
+
+## Why no direct ELF copy
+
+The first host check rejected a physical overlap. The owner's verified
+`adsp.bin` is ELF32 little-endian machine 94 with entry 0x34000000.
+`readelf -lW` and the host checker find 21 PT_LOAD headers. Zero-based
+program header 25 maps 0x3400d800 to physical 0x9644d628 for 0x1fc00
+bytes. Header 28 maps 0x34087000 to 0x96462310 for 0x22150 bytes.
+Their physical intersection is [0x96462310, 0x9646d228). Blindly copying
+both into DDR would overwrite part of one. The offline check reports
+this as a blocker. The meaning of the stock load map and the order of
+the transfers still need independent verification. No raw loader or
+amplifier writes have been enabled.
