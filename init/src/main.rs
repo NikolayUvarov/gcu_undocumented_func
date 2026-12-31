@@ -1182,7 +1182,8 @@ impl Init {
         done
     }
 
-    // SDC1 and the radio's enable as Linux leaves them (205-DRV-0141): each masked write read back, PM1 low then high.
+    // SDC1, the radio's enable and Bluetooth's wake as Linux leaves them (205-DRV-0141, 205-BLT-0017): each masked write read
+    // back, PM1 low then high, PM3 high.
     fn sdio_open(&self, b: &a733_sdio::Binding) -> Result<()> {
         let before = [node_update(b.ccu, a733_sdio::CLOCK, 0, 0)?, node_update(b.ccu, a733_sdio::GATE, 0, 0)?,
                       node_update(b.pins, a733_sdio::PG_MUX, 0, 0)?, node_update(b.r_pio, a733_sdio::PM_MUX, 0, 0)?, node_update(b.r_pio, a733_sdio::PM_DATA, 0, 0)?,
@@ -1197,7 +1198,7 @@ impl Init {
             }
             if w.settle_ms > 0 { let _ = mind::time::sleep(w.settle_ms); }
         }
-        mind::println!("[INIT] A733 SDC1: MSI-LITE1 OPEN, 24 MHZ OSCILLATOR, PG0..PG5 SDC1, PM1 PULSED");
+        mind::println!("[INIT] A733 SDC1: MSI-LITE1 OPEN, 24 MHZ OSCILLATOR, PG0..PG5 SDC1, PM1 PULSED, PM3 HIGH");
         Ok(())
     }
 

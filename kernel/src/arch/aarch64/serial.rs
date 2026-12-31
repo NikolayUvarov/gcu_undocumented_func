@@ -85,19 +85,21 @@ pub unsafe fn second_open(said: &mut dyn FnMut(core::fmt::Arguments)) -> bool {
     true
 }
 
-/// The rate: the transmitter emptied first (LSR.TEMT), then the divisor under DLAB, 8N1 after. False when no divisor is
-/// within 2 % or the UART stays busy: a DesignWare UART takes LCR only while idle, so its receiver is emptied and asked again.
+/// The rate: the transmitter emptied first (LSR.TEMT) while the other end takes bytes (MSR.CTS), then the divisor under DLAB,
+/// 8N1 after. False when no divisor is within 2 % or the UART stays busy: a DesignWare UART takes LCR only while idle, so
+/// both FIFOs are emptied and it is asked again (bytes a sleeping controller never took would keep it busy for ever).
+/// The wait: 25 ms, longer than 256 bytes take at 115 200 baud.
 pub unsafe fn second_rate(rate: u32) -> bool {
     let Some(divisor) = crate::nodes::uart_divisor(24_000_000, rate) else { return false };
     if second() == 0 { return false; }
-    for _ in 0..1_000_000 { if second_get(5) & 0x40 != 0 { break; } core::hint::spin_loop(); }
+    let until = super::clock::now_ns() + 25_000_000; while second_get(5) & 0x40 == 0 && second_get(6) & 0x10 != 0 && super::clock::now_ns() < until { core::hint::spin_loop(); }
     for _ in 0..100 {
         second_set(3, 0x83);
         if second_get(3) == 0x83 {
             second_set(0, divisor as u8); second_set(1, (divisor >> 8) as u8); second_set(3, 0x03);
             if second_get(3) == 0x03 { return true; }
         }
-        second_set(2, 0x83); // the receive FIFO emptied, FIFOs kept on
+        second_set(2, 0x87); // both FIFOs emptied and kept on
     }
     false
 }

@@ -1,6 +1,6 @@
 # 205-BLT-0017 — the A733's AIC8800D80 Bluetooth over UART1
 
-**Type:** driver bring-up · **Owner:** `BLT` (the Claude session's) · **Priority:** P2, after the Wi-Fi firmware load · **Status:** in progress (2026-12-31: written, not run on the board yet) · **Blocked by:** — · **Main task:** [205](205-aarch64-boards.md) · **Roadmap:** H / 205 · **Constitution:** MC-1.5, MC-5.1, MC-12.1, MC-12.3
+**Type:** driver bring-up · **Owner:** `BLT` (the Claude session's) · **Priority:** P2, after the Wi-Fi firmware load · **Status:** in progress (2026-12-31: written; the first run on the board had no answer, the second is prepared) · **Blocked by:** — · **Main task:** [205](205-aarch64-boards.md) · **Roadmap:** H / 205 · **Constitution:** MC-1.5, MC-5.1, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -41,6 +41,13 @@ Then:
   - The controller answers `Read Local Version` over `hciattach_opi`'s line at once.
   - `hciconfig`: HCI and LMP 5.4 (0x0D), subversion 0x000B, manufacturer 2875, ACL packets of 1021 bytes (9), SCO of 255 (4).
   - PM2 (Bluetooth's reset) reads low while it answers, and `rfkill` says the vendor's `sunxi-bt` switch is blocked. So a low PM2 does not hold the controller in reset on this board.
+
+**The first run on the board, 2026-12-31, image BT (835b5cdbf4): no answer.**
+- The line opened at 5.0 s: the reset, the gate and PG6..PG9 as Linux has them, 1500000 baud. The chip's patches went in from 5.2 to 7.8 s, and its Wi-Fi ran at 8.1 s.
+- 29 HCI Resets in 60 s had no answer.
+- `bt_hci` was started again at 120.3 s, and the line refused the rate: the UART was still busy. So the bytes of the resets had stayed in its transmitter: the other end never raised CTS.
+- **The difference found then:** PM3 (Bluetooth's wake) is an output and high under Linux while the controller answers (`bluesleep`: "lpm disabled, direct set ext_wake to 1"). The firmware leaves the pin off, and MIND did not touch it. The patch table given to the chip lets it sleep (`lpm_enable: 1`).
+- **Changed, not yet run:** `init` drives PM3 high after the radio's enable (`common/a733_sdio.rs`), and the kernel's second channel empties a transmitter the other end does not take from before it sets a new rate.
 
 ## Acceptance criteria
 
