@@ -17,8 +17,10 @@ A frame that comes while the machine is idle waits for a look, twice for a FullM
 | The services as in `main`; wired: BT6, wireless: RI1 | about 8 | 13.8 to 16.3 | 16.7 and 17.4 |
 | Both look every 1 ms for 50 ms after a frame (RI2) | 3.0 to 3.1 | 7.6 to 8.4 | 11.6 to 13.4 |
 | A thread holds each `wait` (RI4, this change's prototype) | 2.0 | 6.5 to 6.6 | 10.2 |
+| This change, the radio's bus at 25 MHz (RI8) | 2.05 | 9.2, 11.3, 9.6 | 11.4, 10.7 |
+| This change, the radio's bus at 50 MHz (RI10, 205-DRV-0193) | 2.0 | 5.6, 5.3, 7.7 | 12.2, 9.8 |
 
-Under Ubuntu on the same board the quickest answer over 5 GHz took 1.6 ms; its mean was not measured this way. The rows are not one image with one change each: from RI1 on, the radio's driver runs by its interrupt (205-DRV-0192), and RI4 has 000-KRN-0484 as well. Shorter looks are not the way: RI2 spent the card's 2000 ms of 5 s, and passed over up to 3809 visits in a minute.
+Under Ubuntu on the same board the quickest answer over 5 GHz took 1.6 ms; its mean was not measured this way. The rows are not one image with one change each: from RI1 on, the radio's driver runs by its interrupt (205-DRV-0192), and RI4, RI8 and RI10 have 000-KRN-0484 as well. The air over 5 GHz was another in each run: RI8 is slower than RI4, on a faster bus. Shorter looks are not the way: RI2 spent the card's 2000 ms of 5 s, and passed over up to 3809 visits in a minute.
 
 ## Plan
 
@@ -39,7 +41,7 @@ NET's conditions are in the message named above.
 - [ ] QEMU x86-64: `netbench` before and after on one machine, with 4 CPUs and with 1.
 - [ ] QEMU x86-64 and aarch64: the gate's groups "network, TLS and Effector" and the communication clients; `slowradio`.
 - [ ] A driver stopped under a held `wait`, and the connection going on afterwards (`svckill`, 500-ASR-0020).
-- [ ] The A733 with this change, not its prototype: the table above and the visits passed over in a minute.
+- [x] The A733 with this change, not its prototype (2026-12-31, RI8 and RI10): the table above. No visit was passed over in any minute, where the prototype had up to 5536. Lost: none of 17650 wired pings, one of 9350 at 5 GHz in RI10 and none in RI8, one of 6650 at 2.4 GHz.
 - [ ] How often each service wakes with no traffic, before and after.
 
 ## Related
