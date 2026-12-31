@@ -36733,7 +36733,7 @@ def touch_mode(vm):
         return logged(vm, start, text, timeout=15)
 
     def wm(text):
-        # wm started; once ready, the catalogue read (the launcher is not changed while it is open).
+        # wm started; once ready, the catalogue read.
         start = len(vm.log)
         vm.send("wm\n")
         out = logged(vm, start, text, timeout=180)
@@ -36741,8 +36741,13 @@ def touch_mode(vm):
 
     vm.command("mkdir data")
     require(vm.command("write data/wm.conf touch = on"), "WROTE")
-    require(wm("[WM] READY"), "[WM] TOUCH ON (ON, THE PANEL 1280X800)")
-    touch_at(4, 46, "LAUNCHER=top SCROLL=0")  # the icon: the bottom-left 9 x 5 cells of the desk
+    # The launcher opened by its icon, the bottom-left 9 x 5 cells of the desk, before the list of programs is read: the
+    # list comes into it (100005-APP-0382).
+    start = len(vm.log)
+    vm.send("wm\n")
+    require(logged(vm, start, "[WM] READY", timeout=180), "[WM] TOUCH ON (ON, THE PANEL 1280X800)")
+    touch_at(4, 46, "LAUNCHER=top SCROLL=0")
+    logged(vm, start, "[WM] PROGRAMS: ", timeout=120)
     touch_at(25, 13, "LAUNCHER=Files SCROLL=0")  # Files, after the shell's window: rows 11 to 15 below the head's 5
     out = touch_at(25, 8, "SHORTCUTS=fm", hold=.9)  # fm, Files' first: held, so pinned and not started
     require(out, "[WM] SHORTCUTS fm: fm; SAVED")

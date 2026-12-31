@@ -143,14 +143,15 @@ fn title(surface: &Surface) -> String {
 // The desktop menu's programs (issue u003): those on the boot disk that are not services, by what they ask for, as the
 // loader's list says it (loader.wit 2.0). The loader reads the programs' files one after another from its start on, and
 // the list is asked for again while some are not read; what it does not come to read is asked for by itself.
-struct Programs { unread: Vec<String>, found: Vec<(String, ProgramKind)>, since: usize, listed: Option<usize>, idle: u8 }
+// `read`: every program is known.
+struct Programs { unread: Vec<String>, found: Vec<(String, ProgramKind)>, since: usize, listed: Option<usize>, idle: u8, read: bool }
 
 // The loader's time for more programs between two lists, and the lists without a new one after which wm asks by itself.
 const LIST_MS: usize = 500;
 const IDLE_LISTS: u8 = 6;
 
 impl Programs {
-    fn new() -> Self { Self { unread: Vec::new(), found: Vec::new(), since: mind::time::uptime_ms(), listed: None, idle: 0 } }
+    fn new() -> Self { Self { unread: Vec::new(), found: Vec::new(), since: mind::time::uptime_ms(), listed: None, idle: 0, read: false } }
     fn add(&mut self, name: String, requests: u32) {
         let kind = if requests & mind::process::REQUEST_WINDOW_MANAGER != 0 { ProgramKind::Manager }
                    else if requests & mind::process::REQUEST_CONSOLE != 0 { ProgramKind::Console } else { ProgramKind::Window };
@@ -1350,7 +1351,7 @@ fn main(info: &'static BootInfo) {
     // When the last input came, in ms of uptime: the catalogue is read only after a quiet while (205-APP-0193).
     let mut input_ms = 0usize;
     manager.wm.programs = vec![if run.is_some() { menu::Item::note("A run of the aquarium", "wm reef measures the aquarium alone: no programs are read for the menu") }
-                               else { menu::Item::note("Looking for programs…", "wm is still reading the programs on the boot disk: open the menu again in a moment") }];
+                               else { menu::Item::note("Looking for programs…", "wm is still reading the programs on the boot disk: they come here in a moment") }];
     manager.wm.shell = holds(SLOT_SHELL);
     manager.wm.lister = list_dir;
     if holds(SLOT_SHELL) { manager.wm.programs = menu::with_shell(core::mem::take(&mut manager.wm.programs)); }
@@ -1757,15 +1758,19 @@ fn main(info: &'static BootInfo) {
             if log { mind::println!("[WM] {}", manager.wm.status()); }
         }
         // The menu's programs, while nothing else happens and not until input has been quiet a while: the loader may be
-        // reading a program's file, 0.1 s in QEMU, and the next input waits behind it (205-APP-0193). The menu and the
-        // touch launcher are not changed while they are open, so that no entry moves under the pointer or the finger.
-        if !busy && mind::time::uptime_ms().saturating_sub(input_ms) >= CATALOGUE_QUIET_MS && !matches!(manager.wm.mode, Mode::Menu(_) | Mode::Launcher(_)) {
+        // reading a program's file, 0.1 s in QEMU, and the next input waits behind it (205-APP-0193). Read while the menu
+        // or the touch launcher is open too, and shown there if that moves no entry (100005-APP-0382), else once it closes.
+        if !busy && mind::time::uptime_ms().saturating_sub(input_ms) >= CATALOGUE_QUIET_MS {
             if let Some(p) = programs.as_mut() {
-                if p.step() {
-                    manager.wm.programs = menu::catalogue(&p.found);
-                    if holds(SLOT_SHELL) { manager.wm.programs = menu::with_shell(core::mem::take(&mut manager.wm.programs)); }
-                    mind::println!("[WM] PROGRAMS: {} IN {} CATEGORIES IN {} MS", p.found.len(), manager.wm.programs.len(), mind::time::uptime_ms() - p.since);
-                    programs = None;
+                if p.read || p.step() {
+                    p.read = true;
+                    let mut items = menu::catalogue(&p.found);
+                    if holds(SLOT_SHELL) { items = menu::with_shell(items); }
+                    if manager.wm.programs_read(&items) {
+                        mind::println!("[WM] PROGRAMS: {} IN {} CATEGORIES IN {} MS", p.found.len(), items.len(), mind::time::uptime_ms() - p.since);
+                        programs = None;
+                        relayout = true;
+                    }
                 }
             }
         }
