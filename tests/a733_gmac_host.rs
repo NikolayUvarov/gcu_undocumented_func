@@ -2,6 +2,7 @@
 #![allow(dead_code)]
 #[path = "../a733_gmac/src/rings.rs"] mod rings;
 #[path = "../a733_gmac/src/controller.rs"] mod controller;
+#[path = "../a733_gmac/src/line.rs"] mod line;
 #[path = "../a733_gmac/src/pump.rs"] mod pump;
 #[path = "../libmind/src/netring.rs"] mod netring;
 #[path = "../a733_gmac/src/shared.rs"] mod shared;
@@ -52,10 +53,10 @@ fn rx_strips_fcs_rejects_fragments_context_errors_and_bad_lengths() {
     m.0[RX_DATA..RX_DATA+60].fill(0xab);m.0[RX_DATA+60..RX_DATA+64].fill(0xcc);
     write(&mut m,RX_DESC+12,FIRST|LAST|64);
     assert_eq!(r.receive(&mut out),Receive::Frame(60));assert_eq!(&out[..60],&[0xab;60]);assert_eq!(out[60],0xee);
-    assert_eq!(read(&m,RX_DESC+12),OWN|(1<<24));
+    assert_eq!(read(&m,RX_DESC+12),OWN|TELL|(1<<24));
     for (i,status) in [FIRST|64,LAST|64,FIRST|LAST|17,FIRST|LAST|2047,FIRST|LAST|64|ERROR,FIRST|LAST|64|(1<<30)].into_iter().enumerate() {
         let at=RX_DESC+(i+1)*STRIDE;write(&mut m,at+12,status);assert_eq!(r.receive(&mut out),Receive::Dropped);
-        assert_eq!(read(&m,at),0x40000000+(RX_DATA+(i+1)*BUFFER) as u32);assert_eq!(read(&m,at+12),OWN|(1<<24));
+        assert_eq!(read(&m,at),0x40000000+(RX_DATA+(i+1)*BUFFER) as u32);assert_eq!(read(&m,at+12),OWN|TELL|(1<<24));
     }
 }
 #[test]
@@ -184,6 +185,38 @@ fn start_programs_only_our_ring_and_full_duplex_modes() {
     c.bus.phy[1]|=4;c.bus.phy[10]=0;c.bus.phy[5]=0x100;assert_eq!(c.link(),Ok(100));assert_eq!(c.bus.read(0)&0xc000,0xc000);
 }
 #[test]
+fn the_line_tells_of_frames_and_a_bus_error_alone_and_a_reset_silences_it() {
+    let mut m=memory();let r=unsafe {Rings::new(m.0.as_mut_ptr(),DMA_BYTES,0x40000000)}.unwrap();
+    let mut c=Controller::new(Model::new(), None).unwrap();c.reset().unwrap();c.start(&r).unwrap();
+    assert_eq!(c.bus.read(0x1134),0,"started without interrupts");
+    c.listen(true);
+    // The frame counters' own interrupts are masked before the channel's are let through; the MAC's stay off.
+    let at=|c:&Controller<Model>,offset|c.bus.writes.iter().rposition(|&(a,v)|a==offset&&v!=0).unwrap();
+    for mask in [0x70c,0x710,0x800] {assert_eq!(c.bus.read(mask),!0);assert!(at(&c,mask)<at(&c,0x1134));}
+    assert_eq!(c.bus.read(0x1134),0xd040);assert_eq!(c.bus.read(0xb4),0);
+    c.listen(false);assert_eq!(c.bus.read(0x1134),0);
+    c.listen(true);c.reset().unwrap();assert_eq!(c.bus.read(0x1134),0);
+}
+#[test]
+fn a_line_is_left_only_when_nothing_explains_it_many_times_in_a_row() {
+    const FRAME:u32=1<<6|1<<15;
+    let mut l=line::Line::new();
+    for n in 1..=line::EMPTY_RUN {assert_eq!(l.rang(),n<line::EMPTY_RUN);}
+    // One explained by a pass before it, which a request began and which cleared the status, starts the count anew.
+    let mut l=line::Line::new();
+    for _ in 0..100 {for _ in 1..line::EMPTY_RUN {assert!(l.rang());} l.pass(FRAME);l.pass(0);assert!(l.rang());}
+    // What the driver does not listen to explains nothing: a sent frame, no receive buffer.
+    let mut l=line::Line::new();
+    for n in 1..=line::EMPTY_RUN {l.pass(1<<0|1<<2|1<<7);assert_eq!(l.rang(),n<line::EMPTY_RUN);}
+}
+#[test]
+fn the_driver_looks_by_itself_only_at_work_no_interrupt_tells_of() {
+    assert_eq!(line::wait_ms(0,0),line::QUIET_MS);
+    assert_eq!(line::wait_ms(0,TX_SLOTS/2-1),line::QUIET_MS);
+    assert_eq!(line::wait_ms(0,TX_SLOTS/2),line::WORK_MS);
+    assert_eq!(line::wait_ms(1,0),line::WORK_MS);
+}
+#[test]
 fn wrong_phy_and_mdio_timeout_never_start_dma() {
     let mut m=memory();let r=unsafe {Rings::new(m.0.as_mut_ptr(),DMA_BYTES,0x40000000)}.unwrap();
     let mut c=Controller::new(Model::new(), None).unwrap();c.bus.phy[2]=0xffff;c.bus.phy[3]=0xffff;c.reset().unwrap();
@@ -277,7 +310,7 @@ fn a_full_tcp_window_and_interleaved_echoes_fit_before_the_first_poll() {
     for round in 0..3 {
         for i in 0..RX_SLOTS {
             let d = RX_DESC + i * STRIDE;
-            assert_eq!(read(&m, d + 12), OWN | (1 << 24));
+            assert_eq!(read(&m, d + 12), OWN | TELL | (1 << 24));
             let start = RX_DATA + i * BUFFER;
             assert_eq!(read(&m, d), 0x40000000 + start as u32);
             m.0[start..start + MAX_FRAME].fill((round + i) as u8);

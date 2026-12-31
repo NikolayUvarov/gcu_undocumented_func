@@ -115,6 +115,24 @@ The MAC and its rings are still reset. A cold PHY still gets the full
 clock sequence. See [the board runs](../issues/205-DRV-0140-the-a733s-gmac-for-native-effector.md#warm-restart-under-traffic--2026-12-12)
 for the separate steady-state, restart and TCP observations.
 
+## The card's interrupt (205-DRV-0196)
+
+The board's own device tree (`ethernet@4500000`) names four lines, all level, high: SPI 172 `macirq`, 178 `eth_lpi`, 173
+`tx0_irq`, 174 `rx0_irq`. The driver uses the first alone.
+
+| Where | What |
+|---|---|
+| receive descriptor, word 3, bit 30 | the frame that ends here rings |
+| channel 0, 0x1134 | interrupts enabled: bit 6 a frame received, bit 12 a fatal bus error, bits 14 and 15 the abnormal and normal summaries |
+| channel 0, 0x1160 | the status, the same bits; writing 1 clears |
+| MAC, 0xb4 | the MAC's own interrupts: the driver writes 0 |
+| counters, 0x70c, 0x710, 0x800 | the masks of the counters' interrupts, receive, transmit and checksum: 0 after a reset, so a counter half full would ring |
+
+- The driver masks the counters at each start, before it enables the channel's interrupts.
+- The line is let through again after the pass that cleared the status. A frame that came in between holds it, and it
+  rings at once.
+- The field positions are from the same primary sources as above (`dwmac4_dma.h`, `dwmac4_descs.h`, `mmc_core.c`).
+
 ## Measuring receive pressure
 
 In a diagnostic build, a counters request also logs DMA channel 0 status
