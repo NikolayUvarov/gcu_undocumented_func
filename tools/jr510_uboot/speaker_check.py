@@ -61,12 +61,12 @@ def inspect_map(elf, lma):
     for pos, kind, flags, address, offset, size, *_ in sections:
         if not flags & 2:
             continue
-        end = elf.find(b"\\0", start + pos, start + length)
+        end = elf.find(b"\0", start + pos, start + length)
         if end <= start + pos or end - start - pos >= 64 or kind not in (1, 8):
             raise ValueError("unrecognized DSP section")
         if kind == 1 and offset + size > len(elf):
             raise ValueError("truncated DSP section")
-        name = elf[start + pos:end].ljust(64, b"\\0")
+        name = elf[start + pos:end].ljust(64, b"\0")
         key = (name, size, address, offset, 5 if kind == 8 else 0)
         if key in pending:
             raise ValueError("ambiguous DSP section")
