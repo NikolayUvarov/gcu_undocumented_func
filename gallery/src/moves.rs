@@ -1,4 +1,4 @@
-//! When the pictures of a moving GIF follow one another (267-APP-0389): each stays as long as its file says, and after the
+//! When the pictures of a moving GIF or WebP follow one another (267-APP-0389): each stays as long as its file says, and after the
 //! last one the first comes again, as often as the file says. No system calls: tested on the host by tests/gallery_host.rs.
 
 /// Which picture of how many is shown, from 0, and when the next one is due, in the caller's milliseconds.
@@ -6,7 +6,7 @@
 pub struct Moves { pub at: usize, pub of: usize, /** How often all are shown after the first time, and how often still; none: for ever. */ again: Option<u32>, left: Option<u32>, /** None: it stands. */ due: Option<u64> }
 
 impl Moves {
-    /// The first of `of` pictures stands. `repeats` is what `mind::gif::count` says.
+    /// The first of `of` pictures stands. `repeats` is what `mind::moving::count` says.
     pub fn new(of: usize, repeats: Option<u16>) -> Self {
         let again = repeats.map_or(Some(0), |times| (times > 0).then_some(times.into()));
         Self { at: 0, of: of.max(1), again, left: again, due: None }

@@ -50,7 +50,7 @@ impl Entry {
     /// A document that F4 opens in `write` (258-APP-0342): Enter shows Word's in `read`, with their pictures.
     pub fn is_edited(&self) -> bool { self.is_document() || !self.dir && ["docx", "docm", "dotx", "dotm"].iter().any(|kind| self.extension().eq_ignore_ascii_case(kind)) }
     /// A picture or a video `gallery` shows (267-APP-0281, 267-APP-0283; `gallery/src/names.rs` has the same names).
-    pub fn is_picture(&self) -> bool { !self.dir && ["jpg", "jpeg", "png", "gif", "bmp", "avi"].iter().any(|kind| self.extension().eq_ignore_ascii_case(kind)) }
+    pub fn is_picture(&self) -> bool { !self.dir && ["jpg", "jpeg", "png", "gif", "webp", "bmp", "avi"].iter().any(|kind| self.extension().eq_ignore_ascii_case(kind)) }
 }
 
 /// A FAT date and time as (year, month, day, hour, minute, second).

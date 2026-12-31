@@ -18460,6 +18460,78 @@ def gallery_moving_check(args):
     print(f"PASS: gallery shows moving GIFs (267-APP-0389): six pictures four times in {took:.1f} s, each dot by dot, stepped round the ends, enlarged, stopped at {stood[0]} and {stood[1]}, passed on by a slide show", flush=True)
 
 
+def gallery_webp_check(args):
+    """000-APP-0391: gallery shows WebP pictures dot by dot as libwebp makes them: a lossy one, one without loss and each picture
+    of one that moves, by its pauses and as often as its file says; one with its turn in EXIF is upright, and one cut short is
+    named as that while the next is shown."""
+    if not raw_tools():
+        print("SKIP: gallery's WebP pictures need mkfs.fat and mtools", flush=True)
+        return
+    data = ROOT / "tests/data/images"
+    # What libwebp makes of them, in rows of red, green and blue.
+    def still(name, across):
+        argb = (data / f"{name}.argb").read_bytes()
+        dots = b"".join(argb[at + 1:at + 4] for at in range(0, len(argb), 4))
+        return [dots[at:at + 3 * across] for at in range(0, len(dots), 3 * across)]
+    seen = (data / "moves.webp.rgb").read_bytes()
+    pictures = [[seen[at + 72 * row:][:72] for row in range(16)] for at in range(0, len(seen), 72 * 16)]
+    files = {"moves.webp": None, "rough.webp": None, "exact.webp": None, "exif.webp": None, "cut.webp": (data / "rough.webp").read_bytes()[:1000], "few.gif": None}
+    with tempfile.TemporaryDirectory(prefix="smoke-webp-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/keep.txt": b"kept"})
+        photos = Path(temp) / "data/photos"
+        photos.mkdir(parents=True)
+        for hour, (name, content) in enumerate(files.items()):
+            (photos / name).write_bytes(content or (data / name).read_bytes())
+            seconds = calendar.timegm((2026, 12, 31, 20 - hour, 0, 0))
+            os.utime(photos / name, (seconds, seconds))
+        subprocess.run(["mcopy", "-s", "-m", "-i", f"{image}@@{start * 512}", str(photos), "::/data"], check=True, env={**MTOOLS_ENV, "TZ": "UTC"}, capture_output=True)
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False)
+        try:
+            screen = Painted(vm)
+
+            def shows(want, across, name):
+                left, top = map(int, re.findall(rf"SHOWN data/photos/{re.escape(name)}: \d OF 6, {across}x{len(want)} AT (\d+),(\d+)", vm.log)[-1])
+                ground = screen.rows(left - 2, top, 1, 1)[0]
+                there = screen.rows(left, top, across, len(want))
+                # Where nothing of a moving picture is, its fixture has a colour of its own.
+                clear = lambda row: b"".join(ground if row[at:at + 3] == b"\x33\x66\x99" else row[at:at + 3] for at in range(0, len(row), 3)) if name == "moves.webp" else row
+                wrong = [row for row, (one, other) in enumerate(zip(there, want, strict=True)) if bytes(one) != clear(other)]
+                assert not wrong, ("another picture", name, wrong)
+
+            since = len(vm.log)
+            vm.send("gallery data/photos/moves.webp\n")
+            vm.logged("[GALLERY] MOVES: 5 PICTURES, 4 TIMES", since, timeout=30)
+            began = time.monotonic()
+            vm.logged("[GALLERY] ENDED", since, timeout=60)
+            took = time.monotonic() - began
+            # Four times 1.083 s, without what passed before the line that it moves was read here.
+            assert took > 3.8, took
+            time.sleep(.3)
+            vm.collect()
+            shows(pictures[4], 24, "moves.webp")
+            top = int(re.search(r"SHOWN data/photos/moves\.webp: 1 OF 6, 24x16 AT \d+,(\d+)", vm.log[since:])[1])
+            state = screen.words(2 * top + 16 + 2)  # the line below the pictures' area
+            assert state.startswith(canon("1/6   moves.webp   24×16 WEBP, picture 5 of 5   100 %")), state
+            for number in (1, 2, 3, 4):
+                screen.asked(b".", f"[GALLERY] STANDS AT PICTURE {number}")
+                shows(pictures[number - 1], 24, "moves.webp")
+            for name, across, down in (("rough.webp", 160, 96), ("exact.webp", 40, 24)):
+                text = screen.asked(b"\x1b[C", f"[GALLERY] SHOWN data/photos/{name}: ")
+                require(text, f"[GALLERY] data/photos/{name}: WEBP {across}x{down}, {across}x{down} DOTS OF IT READ IN ")
+                assert "MOVES" not in text, text
+                shows(still(name, across), across, name)
+            # Held on its side, 40 by 24.
+            screen.asked(b"\x1b[C", "[GALLERY] SHOWN data/photos/exif.webp: 4 OF 6, 24x40 AT ")
+            screen.asked(b"\x1b[C", "[GALLERY] data/photos/cut.webp: A WEBP CUT SHORT")
+            screen.asked(b"\x1b[C", "[GALLERY] SHOWN data/photos/few.gif: 6 OF 6, 13x7 AT ")
+            screen.asked(b"q", "[GALLERY] DONE")
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-gallery-webp.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+    print(f"PASS: gallery shows WebP pictures (000-APP-0391): five of a moving one four times in {took:.1f} s, a lossy one and one without loss, each dot by dot, one upright by its EXIF, and one cut short named", flush=True)
+
+
 def gallery_film_check(args):
     """267-APP-0283: gallery plays a video of 20 s with its sound: the picture where it is paused is the frame it names, a
     frame on and back, 5 s on, a press on the line of its place, to its end and from the start again; the sound heard up to
@@ -36875,7 +36947,7 @@ def wm_suite(vm):
               f"(shell.wit 1.14, 260-APP-0185); the shell started it as PID {pids[0]} in window {own} of its own", flush=True)
 
     # The desktop background (000-APP-0047, 000-APP-0050): data/wm.conf says none (the ░ cells as before) or an image
-    # (BMP, PNG, GIF or JPEG); without it the default, a slowly moving pattern with the time, the date and the CPU load over
+    # (BMP, PNG, GIF, WebP or JPEG); without it the default, a slowly moving pattern with the time, the date and the CPU load over
     # it (checked below). `again` takes a second screenshot that long after the first; `keep` names the last one kept.
     def desktop_alone(conf, again=0, keep=None):
         require(vm.command(f"write data/wm.conf {conf}"), "WROTE")
@@ -37834,7 +37906,7 @@ def wm_suite(vm):
                     # Enter with nothing typed browses data/ for the picture (000-APP-0072); Esc goes back, Enter on a
                     # picture sets it; the picture row puts none back, through combined.
                     keys("ret", text="BROWSE=data:..")
-                    screen_has("Choose the picture (BMP, PNG, GIF, JPEG): data")
+                    screen_has("Choose the picture (BMP, PNG, GIF, WebP, JPEG): data")
                     keys("esc", text="SETTINGS=Picture:Image file")
                     keys("f3", text="BROWSE=data:..")
                     # Directories come first: data/media/ when a screenshot or a recording made it before (000-APP-0089),
@@ -42593,6 +42665,7 @@ def main():
             gallery_reading_check(args)
             gallery_film_check(args)
             gallery_moving_check(args)
+            gallery_webp_check(args)
             camera_app_check(args)
             continue
         if suite == "disk":

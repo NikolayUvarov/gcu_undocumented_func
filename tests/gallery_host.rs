@@ -8,6 +8,16 @@ mod bmp;
 #[allow(dead_code)]
 #[path = "../libmind/src/gif.rs"]
 mod gif;
+#[path = "../libmind/src/moving.rs"]
+mod moving;
+#[path = "../libmind/src/webp.rs"]
+mod webp;
+#[path = "../libmind/src/vp8.rs"]
+mod vp8;
+#[path = "../libmind/src/vp8_tables.rs"]
+mod vp8_tables;
+#[path = "../libmind/src/vp8l.rs"]
+mod vp8l;
 #[path = "../libmind/src/inflate.rs"]
 mod inflate;
 #[path = "../libmind/src/jpeg.rs"]
@@ -54,7 +64,7 @@ fn listed(path: &str, modified: u32) -> File { File { path: path.into(), size: 1
 #[test]
 fn names_tell_pictures_and_videos() {
     for (name, parts) in [("a.jpg", Some(("a", ".jpg"))), ("IMG_1.JPG", Some(("IMG_1", ".JPG"))), ("вид.из окна.png", Some(("вид.из окна", ".png"))), ("x.Jpeg", Some(("x", ".Jpeg"))), ("s.bmp", Some(("s", ".bmp"))), ("v.1.AVI", Some(("v.1", ".AVI"))),
-        ("few.GIF", Some(("few", ".GIF"))), (".jpg", None), ("a.webp", None), ("jpg", None), ("", None), ("a.jpg.txt", None)] { assert_eq!(names::split(name), parts, "{name}"); }
+        ("few.GIF", Some(("few", ".GIF"))), (".jpg", None), ("a.webp", Some(("a", ".webp"))), ("a.tiff", None), ("jpg", None), ("", None), ("a.jpg.txt", None)] { assert_eq!(names::split(name), parts, "{name}"); }
     for (path, is) in [("data/videos/a.avi", true), ("A.Avi", true), ("a.avi.jpg", false), ("data.avi/a", false), ("avi", false), ("", false)] { assert_eq!(names::is_video(path), is, "{path}"); }
     for (path, dir, name) in [("data/photos/a.jpg", "data/photos", "a.jpg"), ("ram:a.jpg", "ram:", "a.jpg"), ("ram:b/a.jpg", "ram:b", "a.jpg"), ("a.jpg", "", "a.jpg")] {
         assert_eq!(names::part(path), (dir, name));
@@ -202,6 +212,12 @@ fn exif_says_how_and_when_a_picture_was_taken() {
     assert_eq!(read, exif::Exif { turn: Turn::of(6), taken: Some(((2026, 11, 30), (9, 8, 7))), camera: "MIND Phone 1".into() });
     assert_eq!(exif::read(&data("plain.jpg")), exif::Exif::default());
     assert_eq!(exif::read(&data("rgb.png")), exif::Exif::default());
+    // A WebP has it in a chunk after the picture (000-APP-0391), and says nothing if that is cut.
+    let webp = data("exif.webp");
+    assert_eq!((exif::read(&webp), webp.windows(4).position(|four| four == b"EXIF").unwrap() > 100), (read, true));
+    for cut in 0..webp.len() - 1 { assert_eq!(exif::read(&webp[..cut]), exif::Exif::default(), "{cut}"); }
+    for at in 0..webp.len() { for value in [0, 1, 0x7F, 0xFF] { let mut other = webp.clone(); other[at] = value; exif::read(&other); } }
+    assert_eq!(exif::read(&data("exact.webp")), exif::Exif::default());
     for big in [false, true] {
         let whole = segment(big, 3, &[(0x10F, "Canon"), (0x110, "EOS 80D")], "2025:01:02 03:04:05");
         assert_eq!(exif::read(&whole), exif::Exif { turn: Turn::of(3), taken: Some(((2025, 1, 2), (3, 4, 5))), camera: "Canon EOS 80D".into() }, "{big}");
@@ -389,7 +405,7 @@ fn the_trash_keeps_a_pictures_name() {
 
 // What a worker answers about `data`, in memory that begins where a dot may.
 fn answered(ask: Ask, data: &[u8]) -> Vec<u32> { answered_on(&mut None, ask, data) }
-fn answered_on(stage: &mut Option<gif::Stage>, ask: Ask, data: &[u8]) -> Vec<u32> {
+fn answered_on(stage: &mut Option<moving::Stage>, ask: Ask, data: &[u8]) -> Vec<u32> {
     let answer = wire::answer(Ask::of_word(ask.word()), data, 0x123456, stage, |length| movie::Movie::open(length, &mut |at, buffer| {
         let there = data.get(at..).unwrap_or(&[]);
         let got = there.len().min(buffer.len());
@@ -438,33 +454,39 @@ fn a_worker_answers_what_the_decoder_reads() {
     assert_eq!(wire::index(bytes(&answer)), Err(wire::BROKEN.into()));
 }
 
-/// The pictures of a GIF that moves (267-APP-0389), asked for in any order and size, are those that ImageMagick shows.
+/// The pictures of a GIF that moves (267-APP-0389), asked for in any order and size, are those that ImageMagick shows, and those
+/// of a WebP (000-APP-0391) what libwebp makes of them.
 #[test]
-fn a_worker_answers_with_each_picture_of_a_moving_gif() {
-    let file = data("moves.gif");
-    let all: Vec<u32> = data("moves.gif.rgb").chunks(3).map(|c| u32::from_be_bytes([0, c[0], c[1], c[2]])).map(|dot| if dot == 0x336699 { 0x123456 } else { dot }).collect();
+fn a_worker_answers_with_each_picture_of_a_moving_one() {
+    each_picture("moves.gif", "GIF", &[200, 50, 100, 700, 120, 330]);
+    each_picture("moves.webp", "WEBP", &[200, 50, 100, 700, 33]);
+}
+
+fn each_picture(name: &str, kind: &str, pauses: &[u32]) {
+    let (file, count) = (data(name), pauses.len());
+    let all: Vec<u32> = data(&format!("{name}.rgb")).chunks(3).map(|c| u32::from_be_bytes([0, c[0], c[1], c[2]])).map(|dot| if dot == 0x336699 { 0x123456 } else { dot }).collect();
     let seen = |answer: &[u32]| wire::picture(bytes(answer));
     let first = seen(&answered(Ask::Picture { most: (99, 99), upright: true }, &file)).unwrap();
-    assert_eq!((first.of, first.repeats, first.pause), (6, Some(3), 200));
+    assert_eq!((first.of, first.repeats, first.pause), (count, Some(3), 200));
     let mut stage = None;
-    for at in [0, 1, 2, 3, 4, 5, 0, 3, 3, 1] { for most in [(24, 16), (500, 500), (12, 16), (7, 3)] {
+    for at in [0, 1, 2, 3, 4, count - 1, 0, 3, 3, 1] { for most in [(24, 16), (500, 500), (12, 16), (7, 3)] {
         let answer = answered_on(&mut stage, Ask::Moving { most, at }, &file);
         let told = seen(&answer).unwrap();
         let mut want = vec![0; most.0 * most.1];
         let (width, height) = picture::shrink(&all[at * 24 * 16..][..24 * 16], (24, 16), most, &mut want).unwrap();
-        assert_eq!((told.kind, told.stored, told.width, told.height, told.of, told.repeats, told.pause), ("GIF", (24, 16), width, height, 6, Some(3), [200, 50, 100, 700, 120, 330][at]));
+        assert_eq!((told.kind, told.stored, told.width, told.height, told.of, told.repeats, told.pause), (kind, (24, 16), width, height, count, Some(3), pauses[at]));
         assert!(wire::dots(bytes(&answer), &told) == &want[..width * height], "{at} in {most:?}");
     } }
     // One there is not, and what does not move or is no GIF.
-    assert_eq!(seen(&answered_on(&mut stage, Ask::Moving { most: (9, 9), at: 6 }, &file)), Err("a GIF of fewer pictures".into()));
-    assert_eq!(seen(&answered_on(&mut stage, Ask::Moving { most: (9, 9), at: 5 }, &file)).unwrap().pause, 330);
+    assert_eq!(seen(&answered_on(&mut stage, Ask::Moving { most: (9, 9), at: count }, &file)), Err("there are fewer pictures in it".into()));
+    assert_eq!(seen(&answered_on(&mut stage, Ask::Moving { most: (9, 9), at: count - 1 }, &file)).unwrap().pause, pauses[count - 1]);
     assert_eq!(seen(&answered(Ask::Moving { most: (9, 9), at: 0 }, &data("exif.jpg"))), Err("not a GIF".into()));
-    for (name, of) in [("few.gif", 1), ("moving.gif", 2), ("exif.jpg", 0), ("grey.png", 0)] { assert_eq!(seen(&answered(Ask::Picture { most: (99, 99), upright: true }, &data(name))).unwrap().of, of, "{name}"); }
+    for (name, of) in [("few.gif", 1), ("moving.gif", 2), ("usual.webp", 1), ("exif.jpg", 0), ("grey.png", 0)] { assert_eq!(seen(&answered(Ask::Picture { most: (99, 99), upright: true }, &data(name))).unwrap().of, of, "{name}"); }
     // One too large to be kept whole shows its first picture alone: 4096 by 2049 dots.
     let mut large = data("moving.gif");
     (large[6], large[7], large[8], large[9]) = (0, 16, 1, 8);
     assert_eq!(seen(&answered(Ask::Picture { most: (99, 99), upright: true }, &large)).unwrap().of, 0);
-    assert_eq!(seen(&answered(Ask::Moving { most: (9, 9), at: 0 }, &large)), Err("too large a moving GIF".into()));
+    assert_eq!(seen(&answered(Ask::Moving { most: (9, 9), at: 0 }, &large)), Err("too large a moving picture".into()));
 }
 
 /// The pictures of a GIF follow one another by their pauses, as often as the file says; stopped by hand it goes on from there.
@@ -534,7 +556,7 @@ fn an_answer_is_trusted_no_more_than_a_file() {
                 Ok(seen) => {
                     taken += 1;
                     assert_eq!(wire::dots(bytes(&bad), &seen).len(), seen.width * seen.height);
-                    assert!(seen.of < 1 << 24 && seen.pause <= 655_350);
+                    assert!(seen.of < 1 << 24 && seen.pause < 1 << 24);
                     assert!(seen.width <= seen.stored.0 && seen.height <= seen.stored.1 && seen.stored.0 <= 16_384 && seen.stored.1 <= 16_384 && !seen.exif.camera.contains(char::is_control) && seen.exif.turn.quarters < 4);
                 }
                 Err(why) => { refused += 1; assert!(!why.is_empty() && why.len() <= 160 && !why.contains(char::is_control)); }
