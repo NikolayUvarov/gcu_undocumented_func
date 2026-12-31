@@ -12,8 +12,9 @@ A frame of 1400 bytes therefore takes 0.63 ms to hand to the chip, and as long t
 
 1. `init` gives SDC1 the CCU's parent 1, PLL-PERI0's 400 MHz, over 4: 50 MHz at the card with divider 0. It reads the PLL's control first and never writes it. A PLL that is off, not locked or at another rate leaves the oscillator, and the log says so. The source and the dividers are written with the gate closed.
 2. After identification `aic8800` takes four lines at 25 MHz or less. A card that says it can run at high speed is told to (CCCR 0x13), and is then read 256 times at 50 MHz. Every byte must be what the slower clock gave. Otherwise the bus goes back to 25 MHz and default speed, and the log says so.
-3. Above 26 MHz the controller drives command and data half a clock late and samples one phase on, as the vendor's driver does.
-4. `BUS:` names the clock in kHz and the speed, not a divider.
+3. The trial reads and does not write. If the firmware then cannot be loaded at 50 MHz, the chip is started once more from its reset with the bus at 25 MHz or less, and loaded there. A missing or damaged firmware file is not such a case.
+4. Above 26 MHz the controller drives command and data half a clock late and samples one phase on, as the vendor's driver does.
+5. `BUS:` names the clock in kHz and the speed, not a divider.
 
 SDR104 with tuning is not part of this. It needs the 1.8 V signalling of the host, a tuning loop and a PLL faster than this one's 400 MHz over 4.
 
@@ -22,7 +23,8 @@ SDR104 with tuning is not part of this. It needs the 1.8 V signalling of the hos
 - [x] On the board (image RI10, 2026-12-31): `BUS: 4 LINE(S) AT 50000 KHZ, HIGH SPEED`, the firmware loaded and running, a network joined at 5 GHz and then at 2.4 GHz, with no bus error in the log.
 - [x] No loss that the slower bus did not have: 1 of 9350 pings of 1400 bytes lost at 5 GHz and none of 3350 at 2.4 GHz.
 - [x] The clocks measured, not reckoned: 80 clocks timed by the controller at four dividers, 0.197, 12.45, 24.7 and 49.6 MHz (image RI8).
-- [x] Host tests: the clock chosen from the PLL's control as read, one that is off, unlocked or at another rate refused; the module clock never open while its source changes; high speed taken, a card that cannot, and a card that answers wrongly at 50 MHz brought back to 25.
+- [x] Host tests: the clock chosen from the PLL's control as read, one that is off, unlocked or at another rate refused; the module clock never open while its source changes; high speed taken, a card that cannot, and a card that answers wrongly at 50 MHz brought back to 25; a card started again without high speed kept at 25 throughout.
+- [ ] On the board: a load called failed at 50 MHz (a bench build) is followed by a start at 25 MHz, and the network is joined.
 - [ ] KRN's word on `init`: it writes SDC1's own clock register with another source, and reads PLL-PERI0's control.
 
 ## What it brought
@@ -40,7 +42,7 @@ The air differs from run to run: RI8, on a faster bus than RI4, was slower than 
 
 ## Not covered
 
-- **The trial reads, it does not write.** A bus that reads well and writes badly at 50 MHz would fail while the firmware is loaded, and the driver would report that and end. It would do so at every start: there is no way back to 25 MHz from there yet. An SDIO card answers each written block with the result of its CRC, so a wrong write should be an error and not wrong bytes in the chip. That was not provoked here.
+- **A bus that fails later.** Once the firmware runs, a bus error at 50 MHz is an error of the transfer. The driver does not lower the clock then.
 - **One board.** Another A733 board, or this one under a firmware that leaves PLL-PERI0 otherwise, has not been tried.
 
 ## Related

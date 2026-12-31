@@ -109,10 +109,11 @@ pub struct Speed { pub four: bool, pub hz: u64, pub high: bool, /// High speed w
 
 /// The bus as fast as the card and the clock's source let it (205-DRV-0193): four lines at 25 MHz or less; then high speed, up to
 /// 50 MHz, where the card says it can, takes it, and answers there as it did before. A card that does not goes back to 25 MHz.
-pub fn raise<B: Bus, C: Clock>(port: &mut Host<B, C>, card: &sdio::Card, base_hz: u64) -> Result<Speed, host::Fault> {
+/// Never above `limit`: a card whose firmware could not be written at high speed is started again without it.
+pub fn raise<B: Bus, C: Clock>(port: &mut Host<B, C>, card: &sdio::Card, base_hz: u64, limit: u64) -> Result<Speed, host::Fault> {
     let rate = |divider: u8| if divider == 0 { base_hz } else { base_hz / (2 * divider as u64) };
     let slow = divider(base_hz, sdio::DATA_HZ).unwrap_or(u8::MAX);
-    let fast = divider(base_hz, sdio::HIGH_HZ).unwrap_or(u8::MAX);
+    let fast = divider(base_hz, limit.clamp(sdio::DATA_HZ, sdio::HIGH_HZ)).unwrap_or(u8::MAX);
     port.phases(false);
     let four = widen(port, card, slow)?;
     let default = Speed { four, hz: rate(slow), high: false, fell_back: false };

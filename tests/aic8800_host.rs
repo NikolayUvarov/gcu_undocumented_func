@@ -219,7 +219,7 @@ fn raised(base_hz: u64, faults: model::Faults) -> (model::TestHost, Result<disco
     let mut host = model::host(d80_card(), model::Faults { base_hz: Some(base_hz), ..faults });
     let ident = discover::divider(base_hz, sdio::IDENT_HZ).unwrap();
     let card = sdio::init(&mut host, sdio::Clocks { ident, data: ident }, false).unwrap();
-    let speed = discover::raise(&mut host, &card, base_hz);
+    let speed = discover::raise(&mut host, &card, base_hz, sdio::HIGH_HZ);
     (host, speed)
 }
 
@@ -254,4 +254,18 @@ fn no_high_speed_without_the_cards_word_or_a_faster_source() {
     let (host, speed) = raised(12_000_000, model::Faults::default());
     assert_eq!(speed, Ok(discover::Speed { four: true, hz: 12_000_000, high: false, fell_back: false }));
     assert_eq!((host.bus.card.cccr[0x13], host.bus.drv_dl), (0x01, 0x1_0000));
+}
+
+#[test]
+fn a_card_started_again_without_high_speed_stays_at_25_mhz() {
+    let (mut host, speed) = raised(50_000_000, model::Faults::default());
+    assert!(speed.unwrap().high);
+    // The firmware was not taken; the chip's enable pin has reset the whole card, its speed with it.
+    host.bus.card = d80_card();
+    host.phases(false);
+    let card = sdio::init(&mut host, sdio::Clocks { ident: 63, data: 63 }, false).unwrap();
+    let from = host.bus.seen.len();
+    assert_eq!(discover::raise(&mut host, &card, 50_000_000, sdio::DATA_HZ), Ok(discover::Speed { four: true, hz: 25_000_000, high: false, fell_back: false }));
+    assert_eq!((host.bus.hz(), host.bus.card.cccr[0x13], host.bus.drv_dl, host.bus.ntsr), (25_000_000, 0x01, 0x1_0000, 1 << 31));
+    assert!(host.bus.seen[from..].iter().all(|c| c.hz <= 25_000_000));
 }
