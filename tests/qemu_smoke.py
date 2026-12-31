@@ -19978,7 +19978,7 @@ def update_consent_suite(args):
             vm.tablet_at(width - 24, 8, width, height)
             time.sleep(.3)
             vm.tablet_click()
-            logged(vm, since, "[WM] UPDATE WINDOW: The update: shown and asked about in the shell's window", timeout=60)
+            logged(vm, since, "[SHELL] THE WINDOW MANAGER ASKED ABOUT THE UPDATE: ASKED IN THE SHELL'S WINDOW", timeout=60)
             cells = (8, 16)
             for _ in range(60):
                 time.sleep(.5)
@@ -19989,17 +19989,21 @@ def update_consent_suite(args):
             else:
                 raise AssertionError(lines)
             vm.keep(f"update-consent-{answer.decode()}", vm.screenshot())
+            # The keyboard's key: while a question of its window stands, the shell reads no serial line for wm.
+            vm.hmp(f"sendkey {answer.decode()}")
             vm.serial(enter=False)
-            vm.send_bytes(answer)
             if answer == b"n":
                 for _ in range(60):
                     time.sleep(.5)
                     lines = screen_text(vm, cells)
                     vm.serial(enter=False)
-                    if any("NOT APPLIED" in l for l in lines):
+                    said = next((n for n, l in enumerate(lines) if "NOT APPLIED" in l), None)
+                    if said is not None and "MIND>" in lines[said + 1]:  # the window's prompt again
                         break
                 else:
                     raise AssertionError(lines)
+                # What wm said at the press comes once the shell has its answer and copies wm's lines again.
+                logged(vm, since, "[WM] UPDATE WINDOW: The update: shown and asked about in the shell's window", timeout=60)
         trial_confirmed(vm, since, 1500)
         vm.send("\n")
         vm.expect("MIND> ", timeout=60)

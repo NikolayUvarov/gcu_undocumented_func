@@ -355,7 +355,7 @@ Asked in `APP/2026-12-13T1206Z-…`, `T1425Z-…`, `T1455Z-…`, `T1702Z-…`, `
 - the screen's safe areas, the notch and the rounded corners: [100005-APP-0198](100005-APP-0198-the-screens-safe-areas.md);
 - portrait and landscape, chosen in the Power menu or by the accelerometer with a lock: [100005-APP-0199](100005-APP-0199-portrait-and-landscape.md);
 - an SMS screen over `telephony.wit` 1.0: [100005-APP-0200](100005-APP-0200-an-sms-screen.md);
-- the user's two yeses to an update, with UPD's 351-UPD-0062: [351-APP-0201](351-APP-0201-the-users-two-yeses-to-an-update.md);
+- the user's two yeses to an update, with UPD's 351-UPD-0062: [351-APP-0201](../issues-done/351-APP-0201-the-users-two-yeses-to-an-update.done);
 - `improve` on a phone's live boot: [100003-APP-0202](100003-APP-0202-improve-on-a-phones-live-boot.md).
 
 The Power-key menu in the shell is MOB's 100005-MOB-0062, written by MOB under the maintainer's delegation for the POCO's blockers; APP reviews it on MOB's branch and keeps the shell.
