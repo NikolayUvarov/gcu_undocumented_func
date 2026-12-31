@@ -79,7 +79,8 @@
 - **A turn given by hand is kept** ([267-APP-0396](../issues-done/267-APP-0396-turns-given-by-hand-kept-in-gallery.done), 2026-12-31), of a picture and of a video, for the next time and wherever `gallery` puts the file; the file stays as it was.
 - **The next picture is read ahead** ([267-APP-0397](../issues-done/267-APP-0397-the-next-picture-read-ahead-in-gallery.done), 2026-12-31), and no key waits for a large file.
 - **A video goes faster and slower** ([267-APP-0402](../issues-done/267-APP-0402-videos-faster-and-slower-in-gallery.done), 2026-12-31), from half its speed to twice, its sound at its own pitch.
-- **Left of the player:** the parts of an OpenDML file after its first gigabyte, other codecs.
+- **A video of over a gigabyte is played to its end** ([267-APP-0404](../issues-done/267-APP-0404-large-videos-played-to-their-end.done), 2026-12-31): the further parts of an OpenDML file.
+- **Left of the player:** other codecs.
 - **Left of the application:** the camera's controls; a trial with a real camera and a real microphone; buttons of a size for a finger on a phone's screen.
 
 **Budgets:** the gallery's memory and its cache are its own quotas (MC-5.1). The cache is cut oldest first when full, and says so.

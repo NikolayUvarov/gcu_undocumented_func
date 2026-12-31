@@ -87,6 +87,7 @@ What the project has learned: verified findings about the code, the hardware and
 | [71-gif-and-interlaced-png-pictures.md](71-gif-and-interlaced-png-pictures.md) | GIF and interlaced PNG pictures: what 2333 real office files have of them, our decoders beside Pillow, how rows of a palette pack best, what a picture in passes costs |
 | [71-the-firmware-under-the-gates-machines.md](71-the-firmware-under-the-gates-machines.md) | The firmware under the gate's virtual machines: AAVMF stops now and then before it loads anything, how often and for how long; OVMF 2025.11 has no network boot without a random source |
 | [72-webp-pictures.md](72-webp-pictures.md) | WebP pictures: what the RFCs leave open (colours, a file cut short, pauses, EXIF), 458 pictures and 25 moving files compared with libwebp, how they go into a PDF and a Word file, and times |
+| [73-avi-files-of-over-a-gigabyte.md](73-avi-files-of-over-a-gigabyte.md) | AVI files of over a gigabyte (OpenDML): their further parts and indexes, and how ffmpeg 6.1.1 lays them out |
 
 A new topic file takes the next number and gets a row here in the same commit.
 
