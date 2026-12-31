@@ -514,7 +514,6 @@ Tracks work in parallel; open tracks can be taken now. Their codes, ranges, owne
 | [351-NET-0004](351-NET-0004-ssh-client.md) | An SSH client: curve25519, ssh-ed25519, a pinned host key, SFTP reads | `NET` | P3 | — | track D |
 | [351-NET-0027](351-NET-0027-the-ssh-service.md) | The SSH service (`idl/ssh.wit` 1.0), `keystore`'s `ssh-login` purpose (`keystore.wit` 1.2), `download`'s `sftp://` — gated on x86 and aarch64 (gate 24); `keystore`'s refusal of another form host-tested only | `NET` | P3 | the maintainer: whether that closes it | track D |
 | [351-DRV-0015](351-DRV-0015-tpm-driver.md) | A TPM 2.0 driver: the `tpm` service (CRB, FIFO), seal and unseal for `keystore` built and host-tested; the NV counter with 351-UPD-0011 | `DRV` | P2 | [requests-KRN.md](requests-KRN.md) (the TPM's registers, `PLATFORM_TPM`) | track A |
-| [351-ASR-0005](351-ASR-0005-power-loss-during-update.md) | Power loss at every step of an update, in QEMU | `ASR` | P1 | — (351-UPD-0007 and 351-KRN-0014 done) | Assurance |
 | [351-ASR-0006](351-ASR-0006-update-threat-model.md) | The update threat model; fuzzing the metadata parsers — the model and three fuzzers written (on a branch), two findings sent to `UPD` | `ASR` | P2 | 351-UPD-0005 | Assurance |
 | [351-ASR-0017](351-ASR-0017-a-fuzzer-of-the-key-file.md) | A fuzzer of the key file and of the signature lines: `parse_keys` and `parse_channel` from release.py's files, 400 000 inputs, the request's invariants | `ASR` | P2 | — | 351 |
 | [351-KRN-0116](351-KRN-0116-the-shells-client-of-the-updater.md) | The shell holds a client of `updater` in `SLOT_UPDATE` (ABI 12) | `KRN` | P2 | — | track D |
@@ -687,6 +686,7 @@ Requests that wait for a track to number them: [requests-BLT.md](requests-BLT.md
 
 | № | Task | Result |
 |---|---|---|
+| [351-ASR-0005](../issues-done/351-ASR-0005-power-loss-during-update.done) | Power loss at every step of an update | Every write and flush of the boot disk logged during two updates: a cut at any of them leaves a whole slot that boots, in any order of the unflushed writes; 16 moments booted on each of AHCI, NVMe and aarch64's VirtIO ([update-power-loss.md](../docs/assurance/update-power-loss.md)). The `powerloss` suite, two CI groups |
 | [211-APP-0057](../issues-done/211-APP-0057-top-and-free-show-the-machines-memory.done) | `top` and `free` show the machine's memory, not only the kernel's arena (requested by KRN) | 7768 MiB and the arena apart from it, seen on the MacBook Pro (LNK over the cable); done (2026-12-30) |
 | [000-APP-0091](../issues-done/000-APP-0091-wms-background-by-rows.done) | `wm`'s moving background drawn by rows, paced to a deadline, its frame time logged (requested by KRN with 000-KRN-0081) | on the MacBook Pro 1155 frames of the 1200 asked for in a minute, 40 ms on average, 55 at most (LNK over the cable); done (2026-12-30) |
 | [100005-KRN-0382](../issues-done/100005-KRN-0382-a-menu-key-code.done) | A key code for a device's menu key, `KEY_MENU` (37), in ABI 47 with 100004-KRN-0378: the POCO C40's Power held 2 s (MOB's request) | `KEY_MENU` (37) in ABI 47: a device's menu key is a key code of its own |

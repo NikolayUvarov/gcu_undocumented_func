@@ -41,4 +41,4 @@
 
 ## Related
 
-[751](751-system-updates-at-a-developers-request.md), [351-ASR-0006](351-ASR-0006-update-threat-model.md), [351-ASR-0005](351-ASR-0005-power-loss-during-update.md).
+[751](751-system-updates-at-a-developers-request.md), [351-ASR-0006](351-ASR-0006-update-threat-model.md), [351-ASR-0005](../issues-done/351-ASR-0005-power-loss-during-update.done).

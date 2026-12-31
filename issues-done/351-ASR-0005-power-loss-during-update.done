@@ -1,0 +1,47 @@
+# 351-ASR-0005 — Power loss at every step of an update — done
+
+**Type:** assurance (fault injection) · **Owner:** `ASR` · **Priority:** P1 · **Status:** done (2026-12-31) · **Blocked by:** [351-UPD-0006](351-UPD-0006-slots-and-boot-records.done) (done), [351-KRN-0014](351-KRN-0014-trial-boot-and-confirmation.done), [351-UPD-0007](351-UPD-0007-updater-service.done) (all done) · **Main task:** [351](../issues/351-self-update.md) · **Constitution:** MC-9.3, MC-12.2
+
+Numbered by the kernel session at the maintainer's request (2026-10-08); the track is open.
+
+## Problem
+
+MC-9.3 asks that a failure at any point leave a recoverable configuration. Only an injected failure at every point shows that. A test of the happy path does not.
+
+## Plan
+
+- **A QEMU harness that kills the machine at chosen points**, with the disk image kept between runs, not in snapshot mode. The points:
+  - each blob write;
+  - between the last blob and the boot record;
+  - inside the boot record's sector write (a torn write, simulated with a partial sector);
+  - during the trial before confirmation;
+  - after confirmation.
+- **After each kill the machine boots again.** The test checks that it runs a slot whose manifest verifies, and that this slot is the expected one: the old slot before the record is written, and the new one after the confirmation.
+- **It runs as a CI group.** The points are listed in `docs/assurance/`.
+
+## Acceptance criteria
+
+Every listed point leaves a machine that boots to the shell on a verified slot, on x86 and aarch64. The table of points and outcomes is in `docs/assurance/`. A test is evidence, not a proof (MC-12.2).
+
+## Related
+
+[351](../issues/351-self-update.md).
+
+## Resolution
+
+**2026-12-31.** An update interrupted at any write leaves a machine that boots a whole slot, in QEMU on x86_64 (AHCI and NVMe) and aarch64 (VirtIO).
+
+**Another way than the plan's.** The plan was to kill QEMU at chosen points. A kill shows one state of the disk each time, and not what a disk with a write cache may lose. Instead QEMU logs every write and flush of the boot disk (`blklogwrites`), and `tests/power_loss.py` rebuilds from the log what a cut at any moment may leave. So the statements hold for every write of the update, not for the points chosen:
+- no write puts another byte where the running slot's files, the loader at `EFI/BOOT/` or the way to the boot records need theirs, in any order of the unflushed writes;
+- the new slot is whole and flushed before the record that boots it;
+- each write of a boot record, cut at each of its 512 bytes, leaves records that boot a whole slot.
+
+**The points of the plan are booted besides:** twelve moments of an update into an empty slot and four of one over a slot in use. Each starts the slot expected, reaches the shell's prompt and, left alone, ends with the new release confirmed and its files as the manifest lists them. The table of moments and outcomes, the numbers and what the tests do not show are in [docs/assurance/update-power-loss.md](../docs/assurance/update-power-loss.md).
+
+**It runs as two CI groups,** `powerloss` on x86 and aarch64 (`scripts/ci_local.sh`, `.github/workflows/ci.yml`).
+
+**Found on the way:** a cut between the two copies of the FAT left the second behind for good. MIND Core reads the first alone, so nothing was harmed; the kernel track mends it as 000-KRN-0474. Until that is in `main` the suite accepts the difference and counts it; then it is to ask for equal copies.
+
+**Knowledge:** [68](../knowledge/68-the-disks-writes-logged-in-qemu.md): the log's format, what the firmware writes by itself, and what did not work.
+
+This is evidence for those configurations, not a proof (MC-12.1, MC-12.2). No machine has had its power cut for it.

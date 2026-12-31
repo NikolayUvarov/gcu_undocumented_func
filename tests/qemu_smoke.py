@@ -45,6 +45,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import sign_manifest  # noqa: E402
 import boot_slots_check  # noqa: E402
 import boot_slots  # noqa: E402
+import power_loss  # noqa: E402
 import serve_httpd  # noqa: E402
 import serve_release  # noqa: E402
 import http_api_stub  # noqa: E402
@@ -124,7 +125,7 @@ def task_states_text(page):
 class VM:
     wait = 8  # s: how long command() and expect() wait by default; a suite may set its own
 
-    def __init__(self, args, disk, usb=False, rtc="localtime", audio=None, ahci=False, raw=False, snapshot=True, prompt=True, extra=(), reboot=False, tablet=False, usb_input=False, decoy=None, audio_card="AC97", serial="mon:stdio", passphrase=False, drive="", trace=None, virtio_input=True):
+    def __init__(self, args, disk, usb=False, rtc="localtime", audio=None, ahci=False, raw=False, snapshot=True, prompt=True, extra=(), reboot=False, tablet=False, usb_input=False, decoy=None, audio_card="AC97", serial="mon:stdio", passphrase=False, drive="", trace=None, virtio_input=True, writes=None):
         # `disk` is a directory served as a virtual FAT disk, or with `raw` (always for USB) a disk image; without
         # `snapshot` writes reach the image. `tablet`: a VirtIO tablet, driven through the QMP socket (`tablet_at`).
         # Monitor commands go through the QMP socket too (`hmp`): typed into the monitor on the serial line, its echo
@@ -135,6 +136,7 @@ class VM:
         # Esc answers it (later) unless `passphrase`, which leaves the question to the test.
         # `drive`: options added to the boot disk's -drive. `trace`: a file and QEMU trace events written to it from the
         # kernel's start on, so that the firmware's commands to the disks are not among them (307-DRV-0055).
+        # `writes`: with `raw`, a file every write and flush of the boot disk goes into, in order (tests/power_loss.py).
         # `virtio_input`: aarch64's VirtIO keyboard and tablet; without them sendkey reaches a USB keyboard (100004-DRV-0067).
         self.disk = disk
         self.qmp_path = Path(tempfile.mkdtemp(prefix="mind-qmp-")) / "qmp.sock"
@@ -153,6 +155,8 @@ class VM:
         self.cpus, self.args = args.cpus, args
         filename = disk.replace(",", ",,")
         source = (f"format=raw,file={filename}" if usb or raw else f"format=raw,file=fat:{filename}") + drive
+        if writes:
+            source = f"driver=raw,file.driver=blklogwrites,file.file.driver=file,file.file.filename={filename},file.log.driver=file,file.log.filename={writes}"
         storage = (["-drive", f"{source},if=none,id=usbdisk",
                     "-device", "qemu-xhci", "-device", "usb-storage,drive=usbdisk,bootindex=1,id=usbstick"]
                    if usb else ["-drive", f"{source},if=none,id=sata",
@@ -15994,6 +15998,204 @@ def update_store_suite(args):
           "the store and slot A boots on trial and is confirmed, as published (351-UPD-0033); slot B's staged kernel "
           "damaged before the apply, `update apply` with no network writes release 6 back from the store, and slot B boots "
           "on trial and is confirmed, its kernel as published (351-UPD-0034)", flush=True)
+
+
+def power_loss_suite(args):
+    """Power lost at any moment of an update (351-ASR-0005, MC-9.3). A raw image with release 5 in slot A, confirmed, and
+    release 6 in the cable's directory: the updater stages it into slot B, boots it on trial and confirms it by itself,
+    while QEMU logs every write and flush of the disk (tests/power_loss.py). Then release 7 the same way over release 5,
+    in slot A. From each log:
+    - no write changes a byte the running slot, the loader at EFI/BOOT/ or the records' own place on the volume needs, in
+      any version of any sector: the running slot is whole after a cut at any moment, in whatever order the disk took its writes;
+    - each record is alone in flight: what came before it was flushed, and it is flushed before the next, so that all of
+      the new slot is on the disk before the record that boots it can be;
+    - the records as they were, as they became, and cut at each of their bytes: each leads to a slot that is whole;
+    - the disk of each listed moment boots that slot, and left alone ends with the new release confirmed on a volume with no
+      more wrong than clusters no file holds and a second allocation table behind the first."""
+    if not raw_tools():
+        print("SKIP: powerloss suite needs mkfs.fat, fsck.fat and mtools", flush=True)
+        return
+    temp, arch = Path(tempfile.mkdtemp(prefix="mind-powerloss-")), args.arch
+    volume, newer, server, kept, good, _, manifest6, boot_files, _ = update_releases(temp, arch, changed="uptime.elf", minimum6=6)
+    layout = temp / "layout"
+    boot_slots.layout(volume, layout, floor=json.loads(kept.split(b"\n")[0])["minimum"])
+    (layout / "MIND/A/CHANNEL").write_bytes(kept)
+    (layout / "MIND/A/KEYS").write_bytes((server / "keys/current").read_bytes())
+    shutil.copytree(server, layout / "data/link/rel")
+    # Room for both slots, both releases as put and a third.
+    disk = boot_slots.Image.create(temp / "disk.img", layout, megabytes=448).path
+    moments = ("the first file being staged", "a third of the release staged", "the same, some writes since the last flush lost",
+               "everything staged, before the trial's record", "the trial's record cut in the middle", "the trial's record written, before the restart",
+               "the count of its try cut in the middle", "the trial running, its try counted", "the confirmation cut in the middle", "the confirmation written",
+               "the floor's record cut in the middle", "everything written")
+    power_loss_update(args, temp, disk, "A", "B", 6, manifest6, moments)
+    # Release 7, each program of it another file than release 5's in slot A, which it is written over.
+    for program in [*newer.glob("*.elf"), newer / BOOT_EFI]:
+        with program.open("ab") as f:  # bytes past what is loaded, as in update_releases
+            f.write(b"release 7 of the powerloss suite\0")
+    commit, toolchain, locks = sign_manifest.build_inputs()
+    sign_manifest.sign_volume(newer, inputs=("release-7-of-the-powerloss-suite", toolchain, locks), version=7)
+    release_tool.publish(release_tool.stage(7, temp / "staged7", {arch: newer}), server, minimum=7)
+    image = boot_slots.Image(disk)
+    subprocess.run(["mcopy", "-o", "-s", "-i", image.drive, *[str(p) for p in sorted(server.iterdir())], "::data/link/rel"], check=True, env=MTOOLS_ENV, capture_output=True)
+    power_loss_update(args, temp, disk, "B", "A", 7, (newer / "MANIFEST").read_bytes(), moments[1:4] + moments[7:8])
+    shutil.rmtree(temp)
+
+
+def volume_after_cut(image):
+    """What fsck.fat finds on `image` once the update ended: nothing, or either or both of what a cut may leave for good
+    (vfs_server/src/fat.rs): clusters taken with no file holding them, which a mount never gives out, and entries of the
+    second allocation table behind the first, which alone is read. Anything else fails."""
+    with Path(image).open("rb") as f:
+        mbr = f.read(512)
+        start, sectors = struct.unpack_from("<II", mbr, 454)
+        f.seek(start * 512)
+        volume = Path(image).with_name("volume.img")
+        volume.write_bytes(f.read(sectors * 512))
+    check = subprocess.run(["fsck.fat", "-n", str(volume)], capture_output=True, text=True)
+    volume.unlink()
+    lines = [line for line in (check.stdout + check.stderr).splitlines() if line.strip()]
+    found = [line for line in lines if not re.match(r"fsck\.fat |Leaving filesystem unchanged|.*: \d+ files, \d+/\d+ clusters", line)]
+    behind = ["FATs differ but appear to be intact.", "  Using first FAT."]
+    second, found = [line for line in found if line in behind], [line for line in found if line not in behind]
+    lost = [m[1] for line in found if (m := re.fullmatch(r"Reclaimed (\d+) unused clusters? \(\d+ bytes\)\.", line))]
+    assert len(lost) == len(found) <= 1 and second in ([], behind), check.stdout + check.stderr
+    left = [f"{lost[0]} clusters no file holds"] if lost else []
+    left += [f"{power_loss.Fat(Path(image).read_bytes()).behind()} entries of the second table behind the first"] if second else []
+    return "the volume whole" + (f" but for {' and '.join(left)}" if left else "")
+
+
+def power_loss_update(args, temp, disk, running, other, version, manifest, moments):
+    """One update of power_loss_suite: `disk` runs slot `running` and holds release `version`, whose manifest is `manifest`,
+    in the cable's directory; it is left as the update left it. `moments`: those of the cut to boot."""
+    before, log, arch = temp / "before.img", temp / "writes.log", args.arch
+    shutil.copyfile(disk, before)
+    log.write_bytes(b"")
+    cpu = ["-cpu", "max" if arch == "aarch64" else "qemu64,+rdrand"]
+    # x86's boot disk is AHCI's, as the update suite's is, or `--disk nvme`'s.
+    start = lambda image, **more: VM(args, str(image), raw=True, snapshot=False, reboot=True, rtc="utc", ahci=arch == "x86_64" and args.disk != "nvme",
+                                     extra=[*cpu, "-nic", "none"], **more)
+
+    def settled(vm, image, timeout=900):
+        # The update's end on the disk itself: the new slot confirmed and the floor raised to the release's minimum.
+        deadline = time.monotonic() + timeout
+        while (chosen := boot_slots.newest(boot_slots.records(image))) is None or [chosen[1][key] for key in ("slot", "confirmed", "floor")] != [other, True, version]:
+            assert vm.process.poll() is None and time.monotonic() < deadline, (chosen, vm.log[-3000:])
+            assert "PANIC" not in vm.log, vm.log[-3000:]
+            vm.collect()
+            time.sleep(1)
+        time.sleep(3)
+        vm.qmp("quit")
+        vm.process.wait(60)
+
+    began = time.monotonic()
+    vm = start(disk, writes=str(log))
+    try:
+        settled(vm, disk)
+    finally:
+        vm.close()
+    took = time.monotonic() - began
+    writes = power_loss.Writes(log, before)
+    fat, last = power_loss.Fat(Path(before).read_bytes()), len(writes.entries)
+    files, places = fat.files(), []
+
+    # The running slot, the loader the firmware starts and the way to both records: no write puts another byte where they
+    # need theirs.
+    needed = [f for path, f in files.items() if not f.directory and path.startswith((f"MIND/{running}/", "EFI/"))]
+    names = [name.upper() for name in boot_slots.FILES]
+    changed = writes.changed(fat, needed + [files[name] for name in names], 0, last, alike=names)
+    assert len(needed) > len(boot_slots.BOOT_FILES) and not changed, (len(needed), changed[:10])
+
+    # The records, each write of one that changes it: (entry, which file, what it held, what it holds then).
+    held = [fat.read(files[name]) for name in names]
+    now = list(held)
+    for k, write in enumerate(writes.entries):
+        for which, name in enumerate(names):
+            at = files[name].spans[0][0]
+            if write.data is not None and write.at <= at < write.at + write.size:
+                data = writes.bytes(write)[at - write.at:at - write.at + boot_slots.RECORD]
+                if data != held[which]:
+                    places.append((k, which, held[which], data))
+                    held[which] = data
+    shown = [tuple(boot_slots.parse(data)[key] for key in ("slot", "tries", "confirmed", "floor")) for _, _, _, data in places]
+    floor = boot_slots.newest([boot_slots.parse(data) for data in now])[1]["floor"]
+    assert shown == [(other, 3, False, floor), (other, 2, False, floor), (other, 0, True, floor), (other, 0, True, version)], shown
+    trial, count, confirm, raised = (k for k, _, _, _ in places)
+
+    # The new slot, as the trial's record finds it: every file as the release's manifest lists it, flushed before the
+    # record and not written after it.
+    listed = {("BOOTAA64.EFI" if arch == "aarch64" else "BOOTX64.EFI") if name == BOOT_EFI else name.upper(): digest
+              for name, _, digest in release_tool.manifest_files(manifest) if name == BOOT_EFI or "/" not in name and name.endswith(".elf")}
+
+    def slot_files(image):
+        # The new slot's files on a disk; all the manifest lists must be there, whole.
+        found = power_loss.Fat(Path(image).read_bytes())
+        there = {path[len("MIND/B/"):]: f for path, f in found.files().items() if path.startswith(f"MIND/{other}/") and not f.directory}
+        wrong = [name for name, digest in listed.items() if name not in there or hashlib.sha256(found.read(there[name])).hexdigest() != digest]
+        assert not wrong and {"MANIFEST", "MANIFEST.SIG", "KEYS", "CHANNEL"} <= set(there), wrong
+        return found, there
+
+    sure = writes.flushed(trial)
+    staged, new_slot = slot_files(writes.image(temp / "cut.img", sure))
+    touched = writes.changed(staged, new_slot.values(), sure, last)
+    assert not touched, touched[:10]
+
+    # One record in flight at a time: a flush after each, before the next is written.
+    unflushed = [k for (k, _, _, _), end in zip(places, [*[k for k, _, _, _ in places[1:]], last]) if writes.flushed(end) <= k]
+    assert not unflushed, unflushed
+
+    def slot_of(pair):
+        # The slot the bootloader starts with two records as they are (bootloader/src/slots.rs, `plan`).
+        chosen = boot_slots.newest([boot_slots.parse(data) for data in pair])
+        assert chosen, "no valid record"
+        return chosen[1]["slot"] if chosen[1]["confirmed"] or chosen[1]["tries"] else chosen[1]["fallback"]
+
+    # Every state of the records a cut can leave, each write cut at each of its bytes: the slot before it, or the one it says.
+    states = 0
+    assert slot_of(now) == running
+    for step, (_, which, old, data) in enumerate(places):
+        was = slot_of(now)
+        for cut in range(boot_slots.RECORD + 1):
+            now[which] = data[:cut] + old[cut:]
+            states += 1
+            assert slot_of(now) == (other if now[which] == data else was), (step, cut)
+    print(f"PASS: powerloss: release {version} into slot {other}, {last} writes and flushes ({took:.0f} s): none touches what the {len(needed)} files of slot "
+          f"{running} and EFI/BOOT/ need; slot {other} is whole and flushed before the record that boots it; {states} states of the records each boot a whole slot", flush=True)
+
+    # The listed moments, booted (docs/assurance/update-power-loss.md): the writes there, whether some of those after the
+    # last flush are lost, how much of the next one is there, and the slot that boots.
+    kernel = new_slot["KERNEL.ELF"].spans
+    begun = next(k for k, write in enumerate(writes.entries) if write.size and any(a <= write.at < a + n for a, n in kernel))
+    third = begun + (trial - begun) // 3
+    while writes.flushed(third) >= third - 1:  # with writes since the last flush, so that some are lost
+        third += 1
+    middle = lambda k, which: files[names[which]].spans[0][0] - writes.entries[k].at + boot_slots.RECORD // 2
+    cuts = {"the first file being staged": (begun + 3, None, None, running),
+            "a third of the release staged": (third, None, None, running),
+            "the same, some writes since the last flush lost": (third, 1, None, running),
+            "everything staged, before the trial's record": (trial, None, None, running),
+            "the trial's record cut in the middle": (trial, None, middle(trial, places[0][1]), running),
+            "the trial's record written, before the restart": (trial + 1, None, None, other),
+            "the count of its try cut in the middle": (count, None, middle(count, places[1][1]), other),
+            "the trial running, its try counted": (count + 1, None, None, other),
+            "the confirmation cut in the middle": (confirm, None, middle(confirm, places[2][1]), other),
+            "the confirmation written": (confirm + 1, None, None, other),
+            "the floor's record cut in the middle": (raised, None, middle(raised, places[3][1]), other),
+            "everything written": (last, None, None, other)}
+    for what in moments:
+        n, lost, cut, slot = cuts[what]
+        began = time.monotonic()
+        image = writes.image(temp / "cut.img", n, lost, cut)
+        vm = start(image)
+        try:
+            loaded = re.findall(r"BOOT: SLOT (\w) LOADED", vm.log)
+            assert loaded[:1] == [slot], (what, loaded, vm.log[-3000:])
+            settled(vm, image)
+        finally:
+            vm.close()
+        slot_files(image)
+        print(f"  {what}: slot {slot} boots, release {version} confirmed in the end, {volume_after_cut(image)} ({time.monotonic() - began:.0f} s)", flush=True)
+    print(f"PASS: powerloss: release {version}: {len(moments)} moments of the cut booted, each into the slot expected and on to the release confirmed", flush=True)
 
 
 def install_suite(args, stub_elf):
@@ -36733,6 +36935,9 @@ def main():
             continue
         if suite == "install":
             install_suite(args, args.updater_elf)
+            continue
+        if suite == "powerloss":  # 351-ASR-0005
+            power_loss_suite(args)
             continue
         if suite == "effector-update":
             effector_update_suite(args)
