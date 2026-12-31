@@ -716,15 +716,17 @@ impl Scheduler {
     }
     fn push_notice(&mut self, value: usize) { if self.notice_count < self.notices.len() { self.notices[self.notice_count] = value; self.notice_count += 1; } }
     // Input event: the focus owner gets the `owner` byte, any other focused task the `app` byte; an attention key
-    // (Ctrl+Z) takes the focus back to the owner.
-    fn route_key(&mut self, app: usize, owner: usize, attention: bool) {
+    // (Ctrl+Z) takes the focus back to the owner. The room left in the queue it went to (000-KRN-0489).
+    fn route_key(&mut self, app: usize, owner: usize, attention: bool) -> usize {
         let target = self.foreground;
         if attention {
             if target != self.focus_owner && self.live(target) && self.live(self.focus_owner) {
                 let pid = self.tasks[target].as_ref().unwrap().pid; self.focus(self.focus_owner); self.push_notice(pid as usize);
             }
-            return;
+            return INPUT_ROOM_ALL;
         }
+        // Asked alone: nothing is queued, and a program that sleeps sleeps on.
+        if app == 0 && owner == 0 { return if self.live(target) { self.tasks[target].as_ref().unwrap().input.room() } else { INPUT_ROOM_ALL }; }
         let (key, pressed) = (event_key(owner), event_pressed(owner));
         // A listened key goes to its listener; its release follows the press even if the modifiers changed meanwhile.
         let taken = self.listeners.iter().position(|l| l.is_some_and(|l| l.key == key && if pressed { event_mods(owner) & LISTEN_MODS == l.mods } else { l.down }));
@@ -733,15 +735,17 @@ impl Scheduler {
             if self.tasks[listener.slot].as_ref().is_some_and(|t| t.pid == listener.pid) && self.live(listener.slot) {
                 let task = self.tasks[listener.slot].as_mut().unwrap(); task.input.push(owner);
                 if matches!(task.state, State::Sleeping(_)) { task.state = State::Ready; self.readied.mark(task.cpu); }
+                return task.input.room();
             }
-            return;
+            return INPUT_ROOM_ALL;
         }
-        if !self.live(target) { return; }
+        if !self.live(target) { return INPUT_ROOM_ALL; }
         let event = if target == self.focus_owner { owner } else { app };
         let task = self.tasks[target].as_mut().unwrap();
-        if event_key(event) == KEY_POINTER && !task.pointer { return; } // only tasks that asked for the pointer (INPUT_POINTER)
+        if event_key(event) == KEY_POINTER && !task.pointer { return INPUT_ROOM_ALL; } // only tasks that asked for the pointer (INPUT_POINTER)
         task.input.push(event);
         if matches!(task.state, State::Sleeping(_)) { task.state = State::Ready; self.readied.mark(task.cpu); }
+        task.input.room()
     }
 
     fn mailbox(&self, slot: usize) -> *mut SyscallMailbox {
@@ -2686,7 +2690,7 @@ impl Scheduler {
                 // Only a holder of the input capability (keyboard driver, shell for the UART) may inject input.
                 if !self.holds(leader, Capability::Input) { Err(ERR_RIGHTS) } else {
                     let word = |full: usize, byte: usize| if full != 0 { full } else if byte as u8 != 0 { input_event(byte as u8, 0, 0, true, 0) } else { 0 };
-                    self.route_key(word(request.msg[1], request.arg1), word(request.msg[2], request.arg2), request.msg[0] != 0); Ok(0)
+                    Ok(self.route_key(word(request.msg[1], request.arg1), word(request.msg[2], request.arg2), request.msg[0] != 0))
                 }
             }
             SYSCALL_COMPOSITOR_PULL => {
