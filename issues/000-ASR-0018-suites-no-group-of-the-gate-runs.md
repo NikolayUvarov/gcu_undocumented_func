@@ -19,6 +19,8 @@ Read from the sources of `main` 4e4c40a7b1, following which checks each suite ca
 
 **`mrc` was found red by this.** It names ABI 57 in `mrc/libmind_core/libmind.rs`, in `tools/mrc` and in the suite, and `main` has ABI 59 since 2026-12-30. On x86 at 4499d440b1 the suite stops at its first check. By the source every program the compiler builds is worse off: its `check_abi` compares with 57, writes `ABI MISMATCH` and ends with 126. The fix is DEV's, asked for on 2026-12-31.
 
+**`tests/fat_host.rs` was unstable**, found on the way: a run of every host test on LEG9 failed once in `fewer_free_clusters_than_counted_hold_the_volume_and_a_full_one_does_not`, and two of five repeats on the same tree failed there or in `a_later_fat_sector_that_names_no_cluster_is_never_written_back`. The tests run at once, and two of them asked for the same directory in the temporary one, so each wrote over the other's volume. Each call now gets a directory of its own: twelve runs, no failure.
+
 ## Plan
 
 1. `tests/gate_suites_test.py`, a host test: every suite is reached by a group, or stands in its list `BY_HAND` with the reason. A suite a group names that does not exist, and an entry of the list no longer true, fail as well.
