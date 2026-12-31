@@ -373,7 +373,8 @@ impl<S: Sectors> Volume<S> {
     /// Checks a volume left dirty before anything is written to it. Damage a write could spread (a cross-link, a chain
     /// into a free or invalid cluster, an invalid entry), or a check that could not finish, holds it: every write is
     /// refused until another system repairs it. Lost clusters alone are never given out, so they hold nothing. One thing
-    /// is put right here: a rename cut short, one file or directory under two names, loses one of them (000-KRN-0457).
+    /// is put right here: a rename cut short, one file or directory under two names, loses one of them (000-KRN-0457). On a
+    /// volume that is not held the later FAT copies are then brought up to the first (000-KRN-0474).
     pub fn check_at_mount(&mut self) -> Result<Report> {
         let mut report = self.check();
         if let Some(first) = report.as_ref().ok().and_then(Report::twin) {
@@ -383,7 +384,30 @@ impl<S: Sectors> Volume<S> {
         }
         self.held = report.as_ref().map_or(true, |r| r.spreads());
         if self.held { (self.changed, self.dirtied) = (false, false); } // a later flush does not mark it clean
+        else if let (Ok(r), Ok(behind)) = (report.as_mut(), self.level_copies()) { r.behind = behind; }
         report
+    }
+
+    // The other FAT copies brought up to the first, which the check has read whole: a cut between two copies leaves the
+    // later one behind, and each change writes its own bytes alone into every copy (000-KRN-0474). How many sectors
+    // differed, and the first of them. FAT32's bit 7 of byte 40: one copy alone is in use, and nothing is compared.
+    fn level_copies(&mut self) -> Result<Option<(u32, u32)>> {
+        if !self.writable() || self.bits == 32 && self.read_sector(self.start)?[40] & 0x80 != 0 { return Ok(None); }
+        let sectors = ((self.clusters as u64 + 2) * self.bits as u64).div_ceil(8 * SECTOR as u64) as u32;
+        let mut behind = Vec::new();
+        for index in 0..sectors {
+            let first = self.read_sector(self.fat_start + index)?;
+            for copy in 1..self.fats { if self.read_sector(self.fat_start + copy * self.fat_size + index)? != first { behind.push(index); break; } }
+        }
+        let Some(&at) = behind.first() else { return Ok(None) };
+        self.changing()?;
+        for &index in &behind {
+            let first = self.read_sector(self.fat_start + index)?;
+            if let Some(what) = self.no_fat(index, &first) { return Err(self.hold(self.fat_start + index, what)); }
+            for copy in 1..self.fats { self.write_sector(self.fat_start + copy * self.fat_size + index, &first)?; }
+        }
+        self.barrier()?;
+        Ok(Some((behind.len() as u32, at)))
     }
 
     // The two entries whose chain starts at `first`, when they are one file or directory under two names: one name is
@@ -1040,6 +1064,8 @@ pub struct Report {
     pub twin: u32,
     /// A rename cut short that the mount put right: the name kept and the one dropped.
     pub renamed: Option<(String, String)>,
+    /// FAT sectors in which a later copy was behind the first, brought up at the mount: how many, and the first of them.
+    pub behind: Option<(u32, u32)>,
     /// The first problem, with its path.
     pub first: String,
 }
