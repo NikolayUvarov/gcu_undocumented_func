@@ -99,10 +99,13 @@ impl Stretch {
         if self.tail.is_empty() || last <= from || self.base + from as u64 == self.follows { return from; }
         let like = |at: usize, step: usize| -> i64 {
             let (mut both, mut own) = (0i64, 1i64);
-            for i in (0..self.fade).step_by(step) {
-                let (t, s) = (self.tail[i * 2] as i64 + self.tail[i * 2 + 1] as i64, self.held[(at + i) * 2] as i64 + self.held[(at + i) * 2 + 1] as i64);
-                both += t * s;
-                own += s * s;
+            // Each side by itself: in their sum what is opposite in them would be lost.
+            for (tail, held) in self.tail.chunks_exact(2).zip(self.held[at * 2..].chunks_exact(2)).step_by(step) {
+                for side in 0..2 {
+                    let (t, s) = (tail[side] as i64, held[side] as i64);
+                    both += t * s;
+                    own += s * s;
+                }
             }
             // The correlation by the loudness there, so that a louder place is not taken for a likelier one.
             (both as i128 * 256 / root(own as u64) as i128) as i64
