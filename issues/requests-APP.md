@@ -585,13 +585,7 @@ Preserve the camera cutout and compositor marks. No shutdown authority in wm.
 
 ## Plain HTTP through the proxy in the proxy-only mode (from `NET`, 2026-12-30)
 
-**For:** [104000-NET-0123](../issues-done/104000-NET-0123-clients-through-the-proxy.done) · **Priority:** P2
-
-In the proxy-only mode a program's flow reaches the proxy alone. HTTPS through `tls` needs no change in a client: `resolve` answers address 0, and `tls` tunnels by the name it is given. Plain `http://` does:
-
-- **`get` and `webcheck`:** where it connects with `socket::tcp_connect(STACK, address, url.port, …)`, take the address and port from `mind::proxy::way(STACK, &mut url, address)`. It gives the proxy's when the flow has one, and marks the URL, so that `mind::http` names it whole in the request. Without a proxy nothing changes. `download/src/main.rs` shows it.
-- **`telnet` and `sshc`** have no way out in the mode. A word on it to the user would help, instead of `Denied`: `mind::idl::socket::grant_proxy` tells whether the flow has a proxy.
-
+Taken on 2026-12-31 as step 2 of [104000-APP-0183](104000-APP-0183-the-shell-and-the-tools-in-the-proxy-only-mode.md).
 
 ## Direct `.mapp` launch convenience in `shell` and `wm`, and `MindApp` (`.ma`) syntax support in `edit`
 

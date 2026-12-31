@@ -27324,12 +27324,12 @@ def telnet_console(vm, switch, port):
     return cols, rows
 
 
-def telnet_raw(vm, line, port):
+def telnet_raw(vm, line, port, host="10.0.2.2"):
     """--raw against a line protocol: no negotiation, a line typed and edited here and sent whole with CR LF."""
     events, since = line.events, len(vm.log)
     mark = events.mark()
-    vm.send(f"telnet --raw --dump ram:line.txt 10.0.2.2 {port}\n")
-    vm.logged(f"[TELNET] 10.0.2.2:{port} CONNECTED (RAW) ", since, timeout=60)
+    vm.send(f"telnet --raw --dump ram:line.txt {host} {port}\n")
+    vm.logged(f"[TELNET] {host}:{port} CONNECTED (RAW) ", since, timeout=60)
     telnet_screen(vm, "220 telnetsim ready")
     vm.send_bytes("HELO мирр\x7f\r".encode())
     assert events.wait("line", since=mark) == ("HELO мир\r\n".encode(),), events.items
@@ -27337,7 +27337,7 @@ def telnet_raw(vm, line, port):
     since = len(vm.log)
     vm.send_bytes(b"QUIT\r")
     events.wait("state", "bye", since=mark)
-    vm.logged(f"[TELNET] 10.0.2.2:{port} CLOSED BY THE SERVER, ", since)
+    vm.logged(f"[TELNET] {host}:{port} CLOSED BY THE SERVER, ", since)
     vm.logged("[TELNET] SCREEN WRITTEN TO ram:line.txt", since)
     telnet_ended(vm)
     assert [item[0] for item in events.of("line")[-2:]] == ["HELO мир\r\n".encode(), b"QUIT\r\n"], events.items
@@ -34126,6 +34126,66 @@ def proxied_clients_check(args, disk):
           "looked up, over TLS through its tunnel, the server verified end to end: one of an untrusted CA and one with another key refused, one that never speaks given up "
           f"after {waited_s:.0f} s; a port the "
           "proxy does not allow denied with its 403 in the log; a plain download asked of it by its whole URL, its bytes as sent", flush=True)
+
+
+def proxied_tools_check(args, disk):
+    """104000-APP-0183: the tools that fetch in the proxy-only mode, through unred. `get` and `webcheck` ask the proxy for a
+    plain page by its whole URL, a redirect of it too; `telnet` opens a tunnel through it and speaks as ever; what the
+    proxy does not allow is told with its 403; `ssh`, whose service goes through no proxy, names the line that keeps it."""
+    asked = []
+
+    class Plain(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            asked.append((self.path, self.headers.get("Host"), self.client_address[0]))
+            if self.path == "/moved":
+                self.send_response(302); self.send_header("Location", "/page"); self.send_header("Content-Length", "0"); self.end_headers()
+                return
+            body = f"plain {self.path}\n".encode()
+            self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+
+        def log_message(self, *_):
+            pass
+
+    plain = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Plain)
+    threading.Thread(target=plain.serve_forever, daemon=True).start()
+    line, dns, closed = telnetsim.serve("line"), _dns_server(), free_port()
+    page, talk = plain.server_address[1], line.server_address[1]
+    policy, conf = disk / "netpolicy.txt", disk / "data" / "unred" / "config.json"
+    kept = policy.read_bytes() if policy.exists() else None
+    policy.write_text("proxy-only unred tcp 3128\nunred dns\n" + "".join(f"unred 10.0.2.2 tcp {port}\n" for port in (page, talk, closed))
+                      + f"resolver 10.0.2.2:{dns.getsockname()[1]}\n" + "".join(f"{name} 10.0.2.2 tcp {page}\n" for name in ("get", "webcheck", "telnet", "sshc")))
+    conf.parent.mkdir(parents=True, exist_ok=True)
+    conf.write_text(json.dumps({"forwardProxy": {"listen": ":3128", "allow": [f"{host}:{port}" for port in (page, talk) for host in ("mind.test", "10.0.2.2")],
+                                                 "deny": [], "connections": 3, "idleSeconds": 30}}))
+    vm = VM(args, disk.relative_to(ROOT).as_posix(), rtc="utc", extra=["-nic", "none", "-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0"])
+    try:
+        require(vm.service_logs("netstack", "[NETSTACK] DHCP"), "[NETSTACK] DHCP 10.0.2.15/24")
+        require(vm.service_logs("unred", "[UNRED] LISTENING ON TCP 3128"), "[UNRED] LISTENING ON TCP 3128")
+        out = vm.command(f"get --insecure-http -L http://mind.test:{page}/moved", timeout=60)
+        require_all(out, f"GET: PLAIN HTTP TO mind.test:{page}, NOT ENCRYPTED, THROUGH THE PROXY", "plain /page")
+        out = vm.command(f"get --insecure-http -f http://mind.test:{closed}/", timeout=60)
+        require(out, "GET: HTTP 403")
+        require_all(vm.command(f"webcheck http://10.0.2.2:{page}/checked", timeout=60), "WEBCHECK GET 200 15 BYTES plain /checked", "WEBCHECK DONE")
+        assert [(path, host) for path, host, _ in asked] == [("/moved", f"mind.test:{page}"), ("/page", f"mind.test:{page}"), ("/checked", f"10.0.2.2:{page}")], asked
+        telnet_raw(vm, line, talk, "mind.test")
+        since = len(vm.log)
+        vm.send(f"telnet --raw mind.test {closed}\n")
+        vm.logged(f"[TELNET] mind.test:{closed} NOT CONNECTED: THE PROXY REFUSED IT: HTTP/1.1 403", since, timeout=60)
+        telnet_ended(vm)
+        require(vm.command("ssh un@mind.test true", timeout=60), "SSH: mind.test:22: THE LINE proxy-only OF netpolicy.txt LEAVES sshc THE PROXY ON PORT 3128 ALONE, AND SSH DOES NOT GO THROUGH IT")
+        proxied = vm.command("dmesg -s unred", raw=True)
+        for target in (f"mind.test:{page}", f"10.0.2.2:{page}", f"mind.test:{talk}"):
+            require(proxied, target)
+        assert "PANIC" not in vm.log, vm.log[-2000:]
+    finally:
+        vm.close()
+        policy.unlink(missing_ok=True) if kept is None else policy.write_bytes(kept)
+        shutil.rmtree(conf.parent, ignore_errors=True)
+        plain.shutdown(); line.shutdown(); dns.close()
+        (Path(tempfile.gettempdir()) / f"mind-core-proxied-tools-{args.cpus}cpu.log").write_text(vm.log)
+    print("PASS: the tools in the proxy-only mode (104000-APP-0183): get, its redirect and webcheck asked the proxy for plain pages by their "
+          "whole URLs; telnet spoke through its tunnel; a port the proxy does not allow was told with its 403 by both; ssh named the line "
+          "that leaves it the proxy alone", flush=True)
 
 
 def tls_suite(args, disk):
@@ -42514,6 +42574,7 @@ def main():
             if suite == "tls":
                 tls_suite(args, disk)
                 proxied_clients_check(args, disk)
+                proxied_tools_check(args, disk)
                 continue
             if suite == "nts":  # the tls suite's NTS check alone (111-NET-0075)
                 certificates = Path(tempfile.mkdtemp(prefix="mind-tls-"))

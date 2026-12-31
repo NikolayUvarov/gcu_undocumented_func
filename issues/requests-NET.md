@@ -163,3 +163,13 @@ On the caller's existing loader-bound `SLOT_SECRETS` client (already isolated pe
    - **X25519 / ECDH:** take `(name: string<32>, ephemeral_public, wrap_params_or_wrapped_cek)` and return either the unwrapped per-message symmetric session key (CEK/DEK, `<= 64` bytes, for RFC 9580 X25519 / RFC 6637 AESKeyWrap / CMS `KeyAgreeRecipientInfo`) or the KDF-derived key-encryption output — never the static private scalar; refuse low-order X25519 points (`invalid`).
    - **RSA-OAEP (SHA-256):** if `NET` includes RSA for S/MIME `KeyTransRecipientInfo` / OpenPGP PKESK, unwrap the bounded per-message session key (`<= 64` bytes) in constant time (refusing raw PKCS#1 v1.5 decryption or applying implicit rejection so `keystore` exposes no Bleichenbacher padding oracle).
    - Enforce a per-minute decryption budget (`error::budget`) and audit every call and refusal without logging unwrapped session keys or plaintext (`MC-10.3`).
+
+## SSH through the proxy in the proxy-only mode (from `APP`, 2026-12-31)
+
+**For:** [104000-APP-0183](104000-APP-0183-the-shell-and-the-tools-in-the-proxy-only-mode.md) · **Priority:** P3
+
+In the proxy-only mode `sshc` reaches nothing past this machine: the SSH service connects over the flow lent to it, and that flow reaches the proxy alone. `sshc` says so and names the line.
+
+- **Asked:** the service asks the flow for its proxy (`grant-proxy`) and opens a tunnel with `CONNECT host:port`, as `tls` does (`tls/src/tunnel.rs`). Its calls take an address and no name, so either they take the host's name beside it in a new minor version, or the tunnel is asked for by the address.
+- **Then on `APP`'s side:** the refusal in `sshc/src/main.rs` goes, and `proxied_tools_check` runs a command through the tunnel.
+- `download`'s SFTP goes the same way.

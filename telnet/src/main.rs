@@ -8,6 +8,8 @@ extern crate alloc;
 
 #[allow(dead_code)] // the host tests read the states and the commands the program does not
 mod proto;
+#[path = "../../tls/src/tunnel.rs"]
+mod tunnel;
 
 use alloc::format;
 use alloc::string::String;
@@ -39,7 +41,7 @@ Ctrl+]: the local prompt: close, send brk|ip|ao|ayt|ec, status, resume, help. Sh
 --dump FILE writes the screen's text to FILE (the user's files) when the session ends.
 Nothing is encrypted (PLAIN TEXT): a password typed crosses the network as it is. It reaches what the network policy
 gives `telnet` (`telnet 192.168.1.1 tcp 23`; a name also needs `telnet dns`); for another host it asks you
-at the shell (N, O, S or A).";
+at the shell (N, O, S or A). In the proxy-only mode it goes through the proxy, which must allow the host.";
 
 struct Args { raw: bool, dump: Option<String>, host: String, port: u16 }
 
@@ -181,8 +183,52 @@ fn ask(screen: &mut Screen, host: &str, port: u16) -> Result<u32, String> {
     }
 }
 
-/// A connection through the grant; a host it does not name is asked of the user once.
-fn connect(screen: &mut Screen, host: &str, port: u16) -> Result<u32, String> {
+/// In the proxy-only mode the grant reaches its proxy alone (104000-APP-0183): a tunnel through it to the host, and what
+/// the server sent by the time it was open. The proxy looks the name up.
+fn through(proxy: socket::Proxy, host: &str, port: u16) -> Result<(u32, Vec<u8>), String> {
+    if !host.bytes().all(|b| b.is_ascii_graphic()) { return Err(String::from("NOT A HOST'S NAME")); }
+    let socket = connect_to(proxy.address, proxy.port).map_err(|refused| match refused { Refused::Fail(why) => format!("THE PROXY: {}", why), Refused::Grant => String::from("THE PROXY: DENIED BY THE POLICY") })?;
+    mind::println!("[TELNET] {}:{} ASKED OF THE PROXY", host, port);
+    opened(socket, host, port).map(|first| (socket, first)).inspect_err(|_| { let _ = socket::close(STACK, socket); })
+}
+
+fn opened(socket: u32, host: &str, port: u16) -> Result<Vec<u8>, String> {
+    let request = tunnel::request(host, port);
+    let (mut sent, mut answer, mut buffer, until) = (0, tunnel::Tunnel::default(), [0u8; CHUNK], now() + CONNECT_MS as usize);
+    loop {
+        if sent < request.len() {
+            match socket::tcp_send(STACK, socket, &request.as_bytes()[sent..]) {
+                Ok(Ok(n)) => sent += n as usize,
+                Ok(Err(socket::Error::Again)) => {}
+                _ => return Err(String::from("THE PROXY ENDED THE CONNECTION")),
+            }
+        }
+        match socket::tcp_receive(STACK, socket, CHUNK as u32, &mut buffer) {
+            Ok(Ok(0)) | Ok(Err(socket::Error::Again)) => {}
+            Ok(Ok(n)) => match answer.take(&buffer[..n]) {
+                tunnel::Answer::More => continue,
+                tunnel::Answer::Open(first) => return Ok(first),
+                tunnel::Answer::Refused(line) => return Err(format!("THE PROXY REFUSED IT: {}", line)),
+                tunnel::Answer::Bad(why) => return Err(format!("THE PROXY'S ANSWER: {}", why)),
+            },
+            _ => return Err(String::from("THE PROXY ENDED THE CONNECTION")),
+        }
+        if now() >= until { return Err(String::from("THE PROXY: NO ANSWER")); }
+        mind::time::sleep(POLL_MS);
+    }
+}
+
+/// A connection through the grant, and what of the server's came with it; a host the grant does not name is asked of the
+/// user once.
+fn connect(screen: &mut Screen, host: &str, port: u16) -> Result<(u32, Vec<u8>), String> {
+    // This machine itself is reached as ever in the proxy-only mode.
+    if ipv4(host).is_none_or(|address| address >> 24 != 127) {
+        if let Ok(Ok(proxy)) = socket::grant_proxy(STACK) { if proxy.port != 0 { return through(proxy, host, port); } }
+    }
+    reached(screen, host, port).map(|socket| (socket, Vec::new()))
+}
+
+fn reached(screen: &mut Screen, host: &str, port: u16) -> Result<u32, String> {
     match resolve(host).and_then(|address| connect_to(address, port)) {
         Ok(socket) => Ok(socket),
         Err(Refused::Fail(why)) => Err(why),
@@ -197,7 +243,8 @@ fn connect(screen: &mut Screen, host: &str, port: u16) -> Result<u32, String> {
 /// How a session ended: in its own words, with whether it is a failure.
 struct End { why: String, failed: bool }
 
-struct Session { socket: u32, telnet: Telnet, line: String, sent: u64, received: u64, peer: String }
+/// `first`: what came with the connection, taken before anything else.
+struct Session { socket: u32, first: Vec<u8>, telnet: Telnet, line: String, sent: u64, received: u64, peer: String }
 
 impl Session {
     fn flush(&mut self) -> Result<(), End> {
@@ -220,6 +267,8 @@ impl Session {
     fn receive(&mut self, vt: &mut Vt) -> Result<bool, End> {
         let mut buffer = [0u8; CHUNK];
         let (mut got, mut data) = (0, Vec::new());
+        let first = core::mem::take(&mut self.first);
+        if !first.is_empty() { got += first.len(); self.received += first.len() as u64; self.telnet.receive(&first, &mut data); vt.feed(&data); }
         while got < READ_MAX {
             match socket::tcp_receive(STACK, self.socket, CHUNK as u32, &mut buffer) {
                 Ok(Ok(0)) | Ok(Err(socket::Error::Again)) => break,
@@ -344,15 +393,15 @@ fn main(info: &'static BootInfo) {
     let mut screen = Screen { term, vt: Vt::new(cols, rows), title, shown_title: String::new(), back: 0, note: Vec::new(), prompt: None };
     screen.say(&format!("Connecting to {}…", peer));
     screen.draw();
-    let socket = match connect(&mut screen, &args.host, args.port) {
-        Ok(socket) => socket,
+    let (socket, first) = match connect(&mut screen, &args.host, args.port) {
+        Ok(connected) => connected,
         Err(why) => {
             mind::println!("[TELNET] {} NOT CONNECTED: {}", peer, why);
             finish(&mut screen, &args, &format!("{}: {}", peer, why), true);
         }
     };
     let (cols, rows) = (screen.vt.cols(), screen.vt.rows());
-    let mut session = Session { socket, telnet: Telnet::new(args.raw, cols, rows), line: String::new(), sent: 0, received: 0, peer: peer.clone() };
+    let mut session = Session { socket, first, telnet: Telnet::new(args.raw, cols, rows), line: String::new(), sent: 0, received: 0, peer: peer.clone() };
     mind::println!("[TELNET] {} CONNECTED{} {}x{}", peer, if args.raw { " (RAW)" } else { "" }, cols, rows);
     screen.say(&format!("Connected to {}. Ctrl+] for commands. Nothing is encrypted.", peer));
     session.telnet.start();
