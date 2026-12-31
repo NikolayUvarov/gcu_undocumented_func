@@ -79,7 +79,22 @@ Then:
 
 - Each start had its listening round: 39, 34 and 42 LE devices and 3 BR/EDR devices each time. ACL buffers: 9 of 1021 bytes, and 14 of 251 bytes for LE.
 - Logs, private, on LEG9 in `~/.local/share/mind-bench/a733-round1230/`: BT-1 to BT4-5; BT3-2 `d8cbb2210348…`, BT3-4 `c02e4897e81c…`, BT4-1 `0749719e993e…`, BT4-4 `df98ed64230c…`.
-- One board, one day. How the radio's Wi-Fi and Bluetooth behave together under load was not measured.
+- One board, one day.
+
+**Wi-Fi beside Bluetooth, 2026-12-31, images BT5 to BT7 (BT4's tree).** The gateway pinged over Wi-Fi with 1400 bytes, one after another, for 18 s at a time: with `bt_hci` quiet, then during its listening round (LE scan and inquiry, 20 s).
+
+| Network | Bluetooth quiet: received of sent, time each | Bluetooth listens |
+|---|---|---|
+| 2.4 GHz, channel 8, about -62 dBm | 5349 of 5350, 17 ms | 2750 of 2750, 37 ms |
+| 5 GHz, channel 44 | 5498 of 5500, 17 ms | 5199 of 5200, 18 ms |
+| another 5 GHz access point | 4850 of 4850, 8 ms | 4400 of 4400, 8 ms |
+| 2.4 GHz, channel 9, about -75 dBm | 55 of 150 | 0 of 100 |
+
+- On 5 GHz a listening round changes nothing that was measured. On 2.4 GHz, where both share the air, nothing is lost and an answer takes twice as long.
+- **The weak network is not Bluetooth's doing.** Under Ubuntu on the same board it lost as much: 57 and 8 of 60 pings came back with Bluetooth switched off, 56 and 41 with it idle, 28 and 34 while it listened. On channel 8 Ubuntu lost 2 of 360 in all, with a mean of 19 to 42 ms with Bluetooth off and 28 to 42 ms while it listened. Ubuntu sent five a second, so its times do not compare with the table's.
+- The time each is not the air's: `aic8800` asked its chip every 10 ms (205-DRV-0192).
+- Logs: BT5 `1d55768a07f2…`, BT6 `dfc472e03c65…`, BT7 `30194ab43b16…`.
+- Not measured: a Bluetooth connection or sound beside Wi-Fi, and throughput.
 
 ## Acceptance criteria
 
