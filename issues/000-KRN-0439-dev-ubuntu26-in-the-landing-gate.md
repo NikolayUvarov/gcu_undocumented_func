@@ -75,6 +75,8 @@
 
 So the reboot did not cure it, and the machine stays out. To try: another cable, port and power plug, the power saving off (`max_performance`), a full `e2fsck` of `/work`, then an hour of reading and writing with these counters read before and after.
 
+**2026-12-31: "x86: services, storage, audio" is kept off PCU** (`claude/000-KRN-0439-the-sound-group-kept-off-pcu`). The group failed there twice on fdba2b5afe, each time at one underrun while `play` read a cover of 1500 by 1500 dots: 1480 and 1497 ms. On x32 the same tree passed in 2,137 s, the cover in 328 ms. APP is asked about `play` itself (`requests-APP.md`).
+
 ## Related
 
 [000-KRN-0419](../issues-done/000-KRN-0419-the-gate-under-reservations-and-its-stop-at-a-confirmed-failure.done) (the pool and PCU's part), [000-KRN-0435](../issues-done/000-KRN-0435-a-machine-without-java-builds-for-the-gate.done) (PCU in the pool again), [docs/effector.md](../docs/effector.md).
