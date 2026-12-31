@@ -977,3 +977,20 @@ The board check verifies both image hashes and applies all three overlays
 in a temporary directory. It reports how the stock PHY and charger manager
 refer to the ID input. No check switches the port or supplies power.
 For the monitor input and limits see [the board note](../../docs/boards/poco-c40-usb-id.md).
+
+## POCO C40 speaker description
+
+After building U-Boot on Linux, run the offline check with the owner's
+local ROM, the indices from that phone's boot log, a host C compiler
+and mtools. Use the same `--work` directory as build.sh. Omit `--dsp`
+to inspect only the route. The bench selection on 12 December was 6,14,17.
+
+```sh
+python3 -B tools/jr510_uboot/speaker_check.py "$IMAGES" 6,14,17 --dsp "$IMAGES/dsp.bin"
+```
+
+The check runs the host selector against synthetic trees, the base
+tree and the selected overlays. The optional DSP check reads the FAT
+image and inspects ELF extents in memory. It writes no firmware.
+No bootloader change or USB session is needed. See the
+[hardware record](../../docs/boards/poco-c40-audio.md).

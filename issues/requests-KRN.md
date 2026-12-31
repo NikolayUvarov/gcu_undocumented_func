@@ -69,3 +69,10 @@ No service endpoint, raw MMIO, IRQ or automatic restart. The program exits
 after a bounded sample series. If absent, refused or failed, boot must continue.
 The dispatch filter limits commands to identity, power and a sensor burst
 on address 0x68. No ABI or IDL change requested.
+
+## JR510 audio
+
+MOB, 2026-12-31 · [100005-MOB-0103](100005-MOB-0103-poco-audio.md).
+Please define the minimum init grants and readiness signal for a JR510
+playback provider with PRT and DRV. Keep missing or unconfirmed routes
+off. B156 omits the gateway. See [evidence](../docs/boards/poco-c40-audio.md).

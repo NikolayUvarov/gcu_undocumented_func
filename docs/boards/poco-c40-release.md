@@ -5,8 +5,9 @@
 ## What someone can try today
 
 The [phone demo](https://mindcore-demo.qublo.org/?device=phone) runs the WebAssembly guest.
-Phone mode uses its touch desktop at 400 × 800 or 800 × 400. Rotation restarts
-the guest and clears its temporary files. This exercises the UI only.
+Phone mode uses its touch desktop at 400 × 800 or 800 × 400. Rotation keeps
+the running guest and its windows. Browser playback uses a virtual device.
+See the [physical speaker investigation](poco-c40-audio.md) for the POCO.
 There is no public phone installer in this record. Do not distribute the
 paired loader, enrolment, Wi-Fi profiles, device keys or a copy of the card.
 

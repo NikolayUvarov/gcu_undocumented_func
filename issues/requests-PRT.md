@@ -21,3 +21,10 @@ Roadmap H / 205, MC-12.1 and MC-12.3. Attach this reproduction case to [205-PRT-
 The operator verified SPI → NVMe EFI → MindCore Live and cold return to Linux without microSD. The Linux initramfs observed the link up with the bridge alone. A rescan was insufficient. A bounded Gen1 retry while the port was still empty exposed all partitions at kernel +4.49 s. This observation belongs to Linux. Preserve the firmware-owned controller refusal in MindCore until ownership, mappings and bounded recovery are established.
 
 Record the cardless handoff state, compare cold and warm startup, and demonstrate native read-only detection with matching volume identity and reference-sector digests. Report what is still needed by STO for a separate writable data target. The Linux demo is reserved. Use existing traces and models first. No repartitioning, firmware replacement or experiments on its live partitions.
+
+## JR510 audio
+
+MOB, 2026-12-31 · [100005-MOB-0103](100005-MOB-0103-poco-audio.md).
+Please review the JR510 ADSP memory reservations and the board's handoff
+of the DSP, codec and mailbox resources before allowing any mapping.
+See [factory evidence](../docs/boards/poco-c40-audio.md).
