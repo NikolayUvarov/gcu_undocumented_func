@@ -22,6 +22,8 @@ pub const RUN_TIMEOUT_MAX: u64 = 86_400;
 pub const STAGE_TIMEOUT: u64 = 3600;
 /// Ended operations kept in the state file; the oldest go first.
 const ENDED_KEPT: usize = 500;
+/// The output kept of all ended operations together, the newest first: the state file is written whole at each change.
+const OUTPUTS_KEPT: usize = 2 * 1024 * 1024;
 
 /// The kinds, and the fields each needs besides `kind`, `idempotency_key` and `reason`.
 pub const KINDS: [(&str, &[&str]); 20] = [
@@ -314,7 +316,10 @@ impl State {
             leases.push(l);
         }
         let consoles = (0..links.len() + usize::from(links.len() > 1)).map(|_| crate::console::Console::new()).collect();
-        Ok(State { ops, next, file, links, dirty: false, changes: Arc::default(), leases, consoles, hello_held: None })
+        let mut state = State { ops, next, file, links, dirty: false, changes: Arc::default(), leases, consoles, hello_held: None };
+        // A file an older daemon left with every output in it.
+        state.prune();
+        Ok(state)
     }
 
     /// Writes the state file when something changed.
@@ -325,16 +330,23 @@ impl State {
         else { eprintln!("effector485: {} could not be written", self.file.display()); }
     }
 
-    /// The oldest ended operations dropped beyond ENDED_KEPT. It moves every later index, so only the worker calls it,
-    /// between operations, where no index is held: a route that pruned inside `save` read past the end and poisoned
-    /// the state's lock (800-LNK-0022).
+    /// The oldest ended operations dropped beyond ENDED_KEPT, and the outputs of the older ones beyond OUTPUTS_KEPT:
+    /// `output_bytes` still says how much there was. It moves every later index, so only the worker calls it, between
+    /// operations, where no index is held: a route that pruned inside `save` read past the end and poisoned the state's
+    /// lock (800-LNK-0022).
     pub fn prune(&mut self) {
-        let ended: Vec<usize> = (0..self.ops.len()).filter(|&i| self.ops[i].ended()).collect();
-        if ended.len() <= ENDED_KEPT { return; }
-        let drop: std::collections::HashSet<usize> = ended[..ended.len() - ENDED_KEPT].iter().copied().collect();
-        let mut i = 0;
-        self.ops.retain(|_| { i += 1; !drop.contains(&(i - 1)) });
-        self.touch();
+        let (mut ended, mut bytes, mut changed) = (0, 0, false);
+        for op in self.ops.iter_mut().rev().filter(|o| o.ended()) {
+            ended += 1;
+            bytes += op.output.len();
+            if bytes > OUTPUTS_KEPT && !op.output.is_empty() { op.output = Vec::new(); changed = true; }
+        }
+        if ended > ENDED_KEPT {
+            let mut over = ended - ENDED_KEPT;
+            self.ops.retain(|o| { let drop = over > 0 && o.ended(); over -= usize::from(drop); !drop });
+            changed = true;
+        }
+        if changed { self.touch(); }
     }
 
     pub fn touch(&mut self) { self.dirty = true; self.changed(); }
@@ -598,6 +610,35 @@ mod tests {
         let old = parse(r#"{"id":"e485-1-1","kind":"hello","params":{},"idempotency_key":"k","status":"completed"}"#).unwrap();
         assert_eq!(Op::from_json(&old).unwrap().session, None);
         assert_eq!(utc(t), "13:46:40");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    // 800-LNK-0071: a day of log pulls made a state file of 57 MB, written whole at each change.
+    #[test]
+    fn the_outputs_of_older_operations_are_let_go() {
+        let dir = std::env::temp_dir().join(format!("effector485-outputs-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        let mut st = State::load(&dir, "test", &[0]).unwrap();
+        for n in 0..20 {
+            let r = parse(&format!(r#"{{"kind":"log","idempotency_key":"k{n}","reason":"r"}}"#)).unwrap();
+            let Ok(Submitted::New(i)) = st.submit(&r, None) else { panic!("submit {n}") };
+            st.ops[i].print(&vec![b'a'; super::OUTPUT_KEPT + 5]);
+            if n > 0 { st.ops[i].finish("completed"); }
+        }
+        st.prune();
+        // The one that has not ended keeps its output; of the ended ones the newest eight do.
+        let kept: Vec<usize> = (0..20).filter(|&i| !st.ops[i].output.is_empty()).collect();
+        assert_eq!(kept, [0, 12, 13, 14, 15, 16, 17, 18, 19]);
+        assert!(st.ops.iter().all(|o| o.output_bytes == super::OUTPUT_KEPT as u64 + 5));
+        st.save();
+        assert!(std::fs::metadata(dir.join("operations.json")).unwrap().len() < 3 * 1024 * 1024);
+        // A key used before is still known, after a restart too.
+        let mut again = State::load(&dir, "test", &[0]).unwrap();
+        assert_eq!((again.ops.len(), again.ops[1].output_bytes, again.ops[1].output.len()), (20, super::OUTPUT_KEPT as u64 + 5, 0));
+        assert!(matches!(again.submit(&parse(r#"{"kind":"log","idempotency_key":"k3","reason":"r"}"#).unwrap(), None), Ok(Submitted::Again(3))));
+        // Nothing more to let go: the file is not written again.
+        again.prune();
+        assert!(!again.dirty);
         std::fs::remove_dir_all(&dir).ok();
     }
 

@@ -51,4 +51,4 @@ Evidence for this machine and network only (MC-12.1). That the microcode uses th
 
 ## Related
 
-[550-DRV-0036](550-DRV-0036-the-radios-traffic-in-the-log.done), [550-DRV-0037](550-DRV-0037-802-11b-until-ofdm-is-received.done), [550-DRV-0028](../issues/550-DRV-0028-bcm4331-transmit-power.md).
+[550-DRV-0036](550-DRV-0036-the-radios-traffic-in-the-log.done), [550-DRV-0037](550-DRV-0037-802-11b-until-ofdm-is-received.done), [550-DRV-0028](550-DRV-0028-bcm4331-transmit-power.done).

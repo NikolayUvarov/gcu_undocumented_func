@@ -8,6 +8,9 @@ extern crate self as mind;
 mod path;
 #[path = "../libmind/src/bmp.rs"]
 mod bmp;
+#[allow(dead_code)]
+#[path = "../libmind/src/gif.rs"]
+mod gif;
 #[path = "../libmind/src/exif.rs"]
 mod exif;
 #[path = "../libmind/src/jpeg.rs"]
@@ -80,6 +83,8 @@ mod pictures;
 mod docx;
 #[path = "../write/src/editing.rs"]
 mod editing;
+#[path = "../write/src/elsewhere.rs"]
+mod elsewhere;
 #[path = "../write/src/files.rs"]
 mod files;
 #[path = "../write/src/web/mod.rs"]
@@ -106,14 +111,28 @@ mod random;
 mod ended;
 #[path = "write_odt_contents.rs"]
 mod contents_there;
+#[path = "write_odt_boxes.rs"]
+mod boxed;
+#[path = "write_odt_sheets.rs"]
+mod sheeted;
+#[path = "write_odt_close.rs"]
+mod close_there;
 #[path = "write_odt_headings.rs"]
 mod counted;
 #[path = "write_odt_walls.rs"]
 mod walled;
 #[path = "../write/src/settled.rs"]
 mod settled;
+#[path = "../write/src/pose.rs"]
+mod pose;
+#[path = "../write/src/site.rs"]
+mod site;
 #[path = "../write/src/tables.rs"]
 mod tables;
+#[path = "../write/src/boxes.rs"]
+mod boxes;
+#[path = "../write/src/sheets.rs"]
+mod sheets;
 #[path = "../write/src/walls.rs"]
 mod walls;
 #[path = "../write/src/wire.rs"]
@@ -303,7 +322,7 @@ fn pages_begin_as_styles_and_paragraphs_say() {
         assert_eq!(begins(&files::read(&bytes).unwrap().0), [true, false, true, true, false, false]);
     }
     let mut other = document.clone();
-    for (nth, own, page) in [(0, Some(false), false), (1, None, false), (2, None, false), (4, None, true)] { (other.paragraphs[nth].own.page, other.paragraphs[nth].page, other.paragraphs[nth].origin) = (own, page, None); }
+    for (nth, own, page) in [(0, Some(false), false), (1, None, false), (2, None, false), (4, None, true)] { (other.paragraphs[nth].own.page, other.paragraphs[nth].page, other.paragraphs[nth].origin) = (own, page.into(), None); }
     let bytes = kept(&other).unwrap();
     assert_eq!(begins(&opened(&bytes).unwrap()), [false, true, false, true, true, false]);
     // What it says no more is that of its style with a name.
@@ -692,8 +711,9 @@ fn any_document_is_written_and_read_again() {
             println!("SEED {seed} paragraph {nth}\n{}\nWANT {}\nGOT  {}\n", &content[content.find("<office:text").unwrap()..content.find("</office:text").unwrap()], all(&wanted).join("\n     "), all(&odt::read(&written.bytes).unwrap()).join("\n     "));
             continue;
         }
-        // What was read is left as it is.
+        // What was read is left as it is, and boxes stand and look as they did.
         let again = opened(&written.bytes).unwrap();
+        for (wanted, got) in boxed::standing(&document, &again) { assert_eq!(got, wanted, "seed {seed}"); }
         let more = odt::write(&again, None, NONE, NOWHERE).unwrap();
         assert!(more.lost.is_none() && more.left.is_empty(), "seed {seed} {:?}", more.left);
         assert_eq!(again.recording, document.recording, "seed {seed}");
@@ -754,7 +774,9 @@ fn kept(document: &Document) -> Result<Vec<u8>, String> {
     let content = uncounted(&odt::read(&written.bytes)?.source.text.replace('\u{FDD0}', ""));
     if let Some(nth) = written.lost { let wanted = fitted.wanted(); let other = odt::read(&written.bytes)?; return Err(format!("paragraph {nth} of {}/{}\n  WANT {}\n  GOT  {}", wanted.paragraphs.len(), other.paragraphs.len(), said(&wanted, nth), said(&other, nth))); }
     let twice = fitted.left.iter().any(|(what, _)| what.starts_with("second signs"));
-    for &block in fitted.intact.iter().filter(|_| !twice) { let bytes = &uncounted(&document.source.text[document.source.blocks[block].bytes.clone()].replace('\u{FDD0}', "")); if !content.contains(bytes.as_str()) && !bytes.contains("\"Preformatted_20_Text\"") && !bytes.starts_with("<text:section") && !bytes.starts_with("<text:list") && !bytes.starts_with("</") { return Err(format!("block {block} is another one: {bytes}")); } }
+    // The kind of pages that the first paragraph asked for goes on with the one that is the first now.
+    let first = document.paragraphs.iter().find(|p| !matches!(p.within.first(), Some(Frame::Note(_) | Frame::Box(_) | Frame::End(_)))).and_then(|p| p.origin).map(|from| from.block()).filter(|&block| block > 0 && document.source.text.contains("style:master-page-name="));
+    for &block in fitted.intact.iter().filter(|&&block| !twice && Some(block) != first) { let bytes = &uncounted(&document.source.text[document.source.blocks[block].bytes.clone()].replace('\u{FDD0}', "")); if !content.contains(bytes.as_str()) && !bytes.contains("\"Preformatted_20_Text\"") && !bytes.starts_with("<text:section") && !bytes.starts_with("<text:list") && !bytes.starts_with("</") { return Err(format!("block {block} is another one: {bytes}")); } }
     Ok(written.bytes)
 }
 
@@ -792,6 +814,8 @@ fn files_are_left_as_they_were_and_written_anew() {
         let document = match opened(&bytes) { Ok(document) => document, Err(why) => { println!("{path}: {why}"); continue; } };
         if let Err(why) = wire::take(&wire::put(&files::read(&bytes))) { println!("{path}: does not come from its reader: {why}"); }
         for thing in &document.things { if let Thing::Kept(kept) = thing { let name = kept.file.split([' ', '>', '/']).next().unwrap_or(""); *kinds.entry(format!("{:?} {} {name}", kept.stands, kept.what)).or_default() += 1; } }
+        let boxes = document.things.iter().filter(|thing| matches!(thing, Thing::Box(_))).count();
+        if boxes > 0 { *kinds.entry("boxes, files with".into()).or_default() += 1; *kinds.entry("boxes, all".into()).or_default() += boxes; if std::env::var("MIND_ALL").is_ok() { println!("BOXES {boxes} {path}"); } }
         for (_, what) in &document.source.fragile { *kinds.entry(format!("fragile: {what}")).or_default() += 1; }
         let same = odt::write(&document, None, NONE, NOWHERE).unwrap();
         if ["content.xml", "styles.xml"].iter().any(|name| part(&same.bytes, name) != part(&bytes, name)) || same.lost.is_some() || !same.left.is_empty() { println!("{path}: not left as it was, lost {:?} left {:?}", same.lost, same.left); }
@@ -872,7 +896,7 @@ fn shown() {
     let path = std::env::var("MIND_FILE").unwrap();
     let bytes = std::fs::read(&path).unwrap();
     let document = if path.ends_with(".odt") { opened(&bytes).unwrap() } else { blocks::read(core::str::from_utf8(&bytes).unwrap()).unwrap() };
-    for paragraph in &document.paragraphs { println!("{:?} {:?} align={:?} page={} face={:?} origin={:?}\n    {:?}", paragraph.kind, paragraph.within, paragraph.align, paragraph.page, document.get(paragraph.face), paragraph.origin.map(|o| (o.block(), o.nth())), paragraph.text()); for (range, look) in paragraph.rich.spans() { println!("        {range:?} {:x} {:?} {:?} {:?} {:?} {:?}", look.marks, look.colour, look.behind, document.get(look.link), document.get(look.object), document.get(look.face)); } }
+    for paragraph in &document.paragraphs { println!("{:?} {:?} align={:?} page={:?} face={:?} origin={:?}\n    {:?}", paragraph.kind, paragraph.within, paragraph.align, paragraph.page, document.get(paragraph.face), paragraph.origin.map(|o| (o.block(), o.nth())), paragraph.text()); for (range, look) in paragraph.rich.spans() { println!("        {range:?} {:x} {:?} {:?} {:?} {:?} {:?}", look.marks, look.colour, look.behind, document.get(look.link), document.get(look.object), document.get(look.face)); } }
     println!("beside {:?}\nfragile {:?}", document.source.beside, document.source.fragile);
     if let Ok(to) = std::env::var("MIND_TO") {
         let written = odt::write(&document, None, NONE, NOWHERE).unwrap();

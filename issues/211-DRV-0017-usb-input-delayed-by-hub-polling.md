@@ -41,4 +41,4 @@ So `usb_host` spent nearly all its time scanning. `usb_hid`'s requests for repor
 
 ## Related
 
-[211-DRV-0016](../issues-done/211-DRV-0016-hid-interfaces-not-ours-claimed-once.done), [211-DRV-0004](211-DRV-0004-ehci.md), `usb_host/src/ehci.rs`, `usb_host/src/xhci.rs`.
+[211-DRV-0016](../issues-done/211-DRV-0016-hid-interfaces-not-ours-claimed-once.done), [211-DRV-0004](../issues-done/211-DRV-0004-ehci.done), `usb_host/src/ehci.rs`, `usb_host/src/xhci.rs`.

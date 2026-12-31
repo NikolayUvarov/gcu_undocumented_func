@@ -383,7 +383,7 @@ impl<'a> Reader<'a> {
     /// What only a file of our own has: a line of attributes, and the tables of blocks.
     fn of_our_own(&mut self, rest: &str, container: usize, deep: bool) -> bool {
         if rest.starts_with('{') && self.nodes[container].is != Is::Paragraph {
-            let Some((found, _)) = attributes::read(rest).filter(|&(_, used)| blank(&rest[used..])) else { return false };
+            let Some((found, _)) = attributes::read(rest).filter(|(found, used)| blank(&rest[*used..]) && found.of_words()) else { return false };
             self.close_unmatched();
             let at = self.add(Is::Dress);
             (self.nodes[at].attributes, self.nodes[at].text) = (found, rest.to_string());
@@ -397,7 +397,7 @@ impl<'a> Reader<'a> {
         let mut grid = container;
         while grid != 0 && self.nodes[grid].is != Is::Grid { grid = self.nodes[grid].parent; }
         let close = |reader: &mut Self, to: &dyn Fn(&Is) -> bool| while !to(&reader.nodes[reader.tip].is) { let tip = reader.tip; reader.finish(tip, reader.number - 1); };
-        let said = |more: &str| if more.is_empty() { Attributes::default() } else { attributes::read(&format!("{{{more}}}")).map_or(Attributes::default(), |(found, _)| found) };
+        let said = |more: &str| if more.is_empty() { Attributes::default() } else { attributes::read(&format!("{{{more}}}")).filter(|(found, _)| found.of_words()).map_or(Attributes::default(), |(found, _)| found) };
         match name {
             "table" if !deep => { self.close_unmatched(); let at = self.add(Is::Grid); self.nodes[at].attributes = said(more); }
             "row" if grid != 0 => { self.close_unmatched(); close(self, &|is| *is == Is::Grid); self.add(Is::Row(more.trim() == "head")); }
@@ -488,10 +488,8 @@ fn own(line: &str) -> Option<Own> {
     for word in words {
         match word.split_once('=') {
             None if word == "recording" => own.recording = true,
-            Some(("paper", size)) => (own.paper.wide, own.paper.high) = Paper::sized(size)?,
-            Some(("margins", sides)) => own.paper.margins = Paper::margined(sides)?,
-            Some(("ends", ends)) => own.paper.ends = crate::paper::ended(ends)?,
-            _ => return None,
+            Some((name, value)) => own.paper.takes(name, value)?,
+            None => return None,
         }
     }
     own.paper = own.paper.sound()?;
@@ -566,9 +564,11 @@ struct Flat<'a, 'b> { nodes: &'a [Node], context: Context<'a>, document: &'b mut
 
 impl<'a, 'b> Flat<'a, 'b> {
     fn new(reader: &'a Reader, document: &'b mut Document) -> Self {
-        let mut notes = BTreeMap::new();
-        for node in &reader.nodes { if let Is::Note(name) = &node.is { let folded = folded(name); if !notes.contains_key(&folded) && !(reader.own && End::named(name).is_some()) { notes.insert(folded, document.thing(Thing::Note(name.clone()))); } } }
-        Self { nodes: &reader.nodes, context: Context { definitions: &reader.definitions, known: &reader.known, notes, own: reader.own }, document, within: Vec::new(), cells: 0, skip: 0, said: BTreeSet::new(), ends: Vec::new(), walls: Known::default() }
+        let (mut notes, mut within) = (BTreeMap::new(), BTreeSet::new());
+        for (at, node) in reader.nodes.iter().enumerate() { if let Is::Note(name) = &node.is { let folded = folded(name); if !notes.contains_key(&folded) && !(reader.own && End::named(name).is_some()) { let id = document.thing(Thing::Note(name.clone())); notes.insert(folded, id); if !reader.nodes[0].children.contains(&at) { within.insert(id); } } } }
+        // A box is none that stands in something else.
+        let boxes = notes.values().copied().filter(|&id| !within.contains(&id)).collect();
+        Self { nodes: &reader.nodes, context: Context { definitions: &reader.definitions, known: &reader.known, notes, own: reader.own, boxes }, document, within: Vec::new(), cells: 0, skip: 0, said: BTreeSet::new(), ends: Vec::new(), walls: Known::default() }
     }
 
     fn all(mut self, matter: &str, starts: &[usize]) {
@@ -594,6 +594,8 @@ impl<'a, 'b> Flat<'a, 'b> {
             let bullet = match self.nodes[at].is { Is::List(marker) => marker.sign, _ => 0 };
             self.document.source.blocks.push(Block { bytes: from..end.max(from), whole: from..next, paragraphs, bullet, along: false, joined: false });
         }
+        // The notes whose signs said that they are boxes.
+        for paragraph in &mut self.document.paragraphs { if let Some(frame @ Frame::Note(_)) = paragraph.within.first_mut() { if let Some(id) = frame.called() { if matches!(self.document.things.get(id as usize - 1), Some(Thing::Box(_))) { *frame = Frame::Box(id); } } } }
         crate::ends::bodied(&mut self.document.paragraphs);
     }
 
@@ -602,7 +604,7 @@ impl<'a, 'b> Flat<'a, 'b> {
         // The size of an empty one is said as that of words is.
         let own = Says { size: attributes.size, ..attributes.own };
         let walls = self.walls.boxed(self.document, attributes.walls.on(&walls::PLAIN));
-        self.document.paragraphs.push(Paragraph { kind, rich, within: self.within.clone(), align: attributes.align, page: attributes.page, own, stops: attributes.stops.clone(), walls, info: info.into(), name: attributes.name.clone().into(), ..Paragraph::default() });
+        self.document.paragraphs.push(Paragraph { kind, rich, within: self.within.clone(), align: attributes.align, page: attributes.page.clone(), own, stops: attributes.stops.clone(), walls, info: info.into(), name: attributes.name.clone().into(), ..Paragraph::default() });
     }
 
     fn inside(&mut self, frame: Frame, children: &[usize]) {
@@ -613,7 +615,13 @@ impl<'a, 'b> Flat<'a, 'b> {
         self.within.pop();
     }
 
-    fn words(&mut self, text: &str) -> Rich { inline::read(text, &self.context, self.document) }
+    fn words(&mut self, text: &str) -> Rich {
+        if crate::boxes::allowed(&self.within) { return inline::read(text, &self.context, self.document); }
+        let boxes = core::mem::take(&mut self.context.boxes);
+        let rich = inline::read(text, &self.context, self.document);
+        self.context.boxes = boxes;
+        rich
+    }
 
     fn node(&mut self, at: usize) {
         let node = &self.nodes[at];

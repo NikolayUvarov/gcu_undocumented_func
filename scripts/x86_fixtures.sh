@@ -17,6 +17,7 @@ done
 (cd tests/clip_stub && cargo build --release --target-dir "$OUT/mind-clip-target") # the clipboard from a program in front and behind (000-APP-0032)
 (cd tests/updread_stub && cargo build --release --target-dir "$OUT/mind-updread-target") # the updater's reading client lent to a program (100003-APP-0151)
 (cd tests/latewin_stub && cargo build --release --target-dir "$OUT/mind-latewin-target") # a window whose program says its size late (000-APP-0302)
+(cd tests/charge_stub && cargo build --release --target-dir "$OUT/mind-charge-target") # the battery service's stand-in (100005-APP-0369)
 (cd tests/writes_stub && cargo build --release --target-dir "$OUT/mind-writes-target") # files written without a pause while the machine restarts (100005-KRN-0459)
 (cd tests/dma_stub && cargo build --release --target-dir "$OUT/mind-dma-target") # a DMA region mapped cached, in usb_host's place (205-KRN-0476)
 (cd tests/levels_stub && cargo build --release --target-dir "$OUT/mind-levels-target") # the audio levels through a plain client (000-DRV-0057)

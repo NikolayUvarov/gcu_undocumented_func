@@ -167,9 +167,9 @@ fn a_page_begins_where_it_did_once_what_came_is_taken_back() {
         e.record(true).unwrap();
         e.go(Place { paragraph: 1, at: 0 }, false);
         e.paste(&of(clip)).unwrap();
-        assert!(e.document.paragraphs[1].page && e.document.paragraphs[2..].iter().all(|p| !p.page) && !e.missed(), "{clip}");
+        assert!(e.document.paragraphs[1].page.on() && e.document.paragraphs[2..].iter().all(|p| !p.page.on()) && !e.missed(), "{clip}");
         e.settle_all(false).unwrap();
-        assert_eq!(e.document.paragraphs.iter().map(|p| (p.text(), p.page)).collect::<Vec<_>>(), [("one", false), ("two", true)], "{clip}");
+        assert_eq!(e.document.paragraphs.iter().map(|p| (p.text(), p.page.on())).collect::<Vec<_>>(), [("one", false), ("two", true)], "{clip}");
     }
     // That a page begins with what is put in is no change that could be taken back.
     let mut e = bobs("ab¦");

@@ -1,5 +1,6 @@
 //! What is copied and put in elsewhere, links and pictures (258-APP-0339). A copy is a document of its own, so that it can be
 //! put into another one; the system's clipboard gets its words.
+use crate::boxes::{self, Boxed};
 use crate::changes::{accepted, any};
 use crate::comments::{spot, standing};
 use crate::containers::{adopted, List};
@@ -7,7 +8,7 @@ use crate::doc::*;
 use crate::styles::Says;
 use crate::editing::{fixed, halved, unlisted, weight, Done, Editor, Place, Selected, ROOM};
 use crate::tables::{filled, firsts, narrowed};
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -46,7 +47,7 @@ pub fn words(document: &Document, paragraph: &Paragraph) -> String {
             Some(Thing::Count(count)) => out.push_str(crate::ends::sign(*count)),
             Some(Thing::Nth { is, .. }) => out.push_str(&crate::series::shown(*is)),
             Some(Thing::Refer { by, is, .. }) => out.push_str(crate::refers::shown(*by, is)),
-            Some(Thing::Tag(_) | Thing::Kept(_) | Thing::Spot(_)) => {}
+            Some(Thing::Tag(_) | Thing::Kept(_) | Thing::Spot(_) | Thing::Box(_)) => {}
             _ => out.extend(paragraph.rich.text[range].chars().map(|c| match c { HARD => '\n', SOFT => ' ', c => c })),
         }
     }
@@ -65,19 +66,32 @@ impl Editor {
     pub fn taken(&self) -> Option<Document> {
         let (from, to) = self.selection()?;
         let mut paragraphs = self.document.paragraphs[from.paragraph..=to.paragraph].to_vec();
+        // The words of a box go along with its sign, all of them, and stand behind all others.
+        let called = if self.document.paragraphs[from.paragraph].within.first() == self.document.paragraphs[to.paragraph].within.first() && boxes::of(&paragraphs[0]).is_some() { Vec::new() } else {
+            let mut cut = paragraphs.clone();
+            let last = cut.len() - 1;
+            cut[last].rich = cut[last].rich.part(0..to.at);
+            cut[0].rich = cut[0].rich.part(from.at..cut[0].text().len());
+            boxes::called(&self.document, &cut)
+        };
+        let stays = |p: &Paragraph| boxes::of(p).is_none_or(|id| !called.contains(&id));
+        // A selection that ends within such a box ends before it.
+        let cut = [from, to].map(|place| Some(place.at).filter(|_| stays(&self.document.paragraphs[place.paragraph])));
+        paragraphs.retain(stays);
         let common = paragraphs.windows(2).map(|pair| shared(&pair[0].within, &pair[1].within)).min().unwrap_or(paragraphs[0].within.len());
         let (one, last) = (paragraphs.len() == 1, paragraphs.len() - 1);
         for (nth, paragraph) in paragraphs.iter_mut().enumerate() {
-            let (start, end) = (if nth == 0 { from.at } else { 0 }, if nth == last { to.at } else { paragraph.text().len() });
+            let (start, end) = (cut[0].filter(|_| nth == 0).unwrap_or(0), cut[1].filter(|_| nth == last).unwrap_or(paragraph.text().len()));
             let part = start > 0 || end < paragraph.text().len();
             paragraph.rich = paragraph.rich.part(start..end);
             paragraph.within.drain(..common);
-            (paragraph.origin, paragraph.page) = (None, paragraph.page && nth > 0);
+            (paragraph.origin, paragraph.page) = (None, if nth > 0 { core::mem::take(&mut paragraph.page) } else { Opens::default() });
             // Words out of a heading or a block are words.
             if one && (part || !(fixed(paragraph) || paragraph.kind == Kind::Code)) { *paragraph = Paragraph { rich: core::mem::take(&mut paragraph.rich), ..Paragraph::default() }; }
             if part && fixed(paragraph) { *paragraph = Paragraph { rich: Rich::plain(&paragraph.rich.text), within: core::mem::take(&mut paragraph.within), ..Paragraph::default() }; }
         }
         let whole = standing(&self.document).into_iter().filter(|(_, extent)| from <= extent.from && extent.to <= to).filter_map(|(id, _)| Some((id, self.document.comments.get(&id)?.clone()))).collect();
+        paragraphs.extend(self.document.paragraphs.iter().filter(|p| boxes::of(p).is_some_and(|id| called.contains(&id))).map(|p| Paragraph { origin: None, ..p.clone() }));
         // What was taken out stays where it is, and what was put in is words like others.
         let firsts = firsts(&paragraphs);
         let mut taken = Document { paragraphs: filled(paragraphs, 0), comments: whole, things: self.document.things.clone(), last: self.document.last, containers: self.document.containers.clone(), originals: self.document.originals.clone(), ..Document::default() };
@@ -91,13 +105,14 @@ impl Editor {
         if weight(&self.document.paragraphs) + weight(&clip.paragraphs) > ROOM { return Err("There is no room for so much text"); }
         if clip.paragraphs.is_empty() { return Err("There is nothing to put in"); }
         if !self.document.has_room(clip) { return Err("There is no room for so many pictures"); }
-        self.step(|editor| { editor.erase_selected()?; let by = editor.imported(clip); editor.pasted(by) })
+        self.step(|editor| { editor.erase_selected()?; let by = editor.imported(clip); editor.beside_sheets(|editor| editor.pasted(by)) })
     }
 
     // Its containers and things with numbers of this document.
     pub(crate) fn imported(&mut self, clip: &Document) -> Vec<Paragraph> {
         let (mut ids, mut things): (BTreeMap<Id, Id>, BTreeMap<Id, Id>) = (BTreeMap::new(), BTreeMap::new());
         let mut paragraphs = clip.paragraphs.clone();
+        let boxed: BTreeSet<Id> = boxes::called(clip, &paragraphs).into_iter().filter(|_| boxes::allowed(&self.here().within) && self.here().kind != Kind::Code).collect();
         let names = crate::refers::parted_names(&self.document, clip, &mut paragraphs);
         for paragraph in &mut paragraphs {
             paragraph.origin = None;
@@ -115,12 +130,14 @@ impl Editor {
                 }
                 for id in [&mut look.link, &mut look.object, &mut look.face] {
                     let Some(thing) = clip.get(*id) else { *id = 0; continue };
+                    if matches!(thing, Thing::Box(_)) && !boxed.contains(id) { *id = 0; continue; }
                     let document = &mut self.document;
                     // A picture that comes along has another address here.
                     let mut other = None;
-                    if let Thing::Image { from, words, title, width, align } = thing {
-                        if let Some(taken) = clip.source.album.get(from).filter(|_| !things.contains_key(id)) { other = Some(Thing::Image { from: document.receives(from, taken), words: words.clone(), title: title.clone(), width: *width, align: *align }); }
+                    if let Thing::Image { from, words, title, width, site, pose } = thing {
+                        if let Some(taken) = clip.source.album.get(from).filter(|_| !things.contains_key(id)) { other = Some(Thing::Image { from: document.receives(from, taken), words: words.clone(), title: title.clone(), width: *width, site: *site, pose: *pose }); }
                     }
+                    if let Thing::Box(one) = thing { other = Some(Thing::Box(Boxed { name: boxes::unused(document), ..one.clone() })); }
                     // So has what a reference that comes along leads to.
                     if let Thing::Refer { to, by, is } = thing { if let Some(to) = names.get(to) { other = Some(Thing::Refer { to: to.clone(), by: *by, is: is.clone() }); } }
                     let thing = other.as_ref().unwrap_or(thing);
@@ -138,10 +155,10 @@ impl Editor {
             (paragraph.face, paragraph.walls) = (style(paragraph.face), style(paragraph.walls));
             for frame in &mut paragraph.within { if let Frame::Cell(cell) = frame { (cell.face, cell.spread, cell.walls) = (style(cell.face), style(cell.spread), style(cell.walls)); } }
             let mut number = |id: Id| *ids.entry(id).or_insert_with(|| self.document.number());
-            // A note is not copied as one: its words are.
-            paragraph.within.retain(|frame| !matches!(frame, Frame::Note(_) | Frame::End(_)));
+            // A note is not copied as one: its words are. A box is, with its sign.
+            paragraph.within.retain_mut(|frame| match frame { Frame::Box(id) => things.get(id).filter(|_| boxed.contains(id)).map(|new| *id = *new).is_some(), frame => !matches!(frame, Frame::Note(_) | Frame::End(_)) });
             for frame in &mut paragraph.within {
-                match frame { Frame::Quote(id) => *id = number(*id), Frame::Item(item) => (item.list, item.item) = (number(item.list), number(item.item)), Frame::Cell(cell) => cell.table = number(cell.table), Frame::Note(_) | Frame::End(_) => {} }
+                match frame { Frame::Quote(id) => *id = number(*id), Frame::Item(item) => (item.list, item.item) = (number(item.list), number(item.item)), Frame::Cell(cell) => cell.table = number(cell.table), Frame::Note(_) | Frame::Box(_) | Frame::End(_) => {} }
             }
         }
         for (old, new) in ids {
@@ -151,10 +168,18 @@ impl Editor {
         paragraphs
     }
 
-    fn pasted(&mut self, mut by: Vec<Paragraph>) -> Done {
+    fn pasted(&mut self, by: Vec<Paragraph>) -> Done {
+        // The words of boxes stand behind all others.
+        let (boxed, by): (Vec<Paragraph>, Vec<Paragraph>) = by.into_iter().partition(|p| boxes::of(p).is_some());
+        if by.is_empty() { return Err("There is nothing to put in"); }
+        let end = self.document.paragraphs.len();
+        if !boxed.is_empty() { self.put(end..end, boxed); }
+        self.pasted_here(by)
+    }
+    fn pasted_here(&mut self, mut by: Vec<Paragraph>) -> Done {
         let Place { paragraph: nth, at } = self.selected.cursor;
         let here = self.here().clone();
-        let bare = |p: &Paragraph| p.within.is_empty() && p.kind == Kind::Body && p.align == Align::Own && !p.page && p.own == Says::default() && p.stops.is_none() && p.walls == 0;
+        let bare = |p: &Paragraph| p.within.is_empty() && p.kind == Kind::Body && p.align == Align::Own && !p.page.on() && p.own == Says::default() && p.stops.is_none() && p.walls == 0;
         if fixed(&here) { return Err("This is kept as the file has it"); }
         // What is put in the midst of a comment's words is one of them.
         let around = self.document.around(self.selected.cursor);
@@ -163,7 +188,7 @@ impl Editor {
         let mine = if self.document.recording && !by.iter().any(|p| p.raw() || fixed(p)) { self.mine() } else { 0 };
         if mine != 0 { for paragraph in &mut by { let end = paragraph.rich.text.len(); paragraph.rich.dress(0..end, |look| look.change = mine); paragraph.end = mine; } }
         // A change does not say that a page begins: taken back, one that was put in leaves that to what comes after it.
-        self.missed |= mine != 0 && by.iter().any(|p| p.page);
+        self.missed |= mine != 0 && by.iter().any(|p| p.page.on());
         let lay = |editor: &mut Self, range: core::ops::Range<usize>, by: Vec<Paragraph>| if mine != 0 { editor.lay(range, by) } else { editor.put(range, by) };
         if here.kind == Kind::Code {
             let clip = Document { paragraphs: by, things: self.document.things.clone(), ..Document::default() };
@@ -192,7 +217,7 @@ impl Editor {
         let (mut head, mut tail) = (here.clone(), here.clone());
         (head.rich, head.end) = (here.rich.part(0..at), mine);
         tail.rich = here.rich.part(at..here.text().len());
-        tail.page = false;
+        tail.page = Opens::default();
         if head.text().is_empty() { head.name.clear(); } else { tail.name.clear(); }
         halved(&self.document, &mut head, &mut tail);
         let mut all = Vec::with_capacity(by.len() + 2);
@@ -201,7 +226,7 @@ impl Editor {
         if here.kind == Kind::Rule { all.push(here.clone()); }
         else if by[0].0 && !head.text().is_empty() { head.rich.append(&by.remove(0).1.rich); all.push(head); }
         else if !head.text().is_empty() { all.push(head); }
-        else if here.page { by[0].1.page = true; }
+        else if here.page.on() { by[0].1.page = here.page.or(&by[0].1.page); }
         let words = by.last().is_some_and(|(plain, _)| *plain);
         all.extend(by.into_iter().map(|(_, p)| p));
         let mut to = Place { paragraph: nth + all.len() - 1, at: all.last().map_or(0, |p| p.text().len()) };

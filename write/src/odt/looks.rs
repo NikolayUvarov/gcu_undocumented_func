@@ -21,7 +21,7 @@ pub const LETTERS: [&str; 3] = [
     " fo:font-family=\"'Liberation Mono'\" style:font-family-generic=\"modern\" style:font-pitch=\"fixed\"",
 ];
 /// What is so where the file says nothing: as LibreOffice has it.
-pub fn ground() -> Own { Own { says: Says { font: Some(Font::Serif), size: Some(240), bold: Some(false), italic: Some(false), colour: Some([0; 3]), align: Some(Align::Left), above: Some(0), below: Some(0), line: Some(Line::Part(100)), left: Some(0), right: Some(0), first: Some(0), page: Some(false), number: None }, part: None, typeface: Some(LETTERS[0].into()) } }
+pub fn ground() -> Own { Own { says: Says { font: Some(Font::Serif), size: Some(240), bold: Some(false), italic: Some(false), colour: Some([0; 3]), align: Some(Align::Left), above: Some(0), below: Some(0), line: Some(Line::Part(100)), left: Some(0), right: Some(0), first: Some(0), close: Some(false), page: Some(false), number: None }, part: None, typeface: Some(LETTERS[0].into()) } }
 
 fn part(text: &str) -> Option<f32> { text.trim().strip_suffix('%')?.trim().parse().ok().filter(|n: &f32| n.is_finite() && *n >= 0.0) }
 /// A size in 20ths of a point; one that is a part of what is around it is none.
@@ -95,6 +95,7 @@ pub fn own(parts: &Parts) -> Own {
     (says.left, says.right) = (margin("fo:margin-left").map(tenths), margin("fo:margin-right").map(tenths));
     says.first = value(block, "fo:text-indent").filter(|text| !text.contains('%')).map(tenths);
     says.align = value(block, "fo:text-align").and_then(|side| Some(match side { "start" | "left" => Align::Left, "center" => Align::Centre, "end" | "right" => Align::Right, "justify" => Align::Both, _ => return None }));
+    says.close = value(block, super::styles::CLOSE).map(|close| close == "true");
     says.line = match (value(block, "fo:line-height"), value(block, "style:line-height-at-least")) {
         (Some("normal"), None) => Some(Line::Part(100)),
         (Some(high), _) if high != "normal" => Some(part(high).map_or_else(|| Line::Exact(twips(high)), |part| Line::Part((part + 0.5).min(60_000.0) as u16))),
@@ -114,6 +115,7 @@ fn drop(of: &mut Attributes, names: &[&str]) { of.retain(|(name, _)| !names.cont
 /// Room, lines, indents and sides said of a paragraph, and whether it begins a page.
 pub fn said_of(block: &mut Attributes, says: &Says) {
     if let Some(page) = says.page { put(block, "fo:break-before", if page { "page" } else { "auto" }); }
+    if let Some(close) = says.close { put(block, super::styles::CLOSE, if close { "true" } else { "false" }); }
     if [says.above, says.below].iter().any(Option::is_some) || says.left.or(says.right).is_some() {
         // One number for all sides is said of each.
         split(block);
@@ -136,7 +138,7 @@ pub fn unsaid(block: &mut Attributes, gone: &Says) {
     // One number for all sides is said of the others.
     if [gone.above, gone.below].iter().any(Option::is_some) || gone.left.or(gone.right).is_some() { split(block); }
     let line = ["fo:line-height", "style:line-height-at-least", "style:line-spacing"];
-    let names: [(bool, &[&str]); 8] = [(gone.page.is_some(), &["fo:break-before"]), (gone.above.is_some(), &["fo:margin-top"]), (gone.below.is_some(), &["fo:margin-bottom"]), (gone.line.is_some(), &line), (gone.left.is_some(), &["fo:margin-left"]), (gone.right.is_some(), &["fo:margin-right"]), (gone.first.is_some(), &["fo:text-indent", "style:auto-text-indent"]), (gone.align.is_some(), &["fo:text-align", "fo:text-align-last", "style:justify-single-word"])];
+    let names: [(bool, &[&str]); 9] = [(gone.page.is_some(), &["fo:break-before"]), (gone.close.is_some(), &[super::styles::CLOSE]), (gone.above.is_some(), &["fo:margin-top"]), (gone.below.is_some(), &["fo:margin-bottom"]), (gone.line.is_some(), &line), (gone.left.is_some(), &["fo:margin-left"]), (gone.right.is_some(), &["fo:margin-right"]), (gone.first.is_some(), &["fo:text-indent", "style:auto-text-indent"]), (gone.align.is_some(), &["fo:text-align", "fo:text-align-last", "style:justify-single-word"])];
     for (_, names) in names.into_iter().filter(|(gone, _)| *gone) { drop(block, names); }
 }
 fn split(block: &mut Attributes) {

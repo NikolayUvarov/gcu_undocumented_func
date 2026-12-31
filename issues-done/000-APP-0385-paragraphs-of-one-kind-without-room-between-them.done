@@ -1,0 +1,56 @@
+# 000-APP-0385 — Paragraphs of one kind without room between them in `write` — done
+
+**Type:** task, tools (`write/`) · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2026-12-31) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-4.1, MC-11.5, MC-12.1, MC-12.3
+
+## Problem
+
+The fifth point of [000-APP-0375](000-APP-0375-what-office-files-show-and-write-does-not.done). The lines of an address, a poem or a list without signs stand close to each other, and there is room above the first and below the last. Word and LibreOffice have a word for it (`w:contextualSpacing`, `style:contextual-spacing`): no room between two paragraphs of one style. `write` looked at it in lists only, so 18 of 1971 real `.docx` files had room where there is none, between 163 pairs of paragraphs, and it could not be made by hand but by a room of 0 on each paragraph.
+
+## Plan
+
+1. **In the document:** a kind of paragraphs, or a single one, says that there is no room between it and its like.
+2. **On the pages:** such a paragraph leaves out its own room at the side of another of its kind.
+3. **By hand:** a box in the dialog of the kinds and in that of single paragraphs.
+4. **In the files:** Markdown, web pages, `.docx`, `.odt`. The files compare styles, `write` compares kinds: where the two are not the same, a paragraph looks as it did in the program it comes from.
+
+## Acceptance criteria
+
+- [x] Host tests: random documents with such kinds and paragraphs become the same in each kind of file and out of it again.
+- [x] Real files: left as they are and written anew without a loss; the distances of the lines beside LibreOffice's.
+- [x] In QEMU: set by both dialogs, seen on the screen dot by dot, and what the files have.
+- [x] The pages in `docs/write/` and `docs/tools/` say what is there and what is not.
+
+## Resolution
+
+**For the user:** "No room between two of them" in the dialog of a kind (Shift+F2), and "No room between it and others of the kind" in that of single paragraphs (Shift+F6). [docs/tools/README.md](../docs/tools/README.md), section 4.23.
+
+**In the program:**
+
+- `write/src/styles.rs`, `usual.rs`: `room-between`, of a kind and of a paragraph; which two are alike. `pages/flow.rs`: the room between them.
+- `write/src/office/own.rs`: `close` settles what a paragraph has to say where a file's styles and `write`'s kinds differ, both ways. `foretold` says which style each paragraph will have in a file, before it is written.
+- `write/src/docx/`, `odt/`: the word in styles and paragraphs. `attributes.rs`, `hypertext.rs`, `web/`: in Markdown and web pages. `restyling.rs`: the dialogs.
+- `write/src/packed.rs`: its form is 24.
+
+What the rules are is in [docs/write/format.md](../docs/write/format.md), [pages.md](../docs/write/pages.md), [docx.md](../docs/write/docx.md), [odt.md](../docs/write/odt.md) and [web.md](../docs/write/web.md). What real files have and what LibreOffice makes of them is in [knowledge/59](../knowledge/59-docx-files-changed-in-place.md) and [knowledge/58](../knowledge/58-opendocument-texts-changed-in-place.md).
+
+**Tested here** (2026-12-31, x86-64):
+
+- **All nine host tests of `write`** pass, 428 in all. The random documents of all tests have such kinds and paragraphs now. Longer rounds without a failure: 4000 Markdown, 4000 `.docx`, 2000 `.odt`, 4000 web pages, 1500 PDF files.
+- **Real files:** 1965 of 1971 `.docx` files are the same after they were written anew as a whole, and 362 of 362 `.odt` files; the others are damaged or were known.
+- **Beside LibreOffice 24.2.7.2:** in those 18 files 23 distances between lines are others than before. 18 are within 1.5 pt of LibreOffice's, before it was none; the other five are nearer than they were.
+- **The PDF files of 2335 real office files:** 2320 are the same byte for byte as before. The 15 others are 14 of those 18 files and `0629.docx`, a list without signs, which has the distances of LibreOffice now. In the four other files the paragraphs were taken for more words of an item, and stood close before.
+- **Schemas:** in 300 random `.docx` files nothing is wrong. Of 300 random `.odt` files 25 are not valid, as before ([000-APP-0378](000-APP-0378-lines-and-grounds-of-tables.done)).
+- **QEMU:** the new `write_close_check` passes, and so do the 34 other checks of `write` and `read`.
+- **Built** for x86-64 and AArch64, 0 warnings: `write`.
+
+**Not run:** the whole suites; the group "host tests"; a real machine; Word.
+
+**Known limits:**
+
+- **Quotes and code** have no such word: a quote's paragraphs have the room their kind says.
+- **Items of a list** stand close or apart as their list does. That is read from a file and not set by hand.
+- **A body whose paragraphs are made close** makes titles, headings and captions close too, unless they say otherwise. So it is in Word, where their styles follow `Normal`.
+
+## Related
+
+[258-APP-0358](258-APP-0358-looks-of-single-paragraphs.done) (room, lines and indents of single paragraphs), [258-APP-0355](258-APP-0355-how-each-kind-looks.done) (how the kinds look).

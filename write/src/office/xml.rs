@@ -3,7 +3,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::ops::Range;
-use mind::xml::{Event, Reader, Tag};
+use mind::xml::{unescape, Event, Reader, Tag};
 
 /// Names for spaces of names, and what each stands for.
 pub type Spaces = [(&'static str, &'static str)];
@@ -154,4 +154,25 @@ pub fn usual(xml: String, spaces: &Spaces) -> String {
     }
     out.push_str(&xml[from..]);
     out
+}
+
+/// Where what a tag says of an address leads otherwise, with that said there. `of`: that attribute, if a tag has it; `way`: the other
+/// address, if it is one.
+pub fn readdressed<'a>(xml: &'a str, of: impl Fn(&Tag<'a>) -> Option<&'a [u8]>, way: impl Fn(&str) -> String) -> Option<String> {
+    let (mut out, mut from, mut reader) = (String::new(), 0, Reader::new(xml.as_bytes()));
+    while let Some(event) = reader.next() {
+        let Event::Start(tag) = event else { continue };
+        let Some(value) = of(&tag) else { continue };
+        let at = value.as_ptr() as usize - xml.as_ptr() as usize;
+        let mut old = String::new();
+        unescape(&xml[at..at + value.len()], &mut old);
+        let new = way(&old);
+        if new == old { continue; }
+        out.push_str(&xml[from..at]);
+        out.push_str(&escaped(&new));
+        from = at + value.len();
+    }
+    if from == 0 { return None; }
+    out.push_str(&xml[from..]);
+    Some(out)
 }

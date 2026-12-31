@@ -568,7 +568,11 @@ fn client(at: &str, key: Option<&str>, mut args: Vec<String>) {
         }
         ["status", id] => println!("{}", call(at, key, "GET", &format!("/api/v1/operations?id={}", http::escape(id)), None).text()),
         ["wait", id] => wait(at, key, id),
-        ["output", id] => print!("{}", call(at, key, "GET", &format!("/api/v1/operations/output?id={}", http::escape(id)), None).str("text").unwrap_or("")),
+        ["output", id] => {
+            let v = call(at, key, "GET", &format!("/api/v1/operations/output?id={}", http::escape(id)), None);
+            if let Some(gone) = v.num("from").filter(|&n| n > 0.0) { eprintln!("effector485: the first {gone} bytes of its output are no longer kept"); }
+            print!("{}", v.str("text").unwrap_or(""));
+        }
         ["list"] => {
             let mut path = format!("/api/v1/operations?status={}", if active { "active" } else { "all" });
             if let Some(a) = &agent { path += &format!("&agent_id={}", http::escape(a)); }

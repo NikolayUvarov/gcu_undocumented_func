@@ -519,3 +519,9 @@ Done on 2026-12-30. `aic8800` is in `main` since round 257 (13f6ae31f665, 2026-1
 - [205-MOB-0023](../issues/205-MOB-0023-a733-boot-and-device-baseline.md): the board's baseline and its evidence.
 - [the A733 audit](../issues-audit/2026-12-09-orangepi4pro-a733-audit.md): the inventory.
 - `issues/requests-DRV.md`: MOB's request, now numbered here.
+
+## Resolution
+
+In `main` since round 257 with `init`'s part, [205-KRN-0400](205-KRN-0400-init-gives-wlan-the-a733s-aic8800-as-its-fullmac-radio.done). On the Orange Pi 4 Pro the driver starts the AIC8800D80, scans and joins WPA2 networks on both bands, and `wlan` recovered by itself, twice, after the access point went away. NET's three conditions are met, and the changed driver ran there on 2026-12-30.
+
+**Limits,** kept in `docs/profile/threat-model.md` and above: the group key's replay window starts at zero; a roam by the firmware has not been seen; a network on a listen-only channel is heard in about every other scan. The Bluetooth half is 205-BLT-0017's.

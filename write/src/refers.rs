@@ -143,9 +143,10 @@ pub fn followed(document: &mut Document) -> Option<Range<usize>> {
 pub struct Target { pub paragraph: usize, /** The level of a heading. */ pub level: Option<u8>, pub line: String }
 pub fn targets(document: &Document) -> Vec<Target> {
     let heads = headings::numbers(document);
-    document.paragraphs.iter().enumerate().filter(|(_, p)| series::counted(&p.within)).filter_map(|(paragraph, p)| {
+    document.paragraphs.iter().enumerate().filter(|(_, p)| series::numbered(&p.within)).filter_map(|(paragraph, p)| {
         let words = said(document, p, 0..p.rich.text.len(), true);
         let (level, line) = match p.kind {
+            Kind::Heading(_) if !series::counted(&p.within) => return None,
             Kind::Heading(level) => (Some(level.clamp(1, 6)), headings::before(heads.get(&paragraph).map_or("", String::as_str), &words)),
             _ if !p.raw() && number(document, p).is_some() => (None, words),
             _ => return None,

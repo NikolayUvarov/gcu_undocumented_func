@@ -1,6 +1,6 @@
 #![no_std]
 #![no_main]
-// gallery: the user's pictures (267-APP-0281), JPEG, PNG and BMP, and videos (267-APP-0283), Motion JPEG in AVI: a grid of
+// gallery: the user's pictures (267-APP-0281), JPEG, PNG, GIF and BMP, and videos (267-APP-0283), Motion JPEG in AVI: a grid of
 // thumbnails, the newest first under the day they were written on, and each one alone, fitted or at a size of its own,
 // turned, renamed, put into a trash; a video plays with its sound. It draws pixels, on a screen of its own or in a wm
 // window.
@@ -16,6 +16,7 @@ mod clock;
 mod files;
 mod film;
 mod look;
+mod moves;
 mod names;
 #[path = "../../play/src/output.rs"]
 mod output;
@@ -37,7 +38,7 @@ use canvas::{foot, Canvas, BAR, BRIGHT, DIM, GROUND, LINE, TEXT, TEXT_LINE};
 use mind::abi::{BootInfo, POINTER_LEFT, POINTER_RIGHT};
 use mind::input::{Input, Pointer};
 use mind::keys::{Code, Key};
-use mind::{exif, movie, picture};
+use mind::{exif, gif, movie, picture};
 use mind::tui::widgets::{input_dialog, Buttons as Foot, Edit, InputLine};
 use mind::tui::DARK;
 use film::{clock, Film};
@@ -70,6 +71,7 @@ enum Act { Open, Throw, Restore, Rename, Order, Trash, Slides, Again, Previous, 
 const GRID: Buttons<Act> = &[("Enter view", Act::Open), ("S slide show", Act::Slides), ("O order", Act::Order), ("N rename", Act::Rename), ("D to the trash", Act::Throw), ("T trash", Act::Trash), ("R look again", Act::Again), ("Q close", Act::Quit)];
 const TRASH: Buttons<Act> = &[("Enter view", Act::Open), ("U put back", Act::Restore), ("D remove for good", Act::Throw), ("T pictures", Act::Trash), ("Q close", Act::Quit)];
 const VIEW: Buttons<Act> = &[("← before", Act::Previous), ("→ next", Act::Next), ("+ larger", Act::Larger), ("- smaller", Act::Smaller), ("0 fitted", Act::Fit), ("1 full size", Act::Full), ("R turn", Act::Turn), ("S slide show", Act::Slides), ("N rename", Act::Rename), ("D to the trash", Act::Throw), ("G all", Act::All), ("Q close", Act::Quit)];
+const MOVING: Buttons<Act> = &[("← before", Act::Previous), ("→ next", Act::Next), ("P stand or go", Act::Play), (", . by a picture", Act::FrameOn), ("+ larger", Act::Larger), ("- smaller", Act::Smaller), ("0 fitted", Act::Fit), ("1 full size", Act::Full), ("R turn", Act::Turn), ("S slide show", Act::Slides), ("N rename", Act::Rename), ("D to the trash", Act::Throw), ("G all", Act::All), ("Q close", Act::Quit)];
 const FILM: Buttons<Act> = &[("Space play", Act::Play), ("← 5 s back", Act::Back), ("→ 5 s on", Act::On), (", . by a frame", Act::FrameOn), ("PgUp before", Act::Previous), ("PgDn next", Act::Next), ("+ larger", Act::Larger), ("- smaller", Act::Smaller), ("0 fitted", Act::Fit), ("R turn", Act::Turn), ("N rename", Act::Rename), ("D to the trash", Act::Throw), ("G all", Act::All), ("Q close", Act::Quit)];
 const THROWN_FILM: Buttons<Act> = &[("Space play", Act::Play), ("← 5 s back", Act::Back), ("→ 5 s on", Act::On), ("PgUp before", Act::Previous), ("PgDn next", Act::Next), ("U put back", Act::Restore), ("D remove for good", Act::Throw), ("G all", Act::All), ("Q close", Act::Quit)];
 const THROWN: Buttons<Act> = &[("← before", Act::Previous), ("→ next", Act::Next), ("+ larger", Act::Larger), ("- smaller", Act::Smaller), ("0 fitted", Act::Fit), ("1 full size", Act::Full), ("U put back", Act::Restore), ("D remove for good", Act::Throw), ("G all", Act::All), ("Q close", Act::Quit)];
@@ -96,7 +98,7 @@ fn now_ms() -> u64 { mind::time::monotonic_ns() / 1_000_000 }
 mind::entry!(main);
 fn main(boot: &'static BootInfo) {
     reading::serve();
-    mind::about!("gallery — the pictures and videos there are: JPEG, PNG, BMP, and Motion JPEG in AVI.\nUsage: gallery [DIRECTORY|FILE]\nIt shows those of a directory and of the directories in it, the newest first under the day they were written on or, after O, by directory; alone, those in data/photos and data/videos, where camera writes, and in data/media, where screenshot and record do. The arrows choose one, Enter or a press shows it. A picture is fitted into the window; + and - or the wheel make it larger and smaller, 1 shows it at its full size, 0 fitted; the arrows or a drag move what is seen of it, and of a fitted one go to the next and the one before, as PgDn, PgUp and a swipe do; R turns it, S shows all one after another, Tab or a press in the middle hides the buttons, G or Esc goes back to all.\nA video plays with its sound: Space or a press in the middle pauses it, the arrows go 5 s on and back, . and , a frame, a press on the line under it goes to that place.\nN renames a file. D puts it into the trash, a directory beside it, for 30 days; T shows the trash, where U puts it back and D pressed twice removes it for good. The program may write in the directory shown and nowhere else. Its thumbnails are kept in its own directory, and made again when a file changes.");
+    mind::about!("gallery — the pictures and videos there are: JPEG, PNG, GIF, BMP, and Motion JPEG in AVI.\nUsage: gallery [DIRECTORY|FILE]\nIt shows those of a directory and of the directories in it, the newest first under the day they were written on or, after O, by directory; alone, those in data/photos and data/videos, where camera writes, and in data/media, where screenshot and record do. The arrows choose one, Enter or a press shows it. A picture is fitted into the window; + and - or the wheel make it larger and smaller, 1 shows it at its full size, 0 fitted; the arrows or a drag move what is seen of it, and of a fitted one go to the next and the one before, as PgDn, PgUp and a swipe do; R turns it, S shows all one after another, Tab or a press in the middle hides the buttons, G or Esc goes back to all. The pictures of a moving GIF follow one another: P makes it stand or go on, . and , go to the next one of them and the one before.\nA video plays with its sound: Space or a press in the middle pauses it, the arrows go 5 s on and back, . and , a frame, a press on the line under it goes to that place.\nN renames a file. D puts it into the trash, a directory beside it, for 30 days; T shows the trash, where U puts it back and D pressed twice removes it for good. The program may write in the directory shown and nowhere else. Its thumbnails are kept in its own directory, and made again when a file changes.");
     let typed = mind::process::args_str().trim();
     // A name with a slash at its end is a directory's, whatever is there.
     let path = if typed.len() > 1 { typed.trim_end_matches('/') } else { typed };
@@ -131,9 +133,11 @@ impl Gallery {
     fn files(&self) -> &[File] { if self.in_trash { &self.trash } else { &self.pictures } }
     fn buttons(&self) -> Buttons<Act> { match (self.view.is_some(), self.in_trash) { (false, false) => GRID, (false, true) => TRASH, _ => self.alone() } }
     /// The buttons under a picture alone.
-    fn alone(&self) -> Buttons<Act> { match (self.in_trash, self.is_film()) { (false, false) => VIEW, (true, false) => THROWN, (false, true) => FILM, (true, true) => THROWN_FILM } }
+    fn alone(&self) -> Buttons<Act> { match (self.in_trash, self.is_film()) { (false, false) if self.moves() => MOVING, (false, false) => VIEW, (true, false) => THROWN, (false, true) => FILM, (true, true) => THROWN_FILM } }
     /// The chosen one is a video.
     fn is_film(&self) -> bool { self.files().get(self.chosen).is_some_and(|file| names::is_video(&file.path)) }
+    /// The one shown alone is a GIF that moves.
+    fn moves(&self) -> bool { self.view.as_ref().is_some_and(|view| view.moving.is_some()) }
     fn film(&mut self) -> Option<&mut Film> { self.view.as_mut()?.film.as_mut() }
     /// What the grid has of the frame: from under the line at the top to the line said and the buttons.
     fn page(&self) -> usize { self.canvas.height.saturating_sub(LINE + TEXT_LINE + foot(self.buttons(), self.canvas.width)).max(1) }
@@ -181,7 +185,9 @@ impl Gallery {
             if self.canvas.resized() { self.lay(); self.draw(); }
             let plays = self.on();
             let reads = self.making.busy() || self.view.as_ref().is_some_and(View::busy);
-            let wait = match (making, plays, self.slide) { _ if reads => 0, (Some(_), ..) => 0, (_, Some(ms), _) => ms, (.., Some(at)) => at.saturating_sub(now_ms()), _ => 60_000 };
+            // A video of the slide show plays to its end; a picture gives way to the next, whether it moves or not.
+            let slide = self.slide.filter(|_| plays.is_none() || self.moves());
+            let wait = if reads || making.is_some() { 0 } else { plays.unwrap_or(60_000).min(slide.map_or(60_000, |at| at.saturating_sub(now_ms()))) };
             match input(wait as usize) {
                 Some(Input::Key(event)) => {
                     let Some(key) = Key::from_event(event.to_word()) else { continue };
@@ -196,7 +202,7 @@ impl Gallery {
                 None => {
                     if let Some(index) = making { self.make(index); }
                     else if reads { self.wait(); }
-                    else if plays.is_none() && self.slide.is_some_and(|at| now_ms() >= at) { self.next(1); self.slide(); self.draw(); }
+                    else if slide.is_some_and(|at| now_ms() >= at) { self.next(1); self.slide(); self.draw(); }
                 }
             }
         }
@@ -219,15 +225,23 @@ impl Gallery {
         self.slide = Some(now_ms() + if film { 0 } else { SLIDE_MS });
     }
 
-    // The video goes on: its next picture, when it is due, and the line that says where it is. Returns when it goes on next.
+    // The video or the GIF goes on: its next picture, when it is due, and the line that says where it is. Returns when it goes
+    // on next.
     fn on(&mut self) -> Option<u64> {
         let (area, asked) = (self.area(), self.asked.is_some());
-        let view = self.view.as_mut().filter(|view| view.film.is_some())?;
+        let view = self.view.as_mut().filter(|view| view.film.is_some() || view.moving.is_some())?;
+        let went = view.wait_ms().is_some();
         if view.on() && !asked {
             let (x, y, w, h) = view.paint(&mut self.canvas, area);
             self.canvas.show(x, y, w, h);
         }
-        let wait = self.film().and_then(|film| film.wait());
+        let wait = view.wait_ms();
+        if view.moving.is_some() {
+            // Shown as often as it says, it stands at its last picture, and the line under it says so.
+            if went && wait.is_none() { mind::println!("[GALLERY] ENDED"); if !asked { self.draw(); } }
+            mind::windowed::flush();
+            return wait;
+        }
         let at = self.place();
         let was = core::mem::replace(&mut self.at, at);
         if at != was && !asked {
@@ -326,7 +340,7 @@ impl Gallery {
             }
             return None;
         }
-        let (shown, film) = (self.view.is_some(), self.view.is_some() && self.is_film());
+        let (shown, film, moving) = (self.view.is_some(), self.view.is_some() && self.is_film(), self.moves());
         // What of a picture is larger than the frame is moved over it; a fitted one gives way to the next.
         let moves = self.view.as_ref().is_some_and(|view| view.look.moves());
         let arrow = |dx: isize, dy: isize| (dx * ARROW, dy * ARROW);
@@ -341,7 +355,7 @@ impl Gallery {
             Code::PageDown | Code::PageUp | Code::Home | Code::End if !shown => { self.go(key.code()); return None; }
             Code::Home if shown => { self.chosen = 0; self.open(); return None; }
             Code::End if shown => { self.chosen = self.files().len().saturating_sub(1); self.open(); return None; }
-            Code::Char => (None, letter(key, shown, film, self.in_trash)?),
+            Code::Char => (None, letter(key, shown, film, moving, self.in_trash)?),
             _ => return None,
         };
         let Some((dx, dy)) = step else { return Some(act) };
@@ -378,9 +392,12 @@ impl Gallery {
             Act::Turn => if let Some(view) = &mut self.view { view.turned(); },
             Act::Bars => self.bars = !self.bars,
             Act::Slides => if !self.files().is_empty() { self.bars = false; self.open(); self.slide(); },
-            Act::Play => if let Some(film) = self.film() { if film.plays() { film.pause(); } else { film.play(); } },
+            Act::Play => match &mut self.view { Some(View { film: Some(film), .. }) => if film.plays() { film.pause(); } else { film.play(); }, Some(view) => view.play(), None => {} },
             Act::Back | Act::On => if let Some(film) = self.film() { film.skip(if act == Act::On { STEP } else { -STEP }); },
-            Act::FrameBack | Act::FrameOn => if let Some(film) = self.film() { film.step(if act == Act::FrameOn { 1 } else { -1 }); },
+            Act::FrameBack | Act::FrameOn => {
+                let by = if act == Act::FrameOn { 1 } else { -1 };
+                match &mut self.view { Some(View { film: Some(film), .. }) => film.step(by), Some(view) => view.step(by), None => {} }
+            }
             Act::Order => { let (path, had) = (self.path(), self.had()); self.order = self.order.next(); self.arrange(had); self.choose(path); self.said = String::from(self.order.name()); }
             Act::Again => { let path = self.path(); self.look(); self.choose(path); }
             Act::Trash => { self.in_trash = !self.in_trash; (self.chosen, self.top) = (0, 0); self.arrange(BTreeMap::new()); }
@@ -657,10 +674,10 @@ fn count(files: &[File]) -> String {
 fn wants_text(on: bool) { if let Some(surface) = mind::windowed::surface() { surface.set_wants_text(on); } }
 
 // What a letter asks for, in either layout, while a picture is shown or the grid is, of the pictures or the trash.
-fn letter(key: Key, shown: bool, film: bool, in_trash: bool) -> Option<Act> {
+fn letter(key: Key, shown: bool, film: bool, moving: bool, in_trash: bool) -> Option<Act> {
     let act = match key.latin()?.to_ascii_uppercase() {
         'Q' => Act::Quit, 'D' => Act::Throw, 'U' => Act::Restore, 'S' => Act::Slides,
-        ' ' if film => Act::Play, ',' if film => Act::FrameBack, '.' if film => Act::FrameOn,
+        ' ' if film => Act::Play, 'P' if moving => Act::Play, ',' if film || moving => Act::FrameBack, '.' if film || moving => Act::FrameOn,
         ' ' if shown => Act::Next, ' ' => Act::Open,
         '+' | '=' => Act::Larger, '-' => Act::Smaller, '0' => Act::Fit, '1' => Act::Full,
         'R' if shown => Act::Turn, 'G' if shown => Act::All,

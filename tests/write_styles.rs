@@ -163,7 +163,7 @@ fn the_text_shows_them() {
 
 pub fn paged(document: &Document) -> Vec<Vec<(i32, Piece)>> {
     let none = |_: &str| None;
-    let set = Setting::new(document, Sheet::of(&document.paper), &none);
+    let set = Setting::new(document, &none);
     let (mut pager, mut fonts, mut all) = (Pager::new(&set), Fonts::new(), Vec::new());
     while let Some(page) = pager.next(&set, &mut fonts) { all.push(page.pieces); }
     all
@@ -265,7 +265,7 @@ fn every_kind_of_file_has_them_or_tells() {
     restyled(&mut s, HEADING, &[(1, ">>>"), (6, "14 pt+")]);
     restyled(&mut s, QUOTE, &[(0, ">>"), (10, " ")]);
     let styles = s.editor.document.styles;
-    let page = hypertext::page(&s.editor.document, "a", &|from| from.into()).text;
+    let page = hypertext::page(&s.editor.document, "a", &|from| from.into(), &|_| None).text;
     assert!(page.contains("<meta name=\"write-heading-1\" content=\"color=#c00000 line=14pt+\" />\n<meta name=\"write-quote\" content=\"font=sans new-page=yes\" />\n<style>body{"), "{page}");
     assert!(page.contains("h1{font-family:\"PT Serif\",serif;font-size:18pt;font-weight:bold;font-style:normal;line-height:1.145;color:#c00000;text-align:left;margin:18pt 0mm 6pt 0mm;text-indent:0mm}") && page.contains("blockquote p{font-family:Arimo,Arial,sans-serif;font-size:11pt;font-weight:normal;font-style:normal;line-height:1.380;text-align:left;margin:0pt 0mm 8pt 0mm;text-indent:0mm;break-before:page}"), "{page}");
     let again = web::read(&page).unwrap();
@@ -285,7 +285,7 @@ fn every_kind_of_file_has_them_or_tells() {
         document.styles = styles;
         let text = writing::write(&document).text;
         assert_eq!(blocks::read(&text).unwrap().styles, styles, "seed {seed}: {text}");
-        assert_eq!(web::read(&hypertext::page(&document, "a", &|from| from.into()).text).unwrap().styles, styles, "seed {seed}");
+        assert_eq!(web::read(&hypertext::page(&document, "a", &|from| from.into(), &|_| None).text).unwrap().styles, styles, "seed {seed}");
         assert_eq!(packed::unpack(&packed::pack(&document, Place::default())).unwrap().0.styles, styles, "seed {seed}");
     }
 }

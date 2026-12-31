@@ -34,7 +34,7 @@ A standard controller also has a second E0/01/01 interface, the synchronous chan
 
 ## Related
 
-[700-DRV-0043](../issues/700-DRV-0043-usb-host-hands-out-bluetooth-controllers.md), [800-DRV-0034](../issues/800-DRV-0034-usb-host-serves-serial-converters.md), [700-BLT-0018](../issues/700-BLT-0018-bluetooth-starts-over-after-its-controllers-endpoint-failed.md), [205-DRV-0138](../issues/205-DRV-0138-the-a733s-ehci-registers-and-split-transactions.md).
+[700-DRV-0043](../issues/700-DRV-0043-usb-host-hands-out-bluetooth-controllers.md), [800-DRV-0034](800-DRV-0034-usb-host-serves-serial-converters.done), [700-BLT-0018](../issues/700-BLT-0018-bluetooth-starts-over-after-its-controllers-endpoint-failed.md), [205-DRV-0138](../issues/205-DRV-0138-the-a733s-ehci-registers-and-split-transactions.md).
 
 ## Resolution
 

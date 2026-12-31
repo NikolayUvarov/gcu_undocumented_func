@@ -144,6 +144,7 @@ impl Sheet<'_> {
             let shown = |all: &mut Vec<Glyph>, text: &str, own: Style, at: usize| { let style = self.changed(look.change).unwrap_or(own); all.extend(text.chars().map(|c| Glyph { ch: if c.is_control() { ' ' } else { c }, style, at: at as u32 })); };
             match self.document.get(look.object) {
                 Some(Thing::Image { words, from, .. }) => { shown(&mut all, &format!("[image: {}]", if words.is_empty() { from } else { words }), Style::new(inks.link, inks.code_paper), range.start); continue; }
+                Some(Thing::Box(one)) => { shown(&mut all, &format!("[{}]", one.name), Style::new(inks.link, style.bg), range.start); continue; }
                 Some(Thing::Note(name)) => { shown(&mut all, &format!("[{name}]"), Style::new(inks.link, style.bg), range.start); continue; }
                 Some(Thing::Tag(tag)) => {
                     let mut short: String = tag.chars().take(24).collect();
@@ -248,7 +249,7 @@ impl Sheet<'_> {
                     List::Boxes => String::from(if item.ticked == Some(true) { "[x] " } else { "[ ] " }),
                     List::Numbers => { let wide = self.numbers.widest(item.list); format!("{:>wide$}. ", self.numbers.of(item.item).unwrap_or(0)) }
                 }, self.inks.head),
-                Frame::Note(id) => (match self.document.get(id) { Some(Thing::Note(name)) => format!("[{name}] "), _ => String::from("[] ") }, self.inks.link),
+                Frame::Note(id) | Frame::Box(id) => (match self.document.get(id) { Some(Thing::Note(name) | Thing::Box(crate::boxes::Boxed { name, .. })) => format!("[{name}] "), _ => String::from("[] ") }, self.inks.link),
                 Frame::End(end) => (String::from(end.sign()), self.inks.link),
                 Frame::Cell(_) => continue,
             };
@@ -294,9 +295,10 @@ impl Sheet<'_> {
             signs.truncate(width);
             rows.push(Row::default().shifted(&signs));
         }
-        if paragraph.page {
+        if paragraph.page.on() {
             let mut row = blank('·', self.inks.signs, width);
-            for (cell, ch) in row.cells[(width / 2).saturating_sub(5)..].iter_mut().zip(" new page ".chars()) { cell.ch = ch; }
+            let words = paragraph.page.sheet().filter(|_| crate::sheets::takes(&self.document.paragraphs, nth)).map_or_else(|| String::from(" new page "), |paper| format!(" new page: {} ", paper.told()));
+            for (cell, ch) in row.cells[(width / 2).saturating_sub(words.chars().count() / 2)..].iter_mut().zip(words.chars()) { cell.ch = ch; }
             rows.push(row);
         }
         let (range, body) = match cell {

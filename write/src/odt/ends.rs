@@ -19,6 +19,8 @@ pub const SIGN: char = '\u{FDD0}';
 const NAMES: [&str; 6] = ["header", "footer", "header-first", "footer-first", "header-left", "footer-left"];
 /// The order they stand in there.
 const ORDER: [usize; 6] = [0, 4, 2, 1, 5, 3];
+/// One with nothing in it.
+const NONE: &str = "<text:p/>";
 const LOEXT: &str = "urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0";
 
 /// The parts of the text that is held.
@@ -38,7 +40,7 @@ pub fn parts(text: &str) -> Parts {
 pub struct Found { pub whole: Range<usize>, pub inside: Range<usize>, pub seen: bool }
 
 /// A kind of page.
-pub struct Kind { pub name: String, pub layout: String, pub next: String, /** Only pages of odd numbers are of it, or of even ones. */ side: Option<bool>, pub tag: Range<usize>, empty: bool, pub ends: [Option<Found>; 6] }
+pub struct Kind { /** Where all of it is. */ pub whole: Range<usize>, pub name: String, pub layout: String, pub next: String, /** Only pages of odd numbers are of it, or of even ones. */ side: Option<bool>, pub tag: Range<usize>, empty: bool, pub ends: [Option<Found>; 6] }
 
 impl Kind {
     /// What it has there that is seen. One of the first page, or of even ones, is seen only beside that of all.
@@ -54,7 +56,7 @@ pub fn kinds(named: &str) -> Vec<Kind> {
             Event::Start(tag) if local(tag.name) == b"master-page" => {
                 let layout = owned(&tag, "page-layout-name");
                 open = !tag.empty;
-                all.push(Kind { name: owned(&tag, "name"), side: evens.iter().find(|(name, _)| *name == layout).map(|(_, even)| *even), layout, next: owned(&tag, "next-style-name"), tag: reader.start..reader.at(), empty: tag.empty, ends: Default::default() });
+                all.push(Kind { whole: reader.start..reader.at(), name: owned(&tag, "name"), side: evens.iter().find(|(name, _)| *name == layout).map(|(_, even)| *even), layout, next: owned(&tag, "next-style-name"), tag: reader.start..reader.at(), empty: tag.empty, ends: Default::default() });
             }
             Event::Start(tag) if open => if let Some(nth) = NAMES.iter().position(|name| name.as_bytes() == local(tag.name)) {
                 let (from, inside) = (reader.start, reader.at());
@@ -63,7 +65,7 @@ pub fn kinds(named: &str) -> Vec<Kind> {
                 let seen = said(&tag, "display") != Some("false") && worded(&named[inside.clone()]);
                 if let Some(kind) = all.last_mut() { kind.ends[nth].get_or_insert(Found { whole: from..reader.at(), inside, seen }); }
             },
-            Event::End(name) => match local(name) { b"master-page" => open = false, b"master-styles" => break, _ => {} },
+            Event::End(name) => match local(name) { b"master-page" => { open = false; if let Some(kind) = all.last_mut() { kind.whole.end = reader.at(); } } b"master-styles" => break, _ => {} },
             _ => {}
         }
     }
@@ -113,6 +115,23 @@ pub fn places(kinds: &[Kind], turns: &Turns) -> [Place; 6] {
     })
 }
 
+/// What stands on the pages of a text in the places that a kind of page has for all of them and for the even ones.
+fn on<'a>(kinds: &[Kind], turns: &Turns, named: &'a str) -> [Option<&'a str>; 4] {
+    let there = |kind: usize, nth: usize| kinds[kind].seen(nth).map(|found| &named[found.inside.clone()]).map(|inside| if inside == NONE { "" } else { inside });
+    let all = [0, 1].map(|foot| there(turns.main, foot));
+    let even = [0, 1].map(|foot| match turns.even { Some(even) => there(even, foot).or(all[foot].map(|_| "")), None => there(turns.main, 4 + foot) });
+    [all[0], all[1], even[0], even[1]]
+}
+/// The other kinds of pages the text asks for whose heads and feet are the same: they stay so.
+pub fn along(kinds: &[Kind], turns: &Turns, content: &str, named: &str) -> Vec<usize> {
+    let wanted = on(kinds, turns, named);
+    let alone = |nth: usize| Turns { first: nth, main: nth, even: None };
+    let own = |nth: usize| ![Some(turns.first), Some(turns.main), turns.even].contains(&Some(nth)) && (kinds[nth].next.is_empty() || kinds[nth].next == kinds[nth].name) && (2..4).all(|end| kinds[nth].seen(end).is_none());
+    (0..kinds.len()).filter(|&nth| own(nth) && asked(&kinds[nth].name, content, named) && on(kinds, &alone(nth), named) == wanted).collect()
+}
+/// Whether a paragraph or a table asks for a kind of page.
+pub fn asked(name: &str, content: &str, named: &str) -> bool { !name.is_empty() && [content, named].iter().any(|text| text.contains(&format!("master-page-name=\"{name}\""))) }
+
 /// What stands on pages in the place of a head or a foot: what all pages have there, nothing, or something of its own.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Shown { #[default] Same, Blank, Own }
@@ -149,14 +168,24 @@ pub fn joined(mut content: String, named: &str) -> (String, [Shown; 6], usize) {
 }
 // How many heads and feet of the kinds of pages that the text asks for are not among those that are shown.
 fn others(kinds: &[Kind], places: &[Place; 6], turns: &Turns, content: &str, named: &str) -> usize {
-    let asked = |name: &str| !name.is_empty() && [content, named].iter().any(|text| text.contains(&format!("master-page-name=\"{name}\"")));
-    let mut met: BTreeSet<usize> = [turns.first, turns.main].into_iter().chain(turns.even).chain((0..kinds.len()).filter(|&nth| asked(&kinds[nth].name))).collect();
+    let along = along(kinds, turns, content, named);
+    let mut met: BTreeSet<usize> = [turns.first, turns.main].into_iter().chain(turns.even).chain((0..kinds.len()).filter(|nth| !along.contains(nth) && asked(&kinds[*nth].name, content, named))).collect();
     loop {
         let next: Vec<usize> = met.iter().filter_map(|&nth| kinds.iter().position(|kind| kind.name == kinds[nth].next)).filter(|next| !met.contains(next)).collect();
         if next.is_empty() { break; }
         met.extend(next);
     }
     met.iter().flat_map(|&kind| (0..6).map(move |nth| (kind, nth))).filter(|&(kind, nth)| kinds[kind].ends[nth].as_ref().is_some_and(|found| found.seen) && !places.iter().any(|place| (place.kind, place.nth) == (kind, nth) && kinds[kind].seen(nth).is_some())).count()
+}
+
+/// The heads and feet that a kind of page is to have for the same as most pages of the text.
+pub fn copied(kinds: &[Kind], turns: &Turns, named: &str) -> String {
+    let mut out = String::new();
+    for own in ORDER {
+        let found = match (own / 2, turns.even) { (1, _) => None, (2, Some(even)) => kinds[turns.main].seen(own % 2).map(|_| kinds[even].seen(own % 2).map_or(NONE, |found| &named[found.inside.clone()])), _ => kinds[turns.main].seen(own).map(|found| &named[found.inside.clone()]) };
+        if let Some(inside) = found { out.push_str(&format!("<style:{0}>{inside}</style:{0}>", NAMES[own])); }
+    }
+    out
 }
 
 /// The names of the styles without names of their own that a part of the file has.
@@ -190,16 +219,16 @@ fn signed(xml: &str, names: &BTreeSet<&str>, out: &mut String) {
 pub fn unsigned(xml: &str) -> String { xml.replace(SIGN, "") }
 
 /// What a file is to have of heads and feet, found out when its text is written.
-pub struct Plan { kinds: Vec<Kind>, places: [Place; 6], texts: [Option<String>; 6], /** Heads and feet that the document has not, and the file needs: what is said of them all is said there again, or nothing. */ pub made: [bool; 6] }
+pub struct Plan { kinds: Vec<Kind>, places: [Place; 6], /** The kinds of pages that have the same as most. */ along: Vec<usize>, texts: [Option<String>; 6], /** Heads and feet that the document has not, and the file needs: what is said of them all is said there again, or nothing. */ pub made: [bool; 6] }
 
 impl Plan {
     /// `named`: styles.xml; `texts`: what stands in each.
     pub fn new(content: &str, named: &str, mut texts: [Option<String>; 6]) -> Option<Plan> {
-        const NONE: &str = "<text:p/>";
         if !clear(content, named) { return None; }
         let kinds = kinds(named);
         let begins = begins(content, named);
-        let places = places(&kinds, &turns(&kinds, begins.as_deref())?);
+        let turns = turns(&kinds, begins.as_deref())?;
+        let (places, along) = (places(&kinds, &turns), along(&kinds, &turns, content, named));
         let mut made = [false; 6];
         // LibreOffice shows none of the first page, or of even ones, where all have none.
         for nth in 0..2 { if texts[nth].is_none() && [2 + nth, 4 + nth].iter().any(|&other| !places[other].alone && texts[other].is_some()) { (texts[nth], made[nth]) = (Some(NONE.into()), true); } }
@@ -214,7 +243,7 @@ impl Plan {
             }
         }
         for text in texts[..2].iter_mut().flatten() { if text.is_empty() { *text = NONE.into(); } }
-        Some(Plan { kinds, places, texts, made })
+        Some(Plan { kinds, places, along, texts, made })
     }
 
     /// styles.xml with them.
@@ -225,7 +254,7 @@ impl Plan {
         for (nth, kind) in self.kinds.iter().enumerate() {
             let mut new = String::new();
             for own in ORDER {
-                let at = |own: usize| self.places.iter().position(|place| (place.kind, place.nth) == (nth, own));
+                let at = |own: usize| if self.along.contains(&nth) { (!(2..4).contains(&own)).then_some(own) } else { self.places.iter().position(|place| (place.kind, place.nth) == (nth, own)) };
                 let Some(at_own) = at(own) else { continue };
                 // One of the first page, or of even ones, may be there that is not seen, as all pages have none.
                 let shows = kind.seen(own).is_some() || at(own % 2).is_some_and(|all| self.texts[all].is_some());

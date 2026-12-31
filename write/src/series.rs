@@ -17,8 +17,11 @@ pub fn named(word: &str) -> Option<String> {
     (name.starts_with(char::is_alphabetic) && name.chars().count() <= LONGEST && name.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '.'))).then_some(name)
 }
 
-/// Whether numbers there are counted: those in notes, heads and feet say what the last one before them does.
-pub fn counted(within: &[Frame]) -> bool { !within.iter().any(|frame| matches!(frame, Frame::Note(_) | Frame::End(_))) }
+/// Whether numbers there are counted: those in notes, heads and feet say what the last one before them does. Those in a box are
+/// counted where its sign stands.
+pub fn numbered(within: &[Frame]) -> bool { !within.iter().any(|frame| matches!(frame, Frame::Note(_) | Frame::End(_))) }
+/// Whether headings there are counted, and stand in lists of contents.
+pub fn counted(within: &[Frame]) -> bool { !within.iter().any(|frame| matches!(frame, Frame::Note(_) | Frame::Box(_) | Frame::End(_))) }
 
 /// Whether a document has any.
 pub fn any(document: &Document) -> bool { document.things.iter().any(|thing| matches!(thing, Thing::Nth { .. })) }
@@ -30,33 +33,43 @@ fn rows(document: &Document) -> (Vec<Option<usize>>, usize) {
     (of, names.len())
 }
 
+/// The numbers of a document as they are at their places: by the paragraphs that have some, those of each in its order.
+fn numbers(document: &Document) -> BTreeMap<usize, Vec<u32>> {
+    let (of, count) = rows(document);
+    let boxes = if document.things.iter().any(|thing| matches!(thing, Thing::Box(_))) { crate::boxes::shown(document) } else { BTreeMap::new() };
+    let (mut counts, mut all) = (alloc::vec![0u32; count], BTreeMap::new());
+    for nth in 0..document.paragraphs.len() { if boxes.is_empty() || !crate::boxes::of(&document.paragraphs[nth]).is_some_and(|id| boxes.contains_key(&id)) { number(document, nth, &of, &boxes, &mut counts, &mut all); } }
+    all
+}
+fn number(document: &Document, nth: usize, of: &[Option<usize>], boxes: &BTreeMap<Id, crate::boxes::Called>, counts: &mut [u32], all: &mut BTreeMap<usize, Vec<u32>>) {
+    let paragraph = &document.paragraphs[nth];
+    let here = numbered(&paragraph.within);
+    let mut own = Vec::new();
+    for (range, look) in paragraph.rich.spans() {
+        // The words of a box come where it is called.
+        if let Some(one) = boxes.get(&look.object).filter(|one| (one.paragraph, one.at) == (nth, range.start)) { for nth in one.range.clone() { number(document, nth, of, boxes, counts, all); } }
+        let Some(series) = (look.object as usize).checked_sub(1).and_then(|at| of.get(at).copied().flatten()) else { continue };
+        // Two of them side by side are two numbers.
+        for _ in paragraph.rich.text[range].chars() {
+            let gone = document.gone(look.change);
+            if here && !gone { counts[series] += 1; }
+            own.push(counts[series] + u32::from(here && gone));
+        }
+    }
+    if !own.is_empty() { all.insert(nth, own); }
+}
+
 /// Each number of a series is made what it is at its place; gives the paragraphs from the first to the last that this changed.
 pub fn renumbered(document: &mut Document) -> Option<Range<usize>> {
     if !any(document) { return None; }
-    let (of, count) = rows(document);
-    let mut counts = alloc::vec![0u32; count];
     // The numbers there are, by their things, for others to be had once only.
     let mut known: BTreeMap<(String, u32, Option<String>), Id> = BTreeMap::new();
     let mut changed: Option<Range<usize>> = None;
-    for nth in 0..document.paragraphs.len() {
+    for (nth, numbers) in numbers(document) {
         let paragraph = &document.paragraphs[nth];
-        let series = |look: &Look| (look.object as usize).checked_sub(1).and_then(|at| of.get(at).copied().flatten());
-        if !paragraph.rich.runs.iter().any(|run| series(&run.look).is_some()) { continue; }
-        let here = counted(&paragraph.within);
-        // What each says, if one of them says another number now.
-        let (mut numbers, mut right) = (Vec::new(), true);
-        for (range, look) in paragraph.rich.spans() {
-            let Some(series) = series(&look) else { continue };
-            // Two of them side by side are two numbers.
-            for _ in paragraph.rich.text[range].chars() {
-                let gone = document.gone(look.change);
-                if here && !gone { counts[series] += 1; }
-                let is = counts[series] + u32::from(here && gone);
-                right &= matches!(document.get(look.object), Some(Thing::Nth { is: own, .. }) if *own == is);
-                numbers.push(is);
-            }
-        }
-        if right { continue; }
+        // What each says now.
+        let said = paragraph.rich.spans().filter_map(|(range, look)| match document.get(look.object) { Some(Thing::Nth { is, .. }) => Some(paragraph.rich.text[range].chars().map(move |_| *is)), _ => None }).flatten();
+        if said.eq(numbers.iter().copied()) { continue; }
         let was = core::mem::take(&mut document.paragraphs[nth].rich);
         let (mut rich, mut numbers) = (Rich::default(), numbers.into_iter());
         for (range, look) in was.spans() {
@@ -82,7 +95,7 @@ pub fn renumbered(document: &mut Document) -> Option<Range<usize>> {
 pub fn pictured(document: &Document, paragraph: &Paragraph) -> bool {
     let mut any = false;
     paragraph.kind == Kind::Body && paragraph.rich.spans().filter(|(_, look)| !document.gone(look.change)).all(|(range, look)| match document.get(look.object) {
-        Some(Thing::Image { align, .. }) => { any |= !align.edge(); !align.edge() }
+        Some(Thing::Image { site, .. }) => { any |= site.is_none(); site.is_none() }
         Some(Thing::Kept(kept)) => kept.stands == Stands::Mark,
         Some(Thing::Spot(_)) => true,
         Some(_) => false,
@@ -147,7 +160,7 @@ pub fn shown(is: u32) -> String { if is == 0 { String::from("?") } else { format
 /// For a file whose notes, heads and feet have no such numbers: their digits stand there.
 pub fn without(document: &mut Document) {
     for nth in 0..document.paragraphs.len() {
-        if counted(&document.paragraphs[nth].within) { continue; }
+        if numbered(&document.paragraphs[nth].within) { continue; }
         let mut rich = Rich::default();
         let was = core::mem::take(&mut document.paragraphs[nth].rich);
         for (range, look) in was.spans() { match document.get(look.object) { Some(Thing::Nth { is, .. }) => rich.push(&shown(*is), Look { object: 0, ..look }), _ => rich.push(&was.text[range], look) } }

@@ -66,7 +66,7 @@ pub fn run(boot: &'static BootInfo, cameras: &mut Cameras, asked: Option<Shape>)
     if kept.is_ok() { complete(); }
     let shapes = [Kind::Photo, Kind::Video].map(|kind| asked.unwrap_or_else(|| best(cameras, kind)));
     let shape = shapes[Kind::Photo as usize];
-    let mut buffer = cameras.open(shape)?;
+    let (shape, mut buffer) = cameras.open(shape)?;
     let size = shots::window((shape.width, shape.height), (boot.width, boot.height), bars);
     let Some(canvas) = Canvas::open(boot, size, &cameras.title()) else { return Err(String::from("no screen")) };
     cameras.opened(shape);
@@ -157,7 +157,11 @@ impl App<'_> {
     fn live(&mut self, buffer: &mut Buffer) -> Result<u32, String> {
         let mut frames = 0;
         loop {
-            let (frame, pixels) = buffer.read(self.shape.bytes())?;
+            let (frame, pixels) = match buffer.read(self.shape.bytes()) {
+                Ok(read) => read,
+                Err(_) if self.cameras.followed => { *buffer = self.alone()?; self.lay(); continue; }
+                Err(why) => return Err(why),
+            };
             frames += 1;
             if let Some((capture, taken)) = self.begins.take() { self.begin(capture, taken, frame); }
             self.filming(Film::sound);
@@ -181,6 +185,16 @@ impl App<'_> {
             self.lines();
             mind::windowed::flush();
         }
+    }
+
+    // The program whose stream was followed gave the camera back: a video ends whole, and the camera is this program's.
+    fn alone(&mut self) -> Result<Buffer, String> {
+        mind::println!("[CAMERA] THE STREAM FOLLOWED ENDED");
+        self.stop("the other program's stream ended");
+        let (shape, buffer) = self.cameras.again(self.shapes[self.kind as usize])?;
+        self.shape = shape;
+        self.cameras.opened(shape);
+        Ok(buffer)
     }
 
     // The picture in its place, the seconds left over it, its edge lit after a photo.
@@ -284,8 +298,9 @@ impl App<'_> {
                 (self.asked_ms, self.said) = (0, String::new());
                 mind::println!("[CAMERA] {}S NOW", self.kind.word().to_uppercase());
                 let shape = self.shapes[self.kind as usize];
-                if shape != self.shape { return self.reshape(shape); }
+                if shape != self.shape && !self.cameras.followed { return self.reshape(shape); }
             }
+            Act::Mode(_) if self.cameras.followed => self.said = String::from("another program holds the camera, and chose its size"),
             Act::Mode(forward) => match self.cameras.step(forward) {
                 Some(shape) => return self.reshape(shape),
                 None => { mind::println!("[CAMERA] ONE MODE ONLY: {} OFFERS {} OF {} MODES", self.cameras.name(), self.cameras.offered().iter().filter(|o| **o).count(), self.cameras.modes.len()); self.said = String::from("the camera has one size only"); }
@@ -294,7 +309,7 @@ impl App<'_> {
                 let (asked, before, kind) = (self.asked, self.shape, self.kind);
                 match self.cameras.next(before, |cameras| if asked { before } else { best(cameras, kind) }) {
                     Ok((shape, buffer)) => {
-                        self.shapes = if asked { [shape; 2] } else { [Kind::Photo, Kind::Video].map(|kind| best(self.cameras, kind)) };
+                        self.shapes = if asked { [before; 2] } else { [Kind::Photo, Kind::Video].map(|kind| best(self.cameras, kind)) };
                         self.shape = shape;
                         self.said.clear();
                         return Asked::Stream(buffer);
@@ -309,7 +324,7 @@ impl App<'_> {
     // The stream at another size and rate, which this kind is taken in from now on.
     fn reshape(&mut self, shape: Shape) -> Asked {
         match self.cameras.reshape(self.shape, shape) {
-            Ok(buffer) => { (self.shape, self.shapes[self.kind as usize]) = (shape, shape); self.said.clear(); Asked::Stream(buffer) }
+            Ok((got, buffer)) => { (self.shape, self.shapes[self.kind as usize]) = (got, shape); self.said.clear(); Asked::Stream(buffer) }
             Err(why) => { self.said = format!("{}x{} at {}/s did not open: {}", shape.width, shape.height, shape.rate, why); Asked::Nothing }
         }
     }

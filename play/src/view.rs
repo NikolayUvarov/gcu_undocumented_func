@@ -4,6 +4,7 @@
 //! under is typed (268-APP-0260); the file plays on meanwhile. The cover in the file's tags shows beside them (268-APP-0264).
 
 use crate::buttons::{place, Press};
+use crate::keep::Keep;
 use crate::layout::{Act, Buttons, Layout, LISTS, NAMING, PLAYING};
 use crate::level::Levels;
 use crate::queue::{Kept, Queue, Repeat};
@@ -14,6 +15,7 @@ use core::fmt::Write;
 use mind::abi::BootInfo;
 use mind::input::Pointer;
 use mind::keys::{Code, Key};
+use mind::own::Directory;
 use mind::picture::Picture;
 use mind::tui::widgets::{Edit, InputLine, ListState};
 use mind::tui::{Line, Rect, Style, Terminal, DARK};
@@ -30,6 +32,8 @@ enum Pane { Files, Name(InputLine), Lists(Vec<String>, ListState) }
 
 pub struct View {
     term: Option<Terminal>, pub files: Vec<String>, pub notes: Vec<String>, pub now: Now, pub queue: Queue, pub levels: Levels, pane: Pane, cover: Option<Picture>,
+    /// What is still to be written to its own directory, and that directory; none for a program run by its path.
+    pub keep: Keep, pub own: Option<Directory>,
     /// With no file to play: why, and what the window then offers (268-APP-0269).
     pub nothing: (String, Buttons),
     // A line under the tags until the next key or press: what became of a list.
@@ -45,7 +49,7 @@ impl View {
         let mut term = Terminal::open(info, "play");
         if let Some(term) = term.as_mut() { mind::input::pointer(true); term.show_pointer(true); }
         let mut view = Self {
-            term, files: Vec::new(), notes: Vec::new(), now: Now::default(), queue: Queue::new(0), levels: Levels::Off, pane: Pane::Files, cover: None, nothing: (String::new(), PLAYING), said: String::new(), replaces: String::new(),
+            term, keep: Keep::default(), own: Directory::open(), files: Vec::new(), notes: Vec::new(), now: Now::default(), queue: Queue::new(0), levels: Levels::Off, pane: Pane::Files, cover: None, nothing: (String::new(), PLAYING), said: String::new(), replaces: String::new(),
             layout: Layout::default(), scroll: None, button: Press::default(), moved: false,
         };
         view.take(kept, index);

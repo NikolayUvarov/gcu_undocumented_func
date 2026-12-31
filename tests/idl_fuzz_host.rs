@@ -438,13 +438,13 @@ types! {
     init: Error Service Boot Mode ModeState Planned Configuration StopReason AgentStep FaultKind Fault Unfinished;
     install: Bus Refusal Error Disk Layout;
     keyboard: Layout SwitchKey State;
-    keystore: Error Purpose Usage WifiNetwork KeyState;
+    keystore: Error Purpose Usage WifiNetwork KeyState OwnKeyKind OwnKey SignedData Agreement;
     loader: Error Note Program Needs HelperKind;
     log: Error Entry State;
     net: Error Info Counters;
     netpolicy: Error Grant Question Choice;
     nn: Error Model Budget Usage Status;
-    npu: Error Quant Layer Sizes Run Status;
+    npu: Error Quant Layer Sizes Status;
     parse: Error ContentCoding RetryKind HttpResponse Channel File Manifest ManifestRef Model ModelFile JsonKind JsonValue JsonPage JsonText HttpRefusal HttpMethod HttpRequest Signature PublicKey Role KeyFile Timestamp RecoveryOrder HttpHeadExtra HtmlKind HtmlNs HtmlNode HtmlPage HtmlAttr HtmlAttrPage HtmlPiece MimeAddress MimePartKind MimeEnvelope MimePart MimePartPage ImapKind ImapStatus ImapEvent ImapUidPage;
     i2c: Error Bus;
     picture: Error Limits Status;

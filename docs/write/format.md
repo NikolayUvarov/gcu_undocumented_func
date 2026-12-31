@@ -56,6 +56,8 @@ plain text, so a file of somebody else's is never read otherwise than its author
 | A reference | `[#]{.reference to="bridge" by=page}` (below) |
 | A picture's width | `![words](file){width=50%}`, of the text's width |
 | Where a picture stands | `![words](file){align=left}` or `right`: at that edge of the text, with the words beside it; without it among the words ([pages.md](pages.md), section 4) |
+| A place of its own for a picture | `![words](file){from-left=60mm lower=10mm wrap=behind}` (below) |
+| A picture stretched, cut, mirrored or turned | `![words](file){stretch=150% cut=0,50,0,0% mirrored turn=30deg}` (below) |
 | A table whose cells hold blocks, or are merged | lines beginning with `:::` (below) |
 | A comment | `[what is said]{.comment-start id="1" author="Ann" date="2026-12-26T10:00:00"}` before the words it is on, `[]{.comment-end id="1"}` after them |
 | Words that somebody put in or took out | `[words]{.insertion author="Ann" date="2026-12-26T10:00:00"}`, `[words]{.deletion …}`, one within the other for both |
@@ -118,8 +120,36 @@ and which row a table has are not recorded: a heading whose end is taken out tak
 - `margins=` is one number for all sides, or four of them: above, right, below, left, as in CSS. They are millimetres, to a tenth.
 - `ends=` is how far the head of the pages stands from the paper's upper edge and the foot from the lower one (258-APP-0362): two numbers, or one for
   both. In a new document it is 12.5 mm. Neither is more than half of the paper's height.
+- **A part on another paper** (000-APP-0384) begins with a paragraph that says `paper=` and `margins=`, and `ends=` where that is another, in the braces before it: `{paper=A4-landscape margins=20,20,20,25}`. The paragraph begins
+  a page, and the paper holds until the next such one. A table says it in its own braces. `write` writes the paper and the margins both; if one is not there, it is that of a new document. In a cell, a note or a box only the page's beginning is taken of it.
 - They stand after the version, `recording` before them. Only what is not as in a new document is written. A paper that leaves less than
   25.4 mm for the text either way, or has a side of more than 1200 mm, is a word that `write` does not know.
+
+**Text boxes** (000-APP-0383) are written as notes are. The mark stands in the paragraph that the box goes with, and its braces say where it stands and how it looks:
+
+```markdown
+Words of the paragraph[^box-1]{align=right width=60mm background=#fff2cc} go on beside it.
+
+[^box-1]: What the box says.
+
+    - and an item
+```
+
+| Word | What it says | Without it |
+|------|------|------|
+| `width=60mm` | its width, 5 to 560 mm | it is the mark of a note |
+| `align=left`, `center`, `right`, or `from-left=10mm` | where it stands across the sheet, as a picture at a place of its own does (below) | it is the mark of a note |
+| `lower=`, `from-top=`, `wrap=` | how far down it stands, and what the words do, as there | at the top of its paragraph, with the words at both its sides |
+| `lines=`, `line-above=` and the others, `background=` | its lines and its ground, as those of a cell (below) | a thin grey line around it, and no ground |
+| `height=20mm`, `height=exactly-20mm` | how high it is at the least, or whatever its words need | as high as its words |
+| `stands=middle`, `stands=bottom` | where its words stand in one that is higher | at the top |
+| `room=1,2,1,2mm` | the room between its lines and its words: above, right, below, left | 1.1 mm above and below, 1.9 mm beside |
+
+- **What a box holds:** paragraphs, lists, tables, pictures, captions, but no notes and no other box. It stands in the text, also in items, quotes and cells, not in notes or in heads and feet.
+- **A box is seen once,** at its first mark. One that no mark leads to is not on the pages.
+- **Its headings** are not counted and stand in no list of contents. The numbers of its captions go by where its mark is.
+- A least height of 2 mm or less says nothing, since a line is higher.
+- Another program shows a box as a note, with the braces behind its mark.
 
 **Heads and feet of pages** (258-APP-0362) are written as notes that no mark leads to:
 
@@ -163,9 +193,10 @@ write-heading-1: size=24pt color=#c00000 new-page=yes
 | `line` | a part of a line's own height (`150%`), `14pt` exactly, or `14pt+` for no less | `120%` |
 | `left`, `right`, `first` | how far the lines, and the first one more, are set in, in `mm`: to 300, and 100 for the first, which may stand out (`first=-5mm`) | 0 |
 | `new-page` | `yes`, `no`: each begins a page | `no` |
+| `room-between` | `yes`, `no`: whether there is room between two of the kind, one after another (000-APP-0385). For the body, the title, headings and captions | `yes` |
 
 - **What a kind does not say is as the body has it.** In a new document that is all of a quote; of the title and the headings the font,
-  the colour and the line, and the size of headings 5 and 6; the colour of code. So another font of the body is that of the headings too, until they say
+  the colour, the line and whether there is room between two of them, and the size of headings 5 and 6; the colour of code. So another font of the body is that of the headings too, until they say
   their own. A kind that has something of its own in a new document says `body` as the value to have the body's: `size=body`.
 - How a heading, the title or code stands and how far it is set in is its own, whatever the body's is.
 - What a paragraph or its words say themselves comes first: `{align=left}`, its room and indents, a word's colour, its letters and its size.
@@ -223,6 +254,9 @@ and `first`, with the values they have for a kind.
 - What a paragraph has anyway is not said of it: such words go at the next save. That is its kind's, but no room in a cell, in a note
   and between the words of a list whose items stand close.
 - What it does not say follows its kind. `above=0pt` is something said: no room there, whatever the kind has.
+- `room-between=no` (000-APP-0385) leaves out the paragraph's own room, above and below, beside another of the same kind in the same place (the text, a cell, a quote, a note, a box). The
+  other one's room stays, unless that says it too. `room-between=yes` is for a paragraph of a kind that has none. It is said of the text, the title, headings and captions, not in lists: whether
+  the items of a list stand close is the list's.
 - `size=` before a paragraph without words is how high its line is. `bold=no` and `italic=no` before words that are not so though their
   kind is, as in a heading: Markdown has no sign for that. Both are written by `write` where they are needed.
 - `new-page=no` before a paragraph of a kind each of which begins a page (`new-page=yes`): this one does not.
@@ -295,6 +329,38 @@ The bridge ([#]{.reference to="bridge" by=number}, page [#]{.reference to="bridg
 - A heading's words may have references in them. What such a one says of another's words is left out where the heading is referred to, so that nothing goes round in a circle.
 - What it says looks as the reference does. In what is copied as plain text it is words.
 
+**A picture at a place of its own** (000-APP-0381) says it in the braces behind it, how far across and then what else there is to say, in any order:
+
+```markdown
+![The bridge](bridge.png){from-left=60mm lower=10mm wrap=left width=30%} The words beside it.
+```
+
+| Word | What it says | Without it |
+|------|------|------|
+| `from-left=60mm` | so far from the left edge of the text, or before it with a minus. `align=left`, `center` or `right` in its place are the edges and the middle | it is among the words, and the words below are not for it |
+| `lower=10mm` | so far below the top of its paragraph, or above it | at its top |
+| `from-top=50mm` | so far below the upper edge of the sheet, in the place of `lower` | |
+| `wrap=` | what the words do: `both` stand at both its sides, `left` and `right` at that side of it, `apart` above and below it; it is `over` them, or `behind` them | `both` |
+
+- **Millimetres** with one digit behind the point, up to 1200 mm each way. A picture with one of these words is no wider than 250 % of the text, any other than 100 %.
+- `align=center` alone is such a place too: the words are at both its sides.
+- Braces that say how far down without how far across, or both `from-left` and `align`, are no braces of ours, and stay the text they are.
+- So do these words before a paragraph or behind other words.
+- Other programs show the picture among the words.
+
+**A picture that is not shown as its file has it** (000-APP-0386) says so in the same braces. What is said is done in this order:
+
+| Word | What it says |
+|------|------|
+| `cut=10,5,0,2.5%` | so much of it is away above, at the right, below and at the left, in hundredths of the whole picture; less than 0 is empty room there. 1 % of each side is left at least |
+| `stretch=150%` | how high the rest is, in hundredths of what its width gives; 1 to 6000 |
+| `mirrored` | its left is at the right |
+| `turn=30deg` | turned around its middle, as the hand of a clock goes; 0 to 359.9 |
+
+- **`width` and the place** are those of what is left of it: the width before it is turned, the place that of the room it takes once it is turned.
+- One digit behind the point. A number out of these limits makes the braces no braces of ours.
+- Other programs show the picture whole and upright.
+
 **Tab stops of a paragraph** (258-APP-0361) say where the words behind its tabs stand. They are in the braces before it too:
 
 ```markdown
@@ -325,7 +391,7 @@ Item&#9;in the middle&#9;12.50&#9;7
 - If there is another number of columns than of widths, those that are too many are left out; if there are too few, none counts.
 - `align=center` or `right` is where the table stands. At the left, `indent=5mm` says how far in it begins, and `indent=-2mm` that it begins that far
   out of the text; to 200 mm.
-- `page-break` in the same braces begins a page with the table.
+- `page-break` in the same braces begins a page with the table, and `paper=` and `margins=` a part on another paper (above).
 
 **How the cells of a table look** (000-APP-0378): their lines, the ground behind them, where their words stand, how high their rows are and the room around the words. What nothing is said
 of has grey lines of half a point, shade behind the head's cells, its words above, and room of 1.1 mm above and below them and 1.9 mm beside them.
@@ -394,6 +460,21 @@ written our way: `#` for headings, `-` for lists (or `*`, where a list stands be
 - A list, a quote or a table is one block: a change in one item writes the whole list anew.
 - The definitions of links (`[name]: address`) stay, wherever they stand. A changed paragraph's own links are written with their
   addresses.
+
+**Saved in another directory, a document leads where it led** (000-APP-0387, `write/src/elsewhere.rs`). `[plan](b.md)` in `docs/a.md` is
+`[plan](../b.md)` once that is saved as `docs/out/a.md`, and an `.odt`, `.docx`, web page or PDF made there has that address too:
+
+- **Which:** addresses without a scheme that do not begin with `/`, `#`, `?`, `\\` or `www.`: of links, of definitions, and of pictures that
+  stay beside the document. What is behind a `#` or a `?` stays. An address that climbs above the volume stays as well.
+- **From where:** from the directory the document's file is in. A new document has none: what is typed there is meant for the directory
+  it is first saved in, but for a picture that is there already from the root. What was copied leads from the directory of the document it is taken from.
+- A block with such a link is written anew, any other stays. In an `.odt` or `.docx` file the address alone is changed, wherever it is:
+  `xlink:href` in the first, relations to files outside in the second (links, linked pictures, frames, parts of a master document).
+- **A copy** (a web page, a PDF, or a file that lacks something) has the addresses of its place, and the document keeps its own.
+- **Not led:** addresses in tags of HTML within Markdown, in fields that `write` keeps as they are, and of what a chart or a template
+  of a `.docx` file is linked to.
+- **A program that is lent one directory** (MC-3.4) does not open what is beyond it: a text opened as `write docs/out/a.md` shows no
+  picture of `docs/`, although its address is right.
 
 **What was written is read again before it is kept**, and compared with the document. Signs of emphasis may hide one another
 (`**a**b` is strong, `**"a"**b` is not), so there are several ways to write a look, tried in turn; the last ones write the letter
