@@ -104,7 +104,8 @@ is noted here for 000-DRV-0058, whose case it is.
 
 **The MacBook Pro's stick** (2026-12-30, release 202612130732, its boot log read through the Effector server):
 - `[USB] STORAGE: FLUSH: SYNCHRONIZE CACHE(10) SENT (ITS CACHE NOT ASKED), THE DEVICE SAID DONE` at 2.095 s;
-- `[RAMDISK] FLUSH: NOTHING TO REACH …`, and the store started with `DURABILITY=FLUSHED`.
+- `[RAMDISK] FLUSH: NOTHING TO REACH …`, and the store started with `DURABILITY=FLUSHED`;
+- no `FLUSH: ` line from `ahci`: nothing is written to the internal SSD.
 
 So this stick takes the command. The DEXP's is left.
 
