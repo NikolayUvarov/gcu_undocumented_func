@@ -15,6 +15,7 @@ mapfile -t CRATES < <(sed -n '/^USER_CRATES=(/,/^)/{s/^ *"\([^"]*\)"$/\1/p}' "$R
 rm -rf "$OUT"; mkdir -p "$OUT/EFI/BOOT" "$OUT/LICENSES" "$OUT/voice" "$OUT/diag"
 # The bootloader and every crate build in parallel, a log each (000-KRN-0020).
 source "$ROOT/scripts/build_jobs.sh"
+yield_to_others
 JOBS=$(build_jobs)
 LOGS="$ROOT/code_handoff/build-aarch64"
 ensure_toolchain "$ROOT" || exit 1
