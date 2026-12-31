@@ -1,0 +1,42 @@
+# POCO C40 speaker investigation
+
+2026-12-31 · frost, JR510, BOE bench · [100005-MOB-0103](../../issues/100005-MOB-0103-poco-audio.md)
+
+## Silent on B156
+
+The [B156 log](poco-c40-b156.md) collected during the trial (SHA-256
+`b996485aca108a6de59813f57d60e72499a68953409ead27b21f60bd20481515`)
+shows `[INIT] audio_gw NOT STARTED: NO DEVICE` at 0.661 s and TTS
+`AUDIO=false` at 0.719 s. At b83e90220d the aarch64 audio_gw arm of
+init/src/main.rs requires the H5 codec. Changing the volume does not
+start a missing gateway. Web playback was tested separately in Chromium.
+
+## OEM description
+
+The [boot arguments and image hashes](poco-c40-usb-id.md#replaying-the-bootloader-selection-2026-12-26)
+identify DTBO indices 6,14,17 for this bench. Use the
+[offline check](../../tools/jr510_uboot/README.md#poco-c40-speaker-description)
+with local Xiaomi V13.0.17.0.RGFRUXM images. The base tree alone is insufficient.
+Board overlay 6 describes I²C4 (0x34503000), address 0x58, with a link
+to a SIA8152. Overlay 16 describes an AW87xxx at the same address.
+Never identify the chip by an ACK. The loader reads the selected description
+from the OEM tree before Linux or MIND and makes no bus transaction.
+Physical identification and powered operation are pending.
+
+The stock vendor volume's etc/mixer_paths.xml (SHA-256
+`89af1a6792ff28a5e39f9a6e534fe8e746661ede1bf6cc01205fa1a7751a0de9`)
+describes mono playback through RX_CDC_DMA_RX_1, RX4 / AIF2_PB, RX INT2_1
+and AUX_RDAC. It contains controls for both amplifier families. The base
+tree describes Bolero, WCD937x, APR audio services, a GLINK endpoint to
+the ADSP, and a jlq,adsp-loader node. The audio system address is
+0x340ea000. The loader node lists IRAM, DRAM, top RAM and DDR windows,
+three clocks, two supplies and the names adsp.bin and adsp.lma.
+These declarations do not establish the initialization sequence.
+
+The ROM's dsp.bin is a FAT image. Its image directory holds adsp.bin,
+adsp.lma and adsp.sig. See speaker_check.py for the exact sizes, hashes
+and window limits. The comparison checks this ROM only and does not
+authenticate a vendor signature or authorize loading. The reserved
+adsp_mem_1 through adsp_mem_3 areas in jr510.c must remain reserved.
+Keep the mailbox, firmware ownership, reset, power, DMA and rollback
+contracts explicit before any hardware attempt. No firmware is distributed.

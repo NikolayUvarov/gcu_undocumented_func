@@ -39,6 +39,7 @@
 #include <linux/libfdt.h>
 #include <linux/sizes.h>
 #include <power/pmic.h>
+#include "speaker.h"
 
 DECLARE_GLOBAL_DATA_PTR;
 
@@ -530,6 +531,7 @@ static void mind_info(void)
 		const char *args = node >= 0 ? fdt_getprop(fdt, node, "bootargs", NULL) : NULL;
 
 		printf("tree %08lx %s, %u bytes\n", mind_prev_fdt, compat ? compat : "?", fdt_totalsize(fdt));
+		printf("MIND: OEM speaker description I2C4@58: %s (no bus access)\n", speaker_description(fdt));
 		if (args)
 			printf("bootargs %.240s\n", args);
 	} else {
