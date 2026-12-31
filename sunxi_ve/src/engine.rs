@@ -162,13 +162,17 @@ const ENDS: u32 = 0xF;
 /// The identity words, +0x0E0 and +0x0E4, of the A733's engine.
 pub const IDENTITY: [(usize, u32); 2] = [(0x0E0, 0x00D3_3310), (0x0E4, 0x00E2_1320)];
 
-/// Every engine reset and none selected: also what frees one that never finished.
+/// Whether a picture is in work. With no engine selected the registers from +0x100 read a pattern, not the status.
+pub fn working(regs: &mut impl Registers) -> bool { regs.read(SELECT) & 0xF == 0 && regs.read(STATUS) & (DONE | FAILED | WANTS_DATA) == 0 }
+
+/// None selected and every engine reset, in the vendor's order. Never with a picture in work: the whole A733 hung when one
+/// was stopped so (hwdocs/a733-ve.md). It frees an engine that is stuck, long after its picture's time.
 pub fn reset(regs: &mut impl Registers) {
-    regs.write(CONTROL, 0);
+    if regs.read(SELECT) & 0xF == 0 { regs.write(CONTROL, 0); regs.write(STATUS, ENDS); }
+    regs.write(SELECT, JPEG | NONE);
     let now = regs.read(RESET);
     regs.write(RESET, now | RESET_PULSE);
     regs.write(RESET, now & !RESET_PULSE);
-    regs.write(SELECT, JPEG | NONE);
 }
 
 /// Where a picture lies: device addresses below 4 GiB. `input`: the buffer of `room` bytes that holds the whole JPEG from

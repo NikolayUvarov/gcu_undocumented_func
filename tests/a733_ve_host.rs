@@ -210,27 +210,47 @@ fn a_failed_step_leaves_the_engine_off_and_the_r_ppu_gate_as_found() {
     assert_eq!((m.raw(Block::RCcu, 0x1ac), *m.log.last().unwrap()), (0, Write { value: 0, ..PPU_GATE }));
 }
 
-struct Page { regs: HashMap<usize, u32>, busy: bool, refuse: Option<usize>, writes: usize, waits: usize, stuck: bool }
+// `ends`: after how many waits the picture in work ends; none: it is stuck.
+struct Page { regs: HashMap<usize, u32>, ends: Option<usize>, refuse: Option<usize>, writes: usize, waits: usize, resets: usize, deaf: bool }
+impl Page {
+    fn selected(&self) -> bool { self.regs[&0] & 0xf == 0 }
+    fn working(&self) -> bool { self.selected() && self.regs[&0x11c] & 7 == 0 }
+}
 impl dwc3_platform::Registers for Page {
-    fn read(&mut self, offset: usize) -> Option<u32> { Some(self.regs.get(&offset).copied().unwrap_or(0)) }
+    // Unselected, the engine's own registers read a pattern, as the A733's do; in reset they are not to be read at all.
+    fn read(&mut self, offset: usize) -> Option<u32> {
+        if offset >= 0x100 { assert_eq!(self.regs[&4] >> 16 & 1, 0, "read in reset"); if !self.selected() { return Some(0x5555_aaaa); } }
+        Some(self.regs.get(&offset).copied().unwrap_or(0))
+    }
     fn write(&mut self, offset: usize, value: u32) -> bool {
         if self.refuse == Some(self.writes) { return false; }
         self.writes += 1;
+        if offset >= 0x100 && !self.selected() { return true; }
+        if offset == 4 && value >> 16 & 1 == 1 { assert!(self.ends.is_none(), "a reset with a picture in work hangs the machine"); self.resets += 1; }
         let next = if offset == 0x11c { self.regs[&0x11c] & !value } else { value };
-        if offset == 4 && value >> 16 & 1 == 1 && !self.stuck { self.busy = false; }
-        if !(self.stuck && offset == 0) { self.regs.insert(offset, next); }
+        if !(self.deaf && offset == 0) { self.regs.insert(offset, next); }
         true
     }
-    fn wait(&mut self) { self.waits += 1; }
+    fn wait(&mut self) {
+        self.waits += 1;
+        if self.ends == Some(self.waits) && self.working() { *self.regs.get_mut(&0x11c).unwrap() |= 1; }
+        if self.ends.is_some_and(|at| at <= self.waits) { self.ends = None; }
+    }
 }
-fn page() -> Page { Page { regs: [(0xe0, 0x00d3_3310), (0xe4, 0x00e2_1320), (0, 0xc013_0400), (4, 0x300), (0x114, 0x1fc), (0x11c, 0xc005)].into_iter().collect(), busy: true, refuse: None, writes: 0, waits: 0, stuck: false } }
+fn page(ends: Option<usize>) -> Page { Page { regs: [(0xe0, 0x00d3_3310), (0xe4, 0x00e2_1320), (0, 0xc013_0400), (4, 0x300), (0x114, 0x1fc), (0x11c, 0xc000)].into_iter().collect(), ends, refuse: None, writes: 0, waits: 0, resets: 0, deaf: false } }
 
 #[test]
-fn a_picture_in_work_is_stopped_through_the_page_alone() {
-    let mut p = page();
-    assert!(ve::halt(&mut p) && !p.busy);
-    assert_eq!([0, 4, 0x114, 0x11c].map(|o| p.regs[&o]), [0xc013_0407, 0x300, 0, 0xc000]);
-    for at in 0..p.writes { let mut p = page(); p.refuse = Some(at); assert!(!ve::halt(&mut p), "write {at}"); }
-    let mut p = page(); p.stuck = true; assert!(!ve::halt(&mut p));
-    let mut p = page(); p.regs.insert(0xe4, 0); assert!(!ve::halt(&mut p)); assert_eq!(p.writes, 0, "nothing is written to another engine");
+fn the_engine_is_stopped_through_the_page_alone_and_never_reset_under_a_picture() {
+    // In work for a while, stuck, ended already, and with no engine selected, as the service leaves it between pictures.
+    for (ends, status, select, waits) in [(Some(18), 0, 0, 20), (Some(99), 0, 0, 101), (None, 0, 0, 102), (None, 5, 0, 2), (None, 0, 7, 2)] {
+        let set = |p: &mut Page| { *p.regs.get_mut(&0x11c).unwrap() |= status; *p.regs.get_mut(&0).unwrap() |= select; };
+        let mut p = page(ends); set(&mut p);
+        assert!(ve::halt(&mut p), "{ends:?} {status} {select}");
+        assert_eq!((p.regs[&0], p.regs[&4], p.resets, p.waits), (0xc013_0407, 0x300, 1, waits));
+        if select == 0 { assert_eq!((p.regs[&0x114], p.regs[&0x11c]), (0, 0xc000)); }
+        for at in 0..p.writes { let mut p = page(ends); set(&mut p); p.refuse = Some(at); assert!(!ve::halt(&mut p), "write {at}"); }
+        let mut p = page(ends); set(&mut p); p.deaf = true;
+        assert_eq!(ve::halt(&mut p), select == 7, "a page that does not take its select");
+    }
+    let mut p = page(None); p.regs.insert(0xe4, 0); assert!(!ve::halt(&mut p)); assert_eq!(p.writes, 0, "nothing is written to another engine");
 }

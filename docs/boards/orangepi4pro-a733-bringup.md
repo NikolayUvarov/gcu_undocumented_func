@@ -1169,6 +1169,7 @@ Twelve Live boots, each a one-shot from Ubuntu, on trial (`--trial`, slot A, one
 | AF | `0768fdfd9` | AE without its measuring, `npu.wit` 2.0 (178-DRV-0172) and `init`'s client for `nnd` (178-KRN-0470); the test program `npu_stub` as `nnd.elf` | 16:33 | `768438597f8dea94174914a071e2c0fd300036bfa2236a533d3bf277b673a063` |
 | AG | `4037abef6` | AF, two faults of the test program mended | 16:41 | `f3b7a64bb7d41de013188d5dab0da5541efe83044a666cf7024ad6ad57b9da82` |
 | AH | `6337a09f6` | AG, the NPU's output read by wide loads (178-DRV-0173) | 16:50 | `b6605f3f74e67987361f2161907781202b4fbe3aa88db3562106876f2683732a` |
+| AP | `bffca84e8` | 835afdd57 (AO's tree); 205-DRV-0186's `sunxi_ve` and `video_gw`, 205-DRV-0169's `usb_host`; bench only: `init` starts `sunxi_ve` in the NPU's place, `video_gw` compares with the software | 2026-12-31 07:02 | `c789ceba104a61573042f187e5ba18ae8e2b4d4c1b74fe1a5ef029b488c3e745` |
 
 **What was seen:**
 - **The trial and its return.** Each trial was confirmed by the server's acceptance of the agent: 3 s after READY on M and S, 17 s on T, whose clock had first to come from NTP before TLS could start. And each script's own `reboot` brought Ubuntu back. After each boot p3, its tail, the partition table and the EFI files were as recorded.

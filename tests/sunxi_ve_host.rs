@@ -95,7 +95,7 @@ fn draw(k: &Kind) -> Vec<u8> {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Fate { AsCoded, NoEnd, Fails }
-struct Model { regs: HashMap<usize, u32>, quant: [[u8; 64]; 2], words: Vec<u32>, pool: *mut u8, now: u64, ends: Option<(u64, u32)>, status: u32, resets: u32, starts: u32, fate: Fate, lines: u32, fired: bool, mute: bool, slow: u64, clean: Vec<(usize, usize)>, dropped: Vec<(usize, usize)>, selected: bool, working: bool }
+struct Model { regs: HashMap<usize, u32>, quant: [[u8; 64]; 2], words: Vec<u32>, pool: *mut u8, now: u64, ends: Option<(u64, u32)>, status: u32, resets: u32, starts: u32, fate: Fate, lines: u32, fired: bool, mute: bool, slow: u64, clean: Vec<(usize, usize)>, dropped: Vec<(usize, usize)>, selected: bool, working: bool, began: u64, reset: bool }
 impl Model {
     fn get(&self, o: usize) -> u32 { self.regs.get(&o).copied().unwrap_or(0) }
     fn status(&mut self) -> u32 { if let Some((at, how)) = self.ends { if self.now >= at { self.status |= how; self.ends = None; self.working = false; } } self.status }
@@ -114,7 +114,7 @@ impl Model {
         map
     }
     fn begin(&mut self) {
-        (self.starts, self.working) = (self.starts + 1, true);
+        (self.starts, self.working, self.began) = (self.starts + 1, true, self.now);
         assert!(self.selected && self.words.len() == 512, "started without its tables: {}", self.words.len());
         assert_eq!(self.get(0x114), 0x1FC, "the second output and every interrupt");
         let base = (self.get(0x128) & 0x0FFF_FFF0 | self.get(0x128) << 28) as usize;
@@ -187,11 +187,16 @@ impl Model {
     }
 }
 impl Registers for Model {
-    fn read(&mut self, o: usize) -> u32 { match o { 0x11C => self.status(), 0x0E0 => 0x00D3_3310, 0x0E4 => 0x00E2_1320, _ => self.get(o) } }
+    fn read(&mut self, o: usize) -> u32 { if o >= 0x100 { assert!(!self.reset, "read in reset"); if !self.selected { return 0x5555_AAAA; } } match o { 0x11C => self.status(), 0x0E0 => 0x00D3_3310, 0x0E4 => 0x00E2_1320, _ => self.get(o) } }
     fn write(&mut self, o: usize, v: u32) {
         match o {
             0x000 => { assert_eq!(v & !7, 0xC013_0400); self.selected = v & 7 == 0; }
-            0x004 => { if v >> 16 & 1 != 0 { self.ends = None; self.working = false; self.status = 0; self.words.clear(); self.resets += 1; } }
+            // A picture that would end, or that began not long ago, may be on the bus: the A733 hung when one was reset.
+            0x004 => {
+                self.reset = v >> 16 & 1 != 0;
+                if self.reset { let _ = self.status(); assert!(!self.working || self.ends.is_none() && self.now - self.began >= serve::STUCK_NS, "a reset with a picture in work hangs the machine"); self.working = false; self.status = 0; self.words.clear(); self.resets += 1; }
+            }
+            0x100.. if !self.selected => return,
             0x11C => { let _ = self.status(); self.status &= !v; return; }
             0x180 => { self.quant[1 - (v >> 14 & 1) as usize][(v >> 8 & 63) as usize] = v as u8; return; }
             0x1E0 => { assert_eq!(v, 0); self.words.clear(); }
@@ -219,7 +224,7 @@ struct Bench { memory: Vec<u128>, pool: Pool, e: Model, s: Service }
 fn bench() -> Bench {
     let mut memory = vec![u128::from_le_bytes([MARK; 16]); POOL_BYTES / 16 + 2];
     let at = memory.as_mut_ptr().cast::<u8>(); let at = unsafe { at.add(at.align_offset(32)) };
-    let mut e = Model { regs: HashMap::new(), quant: [[0; 64]; 2], words: Vec::new(), pool: at, now: 0, ends: None, status: 0, resets: 0, starts: 0, fate: Fate::AsCoded, lines: 0, fired: false, mute: false, slow: 0, clean: Vec::new(), dropped: Vec::new(), selected: false, working: false };
+    let mut e = Model { regs: HashMap::new(), quant: [[0; 64]; 2], words: Vec::new(), pool: at, now: 0, ends: None, status: 0, resets: 0, starts: 0, fate: Fate::AsCoded, lines: 0, fired: false, mute: false, slow: 0, clean: Vec::new(), dropped: Vec::new(), selected: false, working: false, began: 0, reset: false };
     let s = Service::new(&mut e, Some(7));
     assert!(s.ready());
     Bench { memory, pool: Pool { at, device: DEVICE }, e, s }
@@ -288,19 +293,44 @@ fn a_picture_that_never_ends_is_damaged_and_the_next_one_is_right() {
         b.e.fate = fate;
         let (began, estimate) = (b.e.now, b.start(&data[..bytes]).unwrap() as u64);
         assert_eq!(b.take(640, 480), Err(Error::Damaged));
-        assert!(!b.e.working, "it may still write the pool");
         assert!(b.e.now - began <= estimate * 3_000 + 6_000_000, "{} us", (b.e.now - began) / 1000);
         assert_eq!(b.take(640, 480), Err(Error::NotFound));
         b.e.fate = Fate::AsCoded;
+        // Not reset, and the pool not written, while it may be at work: nothing else is taken meanwhile.
+        let held = unsafe { core::slice::from_raw_parts(b.pool.at, bytes) }.to_vec();
+        while b.e.now - began < serve::STUCK_NS { assert_eq!((b.start(&data[..100]), b.s.why), (Err(Error::Unavailable), "the picture before has not ended yet")); b.e.now += 3_000_000; }
+        assert!(b.e.working && unsafe { core::slice::from_raw_parts(b.pool.at, bytes) } == held);
         b.start(&data).unwrap();
         assert!(apart(&b.take(640, 480).unwrap(), &want) <= 3);
     }
-    assert_eq!((b.s.counts.damaged, b.s.counts.resets, b.s.why), (2, 2, "no end in its time"));
+    assert_eq!((b.s.counts.damaged, b.s.counts.resets), (2, 2));
     // One it calls bad ends at once.
     b.e.fate = Fate::Fails;
     b.start(&data).unwrap();
     assert_eq!(b.take(640, 480), Err(Error::Damaged));
     assert_eq!((b.s.counts.damaged, b.s.counts.resets), (3, 2));
+}
+
+// One that ends after its limit is damaged to its client, and the engine is not reset under it.
+#[test]
+fn a_picture_past_its_limit_is_let_end() {
+    let mut b = bench();
+    let data = draw(&kind(320, 240, Sampling::Two));
+    b.e.slow = 60_000_000;
+    b.start(&data).unwrap();
+    assert_eq!((b.take(320, 240), b.s.why), (Err(Error::Damaged), "no end in its time"));
+    assert_eq!(b.start(&data), Err(Error::Unavailable));
+    b.e.now += 60_000_000; b.e.slow = 0;
+    b.start(&data).unwrap();
+    assert!(apart(&b.take(320, 240).unwrap(), &soft(&data).2) <= 3);
+    assert_eq!((b.s.counts.decoded, b.s.counts.damaged, b.s.counts.resets), (1, 1, 0));
+    // The service started again with a picture of the one before in work.
+    b.e.slow = 20_000_000;
+    b.start(&data).unwrap();
+    let mut again = Service::new(&mut b.e, Some(7));
+    assert_eq!(again.start(7, &mut b.e, b.pool, &data), Err(Error::Unavailable));
+    b.e.now += 25_000_000; b.e.slow = 0;
+    assert!(again.start(7, &mut b.e, b.pool, &data).is_ok());
 }
 
 // The end is seen without the line too, and a line left from a picture before does not hide the next one's end.
@@ -386,8 +416,10 @@ fn bytes_changed_at_random_never_reach_past_the_pool() {
         let scan = data.windows(2).position(|w| w == [0xFF, 0xDA]).unwrap() + 14;
         for _ in 0..1 + r.below(4) { let at = if r.below(4) == 0 { r.below(data.len()) } else { r.below(scan) }; data[at] = match r.below(3) { 0 => r.next() as u8, 1 => data[at] ^ 1 << r.below(8), _ => 0xFF }; }
         if r.below(8) == 0 { data.truncate(r.below(data.len())); }
-        if b.start(&data).is_ok() { accepted += 1; decoded += b.take(80, 48).is_ok() as u32; }
-        if n % 500 == 0 { b.start(&whole[k]).unwrap(); assert!(apart(&b.take(80, 48).unwrap(), &want[k]) <= 3); }
+        let mut started = b.start(&data);
+        if started == Err(Error::Unavailable) { b.e.now += serve::STUCK_NS; started = b.start(&data); }
+        if started.is_ok() { accepted += 1; decoded += b.take(80, 48).is_ok() as u32; }
+        if n % 500 == 0 { b.e.now += serve::STUCK_NS; b.start(&whole[k]).unwrap(); assert!(apart(&b.take(80, 48).unwrap(), &want[k]) <= 3); }
     }
     println!("{accepted} accepted, {decoded} decoded, of 20000");
     assert!(accepted > 1000 && decoded > 500 && accepted < 20_000);
