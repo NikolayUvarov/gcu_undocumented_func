@@ -18120,13 +18120,18 @@ def flat_jpeg(greys, across):
             + segment(0xDA, b"\x01\x01\0\0\x3f\0") + bytes(out) + b"\xff\xd9")
 
 
-def tones_avi(seconds, fps=10, rate=22050):
+def tones_avi(seconds, fps=10, rate=22050, parts=1):
     """A video of 64 by 48 whose upper eight blocks are the frame's number, a white one a 1, with a sound of 500 + 50 k Hz
-    in its second k; every fourth frame has no bytes, as those `camera` repeats, and shows the one before it."""
+    in its second k; every fourth frame has no bytes, as those `camera` repeats, and shows the one before it. With `parts`
+    it goes on in further RIFFs, each stream's index at the end of each, as OpenDML has files of over a gigabyte."""
     def chunk(name, body):
         return name + struct.pack("<I", len(body)) + body + b"\0" * (len(body) & 1)
     movi, index, phase, count = bytearray(b"movi"), bytearray(), 0.0, seconds * fps
+    lists, each = [], -(-count // parts)
     for n in range(count):
+        if n and n % each == 0:
+            lists.append((movi, index))
+            movi, index = bytearray(b"movi"), bytearray()
         frame = b"" if n % 4 == 3 else flat_jpeg([255 if n >> 7 - cell & 1 else 0 for cell in range(8)] + [64 + n % 128] * 40, 8)
         sound = bytearray()
         for i in range(rate // fps):
@@ -18137,9 +18142,35 @@ def tones_avi(seconds, fps=10, rate=22050):
             movi += chunk(name, body)
     video = chunk(b"strh", b"vidsMJPG" + struct.pack("<IIIIIIIIIHHHH", 0, 0, 0, 1, fps, 0, count, 4096, 0xFFFFFFFF, 0, 0, 64, 48)) + chunk(b"strf", struct.pack("<IiiHH4sIiiII", 40, 64, 48, 1, 24, b"MJPG", 64 * 48 * 3, 0, 0, 0, 0))
     sound = chunk(b"strh", b"auds" + struct.pack("<IIIIIIIIIIHHHH", 0, 0, 0, 0, 2, rate * 2, 0, count * (rate // fps), 4410, 0xFFFFFFFF, 2, 0, 0, 0)) + chunk(b"strf", struct.pack("<HHIIHH", 1, 1, rate, rate * 2, 2, 16))
-    head = b"hdrl" + chunk(b"avih", struct.pack("<14I", 1_000_000 // fps, 0, 0, 0x10, count, 0, 2, 4096, 64, 48, 0, 0, 0, 0)) + chunk(b"LIST", b"strl" + video) + chunk(b"LIST", b"strl" + sound)
-    body = b"AVI " + chunk(b"LIST", head) + chunk(b"LIST", bytes(movi)) + chunk(b"idx1", bytes(index))
-    return b"RIFF" + struct.pack("<I", len(body)) + body
+    lists.append((movi, index))
+
+    def head(places):
+        # Each stream's list has where its indexes are, if there are any.
+        streams = b""
+        for of, (name, body) in enumerate(((b"00dc", video), (b"01wb", sound))):
+            if parts > 1:
+                body += chunk(b"indx", struct.pack("<HBBI4s12x", 4, 0, 0, parts, name) + b"".join(struct.pack("<QII", *place, each) for place in places[of]))
+            streams += chunk(b"LIST", b"strl" + body)
+        return chunk(b"LIST", b"hdrl" + chunk(b"avih", struct.pack("<14I", 1_000_000 // fps, 0, 0, 0x10, count, 0, 2, 4096, 64, 48, 0, 0, 0, 0)) + streams)
+    places = [[(0, 0)] * parts, [(0, 0)] * parts]
+    out = bytearray(b"RIFF\0\0\0\0AVI " + head(places))
+    for part, (movi, index) in enumerate(lists):
+        riff = 0
+        if part:
+            riff = len(out)
+            out += b"RIFF\0\0\0\0AVIX"
+        base = len(out) + 8
+        if parts > 1:
+            for of, name in enumerate((b"00dc", b"01wb")):
+                own = [struct.unpack("<II", index[at + 8:at + 16]) for at in range(0, len(index), 16) if index[at:at + 4] == name]
+                one = chunk(b"ix0%d" % of, struct.pack("<HBBI4sQ4x", 2, 0, 1, len(own), name, base) + b"".join(struct.pack("<II", at + 8, size) for at, size in own))
+                places[of][part] = (base + len(movi), len(one))
+                movi += one
+        out += chunk(b"LIST", bytes(movi)) + (b"" if part else chunk(b"idx1", bytes(index)))
+        out[riff + 4:riff + 8] = struct.pack("<I", len(out) - riff - 8)
+    start = head(places)
+    out[12:12 + len(start)] = start
+    return bytes(out)
 
 
 def gallery_marks_check(args):
@@ -18576,7 +18607,7 @@ def gallery_film_check(args):
 
 
 def gallery_speed_check(args):
-    """267-APP-0402: a video in gallery at once and a half, twice and half its speed, asked for while it stands and while it
+    """267-APP-0402: a video in gallery, in three parts as OpenDML has large ones (267-APP-0404), at once and a half, twice and half its speed, asked for while it stands and while it
     plays: the frame it is paused at is as far on as the sound says, which has its own pitch at each speed; the line under
     it says the speed, and no more than twice is given."""
     if not raw_tools():
@@ -18585,7 +18616,7 @@ def gallery_speed_check(args):
     import wave
     capture = Path(tempfile.gettempdir()) / "mind-core-gallery-speed.wav"
     with tempfile.TemporaryDirectory(prefix="smoke-speed-", dir=ROOT / IMAGE) as temp:
-        image, start, sectors = raw_fat_image(Path(temp), extra={"data/keep.txt": b"kept", "data/videos/tones.avi": tones_avi(20)})
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/keep.txt": b"kept", "data/videos/tones.avi": tones_avi(20, parts=3)})
         vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True, audio=str(capture), audio_card="HDA")
         try:
             screen, parts = Painted(vm), []
@@ -18604,6 +18635,8 @@ def gallery_speed_check(args):
             vm.logged("[GALLERY] THUMBNAILS: 1 MADE, ", 0)
             time.sleep(.3)
             text = screen.asked(b"\r", "[GALLERY] PLAYS FROM FRAME 0")
+            require(text, "[GALLERY] VIDEO data/videos/tones.avi: 64x48, 200 FRAMES AT 10/S, 0:20.000, SOUND 22050 HZ, 1 CHANNELS, 16 BITS")
+            assert "CUT" not in text, text
             down = int(re.search(r"SHOWN data/videos/tones\.avi: 1 OF 1, \d+x(\d+) AT ", text)[1])
             time.sleep(1.5)
             parts.append((0, at(b" ", "PAUSED AT"), 100))
@@ -18654,7 +18687,7 @@ def gallery_speed_check(args):
             checked += 1
         assert end - begin > 5, parts
     assert checked >= 6, (checked, parts)
-    print(f"PASS: gallery's videos faster and slower (267-APP-0402): of 20 s, " + ", ".join(f"frames {begin} to {end} at {speed} %" for begin, end, speed in parts)
+    print(f"PASS: gallery's videos faster and slower (267-APP-0402): of 20 s in three parts (267-APP-0404), " + ", ".join(f"frames {begin} to {end} at {speed} %" for begin, end, speed in parts)
           + f"; {checked} whole seconds of the sound each as long as its speed says, at its own pitch; no more than twice; the speed under it", flush=True)
 
 
