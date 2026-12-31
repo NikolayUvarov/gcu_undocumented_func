@@ -146,10 +146,11 @@ The external team's recorder port targets Linux today. It has a register-only tr
   - the application shows it, keeps a photo, leaves the size alone, and has the camera to itself once it is free;
   - beside another recording, `pixwin`'s window in `wm` shows the pattern;
   - both recordings keep their rate.
+- **QEMU** (TCG, x86-64, 4 CPUs, this session's container, 2026-12-31): the suite `cameras` passed whole, this check with it. Beside 250 frames recorded came a still of the same stream (frame 19) and a recording of its 206 frames. AArch64 not run.
 - **Still to do for step 3:** a real camera with these two programs on a board, MOB's. DRV's run of 2026-12-30 on the A733 had two readers of a real camera, both its test program.
 
 ## Related
 
-- [205-APP-0194](../issues-done/205-APP-0194-a-pixel-window-for-the-recorder.done) and [205-APP-0196](205-APP-0196-the-recorders-media-path.md): the same request's other parts.
+- [205-APP-0194](../issues-done/205-APP-0194-a-pixel-window-for-the-recorder.done) and [205-APP-0196](../issues-done/205-APP-0196-the-recorders-media-path.done): the same request's other parts.
 - MOB's "A733 native recorder acceptance on the cardless board" in [requests-MOB.md](requests-MOB.md#a733-native-recorder-acceptance-on-the-cardless-board-2026-12-14).
 - [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md).

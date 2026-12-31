@@ -44,7 +44,7 @@ Steps 1 and 2 above.
 - `telnet` spoke through its tunnel.
 - A port the proxy does not allow was told with its 403, by `get` and by `telnet`.
 - `ssh` named the line that leaves it the proxy alone.
-- With the mode off, the same tools' own checks in `tls`, `tools` and `shell` passed as before.
+- With the mode off, the tools' own checks in `net`, `tls`, `tools` and `shell` passed as before.
 
 **Not run:** AArch64, a real network.
 

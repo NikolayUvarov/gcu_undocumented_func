@@ -345,7 +345,7 @@ Numbered on 2026-12-16 in two parts: the input-to-present trace and the pointer 
 
 ## A733 native recorder integration checks (2026-12-14)
 
-Numbered on 2026-12-16 in two parts: the minimal program, lent memory, one camera for two readers, the grants per worker and one state with two faces as [205-APP-0195](205-APP-0195-the-native-recorders-integration-checks.md), and the media path per format as [205-APP-0196](205-APP-0196-the-recorders-media-path.md). The companion work in the external port stays the external team's. Kept as a heading because the maintainer's notice links to it.
+Numbered on 2026-12-16 in two parts: the minimal program, lent memory, one camera for two readers, the grants per worker and one state with two faces as [205-APP-0195](205-APP-0195-the-native-recorders-integration-checks.md), and the media path per format as [205-APP-0196](../issues-done/205-APP-0196-the-recorders-media-path.done). The companion work in the external port stays the external team's. Kept as a heading because the maintainer's notice links to it.
 
 ## The POCO C40's requests (MOB, for the maintainer, 2026-12-13)
 
