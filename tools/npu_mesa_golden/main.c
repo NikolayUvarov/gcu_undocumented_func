@@ -12,7 +12,7 @@ static void dump(const char *name, const uint8_t *p, size_t n) {
    printf("%s %zu\n", name, n);
    for (size_t i = 0; i < n; i++) printf("%02x%s", p[i], (i % 32 == 31 || i + 1 == n) ? "\n" : "");
 }
-static struct etna_core_info npu = { .customer_id = 0x1000003b, .float_post_mult = true,
+static struct etna_core_info npu = { .customer_id = 0x1000003b, .float_post_mult = true, .native_stride_two = true,
    .npu = { .nn_core_count = 8, .nn_mad_per_core = 64, .tp_core_count = 0, .on_chip_sram_size = 0x80000,
             .nn_zrl_bits = 8, .nn_input_buffer_depth = 9, .nn_accum_buffer_depth = 32 } };
 static struct etna_screen screen = { .specs = { .nn_core_version = 8 }, .npu = &npu };
@@ -57,16 +57,20 @@ static void shape(const char *name, unsigned w, unsigned ic, unsigned oc, unsign
    op.weight_tensor = weights; op.weight_tensor_size = n;
    op.bias_tensor = (uint8_t *)bias; op.bias_tensor_size = 4 * oc;
    op.depthwise = depthwise;
-   /* As etna_ml_lower_convolution: a depthwise kernel reordered, a stride becomes a stride-1 job (transposing too), else
-    * the weights are transposed; then per-channel weights requantized to one scale. */
+   struct pipe_tensor in = { .dims = { 1, w, w, ic } };
+   struct pipe_tensor *ins[1] = { &in };
+   struct pipe_ml_operation user = { .input_tensors = ins, .conv = { .depthwise = depthwise, .pointwise = k == 1, .stride_x = stride, .padding_bottom = pad } };
+   op.pooling_first_pixel = calc_pooling_first_pixel(&g, &user);
+   /* As etna_ml_lower_convolution: a depthwise kernel reordered, a stride becomes a stride-1 job (transposing too) but
+    * for the core's own depthwise one, else the weights are transposed; then per-channel weights requantized to one scale. */
    if (depthwise && oc > 1) reorder_for_hw_depthwise(&g, &op);
-   if (stride > 1) strided_to_normal(&g, &op); else if (ic > 1) transpose(&g, &op);
+   if (stride > 1 && !op.pooling_first_pixel) strided_to_normal(&g, &op); else if (ic > 1) transpose(&g, &op);
    if (per_channel) {
       float *scales = malloc(4 * oc), *bias_scales = malloc(4 * oc);
       int *zeros = malloc(sizeof(int) * oc);
       for (unsigned o = 0; o < oc; o++) { scales[o] = (float)(1 + o % 4) / 256.0f; zeros[o] = 113 + o % 7; bias_scales[o] = op.input_scale * scales[o]; }
       struct pipe_tensor wt = { scales, zeros }, bt = { bias_scales, NULL };
-      struct pipe_ml_operation pop = { .conv = { &wt, &bt, depthwise } };
+      struct pipe_ml_operation pop = { .conv = { .weight_tensor = &wt, .bias_tensor = &bt, .depthwise = depthwise } };
       float scale; uint8_t zero;
       calc_quantization(&g, &pop, &op, &scale, &zero);
       op.weight_scale = scale; op.weight_zero_point = zero;
@@ -107,7 +111,7 @@ static void fully_connected(const char *name, unsigned n, unsigned m) {
    struct pipe_tensor in = { .dims = { 1, 1, 1, n }, .scale = 0x1p-6f, .zero_point = 128 }, out = { .dims = { 1, 1, 1, m }, .scale = 0x1p-4f, .zero_point = 100 };
    struct pipe_tensor wt = { .dims = { m, 1, 1, n }, .scale = 0x1p-7f, .zero_point = 120, .data = w }, bt = { .dims = { m, 1, 1, 1 }, .data = b };
    struct pipe_tensor *ins[1] = { &in }, *outs[1] = { &out };
-   struct pipe_ml_operation pop = { .type = PIPE_ML_OPERATION_TYPE_FULLY_CONNECTED, .input_tensors = ins, .output_tensors = outs, .conv = { &wt, &bt, false } };
+   struct pipe_ml_operation pop = { .type = PIPE_ML_OPERATION_TYPE_FULLY_CONNECTED, .input_tensors = ins, .output_tensors = outs, .conv = { .weight_tensor = &wt, .bias_tensor = &bt } };
    struct etna_ml_subgraph g = { .screen = &screen };
    struct etna_operation op = {0};
    printf("shape %s\n", name);
@@ -117,7 +121,7 @@ static void fully_connected(const char *name, unsigned n, unsigned m) {
    dump("weights", op.weight_tensor, op.weight_tensor_size);
    encode(&op);
 }
-/* Layers of real size, as many channels as the builder takes (2026-12-30): `golden large`. */
+/* Layers of real size (2026-12-30), then those of a MobileNetV1 0.25 on 96x96 (178-DRV-0183): `golden large`. */
 static int large(void) {
    digest = true;
    shape("k3s1-same-32-64-relu", 64, 32, 64, 3, 1, true, true, false, false);
@@ -126,6 +130,22 @@ static int large(void) {
    shape("k3s2-same-16-64", 64, 16, 64, 3, 2, true, true, false, false);
    shape("k5s1-same-16-32", 64, 16, 32, 5, 1, true, false, false, false);
    shape("k3s1-valid-3-64", 64, 3, 64, 3, 1, false, false, false, false);
+   shape("k3s2-same-1-8-relu", 96, 1, 8, 3, 2, true, true, false, false);
+   shape("dw3-same-8-relu", 48, 8, 8, 3, 1, true, true, true, false);
+   shape("k1-8-16-relu", 48, 8, 16, 1, 1, false, true, false, false);
+   shape("dw3s2-same-16-relu", 48, 16, 16, 3, 2, true, true, true, false);
+   shape("dw3s2-same-32-relu", 24, 32, 32, 3, 2, true, true, true, false);
+   shape("dw3s2-same-64-relu", 12, 64, 64, 3, 2, true, true, true, false);
+   shape("k1-64-128-relu", 6, 64, 128, 1, 1, false, true, false, false);
+   shape("dw3-same-128-relu", 6, 128, 128, 3, 1, true, true, true, false);
+   shape("k1-128-128-relu", 6, 128, 128, 1, 1, false, true, false, false);
+   shape("dw3s2-same-128-relu", 6, 128, 128, 3, 2, true, true, true, false);
+   shape("k1-128-256-relu", 3, 128, 256, 1, 1, false, true, false, false);
+   shape("dw3-same-256-relu", 3, 256, 256, 3, 1, true, true, true, false);
+   shape("k1-256-256-relu", 3, 256, 256, 1, 1, false, true, false, false);
+   shape("k3s1-same-16-16-wide", 96, 16, 16, 3, 1, true, false, false, false);
+   shape("dw3s2-same-16-wide", 128, 16, 16, 3, 2, true, false, true, false);
+   shape("dw3s2-valid-60", 33, 60, 60, 3, 2, false, false, true, false);
    return 0;
 }
 int main(int argc, char **argv) {
@@ -154,6 +174,8 @@ int main(int argc, char **argv) {
    shape("dw3-same-16", 16, 16, 16, 3, 1, true, false, true, false);
    shape("dw3-valid-12", 16, 12, 12, 3, 1, false, false, true, false);
    shape("k3s1-same-3-8-per-channel", 16, 3, 8, 3, 1, true, false, false, true);
+   shape("dw3s2-same-16", 16, 16, 16, 3, 2, true, false, true, false);
+   shape("dw3s2-valid-12-relu", 17, 12, 12, 3, 2, false, true, true, false);
    addition("add-15x15x4", 15, 4);
    fully_connected("fc-256-16", 256, 16);
    return 0;

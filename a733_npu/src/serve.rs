@@ -166,8 +166,10 @@ impl<'a> Service<'a> {
         self.finished = None;
         if plan.layers[0].stride == 2 {
             let c = conv(&plan.layers, 0, &self.buffers.parameters[..], &self.biases, &mut *self.buffers.lowered)?;
-            let (w, h) = (plan.layers[0].width as usize, plan.layers[0].height as usize);
-            job::reshuffle2(&c, |z, y, x| (y < h && x < w).then(|| input[(z * h + y) * w + x]), |i, v| unsafe { core::ptr::write_volatile(pool.add(plan.input + i), v) });
+            let first = plan.layers[0];
+            let (w, h) = (first.width as usize, first.height as usize);
+            let before = |n: u32| if first.pad { job::before_stride2(n, first.kernel) as usize } else { 0 };
+            job::reshuffle2(&c, (before(first.height), before(first.width)), |z, y, x| (y < h && x < w).then(|| input[(z * h + y) * w + x]), |i, v| unsafe { core::ptr::write_volatile(pool.add(plan.input + i), v) });
         } else {
             unsafe { core::ptr::copy_nonoverlapping(input.as_ptr(), pool.add(plan.input), input.len()); }
         }

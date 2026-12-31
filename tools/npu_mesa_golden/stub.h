@@ -24,9 +24,9 @@ enum etna_job_type { ETNA_JOB_TYPE_NN, ETNA_JOB_TYPE_TP };
 enum etna_ml_tp_type { ETNA_ML_TP_TRANSPOSE };
 #define MAX_TENSORS 10
 struct etna_core_npu_info { unsigned nn_core_count, nn_mad_per_core, tp_core_count, on_chip_sram_size, axi_sram_size, nn_zrl_bits, nn_input_buffer_depth, nn_accum_buffer_depth; };
-struct etna_core_info { uint32_t customer_id; struct etna_core_npu_info npu; bool float_post_mult; };
-enum etna_feature { ETNA_FEATURE_NN_FLOAT_POST_MULT };
-static inline bool etna_core_has_feature(const struct etna_core_info *i, enum etna_feature f) { return f == ETNA_FEATURE_NN_FLOAT_POST_MULT && i->float_post_mult; }
+struct etna_core_info { uint32_t customer_id; struct etna_core_npu_info npu; bool float_post_mult, native_stride_two; };
+enum etna_feature { ETNA_FEATURE_NN_FLOAT_POST_MULT, ETNA_FEATURE_NN_NATIVE_STRIDE_TWO };
+static inline bool etna_core_has_feature(const struct etna_core_info *i, enum etna_feature f) { return f == ETNA_FEATURE_NN_FLOAT_POST_MULT ? i->float_post_mult : i->native_stride_two; }
 struct etna_specs { unsigned nn_core_version; };
 struct etna_screen { struct etna_specs specs; struct etna_core_info *npu; };
 static inline struct etna_core_info *etna_gpu_get_core_info(struct etna_core_info *npu) { return npu; }
@@ -47,7 +47,7 @@ static inline struct pipe_resource *etna_ml_get_resource(struct etna_ml_subgraph
 static inline unsigned etna_ml_get_offset(struct etna_ml_subgraph *g, unsigned idx) { return g->offsets[idx]; }
 static inline void etna_ml_calc_addition_sizes(unsigned *a, unsigned *b, unsigned *c, unsigned *d, unsigned *e, unsigned *f) { abort(); }
 static inline unsigned etna_ml_calculate_tiling_v7(struct etna_screen *s, const void *o, unsigned *x, unsigned *y) { abort(); }
-/* Mesa's pipe_tensor and pipe_ml_operation, only the fields its per-channel requantization reads. */
+/* Mesa's pipe_tensor and pipe_ml_operation, only the fields the extracted code reads. */
 struct pipe_tensor { float *scales; int *zero_points; unsigned dims[4]; float scale; int zero_point; bool is_signed; void *data; };
 enum { PIPE_ML_OPERATION_TYPE_ADD, PIPE_ML_OPERATION_TYPE_SUBTRACT, PIPE_ML_OPERATION_TYPE_FULLY_CONNECTED };
-struct pipe_ml_operation { int type; struct pipe_tensor **input_tensors, **output_tensors; struct { struct pipe_tensor *weight_tensor, *bias_tensor; bool depthwise; } conv; };
+struct pipe_ml_operation { int type; struct pipe_tensor **input_tensors, **output_tensors; struct { struct pipe_tensor *weight_tensor, *bias_tensor; bool depthwise, pointwise; unsigned stride_x, padding_top, padding_bottom, padding_left, padding_right; } conv; };

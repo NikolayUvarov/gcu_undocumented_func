@@ -100,7 +100,7 @@ fn a_build_lays_the_job_out_in_its_pool_and_refuses_what_does_not_fit() {
     assert_eq!(job::build(&A733, &c, 0x4000_0000, &L, 0x4800, &mut pool), Err(job::Refused::Room));
     let short = Conv { weights: &WEIGHTS[..8], ..c };
     assert_eq!(short.check(), Err(job::Refused::Weights));
-    let wide = Conv { in_ch: 65, ..c };
+    let wide = Conv { in_ch: 257, ..c };
     assert_eq!(wide.check(), Err(job::Refused::Shape));
 }
 
@@ -186,11 +186,12 @@ fn goldens() -> Vec<Golden> {
     out
 }
 // main.c's shapes: name, image side, in and out channels, kernel, stride, "same" padding, relu, depthwise, per-channel.
-const SHAPES: [(&str, u32, u32, u32, u32, u32, bool, bool, bool, bool); 8] = [
+const SHAPES: [(&str, u32, u32, u32, u32, u32, bool, bool, bool, bool); 10] = [
     ("k3s1-valid-3-16", 16, 3, 16, 3, 1, false, false, false, false), ("k3s1-same-16-16-relu", 16, 16, 16, 3, 1, true, true, false, false),
     ("k1-3-16", 16, 3, 16, 1, 1, false, false, false, false), ("k1-16-16", 16, 16, 16, 1, 1, false, false, false, false),
     ("k3s2-same-3-16", 32, 3, 16, 3, 2, true, false, false, false), ("dw3-same-16", 16, 16, 16, 3, 1, true, false, true, false),
-    ("dw3-valid-12", 16, 12, 12, 3, 1, false, false, true, false), ("k3s1-same-3-8-per-channel", 16, 3, 8, 3, 1, true, false, false, true)];
+    ("dw3-valid-12", 16, 12, 12, 3, 1, false, false, true, false), ("k3s1-same-3-8-per-channel", 16, 3, 8, 3, 1, true, false, false, true),
+    ("dw3s2-same-16", 16, 16, 16, 3, 2, true, false, true, false), ("dw3s2-valid-12-relu", 17, 12, 12, 3, 2, false, true, true, false)];
 const SHAPE_QUANT: [Quant; 3] = [Quant { scale: 1.0 / 64.0, zero: 128 }, Quant { scale: 1.0 / 128.0, zero: 120 }, Quant { scale: 1.0 / 16.0, zero: 100 }];
 // main.c's weights, OHWI, turned into this builder's [oc][ic][ky][kx].
 fn shape_weights(ic: u32, oc: u32, k: u32) -> Vec<u8> {
@@ -247,11 +248,11 @@ fn the_shapes_encode_as_mesas_bytes() {
             (0..oc * k * k).map(|j| { let (o, yx) = (j / (k * k), j % (k * k)); let n = yx * oc + o; ((n * 29 + o * 7 + 3) % 251) as u8 }).collect()
         } else { shape_weights(ic, oc, k) };
         let bias: Vec<i32> = (0..oc as i32).map(|o| o * 100 - 700).collect();
-        let user = Conv { width: side, height: side, in_ch: ic, out_ch: oc, kernel: k, pad, relu, tiling_stride: 1, depthwise, fc: false,
+        let user = Conv { width: side, height: side, in_ch: ic, out_ch: oc, kernel: k, pad, relu, tiling_stride: if depthwise { stride } else { 1 }, depthwise, fc: false,
             input: SHAPE_QUANT[0], weight: SHAPE_QUANT[1], output: SHAPE_QUANT[2], weights: &weights, bias: &bias };
         let mut lowered_weights = vec![0u8; 4 * weights.len()];
         let (mut rq_weights, mut rq_bias) = (vec![0u8; weights.len()], vec![0i32; oc as usize]);
-        let c = if stride == 2 { job::lower_stride2(&user, &mut lowered_weights).unwrap() } else if per_channel {
+        let c = if stride == 2 && !depthwise { job::lower_stride2(&user, &mut lowered_weights).unwrap() } else if per_channel {
             let scales: Vec<f32> = (0..oc).map(|o| (1 + o % 4) as f32 / 256.0).collect();
             let zeros: Vec<u8> = (0..oc).map(|o| (113 + o % 7) as u8).collect();
             let q = job::requantize(&user, &job::PerChannel { scales: &scales, zeros: &zeros }, &mut rq_weights, &mut rq_bias).unwrap();
@@ -279,10 +280,20 @@ fn the_shapes_encode_as_mesas_bytes() {
 }
 
 // main.c's layers of real size, as in SHAPES.
-const LARGE: [(&str, u32, u32, u32, u32, u32, bool, bool, bool); 6] = [
+const LARGE: [(&str, u32, u32, u32, u32, u32, bool, bool, bool); 22] = [
     ("k3s1-same-32-64-relu", 64, 32, 64, 3, 1, true, true, false), ("k1-64-64", 64, 64, 64, 1, 1, false, false, false),
     ("dw3-same-64", 64, 64, 64, 3, 1, true, false, true), ("k3s2-same-16-64", 64, 16, 64, 3, 2, true, true, false),
-    ("k5s1-same-16-32", 64, 16, 32, 5, 1, true, false, false), ("k3s1-valid-3-64", 64, 3, 64, 3, 1, false, false, false)];
+    ("k5s1-same-16-32", 64, 16, 32, 5, 1, true, false, false), ("k3s1-valid-3-64", 64, 3, 64, 3, 1, false, false, false),
+    // Those of a MobileNetV1 0.25 on 96 x 96 (178-DRV-0183), then images wider than one tile.
+    ("k3s2-same-1-8-relu", 96, 1, 8, 3, 2, true, true, false), ("dw3-same-8-relu", 48, 8, 8, 3, 1, true, true, true),
+    ("k1-8-16-relu", 48, 8, 16, 1, 1, false, true, false), ("dw3s2-same-16-relu", 48, 16, 16, 3, 2, true, true, true),
+    ("dw3s2-same-32-relu", 24, 32, 32, 3, 2, true, true, true), ("dw3s2-same-64-relu", 12, 64, 64, 3, 2, true, true, true),
+    ("k1-64-128-relu", 6, 64, 128, 1, 1, false, true, false), ("dw3-same-128-relu", 6, 128, 128, 3, 1, true, true, true),
+    ("k1-128-128-relu", 6, 128, 128, 1, 1, false, true, false), ("dw3s2-same-128-relu", 6, 128, 128, 3, 2, true, true, true),
+    ("k1-128-256-relu", 3, 128, 256, 1, 1, false, true, false), ("dw3-same-256-relu", 3, 256, 256, 3, 1, true, true, true),
+    ("k1-256-256-relu", 3, 256, 256, 1, 1, false, true, false),
+    ("k3s1-same-16-16-wide", 96, 16, 16, 3, 1, true, false, false), ("dw3s2-same-16-wide", 128, 16, 16, 3, 2, true, false, true),
+    ("dw3s2-valid-60", 33, 60, 60, 3, 2, false, false, true)];
 
 #[test]
 fn layers_of_real_size_encode_as_mesas_bytes() {
@@ -298,10 +309,10 @@ fn layers_of_real_size_encode_as_mesas_bytes() {
             (0..oc * k * k).map(|j| { let (o, yx) = (j / (k * k), j % (k * k)); let n = yx * oc + o; ((n * 29 + o * 7 + 3) % 251) as u8 }).collect()
         } else { shape_weights(ic, oc, k) };
         let bias: Vec<i32> = (0..oc as i32).map(|o| o * 100 - 700).collect();
-        let user = Conv { width: side, height: side, in_ch: ic, out_ch: oc, kernel: k, pad, relu, tiling_stride: 1, depthwise, fc: false,
+        let user = Conv { width: side, height: side, in_ch: ic, out_ch: oc, kernel: k, pad, relu, tiling_stride: if depthwise { stride } else { 1 }, depthwise, fc: false,
             input: SHAPE_QUANT[0], weight: SHAPE_QUANT[1], output: SHAPE_QUANT[2], weights: &weights, bias: &bias };
         let mut lowered = vec![0u8; 4 * weights.len()];
-        let c = if stride == 2 { job::lower_stride2(&user, &mut lowered).unwrap() } else { user };
+        let c = if stride == 2 && !depthwise { job::lower_stride2(&user, &mut lowered).unwrap() } else { user };
         assert_eq!(format!("{} {} {} {} {}", c.width, c.in_ch, c.kernel, c.out_width(), c.out_ch), field("lowered"), "{name}: lowered sizes");
         assert_eq!(fnv(c.weights), field("weights"), "{name}: weights as Mesa orders them");
         let (tx, ty, sb) = job::tiling(&A733, &c);
@@ -344,6 +355,8 @@ fn several_jobs_share_one_submit_and_the_stride_two_input_is_reshuffled() {
     let past = [job::Op { conv: l2, layout: job::Layout { descriptor: 0x1000, coefficients: 0x2000, input: 0x6000, output: 0xf800 } }];
     assert_eq!(job::build_ops(&A733, &past, 0x4000_0000, 0x10000, &mut head), Err(job::Refused::Room));
 
+    // The 3x3 kernel of an even side pads after the image alone (TFLite's "same").
+    assert_eq!([(8, 3), (7, 3), (8, 5), (7, 5), (1, 3)].map(|(n, k)| job::before_stride2(n, k)), [0, 1, 1, 2, 1]);
     // A stride-2 3x3 "same" convolution: the reshuffled input times the lowered weights equals the strided convolution.
     let w = shape_weights(3, 4, 3);
     let b4 = [0i32; 4];
@@ -353,7 +366,7 @@ fn several_jobs_share_one_submit_and_the_stride_two_input_is_reshuffled() {
     let low = job::lower_stride2(&user, &mut lw).unwrap();
     let image = |z: usize, y: usize, x: usize| ((z * 64 + y * 8 + x) * 37 % 256) as u8;
     let mut r = vec![0u8; low.tensor_bytes(low.in_ch)];
-    job::reshuffle2(&low, |z, y, x| (y < 8 && x < 8).then(|| image(z, y, x)), |i, v| r[i] = v);
+    job::reshuffle2(&low, (0, 0), |z, y, x| (y < 8 && x < 8).then(|| image(z, y, x)), |i, v| r[i] = v);
     let (lw_, lh) = (low.width as usize, low.height as usize);
     for o in 0..4 { for y in 0..4 { for x in 0..4 {
         let (zi, zw) = (SHAPE_QUANT[0].zero as i64, SHAPE_QUANT[1].zero as i64);
@@ -368,6 +381,35 @@ fn several_jobs_share_one_submit_and_the_stride_two_input_is_reshuffled() {
         assert_eq!(lowered, strided, "o {o} y {y} x {x}");
     } } }
     assert_eq!((low.out_width(), low.out_height()), (4, 4));
+}
+
+#[test]
+fn a_stride_two_layer_of_odd_sides_or_a_5x5_kernel_pads_before_the_image_too() {
+    for (w, h, k) in [(9u32, 7u32, 3u32), (7, 8, 3), (8, 9, 5), (9, 8, 5)] {
+        let weights = shape_weights(2, 3, k);
+        let user = Conv { width: w, height: h, in_ch: 2, out_ch: 3, kernel: k, pad: true, relu: false, tiling_stride: 1, depthwise: false, fc: false,
+            input: SHAPE_QUANT[0], weight: SHAPE_QUANT[1], output: SHAPE_QUANT[2], weights: &weights, bias: &[0; 3] };
+        let mut lowered = vec![0u8; 4 * 3 * 2 * 16];
+        let low = job::lower_stride2(&user, &mut lowered).unwrap();
+        let (zi, zw) = (SHAPE_QUANT[0].zero as i64, SHAPE_QUANT[1].zero as i64);
+        let image = |z: usize, y: isize, x: isize| if y >= 0 && x >= 0 && y < h as isize && x < w as isize { ((z as isize * 64 + y * 9 + x) * 37 % 256) as i64 } else { zi };
+        let before = |n: u32| job::before_stride2(n, k) as usize;
+        let mut r = vec![0u8; low.tensor_bytes(low.in_ch)];
+        job::reshuffle2(&low, (before(h), before(w)), |z, y, x| (y < h as usize && x < w as usize).then(|| image(z, y as isize, x as isize) as u8), |i, v| r[i] = v);
+        assert_eq!((low.out_width(), low.out_height()), (w.div_ceil(2), h.div_ceil(2)));
+        let (k, lk, lw, lh) = (k as usize, low.kernel as usize, low.width as usize, low.height as usize);
+        for o in 0..3 { for y in 0..h.div_ceil(2) as usize { for x in 0..w.div_ceil(2) as usize {
+            let (mut strided, mut lowered) = (0i64, 0i64);
+            for z in 0..2 { for ky in 0..k { for kx in 0..k {
+                let v = image(z, (2 * y + ky) as isize - before(h) as isize, (2 * x + kx) as isize - before(w) as isize);
+                strided += (weights[((o * 2 + z) * k + ky) * k + kx] as i64 - zw) * (v - zi);
+            } } }
+            for c in 0..8 { for ky in 0..lk { for kx in 0..lk {
+                lowered += (low.weights[((o * 8 + c) * lk + ky) * lk + kx] as i64 - zw) * (r[(c * lh + y + ky) * lw + x + kx] as i64 - zi);
+            } } }
+            assert_eq!(lowered, strided, "{w}x{h} kernel {k}: o {o} y {y} x {x}");
+        } } }
+    }
 }
 
 // The stream of 16-bit weights in ACUITY's form (the fifteenth board run's, 2026-12-17).

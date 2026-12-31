@@ -94,7 +94,7 @@ fn layers_run(dev: &mut impl first::Device, e: &mut fe::Engine, pool: *mut u8, b
     let (job0, c1) = if s.stride == 2 {
         let Ok(l) = job::lower_stride2(&c0, b) else { say(format_args!("{}: NOT LOWERED", s.name)); return };
         let side = s.side as usize;
-        job::reshuffle2(&l, |z, y, x| (y < side && x < side).then(|| image(z, y, x)), |i, v| wr(pool, INPUT + i, v));
+        job::reshuffle2(&l, first::stride2_before(s), |z, y, x| (y < side && x < side).then(|| image(z, y, x)), |i, v| wr(pool, INPUT + i, v));
         (l, None)
     } else {
         for i in 0..(s.side * s.side * s.in_ch) as usize { wr(pool, INPUT + i, first::shape_input(i)); }

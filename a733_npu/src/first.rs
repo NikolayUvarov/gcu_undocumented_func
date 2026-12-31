@@ -146,16 +146,16 @@ pub fn round_with(v: f64, m: Rounding) -> f64 {
 }
 
 // The integer simulation of convolution `c` with stride `stride` at output (o, y, x): "same" pads by k/2 around for
-// stride 1, after the image for stride 2 (as TFLite); outside the image reads the input zero point. `transposed` swaps
+// stride 1, as TFLite for stride 2; outside the image reads the input zero point. `transposed` swaps
 // the kernel's x and y.
 pub fn conv_sim(c: &job::Conv, stride: usize, input: &dyn Fn(usize, usize, usize) -> u8, o: usize, y: usize, x: usize, transposed: bool, m: Rounding) -> u8 {
     let (k, w, h) = (c.kernel as usize, c.width as usize, c.height as usize);
     let ic = if c.depthwise { 1 } else { c.in_ch as usize };
-    let before = if c.pad && stride == 1 { k / 2 } else { 0 };
+    let before = |n: u32| if !c.pad { 0 } else if stride == 1 { k as isize / 2 } else { job::before_stride2(n, c.kernel) as isize };
     let (zi, zw) = (c.input.zero as i64, c.weight.zero as i64);
     let mut acc = c.bias[o] as i64;
     for z in 0..ic { for ky in 0..k { for kx in 0..k {
-        let (iy, ix) = ((y * stride + ky) as isize - before as isize, (x * stride + kx) as isize - before as isize);
+        let (iy, ix) = ((y * stride + ky) as isize - before(c.height), (x * stride + kx) as isize - before(c.width));
         let zc = if c.depthwise { o } else { z };
         let v = if iy >= 0 && ix >= 0 && (iy as usize) < h && (ix as usize) < w { input(zc, iy as usize, ix as usize) as i64 } else { zi };
         let (a, b) = if transposed { (kx, ky) } else { (ky, kx) };
@@ -165,6 +165,8 @@ pub fn conv_sim(c: &job::Conv, stride: usize, input: &dyn Fn(usize, usize, usize
     if c.relu { out = out.max(c.output.zero as f64); }
     out.clamp(0.0, 255.0) as u8
 }
+/// The padding before a stride-2 shape's image, rows and columns.
+pub fn stride2_before(s: &Shape) -> (usize, usize) { let n = if s.pad { job::before_stride2(s.side, s.kernel) as usize } else { 0 }; (n, n) }
 pub fn shape_out_side(s: &Shape) -> usize {
     let (side, k) = (s.side as usize, s.kernel as usize);
     if s.stride == 2 { if s.pad { side.div_ceil(2) } else { (side - k) / 2 + 1 } } else if s.pad { side } else { side + 1 - k }
@@ -240,7 +242,7 @@ fn shape_run(dev: &mut impl Device, e: &mut fe::Engine, pool: *mut u8, base: u64
     let job0 = if first.stride == 2 {
         let Ok(l) = job::lower_stride2(&c0, &mut lowered) else { say(format_args!("{}: NOT LOWERED", first.name)); return };
         let side = first.side as usize;
-        job::reshuffle2(&l, |z, y, x| (y < side && x < side).then(|| image(z, y, x)), |i, v| wr(pool, SHAPE_INPUT + i, v));
+        job::reshuffle2(&l, stride2_before(&first), |z, y, x| (y < side && x < side).then(|| image(z, y, x)), |i, v| wr(pool, SHAPE_INPUT + i, v));
         l
     } else {
         for i in 0..(first.side * first.side * first.in_ch) as usize { wr(pool, SHAPE_INPUT + i, shape_input(i)); }
