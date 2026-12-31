@@ -36,6 +36,7 @@ A card may hold DAT0 low between two blocks of a CMD25 as well as after the last
 - **Seen on a card:** a POCO C40's 15,000 MiB microSD (boot 206, 2026-12-30) held a write of 32 sectors for longer than 2.32 s. PRESENT_STATE was 0x03e20106: a write active, DAT0 low. How long it would have taken is not known ([the board's page](../docs/boards/poco-c40-cmd25.md)).
 - **After a failed write** Linux (`block.c`) asks CMD13. When the card is not ready it sends CMD12 and waits until it is. Then it asks an SD card with ACMD22 how many blocks it wrote (four bytes, the highest first), counts those as done and sends the rest again. If the card does not come back, it is reset. Data errors are tried twice more, others up to five times.
 - Our driver does the same up to the count, which goes to the log alone. It does not repeat the write.
+- **QEMU's card answers ACMD22 with the bytes in the wrong order,** the lowest first on a little-endian host: after a write of one block our driver, which reads the highest first as Linux does (`ntohl` in `block.c`), logs 16777216, which is 1 with its bytes turned about. `hw/sd/sd.c` copies the counter as the host holds it, in 8.2.2 and still in `master` on 2026-12-31. So a count from QEMU is read with that in mind, and the driver is not changed for it.
 
 ## What this does not say
 

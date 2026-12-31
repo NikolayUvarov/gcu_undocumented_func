@@ -42,7 +42,7 @@ Both hosts change, the SDHCI (`sdhci.rs`) and the Allwinner one (`host.rs`).
 - [x] Host tests on both register models: a card busy for 1, 3 and 9 s after the first, a middle or the last block of a CMD25, and after a CMD24, ends with the data on the card.
 - [x] Past the limit the failure names the blocks handed over, the controller's count and CMD12's answer, and the next request succeeds once the card is ready. A card that stays busy costs a write of 32 sectors less than 15 s.
 - [x] The tests fail with the old limit of 2 s, with the phone's own failure: the transfer's end, INT_STATUS 0, RESPONSE 0x900.
-- [ ] The driver writes and reads a card in QEMU (`sdhci-pci`), and ACMD22 counts the sectors written.
+- [x] The driver writes and reads a card in QEMU (`sdhci-pci`), and ACMD22 counts the sectors written (Evidence, 2026-12-31).
 - [ ] All host tests, and the images of both architectures.
 - [ ] On the POCO: an update onto its card, and what the log says of slow writes (MOB).
 
@@ -53,6 +53,12 @@ Both hosts change, the SDHCI (`sdhci.rs`) and the Allwinner one (`host.rs`).
 - `sunxi_mmc`, `aic8800` and `bcm_fmac` (which share `host.rs`) build for x86-64 and aarch64 without a warning.
 
 The models say nothing of a real card (MC-12.1).
+
+**2026-12-31, LEG9, QEMU 8.2.2, aarch64 under TCG,** `sdhci-pci` with a card that holds the store's partition, a bench change of `init` that is not on this branch (log SHA-256 `08adcdec1aeae623e5c90ea709066a6f1e50bba326d2cbf2f8a4ca8b977687c6`):
+- Files of 4,096, 262,145 and 4,194,305 bytes were put into the store, and read back the same after a restart.
+- 262 writes, 8 of one block and 254 of several, each followed by CMD13. The start after that wrote nothing.
+- ACMD22 was asked once, after a write of one sector: QEMU's card gave 1, its bytes in the wrong order ([knowledge/62](../knowledge/62-an-sd-cards-status-after-a-write.md#how-long-a-card-may-stay-busy)).
+- The x86 `boot` and `normal` suites (41 passed) and aarch64's boot suite (22 passed), at 2ffe12e33b.
 
 ## MOB's change of the stop (100005-MOB-0093)
 
