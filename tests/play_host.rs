@@ -68,6 +68,8 @@ mod picture;
 
 #[path = "../play/src/buttons.rs"]
 mod buttons;
+#[path = "../play/src/keep.rs"]
+mod keep;
 #[path = "../play/src/layout.rs"]
 mod layout;
 #[path = "../play/src/level.rs"]
@@ -81,6 +83,7 @@ mod stream;
 
 use picture::{block, Picture};
 use buttons::{lines, place, Press};
+use keep::{Call, Keep, PART};
 use layout::{Act, Layout, CLOSE, LISTS, NAMING, NOTHING, PLAYING};
 use level::{Level, Levels};
 use queue::{is_playlist, is_sound, kept_as, place_read, place_text, playlist, Kept, Queue, Repeat, PLAYLIST_FILES};
@@ -756,6 +759,51 @@ fn a_stream_starts_again_after_it_is_cleared() {
     // A rate no filter can be made for is refused, and the next file plays.
     assert!(stream.begin(0).is_err());
     assert_eq!(stream.begin(44_100), Ok(0));
+}
+
+// Every call `keep` makes until it has none, on files in memory; `broken`: the call that fails, counted from 0.
+fn written(keep: &mut Keep, files: &mut std::collections::BTreeMap<String, String>, broken: Option<usize>) -> (usize, Vec<String>) {
+    let (mut calls, mut lost) = (0, Vec::new());
+    while let Some(made) = keep.step(|name, call| {
+        if Some(calls) == broken { return Err("full".into()); }
+        match call {
+            Call::Remove => { files.remove(name); }
+            Call::Create => assert!(files.insert(name.into(), String::new()).is_none(), "{name} is there"),
+            Call::Write(at, part) => {
+                let file = files.get_mut(name).unwrap();
+                assert!(at == file.len() && (1..=PART).contains(&part.len()));
+                file.push_str(std::str::from_utf8(part).unwrap());
+            }
+            Call::Finish => {}
+        }
+        Ok(())
+    }) { calls += 1; if let Err((name, _)) = made { lost.push(name); } }
+    (calls, lost)
+}
+
+#[test]
+fn small_files_are_written_a_call_at_a_time() {
+    let (mut keep, mut files) = (Keep::default(), std::collections::BTreeMap::new());
+    assert_eq!(written(&mut keep, &mut files, None), (0, vec![]));
+    let long = "music/a.flac\n".repeat(5_000);
+    keep.ask("last", long.clone());
+    keep.ask("place", "0,0\n".into());
+    keep.ask("place", "1,0\n".into()); // the one before was not begun: it is never written
+    assert_eq!(written(&mut keep, &mut files, None), (3 + long.len().div_ceil(PART) + 4, vec![]));
+    assert!(files["last"] == long && files["place"] == "1,0\n");
+    // Asked for again in the middle, it is written once more from its beginning.
+    keep.ask("place", "2,0\n".into());
+    for _ in 0..2 { assert_eq!(keep.step(|_, _| Ok(())), Some(Ok(()))); }
+    keep.ask("place", "3,0\n".into());
+    keep.ask("place", "4,0\n".into());
+    files.insert("place".into(), String::new());
+    assert_eq!(written(&mut keep, &mut files, None), (2 + 4, vec![]));
+    assert_eq!(files["place"], "4,0\n");
+    // A file that cannot be written is given up, and the next one is written.
+    keep.ask("last", long);
+    keep.ask("place", "5,0\n".into());
+    assert_eq!(written(&mut keep, &mut files, Some(2)), (3 + 4, vec!["last".into()]));
+    assert_eq!(files["place"], "5,0\n");
 }
 
 #[test]

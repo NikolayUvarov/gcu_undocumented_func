@@ -34,7 +34,21 @@ In QEMU 8.2.2 (x86-64, TCG, 4 CPUs, this track's container, 2026-12-23), with `p
 | 96 kHz | 21–55 ms |
 | 8 kHz | 20–53 ms |
 
-**On a busy machine the filter took a third to a half of the queue** (PCU, 4 CPUs at a load of 12 to 16, QEMU TCG, x86-64, 2026-12-31): 202, 74, 147 and 67 ms in one run of `play`'s check, made at the join while at most 400 ms was queued. The run had one underrun, in the file after such a join. Since [268-APP-0388](../issues/268-APP-0388-the-sound-goes-on-while-a-cover-is-read.md) the filter is made once the next file is read, with the queue full, and the last one used is kept. Side by side in one boot, the check's seven files 8 times each beside 8 busy loops on this container's 4 CPUs: 73 underruns before, 50 after; without the loops none in 6 runs of either. So a machine loaded that much still breaks the sound.
+**On a busy machine the filter took a third to a half of the queue** (PCU, 4 CPUs at a load of 12 to 16, QEMU TCG, x86-64, 2026-12-31): 202, 74, 147 and 67 ms in one run of `play`'s check, made at the join while at most 400 ms was queued. The run had one underrun, in the file after such a join. Since [268-APP-0388](../issues/268-APP-0388-the-sound-goes-on-while-a-cover-is-read.md) the filter is made once the next file is read, with the queue full, and the last one used is kept. Side by side in one boot, the check's seven files 8 times each beside 8 busy loops on this container's 4 CPUs: 73 underruns before, 50 after; without the loops none in 6 runs of either.
+
+**Then the disk.** A scratch build that told each step over 60 ms showed the others (this container, 4 CPUs, x86-64, QEMU 8.2.2 under TCG beside 4 busy loops and another QEMU, 2026-12-31):
+
+- At each change of files the place in the list was written in one go (open, write, flush, close): 361 to 1736 ms, with at most 600 ms queued. Five of the 24 underruns seen came right after it.
+- The next file was read 128 KiB at a time: up to 830 ms each.
+
+Both are now cut into calls, with sound made between them: the place is written once enough is queued, and a file is read for 40 ms at a time. The longest call to the disk was then 384 ms, one of those that keep the place, which are made only with the queue full.
+
+| Beside | Files | Underruns before 268-APP-0388's filter and steps | After |
+|---|---|---|---|
+| 1 busy loop and another QEMU (load 4.5) | 8 times 7 | 1 | 0 |
+| 4 busy loops and another QEMU (load 8) | 6 times 7 | 44 | 25 |
+
+**What is left is the processor itself.** At the second load the sound was made more slowly than it plays for longer than the queue lasts, with no long step in it. QEMU's `-icount`, which counts the guest's time by its instructions, does not help the check: at `shift=2` (250 million a second for all processors together) the guest was too slow for the same files and had underruns of its own, and at `shift=1` it did not reach the shell in 90 s beside the 4 loops.
 
 The spread between runs is larger than between rates. It is likely TCG's pace on a shared host, not the work (a guess).
 
