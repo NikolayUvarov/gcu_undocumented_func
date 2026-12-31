@@ -25035,7 +25035,7 @@ def audiostub_check(args):
 def with_usb_redir(args):
     """`args` with a QEMU that has `usb-redir`, the device tests/usbredir_stub.py plugs in: the one given, else the system's.
     One built from source without libusbredirparser has none (x32-128's in /usr/local/bin, 2026-12-31)."""
-    for qemu in (args.qemu, "/usr/bin/qemu-system-x86_64"):
+    for qemu in (args.qemu, f"/usr/bin/qemu-system-{args.arch}"):
         try:
             known = subprocess.run([qemu, "-machine", "none", "-device", "help"], capture_output=True, text=True, timeout=30).stdout
         except FileNotFoundError:
