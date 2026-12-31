@@ -21,7 +21,7 @@ With two SATA disks, the system boots from and writes to the disk it booted from
 
 ## Progress
 
-- **2026-12-31, the boot disk on any port of the first controller:** done in [000-DRV-0179](000-DRV-0179-the-disk-the-system-was-started-from-is-the-one-served.md). `ahci` serves the disk whose table has the partition the firmware named, else the first. The `ahci` suite boots from port 1 with another disk on port 0.
+- **2026-12-31, the boot disk on any port of the first controller:** done in [000-DRV-0179](../issues-done/000-DRV-0179-the-disk-the-system-was-started-from-is-the-one-served.done). `ahci` serves the disk whose table has the partition the firmware named, else the first. The `ahci` suite boots from port 1 with another disk on port 0.
 - **Left:** a block client for every disk, and an instance for every controller. Both need `init` (KRN) and names for the extra disks.
 
 ## Related
