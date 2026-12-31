@@ -23,7 +23,7 @@ An `.odt` file says far more than `write` can show. So the file is not turned in
 - **What would no longer be true goes:** the picture of the first page, signatures, the counts of words and pages. `meta.xml` gets
   the date and the program's name.
 
-**What `write` does not edit is kept as a thing in the text:** a field, a frame, a formula, a list of figures, a list of contents that is more than those below. It holds the file's own words of XML and is shown as grey words. It is moved, copied and deleted as one
+**What `write` does not edit is kept as a thing in the text:** a field, a frame other than the text boxes below, a formula, a list of figures, a list of contents that is more than those below. It holds the file's own words of XML and is shown as grey words. It is moved, copied and deleted as one
 character, or as one paragraph where it stands between paragraphs, like the two ends of a section.
 
 ## 2. What a document is there
@@ -43,6 +43,8 @@ character, or as one paragraph where it stands between paragraphs, like the two 
 | a link's title | `office:name`: LibreOffice keeps no other |
 | a picture | `draw:frame` in the line, with its width and height, around a `draw:image` that leads to `Pictures/` (section 3) |
 | a picture at an edge of the text | the same frame at `text:anchor-type="char"`, with a style of its own (`WFrame1`): `style:wrap="parallel"`, `style:horizontal-pos` `left` or `right`, at the paragraph's top, 0.125 inch from the words |
+| a picture at a place of its own | the same with `style:horizontal-pos="from-left"` and `svg:x`, `style:vertical-pos="from-top"` and `svg:y`, from the paragraph or the `page`; `style:wrap` `parallel`, `left`, `right`, `none`, or `run-through` with `style:run-through` `foreground` or `background` |
+| a text box | `draw:frame` at `text:anchor-type="char"`, with a `draw:text-box` in it and a style of its own that is made from the style `Frame` (below) |
 | a list of contents | `text:table-of-content`, with its title in `text:index-title` and a `text:p` for each heading after it |
 | a caption | the style `Caption` |
 | a number that counts its series | `text:sequence` with its name, `text:formula="ooow:Figure+1"` and the number; the name is in `text:sequence-decls` too |
@@ -55,7 +57,17 @@ character, or as one paragraph where it stands between paragraphs, like the two 
 
 The two attributes of `loext` are LibreOffice's own. A comment's bytes stay unless it was changed (258-APP-0346).
 
-**Numbers of captions** (258-APP-0372) follow the rules of those in `.docx` files ([docx.md](docx.md), section 2). A series is counted here if each of its numbers adds one to the one before it, is written in usual digits and stands in the text, not in a frame.
+**Text boxes** (000-APP-0383, `write/src/odt/boxes.rs`).
+
+- **Which are read:** a frame with one `draw:text-box` that has a paragraph in it at least, anchored to a paragraph or a letter. Kept as things are those in the line of words, at a page, in groups, turned, whose words go on in another one (`draw:chain-next-name`), and those in notes, in other boxes, in heads and in feet.
+  So a picture with its caption, as LibreOffice makes one, is a box with a picture in it, and its number is counted.
+- **How one looks** its style says, and those that this is made from: the lines and the room as those of a cell, `draw:fill` or the older `fo:background-color`, both with how much is seen through them, and `draw:textarea-vertical-align`. Its height is `fo:min-height`, or `svg:height` where that is not said.
+  Its width is `svg:width`. One of less than 5 mm was never laid out: then it is `style:rel-width` of the text's width.
+- **Nobody having changed it,** the file keeps the frame as it is, and so when its words change. When its look changes, its style gets what is new.
+- **LibreOffice takes a frame whose style is made from no other one for a drawing.** That has no tables and other lines. If such a one gets a table or another look, it becomes a frame.
+- **Told before a save** are only marks: those of notes in a box, which then stand beside it, and a second mark of one box. A frame has all the rest.
+
+**Numbers of captions** (258-APP-0372) follow the rules of those in `.docx` files ([docx.md](docx.md), section 2). A series is counted here if each of its numbers adds one to the one before it, is written in usual digits and stands in the text or in a text box, not in a frame that is kept.
 A number keeps the name it is referred to by (`text:ref-name`).
 
 **References** (000-APP-0377) follow the rules of those in `.docx` files ([docx.md](docx.md), section 2). `text:bookmark-ref`, `text:reference-ref` (to a mark that LibreOffice calls a reference) and `text:sequence-ref` are read.
@@ -130,6 +142,7 @@ named style that is not the one of its kind. What differs:
 
 - **Written** they are in a new automatic style (`WP1`) that has all the old one said and is based on the same named style. The other paragraphs of the old one keep it.
 - A paragraph in a cell may say where its lines stand; what stands deeper in a cell does not take that from it, so it is said of each.
+- **No room between two of one kind** (000-APP-0385) is `style:contextual-spacing`, between two paragraphs with the same named style, by the rules of [docx.md](docx.md) otherwise.
 - Where recorded changes took paragraphs out, how one stands is decided by the paragraph as it is shown, not by the parts the file has of it.
 
 **Lines around single paragraphs and the ground behind them** (000-APP-0380) are `fo:border…`, `fo:padding…` and `fo:background-color` of a paragraph's style, read as those of a cell. What differs from `.docx`:
@@ -170,7 +183,10 @@ named style that is not the one of its kind. What differs:
 
 **The paper** (258-APP-0354) is that of the kind of pages (`style:master-page`) that the first paragraph is on, by its style or as `Standard`:
 the size and the margins of its `style:page-layout` in `styles.xml`. A first page of a kind that another one follows (`style:next-style-name`)
-is passed over, for the text goes on on the other. Kinds of pages that begin further on in the text are not looked at.
+is passed over, for the text goes on on the other.
+
+- **A paragraph or a table whose style asks for a kind of pages** (`style:master-page-name`) begins a page here, and a part with a paper of its own if that kind's is another one (000-APP-0384).
+- **A part made here** is on a kind of pages with that paper that the text asks for already, or on a new one: `Wmp1` with the layout `Wpl1`, a copy of the kind most of the text is on, heads and feet included. A made one that no style asks for any more goes.
 
 - **A head or a foot takes room from the text:** it stands within the margins of the file, and the text begins below it. In `write` the margin goes up to the text, so it is the
   file's margin and the room of the head together, and how far the head is from the edge is the file's margin.
@@ -197,7 +213,7 @@ is passed over, for the text goes on on the other. Kinds of pages that begin fur
 - **One that was taken off** is gone from the file, with its words.
 - **Told before a save** into the file it was opened from: how far a head or a foot is from the edge, if that was changed and there is none, as the file has no place for it. Comments and changes that were recorded stay in heads as they do in the text;
   one that is said once more has no comments, and names of its own for its changes.
-- **Not shown:** text boxes and other frames, which are things that stay, and the lines and grounds that a layout gives a head.
+- **Not shown:** text boxes and other frames in them, which are things that stay, and the lines and grounds that a layout gives a head.
 - If the names of styles in a file have signs that are not letters of any language (U+FDD0) or a zero byte, its heads and feet are left alone, and it is told that there are some.
 
 ## 3. Pictures
@@ -212,20 +228,29 @@ What a document shows goes into its file (258-APP-0350, `write/src/pictures.rs`)
   that name.
 - **How large it is shown:** the part of the text's width that the document says, or as many dots as it has at 96 an inch, and no
   wider than the text.
+- **On the pages and in a PDF** are JPEG, PNG, GIF and BMP pictures; of a moving GIF the first one (000-APP-0387). The others are
+  their words there, and stay in the files.
 - **How large a file shows it** (258-APP-0352) is what the document has when it is opened: `style:rel-width`, else `svg:width`, or in
   a `.docx` file `wp:extent`, else the width in the style of a shape of the older kind. It becomes whole hundredths of the text's
   width, 100 for one that is wider. If that is the size its dots give, within half a hundredth, the document says no width. The first
   512 KiB of a picture tell its size; if they do not, it has its width in hundredths.
 - **A picture whose width is not changed** keeps its frame as the file has it. Another width changes both sides, in the relation they
   have in the file, and leaves the rest of the frame.
-- **At an edge of the text** (258-APP-0371) stands what the file has beside its words. Of what is around it, `style:wrap="left"` or `wrapText="left"` puts the words at its left and it at the right.
-  If they are at both sides (`parallel`, `dynamic`, `biggest`; `wrapSquare`, `wrapTight`, `wrapThrough`; `w10:wrap` of the older kind), it stands where the file puts it: at the right, at the left, or at so many inches; then it is
-  the edge it is nearer to. One with nothing beside it (`none`, `run-through`; `wrapTopAndBottom`, `wrapNone`) is among the words.
+- **Stretched, cut, mirrored and turned** (000-APP-0386): both sides count, and what is cut, mirrored and turned as well. A height within half a hundredth of what the width gives, or within a dot of it, is its own.
+  - In an `.odt` file these are `svg:height`, `fo:clip`, `style:mirror` and `draw:transform`. `fo:clip` has lengths of the picture's own size, which its file tells: its dots by the dots an inch that a PNG (`pHYs`) or a JPEG (JFIF) says, else 96. A `skewX` is not looked at.
+  - In a `.docx` file they are `a:ext`, `a:srcRect`, and `flipH`, `flipV` and `rot` of `a:xfrm`; in a shape of the older kind `croptop` and its like, `flip` and `rotation`.
+  - Upside down is mirrored and turned by 180°.
+  - Another height, cut or turn is written into the frame that is there, and the rest of it stays: its outline, its line, its name.
+- **Where it stands** (258-APP-0371, 000-APP-0381) is what the file says of a picture that is not in the line: so far across from the text, its margins or the sheet, or by a word (`left`, `center`, `right`), and so far down from the paragraph, the line, the margins or the sheet. Here it becomes a
+  distance from the text's left edge and one from the paragraph or the sheet's upper edge ([pages.md](pages.md), section 4). At 0 from the text's left edge it is at the left; where it ends at the right one, at the right.
+  - What is around it: `parallel`, `dynamic`, `biggest`, `wrapSquare`, `wrapTight`, `wrapThrough` and `w10:wrap` of the older kind put the words beside its box, not along its outline; `left`, `right` and `largest` at one side; `none` and `wrapTopAndBottom` at none. `run-through` and `wrapNone` are over the words, or behind them with
+    `background` and `behindDoc`.
+  - Pictures in heads and feet are shown as well, those behind the whole page too.
   - Nobody having moved it, the file keeps it as it is, with its height and its outline for the words. Moved, it is written as one of ours; its size, its words and what was done to the picture stay. A shape of the older kind is made anew.
   - Its width in an `.odt` file is in inches alone: `style:rel-width` of a frame that is not in the line is not of the text's width.
 - **When the paper becomes another one** (258-APP-0354) it keeps its part of the text's width, so it grows or shrinks with the text. One that
   says no width stays as large as its dots make it. Word and LibreOffice leave its size as it is.
-- **In a file of the other kind** it has the same part of the text's width. A picture that was cropped or stretched is whole there, in its own proportions.
+- **In a file of the other kind** it has the same part of the text's width. It is cut, stretched, mirrored and turned there too.
 - **A photo whose camera was held otherwise** is decoded, turned and packed again (JPEG, quality 95): LibreOffice does not look at
   that note of a camera in a document.
 - **What stays an address:** a picture on the net, one that is not found, one of more than 32 MiB, or one that would make the file

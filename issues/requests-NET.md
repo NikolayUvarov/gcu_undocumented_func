@@ -132,3 +132,46 @@ and TX 0, no selected country or remembered network. Please distinguish
 a regulatory count from effective fullmac transmit permission. The
 [station review](https://github.com/NikolayUvarov/gcu_undocumented_func/commit/68932ef69)
 is separate from the host tools in MOB-0045.
+
+
+
+## Non-exportable OpenPGP and S/MIME asymmetric key operations in `keystore` for `mail` Stage 3 (COM, 2026-12-30)
+
+**For:** [261](261-mail-client.md) Stage 3 (*"Signing and encryption"*), track G / track D · **Constitution:** MC-3.1, MC-10.2, MC-10.3, MC-11.9, MC-12.3, MC-12.4
+
+### Problem
+
+Stage 3 of [261](261-mail-client.md) adds OpenPGP (RFC 4880 / RFC 9580) and S/MIME (CMS, RFC 5652 / RFC 8551) message signing and decryption to `mail`, requiring that *"the private key [be] kept so that the program can ask for a signature or a decryption but never read the key (MC-11.9)"*.
+
+Today `idl/keystore.wit` `1.9.0` provides:
+1. `sign(purpose, data)` on the machine's single `Ed25519` device key, restricted to `purpose { tls-client, ssh-login, tls-server, ssh-host }` for system service badges only; and
+2. per-program raw secret storage (`1.4`, `000-NET-0045`: `secret-put` / `secret-get` on the loader-lent `SLOT_SECRETS` client), where `secret-get` returns raw secret bytes into the calling program's address space.
+
+Because `mail` handles untrusted external messages and MIME trees from arbitrary internet senders, loading raw OpenPGP or S/MIME private keys into `mail`'s address space via `secret-get` would violate `261` Stage 3 and `MC-11.9` (`MC-3.1`, `MC-10.3`): a memory compromise of `mail` could exfiltrate the user's long-term signing and decryption private keys instead of being bounded to audited, rate-limited cryptographic operations inside `keystore`.
+
+### Requested `keystore` operations (a proposal; `NET` decides the `idl/keystore.wit` minor version and exact types)
+
+On the caller's existing loader-bound `SLOT_SECRETS` client (already isolated per program name by `secrets-name` / `secrets-adopt` and sealed at rest in `system/keystore/` under a key derived from the device key and the program's name):
+
+1. **Non-exportable per-program asymmetric key generation, one-way import, listing, public-key export, and deletion:**
+   - Create inside `keystore` or import once (`write-only`: no `keystore` call ever returns private scalar/seed/CRT bytes, and `secret-get` / `secret-list` never expose asymmetric private key records) named per-program keys (`name: string<32>`) supporting:
+     - **OpenPGP (RFC 9580 / RFC 4880):** `Ed25519` (RFC 9580 / v4 `EdDSALegacy`) for signing and `X25519` (RFC 9580 / RFC 6637) for encryption subkeys;
+     - **S/MIME (RFC 8551 / RFC 8418 / RFC 5753) and legacy OpenPGP interop:** `ECDSA P-256` + `ECDH P-256` and/or `RSA-2048`/`RSA-3072` (`RSA-PSS` / `PKCS#1 v1.5` signing and `RSA-OAEP-SHA256` decryption), to the extent `NET` admits RSA/NIST curves in `keystore`'s TCB (`MC-12.3`).
+   - Return only the public key material / fingerprint (`asym-public`, `asym-list`, `asym-delete`).
+2. **Domain-separated, rate-limited signing (`asym-sign`):**
+   - Sign a caller-supplied digest or bounded pre-hash message under a named signing key (`name: string<32>`) with an explicit purpose/algorithm tag (e.g. `openpgp-sign`, `smime-cms-sign`) so no per-program key operation can sign a device-key `tls-*` or `ssh-*` transcript.
+   - Enforce a bounded per-minute / per-boot signature budget (`error::budget`) and record `(program, key_name, purpose, outcome)` in `keystore`'s log without logging message content (`MC-10.2`, `MC-10.3`).
+3. **Constant-time, rate-limited session-key decapsulation / unwrapping (`asym-decrypt` / `asym-ecdh`):**
+   - **X25519 / ECDH:** take `(name: string<32>, ephemeral_public, wrap_params_or_wrapped_cek)` and return either the unwrapped per-message symmetric session key (CEK/DEK, `<= 64` bytes, for RFC 9580 X25519 / RFC 6637 AESKeyWrap / CMS `KeyAgreeRecipientInfo`) or the KDF-derived key-encryption output — never the static private scalar; refuse low-order X25519 points (`invalid`).
+   - **RSA-OAEP (SHA-256):** if `NET` includes RSA for S/MIME `KeyTransRecipientInfo` / OpenPGP PKESK, unwrap the bounded per-message session key (`<= 64` bytes) in constant time (refusing raw PKCS#1 v1.5 decryption or applying implicit rejection so `keystore` exposes no Bleichenbacher padding oracle).
+   - Enforce a per-minute decryption budget (`error::budget`) and audit every call and refusal without logging unwrapped session keys or plaintext (`MC-10.3`).
+
+## SSH through the proxy in the proxy-only mode (from `APP`, 2026-12-31)
+
+**For:** [104000-APP-0183](104000-APP-0183-the-shell-and-the-tools-in-the-proxy-only-mode.md) · **Priority:** P3
+
+In the proxy-only mode `sshc` reaches nothing past this machine: the SSH service connects over the flow lent to it, and that flow reaches the proxy alone. `sshc` says so and names the line.
+
+- **Asked:** the service asks the flow for its proxy (`grant-proxy`) and opens a tunnel with `CONNECT host:port`, as `tls` does (`tls/src/tunnel.rs`). Its calls take an address and no name, so either they take the host's name beside it in a new minor version, or the tunnel is asked for by the address.
+- **Then on `APP`'s side:** the refusal in `sshc/src/main.rs` goes, and `proxied_tools_check` runs a command through the tunnel.
+- `download`'s SFTP goes the same way.

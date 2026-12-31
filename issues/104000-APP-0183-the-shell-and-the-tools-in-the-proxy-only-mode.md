@@ -1,6 +1,6 @@
 # 104000-APP-0183 — The shell and the tools in the proxy-only mode
 
-**Type:** tools (`shell/`, `wm/`, the tools that fetch) · **Owner:** tools track (`APP`) · **Priority:** P1 · **Status:** open (2026-12-12) · **Blocked by:** [104000-NET-0123](../issues-done/104000-NET-0123-clients-through-the-proxy.done) (`tls` and `http` through the proxy) · **Asked by:** the maintainer, recorded by `EFF` (`requests-APP.md`, "The shell and the tools in the proxy-only mode", 2026-12-12) · **Roadmap:** D, G / 104000 · **Constitution:** MC-3.1, MC-7.1, MC-12.3
+**Type:** tools (`shell/`, `wm/`, the tools that fetch) · **Owner:** tools track (`APP`) · **Priority:** P1 · **Status:** open (2026-12-31) · **Blocked by:** — ([104000-NET-0123](../issues-done/104000-NET-0123-clients-through-the-proxy.done) is in `main` since round 263) · **Asked by:** the maintainer, recorded by `EFF` (`requests-APP.md`, "The shell and the tools in the proxy-only mode", 2026-12-12) · **Roadmap:** D, G / 104000 · **Constitution:** MC-3.1, MC-7.1, MC-12.3
 
 ## Problem
 
@@ -13,8 +13,8 @@
 
 ## Acceptance criteria
 
-- Host tests of the line's display and its edit by the owner.
-- A QEMU check with the mode on: `get` fetches through the proxy; a tool that cannot names the refusing line; the mode off, nothing changes.
+- [x] Host tests of the line's display and its edit by the owner.
+- [ ] A QEMU check with the mode on: `get` fetches through the proxy; a tool that cannot names the refusing line; the mode off, nothing changes.
 
 ## Progress
 
@@ -26,7 +26,13 @@
 - **QEMU:** `proxy_mode_said_check` in the net suite, next to NET's `proxy_only_check`: `netpolicy` says off, then on through `pxy` and off again, each note before its question; `wm`'s network page shows the mode on. The wm suite's walk through the pages reads `Proxy-only mode: off` on the network page.
 - **Tested** at 8544e5c0 on the Effector machine i9 (Ubuntu on WSL), 2026-12-13: x86-64 suites net, shell and wm, 63 passed, 7 skipped for fixtures not built, none failed (38 min); aarch64 suites net and shell, 48 passed, 9 skipped, none failed (15 min). Host tests: `shell_host` 52, `wm_host` 68. The shell and `wm` build without warnings for both targets.
 
-**Step 2** waits for 104000-NET-0123 (`tls` and `http` through the proxy).
+**Step 2 (2026-12-31), after 104000-NET-0123 landed:**
+- **HTTPS** of every tool goes through the proxy by itself: `tls` asks the flow. That covers `improve`, `get`, `www` and the rest.
+- **Plain HTTP:** `get` and `webcheck` connect where `mind::proxy::way` says and ask the proxy for the whole URL, redirects too. `get` says it in its line: `GET: PLAIN HTTP TO host:port, NOT ENCRYPTED, THROUGH THE PROXY`.
+- **`telnet`** opens a tunnel of its own, `CONNECT host:port`, with the request and the reading of the answer from `tls/src/tunnel.rs`. What the server sent by the time the tunnel was open is not lost. A refusal is told with the proxy's status line.
+- **`ssh`** cannot: the SSH service connects by itself and goes through no proxy. It names the line that keeps it, `THE LINE proxy-only OF netpolicy.txt LEAVES sshc THE PROXY ON PORT 3128 ALONE, AND SSH DOES NOT GO THROUGH IT`. The way through is asked of `NET` ([requests-NET.md](requests-NET.md)).
+- **This machine itself** (127/8) is reached by `telnet` and `ssh` as ever.
+- **QEMU:** `proxied_tools_check` in the `tls` suite, with `unred` as the proxy.
 
 ## Related
 

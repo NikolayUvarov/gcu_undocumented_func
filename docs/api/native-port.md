@@ -132,11 +132,16 @@ This is what the kernel does on the configuration where it was checked, not a gu
 
 ## One camera, two readers
 
-**Across programs: one reader only.** A second program cannot read a camera that another program has open. `video_gw` admits one owner per camera: `admit` in `video_gw/src/choices.rs` returns `busy`, and `mind:video@1.2.0`'s `open` says so. The `cameras` suite checks this with the synthetic cameras on x86 QEMU: a second `videostub` beside a running one gets "Busy".
+**Across programs: one owner.** A second program cannot open a camera that another program has open. `video_gw` admits one owner per camera: `admit` in `video_gw/src/choices.rs` returns `busy`, and `open` in `idl/video.wit` says so. The `cameras` suite checks this with the synthetic cameras on x86 QEMU: a second `videostub` beside a running one gets "Busy".
 
 **Within one program: covered.** One program can split a stream between a preview and a writer. `pixwin` keeps its source apart from its view ([pixel-window.md](pixel-window.md)).
 
-**A second reader across programs** follows the owner's stream: `video.wit` 1.3 `follow` ([205-DRV-0166](../../issues-done/205-DRV-0166-a-second-reader-of-one-camera.done)), at the owner's size and rate, 3 followers at most. The check with a recorder's two programs is [205-APP-0195](../../issues/205-APP-0195-the-native-recorders-integration-checks.md)'s.
+**A second reader across programs** follows the owner's stream: `video.wit` 1.3 `follow` ([205-DRV-0166](../../issues-done/205-DRV-0166-a-second-reader-of-one-camera.done)), at the owner's size and rate, 3 followers at most. Two programs show how to use it ([205-APP-0195](../../issues/205-APP-0195-the-native-recorders-integration-checks.md)):
+
+- **`pixwin -c n`**, a view beside a recorder: `open` says `busy`, so it calls `follow`, takes the size and rate from the answer and reads as it would its own stream (`Feed::open` in `pixwin/src/main.rs`). It ends with the stream.
+- **`camera`**, which goes on when the owner closes: a `read` that answers `not-open` ends what it was recording, then it looks for the owner's next stream for 2 s and only after that opens the camera itself (`Cameras::again` in `camera/src/stream.rs`). Without that wait a preview would take the camera from a recorder that closes it to change its size.
+
+The `cameras` suite's `cameras_beside_check` runs both beside a recording, with the synthetic cameras.
 
 ## Media formats (205-APP-0196)
 
@@ -146,7 +151,7 @@ What a native recorder finds for pictures, sound and files, format by format. Ea
 |---|---|---|---|
 | A JPEG still, written | baseline 8-bit YCbCr 4:2:0, quality scaled as libjpeg scales it, a restart marker each row of 16×16 blocks | `libmind/src/jpeg.rs`; `tests/jpeg_host.rs` decodes what it writes | present |
 | A JPEG read | greyscale or YCbCr, any sampling, restart markers; baseline (`decode`) and progressive (`progressive`, or `preview` for an eighth of its size); 12-bit refused; a row of blocks at a time | `libmind/src/jpegdec.rs`; `tests/image_host.rs`, `tests/progressive_host.rs`, fuzzed | present |
-| PNG | read only: greyscale, RGB, palette, 1 to 16 bits, not interlaced | `libmind/src/png.rs`; `tests/image_host.rs` | present (read); writing it: not needed by the recorder |
+| PNG | read only: greyscale, RGB, palette, 1 to 16 bits, interlaced or not | `libmind/src/png.rs`; `tests/image_host.rs` | present (read); writing it: not needed by the recorder |
 | A BMP still | written by `camera` | `camera/src/main.rs` | present, in `camera` only |
 | Motion JPEG video | AVI with one Motion JPEG stream: the header first and again at the end, the `idx1` index after the frames | `libmind/src/avi.rs`; `tests/jpeg_host.rs`; used by `record` and `camera` | present |
 | Sound in the same file | a 16-bit PCM stream (`01wb` chunks) beside the frames, any rate and channel count, in the file's order in `idx1` | `libmind/src/avi.rs` `Sound`, `Index::add_sound`; `tests/jpeg_host.rs`; `camera -a` records the microphone into it (`tests/camera_host.rs`, the `cameras` suite in x86 QEMU) | present |
@@ -154,12 +159,14 @@ What a native recorder finds for pictures, sound and files, format by format. Ea
 | Segments, seeking and export | `camera -g seconds` records into AVI segments beside a text list (`MIND RECORDING 1`: each segment's first frame, frames, first sample, samples, bytes), a line flushed as each one is whole; a picture found by time through the list and the segment's index; a part exported by copying whole segments; a list repaired after a cut | `camera/src/segments.rs`; `tests/camera_host.rs`; the `cameras` suite in x86 QEMU (3 segments of 10 frames and 48 000 samples, the picture at 1.5 s, an export, a list repaired after a kill); the list's format is `camera`'s, not a library's yet | present, in `camera` |
 | PCM from a microphone | interleaved stereo 16-bit at the device's rate, one owner at a time, lost buffers counted; only for a client with the capture badge (`audio.wit` 1.4, 205-DRV-0165) | `idl/audio.wit` `record-read`, `libmind/src/audio.rs` | present |
 | A time for each block of sound | none: a block has no time of its own; a program can only stamp it when it reads it | `idl/audio.wit` | gap, DRV's |
-| A WAV file | 16 kHz mono, written by `hear` | `hear/src/lib.rs` `wav_bytes` | present, in `hear` only |
+| A WAV file | 16-bit PCM at the microphone's rate, its lengths completed when the recording stops or, after a cut, at the next start; 16 kHz mono for speech | `rec/src/wav.rs`, `tests/rec_host.rs`; `hear/src/lib.rs` `wav_bytes` | present, in `rec` and `hear` |
+| Sound packed without loss | FLAC (RFC 9639), 16-bit, one channel or two, written a block at a time and read | `libmind/src/flacenc.rs`, `flac.rs`; `tests/flacenc_host.rs`, `tests/flac_host.rs`; used by `rec` | present; not in an AVI |
+| Speech packed small | Opus's speech part (SILK, wide band) in Ogg, written; all of Opus read | `libmind/src/opus_enc.rs`, `opus.rs`, `opus_ogg.rs`; `tests/opusenc_host.rs`, `tests/opus_host.rs`; used by `rec` | present; not in an AVI |
 | Camera frames | pixels (`0x00RRGGBB`) with a sequence number and a time on the monotonic clock: when the frame was due, not when the camera took it. A Motion JPEG camera's frames are decoded by the gateway (video.wit 1.2), so a recorder encodes them again | `idl/video.wit` `read` and `frame` | present |
 | A camera's Motion JPEG passed through, not decoded | none | `video_gw` | gap, DRV's (item 3 of the A733 recorder request in [requests-DRV.md](../../issues/requests-DRV.md#a733-recorder-camera-and-microphone-paths-2026-12-14)) |
 | H.264 or H.265 | none, in software or hardware. The A733's engine encodes both up to 4K at 30 frames/s, by its datasheet; mainline Linux has no driver for it | [knowledge/28](../../knowledge/28-video-and-sound-codecs-for-the-recorder.md) | gap, DRV's: the engine's bring-up ([requests-DRV.md](../../issues/requests-DRV.md#a733-recorder-media-acceleration-and-counters-2026-12-14)). No software encoder: the usable ones are GPL, and the patent pools are the maintainer's question ([issues-human §26](../../issues-human/README.md#26-patent-pools-for-h264-h265-and-aac-may-mind-core-ship-them-and-in-what-form-a-legal-question)) |
 | AAC | none; the A733's engine has no sound codec | [knowledge/28](../../knowledge/28-video-and-sound-codecs-for-the-recorder.md) | out of scope: sound stays PCM. Opus is the royalty-free choice; AAC waits on [issues-human §26](../../issues-human/README.md#26-patent-pools-for-h264-h265-and-aac-may-mind-core-ship-them-and-in-what-form-a-legal-question) |
-| MP4 | none; AVI is the container today | [knowledge/28](../../knowledge/28-video-and-sound-codecs-for-the-recorder.md) | out of scope until a compressed stream exists; then MP4 (ISO/IEC 14496-12, a paid text) or Matroska (RFC 9559) |
+| MP4 | none is written; AVI is the container today. `mind::mp4` reads the sound of an M4A for `play` | [knowledge/28](../../knowledge/28-video-and-sound-codecs-for-the-recorder.md) | out of scope until a compressed stream exists; then MP4 (ISO/IEC 14496-12, a paid text) or Matroska (RFC 9559) |
 
 ## The system's counters (step 6)
 

@@ -149,6 +149,7 @@ fn connect(url: &Url, deadline: usize, redirected: bool, quiet: bool) -> Result<
 }
 
 fn link(url: &Url, address: u32, deadline: usize) -> Result<Link, Refused> {
+    let (address, port) = mind::proxy::way(STACK, &mut url.clone(), address); // to the server, or to the grant's proxy (104000-APP-0183)
     let wait = (deadline.saturating_sub(now())).clamp(1, 10_000) as u32;
     if url.https {
         let session = match tls::attach(TLS, SLOT_NETWORK) {
@@ -168,7 +169,7 @@ fn link(url: &Url, address: u32, deadline: usize) -> Result<Link, Refused> {
         if let Some(refused) = failed { let _ = tls::close(TLS, session); return Err(refused); }
         Ok(Link::Tls(session))
     } else {
-        match socket::tcp_connect(STACK, address, url.port, wait) {
+        match socket::tcp_connect(STACK, address, port, wait) {
             Ok(Ok(socket)) => Ok(Link::Tcp(socket)),
             Ok(Err(socket::Error::Timeout)) => Err(Fail(args::TIMEOUT, format!("{}: NO ANSWER", url.host)).into()),
             Ok(Err(socket::Error::Denied)) => Err(Refused::Grant),
@@ -330,9 +331,11 @@ fn run(o: &Options) -> Result<(), Fail> {
     let mut written = offset;
     let mut started = false;
     loop {
-        let url = Url::parse(&current).map_err(|_| Fail(args::BAD_URL, format!("{}: NOT AN http:// OR https:// URL", current)))?;
+        let mut url = Url::parse(&current).map_err(|_| Fail(args::BAD_URL, format!("{}: NOT AN http:// OR https:// URL", current)))?;
         if !url.https && !o.insecure_http { return Err(Fail(args::UNSUPPORTED, format!("{}: PLAIN HTTP, NOT ENCRYPTED: ADD --insecure-http", current))); }
-        if !url.https && !o.silent { mind::println!("GET: PLAIN HTTP TO {}, NOT ENCRYPTED", url.authority); }
+        // The proxy, where the grant has one, is asked for the whole URL (104000-APP-0183).
+        let _ = mind::proxy::way(STACK, &mut url, 0);
+        if !url.https && !o.silent { mind::println!("GET: PLAIN HTTP TO {}, NOT ENCRYPTED{}", url.authority, if url.proxied { ", THROUGH THE PROXY" } else { "" }); }
         let mut next = [0u8; 2048];
         let mut sink = |head: &http::Head, piece: &[u8]| -> Result<(), Fail> {
             match file.as_mut() {

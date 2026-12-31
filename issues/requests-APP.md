@@ -585,13 +585,7 @@ Preserve the camera cutout and compositor marks. No shutdown authority in wm.
 
 ## Plain HTTP through the proxy in the proxy-only mode (from `NET`, 2026-12-30)
 
-**For:** [104000-NET-0123](../issues-done/104000-NET-0123-clients-through-the-proxy.done) · **Priority:** P2
-
-In the proxy-only mode a program's flow reaches the proxy alone. HTTPS through `tls` needs no change in a client: `resolve` answers address 0, and `tls` tunnels by the name it is given. Plain `http://` does:
-
-- **`get` and `webcheck`:** where it connects with `socket::tcp_connect(STACK, address, url.port, …)`, take the address and port from `mind::proxy::way(STACK, &mut url, address)`. It gives the proxy's when the flow has one, and marks the URL, so that `mind::http` names it whole in the request. Without a proxy nothing changes. `download/src/main.rs` shows it.
-- **`telnet` and `sshc`** have no way out in the mode. A word on it to the user would help, instead of `Denied`: `mind::idl::socket::grant_proxy` tells whether the flow has a proxy.
-
+Taken on 2026-12-31 as step 2 of [104000-APP-0183](104000-APP-0183-the-shell-and-the-tools-in-the-proxy-only-mode.md).
 
 ## Direct `.mapp` launch convenience in `shell` and `wm`, and `MindApp` (`.ma`) syntax support in `edit`
 
@@ -601,12 +595,6 @@ Numbered on 2026-12-30 as [105000-APP-0370](../issues-done/105000-APP-0370-mapp-
 
 Numbered on 2026-12-30 as [100005-APP-0369](100005-APP-0369-low-charge-shown-in-wm.md). `wm` warns at 10, 5 and 3 % and shows no countdown, as it is not told of the turning off. Kept as a heading because [100005-MOB-0099](100005-MOB-0099-poco-low-charge.md) links to it.
 
-## `play` underruns while it reads a large cover on a slow machine (from `KRN`, 2026-12-31)
+## `play` underruns while it reads a large cover on a slow machine
 
-**For:** 268-APP-0264 · **Priority:** P3
-
-`play covers` on PCU (4 CPUs, QEMU under TCG, x86-64) read the PNG cover of 1500 by 1500 dots in 1480 to 1497 ms and had one underrun in the second of sound that played meanwhile. The group failed so twice, on fdba2b5afe. On x32 the same tree took 328 ms and had none.
-
-`show_cover` calls `between` while it decodes, so either the call comes too seldom (inflating the whole picture before the first row?), or 1.5 s of work does not fit beside the decoding of the sound there. The machine is slower than our boards may be, so a board of the H5's kind may be heard to stop as well. I did not try one.
-
-"x86: services, storage, audio" is kept off PCU in the gate for this, so your suite stays as it is.
+Numbered on 2026-12-31 as [268-APP-0388](268-APP-0388-the-sound-goes-on-while-a-cover-is-read.md).

@@ -73,7 +73,7 @@ fn any_looks_are_kept() {
             let left = made(&again, format);
             are_same(&part(&left.bytes, sheet(format)), &part(&written.bytes, sheet(format)), &format!("seed {seed} {format:?}"));
             let mut other = random::looked(seed + 991);
-            if seed % 2 == 0 { other.numbers = again.styles.numbers; for (other, was) in other.all.iter_mut().zip(&styles.all) { (other.above, other.below, other.left, other.right, other.first) = (was.above, was.below, was.left, was.right, was.first); } }
+            if seed % 2 == 0 { other.numbers = again.styles.numbers; for (other, was) in other.all.iter_mut().zip(&styles.all) { (other.above, other.below, other.left, other.right, other.first, other.close) = (was.above, was.below, was.left, was.right, was.first, was.close); } }
             again.styles = other;
             let twice = made(&again, format);
             let last = opened(&twice.bytes, format);
@@ -82,7 +82,7 @@ fn any_looks_are_kept() {
             assert!(!told(&twice) || unsaid(&other, format), "seed {seed} {format:?}\n{}", words(&other));
             // Paragraphs of items, cells and notes stand where they do by themselves: they say so where their style would move them. So do words
             // that are not bold or slanted, whatever their kind is.
-            let places = |styles: &Styles| -> Vec<_> { (0..SORTS.len()).map(|sort| { let of = styles.of(sort); (of.above, of.below, of.left, of.right, of.first) }).collect() };
+            let places = |styles: &Styles| -> Vec<_> { (0..SORTS.len()).map(|sort| { let of = styles.of(sort); (of.above, of.below, of.left, of.right, of.first, of.close) }).collect() };
             if places(&other) == places(&styles) && other.numbers == again.source.styles.numbers && document.paragraphs.iter().all(|p| (p.own.bold, p.own.italic) == (None, None)) { alike += 1; are_same(&part(&twice.bytes, text(format)), &part(&left.bytes, text(format)), &format!("seed {seed} {format:?}\n{}--- was\n{}", words(&other), words(&styles))); }
             // And as they were before, it says nothing else than it did.
             again.styles = again.source.styles;
@@ -215,6 +215,7 @@ fn files_with_few_styles_take_other_looks() {
 /// The files LibreOffice made: their looks are read as they are, and other ones are written into their own styles.
 #[test]
 fn files_of_libreoffice_change_in_their_styles() {
+    let mut apart = 0;
     for (format, name) in KINDS.into_iter().zip(["docx", "odt"]) {
         let bytes = std::fs::read(format!("tests/data/write/libreoffice.{name}")).unwrap();
         let document = opened(&bytes, format);
@@ -228,9 +229,13 @@ fn files_of_libreoffice_change_in_their_styles() {
             let again = opened(&written.bytes, format);
             assert_eq!(same(&again.styles, &other.styles), !told(&written), "seed {seed} {name}\n{}--- is\n{}--- was", words(&again.styles), words(&other.styles));
             assert!(written.lost.is_none() && (!told(&written) || unsaid(&other.styles, format)), "seed {seed} {name} {:?}\n{}--- is\n{}", written.left, words(&other.styles), words(&again.styles));
+            // Lists that a kind would bring together, and two styles of one kind, say themselves how close they stand.
+            let close = |document: &Document| -> Vec<bool> { (0..SORTS.len()).map(|sort| document.styles.of(sort).close).collect() };
+            if close(&other) != close(&document) { apart += 1; continue; }
             are_same(&part(&written.bytes, text(format)), &part(&bytes, text(format)), &format!("seed {seed} {name}"));
         }
     }
+    assert!(apart < random::rounds(200), "{apart}");
 }
 const SAMPLE: &str = "body: size=12pt below=7pt line=115%
 title: font=sans bold=yes align=center above=12pt below=6pt line=100%

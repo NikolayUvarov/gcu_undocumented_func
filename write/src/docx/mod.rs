@@ -1,6 +1,7 @@
 //! Office Open XML texts, `.docx` (258-APP-0342): read, and written so that what nobody changed stays as the file has it. No
 //! system calls: tested on the host by tests/write_docx_host.rs.
 mod blank;
+pub mod boxes;
 pub mod captions;
 mod cells;
 mod contents;
@@ -9,6 +10,7 @@ mod fields;
 mod looks;
 mod numbering;
 mod package;
+pub mod parts;
 pub mod ranks;
 pub mod reading;
 pub mod refers;
@@ -41,7 +43,7 @@ pub type Relations = BTreeMap<String, Relation>;
 /// What the other parts of a file say of its text: the styles, the lists, where the text, its notes, its heads and its feet lead
 /// to, the names of the comments, which heads and feet are there with nothing in them, and how many more there are.
 #[derive(Default)]
-pub struct Around { pub styles: Styles, pub numbers: Numbers, pub relations: [Relations; package::PARTS], pub comments: BTreeSet<String>, pub blank: [bool; 6], pub others: usize, /** The series of captions whose numbers are counted; none: the file says which can be. */ pub series: Option<crate::office::captions::Series>, /** The places that references lead to; none: all can be some. */ pub refers: Option<crate::office::refers::Known>, /** How high a picture is, in inches, that has room in the margin above and below. */ pub room: [f32; 2], /** The words of tables begin where the text does. */ pub out: bool }
+pub struct Around { pub styles: Styles, pub numbers: Numbers, pub relations: [Relations; package::PARTS], pub comments: BTreeSet<String>, pub blank: [bool; 6], pub others: usize, /** The series of captions whose numbers are counted; none: the file says which can be. */ pub series: Option<crate::office::captions::Series>, /** The places that references lead to; none: all can be some. */ pub refers: Option<crate::office::refers::Known>, /** The words of tables begin where the text does. */ pub out: bool }
 
 /// The document in a file's bytes, without the file itself.
 pub fn read(bytes: &[u8]) -> Result<Document, &'static str> {
@@ -59,10 +61,12 @@ pub fn read(bytes: &[u8]) -> Result<Document, &'static str> {
 fn made(files: &Files, content: String, texts: &package::Texts, refers: Option<crate::office::refers::Known>) -> Result<Document, &'static str> {
     let mut document = reading::parsed(content, &texts.parts, &Around { refers, ..texts.around() })?;
     gathered(&mut document, remarks::told(&texts.remarks), |_, kept| remarks::sign(kept));
-    document.paper = texts.ends.paper.unwrap_or_default();
+    let leads = texts.leads();
+    parts::read(&mut document, texts.parts[0].clone(), &|id| texts.end(&leads, id));
     document.source.paper = document.paper;
-    let paper = document.paper;
-    document.widened(files, paper.text(), &|raw| (reading::stated(raw), reading::edge(raw, &paper)));
+    crate::sheets::held(&mut document);
+    document.widened(files, &|raw, paper, _| reading::shown(raw, paper));
+    crate::boxes::dressed(&mut document, |raw, paper| boxes::look(raw, paper, &texts.theme));
     let styles = Styles::with(&texts.styles, blank::STYLES, &document.source.text, &Default::default(), &texts.letters);
     document.source.named = named(&document, |raw| styles.of(raw), styles.standard());
     let numbers = numbering::read(&texts.numbering);

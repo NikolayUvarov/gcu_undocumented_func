@@ -4,7 +4,7 @@
 
 ## Problem
 
-The second point of [000-APP-0375](../issues/000-APP-0375-what-office-files-show-and-write-does-not.md). "See Figure 3 on page 7" is typed by hand in `write`, and is wrong as soon as a figure or a page is put before it. `.docx` and `.odt` files have fields for that; `write` keeps them as grey words with what they said last.
+The second point of [000-APP-0375](000-APP-0375-what-office-files-show-and-write-does-not.done). "See Figure 3 on page 7" is typed by hand in `write`, and is wrong as soon as a figure or a page is put before it. `.docx` and `.odt` files have fields for that; `write` keeps them as grey words with what they said last.
 
 ## Plan
 
@@ -54,4 +54,4 @@ What the rules are is in [docs/write/format.md](../docs/write/format.md), [docx.
 
 ## Related
 
-[000-APP-0375](../issues/000-APP-0375-what-office-files-show-and-write-does-not.md) · [000-APP-0376](000-APP-0376-numbers-of-headings.done) · [258-APP-0372](258-APP-0372-captions-with-numbers.done) · [258-APP-0367](258-APP-0367-lists-of-contents-of-office-files.done)
+[000-APP-0375](000-APP-0375-what-office-files-show-and-write-does-not.done) · [000-APP-0376](000-APP-0376-numbers-of-headings.done) · [258-APP-0372](258-APP-0372-captions-with-numbers.done) · [258-APP-0367](258-APP-0367-lists-of-contents-of-office-files.done)

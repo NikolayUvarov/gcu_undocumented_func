@@ -20,7 +20,6 @@ mod source;
 mod stream;
 mod view;
 
-use alloc::borrow::Cow;
 use alloc::string::String;
 use alloc::vec::Vec;
 use layout::{Act, Buttons, CLOSE, NOTHING};
@@ -307,6 +306,9 @@ fn prepare(path: &str, room: usize) -> Result<(mind::fs::File, usize, Option<Pag
 /// (268-APP-0261). `Later`: no memory for it beside the one playing.
 enum Ahead { Nothing, Loading { index: usize, path: String, file: mind::fs::File, pages: Pages, size: usize, at: usize }, Ready(Track), Refused(usize, String), Later(usize) }
 
+/// The next file once its sound is being made, the output's frame it begins at and its filter's milliseconds.
+type Joined = (Track, u64, Option<u64>);
+
 impl Ahead {
     fn index(&self) -> Option<usize> {
         match self { Ahead::Nothing => None, Ahead::Loading { index, .. } | Ahead::Refused(index, _) | Ahead::Later(index) => Some(*index), Ahead::Ready(track) => Some(track.index) }
@@ -409,9 +411,8 @@ fn say_level(view: &mut View, track: &Track, link: usize) {
     if view.levels != Levels::Off { mind::println!("[PLAY] LEVEL BY {}: {}", view.levels.word().to_ascii_uppercase(), match level.stated { Some(_) => view.now.level.as_str(), None => "NONE IN ITS TAGS" }); }
 }
 
-// The cover in a file's tags on the screen, or none in its place; `between` is called while a large one is decoded.
-fn show_cover(view: &mut View, path: &str, picture: Option<Cow<[u8]>>, started: u64, between: &mut dyn FnMut()) {
-    let cover = picture.map(|picture| Picture::decode(&picture, 0, view::COVER, between));
+// The cover in a file's tags on the screen, or none in its place.
+fn show_cover(view: &mut View, path: &str, cover: Option<Result<Picture, &str>>, started: u64) {
     match &cover {
         Some(Ok(cover)) => mind::println!("[PLAY] {}: A {} COVER OF {}x{} PIXELS, READ IN {} MS", path, cover.kind, cover.stored.0, cover.stored.1, (mind::time::monotonic_ns() - started) / 1_000_000),
         Some(Err(why)) => mind::println!("[PLAY] {}: ITS COVER IS NOT SHOWN: {}", path, why.to_ascii_uppercase()),
@@ -455,8 +456,7 @@ fn play(view: &mut View, stream: &mut Stream, output: &mut Output, device: u32, 
     let mut start = 0u64;
     now.set_level(view.levels);
     announce(view, &now, device, origin, filter);
-    // The next file once its sound is being made, the output's frame it begins at and its filter's milliseconds.
-    let mut joined: Option<(Track, u64, Option<u64>)> = None;
+    let mut joined: Option<Joined> = None;
     let most = (device as u64 * AHEAD_MS / 1000 / FRAMES_PER_BUFFER) * FRAMES_PER_BUFFER;
     // `kept`: the minute of the place last kept; `before`: the underruns of the files before.
     let (mut paused, mut shown, mut kept, mut before) = (false, u64::MAX, origin / now.rate as u64 / KEEP_S, output.underruns);
@@ -538,43 +538,26 @@ fn play(view: &mut View, stream: &mut Stream, output: &mut Output, device: u32, 
             view.draw();
             if shown / KEEP_S != kept { kept = shown / KEEP_S; keep_place(view.now.index, shown); }
         }
-        let queued = output.queued();
-        if uncovered && (paused || queued > most || stream.ended()) {
+        let near = total.saturating_sub(position) <= NEXT_S * rate;
+        if uncovered && (paused || output.queued() > most || stream.ended()) {
             uncovered = false;
             // The picture is in the file's own pages, or copied from them, and the sound goes on from them meanwhile.
             let (path, started, picture) = (now.path.clone(), mind::time::monotonic_ns(), if now.source.link() == link { now.source.picture() } else { None });
-            let made = joined.as_mut().map_or(&mut now, |(track, ..)| track);
-            show_cover(view, &path, picture, started, &mut || if !paused { keep_up(output, stream, made, most); });
+            // The files that follow come in as well: a cover may take longer to read than its file to play (000-APP-0388).
+            let cover = picture.map(|picture| Picture::decode(&picture, 0, view::COVER, &mut || while !paused {
+                let full = output.queued() > most;
+                if !matches!(make(view, stream, output, &mut now, &mut joined, ahead, most, near), Ok(true)) || full { break; }
+            }));
+            show_cover(view, &path, cover, started);
             continue;
         }
         if paused { mind::time::sleep(50); continue; }
-        if stream.ended() && stream.pcm.is_empty() && queued == 0 && joined.is_none() { break (After::Ended, false); }
-        let full = queued > most;
-        // With nothing queued (a start, a seek, a pause's end, an underrun) PRIME buffers are made before the device goes on.
-        let want = if queued == 0 { PRIME } else { 1 } * BUFFER;
-        if !full && (stream.pcm.len() >= want || stream.ended() && !stream.pcm.is_empty()) {
-            if let Err(error) = write(output, stream) { mind::println!("[PLAY] PLAY ERROR: {:?}", error); break (After::Quit, true); }
-            continue;
+        if stream.ended() && stream.pcm.is_empty() && output.queued() == 0 && joined.is_none() { break (After::Ended, false); }
+        match make(view, stream, output, &mut now, &mut joined, ahead, most, near) {
+            Ok(true) => {}
+            Ok(false) => { mind::time::sleep(10); }
+            Err(error) => { mind::println!("[PLAY] PLAY ERROR: {:?}", error); break (After::Quit, true); }
         }
-        let made = joined.as_mut().map_or(&mut now, |(track, ..)| track);
-        if !full && !stream.ended() && stream.feed(&mut made.source, &made.level) { continue; }
-        // No sound is left in the file being made, or enough is queued: the next file is joined, or read on.
-        let next = view.queue.after().filter(|_| joined.is_none());
-        // What two files may take together: one of the largest size less a second decoder.
-        let room = (MAX_FILE - QUOTA).saturating_sub(now.pages.len());
-        if !full {
-            if let Some(mut track) = next.and_then(|index| ahead.ready(index)) {
-                track.set_level(view.levels);
-                match join(stream, track.rate) { Ok((at, filter)) => joined = Some((track, at, filter)), Err(why) => *ahead = Ahead::Refused(track.index, why) }
-                continue;
-            }
-            // A file still being read has until the queue is half empty; after that the sound so far is made to its end.
-            if !stream.ended() && queued > most / 2 && next.is_some_and(|index| ahead.step(index, &view.files[index], room)) { continue; }
-            stream.finish();
-            if !stream.pcm.is_empty() { continue; }
-        }
-        let near = stream.ended() || total.saturating_sub(position) <= NEXT_S * rate;
-        if !next.filter(|_| near).is_some_and(|index| ahead.step(index, &view.files[index], room)) { mind::time::sleep(10); }
     };
     let played = origin + played(output).saturating_sub(start) * now.rate as u64 / device as u64;
     if by_key { let _ = mind::audio::stop(); }
@@ -599,10 +582,30 @@ fn write(output: &mut Output, stream: &mut Stream) -> mind::Result<()> {
     Ok(())
 }
 
-// The queue filled from the file whose sound is being made, while something long is done; its end is left to `play`.
-fn keep_up(output: &mut Output, stream: &mut Stream, made: &mut Track, most: u64) {
-    while output.queued() <= most {
-        let ready = stream.pcm.len() >= BUFFER;
-        if if ready { write(output, stream).is_err() } else { stream.ended() || !stream.feed(&mut made.source, &made.level) } { return; }
+// One step of the sound: some of it written while no more than `most` is queued, or made, of `now` or of the file joined to it;
+// after its end, or with enough queued and `now` near its end, the next file joined or read on. False: nothing is to be done yet.
+fn make(view: &View, stream: &mut Stream, output: &mut Output, now: &mut Track, joined: &mut Option<Joined>, ahead: &mut Ahead, most: u64, near: bool) -> mind::Result<bool> {
+    let queued = output.queued();
+    let full = queued > most;
+    // With nothing queued (a start, a seek, a pause's end, an underrun) PRIME buffers are made before the device goes on.
+    let want = if queued == 0 { PRIME } else { 1 } * BUFFER;
+    if !full && (stream.pcm.len() >= want || stream.ended() && !stream.pcm.is_empty()) { return write(output, stream).map(|()| true); }
+    // What two files may take together: one of the largest size less a second decoder.
+    let room = (MAX_FILE - QUOTA).saturating_sub(now.pages.len());
+    let made = joined.as_mut().map_or(now, |(track, ..)| track);
+    if !full && !stream.ended() && stream.feed(&mut made.source, &made.level) { return Ok(true); }
+    // No sound is left in the file being made, or enough is queued: the next file is joined, or read on.
+    let next = view.queue.after().filter(|_| joined.is_none());
+    if !full {
+        if let Some(mut track) = next.and_then(|index| ahead.ready(index)) {
+            track.set_level(view.levels);
+            match join(stream, track.rate) { Ok((at, filter)) => *joined = Some((track, at, filter)), Err(why) => *ahead = Ahead::Refused(track.index, why) }
+            return Ok(true);
+        }
+        // A file still being read has until the queue is half empty; after that the sound so far is made to its end.
+        if !stream.ended() && queued > most / 2 && next.is_some_and(|index| ahead.step(index, &view.files[index], room)) { return Ok(true); }
+        stream.finish();
+        if !stream.pcm.is_empty() { return Ok(true); }
     }
+    Ok(next.filter(|_| near || stream.ended()).is_some_and(|index| ahead.step(index, &view.files[index], room)))
 }

@@ -1,7 +1,7 @@
 //! The numbers of captions in the files of office programs (258-APP-0372). A series is counted here only if each of its numbers
 //! in the file is one that is counted so; else all of them stay the fields they are there.
 use crate::doc::*;
-use crate::series::{counted, shown};
+use crate::series::{numbered, shown};
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -25,7 +25,7 @@ pub fn taken<'a>(body: &[Nth], others: impl Iterator<Item = &'a Nth>) -> Series 
 
 /// The numbers of a series that the text of a document has, but for those that are gone.
 fn numbers(document: &Document) -> impl Iterator<Item = (&str, u32)> {
-    document.paragraphs.iter().filter(|p| counted(&p.within)).flat_map(|p| p.rich.spans().map(|(range, look)| (p.rich.text[range].chars().count(), look))).filter_map(|(count, look)| match document.get(look.object) {
+    document.paragraphs.iter().filter(|p| numbered(&p.within)).flat_map(|p| p.rich.spans().map(|(range, look)| (p.rich.text[range].chars().count(), look))).filter_map(|(count, look)| match document.get(look.object) {
         Some(Thing::Nth { of, is }) if !document.gone(look.change) => Some(core::iter::repeat_n((of.as_str(), *is), count)),
         _ => None,
     }).flatten()
@@ -70,7 +70,7 @@ pub fn fit(document: &mut Document, names: &dyn Fn(&str) -> Series, field: &dyn 
     crate::series::without(document);
     let mut kept = Series::new();
     for (paragraph, run) in document.paragraphs.iter().flat_map(|p| p.rich.runs.iter().map(move |run| (p, run))) {
-        if let Some(Thing::Kept(one)) = document.get(run.look.object).filter(|_| counted(&paragraph.within) && !document.gone(run.look.change)) { kept.append(&mut names(&one.file)); }
+        if let Some(Thing::Kept(one)) = document.get(run.look.object).filter(|_| numbered(&paragraph.within) && !document.gone(run.look.change)) { kept.append(&mut names(&one.file)); }
     }
     let (mut all, mut count): (BTreeMap<String, String>, usize) = Default::default();
     for nth in 0..document.paragraphs.len() {

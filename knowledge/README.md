@@ -87,6 +87,7 @@ What the project has learned: verified findings about the code, the hardware and
 | [66-openssh-as-a-client-of-our-server.md](66-openssh-as-a-client-of-our-server.md) | OpenSSH as a client of `sshd`: how a terminal's keys and full rows arrive, the old SCP protocol's names and errors, what several sessions at once need of a server |
 | [63-a-fat-volume-and-a-power-cut.md](63-a-fat-volume-and-a-power-cut.md) | A FAT volume when the power goes in the middle of a change: why a cache written in LBA order leaves it unusable, the order that holds, and a host test that cuts after every sector |
 | [63-how-large-a-program-is.md](63-how-large-a-program-is.md) | How large programs are: symbols are 14 % of the image and nothing reads them, how to have them for exactly the shipped code, what code for size saves and costs in seven programs, data that several programs bring |
+| [71-gif-and-interlaced-png-pictures.md](71-gif-and-interlaced-png-pictures.md) | GIF and interlaced PNG pictures: what 2333 real office files have of them, our decoders beside Pillow, how rows of a palette pack best, what a picture in passes costs |
 
 A new topic file takes the next number and gets a row here in the same commit.
 

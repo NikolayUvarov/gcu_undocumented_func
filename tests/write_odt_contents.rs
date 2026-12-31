@@ -153,10 +153,10 @@ fn a_list_without_a_title_begins_a_page() {
     assert_eq!(titles(&document), [(2, String::new())]);
     assert_eq!(body(&paged(&document)), body(&bytes));
     let nth = at(&document);
-    (document.paragraphs[nth].page, document.paragraphs[nth].origin) = (true, None);
+    (document.paragraphs[nth].page, document.paragraphs[nth].origin) = (Opens::page(), None);
     let written = paged(&document);
     let again = opened(&written).unwrap();
-    assert!(again.paragraphs[nth].page);
+    assert!(again.paragraphs[nth].page.on());
     // Of its lines only the first one has another style.
     assert_eq!(lines(&list(&written)), ["One|1", "Two|4"]);
     assert!(list(&written).contains("text:style-name=\"P2\"") && !list(&written).contains("text:style-name=\"P1\""));
@@ -165,7 +165,7 @@ fn a_list_without_a_title_begins_a_page() {
     renamed(&mut document, "One", "Other");
     let written = paged(&document);
     assert_eq!(lines(&list(&written)), ["Other|2", "Two|3"]);
-    assert!(!list(&written).contains("<text:a ") && opened(&written).unwrap().paragraphs[nth].page);
+    assert!(!list(&written).contains("<text:a ") && opened(&written).unwrap().paragraphs[nth].page.on());
 }
 
 #[test]

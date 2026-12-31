@@ -1239,6 +1239,49 @@ fn any_rules_and_numbers_come_over() {
     }
 }
 
+/// A book that is worked on is packed and comes back as it is (000-APP-0390): with sheets in another order, and with what
+/// refers to one that is gone, which no sheet added later is taken for.
+#[test]
+fn a_book_that_is_worked_on_is_packed() {
+    for locale in [PLAIN, COMMA] {
+        let mut book = sample(locale);
+        let first = book.sheets()[0];
+        let sheets: Vec<u32> = ["Gone", "Last", "Late"].iter().map(|name| book.add_sheet(name).unwrap()).collect();
+        let on = |sheet: u32, name: &str| At { sheet, ..at(name) };
+        for (nth, &sheet) in sheets.iter().enumerate() { book.enter(on(sheet, "A1"), &format!("{}", nth + 5)).unwrap(); }
+        for (cell, text) in [("H1", "=Gone!A1*2"), ("H2", "=Last!A1*2"), ("H3", "=SUM(Late!A1:A9)"), ("H4", "=lost+1"), ("H5", "=there+1"), ("H6", "=Gone!A1+Last!A1")] { book.enter(on(first, cell), text).unwrap(); }
+        book.name("lost", Some(Area::cell(on(sheets[0], "A1")))).unwrap();
+        book.name("there", Some(Area::cell(on(sheets[1], "A1")))).unwrap();
+        book.move_sheet(sheets[2], 0);
+        book.remove_sheet(sheets[0]).unwrap();
+        book.compute();
+        let bytes = wire::pack(&book, on(sheets[1], "B7"), 1 << 20).unwrap();
+        assert!(wire::pack(&book, on(sheets[1], "B7"), bytes.len()).is_some() && wire::pack(&book, on(sheets[1], "B7"), bytes.len() - 1).is_none());
+        let (mut came, place) = wire::unpack(&bytes).unwrap();
+        let names = |book: &Book| book.sheets().iter().map(|&sheet| book.sheet(sheet).unwrap().name.clone()).collect::<Vec<_>>();
+        assert_eq!((names(&book), came.sheets().to_vec()), (names(&came), (0..book.sheets().len() as u32).collect::<Vec<_>>()));
+        assert_eq!((names(&came)[place.sheet as usize].as_str(), place.column, place.row, came.locale), ("Last", 1, 6, locale));
+        assert_eq!(came.names().map(|(name, area)| (name.to_string(), area.is_ok())).collect::<Vec<_>>(), book.names().map(|(name, area)| (name.to_string(), area.is_ok())).collect::<Vec<_>>());
+        let here = came.sheets()[names(&came).iter().position(|name| *name == book.sheet(first).unwrap().name).unwrap()];
+        for round in 0..3 {
+            let one: Vec<_> = (1..7).map(|row| { let cell = format!("H{row}"); (came.value(on(here, &cell)).clone(), came.typed_text(on(here, &cell))) }).collect();
+            let other: Vec<_> = (1..7).map(|row| { let cell = format!("H{row}"); (book.value(on(first, &cell)).clone(), book.typed_text(on(first, &cell))) }).collect();
+            assert_eq!(one, other, "{round}");
+            assert_eq!((&one[0].0, &one[1].0, &one[2].0, &one[3].0, &one[4].0), (&Value::Error(Error::Ref), &Value::Number(12.0), &Value::Number(7.0), &Value::Error(Error::Ref), &Value::Number(7.0)));
+            assert!(ods::write(&book, on(first, "A1"), None) == ods::write(&came, on(here, "A1"), None), "{round}");
+            // A new sheet has the number of none before; and all is computed again.
+            for book in [&mut book, &mut came] { let sheet = book.add_sheet(&format!("New {round}")).unwrap(); book.enter(At { sheet, ..at("A1") }, "1000").unwrap(); book.refresh(46_400.25 + round as f64); book.all_wait(); book.compute(); }
+        }
+        // Whatever is cut off or changed: no book, or one that can be used as any other.
+        for cut in 0..bytes.len() { assert!(wire::unpack(&bytes[..cut]).is_none()); }
+        for at_byte in 0..bytes.len() { for with in [0, 1, 0x7F, 0xFF] {
+            let mut bytes = bytes.clone();
+            bytes[at_byte] ^= with;
+            if let Some((mut book, _)) = wire::unpack(&bytes) { book.refresh(46_400.25); book.compute(); ods::write(&book, at("A1"), None); }
+        } }
+    }
+}
+
 /// What a worker is asked goes in one word.
 #[test]
 fn what_is_asked_goes_in_a_word() {
@@ -1311,6 +1354,12 @@ fn how_fast() {
     let clock = std::time::Instant::now();
     let bytes = ods::write(&book, at("A1"), None);
     println!("written: {} bytes in {:?}", bytes.len(), clock.elapsed());
+    let clock = std::time::Instant::now();
+    let packed = wire::pack(&book, at("A1"), usize::MAX).unwrap();
+    println!("packed: {} bytes in {:?}", packed.len(), clock.elapsed());
+    let clock = std::time::Instant::now();
+    let (came, _) = wire::unpack(&packed).unwrap();
+    println!("unpacked: {} cells in {:?}", came.cells(), clock.elapsed());
     let clock = std::time::Instant::now();
     let opened = ods::read(&bytes, PLAIN).unwrap();
     println!("read: {} cells in {:?}", opened.book.cells(), clock.elapsed());

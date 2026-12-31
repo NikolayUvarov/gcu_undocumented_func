@@ -1,4 +1,5 @@
 //! The numbers of captions in an `.odt` file: `<text:sequence>` (258-APP-0372).
+use super::boxes::words;
 use crate::office::captions::{right, Nth, Series};
 use crate::office::refers::Known;
 use crate::office::xml::{escaped, find, first, past, spaced};
@@ -18,27 +19,39 @@ pub fn usual(tag: &Tag) -> bool {
     (formula.is_empty() || formula == format!("{name}+1")) && said(tag, "num-format").is_none_or(|digits| digits == "1") && crate::series::named(&name).is_some_and(|own| own == name)
 }
 
+/// What something stands in: the text, a frame that is a box here, the words of such a one, or what is kept as it is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum In { Text, Frame, Box, Kept }
+
 /// All of a part of the text, but for those that were taken out and stand beside it.
 pub fn all(text: &str, part: Range<usize>) -> Vec<Nth> {
     let mut found = Vec::new();
     if !text[part.clone()].contains("<text:sequence ") { return found; }
     let mut reader = Reader::within(text.as_bytes(), part.start, part.end);
-    let mut open: Vec<bool> = Vec::new();
+    let mut open: Vec<In> = Vec::new();
     while let Some(event) = reader.next() {
         let tag = match event { Event::Start(tag) => tag, Event::End(_) => { open.pop(); continue; } _ => continue };
-        let kept = open.last().copied().unwrap_or(false);
+        let around = open.last().copied().unwrap_or(In::Text);
         match tag.name {
             b"text:tracked-changes" if !tag.empty => { past(&mut reader, b"text:tracked-changes"); continue; }
             b"text:sequence" => {
                 let (from, name) = (reader.at(), owned(&tag, "name"));
                 if !tag.empty { past(&mut reader, b"text:sequence"); }
                 let shows = from..if tag.empty { from } else { reader.start };
-                found.push(Nth { name, told: usual(&tag) && !kept && !tag.empty && !text[shows.clone()].contains('<'), gone: false, shows });
+                found.push(Nth { name, told: usual(&tag) && matches!(around, In::Text | In::Box) && !tag.empty && !text[shows.clone()].contains('<'), gone: false, shows });
                 continue;
             }
             _ => {}
         }
-        if !tag.empty { open.push(kept || tag.name == b"text:note" || tag.name.starts_with(b"draw:") || tag.name == b"office:annotation" || tag.name == b"table:shapes"); }
+        if tag.empty { continue; }
+        // A frame that leads somewhere is one of the words.
+        let apart = tag.name == b"text:note" || tag.name.starts_with(b"draw:") && tag.name != b"draw:a" || tag.name == b"office:annotation" || tag.name == b"table:shapes";
+        open.push(match around {
+            In::Text if tag.name == b"draw:frame" && words(&text[reader.start..part.end]).is_some() => In::Frame,
+            In::Frame if tag.name == b"draw:text-box" => In::Box,
+            In::Text | In::Box if !apart => around,
+            _ => In::Kept,
+        });
     }
     found
 }

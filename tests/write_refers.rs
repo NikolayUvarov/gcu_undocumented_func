@@ -198,7 +198,7 @@ fn pages_tell_where_things_are() {
 #[test]
 fn a_web_page_has_them_as_links() {
     let document = own(&all());
-    let html = |document: &Document| hypertext::page(document, "a", &|from| from.into());
+    let html = |document: &Document| hypertext::page(document, "a", &|from| from.into(), &|_| None);
     let page = html(&document);
     for part in ["<h1 id=\"one\" data-write=\"#one\">", "<a href=\"#one\" data-reference=\"one number\">Chapter 1</a>|<a href=\"#one\" data-reference=\"one words\">One more</a>|</p>", "<p class=\"caption\" id=\"three\"", "data-reference=\"three rest\">A bridge</a>"] { assert!(page.text.contains(part), "{part}\n{}", page.text); }
     assert!(page.left.iter().any(|(what, _)| what.contains("numbers of pages")), "{:?}", page.left);

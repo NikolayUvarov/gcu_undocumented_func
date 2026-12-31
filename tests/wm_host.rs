@@ -25,6 +25,9 @@ mod keyboard;
 mod shortcuts;
 #[path = "../libmind/src/bmp.rs"]
 mod bmp;
+#[allow(dead_code)]
+#[path = "../libmind/src/gif.rs"]
+mod gif;
 #[path = "../libmind/src/inflate.rs"]
 mod inflate;
 #[path = "../libmind/src/png.rs"]
@@ -43,6 +46,9 @@ mod settings;
 mod scale;
 #[path = "../wm/src/pointer.rs"]
 mod pointer;
+#[allow(dead_code)]
+#[path = "../shell/src/found.rs"]
+mod found;
 #[path = "../improve/app/src/waiting.rs"]
 mod waiting;
 #[path = "../wm/src/screens.rs"]
@@ -66,6 +72,8 @@ mod latency;
 mod bands;
 #[path = "../wm/src/cellpaint.rs"]
 mod cellpaint;
+#[path = "../wm/src/charge.rs"]
+mod charge;
 #[path = "../wm/src/closing.rs"]
 mod closing;
 
@@ -1507,7 +1515,8 @@ fn an_image_covers_the_desktop() {
     cover(&stripes, &mut small, 2, 1).unwrap();
     assert_eq!(small, [0x305070, 0x305070]);
     // Not a picture it reads, or one cut short: refused, and why.
-    assert_eq!(cover(b"GIF89a", &mut frame, 4, 4), Err("not a BMP, PNG or JPEG"));
+    assert_eq!(cover(b"RIFF", &mut frame, 4, 4), Err("not a BMP, PNG, GIF or JPEG"));
+    assert_eq!(cover(b"GIF89a", &mut frame, 4, 4), Err("a picture cut short"));
     let short = image(false);
     assert!(cover(&short[..short.len() - 4], &mut frame, 4, 4).is_err());
     assert!(cover(&[0x89, b'P', b'N', b'G'], &mut frame, 4, 4).is_err());
@@ -1525,11 +1534,15 @@ fn png_and_jpeg_pictures_cover_the_desktop() {
         let sum: u32 = frame.iter().enumerate().map(|(i, &p)| { let q = small(i % 80 / 2, i / 80 / 2); [16, 8, 0].iter().map(|&s| (p >> s & 255).abs_diff(q >> s & 255)).sum::<u32>() }).sum();
         sum as f64 / (frame.len() * 3) as f64
     };
-    for (name, bound) in [("rgb.png", 0.0), ("rgba.png", 0.0), ("444.jpg", 3.0), ("plain.jpg", 4.0)] {
+    for (name, bound) in [("rgb.png", 0.0), ("rgba.png", 0.0), ("woven8.png", 0.0), ("444.jpg", 3.0), ("plain.jpg", 4.0)] {
         let mut frame = vec![0u32; 80 * 48];
         assert_eq!(cover(&picture(name), &mut frame, 80, 48), Ok(()), "{}", name);
         assert!(error(&frame) <= bound, "{}: {:.2}", name, error(&frame));
     }
+    // A GIF picture as large as the desktop (000-APP-0387), as Pillow decodes it.
+    let mut frame = vec![0u32; 160 * 96];
+    assert_eq!(cover(&picture("noise.gif"), &mut frame, 160, 96), Ok(()));
+    assert_eq!(frame.iter().flat_map(|dot| [(dot >> 16) as u8, (dot >> 8) as u8, *dot as u8]).collect::<Vec<_>>(), picture("noise.gif.rgb"));
     // A larger picture shrunk: 160 × 96 into 40 × 24, each frame pixel the average of 4 × 4 (the JPEG's: as libjpeg
     // decodes it, tests/data/images/big444.jpg.rgb).
     let (mut png_frame, mut jpeg_frame) = (vec![0u32; 40 * 24], vec![0u32; 40 * 24]);
@@ -1654,7 +1667,7 @@ fn the_information_has_its_place() {
     // The drawing stays inside the block and puts the text's colour there.
     let (fw, fh) = (640, 400);
     let mut frame = vec![background::DARK; fw * fh];
-    overlay(&mut frame, fw, fh, 1, 100, &c, &Info { seconds: Some(12 * 3600 + 34 * 60 + 56), date: Some((2026, 10, 10)), cpu: &[10, 50, 90], free: Some(336 << 20), total: None, battery: None, net: None, traffic: &[] }, &glyph);
+    overlay(&mut frame, fw, fh, 1, 100, &c, &Info { seconds: Some(12 * 3600 + 34 * 60 + 56), date: Some((2026, 10, 10)), cpu: &[10, 50, 90], free: Some(336 << 20), total: None, battery: charge::Battery::Unread, net: None, traffic: &[] }, &glyph);
     let ((bx, by, bw, bh), big, small) = layout(&c, fw, fh, 1, 100).unwrap();
     let inside = |i: usize| { let (px, py) = (i % fw, i / fw); px >= bx && px < bx + bw + 4 && py >= by && py < by + bh + 4 };
     assert!(frame.iter().enumerate().all(|(i, &p)| p == background::DARK || inside(i)));
@@ -1677,7 +1690,7 @@ fn the_information_has_its_place() {
     // The large digits' edge is the smaller lines' edge: "2026" and "12" both start in their glyph's second column.
     let edge = |f: &[u32], top: usize, tall: usize| (top..top + tall).flat_map(|py| (0..fw).filter(move |&px| f[py * fw + px] == text)).min().unwrap();
     let mut evening = vec![background::DARK; fw * fh];
-    overlay(&mut evening, fw, fh, 1, 100, &c, &Info { seconds: Some(20 * 3600), date: Some((2026, 10, 10)), cpu: &[10], free: None, total: None, battery: None, net: None, traffic: &[] }, &glyph);
+    overlay(&mut evening, fw, fh, 1, 100, &c, &Info { seconds: Some(20 * 3600), date: Some((2026, 10, 10)), cpu: &[10], free: None, total: None, battery: charge::Battery::Unread, net: None, traffic: &[] }, &glyph);
     assert_eq!(edge(&evening, by, 16 * big), edge(&evening, by + 16 * big + gap, 16 * small), "20:00:00 over 2026-10-10");
     assert_eq!(background::memory_line(Some(336 << 20)), "MEM 336 MiB FREE");
     assert_eq!(background::memory_line(Some(47 << 30 | 1 << 29)), "MEM 47.5 GiB FREE");
@@ -1687,7 +1700,7 @@ fn the_information_has_its_place() {
     assert!(blue(text) < 0xA8 && blue(text) > blue(background::LIGHT) + 0x10, "{:06x}", text);
     assert!(blue(ink(80).0) > blue(text) + 0x40);
     let mut hidden = vec![background::DARK; fw * fh];
-    overlay(&mut hidden, fw, fh, 1, 100, &Config { info: 0, ..c.clone() }, &Info { seconds: Some(0), date: None, cpu: &[50], free: None, total: None, battery: None, net: None, traffic: &[] }, &glyph);
+    overlay(&mut hidden, fw, fh, 1, 100, &Config { info: 0, ..c.clone() }, &Info { seconds: Some(0), date: None, cpu: &[50], free: None, total: None, battery: charge::Battery::Unread, net: None, traffic: &[] }, &glyph);
     let (none, _, _) = ink(0);
     assert!(hidden.iter().all(|&p| p == background::DARK || p == none));
 }
@@ -2619,6 +2632,7 @@ fn the_top_bar_folds_into_more() {
 #[test]
 fn the_battery_on_the_background_and_in_the_top_bar() {
     use background::{battery_line, hours, Power, NO_MINUTES};
+    use charge::Battery;
     // 211-APP-0070: `show` names it; off by default and in a file written before it could be chosen.
     assert!(!Config::default().battery);
     let (c, problems) = Config::parse("show = time, battery\n");
@@ -2630,11 +2644,12 @@ fn the_battery_on_the_background_and_in_the_top_bar() {
     let on_battery = Power { on_ac: false, charging: false, percent: 87, to_empty: 161, to_full: NO_MINUTES };
     let charging = Power { on_ac: true, charging: true, percent: 40, to_empty: NO_MINUTES, to_full: 45 };
     let full = Power { on_ac: true, charging: false, percent: 100, to_empty: NO_MINUTES, to_full: NO_MINUTES };
-    assert_eq!(battery_line(Some(&on_battery)), "BAT 87% 2:41 LEFT");
-    assert_eq!(battery_line(Some(&charging)), "BAT 40% ⚡ 0:45 TO FULL");
-    assert_eq!(battery_line(Some(&full)), "BAT 100% ⚡");
-    assert_eq!(battery_line(Some(&Power { to_empty: NO_MINUTES, ..on_battery })), "BAT 87%");
-    assert_eq!(battery_line(None), "NO BATTERY");
+    assert_eq!(battery_line(&Battery::Read(on_battery)), "BAT 87% 2:41 LEFT");
+    assert_eq!(battery_line(&Battery::Read(charging)), "BAT 40% ⚡ 0:45 TO FULL");
+    assert_eq!(battery_line(&Battery::Read(full)), "BAT 100% ⚡");
+    assert_eq!(battery_line(&Battery::Read(Power { to_empty: NO_MINUTES, ..on_battery })), "BAT 87%");
+    // No reading is not "no battery" (100005-APP-0369).
+    assert_eq!((battery_line(&Battery::Missing), battery_line(&Battery::Unread)), ("NO BATTERY".into(), String::new()));
     assert_eq!((hours(Some(161)), hours(Some(5)), hours(None)), ("2:41".into(), "0:05".into(), "-:--".into()));
     assert!(Power { percent: 9, ..on_battery }.low() && !Power { percent: 9, ..charging }.low() && !on_battery.low());
     // On the digital face its line comes under the memory's, a line more; on the analog face a third gauge.
@@ -2643,11 +2658,17 @@ fn the_battery_on_the_background_and_in_the_top_bar() {
     let ((_, _, _, h1), _, _) = layout(&digital, 1280, 800, 1, 100).unwrap();
     assert_eq!(h1, h0 + 8 + 16 * small);
     let mut frame = vec![background::DARK; 1280 * 800];
-    overlay(&mut frame, 1280, 800, 1, 100, &digital, &Info { battery: Some(on_battery), ..Info::default() }, &glyph);
+    overlay(&mut frame, 1280, 800, 1, 100, &digital, &Info { battery: Battery::Read(on_battery), ..Info::default() }, &glyph);
     let ((bx, by, _, bh), _, _) = layout(&digital, 1280, 800, 1, 100).unwrap();
     let (text, _, _) = ink(digital.info);
     let band = by + bh - 16 * small..by + bh;
     assert!(band.clone().any(|y| (bx..bx + w0).any(|x| frame[y * 1280 + x] == text)), "the battery's line drawn last");
+    // Without a reading its line is empty (100005-APP-0369); with none fitted it says so.
+    for (battery, says) in [(Battery::Unread, false), (Battery::Missing, true)] {
+        let mut frame = vec![background::DARK; 1280 * 800];
+        overlay(&mut frame, 1280, 800, 1, 100, &digital, &Info { battery, ..Info::default() }, &glyph);
+        assert_eq!(band.clone().any(|y| (bx..bx + w0).any(|x| frame[y * 1280 + x] == text)), says, "{battery:?}");
+    }
     let analog = Config { face: Face::Analog, time: false, date: false, battery: true, ..Config::default() };
     let ((_, _, w3, _), _, _) = layout(&analog, 1280, 800, 1, 100).unwrap();
     let ((_, _, w2, _), _, _) = layout(&Config { battery: false, ..analog.clone() }, 1280, 800, 1, 100).unwrap();
@@ -2655,7 +2676,7 @@ fn the_battery_on_the_background_and_in_the_top_bar() {
     // The top bar: no item without a battery; with one, at the right end, and a click shows the minutes.
     let mut wm = Wm::new(160, 50);
     assert!(wm.chip().is_none() && !wm.status().contains("BATTERY"));
-    wm.battery = Some(on_battery);
+    wm.battery = Battery::Read(on_battery);
     assert_eq!(wm.chip().as_deref(), Some(" ▮ 87% "));
     let mut cells = vec![Cell::BLANK; 160 * 50];
     let mut grid = Grid::new(&mut cells, 160, 50);
@@ -2668,18 +2689,18 @@ fn the_battery_on_the_background_and_in_the_top_bar() {
     assert_eq!(wm.pointer(157, 0, 1, 0), Action::Redraw);
     wm.pointer(157, 0, 0, 0);
     assert_eq!(wm.chip().as_deref(), Some(" ▮ 2:41 "), "clicked: the time left");
-    wm.battery = Some(charging);
+    wm.battery = Battery::Read(charging);
     assert_eq!(wm.chip().as_deref(), Some(" ⚡ 0:45 "), "charging: the time to full");
-    wm.battery = Some(full);
+    wm.battery = Battery::Read(full);
     assert_eq!(wm.chip().as_deref(), Some(" ⚡ -:-- "));
     wm.pointer(157, 0, 1, 0);
     assert_eq!(wm.chip().as_deref(), Some(" ⚡ 100% "), "clicked again: the charge");
     // Below 10 % on the battery it is marked.
-    wm.battery = Some(Power { percent: 7, ..on_battery });
+    wm.battery = Battery::Read(Power { percent: 7, ..on_battery });
     wm.draw(&mut grid, &DARK, &mut none, None);
     assert_ne!(grid.get(158, 0).style, grid.get(140, 0).style);
     let low = grid.get(158, 0).style;
-    wm.battery = Some(on_battery);
+    wm.battery = Battery::Read(on_battery);
     wm.draw(&mut grid, &DARK, &mut none, None);
     assert_ne!(grid.get(158, 0).style, low, "marked only when low");
 }
@@ -2709,7 +2730,7 @@ fn the_picture_is_chosen_by_browsing() {
     // Into pics and back: the cursor on the directory left.
     s.key(key(KEY_DOWN), &config);
     s.key(key(KEY_ENTER), &config);
-    assert_eq!((s.browser.as_ref().unwrap().dir.as_str(), names(&s)), ("data/pics", vec!["..".into(), "a.jpg".into(), "b.JPEG".into()]));
+    assert_eq!((s.browser.as_ref().unwrap().dir.as_str(), names(&s)), ("data/pics", vec!["..".into(), "a.jpg".into(), "b.JPEG".into(), "c.gif".into()]));
     s.key(key(KEY_ENTER), &config);
     assert_eq!((s.browser.as_ref().unwrap().dir.as_str(), s.browser.as_ref().unwrap().selected), ("data", 1));
     // Backspace up to the boot disk's root, which lists the RAM disk too; one that cannot be read says so.
@@ -2722,7 +2743,7 @@ fn the_picture_is_chosen_by_browsing() {
     let mut grid = Grid::new(&mut cells, 160, 50);
     s.draw(&mut grid, &DARK, &config);
     let text: String = (0..50).map(|y| (0..160).map(|x| grid.get(x, y).ch).collect::<String>()).collect();
-    assert!(text.contains("Choose the picture (BMP, PNG, JPEG): ram:") && text.contains("ram: cannot be read: NotFound"), "{}", text);
+    assert!(text.contains("Choose the picture (BMP, PNG, GIF, JPEG): ram:") && text.contains("ram: cannot be read: NotFound"), "{}", text);
     // Back to data/ and a picture taken: it is the background, the row names it, the list closes.
     s.key(key(KEY_BACKSPACE), &config);
     s.key(key(KEY_HOME), &config);
@@ -2940,13 +2961,41 @@ fn the_line_s_moves_are_logged_between_still_and_traffic() {
 }
 
 #[test]
+fn the_updates_mark_left_of_the_hubs() {
+    // 351-APP-0201: none while the updater found nothing; else a mark whose press asks for the shell's questions.
+    let mut wm = Wm::new(160, 50);
+    wm.desk.add(text(1, "fm"));
+    assert!(!wm.status().contains("UPDATE"));
+    let shown = |wm: &mut Wm| {
+        let mut cells = vec![Cell::BLANK; 160 * 50];
+        let mut grid = Grid::new(&mut cells, 160, 50);
+        wm.draw(&mut grid, &DARK, &mut |_: u32, _: usize, _: usize| None, None);
+        (0..160).map(|x| grid.get(x, 0).ch).collect::<String>()
+    };
+    wm.update = found::Found { offered: 7, staged: 0 };
+    assert!(shown(&mut wm).ends_with(" fm  UPDATE "), "{}", shown(&mut wm));
+    assert!(wm.status().ends_with(" UPDATE=7/0"), "{}", wm.status());
+    assert_eq!(wm.pointer(155, 0, 1, 0), Action::UpdateWindow);
+    wm.pointer(155, 0, 0, 0);
+    // With the hub's mark and the battery's item, each takes the press on itself.
+    wm.battery = charge::Battery::Read(background::Power { on_ac: true, charging: false, percent: 87, to_empty: background::NO_MINUTES, to_full: background::NO_MINUTES });
+    wm.hub = vec![1];
+    assert!(shown(&mut wm).ends_with(" fm  UPDATE  HUB 1  ⚡ 87% "), "{}", shown(&mut wm));
+    assert!(wm.top_bar().0.iter().all(|&(at, width, _)| at + width <= 160 - 7 - 7 - 8 - 4), "the items leave them room");
+    for (x, action) in [(138, Action::UpdateWindow), (145, Action::UpdateWindow), (146, Action::HubWindow), (152, Action::HubWindow), (153, Action::Redraw)] {
+        assert_eq!(wm.pointer(x, 0, 1, 0), action, "{x}");
+        wm.pointer(x, 0, 0, 0);
+    }
+}
+
+#[test]
 fn the_hubs_mark_left_of_the_battery() {
     use background::Power;
     // 100003-APP-0153: none while nothing waits; with requests waiting, a mark left of the battery, and the title left of it.
     let mut wm = Wm::new(160, 50);
     wm.desk.add(text(1, "fm"));
     assert!(wm.hub_chip().is_none() && !wm.status().contains("HUB="));
-    wm.battery = Some(Power { on_ac: false, charging: false, percent: 87, to_empty: 161, to_full: background::NO_MINUTES });
+    wm.battery = charge::Battery::Read(Power { on_ac: false, charging: false, percent: 87, to_empty: 161, to_full: background::NO_MINUTES });
     wm.hub = vec![1, 4];
     assert_eq!(wm.hub_chip().as_deref(), Some(" HUB 2 "));
     let mut cells = vec![Cell::BLANK; 160 * 50];
@@ -2965,8 +3014,10 @@ fn the_hubs_mark_left_of_the_battery() {
     assert_eq!(wm.chip().as_deref(), Some(" ▮ 87% "), "the battery's item unchanged");
     wm.pointer(157, 0, 1, 0);
     assert_eq!(wm.chip().as_deref(), Some(" ▮ 2:41 "));
-    // Without a battery it is at the right end.
-    wm.battery = None;
+    // Without a battery, or without a reading of it, it is at the right end.
+    wm.battery = charge::Battery::Missing;
+    assert!(wm.chip().is_none());
+    wm.battery = charge::Battery::Unread;
     wm.hub = vec![3];
     wm.draw(&mut grid, &DARK, &mut none, None);
     let right: String = (153..160).map(|x| grid.get(x, 0).ch).collect();
@@ -3887,6 +3938,48 @@ fn settings_reflow_on_a_phone() {
     s2.draw(&mut grid, &DARK, &config);
     let title: String = (short.page.x..short.page.right()).map(|x| grid.get(x, short.page.y).ch).collect();
     assert!(title.contains("↑↓ more rows"), "{:?}", title);
+}
+
+#[test]
+fn the_list_of_programs_comes_into_an_open_launcher() {
+    let (note, read) = (Item::note("Looking for programs…", "not yet"), menu::with_shell(catalogue(&programs(true))));
+    let shell = || vec![read[0].clone(), note.clone()];
+    let press = |wm: &mut Wm, x: usize, y: usize, down: bool| wm.pointer(x, y, down as u8, 0);
+    // The launcher that shows the shell and the note takes the list; a finger on the note then lifts on nothing.
+    let mut wm = Wm::new(160, 50);
+    (wm.touch, wm.programs) = (true, shell());
+    wm.open_launcher();
+    press(&mut wm, 20, 13, true);
+    assert!(wm.programs_read(&read));
+    assert_eq!(wm.programs, read);
+    assert_eq!(press(&mut wm, 20, 13, false), Action::Redraw);
+    assert!(wm.status().contains("LAUNCHER=top "), "{}", wm.status());
+    press(&mut wm, 20, 13, true);
+    press(&mut wm, 20, 13, false);
+    assert!(wm.status().contains("LAUNCHER=Files "), "{}", wm.status());
+    // Another list does not move what is open: in a group, and at the top.
+    let other = catalogue(&programs(false));
+    assert!(!wm.programs_read(&other));
+    wm.open_launcher();
+    assert!(!wm.programs_read(&other) && wm.programs == read);
+    wm.mode = Mode::Normal;
+    assert!(wm.programs_read(&other) && wm.programs == other);
+    // Nor one that has something else before the note.
+    wm.programs = vec![Item::program("Other", "other"), note.clone()];
+    wm.open_launcher();
+    assert!(!wm.programs_read(&read));
+    // What stands behind the note goes down.
+    wm.programs = shell();
+    wm.programs.push(Item::submenu("Backgrounds", vec![Item::program("Text", "text")]));
+    wm.open_launcher();
+    assert!(wm.programs_read(&read));
+    // The menu takes it where it stays in its place, and not at the foot of the screen, where it would go up.
+    for (y, taken) in [(1, true), (45, false)] {
+        wm.programs = shell();
+        wm.mode = Mode::Menu(menu::Menu::new(10, y));
+        assert_eq!(wm.programs_read(&read), taken, "at row {}", y);
+        assert_eq!(wm.programs.len(), if taken { read.len() } else { 2 });
+    }
 }
 
 #[test]
@@ -5431,4 +5524,183 @@ fn a_program_may_ask_before_its_window_closes() {
     // One that wm did not close asks nothing, whatever it writes.
     let mut one = Closing::No;
     for state in [STATE_ASKS, STATE_CLOSE, STATE_ASKS, 77, STATE_SHOWN] { assert_eq!((one.step(state, 9000, true), one), (None, Closing::No)); }
+}
+
+// A reading of the battery: its charge, and whether the power comes from outside; an unknown supply is not that.
+fn charged(percent: u8, on_ac: bool) -> charge::Battery {
+    charge::Battery::Read(background::Power { on_ac, charging: false, percent, to_empty: background::NO_MINUTES, to_full: background::NO_MINUTES })
+}
+
+// 100005-APP-0369: 10, 5 and 3 % are each said once as the charge falls.
+#[test]
+fn a_low_battery_is_said_once_at_each_step() {
+    use charge::{Battery, Warning, STEPS};
+    let mut w = Warning::default();
+    // Down by one per cent at a time, each reading asked twice, each warning put away: said at the steps alone.
+    let mut said = Vec::new();
+    for percent in (0..=100).rev() {
+        for again in [false, true] {
+            let changed = w.read(&charged(percent, false));
+            assert_eq!(changed, w.shown().is_some(), "{percent} {again}");
+            if let Some((charge, step)) = w.shown() { assert!(!again && charge == percent); said.push(step); w.put_away(); }
+            assert!(w.shown().is_none());
+        }
+    }
+    assert_eq!(said, STEPS);
+    // Not put away, it stays with the charge as it falls, and the next step's comes in its place.
+    let mut w = Warning::default();
+    let shown: Vec<_> = (2..=12).rev().map(|p| { w.read(&charged(p, false)); w.shown() }).collect();
+    assert_eq!(shown, [None, None, Some((10, 10)), Some((9, 10)), Some((8, 10)), Some((7, 10)), Some((6, 10)), Some((5, 5)), Some((4, 5)), Some((3, 3)), Some((2, 3))]);
+    assert!(!w.read(&charged(2, false)), "the same reading changes nothing");
+    // Readings that jump over a step: one warning, the lowest step's.
+    let mut w = Warning::default();
+    assert!(!w.read(&charged(40, false)) && w.read(&charged(4, false)));
+    assert_eq!(w.shown(), Some((4, 5)));
+    w.put_away();
+    assert!(w.read(&charged(1, false)));
+    assert_eq!(w.shown(), Some((1, 3)));
+    // The power from outside takes it away; off it again, the battery is as low as it was, and it is said again.
+    assert!(w.read(&charged(1, true)) && w.shown().is_none() && !w.read(&charged(2, true)));
+    assert!(w.read(&charged(2, false)));
+    assert_eq!(w.shown(), Some((2, 3)));
+    // Never while the power comes from outside.
+    let mut w = Warning::default();
+    for percent in (0..=100).rev() { assert!(!w.read(&charged(percent, true)) && w.shown().is_none()); }
+    // A reading that is lost takes it away, and one that comes back at the same step brings it back unless it was put away.
+    let mut w = Warning::default();
+    w.read(&charged(5, false));
+    assert!(w.read(&Battery::Unread) && w.shown().is_none() && w.read(&charged(5, false)) && w.shown() == Some((5, 5)));
+    w.put_away();
+    for next in [Battery::Unread, charged(5, false), charged(4, false)] { assert!(!w.read(&next) && w.shown().is_none(), "{next:?}"); }
+    assert!(!w.read(&Battery::Unread) && w.read(&charged(3, false)), "the next step is said after a reading was lost too");
+    // Without a battery there is nothing to say.
+    assert!(w.read(&Battery::Missing) && w == Warning::default());
+    // A rise above the step takes it away; a reading that goes up and down by one is no new fall once it was put away.
+    let mut w = Warning::default();
+    w.read(&charged(5, false));
+    assert!(w.read(&charged(6, false)) && w.shown().is_none());
+    assert!(w.read(&charged(5, false)), "not put away: it shows again");
+    w.put_away();
+    for percent in [6, 5, 7, 5, 6, 4] { assert!(!w.read(&charged(percent, false)), "{percent}"); }
+    // Risen by more, the steps under it are before it again, the one it is at is not.
+    assert!(!w.read(&charged(8, false)) && !w.read(&charged(6, false)) && w.read(&charged(5, false)));
+    w.put_away();
+    assert!(!w.read(&charged(30, false)) && w.read(&charged(10, false)));
+    assert_eq!(w.shown(), Some((10, 10)));
+}
+
+// 100005-APP-0369: where the warning is, over what, and how it is put away.
+#[test]
+fn the_warning_of_a_low_battery_on_the_screen() {
+    let screens = [(720, 1650), (1650, 720), (1280, 800), (640, 480), (1279, 799)];
+    let mut cases = 0;
+    for ((w, h), scale) in screens.into_iter().flat_map(|s| [100u16, 150, 200].map(|scale| (s, scale))).filter(|&(s, scale)| scale::fits(scale, s)) {
+        for (safe, touch, keys) in [(None, false, false), (Some([80, 0, 0, 0, 0]), true, false), (Some([80, 0, 0, 0, 40]), true, true), (Some([0, 0, 48, 80, 0]), true, true)] {
+            let cell = scale::cell(scale);
+            let layout = screens::from_pixels((w, h), &[screens::Placed { x: 0, y: 0, width: w, height: h, first: true }], cell);
+            let mut wm = Wm::new(layout.cols, layout.rows);
+            wm.touch = touch;
+            wm.relayout(layout, scale);
+            wm.set_safe(safe);
+            wm.desk.add(pixels(1, "panelgrid", 320, 176));
+            wm.desk.maximize(1);
+            if keys { wm.show_keyboard(false); }
+            let case = format!("{w}x{h} at {scale} %, safe area {safe:?}, touch {touch}, keys {keys}");
+            assert_eq!(wm.keyboard_panel().is_some(), keys, "{case}");
+            assert!(wm.low_area().is_none() && !wm.status().contains("LOW="), "{case}");
+            for (percent, step) in [(10, 10), (5, 5), (3, 3)] {
+                assert!(wm.battery_read(charged(percent, false)), "{case}");
+                assert!(!wm.battery_read(charged(percent, false)), "the same again: {case}");
+                assert!(wm.status().contains(&format!(" LOW={percent}/{step}")), "{case}: {}", wm.status());
+                let (area, first) = (wm.low_area().unwrap(), wm.first());
+                assert!(area.x >= first.x && area.right() <= first.right() && area.y > first.y && area.bottom() < first.bottom(), "{case}: {area:?} in {first:?}");
+                assert!(area.y * cell.1 > 24 || area.right() * cell.0 < w - 136, "clear of the compositor's marks: {case}: {area:?}");
+                if let Some(p) = wm.keyboard_panel() { assert!(area.bottom() <= p.y, "above the keys: {case}: {area:?} {p:?}"); }
+                let (lines, owner) = draw_whole(&mut wm);
+                let said: Vec<String> = (area.y..area.bottom()).map(|y| lines[y].chars().skip(area.x).take(area.w).collect()).collect();
+                assert!(said[1].contains(&format!("{percent}% of the battery is left.")) && said.iter().any(|l| l.contains("[ OK ]")), "{case}: {said:?}");
+                assert_eq!(said.iter().any(|l| l.contains("machine may turn itself off.")), step == 3, "{case}");
+                assert_eq!(said.iter().any(|l| l.contains("Alt+B")), !touch, "{case}");
+                for (x, y) in [(area.x, area.y), (area.right() - 1, area.bottom() - 1)] { assert_eq!(owner[y * wm.desk.cols + x], 0, "not the window's: {case}"); }
+                // The mouse over it and the wheel give the window nothing; a press puts it away, and its release is nobody's.
+                let at = (area.x + area.w / 2, area.bottom() - 2);
+                for (buttons, wheel) in [(0, 0), (0, 1), (1, 0)] {
+                    assert!(wm.low_area().is_some());
+                    assert_eq!(wm.pointer(at.0, at.1, buttons, wheel), Action::Redraw, "{case}");
+                }
+                assert!(wm.low_area().is_none() && !wm.status().contains("LOW=") && wm.owed.is_empty(), "{case}");
+                assert_eq!(wm.pointer(at.0, at.1 + 1, 1, 0), Action::Redraw);
+                assert_eq!(wm.pointer(at.0, at.1, 0, 0), Action::Redraw);
+                assert!(!wm.status().contains("FINGER") && wm.owed.is_empty(), "{case}: {}", wm.status());
+                assert!(!wm.battery_read(charged(percent, false)), "put away until the next step: {case}");
+                cases += 1;
+            }
+            // Its box is the window's again.
+            assert!(draw_whole(&mut wm).1.iter().any(|&tag| tag != 0), "{case}");
+        }
+    }
+    assert!(cases >= 100, "{cases}");
+}
+
+// 100005-APP-0369: the warning over a dialog, a full window and a whole screen; its key; what is held under it goes on.
+#[test]
+fn the_warning_of_a_low_battery_over_everything() {
+    let mut wm = Wm::new(160, 50);
+    wm.desk.add(pixels(1, "panelgrid", 320, 176));
+    wm.desk.add(text(2, "fm"));
+    let key_away = |wm: &mut Wm, case: &str| {
+        wm.battery_read(charged(50, false));
+        wm.battery_read(charged(10, false));
+        let (area, (lines, _)) = (wm.low_area().unwrap_or_else(|| panic!("{case}")), draw_whole(wm));
+        assert!(lines[area.y + 1].contains("10% of the battery is left."), "{case}");
+        assert_eq!(wm.key(alt_char('b')), Action::Redraw, "{case}");
+        assert!(wm.low_area().is_none(), "{case}");
+    };
+    // Without a warning Alt+B is no key of wm's own, as before it was one.
+    let plain = wm.key(alt_char('b'));
+    key_away(&mut wm, "over the windows");
+    assert_eq!(wm.key(alt_char('b')), plain);
+    // Other keys go where they went.
+    wm.battery_read(charged(5, false));
+    assert_eq!(wm.key(chr('b')), Action::Forward);
+    assert!(wm.low_area().is_some());
+    // A dialog under it stays, with what was typed.
+    wm.key(alt_char('r'));
+    wm.key(chr('f'));
+    let area = wm.low_area().unwrap();
+    wm.pointer(area.x + 1, area.y + 1, 1, 0);
+    wm.pointer(area.x + 1, area.y + 1, 0, 0);
+    assert!(matches!(&wm.mode, Mode::Run(line) if line.as_str() == "f") && wm.low_area().is_none(), "{}", wm.status());
+    key_away(&mut wm, "over the Run window");
+    wm.key(key(KEY_ESC));
+    // A window dragged under it goes on, and its release ends the drag.
+    let title = wm.desk.get(2).unwrap().rect;
+    wm.pointer(title.x + 10, title.y, 1, 0);
+    wm.battery_read(charged(50, false));
+    wm.battery_read(charged(10, false));
+    let area = wm.low_area().unwrap();
+    wm.pointer(area.x + 5, area.y + 2, 1, 0);
+    assert!(wm.low_area().is_some() && wm.desk.get(2).unwrap().rect != title, "the window follows the mouse");
+    wm.pointer(area.x + 5, area.y + 2, 0, 0);
+    assert!(wm.low_area().is_some() && wm.desk.held.is_none(), "the release was the drag's");
+    // A window over all of the screen, and one given it whole.
+    wm.desk.toggle_full(2);
+    key_away(&mut wm, "over a full window");
+    wm.desk.toggle_full(2);
+    wm.ask_whole(1, 0, None).unwrap();
+    let ((x, y), _) = grant_buttons(&wm);
+    wm.pointer(x, y, 1, 0);
+    wm.pointer(x, y, 0, 0);
+    assert!(wm.whole().is_some());
+    key_away(&mut wm, "over a whole screen");
+    assert!(wm.whole().is_some(), "the program keeps the screen");
+    // The text cursor under it is not drawn over it.
+    let mut cells = vec![Cell::BLANK; 160 * 50];
+    let mut cursor = |wm: &mut Wm| wm.draw(&mut Grid::new(&mut cells, 160, 50), &DARK, &mut |_: u32, _: usize, _: usize| None, Some((70, 2))).1;
+    wm.end_whole("a test");
+    wm.desk.maximize(2);
+    wm.desk.raise(2);
+    assert!(cursor(&mut wm).is_some());
+    wm.battery_read(charged(5, false));
+    assert!(cursor(&mut wm).is_none());
 }
