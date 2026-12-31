@@ -16046,6 +16046,71 @@ def update_bootkey_suite(args):
           "boot key its key file does not name; slot B boots instead (351-UPD-0029); the file system is consistent", flush=True)
 
 
+def update_proxied_suite(args):
+    """104000-UPD-0059: an update in the proxy-only mode. A raw image with release 5 in slot A; the release server is named
+    mind.test, which only the proxy, unred, can look up and reach. While its rules do not name the server, `update fetch`
+    ends with nothing staged and tls's log says the proxy's 403; once they do, the same command fetches the channel and
+    release 6 through the proxy, the server known by its pin end to end, and the release is applied and confirmed."""
+    if not raw_tools() or not shutil.which("openssl"):
+        print("SKIP: update-proxied suite needs mkfs.fat, fsck.fat, mtools and openssl", flush=True)
+        return
+    temp = Path(tempfile.mkdtemp(prefix="mind-update-proxied-"))
+    arch = args.arch
+    volume, _, server, kept, *_ = update_releases(temp, arch)
+    certificates = temp / "tls"
+    certificates.mkdir()
+    _certificates(certificates)
+    https = serve_httpd.serve(server, certificates / "server.pem", certificates / "server.key")
+    port, dns = https.server_address[1], _dns_server()
+    layout = temp / "layout"
+    boot_slots.layout(volume, layout, floor=json.loads(kept.split(b"\n")[0])["minimum"])
+    (layout / "MIND/A/CHANNEL").write_bytes(kept)
+    (layout / "netpolicy.txt").write_text(f"proxy-only unred tcp 3128\nunred dns\nunred 10.0.2.2 tcp {port} 86400 {256 << 20}\nresolver 10.0.2.2:{dns.getsockname()[1]}\n"
+                                          f"updater 10.0.2.2 tcp {port} 3600 {64 << 20}\n")
+    (layout / "update.txt").write_text(f"source https://mind.test:{port}\npin {_spki_pin(certificates / 'server.pem')}\nchannel stable\nautomatic none\n")
+    rules = lambda *allow: json.dumps({"forwardProxy": {"listen": ":3128", "allow": list(allow), "deny": []}}, separators=(",", ":"))
+    (layout / "data/unred").mkdir(parents=True)
+    (layout / "data/unred/config.json").write_text(rules("other.test"))
+    image = boot_slots.Image.create(temp / "proxied.img", layout)
+    cpu = ["-cpu", "qemu64,+rdrand"] if arch == "x86_64" else []
+    vm = VM(args, str(image.path), raw=True, snapshot=False, reboot=True, rtc="utc", ahci=arch == "x86_64",
+            extra=[*cpu, "-nic", "none", "-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0"])
+    try:
+        require(vm.service_logs("unred", "[UNRED] LISTENING ON TCP 3128"), "[UNRED] LISTENING ON TCP 3128")
+        updater_log(vm, "[UPDATER] SLOT A, VERSION 5", 120)
+        out = vm.command("update fetch", raw=True, timeout=300)
+        assert "STAGED" not in out, out
+        require(updater_log(vm, "[UPDATER] TLS: Denied", 60), "[UPDATER] FETCHING THROUGH THE PROXY 127.0.0.1:3128")
+        require(vm.command("dmesg -s tls", raw=True), "mind.test NOT REACHED THROUGH THE PROXY: HTTP/1.1 403")
+        assert not https.requests, https.requests
+        # The rules changed as the owner changes them: unred reads its file again.
+        require(vm.command(f"write data/unred/config.json {rules(f'mind.test:{port}', f'10.0.2.2:{port}')}", raw=True, timeout=30), "WROTE")
+        require(vm.service_logs("unred", "READ AGAIN: 2 ALLOW"), "READ AGAIN: 2 ALLOW")
+        out = vm.command("update fetch", raw=True, timeout=1500)
+        require(out, "UPDATE: VERSION 6 STAGED IN THE OTHER SLOT")
+        require(vm.command("dmesg -s tls", raw=True), "mind.test VERIFIED BY ITS PINNED KEY THROUGH THE PROXY")
+        vm.collect(); vm.output = ""
+        since = len(vm.log)
+        vm.send("update apply 1\n")
+        require(vm.expect("(Y/N)", timeout=60), "APPLY VERSION 6 (RUNNING 5)?")
+        vm.send_bytes(b"y")
+        trial_confirmed(vm, since, 1500)
+        vm.send("\n")
+        vm.expect("MIND> ", timeout=60)
+        confirmed = "[UPDATER] SLOT B CONFIRMED ON THE DISK"
+        require(updater_log(vm, confirmed, 90), confirmed)
+        assert "PANIC" not in vm.log, vm.log[-2000:]
+    finally:
+        vm.close()
+        https.shutdown(); dns.close()
+        (Path(tempfile.gettempdir()) / f"mind-core-update-proxied-{args.cpus}cpu.log").write_text(vm.log)
+    newest = boot_slots.newest(boot_slots.records(image.path))[1]
+    assert (newest["slot"], newest["confirmed"]) == ("B", True), newest
+    print("PASS: update-proxied (104000-UPD-0059): in the proxy-only mode the updater fetched release 6 from mind.test, a name only the proxy "
+          "looked up, through it, and applied it; while the proxy's rules did not name the server, nothing was staged and the log said the 403", flush=True)
+    shutil.rmtree(temp, ignore_errors=True)
+
+
 def update_recovery_suite(args):
     """351-UPD-0030 (MC-9.4, 9.6): a recovery order. A raw image with release 6 in slot A, confirmed, under floor 6, and
     release 5 in slot B; update.txt names the test release server, with `automatic check` every 5 s. An order to go back
@@ -29868,6 +29933,92 @@ def tls_lost_frames_check(args, disk, cpu, certificates):
         (Path(tempfile.gettempdir()) / f"mind-core-tls-lost-{args.cpus}cpu.log").write_text(vm.log)
 
 
+def proxied_clients_check(args, disk):
+    """104000-NET-0123: in the proxy-only mode the clients reach their servers through the proxy, unred on 127.0.0.1:3128.
+    `resolve` gives them address 0 and the proxy looks the name up; `get` and `download` over TLS run their handshake with
+    the server through a CONNECT tunnel, so a server of an untrusted CA and a wrong pin are refused as ever; a host the
+    proxy does not allow is denied, its status line in tls's log; a plain download is asked of the proxy whole and named by
+    its URL. Nothing of theirs reaches the servers but from the proxy."""
+    certificates = Path(tempfile.mkdtemp(prefix="mind-proxied-"))
+    _certificates(certificates)
+    roots_file, policy = disk / "tlsroots.pem", disk / "netpolicy.txt"
+    kept = {path: path.read_bytes() if path.exists() else None for path in (roots_file, policy)}
+    _roots_with_test_ca(certificates, disk)
+    good, _ = _https_server(certificates, "server")
+    rogue, _ = _https_server(certificates, "rogue")
+    data, asked = bytes(range(256)) * 700, []
+
+    class Plain(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            asked.append((self.path, self.headers.get("Host")))
+            self.send_response(200); self.send_header("Content-Length", str(len(data))); self.end_headers(); self.wfile.write(data)
+
+        def log_message(self, *_):
+            pass
+
+    plain = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Plain)
+    threading.Thread(target=plain.serve_forever, daemon=True).start()
+    dns = _dns_server()
+    ports = {name: server.server_address[1] for name, server in (("good", good), ("rogue", rogue), ("plain", plain))}
+    # A server that takes the connection and never speaks: the tunnel opens and the handshake waits to its bound.
+    silent = socket.socket()
+    silent.bind(("127.0.0.1", 0)); silent.listen(4)
+    ports["silent"] = silent.getsockname()[1]
+    closed = free_port()
+    policy.write_text("proxy-only unred tcp 3128\nunred dns\n" + "".join(f"unred 10.0.2.2 tcp {port}\n" for port in [*ports.values(), closed])
+                      + f"resolver 10.0.2.2:{dns.getsockname()[1]}\nget 10.0.2.2 tcp {ports['good']}\ndownload 10.0.2.2 tcp {ports['good']}\n")
+    conf = disk / "data" / "unred" / "config.json"
+    conf.parent.mkdir(parents=True, exist_ok=True)
+    conf.write_text(json.dumps({"forwardProxy": {"listen": ":3128", "allow": [f"{host}:{port}" for port in ports.values() for host in ("mind.test", "10.0.2.2")],
+                                                 "deny": [], "connections": 3, "idleSeconds": 30}}))
+    key = subprocess.run(["openssl", "x509", "-in", "server.pem", "-pubkey", "-noout"], cwd=certificates, check=True, capture_output=True).stdout
+    pin = hashlib.sha256(subprocess.run(["openssl", "pkey", "-pubin", "-outform", "DER"], input=key, check=True, capture_output=True).stdout).hexdigest()
+    entropy = "max" if args.arch == "aarch64" else "qemu64,+rdrand"
+    vm = VM(args, disk.relative_to(ROOT).as_posix(), rtc="utc", extra=["-nic", "none", "-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0", "-cpu", entropy])
+    try:
+        require(vm.service_logs("netstack", "[NETSTACK] DHCP"), "[NETSTACK] DHCP 10.0.2.15/24")
+        for _ in range(60):
+            if "unred" in vm.services():
+                break
+            time.sleep(1)
+        require(vm.service_logs("unred", "[UNRED] LISTENING ON TCP 3128"), "[UNRED] LISTENING ON TCP 3128")
+        require(vm.command(f"get https://mind.test:{ports['good']}/tunnelled", timeout=60), "hello from the host: /tunnelled to nobody")
+        refused = vm.command(f"get https://mind.test:{ports['rogue']}/", timeout=60)
+        assert "hello from the host" not in refused, refused
+        began = time.monotonic()
+        waited = vm.command(f"get https://mind.test:{ports['silent']}/", timeout=120)
+        waited_s = time.monotonic() - began
+        require(waited, "GET: mind.test: NO ANSWER")
+        out = vm.command(f"download data/pinned.txt https://mind.test:{ports['good']}/pinned --pin {pin}", timeout=60)
+        require(out, "DOWNLOAD: ")
+        require(vm.command("cat data/pinned.txt"), "hello from the host: /pinned to nobody")
+        require(vm.command(f"download data/wrong.txt https://mind.test:{ports['good']}/wrong --pin {'0' * 64}", timeout=60), "DOWNLOAD: TLS: Certificate")
+        require(vm.command(f"download data/denied.txt https://mind.test:{closed}/denied --tries 2", timeout=60), "DOWNLOAD: TLS: Denied")
+        out = vm.command(f"download data/plain.bin http://mind.test:{ports['plain']}/big.bin?x=1 --sha256 {hashlib.sha256(data).hexdigest()}", timeout=60)
+        require(out, "DOWNLOAD: THROUGH THE PROXY")
+        require(vm.command("sha256 data/plain.bin"), hashlib.sha256(data).hexdigest())
+        assert asked == [("/big.bin?x=1", f"mind.test:{ports['plain']}")], asked
+        log = vm.command("dmesg -s tls", raw=True)
+        for line in ("mind.test VERIFIED THROUGH THE PROXY, SUITE", "mind.test VERIFIED BY ITS PINNED KEY THROUGH THE PROXY, SUITE", "mind.test REFUSED: CERTIFICATE UnknownIssuer",
+                     "mind.test REFUSED: NOT THE PINNED KEY", "mind.test FAILED: Timeout", "mind.test NOT REACHED THROUGH THE PROXY: HTTP/1.1 403"):
+            require(log, line)
+        proxied = vm.command("dmesg -s unred", raw=True)
+        for port in ports.values():
+            require(proxied, f"mind.test:{port}")
+        assert "PANIC" not in vm.log, vm.log[-2000:]
+    finally:
+        vm.close()
+        for path, before in kept.items():
+            path.unlink(missing_ok=True) if before is None else path.write_bytes(before)
+        shutil.rmtree(conf.parent, ignore_errors=True)
+        good.shutdown(); rogue.shutdown(); plain.shutdown(); silent.close(); dns.close()
+        (Path(tempfile.gettempdir()) / f"mind-core-proxied-{args.cpus}cpu.log").write_text(vm.log)
+    print("PASS: the clients through the proxy (104000-NET-0123): in the proxy-only mode get and download reached mind.test, a name the proxy "
+          "looked up, over TLS through its tunnel, the server verified end to end: one of an untrusted CA and one with another key refused, one that never speaks given up "
+          f"after {waited_s:.0f} s; a port the "
+          "proxy does not allow denied with its 403 in the log; a plain download asked of it by its whole URL, its bytes as sent", flush=True)
+
+
 def tls_suite(args, disk):
     # TLS service and key service (issue 103): HTTPS with the server certificate verified against tlsroots.pem, wrong
     # name and untrusted CA refused, the device certificate (key in the key service only) for a server that asks for
@@ -37683,6 +37834,7 @@ def main():
             update_suite(args)
             update_keys_suite(args)
             update_bootkey_suite(args)
+            update_proxied_suite(args)
             update_recovery_suite(args)
             install_suite(args, args.updater_elf)
             update_store_suite(args)
@@ -37713,6 +37865,9 @@ def main():
             continue
         if suite == "updaterecovery":
             update_recovery_suite(args)
+            continue
+        if suite == "updateproxied":
+            update_proxied_suite(args)
             continue
         if suite == "updatebootkey":
             update_bootkey_suite(args)
@@ -38042,6 +38197,7 @@ def main():
                 continue
             if suite == "tls":
                 tls_suite(args, disk)
+                proxied_clients_check(args, disk)
                 continue
             if suite == "nts":  # the tls suite's NTS check alone (111-NET-0075)
                 certificates = Path(tempfile.mkdtemp(prefix="mind-tls-"))

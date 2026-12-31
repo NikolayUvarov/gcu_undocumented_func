@@ -224,6 +224,11 @@ impl Sink for Output<'_> {
 fn get(base: &str, pin: Option<&[u8; 32]>, path: &str, mut offset: u64, sink: &mut impl Sink, parser: &mut Parser) -> Result<u64, Error> {
     let address = format!("{}/{}", base.trim_end_matches('/'), path);
     let url = Url::parse(&address).map_err(|_| Error::NoSource)?;
+    // In the proxy-only mode `resolve` leaves the name to the proxy and `tls` tunnels through it (104000-NET-0123); said
+    // once a check, which begins with the key file (104000-UPD-0059).
+    if path == "keys/current" {
+        if let Ok(Ok(proxy)) = socket::grant_proxy(STACK) { if proxy.port != 0 { let [a, b, c, d] = proxy.address.to_be_bytes(); mind::println!("[UPDATER] FETCHING THROUGH THE PROXY {}.{}.{}.{}:{}", a, b, c, d, proxy.port); } }
+    }
     for connection in 1..=TRIES {
         // Every call of this attempt is bounded (CALL_MS), the closing of its session too.
         let attempt = wire::with_timeout(CALL_MS, || -> Result<Option<Result<http::Got, http::Error>>, Error> {

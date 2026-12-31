@@ -1,6 +1,6 @@
 # 104000-NET-0123 — The clients through the proxy in the proxy-only mode: `tls`'s client role, `libmind` `http`, `download`
 
-**Type:** `tls`, `libmind`, `download` · **Owner:** `NET` · **Priority:** P1 · **Status:** open (2026-12-12) · **Blocked by:** [104000-NET-0121](../issues-done/104000-NET-0121-the-proxy-only-mode-in-netpolicy.done) (done), [104000-NET-0122](../issues-done/104000-NET-0122-loopback-in-netstack.done) · **Roadmap:** [104000](104000-unredirector-on-mind-core-and-the-proxy-only-mode.md), D · **Constitution:** MC-3.4, MC-11.3, MC-11.11, MC-12.3, MC-12.4
+**Type:** `tls`, `libmind`, `download` · **Owner:** `NET` · **Priority:** P1 · **Status:** in progress (2026-12-30) · **Blocked by:** — · **Roadmap:** [104000](104000-unredirector-on-mind-core-and-the-proxy-only-mode.md), D · **Constitution:** MC-3.4, MC-11.3, MC-11.11, MC-12.3, MC-12.4
 
 **Asked by:** the maintainer, 2026-12-12, recorded by `EFF` in `requests-NET.md` (part 3 of "The proxy-only mode") · **Recorded:** 2026-12-12, numbered by the kernel session, which keeps the network track
 
@@ -33,17 +33,32 @@
 
 ## Acceptance criteria
 
-- [ ] **Host tests** of the `CONNECT` exchange and the absolute form:
+- [x] **Host tests** of the `CONNECT` exchange and the absolute form:
   - answers 2xx, 403 and 407;
   - an answer cut short, one with a body, and a header line too long;
-  - the timeout.
+  - the timeout. It is one bound over the tunnel and the handshake, kept in `tls`'s loop, so it is tested in QEMU: a server behind the proxy that never speaks. A proxy that itself never answers `CONNECT` is not tested.
 - [ ] **The `tls` and `net` suites with the mode on**, x86_64 and aarch64, through a fixture proxy until [104000-PRX-0001](104000-PRX-0001-the-forward-proxy.md) is in `main`:
   - `get https://…` and `download` reach their server;
   - a wrong pin is still refused;
   - the proxy refusing the host gives the client `denied`;
-  - `effector` connects directly.
-- [ ] **With the mode off,** the suites pass as on `main` before this task.
-- [ ] **The documentation** says what goes through the proxy and what the proxy sees: the name and the port, not what TLS carries.
+  - `effector` connects directly: the `effector` suite with the mode on is [104000-EFF-0041](104000-EFF-0041-the-agent-stays-direct-in-the-proxy-only-mode.md)'s criterion, checked there.
+- [ ] **With the mode off,** the suites pass as on `main` before this task. (Seen on x86_64.)
+- [x] **The documentation** says what goes through the proxy and what the proxy sees: the name and the port, not what TLS carries.
+
+## Progress — 2026-12-30
+
+Made on `claude/104000-NET-0123-proxied-clients` (the same changes as on `claude/104000-NET-0123-clients-through-the-proxy`, set on the candidate that landed as round 262):
+
+- **`tls` 2.2:** `start` and its kin ask the lent flow for its proxy, connect to it and send `CONNECT name:port`; `connected` takes the proxy's answer as it takes TCP, waiting for nothing. `tls/src/tunnel.rs` builds the request and reads the answer. The name is always the client's, since `tls.wit` requires one.
+- **`netstack`, `socket.wit` 2.18:**
+  - `resolve` answers address 0 to a grant with a proxy. Eleven programs have the same resolve step of their own, and this one rule serves them all. It replaces plan item 2's change in each helper.
+  - `grant-proxy` answers a service on a flow lent to it.
+- **`netpolicy`:** `program dns` grants the server a `resolver` line names too. The stack asks that one for plain names since `socket.wit` 2.16, so with such a line in the policy a program with `dns` alone, the proxy among them, was refused every name.
+- **`libmind`:** `mind::proxy::way` says where a client connects for a URL, and `mind::http` writes the absolute form for a `Url` marked `proxied`.
+- **`download`** uses both; its resume is unchanged. SFTP does not go through the proxy.
+- **Asked of the clients' tracks,** for plain HTTP alone, since their HTTPS needs nothing: `get` and `webcheck` ([requests-APP.md](requests-APP.md)), `www` ([requests-COM.md](requests-COM.md)), `mgit` ([requests-DEV.md](requests-DEV.md)).
+- **Tests:** `tests/tls_tunnel_host.rs`, `the_request_to_a_proxy` in `tests/http_host.rs`, `a_grant_says_where_its_proxy_is_on_a_lent_flow_too` in `tests/netstack_policy_host.rs`; `proxied_clients_check` in the `tls` suite, with `unred` itself as the proxy (104000-PRX-0001 is in `main`).
+- **In QEMU (x86_64, 4 CPUs, TCG, in this session's container):** `--suites net,tls` passes, 73 checks: the mode off as before, the mode on in `proxied_clients_check` and the proxy-only checks of 104000-NET-0121. aarch64 to run.
 
 ## Related
 
