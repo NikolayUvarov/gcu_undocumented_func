@@ -1,10 +1,10 @@
-# 550-DRV-0028 — `bcm_wifi`: transmit power controlled from the SPROM, and answers on every channel
+# 550-DRV-0028 — `bcm_wifi`: transmit power controlled from the SPROM, and answers on every channel — done
 
-**Type:** driver · **Owner:** `DRV` · **Priority:** P1 · **Status:** open · **Blocked by:** — · **Main task:** [550](550-network-on-real-hardware.md), through [550-DRV-0006](550-DRV-0006-broadcom-wifi.md) · **Constitution:** MC-6.1, MC-12.1, MC-12.3
+**Type:** driver · **Owner:** `DRV` · **Priority:** P1 · **Status:** done (2026-12-31) · **Blocked by:** — · **Main task:** [550](../issues/550-network-on-real-hardware.md), through [550-DRV-0006](../issues/550-DRV-0006-broadcom-wifi.md) · **Constitution:** MC-6.1, MC-12.1, MC-12.3
 
 ## Problem
 
-Stage 5 ([550-DRV-0026](../issues-done/550-DRV-0026-bcm4331-transmits.done)) sent a probe request on each of channels 1 to 11 at a fixed, low gain (entry 80 of the gain table) with power control off. Every one was sent, and three probe responses came back on channel 1; none came on channels 2 to 11, where networks sent beacons at −39 to −54 dBm. A station needs its frames heard on any channel, at a power that is known and within what the SPROM allows.
+Stage 5 ([550-DRV-0026](550-DRV-0026-bcm4331-transmits.done)) sent a probe request on each of channels 1 to 11 at a fixed, low gain (entry 80 of the gain table) with power control off. Every one was sent, and three probe responses came back on channel 1; none came on channels 2 to 11, where networks sent beacons at −39 to −54 dBm. A station needs its frames heard on any channel, at a power that is known and within what the SPROM allows.
 
 ## Plan
 
@@ -17,6 +17,14 @@ Stage 5 ([550-DRV-0026](../issues-done/550-DRV-0026-bcm4331-transmits.done)) sen
 On the MacBook Pro, one boot on request logs the SPROM's power data, the idle TSSI per core, power control on with its target, and probe responses on most channels with a network that answers probes. The power used never passes the SPROM's maximum. Evidence for this machine only (MC-12.1).
 
 ## Progress
+
+- **2026-12-31: done, the power held by the driver in place of the PHY's own control.** The sections below are kept as they were written; what they say of a fixed entry and an unknown power is past.
+  - **The SPROM** gives 19 dBm a core, 1 dB less at 48 and 54 Mbit/s, and the three constants a core that turn a detector's reading into dBm.
+  - **The detectors** read nothing with `b43`'s settings on this board: its offset leaves them at the converter's end. With another offset the idle reading is -14 on all three cores.
+  - **Reading a 32-bit table entry** took the high half of the entry read before (`b43`'s order does the same). So the runs of October that set a gain entry may have had another entry's radio gain on core 0 until the next change of channel.
+  - **The PHY's own control** was put on as planned. At 10.8 dBm and more it ran to its strongest entry and stayed there for seconds. The driver now does it: each core has its own entry, moved once a second by two estimates that agree, between entries 25 and 80.
+  - **The power asked for:** the SPROM's, less the rate's reduction and 1.5 dB, so 16.5 dBm a core; no more than the country's EIRP for the three cores together, so 15.25 dBm at 20 dBm; three quarters while no country is known (801-DRV-0071). A lower limit is applied before the next frame.
+  - **The antennas' gain** (5 dB, 6.5 dB and none given) is logged and not taken off, as in the other radios' drivers. Whether to take it off is asked of the maintainer.
 
 - **2026-10-22: the gain entry is not shown to be the MacBook Pro's frame losses; entry 40 stays.**
   - **Why it was tried.** EFF saw the BCM4331 lose a fifth to two fifths of frames under the Effector session. CoolNet2 (channel 8, −45 dBm) hears the station near its edge, and the gain is fixed and uncalibrated.
@@ -37,7 +45,7 @@ On the MacBook Pro, one boot on request logs the SPROM's power data, the idle TS
   - **Seen on the way.** After a restart of `bcm_wifi` the join can fail for half a minute (`[WLAN] Joining: LOST`), and frames sent then at 1 Mbit/s were not acknowledged (8 of 8 lost). That is the rejoin's own problem, apart from the losses in steady traffic.
 - **2026-10-20: a country's EIRP limits wait for this task.** `bcm_wifi` takes `wlanhw` 1.2's `set-country` and keeps to its channels and listen-only channels (550-DRV-0027). It does not apply the EIRP figures: its gain is fixed and its output in dBm is unknown. When power control works, the target power per channel becomes the least of the SPROM's maximum and the country's EIRP, less the antenna gain the SPROM gives.
 
-The work on receiving OFDM moved to [550-DRV-0029](550-DRV-0029-bcm4331-receives-ofdm.md) on 2026-10-14. It is not part of this task's plan, and its record stays here up to then. This task keeps the transmit power: nothing of the SPROM's power data or of power control is done yet, and the runs used the fixed gain entry 40 with power control off.
+The work on receiving OFDM moved to [550-DRV-0029](../issues/550-DRV-0029-bcm4331-receives-ofdm.md) on 2026-10-14. It is not part of this task's plan, and its record stays here up to then. This task keeps the transmit power: nothing of the SPROM's power data or of power control is done yet, and the runs used the fixed gain entry 40 with power control off.
 
 The code these runs tested is on `claude/ASR-DRV` and `fast-test`, and reaches `main` after its gate: gain entry 40, the directed-probe tests, core 2's front end off, and the radio's calls of 550-DRV-0027. Until then `main`'s `bcm_wifi` has 550-DRV-0026's stage 5.
 
@@ -181,4 +189,35 @@ The next run, to find where OFDM frames are lost:
 
 ## Related
 
-[550-DRV-0026](../issues-done/550-DRV-0026-bcm4331-transmits.done), [550-DRV-0027](550-DRV-0027-bcm4331-frame-service.md), `bcm_wifi/`.
+[550-DRV-0026](550-DRV-0026-bcm4331-transmits.done), [550-DRV-0027](550-DRV-0027-bcm4331-frame-service.done), `bcm_wifi/`.
+
+## Resolution
+
+**2026-12-31.** `bcm_wifi` holds each core's transmit power at what the SPROM and the country allow, by the PHY's own detectors.
+
+- `bcm_wifi/src/power.rs`: the SPROM's data, the power asked for and the control, as plain logic (`tests/bcm_power_host.rs`, 12 tests).
+- `bcm_wifi/src/txpower.rs`: the detectors made ready and read.
+- `bcm_wifi/src/country.rs`: a country's EIRP by channel (`tests/bcm_country_host.rs`).
+- `bcm_wifi/src/stage3.rs`: an entry per core, and a 32-bit table entry read in the right order.
+
+**The criteria, on the MacBook Pro** (MC-12.1: this machine only; channel 8, the access point at -47 dBm; release 202612310233 with `bcm_wifi` replaced by builds of this branch with more lines in the log):
+
+- **The SPROM's data, the idle readings and the target** are in the log of one start: `THE SPROM'S LARGEST POWER [76, 76, 76] QUARTER DBM, ANTENNAS [20, 26, 8] QUARTER DB; THE DETECTORS IDLE AT [-14, -14, -14]: THE POWER IS HELD`, `TRANSMIT POWER ON CHANNEL 1: 15.25 DBM A CORE`, `TRANSMIT POWER HELD: 61 QUARTER DBM ASKED A CORE, [59, 56, 55] SENT AT GAIN ENTRIES [26, 29, 25]`.
+- **Power control on:** the driver's own, not the PHY's, which ran away (Progress, 2026-12-31).
+- **Answers to probe requests:** one request on each of channels 1 to 13. Networks were heard on eight channels, and on seven of them (1, 4, 6, 8, 9, 12, 13) at least one answered; the one network on channel 11 did not.
+- **Never past the SPROM's maximum:** at most 16.5 dBm is asked of a core, and the strongest entry used sends 17.0 dBm by the detectors, where the SPROM allows 19. The detectors' own error is about 2 dB (*guess*).
+- **A country's limit is kept:** with 14 dBm for the three cores together 8.8, 9.0 and 8.8 dBm were sent a core for 9.25 asked, with 8 dBm 1.8, 1.8 and 3.5 for 3.25 asked (one step of the detector is about 1 dB there).
+
+**What it gives.** Drivers in turn under the same load, 1,500 pings of 1,400 bytes a run, three runs each: 17.2% of 4,726 frames needed a second try with the power held, 25.2% of 4,723 at the fixed entry 40. No frame was lost in either.
+
+| Log (kept outside the repository, for it names networks) | SHA-256 |
+|---|---|
+| power held and entry 40 in turn | `810a199ab09575850535e3474a5991dd51bb94489f92f489eb26cd0bb477d4bf` |
+| entries 40, 32 and 25 in turn | `869c4120f22e3865fbd8065b5b29e067e043668e970cfaa25200c5f201075cf8` |
+| the cores named in turn | `0a46b6151b856aac24a16cdccd42b62b9f1620b75ee469bbb53cf6ec68717b9c` |
+| the detectors and the tones | `332ba6394b8307df883c51d693b2adfa526724731798ba9113e46178b9a3e25f` |
+| the PHY's own control | `107a46f37a9419bfcabf2b3aace237a5801fcf478c378c7f70eaf24e3fb350c2` |
+| the frames' power by entry | `b374c82b693bd8f0843bc0b6a0261996b979dcf5d2cc3de05fa3b745413af8b6` |
+| the answers by channel | `17a297d69b0edabc2e74553469c18b0b43d241f1ca0f93995c1d46bb01f6a231` |
+
+**Left.** More than a tenth of the frames still need a second try at the full power; the cause is not known ([550-DRV-0029](../issues/550-DRV-0029-bcm4331-receives-ofdm.md)). 5 GHz is not covered. What the hardware does is in `hwdocs/bcm4331.md`.

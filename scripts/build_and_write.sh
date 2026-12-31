@@ -24,10 +24,10 @@
 #                  from data/link/rel/ (351-KRN-0141): after this one write, scripts/link_update.py updates the machine
 #                  over the link, with no rewrite. It writes link.conf as --link does unless a --link option is given.
 #   --wifitest     after the write, put data/wifitest.txt on the boot volume: bcm_wifi then runs its Wi-Fi test stages.
-#   --wifi-ofdm[=<cores off>]  after the write, put data/wifi-ofdm.txt on the boot volume: bcm_wifi then offers the
-#                  station 802.11g and counts OFDM received, good and with a bad FCS, by rate and length (550-DRV-0029).
-#                  With a mask 0 to 7, the file says `cores-off=<mask>`: those cores' front ends are switched off in
-#                  place of core 2's alone (core 0 is bit 0; 6 leaves core 0 alone, 0 every core on).
+#   --wifi-ofdm[=<cores off>]  after the write, put data/wifi-ofdm.txt on the boot volume: bcm_wifi then counts OFDM
+#                  received, good and with a bad FCS, by rate and length (550-DRV-0029). With a mask 0 to 7, the file
+#                  says `cores-off=<mask>`: those cores' front ends are switched off (core 0 is bit 0; 6 leaves core 0
+#                  alone).
 #   --wifijoin     after the write, put data/wifijoin.txt (the network's name, then its passphrase, from
 #                  ~/.config/mind/wifijoin, mode 600) on the boot volume and, when the tree has it,
 #                  tests/hardware/wifijoin.msh as autorun.msh at its root, which the shell runs once at start

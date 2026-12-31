@@ -13,11 +13,12 @@ extern crate alloc;
 
 #[path = "../usb_host/src/classes.rs"] mod classes;
 #[path = "../usb_host/src/ehci.rs"] mod ehci;
+#[path = "../usb_host/src/revive.rs"] mod revive;
 #[path = "../usb_host/src/iso_ring.rs"] mod iso_ring;
 #[path = "../usb_host/src/spill.rs"] mod spill;
 #[path = "../usb_host/src/words.rs"] mod words;
 #[path = "../libmind/src/usb.rs"] pub mod usb;
-use classes::{speed_name, Iface, CLASS_HUB, MAX_INTERFACES, SERVED};
+use classes::{speed_name, Iface, CLASS_HUB, MAX_INTERFACES};
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -50,6 +51,7 @@ pub mod idl {
         pub fn attach(_: Endpoint, _: usize) -> Result<()> { unreachable!() }
         pub fn claim(_: Endpoint) -> Result<u32> { unreachable!() }
         pub fn release(_: Endpoint, _: u32) -> Result<()> { unreachable!() }
+        pub fn reset(_: Endpoint, _: u32) -> Result<()> { unreachable!() }
         pub fn control(_: Endpoint, _: u32, _: u8, _: u8, _: u16, _: u16, _: u16) -> Result<u16> { unreachable!() }
         pub fn bulk(_: Endpoint, _: u32, _: u8, _: u32, _: u32) -> Result<u32> { unreachable!() }
         pub fn reports(_: Endpoint, _: u32, _: u8) -> Result<u16> { unreachable!() }
@@ -77,6 +79,7 @@ pub mod time {
 // usb_host's waits (xhci.rs): 20 ms of polling, then a look every 10 ms.
 mod xhci {
     pub fn wait(done: impl FnMut() -> bool) -> bool { wait_for(4_000, done) }
+    pub fn control_attempts(brief: bool) -> usize { if brief { 1_100 } else { 1_500 } }
     pub fn wait_for(attempts: usize, mut done: impl FnMut() -> bool) -> bool {
         for _ in 0..20 { if done() { return true; } crate::run(1); }
         for _ in 0..attempts.saturating_sub(1_000) { if done() { return true; } crate::run(10); }
@@ -113,7 +116,7 @@ fn run(ms: u64) { with(|m| for _ in 0..ms { m.frame() }) }
 
 // Descriptor words (EHCI 1.0, 3.5 and 3.6) and the operational registers' offsets from CAPLENGTH.
 const T: u32 = 1;
-const ACTIVE: u32 = 0x80; const HALTED: u32 = 0x40; const BABBLE: u32 = 0x10; const XACT: u32 = 0x08; const TOGGLE: u32 = 1 << 31;
+const ACTIVE: u32 = 0x80; const HALTED: u32 = 0x40; const BABBLE: u32 = 0x10; const XACT: u32 = 0x08; const TOGGLE: u32 = 1 << 31; const CERR: u32 = 3 << 10;
 const CAPLENGTH: usize = 0x20;
 const USBCMD: usize = 0x00; const USBSTS: usize = 0x04; const USBINTR: usize = 0x08; const FRINDEX: usize = 0x0C;
 const SEGMENT: usize = 0x10; const PERIODIC: usize = 0x14; const ASYNC: usize = 0x18; const CONFIGFLAG: usize = 0x40; const PORTSC: usize = 0x44;
@@ -129,11 +132,11 @@ struct Control { setup: [u8; 8], answer: Option<Vec<u8>>, sent: usize, received:
 
 /// A device: descriptors, address and configuration, each endpoint's data toggle (true: DATA1), what its interrupt
 /// endpoint reports, what its bulk IN endpoint has (`bulk_in`, or a camera's payloads, each ended by a short packet) and
-/// its bulk OUT one got, and the endpoints it stalls.
+/// its bulk OUT one got, what its isochronous ones give an interval, and the endpoints it stalls.
 struct Device {
     speed: Speed, descriptor: Vec<u8>, config: Vec<u8>, packets: HashMap<u8, usize>,
     address: u8, configured: u8, control: Option<Control>, toggles: HashMap<u8, bool>,
-    reports: VecDeque<Vec<u8>>, bulk_in: VecDeque<u8>, payloads: VecDeque<Vec<u8>>, bulk_out: Vec<u8>, stalled: HashSet<u8>,
+    reports: VecDeque<Vec<u8>>, bulk_in: VecDeque<u8>, payloads: VecDeque<Vec<u8>>, samples: HashMap<u8, VecDeque<Vec<u8>>>, bulk_out: Vec<u8>, stalled: HashSet<u8>, nak_out: Option<usize>, deaf: bool, // after so many bulk OUT packets, NAKs; an endpoint 0 that only NAKs its answers
     requests: Vec<[u8; 8]>, resets: u32, wrong: Vec<String>,
     hub: Vec<HubPort>, // a hub's downstream ports; none for any other device
 }
@@ -167,7 +170,7 @@ impl Device {
         let total = config.len() as u16;
         config[2..4].copy_from_slice(&total.to_le_bytes());
         Self { speed, descriptor, config, packets, address: 0, configured: 0, control: None, toggles: HashMap::new(), reports: VecDeque::new(),
-            bulk_in: VecDeque::new(), payloads: VecDeque::new(), bulk_out: Vec::new(), stalled: HashSet::new(), requests: Vec::new(), resets: 0, wrong: Vec::new(), hub: Vec::new() }
+            bulk_in: VecDeque::new(), payloads: VecDeque::new(), samples: HashMap::new(), bulk_out: Vec::new(), stalled: HashSet::new(), nak_out: None, deaf: false, requests: Vec::new(), resets: 0, wrong: Vec::new(), hub: Vec::new() }
     }
     // A HID boot keyboard as QEMU's usb-kbd describes itself; a mass storage stick as its usb-storage does.
     fn keyboard(speed: Speed) -> Self { Self::new(speed, 0x0627, 0x0001, [3, 1, 1], &[(0x81, 3, 8, 7)]) }
@@ -230,6 +233,7 @@ impl Device {
         let address = endpoint | 0x80;
         let packet = self.packets.get(&address).copied().unwrap_or(0).max(if endpoint == 0 { 8 } else { 0 });
         if endpoint == 0 {
+            if self.deaf { return In::Nak; }
             let toggle = self.toggle(0x80);
             let Some(input) = self.control.as_ref().map(|c| c.setup[0] & 0x80 != 0) else { return In::Stall };
             if input {
@@ -277,6 +281,7 @@ impl Device {
             return Out::Ack;
         }
         if self.stalled.contains(&endpoint) { return Out::Stall; }
+        match self.nak_out.as_mut() { Some(0) => return Out::Nak, Some(left) => *left -= 1, None => {} }
         if data.len() > self.packets.get(&endpoint).copied().unwrap_or(0) { self.wrong.push(format!("endpoint {:02X}: a packet of {} bytes", endpoint, data.len())); }
         self.bulk_out.extend_from_slice(data);
         self.flip(endpoint);
@@ -302,6 +307,11 @@ struct Model {
     now: u64, doorbells: u32, wrong: Vec<String>,
     // CAPLENGTH and HCIVERSION, HCCPARAMS, what all reads with clocks off, the window; register writes, split transactions.
     first: u32, hcc: u32, absent: Option<u32>, window: usize, writes: u32, splits: u32,
+    // After so many packets, a qTD's three tries are lost on the wire, once; the next halt comes after one lost try.
+    lose: Option<u32>, noise: bool,
+    // A device pulled out at this time, from this root port or (not 0) this port of the hub on it; and a controller that never ends a transfer to a device that is gone,
+    // as QEMU's (211-DRV-0021).
+    pull: Option<(u64, usize, usize)>, silent: bool,
 }
 
 // The device at `address`, this one or one behind its enabled hub ports, with the translator that reaches it.
@@ -329,7 +339,7 @@ impl Model {
         // Until CONFIGFLAG is set every port is the companions' (2.3.9).
         let model = Self { mem: at, len, base, ports: (0..ports).map(|_| Port { companion: true, ..Port::default() }).collect(), companions, ppc, wide,
             cmd: 0x0008_0000, sts: 1 << 12, intr: 0, frindex: 0, segment: 0, periodic: 0, async_list: 0, configured: false, now: 0, doorbells: 0, wrong: Vec::new(),
-            first: 0x0100_0000 | CAPLENGTH as u32, hcc: wide as u32, absent: None, window: 4096, writes: 0, splits: 0 };
+            first: 0x0100_0000 | CAPLENGTH as u32, hcc: wide as u32, absent: None, window: 4096, writes: 0, splits: 0, lose: None, noise: false, pull: None, silent: false };
         (model, dev::Dma { at, len, physical: base })
     }
     fn running(&self) -> bool { self.cmd & 1 != 0 }
@@ -462,6 +472,11 @@ impl Model {
     // One frame: the periodic schedule's list for it, then the asynchronous schedule once round.
     fn frame(&mut self) {
         self.now += 1;
+        if let Some((_, port, behind)) = self.pull.filter(|p| p.0 <= self.now) {
+            self.pull = None;
+            if behind == 0 { self.unplug(port); }
+            else if let Some(p) = self.ports[port - 1].device.as_mut().and_then(|hub| hub.hub.get_mut(behind - 1)) { p.enabled = false; p.connect_change = true; p.device = None; }
+        }
         if !self.running() { return; }
         if self.cmd & 1 << 4 != 0 { self.periodic_frame(); }
         if self.cmd & 1 << 5 != 0 { self.async_round(); }
@@ -476,7 +491,7 @@ impl Model {
             if seen.contains(&at) { self.wrong.push(format!("frame {}: its periodic list loops at {:#X}", frame, at)); return; }
             seen.push(at);
             match (link >> 1) & 3 {
-                0 => {} // an iTD: tests/iso_ring_host.rs runs those
+                0 => self.isochronous(at),
                 1 => {
                     if self.rd(at + 8) & 0xFF == 0 { self.wrong.push(format!("queue head {:#X} on the periodic schedule with no S-mask", at)); }
                     if self.rd(at + 4) >> 28 != 0 { self.wrong.push(format!("queue head {:#X} on the periodic schedule with a NAK reload", at)); }
@@ -535,6 +550,26 @@ impl Model {
             if !self.transaction(qh, characteristics, periodic) || periodic { return; }
         }
     }
+    // An iTD's turn in a frame (4.7): each active transaction's bytes from the device into its page and offset, their
+    // count in the transaction's length, the active bit clear.
+    fn isochronous(&mut self, at: u32) {
+        let pages: Vec<u32> = (0..7).map(|p| self.rd(at + 0x24 + p * 4)).collect();
+        let (address, endpoint, input, most) = ((pages[0] & 0x7F) as u8, (pages[0] >> 8 & 0xF) as u8, pages[1] & 1 << 11 != 0, ((pages[1] & 0x7FF) * (pages[2] & 3)) as usize);
+        for t in 0..8 {
+            let word = self.rd(at + 4 + t * 4);
+            if word & 1 << 31 == 0 { continue; }
+            if !input { self.wrong.push(format!("iTD {:#X}: an OUT transaction", at)); }
+            let (length, mut page, mut offset) = ((word >> 16 & 0xFFF) as usize, (word >> 12 & 7) as usize, (word & 0xFFF) as usize);
+            if length > most { self.wrong.push(format!("iTD {:#X}: {} bytes asked where {} fit", at, length, most)); }
+            let data = self.device_at(address).and_then(|d| d.samples.get_mut(&(endpoint | 0x80)).and_then(VecDeque::pop_front)).unwrap_or_default();
+            for &b in &data {
+                if pages[page] & !0xFFF == 0 { self.wrong.push(format!("iTD {:#X}: page {} is not there", at, page)); break; }
+                *self.byte((pages[page] & !0xFFF) + offset as u32) = b;
+                advance(&mut page, &mut offset, 1);
+            }
+            self.wr(at + 4 + t * 4, word & 0x0000_7FFF | (data.len() as u32) << 16);
+        }
+    }
     // The device at `address` on an enabled root port EHCI holds or behind a hub there, and the translator reaching it.
     fn located(&mut self, address: u8) -> Option<(&mut Device, Option<(u8, u8)>)> {
         let ppc = self.ppc;
@@ -574,8 +609,9 @@ impl Model {
         let mut halt = 0;
         let mut finished = true;
         let Some((device_speed, tt)) = self.located(address).map(|(d, tt)| (d.speed, tt)) else {
+            if self.silent { return false; }
             // No device answers: three transaction errors, then the halt (CERR).
-            self.finish(qh, td, token & !ACTIVE | HALTED | XACT);
+            self.finish(qh, td, token & !(ACTIVE | CERR) | HALTED | XACT);
             return true;
         };
         let eps = match device_speed { Speed::Full => 0, Speed::Low => 1, Speed::High => 2 };
@@ -598,6 +634,7 @@ impl Model {
                 total = 0; toggle = true;
             }
             1 => loop {
+                if self.lost(endpoint) { halt = HALTED | XACT; break; }
                 let answer = self.device_at(address).unwrap().input(endpoint, packet);
                 match answer {
                     In::Nak => { finished = false; break; }
@@ -612,6 +649,7 @@ impl Model {
                 }
             },
             0 => loop {
+                if self.lost(endpoint) { halt = HALTED | XACT; break; }
                 let n = total.min(packet);
                 let data: Vec<u8> = (0..n).map(|k| { let mut p = page; let mut o = offset; position(&mut p, &mut o, k); *self.byte(pages[p] + o as u32) }).collect();
                 match self.device_at(address).unwrap().output(endpoint, &data, toggle) {
@@ -626,8 +664,15 @@ impl Model {
         let pointer = self.rd(qh + 28) & !0xFFF | offset as u32;
         self.wr(qh + 28, pointer);
         if !finished && halt == 0 { self.wr(qh + 24, token); return false; }
-        self.finish(qh, td, token & !ACTIVE | halt);
+        if halt != 0 && core::mem::take(&mut self.noise) { token = token & !CERR | 2 << 10 | XACT; }
+        // The tries used up by errors: CERR 0. A stall leaves them (table 3-16).
+        self.finish(qh, td, token & !(ACTIVE | if halt & XACT != 0 { CERR } else { 0 }) | halt);
         true
+    }
+    // Whether this packet's three tries are all lost (4.15.1.1): the qTD halts, its toggle and length as they were.
+    fn lost(&mut self, endpoint: u8) -> bool {
+        if endpoint == 0 { return false; }
+        match self.lose { Some(0) => { self.lose = None; true } Some(n) => { self.lose = Some(n - 1); false } None => false }
     }
     // The qTD's end written back to the overlay and to the qTD; its IOC raises USBINT.
     fn finish(&mut self, qh: u32, td: u32, token: u32) {
@@ -794,6 +839,14 @@ fn a_stick_moves_bulk_data_with_its_toggles_in_step() {
     on_port(2, |d| d.bulk_in.extend(std::iter::repeat(9u8).take(600)));
     assert_eq!(bus.hc.bulk(bulk_in, true, 1024), Ok(600));
     nothing_wrong();
+    // A stall after a try that was lost and repeated: the status still names the lost one, the tries left say a stall.
+    on_port(2, |d| { d.stalled.insert(0x81); });
+    with(|m| m.noise = true);
+    assert_eq!(bus.hc.bulk(bulk_in, true, 512), Err(6));
+    assert_eq!(bus.control(index, 0x02, 1, 0, 0x81, 0), Ok(0));
+    on_port(2, |d| d.bulk_in.extend(std::iter::repeat(9u8).take(600)));
+    assert_eq!(bus.hc.bulk(bulk_in, true, 1024), Ok(600));
+    nothing_wrong();
     // A device that only NAKs: no answer in the wait's time (code 0), the queue head emptied and usable again.
     assert_eq!(bus.hc.bulk(bulk_in, true, 512), Err(0));
     assert_eq!(on_port(2, |d| d.toggle(0x81)), false);
@@ -801,6 +854,226 @@ fn a_stick_moves_bulk_data_with_its_toggles_in_step() {
     assert_eq!(bus.hc.bulk(bulk_in, true, 512), Ok(512));
     nothing_wrong();
 }
+
+/// A stick set up on a root port, and its bulk IN and OUT pipes.
+fn a_stick() -> (ehci::Bus, usize, usize) {
+    let mut bus = bus(2, 0);
+    plug(2, Device::stick(Speed::High));
+    bus.scan();
+    let index = index_of(&bus, 1);
+    let pipes = (bus.pipe_of(index, 0x81).unwrap(), bus.pipe_of(index, 0x02).unwrap());
+    (bus, pipes.0, pipes.1)
+}
+
+#[test]
+fn a_hid_interfaces_request_is_waited_for_a_second() {
+    // 211-DRV-0008: usb_host serves nobody else meanwhile. Any other request has USB 2.0 9.2.6.1's 5 s.
+    let (mut bus, ..) = a_stick();
+    let index = index_of(&bus, 1);
+    on_port(2, |d| d.deaf = true);
+    for (brief, ms) in [(true, 1_000..1_100), (false, 5_000..5_100)] {
+        bus.hc.brief = brief;
+        let from = with(|m| m.now);
+        assert_eq!(bus.control(index, 0x81, 6, 0x2200, 0, 52), Err(0));
+        let took = with(|m| m.now) - from;
+        assert!(ms.contains(&took), "{took} ms, brief {brief}");
+    }
+    on_port(2, |d| d.deaf = false);
+    assert_eq!(bus.control(index, 0x80, 6, 0x0100, 0, 18), Ok(18));
+    nothing_wrong();
+}
+
+#[test]
+fn a_transfer_without_an_answer_leaves_the_toggles_in_step() {
+    // 000-DRV-0175: `packets` go through, then the device only NAKs; the next transfer begins with the toggle the
+    // device expects, whichever it is, IN and OUT.
+    for packets in 0..4usize {
+        let (mut bus, bulk_in, bulk_out) = a_stick();
+        on_port(2, |d| d.bulk_in.extend(std::iter::repeat(3u8).take(packets * 512)));
+        assert_eq!(bus.hc.bulk(bulk_in, true, 2048), Err(0));
+        assert_eq!(on_port(2, |d| d.toggle(0x81)), packets % 2 == 1);
+        on_port(2, |d| d.bulk_in.extend(std::iter::repeat(4u8).take(1024)));
+        assert_eq!(bus.hc.bulk(bulk_in, true, 1024), Ok(1024));
+        assert!(bus.hc.data(1024).iter().all(|&b| b == 4));
+        nothing_wrong();
+        on_port(2, |d| d.nak_out = Some(packets));
+        bus.hc.data(2048).fill(5);
+        assert_eq!(bus.hc.bulk(bulk_out, false, 2048), Err(0));
+        on_port(2, |d| { d.nak_out = None; assert_eq!(d.bulk_out.len(), packets * 512); d.bulk_out.clear(); });
+        bus.hc.data(1024).fill(6);
+        assert_eq!(bus.hc.bulk(bulk_out, false, 1024), Ok(1024));
+        assert!(on_port(2, |d| core::mem::take(&mut d.bulk_out)) == [6; 1024], "a packet taken for a repeat");
+        nothing_wrong();
+    }
+}
+
+#[test]
+fn a_packet_lost_three_times_leaves_the_toggles_in_step() {
+    // The queue head halts with a transaction error; the device keeps its toggle, for it was not told of anything.
+    for packets in 0..4u32 {
+        let (mut bus, bulk_in, bulk_out) = a_stick();
+        on_port(2, |d| d.bulk_in.extend(std::iter::repeat(3u8).take(2048)));
+        with(|m| m.lose = Some(packets));
+        assert_eq!(bus.hc.bulk(bulk_in, true, 2048), Err(4));
+        assert_eq!(bus.hc.bulk(bulk_in, true, 2048 - packets as usize * 512), Ok(2048 - packets as usize * 512));
+        with(|m| m.lose = Some(packets));
+        bus.hc.data(2048).fill(5);
+        assert_eq!(bus.hc.bulk(bulk_out, false, 2048), Err(4));
+        on_port(2, |d| d.bulk_out.clear());
+        bus.hc.data(1024).fill(6);
+        assert_eq!(bus.hc.bulk(bulk_out, false, 1024), Ok(1024));
+        assert!(on_port(2, |d| core::mem::take(&mut d.bulk_out)) == [6; 1024], "a packet taken for a repeat");
+        nothing_wrong();
+    }
+}
+
+// 000-DRV-0181: a device its client asks to be set up anew, on a root port that stays enabled and behind a hub: reset once,
+// a new generation (every handle of the old one ends), its data moving again from DATA0; its neighbour is not touched.
+#[test]
+fn a_device_set_up_anew_is_reset_on_its_port() {
+    let (mut bus, bulk_in, _) = a_stick();
+    on_port(2, |d| d.bulk_in.extend([1u8; 512]));
+    assert_eq!(bus.hc.bulk(bulk_in, true, 512), Ok(512)); // the next would be DATA1
+    let index = index_of(&bus, 1);
+    let (generation, resets) = (bus.devices[index].unwrap().generation, on_port(2, |d| d.resets));
+    bus.reset(index);
+    assert!(bus.devices.iter().all(Option::is_none));
+    bus.scan();
+    let index = index_of(&bus, 1);
+    assert_eq!(on_port(2, |d| (d.resets, d.configured)), (resets + 1, 1));
+    assert_ne!(bus.devices[index].unwrap().generation, generation);
+    let bulk_in = bus.pipe_of(index, 0x81).unwrap();
+    on_port(2, |d| d.bulk_in.extend([2u8; 13]));
+    assert_eq!(bus.hc.bulk(bulk_in, true, 13), Ok(13));
+    bus.scan(); // nothing more is reset
+    assert_eq!(on_port(2, |d| d.resets), resets + 1);
+    nothing_wrong();
+    let mut bus = self::bus(1, 0);
+    plug(1, Device::hub(2));
+    for port in [1, 2] { plug_behind(1, port, Device::stick(Speed::High)); }
+    for _ in 0..3 { bus.scan(); }
+    let before = [behind(1, 1, |d| d.resets), behind(1, 2, |d| d.resets)];
+    let index = index_of(&bus, behind(1, 2, |d| d.address));
+    bus.reset(index);
+    bus.scan();
+    assert_eq!([behind(1, 1, |d| d.resets), behind(1, 2, |d| d.resets)], [before[0], before[1] + 1]);
+    assert_eq!(behind(1, 2, |d| d.configured), 1);
+    nothing_wrong();
+}
+
+#[test]
+fn a_transfer_ends_with_its_device() {
+    // 211-DRV-0021: a stick pulled out while a transfer waits for it. The wait ends as the port says so, on a controller
+    // that ends the transfer itself and on one that never does; behind a hub's port the controller's own end is what there is.
+    for silent in [false, true] {
+        for control in [false, true] {
+            let (mut bus, bulk_in, _) = a_stick();
+            let index = index_of(&bus, 1);
+            with(|m| { m.silent = silent; m.pull = Some((m.now + 700, 2, 0)); });
+            let from = with(|m| m.now);
+            if control { on_port(2, |d| { d.deaf = true; }); }
+            let end = if control { bus.control(index, 0x80, 6, 0x0100, 0, 18).unwrap_err() } else { bus.bulk(index, bulk_in, true, 2048).unwrap_err() };
+            let took = with(|m| m.now) - from;
+            assert!((700..760).contains(&took), "{took} ms, silent {silent}, control {control}");
+            assert_eq!(end, if silent { classes::GONE } else { 4 });
+            if control { bus.scan(); } // a bulk transfer's end has the port asked at once
+            assert!(said("DEVICE 1 GONE") && bus.pipe_of(index, 0x81).is_none());
+            // What was given up is free again: another stick there works, its toggles in step.
+            plug(2, Device::stick(Speed::High));
+            bus.scan();
+            let index = index_of(&bus, 1);
+            let pipe = bus.pipe_of(index, 0x81).unwrap();
+            on_port(2, |d| d.bulk_in.extend(std::iter::repeat(9u8).take(1024)));
+            assert_eq!(bus.bulk(index, pipe, true, 1024), Ok(1024));
+            nothing_wrong();
+        }
+    }
+    // Behind a hub, as every device of the MacBook Pro is: the controller ends the transfer, and the hub's port is asked at
+    // once, the next look at all ports or not.
+    let mut bus = bus(2, 0);
+    plug(1, Device::hub(4));
+    bus.scan();
+    plug_behind(1, 3, Device::stick(Speed::High));
+    for _ in 0..4 { run(300); bus.hc.pump(); bus.scan(); }
+    let index = index_of(&bus, 2);
+    let bulk_in = bus.pipe_of(index, 0x81).unwrap();
+    with(|m| m.pull = Some((m.now + 300, 1, 3)));
+    let from = with(|m| m.now);
+    assert_eq!(bus.bulk(index, bulk_in, true, 2048), Err(4));
+    let took = with(|m| m.now) - from;
+    assert!((300..400).contains(&took), "{took} ms");
+    assert!(said("DEVICE 2 GONE") && bus.pipe_of(index, 0x81).is_none(), "{:#?}", logged());
+    assert!(!said("DEVICE 1 GONE"));
+    nothing_wrong();
+    // A packet lost with the device still there removes nothing; a device that only says NAK is waited for as long as before.
+    let (mut bus, bulk_in, _) = a_stick();
+    let index = index_of(&bus, 1);
+    on_port(2, |d| d.bulk_in.extend(std::iter::repeat(9u8).take(512)));
+    with(|m| m.lose = Some(0));
+    assert_eq!(bus.bulk(index, bulk_in, true, 512), Err(4));
+    assert_eq!((bus.pipe_of(index, 0x81), bus.bulk(index, bulk_in, true, 512)), (Some(bulk_in), Ok(512)));
+    let from = with(|m| m.now);
+    assert_eq!(bus.bulk(index, bulk_in, true, 512), Err(0));
+    assert!(with(|m| m.now) - from >= 30_000);
+}
+
+// 000-DRV-0177: a polled endpoint that failed is polled again once its interface is claimed anew, as on xHCI (213-DRV-0131).
+#[test]
+fn a_polled_endpoint_that_failed_is_polled_again_for_its_next_owner() {
+    for before in 0..3u8 {
+        for stall in [false, true] {
+            let mut bus = bus(2, 0);
+            plug_one(Device::keyboard(Speed::High));
+            bus.scan();
+            let index = index_of(&bus, 1);
+            let pipe = bus.pipe_of(index, 0x81).unwrap();
+            assert!(bus.hc.arm(pipe, 8, None));
+            let armed = bus.hc.armed(pipe).unwrap();
+            let press = |keys: std::ops::Range<u8>| on_first(|d| for k in keys { d.reports.push_back(vec![0, 0, k, 0, 0, 0, 0, 0]); });
+            let collect = |bus: &mut ehci::Bus| { let mut got = Vec::new(); for _ in 0..8 { run(4); bus.hc.pump(); if bus.hc.take_reports(armed, |r| got.push(r[2])).is_err() { return (got, false); } } (got, true) };
+            // Nothing failed: nothing is done and nothing said, though a claim asks.
+            bus.revive(index, 0x81);
+            press(0..before);
+            assert_eq!(collect(&mut bus), ((0..before).collect(), true));
+            assert!(!said("POLLED AGAIN"));
+            if stall { on_first(|d| { d.stalled.insert(0x81); }); } else { with(|m| m.lose = Some(0)); }
+            press(10..11);
+            assert_eq!(collect(&mut bus), (vec![], false), "the polls end with the failure");
+            press(11..14);
+            assert_eq!(collect(&mut bus), (vec![], false), "and nothing but the next claim starts them again");
+            let asked = on_first(|d| d.requests.len());
+            bus.hc.forget(pipe);
+            bus.revive(index, 0x81);
+            assert_eq!(on_first(|d| d.requests[asked..].to_vec()), if stall { vec![[0x02, 1, 0, 0, 0x81, 0, 0, 0]] } else { vec![] }, "the device's halt is cleared after a stall alone");
+            assert_eq!(collect(&mut bus), ((10..14).collect(), true), "every report comes, in order, none twice");
+            assert!(said(if stall { "AFTER COMPLETION 6 (ITS HALT CLEARED ON THE DEVICE), 1 TIMES" } else { "AFTER COMPLETION 4 (ITS TOGGLE KEPT), 1 TIMES" }), "{:#?}", logged());
+            // A hundred more: no descriptor is lost to them, and the log does not fill.
+            for k in 0..100u8 {
+                with(|m| m.lose = Some(0));
+                press(k..k + 1);
+                assert_eq!(collect(&mut bus), (vec![], false));
+                bus.revive(index, 0x81);
+                assert_eq!(collect(&mut bus), (vec![k], true));
+            }
+            assert!(logged().iter().filter(|l| l.contains("POLLED AGAIN")).count() < 12 && logged().iter().filter(|l| l.contains("FAILED")).count() < 12, "{:#?}", logged());
+            nothing_wrong();
+            // Taken out while failed: gone as ever, and the next device is set up.
+            with(|m| m.lose = Some(0));
+            press(1..2);
+            assert_eq!(collect(&mut bus), (vec![], false));
+            with(|m| { m.lose = None; }); unplug(1);
+            bus.scan();
+            assert!(bus.hc.armed(pipe).is_none());
+            bus.revive(index, 0x81);
+            plug_one(Device::keyboard(Speed::High));
+            bus.scan();
+            assert_eq!(index_of(&bus, 1), index);
+            nothing_wrong();
+        }
+    }
+}
+fn plug_one(device: Device) { plug(1, device); }
+fn on_first<R>(f: impl FnOnce(&mut Device) -> R) -> R { on_port(1, f) }
 
 // 205-DRV-0169: a bulk camera's endpoint kept polled. What the driver holds of it, as `isochronous` gives it: each
 // transfer's bytes and whether it is an error.
@@ -938,6 +1211,155 @@ fn a_polled_camera_that_stalls_runs_again_once_its_halt_is_cleared() {
     assert_eq!(joined(&taken(&mut bus, input)), vec![payload(5, 5000)]);
 }
 
+// 205-DRV-0170: the packets a stream has, as `isochronous` gives them, none in error.
+fn packets(bus: &mut ehci::Bus, address: u8, endpoint: u8) -> Vec<Vec<u8>> {
+    let mut out = vec![0; 60 * 1024];
+    let mut got = Vec::new();
+    loop {
+        let n = bus.hc.take_iso(address, endpoint, &mut out).expect("the stream runs");
+        if n == 0 { return got; }
+        let mut at = 0;
+        while at < n {
+            let head = u16::from_le_bytes([out[at], out[at + 1]]) as usize;
+            assert!(head & 0x8000 == 0, "a packet in error");
+            got.push(out[at + 2..at + 2 + head].to_vec());
+            at += 2 + head;
+        }
+    }
+}
+
+// 000-DRV-0181: behind a hub, a device whose port was reset for its next owner gets a second try, and a hub that did not
+// answer once is asked again: with one try the stick was gone until it was plugged in anew.
+#[test]
+fn behind_a_hub_a_device_gets_a_second_try_and_a_silent_hub_is_asked_again() {
+    let mut bus = bus(1, 0);
+    plug(1, Device::hub(2));
+    for port in [1, 2] { plug_behind(1, port, Device::stick(Speed::High)); }
+    for _ in 0..3 { bus.scan(); }
+    let stick = |bus: &ehci::Bus| { let address = behind(1, 2, |d| d.address); (0..16).find(|&i| address != 0 && bus.devices[i].is_some() && bus.address_of(i) == address) };
+    let scan = |bus: &mut ehci::Bus| { let from = with(|m| m.now); run(1); bus.hc.pump(); bus.scan(); with(|m| m.now) - from };
+    // Silent for one try, of a second: the next scan sets it up.
+    bus.reset(stick(&bus).unwrap());
+    behind(1, 2, |d| d.deaf = true);
+    let took = scan(&mut bus);
+    assert!(said("PORT 2: DEVICE NOT SET UP (COMPLETION 0, TRY 1 OF 2)") && (1_000..1_500).contains(&took), "{took}: {:#?}", logged());
+    behind(1, 2, |d| d.deaf = false);
+    scan(&mut bus);
+    assert!(stick(&bus).is_some(), "{:#?}", logged());
+    // The hub silent for one question after a reset: the port is asked for again, its neighbour stays.
+    bus.reset(stick(&bus).unwrap());
+    on_port(1, |d| d.deaf = true);
+    assert!((1_000..1_500).contains(&scan(&mut bus)) && stick(&bus).is_none());
+    on_port(1, |d| d.deaf = false);
+    scan(&mut bus);
+    assert!(stick(&bus).is_some(), "{:#?}", logged());
+    assert_eq!((0..16).filter(|&i| bus.devices[i].is_some()).count(), 3);
+    // Silent in both tries: left alone from then on, at the sweeps too, until it is plugged in anew.
+    bus.reset(stick(&bus).unwrap());
+    behind(1, 2, |d| d.deaf = true);
+    scan(&mut bus);
+    assert!((5_000..5_500).contains(&scan(&mut bus)) && said("PORT 2: DEVICE NOT SET UP (COMPLETION 0, TRY 2 OF 2)"), "{:#?}", logged());
+    for _ in 0..4 { run(2_000); assert!(scan(&mut bus) < 100); }
+    unplug_behind(1, 2);
+    for _ in 0..2 { run(300); bus.hc.pump(); bus.scan(); }
+    plug_behind(1, 2, Device::stick(Speed::High));
+    for _ in 0..2 { run(300); bus.hc.pump(); bus.scan(); }
+    assert!(stick(&bus).is_some(), "{:#?}", logged());
+    nothing_wrong();
+}
+
+#[test]
+fn an_endpoint_whose_reports_are_read_is_not_kept_polled_as_well() {
+    // Both at once left the queue head to the first one freed and 64 descriptors to nobody (the review of 000-DRV-0181).
+    let (mut bus, input, _) = a_stick();
+    assert!(bus.hc.arm(input, 64, None));
+    assert_eq!(bus.hc.start_polled(input), Err("ITS REPORTS ARE READ ALREADY"));
+    assert!(!bus.hc.polling());
+}
+
+#[test]
+fn a_halted_descriptor_is_named_by_its_status() {
+    // EHCI 1.0, tables 3-16 and 4-13: a missed complete-split of an IN halts with tries left, and is no stall.
+    let (halted, tries, input) = (0x40, 3 << 10, 1 << 8);
+    for (token, code) in [(halted | tries | input, 6), (halted | tries, 6), (halted | tries | input | 0x08, 6), (halted | tries | input | 0x04, 4), (halted | tries | 0x04, 6), (halted | input | 0x08, 4),
+        (halted | input | 0x04, 4), (halted | input | 0x20, 2), (halted | tries | input | 0x10, 3)] {
+        assert_eq!(ehci::code_of(token), code, "{token:#X}");
+    }
+}
+
+#[test]
+fn the_packet_after_lost_ones_carries_the_mark() {
+    let mut bus = bus(1, 0);
+    plug(1, Device::stick(Speed::High));
+    bus.scan();
+    assert_eq!(bus.hc.start_iso(1, 2, 256, 4), Ok(64));
+    let give = |from: usize, count: usize| on_port(1, |d| for f in from..from + count { d.samples.entry(0x82).or_default().push_back(payload(f, 190)); });
+    // The packets of a take, each with its mark.
+    let take = |bus: &mut ehci::Bus| {
+        let (mut out, mut got) = (vec![0u8; 1 << 16], Vec::new());
+        let n = bus.hc.take_iso(1, 2, &mut out).expect("the stream runs");
+        let mut at = 0;
+        while at < n { let head = u16::from_le_bytes([out[at], out[at + 1]]); let length = (head & 0x7FFF) as usize; got.push((out[at + 2..at + 2 + length].to_vec(), head & 0x8000 != 0)); at += 2 + length; }
+        got
+    };
+    // Looked at in time: no mark.
+    give(0, 40);
+    let mut got = Vec::new();
+    for _ in 0..12 { run(5); got.extend(take(&mut bus)); }
+    assert!(got.len() == 40 && got.iter().enumerate().all(|(n, (p, mark))| *p == payload(n, 190) && !mark), "{:?}", got.iter().map(|g| g.1).collect::<Vec<_>>());
+    // Not looked at for longer than the ring: the first packet after the gap is marked, and none after it.
+    run(100); let before = take(&mut bus);
+    assert!(before.is_empty());
+    give(40, 20);
+    let mut got = Vec::new();
+    for _ in 0..12 { run(5); got.extend(take(&mut bus)); }
+    assert_eq!(got.iter().map(|g| g.1).collect::<Vec<_>>(), (0..20).map(|n| n == 0).collect::<Vec<_>>());
+    assert!(bus.hc.stop_iso(1, 2).unwrap().late > 0);
+}
+
+#[test]
+fn a_microphone_streams_beside_a_camera_whichever_starts_first() {
+    // The A733's capture stick: a camera's 3x1024 bytes every microframe and a microphone's 192 bytes a millisecond.
+    for microphone_first in [false, true] {
+        let mut bus = bus(1, 1);
+        assert!(bus.hc.lend_tail(160 * 1024).is_some());
+        plug(1, Device::stick(Speed::High));
+        bus.scan();
+        let (camera, microphone) = ((3, 0x0400 | (2 << 11), 1), (2, 256, 4));
+        let start = |bus: &mut ehci::Bus, s: (u8, u16, u8)| assert_eq!(bus.hc.start_iso(1, s.0, s.1, s.2), Ok(64));
+        let give = |from: usize, frames: usize| on_port(1, |d| for f in from..from + frames {
+            for t in 0..8 { d.samples.entry(0x83).or_default().push_back(payload(f * 8 + t, if t == 7 { 700 } else { 3072 })); }
+            d.samples.entry(0x82).or_default().push_back(payload(f, 192));
+        });
+        start(&mut bus, if microphone_first { microphone } else { camera });
+        run(7);
+        start(&mut bus, if microphone_first { camera } else { microphone });
+        assert_eq!(bus.hc.start_iso(1, 4, 1024, 1), Err("TWO STREAMS RUN ON THIS CONTROLLER, OR A CAMERA'S"));
+        // A hub's or a keyboard's queue heads stay on every frame behind both.
+        assert!(with(|m| (0..1024).all(|f| m.periodic_heads(f).is_empty() == m.periodic_heads(0).is_empty())));
+        run(4); packets(&mut bus, 1, 3); packets(&mut bus, 1, 2);
+        give(0, 300);
+        let (mut video, mut sound) = (Vec::new(), Vec::new());
+        for _ in 0..80 { run(5); video.extend(packets(&mut bus, 1, 3)); sound.extend(packets(&mut bus, 1, 2)); }
+        assert_eq!((video.len(), sound.len()), (2400, 300), "microphone first: {}", microphone_first);
+        assert!(video.iter().enumerate().all(|(n, p)| *p == payload(n, if n % 8 == 7 { 700 } else { 3072 })), "the camera's packets");
+        assert!(sound.iter().enumerate().all(|(n, p)| *p == payload(n, 192)), "the microphone's packets");
+        // Either ends without the other: the one left goes on whole.
+        let (ends, left) = if microphone_first { (3, 2) } else { (2, 3) };
+        let s = bus.hc.stop_iso(1, ends).unwrap();
+        assert_eq!((s.errors, s.dropped, s.late), (0, 0, 0));
+        assert!(bus.hc.take_iso(1, ends, &mut [0; 8]).is_none() && bus.hc.stop_iso(1, ends).is_none());
+        on_port(1, |d| d.samples.clear());
+        give(1000, 100);
+        let mut got = Vec::new();
+        for _ in 0..30 { run(5); got.extend(packets(&mut bus, 1, left)); }
+        assert_eq!(got.len(), if left == 3 { 800 } else { 100 });
+        let s = bus.hc.stop_iso(1, left).unwrap();
+        assert_eq!((s.errors, s.dropped, s.late), (0, 0, 0));
+        nothing_wrong();
+    }
+}
+
 #[test]
 fn two_polled_cameras_and_a_wide_stream_share_the_region() {
     // As on the A733's second EHCI, the companion's loan taken: a stream of 3x1024 bytes a microframe keeps its 64 frames
@@ -951,8 +1373,9 @@ fn two_polled_cameras_and_a_wide_stream_share_the_region() {
         assert_eq!((bus.hc.start_polled(first), bus.hc.start_polled(second)), (Ok(64), Ok(64)), "round {}", round);
         if round % 2 == 1 { assert_eq!(bus.hc.start_iso(2, 3, wide, 1), Ok(64), "round {}", round); }
         assert_eq!(bus.hc.start_polled(63), Err("TWO ENDPOINTS ARE POLLED ALREADY"));
+        assert_eq!(bus.hc.start_iso(2, 4, 256, 4), Ok(64), "a microphone beside them, round {}", round);
         assert_eq!(bus.hc.lend_tail(4096), None);
-        assert!(bus.hc.stop_iso().is_some());
+        assert!(bus.hc.stop_iso(2, 3).is_some() && bus.hc.stop_iso(2, 4).is_some());
         bus.hc.forget(first); // its client gone
         assert!(bus.hc.stop_polled(second).is_some() && !bus.hc.polling());
     }
@@ -1001,6 +1424,28 @@ fn without_a_companion_a_full_speed_device_is_tried_and_left() {
 }
 
 #[test]
+fn a_device_silent_from_the_start_is_waited_for_twice_a_second_then_five() {
+    // 000-DRV-0185: usb_host serves nobody else in a try, so only the last has USB 2.0 9.2.6.1's 5 s. Then it is left alone.
+    let mut bus = bus(2, 0);
+    plug(1, Device::stick(Speed::High)); on_port(1, |d| d.deaf = true);
+    let mut took = Vec::new();
+    for _ in 0..5 {
+        let from = with(|m| m.now);
+        bus.scan();
+        took.push((with(|m| m.now) - from));
+    }
+    assert!(took[..2].iter().all(|ms| (1_000..1_500).contains(ms)) && (5_000..5_500).contains(&took[2]) && took[3..].iter().all(|&ms| ms < 100), "{took:?}");
+    assert!(said("TRY 3 OF 3") && !said("TRY 4 OF 3") && !bus.hc.brief);
+    // Plugged in again, it answers and is set up.
+    unplug(1);
+    bus.scan();
+    plug(1, Device::stick(Speed::High));
+    bus.scan();
+    index_of(&bus, 1);
+    nothing_wrong();
+}
+
+#[test]
 fn a_region_the_controller_cannot_reach_is_refused() {
     // A 32-bit controller (the Allwinner SoCs' and QEMU's) and a region above 4 GiB: refused, never programmed.
     assert_eq!(controller(1, 1, false, 0x1_2000_0000).err(), Some("DMA REGION ABOVE 4 GIB FOR A 32-BIT CONTROLLER"));
@@ -1028,7 +1473,7 @@ fn a_high_bandwidth_stream_keeps_64_frames_beside_the_companion() {
     assert!(bus.hc.lend_tail(160 * 1024).is_some());
     let packet = 0x0400 | (2 << 11); // 1024 bytes, three transactions a microframe
     assert_eq!(bus.hc.start_iso(2, 3, packet, 1), Ok(64));
-    assert!(bus.hc.stop_iso().is_some());
+    assert!(bus.hc.stop_iso(2, 3).is_some());
 }
 
 #[test]
@@ -1148,6 +1593,66 @@ fn a_receiver_behind_a_high_speed_hub_is_reached_by_split_transactions() {
     nothing_wrong();
 }
 
+// The MacBook Pro's Bluetooth controller, 05AC:8286, as it described itself on 2026-12-30 (700-DRV-0178): the HCI
+// interface under the vendor's class, the synchronous channels' under Bluetooth's.
+const APPLE_BLUETOOTH: [u8; 18] = [0x12, 0x01, 0x00, 0x02, 0xFF, 0x01, 0x01, 0x40, 0xAC, 0x05, 0x86, 0x82, 0x56, 0x01, 0x01, 0x02, 0x00, 0x01];
+const APPLE_BLUETOOTH_CONFIG: [u8; 216] = [
+    0x09, 0x02, 0xD8, 0x00, 0x04, 0x01, 0x00, 0xE0, 0x00, 0x09, 0x04, 0x00, 0x00, 0x03, 0xFF, 0x01, 0x01, 0x00, 0x07, 0x05, 0x81, 0x03, 0x10, 0x00, 0x01, 0x07, 0x05, 0x82, 0x02, 0x40, 0x00, 0x01,
+    0x07, 0x05, 0x02, 0x02, 0x40, 0x00, 0x01, 0x09, 0x04, 0x01, 0x00, 0x02, 0xE0, 0x01, 0x01, 0x00, 0x07, 0x05, 0x83, 0x01, 0x00, 0x00, 0x01, 0x07, 0x05, 0x03, 0x01, 0x00, 0x00, 0x01, 0x09, 0x04,
+    0x01, 0x01, 0x02, 0xE0, 0x01, 0x01, 0x00, 0x07, 0x05, 0x83, 0x01, 0x09, 0x00, 0x01, 0x07, 0x05, 0x03, 0x01, 0x09, 0x00, 0x01, 0x09, 0x04, 0x01, 0x02, 0x02, 0xE0, 0x01, 0x01, 0x00, 0x07, 0x05,
+    0x83, 0x01, 0x11, 0x00, 0x01, 0x07, 0x05, 0x03, 0x01, 0x11, 0x00, 0x01, 0x09, 0x04, 0x01, 0x03, 0x02, 0xE0, 0x01, 0x01, 0x00, 0x07, 0x05, 0x83, 0x01, 0x19, 0x00, 0x01, 0x07, 0x05, 0x03, 0x01,
+    0x19, 0x00, 0x01, 0x09, 0x04, 0x01, 0x04, 0x02, 0xE0, 0x01, 0x01, 0x00, 0x07, 0x05, 0x83, 0x01, 0x21, 0x00, 0x01, 0x07, 0x05, 0x03, 0x01, 0x21, 0x00, 0x01, 0x09, 0x04, 0x01, 0x05, 0x02, 0xE0,
+    0x01, 0x01, 0x00, 0x07, 0x05, 0x83, 0x01, 0x31, 0x00, 0x01, 0x07, 0x05, 0x03, 0x01, 0x31, 0x00, 0x01, 0x09, 0x04, 0x02, 0x00, 0x02, 0xFF, 0xFF, 0xFF, 0x00, 0x07, 0x05, 0x84, 0x02, 0x20, 0x00,
+    0x01, 0x07, 0x05, 0x04, 0x02, 0x20, 0x00, 0x01, 0x09, 0x04, 0x03, 0x00, 0x00, 0xFE, 0x01, 0x01, 0x00, 0x07, 0x21, 0x07, 0x88, 0x13, 0x40, 0x00];
+
+#[test]
+fn the_macbooks_bluetooth_controller_is_served_through_the_translator() {
+    let mut bus = bus(1, 0);
+    plug(1, Device::hub(4));
+    let mut controller = Device::new(Speed::Full, 0x05AC, 0x8286, [0xFF, 1, 1], &[(0x81, 3, 16, 1), (0x82, 2, 64, 1), (0x02, 2, 64, 1)]);
+    (controller.descriptor, controller.config) = (APPLE_BLUETOOTH.to_vec(), APPLE_BLUETOOTH_CONFIG.to_vec());
+    controller.packets.insert(0x80, 64); controller.packets.insert(0, 64);
+    plug_behind(1, 1, controller);
+    bus.scan();
+    assert!(said("[USB] EHCI 0 05AC:8286 ADDRESS 2 (FULL SPEED)"), "{:#?}", logged());
+    assert!(said("DEVICE 2 INTERFACE 0: CLASS FF:01:01, 3 ENDPOINTS [(81, 03, 10, 01), (82, 02, 40, 01), (02, 02, 40, 01)]"), "{:#?}", logged());
+    let index = index_of(&bus, 2);
+    // The Bluetooth client gets interface 0 and nothing else; a serial converter's client none.
+    let device = bus.devices[index].unwrap();
+    let whose = |badge: u16| (0..device.count).filter(|&i| mind::usb::claims(badge, &device.interfaces[i].info)).map(|i| device.interfaces[i].info.number).collect::<Vec<_>>();
+    assert_eq!((device.count, whose(mind::usb::BADGE_BLUETOOTH), whose(mind::usb::BADGE_SERIAL)), (4, vec![0], vec![]));
+    let pipe = |address: u8| bus.pipe_of(index, address);
+    let (events, data_in, data_out) = (pipe(0x81).expect("the events' pipe"), pipe(0x82).expect("the data's IN pipe"), pipe(0x02).expect("the data's OUT pipe"));
+    assert!([0x83, 0x03, 0x84, 0x04].iter().all(|&a| pipe(a).is_none()));
+    // Both polled ones name the hub's translator: the events' on the periodic schedule, the data's on the other.
+    assert!(bus.hc.arm(events, 16, None) && bus.hc.arm(data_in, 64, None));
+    let (events, data) = (bus.hc.armed(events).unwrap(), bus.hc.armed(data_in).unwrap());
+    bus.hc.keep_all(events); bus.hc.keep_all(data);
+    assert_eq!((words(2, 1, true).map(|w| w.1 >> 16 & 0x3FFF), words(2, 2, false).map(|w| w.1 >> 16 & 0x3FFF)), (Some(1 | 1 << 7), Some(1 | 1 << 7)));
+    // An event of 257 bytes in 17 packets and 40 packets of data while the client is late, usb_host pumping all along:
+    // what has no room stays with the device, and both come whole and in order.
+    let event: Vec<u8> = (0..257u32).map(|i| (i * 5 + i / 256) as u8).collect();
+    let packets: Vec<u8> = (0..40 * 64u32).map(|i| (i * 3 + i / 251) as u8).collect();
+    behind(1, 1, |d| { for piece in event.chunks(16) { d.reports.push_back(piece.to_vec()); } d.bulk_in.extend(packets.iter().copied()); });
+    for _ in 0..10 { run(20); bus.hc.pump(); }
+    assert!(behind(1, 1, |d| !d.reports.is_empty() && !d.bulk_in.is_empty()));
+    let (mut said_event, mut got) = (Vec::new(), Vec::new());
+    for _ in 0..12 {
+        assert!(bus.hc.take_reports(events, |r| said_event.extend_from_slice(r)).is_ok() && bus.hc.take_reports(data, |r| got.extend_from_slice(r)).is_ok());
+        bus.hc.pump(); run(20); bus.hc.pump();
+    }
+    assert!(said_event == event, "{} of 257 bytes of the event", said_event.len());
+    assert!(got == packets, "{} of {} bytes of data", got.len(), packets.len());
+    // Data out, and an HCI command as the class request to the device.
+    bus.hc.data(100).copy_from_slice(&packets[..100]);
+    assert_eq!(bus.hc.bulk(data_out, false, 100), Ok(100));
+    assert_eq!(behind(1, 1, |d| core::mem::take(&mut d.bulk_out)), packets[..100]);
+    bus.hc.small(3).copy_from_slice(&[0x03, 0x0C, 0x00]);
+    assert_eq!(bus.control(index, 0x20, 0, 0, 0, 3), Ok(3));
+    assert_eq!(behind(1, 1, |d| d.requests.last().copied()), Some([0x20, 0, 0, 0, 0, 0, 3, 0]));
+    nothing_wrong();
+}
+
 fn modem_configuration() -> Vec<u8> {
     let mut c = vec![9, 2, 0, 0, 5, 1, 0, 0x80, 0];
     for i in 0..5 {
@@ -1171,7 +1676,6 @@ fn modem_inventory_includes_fifth_interface_without_claiming_it() {
     assert_eq!(ports.len(), 5);
     assert_eq!(ports[2], ehci::QuectelPort { number: 2, class: 255, subclass: 255, protocol: 2, bulk_in: 0x83, bulk_out: 3 });
     assert_eq!((ports[4].number, ports[4].bulk_in, ports[4].bulk_out), (4, 0x85, 5));
-    assert!(!SERVED.contains(&0xff));
 }
 
 #[test]
@@ -1190,7 +1694,26 @@ fn modem_inventory_rejects_short_packets_and_inconsistent_layouts_as_a_unit() {
 }
 
 #[test]
-fn h5_quectel_enumeration_is_passive_and_never_grants_a_serial_converter() {
+fn a_modems_command_interface_is_the_one_its_number_names() {
+    let bulk = |address| usb::EndpointInfo { address, attributes: 2, packet: 512, ..Default::default() };
+    let events = usb::EndpointInfo { address: 0x85, attributes: 3, packet: 16, ..Default::default() };
+    let with = |number, triple: (u8, u8, u8), product, endpoints: &[usb::EndpointInfo]| {
+        let mut info = usb::Interface { vendor: 0x2C7C, product, number, class: triple.0, subclass: triple.1, protocol: triple.2, count: endpoints.len() as u8, ..Default::default() };
+        info.endpoints[..endpoints.len()].copy_from_slice(endpoints);
+        usb::is_modem(&info)
+    };
+    let (vendor, pair) = ((0xFF, 0, 0), [bulk(0x84), bulk(3)]);
+    assert!(with(2, vendor, 0x0125, &pair) && with(2, vendor, 0x0125, &[bulk(0x84), bulk(3), events]));
+    // Another function of the same modem, another triple, another product; a layout with none, one or two of a direction.
+    assert!(!(0..=4).filter(|&n| n != 2).any(|n| with(n, vendor, 0x0125, &pair)));
+    assert!(!with(2, (0xFF, 0xFF, 0xFF), 0x0125, &pair) && !with(2, (0x0A, 0, 0), 0x0125, &pair) && !with(2, vendor, 0x0126, &pair));
+    for endpoints in [&[][..], &[bulk(0x84)], &[bulk(3)], &[events, bulk(3)], &[bulk(0x84), bulk(3), bulk(0x86)], &[bulk(0x84), bulk(3), bulk(4)]] {
+        assert!(!with(2, vendor, 0x0125, endpoints), "{endpoints:?}");
+    }
+}
+
+#[test]
+fn h5_quectel_enumeration_is_passive_and_its_command_interface_alone_has_pipes() {
     let mut bus = bus(2, 0);
     let mut modem = Device::new(Speed::High, 0x2c7c, 0x0125, [255, 0, 0], &[]);
     // Bulk pairs observed on the H5. No string, interrupt or functional descriptors are needed here.
@@ -1199,7 +1722,7 @@ fn h5_quectel_enumeration_is_passive_and_never_grants_a_serial_converter() {
         let code = if number == 0 || number == 4 { 0xff } else { 0 };
         let info = usb::Interface { vendor: 0x2c7c, product: 0x0125, number: number as u8,
             class: 255, subclass: code, protocol: code, ..Default::default() };
-        assert!(!usb::claims(usb::BADGE_SERIAL, &info));
+        assert!(!usb::served(&info)); // without its endpoints no layout is known
         c.extend([9, 4, info.number, 0, 2, info.class, code, code, 0]);
         c.extend([7, 5, input, 2, 0, 2, 0]);
         c.extend([7, 5, info.number + 1, 2, 0, 2, 0]);
@@ -1212,7 +1735,13 @@ fn h5_quectel_enumeration_is_passive_and_never_grants_a_serial_converter() {
     assert!(said("QUECTEL IF 4 FF/FF/FF BULK IN 88 OUT 05"));
     let index = index_of(&bus, 1);
     for ep in 1..=15 {
-        assert!(bus.pipe_of(index, ep).is_none() && bus.pipe_of(index, ep | 0x80).is_none());
+        assert_eq!((bus.pipe_of(index, ep).is_some(), bus.pipe_of(index, ep | 0x80).is_some()), (ep == 3, ep == 4), "endpoint {ep}");
+    }
+    // Interface 2 is the modem driver's, and nobody else's; the others are nobody's (100001-DRV-0184).
+    let device = bus.devices[index].unwrap();
+    for iface in &device.interfaces[..device.count] {
+        let whose: Vec<u16> = usb::ALL_BADGES.into_iter().filter(|&badge| usb::claims(badge, &iface.info)).collect();
+        assert_eq!(whose, if iface.info.number == 2 { vec![usb::BADGE_MODEM] } else { vec![] }, "interface {}", iface.info.number);
     }
     on_port(1, |d| {
         assert_eq!(d.configured, 1);

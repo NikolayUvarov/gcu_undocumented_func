@@ -24,7 +24,7 @@ mod spill;
 mod words;
 mod xhci;
 
-use classes::{speed_name, Iface, CLASS_HUB, MAX_INTERFACES, SERVED};
+use classes::{speed_name, Iface, PortTries, CLASS_HUB, GONE, MAX_INTERFACES};
 use mind::abi::{BootInfo, SLOT_DEV0, SLOT_MEM, ERR_TIMEOUT};
 use mind::dev::{Dma, Mmio};
 use mind::idl::{usb, wire};
@@ -46,7 +46,7 @@ struct Device {
     slot: u8, root: u8, route: u32, depth: u8, speed: u8,
     parent: Option<(usize, u8)>, // the hub it is on and the port
     tt: Option<(u8, u8)>,        // the transaction translator a full- or low-speed device behind a high-speed hub uses
-    hub_ports: u8, failed: u16,  // a hub's ports, and those whose device could not be set up
+    hub_ports: u8, failed: u16, tries: PortTries,  // a hub's ports, those whose device could not be set up, and those tried once
     status: u8, pending: u16,     // a hub's status change endpoint (DCI) and the ports it said changed
     generation: u16, output: usize, ep0: Ring, rings: [(u8, Ring); MAX_RINGS], ring_count: usize,
     interfaces: [Iface; MAX_INTERFACES], count: usize,
@@ -91,6 +91,10 @@ const MAX_PENDING: usize = 8;
 const BULK_SPIN_NS: u64 = if cfg!(feature = "defer-every-bulk") { 0 } else { 2_000_000 };
 // A transfer with no completion for this long is stopped and answered as timed out, as `transfer` waits.
 const BULK_TIMEOUT_MS: u64 = 30_000;
+const HID: u8 = 3; // the interface class whose control requests are `brief`: USB 2.0 9.2.6.4 gives them 50 ms, with data 500 ms
+
+// What a client is answered for a transfer's completion code: no answer in time, its device gone (211-DRV-0021), an error.
+fn refused(code: u32) -> Error { match code { 0 => Error::Other(ERR_TIMEOUT), GONE => Error::NotFound, _ => Error::Invalid } }
 
 const XHCI_MAX: usize = 1 + mind::usb::XHCI.len();
 const EHCI_MAX: usize = mind::usb::EHCI.len();
@@ -155,11 +159,12 @@ impl Controller {
     fn small(&mut self, length: usize) -> &mut [u8] { self.xhci.dma.bytes(SMALL, length) }
 
     // A polled endpoint of device `index` that failed is polled again for its next owner, the device's halt cleared
-    // after a stall (213-DRV-0131): a transaction error from a neighbour's plug no longer ends it until a replug.
+    // before that after a stall (213-DRV-0131): a transaction error from a neighbour's plug no longer ends it until a replug.
     fn revive(&mut self, index: usize, slot: u8, address: u8) {
-        let Some((code, revivals)) = self.xhci.revive(slot, dci(address)) else { return };
+        let Some(code) = self.xhci.failure(slot, dci(address)) else { return };
         let revival = revive::revival(code);
         if revival.clear_halt { let _ = self.control(index, 0x02, 1, 0, address as u16, 0); } // CLEAR_FEATURE ENDPOINT_HALT
+        let Some((_, revivals)) = self.xhci.revive(slot, dci(address)) else { return };
         if !revive::said(revivals - 1) { return; }
         mind::println!("[USB] {}SLOT {} ENDPOINT {}: POLLED AGAIN FOR ITS NEXT OWNER AFTER COMPLETION {} ({}), {} TIMES SO FAR (213-DRV-0131)", Tag(self.xhci.number), slot, dci(address), code,
             if revival.keep_toggle { "ITS TOGGLE KEPT" } else if revival.clear_halt { "ITS HALT CLEARED ON THE DEVICE" } else { "ITS TOGGLE RESET" }, revivals);
@@ -173,6 +178,18 @@ impl Controller {
         if let Some(device) = self.devices[index].as_mut() { device.ep0 = ring; }
         if let Err(code) = result { mind::println!("[USB] {}SLOT {} REQUEST {:02X} {:02X} {:04X}: COMPLETION {}", Tag(self.xhci.number), slot, request_type, request, value, code); }
         result
+    }
+
+    // The controller's data toggle of a device's endpoint, after the device's began again at a client's CLEAR_FEATURE
+    // (USB 2.0, 9.4.5). One that is polled or streams keeps its own: transfers are queued on it.
+    fn rewind(&mut self, index: usize, address: u8) {
+        let Some(device) = self.devices[index] else { return };
+        let target = dci(address);
+        let Some(ring) = device.rings[..device.ring_count].iter().find(|r| r.0 == target).map(|r| r.1) else { return };
+        if self.xhci.armed(device.slot, target).is_some() || self.xhci.stream(device.slot, target).is_some() { return; }
+        if !self.xhci.rewind(device.slot, device.output, target, &ring) {
+            mind::println!("[USB] {}SLOT {} ENDPOINT {:02X}: ITS DATA TOGGLE NOT BEGUN AGAIN: COMPLETION {}", Tag(self.xhci.number), device.slot, address, self.xhci.last);
+        }
     }
 
     // Gives back a slot and its pages.
@@ -225,7 +242,7 @@ impl Controller {
         self.step = "ADDRESS DEVICE";
         if self.xhci.address(slot).is_none() { self.discard(slot, &[output, ep0.page]); return None; }
         self.generation = self.generation.wrapping_add(1).max(1);
-        self.devices[index] = Some(Device { slot, root, route, depth, speed, parent, tt, hub_ports: 0, failed: 0, status: 0, pending: 0, generation: self.generation, output, ep0,
+        self.devices[index] = Some(Device { slot, root, route, depth, speed, parent, tt, hub_ports: 0, failed: 0, tries: PortTries::default(), status: 0, pending: 0, generation: self.generation, output, ep0,
             rings: [(0, Ring::default()); MAX_RINGS], ring_count: 0, interfaces: [Iface::default(); MAX_INTERFACES], count: 0 });
         if self.configure(index).is_none() { self.remove(index); return None; }
         Some(index)
@@ -302,10 +319,8 @@ impl Controller {
             let h = hub::usb2(self.small(9))?;
             Some((h.ports, h.think, h.power_ms))
         };
-        // The endpoints of the interfaces a class driver serves, a USB-serial converter's included (800-DRV-0034), and a
-        // hub's status endpoint, in one Configure Endpoint.
-        let wanted = |info: &Interface| SERVED.contains(&info.class) || claims(mind::usb::BADGE_SERIAL, info) || mind::usb::is_bluetooth(info)
-            || (info.class == CLASS_HUB && hub.is_some());
+        // The endpoints of the interfaces a class driver serves, and a hub's status endpoint, in one Configure Endpoint.
+        let wanted = |info: &Interface| mind::usb::served(info) || info.class == CLASS_HUB && hub.is_some();
         let mut planned = [(0u8, 0u32, 0u16, 0u8); MAX_RINGS];
         let (mut add, mut entries, mut rings, mut ring_count, mut status) = (1u32, 1u32, [(0u8, Ring::default()); MAX_RINGS], 0, None);
         for iface in interfaces[..count].iter().filter(|i| wanted(&i.info)) {
@@ -347,6 +362,17 @@ impl Controller {
         Some(())
     }
 
+    /// Takes device `index` off its port, which the next scan resets and sets up again, as after a failed try
+    /// (000-DRV-0181).
+    fn reset(&mut self, index: usize) {
+        let Some(d) = self.devices[index] else { return };
+        self.remove(index);
+        match d.parent {
+            Some((hub, port)) => if let Some(h) = self.devices[hub].as_mut() { h.pending |= 1 << port; h.failed &= !(1 << port); h.tries.settled(1 << port); },
+            None => { let at = d.root as usize - 1; self.root_failed &= !(1 << at); self.root_tries[at] = 1; }
+        }
+    }
+
     /// Removes a device that went away, and everything behind it if it is a hub.
     fn remove(&mut self, index: usize) {
         for child in 0..MAX_DEVICES { if self.devices[child].is_some_and(|d| d.parent.is_some_and(|p| p.0 == index)) { self.remove(child); } }
@@ -360,7 +386,11 @@ impl Controller {
 
     // A hub port's status and change bits.
     fn hub_port(&mut self, hub: usize, port: u8) -> Option<(u16, u16)> {
-        self.control(hub, 0xA3, 0, 0, port as u16, 4).ok()?;
+        // Asked of a hub that was set up: a second is enough for its answer (USB 2.0, 9.2.6.5; 000-DRV-0185).
+        let brief = core::mem::replace(&mut self.xhci.brief, true);
+        let got = self.control(hub, 0xA3, 0, 0, port as u16, 4);
+        self.xhci.brief = brief;
+        got.ok()?;
         let s = self.small(4);
         Some((u16::from_le_bytes([s[0], s[1]]), u16::from_le_bytes([s[2], s[3]])))
     }
@@ -403,7 +433,10 @@ impl Controller {
             let (again, before) = (self.root_tries[port - 1] > 0, self.xhci.port_status(port));
             let enabled = self.xhci.enable_port(port, again);
             if again { mind::println!("[USB] {}PORT {}: RESET FOR ANOTHER TRY (PORTSC {:08X}, THEN {:08X})", Tag(self.xhci.number), port, before, self.xhci.port_status(port)); }
+            // All but the last try wait a second for an answer: a silent device stops every other one (000-DRV-0185).
+            self.xhci.brief = self.root_tries[port - 1] + 1 < ROOT_TRIES;
             let set_up = enabled.and_then(|speed| self.enumerate(port as u8, 0, 0, speed, None, again));
+            self.xhci.brief = false;
             if self.xhci.stuck { self.add_suspect(port as u8, 0, format_args!("{}", port)); return; }
             self.xhci.acknowledge(port); // the reset's own change bits are not a new connection
             // The step that failed, the controller's completion code and the port's status (211-PRT-0004: a Mac's ports).
@@ -421,17 +454,25 @@ impl Controller {
             let mut pending = device.pending;
             if device.status == 0 { pending = 0xFFFE; }
             else if let Some(armed) = self.xhci.armed(device.slot, device.status) {
-                let _ = self.xhci.take_reports(armed, |report| { for (i, &byte) in report.iter().take(2).enumerate() { pending |= (byte as u16) << (8 * i); } });
+                let taken = self.xhci.take_reports(armed, |report| { for (i, &byte) in report.iter().take(2).enumerate() { pending |= (byte as u16) << (8 * i); } });
+                // Its endpoint failed: polled again here, for a hub has no owner to claim it anew, and every port asked for
+                // what was not told meanwhile. It was deaf to every plug from then on (000-DRV-0177).
+                if taken.is_err() { self.revive(hub, device.slot, 0x80 | device.status >> 1); pending = 0xFFFE; }
             }
             if let Some(d) = self.devices[hub].as_mut() { d.pending = 0; }
             for port in (1..=device.hub_ports).filter(|&p| pending & 1 << p != 0) {
                 if self.xhci.stuck { return; }
-                let Some((status, change)) = self.hub_port(hub, port) else { break };
+                let Some((status, change)) = self.hub_port(hub, port) else {
+                    // The hub did not answer: this port and those after it are asked for again, three times in a row at most.
+                    if let Some(d) = self.devices[hub].as_mut() { if d.tries.unanswered() { d.pending |= pending & u16::MAX << port; } }
+                    break
+                };
+                if let Some(d) = self.devices[hub].as_mut() { d.tries.answered(); }
                 if change & hub::CHANGED_CONNECTION != 0 { let _ = self.control(hub, 0x23, 1, hub::C_PORT_CONNECTION, port as u16, 0); } // CLEAR_FEATURE
                 // The other changes (a SuperSpeed hub's link state among them) cleared, so the hub stops reporting them.
                 for feature in hub::other_changes(device.speed == 4, change) { let _ = self.control(hub, 0x23, 1, feature, port as u16, 0); }
                 let bit = 1u16 << port;
-                if change & 1 != 0 { if let Some(d) = self.devices[hub].as_mut() { d.failed &= !bit; } }
+                if change & 1 != 0 { if let Some(d) = self.devices[hub].as_mut() { d.failed &= !bit; d.tries.settled(bit); } }
                 let child = (0..MAX_DEVICES).find(|&i| self.devices[i].is_some_and(|d| d.parent == Some((hub, port))));
                 let connected = status & hub::CONNECTED != 0;
                 if let Some(index) = child { if !connected || change & 1 != 0 { self.remove(index); } else { continue; } }
@@ -443,14 +484,21 @@ impl Controller {
                     continue;
                 }
                 self.step = "HUB PORT RESET"; self.xhci.last = 0;
+                self.xhci.brief = device.tries.first(bit);
                 let set_up = self.reset_hub_port(hub, port).and_then(|speed| {
                     let hub_device = self.devices[hub]?;
                     let route = hub_device.route | (port as u32) << (4 * hub_device.depth as u32);
                     self.enumerate(hub_device.root, route, hub_device.depth + 1, speed, Some((hub, port)), false)
                 });
+                self.xhci.brief = false;
                 if self.xhci.stuck { self.add_suspect(device.root, route, format_args!("{}.{}", Path(device.root, device.route), port)); return; }
                 if self.hub_port(hub, port).is_some_and(|(_, change)| change & 1 != 0) { let _ = self.control(hub, 0x23, 1, 16, port as u16, 0); }
-                if set_up.is_none() { if let Some(d) = self.devices[hub].as_mut() { d.failed |= bit; } mind::println!("[USB] {}PORT {}.{}: DEVICE NOT SET UP AT {} (COMPLETION {})", Tag(self.xhci.number), Path(device.root, device.route), port, self.step, self.xhci.last); }
+                let again = self.devices[hub].as_mut().is_some_and(|d| match set_up {
+                    Some(_) => { d.tries.settled(bit); false }
+                    None if d.tries.failed(bit) => { d.pending |= bit; true }
+                    None => { d.failed |= bit; false }
+                });
+                if set_up.is_none() { mind::println!("[USB] {}PORT {}.{}: DEVICE NOT SET UP AT {} (COMPLETION {}, TRY {} OF 2)", Tag(self.xhci.number), Path(device.root, device.route), port, self.step, self.xhci.last, 2 - again as u8); }
             }
         }
     }
@@ -633,8 +681,7 @@ impl Host {
             for index in 0..MAX_DEVICES {
                 let Some(device) = root.devices[index].as_mut() else { continue };
                 let Some(iface) = (0..device.count).find(|&i| claims(badge, &device.interfaces[i].info) && device.interfaces[i].owner == 0) else { continue };
-                device.interfaces[iface].owner = badge;
-                let (info, generation, slot) = (device.interfaces[iface].info, device.generation, device.slot);
+                let (info, generation, slot) = (device.interfaces[iface].claim(badge), device.generation, device.slot);
                 // A polled endpoint that failed under the last owner runs again for this one (213-DRV-0131).
                 for endpoint in info.endpoints() { root.revive(index, slot, endpoint.address); }
                 info.encode(self.buffer(badge)?);
@@ -646,8 +693,8 @@ impl Host {
             for index in 0..bus.devices.len() {
                 let Some(device) = bus.devices[index].as_mut() else { continue };
                 let Some(iface) = (0..device.count).find(|&i| claims(badge, &device.interfaces[i].info) && device.interfaces[i].owner == 0) else { continue };
-                device.interfaces[iface].owner = badge;
-                let (info, generation) = (device.interfaces[iface].info, device.generation);
+                let (info, generation) = (device.interfaces[iface].claim(badge), device.generation);
+                for endpoint in info.endpoints() { bus.revive(index, endpoint.address); } // as xHCI's above (000-DRV-0177)
                 info.encode(self.buffer(badge)?);
                 return Ok(handle(generation, EHCI_BYTE + BUS_BYTES * b + index, iface));
             }
@@ -657,8 +704,8 @@ impl Host {
             for index in 0..bus.devices.len() {
                 let Some(device) = bus.devices[index].as_mut() else { continue };
                 let Some(iface) = (0..device.count).find(|&i| claims(badge, &device.interfaces[i].info) && device.interfaces[i].owner == 0) else { continue };
-                device.interfaces[iface].owner = badge;
-                let (info, generation) = (device.interfaces[iface].info, device.generation);
+                let (info, generation) = (device.interfaces[iface].claim(badge), device.generation);
+                for endpoint in info.endpoints() { bus.revive(index, endpoint.address); } // as xHCI's above (000-DRV-0177)
                 info.encode(self.buffer(badge)?);
                 return Ok(handle(generation, OHCI_BYTE + BUS_BYTES * o + index, iface));
             }
@@ -667,8 +714,8 @@ impl Host {
             for index in 0..bus.devices.len() {
                 let Some(device) = bus.devices[index].as_mut() else { continue };
                 let Some(iface) = (0..device.count).find(|&i| claims(badge, &device.interfaces[i].info) && device.interfaces[i].owner == 0) else { continue };
-                device.interfaces[iface].owner = badge;
-                let (info, generation) = (device.interfaces[iface].info, device.generation);
+                let (info, generation) = (device.interfaces[iface].claim(badge), device.generation);
+                for endpoint in info.endpoints() { bus.revive(index, endpoint.address); } // as xHCI's above (000-DRV-0177)
                 info.encode(self.buffer(badge)?);
                 return Ok(handle(generation, DWC2_BYTE + index, iface));
             }
@@ -684,7 +731,7 @@ impl Host {
             device.interfaces[iface].owner = 0;
             let info = device.interfaces[iface].info;
             for endpoint in info.endpoints() { if let Some(qh) = bus.pipe_of(index, endpoint.address) { bus.hc.forget(qh); } }
-            if bus.streaming == Some((index, iface)) { bus.stop_stream(); let _ = bus.control(index, 0x01, 11, 0, info.number as u16, 0); }
+            if bus.stop_stream(index, iface) { let _ = bus.control(index, 0x01, 11, 0, info.number as u16, 0); }
             return Ok(());
         }
         if let Some((o, _)) = ohci_device(handle) {
@@ -720,7 +767,7 @@ impl Host {
                 let Some(device) = bus.devices[index] else { continue };
                 for iface in (0..device.count).filter(|&i| device.interfaces[i].owner == badge) {
                     for endpoint in device.interfaces[iface].info.endpoints() { if let Some(p) = bus.pipe_of(index, endpoint.address) { bus.hc.forget(p); } }
-                    if let Some(d) = bus.devices[index].as_mut() { d.interfaces[iface].owner = 0; }
+                    if let Some(d) = bus.devices[index].as_mut() { d.interfaces[iface].leave(); }
                 }
             }
         }
@@ -729,7 +776,7 @@ impl Host {
                 let Some(device) = bus.devices[index] else { continue };
                 for iface in (0..device.count).filter(|&i| device.interfaces[i].owner == badge) {
                     for endpoint in device.interfaces[iface].info.endpoints() { if let Some(ed) = bus.pipe_of(index, endpoint.address) { bus.hc.forget(ed); } }
-                    if let Some(d) = bus.devices[index].as_mut() { d.interfaces[iface].owner = 0; }
+                    if let Some(d) = bus.devices[index].as_mut() { d.interfaces[iface].leave(); }
                 }
             }
         }
@@ -738,9 +785,9 @@ impl Host {
                 let Some(device) = bus.devices[index] else { continue };
                 for iface in (0..device.count).filter(|&i| device.interfaces[i].owner == badge) {
                     for endpoint in device.interfaces[iface].info.endpoints() { if let Some(qh) = bus.pipe_of(index, endpoint.address) { bus.hc.forget(qh); } }
-                    if let Some(d) = bus.devices[index].as_mut() { d.interfaces[iface].owner = 0; }
+                    if let Some(d) = bus.devices[index].as_mut() { d.interfaces[iface].leave(); }
                     // A stream of the client's earlier instance stops, and its device goes back to setting 0.
-                    if bus.streaming == Some((index, iface)) { bus.stop_stream(); let _ = bus.control(index, 0x01, 11, 0, device.interfaces[iface].info.number as u16, 0); }
+                    if bus.stop_stream(index, iface) { let _ = bus.control(index, 0x01, 11, 0, device.interfaces[iface].info.number as u16, 0); }
                 }
             }
         }
@@ -749,7 +796,7 @@ impl Host {
                 let Some(device) = root.devices[index] else { continue };
                 for iface in (0..device.count).filter(|&i| device.interfaces[i].owner == badge) {
                     for endpoint in device.interfaces[iface].info.endpoints() { root.xhci.forget(device.slot, dci(endpoint.address)); root.revive(index, device.slot, endpoint.address); }
-                    if let Some(d) = root.devices[index].as_mut() { d.interfaces[iface].owner = 0; }
+                    if let Some(d) = root.devices[index].as_mut() { d.interfaces[iface].leave(); }
                     let number = device.interfaces[iface].info.number;
                     root.end_bulk_streams(index, number);
                     if root.xhci.streams_of(device.slot, Some(number)) != 0 { let _ = root.close_streams(index, number, 0); }
@@ -791,8 +838,14 @@ impl Host {
         if length as usize > CONTROL_MAX { return Err(Error::Invalid); }
         let input = request_type & 0x80 != 0;
         if !input { let data: [u8; CONTROL_MAX] = { let mut d = [0; CONTROL_MAX]; d[..length as usize].copy_from_slice(&self.buffer(badge)?[..length as usize]); d }; self.root(c)?.small(length as usize).copy_from_slice(&data[..length as usize]); }
-        let got = self.root(c)?.control(device, request_type, request, value, index, length).map_err(|code| if code == 0 { Error::Other(ERR_TIMEOUT) } else { Error::Invalid })?;
+        let root = self.root(c)?;
+        root.xhci.brief = info.class == HID;
+        let got = root.control(device, request_type, request, value, index, length);
+        root.xhci.brief = false;
+        let got = got.map_err(refused)?;
         if input { let mut data = [0u8; CONTROL_MAX]; data[..got].copy_from_slice(self.root(c)?.small(got)); self.buffer(badge)?[..got].copy_from_slice(&data[..got]); }
+        let queued = self.pending.iter().flatten().any(|p| p.c == c && p.slot == found.slot && p.target == dci(index as u8));
+        if (request_type, request, value) == (0x02, 1, 0) && !queued { self.root(c)?.rewind(device, index as u8); }
         Ok(got as u16)
     }
 
@@ -1014,7 +1067,10 @@ impl Host {
         let buffer = buffers.get_mut(badge as usize).and_then(Option::as_mut).ok_or(Error::NotFound)?.as_mut_slice();
         let input = request_type & 0x80 != 0;
         if !input { bus.hc.small(length as usize).copy_from_slice(&buffer[..length as usize]); }
-        let got = bus.control(device, request_type, request, value, index, length).map_err(|code| if code == 0 { Error::Other(ERR_TIMEOUT) } else { Error::Invalid })?;
+        bus.hc.brief = info.class == HID;
+        let got = bus.control(device, request_type, request, value, index, length);
+        bus.hc.brief = false;
+        let got = got.map_err(refused)?;
         if input { buffer[..got].copy_from_slice(bus.hc.small(got)); }
         Ok(got as u16)
     }
@@ -1028,13 +1084,12 @@ impl Host {
         let (offset, length) = (offset as usize, length as usize);
         if length == 0 || length > BULK_MAX || offset.checked_add(length).is_none_or(|end| end > buffer.len()) { return Err(Error::Invalid); }
         let qh = bus.pipe_of(index, address).ok_or(Error::Invalid)?;
-        if bus.hc.polled(qh) { return Err(Error::Invalid); } // `isochronous` gives its transfers
+        if bus.hc.polled(qh) || bus.hc.armed(qh).is_some() { return Err(Error::Invalid); } // `isochronous` or `reports` gives its transfers
         if !endpoint.is_in() { bus.hc.data(length).copy_from_slice(&buffer[offset..offset + length]); }
-        match bus.hc.bulk(qh, endpoint.is_in(), length) {
+        match bus.bulk(index, qh, endpoint.is_in(), length) {
             Ok(got) => { if endpoint.is_in() { buffer[offset..offset + got].copy_from_slice(bus.hc.data(got)); } Ok(got as u32) }
             Err(STALL) => { let _ = bus.control(index, 0x02, 1, 0, address as u16, 0); Err(Error::Invalid) } // CLEAR_FEATURE ENDPOINT_HALT
-            Err(0) => Err(Error::Other(ERR_TIMEOUT)),
-            Err(_) => Err(Error::Invalid),
+            Err(code) => Err(refused(code)),
         }
     }
 
@@ -1042,8 +1097,11 @@ impl Host {
     fn ehci_reports(&mut self, b: usize, badge: u16, index: usize, iface: usize, address: u8, longest: Option<u16>) -> Result<u16> {
         let Host { ehci, buffers, .. } = self;
         let bus = ehci[b].as_mut().ok_or(Error::NotFound)?;
-        let endpoint = bus.devices[index].ok_or(Error::NotFound)?.interfaces[iface].info.endpoints().iter().copied().find(|e| e.address == address && e.is_interrupt() && e.is_in()).ok_or(Error::Invalid)?;
+        // An interrupt IN endpoint, or a full-speed bulk IN one polled a packet at a time (usb.wit 1.3).
+        let endpoint = bus.devices[index].ok_or(Error::NotFound)?.interfaces[iface].info.endpoints().iter().copied()
+            .find(|e| e.address == address && e.is_in() && (e.is_interrupt() || e.is_bulk() && e.packet <= 64)).ok_or(Error::Invalid)?;
         let qh = bus.pipe_of(index, address).ok_or(Error::Invalid)?;
+        if bus.hc.polled(qh) { return Err(Error::Invalid); } // `isochronous` gives its transfers
         let wanted = longest.filter(|&l| l > endpoint.packet);
         let armed = match bus.hc.armed(qh) {
             Some(armed) if wanted.is_some_and(|l| l as u32 != bus.hc.armed_length(armed)) => return Err(Error::Invalid),
@@ -1052,7 +1110,9 @@ impl Host {
                 if !bus.hc.arm(qh, endpoint.packet, wanted) { return Err(Error::NoMemory); }
                 mind::println!("[USB] EHCI {} DEVICE {} ENDPOINT {:02X}: POLLED (PACKET {}, INTERVAL {}, REPORTS UP TO {} BYTES)", b, bus.address_of(index), address, endpoint.packet, endpoint.interval,
                     wanted.unwrap_or(endpoint.packet));
-                bus.hc.armed(qh).ok_or(Error::NoMemory)?
+                let armed = bus.hc.armed(qh).ok_or(Error::NoMemory)?;
+                if endpoint.is_bulk() || badge == mind::usb::BADGE_BLUETOOTH { bus.hc.keep_all(armed); }
+                armed
             }
         };
         let wide = longest.is_some();
@@ -1082,7 +1142,6 @@ impl Host {
             mind::println!("[USB] {}SLOT {} INTERFACE {} SETTING {}: REFUSED: THIS CONTROLLER TAKES NO STREAM (IT STOPPED WITH AN ERROR WHILE IT STREAMED)", Tag(root.xhci.number), device.slot, info.number, alternate);
             return Err(Error::Invalid);
         }
-        let refused = |code: u32| if code == 0 { Error::Other(ERR_TIMEOUT) } else { Error::Invalid };
         match close::order(root.xhci.streams_of(device.slot, Some(info.number)) != 0, streams.iter().any(EndpointInfo::is_isochronous)) {
             close::Order::RequestFirst => root.close_streams(index, info.number, alternate).map_err(refused)?,
             order => {
@@ -1113,19 +1172,19 @@ impl Host {
         let mut info = device.interfaces[iface].info;
         let (config, total) = bus.config(index).ok_or(Error::Other(ERR_TIMEOUT))?;
         let (endpoints, count) = setting(&config[..total], info.number, alternate).ok_or(Error::Invalid)?;
-        // The interface's stream stops before its setting changes; one stream a controller.
-        if bus.streaming == Some((index, iface)) { bus.stop_stream(); }
+        // The interface's stream stops before its setting changes.
+        bus.stop_stream(index, iface);
         let stream = endpoints[..count as usize].iter().copied().find(|e| e.is_isochronous() && e.is_in());
         let address = bus.address_of(index);
         if let Some(e) = stream {
-            let why = if bus.streaming.is_some() { Some("ANOTHER STREAM RUNS ON THIS CONTROLLER") } else if info.speed != 3 { Some("NOT A HIGH-SPEED DEVICE (SPLIT ISOCHRONOUS IS NOT DONE)") } else { None };
+            let why = if bus.streams.iter().all(Option::is_some) { Some("TWO STREAMS RUN ON THIS CONTROLLER") } else if info.speed != 3 { Some("NOT A HIGH-SPEED DEVICE (SPLIT ISOCHRONOUS IS NOT DONE)") } else { None };
             if let Some(why) = why { mind::println!("[USB] EHCI {} DEVICE {} ENDPOINT {:02X}: NO STREAM: {}", b, address, e.address, why); return Err(Error::Invalid); }
         }
-        bus.control(index, 0x01, 11, alternate as u16, info.number as u16, 0).map_err(|code| if code == 0 { Error::Other(ERR_TIMEOUT) } else { Error::Invalid })?;
+        bus.control(index, 0x01, 11, alternate as u16, info.number as u16, 0).map_err(refused)?;
         if let Some(e) = stream {
             match bus.hc.start_iso(address, e.address & 0xF, e.packet, e.interval) {
                 Ok(frames) => {
-                    (bus.streaming, bus.streamed) = (Some((index, iface)), false);
+                    if let Some(free) = bus.streams.iter_mut().find(|s| s.is_none()) { *free = Some(ehci::Stream { index, iface, endpoint: e.address, told: false }); }
                     mind::println!("[USB] EHCI {} DEVICE {} INTERFACE {} SETTING {}: ENDPOINT {:02X} STREAMS ({} BYTES A MICROFRAME EVERY {}, {} FRAMES OF ITDS)",
                         b, address, info.number, alternate, e.address, (e.packet & 0x7FF) as u32 * ((e.packet >> 11 & 3) as u32 + 1), 1u32 << (e.interval.clamp(1, 4) - 1), frames);
                 }
@@ -1152,7 +1211,10 @@ impl Host {
         let buffer = buffers.get_mut(badge as usize).and_then(Option::as_mut).ok_or(Error::NotFound)?.as_mut_slice();
         let input = request_type & 0x80 != 0;
         if !input { bus.hc.small(length as usize).copy_from_slice(&buffer[..length as usize]); }
-        let got = bus.control(device, request_type, request, value, index, length).map_err(|code| if code == 0 { Error::Other(ERR_TIMEOUT) } else { Error::Invalid })?;
+        bus.hc.brief = info.class == HID;
+        let got = bus.control(device, request_type, request, value, index, length);
+        bus.hc.brief = false;
+        let got = got.map_err(refused)?;
         if input { buffer[..got].copy_from_slice(bus.hc.small(got)); }
         Ok(got as u16)
     }
@@ -1168,11 +1230,10 @@ impl Host {
         let ed = bus.pipe_of(index, address).ok_or(Error::Invalid)?;
         if bus.hc.armed(ed).is_some() { return Err(Error::Invalid); } // `reports` polls it
         if !endpoint.is_in() { bus.hc.data(length).copy_from_slice(&buffer[offset..offset + length]); }
-        match bus.hc.bulk(ed, endpoint.is_in(), length) {
+        match bus.bulk(index, ed, endpoint.is_in(), length) {
             Ok(got) => { if endpoint.is_in() { buffer[offset..offset + got].copy_from_slice(bus.hc.data(got)); } Ok(got as u32) }
             Err(STALL) => { let _ = bus.control(index, 0x02, 1, 0, address as u16, 0); Err(Error::Invalid) } // CLEAR_FEATURE ENDPOINT_HALT
-            Err(0) => Err(Error::Other(ERR_TIMEOUT)),
-            Err(_) => Err(Error::Invalid),
+            Err(code) => Err(refused(code)),
         }
     }
 
@@ -1192,7 +1253,9 @@ impl Host {
                 if !bus.hc.arm(ed, endpoint.packet, wanted) { return Err(Error::NoMemory); }
                 mind::println!("[USB] OHCI {} DEVICE {} ENDPOINT {:02X}: POLLED (PACKET {}, INTERVAL {}, REPORTS UP TO {} BYTES)", o, bus.address_of(index), address, endpoint.packet, endpoint.interval,
                     wanted.unwrap_or(endpoint.packet));
-                bus.hc.armed(ed).ok_or(Error::NoMemory)?
+                let armed = bus.hc.armed(ed).ok_or(Error::NoMemory)?;
+                if endpoint.is_bulk() || badge == mind::usb::BADGE_BLUETOOTH { bus.hc.keep_all(armed); }
+                armed
             }
         };
         let wide = longest.is_some();
@@ -1213,7 +1276,7 @@ impl Host {
             mind::println!("[USB] OHCI {} DEVICE {} INTERFACE {} SETTING {}: NO STREAM: OHCI KEEPS NO ISOCHRONOUS STREAM", o, bus.address_of(index), info.number, alternate);
             return Err(Error::Invalid);
         }
-        bus.control(index, 0x01, 11, alternate as u16, info.number as u16, 0).map_err(|code| if code == 0 { Error::Other(ERR_TIMEOUT) } else { Error::Invalid })?;
+        bus.control(index, 0x01, 11, alternate as u16, info.number as u16, 0).map_err(refused)?;
         (info.endpoints, info.count) = (endpoints, count);
         info.encode(buffers.get_mut(badge as usize).and_then(Option::as_mut).ok_or(Error::NotFound)?.as_mut_slice());
         Ok(())
@@ -1230,7 +1293,10 @@ impl Host {
         let buffer = buffers.get_mut(badge as usize).and_then(Option::as_mut).ok_or(Error::NotFound)?.as_mut_slice();
         let input = request_type & 0x80 != 0;
         if !input { bus.hc.small(length as usize).copy_from_slice(&buffer[..length as usize]); }
-        let got = bus.control(device, request_type, request, value, index, length).map_err(|code| if code == 0 { Error::Other(ERR_TIMEOUT) } else { Error::Invalid })?;
+        bus.hc.brief = info.class == HID;
+        let got = bus.control(device, request_type, request, value, index, length);
+        bus.hc.brief = false;
+        let got = got.map_err(refused)?;
         if input { buffer[..got].copy_from_slice(bus.hc.small(got)); }
         Ok(got as u16)
     }
@@ -1248,8 +1314,7 @@ impl Host {
         match bus.hc.bulk(p, endpoint.is_in(), length) {
             Ok(got) => { if endpoint.is_in() { buffer[offset..offset + got].copy_from_slice(bus.hc.data(got)); } Ok(got as u32) }
             Err(dwc2::STALL) => { let _ = bus.control(index, 0x02, 1, 0, address as u16, 0); Err(Error::Invalid) } // CLEAR_FEATURE ENDPOINT_HALT
-            Err(0) => Err(Error::Other(ERR_TIMEOUT)),
-            Err(_) => Err(Error::Invalid),
+            Err(code) => Err(refused(code)),
         }
     }
 
@@ -1268,7 +1333,9 @@ impl Host {
                 if !bus.hc.arm(p, endpoint.packet, endpoint.interval, wanted) { return Err(Error::NoMemory); }
                 mind::println!("[USB] DWC2 DEVICE {} ENDPOINT {:02X}: POLLED (PACKET {}, INTERVAL {}, REPORTS UP TO {} BYTES)", bus.address_of(index), address, endpoint.packet, endpoint.interval,
                     wanted.unwrap_or(endpoint.packet));
-                bus.hc.armed(p).ok_or(Error::NoMemory)?
+                let armed = bus.hc.armed(p).ok_or(Error::NoMemory)?;
+                if badge == mind::usb::BADGE_BLUETOOTH { bus.hc.keep_all(armed); }
+                armed
             }
         };
         // A newly armed endpoint is polled at once, so that its first answer holds what the device has.
@@ -1291,7 +1358,7 @@ impl Host {
             mind::println!("[USB] DWC2 DEVICE {} INTERFACE {} SETTING {}: NO STREAM: THE DWC2 DRIVER KEEPS NO ISOCHRONOUS STREAM", bus.address_of(index), info.number, alternate);
             return Err(Error::Invalid);
         }
-        bus.control(index, 0x01, 11, alternate as u16, info.number as u16, 0).map_err(|code| if code == 0 { Error::Other(ERR_TIMEOUT) } else { Error::Invalid })?;
+        bus.control(index, 0x01, 11, alternate as u16, info.number as u16, 0).map_err(refused)?;
         (info.endpoints, info.count) = (endpoints, count);
         info.encode(buffers.get_mut(badge as usize).and_then(Option::as_mut).ok_or(Error::NotFound)?.as_mut_slice());
         Ok(())
@@ -1318,13 +1385,13 @@ impl Host {
             }
             return Ok(written as u32);
         }
-        if bus.streaming != Some((index, iface)) || bus.hc.iso_of().is_none_or(|(_, e)| e != address & 0xF) || address & 0x80 == 0 { return Err(Error::Invalid); }
+        let at = bus.stream_of(index, iface).filter(|&at| bus.streams[at].is_some_and(|s| s.endpoint == address)).ok_or(Error::Invalid)?;
         let buffer = buffers.get_mut(badge as usize).and_then(Option::as_mut).ok_or(Error::NotFound)?.as_mut_slice();
         let (offset, length) = (offset as usize, length as usize);
         if offset.checked_add(length).is_none_or(|end| end > buffer.len()) { return Err(Error::Invalid); }
-        let written = bus.hc.take_iso(&mut buffer[offset..offset + length]).ok_or(Error::Invalid)?;
-        if written > 0 && !bus.streamed {
-            bus.streamed = true;
+        let written = bus.hc.take_iso(bus.address_of(index), address & 0xF, &mut buffer[offset..offset + length]).ok_or(Error::Invalid)?;
+        if let Some(stream) = bus.streams[at].as_mut().filter(|s| written > 0 && !s.told) {
+            stream.told = true;
             mind::println!("[USB] EHCI {} DEVICE {} ENDPOINT {:02X}: FIRST PACKETS ({} BYTES WITH THEIR LENGTHS)", b, bus.address_of(index), address, written);
         }
         Ok(written as u32)
@@ -1404,6 +1471,32 @@ impl Host {
         self.xhci_stream(badge, handle, index, address, offset, length, false)
     }
 
+    // A client's device set up anew: its port reset, as if it had been unplugged and plugged in (000-DRV-0181). Refused
+    // while another client holds one of its interfaces.
+    fn reset(&mut self, badge: u16, handle: u32) -> Result<()> {
+        let (index, _) = self.interface(handle, badge)?;
+        fn free(interfaces: &[Iface], badge: u16) -> bool { interfaces.iter().all(|i| i.owner == 0 || i.owner == badge) }
+        if let Some((b, _)) = ehci_device(handle) {
+            let bus = self.ehci[b].as_mut().ok_or(Error::NotFound)?;
+            if !bus.devices[index].is_some_and(|d| free(&d.interfaces[..d.count], badge)) { return Err(Error::Invalid); }
+            bus.reset(index);
+        } else if let Some((o, _)) = ohci_device(handle) {
+            let bus = self.ohci[o].as_mut().ok_or(Error::NotFound)?;
+            if !bus.devices[index].is_some_and(|d| free(&d.interfaces[..d.count], badge)) { return Err(Error::Invalid); }
+            bus.reset(index);
+        } else if dwc2_device(handle).is_some() {
+            let bus = self.dwc2.as_mut().ok_or(Error::NotFound)?;
+            if !bus.devices[index].is_some_and(|d| free(&d.interfaces[..d.count], badge)) { return Err(Error::Invalid); }
+            bus.reset(index);
+        } else {
+            let root = self.root(xhci_device(handle).0)?;
+            if !root.devices[index].is_some_and(|d| free(&d.interfaces[..d.count], badge)) { return Err(Error::Invalid); }
+            root.reset(index);
+        }
+        self.scanned = 0; // the scan that resets the port comes with this answer's turn of the loop
+        Ok(())
+    }
+
     fn serve(&mut self, badge: u16, request: usb::Request, call: wire::Call) {
         let _ = match request {
             usb::Request::Attach { buffer } => {
@@ -1426,6 +1519,7 @@ impl Host {
             usb::Request::Isochronous { handle, address, offset, length } => { let r = self.isochronous(badge, handle, address, offset, length); usb::reply_isochronous(call, r) }
             usb::Request::IsochronousOut { handle, address, offset, length } => { let r = self.isochronous_out(badge, handle, address, offset, length); usb::reply_isochronous_out(call, r) }
             usb::Request::BulkStream { handle, address, on } => { let r = self.bulk_stream(badge, handle, address, on); usb::reply_bulk_stream(call, r) }
+            usb::Request::Reset { handle } => { let r = self.reset(badge, handle); usb::reply_reset(call, r) }
         };
     }
 }
@@ -1626,7 +1720,7 @@ fn main(_info: &'static BootInfo) {
     host.scanned = mind::time::uptime_ms() as u64;
     let mut looked = 0;
     loop {
-        let streaming = host.ehci.iter().flatten().any(|bus| bus.streaming.is_some() || bus.hc.polling()) || host.roots.iter().flatten().any(|r| r.xhci.streaming());
+        let streaming = host.ehci.iter().flatten().any(|bus| bus.streaming() || bus.hc.polling()) || host.roots.iter().flatten().any(|r| r.xhci.streaming());
         // A deferred bulk transfer is looked at every millisecond (000-DRV-0101).
         let wait = if host.pending_bulks() { 1 } else if streaming { STREAM_MS } else { SCAN_MS as u32 };
         // A request that took long is not followed by the wait's 2 ms as well: a wide stream's ring lasts 4 (205-DRV-0167).
@@ -1657,7 +1751,8 @@ fn main(_info: &'static BootInfo) {
             for bus in host.ehci.iter_mut().flatten() { bus.scan(); }
             for bus in host.ohci.iter_mut().flatten() { bus.scan(); }
             if let Some(bus) = host.dwc2.as_mut() { bus.scan(); }
-            host.scanned = now;
+            // From the scan's end: a try at a silent device takes seconds, and the clients are served before the next one.
+            host.scanned = mind::time::uptime_ms() as u64;
         }
         let Ok(request) = received else { continue };
         match usb::decode(&request, RECEIVED_CAP) {

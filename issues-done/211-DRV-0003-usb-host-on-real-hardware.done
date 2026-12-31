@@ -18,7 +18,7 @@ The receiver's keys reach the shell on the MacBook Pro. A device that cannot be 
 
 ## Related
 
-[211-PRT-0004](../issues/211-PRT-0004-first-run-on-an-intel-pc.md), issue 164, [211-DRV-0004](../issues/211-DRV-0004-ehci.md).
+[211-PRT-0004](../issues/211-PRT-0004-first-run-on-an-intel-pc.md), issue 164, [211-DRV-0004](211-DRV-0004-ehci.done).
 
 ## Resolution
 
@@ -41,5 +41,5 @@ The receiver's keys reach the shell on the MacBook Pro. A device that cannot be 
 - **Three tries per root port connection.** A device that cannot be set up at once gets two more tries, a scan apart.
 - **Measured on the MacBook Pro.** The receiver's keys and mouse work: `MOUSE`, `POLLED`, `FIRST REPORT`, and text typed at the prompt.
   - The device on root port 1 was most likely the USB-SATA adapter on its USB 2 lines. After the reset it came up on SuperSpeed port 5.
-  - The internal keyboard and trackpad do not appear on the xHCI controller at all ([211-DRV-0004](../issues/211-DRV-0004-ehci.md)).
+  - The internal keyboard and trackpad do not appear on the xHCI controller at all ([211-DRV-0004](211-DRV-0004-ehci.done)).
 - **QEMU.** The `usb` suite passes.
