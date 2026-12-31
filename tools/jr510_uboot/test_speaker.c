@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0
-/* Link the same read-only selector against the build's host libfdt. */
+/* Use the host libfdt built with the pinned U-Boot. */
 #include <assert.h>
 #include <stdio.h>
 #include <libfdt.h>
-#include "files/board/jlq/jr510/speaker.h"
+#include "speaker_route.h"
 
 static unsigned long long storage[131072];
 

@@ -19,8 +19,9 @@ identify DTBO indices 6,14,17 for this bench. Use the
 with local Xiaomi V13.0.17.0.RGFRUXM images. The base tree alone is insufficient.
 Board overlay 6 describes I²C4 (0x34503000), address 0x58, with a link
 to a SIA8152. Overlay 16 describes an AW87xxx at the same address.
-Never identify the chip by an ACK. The loader reads the selected description
-from the OEM tree before Linux or MIND and makes no bus transaction.
+Never identify the chip by an ACK. The host checker replays the selection and makes no bus transaction.
+An experimental loader with this diagnostic compiled on LEG9 but was
+never flashed. The saved indices avoid changing the installed bootloader.
 Physical identification and powered operation are pending.
 
 The stock vendor volume's etc/mixer_paths.xml (SHA-256

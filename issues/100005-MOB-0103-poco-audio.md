@@ -10,8 +10,8 @@ card and cannot demonstrate speaker operation on JR510.
 
 ## Plan
 
-1. Reproduce the selected OEM tree offline. Report the description in
-   U-Boot without accessing the amplifier or altering the OS grants.
+1. Reproduce the selected OEM tree offline. Check the route with
+   the host libfdt without accessing the amplifier or altering the OS grants.
 2. Confirm the component and routing on this unit. Account for the DSP
    firmware, existing reserved memory, clock/reset dependencies, transport,
    codec and amplifier before enabling the speaker. Keep other variants off.
@@ -27,7 +27,7 @@ card and cannot demonstrate speaker operation on JR510.
 
 ## Progress
 
-B156 and factory evidence, U-Boot inspection and the host check are
+B156 and factory evidence, overlay selection and the host check are
 in the [board record](../docs/boards/poco-c40-audio.md). No speaker enable
 has been attempted. TTS, calls, microphone and headphones need separate evidence.
 

@@ -360,8 +360,8 @@ to inspect only the route. The bench selection on 12 December was 6,14,17.
 python3 -B tools/jr510_uboot/speaker_check.py "$IMAGES" 6,14,17 --dsp "$IMAGES/dsp.bin"
 ```
 
-The check runs the loader's selector against synthetic trees, the base
+The check runs the host selector against synthetic trees, the base
 tree and the selected overlays. The optional DSP check reads the FAT
-image and inspects ELF extents in memory. It writes no firmware. The
-`mind_info` line describes the OEM tree only. See the
+image and inspects ELF extents in memory. It writes no firmware.
+No bootloader change or USB session is needed. See the
 [hardware record](../../docs/boards/poco-c40-audio.md).
