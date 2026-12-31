@@ -88,7 +88,7 @@ jobs:
           - name: the window manager
             args: --suites wm
           - name: files and block writes
-            args: --suites vfs,edit,disk,block,store,storefaults
+            args: --suites vfs,edit,disk,block,store,storefaults,drvkill
           - name: the updater and an update through the link
             args: --suites updater,linkupdate
           - name: the cable with no words
@@ -195,7 +195,7 @@ jobs:
             # the tools as virt shows them (000-APP-0137, 000-KRN-0240)
             suites: tools
           - group: files and the block store
-            suites: vfs,store,storefaults
+            suites: vfs,store,storefaults,drvkill
           - group: network, TLS and Effector
             suites: net,tls,effector
           - group: the communication clients and the agents

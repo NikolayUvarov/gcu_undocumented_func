@@ -18257,6 +18257,25 @@ def updater_suite(args, updater_elf):
     restart_while_writing(args, updater_elf, policy)
 
 
+def written_files(image, start, name, out):
+    """The files tests/writes_stub left in data/<name> of the volume, read on the host: every one must be whole but the one
+    being written when the machine stopped. Returns the whole ones by slot, the newest one's number and those cut short."""
+    out.mkdir()
+    subprocess.run(["mcopy", "-n", "-i", f"{image}@@{start * 512}", f"::/data/{name}/*", str(out)], env=MTOOLS_ENV, check=True, capture_output=True)
+    whole, cut = {}, []
+    for slot in range(16):
+        data = (out / f"{slot}.bin").read_bytes()
+        n, length = struct.unpack("<II", data[:8]) if len(data) >= 8 else (None, None)
+        if n is not None and n % 16 == slot and length == len(data) == 1024 + n * 7919 % (39 << 10) and data[8:] == bytes((i * 31 + n) % 251 for i in range(8, length)):
+            whole[slot] = n
+        else:
+            cut.append((slot, n, length, len(data)))
+    newest = max(whole.values())
+    assert len(cut) <= 1 and all(slot == (newest + 1) % 16 for slot, *_ in cut), (name, cut, whole)
+    assert min(whole.values()) >= newest - 15, (name, whole)
+    return whole, newest, cut
+
+
 def restart_while_writing(args, updater_elf, policy):
     """100005-KRN-0459: a program writes and closes files without a pause while the machine restarts, by the shell's
     `reboot`, then by init for the updater's stand-in. Before vfs_server stops, init has it write its volumes and take no
@@ -18285,20 +18304,7 @@ def restart_while_writing(args, updater_elf, policy):
                 vm.close()
                 (Path(tempfile.gettempdir()) / f"mind-core-updater-writes-{way}-{args.cpus}cpu.log").write_text(vm.log)
             fsck_volume(image, start, fs_sectors)
-            out = Path(temp) / way
-            out.mkdir()
-            subprocess.run(["mcopy", "-n", "-i", f"{image}@@{start * 512}", f"::/data/{way}/*", str(out)], env=MTOOLS_ENV, check=True, capture_output=True)
-            whole, cut = {}, []
-            for slot in range(16):
-                data = (out / f"{slot}.bin").read_bytes()
-                n, length = struct.unpack("<II", data[:8]) if len(data) >= 8 else (None, None)
-                if n is not None and n % 16 == slot and length == len(data) == 1024 + n * 7919 % (39 << 10) and data[8:] == bytes((i * 31 + n) % 251 for i in range(8, length)):
-                    whole[slot] = n
-                else:
-                    cut.append((slot, n, length, len(data)))
-            newest = max(whole.values())
-            assert len(cut) <= 1 and all(slot == (newest + 1) % 16 for slot, *_ in cut), (way, cut, whole)
-            assert min(whole.values()) >= newest - 15, (way, whole)
+            whole, newest, cut = written_files(image, start, way, Path(temp) / way)
             told.append(f"by {'the shell' if way == 'shell' else 'init'}: {len(whole)} of 16 files whole up to number {newest}{', the one being written cut short' if cut else ''}")
     print(f"PASS: updater: a restart while a program writes without a pause (100005-KRN-0459), the volume clean after each: {'; '.join(told)}; "
           "a program is refused the closing of the volumes", flush=True)
@@ -39775,6 +39781,92 @@ def nvme_order(trace, since=0):
     return events
 
 
+# The boot disk behind each driver: VM's arguments for it, by architecture. The ARM firmware does not start from an AHCI
+# disk. `usb_host` takes usb_storage with it, whose budget of three restarts a minute is not renewed by hand.
+KILLED_DISKS = {"x86_64": {"ata": {}, "ahci": {"ahci": True}, "nvme": {"disk": "nvme"}, "usb_storage": {"usb": True}, "usb_host": {"usb": True, "stops": 3}},
+                "aarch64": {"virtio_blk": {}, "nvme": {"disk": "nvme"}, "usb_storage": {"usb": True}, "usb_host": {"usb": True, "stops": 3}}}
+
+
+def killed_driver_check(args):
+    """500-ASR-0004 (MC-6.3, MC-6.6): the driver of the boot disk is stopped at random moments in the middle of its work,
+    by `kill` and by `svc restart`, while a program writes files without a pause and reads each back eight files later.
+    The disk is slowed down, so that a request is in the drive at nearly every stop. After each stop the program goes on:
+    vfs_server finds the same medium behind the next driver and asks again what was not answered. The program must meet no
+    error and no byte that is not its own, a stopped driver's memory comes back, the volume is clean on the host and every
+    file whole. MIND_FUZZ_SEED changes the moments; what the disk is doing at them is not repeated by the seed."""
+    if not raw_tools():
+        print("SKIP: drvkill needs mkfs.fat and mtools", flush=True)
+        return
+    if not args.writes_elf:
+        print("SKIP: drvkill: no tests/writes_stub build", flush=True)
+        return
+    import copy
+    import random
+    seed, told = int(os.environ.get("MIND_FUZZ_SEED", "5004")), []
+    for driver, how in KILLED_DISKS[args.arch].items():
+        chance, one = random.Random(f"{seed} {driver}"), copy.copy(args)
+        one.disk = how.get("disk", "default")
+        with tempfile.TemporaryDirectory(prefix="smoke-kill-", dir=ROOT / IMAGE) as temp:
+            image, start, fs_sectors = raw_fat_image(Path(temp), {"writes.elf": args.writes_elf})
+            vm = VM(one, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, drive=",throttling.bps-total=6000000",
+                    **{k: v for k, v in how.items() if k not in ("disk", "stops")})
+            vm.wait = WRITE_WAIT  # the shell's own file calls stand in line behind the program's
+
+            def pid():
+                row = re.search(rf"^(\d+) {driver} ", vm.command("ps", raw=True), re.M)
+                return int(row[1]) if row else None
+
+            def free():
+                return int(re.search(r"FRAMES_FREE=(\d+)", vm.command("free", raw=True))[1])
+
+            try:
+                require(vm.command("mkdir data/kill"), "OK")
+                started = vm.command("run writes data/kill/check.bin &")
+                require(started, "NAME=writes")
+                program = re.search(r"PID=(\d+)", started)[1]
+                deadline = time.monotonic() + 120
+                while "17 FILES" not in vm.command("ls data/kill"):
+                    assert time.monotonic() < deadline, (vm.command(f"logs {program}"), vm.log[-3000:])
+                stops, before = how.get("stops", 12), pid()
+                for turn in range(stops):
+                    # Within init's budget of three restarts a minute: every third stop is `svc restart`, which starts it anew.
+                    by_hand = turn % 3 == 2
+                    time.sleep(chance.uniform(.2, 1.5))
+                    if by_hand:
+                        require(vm.command(f"svc restart {driver}", timeout=60), f"{driver} restarted: PID")
+                    else:
+                        vm.command(f"kill {before}", raw=True)
+                    deadline = time.monotonic() + 60
+                    while (now := pid()) in (None, before):
+                        assert time.monotonic() < deadline, vm.command("dmesg -s init", raw=True)[-2000:]
+                        time.sleep(.1)
+                    before = now
+                    if turn == 0:
+                        memory = free()
+                    if turn % 2:
+                        vm.command("ls data/kill")  # the directory's sectors, and by read-ahead the files' after them
+                    assert re.search(r"^\d+ writes ", vm.command("ps", raw=True), re.M), (driver, turn, vm.command(f"logs {program}")[-800:], vm.command("dmesg -s vfs_server", raw=True)[-3000:])
+                time.sleep(3)
+                assert re.search(r"^\d+ writes ", vm.command("ps", raw=True), re.M), (driver, vm.command(f"logs {program}")[-800:])
+                log = vm.command("dmesg -s vfs_server", raw=True)
+                assert "ANOTHER MEDIUM" not in log, log[-3000:]
+                lost = memory - free()
+                assert lost < 256 << 10, (driver, lost)  # after up to eleven more: a driver's memory is a few hundred KiB
+                same = log.count("ANSWERS AGAIN WITH THE SAME MEDIUM")
+                vm.send("reboot\n")
+                vm.process.wait(timeout=90)
+                vm.collect()
+                assert "PANIC" not in vm.log, vm.log[-2000:]
+            finally:
+                vm.close()
+                (Path(tempfile.gettempdir()) / f"mind-core-drvkill-{driver}-{args.cpus}cpu.log").write_text(vm.log)
+            fsck_volume(image, start, fs_sectors)
+            whole, newest, cut = written_files(image, start, "kill", Path(temp) / "kill")
+            told.append(f"{driver}: {stops} stops, the medium found again {same} times, {newest + 1} files written")
+    print(f"PASS: drvkill: the boot disk's driver stopped in the middle of its work while a program writes and reads back (500-ASR-0004, seed {seed}): "
+          f"{'; '.join(told)}; no error, no foreign byte, the drivers' memory back, the volume clean and every file whole on the host", flush=True)
+
+
 def nvme_restart_check(args):
     """205-KRN-0449: `nvme` started again with the boot volume on its disk: restarted by `svc` twice, then killed, which
     init answers by itself. After each the disk is read and written again with no restart of the machine. QEMU's trace of
@@ -41470,6 +41562,9 @@ def main():
                 continue
             if suite == "agent":  # `agent` TUI, wm window, headless and session loop against tests/llm_stub.py (260-AGT-0003)
                 agent_check(args, disk)
+                continue
+            if suite == "drvkill":  # the boot disk's driver stopped in the middle of its work, for each kind of disk (500-ASR-0004)
+                killed_driver_check(args)
                 continue
             if suite == "nvmeagain":  # the driver of the boot disk started again (205-KRN-0449)
                 nvme_restart_check(args)

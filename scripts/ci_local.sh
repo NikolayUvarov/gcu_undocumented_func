@@ -92,7 +92,7 @@ X86_GROUPS=(
     "x86: scheduling, isolation, heap|$X86 --suites busy,smp,isolation,heap,ladybird_kernel"
     "x86: keys, shell, tools|$X86 --suites keys,shell,tools,bench,windows,tablet,usb,ehci,ohci,nnd,iso,cameras"
     "x86: the window manager|$X86 --suites wm"
-    "x86: files and block writes|$X86 --suites vfs,edit,disk,block,store,storefaults"
+    "x86: files and block writes|$X86 --suites vfs,edit,disk,block,store,storefaults,drvkill"
     "x86: the updater and an update through the link|$X86 --suites updater,linkupdate"
     "x86: the cable with no words|$X86 --suites cable"
     "x86: an update from the previous release|OVMF=$OVMF scripts/previous_release.sh x86_64"
@@ -126,7 +126,7 @@ A64_GROUPS=(
     "aarch64: programs, shell and four CPUs|$A64 --suites normal,shell,bench,smp,busy,usb,ehci,ohci,devicetree,efivar,nnd,ladybird_kernel"
     # The tools as aarch64's virt shows them: a 37-row screen, a VirtIO tablet, BOOTAA64.EFI (000-APP-0137, 000-KRN-0240).
     "aarch64: tools|$A64 --suites tools,iso,ladybird_kernel"
-    "aarch64: files and the block store|$A64 --suites vfs,store,storefaults"
+    "aarch64: files and the block store|$A64 --suites vfs,store,storefaults,drvkill"
     "aarch64: network, TLS and Effector|$A64 --suites net,tls,effector"
     "aarch64: the communication clients and the agents|$A64 --suites msg,mail,tgtxt,www,mast,ask,agent"
     "aarch64: a developer's release through the Effector agent|$A64 --suites effector-update,effector-packages,package"

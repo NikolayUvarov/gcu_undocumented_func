@@ -1,0 +1,49 @@
+# 500-ASR-0004 — Disk drivers stopped in the middle of their work
+
+**Type:** tests (the suite `drvkill` of `tests/qemu_smoke.py`, `tests/writes_stub`) · **Owner:** `ASR` · **Priority:** P2 · **Status:** in progress (2026-12-31) · **Blocked by:** — · **Roadmap:** Assurance, "fault injection" · **Constitution:** MC-6.3, MC-6.6, MC-12.2
+
+## Problem
+
+A driver may end at any moment: a fault of its own, a kill, `svc restart`. Recovery must bring the state of the process, the device, its queues and the published data back together (MC-6.3), and a request without an answer may or may not have been done (MC-6.6). The suites restarted the disk drivers while nothing was asked of them (`ahci`, `nvmeagain`), and `usb_storage` once in the middle of a command (000-DRV-0181). Nothing stopped them again and again under a program that writes.
+
+## What it does
+
+The suite starts the machine from a disk behind each driver in turn, slowed down to 6 MB/s so that a request is in the drive at nearly every stop: `ata`, `ahci`, `nvme` and `usb_storage` on x86-64, `virtio_blk`, `nvme` and `usb_storage` on aarch64. On both, `usb_host` is stopped too, with the boot stick behind it.
+
+`tests/writes_stub`, started with a file named `check.bin`, does three things without a pause:
+
+- it writes files of 1 to 40 KiB, sixteen names in turn, and reads each back eight files later;
+- it writes over the four 16 KiB regions of one file in turn, after it has read a few bytes of the region, and reads the region back;
+- it ends at the first error and at the first byte that is not its own.
+
+Meanwhile the driver is stopped twelve times at random moments, eight by `kill` and four by `svc restart`; `usb_host` three times, since each stop takes `usb_storage` with it, and `init` restarts a service three times a minute. `MIND_FUZZ_SEED` (5004) changes the moments. What the disk is doing at them is not repeated by the seed.
+
+At the end the suite looks at five things:
+
+1. the program is still running and has met no error;
+2. `vfs_server` found the same medium behind each new driver;
+3. the free memory is back, within 256 KiB of what it was after the first stop;
+4. the volume is clean by `fsck.fat` on the host;
+5. every file is whole on the host, but the one being written when the machine was restarted.
+
+**What a pass says:** these stops, at these moments, did no harm. It is not a proof (MC-12.2). QEMU's disks finish or drop a request at once when their controller is reset; a real drive may do otherwise. No power is lost here: that is 351-ASR-0005.
+
+## Found
+
+**The boot disk closed for good.** The driver died while a program wrote over a place it had just read. `vfs_server` compared its unchanged copies of those sectors with the disk, met the new data that had already reached it, and took the disk for another one: `CAME BACK WITH ANOTHER MEDIUM: ITS VOLUMES ARE CLOSED`. No file could be read and no program started until the machine was restarted. On the system before the mend this came at the 2nd stop on AHCI and at the 8th on IDE; NVMe got through its twelve. Told to KRN on 2026-12-31 with a mend in `vfs_server/src/disk.rs`; `tests/vfs_cache_host.rs` has the case, and one more: the same copies were read as the file's data after a request that failed halfway.
+
+## Acceptance criteria
+
+- [x] The boot disk's driver is stopped in the middle of its work on every kind of disk the tests can start from, on x86-64 and aarch64.
+- [x] The program meets no error and no byte that is not its own; the volume is clean and every file whole on the host.
+- [x] A stopped driver's memory comes back.
+- [ ] The mend in `vfs_server` is reviewed by KRN.
+- [ ] The suite passes in the gate's groups "x86: files and block writes" and "aarch64: files and the block store".
+
+## Not covered
+
+A stop of `vfs_server` itself (its clients' open files end with it), the drivers of the network, of sound and of the cameras, and a drive that finishes an old request after the next driver has started (000-DRV-0174, 0175 and 0180 hold that for the drivers' own tests).
+
+## Related
+
+Main task [500](500-fuzzing-abi-and-idl.md); [000-KRN-0079](../issues-done/000-KRN-0079-a-returning-drive-is-checked-to-be-the-same-medium.done) and [000-KRN-0085](000-KRN-0085-a-returned-device-reported-to-its-block-client.md) (the comparison of the medium); [205-KRN-0449](205-KRN-0449-an-nvme-restart-on-the-a733-keeps-the-ssd.md) (`nvme` started again); [351-ASR-0005](351-ASR-0005-power-loss-during-update.md) (power lost).
