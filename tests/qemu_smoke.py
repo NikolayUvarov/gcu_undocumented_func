@@ -34013,9 +34013,10 @@ def refused_interface_check(args, disk):
                         hid += vm.command(f"logs {vm.services()['usb_hid']}", raw=True)
                     given_up = time.monotonic() - began
                     require(hid, "[USB_HID] 1A81:1006 INTERFACE 1 GIVEN UP")
-                    # Five tries of three refused requests, or of two without an answer. After them: not asked again, not a line more.
+                    # The first try and five more, each of three refused requests or of two without an answer. After them: not asked
+                    # again, not a line more.
                     asked = half.asked
-                    assert asked == (10 if silent else 15), asked
+                    assert asked == (12 if silent else 18), asked
                     time.sleep(12)
                     after = vm.command(f"logs {vm.services()['usb_hid']}", raw=True)
                     assert half.asked == asked and "1A81:1006" not in after, (half.asked, asked, after)
