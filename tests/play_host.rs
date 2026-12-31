@@ -51,6 +51,7 @@ mod png;
 #[allow(dead_code)]
 #[path = "../libmind/src/bmp.rs"]
 mod bmp;
+#[allow(dead_code)]
 #[path = "../libmind/src/gif.rs"]
 mod gif;
 #[allow(dead_code)]
@@ -1042,6 +1043,50 @@ fn a_wide_picture_is_shrunk_to_the_mean_of_its_pixels() {
             assert_eq!(*dot as usize, sum.iter().fold(0, |p, c| p << 8 | (c + count / 2) / count), "dot {at} of {size:?}");
         }
     }
+}
+
+// 000-APP-0388: the sound goes on while an interlaced cover's passes are read as well, before it has a first row.
+#[test]
+fn a_covers_passes_are_told_of_as_they_are_read() {
+    const SIDE: usize = 512;
+    let counted = |file: &[u8]| {
+        let mut calls = 0;
+        let cover = Picture::decode(file, 0, (128, 128), &mut || calls += 1).unwrap();
+        assert_eq!((cover.stored, cover.dots.iter().all(|&dot| dot == 0)), ((SIDE, SIDE), true));
+        calls
+    };
+    // A black PNG of one bit a pixel in stored blocks.
+    let png = |woven: bool| {
+        let sizes: &[(usize, usize)] = if woven { &[(64, 64), (64, 64), (128, 64), (128, 128), (256, 128), (256, 256), (512, 256)] } else { &[(512, 512)] };
+        let rows = vec![0; sizes.iter().map(|(w, h)| h * (1 + w / 8)).sum()];
+        let mut packed = vec![0x78, 0x01];
+        for (n, part) in rows.chunks(65535).enumerate() {
+            packed.push((65535 * (n + 1) >= rows.len()) as u8);
+            for length in [part.len() as u16, !(part.len() as u16)] { packed.extend(length.to_le_bytes()); }
+            packed.extend(part);
+        }
+        packed.extend((((rows.len() % 65521) as u32) << 16 | 1).to_be_bytes());
+        let mut file = b"\x89PNG\r\n\x1a\n".to_vec();
+        let header = [&(SIDE as u32).to_be_bytes()[..], &(SIDE as u32).to_be_bytes(), &[1, 0, 0, 0, woven as u8]].concat();
+        for (kind, body) in [(b"IHDR", &header), (b"IDAT", &packed), (b"IEND", &Vec::new())] {
+            file.extend((body.len() as u32).to_be_bytes());
+            file.extend(kind);
+            file.extend(body);
+            file.extend([0; 4]);
+        }
+        file
+    };
+    // A black GIF whose codes stay 8 bits long: they begin anew before there are more.
+    let gif = |woven: bool| {
+        let side = (SIDE as u16).to_le_bytes();
+        let mut file = [b"GIF89a", &side[..], &side, &[0x80, 0, 0, 0, 0, 0, 255, 255, 255, b',', 0, 0, 0, 0], &side, &side, &[(woven as u8) << 6, 7]].concat();
+        let codes: Vec<u8> = (0..SIDE * SIDE).flat_map(|n| if n % 120 == 0 { vec![128, 0] } else { vec![0] }).chain([129]).collect();
+        for block in codes.chunks(255) { file.push(block.len() as u8); file.extend(block); }
+        file.extend([0, b';']);
+        file
+    };
+    // A call for each 65 536 pixels read, and for as many shrunk.
+    assert_eq!([counted(&png(false)), counted(&png(true)), counted(&gif(false)), counted(&gif(true))], [4, 8, 4, 8]);
 }
 
 #[test]
