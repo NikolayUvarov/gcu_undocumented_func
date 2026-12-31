@@ -59,7 +59,7 @@ mod ipc {
     pub fn reply_saved(slot: usize, message: &Message) -> Result<()> { SAVED.lock().unwrap()[slot - 1].take().unwrap().send(message.data).map_err(|_| crate::sys::Error::Peer) }
 }
 
-use held_wait::{after, HeldWaits, BUSY, EMPTY_RUN, LOOK_MS, PAUSE_MS};
+use held_wait::{after, HeldWaits, Rate, ALONE_MS, BUSY, EMPTY_RUN, LOOK_MS, PAUSE_MS, STAYS, STREAM, WINDOW_MS};
 use ipc::{Endpoint, Received};
 use std::sync::atomic::{AtomicUsize, Ordering};
 const LOOP: u16 = 0xFFFD;
@@ -156,26 +156,26 @@ fn a_loop_busy_with_its_clients_keeps_the_thread_until_they_stop() {
     // One request between two wakes, however soon; or many, and a loop that then waited a millisecond: the thread is let go.
     for (requests, ns) in [(BUSY - 1, 10), (9, LOOK_MS as u64 * 1_000_000)] {
         for _ in 0..requests { assert!(!waits.take(&CLIENT)); }
-        assert_eq!(waits.period(10), 10);
+        assert_eq!(waits.period(10, time::NOW.get()), 10);
         waited(ns);
         assert!(waits.take(&service.recv(2000).unwrap()));
-        assert_eq!(waits.period(10), 10);
+        assert_eq!(waits.period(10, time::NOW.get()), 10);
         waits.read(0, true);
         assert!(!waits.held(0));
     }
     // Two, and the wake finds the loop waiting for less: the thread stays, though the driver is read again and again, and the loop
     // looks by itself after a millisecond.
     for _ in 0..BUSY { assert!(!waits.take(&CLIENT)); }
-    waits.period(10);
+    waits.period(10, time::NOW.get());
     waited(999_999);
     assert!(waits.take(&service.recv(2000).unwrap()));
-    for brought in [true, false, false] { waits.read(0, brought); assert!(waits.held(0)); assert!(!waits.take(&CLIENT)); assert_eq!(waits.period(10), LOOK_MS); }
+    for brought in [true, false, false] { waits.read(0, brought); assert!(waits.held(0)); assert!(!waits.take(&CLIENT)); assert_eq!(waits.period(10, time::NOW.get()), LOOK_MS); }
     let held = WAITS.load(Ordering::SeqCst);
     assert!(service.recv(40).is_none());
     assert_eq!(WAITS.load(Ordering::SeqCst), held);
     // A period without a request: the next read lets it go, whatever that one brought.
     waits.quiet();
-    assert_eq!(waits.period(10), 10);
+    assert_eq!(waits.period(10, time::NOW.get()), 10);
     waits.read(0, false);
     assert!(!waits.held(0) && waits.take(&service.recv(2000).unwrap()));
 }
@@ -189,4 +189,69 @@ fn a_loop_that_does_not_keep_answers_every_wake_it_has_read() {
     assert!(waits.take(&service.recv(2000).unwrap()));
     waits.read(0, true);
     assert!(!waits.held(0));
+}
+
+/// Frames come every `apart` us, and the loop reads them at once, or a millisecond after its last look while it keeps the thread; the share
+/// of a second it kept it, in percent, and how many frames it read.
+fn kept(apart: u64, talk: bool) -> (u64, u64) {
+    let (mut rate, mut now, mut next, mut kept, mut frames) = (Rate::default(), 1_000_000_000u64, 1_000_000_000u64, 0, 0);
+    while now < 2_000_000_000 {
+        let before = now;
+        now = if rate.streams { now + LOOK_MS as u64 * 1_000_000 } else { next.max(now + 1_000) };
+        let mut got = 0;
+        // In a talk the next frame comes only so long after the last one was read, and each is answered; in a stream they come by themselves.
+        if talk { if next <= now { got = 2; next = now + apart * 1_000; } } else { while next <= now { got += 1; next += apart * 1_000; } }
+        if rate.streams { kept += now - before; }
+        frames += got as u64;
+        rate.add(now, got);
+    }
+    (kept / 10_000_000, frames)
+}
+
+#[test]
+fn a_stream_keeps_the_thread_and_a_talk_does_not() {
+    // Full frames at 100 Mbit/s and at 1 Gbit/s, and a slow machine's 2600 a second.
+    for apart in [123, 12, 385] { let (share, frames) = kept(apart, false); assert!(share >= 95, "{apart} us apart: {share} %"); assert!(frames >= 990_000 / apart); }
+    // A frame every 600 us or more is none.
+    for apart in [600, 5_000] { assert_eq!(kept(apart, false).0, 0, "{apart} us apart"); }
+    // Question and answer, however quick the peer: found out within a window, tried again every ALONE_MS at most.
+    for apart in [50, 350, 900] {
+        let (share, frames) = kept(apart, true);
+        assert!(share <= 100 * 2 * WINDOW_MS / ALONE_MS, "{apart} us: {share} %");
+        assert!(frames / 2 >= 850_000 / (apart + 1), "{apart} us: {} exchanges", frames / 2);
+    }
+}
+
+#[test]
+fn frames_of_a_long_wait_are_no_stream() {
+    let mut rate = Rate::default();
+    for n in 1..100u64 { rate.add(n * 100_000_000, 100); assert!(!rate.streams, "{n}"); }
+}
+
+#[test]
+fn the_loop_looks_by_itself_through_a_stream_and_lets_the_thread_go_after_it() {
+    static WAITS: AtomicUsize = AtomicUsize::new(0);
+    let service = Endpoint(10);
+    let mut waits = HeldWaits::<1>::new(service, LOOP, |_| { WAITS.fetch_add(1, Ordering::SeqCst); true }).keeping();
+    waits.want(0, true).unwrap();
+    let mut now = 1_000_000_000;
+    waits.moved(0, 0, now);
+    now += WINDOW_MS * 1_000_000;
+    waits.moved(0, STREAM, now);
+    // No thread waits in the loop's call yet: nothing is kept, and the loop waits its own period.
+    assert_eq!(waits.period(10, now), 10);
+    assert!(waits.take(&service.recv(2000).unwrap()));
+    for _ in 0..20 {
+        now += LOOK_MS as u64 * 1_000_000;
+        waits.moved(0, STAYS.div_ceil(WINDOW_MS as u32), now); waits.read(0, true);
+        assert!(waits.held(0));
+        assert_eq!(waits.period(10, now), LOOK_MS);
+        waits.quiet();
+    }
+    assert_eq!(WAITS.load(Ordering::SeqCst), 1);
+    now += WINDOW_MS * 1_000_000;
+    waits.moved(0, 1, now); waits.read(0, true);
+    assert!(!waits.held(0));
+    assert_eq!(waits.period(10, now), 10);
+    assert!(service.recv(2000).is_some(), "and its thread waits in the driver again");
 }

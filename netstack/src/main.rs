@@ -1329,21 +1329,24 @@ fn main(_info: &'static BootInfo) {
     let mut questions = questions::Questions::default();
     // Each card's own `wait` is held by a thread, so that a frame is read when it comes and not at the next look (205-NET-0146).
     let mut waits = HeldWaits::<CARDS>::new(Endpoint::SERVICE, mind::network::BADGE_LOOP, |card| matches!(net::wait(Endpoint(DRIVERS[card])), Ok(frames) if frames > 0)).keeping();
-    let (mut read, mut woken) = ([0u64; CARDS], [false; CARDS]);
+    let (mut read, mut woken) = ([(0u64, 0u64); CARDS], [false; CARDS]);
     loop {
         // One shared driver budget, then a client receive opportunity (550-NET-0032).
         stack.poll();
+        let read_ns = mind::time::monotonic_ns();
         for card in 0..CARDS {
             if waits.want(card, stack.links[card].as_ref().is_some_and(|link| !link.off)).is_err() { mind::println!("[NETSTACK] CARD {}: NO THREAD FOR ITS WAIT, LOOKED AT EVERY {} MS", card, POLL_MS); }
             // A card passed over, its budget spent, keeps its thread waiting until its next visit.
-            if stack.visited & 1 << card != 0 && waits.held(card) {
-                let frames = RECEIVED_FRAMES[card].load(Ordering::Relaxed);
-                let brought = frames != core::mem::replace(&mut read[card], frames);
-                if brought && !core::mem::replace(&mut woken[card], true) { mind::println!("[NETSTACK] CARD {}: WOKEN BY ITS DRIVER WHEN A FRAME COMES", card); }
+            if stack.visited & 1 << card != 0 {
+                let (frames, sent) = (RECEIVED_FRAMES[card].load(Ordering::Relaxed), SENDS[card].taken());
+                let (before, sent_before) = core::mem::replace(&mut read[card], (frames, sent));
+                waits.moved(card, (frames - before + sent - sent_before) as u32, read_ns);
+                let brought = frames != before;
+                if brought && waits.held(card) && !core::mem::replace(&mut woken[card], true) { mind::println!("[NETSTACK] CARD {}: WOKEN BY ITS DRIVER WHEN A FRAME COMES", card); }
                 waits.read(card, brought);
             }
         }
-        let now = now_ms();
+        let now = read_ns / 1_000_000;
         // Connections peers set up on listening sockets: the operator's from anywhere, a grant's from its networks.
         stack.listen_turn(&|owner: (u64, u16), port: u16, peer: u32| match policy::access(owner.1) {
             Access::Operator => true,
@@ -1359,7 +1362,7 @@ fn main(_info: &'static BootInfo) {
         }
         // A short batch never waits the idle poll interval when its sender stops.
         let wait = if stack.links.iter().flatten().any(|l| !l.off && l.card.wake.deferred()) { 1 } else { POLL_MS };
-        let Ok(request) = Endpoint::SERVICE.recv_timeout(RECEIVED, waits.period(wait)) else { waits.quiet(); continue };
+        let Ok(request) = Endpoint::SERVICE.recv_timeout(RECEIVED, waits.period(wait, read_ns)) else { waits.quiet(); continue };
         if waits.take(&request) { continue; }
         let owner = (request.sender, request.badge);
         let (decoded, call) = match socket::decode(&request, RECEIVED, &mut scratch) { Ok(decoded) => decoded, Err(reason) => { if request.is_call { let _ = wire::reject(reason); } continue; } };
