@@ -46,9 +46,61 @@ pub fn tail(all: &[Paragraph], there: &[bool], at: usize) -> bool {
     !spoken(&all[at], depth) || all[..at].iter().enumerate().rev().filter(|(_, p)| note(p) == mine).take_while(|(_, p)| list(p, from) == Some(outer)).any(|(at, p)| list(p, depth) == own && spoken(p, depth) && there(at))
 }
 
+/// The paragraphs before and after one in the same text of a file: notes and boxes may stand among those that call them.
+fn beside(all: &[Paragraph], at: usize) -> [Option<usize>; 2] {
+    let called = |p: &Paragraph| p.within.iter().rev().find_map(|frame| frame.called());
+    let mine = called(&all[at]);
+    let cages = |p: &Paragraph| p.within.iter().rposition(|frame| frame.cages()).map_or(0, |at| at + 1);
+    let one = |nth: &usize| { let to = cages(&all[at]); cages(&all[*nth]) == to && shared(&all[*nth].within, &all[at].within) >= to };
+    [all[..at].iter().rposition(|p| called(p) == mine), all[at + 1..].iter().position(|p| called(p) == mine).map(|nth| at + 1 + nth)].map(|nth| nth.filter(one))
+}
+/// Whether a paragraph of the same style follows one in a file. `names`: the style each has there, 0 for none.
+fn followed(all: &[Paragraph], names: &[u32], at: usize) -> bool { names[at] != 0 && beside(all, at)[1].is_some_and(|next| names[next] == names[at]) }
+/// Two beside each other stand close in a file if they are of one style, and here if they are of one kind (000-APP-0385). Where that
+/// is not the same, a paragraph says itself which room is left out, and is not close. `written`: what is so here is meant, else what
+/// is so in the file.
+pub fn close(styles: &Styles, all: &mut [Paragraph], names: &[u32], written: bool) {
+    let mut said = Vec::new();
+    for (at, paragraph) in all.iter().enumerate().filter(|(_, p)| usual::close(styles, p)) {
+        let beside = beside(all, at);
+        let there = beside.map(|other| other.is_some_and(|other| names[at] != 0 && names[other] == names[at]));
+        let here = beside.map(|other| other.is_some_and(|other| usual::alike(&all[other], paragraph)));
+        let (meant, seen) = if written { (here, there) } else { (there, here) };
+        let stands = usual::stands(styles, paragraph);
+        if [stands.above, stands.below].iter().enumerate().any(|(side, room)| meant[side] != seen[side] && *room != Some(0)) { said.push((at, meant)); }
+    }
+    for (at, [above, below]) in said {
+        let own = &mut all[at].own;
+        own.close = Some(false);
+        if above { own.above = Some(0); }
+        if below { own.below = Some(0); }
+    }
+}
+/// The styles' names as numbers. One without a style in an `.odt` file is of the first of all.
+#[derive(Default)]
+pub struct Numbered { all: BTreeMap<String, u32> }
+impl Numbered { pub fn of(&mut self, name: &str) -> u32 { let name = if name.is_empty() { "Standard" } else { name }; if let Some(nth) = self.all.get(name) { return *nth; } let nth = self.all.len() as u32 + 1; self.all.insert(name.into(), nth); nth } }
+
+/// The styles paragraphs will have in a file, each as a number: `style`: one's name there; it is told what the file
+/// says of the paragraph, and of the first one of a cell whether that is of a table's head.
+pub fn foretold(document: &Document, style: impl Fn(&Paragraph, &str, Option<bool>) -> String) -> Vec<u32> {
+    let (mut numbered, mut known) = (Numbered::default(), BTreeMap::new());
+    document.paragraphs.iter().enumerate().map(|(at, paragraph)| {
+        if paragraph.raw() || matches!(paragraph.kind, Kind::Rule | Kind::Kept) { return 0; }
+        let last = |frame: &Frame| match frame { Frame::Item(_) => 1, Frame::Quote(_) => 2, Frame::Cell(_) => 3, Frame::Note(_) => 4, Frame::Box(_) => 5, Frame::End(end) => 6 + end.nth() as u8 };
+        let begins = || at == 0 || shared(&document.paragraphs[at - 1].within, &paragraph.within) < paragraph.within.len();
+        let head = match paragraph.within.last() { Some(Frame::Cell(cell)) => Some(cell.head).filter(|_| begins()), _ => None };
+        let cage = paragraph.within.iter().rev().find(|frame| frame.cages());
+        *known.entry((paragraph.face, paragraph.origin.is_some(), sort(paragraph), paragraph.within.last().map_or(0, last), cage.map_or(0, last), head)).or_insert_with(|| {
+            let face = match document.get(paragraph.face) { Some(Thing::Style(raw)) => raw.as_str(), _ => "" };
+            numbered.of(&style(paragraph, face, head))
+        })
+    }).collect()
+}
+
 /// Where a paragraph stands, and how it does if nothing is said of it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Place { around: Around, listed: bool, tail: bool, quote: bool, noted: bool, /** What it can say itself. */ open: Says, usual: Says, /** The room its kind has. */ room: [u16; 2], align: Align, size: u16, /** Whether its kind begins a page, where paragraphs can say so. */ pub page: Option<bool> }
+pub struct Place { around: Around, listed: bool, tail: bool, /** One of its style follows it in the file. */ followed: bool, quote: bool, noted: bool, /** What it can say itself. */ open: Says, usual: Says, /** The room its kind has. */ room: [u16; 2], align: Align, size: u16, /** Whether its kind begins a page, where paragraphs can say so. */ pub page: Option<bool> }
 
 /// What is still to be said of a paragraph: whether it stands close to its like, and the rest.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -59,7 +111,7 @@ impl Lacks {
     pub fn gone(&self, want: Says, align: Align) -> Says {
         let mut gone = self.says;
         macro_rules! wanted { ($($what:ident)*) => { $(if want.$what.is_some() { gone.$what = None; })* } }
-        wanted!(above below line left right first size);
+        wanted!(above below line left right first close size);
         gone.align = gone.align.filter(|_| align == Align::Own);
         gone.page = gone.page.filter(|_| want.page.is_none());
         gone
@@ -69,14 +121,19 @@ impl Lacks {
 impl Place {
     pub fn of(styles: &Styles, all: &[Paragraph], there: &[bool], at: usize) -> Place {
         let (paragraph, kind) = (&all[at], styles.of(sort(&all[at])));
-        let open = Says { above: Some(0), below: Some(0), line: Some(Line::Part(100)), left: Some(0), right: Some(0), first: Some(0), size: Some(200), ..Says::default() };
+        let open = Says { above: Some(0), below: Some(0), line: Some(Line::Part(100)), left: Some(0), right: Some(0), first: Some(0), close: Some(false), size: Some(200), ..Says::default() };
         Place {
-            around: usual::around(paragraph), listed: usual::listed(paragraph), tail: tail(all, there, at), quote: matches!(paragraph.within.last(), Some(Frame::Quote(_))), noted: noted(paragraph),
+            around: usual::around(paragraph), listed: usual::listed(paragraph), tail: tail(all, there, at), followed: false, quote: matches!(paragraph.within.last(), Some(Frame::Quote(_))), noted: noted(paragraph),
             open: allowed(paragraph, open), usual: usual::unsaid(styles, paragraph), room: [kind.above, kind.below], align: kind.align, size: usual::size(styles, paragraph),
             page: (usual::turns(paragraph) && paragraph.kind != Kind::Code).then_some(kind.page),
         }
     }
 
+    /// The same where `faces` says which style each paragraph has.
+    pub fn among(styles: &Styles, all: &[Paragraph], there: &[bool], at: usize, faces: &[u32]) -> Place {
+        let place = Place::of(styles, all, there, at);
+        Place { followed: place.tail && place.around == Around::Close && followed(all, faces, at), ..place }
+    }
     // The room of one that stands in a list whose items stand close, as numbers.
     fn close(&self, own: Says) -> [u16; 2] { [own.above.unwrap_or(0), own.below.unwrap_or(if self.tail { self.room[1] } else { 0 })] }
 
@@ -87,12 +144,12 @@ impl Place {
         let base = if self.noted { Says::default() } else { style.says };
         // What it says itself is its own also where its kind has the same.
         macro_rules! beside { ($what:ident) => { itself.$what.or(base.$what.filter(|_| base.$what != self.usual.$what)).filter(|_| self.open.$what.is_some()) } }
-        let mut own = Says { above: beside!(above), below: beside!(below), line: beside!(line), left: beside!(left), right: beside!(right), first: beside!(first), ..Says::default() };
+        let mut own = Says { above: beside!(above), below: beside!(below), line: beside!(line), left: beside!(left), right: beside!(right), first: beside!(first), close: itself.close.or(style.says.close.filter(|_| style.says.close != self.usual.close)).filter(|_| self.open.close.is_some()), ..Says::default() };
         if self.around == Around::Close && self.open.above.is_some() {
             let [above, below] = self.close(own);
             let none = |room: u16, kind: u16, last: bool| if last { room == kind } else { room == 0 && kind == 0 };
             own.above = Some(above).filter(|room| !stood.close && !(if self.tail { *room == 0 } else { none(*room, self.room[0], false) }));
-            own.below = Some(below).filter(|room| !stood.close && !none(*room, self.room[1], self.tail));
+            own.below = Some(below).filter(|room| !stood.close && !none(*room, self.room[1], self.tail)).or(Some(0).filter(|_| stood.close && self.tail && self.followed && self.room[1] > 0));
         }
         if self.open.size.is_some() {
             let own_size = stood.own.says.size.is_some() || stood.own.part.is_some();
@@ -116,8 +173,8 @@ impl Place {
         if self.open == Says::default() { return lacks; }
         let has = self.own(style, stood);
         if self.around == Around::Close {
-            let (none, now) = ((want.above, want.below) == (None, None), (has.above, has.below) == (None, None));
-            if !(none && now) {
+            let none = (want.above, want.below) == (None, None);
+            if (want.above, want.below) != (has.above, has.below) {
                 if none && !self.tail { lacks.close = Some(true); } else {
                     if stood.close { lacks.close = Some(false); }
                     let ([above, below], now) = (self.close(want), self.close(has));
@@ -139,6 +196,7 @@ impl Place {
         differs!(left);
         differs!(right);
         differs!(first);
+        differs!(close);
         if self.open.size.is_some() && want.size.unwrap_or(self.size) != has.size.unwrap_or(self.size) { lacks.says.size = Some(want.size.unwrap_or(self.size)); }
         let right = |align: Align| if align == Align::Own { if self.align == Align::Own { Align::Left } else { self.align } } else { align };
         if right(align) != right(self.side(style, stood)) { lacks.says.align = Some(right(align)); }
@@ -269,17 +327,23 @@ pub fn single(document: &mut Document, there: &[bool], (book, names): (&Book, &N
     let styles = document.styles;
     let typefaces: Vec<Option<String>> = names.iter().map(|name| book.typeface(name)).collect();
     let raw = |document: &Document, face: Id| match document.get(face) { Some(Thing::Style(raw)) => raw.clone(), _ => String::new() };
-    let mut faces: BTreeMap<(Id, bool), (Stood, Shown)> = BTreeMap::new();
+    let mut faces: BTreeMap<(Id, bool), (Stood, Shown, u32)> = BTreeMap::new();
+    let mut numbered = Numbered::default();
+    let quote = |paragraph: &Paragraph| matches!(paragraph.within.last(), Some(Frame::Quote(_)));
+    // A list of contents without a title has no paragraph that says something.
+    let silent = |paragraph: &Paragraph| paragraph.raw() || matches!(paragraph.kind, Kind::Rule | Kind::Kept) || matches!(paragraph.kind, Kind::Contents(_)) && paragraph.rich.text.is_empty();
+    let styled: Vec<u32> = document.paragraphs.iter().map(|paragraph| {
+        if silent(paragraph) { return 0; }
+        faces.entry((paragraph.face, quote(paragraph))).or_insert_with(|| { let stood = stood(&raw(document, paragraph.face)); let (shown, nth) = (book.shown(&stood.name, quote(paragraph)), numbered.of(&stood.name)); (stood, shown, nth) }).2
+    }).collect();
     let mut words: BTreeMap<(Id, Id), Said> = BTreeMap::new();
     let (mut deepest, mut known) = (0, Known::default());
     for at in 0..document.paragraphs.len() {
         let paragraph = &document.paragraphs[at];
-        // A list of contents without a title has no paragraph that says something.
-        if paragraph.raw() || matches!(paragraph.kind, Kind::Rule | Kind::Kept) || matches!(paragraph.kind, Kind::Contents(_)) && paragraph.rich.text.is_empty() { continue; }
-        let quote = matches!(paragraph.within.last(), Some(Frame::Quote(_)));
+        if silent(paragraph) { continue; }
         let face = paragraph.face;
-        let (stood, style) = faces.entry((face, quote)).or_insert_with(|| { let stood = stood(&raw(document, face)); let shown = book.shown(&stood.name, quote); (stood, shown) });
-        let place = Place::of(&styles, &document.paragraphs, there, at);
+        let Some((stood, style, _)) = faces.get(&(face, quote(paragraph))) else { continue };
+        let place = Place::among(&styles, &document.paragraphs, there, at, &styled);
         let mut own = place.own(style, stood);
         // A cell says for its paragraphs how they stand.
         let align = place.side(style, stood);
@@ -301,6 +365,7 @@ pub fn single(document: &mut Document, there: &[bool], (book, names): (&Book, &N
         if let Some(align) = align { paragraph.align = align; if matches!(paragraph.within.last(), Some(Frame::Cell(_))) { deepest = deepest.max(paragraph.within.len()); } }
         for (run, said) in paragraph.rich.runs.iter_mut().zip(&said) { if run.look.object == 0 { run.look = ground.read(said, run.look); } }
     }
+    close(&styles, &mut document.paragraphs, &styled, false);
     for depth in 0..deepest { narrowed(&mut document.paragraphs, depth); }
     // What stands deeper in a cell does not follow it in a file.
     for paragraph in &mut document.paragraphs {

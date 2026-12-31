@@ -33,6 +33,8 @@ How the program is used is in [docs/tools](../tools/README.md), section 4.23. Ho
   if it would not have the room.
 - **Single paragraphs** have room, lines and indents of their own (258-APP-0358): "Room, lines, indents" in the menu Paragraph, or Shift+F6. In a
   `.docx` or `.odt` file they are what the paragraph or its style says there. The room between two paragraphs is the larger of what both ask for.
+- **No room between two of one kind** (000-APP-0385) is a box in the same dialog, and in that of a whole kind (Shift+F2). Such a paragraph asks for none at the side where another of its kind stands; what the other one asks for stays.
+  Paragraphs that stand in different cells, quotes, notes or boxes are not beside each other in this sense. A box in the text or a note between two of them does not part them.
 - **Lines and a ground of single paragraphs** (000-APP-0380): "Lines and ground" in the menu Paragraph. How they are drawn:
   - The lines stand outside of the paragraph's left and right indents, as far from the words as is said, and take room above and below. A ground goes up to the lines; at a side without a line it ends where the words may.
   - Paragraphs one after another with the same lines, room and indents stand in one frame, and the room between them is in it. Their grounds may differ; then nothing is behind that room.

@@ -6,7 +6,7 @@ use crate::pages::flow::What;
 use crate::pages::POINT;
 use crate::styles::{Line, Says};
 
-const PLAIN: Says = Says { font: None, size: None, bold: None, italic: None, colour: None, align: None, above: None, below: None, line: None, left: None, right: None, first: None, page: None, number: None };
+const PLAIN: Says = Says { font: None, size: None, bold: None, italic: None, colour: None, align: None, above: None, below: None, line: None, left: None, right: None, first: None, close: None, page: None, number: None };
 
 /// Opens the dialog and types into some of its fields; a space ticks the last one.
 fn stood(s: &mut Screen, answers: &[(usize, &str)]) -> Outcome {
@@ -38,7 +38,7 @@ fn a_dialog_changes_single_paragraphs() {
     // What is emptied, or typed as the kind has it, is as the kind has it.
     stood(&mut s, &[(0, ""), (2, "120%"), (5, "0")]);
     assert_eq!(own(&s, 0), Says { left: Some(125), ..PLAIN });
-    stood(&mut s, &[(1, "0 pt"), (6, " ")]);
+    stood(&mut s, &[(1, "0 pt"), (7, " ")]);
     assert_eq!(own(&s, 0), PLAIN);
     assert!(s.status().contains("KIND=Text UNDO=3/0"), "{}", s.status());
     // Several at once: only what was typed is changed, and in each only what it can have.

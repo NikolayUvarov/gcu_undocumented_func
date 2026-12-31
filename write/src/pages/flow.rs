@@ -345,6 +345,10 @@ impl Flow {
         let Some((before, below, holds)) = self.before else { if above > 0 && self.place.cell(set) { self.ready.push_back(Piece::space(above, Vec::new(), true)); } return };
         let (a, b) = (&set.document.paragraphs[before].within, &set.document.paragraphs[nth].within);
         let same = shared(a, b);
+        // Two of one kind that say so have none of their own between them.
+        let (one, other) = (&set.document.paragraphs[before], &set.document.paragraphs[nth]);
+        let none = |of: &Paragraph, room: i32| if usual::close(&set.document.styles, of) { 0 } else { room };
+        let (below, above) = if usual::alike(one, other) { (none(one, below), none(other, above)) } else { (below, above) };
         let list = |frames: &[Frame]| match frames.get(same) { Some(Frame::Item(item)) => Some(*item), _ => None };
         let close = match (list(a), list(b)) {
             (Some(a), Some(b)) => a.list == b.list && !a.loose,

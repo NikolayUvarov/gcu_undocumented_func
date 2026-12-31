@@ -71,6 +71,7 @@ A page's design, scripts and forms have no place in a document. So a page is rea
   Letters and sizes of words (258-APP-0357) are the `style` of their `span`. Of other programs' pages they are not read: they were made for a screen.
   So it is with the room, the lines and the indents of a paragraph (258-APP-0358): a browser takes them from its `style`, and `write` from
   `data-write="above=12pt line=150%"`, in pages of its own only.
+  Paragraphs of one kind without room between them (000-APP-0385) have `margin-top:0pt` or `margin-bottom:0pt` for a browser on the side it is left out at, and `data-write="room-between=no"` for `write` where the paragraph says it itself.
   Lines around a paragraph and the ground behind it (000-APP-0380) are said both ways as well, `data-write="lines=1pt,#000000 background=#fff2cc"`. In a browser each paragraph has a frame of its own. Those that other programs' pages have are not looked at.
   Tab stops (258-APP-0361) are in the same words, `data-write="tabs=80mm:center,160mm:right:dots"`. Browsers have no such thing: they show a tab as far as the next multiple of eight letters.
   And so with the widths of a table's columns and where it stands (258-APP-0359): a browser has them from the `style` of the `table` and of a `col` for

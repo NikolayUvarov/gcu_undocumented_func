@@ -285,7 +285,9 @@ impl<'a> Walk<'a> {
     }
     fn draft(&mut self, mut draft: Draft) {
         draft.paragraph.within = self.within.clone();
-        draft.paragraph.own = allowed(&draft.paragraph, draft.paragraph.own);
+        // What stands in an item yet may be a note: that is seen at the end.
+        let close = draft.paragraph.own.close;
+        draft.paragraph.own = Stands { close, ..allowed(&draft.paragraph, draft.paragraph.own) };
         draft.lead = self.lead.take();
         draft.marks.extend(core::mem::take(&mut self.pending).into_iter().map(|name| (0, name)));
         self.weight += weight(core::slice::from_ref(&draft.paragraph));

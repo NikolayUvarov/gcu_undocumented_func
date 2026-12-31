@@ -13584,6 +13584,89 @@ def write_room_check(args):
     print("PASS: single paragraphs in write get room, lines and indents by a dialog and by Alt+I and Alt+O: they stand so on the pages, in a text's braces, in .docx and .odt files, which are opened with them and changed again, in a web page and in a PDF file", flush=True)
 
 
+def write_close_check(args):
+    """000-APP-0385: paragraphs of one kind stand in `write` without room between them: all of a kind by its dialog, and single ones
+    otherwise by theirs. They stand so on the pages and have it in every kind of file, `.docx` and `.odt` files as the word Word and
+    LibreOffice have for it."""
+    if not raw_tools():
+        print("SKIP: write's check of paragraphs without room between them needs mkfs.fat and mtools", flush=True)
+        return
+    with tempfile.TemporaryDirectory(prefix="smoke-write-close-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/a.md": b"One.\n\nTwo.\n\nThree.\n\nFour.\n"})
+        down, copy, looks, room, over = b"\x1b[B", b"\x1b[14;2~", b"\x1b[12;2~", b"\x1b[17;2~", b"\x7f" * 40
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        seen = Painted(vm)
+        def keys(data, wanted, timeout=20):
+            vm.send_bytes(data)
+            return status_line(vm, wanted, timeout=timeout)
+        def left():
+            vm.send_bytes(b"\x1b[21~")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+        # The first row of each line on the sheet.
+        def lines():
+            time.sleep(.5)
+            marked = [y for y, row in enumerate(seen.rows(260, 60, 700, 500)) if any(max(row[x:x + 3]) < 90 for x in range(0, len(row), 3))]
+            return [y for y in marked if y - 1 not in marked]
+        try:
+            keys(b"write data/a.md\n", "PARAGRAPH=1/4 ", timeout=40)
+            seen.asked(b"\x10", "VIEW=PAGES ZOOM=100 PAGE=1/1")
+            before = lines()
+            keys(looks, "DIALOG=STYLES")
+            keys(b"\r", "DIALOG=FORM")
+            keys(down * 10 + b" \r", "UNDO=1/0 CHANGED VIEW=PAGES ZOOM=100 PAGE=1/1 STYLES=1 FILE=data/a.md SAID=")
+            close = lines()
+            vm.keep("write-close", vm.screenshot())
+            # The 8 pt below each are 10 or 11 dots.
+            assert len(before) == len(close) == 4 and all(abs(a - b - nth * 32 / 3) <= 1 for nth, (a, b) in enumerate(zip(before, close))), f"all stand close: {before} {close}"
+            keys(down, "PARAGRAPH=2/4 ")
+            keys(room, "DIALOG=FORM")
+            keys(down * 6 + b" \r", "KIND=Text, room between it and its like UNDO=2/0 CHANGED VIEW=PAGES")
+            one = lines()
+            # The cursor stands two dots higher than the letters behind it.
+            assert all(abs(a - b) <= 2 for a, b in zip(close[:2], one[:2])) and all(abs(b - a - 32 / 3) <= 1 for a, b in zip(close[2:], one[2:])), f"the room below the second is back: {close} {one}"
+            keys(b"\x1bOS", "SAID=Saved ")
+            for name in ("a.html", "a.pdf"):
+                keys(copy, "DIALOG=SAVEAS")
+                keys(over + name.encode() + b"\r", f"SAID=A copy in {name}: ")
+            left()
+            for kind in ("docx", "odt"):
+                keys(b"write data/a.md\n", "PARAGRAPH=1/4 ", timeout=40)
+                keys(copy, "DIALOG=SAVEAS")
+                keys(over + f"a.{kind}\r".encode(), f"FILE=data/a.{kind} SAID=Saved ")
+                left()
+                # The file says it itself; another paragraph of it gets its room back too.
+                keys(f"write data/a.{kind}\n".encode(), "PARAGRAPH=1/4 AT=0/4 KIND=Text UNDO=0/0 ", timeout=40)
+                keys(down, "PARAGRAPH=2/4 AT=0/4 KIND=Text, room between it and its like ")
+                keys(down, "PARAGRAPH=3/4 AT=0/6 KIND=Text UNDO=0/0 ")
+                keys(room, "DIALOG=FORM")
+                keys(down * 6 + b" \r", "KIND=Text, room between it and its like UNDO=1/0 ")
+                keys(copy, "DIALOG=SAVEAS")
+                keys(over + f"b.{kind}\r".encode(), f"FILE=data/b.{kind} SAID=Saved ")
+                left()
+                keys(f"write data/b.{kind}\n".encode(), "PARAGRAPH=1/4 ", timeout=40)
+                keys(copy, "DIALOG=SAVEAS")
+                keys(over + f"{kind}.md\r".encode(), f"FILE=data/{kind}.md SAID=Saved ")
+                left()
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-close.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        raw = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        says, own = b"---\nwrite: 2\nwrite-body: room-between=no\n---\n\n", b"{room-between=yes}\n"
+        assert raw("a.md") == says + b"One.\n\n" + own + b"Two.\n\nThree.\n\nFour.\n", raw("a.md")
+        for kind in ("docx", "odt"):
+            assert b"\nwrite-body: room-between=no\n" in raw(f"{kind}.md") and raw(f"{kind}.md").endswith(b"\n---\n\nOne.\n\n" + own + b"Two.\n\n" + own + b"Three.\n\nFour.\n"), raw(f"{kind}.md")
+        page = raw("a.html").decode()
+        assert re.search(r"<p style=\"[^\"]*margin-bottom: ?0pt[^\"]*\"[^>]*>One\.", page) and not re.search(r"<p style=\"[^\"]*margin-bottom[^\"]*\"[^>]*>Two\.", page), page[-2000:]
+        assert raw("a.pdf").startswith(b"%PDF-"), raw("a.pdf")[:40]
+        part = lambda name, inner: zipfile.ZipFile(io.BytesIO(raw(name))).read(inner).decode()
+        assert re.search(r'<w:style [^>]*w:default="1"[^>]*>(?:(?!</w:style>).)*<w:contextualSpacing/>', part("a.docx", "word/styles.xml"), re.S), part("a.docx", "word/styles.xml")[:3000]
+        assert part("a.docx", "word/document.xml").count('<w:contextualSpacing w:val="0"/>') == 1 and part("b.docx", "word/document.xml").count('<w:contextualSpacing w:val="0"/>') == 2, part("b.docx", "word/document.xml")
+        assert re.search(r'<style:style style:name="Standard"(?:(?!</style:style>).)*style:contextual-spacing="true"', part("a.odt", "styles.xml"), re.S), part("a.odt", "styles.xml")[:3000]
+        assert 'style:contextual-spacing="false"' in part("a.odt", "content.xml"), part("a.odt", "content.xml")
+    print("PASS: paragraphs of one kind in write stand without room between them, all of a kind by its dialog and single ones otherwise by theirs: on the pages, in a text's first lines and braces, in .docx and .odt files, which are opened with it and changed again, and in a web page", flush=True)
+
+
 def write_widths_check(args):
     """258-APP-0359: the columns of a table in `write` get widths and the table its place by a dialog; the pages show it, and it
     stays in every kind of file: in a text's braces, in `.docx` and `.odt` files, which are opened with it and changed again, in a
@@ -40123,6 +40206,7 @@ def main():
             write_styles_check(args)
             write_letters_check(args)
             write_room_check(args)
+            write_close_check(args)
             write_widths_check(args)
             write_walls_check(args)
             write_frames_check(args)

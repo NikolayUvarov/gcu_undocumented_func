@@ -110,6 +110,8 @@ mod contents_there;
 mod boxed;
 #[path = "write_odt_sheets.rs"]
 mod sheeted;
+#[path = "write_odt_close.rs"]
+mod close_there;
 #[path = "write_odt_headings.rs"]
 mod counted;
 #[path = "write_odt_walls.rs"]

@@ -142,6 +142,7 @@ named style that is not the one of its kind. What differs:
 
 - **Written** they are in a new automatic style (`WP1`) that has all the old one said and is based on the same named style. The other paragraphs of the old one keep it.
 - A paragraph in a cell may say where its lines stand; what stands deeper in a cell does not take that from it, so it is said of each.
+- **No room between two of one kind** (000-APP-0385) is `style:contextual-spacing`, between two paragraphs with the same named style, by the rules of [docx.md](docx.md) otherwise.
 - Where recorded changes took paragraphs out, how one stands is decided by the paragraph as it is shown, not by the parts the file has of it.
 
 **Lines around single paragraphs and the ground behind them** (000-APP-0380) are `fo:border…`, `fo:padding…` and `fo:background-color` of a paragraph's style, read as those of a cell. What differs from `.docx`:

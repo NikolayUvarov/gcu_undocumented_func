@@ -44,7 +44,7 @@ What the rules are is in [docs/write/format.md](../docs/write/format.md), [pages
 - **Beside LibreOffice 24.2.7.2:** of the 95 `.docx` files whose pages are others than before 80 have as many as there, before it was 20. Of the 50 with several papers 47 have the same sizes of pages in the same order. The three others are `0160`, `1063` and `1686`; why is in [knowledge/59](../knowledge/59-docx-files-changed-in-place.md).
 - **The PDF files of 2335 real office files:** 2239 are the same byte for byte as before. The 96 others are those 95 and `0702.docx`.
 - **Schemas:** in 300 random `.docx` files nothing is wrong. Of 300 random `.odt` files 25 are not valid, for the same reasons as before ([000-APP-0378](000-APP-0378-lines-and-grounds-of-tables.done)).
-- **QEMU:** the new `write_sheets_check` passes.
+- **QEMU:** the new `write_sheets_check` passes, and so do the 33 other checks of `write` and `read`.
 - **Built** for x86-64 and AArch64, 0 warnings: `write`.
 
 **Mended after the check in QEMU showed it:** a `.docx` file whose sections say nothing but their paper was told to lose "sections" when it was saved as another kind of file. That is told now only of what is lost: columns, numbers of pages that begin anew, pages that begin on an odd or an even one.

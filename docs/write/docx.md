@@ -185,8 +185,10 @@ is one of the body here, with the room and the letters of `Address` as its own.
 - **Written** they stand in the paragraph alone (`<w:spacing w:before="760"/>`), in place of what it said, and only where its style in the file has
   something else. The style stays, and so does all that `write` does not know.
 - **A paragraph that follows its kind** follows it in the file too: another size of the body goes into its style, not into each paragraph.
-- **In a list** the room between items whose list stands close is not shown, as in Word (`w:contextualSpacing`). Elsewhere that word is
-  not looked at: of 1973 files 24 have such paragraphs.
+- **In a list** the room between items whose list stands close is not shown, as in Word (`w:contextualSpacing`).
+- **Elsewhere that word is `room-between=no`** (000-APP-0385), of a style or of a paragraph. Word leaves the room out between two paragraphs of one *style*, `write` between two of one *kind*. Where that is not the same,
+  as between the last item of a list and a text of the same style, or two styles that are both the body here, the paragraph says a room of 0 at the side meant and is not close (`room-between=yes above=0pt`): it
+  looks as in Word. So it is when a file is written: `<w:contextualSpacing/>` stands where the styles there have the same effect, else a room of 0. When the body's kind is made close, items of lists that stand apart say `<w:contextualSpacing w:val="0"/>`, for their style follows the body's.
 - **How far items stand in** stays in the file and is not shown: a list here has steps of its own.
 - **What a style of tables says of the paragraphs and the words in its cells** (the `w:pPr` and `w:rPr` of the style and of its `w:tblStylePr`) is not looked at, and neither is the style that a note's
   paragraph has: notes look as the document's kinds have them, smaller, with what the paragraph and its words say themselves.
