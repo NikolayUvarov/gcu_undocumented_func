@@ -76,15 +76,15 @@ fn now() -> usize { mind::time::uptime_ms() }
 
 fn timed_out<T>(result: &mind::sys::Result<T>) -> bool { matches!(result, Err(mind::sys::Error::Other(ERR_TIMEOUT))) }
 
-// A TLS session of the TLS service over the flow grant.
-struct Session(u32);
+// A TLS session of the TLS service over the flow grant, and how fast it brings what was asked for.
+struct Session { id: u32, pace: plan::Pace }
 
 impl Transport for Session {
     fn send(&mut self, data: &[u8]) -> Result<(), http::Error> {
         let (mut sent, deadline) = (0, now() + IDLE_MS);
         while sent < data.len() {
             let end = data.len().min(sent + 4096);
-            match tls::send(TLS, self.0, &data[sent..end]) {
+            match tls::send(TLS, self.id, &data[sent..end]) {
                 Ok(Ok(n)) if n > 0 => sent += n as usize,
                 Ok(Ok(_)) | Ok(Err(tls::Error::Again)) if now() < deadline => { mind::time::sleep(5); }
                 _ => return Err(http::Error::Transport),
@@ -97,8 +97,12 @@ impl Transport for Session {
         let deadline = now() + IDLE_MS;
         let length = buffer.len().min(4096);
         loop {
-            match tls::receive(TLS, self.0, length as u32, &mut buffer[..length]) {
-                Ok(Ok(n)) if n > 0 => return Ok(n),
+            match tls::receive(TLS, self.id, length as u32, &mut buffer[..length]) {
+                Ok(Ok(n)) if n > 0 => {
+                    if self.pace.brought(n, now()) { return Ok(n); }
+                    mind::println!("[UPDATER] THE SERVER SENT LESS THAN {} KIB IN {} S: THE CONNECTION IS CUT", plan::PACE_BYTES / 1024, plan::PACE_MS / 1000);
+                    return Err(http::Error::Transport);
+                }
                 Ok(Err(tls::Error::Closed)) => return Ok(0),
                 Ok(Ok(_)) | Ok(Err(tls::Error::Again)) if now() < deadline => { mind::time::sleep(2); }
                 _ => return Err(http::Error::Transport),
@@ -107,7 +111,7 @@ impl Transport for Session {
     }
 }
 
-impl Drop for Session { fn drop(&mut self) { let _ = tls::close(TLS, self.0); } }
+impl Drop for Session { fn drop(&mut self) { let _ = tls::close(TLS, self.id); } }
 
 fn ipv4(text: &str) -> Option<u32> {
     let mut address = [0u8; 4]; let mut parts = text.split('.');
@@ -124,10 +128,10 @@ fn connect(url: &Url, pin: Option<&[u8; 32]>) -> Result<Option<Session>, Error> 
     // The TLS service gets a child of the flow grant: the policy that applies to the updater applies to the session.
     let attached = tls::attach(TLS, SLOT_NETWORK);
     if timed_out(&attached) { mind::println!("[UPDATER] TLS: NO ANSWER IN {} S", CALL_MS / 1000); return Ok(None); }
-    let session = match attached { Ok(Ok(session)) => Session(session), _ => return Err(Error::Network) };
+    let session = match attached { Ok(Ok(id)) => Session { id, pace: plan::Pace::new(now()) }, _ => return Err(Error::Network) };
     let connected = match pin {
-        Some(pin) => tls::connect_pinned(TLS, session.0, url.host, address, url.port, pin, 10_000),
-        None => tls::connect(TLS, session.0, url.host, address, url.port, false, 10_000),
+        Some(pin) => tls::connect_pinned(TLS, session.id, url.host, address, url.port, pin, 10_000),
+        None => tls::connect(TLS, session.id, url.host, address, url.port, false, 10_000),
     };
     if timed_out(&connected) { mind::println!("[UPDATER] TLS: NO ANSWER IN {} S", CALL_MS / 1000); return Ok(None); }
     match connected {

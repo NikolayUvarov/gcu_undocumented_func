@@ -71,6 +71,8 @@ The other slot is not written while the running slot is on trial and not yet con
 - This covers every write of staging: a bundle's chunk (`install-write`), a file fetched over HTTPS, a file from a directory, a bundle or the block store, an application copied from the volume, and the slot's metadata files.
 - A chunk written twice cannot pass wrong: the bundle is still checked by size and SHA-256 at commit, and every slot file by the manifest.
 
+**A server that trickles** (351-UPD-0071). A connection that brought less than 64 KiB in five minutes counts as cut, as one with no byte for 15 s does. The file goes on over the next connection, five in all, and then the fetch ends with `network`. A line of 2 kbit/s still passes.
+
 **A drive that went silent** (100005-UPD-0070). `vfs_server` does not ask a drive that did not answer for 10 s: requests fail at once with `Io`. After such an answer the updater tries two more times, 11 s apart, six tries in all.
 - This covers every step that reaches the disk: opening, shortening, removing, listing, writing, flushing and reading back, for the slot, a bundle and the boot records. Another refusal than `Io` ends such a step at once; a write has its three more tries.
 - `vfs_server` compares the medium before it asks a drive again. Another medium closes the volumes, and every later try fails with nothing written.

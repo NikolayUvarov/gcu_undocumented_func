@@ -173,6 +173,27 @@ pub fn layout_allows(running: Option<u16>, staged: Option<u16>, asker: Asker, as
         || asker == Asker::Person && asked.is_some_and(|(v, at)| v == version && now.saturating_sub(at) <= ASK_AGAIN_MS)
 }
 
+/// The least a connection has to bring in each PACE_MS, or it counts as cut (351-UPD-0071): a server that sends a byte now
+/// and then would otherwise hold a fetch, and every request to the updater behind it, for ever. 220 bytes a second, so a
+/// slow line still passes.
+pub const PACE_BYTES: usize = 64 * 1024;
+pub const PACE_MS: usize = 300_000;
+
+/// What a connection brought since its last look, and when that was.
+pub struct Pace { since: usize, bytes: usize }
+
+impl Pace {
+    pub fn new(now: usize) -> Self { Self { since: now, bytes: 0 } }
+    /// `bytes` more came at `now`; false when the PACE_MS that end here brought less than PACE_BYTES.
+    pub fn brought(&mut self, bytes: usize, now: usize) -> bool {
+        self.bytes += bytes;
+        if now.saturating_sub(self.since) < PACE_MS { return true; }
+        let enough = self.bytes >= PACE_BYTES;
+        *self = Self::new(now);
+        enough
+    }
+}
+
 /// Pauses in ms before each new try of a step the store refused. The first WRITE_AGAIN of them are for any refused write
 /// (801-UPD-0051): a drive's USB bridge refused one for a while on the Ryzen, and its driver's own tries take about 180 ms.
 /// Those after are for a drive that did not answer: vfs_server does not ask it for 10 s (disk.rs QUIET_MS), so each is
