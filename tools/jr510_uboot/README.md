@@ -107,6 +107,14 @@ public and suitable only for the development bench.
 Run this from the checkout. Set VERSION, BUNDLE, POCO_AGENT, ACTIVE_SLOT
 (A or B) and API_KEY_FILE (your private 0600 file outside the worktree).
 The default action checks the bundle locally. Only --apply requests an upgrade.
+Keep the signed `timestamps/stable` from the preceding release in the
+publication tree alongside its key chain before running `release.publish`.
+An empty tree restarts the counter at 1, even with a new release number.
+When the updater's boot log reports a saved stable counter, the client
+rejects a lower one before sending the ZIP and again on the route recheck.
+The saved USB receipt can supply that boot line. A missing line leaves
+the handset to enforce its own counter. Offline checks have no phone log.
+
 Before uploading it compares the ZIP size with Effector's available_bytes.
 An unavailable counter or insufficient space stops the update before upload.
 The server may still refuse a concurrent write with HTTP 507. Inspect storage
