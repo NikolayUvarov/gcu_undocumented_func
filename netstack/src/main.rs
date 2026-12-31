@@ -1328,7 +1328,7 @@ fn main(_info: &'static BootInfo) {
     let mut policy = Policy::default();
     let mut questions = questions::Questions::default();
     // Each card's own `wait` is held by a thread, so that a frame is read when it comes and not at the next look (205-NET-0146).
-    let mut waits = HeldWaits::<CARDS>::new(Endpoint::SERVICE, |card| matches!(net::wait(Endpoint(DRIVERS[card])), Ok(frames) if frames > 0)).keeping();
+    let mut waits = HeldWaits::<CARDS>::new(Endpoint::SERVICE, mind::network::BADGE_LOOP, |card| matches!(net::wait(Endpoint(DRIVERS[card])), Ok(frames) if frames > 0)).keeping();
     let (mut read, mut woken) = ([0u64; CARDS], [false; CARDS]);
     loop {
         // One shared driver budget, then a client receive opportunity (550-NET-0032).

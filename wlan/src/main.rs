@@ -24,7 +24,7 @@ use mind::held_wait::HeldWaits;
 use mind::idl::codec::{List, Text};
 use mind::idl::{keystore, net, wifi, wire, wlanfm, wlanhw};
 use mind::ipc::Endpoint;
-use mind::network::{BADGE_COUNTERS, BADGE_WIFI, BADGE_WIFI_CHANGE};
+use mind::network::{BADGE_COUNTERS, BADGE_WIFI, BADGE_WIFI_CHANGE, BADGE_WIFI_LOOP};
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 mod auto;
 mod fullmac;
@@ -1373,7 +1373,7 @@ fn main(_info: &'static BootInfo) {
     let (mut asked, mut waited) = (0u64, false);
     // A FullMAC radio's `wait` is held by a thread, so that an event or a frame is read when it comes (205-NET-0146); an event alone
     // answers it with no frames.
-    let mut waits = HeldWaits::<1>::new(Endpoint::SERVICE, |_| wlanfm::wait(RADIO).is_ok());
+    let mut waits = HeldWaits::<1>::new(Endpoint::SERVICE, BADGE_WIFI_LOOP, |_| wlanfm::wait(RADIO).is_ok());
     let mut woken = false;
     loop {
         let now = mind::time::uptime_ms() as u64;
