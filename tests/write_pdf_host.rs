@@ -115,6 +115,8 @@ mod layers;
 mod packed;
 #[path = "../write/src/settled.rs"]
 mod settled;
+#[path = "../write/src/site.rs"]
+mod site;
 #[path = "../write/src/tables.rs"]
 mod tables;
 #[path = "../write/src/walls.rs"]
@@ -660,6 +662,27 @@ fn pictures_are_as_they_were() {
     }
     assert_eq!(seen, all.len());
     assert!(pages > 2);
+}
+
+/// A picture behind the words is drawn before them, one over them after them; who has the page read aloud hears of it before its paragraph
+/// (000-APP-0381).
+#[test]
+fn pictures_are_behind_the_words_or_over_them() {
+    let cat = |_: &str, most: usize| Some(CAT[..CAT.len().min(most)].to_vec());
+    for (wrap, first) in [("behind", true), ("over", false), ("both", false)] {
+        let text = format!("---\nwrite: 2\n---\n\nBefore it ![A cat](p.png){{from-left=20mm lower=5mm wrap={wrap} width=30%}} and after it, some more words.\n");
+        let (out, pages, left) = made(&files::read(text.as_bytes()).unwrap().0, &cat);
+        assert!(pages == 1 && left.is_empty(), "{left:?}");
+        let mut told = Told::new(out);
+        let page = told.book.pages[0].clone();
+        let drawn = String::from_utf8(told.book.file.unpacked(told.book.file.get(&page.dict, "Contents").stream().unwrap(), usize::MAX).data).unwrap();
+        let (picture, words) = (drawn.find(" Do").unwrap(), drawn.find("BT").unwrap());
+        assert!(wrap == "both" || (picture < words) == first, "{wrap}: {drawn}");
+        assert_eq!(told.elements(), "Document\n P {A cat}Before it  and after it, some more words.\n", "{wrap}");
+        // 45 mm from the sheet's edge, 30 % of 165 mm wide.
+        let matrix: Vec<f64> = drawn.lines().find(|line| line.contains(" Do")).unwrap().split(' ').filter_map(|part| part.parse().ok()).collect();
+        assert!((matrix[4] - 45.0 / 25.4 * 72.0).abs() < 0.2 && (matrix[0] - 0.3 * 165.0 / 25.4 * 72.0).abs() < 0.2, "{matrix:?}");
+    }
 }
 
 /// Makes a PDF file of MIND_FILE, or of each file named in MIND_FILES into the directory MIND_TO.

@@ -118,8 +118,8 @@ impl Editor {
                     let document = &mut self.document;
                     // A picture that comes along has another address here.
                     let mut other = None;
-                    if let Thing::Image { from, words, title, width, align } = thing {
-                        if let Some(taken) = clip.source.album.get(from).filter(|_| !things.contains_key(id)) { other = Some(Thing::Image { from: document.receives(from, taken), words: words.clone(), title: title.clone(), width: *width, align: *align }); }
+                    if let Thing::Image { from, words, title, width, site } = thing {
+                        if let Some(taken) = clip.source.album.get(from).filter(|_| !things.contains_key(id)) { other = Some(Thing::Image { from: document.receives(from, taken), words: words.clone(), title: title.clone(), width: *width, site: *site }); }
                     }
                     // So has what a reference that comes along leads to.
                     if let Thing::Refer { to, by, is } = thing { if let Some(to) = names.get(to) { other = Some(Thing::Refer { to: to.clone(), by: *by, is: is.clone() }); } }

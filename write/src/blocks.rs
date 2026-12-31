@@ -383,7 +383,7 @@ impl<'a> Reader<'a> {
     /// What only a file of our own has: a line of attributes, and the tables of blocks.
     fn of_our_own(&mut self, rest: &str, container: usize, deep: bool) -> bool {
         if rest.starts_with('{') && self.nodes[container].is != Is::Paragraph {
-            let Some((found, _)) = attributes::read(rest).filter(|&(_, used)| blank(&rest[used..])) else { return false };
+            let Some((found, _)) = attributes::read(rest).filter(|(found, used)| blank(&rest[*used..]) && found.of_words()) else { return false };
             self.close_unmatched();
             let at = self.add(Is::Dress);
             (self.nodes[at].attributes, self.nodes[at].text) = (found, rest.to_string());
@@ -397,7 +397,7 @@ impl<'a> Reader<'a> {
         let mut grid = container;
         while grid != 0 && self.nodes[grid].is != Is::Grid { grid = self.nodes[grid].parent; }
         let close = |reader: &mut Self, to: &dyn Fn(&Is) -> bool| while !to(&reader.nodes[reader.tip].is) { let tip = reader.tip; reader.finish(tip, reader.number - 1); };
-        let said = |more: &str| if more.is_empty() { Attributes::default() } else { attributes::read(&format!("{{{more}}}")).map_or(Attributes::default(), |(found, _)| found) };
+        let said = |more: &str| if more.is_empty() { Attributes::default() } else { attributes::read(&format!("{{{more}}}")).filter(|(found, _)| found.of_words()).map_or(Attributes::default(), |(found, _)| found) };
         match name {
             "table" if !deep => { self.close_unmatched(); let at = self.add(Is::Grid); self.nodes[at].attributes = said(more); }
             "row" if grid != 0 => { self.close_unmatched(); close(self, &|is| *is == Is::Grid); self.add(Is::Row(more.trim() == "head")); }

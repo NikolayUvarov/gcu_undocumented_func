@@ -42,7 +42,7 @@ pub fn most(sheet: &Sheet) -> i32 { ((sheet.height - sheet.ends[0] - sheet.ends[
 fn laid(set: &Setting, end: End, fonts: &mut Fonts) -> Vec<Piece> {
     let Some(range) = set.ends.get(end) else { return Vec::new() };
     let place = Place { range, depth: 1, x: 0, wide: set.sheet.wide(), small: false, align: Align::Own };
-    Flow::filled(set, place, most(&set.sheet), fonts)
+    Flow::filled(set, place, most(&set.sheet), (!end.foot).then_some(set.sheet.ends[0]), fonts)
 }
 
 // The numbers put among the words of these pieces; `made`: the paragraphs that were met already, with what each has become.

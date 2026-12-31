@@ -95,6 +95,8 @@ mod acts;
 mod random;
 #[path = "../write/src/settled.rs"]
 mod settled;
+#[path = "../write/src/site.rs"]
+mod site;
 #[path = "../write/src/tables.rs"]
 mod tables;
 #[path = "../write/src/walls.rs"]
@@ -108,6 +110,7 @@ use editing::{Done, Editor, Place};
 use hypertext::Html;
 use acts::*;
 use random::*;
+use site::{Across, Down, Site, Wrap};
 use tables::Cells;
 
 fn read(text: &str) -> Document { blocks::read(text).unwrap() }
@@ -154,19 +157,57 @@ const OWN: &str = "---\nwrite: 2\nauthor: A\n---\n\n{.title}\nReport\n\n{align=c
 fn a_picture_stands_at_an_edge() {
     let own = "---\nwrite: 2\n---\n\nOne ![a](p.png){align=left width=40%} two ![b](q.png \"c\"){align=right} three ![d](r.png){width=50%} four ![e](s.png)\n";
     let document = read(own);
-    let stands: Vec<(u8, Align)> = document.things.iter().filter_map(|thing| match thing { Thing::Image { width, align, .. } => Some((*width, *align)), _ => None }).collect();
-    assert_eq!(stands, [(40, Align::Left), (0, Align::Right), (50, Align::Own), (0, Align::Own)]);
+    let stands: Vec<(u8, Option<Site>)> = document.things.iter().filter_map(|thing| match thing { Thing::Image { width, site, .. } => Some((*width, *site)), _ => None }).collect();
+    assert_eq!(stands, [(40, Some(Site::LEFT)), (0, Some(Site::RIGHT)), (50, None), (0, None)]);
     let mut other = document.clone();
     for paragraph in &mut other.paragraphs { paragraph.origin = None; }
     other.source = Source::default();
     assert_eq!(writing::write(&other).text, own);
     let page = Html::new(&document, false).body();
     for one in ["<img src=\"p.png\" alt=\"a\" style=\"width:40%;float:left;margin:0 9pt 4pt 0\" />", "<img src=\"q.png\" alt=\"b\" title=\"c\" style=\"float:right;margin:0 0 4pt 9pt\" />", "<img src=\"r.png\" alt=\"d\" style=\"width:50%\" />", "<img src=\"s.png\" alt=\"e\" />"] { assert!(page.contains(one), "{one}: {page}"); }
-    // Where else words stand is nothing of a picture's, and in a file that is not of our own the braces are text.
-    for text in ["---\nwrite: 2\n---\n\n![a](p.png){align=center}", "---\nwrite: 2\n---\n\n![a](p.png){align=justify width=0%}", "![a](p.png){align=left}"] {
+    // Lines are spread, a picture is not; and in a file that is not of our own the braces are text.
+    for text in ["---\nwrite: 2\n---\n\n![a](p.png){align=justify width=0%}", "![a](p.png){align=left}"] {
         let document = read(text);
-        assert!(document.paragraphs[0].text().contains('{') && matches!(document.things.iter().find(|thing| matches!(thing, Thing::Image { .. })), Some(Thing::Image { width: 0, align: Align::Own, .. })), "{text}");
+        assert!(document.paragraphs[0].text().contains('{') && matches!(document.things.iter().find(|thing| matches!(thing, Thing::Image { .. })), Some(Thing::Image { width: 0, site: None, .. })), "{text}");
     }
+}
+
+/// One stands anywhere: so far across and down, and the words at its sides, above and below it, over it or behind it (000-APP-0381).
+#[test]
+fn a_picture_stands_anywhere() {
+    let site = |across, down, wrap| Some(Site { across, down, wrap });
+    let all = [
+        ("align=center", site(Across::Middle, Down::Lower(0), Wrap::Both)),
+        ("align=left lower=12.5mm wrap=right", site(Across::Left, Down::Lower(125), Wrap::Right)),
+        ("align=right lower=-3mm wrap=left", site(Across::Right, Down::Lower(-30), Wrap::Left)),
+        ("from-left=32.5mm wrap=apart width=60%", site(Across::At(325), Down::Lower(0), Wrap::Apart)),
+        ("from-left=-20mm from-top=0mm wrap=over width=130%", site(Across::At(-200), Down::Sheet(0), Wrap::Over)),
+        ("align=center from-top=297mm wrap=behind width=250%", site(Across::Middle, Down::Sheet(2970), Wrap::Behind)),
+    ];
+    for (said, wanted) in all {
+        let own = format!("---\nwrite: 2\n---\n\nOne ![a](p.png){{{said}}} two\n");
+        let mut document = read(&own);
+        assert!(document.things.iter().any(|thing| matches!(thing, Thing::Image { site, .. } if *site == wanted)), "{said}: {:?}", document.things);
+        for paragraph in &mut document.paragraphs { paragraph.origin = None; }
+        document.source = Source::default();
+        assert_eq!(writing::write(&document).text, own);
+        let (bytes, cursor) = (packed::pack(&document, Default::default()), Default::default());
+        assert!(packed::unpack(&bytes).is_some_and(|(found, at)| found.things == document.things && at == cursor), "{said}");
+    }
+    // Where the text begins is at its left, however that was said.
+    assert_eq!(read("---\nwrite: 2\n---\n\n![a](p.png){from-left=0mm}").things.iter().find_map(|thing| if let Thing::Image { site, .. } = thing { *site } else { None }), Some(Site::LEFT));
+    // What does not go together, is no length or is no picture's stays text.
+    for said in ["lower=12mm", "wrap=over", "from-top=3mm width=20%", "align=left from-left=3mm", "from-left=3", "from-left=3cm", "from-left=1201mm", "align=left wrap=none", "align=left wrap=", "width=120%", "align=left width=251%", "align=left width=0%", "align=left lower=mm"] {
+        let document = read(&format!("---\nwrite: 2\n---\n\n![a](p.png){{{said}}}"));
+        assert!(document.paragraphs[0].text().contains(said) && matches!(document.things.iter().find(|thing| matches!(thing, Thing::Image { .. })), Some(Thing::Image { width: 0, site: None, .. })), "{said}");
+    }
+    for text in ["{from-left=3mm}\nwords", "{lower=3mm}\nwords", "[words]{wrap=over}", "::: table from-left=3mm\n::: row\n::: cell\nx\n:::"] {
+        let whole = format!("---\nwrite: 2\n---\n\n{text}\n");
+        assert_eq!(writing::write(&read(&whole)).text, whole);
+        assert!(text.starts_with(":::") || read(&whole).paragraphs[0].text().contains('{'), "{text}: {:?}", read(&whole).paragraphs[0].text());
+    }
+    let page = Html::new(&read("---\nwrite: 2\n---\n\n![a](a.png){align=center} ![b](b.png){from-left=20mm lower=5mm} ![c](c.png){from-left=20mm wrap=apart} ![d](d.png){align=right wrap=apart}\n"), false).body();
+    for one in ["alt=\"a\" style=\"display:block;margin:0 auto 4pt auto\"", "alt=\"b\" style=\"float:left;margin:0 9pt 4pt 20mm\"", "alt=\"c\" style=\"display:block;margin:0 0 4pt 20mm\"", "alt=\"d\" style=\"display:block;margin:0 0 4pt auto\""] { assert!(page.contains(one), "{one}: {page}"); }
 }
 
 #[test]
@@ -469,7 +510,7 @@ fn looks_are_put_on_and_off() {
     turns("One [t¦wo](/u) x", |e| e.set_link("/v", ""), "One [t¦wo](/v) x");
     turns("One [t¦wo](/u) x", |e| e.set_link("", ""), "One t¦wo x");
     turns("One ¦x", |e| e.set_link("http://a.b", ""), "One <http://a.b>¦x");
-    turns("One ¦x", |e| e.set_image(Thing::Image { from: "a.png".into(), words: "A".into(), title: String::new(), width: 50, align: Align::Own }), "One ![A](a.png){width=50%}¦x");
+    turns("One ¦x", |e| e.set_image(Thing::Image { from: "a.png".into(), words: "A".into(), title: String::new(), width: 50, site: None }), "One ![A](a.png){width=50%}¦x");
     turns("One¦ x\n\ny", |e| { e.note()?; types(e, "Said.") }, "One[^1] x\n\ny\n\n[^1]: Said.¦");
     turns("One[^1] x\n\ny[^1]¦\n\n‹z\n\n[^1]: Said.", |e| { let end = e.end(); e.go(end, true); e.erase(true, false) }, "One x\n\ny\n\n¦");
     turns("One[^1]¦ x\n\n[^1]: Said.", |e| { assert!(e.follow_note()); types(e, "a")?; assert!(e.follow_note()); types(e, "b") }, "One[^1]b¦ x\n\n[^1]: aSaid.");

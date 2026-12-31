@@ -16,7 +16,8 @@ use crate::office::own::single;
 use crate::office::refers::{resolved, Known};
 use crate::office::{boxed, narrowed, spaced, Has, Says, BOXES, LARGEST};
 use crate::paper::Paper;
-use crate::pictures::{nearer, Wide};
+use crate::pictures::Wide;
+use crate::site::{falls, inches, lies, Across, At, From, Site, Wrap};
 use crate::styles::Styles as Looks;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
@@ -71,7 +72,7 @@ fn made(files: &Files, content: String, named: &str, manifest: &str, refers: Opt
     let there = stands_there(&document, &document.paragraphs);
     single(&mut document, &there, (&book, &names), |face| styles.stood(face), |face, words| styles.words(bare(face), words));
     let paper = document.paper;
-    document.widened(files, paper.text(), &|raw| (stated(raw), edge(raw, &styles, &paper)));
+    document.widened(files, paper.text(), &|raw| (stated(raw), site(raw, &styles, &paper)));
     if files.archive.entries().any(|entry| entry.name.starts_with("Basic/") || entry.name.starts_with("Scripts/")) { leave(&mut document.source.beside, "programs of its own"); }
     Ok(document)
 }
@@ -1252,7 +1253,7 @@ pub fn image(file: &str, has: Has) -> Option<Thing> {
     let (_, from) = inside.iter().find(|(name, _)| name == b"image").filter(|(_, from)| !from.is_empty())?;
     // A title alone is the words of a picture.
     let (title, words) = match (element(file, b"title"), element(file, b"desc")) { (Some(title), Some(words)) => (title, words), (Some(title), None) => (String::new(), title), (None, words) => (String::new(), words.unwrap_or_default()) };
-    Some(Thing::Image { from: address(from, has), words, title, width: 0, align: Align::Own })
+    Some(Thing::Image { from: address(from, has), words, title, width: 0, site: None })
 }
 /// How wide a frame says it is; a part of the text's width is told only of one among words.
 pub fn stated(file: &str) -> Option<Wide> {
@@ -1262,21 +1263,27 @@ pub fn stated(file: &str) -> Option<Wide> {
     if said(&tag, "anchor-type").is_some_and(|anchor| anchor != "as-char") && own.is_some() { own } else { part.map(Wide::Part).or(own) }
 }
 
-/// At which edge of the text a frame stands, with the words beside it: the one it is nearer to.
-pub fn edge(file: &str, styles: &Styles, paper: &Paper) -> Align {
-    let Some(tag) = first(file).filter(|tag| matches!(said(tag, "anchor-type"), Some("paragraph" | "char"))) else { return Align::Own };
+/// Where a frame stands; none: it is one of the words.
+pub fn site(file: &str, styles: &Styles, paper: &Paper) -> Option<Site> {
+    let tag = first(file).filter(|tag| matches!(said(tag, "anchor-type"), Some("paragraph" | "char")))?;
     let name = owned(&tag, "style-name");
     let says = |what: &str| styles.first(Family::Frame, &name, &[what]).map(|(_, value)| value);
-    match says("style:wrap").as_deref() { Some("left") => return Align::Right, Some("right") => return Align::Left, Some("parallel" | "dynamic" | "biggest") => {} _ => return Align::Own }
-    match says("style:horizontal-pos").as_deref() {
-        Some("right" | "outside") => Align::Right,
-        Some("from-left" | "from-inside") => {
-            let long = |name: &str| said(&tag, name).map_or(0.0, super::styles::inches);
-            let wide = match stated(file) { Some(Wide::Part(part)) => paper.text() * f32::from(part) / 100.0, Some(Wide::Of(wide)) => wide, None => 0.0 };
-            nearer(long("x") - if says("style:horizontal-rel").is_some_and(|of| of == "page") { f32::from(paper.margins[3]) / 254.0 } else { 0.0 }, wide, paper.text())
-        }
-        _ => Align::Left,
-    }
+    let long = |name: &str| said(&tag, name).map_or(0.0, super::styles::inches);
+    let wide = match stated(file) { Some(Wide::Part(part)) => paper.text() * f32::from(part) / 100.0, Some(Wide::Of(wide)) => wide, None => 0.0 };
+    // From the sheet, a margin of it, or else the text.
+    let across = match says("style:horizontal-rel").as_deref() { Some("page") => From::Sheet, Some("page-start-margin") => From::Before, Some("page-end-margin") => From::After, _ => From::Text };
+    let across = lies(across, match says("style:horizontal-pos").as_deref() { Some("from-left" | "from-inside") => At::Of(long("x")), Some("center") => At::Middle, Some("right" | "outside") => At::Last, _ => At::First }, wide, paper);
+    let down = match says("style:vertical-rel").as_deref() { Some("page") => Some(From::Sheet), Some("page-content") => None, _ => Some(From::Text) };
+    let down = falls(down, match says("style:vertical-pos").as_deref() { Some("from-top") => At::Of(long("y")), Some("middle") => At::Middle, Some("bottom" | "below") => At::Last, _ => At::First }, long("height"), paper);
+    let wrap = match says("style:wrap").as_deref() {
+        Some("left") => Wrap::Left,
+        Some("right") => Wrap::Right,
+        Some("parallel" | "dynamic") => Wrap::Both,
+        Some("biggest") => match across { Across::Left | Across::Middle => Wrap::Right, Across::Right => Wrap::Left, Across::At(at) => if inches(at) > paper.text() - inches(at) - wide { Wrap::Left } else { Wrap::Right } },
+        Some("run-through") => if says("style:run-through").as_deref() == Some("background") { Wrap::Behind } else { Wrap::Over },
+        _ => Wrap::Apart,
+    };
+    Site { across, down, wrap }.sound()
 }
 
 /// The words in something of the file: of a comment and of a frame those of all paragraphs, up to so many.

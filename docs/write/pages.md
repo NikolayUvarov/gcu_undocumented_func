@@ -121,6 +121,13 @@ A long document has thousands of pages, and a key may change where each of them 
   - Several stand one below the other at an edge, or at both edges with the words between them. All that stand beside one another are on one page.
   - Tables, code, lines across, lists of contents and the end of a page come below it, and so does what follows a cell or a note.
   - Of a list beside it, the signs of the items that are deeper than the picture go to the side with their words. The others stay where they are.
+- **At a place of its own** (000-APP-0381) a picture stands so far from the left edge of the text, or in its middle, and so far below the top of its paragraph, or below the upper edge of the sheet. The same dialog asks for that and for what the words do:
+  they stand at both its sides, at one, above and below it, or it is over them or behind them.
+  - **The mouse carries one** that is not among the words. Within 2 mm of an edge of the text, or of its middle, it stands there; with Shift held it goes without that. A key gives it up. One among the words is moved with them, and gets a place by the dialog.
+  - Beside it the lines have two parts, or three beside two pictures, and the words go on from the left part into the right one. A part narrower than 72 points stays empty.
+  - It is measured from the text's own edge, in a list or a quote too, but in a cell from the cell's. There, and in a note, one that takes room stays inside.
+  - One that takes room is not above what is on the page already: it stands below that, or in the margin if it is the first there. One over the words or behind them stands where it says, on the margins and over other paragraphs too. It goes with its paragraph when that comes to another page.
+  - In a head it is the same. In a foot, one that says how far below the sheet's edge it is stands there and takes no room; so does one in either that is higher than they may be. It is behind the words then.
 
 ## 5. The ruler, and lines of tables
 
@@ -151,7 +158,8 @@ A long document has thousands of pages, and a key may change where each of them 
 
 - **A ruler at the side:** the margins above and below, and how high a row is, are numbers in a dialog or come from the words.
 - **An endless sheet** without pages. The text view is one.
-- **Pictures in the middle of a line** with words at both sides, over the text or behind it, and at a height of their own: they stand at the nearer edge or among the words. Sheets of two sizes in one document.
+- **Sheets of two sizes** in one document.
+- **Text boxes:** a `.docx` or `.odt` file keeps them, and the pages do not show their words. Pictures that a file turns or cuts are whole and upright here, and as high as their dots make them.
 - **Lists of figures,** and lists of contents that have something else than the headings of the text ([docx.md](docx.md), section 2), stay in a `.docx` or `.odt` file as they are, and are not on the pages.
 
 ## 7. How it is checked
@@ -163,7 +171,8 @@ A long document has thousands of pages, and a key may change where each of them 
   - pages made after changes are those of a document set anew;
   - what is drawn after any step is what is drawn at once, dot by dot;
   - what is moved on the ruler or on a page is afterwards where it was shown, and undone the document is as before (`tests/write_ruler.rs`);
-  - no word, picture or line of a table lies over a picture at an edge, in any document (`nothing_lies_over_a_picture_at_an_edge`);
+  - no word, picture or line of a table lies over a picture that takes room, in any document (`nothing_lies_over_a_picture_at_an_edge`), nor do the words of heads, feet and notes;
+  - pictures at places of their own stand there, with the words at the sides they say (`pictures_stand_where_they_are_told`), and under or over the words (`a_picture_is_behind_the_words_or_over_them`; for a PDF `pictures_are_behind_the_words_or_over_them`);
   - a page with one of each thing there is, `tests/data/write/page.md`, is its picture `page.png` dot by dot (`a_page_is_as_its_picture`; where a change is meant, `page_drawn_anew` makes the picture again, and it is looked at);
   - words behind tabs stand at the stops they are led to, in any paragraph with any stops (`tests/write_stops.rs`);
   - and the whole screen with keys, the mouse and the wheel at any size.
@@ -171,6 +180,7 @@ A long document has thousands of pages, and a key may change where each of them 
   a press, a picture made larger, a long document counted, and the page of `page.md` as its picture, dot by dot. `write_ruler_check`: an indent, a first line, a margin and two lines of a table moved, and the file that comes of it. `write_stops_check`: stops from the dialog and from the ruler,
   the words and the dots at them, one moved and one drawn off, and the file that comes of it.
   `write_contents_check`: a list of contents from the menu, its numbers, Ctrl and a press on a line, a heading typed in, and the list in the file, a PDF and a web page. `write_contents_files_check`: a list in `.docx` and `.odt` files, its numbers and links there, opened again and made anew with the headings.
+  `write_aside_check`: a picture at an edge. `write_site_check`: one at a place of its own by the dialog, carried by the mouse, over the words and behind them, and at the same dots from a `.docx` and an `.odt` file.
   `write_captions_check`: captions from the menu below a picture and above a table, one more before them, and the numbers in the files.
   `write_references_check`: a heading's number and page and a figure's number put into the text, a heading made before them, F11, and what a PDF, a web page and `.docx` and `.odt` files have of it, with a heading changed there.
   `write_walls_check`: a table's lines taken away by the dialog, a row with a line, a ground and a height, dot by dot on the page, and what a web page and `.docx` and `.odt` files have of it, opened again and changed there.

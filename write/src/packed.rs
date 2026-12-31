@@ -5,6 +5,7 @@ use crate::editing::Place;
 use crate::ends::ENDS;
 use crate::headings::{Rule, Short, FIGURES, GAPS};
 use crate::paper::Paper;
+use crate::site::{Across, Down, Site, WRAPS};
 use crate::stops::{self, Stop, Stops, LEADS, SIDES};
 use crate::styles::{Font, Line, Says, Styles, FONTS, SIZES, SORTS};
 use crate::walls::{self, Drawn, Ground, High, Stand, Stroke, Walls};
@@ -13,7 +14,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 /// The edition of this form; a record of another one is not read.
-pub const FORM: u32 = 20;
+pub const FORM: u32 = 21;
 
 pub(crate) fn number(out: &mut Vec<u8>, mut n: u64) { while n > 127 { out.push(n as u8 | 128); n >>= 7; } out.push(n as u8); }
 pub(crate) fn text(out: &mut Vec<u8>, text: &str) { number(out, text.len() as u64); out.extend_from_slice(text.as_bytes()); }
@@ -41,6 +42,16 @@ fn spoken(out: &mut Vec<u8>, says: &Says) {
     for one in all.into_iter().flatten() { number(out, u64::from(one)); }
 }
 
+// Where a picture stands: how, and the lengths of that.
+fn sited(out: &mut Vec<u8>, site: Option<&Site>) {
+    let Some(site) = site else { out.push(0); return };
+    let signed = |n: i16| (i64::from(n) + 32_768) as u64;
+    let (across, far) = match site.across { Across::Left => (0, None), Across::Middle => (1, None), Across::Right => (2, None), Across::At(n) => (3, Some(n)) };
+    let (down, low) = match site.down { Down::Lower(n) => (0, n), Down::Sheet(n) => (1, n) };
+    out.push(1 + across + 4 * down + 8 * site.wrap as u8);
+    for n in far.into_iter().chain([low]) { number(out, signed(n)); }
+}
+
 /// The document and where the cursor is.
 pub fn pack(document: &Document, cursor: Place) -> Vec<u8> {
     let mut out = Vec::with_capacity(document.paragraphs.iter().map(|p| p.rich.text.len() + 24).sum());
@@ -52,7 +63,7 @@ pub fn pack(document: &Document, cursor: Place) -> Vec<u8> {
         match thing {
             Thing::Link { to, title } => { out.push(0); text(&mut out, to); text(&mut out, title); }
             // One that went into the file is known by its name there.
-            Thing::Image { from, words, title, width, align: side } => { out.extend([1, *width, align(*side)]); let from = document.source.album.get(from).map(|taken| &taken.name).filter(|name| !name.is_empty()).unwrap_or(from); for one in [from, words, title] { text(&mut out, one); } }
+            Thing::Image { from, words, title, width, site } => { out.extend([1, *width]); sited(&mut out, site.as_ref()); let from = document.source.album.get(from).map(|taken| &taken.name).filter(|name| !name.is_empty()).unwrap_or(from); for one in [from, words, title] { text(&mut out, one); } }
             Thing::Note(name) => { out.push(2); text(&mut out, name); }
             Thing::Tag(tag) => { out.push(3); text(&mut out, tag); }
             Thing::Style(names) => { out.push(4); text(&mut out, names); }
@@ -169,6 +180,14 @@ impl<'a> Reader<'a> {
         let [font, size, bold, italic, colour, align, above, below, high, left, right, first, page, numbered] = all;
         Some(Says { font: put(font, |n| FONTS.get(n as usize).map(|(font, ..)| *font as Font))?, size: put(size, short)?, bold: put(bold, yes)?, italic: put(italic, yes)?, colour: put(colour, |n| match n.to_be_bytes() { [0, r, g, b] => Some([r, g, b]), _ => None })?, align: put(align, |n| aligned(u8::try_from(n).ok()?))?, above: put(above, short)?, below: put(below, short)?, line: put(high, line)?, left: put(left, signed)?, right: put(right, signed)?, first: put(first, signed)?, page: put(page, yes)?, number: put(numbered, yes)? })
     }
+    // In its one form.
+    fn site(&mut self) -> Option<Option<Site>> {
+        let Some(how) = self.byte()?.checked_sub(1) else { return Some(None) };
+        let far = |from: &mut Self| i16::try_from(from.small::<u32>()? as i64 - 32_768).ok();
+        let across = match how & 3 { 0 => Across::Left, 1 => Across::Middle, 2 => Across::Right, _ => Across::At(far(self)?) };
+        let low = far(self)?;
+        Site { across, down: if how & 4 > 0 { Down::Sheet(low) } else { Down::Lower(low) }, wrap: WRAPS.get(usize::from(how >> 3))?.1 }.sound().map(Some)
+    }
     pub fn text(&mut self) -> Option<String> {
         let len = self.count(1)?;
         let (text, rest) = self.bytes.split_at(len);
@@ -190,7 +209,7 @@ pub fn unpack(bytes: &[u8]) -> Option<(Document, Place)> {
     for _ in 0..count {
         things.push(match from.byte()? {
             0 => Thing::Link { to: from.text()?, title: from.text()? },
-            1 => { let (width, align) = (from.byte()?, aligned(from.byte()?)?); Thing::Image { from: from.text()?, words: from.text()?, title: from.text()?, width, align } }
+            1 => { let (width, site) = (from.byte()?, from.site()?); Thing::Image { from: from.text()?, words: from.text()?, title: from.text()?, width, site } }
             2 => Thing::Note(from.text()?),
             3 => Thing::Tag(from.text()?),
             4 => Thing::Style(from.text()?),

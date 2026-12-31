@@ -56,6 +56,7 @@ plain text, so a file of somebody else's is never read otherwise than its author
 | A reference | `[#]{.reference to="bridge" by=page}` (below) |
 | A picture's width | `![words](file){width=50%}`, of the text's width |
 | Where a picture stands | `![words](file){align=left}` or `right`: at that edge of the text, with the words beside it; without it among the words ([pages.md](pages.md), section 4) |
+| A place of its own for a picture | `![words](file){from-left=60mm lower=10mm wrap=behind}` (below) |
 | A table whose cells hold blocks, or are merged | lines beginning with `:::` (below) |
 | A comment | `[what is said]{.comment-start id="1" author="Ann" date="2026-12-26T10:00:00"}` before the words it is on, `[]{.comment-end id="1"}` after them |
 | Words that somebody put in or took out | `[words]{.insertion author="Ann" date="2026-12-26T10:00:00"}`, `[words]{.deletion …}`, one within the other for both |
@@ -294,6 +295,25 @@ The bridge ([#]{.reference to="bridge" by=number}, page [#]{.reference to="bridg
 - It may stand before any paragraph with braces. `words` and `page` of a paragraph that is neither a heading nor a caption are what a `.docx` or `.odt` file may ask for.
 - A heading's words may have references in them. What such a one says of another's words is left out where the heading is referred to, so that nothing goes round in a circle.
 - What it says looks as the reference does. In what is copied as plain text it is words.
+
+**A picture at a place of its own** (000-APP-0381) says it in the braces behind it, how far across and then what else there is to say, in any order:
+
+```markdown
+![The bridge](bridge.png){from-left=60mm lower=10mm wrap=left width=30%} The words beside it.
+```
+
+| Word | What it says | Without it |
+|------|------|------|
+| `from-left=60mm` | so far from the left edge of the text, or before it with a minus. `align=left`, `center` or `right` in its place are the edges and the middle | it is among the words, and the words below are not for it |
+| `lower=10mm` | so far below the top of its paragraph, or above it | at its top |
+| `from-top=50mm` | so far below the upper edge of the sheet, in the place of `lower` | |
+| `wrap=` | what the words do: `both` stand at both its sides, `left` and `right` at that side of it, `apart` above and below it; it is `over` them, or `behind` them | `both` |
+
+- **Millimetres** with one digit behind the point, up to 1200 mm each way. A picture with one of these words is no wider than 250 % of the text, any other than 100 %.
+- `align=center` alone is such a place too: the words are at both its sides.
+- Braces that say how far down without how far across, or both `from-left` and `align`, are no braces of ours, and stay the text they are.
+- So do these words before a paragraph or behind other words.
+- Other programs show the picture among the words.
 
 **Tab stops of a paragraph** (258-APP-0361) say where the words behind its tabs stand. They are in the braces before it too:
 

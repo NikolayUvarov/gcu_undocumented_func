@@ -8,6 +8,7 @@ use crate::comments::{self, date, gathered, marked, storied, tidy, Told};
 use crate::containers::mended;
 use crate::contents::Paged;
 use crate::doc::*;
+use crate::site::Site;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::String;
@@ -15,7 +16,7 @@ use alloc::vec::Vec;
 use mind::package::{owned, said};
 
 /// `document`: with its comments as marks among the words, and `told`: what the file says of them.
-pub struct Fitted { pub document: Document, pub told: Vec<Told>, pub to: Format, pub left: Left, /** The blocks of its file that are as they were. */ pub intact: BTreeSet<usize>, /** Where the notes begin, and the paragraphs of each by the number of its thing. */ pub body: usize, pub notes: BTreeMap<Id, core::ops::Range<usize>>, /** The paragraphs of the heads and feet of pages after them, in the order of `ENDS`. */ pub ends: [core::ops::Range<usize>; 6], /** Which places of the file its references lead to. */ pub refers: super::refers::Known, /** What the lists of contents have. */ pub lists: Lists, /** How wide pictures are to be, in hundredths of the text's width, where the file says only how large they are; and at which edge they stand. */ pub stands: BTreeMap<Id, (u8, Align)> }
+pub struct Fitted { pub document: Document, pub told: Vec<Told>, pub to: Format, pub left: Left, /** The blocks of its file that are as they were. */ pub intact: BTreeSet<usize>, /** Where the notes begin, and the paragraphs of each by the number of its thing. */ pub body: usize, pub notes: BTreeMap<Id, core::ops::Range<usize>>, /** The paragraphs of the heads and feet of pages after them, in the order of `ENDS`. */ pub ends: [core::ops::Range<usize>; 6], /** Which places of the file its references lead to. */ pub refers: super::refers::Known, /** What the lists of contents have. */ pub lists: Lists, /** How wide pictures are to be, in hundredths of the text's width, where the file says only how large they are; and at which edge they stand. */ pub stands: BTreeMap<Id, (u8, Option<Site>)> }
 
 /// Whether XML can say a character.
 fn sayable(c: char) -> bool { !matches!(c, '\0'..='\x08' | '\x0B' | '\x0C' | '\x0E'..='\x1F' | '\u{FFFE}' | '\u{FFFF}') }
@@ -79,7 +80,7 @@ impl Fitted {
 
 /// What is told of only once for each container.
 #[derive(Default)]
-struct Tells<'a> { to: Format, /** The document came from such a file. */ ours: bool, names: Option<&'a BTreeMap<Id, String>>, left: Left, met: BTreeSet<(&'static str, Id)>, stands: BTreeMap<Id, (u8, Align)> }
+struct Tells<'a> { to: Format, /** The document came from such a file. */ ours: bool, names: Option<&'a BTreeMap<Id, String>>, left: Left, met: BTreeSet<(&'static str, Id)>, stands: BTreeMap<Id, (u8, Option<Site>)> }
 impl Tells<'_> { fn once(&mut self, what: &'static str, id: Id) { if self.met.insert((what, id)) { leave(&mut self.left, what); } } }
 
 /// `to`: the kind of file.
@@ -102,8 +103,8 @@ pub fn fitted_beside(document: &Document, to: Format, taken: &BTreeSet<String>, 
     let found: core::cell::OnceCell<Vec<usize>> = core::cell::OnceCell::new();
     let paged = |document: &Document| found.get_or_init(|| lists.1(document)).clone();
     let lists = listed(document, &mut other, to, &mut told.left, lists.0, &paged);
-    // A picture's width and its edge are told beside it: what is read of a file's text alone has none.
-    for (nth, thing) in other.things.iter_mut().enumerate() { if let Thing::Image { width, align, .. } = thing { let own = (core::mem::take(width), core::mem::take(align)); let own = (own.0, if own.1.edge() { own.1 } else { Align::Own }); if own != (0, Align::Own) { told.stands.insert(nth as Id + 1, own); } } }
+    // A picture's width and where it stands are told beside it: what is read of a file's text alone has none.
+    for (nth, thing) in other.things.iter_mut().enumerate() { if let Thing::Image { width, site, .. } = thing { let own = (core::mem::take(width), core::mem::take(site)); if own != (0, None) { told.stands.insert(nth as Id + 1, own); } } }
     // Only the file they were read from can say that words were moved.
     if to != Format::Docx || !ours { for thing in &mut other.things { if let Thing::Change(change) = thing { for hand in [&mut change.came, &mut change.gone].into_iter().flatten() { hand.moved = false; } } } }
     unnumbered(&mut other, &mut told.left);
@@ -416,9 +417,9 @@ fn rich(document: &mut Document, from: &Rich, told: &mut Tells) -> Rich {
                         let (mut words, mut title) = (clean(words), clean(title));
                         // Words of a picture that has only a title are that title there.
                         if docx && words.is_empty() { core::mem::swap(&mut words, &mut title); }
-                        let image = Thing::Image { from: if docx && name.is_none() && !document.originals.contains_key(&look.object) { plain(&from) } else { from }, words, title, width: 0, align: Align::Own };
+                        let image = Thing::Image { from: if docx && name.is_none() && !document.originals.contains_key(&look.object) { plain(&from) } else { from }, words, title, width: 0, site: None };
                         if document.get(look.object) != Some(&image) {
-                            // One of another width or at another edge is another one.
+                            // One of another width or at another place is another one.
                             let stands = told.stands.get(&look.object).copied();
                             let same = like(document, image.clone(), Some(look.object));
                             look.object = if told.stands.get(&same).copied() == stands { same } else { own(document, image, look.object) };

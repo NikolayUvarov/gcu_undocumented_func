@@ -15,6 +15,8 @@ const APART: i32 = 12 * POINT;
 pub struct Page { pub number: usize, /** The document has none before those this number counts. */ pub sure: bool, /** How far from the sheet's upper edge the text's room is, and how high that is. */ pub top: i32, pub high: i32, pub pieces: Vec<(i32, Piece)>, pub again: usize, pub notes: Vec<(i32, Piece)>, /** Where the line above the notes is. */ pub line: Option<i32>, /** The head and the foot, each piece with how far it is below the sheet's upper edge. */ pub ends: Vec<(i32, Piece)> }
 
 impl Page {
+    /// All that stands on it, from the sheet's upper edge on.
+    pub fn all(&self) -> impl Iterator<Item = (i32, &Piece)> { self.pieces.iter().chain(&self.notes).map(|(y, piece)| (self.top + y, piece)).chain(self.ends.iter().map(|(y, piece)| (*y, piece))) }
     /// Its number in the document, if that is known.
     pub fn known(&self) -> Option<usize> { self.sure.then_some(self.number) }
     /// The headings that begin on it, by their places among those that lists of contents have.
@@ -64,7 +66,8 @@ impl Pager {
     /// The notes that are on pages, in their order.
     pub fn told(&self) -> &[Id] { &self.told }
 
-    fn pull(&mut self, set: &Setting, fonts: &mut Fonts) -> Option<Piece> { self.held.pop_front().or_else(|| self.flow.next(set, fonts)) }
+    // `far`: how far below the sheet's upper edge the text's room is, and how much of that is used.
+    fn pull(&mut self, set: &Setting, far: (i32, i32), fonts: &mut Fonts) -> Option<Piece> { self.held.pop_front().or_else(|| { (self.flow.far, self.flow.bare) = (Some(far.0 + far.1), far.1 == 0); self.flow.next(set, fonts) }) }
 
     // The notes some words name that no page has yet, those of the notes themselves after them.
     fn notes(&self, set: &Setting, piece: &Piece, fonts: &mut Fonts) -> (Vec<Piece>, Vec<Id>) {
@@ -81,9 +84,9 @@ impl Pager {
         }
         (all, order)
     }
-    // The notes there is room for; the others go on over leaf.
+    // The notes there is room for, with the pictures their lines stand beside; the others go on over leaf.
     fn takes(&mut self, more: Vec<Piece>, room: i32, notes: &mut Vec<Piece>) {
-        for piece in more { if self.owed.is_empty() && foot(notes) + if notes.is_empty() { APART } else { 0 } + piece.high <= room { notes.push(piece); } else { self.owed.push_back(piece); } }
+        for piece in more { if self.owed.is_empty() && foot(notes) + if notes.is_empty() { APART } else { 0 } + piece.needs() <= room { notes.push(piece); } else { self.owed.push_back(piece); } }
     }
     fn tells(&mut self, ids: Vec<Id>) { self.known.extend(&ids); self.told.extend(ids); }
     fn untells(&mut self, count: usize) { for id in self.told.drain(count.min(self.told.len())..) { self.known.remove(&id); } }
@@ -97,12 +100,12 @@ impl Pager {
         let mut page = Page { number, sure: self.sure, top, high: room, ..Page::default() };
         let mut over = false;
         // Notes that go on take half of the page at most while there is text, but for a row that needs more.
-        let first = self.pull(set, fonts);
+        let first = self.pull(set, (top, 0), fonts);
         let mut notes: Vec<Piece> = Vec::new();
         let mut most = if first.is_some() { room / 2 } else { room };
         while let Some(mut next) = self.owed.pop_front() {
             let left = most - foot(&notes) - if notes.is_empty() { APART } else { 0 };
-            if next.high > left {
+            if next.needs() > left {
                 let rest = if next.high > room / 3 { next.part(left) } else { None };
                 if rest.is_none() && !notes.is_empty() { self.owed.push_front(next); break; }
                 if rest.is_none() && most < room { most = room; self.owed.push_front(next); continue; }
@@ -118,7 +121,7 @@ impl Pager {
         let mut bare = false;
         // How far down pictures at the text's edges go that lines still to come stand beside.
         let mut hangs = 0;
-        while let Some(mut piece) = self.pull(set, fonts) {
+        while let Some(mut piece) = self.pull(set, (top, used), fonts) {
             let begun = pieces.len() > page.again;
             match piece.what { What::Page => { if begun { break; } continue; } What::Space | What::Edge(false) if !begun => continue, _ => {} }
             // A frame that goes on from the page before begins again.
@@ -154,7 +157,7 @@ impl Pager {
             }
             full = true;
             // Of a long note the page has what it has room for.
-            let begins = more.first().map_or(0, |first| first.high) + more.get(1).map_or(0, |second| second.high);
+            let begins = more.first().map_or(0, |first| first.needs()) + more.get(1).map_or(0, |second| second.high);
             if !more.is_empty() && self.owed.is_empty() && (needs <= piece.high || !begun) && (high(&more) > room / 3 || !begun) && (piece.high + apart + begins <= left || !begun && piece.high <= left) {
                 hangs = hangs.max(used + piece.needs());
                 used += piece.high;

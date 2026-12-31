@@ -61,6 +61,7 @@ impl Easel<'_, '_> {
         let (wide, high) = (self.scale.px(sheet.width), self.scale.px(sheet.height));
         self.to.fill(self.left - 1, self.top - 1, wide + 2, high + 2, self.paper.edge);
         self.to.fill(self.left, self.top, wide, high, self.paper.sheet);
+        self.floats(page, false);
         for under in [true, false] {
             if !under { for &([x, y, wide, high], colour) in grounds { self.fill(x, y, wide, high, colour); } }
             for part in [&page.pieces, &page.notes] { self.rounds(sheet.left, page.top, part.iter().map(|(y, piece)| (*y, piece)), under); }
@@ -69,6 +70,7 @@ impl Easel<'_, '_> {
             for (y, piece) in &page.ends { self.piece(sheet.left, *y, piece, under); }
         }
         for word in wrong { self.wave(word); }
+        self.floats(page, true);
         if let Some(y) = page.line { self.thin(sheet.left, page.top + y, sheet.wide() / 3, POINT / 2, self.paper.colour(BAR, None)); }
         if let Some(down) = sheet.number().filter(|_| numbered && page.counted(self.set)) {
             let way = Way { size: NUMBER, ..Style::body(self.set.document).way() };
@@ -76,6 +78,12 @@ impl Easel<'_, '_> {
             let wide = self.fonts.set(&chars, &|_| way).1;
             self.words(&chars, way, (sheet.width - wide) / 2, down, INK);
         }
+    }
+
+    // The pictures of a page that stand over its words, or behind them.
+    fn floats(&mut self, page: &Page, over: bool) {
+        let left = self.set.sheet.left;
+        for (y, piece) in page.all() { piece.floats(left, y, &mut |picture, x, y| if if over { picture.over() } else { picture.behind() } { self.picture(picture.thing, x, y, picture.wide, picture.high); }); }
     }
 
     // Under a word that is not known: three dots high at 100, and no thinner than a dot.
@@ -105,7 +113,7 @@ impl Easel<'_, '_> {
             What::Space | What::Edge(_) | What::Page => {}
             What::Rule { x, wide, .. } => if !under { self.thin(left + x, y + piece.high / 2, *wide, POINT * 3 / 4, self.paper.colour(BAR, None)); },
             What::Line { text, nth, x } => {
-                if *nth == 0 && !under { for picture in text.pictures.iter().filter(|picture| picture.aside()) { self.picture(picture.thing, left + x + picture.x, y + picture.y, picture.wide, picture.high); } }
+                if *nth == 0 && !under { for picture in text.pictures.iter().filter(|picture| picture.takes()) { self.picture(picture.thing, left + x + picture.x, y + picture.y, picture.wide, picture.high); } }
                 let around = self.ground;
                 self.ground = piece.round.as_ref().and_then(|round| round.ground).or(around);
                 self.line(text, &text.lines[*nth], left + x, y + text.lines[*nth].up, under);

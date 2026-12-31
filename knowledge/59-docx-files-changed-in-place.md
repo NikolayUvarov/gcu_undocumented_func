@@ -250,6 +250,17 @@ From the 1986 files, of which 1949 could be asked (2026-12-27, [258-APP-0356](..
   - **How high:** 24 begin below the top of their paragraph, 11 at it, 7 above, 6 at a height of the page.
   - **`wrapText` names the side of the words,** not of the picture: `left` has the words at the left (20.4.3.7).
   - Beside LibreOffice 24.2.7, looked at in PDF: the pictures at an edge stand at the same edge there, in all files that were looked at. One in the middle has words at both sides there.
+- **From what the places are measured** (2026-12-30, [000-APP-0381](../issues-done/000-APP-0381-pictures-at-places-of-their-own.done)), of 105 such pictures in the texts of 1973 files:
+  - across: from the column 79, the sheet 15, the margins 8, a letter 3; 83 of them by a length, 22 by a word;
+  - down: from the paragraph 75, the sheet 20, the margins 7, the line 3; 94 by a length, 11 by a word;
+  - around them: `wrapSquare` 41, `wrapTopAndBottom` 17, `wrapTight` 11, `wrapThrough` 9; behind the words 17, over them 10.
+- **How LibreOffice 24.2.7.2 places them,** from the PDF files of 57 files with such pictures:
+  - In 30 files all of them stand where `write` has them, within 4 pt across and 12 pt down.
+  - In a cell it moves a picture until it is inside the cell and the sheet: 38 pt up in 0370, 106 pt to the left in 0388. 20.4.2.3 says of `layoutInCell="1"` that the cell grows for it. `write` leaves it where the numbers say.
+  - Pictures that overlap by their numbers and take room lie over one another there (0846). `write` puts the later one below the earlier.
+  - Words stand beside a picture there in less than 72 pt of room (1263, 1334).
+- **Other sides than their dots have:** 35 of 229 pictures with more than 8 dots a side, in 19 files. 9 files have pictures that are cut (`a:srcRect`), 10 have turned ones.
+- **PNG pictures with interlaced rows:** 15 in 13 files. `write` does not decode them yet.
 
 ## Pandoc
 

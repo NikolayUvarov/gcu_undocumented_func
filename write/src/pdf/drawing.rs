@@ -50,7 +50,7 @@ enum Font { Own(u8, bool), Cells { nth: usize, wide: i32, joins: bool } }
 struct Run { font: Font, dress: Dress, size: u16, up: i32, x: i32, /** How far it reached, in thousandths. */ pen: i64, end: i32, shown: String, open: bool }
 
 /// A page as it is being drawn; `y` goes down from its top.
-struct Canvas { number: u32, high: i32, /** Boxes under the words: x, y, how wide, how high, the colour. */ boxes: Vec<(i32, i32, i32, i32, u32)>, lines: String, /** Lines of tables that say how they are. */ rules: String, /** What fills the ways of tabs. */ leads: String, /** What is behind the cell that is drawn. */ ground: Option<u32>, over: String, /** What is open in it: an element, or none for what is of no part of the text. */ mark: Option<Option<u32>>, texts: bool, ink: Option<u32>, font: Option<(Font, u16)>, elements: Vec<u32>, notes: Vec<u32>, shown: BTreeSet<u32> }
+struct Canvas { number: u32, high: i32, /** Boxes under the words: x, y, how wide, how high, the colour. */ boxes: Vec<(i32, i32, i32, i32, u32)>, lines: String, /** Lines of tables that say how they are. */ rules: String, /** What fills the ways of tabs. */ leads: String, /** What is behind the cell that is drawn. */ ground: Option<u32>, over: String, /** Pictures over the words, and behind them. */ front: String, behind: String, /** What is open in it: an element, or none for what is of no part of the text. */ mark: Option<Option<u32>>, texts: bool, ink: Option<u32>, font: Option<(Font, u16)>, elements: Vec<u32>, notes: Vec<u32>, shown: BTreeSet<u32> }
 
 impl Canvas {
     /// A line of a table.
@@ -96,6 +96,10 @@ impl Canvas {
         self.texts = texts;
         own
     }
+    // What follows is drawn over all that stands on the page, or behind it; the same once more: among it again.
+    fn turned(&mut self, depth: i32) {
+        if depth != 0 { self.ends(); core::mem::swap(&mut self.over, if depth > 0 { &mut self.front } else { &mut self.behind }); }
+    }
     fn ends(&mut self) { if self.texts { self.over.push_str("ET\n"); } if self.mark.is_some() { self.over.push_str("EMC\n"); } (self.mark, self.texts) = (None, false); }
 }
 
@@ -116,7 +120,7 @@ impl<'a, 'f> Drawing<'a, 'f> {
 
     pub fn page(&mut self, page: &Page) -> Result<(), String> {
         let sheet = self.set.sheet;
-        let mut to = Canvas { number: self.file.number(), high: sheet.height, boxes: Vec::new(), lines: String::new(), rules: String::new(), leads: String::new(), ground: None, over: String::new(), mark: None, texts: false, ink: None, font: None, elements: Vec::new(), notes: Vec::new(), shown: BTreeSet::new() };
+        let mut to = Canvas { number: self.file.number(), high: sheet.height, boxes: Vec::new(), lines: String::new(), rules: String::new(), leads: String::new(), ground: None, over: String::new(), front: String::new(), behind: String::new(), mark: None, texts: false, ink: None, font: None, elements: Vec::new(), notes: Vec::new(), shown: BTreeSet::new() };
         for (top, part) in [(page.top, &page.pieces), (page.top, &page.notes), (0, &page.ends)] { rounds(&mut to, sheet.left, top, part.iter().map(|(y, piece)| (*y, piece))); }
         for (nth, (y, piece)) in page.pieces.iter().enumerate() { self.piece(&mut to, sheet.left, page.top + y, piece, nth < page.again)?; }
         if let Some(y) = page.line { to.fill(sheet.left, page.top + y, sheet.wide() / 3, POINT / 2, BAR); }
@@ -146,7 +150,7 @@ impl<'a, 'f> Drawing<'a, 'f> {
         }
         if self.pages.len() % 100 == 0 { let holder = self.file.number(); self.holders.push(holder); }
         let contents = self.file.number();
-        self.file.stream(contents, "", &[under.as_bytes(), to.over.as_bytes()])?;
+        self.file.stream(contents, "", &[to.behind.as_bytes(), under.as_bytes(), to.over.as_bytes(), to.front.as_bytes()])?;
         let mut more = String::new();
         if !to.shown.is_empty() { more.push_str("/XObject<<"); for number in &to.shown { more.push_str(&format!("/P{number} {number} 0 R")); } more.push_str(">>"); }
         let mut entries = String::new();
@@ -171,7 +175,14 @@ impl<'a, 'f> Drawing<'a, 'f> {
             What::Rule { x, wide, .. } => to.fill(left + x, y + piece.high / 2, *wide, POINT * 3 / 4, BAR),
             What::Line { text, nth, x } => {
                 if *nth == 0 && !again && self.wanted.contains(&text.paragraph) { self.spots.entry(text.paragraph).or_insert(Spot { page: to.number, y: (y - POINT * 6).max(0) }); }
-                if *nth == 0 { for picture in text.pictures.iter().filter(|picture| picture.aside()) { self.picture(to, text.paragraph, picture.thing, (left + x + picture.x, y + picture.y + picture.high, picture.wide, picture.high), again)?; } }
+                if *nth == 0 { for picture in text.pictures.iter().filter(|picture| picture.aside()) {
+                    // One over the words, or behind them, is drawn apart from them.
+                    let depth = if picture.over() { 1 } else if picture.behind() { -1 } else { 0 };
+                    to.turned(depth);
+                    let done = self.picture(to, text.paragraph, picture.thing, (left + x + picture.x, picture.top(y) + picture.high, picture.wide, picture.high), again);
+                    to.turned(depth);
+                    done?;
+                } }
                 let around = to.ground;
                 to.ground = piece.round.as_ref().and_then(|round| round.ground).or(around);
                 self.line(to, text, &text.lines[*nth], left + x, y + text.lines[*nth].up, again)?;

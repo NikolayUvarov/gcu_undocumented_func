@@ -15,6 +15,7 @@ use crate::headings;
 use crate::rows::{self, INKS, NOWHERE};
 use crate::series::{self, Of};
 use crate::settled;
+use crate::site::{Across, Down, Site, FAR, WIDEST, WRAPS};
 use crate::tables::Cells;
 use crate::view::View;
 use crate::kept::Keeping;
@@ -122,8 +123,9 @@ const LETTERS: usize = 2;
 const MARKS: [(&str, u8); 7] = [("Bold", STRONG), ("Italic", EMPHASIS), ("Underlined", UNDERLINE), ("Struck", STRUCK), ("Code", CODE), ("Raised", RAISED), ("Lowered", LOWERED)];
 pub(crate) const COLOURS: [(&str, [u8; 3]); 9] = [("Black", [0, 0, 0]), ("Grey", [0x80, 0x80, 0x80]), ("Red", [0xC0, 0, 0]), ("Orange", [0xD0, 0x60, 0]), ("Green", [0, 0x80, 0]), ("Blue", [0, 0x40, 0xC0]), ("Violet", [0x80, 0, 0xA0]), ("Yellow", [0xFF, 0xF0, 0x60]), ("White", [0xFF, 0xFF, 0xFF])];
 const ALIGNS: [Align; 5] = [Align::Own, Align::Left, Align::Centre, Align::Right, Align::Both];
-/// Where a picture stands.
-const EDGES: [(&str, Align); 3] = [("Among the words", Align::Own), ("At the left, words beside it", Align::Left), ("At the right, words beside it", Align::Right)];
+/// Where a picture stands, and what the words do there: `WRAPS`.
+const PLACES: [&str; 5] = ["Among the words", "At the left", "At the right", "In the middle", "So far from the left:"];
+const BESIDE: [&str; 6] = ["Stand at both its sides", "Stand at its left", "Stand at its right", "Stand above and below it", "Are behind it", "Are over it"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Asked { SaveAs, WebPage, Paper, /** The size of the sheet and its margins (258-APP-0354). */ Sheet, /** Which pages have heads and feet of their own, and where these stand (258-APP-0362). */ Ends, /** Which headings a list of contents has (258-APP-0366). */ Contents, /** A caption with a number (258-APP-0372). */ Caption, /** What a reference to this paragraph says (000-APP-0377). */ Reference(usize), Link, Image, Table, Looks, /** How all of a kind look (258-APP-0355). */ Style(usize), /** The numbers of headings (000-APP-0376). */ Numbers, /** The room, lines and indents of single paragraphs (258-APP-0358). */ Stand, /** Where tabs lead to (258-APP-0361). */ Stops, /** The widths of a table's columns (258-APP-0359). */ Spread, /** The lines and grounds of its cells (000-APP-0378). */ Walls, /** Those of paragraphs (000-APP-0380). */ Around, Info, Find, Replace, /** What a comment says (258-APP-0346). */ Words(Saying), /** Who makes the changes that are recorded (258-APP-0348). */ Name }
@@ -308,7 +310,7 @@ impl Screen {
         if let Some(size) = look.size { all.push(format!("{} pt", points(size))); }
         if let Some((id, ..)) = self.editor.link() { if let Some(Thing::Link { to, .. }) = self.editor.document.get(id) { all.push(if log { String::from("link") } else { format!("link to {}", single(to)) }); } }
         if let Some(id) = self.editor.reference() { if let Some(Thing::Refer { by, .. }) = self.editor.document.get(id) { all.push(format!("reference {}", refers::WAYS[*by as usize].3)); } }
-        if let Some((_, id)) = self.editor.image() { if let Some(Thing::Image { from, width, align, .. }) = self.editor.document.get(id) { all.push(format!("picture {}{}{}", single(from), if *width > 0 { format!(" of {width}%") } else { String::new() }, match align { Align::Left => " at the left", Align::Right => " at the right", _ => "" })); } }
+        if let Some((_, id)) = self.editor.image() { if let Some(Thing::Image { from, width, site, .. }) = self.editor.document.get(id) { all.push(format!("picture {}{}{}", single(from), if *width > 0 { format!(" of {width}%") } else { String::new() }, site.map_or(String::new(), |site| site.told()))); } }
         if let Some(kept) = self.kept_here() { all.push(if log || kept.words.is_empty() { kept.what.clone() } else { format!("{}: {}", kept.what, single(&kept.words)) }); }
         if !log { all.extend(self.change_in_words()); all.extend(self.talk_here()); }
         all.join(", ")
@@ -657,9 +659,13 @@ impl Screen {
                 Form::new("Link").note(String::from("Without an address the link goes and its words stay")).text("Where it leads:", &to).text("A title, shown when it is pointed at:", &title)
             }
             Asked::Image => {
-                let (from, words, title, width, align) = editor.image().and_then(|(_, id)| match editor.document.get(id) { Some(Thing::Image { from, words, title, width, align }) => Some((from.clone(), words.clone(), title.clone(), *width, *align)), _ => None }).unwrap_or_default();
+                let (from, words, title, width, site) = editor.image().and_then(|(_, id)| match editor.document.get(id) { Some(Thing::Image { from, words, title, width, site }) => Some((from.clone(), words.clone(), title.clone(), *width, *site)), _ => None }).unwrap_or_default();
                 Form::new("Picture").text("The file or address:", &from).text("What it shows, in words:", &words).text("A title:", &title).text("Its width in % of the text's; empty: its own", &if width > 0 { format!("{width}") } else { String::new() })
-                    .pick("Where it stands", EDGES.iter().map(|(name, _)| String::from(*name)).collect(), EDGES.iter().position(|(_, edge)| *edge == align).unwrap_or(0))
+                    .pick("Where it stands", PLACES.map(String::from).into(), site.map_or(0, |site| match site.across { Across::Left => 1, Across::Right => 2, Across::Middle => 3, Across::At(_) => 4 }))
+                    .text("How far from the left, in mm:", &match site { Some(Site { across: Across::At(n), .. }) => crate::styles::millimetres(n), _ => String::new() })
+                    .text("How far down, in mm:", &match site.map(|site| site.down) { None | Some(Down::Lower(0)) => String::new(), Some(Down::Lower(n) | Down::Sheet(n)) => crate::styles::millimetres(n) })
+                    .pick("From", ["Its paragraph's top", "The sheet's upper edge"].map(String::from).into(), usize::from(matches!(site, Some(Site { down: Down::Sheet(_), .. }))))
+                    .pick("The words", BESIDE.map(String::from).into(), site.map_or(0, |site| site.wrap as usize))
             }
             Asked::Table => Form::new("New table").text("Columns:", "3").text("Rows:", "3").tick("The first row is a head", true),
             Asked::Looks => {
@@ -696,8 +702,16 @@ impl Screen {
             Asked::Image => {
                 let from = form.typed(0).trim();
                 if from.is_empty() { wrong!("a picture needs a file or an address"); }
-                let width = match form.typed(3).trim().trim_end_matches('%') { "" => 0, typed => match typed.parse::<u8>() { Ok(width @ 1..=100) => width, _ => wrong!("the width is 1 to 100, or nothing") } };
-                let image = Thing::Image { from: String::from(from), words: String::from(form.typed(1).trim()), title: String::from(form.typed(2).trim()), width, align: EDGES[form.picked(4).min(EDGES.len() - 1)].1 };
+                // Lengths can be negative: farther to the left than the text, or higher than the paragraph.
+                let far = |field: usize| match form.typed(field).trim() { "" => Some(0), typed => crate::attributes::tenths(&typed.trim_end_matches("mm").trim_end().replace(',', ".")).and_then(|n| i16::try_from(n).ok()).filter(|n| (-FAR..=FAR).contains(n)) };
+                let across = match form.picked(4) { 0 => None, 1 => Some(Across::Left), 2 => Some(Across::Right), 3 => Some(Across::Middle), _ => match far(5) { Some(n) => Some(Across::At(n)), None => wrong!("how far from the left is a number of millimetres") } };
+                let site = match across { None => None, Some(across) => {
+                    let Some(low) = far(6) else { wrong!("how far down is a number of millimetres") };
+                    Site { across, down: if form.picked(7) == 1 { Down::Sheet(low) } else { Down::Lower(low) }, wrap: WRAPS[form.picked(8).min(WRAPS.len() - 1)].1 }.sound()
+                } };
+                let most = if site.is_some() { WIDEST } else { 100 };
+                let width = match form.typed(3).trim().trim_end_matches('%') { "" => 0, typed => match typed.parse::<u8>() { Ok(width) if (1..=most).contains(&width) => width, _ => wrong!(if site.is_some() { "the width is 1 to 250, or nothing" } else { "the width is 1 to 100, or nothing" }) } };
+                let image = Thing::Image { from: String::from(from), words: String::from(form.typed(1).trim()), title: String::from(form.typed(2).trim()), width, site };
                 self.editor.set_image(image)
             }
             Asked::Table => match (form.typed(0).trim().parse(), form.typed(1).trim().parse()) {

@@ -103,6 +103,8 @@ mod packed;
 mod random;
 #[path = "../write/src/settled.rs"]
 mod settled;
+#[path = "../write/src/site.rs"]
+mod site;
 #[path = "../write/src/tables.rs"]
 mod tables;
 #[path = "../write/src/web/mod.rs"]

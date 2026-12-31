@@ -168,6 +168,8 @@ mod screen;
 mod settings;
 #[path = "../write/src/settled.rs"]
 mod settled;
+#[path = "../write/src/site.rs"]
+mod site;
 #[path = "../write/src/spelling.rs"]
 mod spelling;
 #[path = "../write/src/checking.rs"]
@@ -638,7 +640,7 @@ fn files_are_opened_saved_and_asked_about() {
     assert!(s.status().contains("FILE=ram:docs/letter.md SAID=A copy in letter.html"), "{}", s.status());
     // Pages of it: what they have not is told first, and the file is made while it is written.
     s.load = |path, most| if path == "ram:docs/a cat.png" { Some(CAT[..CAT.len().min(most)].to_vec()) } else { None };
-    s.editor.set_image(Thing::Image { from: "a%20cat.png".into(), words: "a cat".into(), title: String::new(), width: 0, align: Align::Own }).unwrap();
+    s.editor.set_image(Thing::Image { from: "a%20cat.png".into(), words: "a cat".into(), title: String::new(), width: 0, site: None }).unwrap();
     menu(&mut s, "File", "A copy as PDF");
     has(&mut s, "ram:docs/letter.pdf");
     assert_eq!(press(&mut s, KEY_ENTER), Outcome::Save { path: "ram:docs/letter.pdf".into(), sure: false });
@@ -656,7 +658,7 @@ fn files_are_opened_saved_and_asked_about() {
     s.saved(result);
     assert!(s.status().contains(&format!("FILE=ram:docs/letter.md SAID=A copy in other.pdf: 1 page, {} bytes", out.len())), "{}", s.status());
     // Save as takes the names of both, and pages that lack something ask.
-    s.editor.set_image(Thing::Image { from: "no.png".into(), words: "none".into(), title: String::new(), width: 0, align: Align::Own }).unwrap();
+    s.editor.set_image(Thing::Image { from: "no.png".into(), words: "none".into(), title: String::new(), width: 0, site: None }).unwrap();
     assert_eq!(named(&mut s, "p.pdf"), Outcome::Redraw);
     for words in ["Not all of it goes into the file", "p.pdf has no place for:", "pictures that were not found, whose words stay"] { has(&mut s, words); }
     assert_eq!(press(&mut s, KEY_ENTER), Outcome::Save { path: "ram:docs/p.pdf".into(), sure: false });
@@ -955,6 +957,107 @@ fn a_picture_is_put_at_an_edge() {
     }
     s.key(letter('u', MOD_CTRL));
     assert!(text(&s).contains("{width=50%} more"));
+}
+
+/// A picture is put anywhere by numbers (000-APP-0381): what is wrong is told, and what one asks for is in the text.
+#[test]
+fn a_picture_is_put_anywhere() {
+    let mut s = open("---\nwrite: 2\n---\n\nwords ![cat](cat.png){width=50%} more\n");
+    for _ in 0..6 { press(&mut s, KEY_RIGHT); }
+    // Where it stands, how far from the left and how far down, from what, and how the words stand to it: each as steps from what there is.
+    for (place, left, down, from, words, stands) in [
+        (4, Some("30"), Some("12.5"), 0, 0, "{from-left=30mm lower=12.5mm width=50%}"), (0, Some("-10"), None, 1, 4, "{from-left=-10mm from-top=12.5mm wrap=over width=50%}"),
+        (-1, None, Some("0"), -1, 1, "{align=center wrap=behind width=50%}"), (-1, None, Some("0"), 0, -2, "{align=right wrap=apart width=50%}"), (-2, None, None, 0, 0, "{width=50%}"),
+    ] {
+        menu(&mut s, "Insert", "Picture");
+        let turn = |s: &mut Screen, by: i32| for _ in 0..by.abs() { press(s, if by > 0 { KEY_RIGHT } else { KEY_LEFT }); };
+        let put = |s: &mut Screen, words: Option<&str>| if let Some(words) = words { press(s, KEY_END); for _ in 0..8 { press(s, KEY_BACKSPACE); } typed(s, words); };
+        for _ in 0..4 { press(&mut s, KEY_TAB); }
+        turn(&mut s, place);
+        press(&mut s, KEY_TAB);
+        put(&mut s, left);
+        press(&mut s, KEY_TAB);
+        put(&mut s, down);
+        press(&mut s, KEY_TAB);
+        turn(&mut s, from);
+        press(&mut s, KEY_TAB);
+        turn(&mut s, words);
+        press(&mut s, KEY_ENTER);
+        assert!(text(&s).contains(&format!("words ![cat](cat.png){stands} more")), "{stands}: {} {}", text(&s), s.status());
+        // It is read as it was written.
+        assert!(open(&text(&s)).editor.document.same(&s.editor.document));
+    }
+    // A number that is none.
+    for (field, wrong) in [(5, "a"), (6, "12000")] {
+        menu(&mut s, "Insert", "Picture");
+        for _ in 0..4 { press(&mut s, KEY_TAB); }
+        for _ in 0..4 { press(&mut s, KEY_RIGHT); }
+        for _ in 4..field { press(&mut s, KEY_TAB); }
+        typed(&mut s, wrong);
+        press(&mut s, KEY_ENTER);
+        assert!(s.status().contains("DIALOG=FORM"), "{field}: {}", s.status());
+        press(&mut s, KEY_ESC);
+    }
+}
+
+/// One that stands anywhere goes with the mouse, to an edge if it is near; a press alone selects it, and one more asks for its numbers.
+#[test]
+fn a_picture_goes_with_the_mouse() {
+    fn cat(path: &str, most: usize) -> Option<Vec<u8>> { (path == "ram:cat.png" && most > CAT.len()).then(|| CAT.to_vec()) }
+    let mut s = Screen::new(Document::default());
+    (s.load, s.canvas, s.window, s.root) = (cat, true, true, "ram:".into());
+    opens(&mut s, format!("---\nwrite: 2\n---\n\n![](cat.png){{from-left=40mm lower=10mm width=20%}}{}\n", "words of it ".repeat(60)).as_bytes(), "ram:a.md");
+    sheets(&mut s, 100, 50);
+    assert!(s.status().contains("ZOOM=100 "), "{}", s.status());
+    let (_, top, wide, _) = s.area_dots();
+    let top = top + s.ruler();
+    let at = |s: &mut Screen| { let desk = s.desk.as_mut().unwrap(); (0..600).step_by(4).flat_map(|y| (0..wide as i32).step_by(4).map(move |x| (x, y))).find(|&(x, y)| desk.picture_at(&s.editor, x, y).is_some()).unwrap() };
+    let mouse = |s: &mut Screen, (x, y): (i32, i32), buttons: u8, modifiers| { s.modifiers = modifiers; s.pointer_dot((x as usize, y as usize + top), buttons, 0, 0); };
+    let says = |s: &Screen| text(s).split("(cat.png)").nth(1).unwrap().split('}').next().unwrap().to_string();
+    let was = at(&mut s);
+    let (x, y) = (was.0 + 40, was.1 + 20);
+    mouse(&mut s, (x, y), POINTER_LEFT, 0);
+    mouse(&mut s, (x, y), 0, 0);
+    let steps = s.editor.steps().0;
+    assert!(!s.status().contains("DIALOG=FORM") && s.desk.as_mut().unwrap().chosen(&s.editor).is_some(), "{}", s.status());
+    // 10 mm are 37.8 dots.
+    mouse(&mut s, (x, y), POINTER_LEFT, 0);
+    mouse(&mut s, (x + 38, y + 38), POINTER_LEFT, 0);
+    assert!(s.editor.steps().0 == steps && s.status().contains("SAID=50.") && sheets(&mut s, 100, 50).2, "{}", s.status());
+    mouse(&mut s, (x + 38, y + 38), 0, 0);
+    assert!(s.editor.steps().0 == steps + 1 && says(&s).starts_with("{from-left=50.") && says(&s).contains(" lower=20."), "{}", says(&s));
+    sheets(&mut s, 100, 50);
+    let now = at(&mut s);
+    assert!((now.0 - was.0 - 38).abs() <= 4 && (now.1 - was.1 - 38).abs() <= 4, "{was:?} {now:?}");
+    // Near the edge of the text it is there, but not with Shift.
+    let far = |fine, s: &mut Screen| {
+        let (x, y) = { let at = at(s); (at.0 + 40, at.1 + 20) };
+        mouse(s, (x, y), POINTER_LEFT, 0);
+        mouse(s, (x - 38 * 5 + 2, y), POINTER_LEFT, fine);
+        mouse(s, (x - 38 * 5 + 2, y), 0, fine);
+        sheets(s, 100, 50);
+        says(s)
+    };
+    let edge = far(0, &mut s);
+    assert!(edge.starts_with("{align=left lower=20."), "{edge}");
+    s.key(letter('u', MOD_CTRL));
+    sheets(&mut s, 100, 50);
+    let near = far(MOD_SHIFT, &mut s);
+    assert!(near.starts_with("{from-left=0.") || near.starts_with("{from-left=-0."), "{near}");
+    // It goes no farther than its sheet, a key gives up one that is held, and a press alone asks.
+    let (x, y) = { let at = at(&mut s); (at.0 + 40, at.1 + 20) };
+    let (steps, stands) = (s.editor.steps().0, says(&s));
+    mouse(&mut s, (x, y), POINTER_LEFT, 0);
+    mouse(&mut s, (x + 100, y + 100), POINTER_LEFT, 0);
+    press(&mut s, KEY_ESC);
+    mouse(&mut s, (x + 100, y + 100), 0, 0);
+    assert_eq!((s.editor.steps().0, says(&s)), (steps, stands));
+    sheets(&mut s, 100, 50);
+    for asks in [false, true] {
+        mouse(&mut s, (x, y), POINTER_LEFT, 0);
+        mouse(&mut s, (x, y), 0, 0);
+        assert_eq!(s.status().contains("DIALOG=FORM"), asks, "{}", s.status());
+    }
 }
 
 // --- What was not saved comes back (258-APP-0340) ---
