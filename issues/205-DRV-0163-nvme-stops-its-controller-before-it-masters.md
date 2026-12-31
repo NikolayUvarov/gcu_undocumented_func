@@ -42,4 +42,4 @@ init's part (the registers lent alone, the word given) is KRN's, in 205-KRN-0449
 
 ## Related
 
-[205-KRN-0375](205-KRN-0375-the-a733s-pcie-configuration-reads.md), [205-DRV-0137](205-DRV-0137-nvme-read-only-by-inits-word.md).
+[205-KRN-0375](205-KRN-0375-the-a733s-pcie-configuration-reads.md), [205-DRV-0137](../issues-done/205-DRV-0137-nvme-read-only-by-inits-word.done).

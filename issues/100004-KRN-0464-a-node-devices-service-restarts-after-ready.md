@@ -30,11 +30,11 @@ What is not proposed: keeping the platform privilege for these boards, which wou
 
 ## Acceptance criteria
 
-- [ ] The kernel refuses `NODE_UPDATE` on another node with this capability, and on this node without it (a test in QEMU's `virt`, both ways).
+- [x] The kernel refuses `NODE_UPDATE` on another node with this capability, and on this node without it (a test in QEMU's `virt`, both ways).
 - [ ] On the Zero 3: `svc restart sun8i_emac` and a kill of it after READY, then the network again, without a restart of the machine; `sunxi_display` likewise.
 - [ ] On the H5: `audio_gw` likewise.
 - [ ] A board without such a service: `init` holds none of these capabilities after READY.
-- [ ] `docs/api` and `docs/profile/bootstrap.md` follow.
+- [x] `docs/api` and `docs/profile/bootstrap.md` follow.
 
 ## Progress — 2026-12-30
 
@@ -43,6 +43,8 @@ What is not proposed: keeping the platform privilege for these boards, which wou
 - **Host test:** `tests/node_restart_host.rs`: the nodes kept for `sun8i_emac` and `sunxi_display` are exactly those their lists of writes name, and no other service keeps one. The codec's lists name no node, so the test only holds what `codec_open` does by reading.
 - **QEMU:** `node_keep_check` in the `devicetree` suite, with an `init` built to keep one empty VirtIO node of `virt`. Not run yet.
 - **A correction:** the table first gave `sun8i_emac` to the H5 as well. The H5 board has no wired port; `init` opens that driver's clocks on the H616 alone.
+
+**Landed in round 263** (`main` bbab095c0296, 2026-12-31). `node_keep_check` passed there on aarch64: the kernel refuses another node with this capability, and this one without it. The boards' runs are left.
 
 ## Related
 

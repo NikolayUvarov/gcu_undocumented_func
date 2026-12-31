@@ -1,6 +1,5 @@
-# 000-KRN-0277 — A console reader that waits for the CPU still holds its writer back
-
-**Type:** kernel (console) · **Owner:** `KRN` (the kernel session), for DRV's report · **Priority:** P2 · **Status:** in progress (reopened 2026-12-30; done 2026-11-25 before) · **Blocked by:** — · **Main task:** — · **Constitution:** MC-5.1, MC-12.2
+# 000-KRN-0277 — A console reader that waits for the CPU still holds its writer back — done
+**Type:** kernel (console) · **Owner:** `KRN` (the kernel session), for DRV's report · **Priority:** P2 · **Status:** done (2026-12-31) · **Blocked by:** — · **Main task:** — · **Constitution:** MC-5.1, MC-12.2
 
 ## Problem
 
@@ -33,7 +32,7 @@ Such a reader is slow, not gone. 000-KRN-0030's bound still holds for one that w
 - [x] The `vfs` suite passes (the same run). The failure DRV saw once in six was not reproduced: this says the change breaks nothing, not that it mends the failure.
 - [x] `docs/api` describes the `LOG` row as it now is.
 
-## Resolution
+## The first time, 2026-11-23
 
 Landed in round 175 (main df11c5236d, LANDING/2026-11-23T0838Z-KRN-landed-df11c523.md), with the kernel budget raised to 8100 in a commit of its own (MC-1.2).
 - `CONSOLE_READ` records its reader and that reader's CPU time (`kernel/src/scheduler.rs`). `LOG` holds the writer back while that reader is ready and has had under a second of CPU since its read. `docs/api`'s `LOG` row says so.
@@ -61,7 +60,13 @@ What was tried first and was not enough:
 
 **Left:**
 - [x] `held_cpu_check` fails on `main`'s kernel and passes with the change (x86-64, 4 CPUs).
-- [ ] The `services`, `shell` and `vfs` suites pass on x86-64 with 4 CPUs, `services` on 1 CPU, and the aarch64 groups with the console.
+- [x] The `services`, `shell` and `vfs` suites pass on x86-64 with 4 CPUs, `services` on 1 CPU, and the aarch64 groups with the console: round 263's groups.
+
+## Resolution
+
+Landed in round 263 (`main` bbab095c0296, 2026-12-31) by the maintainer's decision, without one gate that passed as a whole. The gate `r263c` of 3b10813e1f90 passed 48 of its 59 groups and stopped at "x86: network benchmark", whose own check was at fault (000-NET-0140). With the check mended that group and the ten the gate had not reached passed on 213ad3033cf8, the same code. So each group passed, on acc1, acc2 or x32 (QEMU), the services, shell and files groups on both architectures and "x86: one CPU" among them.
+
+A reader that is gone still releases the writer after one second of undisturbed running; on an overloaded host that second takes longer.
 
 ## Related
 

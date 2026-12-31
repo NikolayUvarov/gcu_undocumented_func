@@ -33,7 +33,7 @@ libmind does the same with its system-call stub, RDRAND and RDTSC. Another archi
 
 ## Related
 
-[201](../issues/201-aarch64-boot.md), [ROADMAP](../ROADMAP.md) track H.
+[201](201-aarch64-boot.done), [ROADMAP](../ROADMAP.md) track H.
 
 ## Resolution
 

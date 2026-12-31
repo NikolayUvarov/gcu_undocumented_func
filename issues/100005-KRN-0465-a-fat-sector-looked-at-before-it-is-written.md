@@ -35,6 +35,8 @@ A change of a FAT entry is always a sector read, changed in two or four bytes an
 
 aarch64 has not run it yet. The POCO has not either.
 
+**Landed in round 263** (`main` bbab095c0296, 2026-12-31). It stays open for MOB's run on the POCO.
+
 ## Related
 
 100005-STO-0066, 100005-MOB-0092, [100005-KRN-0459](100005-KRN-0459-a-phone-turned-off-on-low-charge.md), 000-KRN-0457 (the mount's check).

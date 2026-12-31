@@ -36,4 +36,4 @@ Implemented and verified across host and QEMU (`x86_64` and `aarch64`):
 
 ## Related
 
-[950](../issues/950-our-own-micro-messenger.md), [313](313-persistent-actors.done), [950-COM-0001](950-COM-0001-mmp-protocol-crate.done), [950-COM-0002](950-COM-0002-msgd-server.done), [950-COM-0003](../issues/950-COM-0003-msg-console-client.md), [950-COM-0009](../issues/950-COM-0009-msg-fullscreen-tui.md).
+[950](../issues/950-our-own-micro-messenger.md), [313](313-persistent-actors.done), [950-COM-0001](950-COM-0001-mmp-protocol-crate.done), [950-COM-0002](950-COM-0002-msgd-server.done), [950-COM-0003](950-COM-0003-msg-console-client.done), [950-COM-0009](../issues/950-COM-0009-msg-fullscreen-tui.md).

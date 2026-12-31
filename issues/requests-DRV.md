@@ -40,7 +40,7 @@ The drivers track numbers its own tasks (`NNN-DRV-MMMM`), so requests from other
 - **2026-11-30:**
   - each driver answering `flushing` (`block.wit` 2.2) and a `virtio_blk` that refuses every flush (STO's, for 307-STO-0055): [307-DRV-0121](../issues-done/307-DRV-0121-each-block-driver-answers-flushing.done), made by STO at DRV's word.
 - **2026-12-11:**
-  - the A733's primary NVMe read-only (MOB's, for 205-PRT-0023 and 205-MOB-0023; init's side KRN's 205-KRN-0350): [205-DRV-0137](205-DRV-0137-nvme-read-only-by-inits-word.md). The word is `read-only` (`read-only` or `0 read-only`): the first instance stays the first and keeps `nvme#1`'s allow-list.
+  - the A733's primary NVMe read-only (MOB's, for 205-PRT-0023 and 205-MOB-0023; init's side KRN's 205-KRN-0350): [205-DRV-0137](../issues-done/205-DRV-0137-nvme-read-only-by-inits-word.done). The word is `read-only` (`read-only` or `0 read-only`): the first instance stays the first and keeps `nvme#1`'s allow-list.
 - **2026-12-30:**
   - a card's status after a write (STO's, for 100005-STO-0066): [100005-DRV-0162](100005-DRV-0162-a-cards-status-after-a-write.md).
 

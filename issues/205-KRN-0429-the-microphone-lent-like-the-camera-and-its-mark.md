@@ -47,6 +47,8 @@ The camera has both safeguards: its client is lent only to a program that asks f
 
 **Tested (the mark):** the marks' host test (which badge may call what, the place and every pixel of the mark, 5 cases). In QEMU, x86-64 under TCG with 4 CPUs, the `modes` suite's part with stand-ins (`gateway_stub_check`), on an image of 87ea347ca with this branch's `compositor`, `init` and `audio_gw`: `tests/gateway_stub`, in `audio_gw`'s place, lights the mark for 8 s and leaves it for 5 s; the screendump shows the mark while the viewer in front draws one page after another over the whole screen, and none while it is not lit; the stand-in's `capture`, `camera`, `remote` and `mode` are refused; the Effector stand-in's `microphone` is `denied`. Not run yet: aarch64 (its virtual machine has no sound device, so only the refusal can run there), a board, the real `audio_gw`.
 
+**Landed in round 263** (`main` bbab095c0296, 2026-12-31). Its groups passed on x86-64 and aarch64: a program without the request is refused the microphone, and the mark is lit while a capture is open. It stays open for APP's programs.
+
 ## Acceptance criteria
 
 1. A program without `more::MICROPHONE` that calls `record-start` is refused (with DRV's badge in place), on x86 and aarch64 in QEMU.

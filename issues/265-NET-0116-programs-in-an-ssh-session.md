@@ -1,6 +1,6 @@
 # 265-NET-0116 — Programs in an SSH session, full-screen ones included (265's stage 3; later)
 
-**Type:** `ssh/`, design with APP and KRN · **Owner:** `NET`, with `APP` and `KRN` · **Priority:** P3 · **Status:** open (2026-12-09; designed once 0111 to 0114 are done) · **Blocked by:** [265-NET-0111](265-NET-0111-interactive-sessions-in-the-ssh-service.md), [265-NET-0113](265-NET-0113-sshds-console-as-a-terminal.md), [265-NET-0114](265-NET-0114-several-sessions-and-channels-in-sshd.md) · **Main task:** [265](265-remote-terminals.md) · **Constitution:** MC-11.4, MC-11.6, MC-12.3
+**Type:** `ssh/`, design with APP and KRN · **Owner:** `NET`, with `APP` and `KRN` · **Priority:** P3 · **Status:** open (2026-12-09; designed once 0111 to 0114 are done) · **Blocked by:** [265-NET-0111](265-NET-0111-interactive-sessions-in-the-ssh-service.md), [265-NET-0113](../issues-done/265-NET-0113-sshds-console-as-a-terminal.done), [265-NET-0114](../issues-done/265-NET-0114-several-sessions-and-channels-in-sshd.done) · **Main task:** [265](265-remote-terminals.md) · **Constitution:** MC-11.4, MC-11.6, MC-12.3
 
 APP's request of 2026-12-09 (`requests-NET.md`, "Remote terminals", 6). An intention: nothing here is a plan of record until its design is written.
 

@@ -1,6 +1,5 @@
-# 265-NET-0113 — `sshd`'s console as a terminal: UTF-8, line editing and history, `window-change`
-
-**Type:** `ssh/` (`server.rs`) · **Owner:** `NET` · **Priority:** P2 · **Status:** in progress (made on 2026-12-30; every criterion met on x86-64; closes when the round's gate has run it) · **Blocked by:** — · **Main task:** [265](265-remote-terminals.md) · **Constitution:** MC-5.1, MC-7.1
+# 265-NET-0113 — `sshd`'s console as a terminal: UTF-8, line editing and history, `window-change` — done
+**Type:** `ssh/` (`server.rs`) · **Owner:** `NET` · **Priority:** P2 · **Status:** done (2026-12-31) · **Blocked by:** — · **Main task:** [265](../issues/265-remote-terminals.md) · **Constitution:** MC-5.1, MC-7.1
 
 APP's request of 2026-12-09 (`requests-NET.md`, "Remote terminals", 3).
 
@@ -21,10 +20,14 @@ APP's request of 2026-12-09 (`requests-NET.md`, "Remote terminals", 3).
 - [x] Host tests with OpenSSH's client: a Cyrillic line reaches `Owner::command` whole; history and editing keys give the expected lines; a line at its bound takes no more.
 - [x] QEMU (`tls` suite): a directory with a Cyrillic name made over SFTP, a file in it copied up and back; a Cyrillic line typed and edited in a console reaches the shell whole. (Changed on 2026-12-30. It asked for `ls` in the console, but the shell takes no `ls` from an SSH session: files are the `files` right's, 112-APP-0136. `logger` shows the same line in the log.)
 
+## Resolution
+
+Landed in round 263 (`main` bbab095c0296, 2026-12-31) by the maintainer's decision, without one gate that passed as a whole. The gate `r263c` of 3b10813e1f90 passed 48 of its 59 groups and stopped at "x86: network benchmark", whose own check was at fault (000-NET-0140). With the check mended that group and the ten the gate had not reached passed on 213ad3033cf8, the same code. So each group passed, on acc1, acc2 or x32 (QEMU), the `tls` suites with `sshd`'s check on both architectures among them. OpenSSH's client is the only one tried.
+
 ## Related
 
-- [112](112-our-own-ssh-server.md): `sshd`.
-- [112-APP-0136](../issues-done/112-APP-0136-the-shell-takes-an-ssh-sessions-lines.done): the shell's side of a session's lines.
+- [112](../issues/112-our-own-ssh-server.md): `sshd`.
+- [112-APP-0136](112-APP-0136-the-shell-takes-an-ssh-sessions-lines.done): the shell's side of a session's lines.
 
 ## Progress
 

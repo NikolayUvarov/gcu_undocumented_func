@@ -256,7 +256,7 @@ Every request has a thread. Its messages:
 
 ### 7.2 From a request to a task
 
-1. **The intake agent** reads `new` requests as data. It is the track `SUP`'s (the maintainer, 2026-11-26: «заводи трек SUP для приёма заявок»; main task [102000](../../issues/102000-incoming-requests-read-sorted-and-answered.md)), so that the session that sorts users' requests is not the one that writes the hub's code.
+1. **The intake agent** reads `new` requests as data. It is the track `SUP`'s (the maintainer, 2026-11-26: «заводи трек SUP для приёма заявок»; main task [102000](../../issues-done/102000-incoming-requests-read-sorted-and-answered.done)), so that the session that sorts users' requests is not the one that writes the hub's code.
 2. **It decides,** each answer posted in the thread:
    - it asks (`question`); or
    - it rejects, or marks a duplicate, with the reason; or

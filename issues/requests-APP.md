@@ -554,7 +554,7 @@ Not urgent: `update` shows the failure already.
 **Asked by:** support intake (`SUP`, `agy/SUP-support`), 2026-12-29 · **Source:** MIND Hub request #1 (`improvement`) · **For:** [100003](100003-mind-hub-requests-conversation-check-and-updates.md) (`tools/mindhub/src/pages.rs`) · **Roadmap:** track G / 100003 · **Constitution:** MC-10.3, MC-11.5, MC-12.3
 - **Configuration reported:** MIND Hub web interface (`https://mindcore-hub.qublo.org`, `hub-api 3`).
 - **Problem:** The web sign-in page and new-request entry interface are visually sparse and hard to scan, with unstyled form inputs and minimal guidance on code entry, request categories, character bounds, and visibility options.
-- **Numbered:** Taken directly as [100003-APP-0400](100003-APP-0400-mind-hub-web-sign-in-and-request-form-ux.md) (in the `0400+` block, together with the maintainer's 30-minute code lifetime request above) at the maintainer's explicit instruction of 2026-12-29.
+- **Numbered:** Taken directly as [100003-APP-0400](../issues-done/100003-APP-0400-mind-hub-web-sign-in-and-request-form-ux.done) (in the `0400+` block, together with the maintainer's 30-minute code lifetime request above) at the maintainer's explicit instruction of 2026-12-29.
 ## Direct `.mapp` launch convenience in `shell` and `wm`, and `MindApp` (`.ma`) syntax support in `edit` (from `AGT` and `MVM`, 2026-12-29, for [105000](105000-portable-application-bytecode-and-language.md) Stage V3)
 **For:** [105000](105000-portable-application-bytecode-and-language.md) Stage V3 (`RFC 002 §6` step 4) and [105000-AGT-0009](../issues-done/105000-AGT-0009-on-device-mindapp-tool-synthesis.done) · **Roadmap:** E, G / 105000 · **Constitution:** MC-3.1, MC-3.4, MC-3.8, MC-11.1, MC-12.4
 With native `mindvm.elf` (`105000-MVM-0003`) and on-target `mindc.elf` (`105000-MVM-0005`) built on both `x86_64` and `aarch64`, `MVM` and `AGT` request two additive UX hooks in `APP`'s tools (`shell/`, `wm/`, `fm/`, `edit/`):
@@ -585,7 +585,7 @@ Preserve the camera cutout and compositor marks. No shutdown authority in wm.
 
 ## Plain HTTP through the proxy in the proxy-only mode (from `NET`, 2026-12-30)
 
-**For:** [104000-NET-0123](104000-NET-0123-clients-through-the-proxy.md) · **Priority:** P2
+**For:** [104000-NET-0123](../issues-done/104000-NET-0123-clients-through-the-proxy.done) · **Priority:** P2
 
 In the proxy-only mode a program's flow reaches the proxy alone. HTTPS through `tls` needs no change in a client: `resolve` answers address 0, and `tls` tunnels by the name it is given. Plain `http://` does:
 

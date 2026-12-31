@@ -40,6 +40,8 @@ The POCO's stops are TCP's own back-off after frames the radio lost. What to do 
 
 With both mended the group passed five times (213ad3033cf8, 2026-12-31, QEMU, TCG): twice on acc1, once each on acc2, x32 and x32's second lane, 70 to 72 s.
 
+**Round 263 landed on this** (`main` bbab095c0296, 2026-12-31). The ten groups `r263c` had not reached passed on 213ad3033cf8 too, so each of the 59 groups had passed on the same code, but no gate had passed as a whole. The maintainer decided that the round lands without another one. It is a decision about this round alone; the rule of [AGENTS.md](../AGENTS.md), section 4, stands.
+
 ## Related
 
 [000-NET-0141](000-NET-0141-tcps-smallest-timeout.done) (the wait itself), [100005-NET-0132](../issues/100005-NET-0132-a-lost-lease-said.md) (what became of a card's frames).

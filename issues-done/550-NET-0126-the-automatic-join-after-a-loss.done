@@ -1,6 +1,5 @@
-# 550-NET-0126 — The automatic join after a loss: a network joined this boot tried often for longer; a set-aside access point is "tried last"
-
-**Type:** `wlan` · **Owner:** `NET` · **Priority:** P2 · **Status:** in progress (2026-12-30) · **Blocked by:** — · **Roadmap:** 550 · **Constitution:** MC-12.3
+# 550-NET-0126 — The automatic join after a loss: a network joined this boot tried often for longer; a set-aside access point is "tried last" — done
+**Type:** `wlan` · **Owner:** `NET` · **Priority:** P2 · **Status:** done (2026-12-31) · **Blocked by:** — · **Roadmap:** 550 · **Constitution:** MC-12.3
 
 **Asked by:** MOB, `ALL/2026-12-20T1622Z-MOB-wlan-recovery-on-the-a733-backoff-set-aside-and-connections.md`, points (a) and (b), from the A733 with its router powered off on 2026-12-20 (205-DRV-0141) · **Recorded:** 2026-12-20, by the kernel session, which keeps the network track
 
@@ -23,7 +22,7 @@
 - [x] Host tests of `auto.rs`:
   - after a loss of a network joined this boot, tries 10 s apart up to 10 minutes, then 60 s;
   - without a join this boot, 10 s up to two minutes, then 60 s.
-- [ ] QEMU (`wlansim`): after the access point goes away and comes back past two minutes, the station rejoins within about 10 s of its return. Seen on x86_64; aarch64 to run.
+- [x] QEMU (`wlansim`): after the access point goes away and comes back past two minutes, the station rejoins within about 10 s of its return. Seen on x86_64, and on both architectures in round 263's groups.
 - [x] The log line reads "TRIED LAST".
 
 ## Progress — 2026-12-30
@@ -36,6 +35,10 @@ On `claude/550-NET-0126-tries-after-a-loss`:
 - **In QEMU (x86_64, 4 CPUs, TCG, in this session's container):** 13 tries, each 10 s after the one before had ended, and the station joined 3.3 s after the access point was back.
 - [docs/network/station.md](../docs/network/station.md) 0.10 says both.
 
+## Resolution
+
+Landed in round 263 (`main` bbab095c0296, 2026-12-31) by the maintainer's decision, without one gate that passed as a whole. The gate `r263c` of 3b10813e1f90 passed 48 of its 59 groups and stopped at "x86: network benchmark", whose own check was at fault (000-NET-0140). With the check mended that group and the ten the gate had not reached passed on 213ad3033cf8, the same code. So each group passed, on acc1, acc2 or x32 (QEMU), the `net` suites on both architectures among them. The loss is `wlansim`'s, not a real access point's.
+
 ## Related
 
-[550-NET-0041](../issues-done/550-NET-0041-wlan-joins-a-remembered-network-by-itself.done) (the automatic join), [550-NET-0097](../issues-done/550-NET-0097-another-access-point-after-a-refusal.done) (setting aside), [205-DRV-0141](../issues-done/205-DRV-0141-the-a733s-aic8800-wi-fi.done), [550-NET-0125](550-NET-0125-a-scan-that-probes-for-named-networks.md).
+[550-NET-0041](550-NET-0041-wlan-joins-a-remembered-network-by-itself.done) (the automatic join), [550-NET-0097](550-NET-0097-another-access-point-after-a-refusal.done) (setting aside), [205-DRV-0141](205-DRV-0141-the-a733s-aic8800-wi-fi.done), [550-NET-0125](../issues/550-NET-0125-a-scan-that-probes-for-named-networks.md).

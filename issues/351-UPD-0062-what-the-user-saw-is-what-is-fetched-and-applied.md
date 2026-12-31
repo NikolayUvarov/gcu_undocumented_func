@@ -56,6 +56,8 @@ What is missing:
   - `tests/updater_host.rs` 26 of 26. The updater builds for x86-64.
 - **The QEMU check waits for a client that calls the new names:** the shell's `update` is APP's, and so are the prompts.
 
+**Landed in round 263** (`main` bbab095c0296, 2026-12-31). The shell's part is APP's 351-APP-0201; the QEMU check comes with it.
+
 ## Related
 
 - 351-KRN-0116: the shell's client of the updater.
