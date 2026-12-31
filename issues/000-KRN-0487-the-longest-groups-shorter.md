@@ -1,0 +1,37 @@
+# 000-KRN-0487 — The gate's longest groups made shorter
+
+**Type:** the landing queue · **Owner:** `KRN` · **Priority:** P2 · **Status:** in progress (2026-12-31) · **Blocked by:** none · **Roadmap:** A / 000 · **Constitution:** MC-12.1
+
+**Asked by:** the maintainer, 2026-12-31: can the longest group be split?
+
+## Problem
+
+A gate cannot end before its longest group does, and a group that failed runs again whole. Measured in 2026-12-30 and 31's gates and trials:
+
+| Group | Seconds |
+|---|---|
+| x86: files and block writes | 3181 to 4485 |
+| x86: network, TLS and Effector | 2977 to 3599 |
+| aarch64: network, TLS and Effector | 2410 to 2429 |
+| x86: services, storage, audio | 1995 to 2179 |
+| x86: the updater and an update through the link | 1947 to 2139 |
+| host tests | 1100 to 1948 |
+
+What a group spends on each of its suites was not known: the logs had no times.
+
+## What changes
+
+1. **`tests/qemu_smoke.py` says how long each suite took** (`NOTE: suite vfs: 193 s`), so groups are cut by measured times.
+2. **`host tests` is not split: its tests run four at once.** On x32-128 the group took 1100 s: 101 s compiling, 730 s of tests one after another, the longest `write_screen` with 111 s, `calc_files` 84 s and `rec` 70 s. Each test's output is kept and printed in name order, the first failure alone. The tests that measure time have lines of their own and still run alone.
+3. **The two groups of the network and the one of the files are split** by the measured times, in `scripts/ci_local.sh` and CI together. `tests/gate_suites_test.py` holds that no suite is lost.
+
+## Acceptance criteria
+
+- [ ] The suites' times of the three groups, measured on one machine.
+- [ ] `host tests` passes the new way on the gate's machines, and how long it takes.
+- [ ] The split groups pass, and every suite is still run (`tests/gate_suites_test.py`).
+- [ ] A gate with them, and its longest group.
+
+## Related
+
+[000-KRN-0405](../issues-done/000-KRN-0405-host-tests-in-two-gate-groups.done), [000-KRN-0483](000-KRN-0483-the-gate-by-each-machines-pace.md).
