@@ -48,7 +48,7 @@ use cid::Cid;
 use dag::{Builder, CHUNK};
 use slots::{Record, RECORD};
 use plan::Kind;
-use source::{copy, sha256, write_at, Bundle, Source};
+use source::{as_listed, copy, opened, read_at, sha256, waited, write_at, Bundle, Source};
 use store::Store;
 
 #[cfg(target_arch = "x86_64")]
@@ -355,8 +355,9 @@ struct Updater {
     /// The refused version a check by itself last left alone, said once (801-UPD-0055).
     refused_said: u64,
     /// The last apply a person asked for and got refused, since the release reads another store layout: its version and
-    /// when (310-UPD-0066).
+    /// when (310-UPD-0066), and what `update` says about it while a second request counts.
     layout_asked: Option<(u64, usize)>,
+    layout_why: String,
     /// When a block store that did not answer is asked again, and whether the log said that it did not (801-UPD-0065).
     store_at: Option<usize>,
     store_said: bool,
@@ -382,13 +383,27 @@ fn slot_file(slot: &str, name: &str, limit: usize) -> Option<Vec<u8>> {
 }
 
 impl Updater {
-    fn records(&self) -> [Option<Record>; 2] {
-        RECORDS.map(|path| {
-            let file = File::open(path).ok()?;
-            let mut data = [0u8; RECORD];
-            (file.size() == RECORD && file.read_at(0, &mut data) == Ok(RECORD)).then(|| Record::parse(&data)).flatten()
-        })
+    /// Both boot records, none where a file holds no record of this format. A file that cannot be read is an error: taken
+    /// for an empty one, the next record would go over it, and it may be the confirmed one (100005-UPD-0070). `patient`: a
+    /// silent drive is waited for.
+    fn records_read(&self, patient: bool) -> Result<[Option<Record>; 2], Error> {
+        let mut records = [None; 2];
+        for (record, path) in records.iter_mut().zip(RECORDS) {
+            let read = || match File::open(path) {
+                Ok(file) => {
+                    let mut data = [0u8; RECORD];
+                    file.read_at(0, &mut data).map(|n| (n == RECORD && file.size() == RECORD).then(|| Record::parse(&data)).flatten())
+                }
+                Err(mind::fs::Error::NotFound) => Ok(None),
+                Err(e) => Err(e),
+            };
+            *record = if patient { waited(path, "READING THE RECORD", read)? } else { read().map_err(|_| Error::Write)? };
+        }
+        Ok(records)
     }
+
+    /// The records for the state alone; nothing is written or allowed by them.
+    fn records(&self) -> [Option<Record>; 2] { self.records_read(false).unwrap_or_default() }
 
     // Records of another format are not read (351-UPD-0024): said once at start; the next write replaces one.
     fn say_other_formats(&self) {
@@ -401,14 +416,15 @@ impl Updater {
     }
 
     // A record written whole into its file, in place, and read back.
-    fn write_record(&self, (file, record): (usize, Record)) -> Result<(), Error> {
+    fn write_record(&self, (file, record): (usize, Record), patient: bool) -> Result<(), Error> {
         let data = record.encode();
-        let mut out = File::open_mode(RECORDS[file], MODE_WRITE).map_err(|_| Error::Write)?;
-        if out.write_at(0, &data) != Ok(RECORD) { return Err(Error::Write); }
-        drop(out);
-        let mut back = [0u8; RECORD];
-        let ok = File::open(RECORDS[file]).is_ok_and(|f| f.read_at(0, &mut back) == Ok(RECORD)) && Record::parse(&back) == Some(record);
-        if !ok { return Err(Error::Write); }
+        let path = RECORDS[file];
+        let write = || match File::open_mode(path, MODE_WRITE)?.write_at(0, &data) { Ok(RECORD) => Ok(()), Ok(_) => Err(mind::fs::Error::Invalid), Err(e) => Err(e) };
+        let read = || { let mut back = [0u8; RECORD]; File::open(path)?.read_at(0, &mut back).map(|n| (n == RECORD).then_some(back)) };
+        // A silent drive is waited for (100005-UPD-0070), but not for a confirmation, which the main loop asks for again.
+        let back = if patient { waited(path, "WRITING THE RECORD", write)?; waited(path, "READING THE RECORD", read)? }
+            else { write().and_then(|()| read()).map_err(|_| Error::Write)? };
+        if back.and_then(|back| Record::parse(&back)) != Some(record) { return Err(Error::Write); }
         mind::println!("[UPDATER] RECORD {} SEQUENCE {}: SLOT {}, FALLBACK {}, {} TRIES, {}, FLOOR {}, KEY FILE {}", RECORDS[file], record.sequence, record.slot as char,
             if record.fallback == 0 { '-' } else { record.fallback as char }, record.tries, if record.confirmed { "CONFIRMED" } else { "NOT CONFIRMED" }, record.floor, record.keys);
         Ok(())
@@ -533,13 +549,14 @@ impl Updater {
             }
             return Ok(());
         }
-        let write = plan::recover(self.records(), self.slot, order.floor).ok_or(Error::Write)?;
+        let records = self.records_read(true)?;
+        let write = plan::recover(records, self.slot, order.floor).ok_or(Error::Write)?;
         // The account first: an order a restart cuts is applied once, never again.
         self.keep_order(&order, &file)?;
-        let floor = plan::floor(self.records());
+        let floor = plan::floor(records);
         mind::println!("[UPDATER] RECOVERY ORDER {} OF CHANNEL {} APPLIED: VERSION {} IN SLOT {} ON TRIAL, THE FLOOR {} LOWERED TO {}; SIGNED BY THE RECOVERY KEYS OF KEY FILE VERSION {}, EXPIRES {}",
                        order.sequence, order.channel.as_str(), order.version, self.other(), floor, order.floor, keys.version, expires);
-        self.write_record(write)?;
+        self.write_record(write, true)?;
         self.restart()
     }
 
@@ -596,7 +613,7 @@ impl Updater {
         };
         let digest = digest.or_else(|| {
             let manifest = File::open(&format!("MIND/{}/MANIFEST", slot)).ok()?;
-            (manifest.size() <= MANIFEST_MAX).then(|| sha256(&manifest)).flatten()
+            (manifest.size() <= MANIFEST_MAX).then(|| sha256(&manifest, "MANIFEST").ok()).flatten()
         });
         (digest.is_some() && channel.manifest(ARCH) == digest).then_some(channel)
     }
@@ -720,7 +737,7 @@ impl Updater {
     /// Whether the other slot may be written now.
     fn may_stage(&self) -> Result<(), Error> {
         if self.slot == 0 { return Err(Error::NoSlot); }
-        if !plan::may_stage(self.records(), self.slot, self.trial) { return Err(Error::Trial); }
+        if !plan::may_stage(self.records_read(true)?, self.slot, self.trial) { return Err(Error::Trial); }
         Ok(())
     }
 
@@ -801,47 +818,49 @@ impl Updater {
         // The channel goes first and comes back last: a slot holds one only once all of it is there. A boot file the
         // manifest does not list goes too (the bootloader refuses a slot with one); a listed one is resumed. A directory
         // stays: INSTALL holds the bundle being read.
-        let dir = Dir::create(&format!("MIND/{}", slot)).map_err(|_| Error::Write)?;
+        let top = format!("MIND/{}", slot);
+        let dir = waited(&top, "OPENING", || Dir::create(&top))?;
         self.staged = 0;
         let mut stale = Vec::new();
-        dir.list(|entry| if !entry.is_dir { stale.push(String::from(entry.name_str())); }).map_err(|_| Error::Write)?;
+        waited(&top, "LISTING", || { stale.clear(); dir.list(|entry| if !entry.is_dir { stale.push(String::from(entry.name_str())); }) })?;
         let listed = |name: &str| files.iter().any(|f| plan::in_slot(f.path.as_str()).eq_ignore_ascii_case(name));
         for name in stale.iter().filter(|name| ["CHANNEL", "KEYS", "MANIFEST", "MANIFEST.SIG"].iter().any(|kept| kept.eq_ignore_ascii_case(name)) || !listed(name)) {
-            dir.remove(name).map_err(|_| Error::Write)?;
+            waited(&format!("{}/{}", top, name), "REMOVING", || match dir.remove(name) { Err(mind::fs::Error::NotFound) => Ok(()), removed => removed })?;
         }
         let mut fetched = 0;
         for (index, f) in files.iter().enumerate() {
             let started = mind::time::uptime_ms();
             let path = format!("MIND/{}/{}", slot, plan::in_slot(f.path.as_str()));
-            let mut file = File::open_mode(&path, MODE_WRITE | MODE_CREATE).map_err(|_| Error::Write)?;
-            let whole = |file: &File| file.size() as u64 == f.size && sha256(file) == Some(f.digest);
+            let mut file = waited(&path, "OPENING", || File::open_mode(&path, MODE_WRITE | MODE_CREATE))?;
+            // Read back from the disk; one that cannot be read keeps what was written, for the next fetch.
+            let whole = |file: &File| as_listed(file, f.size, &f.digest, &path);
             // An application the volume holds as the manifest lists it is copied whole, not fetched (351-UPD-0023).
-            if kind(f.path.as_str()) == Kind::Application && !whole(&file) {
+            if kind(f.path.as_str()) == Kind::Application && !whole(&file)? {
                 if let Some((from, held)) = self.held(f) {
-                    file.truncate(0).map_err(|_| Error::Write)?;
-                    if copy(&held, &mut file, 0, f.size as usize, &path).is_ok() && file.flush().is_ok() && whole(&file) {
+                    waited(&path, "SHORTENING", || file.truncate(0))?;
+                    if copy(&held, &mut file, 0, f.size as usize, &path).is_ok() && waited(&path, "FLUSHING", || file.flush()).is_ok() && whole(&file)? {
                         mind::println!("[UPDATER] {}: {} OF {}: {}, {} BYTES COPIED FROM {} IN {} MS", step, index + 1, files.len(), f.path.as_str(), f.size, from,
                                        mind::time::uptime_ms() - started);
                         continue;
                     }
-                    file.truncate(0).map_err(|_| Error::Write)?;
+                    waited(&path, "SHORTENING", || file.truncate(0))?;
                 }
             }
             let blob = format!("blobs/{}", f.digest.iter().map(|b| format!("{:02x}", b)).collect::<String>());
             let resumed = file.size() > 0;
             fetched += source.file(&blob, &mut file, f.size, parser)?;
             // What was there before may be another file's start: fetched again whole, once.
-            if !whole(&file) && resumed {
-                file.truncate(0).map_err(|_| Error::Write)?;
+            if !whole(&file)? && resumed {
+                waited(&path, "SHORTENING", || file.truncate(0))?;
                 fetched += source.file(&blob, &mut file, f.size, parser)?;
             }
-            if !whole(&file) {
+            if !whole(&file)? {
                 // Not the file: the next fetch starts it again.
                 let _ = file.truncate(0);
                 mind::println!("[UPDATER] {}: {} IS NOT AS THE MANIFEST LISTS IT", step, f.path.as_str());
                 return Err(Error::Digest);
             }
-            let _ = file.flush();
+            waited(&path, "FLUSHING", || file.flush())?;
             // Each file in the log, so that a slow or stalled fetch shows how far it got (351-UPD-0018).
             mind::println!("[UPDATER] {}: {} OF {}: {}, {} BYTES IN {} MS", step, index + 1, files.len(), f.path.as_str(), f.size, mind::time::uptime_ms() - started);
         }
@@ -851,8 +870,9 @@ impl Updater {
         let chain = names.iter().zip(&roots).map(|(name, data)| (*name, &data[..])).chain([("KEYS", keys_file), ("CHANNEL", channel_file)]);
         for (name, data) in signed.chain(chain) {
             let path = format!("MIND/{}/{}", slot, name);
-            let mut file = File::create(&path).map_err(|_| Error::Write)?;
-            if !write_at(&mut file, 0, data, &path) || file.flush().is_err() { return Err(Error::Write); }
+            let mut file = waited(&path, "OPENING", || File::create(&path))?;
+            if !write_at(&mut file, 0, data, &path) { return Err(Error::Write); }
+            waited(&path, "FLUSHING", || file.flush())?;
         }
         Ok((fetched, manifest, signature, files))
     }
@@ -862,7 +882,7 @@ impl Updater {
         let running = (self.slot != 0).then(|| (if self.slot == b'A' { "SLOT A" } else { "SLOT B" }, format!("MIND/{}/{}", slot_name(self.slot), f.path.as_str())));
         running.into_iter().chain([("THE ROOT", String::from(f.path.as_str()))]).find_map(|(from, path)| {
             let file = File::open(&path).ok()?;
-            (file.size() as u64 == f.size && sha256(&file) == Some(f.digest)).then_some((from, file))
+            as_listed(&file, f.size, &f.digest, &path).is_ok_and(|same| same).then_some((from, file))
         })
     }
 
@@ -870,10 +890,10 @@ impl Updater {
     fn verify_other(&self) -> Result<Channel, Error> {
         let slot = self.other();
         let read = |name: &str, limit: usize| -> Result<Vec<u8>, Error> {
-            let file = File::open(&format!("MIND/{}/{}", slot, name)).map_err(|_| Error::NotStaged)?;
-            if file.size() > limit { return Err(Error::NotStaged); }
+            let path = format!("MIND/{}/{}", slot, name);
+            let file = opened(&path)?.filter(|f| f.size() <= limit).ok_or(Error::NotStaged)?;
             let mut data = alloc::vec![0u8; file.size()];
-            if file.read_at(0, &mut data) != Ok(data.len()) { return Err(Error::NotStaged); }
+            if read_at(&file, 0, &mut data, &path)? != data.len() { return Err(Error::NotStaged); }
             Ok(data)
         };
         let (manifest, signature) = (read("MANIFEST", MANIFEST_MAX)?, read("MANIFEST.SIG", 64)?);
@@ -881,7 +901,7 @@ impl Updater {
         // on a slow machine (parse's IDLE_MS).
         let parser = parser();
         // Its key files as the bootloader checks them, and its manifest signed by a boot key they name (351-UPD-0029).
-        let held = plan::keys(self.records());
+        let held = plan::keys(self.records_read(true)?);
         let checked = slot_keys(slot, held, parser.endpoint()).or_else(|refusal| match self.refresh_keys(slot, &manifest, &signature) {
             true => slot_keys(slot, held, parser.endpoint()),
             false => Err(refusal),
@@ -896,28 +916,29 @@ impl Updater {
         drop(parser);
         for name in BOOT_FILES.iter().chain(["kernel.elf"].iter()) {
             let path = format!("MIND/{}/{}", slot, name);
-            match (files.iter().find(|f| f.path.as_str() == *name), File::open(&path)) {
-                (Some(f), Ok(file)) if file.size() as u64 == f.size && sha256(&file) == Some(f.digest) => {}
+            match (files.iter().find(|f| f.path.as_str() == *name), opened(&path)?) {
+                (Some(f), Some(file)) if as_listed(&file, f.size, &f.digest, &path)? => {}
                 // A boot file the manifest does not list must not be there: the bootloader refuses the slot.
-                (None, Err(_)) => {}
+                (None, None) => {}
                 _ => { mind::println!("[UPDATER] SLOT {}: {} IS NOT AS THE MANIFEST LISTS IT", slot, name); return Err(Error::Digest); }
             }
         }
         // Its loader as the manifest lists it, and none it does not list (351-UPD-0010): the bootloader starts no other.
         // A slot staged before holds none, and the loader at EFI/BOOT/ loads it.
         let loader = files.iter().find(|f| kind(f.path.as_str()) == Kind::Loader);
-        match (loader, File::open(&format!("MIND/{}/{}", slot, plan::in_slot(LOADER)))) {
-            (Some(f), Ok(file)) if file.size() as u64 == f.size && sha256(&file) == Some(f.digest) => {}
-            (_, Err(_)) => {}
+        match (loader, opened(&format!("MIND/{}/{}", slot, plan::in_slot(LOADER)))?) {
+            (Some(f), Some(file)) if as_listed(&file, f.size, &f.digest, LOADER)? => {}
+            (_, None) => {}
             _ => { mind::println!("[UPDATER] SLOT {}: {} IS NOT AS THE MANIFEST LISTS IT", slot, plan::in_slot(LOADER)); return Err(Error::Digest); }
         }
         // Its period as the manifest lists it, and none it does not list (351-UPD-0036): a release refused by its
         // period is not booted.
         let period = files.iter().find(|f| kind(f.path.as_str()) == Kind::Period);
-        let period_text = File::open(&format!("MIND/{}/{}", slot, plan::PERIOD)).ok().filter(|file| file.size() <= 4096).and_then(|file| {
-            let mut data = alloc::vec![0u8; file.size()];
-            (file.read_at(0, &mut data) == Ok(data.len())).then_some(data)
-        });
+        let period_path = format!("MIND/{}/{}", slot, plan::PERIOD);
+        let period_text = match opened(&period_path)?.filter(|file| file.size() <= 4096) {
+            Some(file) => { let mut data = alloc::vec![0u8; file.size()]; (read_at(&file, 0, &mut data, &period_path)? == data.len()).then_some(data) }
+            None => None,
+        };
         match (period, period_text) {
             (Some(f), Some(text)) if text.len() as u64 == f.size && mind::sha256::digest(&text) == f.digest => {
                 if let Err(line) = plan::period(&String::from_utf8_lossy(&text)) {
@@ -931,9 +952,10 @@ impl Updater {
         // A slot that holds applications holds every one the manifest lists, and none it does not (351-UPD-0023). One
         // staged before holds none, and the root's serve it.
         let mut held = Vec::new();
-        Dir::open(&format!("MIND/{}", slot)).and_then(|dir| dir.list(|entry| if !entry.is_dir && kind(entry.name_str()) == Kind::Application {
-            held.push(String::from(entry.name_str()));
-        })).map_err(|_| Error::NotStaged)?;
+        waited(&format!("MIND/{}", slot), "LISTING", || {
+            held.clear();
+            Dir::open(&format!("MIND/{}", slot))?.list(|entry| if !entry.is_dir && kind(entry.name_str()) == Kind::Application { held.push(String::from(entry.name_str())); })
+        })?;
         if !held.is_empty() {
             let listed = |name: &str| files.iter().find(|f| kind(f.path.as_str()) == Kind::Application && f.path.as_str().eq_ignore_ascii_case(name));
             if let Some(name) = held.iter().find(|name| listed(name).is_none()) {
@@ -941,7 +963,9 @@ impl Updater {
                 return Err(Error::Digest);
             }
             for f in files.iter().filter(|f| kind(f.path.as_str()) == Kind::Application) {
-                if !File::open(&format!("MIND/{}/{}", slot, f.path.as_str())).is_ok_and(|file| file.size() as u64 == f.size && sha256(&file) == Some(f.digest)) {
+                let path = format!("MIND/{}/{}", slot, f.path.as_str());
+                let same = match opened(&path)? { Some(file) => as_listed(&file, f.size, &f.digest, &path)?, None => false };
+                if !same {
                     mind::println!("[UPDATER] SLOT {}: {} IS NOT AS THE MANIFEST LISTS IT", slot, f.path.as_str());
                     return Err(Error::Digest);
                 }
@@ -995,14 +1019,14 @@ impl Updater {
             let stamped = self.held.is_some_and(|(c, from)| matches!(from, Held::Source | Held::Bundle) && c.version == version && expired(&c));
             if expired(&channel) || stamped { return Err(Error::Expired); }
             if let Err(why) = self.layout_allows(version, asker) { layout = Some(why); return Err(Error::Denied); }
-            let write = plan::trial_of_other(self.records(), self.slot, tries).ok_or(Error::Write)?;
+            let write = plan::trial_of_other(self.records_read(true)?, self.slot, tries).ok_or(Error::Write)?;
             mind::println!("[UPDATER] APPLY: VERSION {} IN SLOT {} ON TRIAL WITH {} TRIES, FALLING BACK TO {}", version, self.other(), tries, slot_name(self.slot));
-            self.write_record(write)?;
+            self.write_record(write, true)?;
             self.restart()
         })();
         result.or_else(|error| {
             let failed = self.fail("apply", error);
-            if let Some(why) = layout { self.failure = why; }
+            if let Some(why) = layout { (self.failure, self.layout_why) = (why.clone(), why); }
             failed
         })
     }
@@ -1013,9 +1037,9 @@ impl Updater {
             // A slot not as its manifest lists it is written again from the store's last known good (351-UPD-0033).
             let version = match self.verify_other() { Ok(channel) => channel.version, Err(why) => self.restore(why)? };
             if version < self.minimum { return Err(Error::NoFallback); }
-            let write = plan::trial_of_other(self.records(), self.slot, 1).ok_or(Error::Write)?;
+            let write = plan::trial_of_other(self.records_read(true)?, self.slot, 1).ok_or(Error::Write)?;
             mind::println!("[UPDATER] ROLLBACK: VERSION {} IN SLOT {} ON TRIAL, FALLING BACK TO {}", version, self.other(), slot_name(self.slot));
-            self.write_record(write)?;
+            self.write_record(write, true)?;
             self.restart()
         })();
         result.or_else(|error| self.fail("rollback", error))
@@ -1150,7 +1174,8 @@ impl Updater {
         if self.store.is_none() || self.may_stage().is_err() { return; }
         let releases = self.stored();
         let versions: Vec<u64> = releases.iter().map(|r| r.2).collect();
-        let minimum = self.minimum.max(plan::floor(self.records()));
+        let Ok(records) = self.records_read(true) else { return };
+        let minimum = self.minimum.max(plan::floor(records));
         let mut held: Vec<u64> = Vec::new();
         for &(id, _, version) in &releases {
             if plan::keeps(version, &versions, self.running, minimum, self.staged) && !held.contains(&version) { held.push(version); continue; }
@@ -1172,7 +1197,7 @@ impl Updater {
         if self.store.is_none() { return Err(Error::NoFallback); }
         let releases = self.stored();
         let versions: Vec<u64> = releases.iter().map(|r| r.2).collect();
-        let version = plan::last_good(&versions, self.running, self.minimum.max(plan::floor(self.records()))).ok_or(Error::NoFallback)?;
+        let version = plan::last_good(&versions, self.running, self.minimum.max(plan::floor(self.records_read(true)?))).ok_or(Error::NoFallback)?;
         let root = releases.iter().find(|r| r.2 == version).map(|r| r.1).ok_or(Error::NoFallback)?;
         mind::println!("[UPDATER] RESTORE: SLOT {} IS NOT AS ITS MANIFEST LISTS IT ({:?}): VERSION {} FROM THE STORE, ROOT {}", self.other(), why, version, root);
         self.from_store(&root, version, "RESTORE")?;
@@ -1242,8 +1267,9 @@ impl Updater {
             let sha256 = hex::<32>(sha256.as_bytes()).ok_or(Error::Malformed)?;
             if size == 0 || size > BUNDLE_MAX { return Err(Error::Malformed); }
             self.drop_bundle("ANOTHER BEGUN");
-            Dir::create(&format!("MIND/{}", self.other())).and_then(|_| Dir::create(&self.bundle_dir())).map_err(|_| Error::Write)?;
-            let file = File::create(&format!("{}/BUNDLE.ZIP", self.bundle_dir())).map_err(|_| Error::Write)?;
+            let (dir, path) = (self.bundle_dir(), format!("{}/BUNDLE.ZIP", self.bundle_dir()));
+            waited(&dir, "OPENING", || Dir::create(&format!("MIND/{}", self.other())).and_then(|_| Dir::create(&dir)))?;
+            let file = waited(&path, "OPENING", || File::create(&path))?;
             self.handles = self.handles.wrapping_add(1).max(1);
             mind::println!("[UPDATER] INSTALL: A BUNDLE OF {} BYTES, SHA-256 {}, FOR THE GATEWAY'S COMMAND {}: HANDLE {}", size, short(&sha256), command, self.handles);
             self.install = Some(Install { handle: self.handles, size, sha256, command: String::from(command), file, written: 0 });
@@ -1259,7 +1285,7 @@ impl Updater {
             if offset > install.written || offset + bytes.len() as u64 > install.size { return Err(Error::Malformed); }
             if offset < install.written {
                 mind::println!("[UPDATER] INSTALL: WRITTEN AGAIN FROM BYTE {} OF {}", offset, install.size);
-                install.file.truncate(offset as usize).map_err(|_| Error::Write)?;
+                waited("INSTALL: THE BUNDLE", "SHORTENING", || install.file.truncate(offset as usize))?;
             }
             if !write_at(&mut install.file, offset as usize, bytes, "INSTALL: THE BUNDLE") { return Err(Error::Write); }
             install.written = offset + bytes.len() as u64;
@@ -1273,8 +1299,8 @@ impl Updater {
         if !self.install.as_ref().is_some_and(|i| i.handle == handle) { return self.fail("install", Error::Malformed); }
         let Some(install) = self.install.take() else { return self.fail("install", Error::Malformed) };
         let result = (|| {
-            let _ = install.file.flush();
-            let whole = install.written == install.size && sha256(&install.file) == Some(install.sha256);
+            let _ = waited("INSTALL: THE BUNDLE", "FLUSHING", || install.file.flush());
+            let whole = install.written == install.size && sha256(&install.file, "INSTALL: THE BUNDLE")? == install.sha256;
             mind::println!("[UPDATER] INSTALL: COMMAND {}: {} OF {} BYTES{}", install.command, install.written, install.size,
                            if whole { ", SHA-256 AS BEGUN" } else { ": NOT THE SIZE OR SHA-256 BEGUN" });
             drop(install.file);
@@ -1294,17 +1320,19 @@ impl Updater {
     fn refused(&mut self, boot: &init::Boot) {
         let why = if boot.why.as_str().is_empty() { "NO REASON GIVEN" } else { boot.why.as_str() };
         mind::println!("[UPDATER] INIT REFUSED THE TRIAL BOOT: {}", why);
-        let records = self.records();
+        let read = self.records_read(true);
+        let records = read.unwrap_or_default();
         let fallback = plan::newest(records).map_or(0, |(_, r)| r.fallback);
         let version = if self.running == 0 { String::from("not known") } else { format!("{}", self.running) };
         let log = if boot.log == 0 { String::from("none") } else { format!("log:boot{:04}.log", boot.log) };
         let kept = keep_refusal(&version, self.slot, fallback, why, &log);
         mind::println!("[UPDATER] THE REASON {} {} (VERSION {}, THIS BOOT'S LOG {})", if kept { "KEPT IN" } else { "NOT WRITTEN TO" }, REFUSED, version, log);
         match plan::spend(records, self.slot) {
-            Some(write) => match self.write_record(write) {
+            Some(write) => match self.write_record(write, true) {
                 Ok(()) => mind::println!("[UPDATER] SLOT {} SPENT: THE NEXT BOOT FALLS BACK TO SLOT {}", slot_name(self.slot), slot_name(fallback)),
                 Err(_) => mind::println!("[UPDATER] SLOT {} NOT SPENT, ITS RECORD NOT WRITTEN: THE BOOTLOADER COUNTS ITS TRIES", slot_name(self.slot)),
             },
+            None if read.is_err() => mind::println!("[UPDATER] SLOT {} NOT SPENT, THE RECORDS NOT READ: THE BOOTLOADER COUNTS ITS TRIES", slot_name(self.slot)),
             None => mind::println!("[UPDATER] SLOT {}: NO TRY LEFT TO SPEND", slot_name(self.slot)),
         }
         let _ = self.restart();
@@ -1384,24 +1412,35 @@ impl Updater {
         (self.store_said, self.store_at) = (true, Some(mind::time::uptime_ms() + STORE_MS));
     }
 
-    fn confirm(&mut self, why: &str) {
-        let records = self.records();
-        if plan::confirm(records, self.slot, 0).is_none() {
-            mind::println!("[UPDATER] SLOT {}: THE RECORD NEEDS NO CONFIRMATION", slot_name(self.slot));
-            return self.keep_store();
-        }
-        let keys = self.keys_to_hold(records);
-        let Some(write) = plan::confirm(records, self.slot, keys) else { return };
-        match self.write_record(write) {
-            Ok(()) => {
+    /// Whether the record on the disk is as init's word asks, so that nothing is left to do. One that could not be read
+    /// or written is tried again by the main loop, the slot on trial until then; said once (`said`, 100005-UPD-0070).
+    fn confirm(&mut self, why: &str, said: bool) -> bool {
+        let written = self.records_read(false).and_then(|records| {
+            if plan::confirm(records, self.slot, 0).is_none() { return Ok(None); }
+            let keys = self.keys_to_hold(records);
+            let Some(write) = plan::confirm(records, self.slot, keys) else { return Ok(None) };
+            self.write_record(write, false).map(|()| Some((keys, records)))
+        });
+        match written {
+            Ok(None) => {
+                mind::println!("[UPDATER] SLOT {}: THE RECORD NEEDS NO CONFIRMATION", slot_name(self.slot));
+                self.keep_store();
+                true
+            }
+            Ok(Some((keys, records))) => {
+                if said { self.failure.clear(); }
                 mind::println!("[UPDATER] SLOT {} CONFIRMED ON THE DISK: {}", slot_name(self.slot), why);
                 // A trial refused before is answered by this one (801-UPD-0037).
                 if mind::fs::remove(REFUSED).is_ok() { mind::println!("[UPDATER] {} REMOVED: A TRIAL WAS CONFIRMED SINCE", REFUSED); }
                 if keys > plan::keys(records) { mind::println!("[UPDATER] KEY FILE VERSION {} IN THE RECORDS: A SLOT WITH A LOWER ONE IS NOT BOOTED (MC-9.6)", keys); }
                 self.raise_floor();
                 self.keep_store();
+                true
             }
-            Err(error) => { let _ = self.fail::<()>("confirm", error); }
+            Err(error) => {
+                if !said { let _ = self.fail::<()>("confirm", error); mind::println!("[UPDATER] SLOT {} NOT CONFIRMED ON THE DISK YET: TRIED AGAIN EVERY {} S", slot_name(self.slot), plan::CONFIRM_AGAIN_MS / 1000); }
+                false
+            }
         }
     }
 
@@ -1436,9 +1475,9 @@ impl Updater {
             let mut text = alloc::vec![0u8; f.size()];
             (f.read_at(0, &mut text) == Ok(text.len()) && mind::sha256::digest(&text) == self.manifest).then(|| plan::manifest_version(&text))
         }).unwrap_or(0);
-        let records = self.records();
+        let Ok(records) = self.records_read(false) else { mind::println!("[UPDATER] VERSION FLOOR: THE RECORDS NOT READ"); return };
         let Some(write) = plan::raise(records, self.slot, self.minimum, version) else { return };
-        match self.write_record(write) {
+        match self.write_record(write, false) {
             Ok(()) => mind::println!("[UPDATER] VERSION FLOOR {} RAISED TO {}: A SLOT BELOW IT IS NOT BOOTED (MC-9.4)", plan::floor(records), write.1.floor),
             Err(_) => mind::println!("[UPDATER] VERSION FLOOR: NOT WRITTEN"),
         }
@@ -1470,6 +1509,12 @@ impl Updater {
             self.refused_said = version;
         }
         true
+    }
+
+    /// Why a person's request was refused stays what `update` says while a second one counts, whatever a check by itself
+    /// found meanwhile: without a network each ends in a failure of its own, twice a minute (310-UPD-0066).
+    fn still_asked(&mut self) {
+        if self.layout_asked.is_some_and(|(v, at)| plan::may_ask_again(at, mind::time::uptime_ms()) && v == self.staged) { self.failure = self.layout_why.clone(); }
     }
 
     // What update.txt asks it to do by itself; whether to try again soon, since the source did not answer. The cable's
@@ -1526,7 +1571,7 @@ fn main(info: &'static BootInfo) {
     let slot = match info.boot_slot.slot { _ if live => 0, BOOT_SLOT_A => b'A', BOOT_SLOT_B => b'B', _ => 0 };
     let mut updater = Updater { config: config(), slot, trial: info.boot_slot.trial != 0, manifest: info.boot_slot.manifest, running: 0, staged: 0, minimum: 0, held: None,
                                 failure: String::new(), install: None, handles: 0, store: None, trusted: None, stamp_seen: 0,
-                                order_seen: 0, order_refused: None, cable_seen: [0; 32], refused_said: 0, layout_asked: None, store_at: None, store_said: false };
+                                order_seen: 0, order_refused: None, cable_seen: [0; 32], refused_said: 0, layout_asked: None, layout_why: String::new(), store_at: None, store_said: false };
     // The highest timestamp version taken before (351-UPD-0028): a lower one is refused.
     updater.stamp_seen = kept_stamp(&updater.config.channel);
     // The recovery orders applied before (351-UPD-0030): one not above them is refused.
@@ -1557,10 +1602,11 @@ fn main(info: &'static BootInfo) {
         drop(parser);
         updater.staged = if other > running { other } else { 0 };
         updater.say_other_formats();
-        let recorded = plan::newest(updater.records());
+        let records = updater.records_read(true).unwrap_or_default();
+        let recorded = plan::newest(records);
         mind::println!("[UPDATER] SLOT {}{}, VERSION {}; THE NEWER RECORD: {}", slot_name(slot), if updater.trial { " ON TRIAL" } else { "" },
             if running == 0 { String::from("NOT KNOWN") } else { format!("{}", running) },
-            recorded.map_or(String::from("NONE"), |(_, r)| format!("SLOT {} {}, FLOOR {}", r.slot as char, if r.confirmed { "CONFIRMED" } else { "NOT CONFIRMED" }, plan::floor(updater.records()))));
+            recorded.map_or(String::from("NONE"), |(_, r)| format!("SLOT {} {}, FLOOR {}", r.slot as char, if r.confirmed { "CONFIRMED" } else { "NOT CONFIRMED" }, plan::floor(records))));
         if let Some(channel) = kept { updater.hold(channel, Held::Slot(slot)); }
         updater.raise_floor();
         // A transfer a restart cut is not resumed: the gateway begins it again.
@@ -1570,7 +1616,7 @@ fn main(info: &'static BootInfo) {
         updater.refused_before();
         // The newer record names the other slot's trial, unconfirmed, falling back to this one: it ended here.
         // It is taken at the first boot after it, so that a later restart of this slot's own run is not taken for the trial's.
-        match plan::newest(updater.records()) {
+        match plan::newest(updater.records_read(true).unwrap_or_default()) {
             Some((_, r)) if !updater.trial && r.slot == plan::other(slot) && !r.confirmed && r.fallback == slot => {
                 if fell_back_taken() == Some(r.sequence) {
                     mind::println!("[UPDATER] SLOT {}'S TRIAL FELL BACK TO THIS SLOT AT AN EARLIER BOOT (RECORD {}): WHAT ENDED IT WAS ASKED THEN", slot_name(r.slot), r.sequence);
@@ -1586,7 +1632,7 @@ fn main(info: &'static BootInfo) {
             (waiting, ask_at) = (true, Some(0));
         }
     }
-    let (mut next_automatic, mut said) = (Some(0), false);
+    let (mut next_automatic, mut said, mut unconfirmed) = (Some(0), false, false);
     // The cable's directory, looked at from the start in a slot (801-UPD-0039).
     let mut next_cable = (slot != 0).then_some(0);
     if slot != 0 { mind::println!("[UPDATER] SOURCE {} (THE CABLE'S, 801-LNK-0044): ALWAYS, AUTOMATIC APPLY", CABLE); }
@@ -1597,7 +1643,10 @@ fn main(info: &'static BootInfo) {
         if ask_at.is_some_and(|at| now >= at) {
             ask_at = None;
             match wire::with_timeout(ASK_MS as u32, || init::boot(Endpoint(SLOT_LIFECYCLE))) {
-                Ok(Ok(boot)) if boot.trial && boot.confirmed => { waiting = false; updater.confirm("INIT CONFIRMED THE TRIAL BOOT"); }
+                Ok(Ok(boot)) if boot.trial && boot.confirmed => {
+                    (waiting, unconfirmed) = if updater.confirm("INIT CONFIRMED THE TRIAL BOOT", unconfirmed) { (false, false) } else { (true, true) };
+                    if waiting { ask_at = Some(now + plan::CONFIRM_AGAIN_MS); }
+                }
                 Ok(Ok(boot)) if boot.trial && boot.deciding => {
                     if !said { said = true; mind::println!("[UPDATER] INIT HOLDS THE TRIAL BOOT FOR THE EFFECTOR SERVER'S WORD: NOT CONFIRMED UNTIL THEN"); }
                     ask_at = Some(now + ASK_MS);
@@ -1615,12 +1664,14 @@ fn main(info: &'static BootInfo) {
         // Nothing automatic while the trial waits: the other slot is its fallback until then.
         if !waiting && next_automatic.is_some_and(|at| now >= at) {
             let again = updater.automatic().then_some(RETRY_MS);
+            updater.still_asked();
             let every = (updater.config.every_ms > 0).then_some(updater.config.every_ms);
             next_automatic = [again, every].into_iter().flatten().min().map(|ms| mind::time::uptime_ms() + ms);
         }
         // The cable's directory (801-UPD-0039), never while the trial waits.
         if !waiting && next_cable.is_some_and(|at| now >= at) {
             updater.cable();
+            updater.still_asked();
             next_cable = Some(mind::time::uptime_ms() + CABLE_MS);
         }
         // A store that did not answer (801-UPD-0065), or that left a call of the last request or check unanswered.

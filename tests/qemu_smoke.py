@@ -18741,6 +18741,62 @@ def trial_confirmed(vm, since, timeout, slot="B"):
     raise AssertionError(f"Timeout waiting for the trial boot's confirmation: {(clean or vm.log[since:])[-3000:]}")
 
 
+def stall_disk(vm, image, seconds, when):
+    """The disk with IMAGE behind it answers nothing for SECONDS from the moment WHEN() holds, as a card that went silent does
+    (100005-UPD-0070): QEMU holds its requests back, and lets them go when a driver that gave up resets the device, so what
+    a driver counts as failed may have been written. A thread and what it did, one line; no other QMP command meanwhile."""
+    said = []
+
+    def run():
+        deadline = time.monotonic() + 1500
+        while not when():
+            if time.monotonic() > deadline or vm.process.poll() is not None:
+                return said.append("never began")
+            time.sleep(.1)
+        device = next(b["device"] for b in vm.qmp("query-block") if str(image) in json.dumps(b.get("inserted") or {}))
+        limit = lambda bps: vm.qmp("block_set_io_throttle", device=device, bps=bps, bps_rd=0, bps_wr=0, iops=0, iops_rd=0, iops_wr=0)
+        limit(1)
+        time.sleep(seconds)
+        limit(0)
+        said.append(f"{device} answered nothing for {seconds} s")
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    return thread, said
+
+
+def trial_confirmed_late(args, image, extra):
+    """100005-UPD-0070: slot B on trial in a copy of IMAGE, whose disk refuses the first two writes of the sector the
+    confirmation goes to (QEMU's blkdebug): the updater says so once, tries again every 12 s and confirms on the disk."""
+    copy = image.path.with_name("late.img")
+    shutil.copyfile(image.path, copy)
+    late = boot_slots.Image(copy)
+    # The loader counts the trial in the other file, so the confirmation comes back to this one. It lies far from the other:
+    # the firmware's FAT driver writes 64 KiB at a time, and would meet the refusals itself.
+    boot_slots.write_next(late, slot="B", fallback="A", tries=3)
+    file, record = boot_slots.newest(boot_slots.records(copy))
+    data, other = late.read(boot_slots.FILES[file]), late.read(boot_slots.FILES[1 - file])
+    late.remove(boot_slots.FILES[file])
+    late.write("filler.bin", b"between the two records\n" * (4 << 20 >> 4))
+    late.write(boot_slots.FILES[file], data)
+    whole = copy.read_bytes()
+    sector = whole.index(data) // 512
+    assert whole.index(data) % 512 == 0 and abs(sector - whole.index(other) // 512) > 1024 and whole.count(data, sector * 512 + 1) == 0, (file, record, sector)
+    rules = copy.with_name("late.conf")
+    rules.write_text(f'[inject-error]\nevent = "write_aio"\nerrno = "5"\nsector = "{sector}"\niotype = "write"\nonce = "on"\n\n' * 2)  # without iotype a read takes a refusal
+    vm = VM(args, f"blkdebug:{rules}:{copy}", raw=True, snapshot=False, reboot=True, ahci=args.arch == "x86_64", extra=[*extra, "-nic", "none"])
+    try:
+        log = updater_log(vm, "[UPDATER] SLOT B CONFIRMED ON THE DISK: INIT CONFIRMED THE TRIAL BOOT", 180)
+        before, _, after = log.partition("[UPDATER] CONFIRM: REFUSED: Write")
+        require(after, "[UPDATER] SLOT B NOT CONFIRMED ON THE DISK YET: TRIED AGAIN EVERY 12 S")
+        assert log.count("NOT CONFIRMED ON THE DISK YET") == 1 and "CONFIRMED ON THE DISK: INIT" not in before, log
+    finally:
+        vm.close()
+        (Path(tempfile.gettempdir()) / f"mind-core-update-late-{args.cpus}cpu.log").write_text(vm.log)
+    chosen = boot_slots.newest(boot_slots.records(copy))[1]
+    assert chosen["slot"] == "B" and chosen["confirmed"] and chosen["sequence"] == record["sequence"] + 2, (record, chosen)
+    print("PASS: update: a trial whose confirmation the disk refused twice is confirmed on the disk by a later try (100005-UPD-0070)", flush=True)
+
+
 def update_suite(args):
     """The updater (351-UPD-0007): a raw image with release 5 in slot A, confirmed, the channel it came with kept there,
     and update.txt naming the test release server over HTTPS, trusted by its pinned key, with `automatic apply` every
@@ -18868,6 +18924,10 @@ def update_suite(args):
         blob.write_bytes(original)
         cut = (newer / largest[0]).stat().st_size // 2
         https.cuts[f"/blobs/{largest[1]}"] = cut
+        # 100005-UPD-0070: once the rest of that file is asked for, the disk answers nothing for 14 s: past its driver's limit
+        # (10 s) and into the 10 s in which vfs_server does not ask it. Not on x86, whose disk here is AHCI's: QEMU 8.2.2 ends
+        # when such a port is stopped with a command held back (knowledge/67, 000-DRV-0174).
+        stall, stalled = (None, []) if arch == "x86_64" else stall_disk(vm, image.path, 14, lambda: any(path == f"/blobs/{largest[1]}" and part for path, part in https.requests))
         vm.collect(); vm.output = ""
         since = len(vm.log)
         # How long each boot file took, as the updater logs it (351-UPD-0018): evidence for a slow machine, not a check.
@@ -18889,6 +18949,15 @@ def update_suite(args):
             time.sleep(1)
         attempt = log.rpartition("[UPDATER] FETCH: VERSION 6 INTO SLOT")[2]
         fetched = re.findall(r"\[UPDATER\] FETCH: \d+ OF \d+: [^\n]*", attempt)
+        if stall:
+            stall.join(60)
+            assert stalled and stalled[0].endswith("answered nothing for 14 s"), stalled
+            # One fetch, which waited: a try given at once was not sent to the drive, and the one past the silence went through.
+            begun = log.rpartition("[UPDATER] FETCH: REFUSED: Digest")[2].count("[UPDATER] FETCH: VERSION 6 INTO SLOT")  # past the changed file's
+            assert begun == 1 and "[UPDATER] FETCH: REFUSED" not in attempt, (begun, log[-4000:])
+            waited = re.findall(r"\[UPDATER\] [^\n]* REFUSED \(Io\) AFTER (\d+) MS: DONE AGAIN IN (\d+) MS, TRY (\d) OF 6", attempt)
+            assert waited and int(waited[0][0]) >= 1000 and ("11000", "5") in {(ms, n) for _, ms, n in waited} and " REFUSED 6 TIMES" not in attempt, (waited, attempt[-4000:])
+            print(f"PASS: update: {stalled[0]} while the slot was written: the fetch went on by itself (100005-UPD-0070; refused after, ms: {[int(w[0]) for w in waited]})", flush=True)
         # init's confirmation is a kernel line that can land inside the shell's first prompt (M…IND>): the suite waits for
         # the line, whole, then for a fresh prompt (000-KRN-0136).
         try:
@@ -18974,6 +19043,7 @@ def update_suite(args):
         assert hashlib.sha256(image.read(f"MIND/B/{name}")).hexdigest() == digest, name
     assert image.read("MIND/B/MANIFEST") == manifest6 and image.read("MIND/B/CHANNEL") == good and image.read("MIND/B/KEYS") == (server / "keys/current").read_bytes()
     assert image.read(f"MIND/B/{boot_slots.PERIOD}") == period6  # 351-UPD-0036: staged with the slot's files
+    trial_confirmed_late(args, image, cpu)
     # Only the application release 6 changed came from the server; the others were copied from slot A.
     asked = {path for path, _ in https.requests}
     assert f"/blobs/{changed}" in asked and not asked & {f"/blobs/{digest}" for name, digest in applications if digest != changed}, asked
@@ -19532,6 +19602,11 @@ def update_store_suite(args):
         vm.send_bytes(b"y")
         vm.expect("MIND> ", timeout=600)
         require(vm.command("dmesg -s updater", raw=True), changes + "NOT APPLIED AT FIRST")
+        # Its own check, every 30 s, fails meanwhile for want of a network: `update` still says why.
+        deadline = time.monotonic() + 120
+        while "[UPDATER] CHECK: REFUSED: Network" not in vm.command("dmesg -s updater", raw=True).split(changes + "NOT APPLIED AT FIRST")[-1]:
+            assert time.monotonic() < deadline, vm.log[-3000:]
+            time.sleep(2)
         require(" ".join(vm.command("update", raw=True).split()), "again within 10 min applies it all the same")
         vm.collect(); vm.output = ""
         since = len(vm.log)
