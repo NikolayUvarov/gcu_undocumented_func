@@ -183,9 +183,9 @@ pub fn words(raw: &str) -> Option<Range<usize>> {
 }
 
 /// Tenths of a millimetre of so many units of drawings.
-fn tenths(units: f32) -> u16 { (units / 3600.0 + 0.5).clamp(0.0, f32::from(*HIGH.end())) as u16 }
+pub(super) fn tenths(units: f32) -> u16 { (units / 3600.0 + 0.5).clamp(0.0, f32::from(*HIGH.end())) as u16 }
 /// The room beside the words of which nothing is said: a tenth of an inch, and half of that above and below them.
-const ROOM: [f32; 4] = [45_720.0, 91_440.0, 45_720.0, 91_440.0];
+pub(super) const ROOM: [f32; 4] = [45_720.0, 91_440.0, 45_720.0, 91_440.0];
 
 /// Such a box with a sign for its words, which no file has: what those have of drawings is not said of it.
 fn hollow(raw: &str) -> Option<String> { words(raw).map(|at| [&raw[..at.start], "\0", &raw[at.end..]].concat()) }

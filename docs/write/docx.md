@@ -63,7 +63,7 @@ The rules are those of `.odt` files:
 
 **Text boxes** (000-APP-0383, `write/src/docx/boxes.rs`).
 
-- **Which are read:** one shape alone at a place of its own, upright, with a paragraph in it at least. Kept as things are those in the line of words, in groups, turned, of another outline, with words from top to bottom, with words that go on in another box, and those in notes, in other boxes, in heads and in feet.
+- **Which are read:** one shape alone at a place of its own, upright, with a paragraph in it at least. Kept as things, and drawn with their words (below), are those in the line of words, in groups, turned, of another outline, with words from top to bottom, with words that go on in another box, and those in notes, in other boxes, in heads and in feet.
 - **How one looks:** its line (`a:ln`; double, dashed and dotted ones), its ground (`a:solidFill`; the mean of its colours where it goes from one to another), the room around its words, where they stand, and its height, which is exact, or that of the words with `a:spAutoFit`. What it says by a
   colour or an index of the theme is looked up in `word/theme/`.
 - **Nobody having changed it,** the file keeps it as it is, with its shadow and its round corners. When its words change, only these are written, and what the file has for older programs (`mc:Fallback`) goes, since it says the old ones. When its look changes, the shape gets what is new.
@@ -78,7 +78,12 @@ The rules are those of `.odt` files:
   - an outline of its own (`a:custGeom`; `path` and `v:formulas` of a `v:shape` or of its `v:shapetype`).
 - **How it looks:** ground and line, what the theme has for them by a number (`wps:style`), dashes, the ends of lines, how much of what is behind is seen; a group's place, turn and mirroring hold for what stands in it.
 - **What is only near to it:** a ground that goes from one colour to another, or has a pattern, is one colour, the mean of them.
-- **What is not drawn, and told:** words in shapes, pictures in groups and as grounds, WordArt, SmartArt, charts. Shadows, glows and the like are not drawn and not told.
+- **Words in shapes** (000-APP-0407, `write/src/docx/inner.rs`): `w:txbxContent` of both ways, and `a:txBody` of a drawing from another program, are read as a document of their own with the file's styles, numbers and theme. Of the part that they stand in, the text or a head, come their pictures and links.
+  - Where they stand: `wps:txbx` with `a:bodyPr`, `v:textbox` with its `inset` and `v-text-anchor`, or the rectangle that the outline has for words (`a:rect`, `textboxrect`).
+  - They turn with their shape unless it says `upright="1"`, and those of the older way do not turn; `vert` and `layout-flow` turn them by a quarter. A line that does not break (`wrap="none"`) goes on beyond the shape.
+  - The colour that the shape has for its words (`a:fontRef`) is that of words which say none.
+- **Pictures in groups and canvases** (`pic:pic`, `a:pic`, `v:imagedata`) are cut, mirrored and turned as they say. A picture that is the ground of a rectangle is drawn in it.
+- **What is not drawn, and told:** pictures as grounds of other forms or as tiles, those of the kinds EMF and WMF, words that go on from one box in another (all of them stand in the first), WordArt, SmartArt, charts. Shadows, glows and the like are not drawn and not told.
 - **A line across the text** (`o:hr`) that is as wide as the text and alone in its paragraph is a rule, as in Markdown; a narrower one is drawn.
 - **The turn of a mirrored shape** goes the other way round in the older way of drawing: Word writes a shape turned by 30° and mirrored once as `rotation:-30` there ([knowledge/74](../../knowledge/74-shapes-in-word-files.md)).
 

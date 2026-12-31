@@ -1,5 +1,6 @@
 //! What is drawn of things that a document has no place for, as dots (000-APP-0406).
-use crate::figure::{Figure, Ink, Line, Tint};
+use crate::figure::{Ink, Line, Part, Tint};
+use crate::pose::Pose;
 use mind::faces::{mixed, Dots};
 use mind::outline::{pixels, Cap, Join, Line as Pen, Matrix, Path, Step};
 use mind::raster::{Raster, Rule, Sweep};
@@ -45,12 +46,46 @@ fn sharpened(path: &Path, odd: bool) -> Path {
     out
 }
 
-/// Draws one with its corner at a dot, `scale` dots for each of its lengths; `colour`: what a colour is on this paper.
-pub fn draw(to: &mut Dots, figure: &Figure, (left, top): (i32, i32), scale: f64, colour: &dyn Fn(Ink) -> u32) {
+/// The most dots that are drawn for something that is turned.
+const MOST: f64 = 2_000_000.0;
+/// Draws something so wide and so high around a middle, turned as `pose` says: `made` draws it upright, with its corner at a dot and so
+/// large a part of its size. It is drawn on white and on black, which tells how much of the paper is seen through it.
+pub fn turned(to: &mut Dots, (x, y): (f64, f64), (wide, high): (f64, f64), pose: &Pose, made: &mut dyn FnMut(&mut Dots, f64)) {
+    let around = pose.around((wide as f32, high as f32));
+    let window = |middle: f64, long: f32, all: usize| ((middle - f64::from(long) / 2.0) as i64 - 1).clamp(0, all as i64) as usize..((middle + f64::from(long) / 2.0) as i64 + 2).clamp(0, all as i64) as usize;
+    let (columns, rows) = (window(x, around.0, to.width), window(y, around.1, to.height));
+    if columns.is_empty() || rows.is_empty() || wide < 1.0 || high < 1.0 { return; }
+    let part = if wide * high > MOST { mind::voice::math::sqrt(MOST / (wide * high)) } else { 1.0 };
+    let (w, h) = ((wide * part) as usize + 1, (high * part) as usize + 1);
+    let on = [0xFF_FFFF, 0].map(|paper| { let mut dots = alloc::vec![paper; w * h]; made(&mut Dots { dots: &mut dots, width: w, height: h }, part); dots });
+    let (sin, cos) = pose.sines();
+    let (sin, cos) = (f64::from(sin), f64::from(cos));
+    for row in rows {
+        for column in columns.clone() {
+            let (a, b) = (column as f64 + 0.5 - x, row as f64 + 0.5 - y);
+            let (a, b) = (((a * cos + b * sin + wide / 2.0) * part - 0.5) * 256.0, ((b * cos - a * sin + high / 2.0) * part - 0.5) * 256.0);
+            if a <= -256.0 || b <= -256.0 || a >= (w * 256) as f64 || b >= (h * 256) as f64 { continue; }
+            let (a, b) = (mind::outline::floor(a + 0.5) as i32, mind::outline::floor(b + 0.5) as i32);
+            let ((left, up), (after, below)) = ((a >> 8, b >> 8), ((a & 255) as u32, (b & 255) as u32));
+            // Beside it there is nothing but paper.
+            let own = [(0xFF_FFFF, &on[0]), (0, &on[1])].map(|(paper, dots)| {
+                let at = |x: i32, y: i32| if (0..w as i32).contains(&x) && (0..h as i32).contains(&y) { dots[y as usize * w + x as usize] } else { paper };
+                mixed(mixed(at(left, up), at(left + 1, up), after), mixed(at(left, up + 1), at(left + 1, up + 1), after), below)
+            });
+            if own[0] == 0xFF_FFFF && own[1] == 0 { continue; }
+            let dot = &mut to.dots[row * to.width + column];
+            let one = |shift: u32| { let [white, black, under] = [own[0], own[1], *dot].map(|dot| dot >> shift & 255); (black + under * white.saturating_sub(black) / 255).min(255) << shift };
+            *dot = one(16) | one(8) | one(0);
+        }
+    }
+}
+
+/// Draws parts of a figure that has its corner at a dot, `scale` dots for each of its lengths; `colour`: what a colour is on this paper.
+pub fn draw(to: &mut Dots, parts: &[Part], (left, top): (i32, i32), scale: f64, colour: &dyn Fn(Ink) -> u32) {
     let place = Matrix::scaled(scale, scale).then(&Matrix::moved(left.into(), top.into()));
     let window = [0, 0, to.width as i32, to.height as i32];
     let (mut raster, mut sweep) = (Raster::new(pixels()), Sweep::default());
-    for part in &figure.parts {
+    for part in parts {
         let path = moved(&part.path(), &place);
         let around = path.around(&Matrix::SAME);
         let far = part.line.map_or(0.0, |line| f64::from(line.thick) * scale * 5.0) + 2.0;

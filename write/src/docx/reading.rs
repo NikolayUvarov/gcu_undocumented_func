@@ -875,7 +875,7 @@ impl<'a> Reader<'a> {
             b"w:sdt" => {
                 let whole = self.skip(tag)?;
                 let raw = &self.text[whole.clone()];
-                let begins = opening(raw).filter(|&to| !["<w:date", "<w:dropDownList", "<w:comboBox", "checkbox", "<w:citation", "<w:bibliography", "<w:dataBinding", "<w:showingPlcHdr", "<w:docPartList", "<w:docPartObj", "<w:picture"].iter().any(|one| raw[..to].contains(one)));
+                let begins = opening(raw).filter(|&to| self.around.seen || !["<w:date", "<w:dropDownList", "<w:comboBox", "checkbox", "<w:citation", "<w:bibliography", "<w:dataBinding", "<w:showingPlcHdr", "<w:docPartList", "<w:docPartObj", "<w:picture"].iter().any(|one| raw[..to].contains(one)));
                 let words = plain(raw, usize::MAX);
                 let Some(to) = begins.filter(|_| !words.is_empty()) else { let stands = if words.is_empty() { Stands::Mark } else { Stands::Words }; self.object("control", words, raw, stands, pen); return Ok(()); };
                 self.jump(from + to);

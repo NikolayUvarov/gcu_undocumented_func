@@ -1,5 +1,6 @@
 //! A paragraph as lines of a width (258-APP-0343): its characters with their looks, pictures among them, where its lines end,
 //! and the glyphs of each. No system calls: tested on the host by tests/write_pdf_host.rs.
+use super::figures::{self, Laid};
 use super::flow::Piece;
 use super::tabs::{self, Tab, Track, ENDLESS};
 use super::*;
@@ -90,7 +91,7 @@ pub struct Stand { pub x: i32, pub wide: i32, pub left: i32, pub right: i32, pub
 
 /// A paragraph's characters, which are not all of those in the document: `at` says at which byte of its text each stands.
 #[derive(Clone)]
-pub struct Text { /** It stands in the head or the foot of pages. */ end: bool, /** The places of the numbers that only the pages tell, where they were not known. */ pub counts: Vec<(usize, Told)>, /** So many characters are the number of a heading, which is none of its text. */ pub lead: usize, /** It is a line of the list of contents whose title is `paragraph`: that of this heading. */ pub head: Option<usize>, /** How its lines stand. */ align: Align, pub paragraph: usize, /** The bytes of its text. */ pub bytes: usize, pub style: Style, pub fixed: bool, pub chars: Vec<char>, pub at: Vec<u32>, /** Characters with something unseen before them, and the byte that begins at. */ pub begins: Vec<(usize, u32)>, after: u32, dresses: Vec<(usize, Dress)>, /** Some of its words have letters or a size of their own. */ varied: bool, pub pictures: Vec<Shown>, /** Those among its characters, each as it is on its line. */ pub tabs: Vec<Tab>, /** The notes named, and by which character. */ pub notes: Vec<(usize, Id)>, pub lines: Vec<Line>, pub stand: Stand, /** What pictures at the text's edges take of the room of its lines. */ pub notches: Vec<Notch>, /** What stands in the boxes among its pictures. */ pub inside: Vec<(Id, Rc<Piece>)>, /** The glyphs its lines were made of. */ pub sets: Vec<Set> }
+pub struct Text { /** It stands in the head or the foot of pages. */ end: bool, /** The places of the numbers that only the pages tell, where they were not known. */ pub counts: Vec<(usize, Told)>, /** So many characters are the number of a heading, which is none of its text. */ pub lead: usize, /** It is a line of the list of contents whose title is `paragraph`: that of this heading. */ pub head: Option<usize>, /** How its lines stand. */ align: Align, pub paragraph: usize, /** The bytes of its text. */ pub bytes: usize, pub style: Style, pub fixed: bool, pub chars: Vec<char>, pub at: Vec<u32>, /** Characters with something unseen before them, and the byte that begins at. */ pub begins: Vec<(usize, u32)>, after: u32, dresses: Vec<(usize, Dress)>, /** Some of its words have letters or a size of their own. */ varied: bool, pub pictures: Vec<Shown>, /** Those among its characters, each as it is on its line. */ pub tabs: Vec<Tab>, /** The notes named, and by which character. */ pub notes: Vec<(usize, Id)>, pub lines: Vec<Line>, pub stand: Stand, /** What pictures at the text's edges take of the room of its lines. */ pub notches: Vec<Notch>, /** What stands in the boxes among its pictures. */ pub inside: Vec<(Id, Rc<Piece>)>, /** The words in its figures. */ figured: Vec<(Id, Vec<Laid>)>, /** The glyphs its lines were made of. */ pub sets: Vec<Set> }
 
 impl Text {
     /// `room`: how wide it may be, which a picture is made to fit in.
@@ -114,7 +115,7 @@ impl Text {
     pub fn made(set: &Setting, nth: usize, paragraph: &Paragraph, small: bool, room: i32) -> Self {
         let style = Style::of(&set.document.styles, paragraph, small);
         let count = paragraph.text().len();
-        let mut text = Self { end: crate::ends::of(paragraph).is_some(), counts: Vec::new(), lead: 0, head: None, align: Align::Own, paragraph: nth, bytes: count, style, fixed: paragraph.kind == Kind::Code, chars: Vec::with_capacity(count), at: Vec::with_capacity(count), begins: Vec::new(), after: 0, dresses: Vec::new(), varied: false, pictures: Vec::new(), tabs: Vec::new(), notes: Vec::new(), lines: Vec::new(), stand: Stand::default(), notches: Vec::new(), inside: Vec::new(), sets: Vec::new() };
+        let mut text = Self { end: crate::ends::of(paragraph).is_some(), counts: Vec::new(), lead: 0, head: None, align: Align::Own, paragraph: nth, bytes: count, style, fixed: paragraph.kind == Kind::Code, chars: Vec::with_capacity(count), at: Vec::with_capacity(count), begins: Vec::new(), after: 0, dresses: Vec::new(), varied: false, pictures: Vec::new(), tabs: Vec::new(), notes: Vec::new(), lines: Vec::new(), stand: Stand::default(), notches: Vec::new(), inside: Vec::new(), figured: Vec::new(), sets: Vec::new() };
         // It looks as the kind does, whatever the first words do.
         if let Some(number) = set.numbers.head(nth) {
             for c in number.chars().chain(crate::headings::gap(set.document, paragraph).sign().chars()) {
@@ -302,7 +303,7 @@ impl Text {
     }
 
     fn most(&self, set: &Setting) -> i32 { (if self.end { margins::most(&set.sheet) } else { set.high() } - (2 * self.style.size as i32 * PIXEL).max(self.style.up + self.style.down)).max(POINT) }
-    /// What stands in its boxes is laid. One that words stand beside takes no more of a page than there is; there may be none left for it.
+    /// What stands in its boxes and in its figures is laid. One that words stand beside takes no more of a page than there is; there may be none left for it.
     pub fn boxed(&mut self, set: &Setting, fonts: &mut Fonts) {
         for nth in 0..self.pictures.len() {
             let thing = self.pictures[nth].thing;
@@ -315,11 +316,17 @@ impl Text {
             if own.takes() { own.high = own.high.min(most); own.loose = others > 0 && others + own.high > most; }
             self.inside.push((thing, Rc::new(piece)));
         }
+        for picture in &self.pictures {
+            let Some(figure) = set.document.figure(picture.thing).filter(|figure| !figure.inner.is_empty()) else { continue };
+            self.figured.push((picture.thing, figures::laid(set, figure, fonts)));
+        }
     }
+    /// Words in one of its figures.
+    pub fn laid(&self, picture: &Shown, nth: usize) -> Option<&Laid> { self.figured.iter().find(|one| one.0 == picture.thing)?.1.iter().find(|one| one.nth == nth) }
     /// What stands in one of its pictures, if that is a box.
     pub fn inside(&self, picture: &Shown) -> Option<&Rc<Piece>> { self.inside.iter().find(|one| one.0 == picture.thing).map(|one| &one.1) }
-    /// Whether some of its words are numbers that only the pages tell, those of its boxes too.
-    pub fn counted(&self) -> bool { !self.counts.is_empty() || self.inside.iter().any(|(_, piece)| piece.counted()) }
+    /// Whether some of its words are numbers that only the pages tell, those of its boxes and its figures too.
+    pub fn counted(&self) -> bool { !self.counts.is_empty() || self.inside.iter().map(|(_, piece)| piece).chain(self.figured.iter().flat_map(|one| one.1.iter().map(|laid| &laid.piece))).any(|piece| piece.counted()) }
 
     pub fn dress(&self, at: usize) -> Dress {
         let nth = self.dresses.partition_point(|&(end, _)| end <= at).min(self.dresses.len().saturating_sub(1));

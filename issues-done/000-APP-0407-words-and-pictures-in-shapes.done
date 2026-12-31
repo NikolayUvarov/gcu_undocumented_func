@@ -1,0 +1,62 @@
+# 000-APP-0407 — Words and pictures in the shapes of `.docx` files — done
+
+**Type:** task, tools (`write/`) · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2026-12-31) · **Blocked by:** — · **Roadmap:** track G (user services; sight) · **Constitution:** MC-3.1, MC-12.1, MC-12.3
+
+## Problem
+
+Since [000-APP-0406](000-APP-0406-shapes-of-word-files-on-the-pages.done) `write` draws the shapes, arrows and groups of a `.docx` file, but not what stands in them: a scheme was empty boxes with arrows between them, a cover had no title, and a page number in a drawn foot was missing. Of the 608 drawings that it drew in the 1971 real files here, 168 lacked a part, mostly words.
+
+## Plan
+
+Step 2 of the series in 000-APP-0406:
+
+1. The words of a shape are read as a document of their own with the styles, numbers and theme of the file, set by the layout that the pages have, and drawn turned as their shape is.
+2. Pictures in groups and canvases stand between the shapes, in the order of the file.
+3. Both on the screen and in a PDF, where the words are letters that can be copied and found.
+4. What is kept for a crash holds them.
+
+They are shown and not edited.
+
+## Acceptance criteria
+
+- [x] Words in shapes, in groups and canvases too, are on the pages at the place, in the turn, colours and looks that the file says.
+- [x] So are pictures in groups and canvases, cut, mirrored and turned.
+- [x] A PDF has the words as letters, and the pictures.
+- [x] Words that need more room than their shape has stay in it as far as they can be read.
+- [x] The file keeps all of it byte by byte when something else is changed.
+- [x] No file makes `write` stop, whatever stands in its shapes, or in shapes within them.
+
+## Resolution
+
+**For the user:** schemes, covers, letterheads and drawn feet have their words and pictures, on the pages and in a PDF. A press still selects the whole drawing, and Delete takes it out; the words in it are not changed here, and "Find" does not look there.
+
+**In the program:**
+
+- `write/src/figure.rs`: a figure has, between its parts, words (a document, which of its boxes, their place, their turn and the ground behind them) and pictures (which, where, and how they are posed).
+- `write/src/docx/inner.rs`: the words of `wps:txbx`, `v:textbox` and `a:txBody` made into such a document, with the pictures and links of the part of the file that they stand in. `write/src/docx/figures.rs` says where they are and how they stand.
+- `write/src/pages/figures.rs`: they are set in the room of their shape, in steps of a tenth down to half of their size if they need more. Lines without words at their end do not count.
+- `write/src/desk/drawing.rs`, `write/src/pdf/drawing.rs`: they are drawn by what draws the pages, on a place of its own that is then turned.
+- `packed::FORM` is 27: what an earlier `write` kept for a crash is not read.
+- **Mended by the way:** a picture that stands in a `v:shape` of a group, with no form said, is drawn; contents that are bound to the properties of the file (`w:sdt`) are read in shapes, as covers have them.
+
+**Tested here** (2026-12-31, x86-64):
+
+- **On the host:** the nine tests of `write`, 473 in all. New ones: six in `tests/write_docx_figures.rs` (words of the three ways, their turn, room and colour; pictures; shapes within words; words in the shapes of a head), two in `tests/write_figures.rs` (where the dots of words and pictures are, upright and turned by a quarter, a half and 30°, words that are too many, what is drawn over them) and one in `tests/write_pdf_host.rs` (the words found as a line, both turned, both pictures, one `Figure` for all). Random words and pictures come back from what is kept for a crash.
+- **Real files:** of 1986 the same 1971 are read as before, all in 4.6 s. 658 drawings are drawn whole (before: 440) and 9 but for a part (before: 168).
+- **Against LibreOffice 24.2.7.2:** the pages of 142 real files with words or pictures in their shapes, side by side as pictures. Where they differ, the file was read; where LibreOffice and not `write` is off is in [knowledge/74](../knowledge/74-shapes-in-word-files.md).
+- **In QEMU** (without KVM, 4 CPUs): `write_figures_check` has a second group: words in an upright and in a turned box, and a turned picture of two colours, where they belong to within three dots, on the page, after the file was saved, and in the PDF. The 35 other checks of `write` pass, and `read_words_check`.
+
+**Not run:** the suites on aarch64, for which `write` was built; a real machine; Word itself, so where the two programs differ only the text of the file decides.
+
+**Known limits:**
+
+- Words in shapes are not edited, searched, counted or looked at by the spelling, and a style that is changed reaches them only when the file is opened again. A link among them leads nowhere.
+- Words that go on in another box all stand in the first one, made smaller (5 shapes in 4 files). Mongolian words from top to bottom are set level (1 file).
+- Pictures of the kinds EMF and WMF are not drawn, nor are pictures as grounds of other forms than a rectangle or as tiles. A picture in a frame of another form than a rectangle has its corners.
+- On the screen a picture that is seen through shows the paper, not the shape behind it. The PDF has it right.
+- A size in percent of the page or of the text is not reckoned; the size that the file says beside it is taken (54 files).
+- The words of true text boxes, those that `write` edits, do not take the colour of their shape yet (`a:fontRef`; 33 boxes in 16 files): the next task.
+
+## Related
+
+[000-APP-0406](000-APP-0406-shapes-of-word-files-on-the-pages.done), [000-APP-0383](000-APP-0383-text-boxes.done), [000-APP-0375](000-APP-0375-what-office-files-show-and-write-does-not.done), [knowledge/74](../knowledge/74-shapes-in-word-files.md)
