@@ -45,7 +45,8 @@ One run of each image, four cameras at 1280x720 in Motion JPEG, 30 pictures a se
 - The longer ring ends the loss by itself. The driver still waits behind other services' slices, and its ring outlasts them.
 - The other three cameras lost 0 to 4 pictures in each phase of every image.
 - AZ's kernel is a bench change of one condition. The kernel track makes it as 000-KRN-0484 (`DRV/2026-12-31T1517Z-KRN-0484-a-ready-service-moves-to-an-idle-cpu.md` on `internal-dev-messages`). The longer ring stays right beside it: a driver has to bear a wait of a slice when every CPU is busy.
-- Logs, private, on LEG9 in `~/.local/share/mind-bench/a733-round1230/`: AY-8 `2714a6f6dd4a…`, AZ-8 `b979b35aa15d…`, BA-8 `67f5955b1cab…`.
+- BD, a fourth image: AY with the kernel track's own form of that change (000-KRN-0484 at 35b2bda19f), the ring still of 4 ms. This camera had 1065 / 4, 1109 / 1, 986 / 3 and 981 / 0; its ring was without a TD 8 times, 18 ms in all, at most 2.7 ms; behind another task waited 1, 0 and 0. One run.
+- Logs, private, on LEG9 in `~/.local/share/mind-bench/a733-round1230/`: AY-8 `2714a6f6dd4a…`, AZ-8 `b979b35aa15d…`, BA-8 `67f5955b1cab…`, BD-8 `2cf98d5fc18b…`.
 
 ## Acceptance criteria
 
