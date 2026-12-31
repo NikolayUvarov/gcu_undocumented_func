@@ -9399,6 +9399,12 @@ def remote_update_check(args):
                     # The last mode turned off takes the permission with it: a mode turned on again does not bring it back.
                     require(vm.command("mode development off", raw=True), "MODE: NORMAL")
                     require(vm.command("dmesg -s init", raw=True), "[INIT] REMOTE-UPDATE OFF WITH THE LAST MODE")
+                    # It stops both Effector services, and with the gateway goes its client of the updater (751-ASR-0013).
+                    for _ in range(60):
+                        if not {"effector", "effector_gw"} & set(vm.services()):
+                            break
+                        time.sleep(1)
+                    assert not {"effector", "effector_gw"} & set(vm.services()), vm.services()
                     assert "remote-update" not in vm.command("cat data/mode.conf", raw=True), vm.command("cat data/mode.conf", raw=True)
                 else:
                     require(log, "[INIT] MODE: NORMAL (data/mode.conf)")
@@ -9450,7 +9456,7 @@ def remote_update_check(args):
                 (Path(tempfile.gettempdir()) / f"mind-core-remote-link-{args.cpus}cpu.log").write_text(vm.log)
     print("PASS: remote-update (751-KRN-0185): counted with the development mode, left out without a mode, its link switch "
           "left out without the link's console, the test keys' warning, the gateway's updater client badged 1 in slot 35, "
-          "dropped with the last mode; the shell's mode remote-update off at once and on after the operator agrees, its notice, "
+          "dropped with the last mode, which stops both Effector services; the shell's mode remote-update off at once and on after the operator agrees, its notice, "
           "refused without a mode, link-remote-update refused without the link's console; the link's console switched "
           "remote-update with the owner's link-remote-update and not without it, and never the other words (801-APP-0139)", flush=True)
 
@@ -15077,10 +15083,11 @@ def updater_parser_check(vm, https):
     print("PASS: update: a check's channel parsed in a helper of its own that holds only its endpoint (stat caps), gone with the check", flush=True)
 
 
-def update_releases(temp, arch, changed=None, minimum6=None, gateway=None, period5=None, period6=None):
+def update_releases(temp, arch, changed=None, minimum6=None, gateway=None, period5=None, period6=None, agent=None):
     """The build as release 5 and the same files signed again with other build inputs as release 6, both published into
     TEMP/server as the release tool lays a server out; application `changed`, if named, differs in release 6, and so does
-    the loader, so that slot B boots through its own (351-UPD-0010); `gateway`, if named, is both releases' effector_gw;
+    the loader, so that slot B boots through its own (351-UPD-0010); `gateway` and `agent`, if named, are both releases'
+    effector_gw and effector;
     `period5` and `period6`, if given, the period.txt each release carries (351-UPD-0036).
     Returns the volumes, the server, release 5's channel, release 6's and that one with its signature changed, release
     6's manifest, its boot files (name, digest) with the loader's last, and a channel maker."""
@@ -15090,6 +15097,8 @@ def update_releases(temp, arch, changed=None, minimum6=None, gateway=None, perio
         shutil.copyfile(ROOT / IMAGE / name, volume / name)
     if gateway:
         shutil.copyfile(gateway, volume / "effector_gw.elf")
+    if agent:
+        shutil.copyfile(agent, volume / "effector.elf")
     if period5 is not None:
         (volume / boot_slots.PERIOD).write_bytes(period5)
     sign_manifest.sign_volume(volume, version=5)  # the version under the boot key (351-UPD-0024)
@@ -16002,15 +16011,20 @@ def install_suite(args, stub_elf):
     as the gateway) on a raw image with release 5 in slot A, confirmed, and the development mode on; the gateway's
     directory holds bundles of release 6 and the list it hands over. With the owner's remote-update off, every
     install-begin and install-commit is denied and the updater says so. With it on: a bundle with one byte of a boot file
-    changed is refused (`digest`), one whose manifest is signed by another key (`signature`), and one cut after its first
-    piece (`digest`: not the size begun); release 6's own, its second piece written twice as a resumed transfer would, is
-    staged in slot B and the bundle removed; the gateway applies it, and the machine boots slot B on trial and confirms it."""
+    changed is refused (`digest`), one whose manifest is signed by another key and one whose channel is (`signature`),
+    release 4's, whole and signed as release 6's, below the version floor 5 (`older`), one whose bytes are not the SHA-256
+    begun, one longer than its size begun, one of 1 TiB, one committed after the owner took the permission back
+    (`denied`), and one cut after its first piece (`digest`: not the size begun); release 6's own, its second piece written twice as a resumed transfer would, is
+    staged in slot B and the bundle removed; the gateway applies it, and the machine boots slot B on trial and confirms it.
+    With it off the gateway's `fetch`, `apply` and `rollback` are denied too, and in each boot the gateway's and the
+    agent's clients of init ask for every mode and permission, on and off, and are
+    denied (751-ASR-0013)."""
     if not raw_tools() or not stub_elf:
         print("SKIP: install suite needs mkfs.fat, fsck.fat, mtools and the updater's stand-in", flush=True)
         return
     temp = Path(tempfile.mkdtemp(prefix="mind-install-"))
     arch = args.arch
-    volume, _, server, kept, _, _, manifest6, boot_files, _ = update_releases(temp, arch, gateway=stub_elf)
+    volume, _, server, kept, _, forged6, manifest6, boot_files, _ = update_releases(temp, arch, gateway=stub_elf, agent=stub_elf)
     # The bundles: release 6's as release.py makes it, one with a byte of its first boot file changed, one whose
     # manifest is signed by a key that is not the boot key (no blobs: the updater stops at the signature).
     bundles = temp / "bundles"
@@ -16022,18 +16036,30 @@ def install_suite(args, stub_elf):
     signature = f"releases/6/{arch}/MANIFEST.SIG"
     other = hashlib.sha256(b"MIND Core install suite: not the boot key").digest()
     release_tool.write_bundle(bundles / "forged.zip", [(p, sign_manifest.sign(other, manifest6) if p == signature else d) for p, d in entries if not p.startswith("blobs/")])
-    size = {name: (bundles / name).stat().st_size for name in ("flipped.zip", "forged.zip", "good.zip")}
+    # Its channel's signature changed, under a true timestamp that names it, so that the channel's own check refuses it;
+    # and release 4, the same files signed by the machine's own keys as an older version.
+    channel = {"channels/stable": forged6, "timestamps/stable": test_timestamp(forged6, stamp_version(server))}
+    release_tool.write_bundle(bundles / "channel.zip", [(p, channel.get(p, d)) for p, d in entries if not p.startswith("blobs/")])
+    older = temp / "release4"
+    shutil.copytree(volume, older)
+    sign_manifest.sign_volume(older, version=4)
+    release_tool.publish(release_tool.stage(4, temp / "staged4", {arch: older}), temp / "server4")
+    release_tool.bundle(temp / "server4", bundles / "older.zip", arches=[arch])
+    size = {name: (bundles / name).stat().st_size for name in ("flipped.zip", "forged.zip", "channel.zip", "older.zip", "good.zip")}
     sha = {name: hashlib.sha256((bundles / name).read_bytes()).hexdigest() for name in size}
-    listed = ["flipped.zip", "forged.zip", "good.zip short", "good.zip apply"]
+    sha["good.zip wrong"] = hashlib.sha256(b"not the bundle's").hexdigest()
+    listed = ["flipped.zip", "forged.zip", "channel.zip", "older.zip", "good.zip wrong", "good.zip over", "good.zip huge", "forged.zip pause",
+              "good.zip short", "good.zip apply"]
+    named = {"over": 32768, "huge": 1 << 40}  # the size begun, where it is not the file's
     layout = temp / "layout"
-    boot_slots.layout(volume, layout, floor=json.loads(kept.split(b"\n")[0])["minimum"])
+    boot_slots.layout(volume, layout, floor=5)
     (layout / "MIND/A/CHANNEL").write_bytes(kept)
     (layout / "MIND/A/KEYS").write_bytes((server / "keys/current").read_bytes())  # the key file beside it (351-UPD-0026)
     gateway = layout / "system/effector_gw"
     gateway.mkdir(parents=True)
     for name in size:
         shutil.copyfile(bundles / name, gateway / name)
-    (gateway / "install.txt").write_text("".join(f"{line.split()[0]} {sha[line.split()[0]]} {' '.join(line.split()[1:])}\n" for line in listed))
+    (gateway / "install.txt").write_text("".join(f"{line.split()[0]} {sha.get(line, sha[line.split()[0]])} {' '.join(line.split()[1:])}\n" for line in listed))
     # No server for the agent: the trial is not held for its word (801-KRN-0242); the gateway's stand-in is what is tested.
     for name, data in {**MODES_EFFECTOR_FILES, "data/mode.conf": b"development\n"}.items():
         if name == "data/effector/effector.conf":
@@ -16041,7 +16067,7 @@ def install_suite(args, stub_elf):
         (layout / name).parent.mkdir(parents=True, exist_ok=True)
         (layout / name).write_bytes(data)
     # Room for both slots, the bundles and the one being staged.
-    image = boot_slots.Image.create(temp / "install.img", layout, megabytes=256)
+    image = boot_slots.Image.create(temp / "install.img", layout, megabytes=384)
     cpu = ["-cpu", "max" if arch == "aarch64" else "qemu64,+rdrand"]
 
     def logged(vm, name, line, timeout):
@@ -16059,16 +16085,34 @@ def install_suite(args, stub_elf):
             time.sleep(2)
         raise AssertionError((name, line, log[-3000:]))
 
+    def switches_refused(vm):
+        # Every mode and permission is the owner's: init answers `denied` to the gateway's and the agent's clients (MC-12.6).
+        names = ("DEVELOPMENT", "MAINTENANCE", "REMOTE-UPDATE", "LINK-REMOTE-UPDATE")
+        for service, who in (("effector_gw", "GATEWAY"), ("effector", "AGENT")):
+            log = logged(vm, service, f"[{who}-STUB] SET-MODE {names[-1]}:", 120)
+            for name in names:
+                require(log, f"[{who}-STUB] SET-MODE {name}: ON Ok(Err(Denied)), OFF Ok(Err(Denied))")
+        log = vm.command("dmesg -s init", raw=True)
+        for badge in (6, 7):  # BADGE_NAMED, the gateway's, and BADGE_NOTICE, the agent's
+            for name in names:
+                for to in ("ON", "OFF"):
+                    assert re.search(rf"\[INIT\] MODE CHANGE REFUSED: PID \d+ \(BADGE {badge}\) MAY NOT TURN {name} {to} \(MC-12.6\)", log), (badge, name, to, log[-3000:])
+
     vm = VM(args, str(image.path), raw=True, snapshot=False, rtc="utc", ahci=arch == "x86_64", extra=[*cpu, "-nic", "none"])
     try:
         log = logged(vm, "effector_gw", "[GATEWAY-STUB] DONE", 300)
         for line in listed:
-            name = line.split()[0]
-            require(log, f"[GATEWAY-STUB] {name}: {size[name]} BYTES, BEGIN Ok(Err(Denied)), WRITTEN Ok(0), COMMIT Ok(Err(Denied))")
+            name, word = (line + " -").split()[:2]
+            require(log, f"[GATEWAY-STUB] {name}: {named.get(word, size[name])} BYTES, BEGIN Ok(Err(Denied)), WRITTEN Ok(0), COMMIT Ok(Err(Denied))")
+        require(log, "[GATEWAY-STUB] FETCH Ok(Err(Denied)), APPLY Ok(Err(Denied)), ROLLBACK Ok(Err(Denied))")
         log = vm.command("dmesg -s updater", raw=True)
+        for call in ("FETCH", "APPLY", "ROLLBACK"):
+            assert re.search(rf"\[UPDATER\] {call} REFUSED TO THE EFFECTOR GATEWAY \(PID \d+\): REMOTE-UPDATE IS OFF \(MC-12.6\)", log), (call, log[-3000:])
         for call in ("INSTALL-BEGIN", "INSTALL-COMMIT"):
             assert len(re.findall(rf"\[UPDATER\] {call} REFUSED TO THE EFFECTOR GATEWAY \(PID \d+\): REMOTE-UPDATE IS OFF \(MC-12.6\)", log)) == len(listed), log[-3000:]
         assert "[UPDATER] INSTALL:" not in log, log[-3000:]
+        switches_refused(vm)
+        require(vm.command("mode", raw=True), "REMOTE UPDATE: OFF")
         assert "PANIC" not in vm.log, vm.log[-2000:]
     finally:
         vm.close()
@@ -16076,20 +16120,36 @@ def install_suite(args, stub_elf):
     image.write("data/mode.conf", b"development\nremote-update\n")
     vm = VM(args, str(image.path), raw=True, snapshot=False, reboot=True, rtc="utc", ahci=arch == "x86_64", extra=[*cpu, "-nic", "none"])
     try:
+        # The owner takes the permission back while a bundle comes: its commit is refused; given again, the next one is taken.
+        logged(vm, "effector_gw", "[GATEWAY-STUB] forged.zip: COMMIT WAITS FOR data/off", 1200)
+        require(vm.command("mode remote-update off during a transfer", raw=True, timeout=WRITE_WAIT), "MODE REMOTE-UPDATE OFF")
+        require(vm.command("mkdir data/off"), "OK")
+        logged(vm, "effector_gw", f"[GATEWAY-STUB] forged.zip: {size['forged.zip']} BYTES, BEGIN Ok(Ok(7)), WRITTEN Ok({size['forged.zip']}), COMMIT Ok(Err(Denied))", 120)
+        vm.send("mode remote-update on again\n")
+        vm.expect("(Y/N)", timeout=30)
+        vm.send_bytes(b"y")
+        require(vm.expect("MIND> ", timeout=60), "REMOTE UPDATE: ON (")
+        require(vm.command("mkdir data/on"), "OK")
         log = logged(vm, "effector_gw", "[GATEWAY-STUB] good.zip: APPLY WAITS FOR data/apply", 1200)
-        for name, committed in (("flipped.zip", "Ok(Err(Digest))"), ("forged.zip", "Ok(Err(Signature))"), ("good.zip", "Ok(Ok(6))")):
+        for name, committed in (("flipped.zip", "Ok(Err(Digest))"), ("forged.zip", "Ok(Err(Signature))"), ("channel.zip", "Ok(Err(Signature))"),
+                                ("older.zip", "Ok(Err(Older))"), ("good.zip", "Ok(Err(Digest))"), ("good.zip", "Ok(Ok(6))")):
             assert re.search(rf"\[GATEWAY-STUB\] {re.escape(name)}: {size[name]} BYTES, BEGIN Ok\(Ok\(\d+\)\), WRITTEN Ok\(\d+\), COMMIT {re.escape(committed)}", log), (name, log[-3000:])
-        require(log, f"[GATEWAY-STUB] good.zip: {size['good.zip']} BYTES, BEGIN Ok(Ok(3)), WRITTEN Ok(32768), COMMIT Ok(Err(Digest))")
+        require(log, f"[GATEWAY-STUB] good.zip: {size['good.zip']} BYTES, BEGIN Ok(Ok(8)), WRITTEN Ok(32768), COMMIT Ok(Err(Digest))")
+        require(log, "[GATEWAY-STUB] good.zip: 32768 BYTES, BEGIN Ok(Ok(6)), WRITTEN Err(Malformed), COMMIT Ok(Err(Digest))")
+        require(log, f"[GATEWAY-STUB] good.zip: {1 << 40} BYTES, BEGIN Ok(Err(Malformed)), WRITTEN Ok(0), COMMIT Ok(Err(Malformed))")
         log = vm.command("dmesg -s updater", raw=True)
         for line in (f"[UPDATER] INSTALL: A BUNDLE OF {size['flipped.zip']} BYTES, SHA-256 {sha['flipped.zip'][:16]}, FOR THE GATEWAY'S COMMAND test-1: HANDLE 1",
                      f"[UPDATER] INSTALL: {boot_files[0][0]} IS NOT AS THE MANIFEST LISTS IT", "[UPDATER] INSTALL: REFUSED: Digest",
                      "[UPDATER] INSTALL: REFUSED: Signature",
-                     f"[UPDATER] INSTALL: COMMAND test-3: 32768 OF {size['good.zip']} BYTES: NOT THE SIZE OR SHA-256 BEGUN",
+                     f"[UPDATER] INSTALL: COMMAND test-5: {size['good.zip']} OF {size['good.zip']} BYTES: NOT THE SIZE OR SHA-256 BEGUN",
+                     f"[UPDATER] INSTALL: COMMAND test-9: 32768 OF {size['good.zip']} BYTES: NOT THE SIZE OR SHA-256 BEGUN",
                      f"[UPDATER] INSTALL: WRITTEN AGAIN FROM BYTE 32768 OF {size['good.zip']}",
-                     f"[UPDATER] INSTALL: COMMAND test-4: {size['good.zip']} OF {size['good.zip']} BYTES, SHA-256 AS BEGUN",
+                     f"[UPDATER] INSTALL: COMMAND test-10: {size['good.zip']} OF {size['good.zip']} BYTES, SHA-256 AS BEGUN",
                      "FROM THE GATEWAY'S BUNDLE", "[UPDATER] INSTALL: VERSION 6 STAGED IN SLOT B"):
             require(log, line)
-        assert "REFUSED TO THE EFFECTOR GATEWAY" not in log, log[-3000:]
+        assert re.findall(r"\[UPDATER\] ([A-Z-]+) REFUSED TO THE EFFECTOR GATEWAY \(PID \d+\): (.*?) \(MC-12.6\)", log) == [("INSTALL-COMMIT", "REMOTE-UPDATE IS OFF")], log[-3000:]
+        switches_refused(vm)
+        require(vm.command("mode", raw=True), "REMOTE UPDATE: ON")
         vm.collect(); vm.output = ""
         since = len(vm.log)
         require(vm.command("mkdir data/apply"), "OK")
@@ -16114,8 +16174,9 @@ def install_suite(args, stub_elf):
     shutil.rmtree(temp, ignore_errors=True)
     print("PASS: install (751-UPD-0032): with remote-update off every install-begin and install-commit of the gateway's "
           "client is denied and logged; with it on, a bundle with a changed boot file (digest), one with a manifest signed "
-          "by another key (signature) and one cut short (digest) are refused, and release 6's bundle, a piece written "
-          "again, is staged in slot B and removed; the gateway applies it, and slot B boots on trial and is confirmed", flush=True)
+          "by another key and one whose channel is (signature), release 4 under a floor of 5 (older), one of another SHA-256, "
+          "one past its size, one of 1 TiB, one cut short and one committed after remote-update went off are refused; the gateway's and the agent's clients of init switch no mode and no "
+          "permission (751-ASR-0013); release 6's bundle, a piece written again, is staged in slot B and removed; the gateway applies it, and slot B boots on trial and is confirmed", flush=True)
 
 
 def mindlink_tool():
@@ -27995,7 +28056,8 @@ def effector_update_suite(args):
     gateway refuses it as init says the word is off: the command is answered failed (denied), nothing reaches the
     updater, nothing is downloaded or staged. With it on, the agent downloads the bundle into the gateway, which streams it to the updater; release 6 is
     staged in slot B and applied, the machine restarts and boots slot B on trial, and after init confirms it the agent
-    answers the command it kept across the restart: completed, `updated 6, slot B confirmed`."""
+    answers the command it kept across the restart: completed, `updated 6, slot B confirmed`. That command sent again gets
+    the same answer and nothing runs; the bundle under a new command is `older` (751-ASR-0013)."""
     if not raw_tools():
         print("SKIP: effector-update suite needs mkfs.fat, fsck.fat and mtools", flush=True)
         return
@@ -28112,6 +28174,18 @@ def effector_update_suite(args):
         assert len(requests) == 2, requests
         assert [(r["status"], r.get("range")) for r in requests] == [(200, None), (206, f"bytes={cut // 32768 * 32768}-")], requests
         require(logged(vm, "updater", "[UPDATER] SLOT B CONFIRMED ON THE DISK", 120), "[UPDATER] SLOT B ON TRIAL, VERSION 6")
+        # The command sent again gets its saved answer and downloads nothing; the same bundle under a new command is not
+        # above the running release, so it is refused and the slots stay as they are (751-ASR-0013, MC-7.5, MC-9.4).
+        confirmed_records = boot_slots.records(image.path)
+        server.redeliver(on)
+        logged(vm, "effector", f"EFFECTOR: REPEATED {on}: THE SAVED ANSWER AGAIN", 120)
+        again = server.queue(agent, "update_agent", payload, program="MIND Core")
+        server.publish(bundle, command_id=again, bundle=True)
+        logged(vm, "effector", f"EFFECTOR: ACK {again} completed WITH ITS RESULT ACCEPTED", 900)
+        result = server.operation(again)["result"]
+        assert (result["exit_code"], result["stdout"]) == (1, "not staged: older"), result
+        assert len(downloads(on)) == 2 and server.operation(on)["result"]["stdout"] == "updated 6, slot B confirmed", (downloads(on), server.operation(on))
+        assert boot_slots.records(image.path) == confirmed_records, "a boot record was written"
         # The agent removed its kept answer last, which leaves the volume marked changed until a flush.
         require(vm.command("sync"), "OK")
         assert "PANIC" not in vm.log, vm.log[-2000:]
@@ -28130,7 +28204,9 @@ def effector_update_suite(args):
     print("PASS: effector-update with remote-update on: the agent resumes a cut bundle at its gateway-confirmed offset, then "
           "streams it to the updater; release 6 is staged in slot B and applied, the machine restarts into slot B on trial, "
           "init confirms it on the agent's accepted (its steps logged as they changed, 801-KRN-0242), and once it is confirmed the "
-          "agent answers the command it kept across the restart: completed, updated 6, slot B confirmed", flush=True)
+          "agent answers the command it kept across the restart: completed, updated 6, slot B confirmed; the command sent again "
+          "gets that answer and downloads nothing, and the same bundle under a new command is refused as older "
+          "(751-ASR-0013)", flush=True)
 
 
 def effector_packages_check(vm, server, agent, until, args):
