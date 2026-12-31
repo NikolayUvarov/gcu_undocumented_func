@@ -76,8 +76,8 @@ if [[ "${1:-}" == --fixtures ]]; then
     cp "$ROOT/tests/wlansim/target/$TARGET/release/wlansim" "$OUT/fixture-wlansim.elf"
     # The shell suite's console programs: a secret line (000-APP-0126) and a write through a read-only store scope (311-APP-0121);
     # the wm suite's window whose program says its size late (000-APP-0302); the updater suite's files written without a
-    # pause (100005-KRN-0459).
-    for stub in secret storewrite clip updread latewin writes; do
+    # pause (100005-KRN-0459); the dma suite's driver (205-KRN-0476).
+    for stub in secret storewrite clip updread latewin writes dma; do
         (cd "$ROOT/tests/${stub}_stub" && cargo build --release --target "$TARGET")
         cp "$ROOT/tests/${stub}_stub/target/$TARGET/release/${stub}_stub" "$OUT/fixture-$stub.elf"
     done

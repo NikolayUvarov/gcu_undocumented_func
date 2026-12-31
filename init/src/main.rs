@@ -881,13 +881,13 @@ impl Init {
             mind::println!("[INIT] A733 GMAC DMA STOPPED THROUGH ITS RETAINED MAC GRANT, REUSING BOOT CLOCKS AND PINS");
         }
         if let Some(slot) = self.dma[index] {
-            match mind::mem::Mapping::new(slot) {
-                Ok(mut region) => region.as_mut_slice().fill(0),
-                Err(error) => {
-                    self.quarantined[index] = true;
-                    mind::println!("[INIT] {} DMA CLEAR FAILED: {:?}; NO RESTART", unit_name(index), error);
-                    return Err(error);
-                }
+            // Cleared through a cached mapping and then dropped from the caches: a driver that mapped it cached (205-KRN-0476)
+            // may have left lines there, to be read, or written over what the next instance's device writes.
+            let cleared = mind::dev::Dma::map_cached(slot).and_then(|mut region| { let len = region.len(); region.bytes(0, len).fill(0); region.from_device(0, len) });
+            if let Err(error) = cleared {
+                self.quarantined[index] = true;
+                mind::println!("[INIT] {} DMA CLEAR FAILED: {:?}; NO RESTART", unit_name(index), error);
+                return Err(error);
             }
         }
         Ok(())

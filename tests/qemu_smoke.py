@@ -40272,6 +40272,33 @@ def store_disk_check(args, disk):
     print("PASS: the block store's index on an 8 GiB disk has its 2^20 slots (its memory quota fits them)", flush=True)
 
 
+def dma_check(args, disk):
+    """205-KRN-0476: a DMA region mapped cached and DMA_SYNC. tests/dma_stub runs in usb_host's place, whose registers and
+    region of 512 KiB it holds: MEM_MAP_CACHED is refused for registers, memory, an empty slot and beside other flags;
+    DMA_SYNC takes ranges of up to 256 KiB within the mapping made so, and refuses every other range, mapping and direction;
+    what is written through one mapping is read through the other. QEMU's CPUs have no caches to be out of step: that a
+    device sees what the driver wrote, and the driver what the device wrote, is shown on the A733 (docs/boards)."""
+    stub = ROOT / IMAGE / "fixture-dma.elf" if args.arch == "aarch64" else \
+        Path(os.environ.get("MIND_TEST_OUT", tempfile.gettempdir())) / "mind-dma-target/x86_64-unknown-none/release/dma_stub"
+    if not stub.exists():
+        print("SKIP: dma: no tests/dma_stub build (scripts/x86_fixtures.sh, build_aarch64.sh --fixtures)", flush=True)
+        return
+    with tempfile.TemporaryDirectory(prefix="mind-dma-") as temp:
+        volume = Path(temp) / "volume"
+        shutil.copytree(disk, volume, ignore=shutil.ignore_patterns("smoke-*"))
+        shutil.copyfile(stub, volume / "usb_host.elf")
+        sign_manifest.sign_volume(volume)
+        vm = VM(args, str(volume), extra=("-device", "qemu-xhci"))
+        try:
+            log = vm.service_logs("usb_host", "[DMA] ENDED")
+        finally:
+            vm.close()
+    require_all(log, "[DMA] KINDS=true MAPPINGS REFUSED=true", "[DMA] 524288 BYTES: TAKEN=true RANGES REFUSED=true DIRECTIONS REFUSED=true",
+                "[DMA] WRITTEN=true READ=true PAST THE END REFUSED=true UNMAPPED REFUSED=true")
+    print(f"PASS ({args.arch}): dma (205-KRN-0476): a DMA region mapped cached beside its plain mapping, 512 KiB each way through DMA_SYNC; "
+          "registers, memory, other flags, ranges that leave the mapping, more than 256 KiB, other mappings and other directions refused", flush=True)
+
+
 def efivar_check(args, disk):
     """351-KRN-0027 (x86, OVMF), 351-KRN-0028 (aarch64, AAVMF): efivar reads the firmware's boot variables through the
     kernel's UEFI runtime services, only after the user allows it; BootNext set to the firmware's own shell boots that
@@ -41609,6 +41636,9 @@ def main():
                 rec_opus_check(args)  # 269-APP-0273, on a fourth
             if suite == "ttsneural":  # 252-APP-0128: with a model disk of its own; named only, in no gate group
                 tts_neural_suite(args, disk)
+                continue
+            if suite == "dma":  # a test driver in usb_host's place (205-KRN-0476)
+                dma_check(args, disk)
                 continue
             if suite == "efivar":  # aarch64 (AAVMF); on x86 the boot suite runs it
                 efivar_check(args, disk)

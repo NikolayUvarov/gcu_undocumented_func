@@ -124,11 +124,13 @@ const fn channel(value: u32, mask: u32) -> u32 {
 // (205-KRN-0429).
 // ABI 59 adds PLATFORM_NODE and CAP_KIND_NODE, the registers of one node for NODE_UPDATE, which init keeps past READY for the
 // services whose restart writes them (100004-KRN-0464).
+// ABI 60 adds MEM_MAP_CACHED, a DMA region mapped cached where the bus is not coherent, and DMA_SYNC (76), by which its
+// driver writes lines back or drops them (205-KRN-0476).
 // The kernel writes it into every task's BootInfo, and libmind refuses to run a program built for another one; the
 // bootloader writes the handoff version below instead (351-KRN-0166). ABI 11 preserves ABI 10's prefix and checks its
 // version before dereferencing the full record.
 // This transition does not promise detection of ABI 9 or older layouts.
-pub const ABI_VERSION: u32 = 59;
+pub const ABI_VERSION: u32 = 60;
 // The loader's handoff (351-KRN-0166): BootInfo's layout and meaning, and which boot image each index is, versioned apart
 // from the system calls. The loader writes BOOT_HANDOFF_VERSION where ABI 10 put the ABI; the kernel takes that version
 // alone, as no older one is read before the first release (AGENTS.md, section 3; 000-KRN-0175). A change to BootInfo or
@@ -282,8 +284,11 @@ pub const SYSCALL_ENDPOINT_CREATE: usize = 12;
 pub const SYSCALL_SPAWN: usize = 13;
 pub const SYSCALL_CAP_DROP: usize = 14;
 pub const SYSCALL_MEM_SHARE: usize = 15;
-pub const SYSCALL_MEM_MAP: usize = 16; // arg2: 0 shared, MEM_MAP_PRIVATE private CoW of CAP_KIND_MEMORY; MMIO in the boot framebuffer's BAR maps write-combining on x86 (213-KRN-0271)
+pub const SYSCALL_MEM_MAP: usize = 16; // arg2: 0 shared, MEM_MAP_PRIVATE private CoW of CAP_KIND_MEMORY, MEM_MAP_CACHED a DMA region cached; MMIO in the boot framebuffer's BAR maps write-combining on x86 (213-KRN-0271)
 pub const MEM_MAP_PRIVATE: usize = 1;
+// A DMA region alone (ABI 60, 205-KRN-0476): mapped cached also where the bus is not coherent, and DMA_SYNC is then the
+// driver's to call. ERR_INVALID for any other capability and with MEM_MAP_PRIVATE.
+pub const MEM_MAP_CACHED: usize = 2;
 pub const SYSCALL_PORT_IN: usize = 17;
 pub const SYSCALL_PORT_OUT: usize = 18;
 pub const SYSCALL_IRQ_WAIT: usize = 19;
@@ -1004,6 +1009,15 @@ pub const SYSCALL_MEM_DISCARD: usize = 74;
 // UD_SAVE_OFFSET in rdi, its stack pointer unchanged and rflags 0x202; one inside the runtime ends the task as ever.
 pub const SYSCALL_UD_ENTRY: usize = 75;
 pub const UD_SAVE_OFFSET: usize = 2048;
+// DMA_SYNC (ABI 60, 205-KRN-0476): arg1 = address, arg2 = bytes (1 to DMA_SYNC_MAX) in one mapping of the caller's made with
+// MEM_MAP_CACHED, msg[0] = DMA_TO_DEVICE or DMA_FROM_DEVICE -> 0, else ERR_INVALID. On a coherent bus nothing more is done.
+// TO_DEVICE writes the range's cache lines back: before the device reads it. FROM_DEVICE writes them back and drops them:
+// before the device writes there, or an old line may be written over its data later, and again before the CPU reads
+// that, as it may have fetched lines meanwhile. Lines have 64 bytes: what the device writes begins and ends on one.
+pub const SYSCALL_DMA_SYNC: usize = 76;
+pub const DMA_TO_DEVICE: usize = 1;
+pub const DMA_FROM_DEVICE: usize = 2;
+pub const DMA_SYNC_MAX: usize = 256 * 1024;
 pub const PROT_NONE: usize = 0;
 pub const PROT_READ: usize = 1;
 pub const PROT_WRITE: usize = 2;

@@ -706,6 +706,7 @@ if let Some(mut buffer) = mind::mem::Pages::new(8192) {
 | 13 | SPAWN | `name\0arguments`, length; msg = [image memory handle or `SPAWN_BOOT` \| boot index, ELF length \| PID << 32 (`SPAWN_FOREGROUND`), grant array, count \| flags << 8 \| task quota << 16 \| endpoint quota << 32 \| memory quota MiB << 48] → PID — spawn privilege; boot images and services need the platform privilege |
 | 14 | CAP_DROP | handle |
 | 15 / 16 | MEM_SHARE / MEM_MAP | block address, bytes → handle / memory, DMA or device-register handle → address (arg2 = size; read-only without `CAP_WRITE`, device registers uncached) |
+| 76 | DMA_SYNC | address, length (at most 256 KiB) in a DMA region mapped with `MEM_MAP_CACHED`; msg[0] = to or from the device: cache lines written back, or written back and dropped |
 | 17 / 18 | PORT_IN / PORT_OUT | port-range handle, port; msg[1] = width 1/2/4, msg[0] = value |
 | 19 / 24 / 25 | IRQ_WAIT / IRQ_BIND / IRQ_ACK | IRQ handle (and endpoint handle for BIND) |
 | 20 | INPUT_EVENT | app byte, focus-owner byte, msg[0] = attention (Ctrl+Z), msg[1]/msg[2] = full event words (0: byte only) — input privilege |

@@ -19,7 +19,7 @@ const SAID: u32 = 8; // refusals and damaged pictures logged, the first of a run
 
 // The line is bound to an endpoint of the service's own, so a wait for it never takes a client's request; without a line a
 // wait is a 1 ms sleep.
-struct Engine { regs: Mmio, irq: Option<(Irq, Endpoint)>, fired: bool }
+struct Engine { regs: Mmio, pool: Dma, irq: Option<(Irq, Endpoint)>, fired: bool }
 impl engine::Registers for Engine {
     fn read(&mut self, offset: usize) -> u32 { self.regs.read32(offset) }
     fn write(&mut self, offset: usize, value: u32) { self.regs.write32(offset, value) }
@@ -34,16 +34,17 @@ impl serve::Device for Engine {
         }
     }
     fn acknowledge(&mut self) { if core::mem::take(&mut self.fired) { if let Some((irq, _)) = &self.irq { let _ = irq.ack(); } } }
-    // The pool is mapped uncached: nothing of it is in the caches.
-    fn to_device(&mut self, _offset: usize, _len: usize) {}
-    fn from_device(&mut self, _offset: usize, _len: usize) {}
+    // The pool is mapped cached (205-KRN-0476), as reading a picture uncached took longer than decoding it. The kernel
+    // refuses only a range past the pool, which would be this service's own error.
+    fn to_device(&mut self, offset: usize, len: usize) { self.pool.to_device(offset, len).expect("within the pool"); }
+    fn from_device(&mut self, offset: usize, len: usize) { self.pool.from_device(offset, len).expect("within the pool"); }
 }
 
 mind::entry!(main);
 fn main(_info: &'static BootInfo) {
     let args = mind::process::args_str();
     if cap_info(SLOT_DEV0).0 != CAP_KIND_MMIO || cap_info(SLOT_MEM).0 != CAP_KIND_DMA { mind::println!("[VE] NO REGISTERS OR POOL GRANTED"); return; }
-    let (Ok(regs), Ok(mut pool)) = (Mmio::map(SLOT_DEV0), Dma::map(SLOT_MEM)) else { mind::println!("[VE] REGISTERS OR POOL NOT MAPPED"); return };
+    let (Ok(regs), Ok(mut pool)) = (Mmio::map(SLOT_DEV0), Dma::map_cached(SLOT_MEM)) else { mind::println!("[VE] REGISTERS OR POOL NOT MAPPED"); return };
     let irq = (cap_info(SLOT_IRQ).0 == CAP_KIND_IRQ).then_some(Irq(SLOT_IRQ))
         .and_then(|i| Endpoint::create().ok().filter(|e| i.bind(Endpoint(e.0)).is_ok()).map(|e| (i, e)));
     let (base, len) = (pool.physical(0), pool.len());
@@ -52,15 +53,15 @@ fn main(_info: &'static BootInfo) {
         return;
     };
     let line = irq.is_some();
-    let mut dev = Engine { regs, irq, fired: false };
+    let shared = serve::Pool { at: pool.bytes(0, len).as_mut_ptr(), device };
+    let mut dev = Engine { regs, pool, irq, fired: false };
     // `client=N`: the badge init gave the one client; without it every call is denied.
     let client = args.split_ascii_whitespace().find_map(|w| w.strip_prefix("client=")).and_then(|v| v.parse::<u64>().ok());
     let words = engine::IDENTITY.map(|(offset, _)| engine::Registers::read(&mut dev, offset));
     let mut service = serve::Service::new(&mut dev, client);
     mind::println!("[VE] VERSION WORDS {:#010X} {:#010X}, POOL {:#X} ({} KIB), {}: SERVING mind:picture 1.0 TO BADGE {:?}, {}", words[0], words[1], base, len / 1024,
         if line { "LINE BOUND" } else { "POLLED" }, client, if service.ready() { "READY" } else { "UNAVAILABLE" });
-    let pool = serve::Pool { at: pool.bytes(0, len).as_mut_ptr(), device };
-    serve(&mut dev, &mut service, pool)
+    serve(&mut dev, &mut service, shared)
 }
 
 fn error(e: serve::Error) -> idl::Error {

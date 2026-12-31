@@ -2559,15 +2559,17 @@ impl Scheduler {
                 (None, _) => Err(ERR_INVALID),
                 _ => Err(ERR_NO_SLOT),
             },
-            SYSCALL_MEM_MAP => if request.arg2 & !MEM_MAP_PRIVATE != 0 { Err(ERR_INVALID) } else {
+            SYSCALL_MEM_MAP => if request.arg2 > MEM_MAP_CACHED { Err(ERR_INVALID) } else {
                 // The mapping remembers the capability's node: revoking that capability unmaps it.
-                let private = request.arg2 & MEM_MAP_PRIVATE != 0;
+                let (private, cached) = (request.arg2 == MEM_MAP_PRIVATE, request.arg2 == MEM_MAP_CACHED);
                 let (cap, node) = (self.cap(leader, request.arg1), self.index(leader, request.arg1).map_or(0, |i| task.nodes[i].id));
                 let through = self.index(leader, request.arg1).map(|i| (task.nodes[i], At::Slot { task: leader, pid: task.pid, index: i }));
                 // The boot framebuffer, or a part of it, is mapped write-combining (000-KRN-0081).
                 let (fb, fb_bytes) = (self.boot.fb_ptr as usize, frame_bytes(&self.boot));
                 let screen = |physical: usize, size: usize| fb != 0 && physical >= fb && physical.saturating_add(size) <= fb + fb_bytes;
                 let (physical, size, writable, caching) = match cap {
+                    Some(Capability::Dma(physical, size)) if cached => (physical, size, true, paging::Caching::Maintained),
+                    Some(_) if cached => return { core::ptr::write_volatile(core::ptr::addr_of_mut!((*ptr).result), ERR_INVALID); sp },
                     Some(Capability::Memory(physical, size, rights)) if rights & CAP_READ != 0 =>
                         (physical, size, rights & CAP_WRITE != 0, if screen(physical, size) { paging::Caching::WriteCombining } else { paging::Caching::Memory }),
                     Some(Capability::Dma(physical, size)) if !private => (physical, size, true, if platform::dma_coherent() { paging::Caching::Memory } else { paging::Caching::Uncached }),
@@ -2590,6 +2592,14 @@ impl Scheduler {
                     if let (Ok(_), Some((source, at))) = (mapped, through) { self.mapped(source, at, leader, task.pid); }
                     mapped
                 }
+            },
+            SYSCALL_DMA_SYNC => match (request.msg[0], task.heap.maintained(request.arg1, request.arg2)) {
+                // Through the kernel's own mapping, so nothing rests on the caller's page tables; bounded, as the kernel is not left meanwhile.
+                (direction @ (DMA_TO_DEVICE | DMA_FROM_DEVICE), Some(at)) if request.arg2 <= DMA_SYNC_MAX => {
+                    if !platform::dma_coherent() { if direction == DMA_TO_DEVICE { cpu::write_back(at, request.arg2) } else { cpu::write_back_and_drop(at, request.arg2) } }
+                    Ok(0)
+                }
+                _ => Err(ERR_INVALID),
             },
             SYSCALL_MEM_PROTECT => match task.heap.protect(&mut task.space, request.arg1, request.arg2, request.msg[0]) {
                 Err(e) => Err(e),
